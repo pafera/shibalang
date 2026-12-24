@@ -20,6 +20,30 @@ use crate::names::{self, Leaf};
 /// A type or trait: its module and its name there.
 pub type Key = (Place, String);
 
+/// `self`, `&self` and `&mut self`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Own {
+    Value,
+    Shared,
+    Changed,
+}
+
+/// How the function takes `self`.
+pub fn own(signature: &syn::Signature) -> Option<Own> {
+    let Some(syn::FnArg::Receiver(own)) = signature.inputs.first() else {
+        return None;
+    };
+    let changes = match &own.kind {
+        syn::ReceiverKind::Reference(_, _, changes) => changes.is_some(),
+        syn::ReceiverKind::Typed(_, ty) => match &**ty {
+            Type::Reference(ty) => ty.mutability.is_some(),
+            _ => return Some(Own::Value),
+        },
+        _ => return Some(Own::Value),
+    };
+    Some(if changes { Own::Changed } else { Own::Shared })
+}
+
 #[derive(Clone)]
 pub struct Function {
     /// Whether it is `async`; `None` when `cfg` picks between two that differ.
@@ -32,6 +56,8 @@ pub struct Function {
     pub owner: Option<Key>,
     /// Whether a bound of it is `Fn(..) -> F` for a type parameter or a future `F`.
     pub takes_makers: bool,
+    /// How it takes `self`; `None` if it does not, or if two that may be meant differ.
+    pub own: Option<Own>,
     /// Its type parameters, and those of its `impl`.
     params: BTreeSet<String>,
 }
@@ -141,6 +167,7 @@ pub struct Calls {
     heads: BTreeSet<String>,
     /// The methods of the `impl`s inside functions and of macros.
     loose: BTreeSet<String>,
+    inner: BTreeSet<String>,
     members: RefCell<Option<Rc<AllMembers>>>,
     known: RefCell<HashMap<Asked, Full>>,
     /// The lookups under way, so that globs in a circle end.
@@ -152,6 +179,11 @@ fn params(generics: &syn::Generics) -> BTreeSet<String> {
     (generics.type_params())
         .map(|param| plain(&param.ident))
         .collect()
+}
+
+fn is_future(bound: &syn::TypeParamBound) -> bool {
+    matches!(bound, syn::TypeParamBound::Trait(bound)
+        if bound.path.segments.last().is_some_and(|last| last.ident == "Future"))
 }
 
 fn takes_makers(signature: &syn::Signature) -> bool {
@@ -169,13 +201,14 @@ fn takes_makers(signature: &syn::Signature) -> bool {
     }
     let params = (signature.generics.type_params())
         .filter(|param| {
-            let bounds = param.bounds.to_token_stream().to_string();
-            let rules = signature
-                .generics
-                .where_clause
-                .to_token_stream()
-                .to_string();
-            bounds.contains("Future") || rules.contains(&format!("{} : Future", param.ident))
+            let rules = signature.generics.where_clause.iter();
+            let rules = rules.flat_map(|rules| &rules.predicates);
+            param.bounds.iter().any(is_future)
+                || rules.into_iter().any(|rule| {
+                    matches!(rule, syn::WherePredicate::Type(rule)
+                        if matches!(&rule.bounded_ty, Type::Path(ty) if ty.path.is_ident(&param.ident))
+                            && rule.bounds.iter().any(is_future))
+                })
         })
         .map(|param| plain(&param.ident))
         .collect();
@@ -195,6 +228,7 @@ fn function(signature: &syn::Signature, at: &Place, outer: &BTreeSet<String>) ->
         at: at.clone(),
         owner: None,
         takes_makers: takes_makers(signature),
+        own: own(signature),
         params: &params(&signature.generics) | outer,
     }
 }
@@ -274,7 +308,13 @@ fn seen(item: &syn::Item) -> Option<Seen<'_>> {
 }
 
 /// The methods the table does not hold: of `impl`s inside functions, and of macros.
-struct Loose<'a>(&'a mut BTreeSet<String>, usize);
+struct Loose<'a> {
+    loose: &'a mut BTreeSet<String>,
+    /// Those of types that are inside a function too: no other type has them.
+    inner: &'a mut BTreeSet<String>,
+    /// The types of each block around.
+    blocks: Vec<BTreeSet<String>>,
+}
 
 impl Loose<'_> {
     fn tokens(&mut self, tokens: TokenStream) {
@@ -283,7 +323,7 @@ impl Loose<'_> {
             match token {
                 TokenTree::Group(group) => self.tokens(group.stream()),
                 TokenTree::Ident(name) if function => {
-                    self.0.insert(plain(&name));
+                    self.loose.insert(plain(&name));
                     function = false;
                 }
                 TokenTree::Ident(name) => function = name == "fn",
@@ -295,16 +335,32 @@ impl Loose<'_> {
 
 impl<'ast> Visit<'ast> for Loose<'_> {
     fn visit_block(&mut self, block: &'ast syn::Block) {
-        self.1 += 1;
+        let types = block.stmts.iter().filter_map(|stmt| match stmt {
+            syn::Stmt::Item(syn::Item::Struct(item)) => Some(plain(&item.ident)),
+            syn::Stmt::Item(syn::Item::Enum(item)) => Some(plain(&item.ident)),
+            _ => None,
+        });
+        self.blocks.push(types.collect());
         visit::visit_block(self, block);
-        self.1 -= 1;
+        self.blocks.pop();
     }
 
-    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
-        if self.1 > 0 {
-            self.0.insert(plain(&item.sig.ident));
+    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+        if !self.blocks.is_empty() {
+            let inner = matches!(&*item.self_ty, Type::Path(ty)
+                if ty.path.segments.len() == 1
+                    && self.blocks.iter().any(|all| all.contains(&plain(&ty.path.segments[0].ident))));
+            let to = if inner {
+                &mut *self.inner
+            } else {
+                &mut *self.loose
+            };
+            to.extend(item.items.iter().filter_map(|item| match item {
+                syn::ImplItem::Fn(item) => Some(plain(&item.sig.ident)),
+                _ => None,
+            }));
         }
-        visit::visit_impl_item_fn(self, item);
+        visit::visit_item_impl(self, item);
     }
 
     fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
@@ -471,7 +527,12 @@ impl Calls {
         self.modules.insert(at.clone(), module);
         for item in items {
             if !matches!(item, syn::Item::Mod(_)) {
-                Loose(&mut self.loose, 0).visit_item(item);
+                Loose {
+                    loose: &mut self.loose,
+                    inner: &mut self.inner,
+                    blocks: Vec::new(),
+                }
+                .visit_item(item);
             }
             match item {
                 syn::Item::Mod(syn::ItemMod {
@@ -869,7 +930,7 @@ impl Calls {
 
     /// Whether some type may have a method `name` that the table does not show.
     pub fn is_loose(&self, name: &str) -> bool {
-        self.members().1.contains(name)
+        self.inner.contains(name) || self.members().1.contains(name)
     }
 
     /// The method `name` of a type or a trait of the project. `Unknown` when two differ:
@@ -906,6 +967,9 @@ impl Calls {
             {
                 Called::Own(Rc::new(Function {
                     output: first.output.clone().filter(|_| rest.is_empty()),
+                    own: first
+                        .own
+                        .filter(|own| rest.iter().all(|one| one.own == Some(*own))),
                     ..(**first).clone()
                 }))
             }
@@ -1125,6 +1189,19 @@ impl<'a> Here<'a> {
             .ty(ty, owner.or(self.owner.as_ref()), 0, &|path| {
                 self.full(path, Want::Type)
             })
+    }
+
+    /// The type whose methods a value of type `ty` has: tauri's `State` points to it.
+    pub fn held(&self, ty: &Type) -> Ty {
+        let found = self.ty(ty, None);
+        let state = matches!(&found, Ty::Outside(path) if *path == ["tauri", "State"]);
+        match ty {
+            Type::Reference(ty) if state => self.held(&ty.elem),
+            Type::Path(path) if state => (path.path.segments.last())
+                .and_then(first_type)
+                .map_or(found, |ty| self.ty(ty, None)),
+            _ => found,
+        }
     }
 
     /// The type a function of the project gives.

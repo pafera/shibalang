@@ -430,18 +430,21 @@ impl Read<'_> {
         let front = match json.pointer("/build/frontendDist") {
             None => Vec::new(),
             Some(serde_json::Value::String(dist)) if !dist.contains("://") => {
-                let dir = paths::normalize(&base.join(dist))
-                    .filter(|dir| {
-                        self.source.join(dir).is_dir() && paths::inside(self.source, dir)
-                    })
-                    .ok_or_else(|| {
-                        format!("`frontendDist` is `{dist}`, which is missing or outside the project: build the front end, then import again")
-                    })?;
-                out.differ.push((
-                    line,
-                    format!("the front end is the files `{dist}` had at the import: a new build with other names needs this list changed"),
-                ));
-                self.files(&dir)?
+                let dir = paths::normalize(&base.join(dist)).filter(|dir| {
+                    self.source.join(dir).is_dir() && paths::inside(self.source, dir)
+                });
+                let (why, files) = match dir {
+                    Some(dir) => (
+                        format!("the front end is the files `{dist}` had at the import: a new build with other names needs this list changed"),
+                        self.files(&dir)?,
+                    ),
+                    None => (
+                        format!("the front end is empty, as `{dist}` (`frontendDist`) is missing or outside the project: build it, then import again"),
+                        Vec::new(),
+                    ),
+                };
+                out.differ.push((line, why));
+                files
             }
             Some(_) => {
                 return Err("`frontendDist` is not one directory".to_string());

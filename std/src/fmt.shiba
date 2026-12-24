@@ -1129,6 +1129,8 @@ impl Debug for Error {
     }
 }
 
+impl std::error::Error for Error {}
+
 impl Display for Error {
     fn fmt(&self, formatter: &mut Formatter) {
         formatter.write_str("an error occurred when formatting an argument")

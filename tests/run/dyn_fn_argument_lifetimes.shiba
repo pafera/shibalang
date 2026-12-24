@@ -1,0 +1,30 @@
+//! stdout:
+//! 4
+//! exit: 0
+// The `&` in the arguments of a `dyn Fn` is no borrow of the value.
+use std::sync::Arc
+
+type Tap = Arc<dyn Fn(&[u8]) + Send + Sync>
+
+struct Spec { tap: Option<Tap> }
+
+struct P { n: usize }
+
+impl P {
+    fn feed(&self, b: &[u8]) {
+        println("{}", b.len() + self.n)
+    }
+    fn tap(self: &Arc<Self>) -> Option<Tap> {
+        let me = self.clone()
+        Some(Arc::new(move fn(b: &[u8]) { me.feed(b) }))
+    }
+}
+
+fn main() {
+    let p = Arc::new(P { n: 1 })
+    let s = Spec { tap: p.tap() }
+    drop(p)
+    if let Some(t) = &s.tap {
+        t(b"abc")
+    }
+}

@@ -176,4 +176,14 @@ fn commands_and_files_of_a_tauri_program() {
     ] {
         assert!(port.contains(wanted), "no {wanted} in {port}");
     }
+    // Without the front end the program still builds.
+    std::fs::remove_dir_all(dir.path().join("rs/dist")).expect("remove dist");
+    shibac("", &["import", "rs", "bare"]);
+    let output = shibac("bare/app", &["run"]);
+    assert!(!output.contains("index.html"), "{output}");
+    let port = std::fs::read_to_string(dir.path().join("bare/PORT.md")).expect("PORT.md");
+    assert!(
+        port.contains("the front end is empty, as `../dist`"),
+        "{port}"
+    );
 }

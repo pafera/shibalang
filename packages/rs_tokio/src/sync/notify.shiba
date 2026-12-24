@@ -7,6 +7,7 @@ use std::sync::Mutex
 
 use pkg::wait
 use pkg::wait::Interest
+use pkg::wait::WaitTask
 use pkg::wait::Waiter
 
 /// Wakes the tasks that wait for it, without a value.
@@ -15,6 +16,8 @@ pub struct Notify { state: Mutex<State> }
 struct State {
     /// A `notify_one` nobody waited for yet.
     permit: bool
+    /// How often `notify_waiters` was called.
+    calls: u64
     queue: VecDeque<Entry>
 }
 
@@ -69,6 +72,7 @@ impl Notify {
         Notify { state: Mutex::new(
             State {
                 permit: false,
+                calls: 0,
                 queue: VecDeque::new(),
             },
         ) }
@@ -82,7 +86,9 @@ impl Notify {
     }
     /// Wake every task that waits now.
     pub fn notify_waiters(&self) {
-        for entry in self.state.lock().queue.iter_mut() {
+        let mut state = self.state.lock()
+        state.calls += 1
+        for entry in state.queue.iter_mut() {
             if entry.notified.is_none() {
                 entry.notified = Some(Kind::All)
                 entry.waiter.wake()
@@ -91,8 +97,29 @@ impl Notify {
     }
     /// Wait for a notification.
     pub fn notified(&self) {
-        let mut place = Place {
+        self.listen().wait_task()
+    }
+    /// The future that `notified()` is in Rust: from now on it hears `notify_waiters`, and
+    /// `wait_task` waits for it.
+    pub fn listen(&self) -> Notified<'_> {
+        Notified {
             of: self,
+            calls: self.state.lock().calls,
+        }
+    }
+}
+
+/// What [`Notify::listen`] gives.
+pub struct Notified<'a> {
+    of: &'a Notify
+    calls: u64
+}
+
+impl WaitTask for Notified<'_> {
+    type Output = ()
+    fn wait_task(self) {
+        let mut place = Place {
+            of: self.of,
             id: wait::fresh_id(),
             used: false,
         }
@@ -100,9 +127,12 @@ impl Notify {
         wait::until(
             Interest::Wake,
             fn(me) {
-                let mut state = self.state.lock()
+                let mut state = self.of.state.lock()
                 if let Some(entry) = state.queue.iter().find(fn(e) { e.id == id }) {
                     return entry.notified.map(fn(_) { () })
+                }
+                if state.calls != self.calls {
+                    return Some(())
                 }
                 if state.permit {
                     state.permit = false

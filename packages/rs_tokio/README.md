@@ -34,15 +34,21 @@ The program needs `panic = "unwind"` in its profile, which `shibac import` write
 |---|---|
 | `tokio::spawn(work())` | `spawn(fn() { work() })` |
 | `handle.await` | `handle.wait_task()`, also for a `oneshot::Receiver` and a `Box<dyn FnOnce() -> T>` (`use rs_tokio::WaitTask`) |
+| `Box::pin(work())` | `Box::new(once(fn() { work() }))`; to go on with it by `&mut`, make it a task of a `task_scope` |
 | `timeout(limit, work()).await` | `time::timeout(limit, fn() { work() })` |
+| `timeout(limit, m.lock().await.work()).await` | `time::timeout(limit, on(&mut m.lock(), move fn(g) { g.work() }))`: the lock is held to the end of the statement |
 | `join!(a(), b())` | `join2(fn() { a() }, fn() { b() })`, up to `join6` |
 | `select! { x = a() => .., Some(y) = b() => .. }` | a `match` on `select2(fn() { Some(a()) }, fn() { b() })`, up to `select6`; a branch that gives `None` is out |
+| `#[tokio::test(start_paused = true)]` | `#[test]`, with the body in `time::paused(fn() { .. })` |
 | `let mut f = pin!(work())`, then `&mut f` | `let mut f = s.task(fn() { work() })` in a `task_scope(fn(s) { .. })`, then `f.wait_task()` |
 
 - `task`: `spawn`, `spawn_blocking`, `yield_now`, `block_in_place`, `JoinHandle`,
-  `AbortHandle`, `JoinError`.
-- `time`: `sleep`, `sleep_until`, `timeout`, `timeout_at`, `interval`, `interval_at`.
-- `sync`: `Mutex`, `Notify`, `Semaphore`, `mpsc`, `oneshot`.
+  `AbortHandle`, `JoinError`, `JoinSet` (without task ids,
+  local tasks, `spawn_on`, `spawn_blocking_on`, `poll_join_next` and `build_task`).
+- `time`: `sleep`, `sleep_until`, `timeout`, `timeout_at`, `interval`, `interval_at`,
+  `Instant`, `pause`, `resume`, `advance`.
+- `sync`: `Mutex`, `Notify`, `Semaphore`, `mpsc`, `oneshot`, `watch`, `broadcast`
+  (without weak senders).
 - `net`: `TcpListener`, `TcpStream` and its owned halves. `io`: `AsyncReadExt` and
   `AsyncWriteExt`.
 - `runtime`: `Runtime`, `Builder`, `Handle`.
@@ -60,20 +66,28 @@ itself a `select` or `join`.
 
 - Tasks and branches are threads, so what they share has to be `Send`, also in a
   branch.
-- Starting a thread for each branch costs more than polling a future, and short
-  threads leave memory behind for later ones: a program that ran 10,000 `select2` calls
-  settled at about 1.3 GB on Linux with huge pages always on.
+- Starting a thread for each branch costs more than polling a future.
 - Code that blocks outside this package (`std::thread::sleep`, `std::fs`) is not
   stopped until it waits here. Nor is a host name's lookup in `TcpStream::connect`.
 - A `catch_unwind` around a wait catches the stop. The next wait stops again.
 - A `Drop` that panics while work is stopped ends the program.
-- `Notify::notified()` waits from where it is called. Code that makes the future
-  first, then checks a condition, then awaits can miss a `notify_waiters` in between.
-- A kept task may only borrow what outlives its `task_scope`. The compiler checks this
-  where the scope is made, but not in a function the scope is passed to.
+- A `Drop` that waits, which Rust has no way to write, may be cut short if its task is
+  stopped. The drop of a result nobody takes is not.
+- `Notify::notified()` waits at once. Code that makes the future first, then checks a
+  condition, then awaits is `let heard = notify.listen()`, the check, `heard.wait_task()`.
+- `{:?}` of a channel's ends shows only which type they are.
+- A `watch::Ref` is not `Send`, so a branch cannot return one: return what is needed of
+  the value, as in `rx.wait_for(..).map(fn(r) { r.clone() })`.
+- A kept task may only borrow what outlives its `task_scope`.
+- `time::pause` holds for the task that calls it, what it runs and what it spawns from
+  then on, not for tasks that run already. The clock goes on when all of these wait in
+  this package, so a `std::sync::mpsc` or a `join` of a thread keeps it still. Of two
+  tasks that wake at the same time, either may run first. After a `block_on` the clock
+  stays with its `Runtime`, and stands still until the next one.
+- A `time::Instant` is not a `std::time::Instant`: use `from_std` and `into_std`.
 - A `Runtime`'s settings have no effect, dropping one does not stop its tasks, and
   any thread may wait; `Handle::try_current` still says which threads are tasks.
 
-Left out: `fs`, `process`, `signal`, UDP and Unix sockets, `sync::watch`,
-`broadcast`, `RwLock`, `Barrier` and `OnceCell`, `task::LocalSet` and `JoinSet`,
-paused time, `io::split` and the buffered readers and writers.
+Left out: `fs`, `process`, `signal`, UDP and Unix sockets, `sync::RwLock`,
+`Barrier` and `OnceCell`, `task::LocalSet`, `io::split` and the
+buffered readers and writers.

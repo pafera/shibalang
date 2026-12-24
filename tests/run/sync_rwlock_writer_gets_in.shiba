@@ -1,0 +1,63 @@
+//! stdout:
+//! the write got in
+//! nested: 1 1
+//! 2
+//! exit: 0
+
+// A write gets in though the reads never leave a gap, and a thread that reads
+// may read again while a write waits for it.
+use std::sync::RwLock
+use std::sync::atomic::AtomicUsize
+use std::thread
+use std::time::Duration
+use std::time::Instant
+
+fn overlap(lock: &RwLock<bool>, looks: &AtomicUsize) -> bool {
+    // Without this a fault would hang the test.
+    let end = Instant::now() + Duration::from_secs(10)
+    while Instant::now() < end {
+        let stop = lock.read()
+        if *stop {
+            return true
+        }
+        // Read until the other one does, unless it has to wait.
+        let mine = looks.fetch_add(1) + 1
+        let limit = Instant::now() + Duration::from_millis(20)
+        while looks.load() == mine && Instant::now() < limit {
+            thread::yield_now()
+        }
+    }
+    false
+}
+
+fn main() {
+    let lock = RwLock::new(false)
+    let looks = AtomicUsize::new(0)
+    let seen = thread::scope(
+        fn(s) {
+            let one = s.spawn(fn() { overlap(&lock, &looks) })
+            let two = s.spawn(fn() { overlap(&lock, &looks) })
+            while looks.load() < 10 {
+                thread::sleep(Duration::from_millis(1))
+            }
+            *lock.write() = true
+            one.join().unwrap() && two.join().unwrap()
+        },
+    )
+    println("{}", if seen { "the write got in" } else { "the write had to wait" })
+
+    let count = RwLock::new(1)
+    thread::scope(
+        fn(s) {
+            let first = count.read()
+            let writer = s.spawn(fn() { *count.write() += 1 })
+            thread::sleep(Duration::from_millis(20))
+            let second = count.read()
+            println("nested: {} {}", *first, *second)
+            drop(second)
+            drop(first)
+            writer.join().unwrap()
+        },
+    )
+    println("{}", *count.read())
+}

@@ -93,7 +93,7 @@ Read the manifests, find the targets by Cargo's rules, and follow `mod x;` from 
 
 - `-` becomes `_` in package names. Program names keep hyphens.
 - Features carry over, except those that name a dropped dependency.
-- Profiles come from the workspace root. A program package gets `panic = "unwind"` unless Cargo says `abort`.
+- Profiles come from the workspace root. A program package gets `panic = "unwind"` unless Cargo says `abort`; a library always does, for its own tests.
 - `[target.'cfg(..)'.dependencies]` merges into `[dependencies]`, and `PORT.md` lists the condition.
 - Path dependencies on members stay path dependencies. A crate with a bundled `rs_` package (§6) becomes a dependency on it, under the name the code uses. For other crates, `PORT.md` gives the `shibac add` command.
 
@@ -114,26 +114,28 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R9 | replace `env!("CARGO_PKG_NAME")` and `CARGO_PKG_VERSION` by their text, and `CARGO_MANIFEST_DIR` by `.`, which `PORT.md` reports |
 | R10 | comment out `macro_rules!` and list each use |
 | R12 | add `()` to a closure or block whose last statement throws its value away |
-| R13 | remove `async` and `.await`, and turn `#[tokio::test]` into `#[test]` |
+| R13 | remove `async` and `.await`, and turn `#[tokio::test]` into `#[test]`; report `start_paused` |
 | R14 | write `r#import` for a name that only shiba reserves |
 | R15 | add the parentheses Rust implies between mixed operators |
-| R16 | write `lock_result()` for `lock()`, and the same for `read` and `write`, where the code uses a `Result`, if every declaration of the name is a `Mutex` or `RwLock` |
+| R16 | write `lock_result()` for `lock()`, and the same for `read` and `write`, where the code uses a `Result`, if every declaration of the name is a `Mutex` or `RwLock`; write `try_lock_result()` for `try_lock()` of a `std` `Mutex`, and `wait_result(guard)` and the like for the waits of a `std` `Condvar` |
 | R17 | make `serde_json` calls fit `std::json`, whose `to_string`, `to_value` and `Number::from_f64` cannot fail; build a `json!` object with a computed key by `insert` |
 | R18 | write `std` forms that shiba names otherwise: `str::to_string` as a value, `*r.start()` of a `RangeInclusive`, `fetch_update` without its orderings |
 | R19 | write syntax that shiba lacks another way: a pattern as a parameter, `S { mut a }`, `Self` in a field's type, `impl T + ?Sized`, a `cfg` on a field of a struct value, `concat!` of raw strings; also a `Result` for `Metadata::modified`, `SystemTime::elapsed` and `duration_since`, a `u32` for `process::id`, `as_ref().map(..)` for `as_deref` of an `Option<PathBuf>`, `args(&[..])` for `args([..])`, and `at(0)` for `get(0)` of a JSON value; doc comments go above attributes |
-| R20 | give a private foreign function shiba's casing, with its symbol in `#[export(name = "..")]`; `link_name` becomes the same attribute; the type `extern "C" fn(..)` becomes `fn(..)`, also for `f as *const () as usize` |
+| R20 | give a private foreign function shiba's casing, with its symbol in `#[export(name = "..")]`; `link_name` becomes the same attribute; the type `extern "C" fn(..)` becomes `fn(..)`, also for `f as *const () as usize`; a field of a struct that the project does not define gets the casing too |
 | R21 | write the `Display`, `Error` and `From` impls that `#[derive(thiserror::Error)]` stands for; a type with a type parameter, a `Backtrace` or `fmt = ..` keeps the derive |
 | R22 | with a bundled `rs_anyhow`: write `anyhow!`, `bail!`, `ensure!` and `anyhow::Ok` as calls |
 | R23 | with a bundled `rs_tracing`: write `warn!` and the other event macros as `tracing::event` |
-| R24 | with a bundled `rs_rusqlite`: write `params!` as a call |
+| R24 | with a bundled `rs_rusqlite`: write `params!` as a call, and `[]` given as parameters as `()` |
 | R25 | write each static of `thread_local!` as a `static` of type `std::thread::LocalKey` |
-| R26 | with a bundled `rs_tokio`: write a future that is kept as a value as a closure, which does its work when called, and its type as `FnOnce() -> T`; `.await` calls it, or is `.wait_task()` on a task, a receiver and what the names do not tell; write `join!(a, b)` as `join2(a, b)`, and drop `pin_mut!`; `&mut` of a future that is a closure now does not compile, as a closure starts its work again where a future goes on |
+| R26 | with a bundled `rs_tokio`: write a future that is kept as a value as a closure, which does its work when called, and its type as `FnOnce() -> T`; `.await` calls it, or is `.wait_task()` on a task, a receiver and what the names do not tell; write `join!(a, b)` as `join2(a, b)`, and drop `pin_mut!`; a kept `sleep` or `timeout` gets its deadline where it is made, a kept `notified()` listens from there (`listen()`), and a kept `join_all` takes all from its iterator there; what a call borrows from a value made in the same statement, such as a guard, it gets through `tokio::on(&mut m.lock(), ..)`, so that value lives to the end of the statement; an `.await` on a name whose closure may own something is `tokio::once(f)()`, which drops that when it is done; `Box::pin(work())` is `Box::new(tokio::once(\|\| work()))`, whose `&mut` cannot be called, as a closure starts its work again where a future goes on |
 | R27 | with a bundled `rs_tokio`: write `select!` as a `match` on `tokio::select2` and its like, and a future pinned outside it as a task of `tokio::task_scope`; one with `biased`, `else`, or a `?` in a branch's future stays |
 | R28 | with a bundled `rs_tauri`: give each `#[tauri::command] fn f` a second function `f__command`, which reads the arguments of a request; write `generate_handler!` and `collect_commands!` as a `vec!` of those, and `generate_context!` as the configuration, the front end's files and the capabilities, each included |
+| R29 | write `std::thread::Scope<'scope, 'env>` as `Scope<'env>`; a helper whose threads borrow data for `'scope` does not compile until that is `'env` |
+| R30 | put a value in a block of its own where Rust drops what it leaves, such as a lock, before the statement ends and shiba does not: the value of `let P = e else { D }` before `D`, also a value that `P` does not match; each side of `&&` and `\|\|`; a `format!`; each value of an object in a `json!`; `e` in `let a = &e;`, where what making `e` leaves would live as long as `a`. Not where nothing runs before the end, or where nothing but memory seems to be dropped: a method of `self` or a function that gives such a type, or a name of `std` such as `trim` |
 
 R22, R23, R24, R26, R27 and R28 need the package. Without it that code stays, and `PORT.md` explains the shiba form.
 
-R26 and R27 follow each call to where it is defined, through the modules, `use` lines, types and crates of the whole project (`scopes.rs`). `.await` goes away only on a call that is surely an `async` function of the project, or one that waits in a crate such as `tokio`; a method there counts only if the project has none of its name that gives a task, or if it is one of tokio's own that `INHERENT` lists and no trait of the project has the name. Where `cfg` picks between definitions that differ, neither is trusted, and the call is one of the others. Any other is `.wait_task()`, a compile error if the call gives no task, and a line in `PORT.md` if it may be an `async` function whose result is a task or a closure, which is then waited for or called too. A call that nothing awaits and that may be `async` is a line in `PORT.md`.
+R26 and R27 follow each call to where it is defined, through the modules, `use` lines, types and crates of the whole project (`scopes.rs`). `.await` goes away only on a call that is surely an `async` function of the project, or one that waits in a crate such as `tokio`; a method there counts only if the project has none of its name that gives a task, or if it is one of tokio's own that `INHERENT` lists and no trait of the project has the name. Where `cfg` picks between definitions that differ, neither is trusted, and the call is one of the others. Any other is `.wait_task()`, a compile error if the call gives no task, and a line in `PORT.md` if it may be an `async` function whose result is a task or a closure, which is then waited for or called too. A call that nothing awaits and that may be an `async` function of the project is a line in `PORT.md`; one of a crate such as `tokio` (`let _ = tx.send(1);`, which does nothing in Rust) is not, and it runs.
 
 **The oracle.** After the rewrites the text is still valid Rust, so `syn` and shiba's parser can both read it. `oracle.rs` compares where each statement starts, block by block. A difference means that a line break changed the meaning, and the function goes to the top of `PORT.md`. The oracle checks statement boundaries only. It says nothing about names or library behaviour.
 
@@ -171,10 +173,11 @@ Add an `items` entry only with a test that compares the output of the Rust and s
 - an integer literal with no other type is `i64`, not `i32`
 - a panic exits with 134, not 101, when panics abort
 - temporaries in a tail expression or an `if let` may drop at a different time, depending on the crate's edition
+- a `let .. else` whose value is a part of a lock or of another temporary holds that through its `else`; R30 changes the others it knows to matter
 - a trait method can lose to a shiba method of the same name
 - JSON objects and hash maps keep insertion order
 
-It cannot see inside macro arguments, so an `await` or a lock inside `select!` or `assert!` is not found.
+It sees inside a macro only if the arguments are expressions, as in `join!` or `assert!`. An `await` or a lock inside `select!` is not found.
 
 ## 8. Tests
 

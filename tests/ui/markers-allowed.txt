@@ -148,3 +148,7 @@ inferred_static E0805 let mut f = fn() { v.push(x) }
 inferred_static E0805 b()
 copied_items E0805 w = t.as_slice()
 copied_items E0805 let mut i = t.iter().copied()
+# The error names the closure that borrows, not the call it is given to.
+dyn_static_closure_result_borrow E0805 pushes(
+# The fixture's closure lost an annotation that said nothing; the marker is still there.
+rust_spelling_param_ref W0006 let sizes = words.iter().map(|ref s: &&str| s.len())

@@ -8,7 +8,7 @@ use syn::visit::{self, Visit};
 use syn::{Expr, ForeignItem, Lit, Meta, Visibility};
 
 use crate::edits::Edits;
-use crate::names;
+use crate::names::{self, Crate};
 use crate::rules::{count, range, Rewritten};
 
 const RULE: &str = "R20 foreign names";
@@ -16,10 +16,31 @@ const RULE: &str = "R20 foreign names";
 /// `fn GetTickCount()` in an `extern` block becomes `get_tick_count` with
 /// `#[export(name = "GetTickCount")]`, and `link_name` that attribute.
 /// `extern "C" fn(..)` as a type is `fn(..)`, and a function is cast to an
-/// address by way of that.
-pub fn rewrite(text: &str, file: &syn::File, edits: &mut Edits, out: &mut Rewritten) {
+/// address by way of that. `t.dwLow` of a struct from elsewhere is `t.dw_low`.
+pub fn rewrite(
+    text: &str,
+    file: &syn::File,
+    crates: &Crate,
+    edits: &mut Edits,
+    out: &mut Rewritten,
+) {
     let mut found = Foreign::default();
     found.visit_file(file);
+    let mut fields = Fields(Vec::new());
+    fields.visit_file(file);
+    fields.tokens(file.to_token_stream());
+    for (name, place) in fields.0 {
+        let new = snake(&name);
+        let own = crates.typed.contains_key(&format!(".{name}"));
+        if new != name
+            && !own
+            && !found.names.contains_key(&name)
+            && syn::parse_str::<syn::Ident>(&new).is_ok()
+        {
+            edits.replace(place, new);
+            count(&mut out.counts, RULE, 1);
+        }
+    }
     count(&mut out.counts, RULE, found.callbacks.len());
     for place in std::mem::take(&mut found.callbacks) {
         edits.replace(place, "");
@@ -65,6 +86,56 @@ pub fn rewrite(text: &str, file: &syn::File, edits: &mut Edits, out: &mut Rewrit
     for (place, symbol) in found.links {
         edits.replace(place, format!("export(name = {symbol})"));
         count(&mut out.counts, RULE, 1);
+    }
+}
+
+/// The names of fields where they are used: `a.b`, `S { b: 1 }`.
+struct Fields(Vec<(String, std::ops::Range<usize>)>);
+
+impl Fields {
+    fn add(&mut self, name: &syn::Ident) {
+        self.0.push((name.to_string(), name.span().byte_range()));
+    }
+
+    /// `a.b`, inside macros too.
+    fn tokens(&mut self, tokens: TokenStream) {
+        let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+        let is = |at: Option<usize>, ch: char| {
+            matches!(at.and_then(|at| tokens.get(at)),
+                Some(TokenTree::Punct(punct)) if punct.as_char() == ch)
+        };
+        for (at, token) in tokens.iter().enumerate() {
+            match token {
+                TokenTree::Group(group) => self.tokens(group.stream()),
+                TokenTree::Ident(name) => {
+                    // `a..B` is a range, `a.b()` and `a.b::<T>()` are calls.
+                    let field = is(at.checked_sub(1), '.') && !is(at.checked_sub(2), '.');
+                    let call = is(Some(at + 1), ':')
+                        || matches!(tokens.get(at + 1), Some(TokenTree::Group(group))
+                            if group.delimiter() == proc_macro2::Delimiter::Parenthesis);
+                    if field && !call {
+                        self.add(name);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for Fields {
+    fn visit_field_value(&mut self, field: &'ast syn::FieldValue) {
+        if let (syn::Member::Named(name), Some(_)) = (&field.member, field.colon_token) {
+            self.add(name);
+        }
+        visit::visit_field_value(self, field);
+    }
+
+    fn visit_field_pat(&mut self, field: &'ast syn::FieldPat) {
+        if let (syn::Member::Named(name), Some(_)) = (&field.member, field.colon_token) {
+            self.add(name);
+        }
+        visit::visit_field_pat(self, field);
     }
 }
 
@@ -242,6 +313,18 @@ mod tests {
             .unwrap()
             .unwrap()
             .text
+    }
+
+    #[test]
+    fn fields_of_structs_from_elsewhere_are_lower_case() {
+        let rust = "fn f(t: FILETIME) -> u32 {\n    let z = FILETIME { dwLowDateTime: 0, dwHighDateTime: N };\n    \
+                    g!(\"{}\", t.dwLowDateTime);\n    h(0..MAX, t.dwHighDateTime)\n}\n";
+        let new = after(rust);
+        assert_eq!(
+            new,
+            rust.replace("dwLowDateTime", "dw_low_date_time")
+                .replace("dwHighDateTime", "dw_high_date_time")
+        );
     }
 
     #[test]

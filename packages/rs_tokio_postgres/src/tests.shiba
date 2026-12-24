@@ -1,0 +1,703 @@
+//! Tests against published login vectors, a server that misbehaves and, where
+//! PostgreSQL is installed, a private server of its own.
+use std::fs
+use std::path::Path
+use std::process::Command
+use std::process::Stdio
+use std::sync::Arc
+use std::time::Duration
+
+use rs_bytes::BytesMut
+use rs_futures::StreamExt
+use rs_tokio::io::AsyncReadExt
+use rs_tokio::io::AsyncWriteExt
+use rs_tokio::net::TcpListener
+use rs_tokio::net::TcpStream
+use rs_tokio::spawn
+use rs_tokio::time
+
+use pkg::Client
+use pkg::Config
+use pkg::Error
+use pkg::NoTls
+use pkg::SimpleQueryMessage
+use pkg::error::DbError
+use pkg::error::ErrorPosition
+use pkg::error::SqlState
+use pkg::login::md5_answer
+use pkg::scram::Scram
+use pkg::scram::from_base64
+use pkg::scram::to_base64
+use pkg::types::ToSql
+use pkg::types::Type
+use pkg::wire::take_frame
+
+const NONCE: &str = "9IZ2O01zb9IgiIZ1WJ/zgpJB"
+
+const CHALLENGE: &str = "r=9IZ2O01zb9IgiIZ1WJ/zgpJBjx/oIRLs02gGSHcw1KEty3eY,s=fs3IXBy7U7+IvVjZ,i=4096"
+
+#[test]
+fn a_scram_login_gives_the_known_messages() {
+    let mut scram = Scram::new(b"foobar", NONCE)
+    assert_eq(scram.first(), "n,,n=,r=9IZ2O01zb9IgiIZ1WJ/zgpJB")
+    assert_eq(
+        scram.answer(CHALLENGE.as_bytes()).unwrap(),
+        "c=biws,r=9IZ2O01zb9IgiIZ1WJ/zgpJBjx/oIRLs02gGSHcw1KEty3eY,p=AmNKosjJzS31NTlQYNs5BTeQjdHdk7lOflDo5re2an8=",
+    )
+    assert(scram.finish(b"v=U+ppxD5XUKtradnv8e2MkeupiA8FU87Sg8CXzXHDAzw=").is_ok())
+    assert(scram.finish(b"v=V+ppxD5XUKtradnv8e2MkeupiA8FU87Sg8CXzXHDAzw=").is_err())
+    assert(scram.finish(b"v=").is_err())
+    assert(scram.finish(b"e=invalid-proof").is_err())
+}
+
+#[test]
+fn a_false_scram_server_is_refused() {
+    for challenge in [
+        // Not this client's nonce, and nothing added to it.
+        "r=other,s=fs3IXBy7U7+IvVjZ,i=4096",
+        "r=9IZ2O01zb9IgiIZ1WJ/zgpJB,s=fs3IXBy7U7+IvVjZ,i=4096",
+        // More work than a server may ask for, none, and no number.
+        "r=9IZ2O01zb9IgiIZ1WJ/zgpJBx,s=fs3IXBy7U7+IvVjZ,i=1000000",
+        "r=9IZ2O01zb9IgiIZ1WJ/zgpJBx,s=fs3IXBy7U7+IvVjZ,i=0",
+        "r=9IZ2O01zb9IgiIZ1WJ/zgpJBx,s=fs3IXBy7U7+IvVjZ,i=-1",
+        "r=9IZ2O01zb9IgiIZ1WJ/zgpJBx,s=f,i=4096",
+        "r=9IZ2O01zb9IgiIZ1WJ/zgpJBx",
+        "",
+    ] {
+        let mut scram = Scram::new(b"foobar", NONCE)
+        assert(scram.answer(challenge.as_bytes()).is_err(), challenge)
+        // Without a good challenge, no proof is one.
+        assert(scram.finish(b"v=U+ppxD5XUKtradnv8e2MkeupiA8FU87Sg8CXzXHDAzw=").is_err())
+    }
+}
+
+#[test]
+fn base64_goes_both_ways() {
+    for (bytes, text) in [
+        ("", ""),
+        ("f", "Zg=="),
+        ("fo", "Zm8="),
+        ("foo", "Zm9v"),
+        ("foob", "Zm9vYg=="),
+    ] {
+        assert_eq(to_base64(bytes.as_bytes()), text)
+        assert_eq(from_base64(text).unwrap(), bytes.as_bytes().to_vec())
+    }
+    for wrong in ["Z", "Zg=", "Zh==", "Z===", "====", "Zg==Zg==", "Zm9*"] {
+        assert(from_base64(wrong).is_err(), wrong)
+    }
+}
+
+#[test]
+fn an_md5_answer_is_the_known_one() {
+    assert_eq(
+        md5_answer(b"md5_user", b"password", &[0x2a, 0x3d, 0x8f, 0xe0]),
+        "md562af4dd09bbb41884907a838a3233294",
+    )
+}
+
+#[test]
+fn messages_are_taken_whole_and_checked() {
+    let mut buffer = BytesMut::new()
+    buffer.extend_from_slice(b"Z\x00\x00\x00\x05")
+    assert(take_frame(&mut buffer, 100).unwrap().is_none())
+    buffer.extend_from_slice(b"IZ")
+    let frame = take_frame(&mut buffer, 100).unwrap().unwrap()
+    assert_eq((frame.kind, frame.body.to_vec()), (b'Z', b"I".to_vec()))
+    assert_eq(buffer.len(), 1)
+    for wrong in [[0u8, 0, 0, 3], [255, 255, 255, 255], [0, 0, 0, 105]] {
+        let mut buffer = BytesMut::new()
+        buffer.extend_from_slice(b"D")
+        buffer.extend_from_slice(&wrong)
+        assert(take_frame(&mut buffer, 100).is_err())
+    }
+}
+
+#[test]
+fn a_servers_error_keeps_its_fields() {
+    let e = DbError::parse(b"SERROR\0VERROR\0C42P01\0Mno table\0Dmore\0Htry\0P15\0\0").unwrap()
+    assert_eq(e.code(), &SqlState::UNDEFINED_TABLE)
+    assert_eq((e.message(), e.detail(), e.hint()), ("no table", Some("more"), Some("try")))
+    assert_eq(e.position(), Some(&ErrorPosition::Original(15)))
+    assert_eq(e.to_string(), "ERROR: no table\nDETAIL: more\nHINT: try")
+    let inner = DbError::parse(b"SERROR\0C42P01\0Mm\0p7\0qSELECT 1\0\0").unwrap()
+    assert_eq(
+        inner.position(),
+        Some(&ErrorPosition::Internal { position: 7, query: "SELECT 1".to_string() }),
+    )
+    for wrong in ["", "\0", "SERROR\0\0", "SERROR\0C42P01\0Mm\0Px\0\0", "SERROR\0C42P01\0Mm"] {
+        assert(DbError::parse(wrong.as_bytes()).is_err(), wrong)
+    }
+}
+
+/// A server that sends `messages` to whoever connects, and keeps the connection
+/// open for as long as the client does.
+fn server(messages: &'static [&'static [u8]]) -> Config {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let _ = spawn(
+        move fn() {
+            let (mut stream, _) = listener.accept().unwrap()
+            let mut buffer = [0u8; 1024]
+            for message in messages.iter() {
+                let _ = stream.read(&mut buffer)
+                let _ = stream.write_all(*message)
+            }
+            while stream.read(&mut buffer).unwrap_or(0) > 0 {}
+        },
+    )
+    let mut config = Config::new()
+    config.host("127.0.0.1").port(port).user("u").password("p")
+    config
+}
+
+fn refused(messages: &'static [&'static [u8]]) -> String {
+    match time::timeout(Duration::from_secs(20), fn() { server(messages).connect(NoTls) }) {
+        Ok(Ok(_)) => "connected".to_string()
+        Ok(Err(e)) => e.to_string()
+        Err(_) => "no answer".to_string()
+    }
+}
+
+const OK_LOGIN: &[u8] = b"R\x00\x00\x00\x08\x00\x00\x00\x00Z\x00\x00\x00\x05I"
+
+const SCRAM_OFFER: &[u8] = b"R\x00\x00\x00\x17\x00\x00\x00\x0aSCRAM-SHA-256\0\0"
+
+#[test]
+fn a_bad_server_is_an_error_at_the_login() {
+    assert_eq(refused(&[OK_LOGIN]), "connected")
+    assert_eq(refused(&[b"R\x7f\xff\xff\xff"]), "error communicating with the server")
+    assert_eq(refused(&[b"R\x00\x00\x00\x06\x00\x00"]), "error communicating with the server")
+    assert_eq(refused(&[b"R\x00\x00\x00\x08\x00\x00\x00\x09"]), "authentication error")
+    assert_eq(refused(&[b"R\x00\x00\x00\x08\x00\x00\x00\x63"]), "unexpected message from server")
+    assert_eq(refused(&[b"Z\x00\x00\x00\x05I"]), "unexpected message from server")
+    assert_eq(
+        refused(&[b"E\x00\x00\x00\x13SFATAL\0C28000\0\0"]),
+        "error parsing response from server",
+    )
+    assert_eq(refused(&[b"E\x00\x00\x00\x17SFATAL\0C28000\0Mno\0\0"]), "db error")
+    // A SCRAM server that says "fine" without a proof that it knows the password.
+    assert_eq(refused(&[SCRAM_OFFER, OK_LOGIN]), "unexpected message from server")
+}
+
+#[test]
+fn a_bad_answer_ends_the_connection_and_every_request() {
+    let config = server(&[OK_LOGIN, b"D\x00\x00\x00\x02"])
+    let (client, connection) = config.connect(NoTls).unwrap()
+    let task = spawn(move fn() { connection.wait_task() })
+    let e = client.simple_query("SELECT 1").unwrap_err()
+    assert(e.is_closed(), &e.to_string())
+    assert(task.wait_task().unwrap().is_err())
+    assert(client.is_closed())
+    assert(client.batch_execute("SELECT 1").unwrap_err().is_closed())
+}
+
+/// A task that is stopped while it waits for `BEGIN` leaves no transaction open.
+#[test]
+fn a_transaction_that_is_stopped_is_rolled_back() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let heard = spawn(
+        move fn() {
+            let (mut stream, _) = listener.accept().unwrap()
+            let mut buffer = [0u8; 1024]
+            let _ = stream.read(&mut buffer)
+            stream.write_all(OK_LOGIN).unwrap()
+            // It never answers what comes now.
+            let mut all = Vec::new()
+            while !String::from_utf8_lossy(&all).contains("ROLLBACK") {
+                let len = stream.read(&mut buffer).unwrap()
+                if len == 0 {
+                    break
+                }
+                all.extend_from_slice(&buffer[..len])
+            }
+            String::from_utf8_lossy(&all)
+        },
+    )
+    let mut config = Config::new()
+    config.host("127.0.0.1").port(port).user("u")
+    let (mut client, connection) = config.connect(NoTls).unwrap()
+    let _ = spawn(move fn() { connection.wait_task() })
+    assert(
+        time::timeout(Duration::from_millis(100), fn() { client.transaction().is_ok() }).is_err(),
+    )
+    let heard = time::timeout(Duration::from_secs(20), fn() { heard.wait_task() }).unwrap().unwrap()
+    assert(heard.contains("BEGIN") && heard.contains("ROLLBACK"), &heard)
+}
+
+#[test]
+fn a_connection_that_nobody_waits_for_fails_its_client() {
+    let (client, connection) = server(&[OK_LOGIN]).connect(NoTls).unwrap()
+    assert(!client.is_closed())
+    drop(connection)
+    assert(client.is_closed())
+    assert(client.prepare("SELECT 1").unwrap_err().is_closed())
+}
+
+#[test]
+fn settings_are_checked() {
+    assert_eq(Config::new().connect(NoTls).unwrap_err().to_string(), "invalid configuration")
+    let mut config = Config::new()
+    config.host("a").host("b").host("c").port(1).port(2)
+    assert_eq(config.connect(NoTls).unwrap_err().to_string(), "invalid configuration")
+    config.password("secret")
+    assert(!format("{config:?}").contains("secret"))
+    let mut config = Config::new()
+    config.host("/tmp").user("u")
+    assert_eq(config.connect(NoTls).unwrap_err().to_string(), "error connecting to server")
+    let mut config = Config::new()
+    config.host("127.0.0.1").user("a\0b")
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    config.port(listener.local_addr().unwrap().port())
+    assert_eq(config.connect(NoTls).unwrap_err().to_string(), "error encoding message to server")
+}
+
+/// The folder of PostgreSQL's server programs: `SHIBA_POSTGRES_BIN`, or where the
+/// systems put it.
+fn postgres_bin() -> Option<String> {
+    if let Ok(dir) = std::env::var("SHIBA_POSTGRES_BIN") {
+        return Some(dir)
+    }
+    let mut dirs = vec!["/usr/bin".to_string(), "/usr/local/bin".to_string()]
+    for version in 12..30 {
+        dirs.push(format("/usr/lib/postgresql/{version}/bin"))
+        dirs.push(format("/opt/homebrew/opt/postgresql@{version}/bin"))
+    }
+    dirs.into_iter().find(
+        fn(dir) {
+            Path::new(&format("{dir}/initdb")).exists() &&
+                Path::new(&format("{dir}/postgres")).exists()
+        },
+    )
+}
+
+/// A server of this test, which stops and is deleted with it.
+struct Postgres {
+    child: std::process::Child
+    dir: String
+    port: u16
+}
+
+impl Drop for Postgres {
+    fn drop(&mut self) {
+        let _ = self.child.kill()
+        let _ = self.child.wait()
+        let _ = fs::remove_dir_all(&self.dir)
+    }
+}
+
+impl Postgres {
+    /// `None` where there is none to run: not installed, or the user is root.
+    fn start(login: &str) -> Option<Postgres> {
+        if cfg(windows) || std::process::uid() == 0 {
+            return None
+        }
+        let bin = postgres_bin()?
+        let dir = format(
+            "{}/shiba-pg-{}-{login}",
+            std::env::temp_dir().display(),
+            std::process::id(),
+        )
+        let _ = fs::remove_dir_all(&dir)
+        fs::create_dir_all(&dir).unwrap()
+        fs::write(&format("{dir}/password"), "s3 crét").unwrap()
+        let made = Command::new(&format("{bin}/initdb")).args(
+            &[
+                "-D",
+                &format("{dir}/data"),
+                "-U",
+                "tester",
+                "-A",
+                login,
+                "--pwfile",
+                &format("{dir}/password"),
+                "-E",
+                "UTF8",
+                "--locale=C",
+                "--no-sync",
+            ],
+        ).output().unwrap()
+        assert(made.status.success(), &String::from_utf8_lossy(&made.stderr))
+        let port = {
+            let free = TcpListener::bind("127.0.0.1:0").unwrap()
+            free.local_addr().unwrap().port()
+        }
+        let child = Command::new(&format("{bin}/postgres")).args(
+            &[
+                "-D",
+                &format("{dir}/data"),
+                "-p",
+                &port.to_string(),
+                "-c",
+                "listen_addresses=127.0.0.1",
+                "-c",
+                "unix_socket_directories=",
+                "-c",
+                "fsync=off",
+            ],
+        ).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
+        let server = Postgres { child, dir, port }
+        for _ in 0..300 {
+            if server.config().connect(NoTls).is_ok() {
+                return Some(server)
+            }
+            time::sleep(Duration::from_millis(100))
+        }
+        panic("PostgreSQL did not start")
+    }
+    fn config(&self) -> Config {
+        let mut config = Config::new()
+        config.host("127.0.0.1").port(self.port).user("tester").password("s3 crét").dbname(
+            "postgres",
+        )
+        config
+    }
+    fn client(&self) -> Client {
+        let (client, connection) = self.config().connect(NoTls).unwrap()
+        let _ = spawn(move fn() { connection.wait_task() })
+        client
+    }
+}
+
+#[test]
+fn a_real_server_answers() {
+    let Some(server) = Postgres::start("scram-sha-256") else {
+        eprintln("skipped: there is no PostgreSQL server to start (set SHIBA_POSTGRES_BIN)")
+        return
+    }
+    logins(&server)
+    let client = server.client()
+    simple_queries(&client)
+    parameters(&client)
+    server_errors(&client)
+    types_of_the_database(&client)
+    copies(&client)
+    let mut client = client
+    transactions(&mut client)
+    let client = Arc::new(client)
+    cancelled(&client)
+    many_tasks(&client)
+    long_answers(&client)
+    let client = Arc::try_unwrap(client).unwrap()
+    the_end(&server, client)
+}
+
+#[test]
+fn a_real_server_takes_an_md5_password() {
+    let Some(server) = Postgres::start("md5") else {
+        eprintln("skipped: there is no PostgreSQL server to start (set SHIBA_POSTGRES_BIN)")
+        return
+    }
+    let row = server.client().query_one("SELECT current_user::text", &[]).unwrap()
+    assert_eq(row.get::<_, &str>(0usize), "tester")
+}
+
+fn logins(server: &Postgres) {
+    let mut config = server.config()
+    config.password("wrong")
+    let e = config.connect(NoTls).unwrap_err()
+    assert_eq(e.code(), Some(&SqlState::INVALID_PASSWORD))
+    let mut config = server.config()
+    config.dbname("missing")
+    assert_eq(config.connect(NoTls).unwrap_err().code(), Some(&SqlState::INVALID_CATALOG_NAME))
+    let mut config = server.config()
+    config.options("-c search_path=pg_catalog -c statement_timeout=0").application_name("shiba")
+    let (client, connection) = config.connect(NoTls).unwrap()
+    assert_eq(connection.parameter("client_encoding").as_deref(), Some("UTF8"))
+    let _ = spawn(move fn() { connection.wait_task() })
+    let row = client.query_one(
+        "SELECT current_setting('search_path'), current_setting('application_name')",
+        &[],
+    ).unwrap()
+    assert_eq((row.get::<_, &str>(0usize), row.get::<_, &str>(1usize)), ("pg_catalog", "shiba"))
+}
+
+fn simple_queries(client: &Client) {
+    let mut told = Vec::new()
+    for message in client.simple_query(
+        "SELECT 1 AS a, NULL AS b; CREATE TEMP TABLE t(x int); INSERT INTO t VALUES (1), (2);",
+    ).unwrap() {
+        told.push(
+            match message {
+                SimpleQueryMessage::RowDescription(columns) => {
+                    columns.iter().map(
+                        fn(c) { c.name().to_string() },
+                    ).collect::<Vec<String>>().join(",")
+                }
+                SimpleQueryMessage::Row(row) => format(
+                    "{:?} {:?} {}",
+                    row.get("a"),
+                    row.try_get(1usize).unwrap(),
+                    row.len(),
+                )
+                SimpleQueryMessage::CommandComplete(count) => count.to_string()
+            },
+        )
+    }
+    assert_eq(told.join("|"), "a,b|Some(\"1\") None 2|1|0|2")
+    assert(client.simple_query("").unwrap().len() == 1)
+    assert(client.batch_execute("SELECT 1\0; DROP TABLE t").is_err())
+    assert_eq(client.simple_query("SELECT count(*) FROM t").unwrap().len(), 3)
+}
+
+fn parameters(client: &Client) {
+    let row = client.query_one(
+        "SELECT $1::int2, $2::int4, $3::int8, $4::float4, $5::float8, $6::bool, $7::text, $8::bytea, $9::text, $10::oid",
+        &[
+            &-3i16,
+            &70000i32,
+            &(1i64 << 40),
+            &1.5f32,
+            &-0.25f64,
+            &true,
+            &"héé; DROP TABLE t --",
+            &vec![0u8, 255],
+            &None::<String>,
+            &7u32,
+        ],
+    ).unwrap()
+    assert_eq(
+        (row.get::<_, i16>(0usize), row.get::<_, i32>(1usize), row.get::<_, i64>(2usize)),
+        (-3i16, 70000i32, 1i64 << 40),
+    )
+    assert_eq(
+        (row.get::<_, f32>(3usize), row.get::<_, f64>(4usize), row.get::<_, bool>(5usize)),
+        (1.5f32, -0.25f64, true),
+    )
+    assert_eq(row.get::<_, &str>(6usize), "héé; DROP TABLE t --")
+    assert_eq(row.get::<_, Vec<u8>>(7usize), vec![0u8, 255])
+    assert_eq(row.get::<_, Option<&str>>(8usize), None)
+    assert_eq(row.get::<_, u32>("oid"), 7u32)
+    // The wrong type, a null that has nowhere to go, no such column.
+    assert_eq(
+        row.try_get::<_, &str>(1usize).unwrap_err().to_string(),
+        "error deserializing column 1",
+    )
+    assert_eq(
+        row.try_get::<_, &str>(8usize).unwrap_err().to_string(),
+        "error deserializing column 8",
+    )
+    assert_eq(row.try_get::<_, i32>("none").unwrap_err().to_string(), "invalid column `none`")
+    let e = client.query("SELECT $1::int4", &[&1i64]).unwrap_err()
+    assert_eq(e.to_string(), "error serializing parameter 0")
+    let e = client.query("SELECT $1::text", &[&None::<i32>]).unwrap_err()
+    assert(
+        e.into_source().unwrap().to_string().contains(
+            "`core::option::Option<i32>` and the Postgres type `text`",
+        ),
+    )
+    assert_eq(client.query_one("SELECT 5::int4", &[]).unwrap().get::<_, i32>(0), 5i32)
+    assert(client.query_one("SELECT 5::int4", &[]).unwrap().try_get::<_, i32>(-1).is_err())
+    let e = client.query("SELECT $1::int4", &[]).unwrap_err()
+    assert_eq(e.to_string(), "expected 1 parameters but got 0")
+    let text = "b".to_string()
+    let given: Vec<&dyn ToSql + Sync> = vec![&text]
+    let mut rows = client.query_raw(
+        "SELECT v FROM (VALUES ('a'), ('b'), ('c')) AS t(v) WHERE v >= $1",
+        given,
+    ).unwrap()
+    let mut seen = Vec::new()
+    while let Some(row) = rows.next() {
+        seen.push(row.unwrap().get::<_, String>(0usize))
+    }
+    assert_eq((seen, rows.rows_affected()), (vec!["b".to_string(), "c".to_string()], Some(2u64)))
+    assert_eq(client.execute("INSERT INTO t VALUES ($1)", &[&9i32]).unwrap(), 1u64)
+    assert(client.query_opt("SELECT x FROM t WHERE x = 100", &[]).unwrap().is_none())
+    assert(client.query_one("SELECT x FROM t", &[]).is_err())
+    let statement = client.prepare("SELECT x FROM t WHERE x < $1 ORDER BY x").unwrap()
+    assert_eq(statement.params(), &[Type::INT4])
+    assert_eq(client.query(&statement, &[&5i32]).unwrap().len(), 2)
+    assert_eq(client.query(&statement, &[&50i32]).unwrap().len(), 3)
+    // A statement that is dropped is closed on the server too.
+    drop(statement)
+    let count = "SELECT count(*) FROM pg_prepared_statements WHERE statement LIKE '%ORDER BY x'"
+    assert_eq(client.query_one(count, &[]).unwrap().get::<_, i64>(0usize), 0i64)
+}
+
+fn server_errors(client: &Client) {
+    let e = client.simple_query("SELECT * FROM missing").unwrap_err()
+    let db = e.as_db_error().unwrap()
+    assert_eq(
+        (e.to_string(), db.message()),
+        ("db error".to_string(), "relation \"missing\" does not exist"),
+    )
+    assert_eq(
+        (db.code(), db.position()),
+        (&SqlState::UNDEFINED_TABLE, Some(&ErrorPosition::Original(15))),
+    )
+    let e = client.prepare("SELEC 1").unwrap_err()
+    assert_eq(e.code(), Some(&SqlState::SYNTAX_ERROR))
+    // An error in the middle of the rows.
+    let mut rows = client.query_raw(
+        "SELECT 1 / (3 - n) FROM generate_series(1, 5) n",
+        Vec::<&dyn ToSql + Sync>::new(),
+    ).unwrap()
+    let mut good = 0
+    let e = loop {
+        match rows.next() {
+            Some(Ok(_)) => good += 1
+            Some(Err(e)) => break e
+            None => panic("no error")
+        }
+    }
+    assert_eq((good, e.code()), (2, Some(&SqlState::DIVISION_BY_ZERO)))
+    // And the connection still serves.
+    client.batch_execute("SELECT 1").unwrap()
+}
+
+fn types_of_the_database(client: &Client) {
+    client.batch_execute("CREATE TYPE pg_temp.mood AS ENUM ('sad', 'ok')").unwrap()
+    let statement = client.prepare(
+        "SELECT 'ok'::pg_temp.mood AS m, now() AS t, 1.5::numeric AS n, 'x'::varchar(9) AS v",
+    ).unwrap()
+    let columns = statement.columns()
+    assert_eq((columns[0].name(), columns[0].type_().name()), ("m", "mood"))
+    assert_eq(columns[1].type_(), &Type::TIMESTAMPTZ)
+    assert_eq((columns[2].type_().clone(), columns[2].type_().name()), (Type::NUMERIC, "numeric"))
+    assert_eq(
+        (columns[3].type_().to_string(), columns[3].type_modifier()),
+        ("varchar".to_string(), 13),
+    )
+}
+
+fn copies(client: &Client) {
+    let mut out = client.copy_out(
+        "COPY (SELECT n, 'v' || n FROM generate_series(1, 3) n) TO STDOUT",
+    ).unwrap()
+    let mut all = Vec::new()
+    while let Some(part) = out.next() {
+        all.extend_from_slice(&part.unwrap())
+    }
+    assert_eq(String::from_utf8_lossy(&all), "1\tv1\n2\tv2\n3\tv3\n")
+    assert(client.copy_out("SELECT 1").is_err())
+    client.batch_execute("SELECT 1").unwrap()
+}
+
+fn transactions(client: &mut Client) {
+    let count = fn(client: &Client) -> i64 {
+        client.query_one("SELECT count(*) FROM t", &[]).unwrap().get(0usize)
+    }
+    let before = count(client)
+    {
+        let transaction = client.transaction().unwrap()
+        let _ = transaction.execute("INSERT INTO t VALUES (5)", &[]).unwrap()
+    }
+    assert_eq(count(client), before)
+    let transaction = client.transaction().unwrap()
+    let _ = transaction.execute("INSERT INTO t VALUES (5)", &[]).unwrap()
+    transaction.commit().unwrap()
+    assert_eq(count(client), before + 1)
+}
+
+fn cancelled(client: &Arc<Client>) {
+    let token = client.cancel_token()
+    let other = client.clone()
+    let task = spawn(move fn() { other.batch_execute("SELECT pg_sleep(60)") })
+    let mut result = None
+    // The query may not have begun when the first request comes.
+    let canceller = spawn(
+        move fn() {
+            for _ in 0..50 {
+                time::sleep(Duration::from_millis(100))
+                let _ = token.cancel_query(NoTls)
+            }
+        },
+    )
+    if let Ok(done) = time::timeout(Duration::from_secs(30), fn() { task.wait_task() }) {
+        result = Some(done.unwrap())
+    }
+    canceller.abort()
+    let _ = canceller.wait_task()
+    let e: Error = result.expect("the query was not cancelled").unwrap_err()
+    assert_eq(e.code(), Some(&SqlState::QUERY_CANCELED))
+    // The server may still get to a request that was sent: not in the next test's query.
+    let _ = client.batch_execute("SELECT pg_sleep(0.5)")
+}
+
+/// Requests of many tasks each get their own answer, also when some give up.
+fn many_tasks(client: &Arc<Client>) {
+    let mut tasks = Vec::new()
+    for n in 0..20i32 {
+        let client = client.clone()
+        tasks.push(
+            spawn(
+                move fn() {
+                    for i in 0..20i32 {
+                        // The canceller of the test before may still be at work.
+                        match client.query_one("SELECT $1::int4 * 1000 + $2::int4", &[&n, &i]) {
+                            Ok(row) => assert_eq(row.get::<_, i32>(0usize), n * 1000 + i)
+                            Err(e) => assert_eq(e.code(), Some(&SqlState::QUERY_CANCELED))
+                        }
+                    }
+                },
+            ),
+        )
+    }
+    for n in 0..5 {
+        let client = client.clone()
+        let task = spawn(
+            move fn() {
+                let _ = client.simple_query(
+                    "SELECT repeat('x', 1000) FROM generate_series(1, 2000)",
+                )
+            },
+        )
+        time::sleep(Duration::from_millis(n))
+        task.abort()
+    }
+    for task in tasks {
+        task.wait_task().unwrap()
+    }
+}
+
+fn long_answers(client: &Client) {
+    // Longer than the canceller works.
+    time::sleep(Duration::from_secs(5))
+    let mut rows = client.simple_query_raw(
+        "SELECT n, repeat('y', 100) FROM generate_series(1, 50000) n",
+    ).unwrap()
+    let mut count = 0
+    while let Some(message) = rows.next() {
+        if let SimpleQueryMessage::Row(row) = message.unwrap() {
+            count += 1
+            assert_eq(row.get(0usize), Some(count.to_string().as_str()))
+        }
+    }
+    assert_eq(count, 50000)
+    let row = client.query_one("SELECT repeat('z', 20000000)", &[]).unwrap()
+    assert_eq(row.get::<_, &str>(0usize).len(), 20000000)
+    // Half an answer read, then dropped.
+    let mut rows = client.simple_query_raw("SELECT generate_series(1, 100000)").unwrap()
+    let _ = rows.next()
+    drop(rows)
+    client.batch_execute("SELECT 1").unwrap()
+}
+
+/// Dropping the client ends the connection without an error; the server's end of it
+/// is an error.
+fn the_end(server: &Postgres, client: Client) {
+    let (other, connection) = server.config().connect(NoTls).unwrap()
+    let task = spawn(move fn() { connection.wait_task() })
+    let mut rows = other.simple_query_raw("SELECT generate_series(1, 5)").unwrap()
+    drop(other)
+    let mut count = 0
+    while let Some(message) = rows.next() {
+        let _ = message.unwrap()
+        count += 1
+    }
+    assert_eq(count, 7)
+    assert(task.wait_task().unwrap().is_ok())
+    let (other, connection) = server.config().connect(NoTls).unwrap()
+    let task = spawn(move fn() { connection.wait_task() })
+    let pid: i32 = other.query_one("SELECT pg_backend_pid()", &[]).unwrap().get(0usize)
+    // The statement above is closed by now, so no request is left to take the error.
+    other.batch_execute("SELECT 1").unwrap()
+    let _ = client.execute("SELECT pg_terminate_backend($1)", &[&pid]).unwrap()
+    let e = time::timeout(
+        Duration::from_secs(20),
+        fn() { task.wait_task() },
+    ).unwrap().unwrap().unwrap_err()
+    assert_eq(e.code(), Some(&SqlState::ADMIN_SHUTDOWN))
+    assert(other.is_closed())
+}

@@ -14,8 +14,8 @@ use crate::edits::Edits;
 use crate::names::Crate;
 use crate::scopes::Here;
 use crate::{
-    anyhow, comments, deps, errors, foreign, forms, futures, json, locals, rusqlite, selects,
-    tauri, tracing, tree,
+    anyhow, comments, deps, elses, errors, foreign, forms, futures, json, locals, rusqlite,
+    selects, tauri, threads, tracing, tree,
 };
 
 /// How often each rule was used.
@@ -61,9 +61,10 @@ pub fn rewrite_in(
 ) -> Option<Result<Rewritten, &'static str>> {
     let mut out = Rewritten::default();
     let mut text = text.to_string();
-    let passes: [&Pass<'_>; 18] = [
+    let passes: [&Pass<'_>; 20] = [
         // What it makes is for the others to see.
         &locals::rewrite,
+        &threads::rewrite,
         // A second time for one inside another.
         &|text, file, edits, out| selects::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| selects::rewrite(text, file, crates, edits, out),
@@ -73,13 +74,15 @@ pub fn rewrite_in(
         &|text, file, edits, out| tracing::rewrite(text, file, crates, module, edits, out),
         &|text, file, edits, out| anyhow::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| errors::rewrite(text, file, crates, edits, out),
-        &foreign::rewrite,
+        &|text, file, edits, out| foreign::rewrite(text, file, crates, edits, out),
         &forms::items,
         &|text, file, edits, out| forms::patterns(text, file, crates, edits, out),
         &|text, file, edits, out| names(text, file, crates, edits, out),
         // Before the paths change.
         &|text, file, edits, out| json::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| deps::rewrite(text, file, crates, edits, out),
+        // Where no rule looks for a `let` any more.
+        &|text, file, edits, out| elses::rewrite(text, file, crates, edits, out),
         &block_comments,
         &breaks,
         &values,
@@ -268,6 +271,7 @@ fn last_name(path: &syn::Path) -> String {
 fn names(text: &str, file: &syn::File, crates: &Crate, edits: &mut Edits, out: &mut Rewritten) {
     Names {
         text,
+        given: BTreeMap::new(),
         crates,
         holders: comments::holders(file),
         edits,
@@ -278,6 +282,8 @@ fn names(text: &str, file: &syn::File, crates: &Crate, edits: &mut Edits, out: &
 
 struct Names<'a> {
     text: &'a str,
+    /// Locals by the function that gives them.
+    given: BTreeMap<String, String>,
     crates: &'a Crate,
     holders: Vec<Range<usize>>,
     edits: &'a mut Edits,
@@ -357,6 +363,18 @@ fn is_idle_condition(attribute: &syn::Attribute) -> bool {
             .all(|path| is_idle(path) || is_lint(path) || is_hint(path))
 }
 
+/// Whether it is `#[tokio::test(start_paused = true)]`.
+fn starts_paused(attribute: &syn::Attribute) -> bool {
+    let metas = attribute
+        .parse_args_with(Punctuated::<syn::Meta, Token![,]>::parse_terminated)
+        .unwrap_or_default();
+    metas.iter().any(|meta| {
+        matches!(meta, syn::Meta::NameValue(pair) if pair.path.is_ident("start_paused")
+            && !matches!(&pair.value, Expr::Lit(value)
+                if matches!(&value.lit, syn::Lit::Bool(on) if !on.value)))
+    })
+}
+
 fn is_idle_attribute(attribute: &syn::Attribute) -> bool {
     let path = attribute.path();
     is_idle(path) || (path.is_ident("cfg_attr") && is_idle_condition(attribute))
@@ -415,6 +433,10 @@ impl<'ast> Visit<'ast> for Names<'_> {
         } else if !is_idle_attribute(attribute) {
             let last = last_name(path);
             if path.segments.len() == 2 && last == "test" {
+                if starts_paused(attribute) {
+                    let text = "`start_paused` was dropped: the test waits for real time";
+                    self.out.findings.push((line, text.to_string()));
+                }
                 self.edits.replace(place, "#[test]");
                 self.count("R13 async");
             } else if path.segments.len() == 2 && last == "main" {
@@ -442,6 +464,7 @@ impl<'ast> Visit<'ast> for Names<'_> {
     }
 
     fn visit_signature(&mut self, signature: &'ast syn::Signature) {
+        self.given.clear();
         if let Some(word) = &signature.asyncness {
             self.keyword(range(word));
         }
@@ -511,6 +534,14 @@ impl<'ast> Visit<'ast> for Names<'_> {
         ) {
             self.guard(&call.receiver);
         }
+        if call.method == "try_lock" && call.args.is_empty() && self.is_std_mutex(&call.receiver) {
+            self.edits.after(range(&call.method).end, "_result");
+            self.count("R16 locks as a `Result`");
+        }
+        if self.waits_on_std(call) {
+            self.edits.after(range(&call.method).end, "_result");
+            self.count("R16 locks as a `Result`");
+        }
         if call.method == "fetch_update" && call.args.len() == 3 {
             let last = range(&call.args[2]).start;
             if call.args.iter().take(2).all(is_ordering) {
@@ -557,6 +588,16 @@ impl<'ast> Visit<'ast> for Names<'_> {
         if let Some(init) = local.init.as_ref().filter(|_| is_ok_of(&local.pat)) {
             self.guard(&init.expr);
         }
+        if let (Some(name), Some(init)) = (single(&local.pat), &local.init) {
+            if let Some(from) = maker(&init.expr) {
+                self.given.insert(name.to_string(), from);
+            }
+        }
+    }
+
+    fn visit_pat_ident(&mut self, name: &'ast syn::PatIdent) {
+        self.given.remove(&name.ident.to_string());
+        visit::visit_pat_ident(self, name);
     }
 
     fn visit_expr_match(&mut self, choice: &'ast syn::ExprMatch) {
@@ -601,6 +642,56 @@ impl Names<'_> {
         self.count("R16 locks as a `Result`");
     }
 
+    /// Whether `call` waits on a `Condvar` of `std`. A receiver of unknown type counts if
+    /// the project has no such method: the arguments tell it from other waits.
+    fn waits_on_std(&self, call: &syn::ExprMethodCall) -> bool {
+        let name = call.method.to_string();
+        let given = match name.as_str() {
+            "wait" => 1,
+            "wait_while" | "wait_timeout" => 2,
+            "wait_timeout_while" => 3,
+            _ => return false,
+        };
+        let mut on = &call.receiver;
+        while let Expr::Field(field) = &**on {
+            if matches!(field.member, syn::Member::Named(_)) {
+                break;
+            }
+            on = &field.base;
+        }
+        call.args.len() == given
+            && match owner(on).filter(|name| self.crates.typed.contains_key(name)) {
+                Some(owner) => {
+                    self.crates.all_have(&owner, "Condvar")
+                        && (self.is_from_std("Condvar") || self.crates.all_have(&owner, "std"))
+                }
+                None => self.is_from_std("Condvar") && !self.crates.methods.contains(&name),
+            }
+    }
+
+    /// Whether every `use` of a `name` is of the one in `std::sync`.
+    fn is_from_std(&self, name: &str) -> bool {
+        (self.crates.imported.get(name))
+            .is_some_and(|all| all.iter().all(|path| *path == ["std", "sync", name]))
+    }
+
+    /// Whether `lock`, or what it is an element of, is a `std` `Mutex`: a file and
+    /// tokio's have a `try_lock` too.
+    fn is_std_mutex(&self, lock: &Expr) -> bool {
+        let lock = match lock {
+            Expr::Index(at) => &*at.expr,
+            lock => lock,
+        };
+        let Some(name) = owner(lock) else {
+            return false;
+        };
+        let has = |word: &str| match self.given.get(&name) {
+            Some(from) if matches!(lock, Expr::Path(_)) => self.crates.all_return(from, word),
+            _ => self.crates.all_have(&name, word),
+        };
+        has("Mutex") && !has("tokio") && (self.is_from_std("Mutex") || has("std"))
+    }
+
     /// Delete `async` and the space after it.
     fn keyword(&mut self, word: Range<usize>) {
         let rest = &self.text[word.end..];
@@ -622,6 +713,32 @@ pub fn owner(value: &Expr) -> Option<String> {
         Expr::MethodCall(call) => Some(call.method.to_string()),
         Expr::Paren(inner) => owner(&inner.expr),
         Expr::Reference(inner) => owner(&inner.expr),
+        _ => None,
+    }
+}
+
+/// The name that `a`, `Ok(a)` or `Some(a)` binds.
+fn single(pattern: &syn::Pat) -> Option<&syn::Ident> {
+    match pattern {
+        syn::Pat::Ident(name) => Some(&name.ident),
+        syn::Pat::TupleStruct(pattern) if pattern.elems.len() == 1 => single(&pattern.elems[0]),
+        _ => None,
+    }
+}
+
+/// The function whose value `value` is, maybe out of a `Result` or an `Option`.
+fn maker(value: &Expr) -> Option<String> {
+    match value {
+        Expr::Try(value) => maker(&value.expr),
+        Expr::MethodCall(call)
+            if matches!(
+                call.method.to_string().as_str(),
+                "unwrap" | "expect" | "clone"
+            ) =>
+        {
+            maker(&call.receiver)
+        }
+        Expr::MethodCall(_) | Expr::Call(_) => owner(value),
         _ => None,
     }
 }
@@ -1259,6 +1376,75 @@ mod tests {
     fn check(cases: &[(&str, &str)]) {
         for (rust, wanted) in cases {
             assert_eq!(&body(rust), wanted, "from {rust}");
+        }
+    }
+
+    #[test]
+    fn try_lock_gives_a_result() {
+        let new = |mutex: &str, lock: &str| {
+            let text = format!(
+                "use {mutex};\nstruct A {{\n    m: Mutex<u8>,\n    all: Vec<Mutex<u8>>,\n    \
+                 t: tokio::sync::Mutex<u8>,\n    f: File,\n}}\n\
+                 fn writer(a: &A) -> Result<Arc<Mutex<u8>>, u8> {{ x() }}\n\
+                 fn open(a: &A) -> Result<File, u8> {{ x() }}\n\
+                 fn f(a: &A) {{\n    {lock}.try_lock().is_ok();\n}}\n"
+            );
+            let file = syn::parse_file(&text).unwrap();
+            let mut crates = crate::names::Crate::default();
+            crates.add(&file, text.parse().unwrap());
+            let new = super::rewrite(&text, &crates);
+            new.is_some_and(|new| new.unwrap().text.contains("try_lock_result()"))
+        };
+        for lock in ["a.m", "a.all[0]"] {
+            assert!(new("std::sync::Mutex", lock), "{lock}");
+            assert!(!new("tokio::sync::Mutex", lock), "{lock}");
+        }
+        let local = "let Ok(w) = writer(a) else { return };\n    w";
+        assert!(new("std::sync::Mutex", local));
+        assert!(!new("tokio::sync::Mutex", local));
+        assert!(!new("std::sync::Mutex", "let w = open(a)?;\n    w"));
+        for lock in ["a.t", "a.f"] {
+            assert!(!new("std::sync::Mutex", lock), "{lock}");
+        }
+    }
+
+    #[test]
+    fn a_wait_on_a_condvar_gives_a_result() {
+        let new = |from: &str, wait: &str| {
+            let text = format!(
+                "use {from}::Condvar;\nstruct A {{\n    c: Condvar,\n    p: (Mutex<u8>, Condvar),\n    \
+                 b: Barrier,\n    s: std::sync::Condvar,\n}}\nfn f(a: &A, child: Child) {{\n    let (m, v) = &*pair;\n    {wait};\n}}\n"
+            );
+            let file = syn::parse_file(&text).unwrap();
+            let mut crates = crate::names::Crate::default();
+            crates.add(&file, text.parse().unwrap());
+            let new = super::rewrite(&text, &crates);
+            new.is_some_and(|new| new.unwrap().text.contains("_result("))
+        };
+        for wait in [
+            "g = a.c.wait(g).unwrap()",
+            "a.p.1.wait_timeout_while(g, d, |b| *b)",
+            "g = v.wait_timeout(g, d).unwrap().0",
+        ] {
+            assert!(new("std::sync", wait), "{wait}");
+            assert!(!new("parking_lot", wait), "{wait}");
+        }
+        assert!(new("parking_lot", "a.s.wait(g)"));
+        for wait in ["a.b.wait()", "child.wait_timeout(d)", "a.b.wait(g)"] {
+            assert!(!new("std::sync", wait), "{wait}");
+        }
+    }
+
+    #[test]
+    fn a_paused_test_is_said() {
+        for (given, told) in [
+            ("start_paused = true", 1),
+            ("start_paused = false", 0),
+            ("flavor = \"x\"", 0),
+        ] {
+            let text = format!("#[tokio::test({given})]\nasync fn t() {{}}\n");
+            let out = rewrite(&text).unwrap().unwrap();
+            assert_eq!(out.findings.len(), told, "{given}");
         }
     }
 

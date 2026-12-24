@@ -107,6 +107,10 @@ pub fn write(manifest: &ManifestOut) -> Result<String, String> {
     Ok(text)
 }
 
+/// The `[profile.*]` tables of a library, for its own tests: Cargo's always unwind.
+pub const LIBRARY_PROFILES: &str =
+    "\n[profile.debug]\npanic = \"unwind\"\n\n[profile.release]\npanic = \"unwind\"\n";
+
 /// The `[profile.*]` tables of a program. Cargo unwinds unless told not to and
 /// shiba aborts, so `panic` is always written.
 pub fn profiles(cargo: &Table, findings: &mut Vec<Finding>) -> String {

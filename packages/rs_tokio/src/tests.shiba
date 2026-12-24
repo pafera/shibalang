@@ -784,9 +784,28 @@ fn a_scope_ends_though_another_thread_stops_waiting_for_its_task() {
 }
 
 #[test]
+fn a_listener_hears_what_came_before_it_waits() {
+    let notify = Notify::new()
+    let first = notify.listen()
+    notify.notify_waiters()
+    first.wait_task()
+    let second = notify.listen()
+    assert(time::timeout(ms(10), fn() { second.wait_task() }).is_err())
+}
+
+/// What a `(self.run)(n).await` on a generic callback becomes.
+fn run<F, Fut, T>(f: F) -> T where F: Fn(i32) -> Fut, Fut: FnOnce() -> T {
+    f(4)()
+}
+
+#[test]
 fn a_boxed_closure_can_be_waited_for() {
     let boxed: Box<dyn FnOnce() -> i32 + Send> = Box::new(fn() { 6 })
     assert_eq(boxed.wait_task(), 6)
+    let boxed: Box<dyn FnOnce() -> i32 + Send> = Box::new(pkg::once(fn() { 7 }))
+    assert_eq(boxed.wait_task(), 7)
+    let boxed = Box::new(pkg::once(fn() { 8 }))
+    assert_eq(boxed(), 8)
 }
 
 #[test]
@@ -1065,7 +1084,19 @@ fn the_value_of_a_task_nobody_waits_for_may_wait_when_dropped() {
     let mut from = from
     to.send(1).unwrap()
     let last = to.clone()
-    let _ = spawn(move fn() { LastWord(last) })
+    // The handle is gone before the task ends, or this thread would drop the
+    // value, and wait for room in the channel that only it empties.
+    let alone = Arc::new(AtomicBool::new(false))
+    let left = alone.clone()
+    let _ = spawn(
+        move fn() {
+            while !left.load() {
+                time::sleep(Duration::from_millis(1))
+            }
+            LastWord(last)
+        },
+    )
+    alone.store(true)
     time::sleep(Duration::from_millis(30))
     let other = spawn(move fn() { to.send(2).unwrap() })
     time::sleep(Duration::from_millis(30))
@@ -1078,4 +1109,32 @@ fn the_value_of_a_task_nobody_waits_for_may_wait_when_dropped() {
     let want: [Option<i32>; 4] = [Some(1), Some(99), Some(2), None]
     assert_eq(got, want.to_vec())
     other.wait_task().unwrap()
+}
+
+struct Told { told: Arc<AtomicUsize> }
+
+impl Drop for Told {
+    fn drop(&mut self) {
+        self.told.fetch_add(1)
+    }
+}
+
+#[test]
+fn what_on_is_given_lives_to_the_end_of_the_statement() {
+    let told = Arc::new(AtomicUsize::new(0))
+    let made = fn() { Told { told: told.clone() } }
+    match time::timeout(
+        Duration::from_secs(5),
+        pkg::on(
+            (&made(), 2),
+            move fn(item) {
+                let (a, b) = item
+                a.told.load() + b
+            },
+        ),
+    ) {
+        Ok(n) => assert_eq((n, told.load()), (2, 0))
+        Err(_) => panic("late")
+    }
+    assert_eq(told.load(), 1)
 }

@@ -14,11 +14,7 @@ pub fn symbol(ctxt: &GlobalCtxt<'_>, package: &str, def: DefId, substs: &Substs)
     if let Some(name) = raw_name(ctxt, def) {
         return name;
     }
-    format!(
-        "_S{package}::{}::{hash}",
-        path(ctxt, def),
-        hash = hash(ctxt, substs)
-    )
+    symbol_hashed(ctxt, package, def, &hash(ctxt, substs))
 }
 
 /// [`symbol`], given the [`hash`] of the type arguments.
@@ -26,7 +22,29 @@ pub fn symbol_hashed(ctxt: &GlobalCtxt<'_>, package: &str, def: DefId, hash: &st
     if let Some(name) = raw_name(ctxt, def) {
         return name;
     }
-    format!("_S{package}::{}::{hash}", path(ctxt, def))
+    let path = path(ctxt, def);
+    match impl_key(ctxt, def) {
+        Some(key) => format!("_S{package}::{path}::{}", hash_text(&(key + hash))),
+        None => format!("_S{package}::{path}::{hash}"),
+    }
+}
+
+/// What tells apart two impls that [`path`] spells alike (`Say for W<a::X>` and
+/// `Say for W<b::X>`), if `def` is in one whose self type names a definition.
+fn impl_key(ctxt: &GlobalCtxt<'_>, def: DefId) -> Option<String> {
+    let mut key = None;
+    let mut current = Some(def);
+    while let Some(id) = current {
+        let data = ctxt.pkg().def(id);
+        if data.is_anonymous() && data.kind != shiba_hir::DefKind::Closure {
+            if let Some(ty) = ctxt.type_of(id).filter(|&ty| has_def(ctxt, ty)) {
+                key.get_or_insert_with(String::new)
+                    .push_str(&type_key(ctxt, ty));
+            }
+        }
+        current = data.parent;
+    }
+    key
 }
 
 /// The symbol of one generated item, such as drop glue or a vtable.
@@ -161,8 +179,8 @@ pub fn hash(ctxt: &GlobalCtxt<'_>, substs: &Substs) -> String {
 
 /// The text a type is told apart by in a symbol. A closure prints as
 /// `{closure}`, and a fn item and an `Adt` print their bare names, so a type
-/// that holds any adds each one's path: stable across builds, unlike the interned
-/// index. Two packages may name a type `Error`.
+/// that holds any adds each one's path, and so does a `dyn`: stable across builds,
+/// unlike the interned index. Two packages may name a type or a trait `Error`.
 pub fn type_key(ctxt: &GlobalCtxt<'_>, ty: Ty) -> String {
     let mut shown = ty.display(ctxt.tcx()).to_string();
     if has_def(ctxt, ty) {
@@ -175,10 +193,18 @@ fn def_keys(ctxt: &GlobalCtxt<'_>, ty: Ty, out: &mut String) {
     match ctxt.tcx().kind(ty) {
         shiba_types::TyKind::Closure(def, substs) | shiba_types::TyKind::FnDef(def, substs) => {
             out.push_str(&format!("#{}<{}>", path(ctxt, def), hash(ctxt, &substs)));
+            if let Some(key) = impl_key(ctxt, def) {
+                out.push_str(&format!("#{}", hash_text(&key)));
+            }
             return;
         }
         shiba_types::TyKind::Adt(def, _) => {
             out.push_str(&format!("#{}", path(ctxt, def)));
+        }
+        shiba_types::TyKind::Dyn(traits, ..) => {
+            for one in traits {
+                out.push_str(&format!("#{}", path(ctxt, one.trait_)));
+            }
         }
         _ => {}
     }
@@ -193,6 +219,7 @@ fn has_def(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
         shiba_types::TyKind::Closure(..)
             | shiba_types::TyKind::FnDef(..)
             | shiba_types::TyKind::Adt(..)
+            | shiba_types::TyKind::Dyn(..)
     ) || ty.walk(ctxt.tcx()).any(|inner| has_def(ctxt, inner))
 }
 

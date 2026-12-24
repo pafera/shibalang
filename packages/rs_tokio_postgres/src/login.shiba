@@ -1,0 +1,222 @@
+//! From an open socket to a client and its connection.
+use std::net::SocketAddr
+
+use client::Client
+use config::Config
+use connection::Connection
+use error::Error
+use rs_bytes::BytesMut
+use rs_tokio::io::AsyncReadExt
+use rs_tokio::io::AsyncWriteExt
+use rs_tokio::net::TcpStream
+use scram::Scram
+use wire::Frame
+use wire::Reader
+use wire::Writer
+
+/// Nothing a server sends before the login needs more, so a false one cannot make
+/// this program hold more.
+const MOST_BEFORE_LOGIN: usize = 1 << 20
+
+/// A server that is not logged in to yet.
+struct Door {
+    stream: TcpStream
+    buffer: BytesMut
+}
+
+impl Door {
+    fn send(&mut self, message: Writer) -> Result<(), Error> {
+        self.stream.write_all(&message.finish()).map_err(Error::io)
+    }
+    /// The next message; the server's error is an `Err`.
+    fn read(&mut self) -> Result<Frame, Error> {
+        loop {
+            let found = wire::take_frame(&mut self.buffer, MOST_BEFORE_LOGIN).map_err(Error::io)?
+            if let Some(frame) = found {
+                return if frame.kind == b'E' {
+                    Err(Error::db(&frame.body))
+                } else {
+                    Ok(frame)
+                }
+            }
+            let mut part = [0u8; 4096]
+            let len = self.stream.read(&mut part).map_err(Error::io)?
+            if len == 0 {
+                return Err(Error::closed())
+            }
+            self.buffer.extend_from_slice(&part[..len])
+        }
+    }
+    /// The next message of a login: which it is, and its bytes.
+    fn read_login(&mut self) -> Result<(i32, rs_bytes::Bytes), Error> {
+        let mut frame = self.read()?
+        if frame.kind != b'R' {
+            return Err(Error::unexpected())
+        }
+        let which = Reader::new(&frame.body).i32().map_err(Error::io)?
+        Ok((which, frame.body.split_off(4)))
+    }
+    fn password(&mut self, password: &[u8]) -> Result<(), Error> {
+        let mut out = Writer::new()
+        if password.contains(&0) {
+            return Err(Error::encode(error::bad("string contains embedded null")))
+        }
+        out.message(
+            b'p',
+            fn(m) {
+                m.raw(password)
+                m.u8(0)
+                Ok(())
+            },
+        ).map_err(Error::encode)?
+        self.send(out)
+    }
+}
+
+pub(package) fn login(
+    stream: TcpStream,
+    config: &Config,
+    address: SocketAddr,
+    limit: Option<std::time::Duration>,
+) -> Result<(Client, Connection), Error> {
+    let mut door = Door { stream, buffer: BytesMut::new() }
+    let user = match &config.user {
+        Some(user) => user.clone()
+        None => std::env::var("USER").or_else(fn(_) { std::env::var("USERNAME") }).map_err(
+            fn(_) { Error::config("user missing") },
+        )?
+    }
+    let mut out = Writer::new()
+    out.message(
+        0,
+        fn(m) {
+            m.i32(0x3_0000)
+            let settings = [
+                ("client_encoding", Some("UTF8")),
+                ("user", Some(user.as_str())),
+                ("database", config.dbname.as_deref()),
+                ("options", config.options.as_deref()),
+                ("application_name", config.application_name.as_deref()),
+            ]
+            for (name, value) in settings {
+                if let Some(value) = value {
+                    m.text(name)?
+                    m.text(value)?
+                }
+            }
+            m.u8(0)
+            Ok(())
+        },
+    ).map_err(Error::encode)?
+    door.send(out)?
+    authenticate(&mut door, config, &user)?
+    let mut process = 0
+    let mut secret = 0
+    let mut parameters = std::collections::Map::new()
+    loop {
+        let frame = door.read()?
+        let mut body = Reader::new(&frame.body)
+        match frame.kind {
+            b'K' => {
+                process = body.i32().map_err(Error::io)?
+                secret = body.i32().map_err(Error::io)?
+            }
+            b'S' => {
+                let name = body.text().map_err(Error::parse)?
+                let _ = parameters.insert(name, body.text().map_err(Error::parse)?)
+            }
+            b'N' => {}
+            b'Z' => break
+            _ => return Err(Error::unexpected())
+        }
+    }
+    let Door { stream, buffer } = door
+    Ok(
+        connection::start(
+            stream,
+            buffer,
+            parameters,
+            client::Canceller { address, limit, process, secret },
+        ),
+    )
+}
+
+fn authenticate(door: &mut Door, config: &Config, user: &str) -> Result<(), Error> {
+    let missing = fn() -> Error { Error::config("password missing") }
+    let (which, body) = door.read_login()?
+    match which {
+        0 => return Ok(())
+        3 => door.password(config.password.as_ref().ok_or_else(missing)?)?
+        5 => {
+            let password = config.password.as_ref().ok_or_else(missing)?
+            let salt = Reader::new(&body).take(4).map_err(Error::io)?
+            door.password(md5_answer(user.as_bytes(), password, salt).as_bytes())?
+        }
+        10 => sasl(door, config.password.as_ref().ok_or_else(missing)?, &body)?
+        2 | 6 | 7 | 9 => return Err(Error::authentication("unsupported authentication method"))
+        _ => return Err(Error::unexpected())
+    }
+    match door.read_login()?.0 {
+        0 => Ok(())
+        _ => Err(Error::unexpected())
+    }
+}
+
+pub(package) fn md5_answer(user: &[u8], password: &[u8], salt: &[u8]) -> String {
+    let inner = digest::to_hex(&md5::md5(&[password, user].concat()))
+    format("md5{}", digest::to_hex(&md5::md5(&[inner.as_bytes(), salt].concat())))
+}
+
+fn sasl(door: &mut Door, password: &[u8], offered: &[u8]) -> Result<(), Error> {
+    let mut offered = Reader::new(offered)
+    let mut has_scram = false
+    loop {
+        let name = offered.text().map_err(Error::parse)?
+        if name.is_empty() {
+            break
+        }
+        has_scram = has_scram || name == "SCRAM-SHA-256"
+    }
+    if !has_scram {
+        return Err(Error::authentication("unsupported SASL mechanism"))
+    }
+    let mut random = [0u8; 18]
+    if let Err(e) = rs_getrandom::fill(&mut random) {
+        return Err(Error::authentication(&e.to_string()))
+    }
+    let mut scram = Scram::new(password, &scram::to_base64(&random))
+    let mut out = Writer::new()
+    out.message(
+        b'p',
+        fn(m) {
+            m.text("SCRAM-SHA-256")?
+            m.sized(
+                false,
+                fn(m) {
+                    m.raw(scram.first().as_bytes())
+                    Ok(())
+                },
+            )
+        },
+    ).map_err(Error::encode)?
+    door.send(out)?
+    let (which, challenge) = door.read_login()?
+    if which != 11 {
+        return Err(Error::unexpected())
+    }
+    let answer = scram.answer(&challenge).map_err(fn(e) { Error::authentication(&e.to_string()) })?
+    let mut out = Writer::new()
+    out.message(
+        b'p',
+        fn(m) {
+            m.raw(answer.as_bytes())
+            Ok(())
+        },
+    ).map_err(Error::encode)?
+    door.send(out)?
+    let (which, last) = door.read_login()?
+    if which != 12 {
+        return Err(Error::unexpected())
+    }
+    scram.finish(&last).map_err(fn(e) { Error::authentication(&e.to_string()) })
+}

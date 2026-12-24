@@ -2489,3 +2489,36 @@ pub unsafe fn from_raw_parts_mut<'a, T>(pointer: *mut T, length: usize) -> &'a m
         intrinsics::slice_from_raw_parts_mut(pointer, length)
     }
 }
+
+/// Bytes as ASCII text.
+impl [u8] {
+    /// Whether every byte is ASCII.
+    pub fn is_ascii(&self) -> bool {
+        self.iter().all(fn(byte) { *byte < 128 })
+    }
+    /// Whether the two are the same but for the case of ASCII letters.
+    pub fn eq_ignore_ascii_case(&self, other: &[u8]) -> bool {
+        self.len() == other.len() &&
+            self.iter().zip(other).all(fn(pair) { pair.0.eq_ignore_ascii_case(pair.1) })
+    }
+    /// A copy with the ASCII letters in lower case.
+    pub fn to_ascii_lowercase(&self) -> Vec<u8> {
+        self.iter().map(fn(byte) { byte.to_ascii_lowercase() }).collect()
+    }
+    /// A copy with the ASCII letters in upper case.
+    pub fn to_ascii_uppercase(&self) -> Vec<u8> {
+        self.iter().map(fn(byte) { byte.to_ascii_uppercase() }).collect()
+    }
+    /// Without the ASCII whitespace at both ends.
+    pub fn trim_ascii(&self) -> &[u8] {
+        self.trim_ascii_start().trim_ascii_end()
+    }
+    pub fn trim_ascii_start(&self) -> &[u8] {
+        let from = self.iter().position(fn(byte) { !byte.is_ascii_whitespace() })
+        &self[from.unwrap_or(self.len())..]
+    }
+    pub fn trim_ascii_end(&self) -> &[u8] {
+        let last = self.iter().rposition(fn(byte) { !byte.is_ascii_whitespace() })
+        &self[..last.map_or(0, fn(at) { at + 1 })]
+    }
+}

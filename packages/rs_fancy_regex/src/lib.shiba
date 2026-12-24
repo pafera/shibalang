@@ -82,14 +82,14 @@ impl RegexBuilder {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum Kind {
     Plain(rs_regex::Regex)
     Fancy(Program)
 }
 
 /// A compiled pattern.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Regex {
     pattern: String
     kind: Kind

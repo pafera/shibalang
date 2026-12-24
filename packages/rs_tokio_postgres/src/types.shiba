@@ -1,0 +1,660 @@
+//! SQL types, and the values that go to the server and come back.
+use std::error::Error
+use std::fmt::Formatter
+use std::hash::Hash
+use std::hash::Hasher
+
+use error::bad
+
+pub type Oid = u32
+
+/// A type of the database. The ones every server has are constants here.
+#[derive(Clone)]
+pub struct Type {
+    oid: Oid
+    named: Option<Box<Named>>
+}
+
+/// A type that is not built in.
+#[derive(Clone)]
+struct Named {
+    name: String
+    schema: String
+}
+
+impl Type {
+    pub(package) const fn builtin(oid: Oid) -> Type {
+        Type { oid, named: None }
+    }
+    pub(package) fn named(oid: Oid, name: String, schema: String) -> Type {
+        Type { oid, named: Some(Box::new(Named { name, schema })) }
+    }
+    /// The built-in type with this number.
+    pub fn from_oid(oid: Oid) -> Option<Type> {
+        builtin::names(oid).map(fn(_) { Type::builtin(oid) })
+    }
+    pub fn oid(&self) -> Oid {
+        self.oid
+    }
+    pub fn name(&self) -> &str {
+        match &self.named {
+            Some(named) => &named.name
+            None => builtin::names(self.oid).map_or("unknown", fn(names) { names.0 })
+        }
+    }
+    pub fn schema(&self) -> &str {
+        match &self.named {
+            Some(named) => &named.schema
+            None => "pg_catalog"
+        }
+    }
+}
+
+impl PartialEq for Type {
+    fn eq(&self, other: &Type) -> bool {
+        self.oid == other.oid && self.name() == other.name() && self.schema() == other.schema()
+    }
+}
+
+impl Eq for Type {}
+
+impl Hash for Type {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        self.oid.hash(state)
+    }
+}
+
+impl Debug for Type {
+    fn fmt(&self, f: &mut Formatter) {
+        match &self.named {
+            Some(named) => f.write_str(
+                &format(
+                    "Other(Other {{ name: {:?}, oid: {}, schema: {:?} }})",
+                    named.name,
+                    self.oid,
+                    named.schema,
+                ),
+            )
+            None => f.write_str(builtin::names(self.oid).map_or("Unknown", fn(names) { names.1 }))
+        }
+    }
+}
+
+impl Display for Type {
+    fn fmt(&self, f: &mut Formatter) {
+        match self.schema() {
+            "public" | "pg_catalog" => {}
+            schema => f.write_str(&format("{schema}."))
+        }
+        f.write_str(self.name())
+    }
+}
+
+/// A null came for a type that cannot hold one.
+#[derive(Debug, Clone, Copy)]
+pub struct WasNull
+
+impl Display for WasNull {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str("a Postgres value was `NULL`")
+    }
+}
+
+impl Error for WasNull {}
+
+/// A value was asked for as a type that does not fit the column.
+#[derive(Debug)]
+pub struct WrongType {
+    postgres: Type
+    wanted: String
+}
+
+impl WrongType {
+    pub(package) fn new(postgres: Type, wanted: String) -> WrongType {
+        WrongType { postgres, wanted }
+    }
+}
+
+impl Display for WrongType {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(
+            &format(
+                "cannot convert between the Rust type `{}` and the Postgres type `{}`",
+                self.wanted,
+                self.postgres,
+            ),
+        )
+    }
+}
+
+impl Error for WrongType {}
+
+/// What a column can be read as.
+pub trait FromSql<'a>: Sized {
+    fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Self, Box<dyn Error + Send + Sync>>
+    fn from_sql_null(_ty: &Type) -> Result<Self, Box<dyn Error + Send + Sync>> {
+        Err(Box::new(WasNull))
+    }
+    fn accepts(ty: &Type) -> bool
+    /// Its name in Rust, for `WrongType`.
+    fn rust_name() -> String
+}
+
+fn is_text(ty: &Type) -> bool {
+    match ty.oid() {
+        // text, varchar, bpchar, name, unknown
+        25 | 1043 | 1042 | 19 | 705 => true
+        _ => ["citext", "ltree", "lquery", "ltxtquery"].contains(&ty.name())
+    }
+}
+
+/// The text of a value; the tree types have a version before it.
+fn text_of<'a>(ty: &Type, raw: &'a [u8]) -> Result<&'a str, Box<dyn Error + Send + Sync>> {
+    let mut raw = raw
+    if ["ltree", "lquery", "ltxtquery"].contains(&ty.name()) {
+        if raw.first() != Some(&1) {
+            return Err(Box::new(bad("ltree version 1 only supported")))
+        }
+        raw = &raw[1..]
+    }
+    match std::str::from_utf8(raw) {
+        Ok(text) => Ok(text)
+        Err(e) => Err(Box::new(e))
+    }
+}
+
+impl<'a> FromSql<'a> for &'a str {
+    fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<&'a str, Box<dyn Error + Send + Sync>> {
+        text_of(ty, raw)
+    }
+    fn accepts(ty: &Type) -> bool {
+        is_text(ty)
+    }
+    fn rust_name() -> String {
+        "&str".to_string()
+    }
+}
+
+impl<'a> FromSql<'a> for String {
+    fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<String, Box<dyn Error + Send + Sync>> {
+        Ok(text_of(ty, raw)?.to_string())
+    }
+    fn accepts(ty: &Type) -> bool {
+        is_text(ty)
+    }
+    fn rust_name() -> String {
+        "alloc::string::String".to_string()
+    }
+}
+
+impl<'a> FromSql<'a> for &'a [u8] {
+    fn from_sql(_ty: &Type, raw: &'a [u8]) -> Result<&'a [u8], Box<dyn Error + Send + Sync>> {
+        Ok(raw)
+    }
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::BYTEA
+    }
+    fn rust_name() -> String {
+        "&[u8]".to_string()
+    }
+}
+
+impl<'a> FromSql<'a> for Vec<u8> {
+    fn from_sql(_ty: &Type, raw: &'a [u8]) -> Result<Vec<u8>, Box<dyn Error + Send + Sync>> {
+        Ok(raw.to_vec())
+    }
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::BYTEA
+    }
+    fn rust_name() -> String {
+        "alloc::vec::Vec<u8>".to_string()
+    }
+}
+
+impl<'a, T> FromSql<'a> for Option<T> where T: FromSql<'a> {
+    fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Option<T>, Box<dyn Error + Send + Sync>> {
+        Ok(Some(T::from_sql(ty, raw)?))
+    }
+    fn from_sql_null(_ty: &Type) -> Result<Option<T>, Box<dyn Error + Send + Sync>> {
+        Ok(None)
+    }
+    fn accepts(ty: &Type) -> bool {
+        T::accepts(ty)
+    }
+    fn rust_name() -> String {
+        format("core::option::Option<{}>", T::rust_name())
+    }
+}
+
+/// Whether a value was null.
+pub enum IsNull {
+    Yes
+    No
+}
+
+/// What a parameter can be made of. A type that has this has [`SqlParam`] too.
+pub trait ToSql: Debug {
+    /// Append the value in the binary format.
+    fn to_sql(&self, ty: &Type, out: &mut Vec<u8>) -> Result<IsNull, Box<dyn Error + Send + Sync>>
+    /// Its name if it does not accept `ty`: `mismatch::<Self>(ty)`.
+    fn refuses(&self, ty: &Type) -> Option<String>
+}
+
+/// The types of the database that a parameter fits.
+pub trait SqlParam {
+    fn accepts(ty: &Type) -> bool
+    /// Its name in Rust, for `WrongType`.
+    fn rust_name() -> String
+}
+
+/// The name of `T` if it does not accept `ty`.
+pub fn mismatch<T>(ty: &Type) -> Option<String> where T: SqlParam {
+    if <T as SqlParam>::accepts(ty) {
+        None
+    } else {
+        Some(<T as SqlParam>::rust_name())
+    }
+}
+
+impl<T> ToSql for &T where T: ToSql + SqlParam {
+    fn to_sql(&self, ty: &Type, out: &mut Vec<u8>) -> Result<IsNull, Box<dyn Error + Send + Sync>> {
+        (**self).to_sql(ty, out)
+    }
+    fn refuses(&self, ty: &Type) -> Option<String> {
+        mismatch::<&T>(ty)
+    }
+}
+
+impl<T> SqlParam for &T where T: SqlParam {
+    fn accepts(ty: &Type) -> bool {
+        <T as SqlParam>::accepts(ty)
+    }
+    fn rust_name() -> String {
+        format("&{}", <T as SqlParam>::rust_name())
+    }
+}
+
+impl<T> ToSql for Option<T> where T: ToSql + SqlParam {
+    fn to_sql(&self, ty: &Type, out: &mut Vec<u8>) -> Result<IsNull, Box<dyn Error + Send + Sync>> {
+        match self {
+            Some(value) => value.to_sql(ty, out)
+            None => Ok(IsNull::Yes)
+        }
+    }
+    fn refuses(&self, ty: &Type) -> Option<String> {
+        mismatch::<Option<T>>(ty)
+    }
+}
+
+impl<T> SqlParam for Option<T> where T: SqlParam {
+    fn accepts(ty: &Type) -> bool {
+        <T as SqlParam>::accepts(ty)
+    }
+    fn rust_name() -> String {
+        format("core::option::Option<{}>", <T as SqlParam>::rust_name())
+    }
+}
+
+impl ToSql for &str {
+    fn to_sql(&self, ty: &Type, out: &mut Vec<u8>) -> Result<IsNull, Box<dyn Error + Send + Sync>> {
+        if ["ltree", "lquery", "ltxtquery"].contains(&ty.name()) {
+            out.push(1)
+        }
+        out.extend_from_slice(self.as_bytes())
+        Ok(IsNull::No)
+    }
+    fn refuses(&self, ty: &Type) -> Option<String> {
+        mismatch::<&str>(ty)
+    }
+}
+
+impl SqlParam for &str {
+    fn accepts(ty: &Type) -> bool {
+        is_text(ty)
+    }
+    fn rust_name() -> String {
+        "&str".to_string()
+    }
+}
+
+impl ToSql for String {
+    fn to_sql(&self, ty: &Type, out: &mut Vec<u8>) -> Result<IsNull, Box<dyn Error + Send + Sync>> {
+        self.as_str().to_sql(ty, out)
+    }
+    fn refuses(&self, ty: &Type) -> Option<String> {
+        mismatch::<String>(ty)
+    }
+}
+
+impl SqlParam for String {
+    fn accepts(ty: &Type) -> bool {
+        is_text(ty)
+    }
+    fn rust_name() -> String {
+        "alloc::string::String".to_string()
+    }
+}
+
+impl ToSql for Vec<u8> {
+    fn to_sql(&self, _ty: &Type, out: &mut Vec<u8>) -> Result<
+        IsNull,
+        Box<dyn Error + Send + Sync>,
+    > {
+        out.extend_from_slice(self)
+        Ok(IsNull::No)
+    }
+    fn refuses(&self, ty: &Type) -> Option<String> {
+        mismatch::<Vec<u8>>(ty)
+    }
+}
+
+impl SqlParam for Vec<u8> {
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::BYTEA
+    }
+    fn rust_name() -> String {
+        "alloc::vec::Vec<u8>".to_string()
+    }
+}
+
+impl<'a> FromSql<'a> for bool {
+    fn from_sql(_ty: &Type, raw: &'a [u8]) -> Result<bool, Box<dyn Error + Send + Sync>> {
+        if raw.len() != 1 {
+            return Err(Box::new(bad("invalid buffer size")))
+        }
+        Ok(raw[0] != 0)
+    }
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::BOOL
+    }
+    fn rust_name() -> String {
+        "bool".to_string()
+    }
+}
+
+impl ToSql for bool {
+    fn to_sql(&self, _ty: &Type, out: &mut Vec<u8>) -> Result<
+        IsNull,
+        Box<dyn Error + Send + Sync>,
+    > {
+        out.push(
+            if *self {
+                1
+            } else {
+                0
+            },
+        )
+        Ok(IsNull::No)
+    }
+    fn refuses(&self, ty: &Type) -> Option<String> {
+        mismatch::<bool>(ty)
+    }
+}
+
+impl SqlParam for bool {
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::BOOL
+    }
+    fn rust_name() -> String {
+        "bool".to_string()
+    }
+}
+
+impl<'a> FromSql<'a> for i8 {
+    fn from_sql(_ty: &Type, raw: &'a [u8]) -> Result<i8, Box<dyn Error + Send + Sync>> {
+        if raw.len() != 1 {
+            return Err(Box::new(bad("invalid buffer size")))
+        }
+        Ok(i8::from_be_bytes([raw[0]]))
+    }
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::CHAR
+    }
+    fn rust_name() -> String {
+        "i8".to_string()
+    }
+}
+
+impl ToSql for i8 {
+    fn to_sql(&self, _ty: &Type, out: &mut Vec<u8>) -> Result<
+        IsNull,
+        Box<dyn Error + Send + Sync>,
+    > {
+        out.extend_from_slice(&self.to_be_bytes())
+        Ok(IsNull::No)
+    }
+    fn refuses(&self, ty: &Type) -> Option<String> {
+        mismatch::<i8>(ty)
+    }
+}
+
+impl SqlParam for i8 {
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::CHAR
+    }
+    fn rust_name() -> String {
+        "i8".to_string()
+    }
+}
+
+impl<'a> FromSql<'a> for i16 {
+    fn from_sql(_ty: &Type, raw: &'a [u8]) -> Result<i16, Box<dyn Error + Send + Sync>> {
+        if raw.len() != 2 {
+            return Err(Box::new(bad("invalid buffer size")))
+        }
+        Ok(i16::from_be_bytes([raw[0], raw[1]]))
+    }
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::INT2
+    }
+    fn rust_name() -> String {
+        "i16".to_string()
+    }
+}
+
+impl ToSql for i16 {
+    fn to_sql(&self, _ty: &Type, out: &mut Vec<u8>) -> Result<
+        IsNull,
+        Box<dyn Error + Send + Sync>,
+    > {
+        out.extend_from_slice(&self.to_be_bytes())
+        Ok(IsNull::No)
+    }
+    fn refuses(&self, ty: &Type) -> Option<String> {
+        mismatch::<i16>(ty)
+    }
+}
+
+impl SqlParam for i16 {
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::INT2
+    }
+    fn rust_name() -> String {
+        "i16".to_string()
+    }
+}
+
+impl<'a> FromSql<'a> for i32 {
+    fn from_sql(_ty: &Type, raw: &'a [u8]) -> Result<i32, Box<dyn Error + Send + Sync>> {
+        if raw.len() != 4 {
+            return Err(Box::new(bad("invalid buffer size")))
+        }
+        Ok(i32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]))
+    }
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::INT4
+    }
+    fn rust_name() -> String {
+        "i32".to_string()
+    }
+}
+
+impl ToSql for i32 {
+    fn to_sql(&self, _ty: &Type, out: &mut Vec<u8>) -> Result<
+        IsNull,
+        Box<dyn Error + Send + Sync>,
+    > {
+        out.extend_from_slice(&self.to_be_bytes())
+        Ok(IsNull::No)
+    }
+    fn refuses(&self, ty: &Type) -> Option<String> {
+        mismatch::<i32>(ty)
+    }
+}
+
+impl SqlParam for i32 {
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::INT4
+    }
+    fn rust_name() -> String {
+        "i32".to_string()
+    }
+}
+
+impl<'a> FromSql<'a> for i64 {
+    fn from_sql(_ty: &Type, raw: &'a [u8]) -> Result<i64, Box<dyn Error + Send + Sync>> {
+        if raw.len() != 8 {
+            return Err(Box::new(bad("invalid buffer size")))
+        }
+        Ok(i64::from_be_bytes([raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7]]))
+    }
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::INT8
+    }
+    fn rust_name() -> String {
+        "i64".to_string()
+    }
+}
+
+impl ToSql for i64 {
+    fn to_sql(&self, _ty: &Type, out: &mut Vec<u8>) -> Result<
+        IsNull,
+        Box<dyn Error + Send + Sync>,
+    > {
+        out.extend_from_slice(&self.to_be_bytes())
+        Ok(IsNull::No)
+    }
+    fn refuses(&self, ty: &Type) -> Option<String> {
+        mismatch::<i64>(ty)
+    }
+}
+
+impl SqlParam for i64 {
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::INT8
+    }
+    fn rust_name() -> String {
+        "i64".to_string()
+    }
+}
+
+impl<'a> FromSql<'a> for u32 {
+    fn from_sql(_ty: &Type, raw: &'a [u8]) -> Result<u32, Box<dyn Error + Send + Sync>> {
+        if raw.len() != 4 {
+            return Err(Box::new(bad("invalid buffer size")))
+        }
+        Ok(u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]))
+    }
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::OID
+    }
+    fn rust_name() -> String {
+        "u32".to_string()
+    }
+}
+
+impl ToSql for u32 {
+    fn to_sql(&self, _ty: &Type, out: &mut Vec<u8>) -> Result<
+        IsNull,
+        Box<dyn Error + Send + Sync>,
+    > {
+        out.extend_from_slice(&self.to_be_bytes())
+        Ok(IsNull::No)
+    }
+    fn refuses(&self, ty: &Type) -> Option<String> {
+        mismatch::<u32>(ty)
+    }
+}
+
+impl SqlParam for u32 {
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::OID
+    }
+    fn rust_name() -> String {
+        "u32".to_string()
+    }
+}
+
+impl<'a> FromSql<'a> for f32 {
+    fn from_sql(_ty: &Type, raw: &'a [u8]) -> Result<f32, Box<dyn Error + Send + Sync>> {
+        if raw.len() != 4 {
+            return Err(Box::new(bad("invalid buffer size")))
+        }
+        Ok(f32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]))
+    }
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::FLOAT4
+    }
+    fn rust_name() -> String {
+        "f32".to_string()
+    }
+}
+
+impl ToSql for f32 {
+    fn to_sql(&self, _ty: &Type, out: &mut Vec<u8>) -> Result<
+        IsNull,
+        Box<dyn Error + Send + Sync>,
+    > {
+        out.extend_from_slice(&self.to_be_bytes())
+        Ok(IsNull::No)
+    }
+    fn refuses(&self, ty: &Type) -> Option<String> {
+        mismatch::<f32>(ty)
+    }
+}
+
+impl SqlParam for f32 {
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::FLOAT4
+    }
+    fn rust_name() -> String {
+        "f32".to_string()
+    }
+}
+
+impl<'a> FromSql<'a> for f64 {
+    fn from_sql(_ty: &Type, raw: &'a [u8]) -> Result<f64, Box<dyn Error + Send + Sync>> {
+        if raw.len() != 8 {
+            return Err(Box::new(bad("invalid buffer size")))
+        }
+        Ok(f64::from_be_bytes([raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7]]))
+    }
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::FLOAT8
+    }
+    fn rust_name() -> String {
+        "f64".to_string()
+    }
+}
+
+impl ToSql for f64 {
+    fn to_sql(&self, _ty: &Type, out: &mut Vec<u8>) -> Result<
+        IsNull,
+        Box<dyn Error + Send + Sync>,
+    > {
+        out.extend_from_slice(&self.to_be_bytes())
+        Ok(IsNull::No)
+    }
+    fn refuses(&self, ty: &Type) -> Option<String> {
+        mismatch::<f64>(ty)
+    }
+}
+
+impl SqlParam for f64 {
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::FLOAT8
+    }
+    fn rust_name() -> String {
+        "f64".to_string()
+    }
+}

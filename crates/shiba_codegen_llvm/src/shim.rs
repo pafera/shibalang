@@ -9,7 +9,7 @@ use inkwell::values::{BasicMetadataValueEnum, BasicValueEnum, FunctionValue};
 use inkwell::AddressSpace;
 use shiba_hir::DefId;
 use shiba_mono::{layout_of, Abi};
-use shiba_typeck::{ClosureKind, GlobalCtxt};
+use shiba_typeck::GlobalCtxt;
 use shiba_types::{Substs, Ty, TyKind};
 
 use crate::abi;
@@ -41,15 +41,12 @@ pub(super) fn define<'ctx>(
     let words = abi::param_types(cx, ctxt, ty).ok_or("a closure with no parameter types")?;
     let ptr = cx.ptr_type(AddressSpace::default());
     let target_sig = target.get_type();
-    // An `FnMut` body takes `&mut` to its environment, and the data pointer
-    // is already that: pass it, do not load from it.
-    let by_mut = ctxt
-        .closure_info(def)
-        .is_some_and(|info| info.0 == ClosureKind::FnMut)
-        && !words.is_empty();
+    // An `Fn` or `FnMut` body takes a reference to its environment, and the data
+    // pointer is already that: pass it, do not load from it.
+    let by_ref = shiba_mono::env_reference(ctxt, def, substs).is_some();
     let mut params = target_sig.get_param_types();
     params.splice(
-        sret..sret + if by_mut { 1 } else { words.len() },
+        sret..sret + if by_ref { 1 } else { words.len() },
         [ptr.into()],
     );
     let sig = match target_sig.get_return_type() {
@@ -64,7 +61,7 @@ pub(super) fn define<'ctx>(
     let data = incoming[sret].into_pointer_value();
     let mut args: Vec<BasicMetadataValueEnum<'ctx>> =
         incoming[..sret].iter().map(|&value| value.into()).collect();
-    if by_mut {
+    if by_ref {
         args.push(data.into());
     } else {
         match layout_of(ctxt, ty).abi {

@@ -1,0 +1,38 @@
+//! stdout:
+//! 3
+//! 5
+//! 8
+//! exit: 0
+//! wasm: skip threads
+// A helper may spawn on data that lives as long as its scope says.
+use std::thread
+use std::thread::Scope
+use std::thread::ScopedJoinHandle
+
+fn length<'env>(scope: &Scope<'env>, text: &'env str) -> usize {
+    scope.spawn(move fn() { text.len() }).join().unwrap()
+}
+
+fn start<'scope, 'env>(scope: &'scope Scope<'env>, text: &'env str) -> ScopedJoinHandle<
+    'scope,
+    usize,
+> {
+    scope.spawn(move fn() { text.len() })
+}
+
+fn run<'env, F>(scope: &Scope<'env>, f: F) where F: FnOnce() + Send + 'env {
+    let _ = scope.spawn(f).join()
+}
+
+fn main() {
+    let (a, b) = ("abc".to_string(), "defgh".to_string())
+    let mut total = 0
+    thread::scope(
+        fn(s) {
+            println("{}", length(s, &a))
+            println("{}", start(s, &b).join().unwrap())
+            run(s, fn() { total = a.len() + b.len() })
+        },
+    )
+    println("{total}")
+}

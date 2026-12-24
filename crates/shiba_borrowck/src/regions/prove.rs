@@ -86,6 +86,7 @@ impl Build<'_, '_> {
                 self.outlives(long, STATIC);
             }
         }
+        self.params_outlive(def, &substs);
         self.stores(def, &ins);
         for id in std::iter::successors(Some(def), |&id| ctxt.pkg().def(id).parent) {
             for bound in ctxt.predicates_of(id) {
@@ -102,6 +103,25 @@ impl Build<'_, '_> {
         }
         self.bound_items(def, &substs);
         Some((ins, out))
+    }
+
+    /// The bounds `T: 'a` that `def` declares hold at `substs`: `F: 'a` lets a
+    /// callee, or a method of an impl, put its `F` in a `Box<dyn Tr + 'a>`.
+    fn params_outlive(&mut self, def: DefId, substs: &Substs) {
+        let (tcx, ctxt) = (self.tcx(), self.ctxt);
+        let params = (ctxt.declared_param_outlives(def).into_iter())
+            .filter_map(|(param, short)| Some((substs.ty(param as usize)?, short)));
+        let projections = (ctxt.declared_proj_outlives(def).into_iter())
+            .map(|(ty, short)| (substs.subst(tcx, ty), short));
+        for (ty, short) in params.chain(projections).collect::<Vec<_>>() {
+            let Some(short) = substs.region(short as usize).map(var) else {
+                continue;
+            };
+            let ty = self.normalize(ty);
+            for long in vars_of(tcx, ty).into_iter().chain(self.owed_by(ty)) {
+                self.outlives(long, short);
+            }
+        }
     }
 
     /// `#[stores_args]`: what the arguments borrow outlives the receiver's lifetime.
@@ -418,6 +438,7 @@ impl Build<'_, '_> {
                         self.outlives(var(long), STATIC);
                     }
                 }
+                self.params_outlive(id, &substs);
                 for bound in self.ctxt.predicates_of(id) {
                     self.prove(bound, &substs, depth + 1);
                 }

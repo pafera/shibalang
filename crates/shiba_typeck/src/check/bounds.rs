@@ -485,10 +485,21 @@ impl Checker<'_, '_> {
             }
             let tcx = self.tcx();
             let mut callee = self.infcx.resolve(obligation.self_ty);
-            // `&F` and `&mut F` call as `F`.
+            // `&F`, `&mut F` and `Box<F>` call as `F`; a boxed `dyn` is below.
             let mut peeled = false;
-            while let TyKind::Ref(_, _, inner) = tcx.kind(callee) {
-                callee = self.infcx.resolve(inner);
+            loop {
+                let inner = match tcx.kind(callee) {
+                    TyKind::Ref(_, _, inner) => Some(inner),
+                    TyKind::Adt(id, substs) if self.ctxt.lang_item("Box") == Some(id) => {
+                        let held = substs.ty(0).map(|ty| self.infcx.resolve(ty));
+                        held.filter(|&ty| !matches!(tcx.kind(ty), TyKind::Dyn(..)))
+                    }
+                    _ => None,
+                };
+                let Some(inner) = inner.map(|ty| self.infcx.resolve(ty)) else {
+                    break;
+                };
+                callee = inner;
                 peeled = true;
             }
             let (inputs, output) = match tcx.kind(callee) {
@@ -666,6 +677,38 @@ impl Checker<'_, '_> {
                 }
             }
         }
+    }
+
+    /// `v.extend(["a".into()])`: std's collections take items and references
+    /// to them. What nothing has said is an item. Whether there was one.
+    pub(super) fn extend_by_value(&mut self) -> bool {
+        let mut any = false;
+        for index in 0..self.obligations.len() {
+            let obligation = self.obligations[index].0.clone();
+            if !self
+                .ctxt
+                .pkg()
+                .is_std_item(obligation.trait_, "iter_ext", "Extend")
+            {
+                continue;
+            }
+            let Some(item) = obligation.substs.ty(0).map(|ty| self.infcx.resolve(ty)) else {
+                continue;
+            };
+            let TyKind::Adt(id, substs) = self.tcx().kind(self.infcx.resolve(obligation.self_ty))
+            else {
+                continue;
+            };
+            let [GenericArg::Ty(own)] = substs.0[..] else {
+                continue;
+            };
+            if crate::solve::in_std(self.ctxt, id)
+                && matches!(self.infcx.var_kind_of(item), Some(VarKind::General))
+            {
+                any |= self.infcx.unify(item, own);
+            }
+        }
+        any
     }
 
     /// `x: Into<Vec<_>>`: the one `From` impl of the target's type that takes
@@ -1176,6 +1219,11 @@ impl Checker<'_, '_> {
         // first and the call is fine. A name only the primitives define
         // (`wrapping_add`, `abs`) cannot be probed on `{integer}`, which is
         // what rustc reports.
+        // A type that is known has no such method, which is what to say.
+        let ty = self.peel_refs(ty);
+        if !matches!(self.tcx().kind(ty), TyKind::Infer(_)) {
+            return false;
+        }
         let Some(options) = self.literal_types(self.infcx.var_kind_of(ty).unwrap_or(VarKind::Int))
         else {
             return false;

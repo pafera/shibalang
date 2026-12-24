@@ -10,6 +10,7 @@ use std::hash::Hash
 use std::hash::Hasher
 use std::intrinsics
 use std::io
+use std::option::DerefView
 use std::option::Option
 use std::result::Result
 use std::string::String
@@ -396,6 +397,12 @@ impl From<String> for OsString {
     }
 }
 
+impl From<&String> for OsString {
+    fn from(text: &String) -> OsString {
+        OsString::from_bytes(text.as_bytes())
+    }
+}
+
 impl<'a> From<&'a OsStr<'a>> for OsString {
     fn from(text: &OsStr<'a>) -> OsString {
         text.to_os_string()
@@ -512,5 +519,12 @@ pub struct OsDisplay<'a> { bytes: &'a [u8] }
 impl<'a> Display for OsDisplay<'a> {
     fn fmt(&self, formatter: &mut Formatter) {
         formatter.pad(&String::from_utf8_lossy(self.bytes))
+    }
+}
+
+impl<'a> DerefView<'a> for OsString {
+    type View = OsStr<'a>
+    fn deref_view(&'a self) -> OsStr<'a> {
+        self.as_os_str()
     }
 }

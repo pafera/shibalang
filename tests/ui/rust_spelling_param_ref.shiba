@@ -8,9 +8,9 @@ fn len(ref s: String) -> usize {
 
 fn main() {
     let words = vec!["ab"]
-    let sizes = words.iter().map(|ref s: &&str| s.len())
+    let sizes = words.iter().map(|ref s| s.len())
     //~ W0006 11:34
-    //~ fix: fn(item: &&str) { let ref s = item s.len() }
+    //~ fix: fn(item) { let ref s = item s.len() }
     let _ = sizes
     let bump = |ref mut n: i32| *n + 1
     //~ W0006 15:16

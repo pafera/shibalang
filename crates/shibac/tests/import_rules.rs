@@ -798,6 +798,119 @@ fn a_files_own_import_is_not_the_crate() {
 }
 
 #[test]
+fn a_lock_is_let_go_before_the_else_of_a_let() {
+    same(
+        r#"
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+fn load(m: &Mutex<BTreeMap<String, i32>>, k: &str) -> i32 {
+    let Some(v) = m.lock().unwrap().get(k).copied() else {
+        m.lock().unwrap().insert(k.to_string(), 7);
+        return 1;
+    };
+    v
+}
+fn pair(c: &RefCell<Vec<i32>>) -> i32 {
+    let (Some(a), b) = (c.borrow_mut().pop(), 2) else {
+        c.borrow_mut().push(5);
+        return 0;
+    };
+    a + b
+}
+struct Lease<'a>(&'a RefCell<i32>);
+impl Drop for Lease<'_> {
+    fn drop(&mut self) {
+        *self.0.borrow_mut() -= 1;
+    }
+}
+fn lease(n: &RefCell<i32>, ok: bool) -> Result<Lease<'_>, Lease<'_>> {
+    *n.borrow_mut() += 1;
+    if ok {
+        Ok(Lease(n))
+    } else {
+        Err(Lease(n))
+    }
+}
+fn held(n: &RefCell<i32>, ok: bool) -> i32 {
+    let Ok(_lease) = lease(n, ok) else {
+        return *n.borrow() - 10;
+    };
+    let now = *n.borrow();
+    now
+}
+fn in_a_macro(m: &Mutex<BTreeMap<String, i32>>) {
+    assert!({
+        let Some(1) = m.lock().unwrap().insert(String::from("a"), 1) else {
+            m.lock().unwrap().clear();
+            println!("cleared");
+            return;
+        };
+        true
+    });
+}
+fn main() {
+    let n = RefCell::new(0);
+    println!("{} {}", held(&n, true), held(&n, false));
+    let m = Mutex::new(BTreeMap::new());
+    in_a_macro(&m);
+    println!("{} {}", load(&m, "a"), load(&m, "a"));
+    let c = RefCell::new(vec![]);
+    println!("{} {}", pair(&c), pair(&c));
+}
+"#,
+    );
+}
+
+#[test]
+fn a_lock_in_a_condition_or_a_format_is_let_go_there() {
+    same(
+        r#"
+use std::sync::Mutex;
+struct Names {
+    list: Mutex<Vec<String>>,
+}
+impl Names {
+    fn add(&self, name: &str) -> bool {
+        self.list.lock().unwrap().push(name.to_string());
+        true
+    }
+    fn next(&self) -> bool {
+        self.add(&format!("item-{}", self.list.lock().unwrap().len()))
+    }
+    fn ready(&self) -> bool {
+        !self.list.lock().unwrap().is_empty() || self.add("first")
+    }
+    fn number(&self) -> usize {
+        let Ok(n) = format!("{}x", self.list.lock().unwrap().len()).parse::<usize>() else {
+            return self.list.lock().unwrap().len() * 10;
+        };
+        n
+    }
+    fn reset(&self) -> usize {
+        let Ok(names) = self.list.lock() else {
+            return self.list.lock().unwrap().len();
+        };
+        names.len() + 100
+    }
+}
+fn main() {
+    let names = Names {
+        list: Mutex::new(vec![]),
+    };
+    println!("{} {}", names.ready(), names.ready());
+    if names.list.lock().unwrap().len() == 1 && names.next() && names.next() {
+        println!("{}", names.list.lock().unwrap().join(" "));
+    }
+    println!("{} {}", names.number(), names.reset());
+    let copy = &names.list.lock().unwrap().clone();
+    println!("{} {}", copy.len(), names.next());
+}
+"#,
+    );
+}
+
+#[test]
 fn a_lock_used_as_a_result_still_locks() {
     same(
         r#"

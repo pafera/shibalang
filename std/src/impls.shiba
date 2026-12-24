@@ -518,3 +518,51 @@ impl<T> Hash for [T] where T: Hash {
         }
     }
 }
+
+// A `Vec<String>` beside literals: `names == ["a", "b"]`. Rust has these from
+// `impl PartialEq<Vec<U>> for Vec<T>`.
+impl<'a> PartialEq<Vec<&'a str>> for Vec<String> {
+    fn eq(&self, other: &Vec<&'a str>) -> bool {
+        same_texts(self.as_slice(), other.as_slice())
+    }
+}
+
+impl<'a> PartialEq<Vec<String>> for Vec<&'a str> {
+    fn eq(&self, other: &Vec<String>) -> bool {
+        same_texts(other.as_slice(), self.as_slice())
+    }
+}
+
+impl<'a> PartialEq<[&'a str]> for Vec<String> {
+    fn eq(&self, other: &[&'a str]) -> bool {
+        same_texts(self.as_slice(), other)
+    }
+}
+
+impl<'a, 'b> PartialEq<&'b [&'a str]> for Vec<String> {
+    fn eq(&self, other: &&'b [&'a str]) -> bool {
+        same_texts(self.as_slice(), *other)
+    }
+}
+
+impl<'a, const N: usize> PartialEq<[&'a str; N]> for Vec<String> {
+    fn eq(&self, other: &[&'a str; N]) -> bool {
+        same_texts(self.as_slice(), other)
+    }
+}
+
+impl<'a, 'b, const N: usize> PartialEq<&'b [&'a str; N]> for Vec<String> {
+    fn eq(&self, other: &&'b [&'a str; N]) -> bool {
+        same_texts(self.as_slice(), *other)
+    }
+}
+
+fn same_texts(owned: &[String], borrowed: &[&str]) -> bool {
+    owned.len() == borrowed.len() &&
+        owned.iter().zip(borrowed).all(
+            fn(item) {
+                let (a, b) = item
+                a.as_str() == *b
+            },
+        )
+}

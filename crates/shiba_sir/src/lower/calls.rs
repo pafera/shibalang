@@ -11,6 +11,7 @@ impl Lowerer<'_, '_> {
     // ---- calls ------------------------------------------------------------
 
     pub(super) fn call(&mut self, func: Operand, args: Vec<Operand>, dest: Place) {
+        let ends = self.never_returns(&func, &dest);
         let next = self.new_block();
         self.terminate(Terminator::Call {
             func,
@@ -19,6 +20,23 @@ impl Lowerer<'_, '_> {
             next,
         });
         self.start(next);
+        if ends {
+            // What follows is on no path, as after a `return`.
+            self.terminate(Terminator::Unreachable);
+        }
+    }
+
+    /// Whether a call of `func` has the type `!`.
+    fn never_returns(&self, func: &Operand, dest: &Place) -> bool {
+        let never = |ty: Ty| matches!(self.tcx().kind(ty), TyKind::Never);
+        let output = match func {
+            Operand::Const(Const {
+                kind: ConstKind::FnItem(def, _),
+                ..
+            }) => self.ctxt.fn_sig(*def).map(|sig| sig.output),
+            _ => None,
+        };
+        output.is_some_and(never) || never(dest.ty(&self.body, self.ctxt))
     }
 
     /// A tuple-variant constructor used as a call, which builds the value
@@ -162,7 +180,7 @@ impl Lowerer<'_, '_> {
         dest: &Place,
     ) -> bool {
         let key = HirId::new(self.hir_owner, expr.id);
-        let Some(pieces) = self.results.format_args.get(&key).cloned() else {
+        let Some(mut pieces) = self.results.format_args.get(&key).cloned() else {
             return false;
         };
         let ExprKind::Res(res, _) = &callee.kind else {
@@ -172,6 +190,16 @@ impl Lowerer<'_, '_> {
             return false;
         };
         let name = self.ctxt.pkg().def(def).name.as_str().to_string();
+        // The newline is part of the text: one `write` per line, which a line
+        // of another thread cannot get into.
+        if name.ends_with("ln") {
+            match pieces.last_mut() {
+                Some(Piece::Text(text)) => {
+                    *text = Symbol::intern(&format!("{}\n", text.as_str()));
+                }
+                _ => pieces.push(Piece::Text(Symbol::intern("\n"))),
+            }
+        }
         // `println(s)` has no template: its one argument is the only hole.
         let skip = usize::from(matches!(
             args.first().map(|arg| &arg.kind),
@@ -359,18 +387,6 @@ impl Lowerer<'_, '_> {
         let sink = self.temp(unit_ty);
         let target = Place::new(sink);
         self.call(item, written, target);
-        if name.ends_with("ln") {
-            let newline = Operand::Const(Const {
-                ty: str_ty,
-                kind: ConstKind::Str(Symbol::intern("\n")),
-                written: None,
-            });
-            let item = self.fn_item(write, &empty);
-            let unit = self.ctxt.tcx().unit();
-            let sink = self.temp(unit);
-            let target = Place::new(sink);
-            self.call(item, vec![Operand::Copy(Place::new(fd)), newline], target);
-        }
         let value = self.unit();
         self.assign(dest.clone(), Rvalue::Use(value));
         true

@@ -247,6 +247,16 @@ int shiba_rt_mutex_try_lock(void *slot) {
   return 0;
 }
 
+/// As `shiba_rt_mutex_try_lock`, but a poisoned lock is locked too.
+int shiba_rt_mutex_try_lock_unpoisoned(void *slot) {
+  shiba_mutex *m = lazy(slot, shiba_rt_mutex_new, shiba_rt_mutex_free);
+  if (pthread_mutex_trylock(&m->mutex) != 0) {
+    return -1;
+  }
+  hold(m, HELD_MUTEX);
+  return 0;
+}
+
 void shiba_rt_mutex_unlock(void *slot) {
   shiba_mutex *m = made(slot);
   if (release(m, HELD_MUTEX)) {
@@ -267,6 +277,10 @@ int shiba_rt_mutex_poisoned(void *slot) {
 
 typedef struct {
   pthread_rwlock_t lock;
+  /// Held by a writer until it has `lock`.
+  pthread_mutex_t gate;
+  /// How many writers wait.
+  int writers;
   int poisoned;
 } shiba_rwlock;
 
@@ -276,6 +290,8 @@ void *shiba_rt_rwlock_new(void) {
     return NULL;
   }
   pthread_rwlock_init(&l->lock, NULL);
+  pthread_mutex_init(&l->gate, NULL);
+  l->writers = 0;
   l->poisoned = 0;
   return l;
 }
@@ -286,7 +302,41 @@ void shiba_rt_rwlock_free(void *raw) {
     return;
   }
   pthread_rwlock_destroy(&l->lock);
+  pthread_mutex_destroy(&l->gate);
   free(l);
+}
+
+/// Whether a read by this thread has to let a waiting writer go first. glibc's
+/// lock lets readers in while a writer waits, so it could wait forever. A
+/// thread that already reads goes on: the writer waits for it.
+static int yields_to_writer(shiba_rwlock *l) {
+  return __atomic_load_n(&l->writers, __ATOMIC_SEQ_CST) != 0 &&
+         !holds(l, 1u << HELD_READ);
+}
+
+/// Block until `l` is locked; an error number if it cannot be.
+static int wait_rwlock(shiba_rwlock *l, int write) {
+  if (!write) {
+    if (yields_to_writer(l)) {
+      pthread_mutex_lock(&l->gate);
+      pthread_mutex_unlock(&l->gate);
+    }
+    return pthread_rwlock_rdlock(&l->lock);
+  }
+  __atomic_fetch_add(&l->writers, 1, __ATOMIC_SEQ_CST);
+  pthread_mutex_lock(&l->gate);
+  int failed = pthread_rwlock_wrlock(&l->lock);
+  __atomic_fetch_sub(&l->writers, 1, __ATOMIC_SEQ_CST);
+  pthread_mutex_unlock(&l->gate);
+  return failed;
+}
+
+/// Lock `l` if that takes no wait; an error number if not.
+static int try_rwlock(shiba_rwlock *l, int write) {
+  if (write) {
+    return pthread_rwlock_trywrlock(&l->lock);
+  }
+  return yields_to_writer(l) ? EBUSY : pthread_rwlock_tryrdlock(&l->lock);
 }
 
 /// Lock for reading (`write` 0) or writing (1). Returns 1, unlocked again,
@@ -304,15 +354,12 @@ int shiba_rt_rwlock_lock(void *slot, int write, int try) {
   }
   int failed;
   if (try) {
-    failed = write ? pthread_rwlock_trywrlock(&l->lock)
-                   : pthread_rwlock_tryrdlock(&l->lock);
-  } else if (VC_ON() && (write ? pthread_rwlock_trywrlock(&l->lock)
-                                 : pthread_rwlock_tryrdlock(&l->lock)) == 0) {
+    failed = try_rwlock(l, write);
+  } else if (VC_ON() && try_rwlock(l, write) == 0) {
     failed = 0;
   } else {
     uint64_t io = shiba_rt_io_begin();
-    failed = write ? pthread_rwlock_wrlock(&l->lock)
-                   : pthread_rwlock_rdlock(&l->lock);
+    failed = wait_rwlock(l, write);
     shiba_rt_io_end(io);
   }
   if (failed != 0) {
@@ -339,12 +386,18 @@ int shiba_rt_rwlock_lock_unpoisoned(void *slot, int write) {
     return 2;
   }
   uint64_t io = shiba_rt_io_begin();
-  if (write) {
-    pthread_rwlock_wrlock(&l->lock);
-  } else {
-    pthread_rwlock_rdlock(&l->lock);
-  }
+  wait_rwlock(l, write);
   shiba_rt_io_end(io);
+  hold(l, write ? HELD_WRITE : HELD_READ);
+  return 0;
+}
+
+/// The same without blocking: 0 locked, -1 busy.
+int shiba_rt_rwlock_try_lock_unpoisoned(void *slot, int write) {
+  shiba_rwlock *l = lazy(slot, shiba_rt_rwlock_new, shiba_rt_rwlock_free);
+  if (try_rwlock(l, write) != 0) {
+    return -1;
+  }
   hold(l, write ? HELD_WRITE : HELD_READ);
   return 0;
 }
@@ -1193,6 +1246,11 @@ static void *trampoline(void *raw) {
   }
   unwind = NULL;
   current = NULL;
+  // The text of the last panic a `catch` took.
+  free(caught_code);
+  free(caught_message);
+  caught_code = NULL;
+  caught_message = NULL;
   free(held);
   held = NULL;
   held_len = held_cap = 0;

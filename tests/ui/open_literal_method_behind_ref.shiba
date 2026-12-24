@@ -1,0 +1,5 @@
+// A method only the number types have needs to know which one, also behind a `&`.
+fn main() {
+    println("{}", (&5).pow(2))
+//~ E0722 3:19
+}

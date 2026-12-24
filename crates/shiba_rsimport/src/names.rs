@@ -244,6 +244,8 @@ pub struct Crate {
     pub standing: BTreeSet<String>,
     /// The functions and methods of its own.
     pub functions: BTreeSet<String>,
+    /// Those that take `self`.
+    pub methods: BTreeSet<String>,
     /// Every name a path of the crate starts with, or a `use` brings in.
     pub heads: BTreeSet<String>,
     /// The types, traits, modules and aliases it defines.
@@ -359,6 +361,9 @@ impl<'ast> Visit<'ast> for Typed<'_> {
 
     fn visit_signature(&mut self, signature: &'ast syn::Signature) {
         self.0.functions.insert(signature.ident.to_string());
+        if signature.receiver().is_some() {
+            self.0.methods.insert(signature.ident.to_string());
+        }
         self.add(&signature.ident, &signature.output);
         let mut found = BTreeSet::new();
         words(signature.output.to_token_stream(), &mut found);

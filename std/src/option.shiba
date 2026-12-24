@@ -15,6 +15,20 @@ pub enum Option<T> {
     Some(T)
 }
 
+/// What `Option::as_deref` gives of a value: a reference to its `Deref` target, or
+/// for one whose borrowed form is a value itself, that.
+pub trait DerefView<'a> {
+    type View
+    fn deref_view(&'a self) -> Self::View
+}
+
+impl<'a, T> DerefView<'a> for T where T: Deref {
+    type View = &'a T::Target
+    fn deref_view(&'a self) -> &'a T::Target {
+        self.deref()
+    }
+}
+
 impl<T> Option<T> {
     /// Whether there is a value.
     #[inline]
@@ -119,10 +133,11 @@ impl<T> Option<T> {
     pub fn take(&mut self) -> Option<T> {
         mem::replace(self, None)
     }
-    /// The value dereferenced: `Option<String>` gives `Option<&str>`.
-    pub fn as_deref(&self) -> Option<&T::Target> where T: Deref {
+    /// The value dereferenced: `Option<String>` gives `Option<&str>`, and
+    /// `Option<PathBuf>` gives `Option<Path>`.
+    pub fn as_deref<'a>(&'a self) -> Option<<T as DerefView<'a>>::View> where T: DerefView<'a> {
         match self {
-            Some(value) => Some(value.deref())
+            Some(value) => Some(value.deref_view())
             None => None
         }
     }
@@ -388,6 +403,18 @@ impl<T, E> Option<Result<T, E>> {
             Some(Ok(value)) => Ok(Some(value))
             Some(Err(error)) => Err(error)
             None => Ok(None)
+        }
+    }
+}
+
+impl<T, E> Result<Option<T>, E> {
+    /// `Ok(Some(x))` as `Some(Ok(x))`, `Err(e)` as `Some(Err(e))` and
+    /// `Ok(None)` as `None`.
+    pub fn transpose(self) -> Option<Result<T, E>> {
+        match self {
+            Ok(Some(value)) => Some(Ok(value))
+            Ok(None) => None
+            Err(error) => Some(Err(error))
         }
     }
 }

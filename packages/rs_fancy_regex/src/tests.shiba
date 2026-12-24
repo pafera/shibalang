@@ -85,3 +85,13 @@ fn a_wrong_pattern_is_an_error() {
     assert(Regex::new(&deep).is_err())
     assert(Regex::new("(?=((a{1000}){1000}){1000})").is_err())
 }
+
+#[test]
+fn a_clone_matches_the_same() {
+    for pattern in ["a+b", "a(?=b)"] {
+        let regex = Regex::new(pattern).unwrap()
+        let clone = regex.clone()
+        drop(regex)
+        assert(clone.is_match("xaab").unwrap() && !clone.is_match("xba").unwrap(), pattern)
+    }
+}

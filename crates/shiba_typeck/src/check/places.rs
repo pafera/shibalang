@@ -315,6 +315,13 @@ impl Checker<'_, '_> {
                 },
             };
             current = self.infcx.resolve(next);
+            // An array or slice behind it (`m.lock()[0]`); SIR takes the same steps.
+            if let TyKind::Array(inner, _) | TyKind::Slice(inner) = self.tcx().kind(current) {
+                if index_ty == self.usize_ty() {
+                    self.check_raw_place(raw, expr.span);
+                    return inner;
+                }
+            }
             if let Some(ty) = self.index_output(current, index_ty) {
                 self.check_raw_place(raw, expr.span);
                 self.unify_index(current, index_ty);
@@ -523,7 +530,7 @@ impl Checker<'_, '_> {
                     && !open(self.infcx.resolve(err))
                     && self.infcx.unify(ret_ty, err)
                 {
-                    self.try_oks.push(ok);
+                    self.open_units.push(ok);
                     return ok;
                 }
                 let Some((target_adt, target_substs)) = target else {
@@ -536,7 +543,7 @@ impl Checker<'_, '_> {
                         );
                         self.emit(codes::E0717, span, message);
                     }
-                    self.try_oks.push(ok);
+                    self.open_units.push(ok);
                     return ok;
                 };
                 if Some(target_adt) != result {
@@ -548,7 +555,7 @@ impl Checker<'_, '_> {
                         );
                         self.emit(codes::E0717, span, message);
                     }
-                    self.try_oks.push(ok);
+                    self.open_units.push(ok);
                     return ok;
                 }
                 let target_err = target_substs.ty(1).unwrap_or_else(|| self.error_ty());
@@ -564,13 +571,23 @@ impl Checker<'_, '_> {
                     );
                     self.emit(codes::E0717, span, message);
                 }
-                self.try_oks.push(ok);
+                self.open_units.push(ok);
                 ok
             }
             id if id == option => {
                 let some = source_substs.ty(0).unwrap_or_else(|| self.error_ty());
                 match target {
                     Some((target_adt, _)) if Some(target_adt) == option => {}
+                    // A closure whose result nothing has said yet: its last
+                    // expression gives the rest.
+                    None if matches!(self.tcx().kind(ret_ty), TyKind::Infer(_)) => {
+                        let value = self.infcx.var_at(VarKind::General, span);
+                        let whole = self.tcx().intern(TyKind::Adt(
+                            source,
+                            Substs::new(vec![GenericArg::Ty(value)]),
+                        ));
+                        self.infcx.unify(ret_ty, whole);
+                    }
                     _ => self.emit(
                         codes::E0717,
                         span,
@@ -721,6 +738,17 @@ impl Checker<'_, '_> {
                 && self.infcx.var_kind_of(have) == Some(VarKind::General)
             {
                 self.casts.push((inner.id, from, to, span));
+                return to;
+            }
+        }
+        // `None as Option<T>`: the target settles what the variant left open. Only
+        // a variant without fields: the borrow checker relates no lifetimes of a
+        // cast, so a value could leave as one that lives longer.
+        if let (TyKind::Adt(have, _), TyKind::Adt(want, _), ExprKind::Res(Res::Def(def), _)) =
+            (self.tcx().kind(from), self.tcx().kind(to), &inner.kind)
+        {
+            let variant = self.ctxt.pkg().def(*def).kind == DefKind::Variant;
+            if variant && have == want && self.infcx.unify(from, to) {
                 return to;
             }
         }

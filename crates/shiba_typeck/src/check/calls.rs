@@ -2246,6 +2246,7 @@ fn safe_intrinsic(name: &str) -> bool {
                 | "needs_drop"
                 | "is_copy"
                 | "type_name"
+                | "type_key"
                 | "slice_len"
                 | "slice_ptr"
                 | "slice_ptr_mut"

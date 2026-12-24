@@ -1,0 +1,178 @@
+//! `tokio::task::JoinSet`: tasks whose results are taken as they end.
+use std::collections::HashMap
+use std::collections::VecDeque
+use std::fmt
+use std::fmt::Debug
+use std::iter_ext::Extend
+use std::iter_ext::FromIterator
+use std::panic
+use std::sync::Arc
+use std::sync::Mutex
+
+use pkg::task
+use pkg::task::AbortHandle
+use pkg::task::JoinError
+use pkg::task::JoinHandle
+use pkg::wait
+use pkg::wait::Interest
+use pkg::wait::Waiters
+
+/// Tasks that return a `T`. Dropping the set stops them, each at its next wait.
+pub struct JoinSet<T> {
+    tasks: HashMap<u64, Task<T>>
+    ended: Arc<Mutex<Ended>>
+}
+
+struct Task<T> {
+    handle: JoinHandle<T>
+    abort: AbortHandle
+}
+
+/// The tasks that ended, first to last, and who waits for one.
+struct Ended {
+    numbers: VecDeque<u64>
+    waiters: Waiters
+}
+
+impl<T> JoinSet<T> {
+    pub fn new() -> JoinSet<T> {
+        JoinSet {
+            tasks: HashMap::new(),
+            ended: Arc::new(
+                Mutex::new(Ended { numbers: VecDeque::new(), waiters: Waiters::new() }),
+            ),
+        }
+    }
+    /// How many tasks there are whose result was not taken, ended or not.
+    pub fn len(&self) -> usize {
+        self.tasks.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.tasks.is_empty()
+    }
+    /// Stop every task at its next wait. They stay in the set until
+    /// `join_next` gives their results.
+    pub fn abort_all(&mut self) {
+        for task in self.tasks.values() {
+            task.abort.abort()
+        }
+    }
+    /// Take the tasks out of the set and let them run.
+    pub fn detach_all(&mut self) {
+        self.tasks.clear()
+        self.ended.lock().numbers.clear()
+    }
+}
+
+impl<T> JoinSet<T> where T: Send + 'static {
+    /// `tokio::spawn` for a task of this set.
+    pub fn spawn<F>(&mut self, task: F) -> AbortHandle where F: FnOnce() -> T + Send + 'static {
+        self.add(task::spawn(task))
+    }
+    /// `tokio::task::spawn_blocking` for a task of this set.
+    pub fn spawn_blocking<F>(
+        &mut self,
+        task: F,
+    ) -> AbortHandle where F: FnOnce() -> T + Send + 'static {
+        self.add(task::spawn_blocking(task))
+    }
+    fn add(&mut self, handle: JoinHandle<T>) -> AbortHandle {
+        let number = handle.number()
+        let abort = handle.abort_handle()
+        let ended = self.ended.clone()
+        handle.when_done(
+            move fn() {
+                let mut ended = ended.lock()
+                ended.numbers.push_back(number)
+                ended.waiters.wake()
+            },
+        )
+        let _ = self.tasks.insert(number, Task { handle, abort: abort.clone() })
+        abort
+    }
+    /// Wait for the next task to end and take its result; `None` if the set is
+    /// empty. Stopped before it returns, it has taken nothing.
+    pub fn join_next(&mut self) -> Option<Result<T, JoinError>> {
+        wait::until(
+            Interest::Wake,
+            fn(me) {
+                if self.tasks.is_empty() {
+                    return Some(None)
+                }
+                // Before the look, so that no end is missed.
+                self.ended.lock().waiters.add(me)
+                self.try_join_next().map(Some)
+            },
+        )
+    }
+    /// The result of a task that has ended, if there is one.
+    pub fn try_join_next(&mut self) -> Option<Result<T, JoinError>> {
+        loop {
+            let number = self.ended.lock().numbers.pop_front()?
+            // One of a detached task is not there.
+            if let Some(task) = self.tasks.remove(&number) {
+                return task.handle.take()
+            }
+        }
+    }
+    /// Stop every task and wait until all have ended.
+    pub fn shutdown(&mut self) {
+        self.abort_all()
+        while self.join_next().is_some() {}
+    }
+    /// The values of all tasks in the order they end. Panics if one panicked or
+    /// was aborted, and stops the others.
+    pub fn join_all(self) -> Vec<T> {
+        let mut set = self
+        let mut values = Vec::with_capacity(set.len())
+        while let Some(result) = set.join_next() {
+            match result {
+                Ok(value) => values.push(value)
+                Err(why) => {
+                    if why.is_panic() {
+                        panic::resume_unwind(why.into_panic())
+                    } else {
+                        panic(&format("{why}"))
+                    }
+                }
+            }
+        }
+        values
+    }
+}
+
+impl<T> Drop for JoinSet<T> {
+    fn drop(&mut self) {
+        self.abort_all()
+    }
+}
+
+impl<F, T> FromIterator<F> for JoinSet<T> where F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static {
+    /// Spawn every task of `tasks`.
+    fn from_items(tasks: Vec<F>) -> JoinSet<T> {
+        let mut set = JoinSet::new()
+        for task in tasks {
+            let _ = set.spawn(task)
+        }
+        set
+    }
+}
+
+impl<F, T> Extend<F> for JoinSet<T> where F: FnOnce() -> T + Send + 'static, T: Send + 'static {
+    fn extend_one(&mut self, task: F) {
+        let _ = self.spawn(task)
+    }
+}
+
+impl<T> Default for JoinSet<T> {
+    fn default() -> JoinSet<T> {
+        JoinSet::new()
+    }
+}
+
+impl<T> Debug for JoinSet<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.debug_struct("JoinSet").field("len", &self.len()).finish()
+    }
+}

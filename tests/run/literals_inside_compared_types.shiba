@@ -1,0 +1,25 @@
+//! stdout:
+//! true false
+//! text
+//! exit: 0
+// A literal deep inside one side of a `PartialEq` bound takes its type from
+// the other side.
+fn same<A, B>(a: &A, b: &B) -> bool where A: PartialEq<B> {
+    a == b
+}
+
+fn main() {
+    let options: Vec<Option<u8>> = vec![Some(1), None]
+    assert_eq(options, vec![Some(1), None])
+    assert_eq(vec![Some(1), None], options)
+    let nested: Vec<Vec<u8>> = vec![vec![1], Vec::new()]
+    assert_eq(nested, vec![vec![1], Vec::new()])
+    let pairs: Vec<(String, u16)> = vec![("a".to_string(), 1)]
+    assert_eq(pairs, vec![("a".to_string(), 1)])
+    let array: [Option<f32>; 1] = [Some(1.5)]
+    assert_eq(array, [Some(1.5)])
+    println("{} {}", same(&options, &vec![Some(1), None]), same(&nested, &vec![vec![2]]))
+    let texts: Vec<Option<&str>> = vec![Some("text")]
+    assert_eq(texts, vec![Some("text")])
+    println("{}", texts[0].unwrap())
+}
