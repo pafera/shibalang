@@ -125,8 +125,9 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R21 | write the `Display`, `Error` and `From` impls that `#[derive(thiserror::Error)]` stands for; a type with a type parameter, a `Backtrace` or `fmt = ..` keeps the derive |
 | R22 | with a bundled `rs_anyhow`: write `anyhow!`, `bail!`, `ensure!` and `anyhow::Ok` as calls |
 | R23 | with a bundled `rs_tracing`: write `warn!` and the other event macros as `tracing::event` |
+| R24 | with a bundled `rs_rusqlite`: write `params!` as a call |
 
-The last two need the package. Without it the macros stay, and `PORT.md` explains the shiba form.
+The last three need the package. Without it the macros stay, and `PORT.md` explains the shiba form.
 
 **The oracle.** After the rewrites the text is still valid Rust, so `syn` and shiba's parser can both read it. `oracle.rs` compares where each statement starts, block by block. A difference means that a line break changed the meaning, and the function goes to the top of `PORT.md`. The oracle checks statement boundaries only. It says nothing about names or library behaviour.
 

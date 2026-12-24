@@ -19,6 +19,7 @@ mod names;
 mod oracle;
 mod paths;
 mod rules;
+mod rusqlite;
 mod tracing;
 mod tree;
 

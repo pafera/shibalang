@@ -99,12 +99,15 @@ package = "url"
 package = "csv"
 
 [rusqlite]
+drop = ["params"]
+differs = "`rusqlite`: `FromSql::column_result` takes a `Value`, and `ToSql` has `to_sql_value`; `Error` has the common variants only, and `FromSqlConversionFailure` holds text"
 package = "sqlite"
 
 [keyring-core]
 package = "keyring"
 
 [tracing]
+differs = "`tracing`: a filter directive names targets only, so `[span]` is an error; there are no spans"
 drop = ["error", "warn", "info", "debug", "trace"]
 package = "log"
 
@@ -118,6 +121,7 @@ advice = "no async: `spawn` is `std::thread::spawn`, `sync` is `std::sync` (with
 advice = "no async: loop over the source, or use threads and `std::sync::mpsc`"
 
 [dirs]
+differs = "`dirs`: a Downloads folder that was moved on Windows is not found"
 advice = "`std::env` has them"
 api = ["std::env::home_dir", "std::env::config_dir", "std::env::cache_dir"]
 
@@ -130,6 +134,7 @@ time_t = "TimeT"
 timespec = "Timespec"
 
 [anyhow]
+differs = "`anyhow`: `chain()` gives the text of each error; there is no backtrace"
 drop = ["anyhow", "bail", "ensure"]
 advice = "`Result<T, Error>` with `std::error::Error`; `bail!(..)` is `return Err(..)`"
 
@@ -147,3 +152,6 @@ advice = "it wrote the TypeScript bindings; keep the ones there are, or write th
 
 [libc]
 advice = "`std::libc`, or an `extern \"C\"` block"
+
+[calamine]
+differs = "`calamine`: reads only .xlsx and .xlsm, other files are an error; `Error` has `Io`, `Msg` and `WorksheetNotFound`"

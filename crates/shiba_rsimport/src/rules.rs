@@ -12,7 +12,7 @@ use syn::{BinOp, Expr, Stmt, Token};
 
 use crate::edits::Edits;
 use crate::names::Crate;
-use crate::{anyhow, comments, deps, errors, foreign, forms, json, tracing, tree};
+use crate::{anyhow, comments, deps, errors, foreign, forms, json, rusqlite, tracing, tree};
 
 /// How often each rule was used.
 pub type Counts = BTreeMap<&'static str, usize>;
@@ -50,7 +50,8 @@ pub fn rewrite_in(
 ) -> Option<Result<Rewritten, &'static str>> {
     let mut out = Rewritten::default();
     let mut text = text.to_string();
-    let passes: [&Pass<'_>; 12] = [
+    let passes: [&Pass<'_>; 13] = [
+        &|text, file, edits, out| rusqlite::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| tracing::rewrite(text, file, crates, module, edits, out),
         &|text, file, edits, out| anyhow::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| errors::rewrite(text, file, crates, edits, out),
