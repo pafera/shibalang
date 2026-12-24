@@ -3,12 +3,12 @@ use std::thread
 
 fn returns_the_scope() {
     let _held = thread::scope(fn(s) { s })
-    // ~ E0805 5:37
+//~ E0805 5:37
 }
 
 fn returns_a_handle() {
     let handle = thread::scope(fn(s) { s.spawn(fn() { 1 }) })
-    // ~ E0805 10:38
+//~ E0805 10:38
     println("{}", handle.join().unwrap())
 }
 

@@ -6,7 +6,7 @@ fn stores_in_a_capture() {
     {
         let own = String::from("a")
         let mut go = fn() { add(&own) }
-        // ~ E0805 9:22
+//~ E0805 8:22
         go()
     }
     println("{out:?}")
@@ -18,7 +18,7 @@ fn stores_an_item() {
     {
         let own = vec![String::from("a")]
         own.iter().for_each(fn(s) { add(s) })
-        // ~ E0805 21:9
+//~ E0805 20:9
     }
     println("{out:?}")
 }
@@ -30,9 +30,9 @@ fn assigns_another() {
     {
         let second = 2
         let other = make(&second)
-        // ~ E0805 33:26
+//~ E0805 32:26
         let mut swap = fn() { held = other }
-        // ~ E0805 35:24
+//~ E0805 34:24
         swap()
     }
     held()
@@ -45,7 +45,7 @@ fn makes_another() {
     {
         let second = 2
         let mut swap = fn() { held = make(&second) }
-        // ~ E0805 48:24
+//~ E0805 47:24
         swap()
     }
     held()
