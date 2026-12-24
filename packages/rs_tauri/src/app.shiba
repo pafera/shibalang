@@ -54,6 +54,8 @@ pub(package) struct Shared {
     dispatcher: Option<webview::Dispatcher>
     main: MainOnly<Main>
     exit_code: Mutex<Option<i32>>
+    /// Start the program again once it has ended.
+    again: AtomicBool
 }
 
 /// What only the main thread may touch.
@@ -111,11 +113,17 @@ impl AppHandle {
             process::exit(code)
         }
     }
+    /// `exit`, then start the program again with the same arguments.
+    pub fn request_restart(&self) {
+        self.shared.again.store(true)
+        self.exit(0)
+    }
     /// On the main thread: ask, then end the main loop.
     fn request_exit(&self, code: Option<i32>) {
         let stay = Arc::new(AtomicBool::new(false))
         self.tell(RunEvent::ExitRequested { code, api: ExitRequestApi { stay: stay.clone() } })
         if stay.load() {
+            self.shared.again.store(false)
             return
         }
         *self.shared.exit_code.lock() = code
@@ -184,6 +192,16 @@ fn send(request: webview::scheme::Request, answer: Answer) {
 impl Debug for AppHandle {
     fn fmt(&self, f: &mut fmt::Formatter) {
         f.write_str("AppHandle")
+    }
+}
+
+fn start_again() {
+    let args: Vec<String> = std::env::args().into_iter().skip(1).collect()
+    let started = std::env::current_exe().and_then(
+        fn(program) { process::Command::new_os(program.as_os_str()).args(&args).spawn() },
+    )
+    if let Err(why) = started {
+        eprintln("cannot start the program again: {why}")
     }
 }
 
@@ -277,7 +295,12 @@ impl App {
     /// `on_event` gets the program's events. This does not return: the process
     /// ends with the main loop.
     pub fn run<F>(self, on_event: F) where F: FnMut(&AppHandle, RunEvent) + 'static {
-        process::exit(self.run_loop(on_event))
+        let handle = self.handle.clone()
+        let code = self.run_loop(on_event)
+        if handle.shared.again.load() {
+            start_again()
+        }
+        process::exit(code)
     }
     /// `run` up to the end of the process, whose exit code it returns.
     pub(package) fn run_loop<F>(
@@ -293,6 +316,9 @@ impl App {
         handle.tell(RunEvent::Ready)
         app.ui.run()
         handle.tell(RunEvent::Exit)
+        for exit in handle.shared.plugins.iter().filter_map(fn(one) { one.exit.as_ref() }) {
+            exit(&handle)
+        }
         let code = *handle.shared.exit_code.lock()
         code.unwrap_or(0)
     }
@@ -314,7 +340,7 @@ impl App {
             &config.title,
             config.width,
             config.height,
-            &page::script(&label),
+            &page::script(&label, &app.shared.plugins),
             ipc::ORIGIN,
             move fn(request) { app.answer(&label, request) },
         ).map_err(Error::Runtime)?
@@ -474,6 +500,7 @@ impl Builder {
                     Main { windows: RefCell::new(Map::new()), on_event: RefCell::new(None) },
                 ),
                 exit_code: Mutex::new(None),
+                    again: AtomicBool::new(false),
             },
         ) }
         for one in handle.shared.plugins.iter() {

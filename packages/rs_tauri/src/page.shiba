@@ -2,10 +2,18 @@
 use pkg::config::Context
 use pkg::ipc
 use pkg::ipc::Answer
+use pkg::plugin::TauriPlugin
 
-/// The script that runs first in each page of the window `label`.
-pub(package) fn script(label: &str) -> String {
-    include_str("page.js").replace("__LABEL__", &std::json::to_string(label))
+/// The script that runs first in each page of the window `label`, with those of
+/// the plugins.
+pub(package) fn script(label: &str, plugins: &[TauriPlugin]) -> String {
+    let mut out = include_str("page.js").replace("__LABEL__", &std::json::to_string(label))
+    for script in plugins.iter().filter_map(fn(one) { one.script }) {
+        out.push_str("\nif (location.protocol === 'tauri:') {\n")
+        out.push_str(script)
+        out.push_str("\n}\n")
+    }
+    out
 }
 
 /// The scheme and the path of a URL that a page asked for, without the query.

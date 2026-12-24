@@ -17,6 +17,7 @@ pub use error::Result
 pub use event::EventTarget
 pub use ipc::Command
 pub use ipc::Invoke
+pub use plugin::TauriPlugin
 pub use state::State
 pub use window::WebviewWindow
 pub use window::WebviewWindow as Window

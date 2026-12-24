@@ -13,6 +13,8 @@ pub struct TauriPlugin {
     pub(package) default: Vec<&'static str>
     pub(package) core: bool
     pub(package) setup: Mutex<Option<Setup>>
+    pub(package) script: Option<&'static str>
+    pub(package) exit: Option<Box<dyn Fn(&AppHandle) + Send + Sync>>
 }
 
 /// The error is only ever shown.
@@ -26,6 +28,8 @@ impl TauriPlugin {
             default: Vec::new(),
             core: false,
             setup: Mutex::new(None),
+            script: None,
+            exit: None,
         }
     }
     /// The commands that pages call as `plugin:<name>|<command>`, if a capability
@@ -52,6 +56,18 @@ impl TauriPlugin {
                 ),
             ),
         )
+        self
+    }
+    /// A script that runs before those of the program's pages, which it finds
+    /// `__TAURI_INTERNALS__` in.
+    pub fn script(mut self, script: &'static str) -> TauriPlugin {
+        self.script = Some(script)
+        self
+    }
+    /// Runs when the main loop has ended, before the process does or starts anew.
+    pub fn on_exit<F>(mut self, exit: F) -> TauriPlugin where F: Fn(&AppHandle) + Send + Sync +
+        'static {
+        self.exit = Some(Box::new(exit))
         self
     }
     pub(package) fn take_setup(&self) -> Option<Setup> {

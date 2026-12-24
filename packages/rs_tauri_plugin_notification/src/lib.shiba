@@ -1,0 +1,162 @@
+//! `tauri-plugin-notification`: messages in the system's notification area.
+use std::error
+use std::fmt
+use std::fmt::Display
+use std::json::Deserialize
+use std::json::Serialize
+use std::json::Value
+use std::process
+
+use rs_tauri::AppHandle
+use rs_tauri::Command
+use rs_tauri::Invoke
+use rs_tauri::Manager
+use rs_tauri::TauriPlugin
+
+pub type Result<T> = std::result::Result<T, Error>
+
+/// Why the system did not take a message.
+#[derive(Debug)]
+pub struct Error(String)
+
+impl Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&self.0)
+    }
+}
+
+impl error::Error for Error {}
+
+impl Serialize for Error {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+/// The plugin. The page's `Notification` shows a message of the program, too.
+pub fn init() -> TauriPlugin {
+    TauriPlugin::new("notification").commands(
+        vec![
+            Command::new("is_permission_granted", fn(_) { Ok(Value::Bool(true)) }),
+            Command::new("request_permission", fn(_) { Ok(Value::String("granted".to_string())) }),
+            Command::new_async("notify", notify),
+        ],
+    ).default_permission(&["is_permission_granted", "request_permission", "notify"]).script(
+        include_str("script.js"),
+    )
+}
+
+/// `app.notification()`.
+pub trait NotificationExt: Manager {
+    fn notification(&self) -> Notification {
+        Notification { app: self.app_handle().clone() }
+    }
+}
+
+impl<M> NotificationExt for M where M: Manager {}
+
+pub struct Notification { app: AppHandle }
+
+impl Notification {
+    pub fn builder(&self) -> NotificationBuilder {
+        NotificationBuilder { program: self.app.package_info().name, data: Data::default() }
+    }
+}
+
+/// What a page can say of a message; the rest it says is ignored.
+#[derive(Debug, Default, Deserialize)]
+struct Data {
+    #[json(default)]
+    title: Option<String>
+    #[json(default)]
+    body: Option<String>
+}
+
+/// A message, not shown yet.
+pub struct NotificationBuilder {
+    program: String
+    data: Data
+}
+
+impl NotificationBuilder {
+    pub fn title<S>(mut self, title: S) -> NotificationBuilder where S: Into<String> {
+        self.data.title = Some(title.into())
+        self
+    }
+    pub fn body<S>(mut self, body: S) -> NotificationBuilder where S: Into<String> {
+        self.data.body = Some(body.into())
+        self
+    }
+    /// Give the message to the system. This waits for its answer.
+    pub fn show(self) -> Result<()> {
+        // A message with no title has the program's name for one.
+        let title = self.data.title.unwrap_or_else(fn() { self.program.clone() })
+        let output = command(&self.program, &title, &self.data.body.unwrap_or_default())?
+            .stdin(process::Stdio::null()).output().map_err(fn(why) { Error(why.to_string()) })?
+        if output.status.success() {
+            return Ok(())
+        }
+        Err(Error(String::from_utf8_lossy(&output.stderr).trim().to_string()))
+    }
+}
+
+/// The texts are arguments of the script, never a part of it.
+#[cfg(target_os = "macos")]
+fn command(_program: &str, title: &str, body: &str) -> Result<process::Command> {
+    let mut command = process::Command::new("/usr/bin/osascript")
+    command.args(
+        &[
+            "-e",
+            "on run texts",
+            "-e",
+            "display notification (item 2 of texts) with title (item 1 of texts)",
+            "-e",
+            "end run",
+            "--",
+            title,
+            body,
+        ],
+    )
+    Ok(command)
+}
+
+/// The body is markup for some desktops, so its marks are written out.
+#[cfg(target_os = "linux")]
+fn command(program: &str, title: &str, body: &str) -> Result<process::Command> {
+    let body = body.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    let mut command = process::Command::new("notify-send")
+    command.args(&["-a", program, "--", title, &body])
+    Ok(command)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn command(_program: &str, _title: &str, _body: &str) -> Result<process::Command> {
+    Err(Error("notifications are not supported on this system yet".to_string()))
+}
+
+fn notify(call: &Invoke) -> std::result::Result<Value, Value> {
+    let data: Data = call.arg("options")?
+    let mut builder = call.app().notification().builder()
+    builder.data = data
+    builder.show().map_err(fn(why) { why.to_json() })?
+    Ok(Value::Null)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*
+
+    #[test]
+    fn a_text_is_no_option_and_no_markup() {
+        let command = command("Demo", "-t", "a <b> & c").unwrap()
+        let args: Vec<String> = command.get_args().map(fn(a) { a.to_string_lossy().to_string() })
+            .collect()
+        assert_eq(args, ["-a", "Demo", "--", "-t", "a &lt;b&gt; &amp; c"])
+    }
+
+    #[test]
+    fn a_page_may_leave_out_all() {
+        let data: Data = std::json::from_str("{\"sound\": \"x\", \"body\": null}").unwrap()
+        assert(data.title.is_none() && data.body.is_none())
+    }
+}

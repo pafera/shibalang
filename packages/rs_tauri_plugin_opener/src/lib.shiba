@@ -1,0 +1,273 @@
+//! `tauri-plugin-opener`: open a URL or a file in its own program.
+use std::error
+use std::fmt
+use std::fmt::Display
+use std::fs
+use std::io
+use std::json::Serialize
+use std::json::Value
+use std::path::AsPath
+use std::path::PathBuf
+use std::process
+
+use rs_tauri::Command
+use rs_tauri::Invoke
+use rs_tauri::Manager
+use rs_tauri::TauriPlugin
+
+pub type Result<T> = std::result::Result<T, Error>
+
+#[derive(Debug)]
+pub enum Error {
+    Io(io::Error)
+    /// A page may not open this URL.
+    ForbiddenUrl { url: String, with: Option<String> }
+    NoParent(PathBuf)
+    /// The system's program for this said why it failed.
+    Failed(String)
+    UnsupportedPlatform
+}
+
+impl Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            Error::Io(why) => f.write_str(&why.to_string())
+            Error::ForbiddenUrl { url, with } => {
+                f.write_str(&format("Not allowed to open url {url}"))
+                if let Some(with) = with {
+                    f.write_str(&format(" with {with}"))
+                }
+            }
+            Error::NoParent(path) => f.write_str(
+                &format("Path doesn't have a parent: {}", path.display()),
+            )
+            Error::Failed(why) => f.write_str(why)
+            Error::UnsupportedPlatform => f.write_str("API not supported on the current platform")
+        }
+    }
+}
+
+impl error::Error for Error {}
+
+impl From<io::Error> for Error {
+    fn from(why: io::Error) -> Error {
+        Error::Io(why)
+    }
+}
+
+impl Serialize for Error {
+    fn to_json(&self) -> Value {
+        Value::String(self.to_string())
+    }
+}
+
+/// The plugin. A click on a link with `target="_blank"` opens the browser.
+pub fn init() -> TauriPlugin {
+    TauriPlugin::new("opener").commands(
+        vec![
+            Command::new_async("open_url", open_url_command),
+            Command::new_async("reveal_item_in_dir", reveal_command),
+        ],
+    ).default_permission(&["open_url", "reveal_item_in_dir"]).script(include_str("links.js"))
+}
+
+/// `app.opener()`.
+pub trait OpenerExt: Manager {
+    fn opener(&self) -> Opener {
+        Opener
+    }
+}
+
+impl<M> OpenerExt for M where M: Manager {}
+
+pub struct Opener
+
+impl Opener {
+    pub fn open_url<S>(&self, url: S, with: Option<&str>) -> Result<()> where S: AsRef<str> {
+        open_url(url, with)
+    }
+    pub fn open_path<P>(&self, path: P, with: Option<&str>) -> Result<()> where P: AsPath {
+        open_path(path, with)
+    }
+    pub fn reveal_item_in_dir<P>(&self, path: P) -> Result<()> where P: AsPath {
+        reveal_item_in_dir(path)
+    }
+}
+
+/// Open `url` in the program `with`, or in the system's choice.
+pub fn open_url<S>(url: S, with: Option<&str>) -> Result<()> where S: AsRef<str> {
+    open(url.as_ref(), with)
+}
+
+/// Open a file or a folder in the program `with`, or in the system's choice.
+pub fn open_path<P>(path: P, with: Option<&str>) -> Result<()> where P: AsPath {
+    // Whole, so that no name reads as an option.
+    let path = fs::canonicalize(path)?
+    open(&path.to_string_lossy(), with)
+}
+
+/// Show a file or a folder in the system's file manager.
+pub fn reveal_item_in_dir<P>(path: P) -> Result<()> where P: AsPath {
+    reveal_items_in_dir(&[path])
+}
+
+pub fn reveal_items_in_dir<P>(paths: &[P]) -> Result<()> where P: AsPath {
+    let mut whole = Vec::new()
+    for path in paths {
+        whole.push(fs::canonicalize(path.as_path())?)
+    }
+    reveal(&whole)
+}
+
+#[cfg(target_os = "macos")]
+fn open(what: &str, with: Option<&str>) -> Result<()> {
+    let mut command = process::Command::new("/usr/bin/open")
+    if let Some(with) = with {
+        command.args(&["-a", with])
+    }
+    command.args(&["--", what])
+    finish(&mut command)
+}
+
+#[cfg(target_os = "linux")]
+fn open(what: &str, with: Option<&str>) -> Result<()> {
+    let Some(with) = with else {
+        return finish(process::Command::new("xdg-open").arg(what))
+    }
+    // The program itself, which may run as long as it likes.
+    let mut child = process::Command::new(with).arg(what).spawn()?
+    let _ = std::thread::spawn(move fn() { let _ = child.wait() })
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn open(_what: &str, _with: Option<&str>) -> Result<()> {
+    Err(Error::UnsupportedPlatform)
+}
+
+#[cfg(target_os = "macos")]
+fn reveal(paths: &[PathBuf]) -> Result<()> {
+    let mut command = process::Command::new("/usr/bin/open")
+    command.args(&["-R", "--"])
+    for path in paths {
+        command.arg(&path.to_string_lossy())
+    }
+    finish(&mut command)
+}
+
+/// The file manager's own call, which selects the files, or else the folder.
+#[cfg(target_os = "linux")]
+fn reveal(paths: &[PathBuf]) -> Result<()> {
+    let urls: Vec<String> = paths.iter().map(
+        fn(path) { format("'{}'", file_url(&path.to_string_lossy())) },
+    ).collect()
+    let mut command = process::Command::new("gdbus")
+    command.args(
+        &[
+            "call",
+            "--session",
+            "--dest",
+            "org.freedesktop.FileManager1",
+            "--object-path",
+            "/org/freedesktop/FileManager1",
+            "--method",
+            "org.freedesktop.FileManager1.ShowItems",
+        ],
+    ).arg(&format("[{}]", urls.join(","))).arg("")
+    if finish(&mut command).is_ok() {
+        return Ok(())
+    }
+    for path in paths {
+        let Some(folder) = path.parent() else {
+            return Err(Error::NoParent(path.clone()))
+        }
+        open(&folder.to_string_lossy(), None)?
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn reveal(_paths: &[PathBuf]) -> Result<()> {
+    Err(Error::UnsupportedPlatform)
+}
+
+/// `file://` and the path, with all but plain characters as `%41`.
+fn file_url(path: &str) -> String {
+    let mut out = "file://".to_string()
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-_.~".contains(&byte) {
+            out.push(byte as char)
+        } else {
+            out.push_str(&format("%{byte:02X}"))
+        }
+    }
+    out
+}
+
+/// Run a program that hands its work to another and ends.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn finish(command: &mut process::Command) -> Result<()> {
+    let output = command.stdin(process::Stdio::null()).output()?
+    if output.status.success() {
+        return Ok(())
+    }
+    let said = String::from_utf8_lossy(&output.stderr).trim().to_string()
+    if said.is_empty() {
+        return Err(Error::Failed(format("{:?} failed", command.get_program())))
+    }
+    Err(Error::Failed(said))
+}
+
+/// The permission `opener:default` lets a page open these in their own program.
+fn is_allowed(url: &str) -> bool {
+    let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase()
+    scheme.len() < url.len() && ["http", "https", "mailto", "tel"].contains(&scheme.as_str())
+}
+
+fn open_url_command(call: &Invoke) -> std::result::Result<Value, Value> {
+    let url: String = call.arg("url")?
+    let with: Option<String> = call.arg("with")?
+    if with.is_some() || !is_allowed(&url) {
+        return Err(Error::ForbiddenUrl { url, with }.to_json())
+    }
+    open_url(&url, None).map_err(fn(why) { why.to_json() })?
+    Ok(Value::Null)
+}
+
+fn reveal_command(call: &Invoke) -> std::result::Result<Value, Value> {
+    let paths: Vec<String> = call.arg("paths")?
+    reveal_items_in_dir(&paths).map_err(fn(why) { why.to_json() })?
+    Ok(Value::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*
+
+    #[test]
+    fn a_page_may_open_links_only() {
+        for url in ["https://example.com", "HTTP://a", "mailto:a@b", "tel:1"] {
+            assert(is_allowed(url), url)
+        }
+        for url in ["file:///etc/passwd", "javascript:alert(1)", "https", "-a", "", "/bin/sh"] {
+            assert(!is_allowed(url), url)
+        }
+    }
+
+    #[test]
+    fn a_path_is_a_url_without_quotes() {
+        assert_eq(file_url("/a b/é'\"%"), "file:///a%20b/%C3%A9%27%22%25")
+    }
+
+    #[test]
+    fn a_missing_file_is_an_error() {
+        assert(open_path("/no/such/file", None).is_err())
+        assert(reveal_item_in_dir("/no/such/file").is_err())
+    }
+
+    #[test]
+    fn errors_say_what_tauri_says() {
+        let why = Error::ForbiddenUrl { url: "a:b".to_string(), with: Some("sh".to_string()) }
+        assert_eq(why.to_string(), "Not allowed to open url a:b with sh")
+    }
+}
