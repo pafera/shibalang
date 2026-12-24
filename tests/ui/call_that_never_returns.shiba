@@ -1,6 +1,6 @@
 // A call that may return still moves what it takes, and one of type `!` does
 // on its own path.
-fn stop(why: String) -> ! { panic("{why}") }
+fn stop(why: String) -> ! { panic(&format("{why}")) }
 
 fn maybe(why: String) { println("{why}") }
 
@@ -9,11 +9,13 @@ fn returns(text: String, bad: bool) -> usize {
         maybe(text)
     }
     text.len()
+//~ E0801 11:5
 }
 
 fn twice(text: String) -> usize {
     drop(text)
     stop(text)
+//~ E0801 17:5
 }
 
 fn main() {}
