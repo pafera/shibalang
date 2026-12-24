@@ -6,7 +6,7 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 
 use crate::names::Crate;
-use crate::{deps, tree};
+use crate::{deps, futures, tree};
 
 /// A line and what may differ there.
 pub type Found = Vec<(usize, String)>;
@@ -16,16 +16,59 @@ pub type Found = Vec<(usize, String)>;
 pub type Extensions = Vec<(String, String, String, usize)>;
 
 /// The names of functions that are `async` wherever the project defines them.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Asyncs {
     free: BTreeMap<String, bool>,
     /// In an `impl` or a trait.
     methods: BTreeMap<String, bool>,
+    /// The methods with `&mut self`.
+    mutable: BTreeSet<String>,
 }
 
 impl Asyncs {
     pub fn add(&mut self, file: &syn::File) {
         self.visit_file(file);
+    }
+
+    /// Whether every method `name` is `async`.
+    pub fn method(&self, name: &str) -> bool {
+        self.methods.get(name) == Some(&true)
+    }
+
+    /// Whether every function or every method `name` is `async`.
+    pub fn any(&self, name: &str) -> bool {
+        self.method(name) || self.free.get(name) == Some(&true)
+    }
+
+    pub fn mutable(&self, name: &str) -> bool {
+        self.mutable.contains(name)
+    }
+}
+
+/// Whether `path` names an `async fn` of the project.
+pub fn is_async(path: &syn::Path, crates: &Crate, local: impl Fn(&str) -> bool) -> bool {
+    named_async(path, crates, &crates.asyncs, local)
+}
+
+fn named_async(
+    path: &syn::Path,
+    crates: &Crate,
+    asyncs: &Asyncs,
+    local: impl Fn(&str) -> bool,
+) -> bool {
+    let names: Vec<String> = path
+        .segments
+        .iter()
+        .map(|step| step.ident.to_string())
+        .collect();
+    match names.as_slice() {
+        [name] => !local(name) && asyncs.free.get(name) == Some(&true),
+        // Not `TcpListener::bind`.
+        [.., owner, name] => {
+            let own = matches!(owner.as_str(), "Self" | "self" | "crate" | "super");
+            (own || crates.defined.contains(owner)) && asyncs.any(name)
+        }
+        [] => false,
     }
 }
 
@@ -38,6 +81,15 @@ impl<'ast> Visit<'ast> for Asyncs {
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
         note(&mut self.free, &item.sig);
         visit::visit_item_fn(self, item);
+    }
+
+    fn visit_signature(&mut self, signature: &'ast syn::Signature) {
+        if let Some(syn::FnArg::Receiver(own)) = signature.inputs.first() {
+            if matches!(own.kind, syn::ReceiverKind::Reference(_, _, Some(_))) {
+                self.mutable.insert(signature.ident.to_string());
+            }
+        }
+        visit::visit_signature(self, signature);
     }
 
     fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
@@ -86,6 +138,7 @@ pub fn find(text: &str, crates: &Crate, asyncs: &Asyncs, edition: u16) -> (Found
         crates,
         edition,
         awaited: BTreeSet::new(),
+        discarded: BTreeSet::new(),
         locals: BTreeSet::new(),
         found: Vec::new(),
         extensions: Vec::new(),
@@ -113,7 +166,7 @@ pub fn find(text: &str, crates: &Crate, asyncs: &Asyncs, edition: u16) -> (Found
                 | "FuturesUnordered"
                 | "JoinSet"
         );
-        if beside && BESIDE.contains(&package.as_str()) {
+        if beside && BESIDE.contains(&package.as_str()) && !crates.standing.contains(&package) {
             let text = if last == "timeout" {
                 "`timeout` cut its work short: here the work runs to its end first".to_string()
             } else {
@@ -143,6 +196,8 @@ struct Finder<'a> {
     edition: u16,
     /// Where the calls that are awaited start and end.
     awaited: BTreeSet<(usize, usize)>,
+    /// The calls that are statements.
+    discarded: BTreeSet<(usize, usize)>,
     locals: BTreeSet<String>,
     found: Found,
     extensions: Extensions,
@@ -158,29 +213,24 @@ impl Finder<'_> {
         self.awaited.contains(&(place.start, place.end))
     }
 
+    /// Whether the work of an `async` call that is not awaited runs early.
+    fn early(&self, call: &impl Spanned) -> bool {
+        let place = call.span().byte_range();
+        // R26 makes a closure of it, unless it is a statement.
+        !self.awaited(call)
+            && (!futures::stands(self.crates) || self.discarded.contains(&(place.start, place.end)))
+    }
+
     /// Whether `path` names an `async fn` of the project.
     fn is_async(&self, path: &syn::Path) -> bool {
-        let names: Vec<String> = path
-            .segments
-            .iter()
-            .map(|step| step.ident.to_string())
-            .collect();
-        let is = |set: &BTreeMap<String, bool>, name: &String| set.get(name) == Some(&true);
-        match names.as_slice() {
-            [name] => !self.locals.contains(name) && is(&self.asyncs.free, name),
-            // Not `TcpListener::bind`.
-            [.., owner, name] => {
-                let own = matches!(owner.as_str(), "Self" | "self" | "crate" | "super");
-                (own || self.crates.defined.contains(owner))
-                    && (is(&self.asyncs.free, name) || is(&self.asyncs.methods, name))
-            }
-            [] => false,
-        }
+        named_async(path, self.crates, self.asyncs, |name| {
+            self.locals.contains(name)
+        })
     }
 }
 
 /// `expr` without parentheses.
-fn bare(mut expr: &syn::Expr) -> &syn::Expr {
+pub fn bare(mut expr: &syn::Expr) -> &syn::Expr {
     while let syn::Expr::Paren(syn::ExprParen { expr: inner, .. })
     | syn::Expr::Group(syn::ExprGroup { expr: inner, .. }) = expr
     {
@@ -269,6 +319,14 @@ impl<'ast> Visit<'ast> for Finder<'_> {
         visit::visit_macro(self, call);
     }
 
+    fn visit_stmt(&mut self, stmt: &'ast syn::Stmt) {
+        if let syn::Stmt::Expr(value, Some(_)) = stmt {
+            let place = value.span().byte_range();
+            self.discarded.insert((place.start, place.end));
+        }
+        visit::visit_stmt(self, stmt);
+    }
+
     fn visit_expr_await(&mut self, wait: &'ast syn::ExprAwait) {
         match bare(&wait.base) {
             base @ (syn::Expr::Call(_) | syn::Expr::MethodCall(_)) => {
@@ -276,6 +334,8 @@ impl<'ast> Visit<'ast> for Finder<'_> {
                 self.awaited.insert((place.start, place.end));
             }
             syn::Expr::Macro(_) | syn::Expr::Async(_) => {}
+            // R26 makes these calls.
+            _ if futures::stands(self.crates) => {}
             _ => self.say(&wait.await_token, LATER),
         }
         visit::visit_expr_await(self, wait);
@@ -284,7 +344,7 @@ impl<'ast> Visit<'ast> for Finder<'_> {
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
         if let syn::Expr::Path(path) = &*call.func {
             if let Some(last) = path.path.segments.last() {
-                if self.is_async(&path.path) && !self.awaited(call) {
+                if self.is_async(&path.path) && self.early(call) {
                     self.say(&last.ident, EARLY);
                 }
                 if last.ident == "catch_unwind" {
@@ -302,7 +362,7 @@ impl<'ast> Visit<'ast> for Finder<'_> {
         let own = matches!(&*call.receiver, syn::Expr::Path(path) if path.path.is_ident("self"));
         if (own || name.contains('_'))
             && self.asyncs.methods.get(&name) == Some(&true)
-            && !self.awaited(call)
+            && self.early(call)
         {
             self.say(&call.method, EARLY);
         }
@@ -371,5 +431,28 @@ impl<'ast> Visit<'ast> for Finder<'_> {
         {
             self.say(name, HASHED);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{find, Asyncs, EARLY, LATER};
+    use crate::names::Crate;
+
+    #[test]
+    fn with_a_package_for_tokio_only_a_discarded_call_runs_early() {
+        let text = "async fn f() {}\nasync fn g() {\n    let a = f();\n    a.await;\n    f();\n}\n";
+        let file = syn::parse_file(text).expect("Rust");
+        let mut asyncs = Asyncs::default();
+        asyncs.add(&file);
+        let mut crates = Crate::default();
+        let found = |crates: &Crate| find(text, crates, &asyncs, 2021).0;
+        let line = |line: usize, what: &str| (line, what.to_string());
+        assert_eq!(
+            found(&crates),
+            [line(3, EARLY), line(4, LATER), line(5, EARLY)]
+        );
+        crates.standing.insert("tokio".into());
+        assert_eq!(found(&crates), [line(5, EARLY)]);
     }
 }

@@ -103,7 +103,8 @@ pub fn build(
         if seen.insert(plan.cargo) {
             summary.unmapped = unmapped(&package.deps);
         }
-        let crates = files.names(plan, package, &options.bundled);
+        let mut crates = files.names(plan, package, &options.bundled);
+        crates.asyncs.clone_from(&items.asyncs);
         summary.externs = (crates.crates.iter())
             .filter(|(head, _)| crates.package(head).is_some())
             .map(|(head, package)| (head.clone(), package.clone()))

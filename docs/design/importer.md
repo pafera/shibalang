@@ -127,8 +127,9 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R23 | with a bundled `rs_tracing`: write `warn!` and the other event macros as `tracing::event` |
 | R24 | with a bundled `rs_rusqlite`: write `params!` as a call |
 | R25 | write each static of `thread_local!` as a `static` of type `std::thread::LocalKey` |
+| R26 | with a bundled `rs_tokio`: write a future that is kept as a value as a closure, which does its work when called, and its type as `FnOnce() -> T`; `.await` calls it, or is `.wait_task()` on a task or a receiver; write `join!(a, b)` as `join2(a, b)`, and drop `pin_mut!` |
 
-The last three need the package. Without it the macros stay, and `PORT.md` explains the shiba form.
+R22, R23, R24 and R26 need the package. Without it that code stays, and `PORT.md` explains the shiba form.
 
 **The oracle.** After the rewrites the text is still valid Rust, so `syn` and shiba's parser can both read it. `oracle.rs` compares where each statement starts, block by block. A difference means that a line break changed the meaning, and the function goes to the top of `PORT.md`. The oracle checks statement boundaries only. It says nothing about names or library behaviour.
 
@@ -160,7 +161,7 @@ Add an `items` entry only with a test that compares the output of the Rust and s
 
 `behaviour.rs` finds these, and `PORT.md` lists them:
 
-- a future that is stored and awaited later now runs where it is created
+- a future that is stored and awaited later now runs where it is created, unless R26 applies
 - `join!`, `select!`, `spawn` and `timeout`
 - integer overflow panics in release builds too
 - an integer literal with no other type is `i64`, not `i32`

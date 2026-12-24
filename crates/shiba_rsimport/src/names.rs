@@ -7,6 +7,7 @@ use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::ToTokens;
 use syn::visit::{self, Visit};
 
+use crate::behaviour::Asyncs;
 use crate::rules::range;
 
 /// One name a `use` brings in.
@@ -254,6 +255,8 @@ pub struct Crate {
     pub typed: BTreeMap<String, Vec<BTreeSet<String>>>,
     /// The words of what each function returns.
     pub returns: BTreeMap<String, Vec<BTreeSet<String>>>,
+    /// The functions that are `async`, of the whole project.
+    pub asyncs: Asyncs,
     /// The words of what each `type` alias stands for.
     pub aliases: BTreeMap<String, BTreeSet<String>>,
 }

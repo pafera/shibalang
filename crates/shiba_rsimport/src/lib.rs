@@ -12,6 +12,7 @@ mod edits;
 mod errors;
 mod foreign;
 mod forms;
+mod futures;
 mod json;
 mod kinds;
 mod layout;
