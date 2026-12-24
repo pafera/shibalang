@@ -1,0 +1,42 @@
+//! stdout:
+//! drop E a2
+//! have a1
+//! drop a1
+//! moved b2
+//! drop E b2
+//! drop b1
+//! drop c1
+//! still c2
+//! drop E c2
+//! true
+//! drop d1
+//! drop E d2
+// Each hidden value drops once, also when its tuple is partly moved.
+trait Named { fn name(&self) -> &str }
+struct D(String)
+impl Named for D { fn name(&self) -> &str { &self.0 } }
+impl Drop for D { fn drop(&mut self) { println("drop {}", self.0) } }
+struct E(String)
+impl Named for E { fn name(&self) -> &str { &self.0 } }
+impl Drop for E { fn drop(&mut self) { println("drop E {}", self.0) } }
+fn both(n: &str) -> (impl Named, impl Named) {
+    (D(n.to_string() + "1"), E(n.to_string() + "2"))
+}
+fn main() {
+    {
+        let (a, _) = both("a")
+        println("have {}", a.name())
+    }
+    {
+        let pair = both("b")
+        let second = pair.1
+        println("moved {}", second.name())
+    }
+    {
+        let pair = both("c")
+        drop(pair.0)
+        println("still {}", pair.1.name())
+    }
+    let o = Some(both("d"))
+    println("{}", o.is_some())
+}

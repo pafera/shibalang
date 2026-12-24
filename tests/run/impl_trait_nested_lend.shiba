@@ -1,0 +1,64 @@
+//! stdout:
+//! 2 3
+//! 2
+//! 0
+//! 4 1
+//! 1
+//! 3 1
+//! 1 1
+//! s
+//! 2
+//! 3
+//! 1
+// Results that borrow through a nested `impl Trait`, and what may still be
+// done with their arguments.
+use std::fmt::Display
+use std::rc::Rc
+use std::cell::RefCell
+fn evens(v: &Vec<i32>) -> impl Iterator<Item = &i32> { v.iter().filter(fn(x: &&i32) { **x % 2 == 0 }) }
+fn both(v: &Vec<i32>, w: &Vec<i32>) -> (impl Iterator<Item = &i32>, impl Iterator<Item = &i32>) { (v.iter(), w.iter()) }
+fn either(a: bool, v: &Vec<i32>, w: &Vec<i32>) -> Option<impl Iterator<Item = &i32>> { if a { return Some(v.iter()) }; Some(w.iter()) }
+fn named<'a>(v: &'a Vec<String>, n: &str) -> (usize, impl Iterator<Item = &'a String>) { (n.len(), v.iter()) }
+fn keep(v: &mut Vec<&str>) -> (usize, impl Fn() -> usize) { v.push("x"); let n = v.len(); (n, move fn() { n }) }
+fn show<T>(x: T) -> (impl Display, i32) where T: Display { (x, 1) }
+struct S { v: Vec<i32> }
+impl S {
+    fn it(&self) -> (impl Iterator<Item = &i32>, usize) { (self.v.iter(), self.v.len()) }
+    fn bump(&mut self) -> Option<impl Iterator<Item = i32>> { self.v.push(1); Some(0..3) }
+}
+fn cell(x: &String) -> Rc<RefCell<Vec<impl Display>>> { Rc::new(RefCell::new(vec![x])) }
+fn shift<T>(from: &Rc<RefCell<Vec<T>>>, to: &Rc<RefCell<Vec<T>>>) { let x = from.borrow_mut().pop(); to.borrow_mut().push(x.unwrap()) }
+fn main() {
+    let a = vec![1, 2, 3, 4]
+    let mut it = evens(&a)
+    let n = it.count()
+    {
+        let b = vec![2, 4, 6]
+        it = evens(&b)
+        println("{n} {}", it.count())
+    }
+    it = evens(&a)
+    println("{}", it.count())
+    let b = vec![9]
+    let one = if n > 9 { evens(&a) } else { evens(&b) }
+    println("{}", one.count())
+    let (x, y) = both(&a, &b)
+    println("{} {}", x.count(), y.count())
+    println("{}", either(false, &a, &b).map(fn(i) { i.count() }).unwrap_or(0))
+    let names = vec!["q".to_string()]
+    let t = "tmp".to_string()
+    let got = named(&names, &t)
+    println("{} {}", got.0, got.1.count())
+    let mut words: Vec<&str> = Vec::new()
+    let (p, q) = keep(&mut words)
+    println("{p} {}", q())
+    println("{}", show("s").0)
+    let mut s = S { v: vec![1] }
+    println("{}", s.it().0.count() + s.it().1)
+    println("{}", s.bump().map(fn(i) { i.count() }).unwrap_or(0))
+    s.v.push(3)
+    let (u, w) = ("u".to_string(), "w".to_string())
+    let (cu, cw) = (cell(&u), cell(&w))
+    shift(&cu, &cw)
+    println("{}", Rc::strong_count(&cw))
+}

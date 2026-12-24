@@ -1,0 +1,52 @@
+// Each `impl Trait` inside a return type is one hidden type, which meets its
+// bounds and is known from the body alone.
+fn need<T>(x: T) where T: Send { drop(x) }
+
+fn second(b: bool) -> Option<impl Fn() -> i32> {
+    if b { return Some(move fn() { 1 }) }
+    Some(move fn() { 2 }) //~ E0710 7:10
+}
+
+fn pair() -> (impl Fn() -> i32, impl Fn() -> i32) {
+    (move fn() { 1 }, move fn() { 2 })
+}
+
+fn unmet() -> Result<(i32, impl Fn() -> i32), String> { //~ E0744 14:15
+    Ok((1, "no"))
+}
+
+fn unknown() -> Option<impl Fn() -> i32> { //~ E0722 19:5
+    None
+}
+
+fn recursive(n: i32) -> Option<(i32, impl Fn() -> i32)> { //~ E0701 22:1
+    if n == 0 { return None }
+    recursive(n - 1)
+}
+
+fn grows(n: i32) -> (impl Fn() -> i32, i32) { //~ E0701 27:1
+    let h = grows(n).0
+    (move fn() { h() }, 1)
+}
+
+fn ping(n: i32) -> Option<impl Fn() -> i32> { //~ E0701 32:1
+    if n == 0 { return None }
+    pong(n - 1)
+}
+
+fn pong(n: i32) -> Option<impl Fn() -> i32> { //~ E0701 37:1
+    if n == 0 { return None }
+    ping(n - 1)
+}
+
+fn not_send() -> (i32, impl Fn() -> i32) {
+    let r = std::rc::Rc::new(1)
+    (1, move fn() { *r })
+}
+
+fn main() {
+    let (mut a, b) = pair()
+    a = b //~ E0710 49:9
+    println("{}", a())
+    need(not_send().1) //~ E0747 51:5
+}

@@ -345,7 +345,7 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
             }
             TypeKind::Impl(_) => self.error(
                 ty.span,
-                "`impl Trait` is a function parameter's type or a function's whole return \
+                "`impl Trait` is a function parameter's type or part of a function's return \
                  type; elsewhere add a type parameter bounded in a `where` clause (`fn f<F>(..) \
                  where F: Trait`) or use `Box<dyn Trait>`",
             ),
@@ -1040,11 +1040,16 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
         (sig, bounds)
     }
 
-    /// Whether `id` may return `impl Trait`: a function whose hidden type its
-    /// body decides, as its whole return type.
+    /// Whether `id` may return `impl Trait`, whose hidden type its body
+    /// decides. A trait's method may only as its whole return type.
     fn returns_opaque(&self, id: DefId, sig: &HirSig) -> bool {
-        matches!(self.ctxt.pkg().item(id), Some(ItemKind::Fn(_)))
-            && matches!(sig.output.kind, TypeKind::Impl(_))
+        let pkg = self.ctxt.pkg();
+        let in_trait = pkg
+            .def(id)
+            .parent
+            .is_some_and(|parent| pkg.def(parent).kind == DefKind::Trait);
+        matches!(pkg.item(id), Some(ItemKind::Fn(_)))
+            && (!in_trait || matches!(sig.output.kind, TypeKind::Impl(_)))
     }
 
     /// The bounds `-> impl A + B<Name = T>` puts on `opaque`.

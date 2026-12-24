@@ -138,3 +138,6 @@ compound_assign_ref W0006 p.y += &3
 compound_assign_ref W0006 x: i32,
 compound_assign_ref W0006 y: i32,
 compound_assign_ref W0006 let mut add = || {
+# An `impl Trait` may be part of a return type now; the function is E0722 there,
+# since its `None` decides no type.
+sc_impl_trait_return E0701 fn nested() -> Option<impl Shape> {

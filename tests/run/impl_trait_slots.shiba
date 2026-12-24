@@ -1,0 +1,86 @@
+//! stdout:
+//! n
+//! n n
+//! n n
+//! n n
+//! n
+//! n n
+//! s n
+//! 8
+// Each lifetime in an `impl Trait`'s bounds is the one of its own name, whatever
+// others the function and its impl declare: the unrelated ones may end first.
+use std::cell::RefCell
+use std::rc::Rc
+
+type Reg<T> = Rc<RefCell<Vec<T>>>
+
+struct Hub<'h> {
+    name: &'h String
+}
+
+fn first<'a, 'b>(r: Reg<&'a String>, n: &'b String) -> impl Fn(&'a String) {
+    println("{n}")
+    move fn(s) { r.borrow_mut().push(s) }
+}
+
+fn last<'a, 'b, 'c>(n: &'a String, m: &'b String, r: Reg<&'c String>) -> (i32, impl Fn(&'c String)) {
+    println("{n} {m}")
+    (1, move fn(s) { r.borrow_mut().push(s) })
+}
+
+fn middle<'a, 'b, 'c>(n: &'a String, r: Reg<&'b String>, m: &'c String) -> impl Fn(&'b String) {
+    println("{n} {m}")
+    move fn(s) { r.borrow_mut().push(s) }
+}
+
+fn unused<'a, 'b, 'c>(r: Reg<&'c String>) -> Option<impl Fn(&'c String)> {
+    Some(move fn(s) { r.borrow_mut().push(s) })
+}
+
+fn mixed<'a, 'b>(n: &String, r: Reg<&'b String>, m: &'a String) -> impl Fn(&'b String) {
+    println("{n} {m}")
+    move fn(s) { r.borrow_mut().push(s) }
+}
+
+impl<'h> Hub<'h> {
+    fn own<'b>(&self, r: Reg<&'b String>) -> impl Fn(&'b String) {
+        println("{}", self.name)
+        move fn(s) { r.borrow_mut().push(s) }
+    }
+
+    fn far<'b, 'c>(&self, n: &'b String, r: Reg<&'c String>) -> (impl Fn(&'c String), i32) {
+        println("{} {n}", self.name)
+        (move fn(s) { r.borrow_mut().push(s) }, 1)
+    }
+
+    fn hubs<'b>(&self, n: &'b String, r: Reg<&'h String>) -> impl Fn(&'h String) {
+        println("{} {n}", self.name)
+        move fn(s) { r.borrow_mut().push(s) }
+    }
+}
+
+fn main() {
+    let s = "s".to_string()
+    let all: Reg<&String> = Rc::new(RefCell::new(Vec::new()))
+    {
+        let n = "n".to_string()
+        let (near, same) = (Hub { name: &n }, Hub { name: &s })
+        let first = first(all.clone(), &n)
+        first(&s)
+        let last = last(&n, &n, all.clone()).1
+        last(&s)
+        let middle = middle(&n, all.clone(), &n)
+        middle(&s)
+        let unused = unused(all.clone()).unwrap()
+        unused(&s)
+        let mixed = mixed(&n, all.clone(), &n)
+        mixed(&s)
+        let own = near.own(all.clone())
+        own(&s)
+        let far = near.far(&n, all.clone()).0
+        far(&s)
+        let hubs = same.hubs(&n, all.clone())
+        hubs(&s)
+    }
+    println("{}", all.borrow().len())
+}
