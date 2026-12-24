@@ -23,6 +23,8 @@ pub struct Asyncs {
     methods: BTreeMap<String, bool>,
     /// Both, by the name of the type, trait or module they are in.
     owned: BTreeMap<(String, String), bool>,
+    /// How many types, traits, modules and aliases have each name.
+    owners: BTreeMap<String, usize>,
     /// The methods with `&mut self`.
     mutable: BTreeSet<String>,
 }
@@ -44,8 +46,11 @@ impl Asyncs {
         self.methods.get(name).copied()
     }
 
-    /// Whether `owner::name` is `async`, if the project has one.
+    /// Whether `owner::name` is `async`, if the project has one and only one `owner`.
     pub fn owned(&self, owner: &str, name: &str) -> Option<bool> {
+        if self.owners.get(owner) != Some(&1) {
+            return None;
+        }
         let key = (owner.to_string(), name.to_string());
         self.owned.get(&key).copied()
     }
@@ -65,6 +70,11 @@ impl Asyncs {
     }
 }
 
+/// Whether `first` is where a path into the standard library starts.
+pub fn is_std(first: &str, crates: &Crate) -> bool {
+    matches!(first, "std" | "core" | "alloc") && !crates.defined.contains(first)
+}
+
 /// Whether `path` names an `async fn` of the project.
 fn named_async(
     path: &syn::Path,
@@ -78,6 +88,7 @@ fn named_async(
         .map(|step| step.ident.to_string())
         .collect();
     match names.as_slice() {
+        [first, _, ..] if is_std(first, crates) => false,
         [name] => !local(name) && asyncs.free.get(name) == Some(&true),
         // Not `TcpListener::bind`.
         [.., owner, name] => {
@@ -131,6 +142,31 @@ impl Adding<'_> {
 }
 
 impl<'ast> Visit<'ast> for Adding<'_> {
+    fn visit_item(&mut self, item: &'ast syn::Item) {
+        let name = match item {
+            syn::Item::Struct(item) => Some(&item.ident),
+            syn::Item::Enum(item) => Some(&item.ident),
+            syn::Item::Union(item) => Some(&item.ident),
+            syn::Item::Trait(item) => Some(&item.ident),
+            syn::Item::Type(item) => Some(&item.ident),
+            syn::Item::Mod(item) => Some(&item.ident),
+            _ => None,
+        };
+        if let Some(name) = name {
+            *self.all.owners.entry(name.to_string()).or_default() += 1;
+        }
+        visit::visit_item(self, item);
+    }
+
+    // `use a as b;` gives `b` two meanings.
+    fn visit_use_rename(&mut self, item: &'ast syn::UseRename) {
+        *self.all.owners.entry(item.rename.to_string()).or_default() += 2;
+    }
+
+    fn visit_type_param(&mut self, param: &'ast syn::TypeParam) {
+        *self.all.owners.entry(param.ident.to_string()).or_default() += 2;
+    }
+
     fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
         self.within(item.ident.to_string(), |all| {
             visit::visit_item_mod(all, item);
@@ -183,7 +219,8 @@ pub const HASHED: &str =
 const CATCH: &str = "`catch_unwind` catches only with `panic = \"unwind\"` in the profile";
 const LATER: &str = "`.await` on a value, not a call: the work ran where the value was made, and \
                      nothing waits here";
-const EARLY: &str = "an `async fn` called without `.await` runs here, to its end, not when it is \
+pub const EARLY: &str =
+    "an `async fn` called without `.await` runs here, to its end, not when it is \
                      awaited";
 const MAYBE: &str =
     "if this is the project's `async` method, it runs here, to its end, not when it \

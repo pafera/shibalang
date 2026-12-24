@@ -57,7 +57,7 @@ pub fn uses(file: &syn::File) -> Vec<Use> {
     found.0
 }
 
-fn flatten(tree: &syn::UseTree, path: &mut Vec<String>, leaves: &mut Vec<Leaf>) {
+pub fn flatten(tree: &syn::UseTree, path: &mut Vec<String>, leaves: &mut Vec<Leaf>) {
     let mut leaf = |name: Option<&syn::Ident>, alias: Option<&syn::Ident>, path: &[String]| {
         let mut path = path.to_vec();
         // `a::{self}` is `a`.

@@ -5,10 +5,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
 use quote::ToTokens;
+use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt, Type};
 
-use crate::behaviour::{bare, type_name, Asyncs};
+use crate::behaviour::{bare, is_std, type_name, EARLY};
 use crate::edits::Edits;
 use crate::names::{self, Crate};
 use crate::rules::{arguments, count, range, whole_line, Rewritten};
@@ -40,18 +41,11 @@ pub fn rewrite(
             }
         }
     }
-    let imported = (uses.into_iter().flat_map(|item| item.leaves))
-        .filter(|leaf| !leaf.glob)
-        .map(|leaf| (leaf.local().to_string(), leaf.path))
-        .collect();
-    let mut here = Asyncs::default();
-    here.add(file, "");
     let mut futures = Futures {
         text,
         crates,
-        here,
+        names: Names::default(),
         owner: String::new(),
-        imported,
         holders: comments::holders(file),
         scopes: Vec::new(),
         generics: Generics::default(),
@@ -92,6 +86,97 @@ struct Generics {
     makers: BTreeSet<String>,
 }
 
+/// The names of a module, and of the function that is read.
+#[derive(Debug, Default, Clone)]
+struct Names {
+    /// Where each comes from.
+    imported: BTreeMap<String, Vec<String>>,
+    /// Whether each function of its own is `async`.
+    functions: BTreeMap<String, bool>,
+    /// The names that mean one thing here and another there.
+    doubtful: BTreeSet<String>,
+    /// A `use a::*;` in the function may have any name.
+    any: bool,
+}
+
+impl Names {
+    /// The names of a module in the one that has these.
+    fn module(&self, items: &[syn::Item]) -> Self {
+        let mut leaves = Vec::new();
+        let mut functions: BTreeMap<String, bool> = BTreeMap::new();
+        for item in items {
+            match item {
+                syn::Item::Use(item) => names::flatten(&item.tree, &mut Vec::new(), &mut leaves),
+                syn::Item::Fn(item) => {
+                    let all = functions.entry(item.sig.ident.to_string()).or_insert(true);
+                    *all &= item.sig.asyncness.is_some();
+                }
+                _ => {}
+            }
+        }
+        let outer = leaves
+            .iter()
+            .any(|leaf| leaf.glob && leaf.path == ["super"]);
+        let mut names = if outer { self.clone() } else { Self::default() };
+        let mut own: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut twice = BTreeSet::new();
+        for leaf in leaves.into_iter().filter(|leaf| !leaf.glob) {
+            let name = leaf.local().to_string();
+            if (own.get(&name)).is_some_and(|path| *path != leaf.path)
+                || functions.contains_key(&name)
+            {
+                twice.insert(name.clone());
+            }
+            own.insert(name, leaf.path);
+        }
+        // Its own names hide those of `use super::*;`.
+        for name in own.keys().chain(functions.keys()) {
+            names.imported.remove(name);
+            names.functions.remove(name);
+            names.doubtful.remove(name);
+        }
+        names.imported.extend(own);
+        names.functions.extend(functions);
+        names.doubtful.extend(twice);
+        names
+    }
+
+    /// Add what the blocks of a function define: it may hold in a part of it only.
+    fn block(&mut self, block: &syn::Block) {
+        struct Inside<'a>(&'a mut Names);
+        impl<'ast> Visit<'ast> for Inside<'_> {
+            fn visit_item(&mut self, item: &'ast syn::Item) {
+                match item {
+                    syn::Item::Use(item) => {
+                        let mut leaves = Vec::new();
+                        names::flatten(&item.tree, &mut Vec::new(), &mut leaves);
+                        for leaf in leaves {
+                            self.0.any |= leaf.glob;
+                            if !leaf.glob {
+                                let name = leaf.local().to_string();
+                                self.0.doubtful.insert(name.clone());
+                                self.0.imported.insert(name, leaf.path);
+                            }
+                        }
+                    }
+                    syn::Item::Fn(item) => {
+                        self.0.doubtful.insert(item.sig.ident.to_string());
+                    }
+                    syn::Item::Mod(item) => {
+                        self.0.doubtful.insert(item.ident.to_string());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Inside(self).visit_block(block);
+    }
+
+    fn is_doubtful(&self, name: &str) -> bool {
+        self.any || self.doubtful.contains(name)
+    }
+}
+
 /// Where a call becomes a closure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
@@ -104,11 +189,10 @@ enum Place {
 struct Futures<'a> {
     text: &'a str,
     crates: &'a Crate,
-    /// The functions of this file.
-    here: Asyncs,
+    /// What names mean in this module.
+    names: Names,
     /// The type or trait whose methods these are.
     owner: String,
-    imported: BTreeMap<String, Vec<String>>,
     holders: Vec<Range<usize>>,
     scopes: Vec<HashMap<String, Name>>,
     generics: Generics,
@@ -167,6 +251,9 @@ fn is_pure(expr: &Expr) -> bool {
 fn is_plain(expr: &Expr) -> bool {
     matches!(expr, Expr::Path(_) | Expr::Lit(_))
 }
+
+/// Methods that may start a task, whatever else the project calls so.
+const SPAWNS: [&str; 3] = ["spawn", "spawn_blocking", "spawn_local"];
 
 /// Methods that hand out what was stored.
 const TAKES: [&str; 12] = [
@@ -326,7 +413,10 @@ impl Futures<'_> {
     /// Bring in the trait that waits for a boxed closure, if `inside` finds a need.
     fn module(&mut self, items: &[syn::Item], inside: impl FnOnce(&mut Self)) {
         let outer = std::mem::take(&mut self.boxed);
+        let names = self.names.module(items);
+        let names = std::mem::replace(&mut self.names, names);
         inside(self);
+        self.names = names;
         let needed = std::mem::replace(&mut self.boxed, outer);
         let first = (items.iter().find(|item| matches!(item, syn::Item::Use(_)))).or(items.first());
         if let (true, Some(first)) = (needed, first) {
@@ -420,7 +510,7 @@ impl Futures<'_> {
         if parts.len() == 1 && self.find(first).is_some() {
             return None;
         }
-        if let Some(from) = self.imported.get(first) {
+        if let Some(from) = self.names.imported.get(first) {
             parts.splice(..1, from.iter().cloned());
         }
         if self.is_own(&parts[0]) {
@@ -463,28 +553,46 @@ impl Futures<'_> {
                 let mut parts: Vec<String> = (path.path.segments.iter())
                     .map(|part| part.ident.to_string())
                     .collect();
-                if let [name] = parts.as_slice() {
-                    if let Some(known) = self.find(name) {
-                        return (known.kind == Kind::Work).then_some(true);
+                let mut sure = true;
+                if let Some(of) = &path.qself {
+                    // `<A as B>::f`
+                    let name = parts.pop()?;
+                    parts = vec![type_name(&of.ty), name];
+                } else {
+                    let first = &parts[0];
+                    sure = !self.names.is_doubtful(first);
+                    if let [name] = parts.as_slice() {
+                        if let Some(known) = self.find(name) {
+                            return (known.kind == Kind::Work).then_some(true);
+                        }
+                        if !sure && asyncs.free(name).is_some() {
+                            return asyncs.free(name);
+                        }
+                        if let Some(waits) = self.names.functions.get(name) {
+                            return Some(*waits);
+                        }
+                    }
+                    if self.outside(&path.path).is_some() {
+                        return None;
+                    }
+                    if let Some(from) = self.names.imported.get(first) {
+                        parts.splice(..1, from.iter().cloned());
+                    }
+                    if is_std(&parts[0], self.crates) {
+                        return None;
                     }
                 }
-                if self.outside(&path.path).is_some() {
-                    return None;
-                }
-                if let Some(from) = self.imported.get(&parts[0]) {
-                    parts.splice(..1, from.iter().cloned());
-                }
                 match parts.as_slice() {
-                    [name] => self.here.free(name).or_else(|| asyncs.free(name)),
+                    [name] => asyncs.free(name),
                     [.., owner, name] => {
                         let ty = if owner == "Self" { &self.owner } else { owner };
-                        if let Some(known) = asyncs.owned(ty, name) {
+                        if let Some(known) = asyncs.owned(ty, name).filter(|_| sure) {
                             return Some(known);
                         }
                         // Not `TcpListener::bind`.
-                        if !self.is_own(owner) {
+                        if path.qself.is_none() && !self.is_own(owner) {
                             None
-                        } else if owner.starts_with(char::is_uppercase) {
+                        } else if path.qself.is_some() || owner.starts_with(char::is_uppercase) {
                             asyncs.methods(name)
                         } else {
                             asyncs.free(name)
@@ -597,7 +705,11 @@ impl Futures<'_> {
                     return false;
                 }
                 let first = path.path.segments[0].ident.to_string();
-                let head = self.imported.get(&first).and_then(|from| from.first());
+                let head = self
+                    .names
+                    .imported
+                    .get(&first)
+                    .and_then(|from| from.first());
                 if ["std", "core", "alloc"].contains(&head.unwrap_or(&first).as_str()) {
                     // `std::mem::replace`
                     return TAKES.contains(&name.as_str());
@@ -607,10 +719,11 @@ impl Futures<'_> {
             }
             Expr::MethodCall(call) => {
                 let name = call.method.to_string();
-                !self.crates.asyncs.method(&name)
-                    && (is_self(&call.receiver)
-                        || TAKES.contains(&name.as_str())
-                        || self.may_give(&name))
+                !is_self(&call.receiver) && SPAWNS.contains(&name.as_str())
+                    || !self.crates.asyncs.method(&name)
+                        && (is_self(&call.receiver)
+                            || TAKES.contains(&name.as_str())
+                            || self.may_give(&name))
             }
             _ => false,
         }
@@ -629,6 +742,7 @@ impl Futures<'_> {
     fn is_late(&self, body: &Expr) -> bool {
         matches!(bare(body), Expr::MethodCall(call)
             if !is_self(&call.receiver)
+                && !SPAWNS.iter().any(|name| call.method == name)
                 && self.crates.asyncs.method(&call.method.to_string())
                 && is_pure(&call.receiver)
                 && call.args.iter().all(is_pure))
@@ -840,6 +954,8 @@ impl Futures<'_> {
     fn function(&mut self, signature: &syn::Signature, block: &syn::Block) {
         let scopes = std::mem::take(&mut self.scopes);
         let generics = std::mem::take(&mut self.generics);
+        let names = self.names.clone();
+        self.names.block(block);
         self.generics.add(signature);
         self.visit_signature(signature);
         self.scoped(|futures| {
@@ -850,7 +966,7 @@ impl Futures<'_> {
             }
             futures.visit_block(block);
         });
-        (self.scopes, self.generics) = (scopes, generics);
+        (self.scopes, self.generics, self.names) = (scopes, generics, names);
     }
 }
 
@@ -1267,6 +1383,12 @@ impl<'ast> Visit<'ast> for Futures<'_> {
         match stmt {
             // Never run in Rust: `behaviour` says so.
             Stmt::Expr(call, Some(_)) if self.is_work(call) => {
+                if let Expr::Call(made) = call {
+                    if ident(&made.func).is_some_and(|name| self.find(&name).is_some()) {
+                        let line = call.span().start().line;
+                        self.out.differ.push((line, EARLY.to_string()));
+                    }
+                }
                 self.settled.insert(key(call));
             }
             Stmt::Expr(Expr::Macro(call), _) if self.pin(&call.mac, range(stmt)) => return,
@@ -1483,6 +1605,57 @@ mod tests {
                 "{old}\n{out}"
             );
         }
+    }
+
+    #[test]
+    fn a_name_is_looked_up_where_it_is_used() {
+        let task = "-> JoinHandle<()> {\n    x()\n}";
+        let client = "mod client {\n    pub async fn start() {}\n}\n";
+        let main = "async fn main() {\n    start().await;\n}\n";
+        for text in [
+            format!("{client}fn start() {task}\nmod two {{\n    use crate::client::start;\n    async fn go() {{\n        start().await;\n    }}\n}}\n{main}"),
+            format!("{client}use client::start;\nasync fn main() {{\n    fn start() {task}\n    start().await;\n}}\n"),
+            format!("{client}use crate::server::*;\nfn other() {{\n    fn start() {task}\n}}\n{main}"),
+            format!("mod a {{\n    pub mod server {{\n        pub use crate::worker::start;\n    }}\n}}\nmod b {{\n    pub mod server {{\n        pub async fn start() {{}}\n    }}\n}}\nmod worker {{\n    pub fn start() {task}\n}}\nasync fn main() {{\n    a::server::start().await;\n}}\n"),
+            format!("trait W {{\n    fn start(&self) {task}\n}}\nmod b {{\n    impl Conn {{\n        async fn start(&self) {{}}\n    }}\n    struct Conn;\n}}\nstruct Conn;\nimpl Conn {{\n    async fn main(&self) {{\n        self.start().await;\n    }}\n}}\n"),
+            format!("struct A;\nimpl A {{\n    fn start() {task}\n}}\nasync fn start() {{}}\nasync fn main() {{\n    <A>::start().await;\n}}\n"),
+        ] {
+            let out = new(&text);
+            let main = &out[out.find("fn main").expect("main")..];
+            assert!(main.contains("start().wait_task()"), "{out}");
+        }
+        let two = "fn start() {}\nmod two {\n    use crate::client::start;\n    async fn go() {\n        start().await;\n    }\n}\n";
+        let out = new(&format!("{client}{two}"));
+        assert!(out.contains("        start();"), "{out}");
+        let super_star = "async fn start() {}\nmod tests {\n    use super::*;\n    async fn go() {\n        start().await;\n    }\n}\nmod other {\n    fn start() {}\n}\n";
+        let out = new(super_star);
+        assert!(out.contains("        start();"), "{out}");
+    }
+
+    #[test]
+    fn the_standard_library_is_not_the_project() {
+        let own = "mod fs {\n    pub async fn remove_file() {}\n}\n";
+        for (head, call) in [
+            ("", "std::fs::remove_file(p)"),
+            ("use std::fs as sf;\n", "sf::remove_file(p)"),
+        ] {
+            let out = new(&format!(
+                "{own}{head}fn main() {{\n    let _ = {call};\n}}\n"
+            ));
+            assert!(out.contains(&format!("let _ = {call};")), "{out}");
+        }
+    }
+
+    #[test]
+    fn a_closure_that_waits_and_is_not_awaited_is_reported() {
+        let out = run(
+            "fn f() {\n    let two = async |n: u8| n;\n    two(8);\n}\n",
+            true,
+        );
+        assert_eq!(out.differ.len(), 1, "{:?}", out.differ);
+        assert_eq!(out.differ[0].0, 3);
+        let out = body("let go = |f| rt.spawn(f);\n    go(1).await;");
+        assert_eq!(out, "let go = |f| rt.spawn(f);\n    go(1).wait_task();");
     }
 
     #[test]
