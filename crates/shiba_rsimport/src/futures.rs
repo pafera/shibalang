@@ -1112,12 +1112,11 @@ impl Futures<'_> {
         } else {
             (ident(on).and_then(|name| self.find(&name))).map(|name| name.fixed.is_none())
         };
-        let ours = known || self.crates.methods.contains(&call.method.to_string());
         match (mutable, holds) {
             (true, Some(false)) => "&mut *",
             (true, _) => "&mut ",
             // A crate's method may change what is declared `mut`.
-            (false, Some(true)) if !ours && !is_self(on) => "&mut ",
+            (false, Some(true)) if !known && !is_self(on) => "&mut ",
             _ => "&",
         }
     }
