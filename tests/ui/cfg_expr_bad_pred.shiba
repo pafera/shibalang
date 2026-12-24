@@ -3,4 +3,8 @@
 fn main() {
     let here = cfg(linux) //~ E0506 4:20
     println("{here}")
+    match 1 {
+        1 if cfg(linux) => {} //~ E0506 7:18
+        _ => {}
+    }
 }

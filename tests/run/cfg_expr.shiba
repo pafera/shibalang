@@ -4,6 +4,7 @@
 //! test false
 //! os ok arch ok family ok
 //! combinators ok
+//! guard ok
 //! exit: 0
 // `cfg(pred)` is a `bool` expression, answered at compile time by the
 // same evaluator `#[cfg(..)]` uses — Rust's `cfg!`, minus the `!`. A dead
@@ -42,4 +43,10 @@ fn main() {
     let both = cfg(all(unix, not(windows))) == (consts::FAMILY == "unix")
     let nested = cfg(not(any(windows, target_os = "wasi"))) == (consts::FAMILY == "unix")
     println("combinators {}", if either && both && nested { "ok" } else { "wrong" })
+    let guard = match 1 {
+        1 if cfg(test) => "wrong"
+        n if n == 1 && cfg(not(test)) => "ok"
+        _ => "wrong"
+    }
+    println("guard {guard}")
 }

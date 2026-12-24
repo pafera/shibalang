@@ -228,6 +228,9 @@ fn filter_expr(expr: &mut Expr, config: &Config, plain: &FxHashSet<NodeId>, sink
             filter_expr(scrutinee, config, plain, sink);
             retain(arms, config, sink);
             for arm in arms {
+                if let Some(guard) = &mut arm.guard {
+                    filter_expr(guard, config, plain, sink);
+                }
                 filter_block(&mut arm.body, config, plain, sink);
             }
         }
