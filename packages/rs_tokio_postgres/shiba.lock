@@ -29,4 +29,4 @@ checksum = "sha256:804905b20b85a935e4aa72927a8a9a1e675db8d3e8ff6273f45b682bcb71c
 name = "rs_tokio"
 version = "0.1.0"
 source = "path+../rs_tokio"
-checksum = "sha256:5d151f570297ef08cd8b8e96c78821ca68423a7293735612c573819f410f0b1e"
+checksum = "sha256:d7c5f330c247ed3386da2eed91613890ee1331c27c77ac052c3cd1e421aa2484"

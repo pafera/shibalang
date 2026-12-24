@@ -1,0 +1,270 @@
+//! Tests of `time::pause` and what follows from it.
+use std::panic
+use std::sync::Arc
+use std::sync::Mutex
+use std::time::Duration
+
+use pkg::Select2
+use pkg::io::AsyncReadExt
+use pkg::io::AsyncWriteExt
+use pkg::join2
+use pkg::net::TcpListener
+use pkg::net::TcpStream
+use pkg::select2
+use pkg::spawn
+use pkg::sync::mpsc
+use pkg::task
+use pkg::time
+use pkg::time::Instant
+
+const HOUR: Duration = Duration::from_secs(3600)
+
+fn ms(count: u64) -> Duration {
+    Duration::from_millis(count)
+}
+
+/// `f` on a clock that stands still, which has to take next to no real time.
+fn quick<F, T>(f: F) -> T where F: FnOnce() -> T {
+    let start = std::time::Instant::now()
+    let value = time::paused(f)
+    assert(start.elapsed() < Duration::from_secs(20), "it really waited")
+    value
+}
+
+#[test]
+fn a_sleep_puts_the_clock_forward() {
+    quick(
+        fn() {
+            let start = Instant::now()
+            std::thread::sleep(ms(5))
+            assert_eq(start.elapsed(), Duration::ZERO)
+            time::sleep(HOUR)
+            assert_eq(start.elapsed(), HOUR)
+            // On the next millisecond, as tokio's timers.
+            time::sleep(Duration::from_micros(1500))
+            assert_eq(start.elapsed(), HOUR + ms(2))
+        },
+    )
+}
+
+#[test]
+fn tasks_wake_in_the_order_of_their_deadlines() {
+    let log = quick(
+        fn() {
+            let start = Instant::now()
+            let log = Arc::new(Mutex::new(Vec::new()))
+            let mut tasks = Vec::new()
+            for n in [5, 1, 4, 2, 3] {
+                let log = log.clone()
+                tasks.push(
+                    spawn(
+                        move fn() {
+                            for round in 1..=3 {
+                                time::sleep(HOUR * n)
+                                log.lock().push((start.elapsed().as_secs() / 3600, n))
+                                assert_eq(start.elapsed(), HOUR * n * round)
+                            }
+                        },
+                    ),
+                )
+            }
+            for task in tasks {
+                task.wait_task().unwrap()
+            }
+            let log = log.lock().clone()
+            log
+        },
+    )
+    assert(log.windows(2).all(fn(pair) { pair[0].0 <= pair[1].0 }), &format("{log:?}"))
+    assert_eq(log.len(), 15)
+}
+
+#[test]
+fn a_timeout_and_a_select_end_by_the_clock() {
+    quick(
+        fn() {
+            let start = Instant::now()
+            assert(time::timeout(HOUR, fn() { time::sleep(HOUR * 2) }).is_err())
+            assert_eq(start.elapsed(), HOUR)
+            let first = select2(
+                fn() { Some(time::sleep(HOUR * 3)) },
+                fn() { Some(time::timeout(HOUR, fn() { pkg::pending::<()>() }).is_err()) },
+            )
+            match first {
+                Select2::B(true) => {}
+                _ => panic("the wrong branch")
+            }
+            assert_eq(start.elapsed(), HOUR * 2)
+            let _ = join2(fn() { time::sleep(HOUR) }, fn() { time::sleep(HOUR * 2) })
+            assert_eq(start.elapsed(), HOUR * 4)
+        },
+    )
+}
+
+#[test]
+fn messages_come_before_the_clock_goes_on() {
+    quick(
+        fn() {
+            let start = Instant::now()
+            let (to, from) = mpsc::channel(1)
+            let mut from = from
+            let sender = spawn(
+                move fn() {
+                    for n in 0..200 {
+                        to.send(n).unwrap()
+                    }
+                    time::sleep(HOUR)
+                    to.send(200).unwrap()
+                },
+            )
+            for n in 0..200 {
+                let got = time::timeout(ms(1), fn() { from.recv() })
+                assert_eq(got.expect("the clock went on"), Some(n))
+            }
+            assert_eq(start.elapsed(), Duration::ZERO)
+            assert_eq(from.recv(), Some(200))
+            assert_eq(start.elapsed(), HOUR)
+            sender.wait_task().unwrap()
+        },
+    )
+}
+
+#[test]
+fn blocking_work_holds_the_clock() {
+    quick(
+        fn() {
+            let start = Instant::now()
+            let work = task::spawn_blocking(fn() { std::thread::sleep(ms(20)) })
+            let done = time::timeout(ms(1), fn() { work.wait_task() })
+            assert(done.is_ok(), "the clock went on")
+            assert_eq(start.elapsed(), Duration::ZERO)
+        },
+    )
+}
+
+#[test]
+fn an_interval_ticks_by_the_clock() {
+    quick(
+        fn() {
+            let start = Instant::now()
+            let mut ticks = time::interval(HOUR)
+            for n in 0..50 {
+                assert_eq(ticks.tick() - start, HOUR * n)
+                assert_eq(start.elapsed(), HOUR * n)
+            }
+        },
+    )
+}
+
+#[test]
+fn what_is_on_its_way_through_a_socket_comes_first() {
+    quick(
+        fn() {
+            let start = Instant::now()
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+            let addr = listener.local_addr().unwrap()
+            let echo = spawn(
+                move fn() {
+                    let (stream, _) = listener.accept().unwrap()
+                    let mut stream = stream
+                    let mut byte = [0u8]
+                    for _ in 0..100 {
+                        let _ = stream.read_exact(&mut byte).unwrap()
+                        stream.write_all(&byte).unwrap()
+                    }
+                },
+            )
+            let mut stream = TcpStream::connect(addr).unwrap()
+            for n in 0..100 {
+                stream.write_all(&[n]).unwrap()
+                let mut byte = [0u8]
+                let got = time::timeout(HOUR, fn() { stream.read_exact(&mut byte).is_ok() })
+                assert(got.expect("the clock went on"))
+                assert_eq(byte, [n])
+            }
+            assert_eq(start.elapsed(), Duration::ZERO)
+            echo.wait_task().unwrap()
+        },
+    )
+}
+
+/// Waits in its `Drop`.
+struct Slow
+
+impl Drop for Slow {
+    fn drop(&mut self) {
+        time::sleep(HOUR)
+    }
+}
+
+#[test]
+fn a_stopped_branch_may_wait_for_the_clock() {
+    quick(
+        fn() {
+            let start = Instant::now()
+            let first = select2(
+                fn() { Some(time::sleep(HOUR)) },
+                fn() {
+                    let _slow = Slow
+                    pkg::pending::<Option<()>>()
+                },
+            )
+            match first {
+                Select2::A(()) => {}
+                Select2::B(()) => panic("the wrong branch")
+            }
+            assert_eq(start.elapsed(), HOUR * 2)
+        },
+    )
+}
+
+#[test]
+fn it_can_be_stopped_put_forward_and_let_go() {
+    let start = Instant::now()
+    time::pause()
+    let before = start.elapsed()
+    assert(panic::catch(time::pause).is_err())
+    let task = spawn(
+        fn() {
+            time::sleep(HOUR)
+            Instant::now()
+        },
+    )
+    // By then the task waits.
+    time::sleep(ms(1))
+    time::advance(HOUR * 2)
+    assert_eq(start.elapsed(), before + HOUR * 2 + ms(1))
+    let _ = task.wait_task().unwrap()
+    let waiting = spawn(fn() { time::sleep(ms(50)) })
+    // Counted as running, so that the clock stays.
+    std::thread::sleep(ms(10))
+    time::resume()
+    assert(panic::catch(time::resume).is_err())
+    assert(panic::catch(fn() { time::advance(HOUR) }).is_err())
+    waiting.wait_task().unwrap()
+    let took = start.elapsed() - before - HOUR * 2 - ms(1)
+    assert(took >= ms(50) && took < Duration::from_secs(10), &format("{took:?}"))
+}
+
+#[test]
+fn a_task_left_behind_does_not_spin() {
+    let count = Arc::new(Mutex::new(0))
+    let mine = count.clone()
+    quick(
+        fn() {
+            let _ = spawn(
+                move fn() {
+                    loop {
+                        time::sleep(HOUR)
+                        *mine.lock() += 1
+                    }
+                },
+            )
+            time::sleep(HOUR * 3)
+        },
+    )
+    std::thread::sleep(ms(5))
+    let then = *count.lock()
+    std::thread::sleep(ms(10))
+    assert_eq(*count.lock(), then)
+}

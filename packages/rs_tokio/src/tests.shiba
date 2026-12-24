@@ -785,7 +785,7 @@ fn a_scope_ends_though_another_thread_stops_waiting_for_its_task() {
 
 /// What a `(self.run)(n).await` on a generic callback becomes.
 fn run<F, Fut, T>(f: F) -> T where F: Fn(i32) -> Fut, Fut: FnOnce() -> T {
-    f(4).wait_task()
+    f(4)()
 }
 
 #[test]
