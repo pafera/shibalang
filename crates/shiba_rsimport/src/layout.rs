@@ -8,11 +8,12 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 
 use crate::cargo::{CargoPackage, Dep, Project, Target, Unmapped};
-use crate::consts::{Items, Outcome};
+use crate::consts::{Items, Outcome, Place};
 use crate::edits::Edits;
 use crate::manifest::{self, DepOut, ManifestOut};
 use crate::names::Crate;
 use crate::oracle::{self, Unformatted};
+use crate::scopes::Here;
 use crate::tree::{self, Module, Root};
 use crate::{
     behaviour, deps, errors, paths, rules, Error, Extension, Finding, Imported, Kind, Options,
@@ -113,6 +114,9 @@ pub fn build(
             crates,
             items: &items,
             roots: &roots[at],
+            library: (plan.modules.first())
+                .filter(|_| plan.library)
+                .and_then(|first| roots[at].get(&first.walk).copied()),
         };
         files.modules(plan, package, &names, &mut summary);
         let mut deps = plan.deps.clone();
@@ -248,6 +252,14 @@ struct Names<'a> {
     items: &'a Items,
     /// By walk, the number of its crate root.
     roots: &'a HashMap<usize, usize>,
+    /// The library's crate root.
+    library: Option<usize>,
+}
+
+impl Names<'_> {
+    fn here(&self, place: &Place) -> Here<'_> {
+        Here::new(&self.items.functions, place.clone())
+    }
 }
 
 /// The constants of the whole project, and each plan's crate roots by walk.
@@ -286,6 +298,10 @@ fn items(
         .collect();
     for (plan, own) in plans.iter().zip(&roots) {
         let package = &packages[plan.cargo];
+        let names = package.deps.iter().filter(|dep| dep.path.is_none());
+        items
+            .functions
+            .outer(names.map(|dep| dep.key.replace('-', "_")));
         let mut links: Vec<(String, usize)> = Vec::new();
         if let (Some(lib), Some(root)) = (&package.lib, library.get(package.dir.as_path())) {
             links.push((lib.name.clone(), *root));
@@ -1132,7 +1148,7 @@ impl<'a> Files<'a> {
         }
         let place = (known.roots[&placed.walk], placed.module.path.clone());
         let (differ, extended) =
-            behaviour::find(&text, crates, &known.items.asyncs, package.edition);
+            behaviour::find(&text, crates, known.here(&place), package.edition);
         for (mut line, what) in differ {
             let mut file = rust.as_path();
             if what == behaviour::HASHED {
@@ -1233,7 +1249,9 @@ impl<'a> Files<'a> {
             }
         }
         let text = edits.apply(&text).unwrap_or(text);
-        match rules::rewrite_in(&text, crates, &module_path(plan, placed, package)) {
+        let mut here = known.here(&place);
+        here.test = placed.test.clone().zip(known.library);
+        match rules::rewrite_in(&text, crates, &here, &module_path(plan, placed, package)) {
             None => Some(text),
             Some(Err(why)) => {
                 self.finding(

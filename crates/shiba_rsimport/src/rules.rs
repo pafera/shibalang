@@ -12,6 +12,7 @@ use syn::{BinOp, Expr, Stmt, Token};
 
 use crate::edits::Edits;
 use crate::names::Crate;
+use crate::scopes::Here;
 use crate::{
     anyhow, comments, deps, errors, foreign, forms, futures, json, locals, rusqlite, selects,
     tracing, tree,
@@ -41,7 +42,13 @@ type Pass<'a> = dyn Fn(&str, &syn::File, &mut Edits, &mut Rewritten) + 'a;
 
 #[cfg(test)]
 pub fn rewrite(text: &str, crates: &Crate) -> Option<Result<Rewritten, &'static str>> {
-    rewrite_in(text, crates, "app")
+    let at = (0, Vec::new());
+    let mut calls = crate::scopes::Calls::default();
+    if let Ok(file) = tree::parse(text, syn::parse_file) {
+        calls.add(&file.items, &at);
+    }
+    calls.outer(crates.crates.keys().cloned());
+    rewrite_in(text, crates, &Here::new(&calls, at), "app")
 }
 
 /// Rewrite `text`, of that module. `None` when it is not Rust; an error names the rule whose
@@ -49,6 +56,7 @@ pub fn rewrite(text: &str, crates: &Crate) -> Option<Result<Rewritten, &'static 
 pub fn rewrite_in(
     text: &str,
     crates: &Crate,
+    here: &Here<'_>,
     module: &str,
 ) -> Option<Result<Rewritten, &'static str>> {
     let mut out = Rewritten::default();
@@ -59,7 +67,7 @@ pub fn rewrite_in(
         // A second time for one inside another.
         &|text, file, edits, out| selects::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| selects::rewrite(text, file, crates, edits, out),
-        &|text, file, edits, out| futures::rewrite(text, file, crates, edits, out),
+        &|text, file, edits, out| futures::rewrite(text, file, crates, here, edits, out),
         &|text, file, edits, out| rusqlite::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| tracing::rewrite(text, file, crates, module, edits, out),
         &|text, file, edits, out| anyhow::rewrite(text, file, crates, edits, out),

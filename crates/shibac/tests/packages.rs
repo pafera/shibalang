@@ -66,8 +66,15 @@ fn canonical_and_green(name: &str) {
 fn works_as_a_dependency(name: &str, package: &Path) {
     let dir = tempfile::tempdir().expect("a folder");
     let path = package.canonicalize().expect("the package");
+    // `rs_tokio` refuses a program without it.
+    let own = std::fs::read_to_string(package.join("shiba.toml")).expect("its manifest");
+    let profile = if own.contains("panic = \"unwind\"") {
+        "\n[profile.dev]\npanic = \"unwind\"\n"
+    } else {
+        ""
+    };
     let manifest = format!(
-        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\n{name} = {{ path = {:?} }}\n",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\n{name} = {{ path = {:?} }}\n{profile}",
         path.to_string_lossy()
     );
     std::fs::create_dir(dir.path().join("src")).expect("src");

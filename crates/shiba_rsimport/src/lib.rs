@@ -23,6 +23,7 @@ mod oracle;
 mod paths;
 mod rules;
 mod rusqlite;
+mod scopes;
 mod selects;
 mod tracing;
 mod tree;

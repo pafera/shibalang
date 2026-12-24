@@ -492,7 +492,8 @@ impl Selects<'_> {
 #[cfg(test)]
 mod tests {
     use crate::names::Crate;
-    use crate::rules::rewrite;
+    use crate::rules::rewrite_in;
+    use crate::scopes::{Calls, Here};
 
     fn new(text: &str) -> String {
         let mut crates = Crate::default();
@@ -500,8 +501,17 @@ mod tests {
         crates.standing.insert("tokio".into());
         let file = syn::parse_file(text).expect("Rust");
         crates.add(&file, text.parse().expect("tokens"));
-        crates.asyncs.add(&file, "");
-        rewrite(text, &crates)
+        crates.asyncs.add(&file);
+        // What the texts call.
+        let own =
+            syn::parse_file("async fn c() {}\nasync fn g() {}\nasync fn h() {}\nasync fn k() {}")
+                .expect("Rust");
+        let at = (0, Vec::new());
+        let mut calls = Calls::default();
+        calls.add(&own.items, &at);
+        calls.add(&file.items, &at);
+        calls.outer(["tokio".to_string()].into_iter());
+        rewrite_in(text, &crates, &Here::new(&calls, at), "app")
             .expect("Rust")
             .expect("rewritten")
             .text
@@ -526,7 +536,7 @@ mod tests {
     #[test]
     fn a_future_pinned_outside_is_a_task_of_a_scope() {
         let old = "async fn f(&self) -> String {\n    let a = g();\n    let w = async {\n        h().await\n    };\n    tokio::pin!(w);\n    let mut c: T = Box::pin(std::future::pending());\n    loop {\n        tokio::select! {\n            x = &mut w => return x,\n            y = &mut c, if a => {\n                c = Box::pin(k(y, n()));\n            }\n        }\n    }\n}\n";
-        let wanted = "fn f(&self) -> String {\n    let a = g();\n    tokio::task_scope(|kept_tasks| -> String {\nlet mut w = kept_tasks.task(|| {\n        h()\n    });\n    let mut c = kept_tasks.task(move || tokio::pending());\n    loop {\n        match tokio::select2(|| { Some((&mut w).wait_task()) }, || { if a { Some((&mut c).wait_task()) } else { None } }) {\n            tokio::Select2::A(x) => return x,\n            tokio::Select2::B(y) => {\n                c = kept_tasks.task({ let (a0, a1) = (y, n()); move || k(a0, a1) });\n            }\n        }\n    }\n})\n}\n";
+        let wanted = "fn f(&self) -> String {\n    let a = || g();\n    tokio::task_scope(|kept_tasks| -> String {\nlet mut w = kept_tasks.task(|| {\n        h()\n    });\n    let mut c = kept_tasks.task(move || tokio::pending());\n    loop {\n        match tokio::select2(|| { Some((&mut w).wait_task()) }, || { if a { Some((&mut c).wait_task()) } else { None } }) {\n            tokio::Select2::A(x) => return x,\n            tokio::Select2::B(y) => {\n                c = kept_tasks.task({ let (a0, a1) = (y, n()); move || k(a0, a1) });\n            }\n        }\n    }\n})\n}\n";
         assert_eq!(
             new(&format!("impl S {{\n{old}}}\n")),
             format!("impl S {{\n{wanted}}}\n")

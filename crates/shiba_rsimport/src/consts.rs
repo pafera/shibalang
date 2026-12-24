@@ -16,6 +16,7 @@ use crate::behaviour::Asyncs;
 use crate::edits::Edits;
 use crate::names::{self, Crate, Leaf};
 use crate::rules::{is_format, range, Counts};
+use crate::scopes::Calls;
 use crate::tree;
 
 /// A module: which crate root it is under, and its path there.
@@ -36,6 +37,7 @@ struct Scope {
 pub struct Items {
     scopes: HashMap<Place, Scope>,
     pub asyncs: Asyncs,
+    pub functions: Calls,
     /// By crate root, the root each outside name leads to.
     externs: HashMap<usize, BTreeMap<String, usize>>,
     /// Every word of the project: no new name may be one.
@@ -58,8 +60,8 @@ impl Items {
             return;
         };
         let tokens: TokenStream = text.parse().unwrap_or_default();
-        let name = place.1.last().map_or("", String::as_str);
-        self.asyncs.add(&file, name);
+        self.asyncs.add(&file);
+        self.functions.add(&file.items, place);
         names::words(tokens.clone(), &mut self.words);
         let foreign: BTreeSet<String> = (names::uses(&file).into_iter())
             .flat_map(|item| item.leaves)
@@ -140,6 +142,7 @@ impl Items {
     }
 
     pub fn link(&mut self, root: usize, name: &str, to: usize) {
+        self.functions.link(root, name, to);
         let names = self.externs.entry(root).or_default();
         names.entry(name.to_string()).or_insert(to);
     }
@@ -366,7 +369,7 @@ pub struct Outcome {
 }
 
 /// An identifier without `r#`.
-fn plain(name: &syn::Ident) -> String {
+pub fn plain(name: &syn::Ident) -> String {
     let name = name.to_string();
     name.strip_prefix("r#").unwrap_or(&name).to_string()
 }

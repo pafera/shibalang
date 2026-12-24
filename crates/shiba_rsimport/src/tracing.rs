@@ -169,10 +169,15 @@ mod tests {
         let mut crates = Crate::default();
         crates.standing.insert("tracing".into());
         crates.crates.insert("tracing".into(), "tracing".into());
-        crate::rules::rewrite_in(text, &crates, "app::a")
-            .unwrap()
-            .unwrap()
-            .text
+        crate::rules::rewrite_in(
+            text,
+            &crates,
+            &crate::scopes::Here::new(&crate::scopes::Calls::default(), (0, Vec::new())),
+            "app::a",
+        )
+        .unwrap()
+        .unwrap()
+        .text
     }
 
     #[test]

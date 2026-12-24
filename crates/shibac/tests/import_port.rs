@@ -72,14 +72,14 @@ fn every_failing_program_is_listed() {
 fn errors_go_to_the_crate_they_come_from() {
     let app = manifest(
         "app",
-        "[dependencies]\ntokio = \"1\"\nmine = { package = \"whatlang\", version = \"1\" }\n\
+        "[dependencies]\nreqwest = \"0.12\"\nmine = { package = \"whatlang\", version = \"1\" }\n\
          unused-one = \"1\"\nserde_json = \"1\"\nhex = \"0.4\"\n",
     );
     let dir = tree(&[
         ("rs/Cargo.toml", &app),
         (
             "rs/src/main.rs",
-            "mod a;\nmod b;\nuse tokio::sync::Notify;\n\nfn main() {\n    let n = Notify::new();\n    \
+            "mod a;\nmod b;\nuse reqwest::Client;\n\nfn main() {\n    let n = Client::new();\n    \
              a::a();\n    hex::encode_to_slice();\n    let x: i64 = \"a\";\n    \
              let y = serde_json::to_string(&1).unwrap();\n}\n",
         ),
@@ -94,7 +94,7 @@ fn errors_go_to_the_crate_they_come_from() {
             .find(|c| c["kind"] == kind && c["text"].as_str().is_some_and(|t| t.contains(text)));
         found.map_or(0, |cause| cause["errors"].as_u64().expect("count"))
     };
-    assert!(count("crate", "tokio") >= 2, "{causes:#?}");
+    assert!(count("crate", "reqwest") >= 2, "{causes:#?}");
     assert_eq!(count("crate", "whatlang"), 1, "{causes:#?}");
     assert_eq!(count("crate", "hex"), 1, "{causes:#?}");
     assert_eq!(count("code", "expected `…`, found `…`"), 2, "{causes:#?}");
@@ -103,8 +103,7 @@ fn errors_go_to_the_crate_they_come_from() {
     holds(
         decisions,
         &[
-            "**`tokio`**",
-            "No async",
+            "**`reqwest`**",
             "**`whatlang`**: 1 errors, 1 uses in 1 files: `parse` 1. No replacement is known",
             "`pub fn decode(",
             "not named in the code: `unused-one`",
@@ -122,7 +121,7 @@ fn errors_go_to_the_crate_they_come_from() {
     );
     holds(
         section(port, "Causes"),
-        &["`unknown_name` 1", "from the crate `tokio`"],
+        &["`unknown_name` 1", "from the crate `reqwest`"],
     );
 }
 
@@ -306,21 +305,21 @@ fn a_program_with_no_error_of_its_own_hides_no_others() {
 
 #[test]
 fn a_module_named_like_a_crate_is_not_the_crate() {
-    let app = manifest("app", "[dependencies]\nlog = \"0.4\"\ntokio = \"1\"\n");
+    let app = manifest("app", "[dependencies]\nlog = \"0.4\"\nreqwest = \"0.12\"\n");
     let dir = tree(&[
         ("rs/Cargo.toml", &app),
         (
             "rs/src/main.rs",
-            "mod log;\n#[cfg(unix)]\nmod plat;\nuse log::missing;\nuse tokio::sync::Notify;\nfn main() {\n    missing();\n    let _n = Notify::new();\n}\n",
+            "mod log;\n#[cfg(unix)]\nmod plat;\nuse log::missing;\nuse reqwest::Client;\nfn main() {\n    missing();\n    let _n = Client::new();\n}\n",
         ),
         ("rs/src/log.rs", "pub fn there() {}\n"),
         ("rs/src/plat.rs", "pub fn go() {}\n"),
     ]);
     let (_, files) = import(&dir);
     let causes = section(&files["PORT.md"], "Causes");
-    holds(causes, &["from the crate `tokio`"]);
+    holds(causes, &["from the crate `reqwest`"]);
     assert!(!causes.contains("from the crate `log`"), "{causes}");
-    assert!(!causes.contains("cannot find `…`: `Notify`"), "{causes}");
+    assert!(!causes.contains("cannot find `…`: `Client`"), "{causes}");
 }
 
 #[test]
@@ -356,20 +355,20 @@ fn many_packages_keep_to_the_size() {
 fn a_crate_imported_whole_is_named() {
     let app = manifest(
         "app",
-        "[dependencies]\ntokio = \"1\"\nrusqlite = \"0.31\"\n",
+        "[dependencies]\nrayon = \"1\"\nrusqlite = \"0.31\"\n",
     );
-    let mut main = "use tokio::task::*;\nuse rusqlite::{Connection, Result};\nfn one(_c: Connection) -> Result<i64> {\n    Ok(1)\n}\nfn main() {\n".to_string();
+    let mut main = "use rayon::prelude::*;\nuse rusqlite::{Connection, Result};\nfn one(_c: Connection) -> Result<i64> {\n    Ok(1)\n}\nfn main() {\n".to_string();
     for _ in 0..12 {
         main.push_str("    let _ = std::panic::catch_unwind(|| 1);\n");
     }
-    main.push_str("    spawn_blocking(|| 1);\n}\n");
+    main.push_str("    join(|| 1, || 2);\n}\n");
     let dir = tree(&[("rs/Cargo.toml", &app), ("rs/src/main.rs", &main)]);
     let (_, files) = import(&dir);
     let port = &files["PORT.md"];
     let decisions = section(port, "Decisions");
     holds(
         decisions,
-        &["**`tokio`**: 1 errors, 1 uses in 1 files: `task::*` 1"],
+        &["**`rayon`**: 1 errors, 1 uses in 1 files: `prelude::*` 1"],
     );
     assert!(!decisions.contains("not named in the code"), "{decisions}");
     assert!(!section(port, "Causes").contains("E0702"), "{port}");
@@ -599,6 +598,56 @@ fn each_package_gets_the_stand_ins_it_names() {
         &[
             "**`tiny-sum`**: 2 errors",
             "The package `rs_tiny_sum` stands in for it",
+        ],
+    );
+}
+
+#[test]
+fn a_call_is_told_by_the_crate_and_module_it_goes_to() {
+    let tokio = "[dependencies]\ntokio = { version = \"1\", features = [\"full\"] }\n";
+    let app =
+        format!("{tokio}util = {{ path = \"../util\" }}\nother = {{ path = \"../other\" }}\n");
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[workspace]\nmembers = [\"app\", \"util\", \"other\"]\nresolver = \"2\"\n",
+        ),
+        ("rs/app/Cargo.toml", &manifest("app", &app)),
+        ("rs/util/Cargo.toml", &manifest("util", tokio)),
+        ("rs/other/Cargo.toml", &manifest("other", tokio)),
+        (
+            "rs/app/src/main.rs",
+            "mod jobs;\nmod user;\n#[tokio::main]\nasync fn main() {\n    let _ = util::start().await;\n    \
+             other::util::start().await;\n    user::go().await;\n}\n",
+        ),
+        ("rs/app/src/jobs.rs", "pub use tokio::spawn as begin;\npub use util::start;\n"),
+        (
+            "rs/app/src/user.rs",
+            "use crate::jobs::*;\nmod fake {\n    pub async fn start() {}\n}\npub async fn go() {\n    \
+             let _ = start().await;\n    fake::start().await;\n    let _ = begin(async {}).await;\n}\n",
+        ),
+        // The module `util` of another crate, with the names of the crate `util`.
+        ("rs/other/src/lib.rs", "pub mod util {\n    pub async fn start() {}\n}\n"),
+        (
+            "rs/util/src/lib.rs",
+            "pub fn start() -> tokio::task::JoinHandle<()> {\n    tokio::spawn(async {})\n}\n",
+        ),
+    ]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}");
+    holds(
+        &files["app/src/main.shiba"],
+        &[
+            "let _ = util::start().wait_task()\n",
+            "    other::util::start()\n",
+        ],
+    );
+    holds(
+        &files["app/src/user.shiba"],
+        &[
+            "let _ = start().wait_task()\n",
+            "    fake::start()\n",
+            "begin(fn() {}).wait_task()\n",
         ],
     );
 }

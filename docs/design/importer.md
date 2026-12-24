@@ -132,6 +132,8 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 
 R22, R23, R24, R26 and R27 need the package. Without it that code stays, and `PORT.md` explains the shiba form.
 
+R26 and R27 follow each call to where it is defined, through the modules, `use` lines, types and crates of the whole project (`scopes.rs`). A name alone tells nothing. Where a call cannot be followed, `.wait_task()` makes a wrong guess a compile error, or `PORT.md` names the line.
+
 **The oracle.** After the rewrites the text is still valid Rust, so `syn` and shiba's parser can both read it. `oracle.rs` compares where each statement starts, block by block. A difference means that a line break changed the meaning, and the function goes to the top of `PORT.md`. The oracle checks statement boundaries only. It says nothing about names or library behaviour.
 
 ### 5.5 Format and check

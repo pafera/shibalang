@@ -6,6 +6,7 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 
 use crate::names::Crate;
+use crate::scopes::{Called, Here, Ty};
 use crate::{deps, futures, tree};
 
 /// A line and what may differ there.
@@ -21,41 +22,16 @@ pub struct Asyncs {
     free: BTreeMap<String, bool>,
     /// In an `impl` or a trait.
     methods: BTreeMap<String, bool>,
-    /// Both, by the name of the type, trait or module they are in.
-    owned: BTreeMap<(String, String), bool>,
-    /// How many types, traits, modules and aliases have each name.
-    owners: BTreeMap<String, usize>,
     /// The methods with `&mut self`.
     mutable: BTreeSet<String>,
 }
 
 impl Asyncs {
-    /// Add the file of the module `name`.
-    pub fn add(&mut self, file: &syn::File, name: &str) {
-        let owner = name.to_string();
-        Adding { all: self, owner }.visit_file(file);
+    pub fn add(&mut self, file: &syn::File) {
+        self.visit_file(file);
     }
 
-    /// Whether every function `name` is `async`, if there is one.
-    pub fn free(&self, name: &str) -> Option<bool> {
-        self.free.get(name).copied()
-    }
-
-    /// Whether every method `name` is `async`, if there is one.
-    pub fn methods(&self, name: &str) -> Option<bool> {
-        self.methods.get(name).copied()
-    }
-
-    /// Whether `owner::name` is `async`, if the project has one and only one `owner`.
-    pub fn owned(&self, owner: &str, name: &str) -> Option<bool> {
-        if self.owners.get(owner) != Some(&1) {
-            return None;
-        }
-        let key = (owner.to_string(), name.to_string());
-        self.owned.get(&key).copied()
-    }
-
-    /// Whether every method `name` is `async`.
+    /// Whether every method `name` is `async`, and there is one.
     pub fn method(&self, name: &str) -> bool {
         self.methods.get(name) == Some(&true)
     }
@@ -70,146 +46,33 @@ impl Asyncs {
     }
 }
 
-/// Whether `first` is where a path into the standard library starts.
-pub fn is_std(first: &str, crates: &Crate) -> bool {
-    matches!(first, "std" | "core" | "alloc") && !crates.defined.contains(first)
+fn note(names: &mut BTreeMap<String, bool>, signature: &syn::Signature) {
+    let all = names.entry(signature.ident.to_string()).or_insert(true);
+    *all &= signature.asyncness.is_some();
 }
 
-/// Whether `path` names an `async fn` of the project.
-fn named_async(
-    path: &syn::Path,
-    crates: &Crate,
-    asyncs: &Asyncs,
-    local: impl Fn(&str) -> bool,
-) -> bool {
-    let names: Vec<String> = path
-        .segments
-        .iter()
-        .map(|step| step.ident.to_string())
-        .collect();
-    match names.as_slice() {
-        [first, _, ..] if is_std(first, crates) => false,
-        [name] => !local(name) && asyncs.free.get(name) == Some(&true),
-        // Not `TcpListener::bind`.
-        [.., owner, name] => {
-            if let Some(known) = asyncs.owned(owner, name) {
-                return known;
-            }
-            let own = matches!(owner.as_str(), "Self" | "self" | "crate" | "super");
-            (own || crates.defined.contains(owner)) && asyncs.any(name)
-        }
-        [] => false,
-    }
-}
-
-/// The name of the type an `impl` is for.
-pub fn type_name(ty: &syn::Type) -> String {
-    match ty {
-        syn::Type::Path(path) => (path.path.segments.last())
-            .map(|last| last.ident.to_string())
-            .unwrap_or_default(),
-        syn::Type::Reference(ty) => type_name(&ty.elem),
-        _ => String::new(),
-    }
-}
-
-struct Adding<'a> {
-    all: &'a mut Asyncs,
-    owner: String,
-}
-
-impl Adding<'_> {
-    fn note(&mut self, signature: &syn::Signature, method: bool) {
-        let name = signature.ident.to_string();
-        let waits = signature.asyncness.is_some();
-        if !self.owner.is_empty() {
-            let key = (self.owner.clone(), name.clone());
-            *self.all.owned.entry(key).or_insert(true) &= waits;
-        }
-        let names = if method {
-            &mut self.all.methods
-        } else {
-            &mut self.all.free
-        };
-        *names.entry(name).or_insert(true) &= waits;
-    }
-
-    fn within(&mut self, owner: String, inside: impl FnOnce(&mut Self)) {
-        let outer = std::mem::replace(&mut self.owner, owner);
-        inside(self);
-        self.owner = outer;
-    }
-}
-
-impl<'ast> Visit<'ast> for Adding<'_> {
-    fn visit_item(&mut self, item: &'ast syn::Item) {
-        let name = match item {
-            syn::Item::Struct(item) => Some(&item.ident),
-            syn::Item::Enum(item) => Some(&item.ident),
-            syn::Item::Union(item) => Some(&item.ident),
-            syn::Item::Trait(item) => Some(&item.ident),
-            syn::Item::Type(item) => Some(&item.ident),
-            syn::Item::Mod(item) => Some(&item.ident),
-            _ => None,
-        };
-        if let Some(name) = name {
-            *self.all.owners.entry(name.to_string()).or_default() += 1;
-        }
-        visit::visit_item(self, item);
-    }
-
-    // `use a as b;` gives `b` two meanings.
-    fn visit_use_rename(&mut self, item: &'ast syn::UseRename) {
-        *self.all.owners.entry(item.rename.to_string()).or_default() += 2;
-    }
-
-    fn visit_type_param(&mut self, param: &'ast syn::TypeParam) {
-        *self.all.owners.entry(param.ident.to_string()).or_default() += 2;
-    }
-
-    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
-        self.within(item.ident.to_string(), |all| {
-            visit::visit_item_mod(all, item);
-        });
-    }
-
-    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
-        self.within(type_name(&item.self_ty), |all| {
-            visit::visit_item_impl(all, item);
-        });
-    }
-
-    fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
-        self.within(item.ident.to_string(), |all| {
-            visit::visit_item_trait(all, item);
-        });
-    }
-
+impl<'ast> Visit<'ast> for Asyncs {
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
-        self.note(&item.sig, false);
+        note(&mut self.free, &item.sig);
         visit::visit_item_fn(self, item);
-    }
-
-    fn visit_block(&mut self, block: &'ast syn::Block) {
-        self.within(String::new(), |all| visit::visit_block(all, block));
     }
 
     fn visit_signature(&mut self, signature: &'ast syn::Signature) {
         if let Some(syn::FnArg::Receiver(own)) = signature.inputs.first() {
             if matches!(own.kind, syn::ReceiverKind::Reference(_, _, Some(_))) {
-                self.all.mutable.insert(signature.ident.to_string());
+                self.mutable.insert(signature.ident.to_string());
             }
         }
         visit::visit_signature(self, signature);
     }
 
     fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
-        self.note(&item.sig, true);
+        note(&mut self.methods, &item.sig);
         visit::visit_impl_item_fn(self, item);
     }
 
     fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
-        self.note(&item.sig, true);
+        note(&mut self.methods, &item.sig);
         visit::visit_trait_item_fn(self, item);
     }
 }
@@ -223,7 +86,7 @@ pub const EARLY: &str =
     "an `async fn` called without `.await` runs here, to its end, not when it is \
                      awaited";
 const MAYBE: &str =
-    "if this is the project's `async` method, it runs here, to its end, not when it \
+    "if this is the project's `async` function, it runs here, to its end, not when it \
                      is awaited";
 const TAIL: &str = "the value a block ends with holds a lock or a borrow, which is let go before \
                     the block's locals, not after";
@@ -244,12 +107,12 @@ const BESIDE: [&str; 8] = [
 ];
 
 /// What may differ in one file. `edition` is the crate's.
-pub fn find(text: &str, crates: &Crate, asyncs: &Asyncs, edition: u16) -> (Found, Extensions) {
+pub fn find(text: &str, crates: &Crate, here: Here<'_>, edition: u16) -> (Found, Extensions) {
     let Ok(file) = tree::parse(text, syn::parse_file) else {
         return (Vec::new(), Vec::new());
     };
     let mut finder = Finder {
-        asyncs,
+        here,
         crates,
         edition,
         awaited: BTreeSet::new(),
@@ -258,7 +121,6 @@ pub fn find(text: &str, crates: &Crate, asyncs: &Asyncs, edition: u16) -> (Found
         found: Vec::new(),
         extensions: Vec::new(),
     };
-    Locals(&mut finder.locals).visit_file(&file);
     finder.visit_file(&file);
     let Finder {
         mut found,
@@ -295,24 +157,15 @@ pub fn find(text: &str, crates: &Crate, asyncs: &Asyncs, edition: u16) -> (Found
     (found, extensions)
 }
 
-/// The names patterns bind.
-struct Locals<'a>(&'a mut BTreeSet<String>);
-
-impl<'ast> Visit<'ast> for Locals<'_> {
-    fn visit_pat_ident(&mut self, name: &'ast syn::PatIdent) {
-        self.0.insert(name.ident.to_string());
-        visit::visit_pat_ident(self, name);
-    }
-}
-
 struct Finder<'a> {
-    asyncs: &'a Asyncs,
+    here: Here<'a>,
     crates: &'a Crate,
     edition: u16,
     /// Where the calls that are awaited start and end.
     awaited: BTreeSet<(usize, usize)>,
     /// The calls that are statements.
     discarded: BTreeSet<(usize, usize)>,
+    /// The names that the function binds.
     locals: BTreeSet<String>,
     found: Found,
     extensions: Extensions,
@@ -339,11 +192,29 @@ impl Finder<'_> {
                 || self.discarded.contains(&(place.start, place.end)))
     }
 
-    /// Whether `path` names an `async fn` of the project.
-    fn is_async(&self, path: &syn::Path) -> bool {
-        named_async(path, self.crates, self.asyncs, |name| {
-            self.locals.contains(name)
-        })
+    /// Say that the work of `call` runs early, if it is `async` and does.
+    fn check(&mut self, called: &Called, name: &syn::Ident, call: &impl Spanned, own: bool) {
+        let text = match called {
+            Called::Own(function) if function.waits == Some(true) => EARLY,
+            Called::Unknown if self.crates.asyncs.any(&name.to_string()) => MAYBE,
+            _ => return,
+        };
+        if self.early(call, own && text == EARLY) {
+            self.say(name, text);
+        }
+    }
+
+    fn function(&mut self, inside: impl FnOnce(&mut Self)) {
+        let locals = std::mem::take(&mut self.locals);
+        inside(self);
+        self.locals = locals;
+    }
+
+    /// What `inside` binds is gone after it.
+    fn within(&mut self, inside: impl FnOnce(&mut Self)) {
+        let locals = self.locals.clone();
+        inside(self);
+        self.locals = locals;
     }
 }
 
@@ -471,8 +342,12 @@ impl<'ast> Visit<'ast> for Finder<'_> {
                         self.awaited.insert((place.start, place.end));
                     }
                 }
-                if self.is_async(&path.path) && self.early(call, true) {
-                    self.say(&last.ident, EARLY);
+                let local = path.path.get_ident().is_some_and(|name| {
+                    path.qself.is_none() && self.locals.contains(&name.to_string())
+                });
+                if !local {
+                    let called = self.here.called(path.qself.as_ref(), &path.path);
+                    self.check(&called, &last.ident, call, true);
                 }
                 if last.ident == "catch_unwind" {
                     self.say(&last.ident, CATCH);
@@ -484,16 +359,55 @@ impl<'ast> Visit<'ast> for Finder<'_> {
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
         let name = call.method.to_string();
-        // `tx.send(..)` may be another type's.
         let own = matches!(&*call.receiver, syn::Expr::Path(path) if path.path.is_ident("self"));
-        if self.asyncs.methods.get(&name) == Some(&true) && self.early(call, own) {
-            let sure = own || name.contains('_');
-            self.say(&call.method, if sure { EARLY } else { MAYBE });
+        let of = match &self.here.owner {
+            Some(owner) if own => Ty::Own(owner.clone()),
+            _ => Ty::Unknown,
+        };
+        match self.here.method(&of, &name) {
+            // `tx.send(..)` may be another type's.
+            Called::Unknown if self.crates.asyncs.method(&name) && self.early(call, false) => {
+                let sure = !own && name.contains('_');
+                self.say(&call.method, if sure { EARLY } else { MAYBE });
+            }
+            Called::Unknown => {}
+            called => self.check(&called, &call.method, call, true),
         }
         visit::visit_expr_method_call(self, call);
     }
 
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        let outer = self.here.enter(&module.ident);
+        visit::visit_item_mod(self, module);
+        self.here.leave(outer);
+    }
+
+    fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
+        let own = self.here.own_trait(&item.ident);
+        let outer = std::mem::replace(&mut self.here.owner, own);
+        visit::visit_item_trait(self, item);
+        self.here.owner = outer;
+    }
+
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        self.function(|finder| visit::visit_item_fn(finder, item));
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+        self.function(|finder| visit::visit_impl_item_fn(finder, item));
+    }
+
+    fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
+        self.function(|finder| visit::visit_trait_item_fn(finder, item));
+    }
+
+    fn visit_pat_ident(&mut self, name: &'ast syn::PatIdent) {
+        self.locals.insert(name.ident.to_string());
+        visit::visit_pat_ident(self, name);
+    }
+
     fn visit_block(&mut self, block: &'ast syn::Block) {
+        self.here.block(block);
         if let ([before @ .., syn::Stmt::Expr(tail, None)], true) =
             (block.stmts.as_slice(), self.edition < 2024)
         {
@@ -504,7 +418,32 @@ impl<'ast> Visit<'ast> for Finder<'_> {
                 self.say(tail, TAIL);
             }
         }
-        visit::visit_block(self, block);
+        self.within(|finder| visit::visit_block(finder, block));
+        self.here.blocks.pop();
+    }
+
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        // The value does not see the name.
+        if let Some(init) = &local.init {
+            self.visit_local_init(init);
+        }
+        self.visit_pat(&local.pat);
+    }
+
+    fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {
+        self.within(|finder| visit::visit_expr_closure(finder, closure));
+    }
+
+    fn visit_arm(&mut self, arm: &'ast syn::Arm) {
+        self.within(|finder| visit::visit_arm(finder, arm));
+    }
+
+    fn visit_expr_while(&mut self, each: &'ast syn::ExprWhile) {
+        self.within(|finder| visit::visit_expr_while(finder, each));
+    }
+
+    fn visit_expr_for_loop(&mut self, each: &'ast syn::ExprForLoop) {
+        self.within(|finder| visit::visit_expr_for_loop(finder, each));
     }
 
     fn visit_expr_if(&mut self, branch: &'ast syn::ExprIf) {
@@ -517,7 +456,7 @@ impl<'ast> Visit<'ast> for Finder<'_> {
                 self.say(branch, SCRUTINEE);
             }
         }
-        visit::visit_expr_if(self, branch);
+        self.within(|finder| visit::visit_expr_if(finder, branch));
     }
 
     fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
@@ -546,7 +485,10 @@ impl<'ast> Visit<'ast> for Finder<'_> {
                 }
             }
         }
+        let own = self.here.own_type(&item.self_ty);
+        let outer = std::mem::replace(&mut self.here.owner, own);
         visit::visit_item_impl(self, item);
+        self.here.owner = outer;
     }
 
     fn visit_ident(&mut self, name: &'ast syn::Ident) {
@@ -560,17 +502,19 @@ impl<'ast> Visit<'ast> for Finder<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{find, Asyncs, EARLY, LATER};
+    use super::{find, EARLY, LATER};
     use crate::names::Crate;
+    use crate::scopes::{Calls, Here};
 
     #[test]
     fn with_a_package_for_tokio_only_a_discarded_call_runs_early() {
         let text = "async fn f() {}\nasync fn g() {\n    let a = f();\n    a.await;\n    f();\n}\n";
         let file = syn::parse_file(text).expect("Rust");
-        let mut asyncs = Asyncs::default();
-        asyncs.add(&file, "");
+        let at = (0, Vec::new());
+        let mut calls = Calls::default();
+        calls.add(&file.items, &at);
         let mut crates = Crate::default();
-        let found = |crates: &Crate| find(text, crates, &asyncs, 2021).0;
+        let found = |crates: &Crate| find(text, crates, Here::new(&calls, at.clone()), 2021).0;
         let line = |line: usize, what: &str| (line, what.to_string());
         assert_eq!(
             found(&crates),
@@ -578,5 +522,39 @@ mod tests {
         );
         crates.standing.insert("tokio".into());
         assert_eq!(found(&crates), [line(5, EARLY)]);
+    }
+
+    #[test]
+    fn without_a_package_what_ran_beside_the_rest_is_told() {
+        let text = "async fn f() {\n    tokio::join!(a, b);\n    tokio::spawn(c);\n    \
+                    futures::future::join_all(v);\n    tokio::select! {}\n    tokio::time::timeout(d, e);\n}\n";
+        let mut crates = Crate::default();
+        for name in ["tokio", "futures"] {
+            crates.crates.insert(name.into(), name.into());
+        }
+        let file = syn::parse_file(text).expect("Rust");
+        crates.add(&file, text.parse().expect("tokens"));
+        let calls = Calls::default();
+        let found = |crates: &Crate| {
+            let found = find(text, crates, Here::new(&calls, (0, Vec::new())), 2021).0;
+            let one = |(line, text): (usize, String)| {
+                let name = text.split('`').nth(1).expect("a name").to_string();
+                (line, name)
+            };
+            found.into_iter().map(one).collect::<Vec<_>>()
+        };
+        let line = |line: usize, name: &str| (line, name.to_string());
+        assert_eq!(
+            found(&crates),
+            [
+                line(2, "join!"),
+                line(3, "spawn"),
+                line(4, "join_all"),
+                line(5, "select!"),
+                line(6, "timeout")
+            ]
+        );
+        crates.standing.insert("tokio".into());
+        assert_eq!(found(&crates), [line(4, "join_all")]);
     }
 }

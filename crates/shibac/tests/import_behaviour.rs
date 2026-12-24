@@ -66,26 +66,15 @@ async fn main_loop(s: S, ready: tokio::sync::Notify) {
 fn main() {}
 ",
     );
-    assert_eq!(lines(&found, "`.await` on a value"), [16], "{found:#?}");
+    // `later` and what `join!`, `timeout` and the like are given run when Rust runs them.
     assert_eq!(
         lines(&found, "called without `.await`"),
-        [7, 14, 18, 19, 25],
+        [7, 18, 19],
         "{found:#?}"
     );
-    for (what, line) in [
-        ("join!", 23),
-        ("spawn", 24),
-        ("join_all", 26),
-        ("FuturesUnordered", 27),
-        ("select!", 28),
-    ] {
-        assert_eq!(
-            lines(&found, &format!("`{what}` ran")),
-            [line],
-            "{found:#?}"
-        );
+    for text in ["`.await` on a value", "ran things beside", "cut its work"] {
+        assert!(lines(&found, text).is_empty(), "{found:#?}");
     }
-    assert_eq!(lines(&found, "`timeout` cut"), [25], "{found:#?}");
 }
 
 #[test]
