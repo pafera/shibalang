@@ -1,0 +1,34 @@
+//! Signals.
+use std::io
+
+/// Tell a program that its terminal is gone.
+pub(package) fn hang_up(pid: u32) -> Result<(), io::Error> {
+    std::process::kill(pid, 1)
+}
+
+#[cfg(unix)]
+extern "C" {
+    fn strsignal(signal: i32) -> *const u8
+}
+
+/// What the system calls a signal, as `Killed`.
+#[cfg(unix)]
+pub(package) fn text(signal: i32) -> String {
+    let words = unsafe {
+        strsignal(signal)
+    }
+    if words.is_null() {
+        return format("Signal {signal}")
+    }
+    // SAFETY: `strsignal` gives a C string that stays until its next call.
+    String::from(
+        unsafe {
+            std::ffi::CStr::from_ptr(words)
+        }.to_str(),
+    )
+}
+
+#[cfg(not(unix))]
+pub(package) fn text(signal: i32) -> String {
+    format("Signal {signal}")
+}

@@ -1,0 +1,146 @@
+//! What to start.
+use std::collections::BTreeMap
+use std::ffi::OsString
+use std::path::AsPath
+use std::process::Command
+
+use rs_anyhow::Error
+
+/// A program, its arguments, its environment and its folder.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommandBuilder {
+    /// The program first; none for the user's shell.
+    args: Vec<OsString>
+    envs: BTreeMap<OsString, OsString>
+    cwd: Option<OsString>
+    umask: Option<u32>
+}
+
+impl CommandBuilder {
+    /// `program`, with this program's environment.
+    pub fn new<S>(program: S) -> CommandBuilder where S: Into<OsString> {
+        let mut builder = CommandBuilder::new_default_prog()
+        builder.args.push(program.into())
+        builder
+    }
+    /// A program and its arguments.
+    pub fn from_argv(args: Vec<OsString>) -> CommandBuilder {
+        let mut builder = CommandBuilder::new_default_prog()
+        builder.args = args
+        builder
+    }
+    /// The user's shell, as at a login.
+    pub fn new_default_prog() -> CommandBuilder {
+        CommandBuilder {
+            args: Vec::new(),
+            envs: std::env::vars_os().collect(),
+            cwd: None,
+            umask: None,
+        }
+    }
+    pub fn is_default_prog(&self) -> bool {
+        self.args.is_empty()
+    }
+    /// Panics for the user's shell, which takes no arguments.
+    pub fn arg<S>(&mut self, arg: S) where S: Into<OsString> {
+        if self.is_default_prog() {
+            panic("attempted to add args to a default_prog builder")
+        }
+        self.args.push(arg.into())
+    }
+    pub fn args<I, S>(&mut self, args: I) where I: IntoIterator<Item = S>, S: Into<OsString> {
+        for arg in args {
+            self.arg(arg)
+        }
+    }
+    pub fn get_argv(&self) -> &Vec<OsString> {
+        &self.args
+    }
+    pub fn get_argv_mut(&mut self) -> &mut Vec<OsString> {
+        &mut self.args
+    }
+    pub fn env<K, V>(&mut self, key: K, value: V) where K: Into<OsString>, V: Into<OsString> {
+        self.envs.insert(key.into(), value.into())
+    }
+    pub fn env_remove<K>(&mut self, key: K) where K: Into<OsString> {
+        self.envs.remove(&key.into())
+    }
+    pub fn env_clear(&mut self) {
+        self.envs.clear()
+    }
+    pub fn get_env<K>(&self, key: K) -> Option<&OsString> where K: Into<OsString> {
+        self.envs.get(&key.into())
+    }
+    /// The folder to start in; the user's own unless set.
+    pub fn cwd<D>(&mut self, dir: D) where D: Into<OsString> {
+        self.cwd = Some(dir.into())
+    }
+    pub fn clear_cwd(&mut self) {
+        self.cwd = None
+    }
+    pub fn get_cwd(&self) -> Option<&OsString> {
+        self.cwd.as_ref()
+    }
+    pub fn umask(&mut self, mask: Option<u32>) {
+        self.umask = mask
+    }
+    /// The user's shell: `$SHELL`, or `/bin/sh`.
+    pub fn get_shell(&self) -> String {
+        match self.get_env("SHELL") {
+            Some(shell) => shell.to_string_lossy()
+            None => "/bin/sh"
+        }
+    }
+    /// The program and its arguments, for a message.
+    pub(package) fn shown(&self) -> String {
+        if self.args.is_empty() {
+            return self.get_shell()
+        }
+        let words: Vec<String> = self.args.iter().map(fn(arg) { arg.to_string_lossy() }).collect()
+        words.join(" ")
+    }
+    pub(package) fn command(&self) -> Result<Command, Error> {
+        let mut command = match self.args.first() {
+            Some(program) => Command::new_os(program.as_os_str())
+            None => {
+                let mut shell = Command::new(&self.get_shell())
+                shell.arg("-l")
+                shell
+            }
+        }
+        for arg in self.args.iter().skip(1) {
+            command.arg_os(arg.as_os_str())
+        }
+        // `Command` takes text, so only what differs from this program's
+        // environment is given to it; the rest is inherited byte for byte.
+        let own: BTreeMap<OsString, OsString> = std::env::vars_os().collect()
+        for key in own.keys() {
+            if !self.envs.contains_key(key) {
+                command.env_remove(text(key)?)
+            }
+        }
+        for (key, value) in &self.envs {
+            if own.get(key) != Some(value) {
+                command.env(text(key)?, text(value)?)
+            }
+        }
+        // A folder that is not there is not an error in the crate either.
+        let home = self.get_env("HOME").cloned()
+        let given = self.cwd.clone().filter(fn(dir) { dir.as_path().is_dir() })
+        if let Some(dir) = given.or(home) {
+            command.current_dir(&dir)
+        }
+        if let Some(mask) = self.umask {
+            command.umask(mask)
+        }
+        Ok(command)
+    }
+}
+
+/// A part of the environment as text.
+fn text(part: &OsString) -> Result<&str, Error> {
+    match part.to_str() {
+        Some(text) => Ok(text)
+        None => Err(Error::msg(format("{part:?} in the environment is not UTF-8")))
+    }
+}

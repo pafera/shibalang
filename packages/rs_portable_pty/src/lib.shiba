@@ -1,0 +1,395 @@
+//! Programs in a pseudo-terminal, with the API of the Rust crate
+//! `portable-pty` 0.8, over `std::process::Pty`.
+use std::boxed::Box
+use std::fmt::Formatter
+use std::io
+use std::io::Read
+use std::io::Write
+use std::process::Pty
+use std::sync::Arc
+use std::sync::Condvar
+use std::sync::Mutex
+
+pub use command::CommandBuilder
+use rs_anyhow::Error
+
+/// The size of a terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PtySize {
+    /// How many lines.
+    pub rows: u16
+    /// How many characters in a line.
+    pub cols: u16
+    pub pixel_width: u16
+    pub pixel_height: u16
+}
+
+impl Default for PtySize {
+    fn default() -> PtySize {
+        PtySize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+        }
+    }
+}
+
+/// How a program ended.
+#[derive(Debug, Clone)]
+pub struct ExitStatus {
+    code: u32
+    signal: Option<String>
+}
+
+impl ExitStatus {
+    pub fn with_exit_code(code: u32) -> ExitStatus {
+        ExitStatus { code, signal: None }
+    }
+    /// Ended by a signal, in words.
+    pub fn with_signal(signal: &str) -> ExitStatus {
+        ExitStatus { code: 1, signal: Some(String::from(signal)) }
+    }
+    pub fn success(&self) -> bool {
+        self.signal.is_none() && self.code == 0
+    }
+    /// The code; 1 after a signal.
+    pub fn exit_code(&self) -> u32 {
+        self.code
+    }
+    pub fn signal(&self) -> Option<&str> {
+        self.signal.as_deref()
+    }
+}
+
+impl From<std::process::ExitStatus> for ExitStatus {
+    fn from(status: std::process::ExitStatus) -> ExitStatus {
+        match status.signal() {
+            Some(signal) => ExitStatus::with_signal(&signals::text(signal))
+            None => ExitStatus::with_exit_code(status.code().unwrap_or(1) as u32)
+        }
+    }
+}
+
+impl Display for ExitStatus {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let text = match &self.signal {
+            Some(signal) => format("Terminated by {signal}")
+            None if self.code == 0 => "Success"
+            None => format("Exited with code {}", self.code)
+        }
+        formatter.write_str(&text)
+    }
+}
+
+/// Makes terminals.
+pub trait PtySystem {
+    fn openpty(&self, size: PtySize) -> Result<PtyPair, Error>
+}
+
+/// The two ends of a terminal.
+pub struct PtyPair {
+    pub slave: Box<dyn SlavePty + Send>
+    pub master: Box<dyn MasterPty + Send>
+}
+
+/// This side of a terminal. Dropping it closes it, but not the readers and
+/// the writer that were taken from it.
+pub trait MasterPty {
+    /// Change the size; the program is told.
+    fn resize(&self, size: PtySize) -> Result<(), Error>
+    fn get_size(&self) -> Result<PtySize, Error>
+    /// What reads the program's output. Each reader takes what it reads from
+    /// the others.
+    fn try_clone_reader(&self) -> Result<Box<dyn Read + Send>, Error>
+    /// What writes to the program, once. Dropping it sends the end of input.
+    fn take_writer(&self) -> Result<Box<dyn Write + Send>, Error>
+    /// The process group that the terminal's input goes to.
+    fn process_group_leader(&self) -> Option<i32>
+    /// The file descriptor, once a program was started.
+    fn as_raw_fd(&self) -> Option<i32>
+}
+
+/// The program's side of a terminal.
+pub trait SlavePty {
+    /// Start a program here. A terminal takes one.
+    fn spawn_command(&self, command: CommandBuilder) -> Result<Box<dyn Child + Send + Sync>, Error>
+}
+
+/// Ends a program.
+pub trait ChildKiller {
+    fn kill(&mut self) -> Result<(), io::Error>
+    /// Another of these, for another thread.
+    fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync>
+}
+
+/// A program that was started.
+pub trait Child: ChildKiller {
+    /// How it ended, or `None` while it runs.
+    fn try_wait(&mut self) -> Result<Option<ExitStatus>, io::Error>
+    fn wait(&mut self) -> Result<ExitStatus, io::Error>
+    fn process_id(&self) -> Option<u32>
+}
+
+/// The terminals of this system.
+pub struct NativePtySystem {}
+
+impl Default for NativePtySystem {
+    fn default() -> NativePtySystem {
+        NativePtySystem {}
+    }
+}
+
+pub fn native_pty_system() -> Box<dyn PtySystem + Send> {
+    Box::new(NativePtySystem {})
+}
+
+impl PtySystem for NativePtySystem {
+    fn openpty(&self, size: PtySize) -> Result<PtyPair, Error> {
+        let terminal = Arc::new(
+            Terminal {
+                state: Mutex::new(
+                    State {
+                        end: End::Waiting,
+                        size,
+                        writer_taken: false,
+                    },
+                ),
+                started: Condvar::new(),
+            },
+        )
+        Ok(
+            PtyPair {
+                slave: Box::new(Slave { terminal: terminal.clone() }),
+                master: Box::new(Master { terminal }),
+            },
+        )
+    }
+}
+
+/// `std` opens a terminal and starts its program in one step, so there is
+/// none until `spawn_command`. What is asked of it before waits for that.
+struct Terminal {
+    state: Mutex<State>
+    started: Condvar
+}
+
+enum End {
+    /// Nothing was started yet.
+    Waiting
+    Open(Pty)
+    /// The master is gone, or the slave before it started anything.
+    Closed
+}
+
+struct State {
+    end: End
+    size: PtySize
+    writer_taken: bool
+}
+
+impl Terminal {
+    /// Another handle, once a program was started; `None` when none will be.
+    fn handle(&self) -> Result<Option<Pty>, io::Error> {
+        let mut state = self.state.lock()
+        loop {
+            match &state.end {
+                End::Open(pty) => return Ok(Some(pty.try_clone()?))
+                End::Closed => return Ok(None)
+                End::Waiting => {}
+            }
+            self.started.wait(&mut state)
+        }
+    }
+    /// A handle now, when a program was started.
+    fn ready(&self) -> Result<Option<Pty>, io::Error> {
+        match &self.state.lock().end {
+            End::Open(pty) => Ok(Some(pty.try_clone()?))
+            _ => Ok(None)
+        }
+    }
+}
+
+struct Master { terminal: Arc<Terminal> }
+
+impl MasterPty for Master {
+    fn resize(&self, size: PtySize) -> Result<(), Error> {
+        let mut state = self.terminal.state.lock()
+        if let End::Open(pty) = &state.end {
+            pty.resize(size.rows, size.cols)?
+        }
+        state.size = size
+        Ok(())
+    }
+    fn get_size(&self) -> Result<PtySize, Error> {
+        Ok(self.terminal.state.lock().size)
+    }
+    fn try_clone_reader(&self) -> Result<Box<dyn Read + Send>, Error> {
+        Ok(Box::new(Stream { pty: self.terminal.ready()?, terminal: self.terminal.clone() }))
+    }
+    fn take_writer(&self) -> Result<Box<dyn Write + Send>, Error> {
+        let stream = Stream { pty: self.terminal.ready()?, terminal: self.terminal.clone() }
+        let mut state = self.terminal.state.lock()
+        if state.writer_taken {
+            return Err(Error::msg("cannot take writer more than once"))
+        }
+        state.writer_taken = true
+        Ok(Box::new(Writer { stream }))
+    }
+    fn process_group_leader(&self) -> Option<i32> {
+        match &self.terminal.state.lock().end {
+            End::Open(pty) => pty.foreground_pgid()
+            _ => None
+        }
+    }
+    fn as_raw_fd(&self) -> Option<i32> {
+        match &self.terminal.state.lock().end {
+            End::Open(pty) => Some(pty.fd())
+            _ => None
+        }
+    }
+}
+
+impl Drop for Master {
+    fn drop(&mut self) {
+        self.terminal.state.lock().end = End::Closed
+        self.terminal.started.notify_all()
+    }
+}
+
+/// A handle of its own on the terminal.
+struct Stream {
+    pty: Option<Pty>
+    terminal: Arc<Terminal>
+}
+
+impl Stream {
+    /// The terminal, when there is one or once there is.
+    fn open(&mut self) -> Result<Option<&mut Pty>, io::Error> {
+        if self.pty.is_none() {
+            self.pty = self.terminal.handle()?
+        }
+        Ok(self.pty.as_mut())
+    }
+}
+
+impl Read for Stream {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        match self.open()? {
+            Some(pty) => pty.read(buffer)
+            None => Ok(0)
+        }
+    }
+}
+
+struct Writer { stream: Stream }
+
+impl Write for Writer {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        self.write_all(buffer)?
+        Ok(buffer.len())
+    }
+    fn flush(&mut self) -> Result<(), io::Error> {
+        Ok(())
+    }
+    fn write_all(&mut self, buffer: &[u8]) -> Result<(), io::Error> {
+        match self.stream.open()? {
+            Some(pty) => pty.write_all(buffer)
+            None => Err(io::Error::from(io::ErrorKind::BrokenPipe))
+        }
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        // A new line and Ctrl-D, which end the input of a program that reads
+        // lines, as the crate does.
+        if let Some(pty) = &mut self.stream.pty {
+            let _ = pty.write_all(&[b'\n', 4])
+        }
+    }
+}
+
+struct Slave { terminal: Arc<Terminal> }
+
+impl SlavePty for Slave {
+    fn spawn_command(&self, command: CommandBuilder) -> Result<
+        Box<dyn Child + Send + Sync>,
+        Error,
+    > {
+        let mut state = self.terminal.state.lock()
+        match &state.end {
+            End::Waiting => {}
+            End::Open(_) => return Err(Error::msg("this terminal has a program already"))
+            End::Closed => return Err(Error::msg("this terminal is closed"))
+        }
+        let size = state.size
+        let started = command.command()?.spawn_pty(size.rows, size.cols).map_err(
+            fn(error) { Error::from(error).context(format("Unable to spawn {}", command.shown())) },
+        )?
+        state.end = End::Open(started.master)
+        self.terminal.started.notify_all()
+        Ok(Box::new(Running { child: started.child }))
+    }
+}
+
+impl Drop for Slave {
+    fn drop(&mut self) {
+        let mut state = self.terminal.state.lock()
+        if match state.end {
+            End::Waiting => {
+                true
+            }
+            _ => {
+                false
+            }
+        } {
+            state.end = End::Closed
+            self.terminal.started.notify_all()
+        }
+    }
+}
+
+struct Running { child: std::process::Child }
+
+impl ChildKiller for Running {
+    /// Hang up, and after a quarter of a second without an end, kill.
+    fn kill(&mut self) -> Result<(), io::Error> {
+        signals::hang_up(self.child.id())?
+        for _ in 0..5 {
+            if let Ok(Some(_)) = self.child.try_wait() {
+                return Ok(())
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50))
+        }
+        self.child.kill()
+    }
+    fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+        Box::new(Killer { pid: self.child.id() })
+    }
+}
+
+impl Child for Running {
+    fn try_wait(&mut self) -> Result<Option<ExitStatus>, io::Error> {
+        Ok(self.child.try_wait()?.map(ExitStatus::from))
+    }
+    fn wait(&mut self) -> Result<ExitStatus, io::Error> {
+        Ok(ExitStatus::from(self.child.wait()?))
+    }
+    fn process_id(&self) -> Option<u32> {
+        Some(self.child.id())
+    }
+}
+
+/// Hangs up on a program that another thread waits for.
+#[derive(Debug, Clone)]
+struct Killer { pid: u32 }
+
+impl ChildKiller for Killer {
+    fn kill(&mut self) -> Result<(), io::Error> {
+        signals::hang_up(self.pid)
+    }
+    fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+        Box::new(self.clone())
+    }
+}
