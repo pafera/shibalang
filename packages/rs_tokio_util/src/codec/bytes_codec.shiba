@@ -1,0 +1,38 @@
+//! `BytesCodec`.
+use std::io
+
+use rs_bytes::BufMut
+use rs_bytes::Bytes
+use rs_bytes::BytesMut
+
+use pkg::codec::framed::Decoder
+use pkg::codec::framed::Encoder
+
+/// Passes on what comes as it comes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BytesCodec(())
+
+impl BytesCodec {
+    pub fn new() -> BytesCodec {
+        BytesCodec(())
+    }
+}
+
+impl Decoder for BytesCodec {
+    type Item = BytesMut
+    type Error = io::Error
+    fn decode(&mut self, buffer: &mut BytesMut) -> Result<Option<BytesMut>, io::Error> {
+        if buffer.is_empty() {
+            return Ok(None)
+        }
+        Ok(Some(buffer.split()))
+    }
+}
+
+impl Encoder<Bytes> for BytesCodec {
+    type Error = io::Error
+    fn encode(&mut self, item: Bytes, buffer: &mut BytesMut) -> Result<(), io::Error> {
+        buffer.put_slice(&item)
+        Ok(())
+    }
+}

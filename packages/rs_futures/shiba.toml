@@ -1,0 +1,14 @@
+[package]
+name = "rs_futures"
+version = "0.1.0"
+description = "the API of the Rust crate futures 0.3 on threads, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies]
+rs_tokio = { path = "../rs_tokio" }
+
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"

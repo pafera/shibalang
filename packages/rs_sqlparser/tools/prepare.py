@@ -1,8 +1,12 @@
 """Prepare sqlparser's source for `shibac import`: no tests, three dialects,
-macros expanded, `Visit` written out."""
+macros expanded, `Visit` written out.
+
+Usage: prepare.py CRATE_DIR NEW_DIR. After the import, each statement that is only a
+`write_char` call was made a `let _ =`, and the licence headers were added."""
 import re,os,shutil,sys
+if len(sys.argv)!=3: sys.exit(__doc__)
 src,dst=sys.argv[1:3]
-if os.path.exists(dst): shutil.rmtree(dst)
+if os.path.exists(dst): sys.exit(dst+' exists')
 shutil.copytree(src,dst); R=dst+'/src/'
 KEEP={'AnsiDialect','GenericDialect','PostgreSqlDialect'}
 def skip(s,i):

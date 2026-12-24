@@ -1,0 +1,39 @@
+//! stdout:
+//! Some(1) Some("two")
+//! exit: 0
+// Pushing the second closure may store its borrow in what the first one
+// reaches, but an `Option<A>` can hold no borrow of a local: `A` stands for a type
+// from outside the function.
+
+fn run(jobs: Vec<Box<dyn FnOnce() -> bool + '_>>) {
+    for job in jobs {
+        assert(job())
+    }
+}
+
+fn both<A, B>(a: A, b: B) -> (Option<A>, Option<B>) {
+    let mut a = Some(a)
+    let mut b = Some(b)
+    let mut a_out: Option<A> = None
+    let mut b_out: Option<B> = None
+    {
+        let a_place = &mut a_out
+        let b_place = &mut b_out
+        let mut jobs: Vec<Box<dyn FnOnce() -> bool + '_>> = Vec::new()
+        jobs.push(Box::new(fn() {
+            *a_place = a.take()
+            a_place.is_some()
+        }))
+        jobs.push(Box::new(fn() {
+            *b_place = b.take()
+            b_place.is_some()
+        }))
+        run(jobs)
+    }
+    (a_out, b_out)
+}
+
+fn main() {
+    let (a, b) = both(1, "two")
+    println("{a:?} {b:?}")
+}

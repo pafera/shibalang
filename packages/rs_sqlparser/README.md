@@ -34,4 +34,8 @@ It is large: a first build of a program that uses it takes tens of seconds longe
   not exported: a dialect says what it is with `Dialect::kind`.
 - `VisitMut` and its functions, and the features `serde`, `bigdecimal`,
   `json_example` and `derive-dialect` are left out.
-- The message for a number that is out of range says "as a number", not the Rust type.
+- `Dialect::dialect`, `<dyn Dialect>::is`, `Vec::from` a `Comments`, and `len` of
+  the iterator of a `OneOrManyWithParens` are left out.
+- An error from `write_char` in the helpers that indent the output is dropped. The
+  other writes return theirs.
+- The message for a number that cannot be parsed says "as a number", not the Rust type.

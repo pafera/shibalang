@@ -700,6 +700,11 @@ fn OnceCell<T>::into_inner
 fn Cell<T>::take
 fn RefCell<T>::replace
 fn RefCell<T>::take
+struct UnsafeCell
+fn UnsafeCell<T>::new
+fn UnsafeCell<T>::get
+fn UnsafeCell<T>::get_mut
+fn UnsafeCell<T>::into_inner
 [rc]
 struct Rc
 fn Rc<T>::new
@@ -730,6 +735,7 @@ fn drop
 [thread]
 fn sleep
 fn yield_now
+fn panicking
 [sync]
 struct WaitTimeoutResult
 fn WaitTimeoutResult::timed_out

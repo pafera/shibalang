@@ -1,0 +1,23 @@
+//! stdout:
+//! 1 3
+//! ["a", "bcd"]
+//! [2, 4]
+//! exit: 0
+// `T` in `I: IntoIterator<Item = F>, F: FnOnce() -> T` is known where the result is
+// used, whichever way: the items say what `F` is, and `F` what `T` is.
+
+fn all<I, F, T>(items: I) -> Vec<T> where I: IntoIterator<Item = F>, F: FnOnce() -> T {
+    items.into_iter().map(fn(item) { item() }).collect()
+}
+
+fn main() {
+    let words = ["a", "bcd"]
+    let found = all(words.iter().map(fn(word) { move fn() { *word } }))
+    let mut sizes = Vec::new()
+    for word in all(words.iter().map(fn(word) { move fn() { *word } })) {
+        sizes.push(word.len())
+    }
+    println("{} {}", sizes[0], sizes[1])
+    println("{found:?}")
+    println("{:?}", all([1, 2].into_iter().map(fn(n) { move fn() { n * 2 } })))
+}

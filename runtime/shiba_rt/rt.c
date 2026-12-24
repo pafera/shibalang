@@ -191,6 +191,8 @@ static const char *shiba_default_message(const char *code, size_t code_len) {
 void shiba_rt_thread_record(const char *code, size_t code_len,
                             const char *message, size_t message_len);
 void shiba_rt_thread_unwind(void);
+int shiba_rt_thread_catches(void);
+void shiba_rt_thread_cancelling(int on);
 
 /// Runs the cleanup records of this thread's live frames (thread.c). Returns 0
 /// when a drop that was already running panicked.
@@ -287,6 +289,24 @@ _Noreturn void shiba_rt_panic_coded(const char *code, size_t code_len,
     shiba_rt_die();
   }
   // In a spawned thread this does not return: `join` reports the panic.
+  shiba_rt_thread_unwind();
+  shiba_rt_die();
+}
+
+/// Raise a panic nothing prints and no hook sees, when a `catch` or a spawned
+/// thread's `join` will report it; return when neither would. With `cancel`
+/// it stops a call and is no panic: locks are not poisoned.
+void shiba_rt_panic_quiet(const char *code, size_t code_len,
+                          const char *message, size_t message_len,
+                          int32_t cancel) {
+  if (!shiba_rt_thread_catches()) {
+    return;
+  }
+  shiba_rt_thread_record(code, code_len, message, message_len);
+  shiba_rt_thread_cancelling(cancel);
+  if (!shiba_rt_cleanup_run()) {
+    shiba_rt_die();
+  }
   shiba_rt_thread_unwind();
   shiba_rt_die();
 }

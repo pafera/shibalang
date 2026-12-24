@@ -236,8 +236,8 @@ impl Checker<'_, '_> {
             let offset = self.ctxt.generics_of(def).offset as usize;
             for at in 0..own {
                 let index = offset + at;
+                // Already in the caller's terms: its `T` is not the callee's.
                 let Some(ty) = substs.ty(index) else { continue };
-                let ty = substs.subst(tcx, ty);
                 if self.param_relaxes_sized(def, index) {
                     continue;
                 }
@@ -274,7 +274,6 @@ impl Checker<'_, '_> {
                 for at in 0..count {
                     let index = generics.offset as usize + at;
                     let Some(ty) = substs.ty(index) else { continue };
-                    let ty = substs.subst(tcx, ty);
                     if self.param_relaxes_sized(def, index) {
                         continue;
                     }

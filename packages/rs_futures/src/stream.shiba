@@ -1,0 +1,67 @@
+//! `futures::stream`.
+/// Values that come one after another, waited for.
+use std::iter_ext::FromIterator
+
+pub trait Stream {
+    type Item
+    /// Wait for the next; `None` at the end.
+    fn wait_next(&mut self) -> Option<Self::Item>
+}
+
+impl<S> Stream for &mut S where S: ?Sized + Stream {
+    type Item = S::Item
+    fn wait_next(&mut self) -> Option<S::Item> {
+        (**self).wait_next()
+    }
+}
+
+impl<S> Stream for Box<S> where S: ?Sized + Stream {
+    type Item = S::Item
+    fn wait_next(&mut self) -> Option<S::Item> {
+        (**self).wait_next()
+    }
+}
+
+pub trait StreamExt: Stream {
+    /// Wait for the next value; `None` at the end.
+    fn next(&mut self) -> Option<Self::Item> {
+        self.wait_next()
+    }
+    /// Wait for them all.
+    fn collect<C>(self) -> C where Self: Sized, C: FromIterator<Self::Item> {
+        let mut stream = self
+        std::iter::from_fn(fn() { stream.wait_next() }).collect()
+    }
+}
+
+impl<S> StreamExt for S where S: ?Sized + Stream {}
+
+/// What a stream of results has besides.
+pub trait TryStreamExt<T, E>: Stream<Item = Result<T, E>> {
+    /// The next value; `Ok(None)` at the end.
+    fn try_next(&mut self) -> Result<Option<T>, E> {
+        self.wait_next().transpose()
+    }
+    /// All the values, or the first error.
+    fn try_collect<C>(self) -> Result<C, E> where Self: Sized, C: FromIterator<T> {
+        let mut stream = self
+        let mut failed = None
+        let values = std::iter::from_fn(
+            fn() {
+                match stream.wait_next()? {
+                    Ok(value) => Some(value)
+                    Err(e) => {
+                        failed = Some(e)
+                        None
+                    }
+                }
+            },
+        ).collect()
+        match failed {
+            Some(e) => Err(e)
+            None => Ok(values)
+        }
+    }
+}
+
+impl<S, T, E> TryStreamExt<T, E> for S where S: ?Sized + Stream<Item = Result<T, E>> {}

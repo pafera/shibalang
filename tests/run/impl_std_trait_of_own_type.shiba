@@ -1,0 +1,45 @@
+//! stdout:
+//! red 1
+//! [1, 2]
+//! true
+//! exit: 0
+// A std trait may be implemented for a std type when one of the trait's
+// arguments is the package's own, as in rustc.
+
+struct Color { name: &'static str }
+
+struct Pair(u8, u8)
+
+impl From<Color> for String {
+    fn from(color: Color) -> String {
+        color.name.to_string()
+    }
+}
+
+impl From<&Color> for String {
+    fn from(color: &Color) -> String {
+        color.name.to_string()
+    }
+}
+
+impl From<Pair> for Vec<u8> {
+    fn from(pair: Pair) -> Vec<u8> {
+        vec![pair.0, pair.1]
+    }
+}
+
+impl PartialEq<Color> for String {
+    fn eq(&self, other: &Color) -> bool {
+        self.as_str() == other.name
+    }
+}
+
+fn main() {
+    let red = Color { name: "red" }
+    let by_ref: String = String::from(&red)
+    let same = by_ref == red
+    let name: String = red.into()
+    println("{} {}", name, 1)
+    println("{:?}", Vec::<u8>::from(Pair(1, 2)))
+    println("{same}")
+}

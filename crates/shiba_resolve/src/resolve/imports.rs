@@ -776,7 +776,12 @@ impl Resolver<'_> {
             } else {
                 self.walk(module, init, pending)?
             };
-            let id = self.child(base, *last).ok_or(Reason::Missing)?;
+            let id = self
+                .child(base, *last)
+                // `pub use other as name` of a dependency itself: only the root
+                // package's top module has its dependencies as children.
+                .or_else(|| init.is_empty().then(|| self.dep_named(module, *last))?)
+                .ok_or(Reason::Missing)?;
             let bound = import.alias.unwrap_or(*last);
             // The written name's own span: the last path segment's.
             let span = (import.name_spans.last()).copied().unwrap_or(import.span);

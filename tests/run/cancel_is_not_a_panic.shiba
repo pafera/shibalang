@@ -1,0 +1,57 @@
+//! panic: unwind
+//! stdout:
+//! drop false
+//! stopped here
+//! poisoned false
+//! caught in drop: inner
+//! drop false
+//! stopped again
+//! poisoned true
+//! drop false
+//! through a scope: STOP false
+//! exit: 0
+//! wasm: skip threads and catching a panic are not supported there
+// `panic::cancel` unwinds as a panic does but is none: the lock it leaves is
+// not poisoned, and a panic caught inside one of its drops ends there.
+
+use std::panic
+use std::panic::Panic
+use std::sync::Mutex
+use std::thread
+
+struct Loud { inner: bool }
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        if self.inner {
+            let r = panic::catch(fn() { panic::resume_unwind(Panic::new("X", "inner")) })
+            let why: Panic = r.unwrap_err()
+            println("caught in drop: {}", why.message())
+        }
+        println("drop {}", thread::panicking())
+    }
+}
+
+fn work(lock: &Mutex<i32>, inner: bool, why: &str) {
+    let mut guard = lock.lock()
+    let _loud = Loud { inner }
+    *guard += 1
+    panic::cancel(Panic::new("STOP", why))
+}
+
+fn main() {
+    let lock = Mutex::new(0)
+    let first = panic::catch(fn() { work(&lock, false, "here") })
+    println("stopped {}", first.unwrap_err().message())
+    println("poisoned {}", lock.is_poisoned())
+    let second = panic::catch(fn() { work(&lock, true, "again") })
+    println("stopped {}", second.unwrap_err().message())
+    let _ = panic::catch(fn() {
+        let _guard = lock.lock()
+        panic::resume_unwind(Panic::new("X", "a panic"))
+    })
+    println("poisoned {}", lock.is_poisoned())
+    let other = Mutex::new(0)
+    let third = panic::catch(fn() { thread::scope(fn(s) { work(&other, false, "scoped") }) })
+    println("through a scope: {} {}", third.unwrap_err().code(), other.is_poisoned())
+}

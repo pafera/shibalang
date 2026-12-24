@@ -1,0 +1,17 @@
+// What `T` itself borrows still has to last for `'static`.
+use std::marker::Static
+
+struct Handle<T> { value: T }
+
+impl<T> Handle<T> where T: Send + Static {
+    fn look(&self) -> usize {
+        1
+    }
+}
+
+fn main() {
+    let text = "text".to_string()
+    let handle = Handle { value: &text }
+    println("{}", handle.look())
+    //~ E0748 15:26
+}

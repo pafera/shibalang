@@ -1,0 +1,45 @@
+//! panic: unwind
+//! stdout:
+//! hook first
+//! drop inner true
+//! drop outer true
+//! caught X1 stop, counted 1
+//! joined X2 end
+//! exit: 0
+//! wasm: skip threads and catching a panic are not supported there
+// `resume_unwind` drops what the frames hold but neither prints nor calls the
+// hook, as in Rust: a panic made with `Panic::new` is a way to stop a call from
+// inside.
+
+use std::panic
+use std::panic::Panic
+use std::thread
+
+struct Loud(&'static str)
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println("drop {} {}", self.0, thread::panicking())
+    }
+}
+
+fn stop() -> i32 {
+    let _held = Loud("inner")
+    panic::resume_unwind(Panic::new("X1", "stop"))
+}
+
+fn main() {
+    panic::set_hook(Box::new(fn(info) { println("hook {}", info.message()) }))
+    let _ = panic::catch(fn() { panic("first") })
+    let mut counted = 0
+    let r = panic::catch(fn() {
+        let _outer = Loud("outer")
+        counted += 1
+        stop()
+    })
+    let why = r.unwrap_err()
+    println("caught {} {}, counted {counted}", why.code(), why.message())
+    let t = thread::spawn(fn() { panic::resume_unwind(Panic::new("X2", "end")) })
+    let why = t.join().unwrap_err()
+    println("joined {} {}", why.code(), why.message())
+}

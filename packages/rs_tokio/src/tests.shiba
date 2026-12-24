@@ -1,0 +1,1087 @@
+//! Tests of what a program sees: values, order, and what is dropped when.
+use std::cell::Cell
+use std::sync::Arc
+use std::sync::Mutex as StdMutex
+use std::sync::atomic::AtomicBool
+use std::sync::atomic::AtomicUsize
+use std::time::Duration
+use std::time::Instant
+
+use pkg::KeptTask
+use pkg::Select2
+use pkg::Select3
+use pkg::WaitTask
+use pkg::io::AsyncReadExt
+use pkg::io::AsyncWriteExt
+use pkg::join2
+use pkg::join_all
+use pkg::net::TcpListener
+use pkg::net::TcpStream
+use pkg::pending
+use pkg::runtime::Handle
+use pkg::select2
+use pkg::select3
+use pkg::spawn
+use pkg::sync::Mutex
+use pkg::sync::Notify
+use pkg::sync::Semaphore
+use pkg::sync::mpsc
+use pkg::sync::oneshot
+use pkg::task
+use pkg::task_scope
+use pkg::time
+
+fn ms(count: u64) -> Duration {
+    Duration::from_millis(count)
+}
+
+/// A long wait: a test that reaches its end has failed.
+fn long() {
+    time::sleep(Duration::from_secs(60))
+}
+
+/// Counts its drops.
+struct Counted(Arc<AtomicUsize>)
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        let _ = self.0.fetch_add(1)
+    }
+}
+
+fn counter() -> Arc<AtomicUsize> {
+    Arc::new(AtomicUsize::new(0))
+}
+
+#[test]
+fn a_task_gives_its_value() {
+    let task = spawn(
+        fn() {
+            time::sleep(ms(5))
+            7
+        },
+    )
+    assert_eq(task.wait_task().unwrap(), 7)
+    let lent = spawn(fn() { "text".to_string() })
+    assert_eq((&lent).wait_task().unwrap(), "text")
+}
+
+#[test]
+fn an_aborted_task_drops_what_it_holds() {
+    let drops = counter()
+    let held = Counted(drops.clone())
+    let task = spawn(
+        move fn() {
+            let _held = &held
+            long()
+        },
+    )
+    time::sleep(ms(20))
+    assert(!task.is_finished())
+    task.abort()
+    let e = task.wait_task().unwrap_err()
+    assert(e.is_cancelled())
+    assert(!e.is_panic())
+    assert_eq(drops.load(), 1)
+}
+
+#[test]
+fn a_panic_reaches_the_handle() {
+    let task: task::JoinHandle<()> = spawn(fn() { panic("inside") })
+    let e = task.wait_task().unwrap_err()
+    assert(e.is_panic())
+    assert_eq(e.into_panic().message(), "inside")
+}
+
+#[test]
+fn a_running_blocking_task_is_not_aborted() {
+    let task = task::spawn_blocking(
+        fn() {
+            std::thread::sleep(ms(40))
+            time::sleep(ms(1))
+            3
+        },
+    )
+    time::sleep(ms(15))
+    task.abort()
+    assert_eq(task.wait_task().unwrap(), 3)
+}
+
+#[test]
+fn a_timeout_ends_the_work_and_drops_it() {
+    let drops = counter()
+    let start = Instant::now()
+    let late = time::timeout(
+        ms(20),
+        fn() {
+            let _held = Counted(drops.clone())
+            long()
+        },
+    )
+    assert(late.is_err())
+    assert_eq(late.unwrap_err().to_string(), "deadline has elapsed")
+    assert_eq(drops.load(), 1)
+    assert(start.elapsed() < Duration::from_secs(10))
+    assert_eq(time::timeout(Duration::from_secs(60), fn() { 5 }).unwrap(), 5)
+}
+
+#[test]
+fn the_outer_of_two_timeouts_wins_when_it_is_shorter() {
+    let outer = time::timeout(ms(20), fn() { time::timeout(Duration::from_secs(60), long) })
+    assert(outer.is_err())
+    let inner = time::timeout(Duration::from_secs(60), fn() { time::timeout(ms(20), long) })
+    assert(inner.unwrap().is_err())
+}
+
+#[test]
+fn a_timeout_reaches_into_a_select() {
+    let drops = counter()
+    let late = time::timeout(
+        ms(20),
+        fn() {
+            select2(
+                fn() {
+                    let _held = Counted(drops.clone())
+                    Some(long())
+                },
+                fn() {
+                    let _held = Counted(drops.clone())
+                    Some(long())
+                },
+            )
+        },
+    )
+    assert(late.is_err())
+    assert_eq(drops.load(), 2)
+}
+
+#[test]
+fn select_takes_the_first_and_drops_the_other() {
+    let drops = counter()
+    let won = select2(
+        fn() {
+            let _held = Counted(drops.clone())
+            Some(long())
+        },
+        fn() {
+            time::sleep(ms(5))
+            Some("quick")
+        },
+    )
+    let Select2::B(text) = won else {
+        panic("the slow branch won")
+    }
+    assert_eq(text, "quick")
+    assert_eq(drops.load(), 1)
+}
+
+#[test]
+fn a_branch_whose_pattern_fails_is_out() {
+    let won = select2(
+        fn() -> Option<i32> { None },
+        fn() {
+            time::sleep(ms(10))
+            Some(2)
+        },
+    )
+    assert(
+        match won {
+            Select2::B(2) => true
+            _ => false
+        },
+    )
+}
+
+#[test]
+fn a_losing_receive_takes_no_message() {
+    let (tx, rx) = mpsc::channel::<i32>(200)
+    let mut rx = rx
+    for round in 0..100 {
+        tx.send(round).unwrap()
+        let first = select2(fn() { rx.recv() }, fn() { Some(task::yield_now()) })
+        let got = match first {
+            Select2::A(value) => value
+            Select2::B(()) => rx.recv().unwrap()
+        }
+        assert_eq(got, round)
+    }
+    assert_eq(rx.len(), 0)
+}
+
+#[test]
+fn a_select_in_a_select() {
+    let won = select3(
+        fn() { Some(long()) },
+        fn() {
+            let inner = select2(
+                fn() { Some(long()) },
+                fn() {
+                    time::sleep(ms(5))
+                    Some(1)
+                },
+            )
+            Some(
+                match inner {
+                    Select2::B(1) => true
+                    _ => false
+                },
+            )
+        },
+        fn() { Some(pending::<()>()) },
+    )
+    assert(
+        match won {
+            Select3::B(true) => true
+            _ => false
+        },
+    )
+}
+
+#[test]
+fn join_waits_for_all_in_order() {
+    let (a, b) = join2(
+        fn() {
+            time::sleep(ms(15))
+            1
+        },
+        fn() { "b" },
+    )
+    assert_eq(a, 1)
+    assert_eq(b, "b")
+    let waits = [30u64, 1, 15]
+    let all = join_all(
+        waits.iter().map(
+            fn(wait) {
+                move fn() {
+                    time::sleep(ms(*wait))
+                    *wait
+                }
+            },
+        ),
+    )
+    assert_eq(all, [30, 1, 15])
+    let none: Vec<Box<dyn FnOnce() -> i32 + Send>> = Vec::new()
+    assert(join_all(none).is_empty())
+}
+
+#[test]
+fn branches_take_turns() {
+    // Neither runs while the other is between two waits.
+    let shared = StdMutex::new((0, 0))
+    let step = fn() {
+        for _ in 0..200 {
+            let before = {
+                let mut state = shared.lock()
+                state.0 += 1
+                state.0
+            }
+            std::thread::yield_now()
+            let mut state = shared.lock()
+            if state.0 != before {
+                state.1 += 1
+            }
+            drop(state)
+            task::yield_now()
+        }
+    }
+    let _ = join2(fn() { step() }, fn() { step() })
+    let state = shared.lock()
+    assert_eq(state.0, 400)
+    assert_eq(state.1, 0)
+}
+
+#[test]
+fn channels() {
+    let (tx, rx) = mpsc::channel(1)
+    let mut rx = rx
+    let sender = spawn(
+        move fn() {
+            for i in 0..50 {
+                tx.send(i).unwrap()
+            }
+        },
+    )
+    let mut got = Vec::new()
+    while let Some(i) = rx.recv() {
+        got.push(i)
+    }
+    sender.wait_task().unwrap()
+    assert_eq(got, (0..50).collect::<Vec<_>>())
+    let (tx, rx) = mpsc::unbounded_channel()
+    drop(rx)
+    assert_eq(tx.send(4).unwrap_err().0, 4)
+    let (tx, rx) = oneshot::channel()
+    let _ = spawn(move fn() { tx.send(9) })
+    assert_eq(rx.wait_task().unwrap(), 9)
+    let (tx, rx) = oneshot::channel::<i32>()
+    drop(tx)
+    assert(rx.wait_task().is_err())
+}
+
+#[test]
+fn a_mutex_held_across_waits() {
+    let count = Arc::new(Mutex::new(0))
+    let tasks: Vec<_> = (0..8).map(
+        fn(_) {
+            let count = count.clone()
+            spawn(
+                move fn() {
+                    for _ in 0..10 {
+                        let mut held = count.lock()
+                        let before = *held
+                        task::yield_now()
+                        *held = before + 1
+                    }
+                },
+            )
+        },
+    ).collect()
+    for task in tasks {
+        task.wait_task().unwrap()
+    }
+    assert_eq(*count.lock(), 80)
+    let owned = count.clone().lock_owned()
+    assert(count.try_lock().is_err())
+    assert(time::timeout(ms(10), fn() { *count.lock() }).is_err())
+    drop(owned)
+    assert(count.try_lock().is_ok())
+}
+
+#[test]
+fn an_aborted_holder_unlocks() {
+    let lock = Arc::new(Mutex::new(1))
+    let theirs = lock.clone()
+    let task = spawn(
+        move fn() {
+            let _held = theirs.lock()
+            long()
+        },
+    )
+    time::sleep(ms(20))
+    task.abort()
+    assert_eq(*lock.lock(), 1)
+}
+
+#[test]
+fn notify_and_semaphore() {
+    let notify = Arc::new(Notify::new())
+    // One made before the wait is kept for it.
+    notify.notify_one()
+    notify.notified()
+    assert(time::timeout(ms(10), fn() { notify.notified() }).is_err())
+    let permits = Arc::new(Semaphore::new(2))
+    let one = permits.clone().acquire_owned().unwrap()
+    let two = permits.acquire().unwrap()
+    assert(permits.try_acquire().is_err())
+    drop(one)
+    assert_eq(permits.available_permits(), 1)
+    drop(two)
+    assert_eq(permits.available_permits(), 2)
+}
+
+#[test]
+fn an_interval_keeps_time() {
+    let start = Instant::now()
+    let mut ticks = time::interval(ms(10))
+    for _ in 0..4 {
+        let _ = ticks.tick()
+    }
+    let took = start.elapsed()
+    assert(took >= ms(30), &format("{took:?}"))
+    assert(took < Duration::from_secs(10))
+}
+
+#[test]
+fn a_kept_task_goes_on_from_where_it_was() {
+    let steps = AtomicUsize::new(0)
+    let result = task_scope(
+        fn(s) {
+            let mut work = s.task(
+                fn() {
+                    for _ in 0..3 {
+                        time::sleep(ms(10))
+                        let _ = steps.fetch_add(1)
+                    }
+                    "done"
+                },
+            )
+            // It has not started, and does not without a wait for it.
+            std::thread::sleep(ms(30))
+            assert_eq(steps.load(), 0)
+            let mut ticks = 0
+            loop {
+                let step = select2(
+                    fn() { Some(work.wait_task()) },
+                    fn() {
+                        time::sleep(ms(4))
+                        Some(())
+                    },
+                )
+                match step {
+                    Select2::A(value) => break (value, ticks)
+                    Select2::B(()) => {
+                        ticks += 1
+                        // Time in which it takes no step.
+                        let before = steps.load()
+                        time::sleep(ms(12))
+                        assert_eq(steps.load(), before)
+                    }
+                }
+            }
+        },
+    )
+    assert_eq(result.0, "done")
+    assert(result.1 >= 1)
+    assert_eq(steps.load(), 3)
+}
+
+#[test]
+fn a_kept_task_that_is_replaced_ends_first() {
+    let log = StdMutex::new(Vec::new())
+    struct Says<'a>(&'a StdMutex<Vec<String>>, i32)
+    impl Drop for Says<'_> {
+        fn drop(&mut self) {
+            self.0.lock().push(format("drop {}", self.1))
+        }
+    }
+    task_scope(
+        fn(s) {
+            let log = &log
+            let session = fn(n: i32) {
+                move fn() {
+                    log.lock().push(format("start {n}"))
+                    let _says = Says(log, n)
+                    long()
+                }
+            }
+            let mut current: KeptTask<()> = s.task(session(1))
+            for n in 2..4 {
+                let step = select2(
+                    fn() { Some(current.wait_task()) },
+                    fn() {
+                        time::sleep(ms(10))
+                        Some(())
+                    },
+                )
+                assert(
+                    match step {
+                        Select2::B(()) => true
+                        _ => false
+                    },
+                )
+                current = s.task(session(n))
+            }
+        },
+    )
+    assert_eq(log.lock().join(","), "start 1,drop 1,start 2,drop 2")
+}
+
+#[test]
+fn a_kept_task_passes_on_its_panic() {
+    let caught = std::panic::catch(
+        fn() {
+            task_scope(
+                fn(s) {
+                    let mut work: KeptTask<()> = s.task(fn() { panic("kept") })
+                    work.wait_task()
+                },
+            )
+        },
+    )
+    assert_eq(caught.unwrap_err().message(), "kept")
+}
+
+#[test]
+fn a_boxed_future_is_awaited() {
+    let n = 4
+    let future: Box<dyn FnOnce() -> i32 + Send> = Box::new(move fn() { n + 1 })
+    assert_eq(future.wait_task(), 5)
+}
+
+#[test]
+fn a_runtime_is_where_its_tasks_are() {
+    spawn(fn() { assert(Handle::try_current().is_ok()) }).wait_task().unwrap()
+    task::spawn_blocking(fn() { assert(Handle::try_current().is_ok()) }).wait_task().unwrap()
+    let outside = std::thread::spawn(fn() { Handle::try_current().is_err() })
+    assert(outside.join().unwrap())
+}
+
+#[test]
+fn tcp() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let addr = listener.local_addr().unwrap()
+    let server = spawn(
+        move fn() {
+            let (stream, _) = listener.accept().unwrap()
+            let (read, write) = stream.into_split()
+            let mut read = read
+            let mut write = write
+            let mut bytes = Vec::new()
+            let count = read.read_to_end(&mut bytes).unwrap()
+            write.write_all(&bytes).unwrap()
+            count
+        },
+    )
+    let mut stream = TcpStream::connect(addr).unwrap()
+    // More than the system buffers: both sides wait.
+    let sent: Vec<u8> = (0..3_000_000).map(fn(i) { u8::try_from(i % 251).unwrap() }).collect()
+    stream.write_all(&sent).unwrap()
+    let mut none = [0u8; 4]
+    assert(time::timeout(ms(20), fn() { stream.read(&mut none) }).is_err())
+    stream.shutdown().unwrap()
+    let mut back = Vec::new()
+    let _ = stream.read_to_end(&mut back).unwrap()
+    assert(back == sent)
+    assert_eq(server.wait_task().unwrap(), 3_000_000)
+}
+
+#[test]
+fn an_abort_ends_an_accept() {
+    let drops = counter()
+    let held = Counted(drops.clone())
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap()
+    let addr = listener.local_addr().unwrap()
+    let task = spawn(
+        move fn() {
+            let _held = &held
+            let _ = listener.accept()
+        },
+    )
+    time::sleep(ms(20))
+    task.abort()
+    assert(task.wait_task().unwrap_err().is_cancelled())
+    assert_eq(drops.load(), 1)
+    // The listener is gone too.
+    assert(TcpStream::connect(addr).is_err())
+}
+
+#[test]
+fn a_cell_may_be_used_beside_a_wait() {
+    // What is not shared between branches needs no lock.
+    let count = Cell::new(0)
+    for _ in 0..3 {
+        time::sleep(ms(1))
+        count.set(count.get() + 1)
+    }
+    assert_eq(count.get(), 3)
+}
+
+/// Says when it has been dropped, and takes its time over it.
+struct Slow<'a>(&'a AtomicBool)
+
+impl Drop for Slow<'_> {
+    fn drop(&mut self) {
+        std::thread::sleep(Duration::from_millis(60))
+        self.0.store(true)
+    }
+}
+
+#[test]
+fn a_scope_waits_for_a_kept_task_another_thread_drops() {
+    let dropped = AtomicBool::new(false)
+    task_scope(
+        fn(s) {
+            let held = Slow(&dropped)
+            let kept = s.task(
+                move fn() {
+                    let _held = &held
+                },
+            )
+            let _ = spawn(move fn() { drop(kept) })
+            std::thread::sleep(Duration::from_millis(20))
+        },
+    )
+    assert(dropped.load())
+}
+
+#[test]
+fn a_timeout_longer_than_the_clock() {
+    assert_eq(time::timeout(Duration::MAX, fn() { 1 }), Ok(1))
+}
+
+#[test]
+fn ready_branches_all_win_at_times_and_lose_nothing() {
+    let (first, a) = mpsc::unbounded_channel()
+    let (second, b) = mpsc::unbounded_channel()
+    let (mut a, mut b) = (a, b)
+    for i in 0..300 {
+        first.send(i).unwrap()
+        second.send(i).unwrap()
+    }
+    let (mut from_a, mut from_b) = (0, 0)
+    for _ in 0..300 {
+        match select2(fn() { a.recv() }, fn() { b.recv() }) {
+            Select2::A(i) => {
+                assert_eq(i, from_a)
+                from_a += 1
+            }
+            Select2::B(i) => {
+                assert_eq(i, from_b)
+                from_b += 1
+            }
+        }
+    }
+    assert(from_a > 30 && from_b > 30, &format("{from_a} and {from_b}"))
+    assert_eq(a.try_recv(), Ok(from_a))
+    assert_eq(b.try_recv(), Ok(from_b))
+}
+
+/// One message, by way of a `select` of its own.
+fn next_of(receiver: &mut mpsc::UnboundedReceiver<i32>) -> Option<i32> {
+    match select2(fn() { receiver.recv() }, fn() { Some(pending::<i32>()) }) {
+        Select2::A(value) => Some(value)
+        Select2::B(value) => Some(value)
+    }
+}
+
+/// `take` beside another receiver in a `select`, while both are filled: what it took
+/// is never lost.
+fn loses_nothing<F>(take: F) where F: Fn(&mut mpsc::UnboundedReceiver<i32>) -> Option<i32> + Sync {
+    let (to_a, a) = mpsc::unbounded_channel()
+    let (to_b, b) = mpsc::unbounded_channel()
+    let (mut a, mut b) = (a, b)
+    let _ = spawn(
+        move fn() {
+            for i in 0..200 {
+                to_a.send(i).unwrap()
+                to_b.send(i).unwrap()
+                time::sleep(Duration::from_micros(200))
+            }
+            pending::<()>()
+        },
+    )
+    let (mut from_a, mut from_b) = (0, 0)
+    while from_a < 200 || from_b < 200 {
+        let next = time::timeout(
+            Duration::from_secs(5),
+            fn() { select2(fn() { take(&mut a) }, fn() { b.recv() }) },
+        )
+        match next.expect("a message was lost") {
+            Select2::A(i) => {
+                assert_eq(i, from_a)
+                from_a += 1
+            }
+            Select2::B(i) => {
+                assert_eq(i, from_b)
+                from_b += 1
+            }
+        }
+    }
+}
+
+#[test]
+fn a_select_in_a_branch_loses_nothing() {
+    loses_nothing(next_of)
+}
+
+#[test]
+fn a_select_two_branches_deep_loses_nothing() {
+    loses_nothing(
+        fn(receiver) {
+            match select2(fn() { next_of(receiver) }, fn() { Some(pending::<()>()) }) {
+                Select2::A(value) => Some(value)
+                Select2::B(()) => None
+            }
+        },
+    )
+}
+
+#[test]
+fn a_join_in_a_branch_loses_nothing() {
+    loses_nothing(
+        fn(receiver) {
+            let (value, ()) = join2(fn() { receiver.recv() }, fn() {})
+            value
+        },
+    )
+}
+
+#[test]
+fn a_select_in_a_kept_task_loses_nothing() {
+    let (to_a, a) = mpsc::unbounded_channel()
+    let (to_b, b) = mpsc::unbounded_channel()
+    let (mut a, mut b) = (a, b)
+    for i in 0..200 {
+        to_a.send(i).unwrap()
+        to_b.send(i).unwrap()
+    }
+    task_scope(
+        fn(s) {
+            let mut sum = s.task(
+                fn() {
+                    let mut sum = 0
+                    for _ in 0..200 {
+                        sum += next_of(&mut a).unwrap()
+                    }
+                    sum
+                },
+            )
+            let (mut done, mut seen) = (false, 0)
+            while !done || seen < 200 {
+                let next = select2(
+                    fn() {
+                        if done {
+                            return None
+                        }
+                        Some(sum.wait_task())
+                    },
+                    fn() { b.recv() },
+                )
+                match next {
+                    Select2::A(sum) => {
+                        assert_eq(sum, 199 * 200 / 2)
+                        done = true
+                    }
+                    Select2::B(i) => {
+                        assert_eq(i, seen)
+                        seen += 1
+                    }
+                }
+            }
+        },
+    )
+}
+
+/// Waits when it is dropped.
+struct Lingers
+
+impl Drop for Lingers {
+    fn drop(&mut self) {
+        time::sleep(Duration::from_millis(80))
+    }
+}
+
+#[test]
+fn a_scope_ends_though_another_thread_stops_waiting_for_its_task() {
+    let ended = time::timeout(
+        Duration::from_secs(5),
+        fn() {
+            task_scope(
+                fn(s) {
+                    let kept = s.task(
+                        fn() {
+                            let _lingers = Lingers
+                            pending::<()>()
+                        },
+                    )
+                    let mut kept = kept
+                    let _ = spawn(
+                        move fn() {
+                            let _ = time::timeout(
+                                Duration::from_millis(60),
+                                fn() { kept.wait_task() },
+                            )
+                            std::thread::sleep(Duration::from_millis(300))
+                            drop(kept)
+                        },
+                    )
+                    std::thread::sleep(Duration::from_millis(30))
+                },
+            )
+        },
+    )
+    assert(ended.is_ok())
+}
+
+/// What a `(self.run)(n).await` on a generic callback becomes.
+fn run<F, Fut, T>(f: F) -> T where F: Fn(i32) -> Fut, Fut: FnOnce() -> T {
+    f(4).wait_task()
+}
+
+#[test]
+fn any_closure_can_be_waited_for() {
+    assert_eq(run(fn(n) { move fn() { n + 1 } }), 5)
+    let boxed: Box<dyn FnOnce() -> i32 + Send> = Box::new(fn() { 6 })
+    assert_eq(boxed.wait_task(), 6)
+}
+
+#[test]
+fn a_kept_task_made_in_a_branch_loses_nothing() {
+    loses_nothing(
+        fn(receiver) {
+            task_scope(
+                fn(s) {
+                    let mut one = s.task(fn() { next_of(receiver) })
+                    one.wait_task()
+                },
+            )
+        },
+    )
+}
+
+#[test]
+fn work_that_is_always_ready_lets_others_run() {
+    let (to, from) = mpsc::unbounded_channel()
+    let mut from = from
+    to.send(0).unwrap()
+    let mut forever = fn() {
+        loop {
+            to.send(from.recv().unwrap()).unwrap()
+        }
+    }
+    let limit = Duration::from_millis(5)
+    let start = Instant::now()
+    assert(
+        time::timeout(
+            limit,
+            fn() {
+                select2(
+                    fn() { Some(forever()) },
+                    fn() { Some(time::sleep(Duration::from_secs(60))) },
+                )
+            },
+        ).is_err(),
+    )
+    assert(start.elapsed() < Duration::from_secs(20))
+}
+
+/// What the random work below shares, and how much of it is made and dropped.
+struct Shared {
+    lock: Mutex<u64>
+    permits: Semaphore
+    notify: Notify
+    made: AtomicUsize
+    dropped: AtomicUsize
+}
+
+struct CountsDrop<'a>(&'a Shared)
+
+impl Drop for CountsDrop<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.dropped.fetch_add(1)
+    }
+}
+
+fn mixed(seed: u64) -> u64 {
+    let mut n = seed.wrapping_add(1).wrapping_mul(0x9e3779b97f4a7c15)
+    n = (n ^ (n >> 30)).wrapping_mul(0xbf58476d1ce4e5b9)
+    n ^ (n >> 27)
+}
+
+/// Random work, `depth` levels of `select`, `join`, `timeout` and kept tasks deep.
+fn random_work(shared: &Shared, depth: u32, seed: u64) {
+    let _ = shared.made.fetch_add(1)
+    let _counted = CountsDrop(shared)
+    let (a, b, c) = (mixed(seed ^ 1), mixed(seed ^ 2), mixed(seed ^ 3))
+    let short = Duration::from_micros(c % 200)
+    let limit = Duration::from_millis(1)
+    if depth == 0 {
+        match a % 4 {
+            0 => time::sleep(short)
+            1 => {
+                let _ = time::timeout(
+                    limit,
+                    fn() {
+                        let mut value = shared.lock.lock()
+                        *value += 1
+                        time::sleep(short)
+                    },
+                )
+            }
+            2 => {
+                let _ = time::timeout(
+                    limit,
+                    fn() {
+                        let _permits = shared.permits.acquire_many(2)
+                        time::sleep(short)
+                    },
+                )
+            }
+            _ => {
+                shared.notify.notify_one()
+                let _ = time::timeout(limit, fn() { shared.notify.notified() })
+            }
+        }
+        return
+    }
+    let deeper = fn(seed: u64) { random_work(shared, depth - 1, seed) }
+    match a % 5 {
+        0 => {
+            let _ = select2(fn() { Some(deeper(b)) }, fn() { Some(deeper(c)) })
+        }
+        1 => {
+            let _ = join2(fn() { deeper(b) }, fn() { deeper(c) })
+        }
+        2 => {
+            let _ = time::timeout(short, fn() { deeper(b) })
+        }
+        _ => task_scope(
+            fn(s) {
+                let mut one = s.task(fn() { deeper(b) })
+                let mut two = s.task(fn() { deeper(c) })
+                let _ = select3(
+                    fn() { Some(one.wait_task()) },
+                    fn() { Some(two.wait_task()) },
+                    fn() { Some(time::sleep(short)) },
+                )
+                if b % 2 == 0 {
+                    drop(one)
+                }
+            },
+        )
+    }
+}
+
+#[test]
+fn random_nesting_ends_and_drops_everything() {
+    let start = Instant::now()
+    let mut seed = 0
+    while seed < 300 && start.elapsed() < Duration::from_secs(4) {
+        let shared = Arc::new(
+            Shared {
+                lock: Mutex::new(0),
+                permits: Semaphore::new(2),
+                notify: Notify::new(),
+                made: AtomicUsize::new(0),
+                dropped: AtomicUsize::new(0),
+            },
+        )
+        let mine = shared.clone()
+        let task = spawn(move fn() { random_work(&mine, 3, mixed(seed)) })
+        if seed % 5 == 0 {
+            time::sleep(Duration::from_micros(300))
+            task.abort()
+        }
+        let over = time::timeout(Duration::from_secs(20), fn() { task.wait_task().is_ok() })
+        assert(over.is_ok(), &format("seed {seed} hangs"))
+        assert_eq(shared.made.load(), shared.dropped.load())
+        assert_eq(shared.permits.available_permits(), 2)
+        assert(shared.lock.try_lock().is_ok())
+        seed += 1
+    }
+}
+
+#[test]
+fn lost_branches_are_forgotten() {
+    let (_quiet, never) = oneshot::channel::<()>()
+    let mut never = never
+    let (to, from) = mpsc::unbounded_channel()
+    let mut from = from
+    task_scope(
+        fn(s) {
+            let mut kept = s.task(fn() { pending::<()>() })
+            for i in 0..200 {
+                to.send(i).unwrap()
+                let got = select3(
+                    fn() { Some(never.wait_task().is_ok()) },
+                    fn() { Some(kept.wait_task()) },
+                    fn() { from.recv() },
+                )
+                assert(
+                    match got {
+                        Select3::C(n) => n == i
+                        _ => false
+                    },
+                )
+            }
+            assert(kept.waiting() <= 2, &format("{} still wait for it", kept.waiting()))
+        },
+    )
+}
+
+/// Waits in a way of its own when it is dropped.
+struct Farewell<'a>(u32, &'a AtomicUsize)
+
+impl Drop for Farewell<'_> {
+    fn drop(&mut self) {
+        let short = Duration::from_millis(5)
+        match self.0 {
+            0 => time::sleep(short)
+            1 => assert(time::timeout(short, fn() { pending::<()>() }).is_err())
+            2 => {
+                let _ = select2(fn() { Some(time::sleep(short)) }, fn() { Some(pending::<()>()) })
+            }
+            _ => {
+                let inner = time::timeout(
+                    Duration::from_secs(20),
+                    fn() { time::timeout(short, fn() { time::sleep(Duration::from_secs(10)) }) },
+                )
+                assert_eq(inner.map(fn(inner) { inner.is_err() }), Ok(true))
+            }
+        }
+        let _ = self.1.fetch_add(1)
+    }
+}
+
+#[test]
+fn a_drop_may_wait_with_a_limit_while_its_work_is_stopped() {
+    let done = Arc::new(AtomicUsize::new(0))
+    for kind in 0..4u32 {
+        let work = fn() {
+            let _farewell = Farewell(kind, &done)
+            pending::<()>()
+        }
+        assert(time::timeout(Duration::from_millis(5), work).is_err())
+        let _ = select2(fn() { Some(work()) }, fn() { Some(time::sleep(Duration::from_millis(5))) })
+        let mine = done.clone()
+        let task = spawn(
+            move fn() {
+                let _farewell = Farewell(kind, &mine)
+                pending::<()>()
+            },
+        )
+        time::sleep(Duration::from_millis(20))
+        task.abort()
+        assert(task.wait_task().unwrap_err().is_cancelled())
+    }
+    assert_eq(done.load(), 12)
+}
+
+#[test]
+fn a_scope_and_a_branch_drop_one_task_whose_captures_wait() {
+    let dropped = AtomicUsize::new(0)
+    let kept = Cell::new(None)
+    let over = time::timeout(
+        Duration::from_secs(20),
+        fn() {
+            task_scope(
+                fn(s) {
+                    let farewell = Farewell(0, &dropped)
+                    let one = s.task(
+                        move fn() {
+                            let _farewell = &farewell
+                        },
+                    )
+                    kept.set(Some(one))
+                    let one = kept.take()
+                    let _ = join2(
+                        fn() { drop(one) },
+                        fn() { time::sleep(Duration::from_millis(1)) },
+                    )
+                },
+            )
+        },
+    )
+    assert(over.is_ok())
+    assert_eq(dropped.load(), 1)
+}
+
+/// Sends when it is dropped.
+struct LastWord(mpsc::Sender<i32>)
+
+impl Drop for LastWord {
+    fn drop(&mut self) {
+        self.0.send(99).unwrap()
+    }
+}
+
+#[test]
+fn the_value_of_a_task_nobody_waits_for_may_wait_when_dropped() {
+    let (to, from) = mpsc::channel(1)
+    let mut from = from
+    to.send(1).unwrap()
+    let last = to.clone()
+    let _ = spawn(move fn() { LastWord(last) })
+    time::sleep(Duration::from_millis(30))
+    let other = spawn(move fn() { to.send(2).unwrap() })
+    time::sleep(Duration::from_millis(30))
+    let mut got = Vec::new()
+    for _ in 0..4 {
+        got.push(
+            time::timeout(Duration::from_secs(10), fn() { from.recv() }).expect("a wake was lost"),
+        )
+    }
+    let want: [Option<i32>; 4] = [Some(1), Some(99), Some(2), None]
+    assert_eq(got, want.to_vec())
+    other.wait_task().unwrap()
+}

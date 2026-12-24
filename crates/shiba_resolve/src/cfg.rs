@@ -29,8 +29,8 @@ pub struct Config {
     pub target_pointer_width: String,
     /// `cfg(feature = "...")`, from the manifest's `[features]`.
     pub features: Vec<String>,
-    /// Whether the file being filtered belongs to `std`, whose methods alone
-    /// may carry `#[stores_args]`.
+    /// Whether the file being filtered belongs to `std`, whose items alone
+    /// may carry `#[may_dangle]` and `#[not_prelude]`.
     pub in_std: bool,
 }
 
@@ -123,12 +123,16 @@ fn filter_item(item: &mut Item, config: &Config, plain: &FxHashSet<NodeId>, sink
         ItemKind::Trait(decl) => {
             retain(&mut decl.members, config, sink);
             for member in &mut decl.members {
+                crate::attrs::check_trait_member(&member.attrs, sink);
                 filter_item(member, config, plain, sink);
             }
         }
         ItemKind::Impl(decl) => {
             retain(&mut decl.members, config, sink);
             for member in &mut decl.members {
+                if decl.trait_.is_some() {
+                    crate::attrs::check_trait_member(&member.attrs, sink);
+                }
                 filter_item(member, config, plain, sink);
             }
         }

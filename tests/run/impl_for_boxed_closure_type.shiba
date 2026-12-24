@@ -1,0 +1,44 @@
+//! stdout:
+//! 7
+//! seven
+//! true
+//! exit: 0
+// An impl for a trait object finds its own type parameter in what the object
+// names.
+
+trait Finish {
+    type Output
+    fn finish(self) -> Self::Output
+}
+
+impl<T> Finish for Box<dyn FnOnce() -> T> {
+    type Output = T
+    fn finish(self) -> T {
+        self()
+    }
+}
+
+impl<T> Finish for Box<dyn FnOnce() -> T + Send> {
+    type Output = T
+    fn finish(self) -> T {
+        self()
+    }
+}
+
+trait First { fn first(self) -> bool }
+
+impl<T> First for Box<dyn Iterator<Item = T>> {
+    fn first(self) -> bool {
+        let mut items = self
+        items.next().is_some()
+    }
+}
+
+fn main() {
+    let number: Box<dyn FnOnce() -> i32> = Box::new(fn() { 7 })
+    println("{}", number.finish())
+    let text: Box<dyn FnOnce() -> &'static str + Send> = Box::new(fn() { "seven" })
+    println("{}", text.finish())
+    let items: Box<dyn Iterator<Item = i32>> = Box::new([1, 2].into_iter())
+    println("{}", items.first())
+}

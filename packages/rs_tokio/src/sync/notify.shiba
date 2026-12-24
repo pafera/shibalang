@@ -1,0 +1,135 @@
+//! `tokio::sync::Notify`.
+use std::collections::VecDeque
+use std::fmt
+use std::fmt::Debug
+use std::sync::Arc
+use std::sync::Mutex
+
+use pkg::wait
+use pkg::wait::Interest
+use pkg::wait::Waiter
+
+/// Wakes the tasks that wait for it, without a value.
+pub struct Notify { state: Mutex<State> }
+
+struct State {
+    /// A `notify_one` nobody waited for yet.
+    permit: bool
+    queue: VecDeque<Entry>
+}
+
+struct Entry {
+    id: u64
+    waiter: Arc<Waiter>
+    /// Set by `notify_one` or `notify_waiters`.
+    notified: Option<Kind>
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    One
+    All
+}
+
+impl State {
+    fn notify_one(&mut self) {
+        match self.queue.iter_mut().find(fn(e) { e.notified.is_none() }) {
+            Some(entry) => {
+                entry.notified = Some(Kind::One)
+                entry.waiter.wake()
+            }
+            None => self.permit = true
+        }
+    }
+}
+
+/// A waiting task's entry; one that leaves without using its `notify_one` hands
+/// it on.
+struct Place<'a> {
+    of: &'a Notify
+    id: u64
+    used: bool
+}
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        let mut state = self.of.state.lock()
+        let Some(at) = state.queue.iter().position(fn(e) { e.id == self.id }) else {
+            return
+        }
+        let entry = state.queue.remove(at)
+        if !self.used && entry.and_then(fn(e) { e.notified }) == Some(Kind::One) {
+            state.notify_one()
+        }
+    }
+}
+
+impl Notify {
+    pub const fn new() -> Notify {
+        Notify { state: Mutex::new(
+            State {
+                permit: false,
+                queue: VecDeque::new(),
+            },
+        ) }
+    }
+    pub const fn const_new() -> Notify {
+        Notify::new()
+    }
+    /// Wake the task that has waited longest, or the next one to wait.
+    pub fn notify_one(&self) {
+        self.state.lock().notify_one()
+    }
+    /// Wake every task that waits now.
+    pub fn notify_waiters(&self) {
+        for entry in self.state.lock().queue.iter_mut() {
+            if entry.notified.is_none() {
+                entry.notified = Some(Kind::All)
+                entry.waiter.wake()
+            }
+        }
+    }
+    /// Wait for a notification.
+    pub fn notified(&self) {
+        let mut place = Place {
+            of: self,
+            id: wait::fresh_id(),
+            used: false,
+        }
+        let id = place.id
+        wait::until(
+            Interest::Wake,
+            fn(me) {
+                let mut state = self.state.lock()
+                if let Some(entry) = state.queue.iter().find(fn(e) { e.id == id }) {
+                    return entry.notified.map(fn(_) { () })
+                }
+                if state.permit {
+                    state.permit = false
+                    return Some(())
+                }
+                state.queue.push_back(
+                    Entry {
+                        id,
+                        waiter: me.clone(),
+                        notified: None,
+                    },
+                )
+                None
+            },
+        )
+        place.used = true
+    }
+}
+
+impl Default for Notify {
+    fn default() -> Notify {
+        Notify::new()
+    }
+}
+
+impl Debug for Notify {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("Notify { .. }")
+    }
+}

@@ -10,7 +10,7 @@ These choices can look like mistakes or gaps. They are deliberate. Each entry gi
 - **Common Rust spellings are also accepted.** People and AI models write them from habit. They are a closed list in [SPEC §2.1](../spec/01-overview-lexical.md). A new one needs a row there, a certain fix and a test in `tests/ui/`.
 - **Accepted spellings are not shown as warnings.** They are harmless, and showing them hides real problems. `--canonical` lists them.
 - **There are no macros.** `println!(…)` is another spelling of the function call `println(…)`. Tools can then read a file without expanding it.
-- **Attributes are a closed list.** An unknown one is `E0501`, so a typing mistake is never ignored. `#[may_dangle]` and `#[stores_args]` are for `std` only, because they turn off or change safety checks.
+- **Attributes are a closed list.** An unknown one is `E0501`, so a typing mistake is never ignored. `#[may_dangle]` is for `std` only, because it turns off a safety check. `#[stores_args]` is for any package with `unsafe` code that keeps what a method was given (`thread::scope`): it only adds a check at the calls.
 
 ## Numbers
 

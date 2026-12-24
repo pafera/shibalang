@@ -1,0 +1,237 @@
+//! Tests of the codecs over a real connection, and of what they do with bad input.
+use std::io
+use std::time::Duration
+
+use rs_bytes::Buf
+use rs_bytes::Bytes
+use rs_bytes::BytesMut
+use rs_futures::SinkExt
+use rs_futures::StreamExt
+use rs_tokio::io::AsyncRead
+use rs_tokio::net::TcpListener
+use rs_tokio::net::TcpStream
+use rs_tokio::spawn
+use rs_tokio::time
+
+use pkg::codec::Decoder
+use pkg::codec::Encoder
+use pkg::codec::Framed
+use pkg::codec::FramedRead
+use pkg::codec::FramedWrite
+use pkg::codec::LengthDelimitedCodec
+use pkg::codec::LinesCodec
+use pkg::codec::LinesCodecError
+
+/// Gives its parts one read at a time.
+struct Parts(Vec<&'static [u8]>)
+
+impl AsyncRead for Parts {
+    fn wait_read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        if self.0.is_empty() {
+            return Ok(0)
+        }
+        let part = self.0.remove(0)
+        buffer[..part.len()].copy_from_slice(part)
+        Ok(part.len())
+    }
+}
+
+fn lines(parts: Vec<&'static [u8]>, codec: LinesCodec) -> String {
+    let mut read = FramedRead::new(Parts(parts), codec)
+    let mut out = Vec::new()
+    loop {
+        match read.next() {
+            Some(Ok(line)) => out.push(line)
+            Some(Err(e)) => out.push(format("error: {e}"))
+            None => return out.join("|")
+        }
+    }
+}
+
+#[test]
+fn lines_across_reads() {
+    assert_eq(
+        lines([b"one\ntw", b"o\r\n", b"\nthree\r"].to_vec(), LinesCodec::new()),
+        "one|two||three",
+    )
+    assert_eq(lines([b"a\n\r"].to_vec(), LinesCodec::new()), "a")
+    assert_eq(
+        lines([b"\xff\xfe\nb\n"].to_vec(), LinesCodec::new()),
+        "error: Unable to decode input as UTF8",
+    )
+}
+
+#[test]
+fn a_line_that_is_too_long() {
+    let mut codec = LinesCodec::new_with_max_length(4)
+    let mut buffer = BytesMut::from("abcd\nabcdefgh\nxy\n")
+    assert_eq(codec.decode(&mut buffer).unwrap().unwrap(), "abcd")
+    assert(
+        match codec.decode(&mut buffer) {
+            Err(LinesCodecError::MaxLineLengthExceeded) => true
+            _ => false
+        },
+    )
+    assert_eq(codec.decode(&mut buffer).unwrap().unwrap(), "xy")
+    assert_eq(codec.decode(&mut buffer).unwrap(), None)
+    // The stream ends at the error.
+    assert_eq(
+        lines([b"abcdefgh\nxy\n"].to_vec(), LinesCodec::new_with_max_length(4)),
+        "error: max line length exceeded",
+    )
+}
+
+#[test]
+fn lengths() {
+    let mut codec = LengthDelimitedCodec::new()
+    let mut buffer = BytesMut::new()
+    codec.encode(Bytes::from("hello"), &mut buffer).unwrap()
+    assert_eq(buffer, b"\0\0\0\x05hello")
+    let mut part = BytesMut::from(&buffer[..6])
+    assert(codec.decode(&mut part).unwrap().is_none())
+    part.extend_from_slice(b"llo!")
+    assert_eq(codec.decode(&mut part).unwrap().unwrap(), "hello")
+    assert_eq(part, "!")
+    codec.set_max_frame_length(4)
+    let e = codec.encode(Bytes::from("hello"), &mut buffer).unwrap_err()
+    assert_eq(e.kind(), io::ErrorKind::InvalidInput)
+    assert_eq(e.to_string(), "frame size too big")
+    let e = codec.decode(&mut buffer).unwrap_err()
+    assert_eq(e.kind(), io::ErrorKind::InvalidData)
+}
+
+#[test]
+fn other_layouts() {
+    let mut codec = LengthDelimitedCodec::builder().length_field_length(2).length_adjustment(
+        -2,
+    ).little_endian().new_codec()
+    let mut buffer = BytesMut::new()
+    codec.encode(Bytes::from("abc"), &mut buffer).unwrap()
+    assert_eq(buffer, b"\x05\0abc")
+    assert_eq(codec.decode(&mut buffer).unwrap().unwrap(), "abc")
+    let mut codec = LengthDelimitedCodec::builder().length_field_offset(1).length_field_length(
+        3,
+    ).length_adjustment(4).num_skip(0).new_codec()
+    let mut buffer = BytesMut::from(b"\x07\0\0\x02hix")
+    assert_eq(codec.decode(&mut buffer).unwrap().unwrap(), b"\x07\0\0\x02hi")
+    assert_eq(buffer, "x")
+}
+
+#[test]
+fn a_cut_off_message_is_an_error() {
+    let mut read = FramedRead::new(Parts([b"\0\0\0\x05he"].to_vec()), LengthDelimitedCodec::new())
+    let e = read.next().unwrap().unwrap_err()
+    assert_eq(e.to_string(), "bytes remaining on stream")
+    assert(read.next().is_none())
+}
+
+/// Two ends of a connection.
+fn pair() -> (TcpStream, TcpStream) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let there = TcpStream::connect(listener.local_addr().unwrap()).unwrap()
+    let (here, _) = listener.accept().unwrap()
+    (here, there)
+}
+
+#[test]
+fn both_halves_at_once() {
+    let (here, there) = pair()
+    let echo = spawn(
+        move fn() {
+            let mut framed = Framed::new(there, LengthDelimitedCodec::new())
+            let mut count = 0
+            while let Some(message) = framed.next() {
+                framed.send(message.unwrap().freeze()).unwrap()
+                count += 1
+            }
+            count
+        },
+    )
+    let mut framed = Framed::new(here, LengthDelimitedCodec::new())
+    // A wait that ends takes nothing with it.
+    assert(time::timeout(Duration::from_millis(10), fn() { framed.next().is_none() }).is_err())
+    let (sink, stream) = framed.split()
+    let sender = spawn(
+        move fn() {
+            let mut sink = sink
+            for i in 0..100usize {
+                sink.feed(Bytes::from(vec![b'x'; i * 100])).unwrap()
+            }
+            SinkExt::<Bytes>::flush(&mut sink).unwrap()
+            sink
+        },
+    )
+    let mut stream = stream
+    for i in 0..100usize {
+        assert_eq(stream.next().unwrap().unwrap().len(), i * 100)
+    }
+    let mut sink = sender.wait_task().unwrap()
+    SinkExt::<Bytes>::close(&mut sink).unwrap()
+    assert(stream.next().is_none())
+    assert_eq(echo.wait_task().unwrap(), 100)
+}
+
+#[test]
+fn the_connection_lasts_as_long_as_a_half() {
+    let (here, there) = pair()
+    let (sink, stream) = Framed::new(here, LinesCodec::new()).split()
+    drop(sink)
+    let mut there = Framed::new(there, LinesCodec::new())
+    let quiet = time::timeout(Duration::from_millis(20), fn() { there.next().is_none() })
+    assert(quiet.is_err())
+    drop(stream)
+    assert(there.next().is_none())
+}
+
+#[test]
+fn lines_over_halves() {
+    let (here, there) = pair()
+    let (read, write) = here.into_split()
+    let mut out = FramedWrite::new(write, LinesCodec::new())
+    out.send("first").unwrap()
+    out.send("second".to_string()).unwrap()
+    drop(out)
+    let mut lines = FramedRead::new(there, LinesCodec::new())
+    let mut got = Vec::new()
+    while let Some(Ok(line)) = lines.next() {
+        got.push(line)
+    }
+    assert_eq(got.join("|"), "first|second")
+    drop(read)
+}
+
+#[test]
+fn a_buffer_moves_on() {
+    let mut buffer = BytesMut::new()
+    for i in 0..5000u32 {
+        buffer.extend_from_slice(&i.to_be_bytes())
+        buffer.extend_from_slice(&[1, 2, 3])
+        if i >= 1000 {
+            assert_eq(buffer.get_u32(), i - 1000)
+            buffer.advance(3)
+        }
+    }
+    assert_eq(buffer.len(), 7000)
+}
+
+#[test]
+fn a_message_its_length_cannot_tell_is_an_error() {
+    let mut codec = LengthDelimitedCodec::builder().length_field_length(1).new_codec()
+    assert_eq(codec.max_frame_length(), 255)
+    let mut buffer = BytesMut::new()
+    assert(codec.encode(Bytes::from(vec![7u8; 300]), &mut buffer).is_err())
+    assert(buffer.is_empty())
+    codec.encode(Bytes::from(vec![7u8; 255]), &mut buffer).unwrap()
+    assert_eq(codec.decode(&mut buffer).unwrap().unwrap().len(), 255)
+}
+
+#[test]
+fn a_long_line_that_ends_in_a_later_read() {
+    let mut codec = LinesCodec::new_with_max_length(4)
+    let mut buffer = BytesMut::from("abcdefgh")
+    assert(codec.decode(&mut buffer).is_err())
+    assert_eq(codec.decode(&mut buffer).unwrap(), None)
+    buffer.extend_from_slice(b"ij\nkl\n")
+    assert_eq(codec.decode(&mut buffer).unwrap().unwrap(), "kl")
+    assert_eq(codec.decode_eof(&mut buffer).unwrap(), None)
+}

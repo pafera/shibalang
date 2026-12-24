@@ -1,0 +1,8 @@
+//! The API of the Rust crate `futures`, on threads: `next`, `send` and `join_all` are
+//! calls that wait. A stream and a sink are traits as there; the combinators that
+//! make one stream of another are left out.
+pub use sink::Sink
+pub use sink::SinkExt
+pub use stream::Stream
+pub use stream::StreamExt
+pub use stream::TryStreamExt

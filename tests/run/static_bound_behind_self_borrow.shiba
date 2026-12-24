@@ -1,0 +1,37 @@
+//! stdout:
+//! held hello
+//! exit: 0
+// `T: Static` is about `T`: the `&` of `&self` may be short, also when what `T` holds
+// was chosen by inference.
+
+use std::marker::Static
+
+struct Refused<T>(T)
+
+struct Sender<T> { last: Option<T> }
+
+impl<T> Sender<T> {
+    fn send(&self, value: T) -> Result<(), Refused<T>> {
+        Err(Refused(value))
+    }
+}
+
+struct Handle<T> { value: T }
+
+impl<T> Handle<T> where T: Send + Static {
+    fn look(&self) -> &T {
+        &self.value
+    }
+}
+
+fn start<F, T>(f: F) -> Handle<T> where F: FnOnce() -> T + Send + Static, T: Send + Static {
+    Handle { value: f() }
+}
+
+fn main() {
+    let sender = Sender { last: None }
+    let task = start(move fn() { sender.send("hello") })
+    if let Err(refused) = task.look() {
+        println("held {}", refused.0)
+    }
+}
