@@ -50,6 +50,21 @@ impl State {
         let millis = u64::saturating_from((nanos + 999_999) / 1_000_000)
         Some(self.base + Duration::from_millis(millis))
     }
+    /// Whether a descriptor somebody waits for is ready, or gets so by what was sent already:
+    /// only Linux has that on the other side of a local socket at once.
+    fn socket_ready_soon(&self) -> bool {
+        let start = Instant::now()
+        loop {
+            if self.socket_ready() {
+                return true
+            }
+            if self.sockets.is_empty() || cfg(target_os = "linux") ||
+                start.elapsed() >= Duration::from_millis(5) {
+                return false
+            }
+            std::thread::sleep(Duration::from_micros(100))
+        }
+    }
     /// Whether a descriptor somebody waits for is ready, so that they are about to run.
     fn socket_ready(&self) -> bool {
         if self.sockets.is_empty() {
@@ -154,7 +169,7 @@ impl Clock {
                 let Some(next) = state.next() else {
                     return
                 }
-                if state.socket_ready() {
+                if state.socket_ready_soon() {
                     return
                 }
                 state.frozen = Some(state.now().max(next))
