@@ -245,17 +245,10 @@ impl Lowerer<'_, '_> {
         inner: &HirExpr,
         dest: Place,
     ) {
-        // `&*guard` through a user `Deref` is not an extending position: the
-        // guard stays a temporary of this statement, so a reference to it may
-        // not outlive them (E0805).
-        let through_deref = match &inner.kind {
-            ExprKind::Deref(base) => self.overloaded(self.ty_of(base)).is_some(),
-            _ => false,
-        };
         // An extended operand goes to the block holding the `let`: the value it
         // is a part of, not what an index or an argument in it makes.
         let lift = match self.let_scope {
-            Some(at) if self.extended.remove(&expr.id) && !through_deref => {
+            Some(at) if self.extended.remove(&expr.id) => {
                 Some((parts(inner).map(|part| part.id).collect(), at))
             }
             _ => None,

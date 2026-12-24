@@ -59,12 +59,7 @@ impl Lowerer<'_, '_> {
             let bind = match part {
                 CondPart::Expr(cond) => {
                     // A `&&` operand's temporaries die before the next part.
-                    let flag = self.temp(self.tcx().bool());
-                    self.enter_temps();
-                    let value = self.expr(cond);
-                    self.assign(Place::new(flag), Rvalue::Use(value));
-                    self.exit_scope();
-                    let flag = Operand::Copy(Place::new(flag));
+                    let flag = self.condition(cond);
                     self.terminate(Terminator::SwitchInt(flag, vec![(1, pass)], failed));
                     None
                 }
@@ -147,6 +142,22 @@ impl Lowerer<'_, '_> {
     }
 
     pub(super) fn match_into(&mut self, scrutinee: &HirExpr, arms: &[HirArm], dest: Place) {
+        // What `if let` and `let .. else` make to test `P` dies before the
+        // `else` runs, as in Rust 2024.
+        let (arms, otherwise) = match arms {
+            [first, last]
+                if first.sugar
+                    && last.guard.is_none()
+                    && matches!(last.pat.kind, PatKind::Wild) =>
+            {
+                (std::slice::from_ref(first), Some(&last.body))
+            }
+            _ => (arms, None),
+        };
+        let outside = self.scopes.len();
+        if otherwise.is_some() {
+            self.enter_temps();
+        }
         // Arms that test nothing on an uncaptured scrutinee read none
         // of it, so a never-written stand-in serves.
         let named = if self.uncaptured(scrutinee) {
@@ -262,12 +273,20 @@ impl Lowerer<'_, '_> {
             self.start(body);
             let value = self.block_value(&arm.body);
             self.assign_operand(dest.clone(), value);
-            self.exit_scope();
+            self.unwind(outside);
+            let _ = self.scopes.pop();
             self.goto(join);
             current = next;
         }
         self.start(current);
-        self.terminate(Terminator::Unreachable);
+        if let Some(otherwise) = otherwise {
+            self.exit_scope();
+            let value = self.block_value(otherwise);
+            self.assign_operand(dest, value);
+            self.goto(join);
+        } else {
+            self.terminate(Terminator::Unreachable);
+        }
         self.start(join);
     }
 

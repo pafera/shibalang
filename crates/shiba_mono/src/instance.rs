@@ -2423,7 +2423,12 @@ fn impl_method(ctxt: &GlobalCtxt<'_>, impl_id: DefId, name: Symbol) -> Option<De
 fn select(ctxt: &GlobalCtxt<'_>, reference: &TraitRef) -> Result<ImplSource, SelectionError> {
     let infcx = InferCtxt::new(ctxt.tcx());
     let closures = FxHashMap::default();
-    Solver::new(ctxt, &infcx, &closures).select(reference, &[])
+    // `reference` names the types behind `-> impl Trait`; a closure's recorded
+    // signature does not, and would match nothing.
+    let reveal = |ty| normalize(ctxt, ty);
+    Solver::new(ctxt, &infcx, &closures)
+        .revealing(&reveal)
+        .select(reference, &[])
 }
 
 /// The builtin operation a primitive performs for a comparison trait's method.
