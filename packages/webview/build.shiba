@@ -2,9 +2,10 @@
 //!
 //! macOS links AppKit, WebKit and Security. Windows links the WebView2 static
 //! loader (`csrc/win/x64/WebView2LoaderStatic.lib`) and the system libraries
-//! the Win32 and COM code in `csrc/shiba_webview_win.c` calls. Everything else
-//! links nothing: `csrc/shiba_webview.c` then compiles a stub that answers
-//! "no window server on this platform".
+//! the Win32 and COM code in `csrc/shiba_webview_win.c` calls. Linux links
+//! nothing: `csrc/shiba_webview_gtk.c` opens WebKitGTK when the program runs.
+//! Nor does any other target: `csrc/shiba_webview.c` then compiles a stub that
+//! answers "no window server on this platform".
 //!
 //! An entry in `shiba.toml`'s `link` is passed to every target's link, which is
 //! why the flags come from here instead, where `SHIBA_TARGET` says which target

@@ -1,8 +1,8 @@
 # webview
 
 A native window that shows a web page, with menus, dialogs, the clipboard and
-file drops. It uses WebKit on macOS and WebView2 on Windows. There is no Linux
-version yet.
+file drops. It uses WebKit on macOS, WebView2 on Windows and WebKitGTK on Linux.
+[Linux](#linux) and [Windows](#windows) do not have all of it yet.
 
 ```toml
 [dependencies]
@@ -24,8 +24,8 @@ fn main() {
 }
 ```
 
-On a system without support, the package compiles and `App::new` returns an
-error.
+On a system without support, or without a display, the package compiles and
+`App::new` returns an error.
 
 ## App
 
@@ -58,6 +58,70 @@ replaces the one before.
 | `set_title`, `focus`, `close` | control the window |
 | `frame`, `set_frame`, `last_frame`, `content_size`, `is_maximized`, `set_maximized` | position and size |
 
+## Your own schemes
+
+A program can answer a URL scheme itself, with no web server. macOS and Linux only for now.
+
+```shiba
+use webview::App
+use webview::Window
+use webview::scheme::Request
+
+fn main() {
+    let app = App::new("demo").unwrap()
+    app.own_schemes(&["app"]).unwrap()
+    let window = Window::new_own(
+        &app,
+        "Demo",
+        800,
+        600,
+        "",
+        "",
+        fn(request: Request) {
+            let page = "<h1>Hello</h1>"
+            let _ = request.answer(200, &[("content-type", "text/html")], page.as_bytes())
+        },
+    ).unwrap()
+    window.navigate("app://localhost/").unwrap()
+    app.run()
+}
+```
+
+| name | what it does |
+|---|---|
+| `app.own_schemes(&names)` | names the schemes; once, before the first window |
+| `Window::new_own(&app, title, width, height, init_script, body_origin, f)` | opens a window; `f` gets each `Request`; `init_script` runs before the scripts of each page in the main frame |
+| `request.method`, `url`, `headers`, `body` | what the page sent; header names are in lower case |
+| `request.header(name)`, `request.origin()` | one header; the asking page's origin |
+| `request.answer(status, &headers, &body) -> bool` | sends the answer, from any thread |
+| `window.eval(js, done) -> bool` | runs JavaScript in the page |
+
+- **Give commands a scheme of their own, and check their origin.** Name two
+  schemes, such as `app` for the page and `ipc` for its commands. Do what an
+  `ipc` request asks only when `request.origin()` is `Some("app://localhost")`.
+  A foreign page or frame in the window can send requests too. It cannot
+  read the answer unless a CORS header allows it, but your program has already
+  acted by then.
+- `body_origin` is the one origin whose requests' bodies are read; `""` for none. A
+  request with another origin, or without one, comes with an empty `body`. The match
+  is exact: `app://localhost/` or another case gives empty bodies and no error.
+  Never pass `"null"`: every sandboxed frame has that origin, a foreign one too.
+- **`origin()` of `None` does not mean your own page.** A page load has no origin,
+  and neither has a request to the page's own origin. But a foreign page can also
+  send one without an origin, a `POST` with `mode: "no-cors"` for example.
+- `init_script` also runs in a foreign page that the main frame goes to. Put no
+  secret in it.
+- Do not send a `Blob`, a `File`, or a `FormData` with a file: on macOS the body is
+  then empty, and on Linux the program crashes. Send an `ArrayBuffer` instead.
+- A page that calls another scheme with `fetch` needs
+  `access-control-allow-origin` in the answer. Name the page's exact origin there,
+  such as `app://localhost`, never `*`.
+- A header can be in an answer only once. `answer` returns `false` for a second one.
+- A request that you drop is answered with status 500. After `app.run()` has
+  returned, nothing is answered.
+- A body over 64 MiB that would be read is answered with status 413, and `f` does not see it. A page
+  that calls another scheme sees a network error instead.
+
 ## Panes
 
 `child::ChildView` is a second web view inside a window, or in a window of its
@@ -88,9 +152,29 @@ cookies and data), `ephemeral` (keeps nothing) and `hidden`.
 `clipboard::Clipboard` has `read_text`, `write_text`, `read_image_png` and
 `write_image_png`. You can call them from any thread.
 
+## Linux
+
+- Menus, dialogs, the clipboard, panes and file drops are not available yet.
+  Setting a menu, opening a dialog or a pane, and using the clipboard return an
+  error. `menu_edit_quit` does nothing, and `on_drop` never runs.
+- A download does nothing: no file is saved.
+- Cookies and other page data are in `~/.local/share/<file name of the program>`
+  and `~/.cache/<file name of the program>`. Two programs with the same file name
+  share them.
+- `on_navigation` is asked about pages in frames too, because WebKitGTK does not say
+  which frame asks. Allow the addresses your frames need, and `about:blank`, which
+  an empty frame loads.
+- WebKitGTK 2.54 crashes the whole program when it is asked for a request body
+  that holds a `Blob` or a `File`. A foreign page can send one too, which is why a
+  body is read only for `body_origin`. Your own page can still cause the crash.
+- Your schemes are not registered as secure, because that would let a foreign
+  `https` page `fetch` from them.
+- On Wayland a program cannot know or set where its window is: `frame` gives the
+  position as 0, 0, and `set_frame` changes only the size.
+
 ## Windows
 
-- Your own menus, dialogs and the clipboard are not available yet. They return
+- Your own schemes, menus, dialogs and the clipboard are not available yet. They return
   an error.
 - `DropEvent::Enter` has no file names. They come with `Drop`.
 - Window positions are in physical pixels. Pane positions and the size given to
@@ -100,6 +184,10 @@ cookies and data), `ephemeral` (keeps nothing) and `hidden`.
 
 ## Native libraries
 
+- Linux, to run: WebKitGTK 2.40 or later, as `libwebkit2gtk-4.1.so.0`. The package is
+  `libwebkit2gtk-4.1-0` on Debian and Ubuntu, `webkit2gtk4.1` on Fedora and
+  `webkit2gtk-4.1` on Arch. It is loaded when `App::new` runs, so nothing is needed
+  to build. A statically linked program cannot load it.
 - macOS: Cocoa, WebKit and Security, which are part of the system.
 - Windows, to build: the WebView2 SDK, x64 only. Fetch it as described in
   [csrc/win](csrc/win/README.md). Version 1.0.4402.50 works, with the SHA-512
@@ -118,3 +206,6 @@ SHIBA_TEST_FORK=0 shibac test --ignored
 ```
 
 `SHIBA_TEST_FORK=0` is needed because WebKit does not work in a forked process.
+The test `own_schemes` must run alone, since the schemes are named before the first
+window: `SHIBA_TEST_FORK=0 shibac test --ignored own_schemes`. On Linux the tests of
+`child_smoke_tests` fail, as there are no panes; run the others by name.

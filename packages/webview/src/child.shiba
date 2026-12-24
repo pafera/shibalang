@@ -121,7 +121,7 @@ fn text_at(text: *const u8, len: i32) -> String {
 
 /// The eval hook: C calls it once; the closure is taken by value, so it may
 /// drop its own pane.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn on_eval_done(slot: *mut u8, kind: i32, text: *const u8, len: i32) {
     let job: EvalJob = reclaim(slot)
     let body = text_at(text, len)
@@ -134,6 +134,25 @@ fn on_eval_done(slot: *mut u8, kind: i32, text: *const u8, len: i32) {
     if let Some(run) = job.run {
         run(reply)
     }
+}
+
+/// `Window::eval`.
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+pub(package) fn eval_in_window<F>(
+    window: i64,
+    js: &str,
+    done: F,
+) -> bool where F: FnOnce(EvalReply) + Send + Static {
+    let text = pkg::cstring(js)
+    let slot = leak(EvalJob { run: Some(Box::new(done)) })
+    let queued = unsafe {
+        pkg::ffi::shiba_wv_window_eval(window, text.as_ptr(), slot, on_eval_done)
+    }
+    if queued == 0 {
+        drop(reclaim::<EvalJob>(slot))
+        return false
+    }
+    true
 }
 
 /// The snapshot hook: the PNG bytes are copied before C releases them.

@@ -1,10 +1,10 @@
 [package]
 name = "webview"
 version = "0.1.0"
-description = "a native window with the system web view in it, driven from plain C: AppKit and WebKit on macOS, WebView2 on Windows"
+description = "a native window with the system web view in it, driven from plain C: AppKit and WebKit on macOS, WebView2 on Windows, WebKitGTK on Linux"
 license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
 
 [dependencies.c.shiba_webview]
 header = "csrc/shiba_webview.h"
 include = ["csrc", "csrc/win"]
-sources = ["csrc/shiba_webview.c", "csrc/shiba_webview_win.c"]
+sources = ["csrc/shiba_webview.c", "csrc/shiba_webview_win.c", "csrc/shiba_webview_gtk.c"]
