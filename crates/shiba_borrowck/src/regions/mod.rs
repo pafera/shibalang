@@ -12,7 +12,7 @@ mod solve;
 mod ty;
 
 pub(crate) use assign::{
-    function_of, hides_any, hides_fn, opaque_args, opaque_regions, same_head, split, unsizes,
+    function_of, hides_any, hides_fn, opaque_regions, same_head, split, unsizes,
 };
 pub(crate) use closure::summaries;
 pub use solve::check_valued;
@@ -82,7 +82,10 @@ pub(super) struct Build<'a, 'pkg> {
     loans: FxHashMap<Location, u32>,
     depth: u32,
     named: u32,
-    opaque: Option<(DefId, u32)>,
+    opaque: Option<DefId>,
+    /// The one type, with its regions, behind each `impl Trait` the body
+    /// returns: every `return` agrees on it.
+    hidden: FxHashMap<u32, Ty>,
     gaps: Vec<Span>,
     /// The fn whose declared lifetimes `describe` names, and whose
     /// arguments name an elided one.

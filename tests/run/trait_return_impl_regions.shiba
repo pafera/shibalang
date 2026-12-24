@@ -1,0 +1,98 @@
+//! stdout:
+//! 2 0
+//! 1 1
+//! 33
+//! 2 117
+//! 6
+// A trait method's `-> impl Trait` through a parameter, a path and a value.
+use std::cell::RefCell
+use std::marker::Static
+use std::rc::Rc
+
+type Reg<T> = Rc<RefCell<Vec<T>>>
+
+trait Merge {
+    fn merge(&self, o: &Self)
+}
+
+impl<T> Merge for Reg<T> {
+    fn merge(&self, o: &Self) {
+        let v = o.borrow_mut().pop()
+        self.borrow_mut().extend(v)
+    }
+}
+
+trait Lend<'x> {
+    fn lend(&self, x: &'x String)
+}
+
+impl<'x> Lend<'x> for Reg<&'x String> {
+    fn lend(&self, x: &'x String) {
+        self.borrow_mut().push(x)
+    }
+}
+
+trait Make {
+    fn make(&self, r: Reg<&String>) -> impl Merge
+    fn lender(r: Reg<&String>) -> impl Lend<'_>
+    fn sizes(&self, s: &String) -> impl Iterator<Item = usize>
+    fn places(&self, s: &String) -> impl Iterator<Item = usize> + Static
+}
+
+struct Plain
+
+impl Make for Plain {
+    fn make(&self, r: Reg<&String>) -> impl Merge {
+        r
+    }
+    fn lender(r: Reg<&String>) -> impl Lend<'_> {
+        r
+    }
+    fn sizes(&self, s: &String) -> impl Iterator<Item = usize> {
+        s.bytes().map(fn(b) { usize::from(b) })
+    }
+    fn places(&self, s: &String) -> impl Iterator<Item = usize> + Static {
+        0..s.len()
+    }
+}
+
+fn param<'a, M>(m: &M, a: Reg<&'a String>, b: Reg<&'a String>) where M: Make {
+    m.make(a).merge(&m.make(b))
+}
+
+fn bound<'a, M>(a: Reg<&'a String>, s: &'a String) where M: Make {
+    M::lender(a).lend(s)
+}
+
+fn sizes<M>(m: &M, a: &String, b: &String) -> usize where M: Make {
+    let mut it = if a.len() > b.len() { m.sizes(a) } else { m.sizes(b) }
+    let first = it.next().unwrap_or(0)
+    {
+        let c = "!".to_string()
+        println("{}", m.sizes(&c).sum::<usize>())
+    }
+    it = m.sizes(a)
+    first + it.count()
+}
+
+// `Static` says it borrows nothing, so the argument may go first.
+fn outlives<M>(m: &M) -> usize where M: Make {
+    let places = {
+        let s = "four".to_string()
+        m.places(&s)
+    }
+    places.sum()
+}
+
+fn main() {
+    let (s, t) = ("s".to_string(), "tt".to_string())
+    let a: Reg<&String> = Rc::new(RefCell::new(vec![&s]))
+    let b: Reg<&String> = Rc::new(RefCell::new(vec![&t]))
+    param(&Plain, a.clone(), b.clone())
+    println("{} {}", a.borrow().len(), b.borrow().len())
+    <Plain as Make>::make(&Plain, b.clone()).merge(&Plain.make(a.clone()))
+    println("{} {}", a.borrow().len(), b.borrow().len())
+    bound::<Plain>(a.clone(), &t)
+    println("{} {}", a.borrow().len(), sizes(&Plain, &s, &t))
+    println("{}", outlives(&Plain))
+}

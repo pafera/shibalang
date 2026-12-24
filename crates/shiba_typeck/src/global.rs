@@ -297,8 +297,9 @@ pub struct GlobalCtxt<'pkg> {
     predicates: FxHashMap<DefId, Vec<TraitRef>>,
     /// The `Name = Type` bindings of each definition's where-clauses.
     bindings: FxHashMap<DefId, Vec<(Ty, DefId, Ty)>>,
-    /// The bounds of each `-> impl Trait`, on the function's opaque type.
-    opaques: FxHashMap<DefId, OpaqueBounds>,
+    /// The bounds of each `impl Trait` a function returns, in the order its
+    /// return type writes them.
+    opaques: FxHashMap<DefId, Vec<OpaqueBounds>>,
     impl_traits: FxHashMap<DefId, TraitRef>,
     trait_impls: FxHashMap<DefId, Vec<DefId>>,
     inherent_impls: FxHashMap<DefId, Vec<DefId>>,
@@ -325,9 +326,11 @@ pub struct GlobalCtxt<'pkg> {
     /// parameters), so mono's solver can select `Fn` bounds on it, and its
     /// environment.
     closures: Mutex<FxHashMap<DefId, (ClosureInfo, Option<Ty>)>>,
-    /// The type each checked `-> impl Trait` body returns, in the function's
-    /// parameters; mono replaces the opaque type with it.
-    hidden: Mutex<FxHashMap<DefId, Ty>>,
+    /// The type each checked body returns for each of its `impl Trait`s, in the
+    /// function's parameters; mono replaces the opaque types with them.
+    hidden: Mutex<FxHashMap<DefId, Vec<Ty>>>,
+    /// The same before the check that none is made of itself.
+    written: Mutex<FxHashMap<DefId, Vec<Ty>>>,
     /// The functions whose opaque type each body mono instantiated names:
     /// its object depends on their bodies too.
     opaque_uses: Mutex<FxHashMap<DefId, Vec<DefId>>>,
@@ -349,7 +352,7 @@ pub struct Detached {
     sigs: FxHashMap<DefId, FnSig>,
     predicates: FxHashMap<DefId, Vec<TraitRef>>,
     bindings: FxHashMap<DefId, Vec<(Ty, DefId, Ty)>>,
-    opaques: FxHashMap<DefId, OpaqueBounds>,
+    opaques: FxHashMap<DefId, Vec<OpaqueBounds>>,
     impl_traits: FxHashMap<DefId, TraitRef>,
     trait_impls: FxHashMap<DefId, Vec<DefId>>,
     inherent_impls: FxHashMap<DefId, Vec<DefId>>,
@@ -386,7 +389,7 @@ pub struct StdGlobal {
     sigs: FxHashMap<DefId, FnSig>,
     predicates: FxHashMap<DefId, Vec<TraitRef>>,
     bindings: FxHashMap<DefId, Vec<(Ty, DefId, Ty)>>,
-    opaques: FxHashMap<DefId, OpaqueBounds>,
+    opaques: FxHashMap<DefId, Vec<OpaqueBounds>>,
     impl_traits: FxHashMap<DefId, TraitRef>,
     adts: FxHashMap<DefId, AdtDef>,
 }
@@ -559,6 +562,7 @@ impl Detached {
             memos: Memos::default(),
             closures: Mutex::default(),
             hidden: Mutex::default(),
+            written: Mutex::default(),
             opaque_uses: Mutex::default(),
             consts: crate::consts::Cache::default(),
             pointer_size,
@@ -920,6 +924,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
             memos: Memos::default(),
             closures: Mutex::default(),
             hidden: Mutex::default(),
+            written: Mutex::default(),
             opaque_uses: Mutex::default(),
             consts: crate::consts::Cache::default(),
             pointer_size: 8,
@@ -953,6 +958,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
             memos: _,
             closures: _,
             hidden: _,
+            written: _,
             opaque_uses: _,
             consts: _,
             pointer_size,
@@ -1071,9 +1077,12 @@ impl<'pkg> GlobalCtxt<'pkg> {
         [
             sorted(self.predicates.iter().map(|(id, refs)| (id, traits(refs)))),
             sorted(self.bindings.iter().map(|(id, list)| (id, binds(list)))),
-            sorted(
-                (self.opaques.iter()).map(|(id, o)| (id, (traits(&o.traits), binds(&o.bindings)))),
-            ),
+            sorted((self.opaques.iter()).map(|(id, list)| {
+                let list: Vec<_> = (list.iter())
+                    .map(|o| (traits(&o.traits), binds(&o.bindings)))
+                    .collect();
+                (id, list)
+            })),
             sorted(
                 self.impl_traits
                     .iter()
@@ -1422,9 +1431,15 @@ impl<'pkg> GlobalCtxt<'pkg> {
             .map(|(info, _)| info.clone())
     }
 
-    /// The bounds of the opaque type `def` returns, at `substs`.
-    pub fn opaque_bounds(&self, def: DefId, substs: &Substs) -> OpaqueBounds {
-        let Some(bounds) = self.opaques.get(&def) else {
+    /// Whether `def`'s return type holds an `impl Trait` anywhere.
+    pub fn returns_opaque(&self, def: DefId) -> bool {
+        self.opaques.contains_key(&def)
+    }
+
+    /// The bounds of the opaque type `index` of those `def` returns, at `substs`.
+    pub fn opaque_bounds(&self, def: DefId, index: u32, substs: &Substs) -> OpaqueBounds {
+        let Some(bounds) = (self.opaques.get(&def)).and_then(|list| list.get(index as usize))
+        else {
             return OpaqueBounds::default();
         };
         let tcx = &self.tcx;
@@ -1456,40 +1471,69 @@ impl<'pkg> GlobalCtxt<'pkg> {
         }
     }
 
-    /// Record the type the `-> impl Trait` body of `def` returns.
-    pub(crate) fn record_hidden(&self, def: DefId, ty: Ty) {
+    /// Record the types the body of `def` returns for its `impl Trait`s.
+    pub(crate) fn record_hidden(&self, def: DefId, tys: Vec<Ty>) {
         self.hidden
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(def, ty);
+            .insert(def, tys);
     }
 
-    /// The type behind the opaque type `def` returns. Mono may ask before
+    /// Record what `record_hidden` will, once no cycle is found.
+    pub(crate) fn record_written(&self, def: DefId, tys: Vec<Ty>) {
+        self.written
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(def, tys);
+    }
+
+    /// `hidden_ty`, also of a type that may turn out to be made of itself.
+    pub(crate) fn written_ty(&self, def: DefId, index: u32) -> Option<Ty> {
+        let recorded = || {
+            self.written
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&def)
+                .cloned()
+        };
+        let tys = recorded().or_else(|| {
+            let _ = self.hidden_tys(def);
+            recorded()
+        })?;
+        tys.get(index as usize).copied()
+    }
+
+    /// The type behind the opaque type `index` of those `def` returns.
+    pub fn hidden_ty(&self, def: DefId, index: u32) -> Option<Ty> {
+        self.hidden_tys(def).get(index as usize).copied()
+    }
+
+    /// The types behind the opaque types `def` returns, none when unknown. Mono may ask before
     /// the body is checked, so it is checked here when it has not been; its
     /// diagnostics are reported by the check that keeps the results.
-    pub fn hidden_ty(&self, def: DefId) -> Option<Ty> {
+    pub fn hidden_tys(&self, def: DefId) -> Vec<Ty> {
         let recorded = || {
             self.hidden
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .get(&def)
-                .copied()
+                .cloned()
         };
-        if let Some(ty) = recorded() {
-            return Some(ty);
+        if let Some(tys) = recorded() {
+            return tys;
         }
         if !self.opaques.contains_key(&def) || !self.pkg().bodies.contains_key(&def) {
-            return None;
+            return Vec::new();
         }
-        // A body that asks for its own hidden type gets `None`.
+        // A body that asks for its own hidden types gets none.
         thread_local!(static REVEALING: std::cell::RefCell<Vec<DefId>> = const { std::cell::RefCell::new(Vec::new()) });
         if REVEALING.with(|stack| stack.borrow().contains(&def)) {
-            return None;
+            return Vec::new();
         }
         REVEALING.with(|stack| stack.borrow_mut().push(def));
         let _ = crate::check::typeck_body(self, def);
         REVEALING.with(|stack| stack.borrow_mut().pop());
-        recorded()
+        recorded().unwrap_or_default()
     }
 
     /// Record that the body of `user` names the opaque types of `opaques`.
@@ -1756,7 +1800,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
         let mut types: Vec<(DefId, Ty)> = Vec::new();
         let mut adts: Vec<(DefId, AdtDef)> = Vec::new();
         let mut sigs: Vec<(DefId, FnSig)> = Vec::new();
-        let mut opaques: Vec<(DefId, OpaqueBounds)> = Vec::new();
+        let mut opaques: Vec<(DefId, Vec<OpaqueBounds>)> = Vec::new();
         let mut impl_traits: Vec<(DefId, TraitRef)> = Vec::new();
 
         // Where-clauses first: a type lowered below is a projection only once
@@ -1871,9 +1915,9 @@ impl<'pkg> GlobalCtxt<'pkg> {
         for &id in &ids {
             let mut lower = Lowerer::new(self, sink);
             if let Some(ItemKind::Fn(sig) | ItemKind::ExternFn(sig)) = pkg.item(id) {
-                let lowered = lower.sig(id, sig);
-                if let TyKind::Opaque(..) = self.tcx.kind(lowered.output) {
-                    opaques.push((id, lower.opaque_bounds(id, sig, lowered.output)));
+                let (lowered, bounds) = lower.sig(id, sig);
+                if !bounds.is_empty() {
+                    opaques.push((id, bounds));
                 }
                 sigs.push((id, lowered));
             }

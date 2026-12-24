@@ -195,11 +195,11 @@ fn check_ty(ctxt: &GlobalCtxt<'_>, ty: Ty, span: shiba_span::Span, sink: &mut Er
         // walked, and the associated types its bounds bind too — a binding is a
         // `Sized` position, so `impl Iterator<Item = Vec<str>>` rejects where
         // `impl Iterator<Item = Box<str>>` accepts.
-        TyKind::Opaque(def, substs) => {
+        TyKind::Opaque(def, index, substs) => {
             for arg in substs.tys() {
                 check_ty(ctxt, arg, span, sink);
             }
-            let bounds = ctxt.opaque_bounds(def, &substs);
+            let bounds = ctxt.opaque_bounds(def, index, &substs);
             // `impl Fn() -> Vec<str>`: the result is the bound's own type
             // argument, not a `Name = Type` binding.
             for reference in &bounds.traits {

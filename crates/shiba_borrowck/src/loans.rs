@@ -890,7 +890,7 @@ fn outlived(tcx: &TyCtxt<'_>, ty: Ty) -> Option<Vec<crate::universal::Key>> {
     while let Some(ty) = stack.pop() {
         match tcx.kind(ty) {
             TyKind::Ref(Region::Param(index), _, _) => keys.push(Key::Named(index)),
-            TyKind::Adt(_, substs) | TyKind::Closure(_, substs) | TyKind::Opaque(_, substs) => {
+            TyKind::Adt(_, substs) | TyKind::Closure(_, substs) | TyKind::Opaque(_, _, substs) => {
                 for arg in &substs.0 {
                     if let GenericArg::Region(Region::Param(index)) = arg {
                         keys.push(Key::Named(*index));
@@ -3300,6 +3300,11 @@ fn names_region(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
     if Mentions::of(tcx, ty).any {
         return true;
     }
+    holds_opaque(tcx, ty)
+}
+
+/// Whether `ty` is or holds an `impl Trait`.
+fn holds_opaque(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
     let mut stack = vec![ty];
     while let Some(ty) = stack.pop() {
         if matches!(tcx.kind(ty), TyKind::Opaque(..)) {
@@ -3422,13 +3427,7 @@ fn sig_flow(
         }
     }
     // A `-> impl Trait` may hold whatever any argument lends it.
-    let mut opaque = false;
-    let mut stack = vec![output];
-    while let Some(ty) = stack.pop() {
-        opaque |= matches!(tcx.kind(ty), TyKind::Opaque(..));
-        stack.extend(ty.walk(tcx));
-    }
-    if opaque {
+    if holds_opaque(tcx, output) {
         flow.whole = (0..inputs.len())
             .filter(|&index| may_borrow(tcx, inputs[index]))
             .collect();

@@ -400,7 +400,7 @@ impl<'pkg> TyCtxt<'pkg> {
                     .iter()
                     .fold(flags, |flags, &(_, value)| flags | self.flags(value))
             }
-            TyKind::Projection { substs: args, .. } | TyKind::Opaque(_, args) => {
+            TyKind::Projection { substs: args, .. } | TyKind::Opaque(_, _, args) => {
                 TyFlags::PROJECTION | substs(args)
             }
             TyKind::Param(..) => TyFlags::PARAM,

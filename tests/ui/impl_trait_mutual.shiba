@@ -1,0 +1,12 @@
+// Two functions whose `impl Trait`s are made of each other have no type.
+fn ping(n: i32) -> impl Fn() -> i32 { //~ E0701 2:1
+    let next = pong(n)
+    move fn() { next() }
+}
+
+fn pong(n: i32) -> impl Fn() -> i32 { //~ E0701 7:1
+    let next = ping(n)
+    move fn() { next() }
+}
+
+fn main() {}

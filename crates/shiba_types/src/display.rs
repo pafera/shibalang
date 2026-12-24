@@ -96,7 +96,15 @@ impl DisplayTy<'_, '_> {
             }
             TyKind::FnDef(id, _) => write!(f, "fn {}", self.tcx.def_name(id)),
             TyKind::Closure(..) => f.write_str("{closure}"),
-            TyKind::Opaque(id, _) => write!(f, "impl Trait of `{}`", self.tcx.def_name(id)),
+            TyKind::Opaque(id, 0, _) => write!(f, "impl Trait of `{}`", self.tcx.def_name(id)),
+            TyKind::Opaque(id, index, _) => {
+                write!(
+                    f,
+                    "impl Trait #{} of `{}`",
+                    index + 1,
+                    self.tcx.def_name(id)
+                )
+            }
             TyKind::Dyn(refs, bindings, region) => {
                 f.write_str("dyn ")?;
                 for (index, reference) in refs.iter().enumerate() {
