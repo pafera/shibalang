@@ -1,0 +1,162 @@
+//! `tauri.conf.json`, and all else that `generate_context!` puts in a program.
+use std::json
+use std::json::Value
+
+use pkg::acl::Capability
+use pkg::error::Error
+use pkg::error::Result
+
+/// The parts of `tauri.conf.json` that a program can ask for.
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub product_name: Option<String>
+    pub version: Option<String>
+    pub identifier: String
+    /// The settings of the plugins, as written.
+    pub plugins: Value
+    pub(package) windows: Vec<WindowConfig>
+    pub(package) csp: Option<String>
+}
+
+/// A window that is opened at the start.
+#[derive(Debug, Clone)]
+pub(package) struct WindowConfig {
+    pub(package) label: String
+    pub(package) title: String
+    pub(package) url: String
+    pub(package) width: u32
+    pub(package) height: u32
+    pub(package) maximized: bool
+}
+
+/// The name and version of the program.
+#[derive(Debug, Clone)]
+pub struct PackageInfo {
+    pub name: String
+    pub version: String
+}
+
+/// What the program is made of. `shibac import` writes this for
+/// `generate_context!`.
+pub struct Context {
+    pub(package) config: Result<Config>
+    pub(package) version: &'static str
+    pub(package) assets: Vec<(&'static str, &'static [u8])>
+    pub(package) capabilities: Result<Vec<Capability>>
+}
+
+impl Context {
+    /// `config` is the text of `tauri.conf.json`, `version` that of the program
+    /// if the text has none, `assets` the files of the page by their paths in
+    /// `frontendDist`, `capabilities` the text of each file in `capabilities`.
+    pub fn new(
+        config: &'static str,
+        version: &'static str,
+        assets: Vec<(&'static str, &'static [u8])>,
+        capabilities: Vec<&'static str>,
+    ) -> Context {
+        let mut read = Vec::new()
+        let mut failed = None
+        for text in capabilities {
+            match Capability::read(text) {
+                Ok(more) => read.extend(more)
+                Err(why) => failed = Some(why)
+            }
+        }
+        Context {
+            config: read_config(config),
+            version,
+            assets,
+            capabilities: match failed {
+                None => Ok(read)
+                Some(why) => Err(why)
+            },
+        }
+    }
+    /// The configuration. Panics when the text is not one: `build` returns the
+    /// error.
+    #[track_caller]
+    pub fn config(&self) -> &Config {
+        match &self.config {
+            Ok(config) => config
+            Err(why) => panic(&why.to_string())
+        }
+    }
+    pub fn package_info(&self) -> PackageInfo {
+        let config = self.config()
+        PackageInfo {
+            name: config.product_name.clone().unwrap_or_else(fn() { config.identifier.clone() }),
+            version: config.version.clone().unwrap_or_else(fn() { self.version.to_string() }),
+        }
+    }
+}
+
+fn read_config(text: &str) -> Result<Config> {
+    let bad = fn(why: &str) { Error::InvalidConfig(format("tauri.conf.json: {why}")) }
+    let whole: Value = json::parse(text).map_err(fn(e) { bad(&e.to_string()) })?
+    let identifier = whole.get_str("identifier").ok_or_else(fn() { bad("no `identifier`") })?
+    let app = whole.get("app").cloned().unwrap_or(Value::Null)
+    let mut windows: Vec<WindowConfig> = Vec::new()
+    for window in app.get_array("windows").cloned().unwrap_or_default() {
+        // `create: false` leaves the window to the program, which has no way to
+        // open one here.
+        if window.get_bool("create") == Some(false) {
+            continue
+        }
+        let window = read_window(&window)
+        if windows.iter().any(fn(other) { other.label == window.label }) {
+            return Err(Error::WindowLabelAlreadyExists(window.label))
+        }
+        windows.push(window)
+    }
+    let csp = match app.pointer("/security/csp") {
+        None | Some(Value::Null) => None
+        Some(csp) => Some(read_csp(csp).ok_or_else(fn() { bad("`csp` is not a policy") })?)
+    }
+    Ok(
+        Config {
+            product_name: whole.get_str("productName").map(fn(s) { s.to_string() }),
+            version: whole.get_str("version").map(fn(s) { s.to_string() }),
+            identifier: identifier.to_string(),
+            plugins: whole.get("plugins").cloned().unwrap_or_else(fn() { json!({}) }),
+            windows,
+            csp,
+        },
+    )
+}
+
+/// The defaults are Tauri's.
+fn read_window(from: &Value) -> WindowConfig {
+    let text = fn(key: &str, or: &str) { from.get_str(key).unwrap_or(or).to_string() }
+    let size = fn(key: &str, or: f64) {
+        let size = from.get(key).and_then(fn(v) { v.as_f64() }).unwrap_or(or)
+        size.round().max(1.0) as u32
+    }
+    WindowConfig {
+        label: text("label", "main"),
+        title: text("title", "Tauri App"),
+        url: text("url", "index.html"),
+        width: size("width", 800.0),
+        height: size("height", 600.0),
+        maximized: from.get_bool("maximized").unwrap_or(false),
+    }
+}
+
+/// A policy is a text, or a map from each directive to a text or a list.
+fn read_csp(from: &Value) -> Option<String> {
+    let one_line = fn(text: &str) { !text.contains('\n') && !text.contains('\r') }
+    if let Some(text) = from.as_str() {
+        return Some(text.to_string()).filter(fn(text) { one_line(text) })
+    }
+    let mut parts = Vec::new()
+    for (directive, sources) in from.as_object()?.iter() {
+        let sources = match sources.as_array() {
+            Some(list) => list.iter().filter_map(
+                fn(one) { one.as_str() },
+            ).collect::<Vec<&str>>().join(" ")
+            None => sources.as_str()?.to_string()
+        }
+        parts.push(format("{directive} {sources}"))
+    }
+    Some(parts.join("; ")).filter(fn(text) { one_line(text) })
+}

@@ -1,0 +1,52 @@
+use std::error
+use std::fmt
+use std::fmt::Debug
+use std::fmt::Display
+use std::json::Serialize
+use std::json::Value
+
+pub type Result<T> = std::result::Result<T, Error>
+
+/// Why a call to Tauri failed.
+#[derive(Debug)]
+pub enum Error {
+    /// The system's window or web view.
+    Runtime(String)
+    /// The text of `tauri.conf.json` or of a capability file.
+    InvalidConfig(String)
+    WindowLabelAlreadyExists(String)
+    /// The name of an event has a character it cannot have.
+    IllegalEventName(String)
+    /// The function given to `setup` failed.
+    Setup(String)
+    /// The plugin's name and the reason.
+    PluginInitialization(String, String)
+}
+
+impl Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            Error::Runtime(why) => f.write_str(&format("runtime error: {why}"))
+            Error::InvalidConfig(why) => f.write_str(&format("invalid configuration: {why}"))
+            Error::WindowLabelAlreadyExists(label) => f.write_str(
+                &format("a window with label `{label}` already exists"),
+            )
+            Error::IllegalEventName(name) => f.write_str(
+                &format("only alphanumeric, '-', '/', ':', '_' permitted for event names: {name:?}"),
+            )
+            Error::Setup(why) => f.write_str(&format("error encountered during setup hook: {why}"))
+            Error::PluginInitialization(name, why) => f.write_str(
+                &format("failed to initialize plugin `{name}`: {why}"),
+            )
+        }
+    }
+}
+
+impl error::Error for Error {}
+
+/// A command that returns `tauri::Result` gives the page the error's text.
+impl Serialize for Error {
+    fn to_json(&self) -> Value {
+        Value::String(self.to_string())
+    }
+}

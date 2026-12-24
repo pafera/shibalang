@@ -118,6 +118,8 @@ every_package!(
     rs_sha2,
     rs_sqlparser,
     rs_sysinfo,
+    rs_tauri,
+    rs_tauri_specta,
     rs_tokio,
     rs_tokio_postgres,
     rs_tokio_util,

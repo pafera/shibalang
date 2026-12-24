@@ -1,0 +1,66 @@
+//! The values a program shares with its commands, one for each type.
+use std::any::Any
+use std::any::TypeId
+use std::collections::Map
+use std::fmt
+use std::fmt::Debug
+use std::ops::Deref
+use std::sync::Mutex
+
+/// A shared value, as a command gets it.
+pub struct State<'a, T> { value: &'a T }
+
+impl<'a, T> State<'a, T> {
+    pub fn inner(&self) -> &'a T {
+        self.value
+    }
+}
+
+impl<'a, T> Deref for State<'a, T> {
+    type Target = T
+    fn deref(&self) -> &T {
+        self.value
+    }
+}
+
+impl<'a, T> Clone for State<'a, T> {
+    fn clone(&self) -> State<'a, T> {
+        State { value: self.value }
+    }
+}
+
+impl<'a, T> Debug for State<'a, T> where T: Debug {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("State({:?})", self.value))
+    }
+}
+
+/// The values by their types. None is ever taken out or replaced, so a
+/// reference to one lasts as long as this does.
+pub(package) struct States { values: Mutex<Map<TypeId, Box<dyn Any + Send + Sync>>> }
+
+impl States {
+    pub(package) fn new() -> States {
+        States { values: Mutex::new(Map::new()) }
+    }
+    /// `false` when there is a value of this type; that one stays.
+    pub(package) fn put<T>(&self, value: T) -> bool where T: Send + Sync + 'static {
+        let mut values = self.values.lock()
+        if values.contains_key(&TypeId::of::<T>()) {
+            return false
+        }
+        values.insert(TypeId::of::<T>(), Box::new(value))
+        true
+    }
+    pub(package) fn get<T>(&self) -> Option<State<'_, T>> where T: Send + Sync + 'static {
+        let values = self.values.lock()
+        let found: &T = (**values.get(&TypeId::of::<T>())?).downcast_ref::<T>()?
+        let found = found as *const T
+        // The value is in a box of its own that lives as long as `self`.
+        Some(
+            State { value: unsafe {
+                &*found
+            } },
+        )
+    }
+}

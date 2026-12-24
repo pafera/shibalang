@@ -1,0 +1,14 @@
+[package]
+name = "rs_tauri_specta"
+version = "0.1.0"
+description = "the API of the Rust crate tauri-specta that a running program uses, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies]
+rs_tauri = { path = "../rs_tauri" }
+
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"

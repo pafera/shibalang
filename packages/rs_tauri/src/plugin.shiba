@@ -1,0 +1,63 @@
+//! Plugins: commands under a name of their own, and a start.
+use std::error
+use std::sync::Mutex
+
+use pkg::acl::Commands
+use pkg::app::AppHandle
+use pkg::ipc::Command
+
+/// A part of a program that comes from a package. `Builder::plugin` takes it.
+pub struct TauriPlugin {
+    pub(package) name: &'static str
+    pub(package) commands: Vec<Command>
+    pub(package) default: Vec<&'static str>
+    pub(package) core: bool
+    pub(package) setup: Mutex<Option<Setup>>
+}
+
+/// The error is only ever shown.
+pub(package) type Setup = Box<dyn FnOnce(&AppHandle) -> Option<String> + Send>
+
+impl TauriPlugin {
+    pub fn new(name: &'static str) -> TauriPlugin {
+        TauriPlugin {
+            name,
+            commands: Vec::new(),
+            default: Vec::new(),
+            core: false,
+            setup: Mutex::new(None),
+        }
+    }
+    /// The commands that pages call as `plugin:<name>|<command>`, if a capability
+    /// gives them the permission.
+    pub fn commands(mut self, commands: Vec<Command>) -> TauriPlugin {
+        self.commands = commands
+        self
+    }
+    /// The commands that the permission `<name>:default` gives.
+    pub fn default_permission(mut self, commands: &[&'static str]) -> TauriPlugin {
+        self.default = commands.to_vec()
+        self
+    }
+    /// Runs in `Builder::build`, before there is a window.
+    pub fn setup<F>(
+        mut self,
+        setup: F,
+    ) -> TauriPlugin where F: FnOnce(&AppHandle) -> Result<(), Box<dyn error::Error>> + Send +
+        'static {
+        self.setup = Mutex::new(
+            Some(
+                Box::new(
+                    move fn(app: &AppHandle) { setup(app).err().map(fn(why) { why.to_string() }) },
+                ),
+            ),
+        )
+        self
+    }
+    pub(package) fn take_setup(&self) -> Option<Setup> {
+        self.setup.lock().take()
+    }
+    pub(package) fn permissions(&self) -> Commands<'_> {
+        Commands { plugin: self.name, core: self.core, default: &self.default }
+    }
+}

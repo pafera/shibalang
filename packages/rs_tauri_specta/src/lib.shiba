@@ -1,0 +1,61 @@
+//! The API of the Rust crate `tauri-specta` that a running program uses, for
+//! programs made by `shibac import`. It does not write TypeScript.
+use std::marker::PhantomData
+
+use rs_tauri::Command
+use rs_tauri::Manager
+
+/// The commands of a program. `R` is the runtime, always `Wry`.
+pub struct Builder<R = rs_tauri::Wry> {
+    commands: Vec<Command>
+    runtime: PhantomData<R>
+}
+
+impl<R> Default for Builder<R> {
+    fn default() -> Builder<R> {
+        Builder::new()
+    }
+}
+
+impl<R> Builder<R> {
+    pub fn new() -> Builder<R> {
+        Builder { commands: Vec::new(), runtime: PhantomData }
+    }
+    /// The commands: what `collect_commands!` became.
+    pub fn commands(mut self, commands: Vec<Command>) -> Builder<R> {
+        self.commands = commands
+        self
+    }
+    /// In Rust this adds a type to the TypeScript. Here it does nothing.
+    pub fn typ<T>(self) -> Builder<R> {
+        self
+    }
+    /// The commands, for `rs_tauri::Builder::invoke_handler`.
+    pub fn invoke_handler(&self) -> Vec<Command> {
+        self.commands.clone()
+    }
+    /// In Rust this ties the typed events to `app`. There are none here, so it
+    /// does nothing.
+    pub fn mount_events<M>(&self, _app: &M) where M: Manager {}
+}
+
+#[cfg(test)]
+mod tests {
+    use std::json::Value
+
+    use rs_tauri::Invoke
+    use super::*
+
+    fn hello(_call: &Invoke) -> Result<Value, Value> {
+        Ok(Value::Null)
+    }
+
+    #[test]
+    fn the_commands_come_out_as_they_went_in() {
+        let builder = Builder::<rs_tauri::Wry>::new().commands(
+            vec![Command::new("hello", hello)],
+        ).typ::<String>()
+        assert_eq(builder.invoke_handler().len(), 1)
+        let _ = rs_tauri::Builder::default().invoke_handler(builder.invoke_handler())
+    }
+}

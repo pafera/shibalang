@@ -1,0 +1,83 @@
+//! The files of the page, answered under `tauri://localhost/`.
+use pkg::config::Context
+use pkg::ipc
+use pkg::ipc::Answer
+
+/// The script that runs first in each page of the window `label`.
+pub(package) fn script(label: &str) -> String {
+    include_str("page.js").replace("__LABEL__", &std::json::to_string(label))
+}
+
+/// The scheme and the path of a URL that a page asked for, without the query.
+pub(package) fn split(url: &str) -> (&str, &str) {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url))
+    let rest = rest.split(fn(c) { c == '?' || c == '#' }).next().unwrap_or("")
+    let path = match rest.find('/') {
+        Some(at) => &rest[at..]
+        None => "/"
+    }
+    (scheme, path)
+}
+
+/// The file for `path`. As in Tauri, a path without a file is `<path>.html`,
+/// `<path>/index.html` or the first page, whose script may know the path.
+pub(package) fn file(context: &Context, path: &str) -> Answer {
+    let path = ipc::decode(path)
+    let path = path.trim_matches('/')
+    let path = if path.is_empty() {
+        "index.html"
+    } else {
+        path
+    }
+    let tries = [
+        path.to_string(),
+        format("{path}.html"),
+        format("{path}/index.html"),
+        "index.html".to_string(),
+    ]
+    for name in tries.iter() {
+        let found = context.assets.iter().find(fn(one) { one.0 == name.as_str() })
+        let Some((_, body)) = found else {
+            continue
+        }
+        let kind = kind_of(name)
+        let mut headers = vec![("content-type", kind.to_string())]
+        let csp = context.config.as_ref().ok().and_then(fn(config) { config.csp.clone() })
+        if let Some(csp) = csp.filter(fn(_) { kind.starts_with("text/html") }) {
+            headers.push(("content-security-policy", csp))
+        }
+        return Answer { status: 200, headers, body: body.to_vec() }
+    }
+    Answer::text(404, &format("asset not found: {path}"))
+}
+
+/// Text is UTF-8, also in a page that does not say so.
+fn kind_of(name: &str) -> &'static str {
+    let ending = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase()
+    match ending {
+        "html" | "htm" => "text/html; charset=utf-8"
+        "js" | "mjs" => "text/javascript; charset=utf-8"
+        "css" => "text/css; charset=utf-8"
+        "json" | "map" => "application/json"
+        "svg" => "image/svg+xml"
+        "png" => "image/png"
+        "jpg" | "jpeg" => "image/jpeg"
+        "gif" => "image/gif"
+        "webp" => "image/webp"
+        "avif" => "image/avif"
+        "ico" => "image/vnd.microsoft.icon"
+        "woff" => "font/woff"
+        "woff2" => "font/woff2"
+        "ttf" => "font/ttf"
+        "otf" => "font/otf"
+        "wasm" => "application/wasm"
+        "mp3" => "audio/mpeg"
+        "wav" => "audio/wav"
+        "mp4" => "video/mp4"
+        "webm" => "video/webm"
+        "pdf" => "application/pdf"
+        "txt" => "text/plain; charset=utf-8"
+        "xml" => "text/xml; charset=utf-8"
+        _ => "application/octet-stream"
+    }
+}

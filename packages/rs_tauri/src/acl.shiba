@@ -1,0 +1,195 @@
+//! Which commands of plugins the pages may call: the files in `capabilities`.
+//! The program's own commands need no permission.
+use std::json
+use std::json::Value
+
+use pkg::error::Error
+use pkg::error::Result
+
+/// What the pages of some windows may do.
+#[derive(Debug, Clone)]
+pub(package) struct Capability {
+    /// Patterns of labels, where `*` stands for any text.
+    windows: Vec<String>
+    permissions: Vec<String>
+}
+
+impl Capability {
+    /// A file holds one capability, a list of them, or `{"capabilities": [..]}`.
+    pub(package) fn read(text: &str) -> Result<Vec<Capability>> {
+        let whole: Value = json::parse(text).map_err(
+            fn(e) { Error::InvalidConfig(format("a capability file: {e}")) },
+        )?
+        let list = match whole.get("capabilities").unwrap_or(&whole).as_array() {
+            Some(list) => list.clone()
+            None => vec![whole.clone()]
+        }
+        Ok(list.iter().filter(fn(one) { is_for_here(one) }).map(read_one).collect())
+    }
+}
+
+/// A capability for other systems, or for remote pages only, gives nothing here.
+fn is_for_here(from: &Value) -> bool {
+    let here = if cfg(target_os = "macos") {
+        "macOS"
+    } else if cfg(target_os = "windows") {
+        "windows"
+    } else {
+        "linux"
+    }
+    let platform = match from.get_array("platforms") {
+        Some(list) => list.iter().any(fn(one) { one.as_str() == Some(here) })
+        None => true
+    }
+    platform && from.get_bool("local") != Some(false)
+}
+
+fn read_one(from: &Value) -> Capability {
+    let texts = fn(key: &str) -> Vec<String> {
+        let list = from.get_array(key).cloned().unwrap_or_default()
+        list.iter().filter_map(
+            fn(one) {
+                // `{"identifier": .., "allow": [..]}` narrows a permission. The
+                // narrowing is not read, so one that allows gives nothing.
+                let narrowed = one.get_str("identifier").filter(fn(id) { id.contains(":deny-") })
+                Some(one.as_str().or(narrowed)?.to_string())
+            },
+        ).collect()
+    }
+    let mut windows = texts("windows")
+    windows.extend(texts("webviews"))
+    Capability { windows, permissions: texts("permissions") }
+}
+
+/// The commands of a plugin, for the permissions that name them.
+pub(package) struct Commands<'a> {
+    pub(package) plugin: &'a str
+    /// One of Tauri's own, whose permissions start with `core:`.
+    pub(package) core: bool
+    /// The commands of the plugin's `default` permission.
+    pub(package) default: &'a [&'static str]
+}
+
+/// Whether a page of the window `label` may call `command`.
+pub(package) fn allows(
+    capabilities: &[Capability],
+    label: &str,
+    commands: &Commands<'_>,
+    command: &str,
+) -> bool {
+    let mut allowed = false
+    for one in capabilities {
+        if !one.windows.iter().any(fn(pattern) { matches_label(pattern, label) }) {
+            continue
+        }
+        for permission in one.permissions.iter() {
+            match permission_says(permission, commands, command) {
+                // A denial wins over all else.
+                Some(false) => return false
+                Some(true) => allowed = true
+                None => {}
+            }
+        }
+    }
+    allowed
+}
+
+fn permission_says(permission: &str, commands: &Commands<'_>, command: &str) -> Option<bool> {
+    let own = if commands.core {
+        let rest = permission.strip_prefix("core:")?
+        if rest == "default" {
+            return Some(true).filter(fn(_) { commands.default.contains(&command) })
+        }
+        rest
+    } else {
+        permission
+    }
+    let (plugin, what) = own.split_once(':')?
+    if plugin != commands.plugin {
+        return None
+    }
+    let spelled = command.replace("_", "-")
+    if what == "default" {
+        return Some(true).filter(fn(_) { commands.default.contains(&command) })
+    }
+    if what.strip_prefix("allow-") == Some(spelled.as_str()) {
+        return Some(true)
+    }
+    if what.strip_prefix("deny-") == Some(spelled.as_str()) {
+        return Some(false)
+    }
+    None
+}
+
+fn matches_label(pattern: &str, label: &str) -> bool {
+    let mut parts = pattern.split('*')
+    let first = parts.next().unwrap_or("")
+    let Some(mut rest) = label.strip_prefix(first) else {
+        return false
+    }
+    let parts: Vec<&str> = parts.collect()
+    let Some((last, middle)) = parts.split_last() else {
+        return rest.is_empty()
+    }
+    for part in middle {
+        let Some(at) = rest.find(*part) else {
+            return false
+        }
+        rest = &rest[at + part.len()..]
+    }
+    rest.ends_with(*last)
+}
+
+#[cfg(test)]
+mod tests {
+    use pkg::acl::*
+
+    fn event() -> Commands<'static> {
+        Commands { plugin: "event", core: true, default: &["listen", "emit_to"] }
+    }
+
+    fn dialog() -> Commands<'static> {
+        Commands { plugin: "dialog", core: false, default: &["open"] }
+    }
+
+    #[test]
+    fn labels_match_patterns() {
+        for (pattern, label, wanted) in [
+            ("main", "main", true),
+            ("main", "main2", false),
+            ("*", "main", true),
+            ("w-*", "w-1", true),
+            ("w-*", "v-1", false),
+            ("*-a-*b", "x-a-yb", true),
+            ("a*a", "a", false),
+        ] {
+            assert(matches_label(pattern, label) == wanted, format("{pattern} {label}"))
+        }
+    }
+
+    #[test]
+    fn permissions_give_commands() {
+        let text = "{\"windows\": [\"main\"], \"permissions\": [\"core:default\", \"dialog:allow-save-all\"]}"
+        let have = Capability::read(text).unwrap()
+        assert(allows(&have, "main", &event(), "emit_to"))
+        assert(!allows(&have, "other", &event(), "emit_to"))
+        assert(!allows(&have, "main", &event(), "unknown"))
+        assert(allows(&have, "main", &dialog(), "save_all"))
+        assert(!allows(&have, "main", &dialog(), "open"))
+    }
+
+    #[test]
+    fn a_denial_wins() {
+        let text = "{\"windows\": [\"*\"], \"permissions\": [\"dialog:deny-open\", \"dialog:default\"]}"
+        let have = Capability::read(text).unwrap()
+        assert(!allows(&have, "main", &dialog(), "open"))
+    }
+
+    #[test]
+    fn a_narrowed_permission_or_another_system_gives_nothing() {
+        let text = "[{\"windows\": [\"*\"], \"permissions\": [{\"identifier\": \"dialog:default\"}]}, {\"windows\": [\"*\"], \"platforms\": [\"iOS\"], \"permissions\": [\"dialog:default\"]}]"
+        let have = Capability::read(text).unwrap()
+        assert_eq(have.len(), 1)
+        assert(!allows(&have, "main", &dialog(), "open"))
+    }
+}

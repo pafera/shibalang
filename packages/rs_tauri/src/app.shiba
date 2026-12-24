@@ -1,0 +1,551 @@
+//! The program: its windows, shared values, commands and the main loop.
+use std::cell::RefCell
+use std::collections::Map
+use std::error
+use std::fmt
+use std::fmt::Debug
+use std::json
+use std::json::Serialize
+use std::json::Value
+use std::process
+use std::sync::Arc
+use std::sync::Mutex
+use std::sync::atomic::AtomicBool
+use std::thread
+
+use webview
+
+use pkg::acl::Capability
+use pkg::config::Config
+use pkg::config::Context
+use pkg::config::PackageInfo
+use pkg::config::WindowConfig
+use pkg::error::Error
+use pkg::error::Result
+use pkg::event
+use pkg::event::EventTarget
+use pkg::event::Listeners
+use pkg::ipc
+use pkg::ipc::Answer
+use pkg::ipc::Call
+use pkg::ipc::Command
+use pkg::ipc::Invoke
+use pkg::page
+use pkg::plugin::TauriPlugin
+use pkg::state::State
+use pkg::state::States
+use pkg::window::WebviewWindow
+
+/// The system's web view, the only runtime there is.
+#[derive(Debug, Clone, Copy)]
+pub struct Wry
+
+/// What all handles of a program share.
+pub(package) struct Shared {
+    pub(package) context: Context
+    pub(package) capabilities: Vec<Capability>
+    pub(package) commands: Vec<Command>
+    pub(package) plugins: Vec<TauriPlugin>
+    states: States
+    listeners: Listeners
+    /// Labels of the open windows.
+    labels: Mutex<Vec<String>>
+    /// `None` in a test, which has no main loop.
+    dispatcher: Option<webview::Dispatcher>
+    main: MainOnly<Main>
+    exit_code: Mutex<Option<i32>>
+}
+
+/// What only the main thread may touch.
+struct Main {
+    windows: RefCell<Map<String, webview::Window>>
+    on_event: RefCell<Option<Box<dyn FnMut(&AppHandle, RunEvent)>>>
+}
+
+/// A value that stays on the thread that made it, inside of one that does not.
+struct MainOnly<T> {
+    value: T
+    thread: u64
+}
+
+// `get` lets no other thread see the value, and the program ends without a drop.
+unsafe impl<T> Send for MainOnly<T> {}
+
+unsafe impl<T> Sync for MainOnly<T> {}
+
+impl<T> MainOnly<T> {
+    fn new(value: T) -> MainOnly<T> {
+        MainOnly { value, thread: thread::current().id() }
+    }
+    fn get(&self) -> &T {
+        assert(thread::current().id() == self.thread, "only the main thread may do this")
+        &self.value
+    }
+}
+
+impl Shared {
+    /// The open windows, on the main thread.
+    pub(package) fn windows(&self) -> &RefCell<Map<String, webview::Window>> {
+        &self.main.get().windows
+    }
+}
+
+/// The program, for any thread.
+#[derive(Clone)]
+pub struct AppHandle { pub(package) shared: Arc<Shared> }
+
+impl AppHandle {
+    /// Do `what` on the main thread, soon.
+    pub fn run_on_main_thread<F>(&self, what: F) -> Result<()> where F: FnOnce() + Send + 'static {
+        let sent = self.shared.dispatcher.as_ref().is_some_and(fn(it) { it.dispatch(what) })
+        if sent {
+            Ok(())
+        } else {
+            Err(Error::Runtime("the main loop does not run".to_string()))
+        }
+    }
+    /// End the program, after `RunEvent::ExitRequested` and `RunEvent::Exit`.
+    pub fn exit(&self, code: i32) {
+        let app = self.clone()
+        if self.run_on_main_thread(move fn() { app.request_exit(Some(code)) }).is_err() {
+            process::exit(code)
+        }
+    }
+    /// On the main thread: ask, then end the main loop.
+    fn request_exit(&self, code: Option<i32>) {
+        let stay = Arc::new(AtomicBool::new(false))
+        self.tell(RunEvent::ExitRequested { code, api: ExitRequestApi { stay: stay.clone() } })
+        if stay.load() {
+            return
+        }
+        *self.shared.exit_code.lock() = code
+        if let Some(dispatcher) = self.shared.dispatcher.as_ref() {
+            dispatcher.quit()
+        }
+    }
+    fn tell(&self, event: RunEvent) {
+        if let Some(on_event) = self.shared.main.get().on_event.borrow_mut().as_mut() {
+            on_event(self, event)
+        }
+    }
+    /// Answer a request of a page.
+    fn answer(&self, label: &str, request: webview::scheme::Request) {
+        let url = request.url.clone()
+        let (scheme, path) = page::split(&url)
+        if scheme != "ipc" {
+            let answer = page::file(&self.shared.context, path)
+            send(request, answer)
+            return
+        }
+        let origin = request.origin().map(fn(s) { s.to_string() })
+        let method = request.method.clone()
+        let kind = request.header("content-type").unwrap_or("").to_string()
+        let body = request.body.clone()
+        let call = Call {
+            label,
+            method: &method,
+            path,
+            origin: origin.as_deref(),
+            content_type: &kind,
+            body: &body,
+        }
+        ipc::answer(self, &call, move fn(answer) { send(request, answer) })
+    }
+    /// On the main thread: the user or the program closed a window.
+    fn closed(&self, label: &str) {
+        let left = {
+            let mut labels = self.shared.labels.lock()
+            labels.retain(fn(one) { one != label })
+            labels.len()
+        }
+        self.shared.listeners.remove_page(label)
+        let app = self.clone()
+        let label = label.to_string()
+        // Not now: the window's own callback runs this.
+        let _ = self.run_on_main_thread(
+            move fn() {
+                let window = app.shared.windows().borrow_mut().remove(&label)
+                drop(window)
+                if left == 0 {
+                    app.request_exit(None)
+                }
+            },
+        )
+    }
+}
+
+fn send(request: webview::scheme::Request, answer: Answer) {
+    let headers: Vec<(&str, &str)> = answer.headers.iter().map(
+        fn(one) { (one.0, one.1.as_str()) },
+    ).collect()
+    let _ = request.answer(answer.status, &headers, &answer.body)
+}
+
+impl Debug for AppHandle {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("AppHandle")
+    }
+}
+
+/// What the program, its handles and its windows have in common.
+pub trait Manager {
+    fn app_handle(&self) -> &AppHandle
+    /// Share `value` with the commands. `false` if there is one of this type
+    /// already, which stays.
+    fn manage<T>(&self, value: T) -> bool where T: Send + Sync + 'static {
+        self.app_handle().shared.states.put(value)
+    }
+    /// The shared value of type `T`. Panics if there is none.
+    #[track_caller]
+    fn state<T>(&self) -> State<'_, T> where T: Send + Sync + 'static {
+        self.try_state::<T>().unwrap_or_else(
+            fn() {
+                panic(&format("state() called before manage() for {}", std::any::type_name::<T>()))
+            },
+        )
+    }
+    fn try_state<T>(&self) -> Option<State<'_, T>> where T: Send + Sync + 'static {
+        self.app_handle().shared.states.get::<T>()
+    }
+    fn get_webview_window(&self, label: &str) -> Option<WebviewWindow> {
+        let app = self.app_handle()
+        if !app.shared.labels.lock().iter().any(fn(one) { one == label }) {
+            return None
+        }
+        Some(WebviewWindow { app: app.clone(), label: label.to_string() })
+    }
+    fn webview_windows(&self) -> Map<String, WebviewWindow> {
+        let app = self.app_handle()
+        let labels = app.shared.labels.lock().clone()
+        labels.into_iter().map(
+            fn(label) { (label.clone(), WebviewWindow { app: app.clone(), label }) },
+        ).collect()
+    }
+    fn config(&self) -> &Config {
+        self.app_handle().shared.context.config()
+    }
+    fn package_info(&self) -> PackageInfo {
+        self.app_handle().shared.context.package_info()
+    }
+}
+
+impl Manager for AppHandle {
+    fn app_handle(&self) -> &AppHandle {
+        self
+    }
+}
+
+/// What can send events to the pages.
+pub trait Emitter: Manager {
+    /// Send an event to all that listen for it.
+    fn emit<S>(&self, event: &str, payload: S) -> Result<()> where S: Serialize {
+        self.emit_to(EventTarget::Any, event, payload)
+    }
+    /// Send an event to one window, by its label or as an `EventTarget`.
+    fn emit_to<I, S>(
+        &self,
+        target: I,
+        event: &str,
+        payload: S,
+    ) -> Result<()> where I: Into<EventTarget>, S: Serialize {
+        let app = self.app_handle()
+        let event = event::check_name(event)?
+        let target: EventTarget = target.into()
+        for (label, script) in app.shared.listeners.scripts(event, &target, &payload.to_json()) {
+            WebviewWindow { app: app.clone(), label }.eval(&script)?
+        }
+        Ok(())
+    }
+}
+
+impl Emitter for AppHandle {}
+
+/// The program before and while its main loop runs, on the main thread.
+pub struct App {
+    handle: AppHandle
+    ui: webview::App
+    setup: Option<Setup>
+}
+
+type Setup = Box<dyn FnOnce(&mut App) -> std::result::Result<(), Box<dyn error::Error>> + Send>
+
+impl App {
+    pub fn handle(&self) -> &AppHandle {
+        &self.handle
+    }
+    /// Open the windows, run what was given to `setup`, then the main loop.
+    /// `on_event` gets the program's events. This does not return: the process
+    /// ends with the main loop.
+    pub fn run<F>(self, on_event: F) where F: FnMut(&AppHandle, RunEvent) + 'static {
+        process::exit(self.run_loop(on_event))
+    }
+    /// `run` up to the end of the process, whose exit code it returns.
+    pub(package) fn run_loop<F>(
+        self,
+        on_event: F,
+    ) -> i32 where F: FnMut(&AppHandle, RunEvent) + 'static {
+        let mut app = self
+        let handle = app.handle.clone()
+        if let Err(why) = app.start() {
+            panic(&format("Failed to setup app: {why}"))
+        }
+        *handle.shared.main.get().on_event.borrow_mut() = Some(Box::new(on_event))
+        handle.tell(RunEvent::Ready)
+        app.ui.run()
+        handle.tell(RunEvent::Exit)
+        let code = *handle.shared.exit_code.lock()
+        code.unwrap_or(0)
+    }
+    fn start(&mut self) -> Result<()> {
+        let windows = self.handle.shared.context.config().windows.clone()
+        for config in windows {
+            self.open(&config)?
+        }
+        match self.setup.take() {
+            Some(setup) => setup(self).map_err(fn(why) { Error::Setup(why.to_string()) })
+            None => Ok(())
+        }
+    }
+    fn open(&self, config: &WindowConfig) -> Result<()> {
+        let label = config.label.clone()
+        let app = self.handle.clone()
+        let mut window = webview::Window::new_own(
+            &self.ui,
+            &config.title,
+            config.width,
+            config.height,
+            &page::script(&label),
+            ipc::ORIGIN,
+            move fn(request) { app.answer(&label, request) },
+        ).map_err(Error::Runtime)?
+        let app = self.handle.clone()
+        let label = config.label.clone()
+        window.on_close(move fn() { app.closed(&label) })
+        if config.maximized {
+            window.set_maximized(true)
+        }
+        let url = if config.url.contains("://") {
+            config.url.clone()
+        } else {
+            let path = config.url.trim_start_matches('/')
+            format(
+                "{}/{}",
+                ipc::ORIGIN,
+                if path == "index.html" {
+                    ""
+                } else {
+                    path
+                },
+            )
+        }
+        self.handle.shared.labels.lock().push(config.label.clone())
+        window.navigate(&url).map_err(Error::Runtime)?
+        self.handle.shared.windows().borrow_mut().insert(config.label.clone(), window)
+        Ok(())
+    }
+}
+
+impl Manager for App {
+    fn app_handle(&self) -> &AppHandle {
+        &self.handle
+    }
+}
+
+impl Emitter for App {}
+
+/// What happens to the program.
+#[derive(Debug, Clone)]
+pub enum RunEvent {
+    /// The windows are open and `setup` has run.
+    Ready
+    /// The last window closed (`code` is `None`) or `exit` was called.
+    ExitRequested {
+        code: Option<i32>
+        api: ExitRequestApi
+    }
+    /// The main loop has ended; the process ends next.
+    Exit
+}
+
+/// Keeps the program running, in answer to `RunEvent::ExitRequested`.
+#[derive(Clone)]
+pub struct ExitRequestApi { stay: Arc<AtomicBool> }
+
+impl Debug for ExitRequestApi {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("ExitRequestApi")
+    }
+}
+
+impl ExitRequestApi {
+    pub fn prevent_exit(&self) {
+        self.stay.store(true)
+    }
+}
+
+/// Puts a program together.
+pub struct Builder {
+    states: States
+    commands: Vec<Command>
+    plugins: Vec<TauriPlugin>
+    setup: Option<Setup>
+}
+
+impl Default for Builder {
+    fn default() -> Builder {
+        Builder::new()
+    }
+}
+
+impl Builder {
+    pub fn new() -> Builder {
+        Builder {
+            states: States::new(),
+            commands: Vec::new(),
+            plugins: vec![event_plugin()],
+            setup: None,
+        }
+    }
+    /// The commands of the program: what `generate_handler!` became.
+    pub fn invoke_handler(mut self, commands: Vec<Command>) -> Builder {
+        self.commands = commands
+        self
+    }
+    /// Runs in `App::run` once the windows are open.
+    pub fn setup<F>(
+        mut self,
+        setup: F,
+    ) -> Builder where F: FnOnce(&mut App) -> std::result::Result<(), Box<dyn error::Error>> +
+        Send + 'static {
+        self.setup = Some(Box::new(setup))
+        self
+    }
+    /// Share `value` with the commands. Panics if there is one of this type.
+    #[track_caller]
+    pub fn manage<T>(self, value: T) -> Builder where T: Send + Sync + 'static {
+        let name = std::any::type_name::<T>()
+        assert(self.states.put(value), format("state for type '{name}' is already being managed"))
+        self
+    }
+    /// A plugin of the same name as one before it takes its place.
+    pub fn plugin(mut self, plugin: TauriPlugin) -> Builder {
+        self.plugins.retain(fn(one) { one.name != plugin.name })
+        self.plugins.push(plugin)
+        self
+    }
+    /// Start the plugins. The windows open in `App::run`.
+    pub fn build(self, context: Context) -> Result<App> {
+        let name = match &context.config {
+            Ok(_) => context.package_info().name
+            Err(why) => return Err(copy(why))
+        }
+        let mut this = self
+        let setup = this.setup.take()
+        let ui = webview::App::new(&name).map_err(Error::Runtime)?
+        ui.own_schemes(&["tauri", "ipc"]).map_err(Error::Runtime)?
+        ui.menu_edit_quit()
+        let handle = this.start_plugins(context, Some(ui.dispatcher()))?
+        Ok(App { handle, ui, setup })
+    }
+    /// Build and run, without a look at the events.
+    pub fn run(self, context: Context) -> Result<()> {
+        self.build(context)?.run(fn(_, _) {})
+        Ok(())
+    }
+    /// All of a program but its windows and its main loop.
+    pub(package) fn start_plugins(
+        self,
+        context: Context,
+        dispatcher: Option<webview::Dispatcher>,
+    ) -> Result<AppHandle> {
+        let mut context = context
+        let capabilities = std::mem::replace(&mut context.capabilities, Ok(Vec::new()))?
+        let handle = AppHandle { shared: Arc::new(
+            Shared {
+                context,
+                capabilities,
+                commands: self.commands,
+                plugins: self.plugins,
+                states: self.states,
+                listeners: Listeners::new(),
+                labels: Mutex::new(Vec::new()),
+                dispatcher,
+                main: MainOnly::new(
+                    Main { windows: RefCell::new(Map::new()), on_event: RefCell::new(None) },
+                ),
+                exit_code: Mutex::new(None),
+            },
+        ) }
+        for one in handle.shared.plugins.iter() {
+            let Some(setup) = one.take_setup() else {
+                continue
+            }
+            if let Some(why) = setup(&handle) {
+                return Err(Error::PluginInitialization(one.name.to_string(), why))
+            }
+        }
+        Ok(handle)
+    }
+}
+
+/// The error of a configuration, which stays with its owner.
+fn copy(why: &Error) -> Error {
+    match why {
+        Error::WindowLabelAlreadyExists(label) => Error::WindowLabelAlreadyExists(label.clone())
+        Error::InvalidConfig(why) => Error::InvalidConfig(why.clone())
+        other => Error::InvalidConfig(other.to_string())
+    }
+}
+
+/// The commands behind `listen` and `emit` of `@tauri-apps/api/event`.
+fn event_plugin() -> TauriPlugin {
+    let mut plugin = TauriPlugin::new("event").commands(
+        vec![
+            Command::new("listen", listen),
+            Command::new("unlisten", unlisten),
+            Command::new("emit", emit),
+            Command::new("emit_to", emit_to),
+        ],
+    ).default_permission(&["listen", "unlisten", "emit", "emit_to"])
+    plugin.core = true
+    plugin
+}
+
+fn told(why: Error) -> Value {
+    why.to_json()
+}
+
+fn listen(call: &Invoke) -> std::result::Result<Value, Value> {
+    let event: String = call.arg("event")?
+    let event = event::check_name(&event).map_err(told)?
+    let target: EventTarget = call.arg("target")?
+    let handler: u32 = call.arg("handler")?
+    let id = call.app.shared.listeners.add(&call.label, event, target)
+    let script = format(
+        "window.__SHIBA_EVENTS__?.listen({}, {id}, {handler})",
+        json::to_string(event),
+    )
+    call.window().eval(&script).map_err(told)?
+    Ok(id.to_json())
+}
+
+fn unlisten(call: &Invoke) -> std::result::Result<Value, Value> {
+    let id: u32 = call.arg("eventId")?
+    call.app.shared.listeners.remove(&call.label, id)
+    Ok(Value::Null)
+}
+
+fn emit(call: &Invoke) -> std::result::Result<Value, Value> {
+    let event: String = call.arg("event")?
+    let payload: Option<Value> = call.arg("payload")?
+    call.app.emit(&event, payload).map_err(told)?
+    Ok(Value::Null)
+}
+
+fn emit_to(call: &Invoke) -> std::result::Result<Value, Value> {
+    let event: String = call.arg("event")?
+    let target: EventTarget = call.arg("target")?
+    let payload: Option<Value> = call.arg("payload")?
+    call.app.emit_to(target, &event, payload).map_err(told)?
+    Ok(Value::Null)
+}

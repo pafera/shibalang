@@ -1,0 +1,22 @@
+//! `tauri::async_runtime`: tasks, which are threads here as in `rs_tokio`.
+use rs_tokio::task
+pub use rs_tokio::task::JoinHandle
+
+/// Run `work` as a task.
+pub fn spawn<F, T>(
+    work: F,
+) -> JoinHandle<T> where F: FnOnce() -> T + Send + 'static, T: Send + 'static {
+    task::spawn(work)
+}
+
+/// Run `work`, which blocks, as a task.
+pub fn spawn_blocking<F, T>(
+    work: F,
+) -> JoinHandle<T> where F: FnOnce() -> T + Send + 'static, T: Send + 'static {
+    task::spawn_blocking(work)
+}
+
+/// Run `work` here.
+pub fn block_on<F, T>(work: F) -> T where F: FnOnce() -> T {
+    work()
+}

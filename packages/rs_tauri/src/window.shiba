@@ -1,0 +1,97 @@
+//! A window with a page of the program in it.
+use std::fmt
+use std::fmt::Debug
+use std::json::Serialize
+
+use webview
+
+use pkg::app::AppHandle
+use pkg::app::Emitter
+use pkg::app::Manager
+use pkg::error::Error
+use pkg::error::Result
+use pkg::event::EventTarget
+
+/// A window by its label, for any thread.
+#[derive(Clone)]
+pub struct WebviewWindow {
+    pub(package) app: AppHandle
+    pub(package) label: String
+}
+
+impl WebviewWindow {
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+    /// Bring the window to the front, out of the dock or taskbar if it is there.
+    pub fn set_focus(&self) -> Result<()> {
+        self.with(
+            fn(window) {
+                let _ = window.focus()
+            },
+        )
+    }
+    /// As `set_focus`: a window here is never hidden, only minimized or behind.
+    pub fn show(&self) -> Result<()> {
+        self.set_focus()
+    }
+    /// As `set_focus`.
+    pub fn unminimize(&self) -> Result<()> {
+        self.set_focus()
+    }
+    pub fn set_title(&self, title: &str) -> Result<()> {
+        let title = title.to_string()
+        self.with(
+            move fn(window) {
+                let _ = window.set_title(&title)
+            },
+        )
+    }
+    pub fn maximize(&self) -> Result<()> {
+        self.with(fn(window) { window.set_maximized(true) })
+    }
+    pub fn unmaximize(&self) -> Result<()> {
+        self.with(fn(window) { window.set_maximized(false) })
+    }
+    /// Close it. The last one ends the program.
+    pub fn close(&self) -> Result<()> {
+        self.with(fn(window) { window.close() })
+    }
+    /// Run a script in the page.
+    pub fn eval(&self, script: &str) -> Result<()> {
+        let script = script.to_string()
+        self.with(
+            move fn(window) {
+                let _ = window.eval(&script, fn(_) {})
+            },
+        )
+    }
+    /// Do `what` with the window on the main thread, soon. Nothing happens if the
+    /// window has gone.
+    fn with<F>(&self, what: F) -> Result<()> where F: FnOnce(&webview::Window) + Send + 'static {
+        let app = self.app.clone()
+        let label = self.label.clone()
+        self.app.run_on_main_thread(
+            move fn() {
+                let windows = app.shared.windows()
+                if let Some(window) = windows.borrow().get(&label) {
+                    what(window)
+                }
+            },
+        )
+    }
+}
+
+impl Manager for WebviewWindow {
+    fn app_handle(&self) -> &AppHandle {
+        &self.app
+    }
+}
+
+impl Emitter for WebviewWindow {}
+
+impl Debug for WebviewWindow {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("WebviewWindow({:?})", self.label))
+    }
+}

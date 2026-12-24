@@ -1,0 +1,266 @@
+//! How a page calls the program: a `POST` to `ipc://localhost/<command>` with the
+//! arguments as JSON.
+use std::json
+use std::json::Deserialize
+use std::json::Value
+use std::sync::Arc
+
+use pkg::app::AppHandle
+use pkg::app::Manager
+use pkg::state::State
+use pkg::window::WebviewWindow
+
+/// One call of a command.
+pub struct Invoke {
+    pub(package) app: AppHandle
+    pub(package) label: String
+    pub(package) command: String
+    pub(package) payload: Payload
+}
+
+/// What the page sent along.
+pub(package) enum Payload {
+    Json(Value)
+    /// An `ArrayBuffer` or an array of numbers.
+    Raw(Vec<u8>)
+}
+
+impl Invoke {
+    /// The name the page called, without the plugin's.
+    pub fn command(&self) -> &str {
+        &self.command
+    }
+    /// The argument `key`. One that is missing is `None` for an `Option`, and an
+    /// error for all else.
+    pub fn arg<T>(&self, key: &str) -> Result<T, Value> where T: Deserialize {
+        let command = &self.command
+        let bad = fn(why: &str) {
+            Value::String(format("invalid args `{key}` for command `{command}`: {why}"))
+        }
+        let Payload::Json(arguments) = &self.payload else {
+            return Err(
+                bad(
+                    &format(
+                        "command {command} expected a value for key {key} but the IPC call used a bytes payload",
+                    ),
+                ),
+            )
+        }
+        match arguments.get(key) {
+            Some(value) => T::from_json(value).map_err(fn(e) { bad(&e.to_string()) })
+            None => T::from_json(&Value::Null).map_err(
+                fn(_) { bad(&format("command {command} missing required key {key}")) },
+            )
+        }
+    }
+    /// The shared value of type `T`; an error if the program never gave one to
+    /// `manage`.
+    pub fn state<T>(&self) -> Result<State<'_, T>, Value> where T: Send + Sync + 'static {
+        self.app.try_state::<T>().ok_or_else(
+            fn() {
+                Value::String(
+                    format(
+                        "state not managed for command `{}`. You must call `.manage()` before using this command",
+                        self.command,
+                    ),
+                )
+            },
+        )
+    }
+    pub fn app(&self) -> AppHandle {
+        self.app.clone()
+    }
+    /// The window whose page called.
+    pub fn window(&self) -> WebviewWindow {
+        WebviewWindow { app: self.app.clone(), label: self.label.clone() }
+    }
+}
+
+/// A command by its name. `generate_handler!` becomes a list of these.
+#[derive(Clone)]
+pub struct Command {
+    pub(package) name: &'static str
+    pub(package) run: fn(&Invoke) -> Result<Value, Value>
+    pub(package) on_main: bool
+}
+
+impl Command {
+    /// A command that runs on the main thread, as a `fn` does in Tauri: the
+    /// windows wait for it.
+    pub fn new(name: &'static str, run: fn(&Invoke) -> Result<Value, Value>) -> Command {
+        Command { name, run, on_main: true }
+    }
+    /// A command that runs as a task, as an `async fn` does in Tauri.
+    pub fn new_async(name: &'static str, run: fn(&Invoke) -> Result<Value, Value>) -> Command {
+        Command { name, run, on_main: false }
+    }
+}
+
+/// What the page gets back for a request.
+#[derive(Debug)]
+pub(package) struct Answer {
+    pub(package) status: u16
+    pub(package) headers: Vec<(&'static str, String)>
+    pub(package) body: Vec<u8>
+}
+
+/// The origin of the program's own pages.
+pub(package) const ORIGIN: &str = "tauri://localhost"
+
+impl Answer {
+    pub(package) fn text(status: u16, why: &str) -> Answer {
+        Answer {
+            status,
+            headers: vec![("content-type", "text/plain".to_string())],
+            body: why.as_bytes().to_vec(),
+        }
+    }
+    fn of(result: &Result<Value, Value>) -> Answer {
+        let (word, value) = match result {
+            Ok(value) => ("ok", value)
+            Err(value) => ("error", value)
+        }
+        Answer {
+            status: 200,
+            headers: vec![
+                ("content-type", "application/json".to_string()),
+                ("tauri-response", word.to_string()),
+                ("access-control-expose-headers", "tauri-response".to_string()),
+            ],
+            body: json::to_string(value).into_bytes(),
+        }
+    }
+    /// A page may read the answer of another scheme only with this.
+    fn readable(mut self) -> Answer {
+        self.headers.push(("access-control-allow-origin", ORIGIN.to_string()))
+        self
+    }
+}
+
+/// A request to the `ipc` scheme.
+pub(package) struct Call<'a> {
+    pub(package) label: &'a str
+    pub(package) method: &'a str
+    /// The path of the URL.
+    pub(package) path: &'a str
+    pub(package) origin: Option<&'a str>
+    pub(package) content_type: &'a str
+    pub(package) body: &'a [u8]
+}
+
+/// Do what a page asks; `done` gets the answer, on this thread or on a task's.
+pub(package) fn answer<F>(
+    app: &AppHandle,
+    call: &Call<'_>,
+    done: F,
+) where F: FnOnce(Answer) + Send + 'static {
+    // A foreign page or frame can send requests too, and even one without an
+    // origin. Only the program's own page has this origin.
+    if call.origin != Some(ORIGIN) {
+        done(Answer::text(403, "this page may not call commands"))
+        return
+    }
+    if call.method == "OPTIONS" {
+        let mut answer = Answer::text(200, "")
+        answer.headers.push(("access-control-allow-headers", "*".to_string()))
+        answer.headers.push(("access-control-allow-methods", "POST".to_string()))
+        done(answer.readable())
+        return
+    }
+    if call.method != "POST" {
+        done(Answer::text(405, "only POST and OPTIONS are allowed").readable())
+        return
+    }
+    let payload = match payload_of(call) {
+        Ok(payload) => payload
+        Err(why) => {
+            done(Answer::text(500, &why).readable())
+            return
+        }
+    }
+    let path = call.path.strip_prefix("/").unwrap_or(call.path)
+    let name = decode(path)
+    let found = match find(app, call.label, &name) {
+        Ok(found) => found
+        Err(why) => {
+            done(Answer::of(&Err(Value::String(why))).readable())
+            return
+        }
+    }
+    let (command, short) = found
+    let invoke = Invoke { app: app.clone(), label: call.label.to_string(), command: short, payload }
+    let run = command.run
+    if command.on_main {
+        let result = run(&invoke)
+        done(Answer::of(&result).readable())
+        return
+    }
+    let _ = rs_tokio::spawn(move fn() { done(Answer::of(&run(&invoke)).readable()) })
+}
+
+/// The command and its name without the plugin's, or why the page may not call it.
+fn find(app: &AppHandle, label: &str, name: &str) -> Result<(Command, String), String> {
+    let missing = fn(name: &str) { format("Command {name} not found") }
+    let Some(rest) = name.strip_prefix("plugin:") else {
+        let found = app.shared.commands.iter().find(fn(one) { one.name == name })
+        let found = found.ok_or_else(fn() { missing(name) })?
+        return Ok((found.clone(), name.to_string()))
+    }
+    let (plugin, command) = rest.split_once('|').unwrap_or((rest, ""))
+    let found = app.shared.plugins.iter().find(fn(one) { one.name == plugin })
+    let allowed = found.is_some_and(
+        fn(plugin) {
+            pkg::acl::allows(&app.shared.capabilities, label, &plugin.permissions(), command)
+        },
+    )
+    if !allowed {
+        return Err(format("Command {name} not allowed by ACL"))
+    }
+    let command = found.and_then(
+        fn(plugin) { plugin.commands.iter().find(fn(one) { one.name == command }) },
+    ).ok_or_else(fn() { missing(command) })?
+    Ok((command.clone(), command.name.to_string()))
+}
+
+fn payload_of(call: &Call<'_>) -> Result<Payload, String> {
+    let kind = call.content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase()
+    match kind.as_str() {
+        "application/json" if call.body.is_empty() => Ok(Payload::Json(json!({})))
+        "application/json" => match json::parse_slice(call.body) {
+            Ok(value) => Ok(Payload::Json(value))
+            Err(why) => Err(why.to_string())
+        }
+        "application/octet-stream" | "" => Ok(Payload::Raw(call.body.to_vec()))
+        other => Err(format("content type {other} is not implemented"))
+    }
+}
+
+/// `text` with its `%41` as the bytes they stand for.
+pub(package) fn decode(text: &str) -> String {
+    let bytes = text.as_bytes()
+    let mut out = Vec::with_capacity(bytes.len())
+    let mut at = 0
+    while at < bytes.len() {
+        let byte = if bytes[at] == b'%' && at + 2 < bytes.len() {
+            digit(bytes[at + 1]).zip(digit(bytes[at + 2])).map(
+                fn(item) {
+                    let (a, b) = item
+                    a * 16 + b
+                },
+            )
+        } else {
+            None
+        }
+        out.push(byte.unwrap_or(bytes[at]))
+        at += if byte.is_some() {
+            3
+        } else {
+            1
+        }
+    }
+    String::from_utf8_lossy(&out)
+}
+
+fn digit(byte: u8) -> Option<u8> {
+    Some(u8::saturating_from((byte as char).to_digit(16)?))
+}
