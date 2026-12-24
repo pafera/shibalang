@@ -57,6 +57,7 @@ pub fn rewrite(
         handed: BTreeSet::new(),
         settled: BTreeSet::new(),
         joined: false,
+        mapped: false,
         typed: BTreeSet::new(),
         boxed: false,
         edits,
@@ -130,6 +131,9 @@ struct Futures<'a> {
     settled: BTreeSet<(usize, usize)>,
     /// Whether the next call is a `sleep` or `timeout` given to `join!`.
     joined: bool,
+    /// Whether the next call is the body of a closure given to `map`: it runs more than once,
+    /// so it may only borrow what it does not bind.
+    mapped: bool,
     /// Where each `Box::pin` starts that gets a `dyn FnOnce` type.
     typed: BTreeSet<usize>,
     /// Whether this module waits for what may be a boxed closure.
@@ -937,6 +941,7 @@ impl Futures<'_> {
             Place::Away => all.iter().all(|given| is_plain(given)),
         };
         let joined = std::mem::take(&mut self.joined);
+        let mapped = std::mem::take(&mut self.mapped);
         let clock = (place == Place::Away || joined)
             .then(|| self.clock(call))
             .flatten();
@@ -967,7 +972,9 @@ impl Futures<'_> {
         let borrowed = receiver.is_some_and(|value| {
             is_place(value)
                 && !matches!(value, Expr::Path(path) if path.path.is_ident("self"))
-                && (place == Place::Here || matches!(value, Expr::Field(_)))
+                && (place == Place::Here
+                    || matches!(value, Expr::Field(_))
+                    || mapped && !self.is_innermost(value))
         });
         let mut bound = names.clone();
         if mutable
@@ -1003,13 +1010,17 @@ impl Futures<'_> {
                 _ if drains => {
                     self.each(given);
                     let end = range(given).end;
-                    let begin = if matches!(bare(given), Expr::MethodCall(_)) {
-                        ""
-                    } else {
-                        ".into_iter()"
+                    let collect = match bare(given) {
+                        Expr::MethodCall(last) if last.method == "collect" => "",
+                        Expr::MethodCall(last)
+                            if (last.method == "map" || last.method == "filter_map")
+                                && !matches!(bare(&last.receiver), Expr::Array(_)) =>
+                        {
+                            ".collect::<Vec<_>>()"
+                        }
+                        _ => ".into_iter().collect::<Vec<_>>()",
                     };
-                    self.edits
-                        .after(end, format!("{begin}.collect::<Vec<_>>()"));
+                    self.edits.after(end, collect);
                 }
                 _ if clock.is_some() && at == 0 => {
                     self.visit_expr(given);
@@ -1031,6 +1042,12 @@ impl Futures<'_> {
                 _ => self.visit_expr(given),
             }
         }
+    }
+
+    /// Whether `value` is a name that the closure or block at hand binds.
+    fn is_innermost(&self, value: &Expr) -> bool {
+        let scope = self.scopes.last();
+        ident(value).is_some_and(|name| scope.is_some_and(|scope| scope.contains_key(&name)))
     }
 
     /// Whether `call` is of the `join_all` of `futures`.
@@ -1059,7 +1076,11 @@ impl Futures<'_> {
                     each.inputs.iter().for_each(|given| futures.pattern(given));
                     match &*each.body {
                         body @ Expr::Block(_) => futures.visit_expr(body),
-                        body => futures.future(body, Place::Away),
+                        body => {
+                            futures.mapped = true;
+                            futures.future(body, Place::Away);
+                            futures.mapped = false;
+                        }
                     }
                 });
             }
@@ -1071,11 +1092,8 @@ impl Futures<'_> {
     fn listens(&self, call: &Expr) -> bool {
         matches!(call, Expr::MethodCall(made) if made.method == "notified" && made.args.is_empty())
             && self.way(call) == Way::Runs
-            && match self.called(call) {
-                Called::Own(_) => false,
-                Called::Outside(_) => true,
-                Called::Unknown => !self.crates.asyncs.waits("notified"),
-            }
+            // One that is not known may be the project's own, which has no `listen`.
+            && !matches!(self.called(call), Called::Own(_))
     }
 
     /// `x.notified()` as a closure that has listened since it was made.
@@ -1905,6 +1923,18 @@ mod tests {
                 "join2(|| g(), { let a0 = v.iter().map(|d| move || h(d)).collect::<Vec<_>>(); move || futures::future::join_all(a0) })".into(),
             ),
             (
+                "tokio::join!(g(), futures::future::join_all(v.iter().map(|d| s.run(k(d)))));",
+                "{ let a0 = v.iter().map(|d| { let (a0, a1) = (&s, k(d)); move || a0.run(a1) }).collect::<Vec<_>>(); move".into(),
+            ),
+            (
+                "tokio::join!(g(), futures::future::join_all(v.iter().map(|d| h(d)).collect::<Vec<_>>()));",
+                "{ let a0 = v.iter().map(|d| move || h(d)).collect::<Vec<_>>(); move".into(),
+            ),
+            (
+                "let n = m.get(&1).unwrap();\n    tokio::join!(g(), n.notified());",
+                format!("join2(|| g(), {later})"),
+            ),
+            (
                 "tokio::join!(g(), futures::future::join_all(v));",
                 "{ let a0 = v.into_iter().collect::<Vec<_>>(); move || futures::future::join_all(a0) }".into(),
             ),
@@ -1914,7 +1944,7 @@ mod tests {
             ),
         ] {
             let out = new(&format!(
-                "use tokio::sync::Notify;\nasync fn g() {{}}\nasync fn h(d: &u8) {{}}\nasync fn f(n: &Notify) {{\n    {code}\n}}\n"
+                "use tokio::sync::Notify;\nstruct S;\nimpl S {{\n    async fn run(&self, a: u8) {{}}\n    async fn notified(&self) {{}}\n}}\nasync fn g() {{}}\nasync fn h(d: &u8) {{}}\nasync fn f(n: &Notify) {{\n    {code}\n}}\n"
             ));
             assert!(out.contains(&wanted), "{code}: {out}");
         }
