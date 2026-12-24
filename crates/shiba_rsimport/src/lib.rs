@@ -25,6 +25,7 @@ mod rules;
 mod rusqlite;
 mod scopes;
 mod selects;
+mod tauri;
 mod tracing;
 mod tree;
 

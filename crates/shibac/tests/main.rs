@@ -41,6 +41,7 @@ mod import;
 mod import_behaviour;
 mod import_port;
 mod import_rules;
+mod import_tauri;
 mod lint;
 mod lsp;
 mod map;

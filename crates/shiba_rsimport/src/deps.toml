@@ -161,8 +161,12 @@ advice = "write `impl Display` and `impl Error` for the enum, and `From` for eac
 
 [tauri]
 package = "webview"
-drop = ["command"]
+drop = ["command", "generate_handler", "generate_context"]
 advice = "decide first: the front end calls these functions through Tauri's IPC, and `webview` has its own"
+
+[tauri-specta]
+drop = ["collect_commands"]
+advice = "it wrote the TypeScript bindings; keep the ones there are, or write them by hand"
 
 [specta]
 drop = ["specta", "Type"]

@@ -16,8 +16,8 @@ use crate::oracle::{self, Unformatted};
 use crate::scopes::Here;
 use crate::tree::{self, Module, Root};
 use crate::{
-    behaviour, deps, errors, paths, rules, Error, Extension, Finding, Imported, Kind, Options,
-    OutFile, Package, Source, Within,
+    behaviour, deps, errors, paths, rules, tauri, Error, Extension, Finding, Imported, Kind,
+    Options, OutFile, Package, Source, Within,
 };
 
 /// One shiba package being laid out.
@@ -1183,6 +1183,17 @@ impl<'a> Files<'a> {
         } else {
             text
         };
+        let context = tauri::context(&text, crates, self.source, &package.dir, rust);
+        let text = context.map_or(text, |new| {
+            for (line, what) in new.findings {
+                self.finding(rust, line, what);
+            }
+            for (line, what) in new.differ {
+                let found = Finding::new(Kind::Check, rust, line, what);
+                self.findings.push(found);
+            }
+            new.text
+        });
         let mut done = Outcome::default();
         let text = known
             .items
