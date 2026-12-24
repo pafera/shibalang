@@ -3,9 +3,10 @@ use std::io::Error
 use std::io::Write
 
 use flate::zip::Method
-use pkg::CompressionMethod
 use result::ZipResult
 use result::invalid
+
+use pkg::CompressionMethod
 
 /// How to store an entry; `Deflated` unless told otherwise.
 #[derive(Debug, Clone, Copy)]
