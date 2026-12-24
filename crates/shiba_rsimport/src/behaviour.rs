@@ -24,6 +24,9 @@ pub struct Asyncs {
     methods: BTreeMap<String, bool>,
     /// The methods with `&mut self`.
     mutable: BTreeSet<String>,
+    /// The methods that take `self` by value, and those that borrow it.
+    taking: BTreeSet<String>,
+    lent: BTreeSet<String>,
     /// The functions and methods of which one is `async`, with how many arguments, and
     /// whether that is as a method.
     some: BTreeSet<(String, usize, bool)>,
@@ -129,6 +132,11 @@ impl Asyncs {
         self.method(name) || self.free.get(name) == Some(&true)
     }
 
+    /// Whether every method `name` takes `self` by value.
+    pub fn takes(&self, name: &str) -> bool {
+        self.taking.contains(name) && !self.lent.contains(name)
+    }
+
     pub fn mutable(&self, name: &str) -> bool {
         self.mutable.contains(name)
     }
@@ -225,8 +233,16 @@ impl<'ast> Visit<'ast> for Asyncs {
             let given = gives.entry(name).or_default();
             given.extend(head(ty, &params));
         }
-        if scopes::own(signature) == Some(scopes::Own::Changed) {
-            self.mutable.insert(signature.ident.to_string());
+        if let Some(own) = scopes::own(signature) {
+            let name = signature.ident.to_string();
+            if own == scopes::Own::Changed {
+                self.mutable.insert(name.clone());
+            }
+            if own == scopes::Own::Value {
+                self.taking.insert(name);
+            } else {
+                self.lent.insert(name);
+            }
         }
         visit::visit_signature(self, signature);
     }
