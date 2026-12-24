@@ -7,6 +7,7 @@
 //! shared: 9
 //! let: (3, "axx")
 //! guard: 2
+//! below: Some(3)
 //! exit: 0
 // A pattern in a closure that binds a part of a captured place by `&mut`
 // borrows it mutably, and only what a captured `&mut` points to.
@@ -112,6 +113,17 @@ fn guard() {
     println("guard: {n}")
 }
 
+fn below(o: &mut Option<i32>) {
+    let mut f = fn() {
+        if let &mut Some(ref mut v) = o {
+            *v += 1
+        }
+    }
+    f()
+    f()
+    println("below: {o:?}")
+}
+
 fn main() {
     if_let(&mut Some(1))
     ref_mut()
@@ -121,4 +133,5 @@ fn main() {
     plain_let(&mut p)
     println("let: {p:?}")
     guard()
+    below(&mut Some(1))
 }

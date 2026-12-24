@@ -747,7 +747,12 @@ impl Checker<'_, '_> {
             PatKind::Struct(_, fields, _) => {
                 fields.iter().any(|(_, field)| self.binds_by_value(field))
             }
-            _ => false,
+            PatKind::Ref(_, inner) => self.binds_by_value(inner),
+            PatKind::Wild
+            | PatKind::Lit(_)
+            | PatKind::Range(..)
+            | PatKind::Res(_)
+            | PatKind::Rest => false,
         }
     }
 
@@ -767,7 +772,12 @@ impl Checker<'_, '_> {
             PatKind::Struct(_, fields, _) => {
                 fields.iter().any(|(_, field)| self.binds_by_mut(field))
             }
-            _ => false,
+            PatKind::Ref(_, inner) => self.binds_by_mut(inner),
+            PatKind::Wild
+            | PatKind::Lit(_)
+            | PatKind::Range(..)
+            | PatKind::Res(_)
+            | PatKind::Rest => false,
         }
     }
 
