@@ -168,3 +168,6 @@ differs = "`getrandom`: the program panics if the system's random source fails, 
 
 [aho-corasick]
 differs = "`aho-corasick`: no overlapping or anchored searches, and no streams"
+
+[plist]
+differs = "`plist`: an `Error` does not say where in a binary file; a date before 1970 in a binary file is an error; no serde, binary writing or old text format"
