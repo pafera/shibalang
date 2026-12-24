@@ -24,6 +24,8 @@ pub type Key = (Place, String);
 pub struct Function {
     /// Whether it is `async`; `None` when `cfg` picks between two that differ.
     pub waits: Option<bool>,
+    /// Whether `cfg` may take this method away.
+    picked: bool,
     pub output: Option<Type>,
     pub at: Place,
     /// The type or trait it is a method of.
@@ -79,6 +81,13 @@ struct Kept {
     alias: Option<Type>,
 }
 
+struct Import {
+    leaf: Leaf,
+    public: bool,
+    /// Whether `cfg` may take it away.
+    picked: bool,
+}
+
 /// The names of a module or a block.
 #[derive(Default)]
 pub struct Module {
@@ -86,8 +95,9 @@ pub struct Module {
     types: BTreeMap<String, Kept>,
     /// Constants, and the modules of a block.
     others: BTreeSet<String>,
-    /// Each with whether it is `pub`.
-    uses: Vec<(Leaf, bool)>,
+    uses: Vec<Import>,
+    /// What `cfg` may take away, so that a glob or an outer name counts.
+    picked: BTreeSet<(Want, String)>,
     /// What is not `pub`.
     private: BTreeSet<(Want, String)>,
 }
@@ -173,6 +183,7 @@ fn takes_makers(signature: &syn::Signature) -> bool {
 fn function(signature: &syn::Signature, at: &Place, outer: &BTreeSet<String>) -> Function {
     Function {
         waits: Some(signature.asyncness.is_some()),
+        picked: false,
         output: match &signature.output {
             syn::ReturnType::Type(_, ty) => Some((**ty).clone()),
             syn::ReturnType::Default => None,
@@ -187,6 +198,7 @@ fn function(signature: &syn::Signature, at: &Place, outer: &BTreeSet<String>) ->
 /// Add `new`; two that differ give one that is neither.
 fn put(all: &mut BTreeMap<String, Rc<Function>>, name: String, mut new: Function) {
     if let Some(old) = all.get(&name) {
+        new.picked |= old.picked;
         if old.waits != new.waits {
             new.waits = None;
         }
@@ -235,17 +247,24 @@ fn parts(path: &syn::Path) -> Vec<String> {
         .collect()
 }
 
-fn seen(item: &syn::Item) -> Option<(&syn::Visibility, Want, &syn::Ident)> {
+type Seen<'a> = (
+    &'a [syn::Attribute],
+    &'a syn::Visibility,
+    Want,
+    &'a syn::Ident,
+);
+
+fn seen(item: &syn::Item) -> Option<Seen<'_>> {
     Some(match item {
-        syn::Item::Fn(item) => (&item.vis, Want::Value, &item.sig.ident),
-        syn::Item::Const(item) => (&item.vis, Want::Value, &item.ident),
-        syn::Item::Static(item) => (&item.vis, Want::Value, &item.ident),
-        syn::Item::Mod(item) => (&item.vis, Want::Type, &item.ident),
-        syn::Item::Struct(item) => (&item.vis, Want::Type, &item.ident),
-        syn::Item::Type(item) => (&item.vis, Want::Type, &item.ident),
-        syn::Item::Enum(item) => (&item.vis, Want::Type, &item.ident),
-        syn::Item::Union(item) => (&item.vis, Want::Type, &item.ident),
-        syn::Item::Trait(item) => (&item.vis, Want::Type, &item.ident),
+        syn::Item::Fn(item) => (&item.attrs, &item.vis, Want::Value, &item.sig.ident),
+        syn::Item::Const(item) => (&item.attrs, &item.vis, Want::Value, &item.ident),
+        syn::Item::Static(item) => (&item.attrs, &item.vis, Want::Value, &item.ident),
+        syn::Item::Mod(item) => (&item.attrs, &item.vis, Want::Type, &item.ident),
+        syn::Item::Struct(item) => (&item.attrs, &item.vis, Want::Type, &item.ident),
+        syn::Item::Type(item) => (&item.attrs, &item.vis, Want::Type, &item.ident),
+        syn::Item::Enum(item) => (&item.attrs, &item.vis, Want::Type, &item.ident),
+        syn::Item::Union(item) => (&item.attrs, &item.vis, Want::Type, &item.ident),
+        syn::Item::Trait(item) => (&item.attrs, &item.vis, Want::Type, &item.ident),
         _ => return None,
     })
 }
@@ -295,9 +314,12 @@ pub fn gather<'a>(items: impl Iterator<Item = &'a syn::Item>, at: &Place, block:
     let none = BTreeSet::new();
     for item in items {
         let mut kept = Kept::default();
-        if let Some((vis, want, name)) = seen(item) {
+        if let Some((attrs, vis, want, name)) = seen(item) {
             if matches!(vis, syn::Visibility::Inherited) {
                 found.private.insert((want, plain(name)));
+            }
+            if picked(attrs) {
+                found.picked.insert((want, plain(name)));
             }
         }
         let name = match item {
@@ -310,7 +332,12 @@ pub fn gather<'a>(items: impl Iterator<Item = &'a syn::Item>, at: &Place, block:
                 let mut leaves = Vec::new();
                 names::flatten(&item.tree, &mut Vec::new(), &mut leaves);
                 let public = !matches!(item.vis, syn::Visibility::Inherited);
-                let leaves = leaves.into_iter().map(|leaf| (leaf, public));
+                let picked = picked(&item.attrs);
+                let leaves = leaves.into_iter().map(|leaf| Import {
+                    leaf,
+                    public,
+                    picked,
+                });
                 found.uses.extend(leaves);
                 continue;
             }
@@ -414,7 +441,15 @@ impl Calls {
     pub fn add(&mut self, items: &[syn::Item], at: &Place) {
         // The same module twice, for two systems: `cfg` picks.
         let mut module = gather(items.iter(), at, false);
-        if let Some(old) = self.modules.remove(at) {
+        if let Some(mut old) = self.modules.remove(at) {
+            // Each may have a name that the other gets by a glob.
+            for one in [&mut module, &mut old] {
+                let names = one.functions.keys().map(|name| (Want::Value, name));
+                let names = names.chain(one.types.keys().map(|name| (Want::Type, name)));
+                let names: Vec<_> = names.map(|(want, name)| (want, name.clone())).collect();
+                one.picked.extend(names);
+                one.uses.iter_mut().for_each(|import| import.picked = true);
+            }
             for (name, function) in old.functions {
                 put(&mut module.functions, name, (*function).clone());
             }
@@ -424,6 +459,7 @@ impl Calls {
             module.others.extend(old.others);
             module.uses.extend(old.uses);
             module.private.extend(old.private);
+            module.picked.extend(old.picked);
         }
         self.modules.insert(at.clone(), module);
         for item in items {
@@ -443,9 +479,13 @@ impl Calls {
                     let outer = params(&item.generics);
                     let methods = (item.items.iter())
                         .filter_map(|inner| match inner {
-                            syn::ImplItem::Fn(inner) => {
-                                Some((plain(&inner.sig.ident), function(&inner.sig, at, &outer)))
-                            }
+                            syn::ImplItem::Fn(inner) => Some((
+                                plain(&inner.sig.ident),
+                                Function {
+                                    picked: picked(&item.attrs) || picked(&inner.attrs),
+                                    ..function(&inner.sig, at, &outer)
+                                },
+                            )),
                             _ => None,
                         })
                         .collect();
@@ -461,9 +501,13 @@ impl Calls {
                     let outer = params(&item.generics);
                     let methods = (item.items.iter())
                         .filter_map(|inner| match inner {
-                            syn::TraitItem::Fn(inner) => {
-                                Some((plain(&inner.sig.ident), function(&inner.sig, at, &outer)))
-                            }
+                            syn::TraitItem::Fn(inner) => Some((
+                                plain(&inner.sig.ident),
+                                Function {
+                                    picked: picked(&item.attrs) || picked(&inner.attrs),
+                                    ..function(&inner.sig, at, &outer)
+                                },
+                            )),
                             _ => None,
                         })
                         .collect();
@@ -483,7 +527,11 @@ impl Calls {
 
     pub fn link(&mut self, root: usize, name: &str, to: usize) {
         let names = self.externs.entry(root).or_default();
-        names.entry(name.to_string()).or_insert(to);
+        // Two systems' crates of one name: no root has this number, so neither is found.
+        let known = names.entry(name.to_string()).or_insert(to);
+        if *known != to {
+            *known = usize::MAX;
+        }
     }
 
     pub fn outer(&mut self, names: impl Iterator<Item = String>) {
@@ -543,8 +591,11 @@ impl Calls {
         };
         let mut found = Vec::new();
         let shown = all || !module.private.contains(&(want, name.to_string()));
-        let uses =
-            || (module.uses.iter()).filter_map(|(leaf, public)| (all || *public).then_some(leaf));
+        let uses = |glob: bool| {
+            (module.uses.iter())
+                .filter(move |import| (all || import.public) && import.leaf.glob == glob)
+        };
+        let mut sure = !module.picked.contains(&(want, name.to_string()));
         let item = || Full::Item((at.clone(), name.to_string()));
         match want {
             _ if !shown => {}
@@ -563,8 +614,9 @@ impl Calls {
                 }
             }
         }
-        for leaf in uses().filter(|leaf| !leaf.glob) {
+        for Import { leaf, picked, .. } in uses(false) {
             if leaf.local() == name {
+                sure &= !picked;
                 found.push(match leaf.path.as_slice() {
                     // `use tokio;`
                     [only] if only == name => self.root(at, name),
@@ -572,19 +624,17 @@ impl Calls {
                 });
             }
         }
-        match only(found) {
-            Full::Missing => {}
-            found => return found,
+        let near = only(found);
+        if sure && near != Full::Missing {
+            return near;
         }
+        let mut found = vec![near];
         if first && want == Want::Type {
-            match self.root(at, name) {
-                Full::Missing => {}
-                found => return found,
-            }
+            found.push(self.root(at, name));
         }
-        let mut found = Vec::new();
+        let known = found.iter().any(|found| *found != Full::Missing);
         let mut outside = Vec::new();
-        for leaf in uses().filter(|leaf| leaf.glob) {
+        for Import { leaf, .. } in uses(true) {
             match self.full(at, &leaf.path, Want::Type, depth + 1) {
                 Full::Module(inner) if inner != *at => {
                     found.push(self.look(&inner, name, want, false, Some(at), depth + 1));
@@ -598,6 +648,8 @@ impl Calls {
         }
         match only(found) {
             Full::Missing => only(outside),
+            // The glob of a crate may have it too, if `cfg` takes the near one away.
+            _ if known && !sure && !outside.is_empty() => Full::Unknown,
             found => found,
         }
     }
@@ -806,9 +858,9 @@ impl Calls {
             return Called::Unknown;
         }
         let mut found: Vec<Rc<Function>> = members.own.get(name).cloned().into_iter().collect();
-        if let Some(given) = members.given.get(name) {
-            found.push(given.clone());
-        } else {
+        let given = members.given.get(name);
+        found.extend(given.cloned());
+        if given.is_none_or(|given| given.picked) {
             let provided = (members.traits.iter()).filter_map(|key| all.get(key)?.own.get(name));
             // `Self` is the type here.
             found.extend(provided.map(|found| {
@@ -817,6 +869,10 @@ impl Calls {
                     ..(**found).clone()
                 })
             }));
+        }
+        // Without these, it is a method of what is inside.
+        if found.iter().all(|one| one.picked) && members.given.contains_key("deref") {
+            return Called::Unknown;
         }
         match found.split_first() {
             Some((first, rest))
@@ -923,8 +979,9 @@ impl<'a> Here<'a> {
             block.functions.contains_key(name)
                 || block.types.contains_key(name)
                 || block.others.contains(name)
-                || (block.uses.iter())
-                    .any(|(other, _)| other != leaf && !other.glob && other.local() == name)
+                || (block.uses.iter()).any(|Import { leaf: other, .. }| {
+                    other != leaf && !other.glob && other.local() == name
+                })
         })
     }
 
@@ -992,21 +1049,23 @@ impl<'a> Here<'a> {
             if own {
                 return Full::Unknown;
             }
-            let uses = |glob: bool| {
-                (block.uses.iter())
-                    .map(|(leaf, _)| leaf)
-                    .filter(move |leaf| leaf.glob == glob)
-            };
+            let uses =
+                |glob: bool| (block.uses.iter()).filter(move |import| import.leaf.glob == glob);
+            let mut sure = true;
             let found = uses(false)
-                .filter(|leaf| leaf.local() == head)
-                .map(|leaf| self.used(leaf, rest, want))
+                .filter(|import| import.leaf.local() == head)
+                .map(|import| {
+                    sure &= !import.picked;
+                    self.used(&import.leaf, rest, want)
+                })
                 .collect();
             match only(found) {
                 Full::Missing => {}
+                _ if !sure => return Full::Unknown,
                 found => return found,
             }
             let mut found = Vec::new();
-            for leaf in uses(true) {
+            for Import { leaf, .. } in uses(true) {
                 match self.used(leaf, &[], Want::Type) {
                     Full::Module(place) => {
                         found.push(
@@ -1089,9 +1148,13 @@ impl<'a> Here<'a> {
             // A block's own function is nearest, unless a nearer block has the name too.
             for block in self.blocks.iter().rev() {
                 if let Some(found) = block.functions.get(name) {
+                    if block.picked.contains(&(Want::Value, name.clone())) {
+                        return Called::Unknown;
+                    }
                     return Called::Own(found.clone());
                 }
-                if (block.uses.iter()).any(|(leaf, _)| leaf.glob || leaf.local() == name) {
+                if (block.uses.iter()).any(|Import { leaf, .. }| leaf.glob || leaf.local() == name)
+                {
                     break;
                 }
             }

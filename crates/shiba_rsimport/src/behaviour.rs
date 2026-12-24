@@ -37,7 +37,9 @@ pub struct Asyncs {
     params: BTreeSet<String>,
     /// The types with a `Drop` of their own.
     drops: BTreeSet<String>,
-    /// The type of each constant.
+    /// The methods of traits.
+    traits: BTreeSet<String>,
+    /// The type of each constant, and the enum of each variant.
     consts: BTreeMap<String, BTreeSet<String>>,
     /// A type of the project is a future, so any function may give one.
     futures: bool,
@@ -75,9 +77,17 @@ impl Asyncs {
     /// Whether what an `async` function `name` gives has a `.wait_task()` too, as a
     /// closure does.
     pub fn gives_more(&self, name: &str) -> bool {
-        let words = self.waited.get(name);
-        words.is_some() && self.futures
-            || self.reaches(words, |word| word == CLOSURE || is_awaited(word))
+        let gives = |name: &str| {
+            let words = self.waited.get(name);
+            words.is_some() && self.futures
+                || self.reaches(words, |word| word == CLOSURE || is_awaited(word))
+        };
+        self.reaches(Some(&BTreeSet::from([name.to_string()])), gives)
+    }
+
+    /// Whether a trait has a method `name`.
+    pub fn in_trait(&self, name: &str) -> bool {
+        self.traits.contains(name)
     }
 
     /// Whether the path `name` is a value whose drop does something.
@@ -85,8 +95,9 @@ impl Asyncs {
         let drops = |word: &str| self.drops.contains(word);
         let names = path.segments.iter().rev().take(2);
         names.map(|part| part.ident.to_string()).any(|name| {
-            let of = self.consts.get(&name);
-            drops(&name) || of.is_some() && self.reaches(of, drops)
+            let own = BTreeSet::from([name]);
+            self.reaches(Some(&own), drops)
+                || (own.iter()).any(|name| self.reaches(self.consts.get(name), drops))
         })
     }
 
@@ -107,7 +118,10 @@ impl Asyncs {
 
     /// Whether a function or a method `name` with `given` arguments is `async`.
     pub fn some(&self, name: &str, given: usize, method: bool) -> bool {
-        self.some.contains(&(name.to_string(), given, method))
+        let own = BTreeSet::from([name.to_string()]);
+        self.reaches(Some(&own), |name| {
+            self.some.contains(&(name.to_string(), given, method))
+        })
     }
 
     /// Whether every function or every method `name` is `async`.
@@ -225,6 +239,14 @@ impl<'ast> Visit<'ast> for Asyncs {
         visit::visit_item_const(self, item);
     }
 
+    fn visit_item_enum(&mut self, item: &'ast syn::ItemEnum) {
+        for one in &item.variants {
+            let words = self.consts.entry(one.ident.to_string()).or_default();
+            words.insert(item.ident.to_string());
+        }
+        visit::visit_item_enum(self, item);
+    }
+
     fn visit_item_type(&mut self, item: &'ast syn::ItemType) {
         let words = self.aliases.entry(item.ident.to_string()).or_default();
         words.extend(head(&item.ty, &BTreeSet::new()));
@@ -245,8 +267,27 @@ impl<'ast> Visit<'ast> for Asyncs {
             let last = path.segments.last();
             last.is_some_and(|last| last.ident == "Future" || last.ident == "IntoFuture")
         });
-        if (item.trait_.as_ref()).is_some_and(|(path, _)| path.is_ident("Drop")) {
+        if (item.trait_.as_ref()).is_some_and(|(path, _)| {
+            path.segments
+                .last()
+                .is_some_and(|last| last.ident == "Drop")
+        }) {
             self.drops.extend(head(&item.self_ty, &BTreeSet::new()));
+        }
+        for one in &item.items {
+            if let syn::ImplItem::Const(one) = one {
+                let own = matches!(&one.ty, syn::Type::Path(path) if path.path.is_ident("Self"));
+                let ty = if own { &item.self_ty } else { &one.ty };
+                let words = self.consts.entry(one.ident.to_string()).or_default();
+                words.extend(head(ty, &BTreeSet::new()));
+            }
+        }
+        if item.trait_.is_some() {
+            self.traits
+                .extend(item.items.iter().filter_map(|one| match one {
+                    syn::ImplItem::Fn(one) => Some(one.sig.ident.to_string()),
+                    _ => None,
+                }));
         }
         self.params = (item.generics.type_params())
             .map(|one| one.ident.to_string())
@@ -264,6 +305,7 @@ impl<'ast> Visit<'ast> for Asyncs {
     }
 
     fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
+        self.traits.insert(item.sig.ident.to_string());
         note(&mut self.methods, &item.sig);
         visit::visit_trait_item_fn(self, item);
     }
@@ -277,7 +319,7 @@ const LATER: &str = "`.await` on a value, not a call: the work ran where the val
 pub const EARLY: &str =
     "an `async fn` called without `.await` runs here, to its end, not when it is \
                      awaited";
-const MAYBE: &str =
+pub const MAYBE: &str =
     "if this is the project's `async` function, it runs here, to its end, not when it \
                      is awaited";
 pub const TWICE: &str =

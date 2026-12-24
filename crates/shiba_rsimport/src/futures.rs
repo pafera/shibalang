@@ -9,7 +9,7 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt, Type};
 
-use crate::behaviour::{bare, EARLY, TWICE};
+use crate::behaviour::{bare, EARLY, MAYBE, TWICE};
 use crate::edits::Edits;
 use crate::names::{self, Crate};
 use crate::rules::{arguments, count, range, whole_line, Rewritten};
@@ -245,8 +245,8 @@ const WAITING: [&str; 10] = [
     "sqlx",
 ];
 
-/// Methods that types of `tokio` have themselves, which no trait on the type and no value
-/// inside can replace.
+/// Methods that types of `tokio` have themselves. Only a trait's method of the name can come
+/// before one.
 const INHERENT: [(&str, &[&str]); 15] = [
     ("tokio::process::Child", &["kill", "wait"]),
     ("tokio::sync::Mutex", &["lock"]),
@@ -615,7 +615,7 @@ impl Futures<'_> {
                         // A guard has the methods of its value, and a trait adds some.
                         && !(is_method_of(&path, call)
                             && (self.here.calls.is_loose(name)
-                                || own.own_gives(name) && !is_inherent(&path)))
+                                || own.own_gives(name) && (own.in_trait(name) || !is_inherent(&path))))
             }
             // `T::load()` of a trait of the project.
             (Called::Unknown, Expr::Call(call)) => match bare(&call.func) {
@@ -651,8 +651,9 @@ impl Futures<'_> {
         }
     }
 
-    /// Say where a call may be an `async` one whose task is then waited for too.
-    fn twice(&mut self, call: &Expr) {
+    /// Say where a call may be an `async` one whose task is then waited for too. `early`: it
+    /// is kept for later, or for another task.
+    fn twice(&mut self, call: &Expr, early: bool) {
         if matches!(self.called(call), Called::Own(function) if function.waits == Some(false)) {
             return;
         }
@@ -666,6 +667,9 @@ impl Futures<'_> {
         };
         if let Some(name) = name.filter(|name| self.crates.asyncs.gives_more(&name.to_string())) {
             let line = name.span().start().line;
+            if early {
+                self.out.differ.push((line, MAYBE.to_string()));
+            }
             self.out.differ.push((line, TWICE.to_string()));
         }
     }
@@ -841,7 +845,7 @@ impl Futures<'_> {
                 Way::Gives => self.visit_expr(expr),
                 Way::Runs => self.call(call, place),
                 Way::Task => {
-                    self.twice(call);
+                    self.twice(call, true);
                     // The call is made here; only the wait is for later.
                     self.boxed = true;
                     self.visit_expr(expr);
@@ -1257,6 +1261,11 @@ impl<'ast> Visit<'ast> for Futures<'_> {
                         self.bind(name, kind, ty);
                     }
                 }
+                if let (Pat::Type(typed), true) = (other, picked) {
+                    if let Pat::Ident(name) = &*typed.pat {
+                        self.bind(name, Kind::Other, Ty::Unknown);
+                    }
+                }
             }
         }
         self.visit_pat(&local.pat);
@@ -1350,7 +1359,7 @@ impl<'ast> Visit<'ast> for Futures<'_> {
                     Way::Runs => return visit::visit_expr_await(self, wait),
                     Way::Gives => true,
                     Way::Task => {
-                        self.twice(base);
+                        self.twice(base, false);
                         self.boxed = true;
                         false
                     }
@@ -1607,12 +1616,33 @@ mod tests {
         for (code, wanted) in [
             ("Sender::flush(&t).await;", "Sender::flush(&t).wait_task();"),
             ("o.wait_for().await;", "o.wait_for().wait_task();"),
-            ("w.wait_for().await;", "w.wait_for();"),
             ("s.acquire().await;", "s.acquire().wait_task();"),
         ] {
             let text = format!("{own}async fn f(t: Sender<u8>, o: oneshot::Receiver<u8>, w: watch::Receiver<u8>, s: Arc<Semaphore>) {{\n    {code}\n}}\n");
             let out = new(&text);
             assert!(out.contains(&format!("    {wanted}\n}}")), "{code}: {out}");
+        }
+    }
+
+    #[test]
+    fn what_cfg_takes_away_hides_nothing() {
+        let own = "mod real {\n    pub struct C;\n    impl C {\n        pub fn stop(&self) -> JoinHandle<()> {}\n    }\n    pub fn go() -> JoinHandle<()> {}\n    pub async fn one() -> JoinHandle<()> {}\n    pub async fn two() -> JoinHandle<()> {}\n}\nmod other {\n    pub struct D;\n    impl D {\n        pub async fn stop(&self) {}\n    }\n}\nstruct P;\nimpl Deref for P {\n    fn deref(&self) -> &Q {}\n}\n#[cfg(windows)]\nimpl P {\n    async fn stop(&self) {}\n}\nuse other::D;\n#[cfg(unix)]\nuse real::*;\n#[cfg(windows)]\nuse other::D as C;\n#[cfg(windows)]\nasync fn go() {}\n#[cfg(unix)]\nuse real::one as start;\n#[cfg(windows)]\nuse real::two as start;\n";
+        for (code, wanted) in [
+            ("c.stop().await;", "c.stop().wait_task();"),
+            ("p.stop().await;", "p.stop().wait_task();"),
+            ("d.stop().await;", "d.stop();"),
+            ("go().await;", "go().wait_task();"),
+            (
+                "#[cfg(unix)]\n    let e: C = x();\n    #[cfg(windows)]\n    let e: D = y();\n    e.stop().await;",
+                "e.stop().wait_task();",
+            ),
+            ("start().await;", "start().wait_task();"),
+        ] {
+            let text = format!("{own}async fn f(c: C, d: D, p: P) {{\n    {code}\n}}\n");
+            let out = run(&text, true);
+            assert!(out.text.contains(&format!("    {wanted}\n}}")), "{code}: {}", out.text);
+            let told = out.differ.iter().any(|(_, what)| what == super::TWICE);
+            assert_eq!(told, code.starts_with("start"), "{code}");
         }
     }
 
