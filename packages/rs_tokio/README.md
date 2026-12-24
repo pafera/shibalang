@@ -60,9 +60,7 @@ itself a `select` or `join`.
 
 - Tasks and branches are threads, so what they share has to be `Send`, also in a
   branch.
-- Starting a thread for each branch costs more than polling a future, and short
-  threads leave memory behind for later ones: a program that ran 10,000 `select2` calls
-  settled at about 1.3 GB on Linux with huge pages always on.
+- Starting a thread for each branch costs more than polling a future.
 - Code that blocks outside this package (`std::thread::sleep`, `std::fs`) is not
   stopped until it waits here. Nor is a host name's lookup in `TcpStream::connect`.
 - A `catch_unwind` around a wait catches the stop. The next wait stops again.

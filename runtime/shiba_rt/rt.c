@@ -1020,8 +1020,17 @@ static uintptr_t small_base = 0;
 // 0 until the region exists, so no address is in it.
 static uintptr_t small_span = 0;
 static size_t small_next[SMALL_CLASSES];
-// Lists left by threads that exited.
-static void *small_orphans[SMALL_CLASSES];
+// Lists left by threads that exited, one for each: the first block of a list
+// holds the next block and then the next list. A thread takes one at a time, so
+// it hoards no memory and none is walked.
+static void **small_orphans[SMALL_CLASSES];
+// The unused rest of a chunk such a thread had, written at its own start: the
+// smallest block has room for it.
+typedef struct small_rest {
+  struct small_rest *next;
+  char *end;
+} small_rest;
+static small_rest *small_rests[SMALL_CLASSES];
 static pthread_mutex_t small_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_once_t small_once = PTHREAD_ONCE_INIT;
 
@@ -1059,12 +1068,27 @@ __attribute__((noinline)) static void *small_refill(size_t c, size_t size) {
   }
   if (__atomic_load_n(&small_orphans[c], __ATOMIC_RELAXED) != NULL) {
     pthread_mutex_lock(&small_lock);
-    void *list = small_orphans[c];
-    small_orphans[c] = NULL;
+    void **list = small_orphans[c];
+    if (list != NULL) {
+      __atomic_store_n(&small_orphans[c], (void **)list[1], __ATOMIC_RELAXED);
+    }
     pthread_mutex_unlock(&small_lock);
     if (list != NULL) {
-      t->free[c] = *(void **)list;
+      t->free[c] = list[0];
       return list;
+    }
+  }
+  if (__atomic_load_n(&small_rests[c], __ATOMIC_RELAXED) != NULL) {
+    pthread_mutex_lock(&small_lock);
+    small_rest *rest = small_rests[c];
+    if (rest != NULL) {
+      __atomic_store_n(&small_rests[c], rest->next, __ATOMIC_RELAXED);
+    }
+    pthread_mutex_unlock(&small_lock);
+    if (rest != NULL) {
+      t->end[c] = rest->end;
+      t->bump[c] = (char *)rest + step;
+      return rest;
     }
   }
   pthread_once(&small_once, small_init);
@@ -1110,21 +1134,26 @@ static inline void small_free(void *ptr, size_t c) {
 
 void shiba_rt_alloc_trim(int system);
 
-/// Hand the exiting thread's free lists to the other threads.
+/// Hand the exiting thread's free lists and unused chunks to the other threads.
 void shiba_rt_small_release(void) {
   shiba_rt_alloc_trim(0);
   for (size_t c = 0; c < SMALL_CLASSES; c++) {
-    void *list = cache.free[c];
+    if (cache.bump[c] != cache.end[c]) {
+      small_rest *rest = (small_rest *)cache.bump[c];
+      rest->end = cache.end[c];
+      pthread_mutex_lock(&small_lock);
+      rest->next = small_rests[c];
+      __atomic_store_n(&small_rests[c], rest, __ATOMIC_RELAXED);
+      pthread_mutex_unlock(&small_lock);
+      cache.bump[c] = cache.end[c];
+    }
+    void **list = (void **)cache.free[c];
     if (list == NULL) {
       continue;
     }
-    void *last = list;
-    while (*(void **)last != NULL) {
-      last = *(void **)last;
-    }
     pthread_mutex_lock(&small_lock);
-    *(void **)last = small_orphans[c];
-    small_orphans[c] = list;
+    list[1] = small_orphans[c];
+    __atomic_store_n(&small_orphans[c], list, __ATOMIC_RELAXED);
     pthread_mutex_unlock(&small_lock);
     cache.free[c] = NULL;
   }
