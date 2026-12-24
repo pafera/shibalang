@@ -208,7 +208,8 @@ pub struct Receiver<T> {
 
 impl<T> Receiver<T> {
     /// The value now, which does not count as seen. A `send` waits until the
-    /// result is dropped.
+    /// result is dropped, and a `borrow` after that for the `send`: a thread that
+    /// holds one result while it asks for another may wait forever, as in tokio.
     pub fn borrow(&self) -> Ref<T> {
         self.channel.look(self.seen)
     }
