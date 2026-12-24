@@ -308,6 +308,14 @@ impl Rule<'_> {
         if unused && (DROPPED.contains(&whole.as_str()) || idle() == Some(true)) {
             return Some(Vec::new());
         }
+        if let Some(new) = self.renamed(leaf.path.first()?) {
+            let mut leaf = leaf.clone();
+            if leaf.path.len() == 1 && !leaf.glob {
+                leaf.alias = Some(local);
+            }
+            leaf.path[0] = new;
+            return Some(vec![leaf]);
+        }
         if let [head] = leaf.path.as_slice() {
             // The crate itself: its paths are rewritten where they are used.
             let entry = table().get(self.crates.package(head)?)?;
@@ -375,6 +383,11 @@ impl Rule<'_> {
         let Some((first, place)) = path.parts.first() else {
             return;
         };
+        if let Some(new) = self.renamed(first).filter(|_| path.parts.len() > 1) {
+            self.edits.replace(place.clone(), new);
+            self.count("R7 paths");
+            return;
+        }
         let start = place.start;
         if self.gone.iter().any(|gone| gone.contains(&start)) {
             return;
@@ -416,6 +429,12 @@ impl Rule<'_> {
         {
             self.plainly(path);
         }
+    }
+
+    /// What the outside crate `head` is called here, if not that.
+    fn renamed(&self, head: &str) -> Option<String> {
+        self.crates.package(head)?;
+        self.crates.renamed.get(head).cloned()
     }
 
     /// Where the `::` before `at` starts.

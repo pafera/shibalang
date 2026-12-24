@@ -531,22 +531,21 @@ fn a_stand_in_has_the_name_the_code_uses() {
         "app",
         "[dependencies]\nsums = { package = \"tiny-sum\", version = \"1\" }\ntime = \"1\"\n",
     );
-    let main = "use sums::ops;\n\nfn main() {\n    println!(\"{}\", ops::add(1, 2).total);\n    time::ops();\n}\n";
+    let main = "use sums::ops;\nuse time::ops::add;\n\nfn main() {\n    println!(\"{}\", ops::add(1, 2).total);\n    \
+                println!(\"{}\", time::ops::add(1, 2).total);\n    println!(\"{}\", add(1, 2).total);\n}\n";
     let (data, out) = import_with(
         &["rs_tiny_sum", "rs_time"],
         &[("rs/Cargo.toml", &app), ("rs/src/main.rs", main)],
     );
-    holds(&out["shiba.toml"], &["\nsums = { path = "]);
-    assert!(
-        !out["shiba.toml"].contains("rs_time"),
-        "{}",
-        out["shiba.toml"]
+    // `std` has a `time`, so that crate is called something else.
+    let wanted = ["\nsums = { path = ", "\ntime_crate = { path = "];
+    holds(&out["shiba.toml"], &wanted);
+    let text = &out["src/main.shiba"];
+    holds(
+        text,
+        &["time_crate::ops::add(1, 2)", "use time_crate::ops::add"],
     );
-    crate::import::has(
-        &crate::import::findings(&data),
-        "`rs_time` was not added: shiba.toml cannot call it `time`",
-    );
-    assert_eq!(data["errors"], 1, "{data:#}");
+    assert_eq!(data["errors"], 0, "{data:#}\n{text}");
 }
 
 #[test]

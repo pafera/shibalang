@@ -237,6 +237,8 @@ pub struct Crate {
     pub version: String,
     /// The name each outside crate has in the code, and its Cargo package.
     pub crates: BTreeMap<String, String>,
+    /// The outside crates that need another name: shiba keeps theirs.
+    pub renamed: BTreeMap<String, String>,
     /// Every name a path of the crate starts with, or a `use` brings in.
     pub heads: BTreeSet<String>,
     /// The types, traits, modules and aliases it defines.

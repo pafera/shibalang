@@ -103,7 +103,7 @@ pub fn build(
         if seen.insert(plan.cargo) {
             summary.unmapped = unmapped(&package.deps);
         }
-        let crates = files.names(plan, package);
+        let crates = files.names(plan, package, &options.bundled);
         summary.externs = (crates.crates.iter())
             .filter(|(head, _)| crates.package(head).is_some())
             .map(|(head, package)| (head.clone(), package.clone()))
@@ -115,7 +115,7 @@ pub fn build(
         };
         files.modules(plan, package, &names, &mut summary);
         let mut deps = plan.deps.clone();
-        for (name, stand_in, dep) in files.stand_ins(package, &summary, &options.bundled) {
+        for (name, stand_in, dep) in stand_ins(package, &summary, &names.crates, &options.bundled) {
             summary.provided.insert(name, stand_in);
             deps.push(dep);
         }
@@ -739,6 +739,50 @@ impl Layout<'_> {
 
 const TABLES: [&str; 4] = ["c", "go", "zig", "rust"];
 
+/// The bundled package with the API of the Cargo package `name`, and its place.
+fn stand_in(name: &str, bundled: &[PathBuf]) -> Option<(String, PathBuf)> {
+    if deps::table().get(name).is_some_and(|e| e.to.is_some()) {
+        return None;
+    }
+    let own = format!("rs_{}", name.to_lowercase().replace('-', "_"));
+    let dir = (bundled.iter())
+        .map(|dir| dir.join(&own))
+        .find(|dir| dir.join(shiba_pkg::MANIFEST).is_file())?;
+    Some((own, dir))
+}
+
+/// The crates the package names that a bundled one stands in for: the Cargo
+/// package, the bundled one, the dependency.
+fn stand_ins(
+    package: &CargoPackage,
+    summary: &Package,
+    crates: &Crate,
+    bundled: &[PathBuf],
+) -> Vec<(String, String, DepOut)> {
+    let mut found = Vec::new();
+    for (name, _) in (summary.crates.iter()).filter(|(_, used)| !used.items.is_empty()) {
+        let Some((own, dir)) = stand_in(name, bundled) else {
+            continue;
+        };
+        // By the name the code uses; dev only if every entry is.
+        let mut keys: BTreeMap<String, bool> = BTreeMap::new();
+        for dep in (package.deps.iter()).filter(|dep| dep.path.is_none() && dep.package == *name) {
+            *keys.entry(dep.key.replace('-', "_")).or_insert(true) &= dep.dev;
+        }
+        for (key, dev) in keys {
+            let dep = DepOut {
+                key: crates.renamed.get(&key).cloned().unwrap_or(key),
+                package: Some(own.clone()),
+                path: dir.to_string_lossy().into_owned(),
+                features: Vec::new(),
+                dev,
+            };
+            found.push((name.clone(), own.clone(), dep));
+        }
+    }
+    found
+}
+
 /// Whether `from` leads to `to`.
 fn reaches(edges: &[BTreeSet<usize>], from: usize, to: usize) -> bool {
     let mut seen = BTreeSet::new();
@@ -838,60 +882,6 @@ impl<'a> Files<'a> {
         self.out.insert(path, contents);
     }
 
-    /// The crates the package names that a bundled `rs_` package stands in for:
-    /// the Cargo package, the bundled one, the dependency.
-    fn stand_ins(
-        &mut self,
-        package: &CargoPackage,
-        summary: &Package,
-        bundled: &[PathBuf],
-    ) -> Vec<(String, String, DepOut)> {
-        let mut found = Vec::new();
-        for (name, used) in &summary.crates {
-            let rewritten = deps::table().get(name).is_some_and(|e| e.to.is_some());
-            if used.items.is_empty() || rewritten {
-                continue;
-            }
-            let stand_in = format!("rs_{}", name.to_lowercase().replace('-', "_"));
-            let Some(dir) = (bundled.iter())
-                .map(|dir| dir.join(&stand_in))
-                .find(|dir| dir.join(shiba_pkg::MANIFEST).is_file())
-            else {
-                continue;
-            };
-            // By the name the code uses; dev only if every entry is.
-            let mut keys: BTreeMap<String, bool> = BTreeMap::new();
-            for dep in
-                (package.deps.iter()).filter(|dep| dep.path.is_none() && dep.package == *name)
-            {
-                *keys.entry(dep.key.replace('-', "_")).or_insert(true) &= dep.dev;
-            }
-            for (key, dev) in keys {
-                if !shiba_pkg::is_valid_name(&key)
-                    || shiba_pkg::is_reserved_mount(&key)
-                    || TABLES.contains(&key.as_str())
-                {
-                    self.findings.push(Finding::new(
-                        Kind::Manifest,
-                        &package.dir.join("Cargo.toml"),
-                        0,
-                        format!("the package `{stand_in}` was not added: shiba.toml cannot call it `{key}`"),
-                    ));
-                    continue;
-                }
-                let dep = DepOut {
-                    key,
-                    package: Some(stand_in.clone()),
-                    path: dir.to_string_lossy().into_owned(),
-                    features: Vec::new(),
-                    dev,
-                };
-                found.push((name.clone(), stand_in.clone(), dep));
-            }
-        }
-        found
-    }
-
     /// What a crate's stand-in does otherwise, once for each package.
     fn differences(&mut self, package: &CargoPackage, summary: &Package) {
         for name in summary.crates.keys() {
@@ -920,7 +910,7 @@ impl<'a> Files<'a> {
     }
 
     /// What the names of the crate `plan` holds stand for.
-    fn names(&self, plan: &Plan, package: &CargoPackage) -> Crate {
+    fn names(&self, plan: &Plan, package: &CargoPackage, bundled: &[PathBuf]) -> Crate {
         let mut crates = Crate {
             name: package.name.clone(),
             version: package.version.clone(),
@@ -928,6 +918,13 @@ impl<'a> Files<'a> {
         };
         for dep in package.deps.iter().filter(|dep| dep.path.is_none()) {
             let head = dep.key.replace('-', "_");
+            let taken = !shiba_pkg::is_valid_name(&head)
+                || shiba_pkg::is_reserved_mount(&head)
+                || TABLES.contains(&head.as_str());
+            if taken && stand_in(&dep.package, bundled).is_some() {
+                let new = format!("{}_crate", head.to_lowercase());
+                crates.renamed.insert(head.clone(), new);
+            }
             crates.crates.insert(head, dep.package.clone());
         }
         for placed in &plan.modules {
