@@ -222,8 +222,8 @@ while IFS= read -r line || [ -n "$line" ]; do
       continue
     fi
     if [ "$inc_status" -eq 0 ]; then
-      inc_bin=$inc/projects/shibafd/target/shiba/$out/findlite
-      clean_bin=$clean/projects/shibafd/target/shiba/$out/findlite
+      inc_bin=$inc/projects/shibafd/target/shiba/$out/shibafd
+      clean_bin=$clean/projects/shibafd/target/shiba/$out/shibafd
       if ! run_cases "$inc_bin" "$clean_bin" "$logs/cases"; then
         note FAIL "$name $profile" "output differs"
         cat "$logs/cases"
