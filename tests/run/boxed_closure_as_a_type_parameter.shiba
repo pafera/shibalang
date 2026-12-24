@@ -1,0 +1,89 @@
+use std::cell::Cell
+// A `Box` of a closure, or a reference to one, passed for an `F: Fn..`
+// parameter: the closure in it runs, and is dropped once.
+use std::rc::Rc
+
+fn once<F, T>(f: F) -> T where F: FnOnce() -> T {
+    f()
+}
+
+fn many<F>(f: F) -> usize where F: FnMut() -> usize {
+    let mut f = f
+    f() + f()
+}
+
+fn shared<F>(f: &F) -> usize where F: Fn() -> usize {
+    f() + f()
+}
+
+trait Go {
+    type Out
+    fn go(self) -> Self::Out
+}
+
+impl<F, T> Go for F where F: FnOnce() -> T {
+    type Out = T
+    fn go(self) -> T {
+        self()
+    }
+}
+
+struct Count(Rc<Cell<usize>>)
+
+impl Drop for Count {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() + 1)
+    }
+}
+
+fn seven() -> usize {
+    7
+}
+
+fn main() {
+    let drops = Rc::new(Cell::new(0))
+    let count = fn() { Count(drops.clone()) }
+    let s = "abc".to_string()
+    let held = count()
+    let b = Box::new(
+        move fn() -> usize {
+            let _held = &held
+            3
+        },
+    )
+    println("{} {} {}", once(&b), shared(&b), drops.get())
+    println("{} {}", once(b), drops.get())
+    let held = count()
+    let b = Box::new(
+        move fn() -> usize {
+            let _held = &held
+            4
+        },
+    )
+    println("{} {}", many(b), drops.get())
+    let held = count()
+    let b = Box::new(move fn() { held })
+    let back = once(b)
+    println("{}", drops.get())
+    drop(back)
+    println("{}", drops.get())
+    let held = count()
+    let b = Box::new(
+        Box::new(
+            move fn() -> usize {
+                let _held = held
+                5
+            },
+        ),
+    )
+    println("{} {}", once(b), drops.get())
+    let mut n = 0
+    let mut b = Box::new(
+        move fn() -> usize {
+            n += s.len()
+            n
+        },
+    )
+    println("{} {} {}", once(&mut b), (&mut b).go(), many(&mut b))
+    println("{} {}", b.go(), once(Box::new(seven)))
+}
