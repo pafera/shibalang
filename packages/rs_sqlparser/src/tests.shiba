@@ -1,0 +1,123 @@
+//! What the crate does with SQL texts of its own tests, as `sqlparser` 0.63.0
+//! in Rust did it: `fixtures/postgresql.json` holds each text, then per
+//! statement its `Display` (`S`), and what the visitors saw (`V`) or the
+//! error (`PE`).
+use std::json
+use std::ops::ControlFlow
+
+use crate::ast::{visit_expressions, visit_relations, visit_statements, Expr, SetExpr, Statement}
+use crate::dialect::{GenericDialect, PostgreSqlDialect}
+use crate::keywords::Keyword
+use crate::parser::Parser
+use crate::tokenizer::{Token, Tokenizer}
+
+/// What the program that wrote the fixture prints for `sql`.
+fn outcome(sql: &str) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new()
+    let statements = match Parser::parse_sql(&PostgreSqlDialect {}, sql) {
+        Ok(statements) => statements
+        Err(e) => {
+            lines.push(format("PE {:?}", e.to_string()))
+            return lines
+        }
+    }
+    for statement in &statements {
+        lines.push(format("S {:?}", statement.to_string()))
+        assert(statement.clone() == *statement)
+    }
+    let mut seen: Vec<String> = Vec::new()
+    let _ = visit_expressions(
+        &statements,
+        fn(e: &Expr) -> ControlFlow<()> {
+            if let Expr::Function(f) = e {
+                seen.push(format("fn {}", f.name))
+            } else {
+                seen.push("e".to_string())
+            }
+            ControlFlow::Continue(())
+        },
+    )
+    let _ = visit_relations(
+        &statements,
+        fn(r) -> ControlFlow<()> {
+            seen.push(format("rel {r}"))
+            ControlFlow::Continue(())
+        },
+    )
+    let _ = visit_statements(
+        &statements,
+        fn(s) -> ControlFlow<()> {
+            seen.push(format("st {s}"))
+            ControlFlow::Continue(())
+        },
+    )
+    lines.push(format("V {seen:?}"))
+    lines
+}
+
+#[test]
+fn does_what_the_rust_crate_does() {
+    let cases = json::parse(include_str("../fixtures/postgresql.json")).unwrap()
+    let mut count = 0
+    let mut wrong = 0
+    for case in cases.as_array().unwrap() {
+        let sql = case[0].as_str().unwrap()
+        let expected: Vec<String> = case[1].as_array().unwrap().iter().map(
+            fn(l) { l.as_str().unwrap().to_string() },
+        ).collect()
+        let found = outcome(sql)
+        if found != expected {
+            wrong += 1
+            println("{sql}\n  expected {expected:?}\n  found    {found:?}")
+        }
+        count += 1
+    }
+    assert_eq(wrong, 0)
+    assert(count > 900)
+}
+
+#[test]
+fn matches_a_tree() {
+    let sql = "SELECT count(*) FROM t; DELETE FROM u WHERE id = 1"
+    let statements = Parser::parse_sql(&PostgreSqlDialect {}, sql).unwrap()
+    assert_eq(statements.len(), 2)
+    let Statement::Query(query) = &statements[0] else {
+        panic("not a query")
+    }
+    assert(query.with.is_none() && query.locks.is_empty())
+    assert(
+        match &*query.body {
+            SetExpr::Select(_) => true
+            _ => false
+        },
+    )
+    assert(
+        match &statements[1] {
+            Statement::Delete(_) => true
+            _ => false
+        },
+    )
+}
+
+#[test]
+fn tokens_have_locations() {
+    let tokens = Tokenizer::new(
+        &PostgreSqlDialect {},
+        "SET x\n = 'a'",
+    ).tokenize_with_location().unwrap()
+    let Token::Word(word) = &tokens[0].token else {
+        panic("not a word")
+    }
+    assert(word.keyword == Keyword::SET)
+    let last = tokens.last().unwrap()
+    assert_eq(last.token.to_string(), "'a'")
+    assert_eq((last.span.start.line, last.span.start.column), (2, 4))
+}
+
+/// Deep nesting is an error, not a stack overflow.
+#[test]
+fn nesting_has_a_limit() {
+    let sql = format("SELECT {}1{}", "(".repeat(5000), ")".repeat(5000))
+    let error = Parser::parse_sql(&GenericDialect {}, &sql).unwrap_err()
+    assert_eq(error.to_string(), "sql parser error: recursion limit exceeded")
+}

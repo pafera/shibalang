@@ -1,0 +1,649 @@
+use std::fmt
+
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// contributor license agreements; see this package's NOTICE. The ASF licenses
+// this file to you under the Apache License, Version 2.0.
+// Changed: converted from Rust by `shibac import` (see README.md).
+use crate::ast::{display_comma_separated, display_separated, ConstraintCharacteristics, ConstraintReferenceMatchKind, Expr, Ident, IndexColumn, IndexOption, IndexType, KeyOrIndexDisplay, NullsDistinctOption, ObjectName, ReferentialAction}
+use crate::tokenizer::Span
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum TableConstraint {
+    Unique(UniqueConstraint)
+    PrimaryKey(PrimaryKeyConstraint)
+    ForeignKey(ForeignKeyConstraint)
+    Check(CheckConstraint)
+    Index(IndexConstraint)
+    FulltextOrSpatial(FullTextOrSpatialConstraint)
+    PrimaryKeyUsingIndex(ConstraintUsingIndex)
+    UniqueUsingIndex(ConstraintUsingIndex)
+    Exclude(ExcludeConstraint)
+}
+
+impl crate::ast::Visit for TableConstraint {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Unique(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::PrimaryKey(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::ForeignKey(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Check(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Index(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::FulltextOrSpatial(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::PrimaryKeyUsingIndex(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::UniqueUsingIndex(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Exclude(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl From<UniqueConstraint> for TableConstraint {
+    fn from(constraint: UniqueConstraint) -> Self {
+        TableConstraint::Unique(constraint)
+    }
+}
+
+impl From<PrimaryKeyConstraint> for TableConstraint {
+    fn from(constraint: PrimaryKeyConstraint) -> Self {
+        TableConstraint::PrimaryKey(constraint)
+    }
+}
+
+impl From<ForeignKeyConstraint> for TableConstraint {
+    fn from(constraint: ForeignKeyConstraint) -> Self {
+        TableConstraint::ForeignKey(constraint)
+    }
+}
+
+impl From<CheckConstraint> for TableConstraint {
+    fn from(constraint: CheckConstraint) -> Self {
+        TableConstraint::Check(constraint)
+    }
+}
+
+impl From<IndexConstraint> for TableConstraint {
+    fn from(constraint: IndexConstraint) -> Self {
+        TableConstraint::Index(constraint)
+    }
+}
+
+impl From<FullTextOrSpatialConstraint> for TableConstraint {
+    fn from(constraint: FullTextOrSpatialConstraint) -> Self {
+        TableConstraint::FulltextOrSpatial(constraint)
+    }
+}
+
+impl From<ExcludeConstraint> for TableConstraint {
+    fn from(constraint: ExcludeConstraint) -> Self {
+        TableConstraint::Exclude(constraint)
+    }
+}
+
+impl fmt::Display for TableConstraint {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            TableConstraint::Unique(constraint) => constraint.fmt(f)
+            TableConstraint::PrimaryKey(constraint) => constraint.fmt(f)
+            TableConstraint::ForeignKey(constraint) => constraint.fmt(f)
+            TableConstraint::Check(constraint) => constraint.fmt(f)
+            TableConstraint::Index(constraint) => constraint.fmt(f)
+            TableConstraint::FulltextOrSpatial(constraint) => constraint.fmt(f)
+            TableConstraint::PrimaryKeyUsingIndex(c) => c.fmt_with_keyword(f, "PRIMARY KEY")
+            TableConstraint::UniqueUsingIndex(c) => c.fmt_with_keyword(f, "UNIQUE")
+            TableConstraint::Exclude(constraint) => constraint.fmt(f)
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct CheckConstraint {
+    pub name: Option<Ident>
+    pub expr: Box<Expr>
+    pub no_inherit: bool
+    pub enforced: Option<bool>
+}
+
+impl crate::ast::Visit for CheckConstraint {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.name, visitor)?
+        crate::ast::Visit::visit(&self.expr, visitor)?
+        crate::ast::Visit::visit(&self.no_inherit, visitor)?
+        crate::ast::Visit::visit(&self.enforced, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for CheckConstraint {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        use crate::ast::ddl::display_constraint_name
+        f.write_str(&format("{}CHECK ({})", display_constraint_name(&self.name), self.expr))
+        if self.no_inherit {
+            f.write_str(" NO INHERIT")
+        }
+        if let Some(b) = self.enforced {
+            f.write_str(
+                &format(
+                    " {}",
+                    if b {
+                        "ENFORCED"
+                    } else {
+                        "NOT ENFORCED"
+                    },
+                ),
+            )
+        }
+    }
+}
+
+impl crate::ast::Spanned for CheckConstraint {
+    fn span(&self) -> Span {
+        self.expr.span().union_opt(&self.name.as_ref().map(fn(i) { i.span }))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct ForeignKeyConstraint {
+    pub name: Option<Ident>
+    pub index_name: Option<Ident>
+    pub columns: Vec<Ident>
+    pub foreign_table: ObjectName
+    pub referred_columns: Vec<Ident>
+    pub on_delete: Option<ReferentialAction>
+    pub on_update: Option<ReferentialAction>
+    pub match_kind: Option<ConstraintReferenceMatchKind>
+    pub characteristics: Option<ConstraintCharacteristics>
+}
+
+impl crate::ast::Visit for ForeignKeyConstraint {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.name, visitor)?
+        crate::ast::Visit::visit(&self.index_name, visitor)?
+        crate::ast::Visit::visit(&self.columns, visitor)?
+        crate::ast::Visit::visit(&self.foreign_table, visitor)?
+        crate::ast::Visit::visit(&self.referred_columns, visitor)?
+        crate::ast::Visit::visit(&self.on_delete, visitor)?
+        crate::ast::Visit::visit(&self.on_update, visitor)?
+        crate::ast::Visit::visit(&self.match_kind, visitor)?
+        crate::ast::Visit::visit(&self.characteristics, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for ForeignKeyConstraint {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        use crate::ast::ddl::{display_constraint_name, display_option_spaced}
+        f.write_str(
+            &format(
+                "{}FOREIGN KEY{} ({}) REFERENCES {}",
+                display_constraint_name(&self.name),
+                display_option_spaced(&self.index_name),
+                display_comma_separated(&self.columns),
+                self.foreign_table,
+            ),
+        )
+        if !self.referred_columns.is_empty() {
+            f.write_str(&format("({})", display_comma_separated(&self.referred_columns)))
+        }
+        if let Some(match_kind) = &self.match_kind {
+            f.write_str(&format(" {match_kind}"))
+        }
+        if let Some(action) = &self.on_delete {
+            f.write_str(&format(" ON DELETE {action}"))
+        }
+        if let Some(action) = &self.on_update {
+            f.write_str(&format(" ON UPDATE {action}"))
+        }
+        if let Some(characteristics) = &self.characteristics {
+            f.write_str(&format(" {characteristics}"))
+        }
+    }
+}
+
+impl crate::ast::Spanned for ForeignKeyConstraint {
+    fn span(&self) -> Span {
+        fn union_spans<I>(iter: I) -> Span where I: Iterator<Item = Span> {
+            Span::union_iter(iter)
+        }
+        union_spans(
+            self.name.iter().map(fn(i) { i.span }).chain(
+                self.index_name.iter().map(fn(i) { i.span }),
+            ).chain(self.columns.iter().map(fn(i) { i.span })).chain(
+                std::iter::once(self.foreign_table.span()),
+            ).chain(self.referred_columns.iter().map(fn(i) { i.span })).chain(
+                self.on_delete.iter().map(fn(i) { i.span() }),
+            ).chain(self.on_update.iter().map(fn(i) { i.span() })).chain(
+                self.characteristics.iter().map(fn(i) { i.span() }),
+            ),
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct FullTextOrSpatialConstraint {
+    pub fulltext: bool
+    pub index_type_display: KeyOrIndexDisplay
+    pub opt_index_name: Option<Ident>
+    pub columns: Vec<IndexColumn>
+}
+
+impl crate::ast::Visit for FullTextOrSpatialConstraint {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.fulltext, visitor)?
+        crate::ast::Visit::visit(&self.index_type_display, visitor)?
+        crate::ast::Visit::visit(&self.opt_index_name, visitor)?
+        crate::ast::Visit::visit(&self.columns, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for FullTextOrSpatialConstraint {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        if self.fulltext {
+            f.write_str("FULLTEXT")
+        } else {
+            f.write_str("SPATIAL")
+        }
+        f.write_str(&format("{:>}", self.index_type_display))
+        if let Some(name) = &self.opt_index_name {
+            f.write_str(&format(" {name}"))
+        }
+        f.write_str(&format(" ({})", display_comma_separated(&self.columns)))
+    }
+}
+
+impl crate::ast::Spanned for FullTextOrSpatialConstraint {
+    fn span(&self) -> Span {
+        fn union_spans<I>(iter: I) -> Span where I: Iterator<Item = Span> {
+            Span::union_iter(iter)
+        }
+        union_spans(
+            self.opt_index_name.iter().map(fn(i) { i.span }).chain(
+                self.columns.iter().map(fn(i) { i.span() }),
+            ),
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct IndexConstraint {
+    pub display_as_key: bool
+    pub name: Option<Ident>
+    pub index_type: Option<IndexType>
+    pub columns: Vec<IndexColumn>
+    pub index_options: Vec<IndexOption>
+}
+
+impl crate::ast::Visit for IndexConstraint {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.display_as_key, visitor)?
+        crate::ast::Visit::visit(&self.name, visitor)?
+        crate::ast::Visit::visit(&self.index_type, visitor)?
+        crate::ast::Visit::visit(&self.columns, visitor)?
+        crate::ast::Visit::visit(&self.index_options, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for IndexConstraint {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(
+            &format(
+                "{}",
+                if self.display_as_key {
+                    "KEY"
+                } else {
+                    "INDEX"
+                },
+            ),
+        )
+        if let Some(name) = &self.name {
+            f.write_str(&format(" {name}"))
+        }
+        if let Some(index_type) = &self.index_type {
+            f.write_str(&format(" USING {index_type}"))
+        }
+        f.write_str(&format(" ({})", display_comma_separated(&self.columns)))
+        if !self.index_options.is_empty() {
+            f.write_str(&format(" {}", display_comma_separated(&self.index_options)))
+        }
+    }
+}
+
+impl crate::ast::Spanned for IndexConstraint {
+    fn span(&self) -> Span {
+        fn union_spans<I>(iter: I) -> Span where I: Iterator<Item = Span> {
+            Span::union_iter(iter)
+        }
+        union_spans(
+            self.name.iter().map(fn(i) { i.span }).chain(
+                self.columns.iter().map(fn(i) { i.span() }),
+            ),
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct PrimaryKeyConstraint {
+    pub name: Option<Ident>
+    pub index_name: Option<Ident>
+    pub index_type: Option<IndexType>
+    pub columns: Vec<IndexColumn>
+    pub include: Vec<Ident>
+    pub index_options: Vec<IndexOption>
+    pub characteristics: Option<ConstraintCharacteristics>
+}
+
+impl crate::ast::Visit for PrimaryKeyConstraint {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.name, visitor)?
+        crate::ast::Visit::visit(&self.index_name, visitor)?
+        crate::ast::Visit::visit(&self.index_type, visitor)?
+        crate::ast::Visit::visit(&self.columns, visitor)?
+        crate::ast::Visit::visit(&self.include, visitor)?
+        crate::ast::Visit::visit(&self.index_options, visitor)?
+        crate::ast::Visit::visit(&self.characteristics, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for PrimaryKeyConstraint {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        use crate::ast::ddl::{display_constraint_name, display_option, display_option_spaced}
+        f.write_str(
+            &format(
+                "{}PRIMARY KEY{}{} ({})",
+                display_constraint_name(&self.name),
+                display_option_spaced(&self.index_name),
+                display_option(" USING ", "", &self.index_type),
+                display_comma_separated(&self.columns),
+            ),
+        )
+        if !self.include.is_empty() {
+            f.write_str(&format(" INCLUDE ({})", display_comma_separated(&self.include)))
+        }
+        if !self.index_options.is_empty() {
+            f.write_str(&format(" {}", display_separated(&self.index_options, " ")))
+        }
+        f.write_str(&format("{}", display_option_spaced(&self.characteristics)))
+    }
+}
+
+impl crate::ast::Spanned for PrimaryKeyConstraint {
+    fn span(&self) -> Span {
+        fn union_spans<I>(iter: I) -> Span where I: Iterator<Item = Span> {
+            Span::union_iter(iter)
+        }
+        union_spans(
+            self.name.iter().map(fn(i) { i.span }).chain(
+                self.index_name.iter().map(fn(i) { i.span }),
+            ).chain(self.columns.iter().map(fn(i) { i.span() })).chain(
+                self.include.iter().map(fn(i) { i.span }),
+            ).chain(self.characteristics.iter().map(fn(i) { i.span() })),
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct UniqueConstraint {
+    pub name: Option<Ident>
+    pub index_name: Option<Ident>
+    pub index_type_display: KeyOrIndexDisplay
+    pub index_type: Option<IndexType>
+    pub columns: Vec<IndexColumn>
+    pub include: Vec<Ident>
+    pub index_options: Vec<IndexOption>
+    pub characteristics: Option<ConstraintCharacteristics>
+    pub nulls_distinct: NullsDistinctOption
+}
+
+impl crate::ast::Visit for UniqueConstraint {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.name, visitor)?
+        crate::ast::Visit::visit(&self.index_name, visitor)?
+        crate::ast::Visit::visit(&self.index_type_display, visitor)?
+        crate::ast::Visit::visit(&self.index_type, visitor)?
+        crate::ast::Visit::visit(&self.columns, visitor)?
+        crate::ast::Visit::visit(&self.include, visitor)?
+        crate::ast::Visit::visit(&self.index_options, visitor)?
+        crate::ast::Visit::visit(&self.characteristics, visitor)?
+        crate::ast::Visit::visit(&self.nulls_distinct, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for UniqueConstraint {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        use crate::ast::ddl::{display_constraint_name, display_option, display_option_spaced}
+        f.write_str(
+            &format(
+                "{}UNIQUE{}{:>}{}{} ({})",
+                display_constraint_name(&self.name),
+                self.nulls_distinct,
+                self.index_type_display,
+                display_option_spaced(&self.index_name),
+                display_option(" USING ", "", &self.index_type),
+                display_comma_separated(&self.columns),
+            ),
+        )
+        if !self.include.is_empty() {
+            f.write_str(&format(" INCLUDE ({})", display_comma_separated(&self.include)))
+        }
+        if !self.index_options.is_empty() {
+            f.write_str(&format(" {}", display_separated(&self.index_options, " ")))
+        }
+        f.write_str(&format("{}", display_option_spaced(&self.characteristics)))
+    }
+}
+
+impl crate::ast::Spanned for UniqueConstraint {
+    fn span(&self) -> Span {
+        fn union_spans<I>(iter: I) -> Span where I: Iterator<Item = Span> {
+            Span::union_iter(iter)
+        }
+        union_spans(
+            self.name.iter().map(fn(i) { i.span }).chain(
+                self.index_name.iter().map(fn(i) { i.span }),
+            ).chain(self.columns.iter().map(fn(i) { i.span() })).chain(
+                self.include.iter().map(fn(i) { i.span }),
+            ).chain(self.characteristics.iter().map(fn(i) { i.span() })),
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct ConstraintUsingIndex {
+    pub name: Option<Ident>
+    pub index_name: Ident
+    pub characteristics: Option<ConstraintCharacteristics>
+}
+
+impl crate::ast::Visit for ConstraintUsingIndex {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.name, visitor)?
+        crate::ast::Visit::visit(&self.index_name, visitor)?
+        crate::ast::Visit::visit(&self.characteristics, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl ConstraintUsingIndex {
+    pub fn fmt_with_keyword(&self, f: &mut fmt::Formatter, keyword: &str) {
+        use crate::ast::ddl::{display_constraint_name, display_option_spaced}
+        f.write_str(
+            &format(
+                "{}{keyword} USING INDEX {}",
+                display_constraint_name(&self.name),
+                self.index_name,
+            ),
+        )
+        f.write_str(&format("{}", display_option_spaced(&self.characteristics)))
+    }
+}
+
+impl crate::ast::Spanned for ConstraintUsingIndex {
+    fn span(&self) -> Span {
+        let start = self.name.as_ref().map(fn(i) { i.span }).unwrap_or(self.index_name.span)
+        let end = self.characteristics.as_ref().map(fn(c) { c.span() }).unwrap_or(
+            self.index_name.span,
+        )
+        start.union(&end)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum ExcludeConstraintOperator {
+    Token(String)
+    PGOperator(Vec<String>)
+}
+
+impl crate::ast::Visit for ExcludeConstraintOperator {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Token(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::PGOperator(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for ExcludeConstraintOperator {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            ExcludeConstraintOperator::Token(token) => f.write_str(token)
+            ExcludeConstraintOperator::PGOperator(parts) => {
+                f.write_str(&format("OPERATOR({})", display_separated(parts, ".")))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct ExcludeConstraintElement {
+    pub column: IndexColumn
+    pub operator: ExcludeConstraintOperator
+}
+
+impl crate::ast::Visit for ExcludeConstraintElement {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.column, visitor)?
+        crate::ast::Visit::visit(&self.operator, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for ExcludeConstraintElement {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("{} WITH {}", self.column, self.operator))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct ExcludeConstraint {
+    pub name: Option<Ident>
+    pub index_method: Option<Ident>
+    pub elements: Vec<ExcludeConstraintElement>
+    pub include: Vec<Ident>
+    pub where_clause: Option<Box<Expr>>
+    pub characteristics: Option<ConstraintCharacteristics>
+}
+
+impl crate::ast::Visit for ExcludeConstraint {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.name, visitor)?
+        crate::ast::Visit::visit(&self.index_method, visitor)?
+        crate::ast::Visit::visit(&self.elements, visitor)?
+        crate::ast::Visit::visit(&self.include, visitor)?
+        crate::ast::Visit::visit(&self.where_clause, visitor)?
+        crate::ast::Visit::visit(&self.characteristics, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for ExcludeConstraint {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        use crate::ast::ddl::display_constraint_name
+        f.write_str(&format("{}EXCLUDE", display_constraint_name(&self.name)))
+        if let Some(method) = &self.index_method {
+            f.write_str(&format(" USING {method}"))
+        }
+        f.write_str(&format(" ({})", display_comma_separated(&self.elements)))
+        if !self.include.is_empty() {
+            f.write_str(&format(" INCLUDE ({})", display_comma_separated(&self.include)))
+        }
+        if let Some(predicate) = &self.where_clause {
+            f.write_str(&format(" WHERE ({predicate})"))
+        }
+        if let Some(characteristics) = &self.characteristics {
+            f.write_str(&format(" {characteristics}"))
+        }
+    }
+}
+
+impl crate::ast::Spanned for ExcludeConstraint {
+    fn span(&self) -> Span {
+        Span::union_iter(
+            self.name.iter().map(fn(i) { i.span }).chain(
+                self.index_method.iter().map(fn(i) { i.span }),
+            ).chain(self.elements.iter().map(fn(e) { e.span() })).chain(
+                self.include.iter().map(fn(i) { i.span }),
+            ).chain(self.where_clause.iter().map(fn(e) { e.span() })).chain(
+                self.characteristics.iter().map(fn(c) { c.span() }),
+            ),
+        )
+    }
+}

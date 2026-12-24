@@ -1,0 +1,224 @@
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// contributor license agreements; see this package's NOTICE. The ASF licenses
+// this file to you under the Apache License, Version 2.0.
+// Changed: converted from Rust by `shibac import` (see README.md).
+use super::*
+
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum TriggerObject {
+    Row
+    Statement
+}
+
+impl crate::ast::Visit for TriggerObject {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Row => {}
+            Self::Statement => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for TriggerObject {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            TriggerObject::Row => f.write_str("ROW")
+            TriggerObject::Statement => f.write_str("STATEMENT")
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum TriggerReferencingType {
+    OldTable
+    NewTable
+}
+
+impl crate::ast::Visit for TriggerReferencingType {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::OldTable => {}
+            Self::NewTable => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for TriggerReferencingType {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            TriggerReferencingType::OldTable => f.write_str("OLD TABLE")
+            TriggerReferencingType::NewTable => f.write_str("NEW TABLE")
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct TriggerReferencing {
+    pub refer_type: TriggerReferencingType
+    pub is_as: bool
+    pub transition_relation_name: ObjectName
+}
+
+impl crate::ast::Visit for TriggerReferencing {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.refer_type, visitor)?
+        crate::ast::Visit::visit(&self.is_as, visitor)?
+        crate::ast::Visit::visit(&self.transition_relation_name, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for TriggerReferencing {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(
+            &format(
+                "{0}{1} {2}",
+                self.refer_type,
+                if self.is_as {
+                    " AS"
+                } else {
+                    ""
+                },
+                self.transition_relation_name,
+            ),
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum TriggerEvent {
+    Insert
+    Update(Vec<Ident>)
+    Delete
+    Truncate
+}
+
+impl crate::ast::Visit for TriggerEvent {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Insert => {}
+            Self::Update(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Delete => {}
+            Self::Truncate => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for TriggerEvent {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            TriggerEvent::Insert => f.write_str("INSERT")
+            TriggerEvent::Update(columns) => {
+                f.write_str("UPDATE")
+                if !columns.is_empty() {
+                    f.write_str(" OF")
+                    f.write_str(&format(" {}", display_comma_separated(columns)))
+                }
+            }
+            TriggerEvent::Delete => f.write_str("DELETE")
+            TriggerEvent::Truncate => f.write_str("TRUNCATE")
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum TriggerPeriod {
+    For
+    After
+    Before
+    InsteadOf
+}
+
+impl crate::ast::Visit for TriggerPeriod {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::For => {}
+            Self::After => {}
+            Self::Before => {}
+            Self::InsteadOf => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for TriggerPeriod {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            TriggerPeriod::For => f.write_str("FOR")
+            TriggerPeriod::After => f.write_str("AFTER")
+            TriggerPeriod::Before => f.write_str("BEFORE")
+            TriggerPeriod::InsteadOf => f.write_str("INSTEAD OF")
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum TriggerExecBodyType {
+    Function
+    Procedure
+}
+
+impl crate::ast::Visit for TriggerExecBodyType {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Function => {}
+            Self::Procedure => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for TriggerExecBodyType {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            TriggerExecBodyType::Function => f.write_str("FUNCTION")
+            TriggerExecBodyType::Procedure => f.write_str("PROCEDURE")
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct TriggerExecBody {
+    pub exec_type: TriggerExecBodyType
+    pub func_desc: FunctionDesc
+}
+
+impl crate::ast::Visit for TriggerExecBody {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.exec_type, visitor)?
+        crate::ast::Visit::visit(&self.func_desc, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for TriggerExecBody {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("{0} {1}", self.exec_type, self.func_desc))
+    }
+}

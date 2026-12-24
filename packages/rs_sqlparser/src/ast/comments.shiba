@@ -1,0 +1,121 @@
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// contributor license agreements; see this package's NOTICE. The ASF licenses
+// this file to you under the Apache License, Version 2.0.
+// Changed: converted from Rust by `shibac import` (see README.md).
+use std::ops::{Bound, Deref, RangeBounds}
+use std::slice
+
+use crate::tokenizer::{Location, Span}
+
+#[derive(Default, Debug, Clone)]
+pub struct Comments(Vec<CommentWithSpan>)
+
+impl Comments {
+    pub fn offer(&mut self, comment: CommentWithSpan) {
+        if self.0.last().map(fn(last) { last.span < comment.span }).unwrap_or(true) {
+            self.0.push(comment)
+        }
+    }
+    pub fn find<R>(&self, range: R) -> Iter<'_> where R: RangeBounds<Location> {
+        let (start, end) = (
+            self.start_index(range.start_bound()),
+            self.end_index(range.end_bound()),
+        )
+        {
+            #[cfg(debug_assertions)]
+            assert((0..=self.0.len()).contains(&start))
+        }
+        {
+            #[cfg(debug_assertions)]
+            assert((0..=self.0.len()).contains(&end))
+        }
+        Iter(
+            if start <= end {
+                self.0[start..end].iter()
+            } else {
+                self.0[0..0].iter()
+            },
+        )
+    }
+    fn start_index(&self, location: Bound<&Location>) -> usize {
+        match location {
+            Bound::Included(location) => {
+                match self.0.binary_search_by(fn(c) { c.span.start.cmp(location) }) {
+                    Ok(i) => i
+                    Err(i) => i
+                }
+            }
+            Bound::Excluded(location) => {
+                match self.0.binary_search_by(fn(c) { c.span.start.cmp(location) }) {
+                    Ok(i) => i + 1
+                    Err(i) => i
+                }
+            }
+            Bound::Unbounded => 0
+        }
+    }
+    fn end_index(&self, location: Bound<&Location>) -> usize {
+        match location {
+            Bound::Included(location) => {
+                match self.0.binary_search_by(fn(c) { c.span.start.cmp(location) }) {
+                    Ok(i) => i + 1
+                    Err(i) => i
+                }
+            }
+            Bound::Excluded(location) => {
+                match self.0.binary_search_by(fn(c) { c.span.start.cmp(location) }) {
+                    Ok(i) => i
+                    Err(i) => i
+                }
+            }
+            Bound::Unbounded => self.0.len()
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CommentWithSpan {
+    pub comment: Comment
+    pub span: Span
+}
+
+impl Deref for CommentWithSpan {
+    type Target = Comment
+    fn deref(&self) -> &Self::Target {
+        &self.comment
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Comment {
+    SingleLine {
+        content: String
+        prefix: String
+    }
+    MultiLine(String)
+}
+
+impl Comment {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Comment::SingleLine { content, prefix: _ } => content.as_str()
+            Comment::MultiLine(content) => content.as_str()
+        }
+    }
+}
+
+impl Deref for Comment {
+    type Target = str
+    fn deref(&self) -> &Self::Target {
+        self.as_str()
+    }
+}
+
+pub struct Iter<'a>(slice::Iter<'a, CommentWithSpan>)
+
+impl<'a> Iterator for Iter<'a> {
+    type Item = &'a CommentWithSpan
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next()
+    }
+}

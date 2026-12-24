@@ -1,0 +1,639 @@
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// contributor license agreements; see this package's NOTICE. The ASF licenses
+// this file to you under the Apache License, Version 2.0.
+// Changed: converted from Rust by `shibac import` (see README.md).
+use std::fmt
+
+use crate::ast::{display_separated, CascadeOption, CurrentGrantsKind, GrantObjects, Grantee, ObjectName, Privileges}
+use crate::tokenizer::Span
+use super::{display_comma_separated, Expr, Ident, Password, Spanned}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum RoleOption {
+    BypassRLS(bool)
+    ConnectionLimit(Expr)
+    CreateDB(bool)
+    CreateRole(bool)
+    Inherit(bool)
+    Login(bool)
+    Password(Password)
+    Replication(bool)
+    SuperUser(bool)
+    ValidUntil(Expr)
+}
+
+impl crate::ast::Visit for RoleOption {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::BypassRLS(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::ConnectionLimit(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::CreateDB(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::CreateRole(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Inherit(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Login(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Password(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Replication(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::SuperUser(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::ValidUntil(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for RoleOption {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            RoleOption::BypassRLS(value) => {
+                f.write_str(
+                    &format(
+                        "{}",
+                        if *value {
+                            "BYPASSRLS"
+                        } else {
+                            "NOBYPASSRLS"
+                        },
+                    ),
+                )
+            }
+            RoleOption::ConnectionLimit(expr) => {
+                f.write_str(&format("CONNECTION LIMIT {expr}"))
+            }
+            RoleOption::CreateDB(value) => {
+                f.write_str(
+                    &format(
+                        "{}",
+                        if *value {
+                            "CREATEDB"
+                        } else {
+                            "NOCREATEDB"
+                        },
+                    ),
+                )
+            }
+            RoleOption::CreateRole(value) => {
+                f.write_str(
+                    &format(
+                        "{}",
+                        if *value {
+                            "CREATEROLE"
+                        } else {
+                            "NOCREATEROLE"
+                        },
+                    ),
+                )
+            }
+            RoleOption::Inherit(value) => {
+                f.write_str(
+                    &format(
+                        "{}",
+                        if *value {
+                            "INHERIT"
+                        } else {
+                            "NOINHERIT"
+                        },
+                    ),
+                )
+            }
+            RoleOption::Login(value) => {
+                f.write_str(
+                    &format(
+                        "{}",
+                        if *value {
+                            "LOGIN"
+                        } else {
+                            "NOLOGIN"
+                        },
+                    ),
+                )
+            }
+            RoleOption::Password(password) => match password {
+                Password::Password(expr) => f.write_str(&format("PASSWORD {expr}"))
+                Password::NullPassword => f.write_str("PASSWORD NULL")
+            }
+            RoleOption::Replication(value) => {
+                f.write_str(
+                    &format(
+                        "{}",
+                        if *value {
+                            "REPLICATION"
+                        } else {
+                            "NOREPLICATION"
+                        },
+                    ),
+                )
+            }
+            RoleOption::SuperUser(value) => {
+                f.write_str(
+                    &format(
+                        "{}",
+                        if *value {
+                            "SUPERUSER"
+                        } else {
+                            "NOSUPERUSER"
+                        },
+                    ),
+                )
+            }
+            RoleOption::ValidUntil(expr) => {
+                f.write_str(&format("VALID UNTIL {expr}"))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum SetConfigValue {
+    Default
+    FromCurrent
+    Value(Expr)
+}
+
+impl crate::ast::Visit for SetConfigValue {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Default => {}
+            Self::FromCurrent => {}
+            Self::Value(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum ResetConfig {
+    ALL
+    ConfigName(ObjectName)
+}
+
+impl crate::ast::Visit for ResetConfig {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::ALL => {}
+            Self::ConfigName(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum AlterRoleOperation {
+    RenameRole { role_name: Ident }
+    AddMember { member_name: Ident }
+    DropMember { member_name: Ident }
+    WithOptions { options: Vec<RoleOption> }
+    Set {
+        config_name: ObjectName
+        config_value: SetConfigValue
+        in_database: Option<ObjectName>
+    }
+    Reset {
+        config_name: ResetConfig
+        in_database: Option<ObjectName>
+    }
+}
+
+impl crate::ast::Visit for AlterRoleOperation {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::RenameRole { role_name } => {
+                crate::ast::Visit::visit(role_name, visitor)?
+            }
+            Self::AddMember { member_name } => {
+                crate::ast::Visit::visit(member_name, visitor)?
+            }
+            Self::DropMember { member_name } => {
+                crate::ast::Visit::visit(member_name, visitor)?
+            }
+            Self::WithOptions { options } => {
+                crate::ast::Visit::visit(options, visitor)?
+            }
+            Self::Set { config_name, config_value, in_database } => {
+                crate::ast::Visit::visit(config_name, visitor)?
+                crate::ast::Visit::visit(config_value, visitor)?
+                crate::ast::Visit::visit(in_database, visitor)?
+            }
+            Self::Reset { config_name, in_database } => {
+                crate::ast::Visit::visit(config_name, visitor)?
+                crate::ast::Visit::visit(in_database, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for AlterRoleOperation {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            AlterRoleOperation::RenameRole { role_name } => {
+                f.write_str(&format("RENAME TO {role_name}"))
+            }
+            AlterRoleOperation::AddMember { member_name } => {
+                f.write_str(&format("ADD MEMBER {member_name}"))
+            }
+            AlterRoleOperation::DropMember { member_name } => {
+                f.write_str(&format("DROP MEMBER {member_name}"))
+            }
+            AlterRoleOperation::WithOptions { options } => {
+                f.write_str(&format("WITH {}", display_separated(options, " ")))
+            }
+            AlterRoleOperation::Set { config_name, config_value, in_database } => {
+                if let Some(database_name) = in_database {
+                    f.write_str(&format("IN DATABASE {database_name} "))
+                }
+                match config_value {
+                    SetConfigValue::Default => f.write_str(&format("SET {config_name} TO DEFAULT"))
+                    SetConfigValue::FromCurrent => f.write_str(
+                        &format("SET {config_name} FROM CURRENT"),
+                    )
+                    SetConfigValue::Value(expr) => f.write_str(
+                        &format("SET {config_name} TO {expr}"),
+                    )
+                }
+            }
+            AlterRoleOperation::Reset { config_name, in_database } => {
+                if let Some(database_name) = in_database {
+                    f.write_str(&format("IN DATABASE {database_name} "))
+                }
+                match config_name {
+                    ResetConfig::ALL => f.write_str("RESET ALL")
+                    ResetConfig::ConfigName(name) => f.write_str(&format("RESET {name}"))
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum Use {
+    Catalog(ObjectName)
+    Schema(ObjectName)
+    Database(ObjectName)
+    Warehouse(ObjectName)
+    Role(ObjectName)
+    SecondaryRoles(SecondaryRoles)
+    Object(ObjectName)
+    Default
+}
+
+impl crate::ast::Visit for Use {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Catalog(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Schema(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Database(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Warehouse(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Role(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::SecondaryRoles(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Object(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Default => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for Use {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("USE ")
+        match self {
+            Use::Catalog(name) => f.write_str(&format("CATALOG {name}"))
+            Use::Schema(name) => f.write_str(&format("SCHEMA {name}"))
+            Use::Database(name) => f.write_str(&format("DATABASE {name}"))
+            Use::Warehouse(name) => f.write_str(&format("WAREHOUSE {name}"))
+            Use::Role(name) => f.write_str(&format("ROLE {name}"))
+            Use::SecondaryRoles(secondary_roles) => {
+                f.write_str(&format("SECONDARY ROLES {secondary_roles}"))
+            }
+            Use::Object(name) => f.write_str(&format("{name}"))
+            Use::Default => f.write_str("DEFAULT")
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum SecondaryRoles {
+    All
+    None
+    List(Vec<Ident>)
+}
+
+impl crate::ast::Visit for SecondaryRoles {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::All => {}
+            Self::None => {}
+            Self::List(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for SecondaryRoles {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            SecondaryRoles::All => f.write_str("ALL")
+            SecondaryRoles::None => f.write_str("NONE")
+            SecondaryRoles::List(roles) => f.write_str(
+                &format("{}", display_comma_separated(roles)),
+            )
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct CreateRole {
+    pub names: Vec<ObjectName>
+    pub if_not_exists: bool
+    pub login: Option<bool>
+    pub inherit: Option<bool>
+    pub bypassrls: Option<bool>
+    pub password: Option<Password>
+    pub superuser: Option<bool>
+    pub create_db: Option<bool>
+    pub create_role: Option<bool>
+    pub replication: Option<bool>
+    pub connection_limit: Option<Expr>
+    pub valid_until: Option<Expr>
+    pub in_role: Vec<Ident>
+    pub in_group: Vec<Ident>
+    pub role: Vec<Ident>
+    pub user: Vec<Ident>
+    pub admin: Vec<Ident>
+    pub authorization_owner: Option<ObjectName>
+}
+
+impl crate::ast::Visit for CreateRole {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.names, visitor)?
+        crate::ast::Visit::visit(&self.if_not_exists, visitor)?
+        crate::ast::Visit::visit(&self.login, visitor)?
+        crate::ast::Visit::visit(&self.inherit, visitor)?
+        crate::ast::Visit::visit(&self.bypassrls, visitor)?
+        crate::ast::Visit::visit(&self.password, visitor)?
+        crate::ast::Visit::visit(&self.superuser, visitor)?
+        crate::ast::Visit::visit(&self.create_db, visitor)?
+        crate::ast::Visit::visit(&self.create_role, visitor)?
+        crate::ast::Visit::visit(&self.replication, visitor)?
+        crate::ast::Visit::visit(&self.connection_limit, visitor)?
+        crate::ast::Visit::visit(&self.valid_until, visitor)?
+        crate::ast::Visit::visit(&self.in_role, visitor)?
+        crate::ast::Visit::visit(&self.in_group, visitor)?
+        crate::ast::Visit::visit(&self.role, visitor)?
+        crate::ast::Visit::visit(&self.user, visitor)?
+        crate::ast::Visit::visit(&self.admin, visitor)?
+        crate::ast::Visit::visit(&self.authorization_owner, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for CreateRole {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(
+            &format(
+                "CREATE ROLE {0}{1}{2}{3}{4}{5}{6}{7}{8}",
+                if self.if_not_exists {
+                    "IF NOT EXISTS "
+                } else {
+                    ""
+                },
+                display_separated(&self.names, ", "),
+                match self.superuser {
+                    Some(true) => " SUPERUSER"
+                    Some(false) => " NOSUPERUSER"
+                    None => ""
+                },
+                match self.create_db {
+                    Some(true) => " CREATEDB"
+                    Some(false) => " NOCREATEDB"
+                    None => ""
+                },
+                match self.create_role {
+                    Some(true) => " CREATEROLE"
+                    Some(false) => " NOCREATEROLE"
+                    None => ""
+                },
+                match self.inherit {
+                    Some(true) => " INHERIT"
+                    Some(false) => " NOINHERIT"
+                    None => ""
+                },
+                match self.login {
+                    Some(true) => " LOGIN"
+                    Some(false) => " NOLOGIN"
+                    None => ""
+                },
+                match self.replication {
+                    Some(true) => " REPLICATION"
+                    Some(false) => " NOREPLICATION"
+                    None => ""
+                },
+                match self.bypassrls {
+                    Some(true) => " BYPASSRLS"
+                    Some(false) => " NOBYPASSRLS"
+                    None => ""
+                },
+            ),
+        )
+        if let Some(limit) = &self.connection_limit {
+            f.write_str(&format(" CONNECTION LIMIT {limit}"))
+        }
+        match &self.password {
+            Some(Password::Password(pass)) => f.write_str(&format(" PASSWORD {pass}"))
+            Some(Password::NullPassword) => f.write_str(" PASSWORD NULL")
+            None => {}
+        }
+        if let Some(until) = &self.valid_until {
+            f.write_str(&format(" VALID UNTIL {until}"))
+        }
+        if !self.in_role.is_empty() {
+            f.write_str(&format(" IN ROLE {}", display_comma_separated(&self.in_role)))
+        }
+        if !self.in_group.is_empty() {
+            f.write_str(&format(" IN GROUP {}", display_comma_separated(&self.in_group)))
+        }
+        if !self.role.is_empty() {
+            f.write_str(&format(" ROLE {}", display_comma_separated(&self.role)))
+        }
+        if !self.user.is_empty() {
+            f.write_str(&format(" USER {}", display_comma_separated(&self.user)))
+        }
+        if !self.admin.is_empty() {
+            f.write_str(&format(" ADMIN {}", display_comma_separated(&self.admin)))
+        }
+        if let Some(owner) = &self.authorization_owner {
+            f.write_str(&format(" AUTHORIZATION {owner}"))
+        }
+    }
+}
+
+impl Spanned for CreateRole {
+    fn span(&self) -> Span {
+        Span::empty()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct Grant {
+    pub privileges: Privileges
+    pub objects: Option<GrantObjects>
+    pub grantees: Vec<Grantee>
+    pub with_grant_option: bool
+    pub as_grantor: Option<Ident>
+    pub granted_by: Option<Ident>
+    pub current_grants: Option<CurrentGrantsKind>
+}
+
+impl crate::ast::Visit for Grant {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.privileges, visitor)?
+        crate::ast::Visit::visit(&self.objects, visitor)?
+        crate::ast::Visit::visit(&self.grantees, visitor)?
+        crate::ast::Visit::visit(&self.with_grant_option, visitor)?
+        crate::ast::Visit::visit(&self.as_grantor, visitor)?
+        crate::ast::Visit::visit(&self.granted_by, visitor)?
+        crate::ast::Visit::visit(&self.current_grants, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for Grant {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("GRANT {0}", self.privileges))
+        if let Some(ref objects) = self.objects {
+            f.write_str(&format(" ON {objects}"))
+        }
+        f.write_str(&format(" TO {}", display_comma_separated(&self.grantees)))
+        if self.with_grant_option {
+            f.write_str(" WITH GRANT OPTION")
+        }
+        if let Some(ref current_grants) = self.current_grants {
+            f.write_str(&format(" {current_grants}"))
+        }
+        if let Some(ref as_grantor) = self.as_grantor {
+            f.write_str(&format(" AS {as_grantor}"))
+        }
+        if let Some(ref granted_by) = self.granted_by {
+            f.write_str(&format(" GRANTED BY {granted_by}"))
+        }
+    }
+}
+
+impl From<Grant> for crate::ast::Statement {
+    fn from(v: Grant) -> Self {
+        crate::ast::Statement::Grant(v)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct Revoke {
+    pub grant_option_for: bool
+    pub privileges: Privileges
+    pub objects: Option<GrantObjects>
+    pub grantees: Vec<Grantee>
+    pub granted_by: Option<Ident>
+    pub cascade: Option<CascadeOption>
+}
+
+impl crate::ast::Visit for Revoke {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.grant_option_for, visitor)?
+        crate::ast::Visit::visit(&self.privileges, visitor)?
+        crate::ast::Visit::visit(&self.objects, visitor)?
+        crate::ast::Visit::visit(&self.grantees, visitor)?
+        crate::ast::Visit::visit(&self.granted_by, visitor)?
+        crate::ast::Visit::visit(&self.cascade, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for Revoke {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("REVOKE ")
+        if self.grant_option_for {
+            f.write_str("GRANT OPTION FOR ")
+        }
+        f.write_str(&format("{}", self.privileges))
+        if let Some(ref objects) = self.objects {
+            f.write_str(&format(" ON {objects}"))
+        }
+        f.write_str(&format(" FROM {}", display_comma_separated(&self.grantees)))
+        if let Some(ref granted_by) = self.granted_by {
+            f.write_str(&format(" GRANTED BY {granted_by}"))
+        }
+        if let Some(ref cascade) = self.cascade {
+            f.write_str(&format(" {cascade}"))
+        }
+    }
+}
+
+impl From<Revoke> for crate::ast::Statement {
+    fn from(v: Revoke) -> Self {
+        crate::ast::Statement::Revoke(v)
+    }
+}

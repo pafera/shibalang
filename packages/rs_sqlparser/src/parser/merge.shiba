@@ -1,0 +1,252 @@
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// contributor license agreements; see this package's NOTICE. The ASF licenses
+// this file to you under the Apache License, Version 2.0.
+// Changed: converted from Rust by `shibac import` (see README.md).
+use crate::ast::{Merge, MergeAction, MergeClause, MergeClauseKind, MergeInsertExpr, MergeInsertKind, MergeUpdateExpr, MergeUpdateKind, ObjectName, OutputClause, SetExpr}
+use crate::dialect::{GenericDialect}
+use crate::keywords::Keyword
+use crate::parser::IsOptional
+use crate::tokenizer::Token
+use crate::tokenizer::TokenWithSpan
+use super::{Parser, ParserError}
+
+impl Parser<'_> {
+    pub(package) fn parse_merge_setexpr_boxed(&mut self, merge_token: TokenWithSpan) -> Result<
+        Box<SetExpr>,
+        ParserError,
+    > {
+        Ok(Box::new(SetExpr::Merge(self.parse_merge(merge_token)?.into())))
+    }
+    pub fn parse_merge(&mut self, merge_token: TokenWithSpan) -> Result<Merge, ParserError> {
+        let optimizer_hints = self.maybe_parse_optimizer_hints()?
+        let into = self.parse_keyword(Keyword::INTO)
+        let table = self.parse_table_factor()?
+        self.expect_keyword_is(Keyword::USING)?
+        let source = self.parse_table_factor()?
+        self.expect_keyword_is(Keyword::ON)?
+        let on = self.parse_expr()?
+        let clauses = self.parse_merge_clauses()?
+        let output = match self.parse_one_of_keywords(&[Keyword::OUTPUT, Keyword::RETURNING]) {
+            Some(keyword) => Some(self.parse_output(keyword, self.get_current_token().clone())?)
+            None => None
+        }
+        Ok(
+            Merge {
+                merge_token: merge_token.into(),
+                optimizer_hints,
+                into,
+                table,
+                source,
+                on: Box::new(on),
+                clauses,
+                output,
+            },
+        )
+    }
+    fn parse_merge_clauses(&mut self) -> Result<Vec<MergeClause>, ParserError> {
+        let mut clauses = Vec::new()
+        loop {
+            if !self.parse_keyword(Keyword::WHEN) {
+                break
+            }
+            let when_token = self.get_current_token().clone()
+            let mut clause_kind = MergeClauseKind::Matched
+            if self.parse_keyword(Keyword::NOT) {
+                clause_kind = MergeClauseKind::NotMatched
+            }
+            self.expect_keyword_is(Keyword::MATCHED)?
+            if match clause_kind {
+                MergeClauseKind::NotMatched => true
+                _ => false
+            } &&
+                self.parse_keywords(&[Keyword::BY, Keyword::SOURCE]) {
+                clause_kind = MergeClauseKind::NotMatchedBySource
+            } else if match clause_kind {
+                MergeClauseKind::NotMatched => true
+                _ => false
+            } &&
+                self.parse_keywords(&[Keyword::BY, Keyword::TARGET]) {
+                clause_kind = MergeClauseKind::NotMatchedByTarget
+            }
+            let predicate = if self.parse_keyword(Keyword::AND) {
+                Some(self.parse_expr()?)
+            } else {
+                None
+            }
+            self.expect_keyword_is(Keyword::THEN)?
+            let merge_clause = match self.parse_one_of_keywords(
+                &[Keyword::UPDATE, Keyword::INSERT, Keyword::DELETE, Keyword::DO],
+            ) {
+                Some(Keyword::DO) => {
+                    let do_token = self.get_current_token().clone()
+                    let nothing_token = self.expect_keyword(Keyword::NOTHING)?
+                    MergeAction::DoNothing {
+                        do_token: do_token.into(),
+                        nothing_token: nothing_token.into(),
+                    }
+                }
+                Some(Keyword::UPDATE) => {
+                    if match clause_kind {
+                        MergeClauseKind::NotMatched | MergeClauseKind::NotMatchedByTarget => true
+                        _ => false
+                    } {
+                        return crate::parser::parser_error(
+                            format("UPDATE is not allowed in a {clause_kind} merge clause"),
+                            self.get_current_token().span.start,
+                        )
+                    }
+                    let update_token = self.get_current_token().clone()
+                    self.expect_keyword_is(Keyword::SET)?
+                    let kind = if self.consume_token(&Token::Mul) {
+                        MergeUpdateKind::Wildcard
+                    } else {
+                        MergeUpdateKind::Set(self.parse_comma_separated(Parser::parse_assignment)?)
+                    }
+                    let update_predicate = if self.parse_keyword(Keyword::WHERE) {
+                        Some(self.parse_expr()?)
+                    } else {
+                        None
+                    }
+                    let delete_predicate = if self.parse_keyword(Keyword::DELETE) {
+                        let _ = self.expect_keyword(Keyword::WHERE)?
+                        Some(self.parse_expr()?)
+                    } else {
+                        None
+                    }
+                    MergeAction::Update(
+                        MergeUpdateExpr {
+                            update_token: update_token.into(),
+                            kind,
+                            update_predicate,
+                            delete_predicate,
+                        },
+                    )
+                }
+                Some(Keyword::DELETE) => {
+                    if match clause_kind {
+                        MergeClauseKind::NotMatched | MergeClauseKind::NotMatchedByTarget => true
+                        _ => false
+                    } {
+                        return crate::parser::parser_error(
+                            format("DELETE is not allowed in a {clause_kind} merge clause"),
+                            self.get_current_token().span.start,
+                        )
+                    }
+                    let delete_token = self.get_current_token().clone()
+                    MergeAction::Delete { delete_token: delete_token.into() }
+                }
+                Some(Keyword::INSERT) => {
+                    if !match clause_kind {
+                        MergeClauseKind::NotMatched | MergeClauseKind::NotMatchedByTarget => true
+                        _ => false
+                    } {
+                        return crate::parser::parser_error(
+                            format("INSERT is not allowed in a {clause_kind} merge clause"),
+                            self.get_current_token().span.start,
+                        )
+                    }
+                    let insert_token = self.get_current_token().clone()
+                    if self.consume_token(&Token::Mul) {
+                        let star_token = self.get_current_token().clone()
+                        MergeAction::Insert(
+                            MergeInsertExpr {
+                                insert_token: insert_token.into(),
+                                columns: Vec::new(),
+                                kind_token: star_token.into(),
+                                kind: MergeInsertKind::Wildcard,
+                                insert_predicate: None,
+                            },
+                        )
+                    } else {
+                        let is_mysql = false
+                        let columns = self.parse_merge_clause_insert_columns(is_mysql)?
+                        let (
+                            kind,
+                            kind_token,
+                        ) = if self.dialect.kind() == crate::dialect::DialectKind::Generic &&
+                            self.parse_keyword(Keyword::ROW) {
+                            (MergeInsertKind::Row, self.get_current_token().clone())
+                        } else {
+                            self.expect_keyword_is(Keyword::VALUES)?
+                            let values_token = self.get_current_token().clone()
+                            let values = self.parse_values(is_mysql, false)?
+                            (MergeInsertKind::Values(values), values_token)
+                        }
+                        let insert_predicate = if self.parse_keyword(Keyword::WHERE) {
+                            Some(self.parse_expr()?)
+                        } else {
+                            None
+                        }
+                        MergeAction::Insert(
+                            MergeInsertExpr {
+                                insert_token: insert_token.into(),
+                                columns,
+                                kind_token: kind_token.into(),
+                                kind,
+                                insert_predicate,
+                            },
+                        )
+                    }
+                }
+                _ => {
+                    return crate::parser::parser_error(
+                        "expected UPDATE, DELETE, INSERT or DO NOTHING in merge clause",
+                        self.peek_token_ref().span.start,
+                    )
+                }
+            }
+            clauses.push(
+                MergeClause {
+                    when_token: when_token.into(),
+                    clause_kind,
+                    predicate,
+                    action: merge_clause,
+                },
+            )
+        }
+        Ok(clauses)
+    }
+    fn parse_merge_clause_insert_columns(&mut self, allow_empty: bool) -> Result<
+        Vec<ObjectName>,
+        ParserError,
+    > {
+        self.parse_parenthesized_qualified_column_list(IsOptional::Optional, allow_empty)
+    }
+    pub(package) fn maybe_parse_output_clause(&mut self) -> Result<
+        Option<OutputClause>,
+        ParserError,
+    > {
+        if self.parse_keyword(Keyword::OUTPUT) {
+            Ok(Some(self.parse_output(Keyword::OUTPUT, self.get_current_token().clone())?))
+        } else {
+            Ok(None)
+        }
+    }
+    pub(package) fn parse_output(
+        &mut self,
+        start_keyword: Keyword,
+        start_token: TokenWithSpan,
+    ) -> Result<OutputClause, ParserError> {
+        let select_items = self.parse_projection()?
+        let into_table = if start_keyword == Keyword::OUTPUT && self.peek_keyword(Keyword::INTO) {
+            self.expect_keyword_is(Keyword::INTO)?
+            Some(self.parse_select_into()?)
+        } else {
+            None
+        }
+        Ok(
+            if start_keyword == Keyword::OUTPUT {
+                OutputClause::Output {
+                    output_token: start_token.into(),
+                    select_items,
+                    into_table,
+                }
+            } else {
+                OutputClause::Returning {
+                    returning_token: start_token.into(),
+                    select_items,
+                }
+            },
+        )
+    }
+}

@@ -1,0 +1,114 @@
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// contributor license agreements; see this package's NOTICE. The ASF licenses
+// this file to you under the Apache License, Version 2.0.
+// Changed: converted from Rust by `shibac import` (see README.md).
+use std::fmt
+use std::fmt::Formatter
+
+use crate::ast::{display_comma_separated, display_separated, ValueWithSpan}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct KeyValueOptions {
+    pub options: Vec<KeyValueOption>
+    pub delimiter: KeyValueOptionsDelimiter
+}
+
+impl crate::ast::Visit for KeyValueOptions {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.options, visitor)?
+        crate::ast::Visit::visit(&self.delimiter, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum KeyValueOptionsDelimiter {
+    Space
+    Comma
+}
+
+impl crate::ast::Visit for KeyValueOptionsDelimiter {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Space => {}
+            Self::Comma => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct KeyValueOption {
+    pub option_name: String
+    pub option_value: KeyValueOptionKind
+}
+
+impl crate::ast::Visit for KeyValueOption {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.option_name, visitor)?
+        crate::ast::Visit::visit(&self.option_value, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum KeyValueOptionKind {
+    Single(ValueWithSpan)
+    Multi(Vec<ValueWithSpan>)
+    KeyValueOptions(Box<KeyValueOptions>)
+}
+
+impl crate::ast::Visit for KeyValueOptionKind {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Single(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Multi(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::KeyValueOptions(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for KeyValueOptions {
+    fn fmt(&self, f: &mut Formatter<'_>) {
+        let sep = match self.delimiter {
+            KeyValueOptionsDelimiter::Space => " "
+            KeyValueOptionsDelimiter::Comma => ", "
+        }
+        f.write_str(&format("{}", display_separated(&self.options, sep)))
+    }
+}
+
+impl fmt::Display for KeyValueOption {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match &self.option_value {
+            KeyValueOptionKind::Single(value) => {
+                f.write_str(&format("{}={value}", self.option_name))
+            }
+            KeyValueOptionKind::Multi(values) => {
+                f.write_str(&format("{}=({})", self.option_name, display_comma_separated(values)))
+            }
+            KeyValueOptionKind::KeyValueOptions(options) => {
+                f.write_str(&format("{}=({options})", self.option_name))
+            }
+        }
+    }
+}

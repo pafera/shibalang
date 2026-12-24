@@ -1,0 +1,871 @@
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// contributor license agreements; see this package's NOTICE. The ASF licenses
+// this file to you under the Apache License, Version 2.0.
+// Changed: converted from Rust by `shibac import` (see README.md).
+use std::fmt
+use std::fmt::Display
+
+use crate::ast::display_separated
+use crate::display_utils::{indented_list, Indent, SpaceOrNewline}
+use super::helpers::attached_token::AttachedToken
+use super::query::InputFormatClause
+use super::{display_comma_separated, Assignment, Expr, FromTable, Ident, InsertAliases, MysqlInsertPriority, ObjectName, OnInsert, OptimizerHint, OrderByExpr, Query, SelectInto, SelectItem, Setting, SqliteOnConflict, TableAliasWithoutColumns, TableFactor, TableObject, TableWithJoins, UpdateTableFromKind, Values}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct Insert {
+    pub insert_token: AttachedToken
+    pub optimizer_hints: Vec<OptimizerHint>
+    pub or: Option<SqliteOnConflict>
+    pub ignore: bool
+    pub into: bool
+    pub table: TableObject
+    pub table_alias: Option<TableAliasWithoutColumns>
+    pub columns: Vec<ObjectName>
+    pub overwrite: bool
+    pub source: Option<Box<Query>>
+    pub assignments: Vec<Assignment>
+    pub partitioned: Option<Vec<Expr>>
+    pub after_columns: Vec<Ident>
+    pub has_table_keyword: bool
+    pub on: Option<OnInsert>
+    pub returning: Option<Vec<SelectItem>>
+    pub output: Option<OutputClause>
+    pub replace_into: bool
+    pub priority: Option<MysqlInsertPriority>
+    pub insert_alias: Option<InsertAliases>
+    pub settings: Option<Vec<Setting>>
+    pub format_clause: Option<InputFormatClause>
+    pub multi_table_insert_type: Option<MultiTableInsertType>
+    pub multi_table_into_clauses: Vec<MultiTableInsertIntoClause>
+    pub multi_table_when_clauses: Vec<MultiTableInsertWhenClause>
+    pub multi_table_else_clause: Option<Vec<MultiTableInsertIntoClause>>
+}
+
+impl crate::ast::Visit for Insert {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.insert_token, visitor)?
+        crate::ast::Visit::visit(&self.optimizer_hints, visitor)?
+        crate::ast::Visit::visit(&self.or, visitor)?
+        crate::ast::Visit::visit(&self.ignore, visitor)?
+        crate::ast::Visit::visit(&self.into, visitor)?
+        crate::ast::Visit::visit(&self.table, visitor)?
+        crate::ast::Visit::visit(&self.table_alias, visitor)?
+        crate::ast::Visit::visit(&self.columns, visitor)?
+        crate::ast::Visit::visit(&self.overwrite, visitor)?
+        crate::ast::Visit::visit(&self.source, visitor)?
+        crate::ast::Visit::visit(&self.assignments, visitor)?
+        crate::ast::Visit::visit(&self.partitioned, visitor)?
+        crate::ast::Visit::visit(&self.after_columns, visitor)?
+        crate::ast::Visit::visit(&self.has_table_keyword, visitor)?
+        crate::ast::Visit::visit(&self.on, visitor)?
+        crate::ast::Visit::visit(&self.returning, visitor)?
+        crate::ast::Visit::visit(&self.output, visitor)?
+        crate::ast::Visit::visit(&self.replace_into, visitor)?
+        crate::ast::Visit::visit(&self.priority, visitor)?
+        crate::ast::Visit::visit(&self.insert_alias, visitor)?
+        crate::ast::Visit::visit(&self.settings, visitor)?
+        crate::ast::Visit::visit(&self.format_clause, visitor)?
+        crate::ast::Visit::visit(&self.multi_table_insert_type, visitor)?
+        crate::ast::Visit::visit(&self.multi_table_into_clauses, visitor)?
+        crate::ast::Visit::visit(&self.multi_table_when_clauses, visitor)?
+        crate::ast::Visit::visit(&self.multi_table_else_clause, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl Display for Insert {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        let table_name = if let Some(table_alias) = &self.table_alias {
+            format(
+                "{0} {1}{2}",
+                self.table,
+                if table_alias.explicit {
+                    "AS "
+                } else {
+                    ""
+                },
+                table_alias.alias,
+            )
+        } else {
+            self.table.to_string()
+        }
+        if let Some(on_conflict) = self.or {
+            f.write_str("INSERT")
+            for hint in &self.optimizer_hints {
+                f.write_str(&format(" {hint}"))
+            }
+            f.write_str(&format(" {on_conflict} INTO {table_name} "))
+        } else {
+            f.write_str(
+                &format(
+                    "{0}",
+                    if self.replace_into {
+                        "REPLACE"
+                    } else {
+                        "INSERT"
+                    },
+                ),
+            )
+            for hint in &self.optimizer_hints {
+                f.write_str(&format(" {hint}"))
+            }
+            if let Some(priority) = self.priority {
+                f.write_str(&format(" {priority}"))
+            }
+            if self.ignore {
+                f.write_str(" IGNORE")
+            }
+            if self.overwrite {
+                f.write_str(" OVERWRITE")
+            }
+            if let Some(insert_type) = &self.multi_table_insert_type {
+                f.write_str(&format(" {insert_type}"))
+            }
+            if self.into {
+                f.write_str(" INTO")
+            }
+            if self.has_table_keyword {
+                f.write_str(" TABLE")
+            }
+            if !table_name.is_empty() {
+                f.write_str(&format(" {table_name} "))
+            }
+        }
+        if !self.columns.is_empty() {
+            f.write_str(&format("({})", display_comma_separated(&self.columns)))
+            SpaceOrNewline.fmt(f)
+        }
+        if let Some(ref parts) = self.partitioned {
+            if !parts.is_empty() {
+                f.write_str(&format("PARTITION ({})", display_comma_separated(parts)))
+                SpaceOrNewline.fmt(f)
+            }
+        }
+        if !self.after_columns.is_empty() {
+            f.write_str(&format("({})", display_comma_separated(&self.after_columns)))
+            SpaceOrNewline.fmt(f)
+        }
+        if let Some(output) = &self.output {
+            f.write_str(&format("{output}"))
+            SpaceOrNewline.fmt(f)
+        }
+        if let Some(settings) = &self.settings {
+            f.write_str(&format("SETTINGS {}", display_comma_separated(settings)))
+            SpaceOrNewline.fmt(f)
+        }
+        for into_clause in &self.multi_table_into_clauses {
+            SpaceOrNewline.fmt(f)
+            f.write_str(&format("{into_clause}"))
+        }
+        for when_clause in &self.multi_table_when_clauses {
+            SpaceOrNewline.fmt(f)
+            f.write_str(&format("{when_clause}"))
+        }
+        if let Some(else_clauses) = &self.multi_table_else_clause {
+            SpaceOrNewline.fmt(f)
+            f.write_str("ELSE")
+            for into_clause in else_clauses {
+                SpaceOrNewline.fmt(f)
+                f.write_str(&format("{into_clause}"))
+            }
+        }
+        if let Some(source) = &self.source {
+            if !self.multi_table_into_clauses.is_empty() ||
+                !self.multi_table_when_clauses.is_empty() {
+                SpaceOrNewline.fmt(f)
+            }
+            source.fmt(f)
+        } else if !self.assignments.is_empty() {
+            f.write_str("SET")
+            indented_list(f, &self.assignments)
+        } else if let Some(format_clause) = &self.format_clause {
+            format_clause.fmt(f)
+        } else if self.columns.is_empty() {
+            f.write_str("DEFAULT VALUES")
+        }
+        if let Some(insert_alias) = &self.insert_alias {
+            f.write_str(&format(" AS {0}", insert_alias.row_alias))
+            if let Some(col_aliases) = &insert_alias.col_aliases {
+                if !col_aliases.is_empty() {
+                    f.write_str(&format(" ({})", display_comma_separated(col_aliases)))
+                }
+            }
+        }
+        if let Some(on) = &self.on {
+            f.write_str(&format("{on}"))
+        }
+        if let Some(returning) = &self.returning {
+            SpaceOrNewline.fmt(f)
+            f.write_str("RETURNING")
+            indented_list(f, returning)
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct Delete {
+    pub delete_token: AttachedToken
+    pub optimizer_hints: Vec<OptimizerHint>
+    pub tables: Vec<ObjectName>
+    pub from: FromTable
+    pub using: Option<Vec<TableWithJoins>>
+    pub selection: Option<Expr>
+    pub returning: Option<Vec<SelectItem>>
+    pub output: Option<OutputClause>
+    pub order_by: Vec<OrderByExpr>
+    pub limit: Option<Expr>
+}
+
+impl crate::ast::Visit for Delete {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.delete_token, visitor)?
+        crate::ast::Visit::visit(&self.optimizer_hints, visitor)?
+        crate::ast::Visit::visit(&self.tables, visitor)?
+        crate::ast::Visit::visit(&self.from, visitor)?
+        crate::ast::Visit::visit(&self.using, visitor)?
+        crate::ast::Visit::visit(&self.selection, visitor)?
+        crate::ast::Visit::visit(&self.returning, visitor)?
+        crate::ast::Visit::visit(&self.output, visitor)?
+        crate::ast::Visit::visit(&self.order_by, visitor)?
+        crate::ast::Visit::visit(&self.limit, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl Display for Delete {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.write_str("DELETE")
+        for hint in &self.optimizer_hints {
+            f.write_str(" ")
+            hint.fmt(f)
+        }
+        if !self.tables.is_empty() {
+            indented_list(f, &self.tables)
+        }
+        match &self.from {
+            FromTable::WithFromKeyword(from) => {
+                f.write_str(" FROM")
+                indented_list(f, from)
+            }
+            FromTable::WithoutKeyword(from) => {
+                indented_list(f, from)
+            }
+        }
+        if let Some(output) = &self.output {
+            SpaceOrNewline.fmt(f)
+            f.write_str(&format("{output}"))
+        }
+        if let Some(using) = &self.using {
+            SpaceOrNewline.fmt(f)
+            f.write_str("USING")
+            indented_list(f, using)
+        }
+        if let Some(selection) = &self.selection {
+            SpaceOrNewline.fmt(f)
+            f.write_str("WHERE")
+            SpaceOrNewline.fmt(f)
+            Indent(selection).fmt(f)
+        }
+        if let Some(returning) = &self.returning {
+            SpaceOrNewline.fmt(f)
+            f.write_str("RETURNING")
+            indented_list(f, returning)
+        }
+        if !self.order_by.is_empty() {
+            SpaceOrNewline.fmt(f)
+            f.write_str("ORDER BY")
+            indented_list(f, &self.order_by)
+        }
+        if let Some(limit) = &self.limit {
+            SpaceOrNewline.fmt(f)
+            f.write_str("LIMIT")
+            SpaceOrNewline.fmt(f)
+            Indent(limit).fmt(f)
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct Update {
+    pub update_token: AttachedToken
+    pub optimizer_hints: Vec<OptimizerHint>
+    pub table: TableWithJoins
+    pub assignments: Vec<Assignment>
+    pub from: Option<UpdateTableFromKind>
+    pub selection: Option<Expr>
+    pub returning: Option<Vec<SelectItem>>
+    pub output: Option<OutputClause>
+    pub or: Option<SqliteOnConflict>
+    pub order_by: Vec<OrderByExpr>
+    pub limit: Option<Expr>
+}
+
+impl crate::ast::Visit for Update {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.update_token, visitor)?
+        crate::ast::Visit::visit(&self.optimizer_hints, visitor)?
+        crate::ast::Visit::visit(&self.table, visitor)?
+        crate::ast::Visit::visit(&self.assignments, visitor)?
+        crate::ast::Visit::visit(&self.from, visitor)?
+        crate::ast::Visit::visit(&self.selection, visitor)?
+        crate::ast::Visit::visit(&self.returning, visitor)?
+        crate::ast::Visit::visit(&self.output, visitor)?
+        crate::ast::Visit::visit(&self.or, visitor)?
+        crate::ast::Visit::visit(&self.order_by, visitor)?
+        crate::ast::Visit::visit(&self.limit, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl Display for Update {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("UPDATE")
+        for hint in &self.optimizer_hints {
+            f.write_str(" ")
+            hint.fmt(f)
+        }
+        f.write_str(" ")
+        if let Some(or) = &self.or {
+            or.fmt(f)
+            f.write_str(" ")
+        }
+        self.table.fmt(f)
+        if let Some(UpdateTableFromKind::BeforeSet(from)) = &self.from {
+            SpaceOrNewline.fmt(f)
+            f.write_str("FROM")
+            indented_list(f, from)
+        }
+        if !self.assignments.is_empty() {
+            SpaceOrNewline.fmt(f)
+            f.write_str("SET")
+            indented_list(f, &self.assignments)
+        }
+        if let Some(output) = &self.output {
+            SpaceOrNewline.fmt(f)
+            f.write_str(&format("{output}"))
+        }
+        if let Some(UpdateTableFromKind::AfterSet(from)) = &self.from {
+            SpaceOrNewline.fmt(f)
+            f.write_str("FROM")
+            indented_list(f, from)
+        }
+        if let Some(selection) = &self.selection {
+            SpaceOrNewline.fmt(f)
+            f.write_str("WHERE")
+            SpaceOrNewline.fmt(f)
+            Indent(selection).fmt(f)
+        }
+        if let Some(returning) = &self.returning {
+            SpaceOrNewline.fmt(f)
+            f.write_str("RETURNING")
+            indented_list(f, returning)
+        }
+        if !self.order_by.is_empty() {
+            SpaceOrNewline.fmt(f)
+            f.write_str("ORDER BY")
+            indented_list(f, &self.order_by)
+        }
+        if let Some(limit) = &self.limit {
+            SpaceOrNewline.fmt(f)
+            f.write_str(&format("LIMIT {limit}"))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct Merge {
+    pub merge_token: AttachedToken
+    pub optimizer_hints: Vec<OptimizerHint>
+    pub into: bool
+    pub table: TableFactor
+    pub source: TableFactor
+    pub on: Box<Expr>
+    pub clauses: Vec<MergeClause>
+    pub output: Option<OutputClause>
+}
+
+impl crate::ast::Visit for Merge {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.merge_token, visitor)?
+        crate::ast::Visit::visit(&self.optimizer_hints, visitor)?
+        crate::ast::Visit::visit(&self.into, visitor)?
+        crate::ast::Visit::visit(&self.table, visitor)?
+        crate::ast::Visit::visit(&self.source, visitor)?
+        crate::ast::Visit::visit(&self.on, visitor)?
+        crate::ast::Visit::visit(&self.clauses, visitor)?
+        crate::ast::Visit::visit(&self.output, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl Display for Merge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.write_str("MERGE")
+        for hint in &self.optimizer_hints {
+            f.write_str(&format(" {hint}"))
+        }
+        if self.into {
+            f.write_str(" INTO")
+        }
+        f.write_str(&format(" {0} USING {1} ", self.table, self.source))
+        f.write_str(&format("ON {0} ", self.on))
+        f.write_str(&format("{}", display_separated(&self.clauses, " ")))
+        if let Some(ref output) = self.output {
+            f.write_str(&format(" {output}"))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct MergeClause {
+    pub when_token: AttachedToken
+    pub clause_kind: MergeClauseKind
+    pub predicate: Option<Expr>
+    pub action: MergeAction
+}
+
+impl crate::ast::Visit for MergeClause {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.when_token, visitor)?
+        crate::ast::Visit::visit(&self.clause_kind, visitor)?
+        crate::ast::Visit::visit(&self.predicate, visitor)?
+        crate::ast::Visit::visit(&self.action, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl Display for MergeClause {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        let MergeClause { when_token: _, clause_kind, predicate, action } = self
+        f.write_str(&format("WHEN {clause_kind}"))
+        if let Some(pred) = predicate {
+            f.write_str(&format(" AND {pred}"))
+        }
+        f.write_str(&format(" THEN {action}"))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum MergeClauseKind {
+    Matched
+    NotMatched
+    NotMatchedByTarget
+    NotMatchedBySource
+}
+
+impl crate::ast::Visit for MergeClauseKind {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Matched => {}
+            Self::NotMatched => {}
+            Self::NotMatchedByTarget => {}
+            Self::NotMatchedBySource => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl Display for MergeClauseKind {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            MergeClauseKind::Matched => f.write_str("MATCHED")
+            MergeClauseKind::NotMatched => f.write_str("NOT MATCHED")
+            MergeClauseKind::NotMatchedByTarget => f.write_str("NOT MATCHED BY TARGET")
+            MergeClauseKind::NotMatchedBySource => f.write_str("NOT MATCHED BY SOURCE")
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum MergeAction {
+    Insert(MergeInsertExpr)
+    Update(MergeUpdateExpr)
+    Delete { delete_token: AttachedToken }
+    DoNothing {
+        do_token: AttachedToken
+        nothing_token: AttachedToken
+    }
+}
+
+impl crate::ast::Visit for MergeAction {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Insert(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Update(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Delete { delete_token } => {
+                crate::ast::Visit::visit(delete_token, visitor)?
+            }
+            Self::DoNothing { do_token, nothing_token } => {
+                crate::ast::Visit::visit(do_token, visitor)?
+                crate::ast::Visit::visit(nothing_token, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl Display for MergeAction {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            MergeAction::Insert(insert) => {
+                f.write_str(&format("INSERT {insert}"))
+            }
+            MergeAction::Update(update) => {
+                f.write_str(&format("UPDATE {update}"))
+            }
+            MergeAction::Delete { .. } => {
+                f.write_str("DELETE")
+            }
+            MergeAction::DoNothing { .. } => {
+                f.write_str("DO NOTHING")
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum MergeInsertKind {
+    Values(Values)
+    Row
+    Wildcard
+}
+
+impl crate::ast::Visit for MergeInsertKind {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Values(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Row => {}
+            Self::Wildcard => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl Display for MergeInsertKind {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            MergeInsertKind::Values(values) => {
+                f.write_str(&format("{values}"))
+            }
+            MergeInsertKind::Row => {
+                f.write_str("ROW")
+            }
+            MergeInsertKind::Wildcard => {
+                f.write_str("*")
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct MergeInsertExpr {
+    pub insert_token: AttachedToken
+    pub columns: Vec<ObjectName>
+    pub kind_token: AttachedToken
+    pub kind: MergeInsertKind
+    pub insert_predicate: Option<Expr>
+}
+
+impl crate::ast::Visit for MergeInsertExpr {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.insert_token, visitor)?
+        crate::ast::Visit::visit(&self.columns, visitor)?
+        crate::ast::Visit::visit(&self.kind_token, visitor)?
+        crate::ast::Visit::visit(&self.kind, visitor)?
+        crate::ast::Visit::visit(&self.insert_predicate, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl Display for MergeInsertExpr {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        if !self.columns.is_empty() {
+            f.write_str(&format("({}) ", display_comma_separated(self.columns.as_slice())))
+        }
+        f.write_str(&format("{}", self.kind))
+        if let Some(predicate) = self.insert_predicate.as_ref() {
+            f.write_str(&format(" WHERE {predicate}"))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum MergeUpdateKind {
+    Set(Vec<Assignment>)
+    Wildcard
+}
+
+impl crate::ast::Visit for MergeUpdateKind {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Set(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Wildcard => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl Display for MergeUpdateKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        match self {
+            MergeUpdateKind::Set(assignments) => {
+                f.write_str(&format("SET {}", display_comma_separated(assignments)))
+            }
+            MergeUpdateKind::Wildcard => {
+                f.write_str("SET *")
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct MergeUpdateExpr {
+    pub update_token: AttachedToken
+    pub kind: MergeUpdateKind
+    pub update_predicate: Option<Expr>
+    pub delete_predicate: Option<Expr>
+}
+
+impl crate::ast::Visit for MergeUpdateExpr {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.update_token, visitor)?
+        crate::ast::Visit::visit(&self.kind, visitor)?
+        crate::ast::Visit::visit(&self.update_predicate, visitor)?
+        crate::ast::Visit::visit(&self.delete_predicate, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl Display for MergeUpdateExpr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.write_str(&format("{}", self.kind))
+        if let Some(predicate) = self.update_predicate.as_ref() {
+            f.write_str(&format(" WHERE {predicate}"))
+        }
+        if let Some(predicate) = self.delete_predicate.as_ref() {
+            f.write_str(&format(" DELETE WHERE {predicate}"))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum OutputClause {
+    Output {
+        output_token: AttachedToken
+        select_items: Vec<SelectItem>
+        into_table: Option<SelectInto>
+    }
+    Returning {
+        returning_token: AttachedToken
+        select_items: Vec<SelectItem>
+    }
+}
+
+impl crate::ast::Visit for OutputClause {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Output { output_token, select_items, into_table } => {
+                crate::ast::Visit::visit(output_token, visitor)?
+                crate::ast::Visit::visit(select_items, visitor)?
+                crate::ast::Visit::visit(into_table, visitor)?
+            }
+            Self::Returning { returning_token, select_items } => {
+                crate::ast::Visit::visit(returning_token, visitor)?
+                crate::ast::Visit::visit(select_items, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for OutputClause {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            OutputClause::Output { output_token: _, select_items, into_table } => {
+                f.write_str("OUTPUT ")
+                display_comma_separated(select_items).fmt(f)
+                if let Some(into_table) = into_table {
+                    f.write_str(" ")
+                    into_table.fmt(f)
+                }
+            }
+            OutputClause::Returning { returning_token: _, select_items } => {
+                f.write_str("RETURNING ")
+                display_comma_separated(select_items).fmt(f)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct MultiTableInsertWhenClause {
+    pub condition: Expr
+    pub into_clauses: Vec<MultiTableInsertIntoClause>
+}
+
+impl crate::ast::Visit for MultiTableInsertWhenClause {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.condition, visitor)?
+        crate::ast::Visit::visit(&self.into_clauses, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl Display for MultiTableInsertWhenClause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.write_str(&format("WHEN {} THEN", self.condition))
+        for into_clause in &self.into_clauses {
+            SpaceOrNewline.fmt(f)
+            f.write_str(&format("{into_clause}"))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct MultiTableInsertIntoClause {
+    pub table_name: ObjectName
+    pub columns: Vec<Ident>
+    pub values: Option<MultiTableInsertValues>
+}
+
+impl crate::ast::Visit for MultiTableInsertIntoClause {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.table_name, visitor)?
+        crate::ast::Visit::visit(&self.columns, visitor)?
+        crate::ast::Visit::visit(&self.values, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl Display for MultiTableInsertIntoClause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.write_str(&format("INTO {}", self.table_name))
+        if !self.columns.is_empty() {
+            f.write_str(&format(" ({})", display_comma_separated(&self.columns)))
+        }
+        if let Some(values) = &self.values {
+            f.write_str(&format(" VALUES ({})", display_comma_separated(&values.values)))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct MultiTableInsertValues { pub values: Vec<MultiTableInsertValue> }
+
+impl crate::ast::Visit for MultiTableInsertValues {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.values, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum MultiTableInsertValue {
+    Expr(Expr)
+    Default
+}
+
+impl crate::ast::Visit for MultiTableInsertValue {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Expr(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Default => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl Display for MultiTableInsertValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        match self {
+            MultiTableInsertValue::Expr(expr) => f.write_str(&format("{expr}"))
+            MultiTableInsertValue::Default => f.write_str("DEFAULT")
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum MultiTableInsertType {
+    All
+    First
+}
+
+impl crate::ast::Visit for MultiTableInsertType {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::All => {}
+            Self::First => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl Display for MultiTableInsertType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        match self {
+            MultiTableInsertType::All => f.write_str("ALL")
+            MultiTableInsertType::First => f.write_str("FIRST")
+        }
+    }
+}

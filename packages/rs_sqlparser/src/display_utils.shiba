@@ -1,0 +1,74 @@
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// contributor license agreements; see this package's NOTICE. The ASF licenses
+// this file to you under the Apache License, Version 2.0.
+// Changed: converted from Rust by `shibac import` (see README.md).
+use std::fmt
+use std::fmt::{Display, Write}
+
+pub(package) struct Indent<T>(pub T)
+
+const INDENT: &str = "  "
+
+impl<T> Display for Indent<T> where T: Display {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        if f.alternate() {
+            f.write_str(INDENT)
+            let _ = Indent(f).write_fmt(&format("{:#}", self.0))
+        } else {
+            self.0.fmt(f)
+        }
+    }
+}
+
+impl<T> Write for Indent<T> where T: Write {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.0.write_str(s)?
+        if s == "\n" {
+            self.0.write_str(INDENT)?
+        }
+        Ok(())
+    }
+}
+
+pub(package) struct NewLine
+
+impl Display for NewLine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        if f.alternate() {
+            let _ = f.write_char('\n')
+        } else {}
+    }
+}
+
+pub(package) struct SpaceOrNewline
+
+impl Display for SpaceOrNewline {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        if f.alternate() {
+            let _ = f.write_char('\n')
+        } else {
+            let _ = f.write_char(' ')
+        }
+    }
+}
+
+pub(package) struct DisplayCommaSeparated<'a, T>(pub(package) &'a [T]) where T: fmt::Display
+
+impl<T> fmt::Display for DisplayCommaSeparated<'_, T> where T: fmt::Display {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        let mut first = true
+        for t in self.0 {
+            if !first {
+                f.write_char(',')
+                SpaceOrNewline.fmt(f)
+            }
+            first = false
+            t.fmt(f)
+        }
+    }
+}
+
+pub(package) fn indented_list<T>(f: &mut fmt::Formatter, items: &[T]) where T: fmt::Display {
+    SpaceOrNewline.fmt(f)
+    Indent(DisplayCommaSeparated(items)).fmt(f)
+}

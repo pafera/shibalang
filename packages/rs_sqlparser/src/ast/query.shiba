@@ -1,0 +1,4544 @@
+use crate::ast::*
+use crate::display_utils::{indented_list, SpaceOrNewline}
+use crate::tokenizer::{Token, TokenWithSpan}
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// contributor license agreements; see this package's NOTICE. The ASF licenses
+// this file to you under the Apache License, Version 2.0.
+// Changed: converted from Rust by `shibac import` (see README.md).
+use helpers::attached_token::AttachedToken
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct Query {
+    pub with: Option<With>
+    pub body: Box<SetExpr>
+    pub order_by: Option<OrderBy>
+    pub limit_clause: Option<LimitClause>
+    pub fetch: Option<Fetch>
+    pub locks: Vec<LockClause>
+    pub for_clause: Option<ForClause>
+    pub settings: Option<Vec<Setting>>
+    pub format_clause: Option<FormatClause>
+    pub pipe_operators: Vec<PipeOperator>
+}
+
+impl crate::ast::Visit for Query {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        visitor.pre_visit_query(self)?
+        crate::ast::Visit::visit(&self.with, visitor)?
+        crate::ast::Visit::visit(&self.body, visitor)?
+        crate::ast::Visit::visit(&self.order_by, visitor)?
+        crate::ast::Visit::visit(&self.limit_clause, visitor)?
+        crate::ast::Visit::visit(&self.fetch, visitor)?
+        crate::ast::Visit::visit(&self.locks, visitor)?
+        crate::ast::Visit::visit(&self.for_clause, visitor)?
+        crate::ast::Visit::visit(&self.settings, visitor)?
+        crate::ast::Visit::visit(&self.format_clause, visitor)?
+        crate::ast::Visit::visit(&self.pipe_operators, visitor)?
+        visitor.post_visit_query(self)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for Query {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        if let Some(ref with) = self.with {
+            with.fmt(f)
+            SpaceOrNewline.fmt(f)
+        }
+        self.body.fmt(f)
+        if let Some(ref order_by) = self.order_by {
+            f.write_str(" ")
+            order_by.fmt(f)
+        }
+        if let Some(ref limit_clause) = self.limit_clause {
+            limit_clause.fmt(f)
+        }
+        if let Some(ref settings) = self.settings {
+            f.write_str(" SETTINGS ")
+            display_comma_separated(settings).fmt(f)
+        }
+        if let Some(ref fetch) = self.fetch {
+            f.write_str(" ")
+            fetch.fmt(f)
+        }
+        if !self.locks.is_empty() {
+            f.write_str(" ")
+            display_separated(&self.locks, " ").fmt(f)
+        }
+        if let Some(ref for_clause) = self.for_clause {
+            f.write_str(" ")
+            for_clause.fmt(f)
+        }
+        if let Some(ref format) = self.format_clause {
+            f.write_str(" ")
+            format.fmt(f)
+        }
+        for pipe_operator in &self.pipe_operators {
+            f.write_str(" |> ")
+            pipe_operator.fmt(f)
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct ProjectionSelect {
+    pub projection: Vec<SelectItem>
+    pub order_by: Option<OrderBy>
+    pub group_by: Option<GroupByExpr>
+}
+
+impl crate::ast::Visit for ProjectionSelect {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.projection, visitor)?
+        crate::ast::Visit::visit(&self.order_by, visitor)?
+        crate::ast::Visit::visit(&self.group_by, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for ProjectionSelect {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("SELECT {}", display_comma_separated(&self.projection)))
+        if let Some(ref group_by) = self.group_by {
+            f.write_str(&format(" {group_by}"))
+        }
+        if let Some(ref order_by) = self.order_by {
+            f.write_str(&format(" {order_by}"))
+        }
+    }
+}
+
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum SetExpr {
+    Select(Box<Select>)
+    Query(Box<Query>)
+    SetOperation {
+        left: Box<SetExpr>
+        op: SetOperator
+        set_quantifier: SetQuantifier
+        right: Box<SetExpr>
+    }
+    Values(Values)
+    Insert(Statement)
+    Update(Statement)
+    Delete(Statement)
+    Merge(Statement)
+    Table(Box<Table>)
+}
+
+impl crate::ast::Visit for SetExpr {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Select(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Query(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::SetOperation { left, op, set_quantifier, right } => {
+                crate::ast::Visit::visit(left, visitor)?
+                crate::ast::Visit::visit(op, visitor)?
+                crate::ast::Visit::visit(set_quantifier, visitor)?
+                crate::ast::Visit::visit(right, visitor)?
+            }
+            Self::Values(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Insert(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Update(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Delete(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Merge(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Table(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl SetExpr {
+    pub fn as_select(&self) -> Option<&Select> {
+        if let Self::Select(select) = self {
+            Some(&**select)
+        } else {
+            None
+        }
+    }
+}
+
+impl fmt::Display for SetExpr {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            SetExpr::Select(s) => s.fmt(f)
+            SetExpr::Query(q) => {
+                f.write_str("(")
+                q.fmt(f)
+                f.write_str(")")
+            }
+            SetExpr::Values(v) => v.fmt(f)
+            SetExpr::Insert(v) => v.fmt(f)
+            SetExpr::Update(v) => v.fmt(f)
+            SetExpr::Delete(v) => v.fmt(f)
+            SetExpr::Merge(v) => v.fmt(f)
+            SetExpr::Table(t) => t.fmt(f)
+            SetExpr::SetOperation { left, right, op, set_quantifier } => {
+                left.fmt(f)
+                SpaceOrNewline.fmt(f)
+                op.fmt(f)
+                match set_quantifier {
+                    SetQuantifier::All | SetQuantifier::Distinct | SetQuantifier::ByName | SetQuantifier::AllByName | SetQuantifier::DistinctByName => {
+                        f.write_str(" ")
+                        set_quantifier.fmt(f)
+                    }
+                    SetQuantifier::None => {}
+                }
+                SpaceOrNewline.fmt(f)
+                right.fmt(f)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum SetOperator {
+    Union
+    Except
+    Intersect
+    Minus
+}
+
+impl crate::ast::Visit for SetOperator {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Union => {}
+            Self::Except => {}
+            Self::Intersect => {}
+            Self::Minus => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for SetOperator {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(
+            match self {
+                SetOperator::Union => "UNION"
+                SetOperator::Except => "EXCEPT"
+                SetOperator::Intersect => "INTERSECT"
+                SetOperator::Minus => "MINUS"
+            },
+        )
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum SetQuantifier {
+    All
+    Distinct
+    ByName
+    AllByName
+    DistinctByName
+    None
+}
+
+impl crate::ast::Visit for SetQuantifier {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::All => {}
+            Self::Distinct => {}
+            Self::ByName => {}
+            Self::AllByName => {}
+            Self::DistinctByName => {}
+            Self::None => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for SetQuantifier {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            SetQuantifier::All => f.write_str("ALL")
+            SetQuantifier::Distinct => f.write_str("DISTINCT")
+            SetQuantifier::ByName => f.write_str("BY NAME")
+            SetQuantifier::AllByName => f.write_str("ALL BY NAME")
+            SetQuantifier::DistinctByName => f.write_str("DISTINCT BY NAME")
+            SetQuantifier::None => ()
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct Table {
+    pub table_name: Option<String>
+    pub schema_name: Option<String>
+}
+
+impl crate::ast::Visit for Table {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.table_name, visitor)?
+        crate::ast::Visit::visit(&self.schema_name, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for Table {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        if let Some(ref table_name) = self.table_name {
+            if let Some(ref schema_name) = self.schema_name {
+                f.write_str(&format("TABLE {schema_name}.{table_name}"))
+            } else {
+                f.write_str(&format("TABLE {table_name}"))
+            }
+        } else {
+            f.write_str("TABLE")
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum SelectFlavor {
+    Standard
+    FromFirst
+    FromFirstNoSelect
+}
+
+impl crate::ast::Visit for SelectFlavor {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Standard => {}
+            Self::FromFirst => {}
+            Self::FromFirstNoSelect => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash, Default)]
+pub struct SelectModifiers {
+    pub high_priority: bool
+    pub straight_join: bool
+    pub sql_small_result: bool
+    pub sql_big_result: bool
+    pub sql_buffer_result: bool
+    pub sql_no_cache: bool
+    pub sql_calc_found_rows: bool
+}
+
+impl crate::ast::Visit for SelectModifiers {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.high_priority, visitor)?
+        crate::ast::Visit::visit(&self.straight_join, visitor)?
+        crate::ast::Visit::visit(&self.sql_small_result, visitor)?
+        crate::ast::Visit::visit(&self.sql_big_result, visitor)?
+        crate::ast::Visit::visit(&self.sql_buffer_result, visitor)?
+        crate::ast::Visit::visit(&self.sql_no_cache, visitor)?
+        crate::ast::Visit::visit(&self.sql_calc_found_rows, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for SelectModifiers {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        if self.high_priority {
+            f.write_str(" HIGH_PRIORITY")
+        }
+        if self.straight_join {
+            f.write_str(" STRAIGHT_JOIN")
+        }
+        if self.sql_small_result {
+            f.write_str(" SQL_SMALL_RESULT")
+        }
+        if self.sql_big_result {
+            f.write_str(" SQL_BIG_RESULT")
+        }
+        if self.sql_buffer_result {
+            f.write_str(" SQL_BUFFER_RESULT")
+        }
+        if self.sql_no_cache {
+            f.write_str(" SQL_NO_CACHE")
+        }
+        if self.sql_calc_found_rows {
+            f.write_str(" SQL_CALC_FOUND_ROWS")
+        }
+    }
+}
+
+impl SelectModifiers {
+    pub fn is_any_set(&self) -> bool {
+        let Self { high_priority, straight_join, sql_small_result, sql_big_result, sql_buffer_result, sql_no_cache, sql_calc_found_rows } = self
+        *high_priority || *straight_join || *sql_small_result || *sql_big_result ||
+            *sql_buffer_result ||
+            *sql_no_cache ||
+            *sql_calc_found_rows
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct Select {
+    pub select_token: AttachedToken
+    pub optimizer_hints: Vec<OptimizerHint>
+    pub distinct: Option<Distinct>
+    pub select_modifiers: Option<SelectModifiers>
+    pub top: Option<Top>
+    pub top_before_distinct: bool
+    pub projection: Vec<SelectItem>
+    pub exclude: Option<ExcludeSelectItem>
+    pub into: Option<SelectInto>
+    pub from: Vec<TableWithJoins>
+    pub lateral_views: Vec<LateralView>
+    pub prewhere: Option<Expr>
+    pub selection: Option<Expr>
+    pub connect_by: Vec<ConnectByKind>
+    pub group_by: GroupByExpr
+    pub cluster_by: Vec<Expr>
+    pub distribute_by: Vec<Expr>
+    pub sort_by: Vec<OrderByExpr>
+    pub having: Option<Expr>
+    pub named_window: Vec<NamedWindowDefinition>
+    pub qualify: Option<Expr>
+    pub window_before_qualify: bool
+    pub value_table_mode: Option<ValueTableMode>
+    pub flavor: SelectFlavor
+}
+
+impl crate::ast::Visit for Select {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        visitor.pre_visit_select(self)?
+        crate::ast::Visit::visit(&self.select_token, visitor)?
+        crate::ast::Visit::visit(&self.optimizer_hints, visitor)?
+        crate::ast::Visit::visit(&self.distinct, visitor)?
+        crate::ast::Visit::visit(&self.select_modifiers, visitor)?
+        crate::ast::Visit::visit(&self.top, visitor)?
+        crate::ast::Visit::visit(&self.top_before_distinct, visitor)?
+        crate::ast::Visit::visit(&self.projection, visitor)?
+        crate::ast::Visit::visit(&self.exclude, visitor)?
+        crate::ast::Visit::visit(&self.into, visitor)?
+        crate::ast::Visit::visit(&self.from, visitor)?
+        crate::ast::Visit::visit(&self.lateral_views, visitor)?
+        crate::ast::Visit::visit(&self.prewhere, visitor)?
+        crate::ast::Visit::visit(&self.selection, visitor)?
+        crate::ast::Visit::visit(&self.connect_by, visitor)?
+        crate::ast::Visit::visit(&self.group_by, visitor)?
+        crate::ast::Visit::visit(&self.cluster_by, visitor)?
+        crate::ast::Visit::visit(&self.distribute_by, visitor)?
+        crate::ast::Visit::visit(&self.sort_by, visitor)?
+        crate::ast::Visit::visit(&self.having, visitor)?
+        crate::ast::Visit::visit(&self.named_window, visitor)?
+        crate::ast::Visit::visit(&self.qualify, visitor)?
+        crate::ast::Visit::visit(&self.window_before_qualify, visitor)?
+        crate::ast::Visit::visit(&self.value_table_mode, visitor)?
+        crate::ast::Visit::visit(&self.flavor, visitor)?
+        visitor.post_visit_select(self)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for Select {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self.flavor {
+            SelectFlavor::Standard => {
+                f.write_str("SELECT")
+            }
+            SelectFlavor::FromFirst => {
+                f.write_str(&format("FROM {} SELECT", display_comma_separated(&self.from)))
+            }
+            SelectFlavor::FromFirstNoSelect => {
+                f.write_str(&format("FROM {}", display_comma_separated(&self.from)))
+            }
+        }
+        for hint in &self.optimizer_hints {
+            f.write_str(" ")
+            hint.fmt(f)
+        }
+        if let Some(value_table_mode) = self.value_table_mode {
+            f.write_str(" ")
+            value_table_mode.fmt(f)
+        }
+        if let Some(ref top) = self.top {
+            if self.top_before_distinct {
+                f.write_str(" ")
+                top.fmt(f)
+            }
+        }
+        if let Some(ref distinct) = self.distinct {
+            f.write_str(" ")
+            distinct.fmt(f)
+        }
+        if let Some(ref top) = self.top {
+            if !self.top_before_distinct {
+                f.write_str(" ")
+                top.fmt(f)
+            }
+        }
+        if let Some(ref select_modifiers) = self.select_modifiers {
+            select_modifiers.fmt(f)
+        }
+        if !self.projection.is_empty() {
+            indented_list(f, &self.projection)
+        }
+        if let Some(exclude) = &self.exclude {
+            f.write_str(&format(" {exclude}"))
+        }
+        if let Some(ref into) = self.into {
+            f.write_str(" ")
+            into.fmt(f)
+        }
+        if self.flavor == SelectFlavor::Standard && !self.from.is_empty() {
+            SpaceOrNewline.fmt(f)
+            f.write_str("FROM")
+            indented_list(f, &self.from)
+        }
+        if !self.lateral_views.is_empty() {
+            for lv in &self.lateral_views {
+                lv.fmt(f)
+            }
+        }
+        if let Some(ref prewhere) = self.prewhere {
+            f.write_str(" PREWHERE ")
+            prewhere.fmt(f)
+        }
+        if let Some(ref selection) = self.selection {
+            SpaceOrNewline.fmt(f)
+            f.write_str("WHERE")
+            SpaceOrNewline.fmt(f)
+            Indent(selection).fmt(f)
+        }
+        for clause in &self.connect_by {
+            SpaceOrNewline.fmt(f)
+            clause.fmt(f)
+        }
+        match &self.group_by {
+            GroupByExpr::All(_) => {
+                SpaceOrNewline.fmt(f)
+                self.group_by.fmt(f)
+            }
+            GroupByExpr::Expressions(exprs, _) => {
+                if !exprs.is_empty() {
+                    SpaceOrNewline.fmt(f)
+                    self.group_by.fmt(f)
+                }
+            }
+        }
+        if !self.cluster_by.is_empty() {
+            SpaceOrNewline.fmt(f)
+            f.write_str("CLUSTER BY")
+            SpaceOrNewline.fmt(f)
+            Indent(display_comma_separated(&self.cluster_by)).fmt(f)
+        }
+        if !self.distribute_by.is_empty() {
+            SpaceOrNewline.fmt(f)
+            f.write_str("DISTRIBUTE BY")
+            SpaceOrNewline.fmt(f)
+            display_comma_separated(&self.distribute_by).fmt(f)
+        }
+        if !self.sort_by.is_empty() {
+            SpaceOrNewline.fmt(f)
+            f.write_str("SORT BY")
+            SpaceOrNewline.fmt(f)
+            Indent(display_comma_separated(&self.sort_by)).fmt(f)
+        }
+        if let Some(ref having) = self.having {
+            SpaceOrNewline.fmt(f)
+            f.write_str("HAVING")
+            SpaceOrNewline.fmt(f)
+            Indent(having).fmt(f)
+        }
+        if self.window_before_qualify {
+            if !self.named_window.is_empty() {
+                SpaceOrNewline.fmt(f)
+                f.write_str("WINDOW")
+                SpaceOrNewline.fmt(f)
+                display_comma_separated(&self.named_window).fmt(f)
+            }
+            if let Some(ref qualify) = self.qualify {
+                SpaceOrNewline.fmt(f)
+                f.write_str("QUALIFY")
+                SpaceOrNewline.fmt(f)
+                qualify.fmt(f)
+            }
+        } else {
+            if let Some(ref qualify) = self.qualify {
+                SpaceOrNewline.fmt(f)
+                f.write_str("QUALIFY")
+                SpaceOrNewline.fmt(f)
+                qualify.fmt(f)
+            }
+            if !self.named_window.is_empty() {
+                SpaceOrNewline.fmt(f)
+                f.write_str("WINDOW")
+                SpaceOrNewline.fmt(f)
+                display_comma_separated(&self.named_window).fmt(f)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct LateralView {
+    pub lateral_view: Expr
+    pub lateral_view_name: ObjectName
+    pub lateral_col_alias: Vec<Ident>
+    pub outer: bool
+}
+
+impl crate::ast::Visit for LateralView {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.lateral_view, visitor)?
+        crate::ast::Visit::visit(&self.lateral_view_name, visitor)?
+        crate::ast::Visit::visit(&self.lateral_col_alias, visitor)?
+        crate::ast::Visit::visit(&self.outer, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for LateralView {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(
+            &format(
+                " LATERAL VIEW{2} {} {}",
+                self.lateral_view,
+                self.lateral_view_name,
+                if self.outer {
+                    " OUTER"
+                } else {
+                    ""
+                },
+            ),
+        )
+        if !self.lateral_col_alias.is_empty() {
+            f.write_str(&format(" AS {}", display_comma_separated(&self.lateral_col_alias)))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum NamedWindowExpr {
+    NamedWindow(Ident)
+    WindowSpec(WindowSpec)
+}
+
+impl crate::ast::Visit for NamedWindowExpr {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::NamedWindow(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::WindowSpec(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for NamedWindowExpr {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            NamedWindowExpr::NamedWindow(named_window) => {
+                f.write_str(&format("{named_window}"))
+            }
+            NamedWindowExpr::WindowSpec(window_spec) => {
+                f.write_str(&format("({window_spec})"))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct NamedWindowDefinition(pub Ident, pub NamedWindowExpr)
+
+impl crate::ast::Visit for NamedWindowDefinition {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.0, visitor)?
+        crate::ast::Visit::visit(&self.1, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for NamedWindowDefinition {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("{} AS {}", self.0, self.1))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct With {
+    pub with_token: AttachedToken
+    pub recursive: bool
+    pub cte_tables: Vec<Cte>
+}
+
+impl crate::ast::Visit for With {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.with_token, visitor)?
+        crate::ast::Visit::visit(&self.recursive, visitor)?
+        crate::ast::Visit::visit(&self.cte_tables, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for With {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("WITH ")
+        if self.recursive {
+            f.write_str("RECURSIVE ")
+        }
+        display_comma_separated(&self.cte_tables).fmt(f)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum CteAsMaterialized {
+    Materialized
+    NotMaterialized
+}
+
+impl crate::ast::Visit for CteAsMaterialized {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Materialized => {}
+            Self::NotMaterialized => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for CteAsMaterialized {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match *self {
+            CteAsMaterialized::Materialized => {
+                f.write_str("MATERIALIZED")
+            }
+            CteAsMaterialized::NotMaterialized => {
+                f.write_str("NOT MATERIALIZED")
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct Cte {
+    pub alias: TableAlias
+    pub query: Box<Query>
+    pub from: Option<Ident>
+    pub materialized: Option<CteAsMaterialized>
+    pub closing_paren_token: AttachedToken
+}
+
+impl crate::ast::Visit for Cte {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.alias, visitor)?
+        crate::ast::Visit::visit(&self.query, visitor)?
+        crate::ast::Visit::visit(&self.from, visitor)?
+        crate::ast::Visit::visit(&self.materialized, visitor)?
+        crate::ast::Visit::visit(&self.closing_paren_token, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for Cte {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self.materialized.as_ref() {
+            None => {
+                self.alias.fmt(f)
+                f.write_str(" AS (")
+                NewLine.fmt(f)
+                Indent(&self.query).fmt(f)
+                NewLine.fmt(f)
+                f.write_str(")")
+            }
+            Some(materialized) => {
+                self.alias.fmt(f)
+                f.write_str(" AS ")
+                materialized.fmt(f)
+                f.write_str(" (")
+                NewLine.fmt(f)
+                Indent(&self.query).fmt(f)
+                NewLine.fmt(f)
+                f.write_str(")")
+            }
+        }
+        if let Some(ref fr) = self.from {
+            f.write_str(&format(" FROM {fr}"))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum SelectItemQualifiedWildcardKind {
+    ObjectName(ObjectName)
+    Expr(Expr)
+}
+
+impl crate::ast::Visit for SelectItemQualifiedWildcardKind {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::ObjectName(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Expr(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum SelectItem {
+    UnnamedExpr(Expr)
+    ExprWithAlias {
+        expr: Expr
+        alias: Ident
+    }
+    ExprWithAliases {
+        expr: Expr
+        aliases: Vec<Ident>
+    }
+    QualifiedWildcard(SelectItemQualifiedWildcardKind, WildcardAdditionalOptions)
+    Wildcard(WildcardAdditionalOptions)
+}
+
+impl crate::ast::Visit for SelectItem {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::UnnamedExpr(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::ExprWithAlias { expr, alias } => {
+                crate::ast::Visit::visit(expr, visitor)?
+                crate::ast::Visit::visit(alias, visitor)?
+            }
+            Self::ExprWithAliases { expr, aliases } => {
+                crate::ast::Visit::visit(expr, visitor)?
+                crate::ast::Visit::visit(aliases, visitor)?
+            }
+            Self::QualifiedWildcard(_0, _1) => {
+                crate::ast::Visit::visit(_0, visitor)?
+                crate::ast::Visit::visit(_1, visitor)?
+            }
+            Self::Wildcard(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for SelectItemQualifiedWildcardKind {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match &self {
+            SelectItemQualifiedWildcardKind::ObjectName(object_name) => {
+                f.write_str(&format("{object_name}.*"))
+            }
+            SelectItemQualifiedWildcardKind::Expr(expr) => f.write_str(&format("{expr}.*"))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct IdentWithAlias {
+    pub ident: Ident
+    pub alias: Ident
+}
+
+impl crate::ast::Visit for IdentWithAlias {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.ident, visitor)?
+        crate::ast::Visit::visit(&self.alias, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for IdentWithAlias {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("{} AS {}", self.ident, self.alias))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct WildcardAdditionalOptions {
+    pub wildcard_token: AttachedToken
+    pub opt_ilike: Option<IlikeSelectItem>
+    pub opt_exclude: Option<ExcludeSelectItem>
+    pub opt_except: Option<ExceptSelectItem>
+    pub opt_replace: Option<ReplaceSelectItem>
+    pub opt_rename: Option<RenameSelectItem>
+    pub opt_alias: Option<Ident>
+}
+
+impl crate::ast::Visit for WildcardAdditionalOptions {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.wildcard_token, visitor)?
+        crate::ast::Visit::visit(&self.opt_ilike, visitor)?
+        crate::ast::Visit::visit(&self.opt_exclude, visitor)?
+        crate::ast::Visit::visit(&self.opt_except, visitor)?
+        crate::ast::Visit::visit(&self.opt_replace, visitor)?
+        crate::ast::Visit::visit(&self.opt_rename, visitor)?
+        crate::ast::Visit::visit(&self.opt_alias, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl Default for WildcardAdditionalOptions {
+    fn default() -> Self {
+        Self {
+            wildcard_token: TokenWithSpan::wrap(Token::Mul).into(),
+            opt_ilike: None,
+            opt_exclude: None,
+            opt_except: None,
+            opt_replace: None,
+            opt_rename: None,
+            opt_alias: None,
+        }
+    }
+}
+
+impl fmt::Display for WildcardAdditionalOptions {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        if let Some(ilike) = &self.opt_ilike {
+            f.write_str(&format(" {ilike}"))
+        }
+        if let Some(exclude) = &self.opt_exclude {
+            f.write_str(&format(" {exclude}"))
+        }
+        if let Some(except) = &self.opt_except {
+            f.write_str(&format(" {except}"))
+        }
+        if let Some(replace) = &self.opt_replace {
+            f.write_str(&format(" {replace}"))
+        }
+        if let Some(rename) = &self.opt_rename {
+            f.write_str(&format(" {rename}"))
+        }
+        if let Some(alias) = &self.opt_alias {
+            f.write_str(&format(" AS {alias}"))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct IlikeSelectItem { pub pattern: String }
+
+impl crate::ast::Visit for IlikeSelectItem {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.pattern, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for IlikeSelectItem {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("ILIKE '{}'", value::escape_single_quote_string(&self.pattern)))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum ExcludeSelectItem {
+    Single(ObjectName)
+    Multiple(Vec<ObjectName>)
+}
+
+impl crate::ast::Visit for ExcludeSelectItem {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Single(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Multiple(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for ExcludeSelectItem {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("EXCLUDE")
+        match self {
+            Self::Single(column) => {
+                f.write_str(&format(" {column}"))
+            }
+            Self::Multiple(columns) => {
+                f.write_str(&format(" ({})", display_comma_separated(columns)))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum RenameSelectItem {
+    Single(IdentWithAlias)
+    Multiple(Vec<IdentWithAlias>)
+}
+
+impl crate::ast::Visit for RenameSelectItem {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Single(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Multiple(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for RenameSelectItem {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("RENAME")
+        match self {
+            Self::Single(column) => {
+                f.write_str(&format(" {column}"))
+            }
+            Self::Multiple(columns) => {
+                f.write_str(&format(" ({})", display_comma_separated(columns)))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct ExceptSelectItem {
+    pub first_element: Ident
+    pub additional_elements: Vec<Ident>
+}
+
+impl crate::ast::Visit for ExceptSelectItem {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.first_element, visitor)?
+        crate::ast::Visit::visit(&self.additional_elements, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for ExceptSelectItem {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("EXCEPT ")
+        if self.additional_elements.is_empty() {
+            f.write_str(&format("({})", self.first_element))
+        } else {
+            f.write_str(
+                &format(
+                    "({}, {})",
+                    self.first_element,
+                    display_comma_separated(&self.additional_elements),
+                ),
+            )
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct ReplaceSelectItem { pub items: Vec<Box<ReplaceSelectElement>> }
+
+impl crate::ast::Visit for ReplaceSelectItem {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.items, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for ReplaceSelectItem {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("REPLACE")
+        f.write_str(&format(" ({})", display_comma_separated(&self.items)))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct ReplaceSelectElement {
+    pub expr: Expr
+    pub column_name: Ident
+    pub as_keyword: bool
+}
+
+impl crate::ast::Visit for ReplaceSelectElement {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.expr, visitor)?
+        crate::ast::Visit::visit(&self.column_name, visitor)?
+        crate::ast::Visit::visit(&self.as_keyword, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for ReplaceSelectElement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        if self.as_keyword {
+            f.write_str(&format("{} AS {}", self.expr, self.column_name))
+        } else {
+            f.write_str(&format("{} {}", self.expr, self.column_name))
+        }
+    }
+}
+
+impl fmt::Display for SelectItem {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        use std::fmt::Write
+        match &self {
+            SelectItem::UnnamedExpr(expr) => expr.fmt(f)
+            SelectItem::ExprWithAlias { expr, alias } => {
+                expr.fmt(f)
+                f.write_str(" AS ")
+                alias.fmt(f)
+            }
+            SelectItem::ExprWithAliases { expr, aliases } => {
+                expr.fmt(f)
+                f.write_str(" AS (")
+                display_comma_separated(aliases).fmt(f)
+                f.write_str(")")
+            }
+            SelectItem::QualifiedWildcard(kind, additional_options) => {
+                kind.fmt(f)
+                additional_options.fmt(f)
+            }
+            SelectItem::Wildcard(additional_options) => {
+                f.write_char('*')
+                additional_options.fmt(f)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct TableWithJoins {
+    pub relation: TableFactor
+    pub joins: Vec<Join>
+}
+
+impl crate::ast::Visit for TableWithJoins {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.relation, visitor)?
+        crate::ast::Visit::visit(&self.joins, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for TableWithJoins {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        self.relation.fmt(f)
+        for join in &self.joins {
+            SpaceOrNewline.fmt(f)
+            join.fmt(f)
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum ConnectByKind {
+    ConnectBy {
+        connect_token: AttachedToken
+        nocycle: bool
+        relationships: Vec<Expr>
+    }
+    StartWith {
+        start_token: AttachedToken
+        condition: Box<Expr>
+    }
+}
+
+impl crate::ast::Visit for ConnectByKind {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::ConnectBy { connect_token, nocycle, relationships } => {
+                crate::ast::Visit::visit(connect_token, visitor)?
+                crate::ast::Visit::visit(nocycle, visitor)?
+                crate::ast::Visit::visit(relationships, visitor)?
+            }
+            Self::StartWith { start_token, condition } => {
+                crate::ast::Visit::visit(start_token, visitor)?
+                crate::ast::Visit::visit(condition, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for ConnectByKind {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            ConnectByKind::ConnectBy { connect_token: _, nocycle, relationships } => {
+                f.write_str(
+                    &format(
+                        "CONNECT BY {0}{1}",
+                        if *nocycle {
+                            "NOCYCLE "
+                        } else {
+                            ""
+                        },
+                        display_comma_separated(relationships),
+                    ),
+                )
+            }
+            ConnectByKind::StartWith { start_token: _, condition } => {
+                f.write_str(&format("START WITH {condition}"))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct Setting {
+    pub key: Ident
+    pub value: Expr
+}
+
+impl crate::ast::Visit for Setting {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.key, visitor)?
+        crate::ast::Visit::visit(&self.value, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for Setting {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("{} = {}", self.key, self.value))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct ExprWithAlias {
+    pub expr: Expr
+    pub alias: Option<Ident>
+}
+
+impl crate::ast::Visit for ExprWithAlias {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.expr, visitor)?
+        crate::ast::Visit::visit(&self.alias, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for ExprWithAlias {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        let ExprWithAlias { expr, alias } = self
+        f.write_str(&format("{expr}"))
+        if let Some(alias) = alias {
+            f.write_str(&format(" AS {alias}"))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct ExprWithAliasAndOrderBy {
+    pub expr: ExprWithAlias
+    pub order_by: OrderByOptions
+}
+
+impl crate::ast::Visit for ExprWithAliasAndOrderBy {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.expr, visitor)?
+        crate::ast::Visit::visit(&self.order_by, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for ExprWithAliasAndOrderBy {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("{}{}", self.expr, self.order_by))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct TableFunctionArgs {
+    pub args: Vec<FunctionArg>
+    pub settings: Option<Vec<Setting>>
+}
+
+impl crate::ast::Visit for TableFunctionArgs {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.args, visitor)?
+        crate::ast::Visit::visit(&self.settings, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum TableIndexHintType {
+    Use
+    Ignore
+    Force
+}
+
+impl crate::ast::Visit for TableIndexHintType {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Use => {}
+            Self::Ignore => {}
+            Self::Force => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for TableIndexHintType {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(
+            match self {
+                TableIndexHintType::Use => "USE"
+                TableIndexHintType::Ignore => "IGNORE"
+                TableIndexHintType::Force => "FORCE"
+            },
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum TableIndexType {
+    Index
+    Key
+}
+
+impl crate::ast::Visit for TableIndexType {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Index => {}
+            Self::Key => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for TableIndexType {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(
+            match self {
+                TableIndexType::Index => "INDEX"
+                TableIndexType::Key => "KEY"
+            },
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum TableIndexHintForClause {
+    Join
+    OrderBy
+    GroupBy
+}
+
+impl crate::ast::Visit for TableIndexHintForClause {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Join => {}
+            Self::OrderBy => {}
+            Self::GroupBy => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for TableIndexHintForClause {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(
+            match self {
+                TableIndexHintForClause::Join => "JOIN"
+                TableIndexHintForClause::OrderBy => "ORDER BY"
+                TableIndexHintForClause::GroupBy => "GROUP BY"
+            },
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct TableIndexHints {
+    pub hint_type: TableIndexHintType
+    pub index_type: TableIndexType
+    pub for_clause: Option<TableIndexHintForClause>
+    pub index_names: Vec<Ident>
+}
+
+impl crate::ast::Visit for TableIndexHints {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.hint_type, visitor)?
+        crate::ast::Visit::visit(&self.index_type, visitor)?
+        crate::ast::Visit::visit(&self.for_clause, visitor)?
+        crate::ast::Visit::visit(&self.index_names, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for TableIndexHints {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("{} {} ", self.hint_type, self.index_type))
+        if let Some(for_clause) = &self.for_clause {
+            f.write_str(&format("FOR {for_clause} "))
+        }
+        f.write_str(&format("({})", display_comma_separated(&self.index_names)))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum TableFactor {
+    Table {
+        name: ObjectName
+        alias: Option<TableAlias>
+        args: Option<TableFunctionArgs>
+        with_hints: Vec<Expr>
+        version: Option<TableVersion>
+        with_ordinality: bool
+        partitions: Vec<Ident>
+        json_path: Option<JsonPath>
+        sample: Option<TableSampleKind>
+        index_hints: Vec<TableIndexHints>
+    }
+    Derived {
+        lateral: bool
+        subquery: Box<Query>
+        alias: Option<TableAlias>
+        sample: Option<TableSampleKind>
+    }
+    TableFunction {
+        expr: Expr
+        alias: Option<TableAlias>
+    }
+    Function {
+        lateral: bool
+        name: ObjectName
+        args: Vec<FunctionArg>
+        with_ordinality: bool
+        alias: Option<TableAlias>
+    }
+    UNNEST {
+        alias: Option<TableAlias>
+        array_exprs: Vec<Expr>
+        with_offset: bool
+        with_offset_alias: Option<Ident>
+        with_ordinality: bool
+    }
+    JsonTable {
+        json_expr: Expr
+        json_path: ValueWithSpan
+        columns: Vec<JsonTableColumn>
+        alias: Option<TableAlias>
+    }
+    OpenJsonTable {
+        json_expr: Expr
+        json_path: Option<ValueWithSpan>
+        columns: Vec<OpenJsonTableColumn>
+        alias: Option<TableAlias>
+    }
+    NestedJoin {
+        table_with_joins: Box<TableWithJoins>
+        alias: Option<TableAlias>
+    }
+    Pivot {
+        table: Box<TableFactor>
+        aggregate_functions: Vec<ExprWithAlias>
+        value_column: Vec<Expr>
+        value_source: PivotValueSource
+        default_on_null: Option<Expr>
+        alias: Option<TableAlias>
+    }
+    Unpivot {
+        table: Box<TableFactor>
+        value: Expr
+        name: Ident
+        columns: Vec<ExprWithAlias>
+        null_inclusion: Option<NullInclusion>
+        alias: Option<TableAlias>
+    }
+    UnpivotExpr {
+        expression: Expr
+        value_alias: Ident
+        attribute_alias: Option<Ident>
+    }
+    MatchRecognize {
+        table: Box<TableFactor>
+        partition_by: Vec<Expr>
+        order_by: Vec<OrderByExpr>
+        measures: Vec<Measure>
+        rows_per_match: Option<RowsPerMatch>
+        after_match_skip: Option<AfterMatchSkip>
+        pattern: MatchRecognizePattern
+        symbols: Vec<SymbolDefinition>
+        alias: Option<TableAlias>
+    }
+    XmlTable {
+        namespaces: Vec<XmlNamespaceDefinition>
+        row_expression: Expr
+        passing: XmlPassingClause
+        columns: Vec<XmlTableColumn>
+        alias: Option<TableAlias>
+    }
+    SemanticView {
+        name: ObjectName
+        dimensions: Vec<Expr>
+        metrics: Vec<Expr>
+        facts: Vec<Expr>
+        where_clause: Option<Expr>
+        alias: Option<TableAlias>
+    }
+}
+
+impl crate::ast::Visit for TableFactor {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        visitor.pre_visit_table_factor(self)?
+        match self {
+            Self::Table { name, alias, args, with_hints, version, with_ordinality, partitions, json_path, sample, index_hints } => {
+                visitor.pre_visit_relation(name)?
+                crate::ast::Visit::visit(name, visitor)?
+                visitor.post_visit_relation(name)?
+                crate::ast::Visit::visit(alias, visitor)?
+                crate::ast::Visit::visit(args, visitor)?
+                crate::ast::Visit::visit(with_hints, visitor)?
+                crate::ast::Visit::visit(version, visitor)?
+                crate::ast::Visit::visit(with_ordinality, visitor)?
+                crate::ast::Visit::visit(partitions, visitor)?
+                crate::ast::Visit::visit(json_path, visitor)?
+                crate::ast::Visit::visit(sample, visitor)?
+                crate::ast::Visit::visit(index_hints, visitor)?
+            }
+            Self::Derived { lateral, subquery, alias, sample } => {
+                crate::ast::Visit::visit(lateral, visitor)?
+                crate::ast::Visit::visit(subquery, visitor)?
+                crate::ast::Visit::visit(alias, visitor)?
+                crate::ast::Visit::visit(sample, visitor)?
+            }
+            Self::TableFunction { expr, alias } => {
+                crate::ast::Visit::visit(expr, visitor)?
+                crate::ast::Visit::visit(alias, visitor)?
+            }
+            Self::Function { lateral, name, args, with_ordinality, alias } => {
+                crate::ast::Visit::visit(lateral, visitor)?
+                crate::ast::Visit::visit(name, visitor)?
+                crate::ast::Visit::visit(args, visitor)?
+                crate::ast::Visit::visit(with_ordinality, visitor)?
+                crate::ast::Visit::visit(alias, visitor)?
+            }
+            Self::UNNEST { alias, array_exprs, with_offset, with_offset_alias, with_ordinality } => {
+                crate::ast::Visit::visit(alias, visitor)?
+                crate::ast::Visit::visit(array_exprs, visitor)?
+                crate::ast::Visit::visit(with_offset, visitor)?
+                crate::ast::Visit::visit(with_offset_alias, visitor)?
+                crate::ast::Visit::visit(with_ordinality, visitor)?
+            }
+            Self::JsonTable { json_expr, json_path, columns, alias } => {
+                crate::ast::Visit::visit(json_expr, visitor)?
+                crate::ast::Visit::visit(json_path, visitor)?
+                crate::ast::Visit::visit(columns, visitor)?
+                crate::ast::Visit::visit(alias, visitor)?
+            }
+            Self::OpenJsonTable { json_expr, json_path, columns, alias } => {
+                crate::ast::Visit::visit(json_expr, visitor)?
+                crate::ast::Visit::visit(json_path, visitor)?
+                crate::ast::Visit::visit(columns, visitor)?
+                crate::ast::Visit::visit(alias, visitor)?
+            }
+            Self::NestedJoin { table_with_joins, alias } => {
+                crate::ast::Visit::visit(table_with_joins, visitor)?
+                crate::ast::Visit::visit(alias, visitor)?
+            }
+            Self::Pivot { table, aggregate_functions, value_column, value_source, default_on_null, alias } => {
+                crate::ast::Visit::visit(table, visitor)?
+                crate::ast::Visit::visit(aggregate_functions, visitor)?
+                crate::ast::Visit::visit(value_column, visitor)?
+                crate::ast::Visit::visit(value_source, visitor)?
+                crate::ast::Visit::visit(default_on_null, visitor)?
+                crate::ast::Visit::visit(alias, visitor)?
+            }
+            Self::Unpivot { table, value, name, columns, null_inclusion, alias } => {
+                crate::ast::Visit::visit(table, visitor)?
+                crate::ast::Visit::visit(value, visitor)?
+                crate::ast::Visit::visit(name, visitor)?
+                crate::ast::Visit::visit(columns, visitor)?
+                crate::ast::Visit::visit(null_inclusion, visitor)?
+                crate::ast::Visit::visit(alias, visitor)?
+            }
+            Self::UnpivotExpr { expression, value_alias, attribute_alias } => {
+                crate::ast::Visit::visit(expression, visitor)?
+                crate::ast::Visit::visit(value_alias, visitor)?
+                crate::ast::Visit::visit(attribute_alias, visitor)?
+            }
+            Self::MatchRecognize { table, partition_by, order_by, measures, rows_per_match, after_match_skip, pattern, symbols, alias } => {
+                crate::ast::Visit::visit(table, visitor)?
+                crate::ast::Visit::visit(partition_by, visitor)?
+                crate::ast::Visit::visit(order_by, visitor)?
+                crate::ast::Visit::visit(measures, visitor)?
+                crate::ast::Visit::visit(rows_per_match, visitor)?
+                crate::ast::Visit::visit(after_match_skip, visitor)?
+                crate::ast::Visit::visit(pattern, visitor)?
+                crate::ast::Visit::visit(symbols, visitor)?
+                crate::ast::Visit::visit(alias, visitor)?
+            }
+            Self::XmlTable { namespaces, row_expression, passing, columns, alias } => {
+                crate::ast::Visit::visit(namespaces, visitor)?
+                crate::ast::Visit::visit(row_expression, visitor)?
+                crate::ast::Visit::visit(passing, visitor)?
+                crate::ast::Visit::visit(columns, visitor)?
+                crate::ast::Visit::visit(alias, visitor)?
+            }
+            Self::SemanticView { name, dimensions, metrics, facts, where_clause, alias } => {
+                crate::ast::Visit::visit(name, visitor)?
+                crate::ast::Visit::visit(dimensions, visitor)?
+                crate::ast::Visit::visit(metrics, visitor)?
+                crate::ast::Visit::visit(facts, visitor)?
+                crate::ast::Visit::visit(where_clause, visitor)?
+                crate::ast::Visit::visit(alias, visitor)?
+            }
+        }
+        visitor.post_visit_table_factor(self)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum TableSampleKind {
+    BeforeTableAlias(Box<TableSample>)
+    AfterTableAlias(Box<TableSample>)
+}
+
+impl crate::ast::Visit for TableSampleKind {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::BeforeTableAlias(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::AfterTableAlias(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct TableSample {
+    pub modifier: TableSampleModifier
+    pub name: Option<TableSampleMethod>
+    pub quantity: Option<TableSampleQuantity>
+    pub seed: Option<TableSampleSeed>
+    pub bucket: Option<TableSampleBucket>
+    pub offset: Option<Expr>
+}
+
+impl crate::ast::Visit for TableSample {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.modifier, visitor)?
+        crate::ast::Visit::visit(&self.name, visitor)?
+        crate::ast::Visit::visit(&self.quantity, visitor)?
+        crate::ast::Visit::visit(&self.seed, visitor)?
+        crate::ast::Visit::visit(&self.bucket, visitor)?
+        crate::ast::Visit::visit(&self.offset, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum TableSampleModifier {
+    Sample
+    TableSample
+}
+
+impl crate::ast::Visit for TableSampleModifier {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Sample => {}
+            Self::TableSample => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for TableSampleModifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        match self {
+            TableSampleModifier::Sample => f.write_str("SAMPLE")
+            TableSampleModifier::TableSample => f.write_str("TABLESAMPLE")
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct TableSampleQuantity {
+    pub parenthesized: bool
+    pub value: Expr
+    pub unit: Option<TableSampleUnit>
+}
+
+impl crate::ast::Visit for TableSampleQuantity {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.parenthesized, visitor)?
+        crate::ast::Visit::visit(&self.value, visitor)?
+        crate::ast::Visit::visit(&self.unit, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for TableSampleQuantity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        if self.parenthesized {
+            f.write_str("(")
+        }
+        f.write_str(&format("{}", self.value))
+        if let Some(unit) = &self.unit {
+            f.write_str(&format(" {unit}"))
+        }
+        if self.parenthesized {
+            f.write_str(")")
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum TableSampleMethod {
+    Row
+    Bernoulli
+    System
+    Block
+}
+
+impl crate::ast::Visit for TableSampleMethod {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Row => {}
+            Self::Bernoulli => {}
+            Self::System => {}
+            Self::Block => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for TableSampleMethod {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        match self {
+            TableSampleMethod::Bernoulli => f.write_str("BERNOULLI")
+            TableSampleMethod::Row => f.write_str("ROW")
+            TableSampleMethod::System => f.write_str("SYSTEM")
+            TableSampleMethod::Block => f.write_str("BLOCK")
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct TableSampleSeed {
+    pub modifier: TableSampleSeedModifier
+    pub value: ValueWithSpan
+}
+
+impl crate::ast::Visit for TableSampleSeed {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.modifier, visitor)?
+        crate::ast::Visit::visit(&self.value, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for TableSampleSeed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.write_str(&format("{} ({})", self.modifier, self.value))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum TableSampleSeedModifier {
+    Repeatable
+    Seed
+}
+
+impl crate::ast::Visit for TableSampleSeedModifier {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Repeatable => {}
+            Self::Seed => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for TableSampleSeedModifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        match self {
+            TableSampleSeedModifier::Repeatable => f.write_str("REPEATABLE")
+            TableSampleSeedModifier::Seed => f.write_str("SEED")
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum TableSampleUnit {
+    Rows
+    Percent
+}
+
+impl crate::ast::Visit for TableSampleUnit {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Rows => {}
+            Self::Percent => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for TableSampleUnit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        match self {
+            TableSampleUnit::Percent => f.write_str("PERCENT")
+            TableSampleUnit::Rows => f.write_str("ROWS")
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct TableSampleBucket {
+    pub bucket: ValueWithSpan
+    pub total: ValueWithSpan
+    pub on: Option<Expr>
+}
+
+impl crate::ast::Visit for TableSampleBucket {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.bucket, visitor)?
+        crate::ast::Visit::visit(&self.total, visitor)?
+        crate::ast::Visit::visit(&self.on, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for TableSampleBucket {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.write_str(&format("BUCKET {} OUT OF {}", self.bucket, self.total))
+        if let Some(on) = &self.on {
+            f.write_str(&format(" ON {on}"))
+        }
+    }
+}
+
+impl fmt::Display for TableSample {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.write_str(&format("{}", self.modifier))
+        if let Some(name) = &self.name {
+            f.write_str(&format(" {name}"))
+        }
+        if let Some(quantity) = &self.quantity {
+            f.write_str(&format(" {quantity}"))
+        }
+        if let Some(seed) = &self.seed {
+            f.write_str(&format(" {seed}"))
+        }
+        if let Some(bucket) = &self.bucket {
+            f.write_str(&format(" ({bucket})"))
+        }
+        if let Some(offset) = &self.offset {
+            f.write_str(&format(" OFFSET {offset}"))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum PivotValueSource {
+    List(Vec<ExprWithAlias>)
+    Any(Vec<OrderByExpr>)
+    Subquery(Box<Query>)
+}
+
+impl crate::ast::Visit for PivotValueSource {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::List(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Any(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Subquery(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for PivotValueSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        match self {
+            PivotValueSource::List(values) => f.write_str(
+                &format("{}", display_comma_separated(values)),
+            )
+            PivotValueSource::Any(order_by) => {
+                f.write_str("ANY")
+                if !order_by.is_empty() {
+                    f.write_str(&format(" ORDER BY {}", display_comma_separated(order_by)))
+                }
+            }
+            PivotValueSource::Subquery(query) => f.write_str(&format("{query}"))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct Measure {
+    pub expr: Expr
+    pub alias: Ident
+}
+
+impl crate::ast::Visit for Measure {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.expr, visitor)?
+        crate::ast::Visit::visit(&self.alias, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for Measure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.write_str(&format("{} AS {}", self.expr, self.alias))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum RowsPerMatch {
+    OneRow
+    AllRows(Option<EmptyMatchesMode>)
+}
+
+impl crate::ast::Visit for RowsPerMatch {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::OneRow => {}
+            Self::AllRows(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for RowsPerMatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        match self {
+            RowsPerMatch::OneRow => f.write_str("ONE ROW PER MATCH")
+            RowsPerMatch::AllRows(mode) => {
+                f.write_str("ALL ROWS PER MATCH")
+                if let Some(mode) = mode {
+                    f.write_str(&format(" {mode}"))
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum AfterMatchSkip {
+    PastLastRow
+    ToNextRow
+    ToFirst(Ident)
+    ToLast(Ident)
+}
+
+impl crate::ast::Visit for AfterMatchSkip {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::PastLastRow => {}
+            Self::ToNextRow => {}
+            Self::ToFirst(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::ToLast(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for AfterMatchSkip {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.write_str("AFTER MATCH SKIP ")
+        match self {
+            AfterMatchSkip::PastLastRow => f.write_str("PAST LAST ROW")
+            AfterMatchSkip::ToNextRow => f.write_str(" TO NEXT ROW")
+            AfterMatchSkip::ToFirst(symbol) => f.write_str(&format("TO FIRST {symbol}"))
+            AfterMatchSkip::ToLast(symbol) => f.write_str(&format("TO LAST {symbol}"))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum EmptyMatchesMode {
+    Show
+    Omit
+    WithUnmatched
+}
+
+impl crate::ast::Visit for EmptyMatchesMode {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Show => {}
+            Self::Omit => {}
+            Self::WithUnmatched => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for EmptyMatchesMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        match self {
+            EmptyMatchesMode::Show => f.write_str("SHOW EMPTY MATCHES")
+            EmptyMatchesMode::Omit => f.write_str("OMIT EMPTY MATCHES")
+            EmptyMatchesMode::WithUnmatched => f.write_str("WITH UNMATCHED ROWS")
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct SymbolDefinition {
+    pub symbol: Ident
+    pub definition: Expr
+}
+
+impl crate::ast::Visit for SymbolDefinition {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.symbol, visitor)?
+        crate::ast::Visit::visit(&self.definition, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for SymbolDefinition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.write_str(&format("{} AS {}", self.symbol, self.definition))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum MatchRecognizeSymbol {
+    Named(Ident)
+    Start
+    End
+}
+
+impl crate::ast::Visit for MatchRecognizeSymbol {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Named(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Start => {}
+            Self::End => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for MatchRecognizeSymbol {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        match self {
+            MatchRecognizeSymbol::Named(symbol) => f.write_str(&format("{symbol}"))
+            MatchRecognizeSymbol::Start => f.write_str("^")
+            MatchRecognizeSymbol::End => f.write_str("$")
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum MatchRecognizePattern {
+    Symbol(MatchRecognizeSymbol)
+    Exclude(MatchRecognizeSymbol)
+    Permute(Vec<MatchRecognizeSymbol>)
+    Concat(Vec<MatchRecognizePattern>)
+    Group(Box<MatchRecognizePattern>)
+    Alternation(Vec<MatchRecognizePattern>)
+    Repetition(Box<MatchRecognizePattern>, RepetitionQuantifier)
+}
+
+impl crate::ast::Visit for MatchRecognizePattern {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Symbol(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Exclude(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Permute(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Concat(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Group(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Alternation(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Repetition(_0, _1) => {
+                crate::ast::Visit::visit(_0, visitor)?
+                crate::ast::Visit::visit(_1, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for MatchRecognizePattern {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        use MatchRecognizePattern::*
+        match self {
+            Symbol(symbol) => f.write_str(&format("{symbol}"))
+            Exclude(symbol) => f.write_str(&format("{{- {symbol} -}}"))
+            Permute(symbols) => f.write_str(
+                &format("PERMUTE({})", display_comma_separated(symbols)),
+            )
+            Concat(patterns) => f.write_str(&format("{}", display_separated(patterns, " ")))
+            Group(pattern) => f.write_str(&format("( {pattern} )"))
+            Alternation(patterns) => f.write_str(&format("{}", display_separated(patterns, " | ")))
+            Repetition(pattern, op) => f.write_str(&format("{pattern}{op}"))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum RepetitionQuantifier {
+    ZeroOrMore
+    OneOrMore
+    AtMostOne
+    Exactly(u32)
+    AtLeast(u32)
+    AtMost(u32)
+    Range(u32, u32)
+}
+
+impl crate::ast::Visit for RepetitionQuantifier {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::ZeroOrMore => {}
+            Self::OneOrMore => {}
+            Self::AtMostOne => {}
+            Self::Exactly(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::AtLeast(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::AtMost(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Range(_0, _1) => {
+                crate::ast::Visit::visit(_0, visitor)?
+                crate::ast::Visit::visit(_1, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for RepetitionQuantifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        use RepetitionQuantifier::*
+        match self {
+            ZeroOrMore => f.write_str("*")
+            OneOrMore => f.write_str("+")
+            AtMostOne => f.write_str("?")
+            Exactly(n) => f.write_str(&format("{{{n}}}"))
+            AtLeast(n) => f.write_str(&format("{{{n},}}"))
+            AtMost(n) => f.write_str(&format("{{,{n}}}"))
+            Range(n, m) => f.write_str(&format("{{{n},{m}}}"))
+        }
+    }
+}
+
+impl fmt::Display for TableFactor {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            TableFactor::Table { name, alias, args, with_hints, version, partitions, with_ordinality, json_path, sample, index_hints } => {
+                name.fmt(f)
+                if let Some(json_path) = json_path {
+                    json_path.fmt(f)
+                }
+                if !partitions.is_empty() {
+                    f.write_str(&format(" PARTITION ({})", display_comma_separated(partitions)))
+                }
+                if let Some(args) = args {
+                    f.write_str("(")
+                    f.write_str(&format("{}", display_comma_separated(&args.args)))
+                    if let Some(ref settings) = args.settings {
+                        if !args.args.is_empty() {
+                            f.write_str(", ")
+                        }
+                        f.write_str(&format("SETTINGS {}", display_comma_separated(settings)))
+                    }
+                    f.write_str(")")
+                }
+                if *with_ordinality {
+                    f.write_str(" WITH ORDINALITY")
+                }
+                if let Some(TableSampleKind::BeforeTableAlias(sample)) = sample {
+                    f.write_str(&format(" {sample}"))
+                }
+                if let Some(alias) = alias {
+                    f.write_str(&format(" {alias}"))
+                }
+                if !index_hints.is_empty() {
+                    f.write_str(&format(" {}", display_separated(index_hints, " ")))
+                }
+                if !with_hints.is_empty() {
+                    f.write_str(&format(" WITH ({})", display_comma_separated(with_hints)))
+                }
+                if let Some(version) = version {
+                    f.write_str(&format(" {version}"))
+                }
+                if let Some(TableSampleKind::AfterTableAlias(sample)) = sample {
+                    f.write_str(&format(" {sample}"))
+                }
+            }
+            TableFactor::Derived { lateral, subquery, alias, sample } => {
+                if *lateral {
+                    f.write_str("LATERAL ")
+                }
+                f.write_str("(")
+                NewLine.fmt(f)
+                Indent(subquery).fmt(f)
+                NewLine.fmt(f)
+                f.write_str(")")
+                if let Some(alias) = alias {
+                    f.write_str(&format(" {alias}"))
+                }
+                if let Some(TableSampleKind::AfterTableAlias(sample)) = sample {
+                    f.write_str(&format(" {sample}"))
+                }
+            }
+            TableFactor::Function { lateral, name, args, with_ordinality, alias } => {
+                if *lateral {
+                    f.write_str("LATERAL ")
+                }
+                f.write_str(&format("{name}"))
+                f.write_str(&format("({})", display_comma_separated(args)))
+                if *with_ordinality {
+                    f.write_str(" WITH ORDINALITY")
+                }
+                if let Some(alias) = alias {
+                    f.write_str(&format(" {alias}"))
+                }
+            }
+            TableFactor::TableFunction { expr, alias } => {
+                f.write_str(&format("TABLE({expr})"))
+                if let Some(alias) = alias {
+                    f.write_str(&format(" {alias}"))
+                }
+            }
+            TableFactor::UNNEST { alias, array_exprs, with_offset, with_offset_alias, with_ordinality } => {
+                f.write_str(&format("UNNEST({})", display_comma_separated(array_exprs)))
+                if *with_ordinality {
+                    f.write_str(" WITH ORDINALITY")
+                }
+                if let Some(alias) = alias {
+                    f.write_str(&format(" {alias}"))
+                }
+                if *with_offset {
+                    f.write_str(" WITH OFFSET")
+                }
+                if let Some(alias) = with_offset_alias {
+                    f.write_str(&format(" {alias}"))
+                }
+            }
+            TableFactor::JsonTable { json_expr, json_path, columns, alias } => {
+                f.write_str(
+                    &format(
+                        "JSON_TABLE({1}, {2} COLUMNS({0}))",
+                        display_comma_separated(columns),
+                        json_expr,
+                        json_path,
+                    ),
+                )
+                if let Some(alias) = alias {
+                    f.write_str(&format(" {alias}"))
+                }
+            }
+            TableFactor::OpenJsonTable { json_expr, json_path, columns, alias } => {
+                f.write_str(&format("OPENJSON({json_expr}"))
+                if let Some(json_path) = json_path {
+                    f.write_str(&format(", {json_path}"))
+                }
+                f.write_str(")")
+                if !columns.is_empty() {
+                    f.write_str(&format(" WITH ({})", display_comma_separated(columns)))
+                }
+                if let Some(alias) = alias {
+                    f.write_str(&format(" {alias}"))
+                }
+            }
+            TableFactor::NestedJoin { table_with_joins, alias } => {
+                f.write_str(&format("({table_with_joins})"))
+                if let Some(alias) = alias {
+                    f.write_str(&format(" {alias}"))
+                }
+            }
+            TableFactor::Pivot { table, aggregate_functions, value_column, value_source, default_on_null, alias } => {
+                f.write_str(
+                    &format("{table} PIVOT({} FOR ", display_comma_separated(aggregate_functions)),
+                )
+                if value_column.len() == 1 {
+                    f.write_str(&format("{}", value_column[0]))
+                } else {
+                    f.write_str(&format("({})", display_comma_separated(value_column)))
+                }
+                f.write_str(&format(" IN ({value_source})"))
+                if let Some(expr) = default_on_null {
+                    f.write_str(&format(" DEFAULT ON NULL ({expr})"))
+                }
+                f.write_str(")")
+                if let Some(alias) = alias {
+                    f.write_str(&format(" {alias}"))
+                }
+            }
+            TableFactor::Unpivot { table, null_inclusion, value, name, columns, alias } => {
+                f.write_str(&format("{table} UNPIVOT"))
+                if let Some(null_inclusion) = null_inclusion {
+                    f.write_str(&format(" {null_inclusion} "))
+                }
+                f.write_str(
+                    &format("({value} FOR {name} IN ({}))", display_comma_separated(columns)),
+                )
+                if let Some(alias) = alias {
+                    f.write_str(&format(" {alias}"))
+                }
+            }
+            TableFactor::UnpivotExpr { expression, value_alias, attribute_alias } => {
+                f.write_str(&format("UNPIVOT {expression} AS {value_alias}"))
+                if let Some(attribute_alias) = attribute_alias {
+                    f.write_str(&format(" AT {attribute_alias}"))
+                }
+            }
+            TableFactor::MatchRecognize { table, partition_by, order_by, measures, rows_per_match, after_match_skip, pattern, symbols, alias } => {
+                f.write_str(&format("{table} MATCH_RECOGNIZE("))
+                if !partition_by.is_empty() {
+                    f.write_str(&format("PARTITION BY {} ", display_comma_separated(partition_by)))
+                }
+                if !order_by.is_empty() {
+                    f.write_str(&format("ORDER BY {} ", display_comma_separated(order_by)))
+                }
+                if !measures.is_empty() {
+                    f.write_str(&format("MEASURES {} ", display_comma_separated(measures)))
+                }
+                if let Some(rows_per_match) = rows_per_match {
+                    f.write_str(&format("{rows_per_match} "))
+                }
+                if let Some(after_match_skip) = after_match_skip {
+                    f.write_str(&format("{after_match_skip} "))
+                }
+                f.write_str(&format("PATTERN ({pattern}) "))
+                f.write_str(&format("DEFINE {})", display_comma_separated(symbols)))
+                if let Some(alias) = alias {
+                    f.write_str(&format(" {alias}"))
+                }
+            }
+            TableFactor::XmlTable { row_expression, passing, columns, alias, namespaces } => {
+                f.write_str("XMLTABLE(")
+                if !namespaces.is_empty() {
+                    f.write_str(&format("XMLNAMESPACES({}), ", display_comma_separated(namespaces)))
+                }
+                f.write_str(
+                    &format(
+                        "{1}{2} COLUMNS {0})",
+                        display_comma_separated(columns),
+                        row_expression,
+                        passing,
+                    ),
+                )
+                if let Some(alias) = alias {
+                    f.write_str(&format(" {alias}"))
+                }
+            }
+            TableFactor::SemanticView { name, dimensions, metrics, facts, where_clause, alias } => {
+                f.write_str(&format("SEMANTIC_VIEW({name}"))
+                if !dimensions.is_empty() {
+                    f.write_str(&format(" DIMENSIONS {}", display_comma_separated(dimensions)))
+                }
+                if !metrics.is_empty() {
+                    f.write_str(&format(" METRICS {}", display_comma_separated(metrics)))
+                }
+                if !facts.is_empty() {
+                    f.write_str(&format(" FACTS {}", display_comma_separated(facts)))
+                }
+                if let Some(where_clause) = where_clause {
+                    f.write_str(&format(" WHERE {where_clause}"))
+                }
+                f.write_str(")")
+                if let Some(alias) = alias {
+                    f.write_str(&format(" {alias}"))
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct TableAlias {
+    pub explicit: bool
+    pub name: Ident
+    pub columns: Vec<TableAliasColumnDef>
+    pub at: Option<Ident>
+}
+
+impl crate::ast::Visit for TableAlias {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.explicit, visitor)?
+        crate::ast::Visit::visit(&self.name, visitor)?
+        crate::ast::Visit::visit(&self.columns, visitor)?
+        crate::ast::Visit::visit(&self.at, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for TableAlias {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(
+            &format(
+                "{}{}",
+                if self.explicit {
+                    "AS "
+                } else {
+                    ""
+                },
+                self.name,
+            ),
+        )
+        if !self.columns.is_empty() {
+            f.write_str(&format(" ({})", display_comma_separated(&self.columns)))
+        }
+        if let Some(at) = &self.at {
+            f.write_str(&format(" AT {at}"))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct TableAliasColumnDef {
+    pub name: Ident
+    pub data_type: Option<DataType>
+}
+
+impl crate::ast::Visit for TableAliasColumnDef {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.name, visitor)?
+        crate::ast::Visit::visit(&self.data_type, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl TableAliasColumnDef {
+    pub fn from_name<S>(name: S) -> Self where S: Into<String> {
+        TableAliasColumnDef {
+            name: Ident::new(name),
+            data_type: None,
+        }
+    }
+}
+
+impl fmt::Display for TableAliasColumnDef {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("{}", self.name))
+        if let Some(ref data_type) = self.data_type {
+            f.write_str(&format(" {data_type}"))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum TableVersion {
+    ForSystemTimeAsOf(Expr)
+    TimestampAsOf(Expr)
+    VersionAsOf(Expr)
+    Function(Expr)
+    Changes {
+        changes: Expr
+        at: Expr
+        end: Option<Expr>
+    }
+}
+
+impl crate::ast::Visit for TableVersion {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::ForSystemTimeAsOf(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::TimestampAsOf(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::VersionAsOf(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Function(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Changes { changes, at, end } => {
+                crate::ast::Visit::visit(changes, visitor)?
+                crate::ast::Visit::visit(at, visitor)?
+                crate::ast::Visit::visit(end, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl Display for TableVersion {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            TableVersion::ForSystemTimeAsOf(e) => f.write_str(&format("FOR SYSTEM_TIME AS OF {e}"))
+            TableVersion::TimestampAsOf(e) => f.write_str(&format("TIMESTAMP AS OF {e}"))
+            TableVersion::VersionAsOf(e) => f.write_str(&format("VERSION AS OF {e}"))
+            TableVersion::Function(func) => f.write_str(&format("{func}"))
+            TableVersion::Changes { changes, at, end } => {
+                f.write_str(&format("{changes} {at}"))
+                if let Some(end) = end {
+                    f.write_str(&format(" {end}"))
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct Join {
+    pub relation: TableFactor
+    pub global: bool
+    pub join_operator: JoinOperator
+}
+
+impl crate::ast::Visit for Join {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.relation, visitor)?
+        crate::ast::Visit::visit(&self.global, visitor)?
+        crate::ast::Visit::visit(&self.join_operator, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for Join {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        fn prefix(constraint: &JoinConstraint) -> &'static str {
+            match constraint {
+                JoinConstraint::Natural => "NATURAL "
+                _ => ""
+            }
+        }
+        fn suffix(constraint: &'_ JoinConstraint) -> impl fmt::Display {
+            struct Suffix<'a>(&'a JoinConstraint)
+            impl fmt::Display for Suffix<'_> {
+                fn fmt(&self, f: &mut fmt::Formatter) {
+                    match self.0 {
+                        JoinConstraint::On(expr) => f.write_str(&format(" ON {expr}"))
+                        JoinConstraint::Using(attrs) => {
+                            f.write_str(&format(" USING({})", display_comma_separated(attrs)))
+                        }
+                        _ => ()
+                    }
+                }
+            }
+            Suffix(constraint)
+        }
+        if self.global {
+            f.write_str("GLOBAL ")
+        }
+        match &self.join_operator {
+            JoinOperator::Join(constraint) => f.write_str(
+                &format("{}JOIN {}{}", prefix(constraint), self.relation, suffix(constraint)),
+            )
+            JoinOperator::Inner(constraint) => f.write_str(
+                &format("{}INNER JOIN {}{}", prefix(constraint), self.relation, suffix(constraint)),
+            )
+            JoinOperator::Left(constraint) => f.write_str(
+                &format("{}LEFT JOIN {}{}", prefix(constraint), self.relation, suffix(constraint)),
+            )
+            JoinOperator::LeftOuter(constraint) => f.write_str(
+                &format(
+                    "{}LEFT OUTER JOIN {}{}",
+                    prefix(constraint),
+                    self.relation,
+                    suffix(constraint),
+                ),
+            )
+            JoinOperator::Right(constraint) => f.write_str(
+                &format("{}RIGHT JOIN {}{}", prefix(constraint), self.relation, suffix(constraint)),
+            )
+            JoinOperator::RightOuter(constraint) => f.write_str(
+                &format(
+                    "{}RIGHT OUTER JOIN {}{}",
+                    prefix(constraint),
+                    self.relation,
+                    suffix(constraint),
+                ),
+            )
+            JoinOperator::FullOuter(constraint) => f.write_str(
+                &format("{}FULL JOIN {}{}", prefix(constraint), self.relation, suffix(constraint)),
+            )
+            JoinOperator::CrossJoin(constraint) => f.write_str(
+                &format("CROSS JOIN {}{}", self.relation, suffix(constraint)),
+            )
+            JoinOperator::Semi(constraint) => f.write_str(
+                &format("{}SEMI JOIN {}{}", prefix(constraint), self.relation, suffix(constraint)),
+            )
+            JoinOperator::LeftSemi(constraint) => f.write_str(
+                &format(
+                    "{}LEFT SEMI JOIN {}{}",
+                    prefix(constraint),
+                    self.relation,
+                    suffix(constraint),
+                ),
+            )
+            JoinOperator::RightSemi(constraint) => f.write_str(
+                &format(
+                    "{}RIGHT SEMI JOIN {}{}",
+                    prefix(constraint),
+                    self.relation,
+                    suffix(constraint),
+                ),
+            )
+            JoinOperator::Anti(constraint) => f.write_str(
+                &format("{}ANTI JOIN {}{}", prefix(constraint), self.relation, suffix(constraint)),
+            )
+            JoinOperator::LeftAnti(constraint) => f.write_str(
+                &format(
+                    "{}LEFT ANTI JOIN {}{}",
+                    prefix(constraint),
+                    self.relation,
+                    suffix(constraint),
+                ),
+            )
+            JoinOperator::RightAnti(constraint) => f.write_str(
+                &format(
+                    "{}RIGHT ANTI JOIN {}{}",
+                    prefix(constraint),
+                    self.relation,
+                    suffix(constraint),
+                ),
+            )
+            JoinOperator::CrossApply => f.write_str(&format("CROSS APPLY {}", self.relation))
+            JoinOperator::OuterApply => f.write_str(&format("OUTER APPLY {}", self.relation))
+            JoinOperator::AsOf { match_condition, constraint } => f.write_str(
+                &format(
+                    "ASOF JOIN {} MATCH_CONDITION ({match_condition}){}",
+                    self.relation,
+                    suffix(constraint),
+                ),
+            )
+            JoinOperator::StraightJoin(constraint) => f.write_str(
+                &format("STRAIGHT_JOIN {}{}", self.relation, suffix(constraint)),
+            )
+            JoinOperator::ArrayJoin => f.write_str(&format("ARRAY JOIN {}", self.relation))
+            JoinOperator::LeftArrayJoin => {
+                f.write_str(&format("LEFT ARRAY JOIN {}", self.relation))
+            }
+            JoinOperator::InnerArrayJoin => {
+                f.write_str(&format("INNER ARRAY JOIN {}", self.relation))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum JoinOperator {
+    Join(JoinConstraint)
+    Inner(JoinConstraint)
+    Left(JoinConstraint)
+    LeftOuter(JoinConstraint)
+    Right(JoinConstraint)
+    RightOuter(JoinConstraint)
+    FullOuter(JoinConstraint)
+    CrossJoin(JoinConstraint)
+    Semi(JoinConstraint)
+    LeftSemi(JoinConstraint)
+    RightSemi(JoinConstraint)
+    Anti(JoinConstraint)
+    LeftAnti(JoinConstraint)
+    RightAnti(JoinConstraint)
+    CrossApply
+    OuterApply
+    AsOf {
+        match_condition: Expr
+        constraint: JoinConstraint
+    }
+    StraightJoin(JoinConstraint)
+    ArrayJoin
+    LeftArrayJoin
+    InnerArrayJoin
+}
+
+impl crate::ast::Visit for JoinOperator {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Join(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Inner(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Left(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::LeftOuter(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Right(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::RightOuter(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::FullOuter(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::CrossJoin(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Semi(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::LeftSemi(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::RightSemi(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Anti(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::LeftAnti(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::RightAnti(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::CrossApply => {}
+            Self::OuterApply => {}
+            Self::AsOf { match_condition, constraint } => {
+                crate::ast::Visit::visit(match_condition, visitor)?
+                crate::ast::Visit::visit(constraint, visitor)?
+            }
+            Self::StraightJoin(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::ArrayJoin => {}
+            Self::LeftArrayJoin => {}
+            Self::InnerArrayJoin => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum JoinConstraint {
+    On(Expr)
+    Using(Vec<ObjectName>)
+    Natural
+    None
+}
+
+impl crate::ast::Visit for JoinConstraint {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::On(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Using(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Natural => {}
+            Self::None => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum OrderByKind {
+    All(OrderByOptions)
+    Expressions(Vec<OrderByExpr>)
+}
+
+impl crate::ast::Visit for OrderByKind {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::All(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Expressions(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct OrderBy {
+    pub kind: OrderByKind
+    pub interpolate: Option<Interpolate>
+}
+
+impl crate::ast::Visit for OrderBy {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        visitor.pre_visit_order_by(self)?
+        crate::ast::Visit::visit(&self.kind, visitor)?
+        crate::ast::Visit::visit(&self.interpolate, visitor)?
+        visitor.post_visit_order_by(self)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for OrderBy {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("ORDER BY")
+        match &self.kind {
+            OrderByKind::Expressions(exprs) => {
+                f.write_str(&format(" {}", display_comma_separated(exprs)))
+            }
+            OrderByKind::All(all) => {
+                f.write_str(&format(" ALL{all}"))
+            }
+        }
+        if let Some(ref interpolate) = self.interpolate {
+            match &interpolate.exprs {
+                Some(exprs) => f.write_str(
+                    &format(" INTERPOLATE ({})", display_comma_separated(exprs)),
+                )
+                None => f.write_str(" INTERPOLATE")
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct OrderByExpr {
+    pub expr: Expr
+    pub options: OrderByOptions
+    pub with_fill: Option<WithFill>
+}
+
+impl crate::ast::Visit for OrderByExpr {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        visitor.pre_visit_order_by_expr(self)?
+        crate::ast::Visit::visit(&self.expr, visitor)?
+        crate::ast::Visit::visit(&self.options, visitor)?
+        crate::ast::Visit::visit(&self.with_fill, visitor)?
+        visitor.post_visit_order_by_expr(self)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl From<Ident> for OrderByExpr {
+    fn from(ident: Ident) -> Self {
+        OrderByExpr {
+            expr: Expr::Identifier(ident),
+            options: OrderByOptions::default(),
+            with_fill: None,
+        }
+    }
+}
+
+impl fmt::Display for OrderByExpr {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("{}", self.expr))
+        f.write_str(&format("{}", self.options))
+        if let Some(ref with_fill) = self.with_fill {
+            f.write_str(&format(" {with_fill}"))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct WithFill {
+    pub from: Option<Expr>
+    pub to: Option<Expr>
+    pub step: Option<Expr>
+}
+
+impl crate::ast::Visit for WithFill {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.from, visitor)?
+        crate::ast::Visit::visit(&self.to, visitor)?
+        crate::ast::Visit::visit(&self.step, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for WithFill {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("WITH FILL")
+        if let Some(ref from) = self.from {
+            f.write_str(&format(" FROM {from}"))
+        }
+        if let Some(ref to) = self.to {
+            f.write_str(&format(" TO {to}"))
+        }
+        if let Some(ref step) = self.step {
+            f.write_str(&format(" STEP {step}"))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct InterpolateExpr {
+    pub column: Ident
+    pub expr: Option<Expr>
+}
+
+impl crate::ast::Visit for InterpolateExpr {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.column, visitor)?
+        crate::ast::Visit::visit(&self.expr, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct Interpolate { pub exprs: Option<Vec<InterpolateExpr>> }
+
+impl crate::ast::Visit for Interpolate {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.exprs, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for InterpolateExpr {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("{}", self.column))
+        if let Some(ref expr) = self.expr {
+            f.write_str(&format(" AS {expr}"))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum OrderBySort {
+    Asc
+    Desc
+    Using(ObjectName)
+}
+
+impl crate::ast::Visit for OrderBySort {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Asc => {}
+            Self::Desc => {}
+            Self::Using(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+#[derive(Default, Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct OrderByOptions {
+    pub sort: Option<OrderBySort>
+    pub nulls_first: Option<bool>
+}
+
+impl crate::ast::Visit for OrderByOptions {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.sort, visitor)?
+        crate::ast::Visit::visit(&self.nulls_first, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for OrderByOptions {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match &self.sort {
+            Some(OrderBySort::Asc) => f.write_str(" ASC")
+            Some(OrderBySort::Desc) => f.write_str(" DESC")
+            Some(OrderBySort::Using(op)) => {
+                if op.0.len() > 1 {
+                    f.write_str(&format(" USING OPERATOR({op})"))
+                } else {
+                    f.write_str(&format(" USING {op}"))
+                }
+            }
+            None => ()
+        }
+        match self.nulls_first {
+            Some(true) => f.write_str(" NULLS FIRST")
+            Some(false) => f.write_str(" NULLS LAST")
+            None => ()
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum LimitClause {
+    LimitOffset {
+        limit: Option<Expr>
+        offset: Option<Offset>
+        limit_by: Vec<Expr>
+    }
+    OffsetCommaLimit {
+        offset: Expr
+        limit: Expr
+    }
+}
+
+impl crate::ast::Visit for LimitClause {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::LimitOffset { limit, offset, limit_by } => {
+                crate::ast::Visit::visit(limit, visitor)?
+                crate::ast::Visit::visit(offset, visitor)?
+                crate::ast::Visit::visit(limit_by, visitor)?
+            }
+            Self::OffsetCommaLimit { offset, limit } => {
+                crate::ast::Visit::visit(offset, visitor)?
+                crate::ast::Visit::visit(limit, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for LimitClause {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            LimitClause::LimitOffset { limit, limit_by, offset } => {
+                if let Some(ref limit) = limit {
+                    f.write_str(&format(" LIMIT {limit}"))
+                }
+                if let Some(ref offset) = offset {
+                    f.write_str(&format(" {offset}"))
+                }
+                if !limit_by.is_empty() {
+                    {
+                        #[cfg(debug_assertions)]
+                        assert(limit.is_some())
+                    }
+                    f.write_str(&format(" BY {}", display_separated(limit_by, ", ")))
+                }
+            }
+            LimitClause::OffsetCommaLimit { offset, limit } => {
+                f.write_str(&format(" LIMIT {offset}, {limit}"))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct Offset {
+    pub value: Expr
+    pub rows: OffsetRows
+}
+
+impl crate::ast::Visit for Offset {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.value, visitor)?
+        crate::ast::Visit::visit(&self.rows, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for Offset {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("OFFSET {}{}", self.value, self.rows))
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum OffsetRows {
+    None
+    Row
+    Rows
+}
+
+impl crate::ast::Visit for OffsetRows {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::None => {}
+            Self::Row => {}
+            Self::Rows => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for OffsetRows {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            OffsetRows::None => ()
+            OffsetRows::Row => f.write_str(" ROW")
+            OffsetRows::Rows => f.write_str(" ROWS")
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum PipeOperator {
+    Limit {
+        expr: Expr
+        offset: Option<Expr>
+    }
+    Where { expr: Expr }
+    OrderBy { exprs: Vec<OrderByExpr> }
+    Select { exprs: Vec<SelectItem> }
+    Extend { exprs: Vec<SelectItem> }
+    Set { assignments: Vec<Assignment> }
+    Drop { columns: Vec<Ident> }
+    As { alias: Ident }
+    Aggregate {
+        full_table_exprs: Vec<ExprWithAliasAndOrderBy>
+        group_by_expr: Vec<ExprWithAliasAndOrderBy>
+    }
+    TableSample { sample: Box<TableSample> }
+    Rename { mappings: Vec<IdentWithAlias> }
+    Union {
+        set_quantifier: SetQuantifier
+        queries: Vec<Query>
+    }
+    Intersect {
+        set_quantifier: SetQuantifier
+        queries: Vec<Query>
+    }
+    Except {
+        set_quantifier: SetQuantifier
+        queries: Vec<Query>
+    }
+    Call {
+        function: Function
+        alias: Option<Ident>
+    }
+    Pivot {
+        aggregate_functions: Vec<ExprWithAlias>
+        value_column: Vec<Ident>
+        value_source: PivotValueSource
+        alias: Option<Ident>
+    }
+    Unpivot {
+        value_column: Ident
+        name_column: Ident
+        unpivot_columns: Vec<Ident>
+        alias: Option<Ident>
+    }
+    Join(Join)
+}
+
+impl crate::ast::Visit for PipeOperator {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Limit { expr, offset } => {
+                crate::ast::Visit::visit(expr, visitor)?
+                crate::ast::Visit::visit(offset, visitor)?
+            }
+            Self::Where { expr } => {
+                crate::ast::Visit::visit(expr, visitor)?
+            }
+            Self::OrderBy { exprs } => {
+                crate::ast::Visit::visit(exprs, visitor)?
+            }
+            Self::Select { exprs } => {
+                crate::ast::Visit::visit(exprs, visitor)?
+            }
+            Self::Extend { exprs } => {
+                crate::ast::Visit::visit(exprs, visitor)?
+            }
+            Self::Set { assignments } => {
+                crate::ast::Visit::visit(assignments, visitor)?
+            }
+            Self::Drop { columns } => {
+                crate::ast::Visit::visit(columns, visitor)?
+            }
+            Self::As { alias } => {
+                crate::ast::Visit::visit(alias, visitor)?
+            }
+            Self::Aggregate { full_table_exprs, group_by_expr } => {
+                crate::ast::Visit::visit(full_table_exprs, visitor)?
+                crate::ast::Visit::visit(group_by_expr, visitor)?
+            }
+            Self::TableSample { sample } => {
+                crate::ast::Visit::visit(sample, visitor)?
+            }
+            Self::Rename { mappings } => {
+                crate::ast::Visit::visit(mappings, visitor)?
+            }
+            Self::Union { set_quantifier, queries } => {
+                crate::ast::Visit::visit(set_quantifier, visitor)?
+                crate::ast::Visit::visit(queries, visitor)?
+            }
+            Self::Intersect { set_quantifier, queries } => {
+                crate::ast::Visit::visit(set_quantifier, visitor)?
+                crate::ast::Visit::visit(queries, visitor)?
+            }
+            Self::Except { set_quantifier, queries } => {
+                crate::ast::Visit::visit(set_quantifier, visitor)?
+                crate::ast::Visit::visit(queries, visitor)?
+            }
+            Self::Call { function, alias } => {
+                crate::ast::Visit::visit(function, visitor)?
+                crate::ast::Visit::visit(alias, visitor)?
+            }
+            Self::Pivot { aggregate_functions, value_column, value_source, alias } => {
+                crate::ast::Visit::visit(aggregate_functions, visitor)?
+                crate::ast::Visit::visit(value_column, visitor)?
+                crate::ast::Visit::visit(value_source, visitor)?
+                crate::ast::Visit::visit(alias, visitor)?
+            }
+            Self::Unpivot { value_column, name_column, unpivot_columns, alias } => {
+                crate::ast::Visit::visit(value_column, visitor)?
+                crate::ast::Visit::visit(name_column, visitor)?
+                crate::ast::Visit::visit(unpivot_columns, visitor)?
+                crate::ast::Visit::visit(alias, visitor)?
+            }
+            Self::Join(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for PipeOperator {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            PipeOperator::Select { exprs } => {
+                f.write_str(&format("SELECT {}", display_comma_separated(exprs.as_slice())))
+            }
+            PipeOperator::Extend { exprs } => {
+                f.write_str(&format("EXTEND {}", display_comma_separated(exprs.as_slice())))
+            }
+            PipeOperator::Set { assignments } => {
+                f.write_str(&format("SET {}", display_comma_separated(assignments.as_slice())))
+            }
+            PipeOperator::Drop { columns } => {
+                f.write_str(&format("DROP {}", display_comma_separated(columns.as_slice())))
+            }
+            PipeOperator::As { alias } => {
+                f.write_str(&format("AS {alias}"))
+            }
+            PipeOperator::Limit { expr, offset } => {
+                f.write_str(&format("LIMIT {expr}"))
+                if let Some(offset) = offset {
+                    f.write_str(&format(" OFFSET {offset}"))
+                }
+            }
+            PipeOperator::Aggregate { full_table_exprs, group_by_expr } => {
+                f.write_str("AGGREGATE")
+                if !full_table_exprs.is_empty() {
+                    f.write_str(
+                        &format(" {}", display_comma_separated(full_table_exprs.as_slice())),
+                    )
+                }
+                if !group_by_expr.is_empty() {
+                    f.write_str(&format(" GROUP BY {}", display_comma_separated(group_by_expr)))
+                }
+            }
+            PipeOperator::Where { expr } => {
+                f.write_str(&format("WHERE {expr}"))
+            }
+            PipeOperator::OrderBy { exprs } => {
+                f.write_str(&format("ORDER BY {}", display_comma_separated(exprs.as_slice())))
+            }
+            PipeOperator::TableSample { sample } => {
+                f.write_str(&format("{sample}"))
+            }
+            PipeOperator::Rename { mappings } => {
+                f.write_str(&format("RENAME {}", display_comma_separated(mappings)))
+            }
+            PipeOperator::Union { set_quantifier, queries } => Self::fmt_set_operation(
+                f,
+                "UNION",
+                set_quantifier,
+                queries,
+            )
+            PipeOperator::Intersect { set_quantifier, queries } => Self::fmt_set_operation(
+                f,
+                "INTERSECT",
+                set_quantifier,
+                queries,
+            )
+            PipeOperator::Except { set_quantifier, queries } => Self::fmt_set_operation(
+                f,
+                "EXCEPT",
+                set_quantifier,
+                queries,
+            )
+            PipeOperator::Call { function, alias } => {
+                f.write_str(&format("CALL {function}"))
+                Self::fmt_optional_alias(f, alias)
+            }
+            PipeOperator::Pivot { aggregate_functions, value_column, value_source, alias } => {
+                f.write_str(
+                    &format(
+                        "PIVOT({} FOR {} IN ({value_source}))",
+                        display_comma_separated(aggregate_functions),
+                        Expr::CompoundIdentifier(value_column.to_vec()),
+                    ),
+                )
+                Self::fmt_optional_alias(f, alias)
+            }
+            PipeOperator::Unpivot { value_column, name_column, unpivot_columns, alias } => {
+                f.write_str(
+                    &format(
+                        "UNPIVOT({value_column} FOR {name_column} IN ({}))",
+                        display_comma_separated(unpivot_columns),
+                    ),
+                )
+                Self::fmt_optional_alias(f, alias)
+            }
+            PipeOperator::Join(join) => f.write_str(&format("{join}"))
+        }
+    }
+}
+
+impl PipeOperator {
+    fn fmt_optional_alias(f: &mut fmt::Formatter<'_>, alias: &Option<Ident>) {
+        if let Some(alias) = alias {
+            f.write_str(&format(" AS {alias}"))
+        }
+    }
+    fn fmt_set_operation(
+        f: &mut fmt::Formatter<'_>,
+        operation: &str,
+        set_quantifier: &SetQuantifier,
+        queries: &[Query],
+    ) {
+        f.write_str(&format("{operation}"))
+        match set_quantifier {
+            SetQuantifier::None => {}
+            _ => {
+                f.write_str(&format(" {set_quantifier}"))
+            }
+        }
+        f.write_str(" ")
+        let parenthesized_queries: Vec<String> = queries.iter().map(
+            fn(query) { format("({query})") },
+        ).collect()
+        f.write_str(&format("{}", display_comma_separated(&parenthesized_queries)))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct Fetch {
+    pub with_ties: bool
+    pub percent: bool
+    pub quantity: Option<Expr>
+}
+
+impl crate::ast::Visit for Fetch {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.with_ties, visitor)?
+        crate::ast::Visit::visit(&self.percent, visitor)?
+        crate::ast::Visit::visit(&self.quantity, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for Fetch {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        let extension = if self.with_ties {
+            "WITH TIES"
+        } else {
+            "ONLY"
+        }
+        if let Some(ref quantity) = self.quantity {
+            let percent = if self.percent {
+                " PERCENT"
+            } else {
+                ""
+            }
+            f.write_str(&format("FETCH FIRST {quantity}{percent} ROWS {extension}"))
+        } else {
+            f.write_str(&format("FETCH FIRST ROWS {extension}"))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct LockClause {
+    pub lock_type: LockType
+    pub of: Option<ObjectName>
+    pub nonblock: Option<NonBlock>
+}
+
+impl crate::ast::Visit for LockClause {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.lock_type, visitor)?
+        crate::ast::Visit::visit(&self.of, visitor)?
+        crate::ast::Visit::visit(&self.nonblock, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for LockClause {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("FOR {}", self.lock_type))
+        if let Some(ref of) = self.of {
+            f.write_str(&format(" OF {of}"))
+        }
+        if let Some(ref nb) = self.nonblock {
+            f.write_str(&format(" {nb}"))
+        }
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum LockType {
+    Share
+    Update
+}
+
+impl crate::ast::Visit for LockType {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Share => {}
+            Self::Update => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for LockType {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        let select_lock = match self {
+            LockType::Share => "SHARE"
+            LockType::Update => "UPDATE"
+        }
+        f.write_str(&format("{select_lock}"))
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum NonBlock {
+    Nowait
+    SkipLocked
+}
+
+impl crate::ast::Visit for NonBlock {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Nowait => {}
+            Self::SkipLocked => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for NonBlock {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        let nonblock = match self {
+            NonBlock::Nowait => "NOWAIT"
+            NonBlock::SkipLocked => "SKIP LOCKED"
+        }
+        f.write_str(&format("{nonblock}"))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum Distinct {
+    All
+    Distinct
+    On(Vec<Expr>)
+}
+
+impl crate::ast::Visit for Distinct {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::All => {}
+            Self::Distinct => {}
+            Self::On(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for Distinct {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            Distinct::All => f.write_str("ALL")
+            Distinct::Distinct => f.write_str("DISTINCT")
+            Distinct::On(col_names) => {
+                let col_names = display_comma_separated(col_names)
+                f.write_str(&format("DISTINCT ON ({col_names})"))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct Top {
+    pub with_ties: bool
+    pub percent: bool
+    pub quantity: Option<TopQuantity>
+}
+
+impl crate::ast::Visit for Top {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.with_ties, visitor)?
+        crate::ast::Visit::visit(&self.percent, visitor)?
+        crate::ast::Visit::visit(&self.quantity, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum TopQuantity {
+    Expr(Expr)
+    Constant(u64)
+}
+
+impl crate::ast::Visit for TopQuantity {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Expr(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Constant(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for Top {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        let extension = if self.with_ties {
+            " WITH TIES"
+        } else {
+            ""
+        }
+        if let Some(ref quantity) = self.quantity {
+            let percent = if self.percent {
+                " PERCENT"
+            } else {
+                ""
+            }
+            match quantity {
+                TopQuantity::Expr(quantity) => f.write_str(
+                    &format("TOP ({quantity}){percent}{extension}"),
+                )
+                TopQuantity::Constant(quantity) => {
+                    f.write_str(&format("TOP {quantity}{percent}{extension}"))
+                }
+            }
+        } else {
+            f.write_str(&format("TOP{extension}"))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct Values {
+    pub explicit_row: bool
+    pub value_keyword: bool
+    pub rows: Vec<Parens<Vec<Expr>>>
+}
+
+impl crate::ast::Visit for Values {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.explicit_row, visitor)?
+        crate::ast::Visit::visit(&self.value_keyword, visitor)?
+        crate::ast::Visit::visit(&self.rows, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for Values {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self.value_keyword {
+            true => f.write_str("VALUE")
+            false => f.write_str("VALUES")
+        }
+        let prefix = if self.explicit_row {
+            "ROW"
+        } else {
+            ""
+        }
+        let mut delim = ""
+        for row in &self.rows {
+            f.write_str(delim)
+            delim = ","
+            SpaceOrNewline.fmt(f)
+            Indent(format("{prefix}({})", display_comma_separated(row))).fmt(f)
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct SelectInto {
+    pub temporary: bool
+    pub unlogged: bool
+    pub table: bool
+    pub targets: Vec<Expr>
+}
+
+impl crate::ast::Visit for SelectInto {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.temporary, visitor)?
+        crate::ast::Visit::visit(&self.unlogged, visitor)?
+        crate::ast::Visit::visit(&self.table, visitor)?
+        crate::ast::Visit::visit(&self.targets, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for SelectInto {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        let temporary = if self.temporary {
+            " TEMPORARY"
+        } else {
+            ""
+        }
+        let unlogged = if self.unlogged {
+            " UNLOGGED"
+        } else {
+            ""
+        }
+        let table = if self.table {
+            " TABLE"
+        } else {
+            ""
+        }
+        f.write_str(
+            &format("INTO{temporary}{unlogged}{table} {}", display_comma_separated(&self.targets)),
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum GroupByWithModifier {
+    Rollup
+    Cube
+    Totals
+    GroupingSets(Expr)
+}
+
+impl crate::ast::Visit for GroupByWithModifier {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Rollup => {}
+            Self::Cube => {}
+            Self::Totals => {}
+            Self::GroupingSets(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for GroupByWithModifier {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            GroupByWithModifier::Rollup => f.write_str("WITH ROLLUP")
+            GroupByWithModifier::Cube => f.write_str("WITH CUBE")
+            GroupByWithModifier::Totals => f.write_str("WITH TOTALS")
+            GroupByWithModifier::GroupingSets(expr) => {
+                f.write_str(&format("{expr}"))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum GroupByExpr {
+    All(Vec<GroupByWithModifier>)
+    Expressions(Vec<Expr>, Vec<GroupByWithModifier>)
+}
+
+impl crate::ast::Visit for GroupByExpr {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        visitor.pre_visit_group_by(self)?
+        match self {
+            Self::All(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Expressions(_0, _1) => {
+                crate::ast::Visit::visit(_0, visitor)?
+                crate::ast::Visit::visit(_1, visitor)?
+            }
+        }
+        visitor.post_visit_group_by(self)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for GroupByExpr {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            GroupByExpr::All(modifiers) => {
+                f.write_str("GROUP BY ALL")
+                if !modifiers.is_empty() {
+                    f.write_str(&format(" {}", display_separated(modifiers, " ")))
+                }
+            }
+            GroupByExpr::Expressions(col_names, modifiers) => {
+                f.write_str("GROUP BY")
+                SpaceOrNewline.fmt(f)
+                Indent(display_comma_separated(col_names)).fmt(f)
+                if !modifiers.is_empty() {
+                    f.write_str(&format(" {}", display_separated(modifiers, " ")))
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum FormatClause {
+    Identifier(Ident)
+    Null
+}
+
+impl crate::ast::Visit for FormatClause {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Identifier(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Null => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for FormatClause {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            FormatClause::Identifier(ident) => f.write_str(&format("FORMAT {ident}"))
+            FormatClause::Null => f.write_str("FORMAT NULL")
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct InputFormatClause {
+    pub ident: Ident
+    pub values: Vec<Expr>
+}
+
+impl crate::ast::Visit for InputFormatClause {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.ident, visitor)?
+        crate::ast::Visit::visit(&self.values, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for InputFormatClause {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("FORMAT {}", self.ident))
+        if !self.values.is_empty() {
+            f.write_str(&format(" {}", display_comma_separated(self.values.as_slice())))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum ForClause {
+    Browse
+    Json {
+        for_json: ForJson
+        root: Option<String>
+        include_null_values: bool
+        without_array_wrapper: bool
+    }
+    Xml {
+        for_xml: ForXml
+        elements: bool
+        binary_base64: bool
+        root: Option<String>
+        r#type: bool
+    }
+}
+
+impl crate::ast::Visit for ForClause {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Browse => {}
+            Self::Json { for_json, root, include_null_values, without_array_wrapper } => {
+                crate::ast::Visit::visit(for_json, visitor)?
+                crate::ast::Visit::visit(root, visitor)?
+                crate::ast::Visit::visit(include_null_values, visitor)?
+                crate::ast::Visit::visit(without_array_wrapper, visitor)?
+            }
+            Self::Xml { for_xml, elements, binary_base64, root, r#type } => {
+                crate::ast::Visit::visit(for_xml, visitor)?
+                crate::ast::Visit::visit(elements, visitor)?
+                crate::ast::Visit::visit(binary_base64, visitor)?
+                crate::ast::Visit::visit(root, visitor)?
+                crate::ast::Visit::visit(r#type, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for ForClause {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            ForClause::Browse => f.write_str("FOR BROWSE")
+            ForClause::Json { for_json, root, include_null_values, without_array_wrapper } => {
+                f.write_str("FOR JSON ")
+                f.write_str(&format("{for_json}"))
+                if let Some(root) = root {
+                    f.write_str(&format(", ROOT('{root}')"))
+                }
+                if *include_null_values {
+                    f.write_str(", INCLUDE_NULL_VALUES")
+                }
+                if *without_array_wrapper {
+                    f.write_str(", WITHOUT_ARRAY_WRAPPER")
+                }
+            }
+            ForClause::Xml { for_xml, elements, binary_base64, root, r#type } => {
+                f.write_str("FOR XML ")
+                f.write_str(&format("{for_xml}"))
+                if *binary_base64 {
+                    f.write_str(", BINARY BASE64")
+                }
+                if *r#type {
+                    f.write_str(", TYPE")
+                }
+                if let Some(root) = root {
+                    f.write_str(&format(", ROOT('{root}')"))
+                }
+                if *elements {
+                    f.write_str(", ELEMENTS")
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum ForXml {
+    Raw(Option<String>)
+    Auto
+    Explicit
+    Path(Option<String>)
+}
+
+impl crate::ast::Visit for ForXml {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Raw(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Auto => {}
+            Self::Explicit => {}
+            Self::Path(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for ForXml {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            ForXml::Raw(root) => {
+                f.write_str("RAW")
+                if let Some(root) = root {
+                    f.write_str(&format("('{root}')"))
+                }
+            }
+            ForXml::Auto => f.write_str("AUTO")
+            ForXml::Explicit => f.write_str("EXPLICIT")
+            ForXml::Path(root) => {
+                f.write_str("PATH")
+                if let Some(root) = root {
+                    f.write_str(&format("('{root}')"))
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum ForJson {
+    Auto
+    Path
+}
+
+impl crate::ast::Visit for ForJson {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Auto => {}
+            Self::Path => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for ForJson {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            ForJson::Auto => f.write_str("AUTO")
+            ForJson::Path => f.write_str("PATH")
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum JsonTableColumn {
+    Named(JsonTableNamedColumn)
+    ForOrdinality(Ident)
+    Nested(JsonTableNestedColumn)
+}
+
+impl crate::ast::Visit for JsonTableColumn {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Named(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::ForOrdinality(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Nested(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for JsonTableColumn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        match self {
+            JsonTableColumn::Named(json_table_named_column) => {
+                f.write_str(&format("{json_table_named_column}"))
+            }
+            JsonTableColumn::ForOrdinality(ident) => f.write_str(&format("{ident} FOR ORDINALITY"))
+            JsonTableColumn::Nested(json_table_nested_column) => {
+                f.write_str(&format("{json_table_nested_column}"))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct JsonTableNestedColumn {
+    pub path: ValueWithSpan
+    pub columns: Vec<JsonTableColumn>
+}
+
+impl crate::ast::Visit for JsonTableNestedColumn {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.path, visitor)?
+        crate::ast::Visit::visit(&self.columns, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for JsonTableNestedColumn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.write_str(
+            &format(
+                "NESTED PATH {} COLUMNS ({})",
+                self.path,
+                display_comma_separated(&self.columns),
+            ),
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct JsonTableNamedColumn {
+    pub name: Ident
+    pub r#type: DataType
+    pub path: ValueWithSpan
+    pub exists: bool
+    pub on_empty: Option<JsonTableColumnErrorHandling>
+    pub on_error: Option<JsonTableColumnErrorHandling>
+}
+
+impl crate::ast::Visit for JsonTableNamedColumn {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.name, visitor)?
+        crate::ast::Visit::visit(&self.r#type, visitor)?
+        crate::ast::Visit::visit(&self.path, visitor)?
+        crate::ast::Visit::visit(&self.exists, visitor)?
+        crate::ast::Visit::visit(&self.on_empty, visitor)?
+        crate::ast::Visit::visit(&self.on_error, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for JsonTableNamedColumn {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(
+            &format(
+                "{} {}{} PATH {}",
+                self.name,
+                self.r#type,
+                if self.exists {
+                    " EXISTS"
+                } else {
+                    ""
+                },
+                self.path,
+            ),
+        )
+        if let Some(on_empty) = &self.on_empty {
+            f.write_str(&format(" {on_empty} ON EMPTY"))
+        }
+        if let Some(on_error) = &self.on_error {
+            f.write_str(&format(" {on_error} ON ERROR"))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum JsonTableColumnErrorHandling {
+    Null
+    Default(ValueWithSpan)
+    Error
+}
+
+impl crate::ast::Visit for JsonTableColumnErrorHandling {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Null => {}
+            Self::Default(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Error => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for JsonTableColumnErrorHandling {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            JsonTableColumnErrorHandling::Null => f.write_str("NULL")
+            JsonTableColumnErrorHandling::Default(json_string) => {
+                f.write_str(&format("DEFAULT {json_string}"))
+            }
+            JsonTableColumnErrorHandling::Error => f.write_str("ERROR")
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct OpenJsonTableColumn {
+    pub name: Ident
+    pub r#type: DataType
+    pub path: Option<String>
+    pub as_json: bool
+}
+
+impl crate::ast::Visit for OpenJsonTableColumn {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.name, visitor)?
+        crate::ast::Visit::visit(&self.r#type, visitor)?
+        crate::ast::Visit::visit(&self.path, visitor)?
+        crate::ast::Visit::visit(&self.as_json, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for OpenJsonTableColumn {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("{} {}", self.name, self.r#type))
+        if let Some(path) = &self.path {
+            f.write_str(&format(" '{}'", value::escape_single_quote_string(path)))
+        }
+        if self.as_json {
+            f.write_str(" AS JSON")
+        }
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum ValueTableMode {
+    AsStruct
+    AsValue
+    DistinctAsStruct
+    DistinctAsValue
+}
+
+impl crate::ast::Visit for ValueTableMode {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::AsStruct => {}
+            Self::AsValue => {}
+            Self::DistinctAsStruct => {}
+            Self::DistinctAsValue => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for ValueTableMode {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            ValueTableMode::AsStruct => f.write_str("AS STRUCT")
+            ValueTableMode::AsValue => f.write_str("AS VALUE")
+            ValueTableMode::DistinctAsStruct => f.write_str("DISTINCT AS STRUCT")
+            ValueTableMode::DistinctAsValue => f.write_str("DISTINCT AS VALUE")
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum UpdateTableFromKind {
+    BeforeSet(Vec<TableWithJoins>)
+    AfterSet(Vec<TableWithJoins>)
+}
+
+impl crate::ast::Visit for UpdateTableFromKind {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::BeforeSet(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::AfterSet(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum XmlTableColumnOption {
+    NamedInfo {
+        r#type: DataType
+        path: Option<Expr>
+        default: Option<Expr>
+        nullable: bool
+    }
+    ForOrdinality
+}
+
+impl crate::ast::Visit for XmlTableColumnOption {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::NamedInfo { r#type, path, default, nullable } => {
+                crate::ast::Visit::visit(r#type, visitor)?
+                crate::ast::Visit::visit(path, visitor)?
+                crate::ast::Visit::visit(default, visitor)?
+                crate::ast::Visit::visit(nullable, visitor)?
+            }
+            Self::ForOrdinality => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct XmlTableColumn {
+    pub name: Ident
+    pub option: XmlTableColumnOption
+}
+
+impl crate::ast::Visit for XmlTableColumn {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.name, visitor)?
+        crate::ast::Visit::visit(&self.option, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for XmlTableColumn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.write_str(&format("{}", self.name))
+        match &self.option {
+            XmlTableColumnOption::NamedInfo { r#type, path, default, nullable } => {
+                f.write_str(&format(" {type}"))
+                if let Some(p) = path {
+                    f.write_str(&format(" PATH {p}"))
+                }
+                if let Some(d) = default {
+                    f.write_str(&format(" DEFAULT {d}"))
+                }
+                if !*nullable {
+                    f.write_str(" NOT NULL")
+                }
+            }
+            XmlTableColumnOption::ForOrdinality => {
+                f.write_str(" FOR ORDINALITY")
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct XmlPassingArgument {
+    pub expr: Expr
+    pub alias: Option<Ident>
+    pub by_value: bool
+}
+
+impl crate::ast::Visit for XmlPassingArgument {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.expr, visitor)?
+        crate::ast::Visit::visit(&self.alias, visitor)?
+        crate::ast::Visit::visit(&self.by_value, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for XmlPassingArgument {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        if self.by_value {
+            f.write_str("BY VALUE ")
+        }
+        f.write_str(&format("{}", self.expr))
+        if let Some(alias) = &self.alias {
+            f.write_str(&format(" AS {alias}"))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct XmlPassingClause { pub arguments: Vec<XmlPassingArgument> }
+
+impl crate::ast::Visit for XmlPassingClause {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.arguments, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for XmlPassingClause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        if !self.arguments.is_empty() {
+            f.write_str(&format(" PASSING {}", display_comma_separated(&self.arguments)))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct XmlNamespaceDefinition {
+    pub uri: Expr
+    pub name: Ident
+}
+
+impl crate::ast::Visit for XmlNamespaceDefinition {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.uri, visitor)?
+        crate::ast::Visit::visit(&self.name, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for XmlNamespaceDefinition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.write_str(&format("{} AS {}", self.uri, self.name))
+    }
+}

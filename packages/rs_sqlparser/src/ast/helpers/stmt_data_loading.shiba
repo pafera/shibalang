@@ -1,0 +1,147 @@
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// contributor license agreements; see this package's NOTICE. The ASF licenses
+// this file to you under the Apache License, Version 2.0.
+// Changed: converted from Rust by `shibac import` (see README.md).
+use std::fmt
+
+use crate::ast::helpers::key_value_options::KeyValueOptions
+use crate::ast::{Ident, ObjectName, SelectItem}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StageParamsObject {
+    pub url: Option<String>
+    pub encryption: KeyValueOptions
+    pub endpoint: Option<String>
+    pub storage_integration: Option<String>
+    pub credentials: KeyValueOptions
+}
+
+impl crate::ast::Visit for StageParamsObject {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.url, visitor)?
+        crate::ast::Visit::visit(&self.encryption, visitor)?
+        crate::ast::Visit::visit(&self.endpoint, visitor)?
+        crate::ast::Visit::visit(&self.storage_integration, visitor)?
+        crate::ast::Visit::visit(&self.credentials, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum StageLoadSelectItemKind {
+    SelectItem(SelectItem)
+    StageLoadSelectItem(StageLoadSelectItem)
+}
+
+impl crate::ast::Visit for StageLoadSelectItemKind {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::SelectItem(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::StageLoadSelectItem(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for StageLoadSelectItemKind {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match &self {
+            StageLoadSelectItemKind::SelectItem(item) => f.write_str(&format("{item}"))
+            StageLoadSelectItemKind::StageLoadSelectItem(item) => f.write_str(&format("{item}"))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StageLoadSelectItem {
+    pub alias: Option<Ident>
+    pub file_col_num: i32
+    pub element: Option<Ident>
+    pub item_as: Option<Ident>
+}
+
+impl crate::ast::Visit for StageLoadSelectItem {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.alias, visitor)?
+        crate::ast::Visit::visit(&self.file_col_num, visitor)?
+        crate::ast::Visit::visit(&self.element, visitor)?
+        crate::ast::Visit::visit(&self.item_as, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for StageParamsObject {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        if let Some(ref url) = self.url {
+            f.write_str(&format(" URL='{url}'"))
+        }
+        if let Some(ref storage_integration) = self.storage_integration {
+            f.write_str(&format(" STORAGE_INTEGRATION={storage_integration}"))
+        }
+        if let Some(ref endpoint) = self.endpoint {
+            f.write_str(&format(" ENDPOINT='{endpoint}'"))
+        }
+        if !self.credentials.options.is_empty() {
+            f.write_str(&format(" CREDENTIALS=({})", self.credentials))
+        }
+        if !self.encryption.options.is_empty() {
+            f.write_str(&format(" ENCRYPTION=({})", self.encryption))
+        }
+    }
+}
+
+impl fmt::Display for StageLoadSelectItem {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        if let Some(alias) = &self.alias {
+            f.write_str(&format("{alias}."))
+        }
+        f.write_str(&format("${}", self.file_col_num))
+        if let Some(element) = &self.element {
+            f.write_str(&format(":{element}"))
+        }
+        if let Some(item_as) = &self.item_as {
+            f.write_str(&format(" AS {item_as}"))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct FileStagingCommand {
+    pub stage: ObjectName
+    pub pattern: Option<String>
+}
+
+impl crate::ast::Visit for FileStagingCommand {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        visitor.pre_visit_relation(&self.stage)?
+        crate::ast::Visit::visit(&self.stage, visitor)?
+        visitor.post_visit_relation(&self.stage)?
+        crate::ast::Visit::visit(&self.pattern, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for FileStagingCommand {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("{}", self.stage))
+        if let Some(pattern) = self.pattern.as_ref() {
+            f.write_str(&format(" PATTERN='{pattern}'"))
+        }
+    }
+}

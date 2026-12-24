@@ -1,0 +1,1188 @@
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// contributor license agreements; see this package's NOTICE. The ASF licenses
+// this file to you under the Apache License, Version 2.0.
+// Changed: converted from Rust by `shibac import` (see README.md).
+use std::fmt
+
+use crate::ast::{display_comma_separated, Expr, ObjectName, StructField, UnionField}
+use super::value::escape_single_quote_string
+use super::{ColumnDef}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum EnumMember {
+    Name(String)
+    NamedValue(String, Expr)
+}
+
+impl crate::ast::Visit for EnumMember {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Name(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::NamedValue(_0, _1) => {
+                crate::ast::Visit::visit(_0, visitor)?
+                crate::ast::Visit::visit(_1, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum DataType {
+    Table(Option<Vec<ColumnDef>>)
+    NamedTable {
+        name: ObjectName
+        columns: Vec<ColumnDef>
+    }
+    Character(Option<CharacterLength>)
+    Char(Option<CharacterLength>)
+    CharacterVarying(Option<CharacterLength>)
+    CharVarying(Option<CharacterLength>)
+    Varchar(Option<CharacterLength>)
+    Nvarchar(Option<CharacterLength>)
+    Uuid
+    CharacterLargeObject(Option<u64>)
+    CharLargeObject(Option<u64>)
+    Clob(Option<u64>)
+    Binary(Option<u64>)
+    Varbinary(Option<BinaryLength>)
+    Blob(Option<u64>)
+    TinyBlob
+    MediumBlob
+    LongBlob
+    Bytes(Option<u64>)
+    Numeric(ExactNumberInfo)
+    Decimal(ExactNumberInfo)
+    DecimalUnsigned(ExactNumberInfo)
+    BigNumeric(ExactNumberInfo)
+    BigDecimal(ExactNumberInfo)
+    Dec(ExactNumberInfo)
+    DecUnsigned(ExactNumberInfo)
+    Float(ExactNumberInfo)
+    FloatUnsigned(ExactNumberInfo)
+    TinyInt(Option<u64>)
+    TinyIntUnsigned(Option<u64>)
+    UTinyInt
+    Int2(Option<u64>)
+    Int2Unsigned(Option<u64>)
+    SmallInt(Option<u64>)
+    SmallIntUnsigned(Option<u64>)
+    USmallInt
+    MediumInt(Option<u64>)
+    MediumIntUnsigned(Option<u64>)
+    Int(Option<u64>)
+    Int4(Option<u64>)
+    Int8(Option<u64>)
+    Int16
+    Int32
+    Int64
+    Int128
+    Int256
+    Integer(Option<u64>)
+    IntUnsigned(Option<u64>)
+    Int4Unsigned(Option<u64>)
+    IntegerUnsigned(Option<u64>)
+    HugeInt
+    UHugeInt
+    UInt8
+    UInt16
+    UInt32
+    UInt64
+    UInt128
+    UInt256
+    BigInt(Option<u64>)
+    BigIntUnsigned(Option<u64>)
+    UBigInt
+    Int8Unsigned(Option<u64>)
+    Signed
+    SignedInteger
+    Unsigned
+    UnsignedInteger
+    Float4
+    Float32
+    Float64
+    Real
+    RealUnsigned
+    Float8
+    Double(ExactNumberInfo)
+    DoubleUnsigned(ExactNumberInfo)
+    DoublePrecision
+    DoublePrecisionUnsigned
+    Bool
+    Boolean
+    Date
+    Date32
+    Time(Option<u64>, TimezoneInfo)
+    Datetime(Option<u64>)
+    Datetime64(u64, Option<String>)
+    Timestamp(Option<u64>, TimezoneInfo)
+    TimestampNtz(Option<u64>)
+    Interval {
+        fields: Option<IntervalFields>
+        precision: Option<u64>
+    }
+    JSON
+    JSONB
+    Regclass
+    Text
+    TinyText
+    MediumText
+    LongText
+    String(Option<u64>)
+    FixedString(u64)
+    Bytea
+    Bit(Option<u64>)
+    BitVarying(Option<u64>)
+    VarBit(Option<u64>)
+    Custom(ObjectName, Vec<String>)
+    Array(ArrayElemTypeDef)
+    Map(Box<DataType>, Box<DataType>, MapBracketKind)
+    Tuple(Vec<StructField>)
+    Nested(Vec<ColumnDef>)
+    Enum(Vec<EnumMember>, Option<u8>)
+    Set(Vec<String>)
+    Struct(Vec<StructField>, StructBracketKind)
+    Union(Vec<UnionField>)
+    Nullable(Box<DataType>)
+    LowCardinality(Box<DataType>)
+    Unspecified
+    Trigger
+    AnyType
+    GeometricType(GeometricTypeKind)
+    TsVector
+    TsQuery
+}
+
+impl crate::ast::Visit for DataType {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Table(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::NamedTable { name, columns } => {
+                crate::ast::Visit::visit(name, visitor)?
+                crate::ast::Visit::visit(columns, visitor)?
+            }
+            Self::Character(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Char(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::CharacterVarying(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::CharVarying(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Varchar(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Nvarchar(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Uuid => {}
+            Self::CharacterLargeObject(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::CharLargeObject(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Clob(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Binary(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Varbinary(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Blob(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::TinyBlob => {}
+            Self::MediumBlob => {}
+            Self::LongBlob => {}
+            Self::Bytes(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Numeric(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Decimal(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::DecimalUnsigned(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::BigNumeric(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::BigDecimal(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Dec(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::DecUnsigned(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Float(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::FloatUnsigned(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::TinyInt(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::TinyIntUnsigned(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::UTinyInt => {}
+            Self::Int2(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Int2Unsigned(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::SmallInt(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::SmallIntUnsigned(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::USmallInt => {}
+            Self::MediumInt(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::MediumIntUnsigned(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Int(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Int4(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Int8(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Int16 => {}
+            Self::Int32 => {}
+            Self::Int64 => {}
+            Self::Int128 => {}
+            Self::Int256 => {}
+            Self::Integer(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::IntUnsigned(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Int4Unsigned(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::IntegerUnsigned(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::HugeInt => {}
+            Self::UHugeInt => {}
+            Self::UInt8 => {}
+            Self::UInt16 => {}
+            Self::UInt32 => {}
+            Self::UInt64 => {}
+            Self::UInt128 => {}
+            Self::UInt256 => {}
+            Self::BigInt(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::BigIntUnsigned(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::UBigInt => {}
+            Self::Int8Unsigned(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Signed => {}
+            Self::SignedInteger => {}
+            Self::Unsigned => {}
+            Self::UnsignedInteger => {}
+            Self::Float4 => {}
+            Self::Float32 => {}
+            Self::Float64 => {}
+            Self::Real => {}
+            Self::RealUnsigned => {}
+            Self::Float8 => {}
+            Self::Double(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::DoubleUnsigned(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::DoublePrecision => {}
+            Self::DoublePrecisionUnsigned => {}
+            Self::Bool => {}
+            Self::Boolean => {}
+            Self::Date => {}
+            Self::Date32 => {}
+            Self::Time(_0, _1) => {
+                crate::ast::Visit::visit(_0, visitor)?
+                crate::ast::Visit::visit(_1, visitor)?
+            }
+            Self::Datetime(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Datetime64(_0, _1) => {
+                crate::ast::Visit::visit(_0, visitor)?
+                crate::ast::Visit::visit(_1, visitor)?
+            }
+            Self::Timestamp(_0, _1) => {
+                crate::ast::Visit::visit(_0, visitor)?
+                crate::ast::Visit::visit(_1, visitor)?
+            }
+            Self::TimestampNtz(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Interval { fields, precision } => {
+                crate::ast::Visit::visit(fields, visitor)?
+                crate::ast::Visit::visit(precision, visitor)?
+            }
+            Self::JSON => {}
+            Self::JSONB => {}
+            Self::Regclass => {}
+            Self::Text => {}
+            Self::TinyText => {}
+            Self::MediumText => {}
+            Self::LongText => {}
+            Self::String(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::FixedString(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Bytea => {}
+            Self::Bit(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::BitVarying(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::VarBit(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Custom(_0, _1) => {
+                crate::ast::Visit::visit(_0, visitor)?
+                crate::ast::Visit::visit(_1, visitor)?
+            }
+            Self::Array(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Map(_0, _1, _2) => {
+                crate::ast::Visit::visit(_0, visitor)?
+                crate::ast::Visit::visit(_1, visitor)?
+                crate::ast::Visit::visit(_2, visitor)?
+            }
+            Self::Tuple(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Nested(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Enum(_0, _1) => {
+                crate::ast::Visit::visit(_0, visitor)?
+                crate::ast::Visit::visit(_1, visitor)?
+            }
+            Self::Set(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Struct(_0, _1) => {
+                crate::ast::Visit::visit(_0, visitor)?
+                crate::ast::Visit::visit(_1, visitor)?
+            }
+            Self::Union(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Nullable(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::LowCardinality(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Unspecified => {}
+            Self::Trigger => {}
+            Self::AnyType => {}
+            Self::GeometricType(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::TsVector => {}
+            Self::TsQuery => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for DataType {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            DataType::Character(size) => format_character_string_type(f, "CHARACTER", size)
+            DataType::Char(size) => format_character_string_type(f, "CHAR", size)
+            DataType::CharacterVarying(size) => {
+                format_character_string_type(f, "CHARACTER VARYING", size)
+            }
+            DataType::CharVarying(size) => format_character_string_type(f, "CHAR VARYING", size)
+            DataType::Varchar(size) => format_character_string_type(f, "VARCHAR", size)
+            DataType::Nvarchar(size) => format_character_string_type(f, "NVARCHAR", size)
+            DataType::Uuid => f.write_str("UUID")
+            DataType::CharacterLargeObject(size) => {
+                format_type_with_optional_length(f, "CHARACTER LARGE OBJECT", size, false)
+            }
+            DataType::CharLargeObject(size) => {
+                format_type_with_optional_length(f, "CHAR LARGE OBJECT", size, false)
+            }
+            DataType::Clob(size) => format_type_with_optional_length(f, "CLOB", size, false)
+            DataType::Binary(size) => format_type_with_optional_length(f, "BINARY", size, false)
+            DataType::Varbinary(size) => format_varbinary_type(f, "VARBINARY", size)
+            DataType::Blob(size) => format_type_with_optional_length(f, "BLOB", size, false)
+            DataType::TinyBlob => f.write_str("TINYBLOB")
+            DataType::MediumBlob => f.write_str("MEDIUMBLOB")
+            DataType::LongBlob => f.write_str("LONGBLOB")
+            DataType::Bytes(size) => format_type_with_optional_length(f, "BYTES", size, false)
+            DataType::Numeric(info) => {
+                f.write_str(&format("NUMERIC{info}"))
+            }
+            DataType::Decimal(info) => {
+                f.write_str(&format("DECIMAL{info}"))
+            }
+            DataType::DecimalUnsigned(info) => {
+                f.write_str(&format("DECIMAL{info} UNSIGNED"))
+            }
+            DataType::Dec(info) => {
+                f.write_str(&format("DEC{info}"))
+            }
+            DataType::DecUnsigned(info) => {
+                f.write_str(&format("DEC{info} UNSIGNED"))
+            }
+            DataType::BigNumeric(info) => f.write_str(&format("BIGNUMERIC{info}"))
+            DataType::BigDecimal(info) => f.write_str(&format("BIGDECIMAL{info}"))
+            DataType::Float(info) => f.write_str(&format("FLOAT{info}"))
+            DataType::FloatUnsigned(info) => f.write_str(&format("FLOAT{info} UNSIGNED"))
+            DataType::TinyInt(zerofill) => {
+                format_type_with_optional_length(f, "TINYINT", zerofill, false)
+            }
+            DataType::TinyIntUnsigned(zerofill) => {
+                format_type_with_optional_length(f, "TINYINT", zerofill, true)
+            }
+            DataType::Int2(zerofill) => {
+                format_type_with_optional_length(f, "INT2", zerofill, false)
+            }
+            DataType::Int2Unsigned(zerofill) => {
+                format_type_with_optional_length(f, "INT2", zerofill, true)
+            }
+            DataType::SmallInt(zerofill) => {
+                format_type_with_optional_length(f, "SMALLINT", zerofill, false)
+            }
+            DataType::SmallIntUnsigned(zerofill) => {
+                format_type_with_optional_length(f, "SMALLINT", zerofill, true)
+            }
+            DataType::MediumInt(zerofill) => {
+                format_type_with_optional_length(f, "MEDIUMINT", zerofill, false)
+            }
+            DataType::MediumIntUnsigned(zerofill) => {
+                format_type_with_optional_length(f, "MEDIUMINT", zerofill, true)
+            }
+            DataType::Int(zerofill) => format_type_with_optional_length(f, "INT", zerofill, false)
+            DataType::IntUnsigned(zerofill) => {
+                format_type_with_optional_length(f, "INT", zerofill, true)
+            }
+            DataType::Int4(zerofill) => {
+                format_type_with_optional_length(f, "INT4", zerofill, false)
+            }
+            DataType::Int8(zerofill) => {
+                format_type_with_optional_length(f, "INT8", zerofill, false)
+            }
+            DataType::Int16 => {
+                f.write_str("Int16")
+            }
+            DataType::Int32 => {
+                f.write_str("Int32")
+            }
+            DataType::Int64 => {
+                f.write_str("INT64")
+            }
+            DataType::Int128 => {
+                f.write_str("Int128")
+            }
+            DataType::Int256 => {
+                f.write_str("Int256")
+            }
+            DataType::HugeInt => {
+                f.write_str("HUGEINT")
+            }
+            DataType::Int4Unsigned(zerofill) => {
+                format_type_with_optional_length(f, "INT4", zerofill, true)
+            }
+            DataType::Integer(zerofill) => {
+                format_type_with_optional_length(f, "INTEGER", zerofill, false)
+            }
+            DataType::IntegerUnsigned(zerofill) => {
+                format_type_with_optional_length(f, "INTEGER", zerofill, true)
+            }
+            DataType::BigInt(zerofill) => {
+                format_type_with_optional_length(f, "BIGINT", zerofill, false)
+            }
+            DataType::BigIntUnsigned(zerofill) => {
+                format_type_with_optional_length(f, "BIGINT", zerofill, true)
+            }
+            DataType::Int8Unsigned(zerofill) => {
+                format_type_with_optional_length(f, "INT8", zerofill, true)
+            }
+            DataType::UTinyInt => {
+                f.write_str("UTINYINT")
+            }
+            DataType::USmallInt => {
+                f.write_str("USMALLINT")
+            }
+            DataType::UBigInt => {
+                f.write_str("UBIGINT")
+            }
+            DataType::UHugeInt => {
+                f.write_str("UHUGEINT")
+            }
+            DataType::UInt8 => {
+                f.write_str("UInt8")
+            }
+            DataType::UInt16 => {
+                f.write_str("UInt16")
+            }
+            DataType::UInt32 => {
+                f.write_str("UInt32")
+            }
+            DataType::UInt64 => {
+                f.write_str("UInt64")
+            }
+            DataType::UInt128 => {
+                f.write_str("UInt128")
+            }
+            DataType::UInt256 => {
+                f.write_str("UInt256")
+            }
+            DataType::Signed => {
+                f.write_str("SIGNED")
+            }
+            DataType::SignedInteger => {
+                f.write_str("SIGNED INTEGER")
+            }
+            DataType::Unsigned => {
+                f.write_str("UNSIGNED")
+            }
+            DataType::UnsignedInteger => {
+                f.write_str("UNSIGNED INTEGER")
+            }
+            DataType::Real => f.write_str("REAL")
+            DataType::RealUnsigned => f.write_str("REAL UNSIGNED")
+            DataType::Float4 => f.write_str("FLOAT4")
+            DataType::Float32 => f.write_str("Float32")
+            DataType::Float64 => f.write_str("FLOAT64")
+            DataType::Double(info) => f.write_str(&format("DOUBLE{info}"))
+            DataType::DoubleUnsigned(info) => f.write_str(&format("DOUBLE{info} UNSIGNED"))
+            DataType::Float8 => f.write_str("FLOAT8")
+            DataType::DoublePrecision => f.write_str("DOUBLE PRECISION")
+            DataType::DoublePrecisionUnsigned => f.write_str("DOUBLE PRECISION UNSIGNED")
+            DataType::Bool => f.write_str("BOOL")
+            DataType::Boolean => f.write_str("BOOLEAN")
+            DataType::Date => f.write_str("DATE")
+            DataType::Date32 => f.write_str("Date32")
+            DataType::Time(precision, timezone_info) => {
+                format_datetime_precision_and_tz(f, "TIME", precision, timezone_info)
+            }
+            DataType::Datetime(precision) => {
+                format_type_with_optional_length(f, "DATETIME", precision, false)
+            }
+            DataType::Timestamp(precision, timezone_info) => {
+                format_datetime_precision_and_tz(f, "TIMESTAMP", precision, timezone_info)
+            }
+            DataType::TimestampNtz(precision) => {
+                format_type_with_optional_length(f, "TIMESTAMP_NTZ", precision, false)
+            }
+            DataType::Datetime64(precision, timezone) => {
+                format_clickhouse_datetime_precision_and_timezone(
+                    f,
+                    "DateTime64",
+                    precision,
+                    timezone,
+                )
+            }
+            DataType::Interval { fields, precision } => {
+                f.write_str("INTERVAL")
+                if let Some(fields) = fields {
+                    f.write_str(&format(" {fields}"))
+                }
+                if let Some(precision) = precision {
+                    f.write_str(&format("({precision})"))
+                }
+            }
+            DataType::JSON => f.write_str("JSON")
+            DataType::JSONB => f.write_str("JSONB")
+            DataType::Regclass => f.write_str("REGCLASS")
+            DataType::Text => f.write_str("TEXT")
+            DataType::TinyText => f.write_str("TINYTEXT")
+            DataType::MediumText => f.write_str("MEDIUMTEXT")
+            DataType::LongText => f.write_str("LONGTEXT")
+            DataType::String(size) => format_type_with_optional_length(f, "STRING", size, false)
+            DataType::Bytea => f.write_str("BYTEA")
+            DataType::Bit(size) => format_type_with_optional_length(f, "BIT", size, false)
+            DataType::BitVarying(size) => {
+                format_type_with_optional_length(f, "BIT VARYING", size, false)
+            }
+            DataType::VarBit(size) => format_type_with_optional_length(f, "VARBIT", size, false)
+            DataType::Array(ty) => match ty {
+                ArrayElemTypeDef::None => f.write_str("ARRAY")
+                ArrayElemTypeDef::SquareBracket(t, None) => f.write_str(&format("{t}[]"))
+                ArrayElemTypeDef::SquareBracket(t, Some(size)) => f.write_str(
+                    &format("{t}[{size}]"),
+                )
+                ArrayElemTypeDef::AngleBracket(t) => f.write_str(&format("ARRAY<{t}>"))
+                ArrayElemTypeDef::Parenthesis(t) => f.write_str(&format("Array({t})"))
+                ArrayElemTypeDef::Qualified(t, None) => f.write_str(&format("{t} ARRAY"))
+                ArrayElemTypeDef::Qualified(t, Some(size)) => f.write_str(
+                    &format("{t} ARRAY[{size}]"),
+                )
+            }
+            DataType::Custom(ty, modifiers) => {
+                if modifiers.is_empty() {
+                    f.write_str(&format("{ty}"))
+                } else {
+                    f.write_str(&format("{ty}({})", modifiers.join(", ")))
+                }
+            }
+            DataType::Enum(vals, bits) => {
+                match bits {
+                    Some(bits) => f.write_str(&format("ENUM{bits}"))
+                    None => f.write_str("ENUM")
+                }
+                f.write_str("(")
+                for (i, v) in vals.iter().enumerate() {
+                    if i != 0 {
+                        f.write_str(", ")
+                    }
+                    match v {
+                        EnumMember::Name(name) => {
+                            f.write_str(&format("'{}'", escape_single_quote_string(name)))
+                        }
+                        EnumMember::NamedValue(name, value) => {
+                            f.write_str(&format("'{}' = {value}", escape_single_quote_string(name)))
+                        }
+                    }
+                }
+                f.write_str(")")
+            }
+            DataType::Set(vals) => {
+                f.write_str("SET(")
+                for (i, v) in vals.iter().enumerate() {
+                    if i != 0 {
+                        f.write_str(", ")
+                    }
+                    f.write_str(&format("'{}'", escape_single_quote_string(v)))
+                }
+                f.write_str(")")
+            }
+            DataType::Struct(fields, bracket) => {
+                if !fields.is_empty() {
+                    match bracket {
+                        StructBracketKind::Parentheses => {
+                            f.write_str(&format("STRUCT({})", display_comma_separated(fields)))
+                        }
+                        StructBracketKind::AngleBrackets => {
+                            f.write_str(&format("STRUCT<{}>", display_comma_separated(fields)))
+                        }
+                    }
+                } else {
+                    f.write_str("STRUCT")
+                }
+            }
+            DataType::Union(fields) => {
+                f.write_str(&format("UNION({})", display_comma_separated(fields)))
+            }
+            DataType::Nullable(data_type) => {
+                f.write_str(&format("Nullable({data_type})"))
+            }
+            DataType::FixedString(character_length) => {
+                f.write_str(&format("FixedString({character_length})"))
+            }
+            DataType::LowCardinality(data_type) => {
+                f.write_str(&format("LowCardinality({data_type})"))
+            }
+            DataType::Map(key_data_type, value_data_type, bracket) => match bracket {
+                MapBracketKind::Parentheses => {
+                    f.write_str(&format("Map({key_data_type}, {value_data_type})"))
+                }
+                MapBracketKind::AngleBrackets => {
+                    f.write_str(&format("MAP<{key_data_type}, {value_data_type}>"))
+                }
+            }
+            DataType::Tuple(fields) => {
+                f.write_str(&format("Tuple({})", display_comma_separated(fields)))
+            }
+            DataType::Nested(fields) => {
+                f.write_str(&format("Nested({})", display_comma_separated(fields)))
+            }
+            DataType::Unspecified => ()
+            DataType::Trigger => f.write_str("TRIGGER")
+            DataType::AnyType => f.write_str("ANY TYPE")
+            DataType::Table(fields) => match fields {
+                Some(fields) => {
+                    f.write_str(&format("TABLE({})", display_comma_separated(fields)))
+                }
+                None => {
+                    f.write_str("TABLE")
+                }
+            }
+            DataType::NamedTable { name, columns } => {
+                f.write_str(&format("{name} TABLE ({})", display_comma_separated(columns)))
+            }
+            DataType::GeometricType(kind) => f.write_str(&format("{kind}"))
+            DataType::TsVector => f.write_str("TSVECTOR")
+            DataType::TsQuery => f.write_str("TSQUERY")
+        }
+    }
+}
+
+fn format_type_with_optional_length(
+    f: &mut fmt::Formatter,
+    sql_type: &'static str,
+    len: &Option<u64>,
+    unsigned: bool,
+) {
+    f.write_str(&format("{sql_type}"))
+    if let Some(len) = len {
+        f.write_str(&format("({len})"))
+    }
+    if unsigned {
+        f.write_str(" UNSIGNED")
+    }
+}
+
+fn format_character_string_type(
+    f: &mut fmt::Formatter,
+    sql_type: &str,
+    size: &Option<CharacterLength>,
+) {
+    f.write_str(&format("{sql_type}"))
+    if let Some(size) = size {
+        f.write_str(&format("({size})"))
+    }
+}
+
+fn format_varbinary_type(f: &mut fmt::Formatter, sql_type: &str, size: &Option<BinaryLength>) {
+    f.write_str(&format("{sql_type}"))
+    if let Some(size) = size {
+        f.write_str(&format("({size})"))
+    }
+}
+
+fn format_datetime_precision_and_tz(
+    f: &mut fmt::Formatter,
+    sql_type: &'static str,
+    len: &Option<u64>,
+    time_zone: &TimezoneInfo,
+) {
+    f.write_str(&format("{sql_type}"))
+    let len_fmt = len.as_ref().map(fn(l) { format("({l})") }).unwrap_or_default()
+    match time_zone {
+        TimezoneInfo::Tz => {
+            f.write_str(&format("{time_zone}{len_fmt}"))
+        }
+        _ => {
+            f.write_str(&format("{len_fmt}{time_zone}"))
+        }
+    }
+}
+
+fn format_clickhouse_datetime_precision_and_timezone(
+    f: &mut fmt::Formatter,
+    sql_type: &'static str,
+    len: &u64,
+    time_zone: &Option<String>,
+) {
+    f.write_str(&format("{sql_type}({len}"))
+    if let Some(time_zone) = time_zone {
+        f.write_str(&format(", '{time_zone}'"))
+    }
+    f.write_str(")")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum StructBracketKind {
+    Parentheses
+    AngleBrackets
+}
+
+impl crate::ast::Visit for StructBracketKind {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Parentheses => {}
+            Self::AngleBrackets => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum MapBracketKind {
+    Parentheses
+    AngleBrackets
+}
+
+impl crate::ast::Visit for MapBracketKind {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Parentheses => {}
+            Self::AngleBrackets => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum TimezoneInfo {
+    None
+    WithTimeZone
+    WithoutTimeZone
+    Tz
+}
+
+impl crate::ast::Visit for TimezoneInfo {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::None => {}
+            Self::WithTimeZone => {}
+            Self::WithoutTimeZone => {}
+            Self::Tz => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for TimezoneInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        match self {
+            TimezoneInfo::None => {
+                f.write_str("")
+            }
+            TimezoneInfo::WithTimeZone => {
+                f.write_str(" WITH TIME ZONE")
+            }
+            TimezoneInfo::WithoutTimeZone => {
+                f.write_str(" WITHOUT TIME ZONE")
+            }
+            TimezoneInfo::Tz => {
+                f.write_str("TZ")
+            }
+        }
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum IntervalFields {
+    Year
+    Month
+    Day
+    Hour
+    Minute
+    Second
+    YearToMonth
+    DayToHour
+    DayToMinute
+    DayToSecond
+    HourToMinute
+    HourToSecond
+    MinuteToSecond
+}
+
+impl crate::ast::Visit for IntervalFields {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Year => {}
+            Self::Month => {}
+            Self::Day => {}
+            Self::Hour => {}
+            Self::Minute => {}
+            Self::Second => {}
+            Self::YearToMonth => {}
+            Self::DayToHour => {}
+            Self::DayToMinute => {}
+            Self::DayToSecond => {}
+            Self::HourToMinute => {}
+            Self::HourToSecond => {}
+            Self::MinuteToSecond => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for IntervalFields {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        match self {
+            IntervalFields::Year => f.write_str("YEAR")
+            IntervalFields::Month => f.write_str("MONTH")
+            IntervalFields::Day => f.write_str("DAY")
+            IntervalFields::Hour => f.write_str("HOUR")
+            IntervalFields::Minute => f.write_str("MINUTE")
+            IntervalFields::Second => f.write_str("SECOND")
+            IntervalFields::YearToMonth => f.write_str("YEAR TO MONTH")
+            IntervalFields::DayToHour => f.write_str("DAY TO HOUR")
+            IntervalFields::DayToMinute => f.write_str("DAY TO MINUTE")
+            IntervalFields::DayToSecond => f.write_str("DAY TO SECOND")
+            IntervalFields::HourToMinute => f.write_str("HOUR TO MINUTE")
+            IntervalFields::HourToSecond => f.write_str("HOUR TO SECOND")
+            IntervalFields::MinuteToSecond => f.write_str("MINUTE TO SECOND")
+        }
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum ExactNumberInfo {
+    None
+    Precision(u64)
+    PrecisionAndScale(u64, i64)
+}
+
+impl crate::ast::Visit for ExactNumberInfo {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::None => {}
+            Self::Precision(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::PrecisionAndScale(_0, _1) => {
+                crate::ast::Visit::visit(_0, visitor)?
+                crate::ast::Visit::visit(_1, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for ExactNumberInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        match self {
+            ExactNumberInfo::None => {
+                f.write_str("")
+            }
+            ExactNumberInfo::Precision(p) => {
+                f.write_str(&format("({p})"))
+            }
+            ExactNumberInfo::PrecisionAndScale(p, s) => {
+                f.write_str(&format("({p},{s})"))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum CharacterLength {
+    IntegerLength {
+        length: u64
+        unit: Option<CharLengthUnits>
+    }
+    Max
+}
+
+impl crate::ast::Visit for CharacterLength {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::IntegerLength { length, unit } => {
+                crate::ast::Visit::visit(length, visitor)?
+                crate::ast::Visit::visit(unit, visitor)?
+            }
+            Self::Max => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for CharacterLength {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        match self {
+            CharacterLength::IntegerLength { length, unit } => {
+                f.write_str(&format("{length}"))
+                if let Some(unit) = unit {
+                    f.write_str(&format(" {unit}"))
+                }
+            }
+            CharacterLength::Max => {
+                f.write_str("MAX")
+            }
+        }
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum CharLengthUnits {
+    Characters
+    Octets
+}
+
+impl crate::ast::Visit for CharLengthUnits {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Characters => {}
+            Self::Octets => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for CharLengthUnits {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        match self {
+            Self::Characters => {
+                f.write_str("CHARACTERS")
+            }
+            Self::Octets => {
+                f.write_str("OCTETS")
+            }
+        }
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum BinaryLength {
+    IntegerLength { length: u64 }
+    Max
+}
+
+impl crate::ast::Visit for BinaryLength {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::IntegerLength { length } => {
+                crate::ast::Visit::visit(length, visitor)?
+            }
+            Self::Max => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for BinaryLength {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        match self {
+            BinaryLength::IntegerLength { length } => {
+                f.write_str(&format("{length}"))
+            }
+            BinaryLength::Max => {
+                f.write_str("MAX")
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum ArrayElemTypeDef {
+    None
+    AngleBracket(Box<DataType>)
+    SquareBracket(Box<DataType>, Option<u64>)
+    Parenthesis(Box<DataType>)
+    Qualified(Box<DataType>, Option<u64>)
+}
+
+impl crate::ast::Visit for ArrayElemTypeDef {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::None => {}
+            Self::AngleBracket(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::SquareBracket(_0, _1) => {
+                crate::ast::Visit::visit(_0, visitor)?
+                crate::ast::Visit::visit(_1, visitor)?
+            }
+            Self::Parenthesis(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Qualified(_0, _1) => {
+                crate::ast::Visit::visit(_0, visitor)?
+                crate::ast::Visit::visit(_1, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum GeometricTypeKind {
+    Point
+    Line
+    LineSegment
+    GeometricBox
+    GeometricPath
+    Polygon
+    Circle
+}
+
+impl crate::ast::Visit for GeometricTypeKind {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Point => {}
+            Self::Line => {}
+            Self::LineSegment => {}
+            Self::GeometricBox => {}
+            Self::GeometricPath => {}
+            Self::Polygon => {}
+            Self::Circle => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for GeometricTypeKind {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            GeometricTypeKind::Point => f.write_str("point")
+            GeometricTypeKind::Line => f.write_str("line")
+            GeometricTypeKind::LineSegment => f.write_str("lseg")
+            GeometricTypeKind::GeometricBox => f.write_str("box")
+            GeometricTypeKind::GeometricPath => f.write_str("path")
+            GeometricTypeKind::Polygon => f.write_str("polygon")
+            GeometricTypeKind::Circle => f.write_str("circle")
+        }
+    }
+}

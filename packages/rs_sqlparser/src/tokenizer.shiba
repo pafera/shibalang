@@ -1,0 +1,2310 @@
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// contributor license agreements; see this package's NOTICE. The ASF licenses
+// this file to you under the Apache License, Version 2.0.
+// Changed: converted from Rust by `shibac import` (see README.md).
+use std::iter::Peekable
+use std::str
+use std::str::Chars
+use std::{cmp, fmt}
+
+use crate::ast::{DollarQuotedString, QuoteDelimitedString}
+use crate::dialect::Dialect
+use crate::dialect::{GenericDialect, PostgreSqlDialect}
+use crate::keywords::{Keyword, ALL_KEYWORDS, ALL_KEYWORDS_INDEX}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum Token {
+    EOF
+    Word(Word)
+    Number(String, bool)
+    Char(char)
+    SingleQuotedString(String)
+    DoubleQuotedString(String)
+    TripleSingleQuotedString(String)
+    TripleDoubleQuotedString(String)
+    DollarQuotedString(DollarQuotedString)
+    SingleQuotedByteStringLiteral(String)
+    DoubleQuotedByteStringLiteral(String)
+    TripleSingleQuotedByteStringLiteral(String)
+    TripleDoubleQuotedByteStringLiteral(String)
+    SingleQuotedRawStringLiteral(String)
+    DoubleQuotedRawStringLiteral(String)
+    TripleSingleQuotedRawStringLiteral(String)
+    TripleDoubleQuotedRawStringLiteral(String)
+    NationalStringLiteral(String)
+    QuoteDelimitedStringLiteral(QuoteDelimitedString)
+    NationalQuoteDelimitedStringLiteral(QuoteDelimitedString)
+    EscapedStringLiteral(String)
+    UnicodeStringLiteral(String)
+    HexStringLiteral(String)
+    Comma
+    Whitespace(Whitespace)
+    DoubleEq
+    Eq
+    Neq
+    Lt
+    Gt
+    LtEq
+    GtEq
+    Spaceship
+    Plus
+    Minus
+    Mul
+    Div
+    DuckIntDiv
+    Mod
+    StringConcat
+    LParen
+    RParen
+    Period
+    Colon
+    DoubleColon
+    Assignment
+    SemiColon
+    Backslash
+    LBracket
+    RBracket
+    Ampersand
+    Pipe
+    Caret
+    LBrace
+    RBrace
+    RArrow
+    Sharp
+    DoubleSharp
+    Tilde
+    TildeAsterisk
+    ExclamationMarkTilde
+    ExclamationMarkTildeAsterisk
+    DoubleTilde
+    DoubleTildeAsterisk
+    ExclamationMarkDoubleTilde
+    ExclamationMarkDoubleTildeAsterisk
+    ShiftLeft
+    ShiftRight
+    Overlap
+    ExclamationMark
+    DoubleExclamationMark
+    AtSign
+    CaretAt
+    PGSquareRoot
+    PGCubeRoot
+    Placeholder(String)
+    Arrow
+    LongArrow
+    HashArrow
+    AtDashAt
+    QuestionMarkDash
+    AmpersandLeftAngleBracket
+    AmpersandRightAngleBracket
+    AmpersandLeftAngleBracketVerticalBar
+    VerticalBarAmpersandRightAngleBracket
+    TwoWayArrow
+    LeftAngleBracketCaret
+    RightAngleBracketCaret
+    QuestionMarkSharp
+    QuestionMarkDashVerticalBar
+    QuestionMarkDoubleVerticalBar
+    TildeEqual
+    ShiftLeftVerticalBar
+    VerticalBarShiftRight
+    VerticalBarRightAngleBracket
+    HashLongArrow
+    AtArrow
+    ArrowAt
+    HashMinus
+    AtQuestion
+    AtAt
+    Question
+    QuestionAnd
+    QuestionPipe
+    CustomBinaryOperator(String)
+}
+
+impl crate::ast::Visit for Token {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::EOF => {}
+            Self::Word(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Number(_0, _1) => {
+                crate::ast::Visit::visit(_0, visitor)?
+                crate::ast::Visit::visit(_1, visitor)?
+            }
+            Self::Char(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::SingleQuotedString(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::DoubleQuotedString(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::TripleSingleQuotedString(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::TripleDoubleQuotedString(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::DollarQuotedString(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::SingleQuotedByteStringLiteral(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::DoubleQuotedByteStringLiteral(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::TripleSingleQuotedByteStringLiteral(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::TripleDoubleQuotedByteStringLiteral(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::SingleQuotedRawStringLiteral(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::DoubleQuotedRawStringLiteral(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::TripleSingleQuotedRawStringLiteral(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::TripleDoubleQuotedRawStringLiteral(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::NationalStringLiteral(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::QuoteDelimitedStringLiteral(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::NationalQuoteDelimitedStringLiteral(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::EscapedStringLiteral(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::UnicodeStringLiteral(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::HexStringLiteral(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Comma => {}
+            Self::Whitespace(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::DoubleEq => {}
+            Self::Eq => {}
+            Self::Neq => {}
+            Self::Lt => {}
+            Self::Gt => {}
+            Self::LtEq => {}
+            Self::GtEq => {}
+            Self::Spaceship => {}
+            Self::Plus => {}
+            Self::Minus => {}
+            Self::Mul => {}
+            Self::Div => {}
+            Self::DuckIntDiv => {}
+            Self::Mod => {}
+            Self::StringConcat => {}
+            Self::LParen => {}
+            Self::RParen => {}
+            Self::Period => {}
+            Self::Colon => {}
+            Self::DoubleColon => {}
+            Self::Assignment => {}
+            Self::SemiColon => {}
+            Self::Backslash => {}
+            Self::LBracket => {}
+            Self::RBracket => {}
+            Self::Ampersand => {}
+            Self::Pipe => {}
+            Self::Caret => {}
+            Self::LBrace => {}
+            Self::RBrace => {}
+            Self::RArrow => {}
+            Self::Sharp => {}
+            Self::DoubleSharp => {}
+            Self::Tilde => {}
+            Self::TildeAsterisk => {}
+            Self::ExclamationMarkTilde => {}
+            Self::ExclamationMarkTildeAsterisk => {}
+            Self::DoubleTilde => {}
+            Self::DoubleTildeAsterisk => {}
+            Self::ExclamationMarkDoubleTilde => {}
+            Self::ExclamationMarkDoubleTildeAsterisk => {}
+            Self::ShiftLeft => {}
+            Self::ShiftRight => {}
+            Self::Overlap => {}
+            Self::ExclamationMark => {}
+            Self::DoubleExclamationMark => {}
+            Self::AtSign => {}
+            Self::CaretAt => {}
+            Self::PGSquareRoot => {}
+            Self::PGCubeRoot => {}
+            Self::Placeholder(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Arrow => {}
+            Self::LongArrow => {}
+            Self::HashArrow => {}
+            Self::AtDashAt => {}
+            Self::QuestionMarkDash => {}
+            Self::AmpersandLeftAngleBracket => {}
+            Self::AmpersandRightAngleBracket => {}
+            Self::AmpersandLeftAngleBracketVerticalBar => {}
+            Self::VerticalBarAmpersandRightAngleBracket => {}
+            Self::TwoWayArrow => {}
+            Self::LeftAngleBracketCaret => {}
+            Self::RightAngleBracketCaret => {}
+            Self::QuestionMarkSharp => {}
+            Self::QuestionMarkDashVerticalBar => {}
+            Self::QuestionMarkDoubleVerticalBar => {}
+            Self::TildeEqual => {}
+            Self::ShiftLeftVerticalBar => {}
+            Self::VerticalBarShiftRight => {}
+            Self::VerticalBarRightAngleBracket => {}
+            Self::HashLongArrow => {}
+            Self::AtArrow => {}
+            Self::ArrowAt => {}
+            Self::HashMinus => {}
+            Self::AtQuestion => {}
+            Self::AtAt => {}
+            Self::Question => {}
+            Self::QuestionAnd => {}
+            Self::QuestionPipe => {}
+            Self::CustomBinaryOperator(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for Token {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            Token::EOF => f.write_str("EOF")
+            Token::Word(ref w) => f.write_str(&format("{w}"))
+            Token::Number(ref n, l) => f.write_str(
+                &format(
+                    "{}{1}",
+                    n,
+                    if *l {
+                        "L"
+                    } else {
+                        ""
+                    },
+                ),
+            )
+            Token::Char(ref c) => f.write_str(&format("{c}"))
+            Token::SingleQuotedString(ref s) => f.write_str(&format("'{s}'"))
+            Token::TripleSingleQuotedString(ref s) => f.write_str(&format("'''{s}'''"))
+            Token::DoubleQuotedString(ref s) => f.write_str(&format("\"{s}\""))
+            Token::TripleDoubleQuotedString(ref s) => f.write_str(&format("\"\"\"{s}\"\"\""))
+            Token::DollarQuotedString(ref s) => f.write_str(&format("{s}"))
+            Token::NationalStringLiteral(ref s) => f.write_str(&format("N'{s}'"))
+            Token::QuoteDelimitedStringLiteral(ref s) => s.fmt(f)
+            Token::NationalQuoteDelimitedStringLiteral(ref s) => f.write_str(&format("N{s}"))
+            Token::EscapedStringLiteral(ref s) => f.write_str(&format("E'{s}'"))
+            Token::UnicodeStringLiteral(ref s) => f.write_str(&format("U&'{s}'"))
+            Token::HexStringLiteral(ref s) => f.write_str(&format("X'{s}'"))
+            Token::SingleQuotedByteStringLiteral(ref s) => f.write_str(&format("B'{s}'"))
+            Token::TripleSingleQuotedByteStringLiteral(ref s) => f.write_str(&format("B'''{s}'''"))
+            Token::DoubleQuotedByteStringLiteral(ref s) => f.write_str(&format("B\"{s}\""))
+            Token::TripleDoubleQuotedByteStringLiteral(ref s) => f.write_str(
+                &format("B\"\"\"{s}\"\"\""),
+            )
+            Token::SingleQuotedRawStringLiteral(ref s) => f.write_str(&format("R'{s}'"))
+            Token::DoubleQuotedRawStringLiteral(ref s) => f.write_str(&format("R\"{s}\""))
+            Token::TripleSingleQuotedRawStringLiteral(ref s) => f.write_str(&format("R'''{s}'''"))
+            Token::TripleDoubleQuotedRawStringLiteral(ref s) => f.write_str(
+                &format("R\"\"\"{s}\"\"\""),
+            )
+            Token::Comma => f.write_str(",")
+            Token::Whitespace(ws) => f.write_str(&format("{ws}"))
+            Token::DoubleEq => f.write_str("==")
+            Token::Spaceship => f.write_str("<=>")
+            Token::Eq => f.write_str("=")
+            Token::Neq => f.write_str("<>")
+            Token::Lt => f.write_str("<")
+            Token::Gt => f.write_str(">")
+            Token::LtEq => f.write_str("<=")
+            Token::GtEq => f.write_str(">=")
+            Token::Plus => f.write_str("+")
+            Token::Minus => f.write_str("-")
+            Token::Mul => f.write_str("*")
+            Token::Div => f.write_str("/")
+            Token::DuckIntDiv => f.write_str("//")
+            Token::StringConcat => f.write_str("||")
+            Token::Mod => f.write_str("%")
+            Token::LParen => f.write_str("(")
+            Token::RParen => f.write_str(")")
+            Token::Period => f.write_str(".")
+            Token::Colon => f.write_str(":")
+            Token::DoubleColon => f.write_str("::")
+            Token::Assignment => f.write_str(":=")
+            Token::SemiColon => f.write_str(";")
+            Token::Backslash => f.write_str("\\")
+            Token::LBracket => f.write_str("[")
+            Token::RBracket => f.write_str("]")
+            Token::Ampersand => f.write_str("&")
+            Token::Caret => f.write_str("^")
+            Token::Pipe => f.write_str("|")
+            Token::LBrace => f.write_str("{")
+            Token::RBrace => f.write_str("}")
+            Token::RArrow => f.write_str("=>")
+            Token::Sharp => f.write_str("#")
+            Token::DoubleSharp => f.write_str("##")
+            Token::ExclamationMark => f.write_str("!")
+            Token::DoubleExclamationMark => f.write_str("!!")
+            Token::Tilde => f.write_str("~")
+            Token::TildeAsterisk => f.write_str("~*")
+            Token::ExclamationMarkTilde => f.write_str("!~")
+            Token::ExclamationMarkTildeAsterisk => f.write_str("!~*")
+            Token::DoubleTilde => f.write_str("~~")
+            Token::DoubleTildeAsterisk => f.write_str("~~*")
+            Token::ExclamationMarkDoubleTilde => f.write_str("!~~")
+            Token::ExclamationMarkDoubleTildeAsterisk => f.write_str("!~~*")
+            Token::AtSign => f.write_str("@")
+            Token::CaretAt => f.write_str("^@")
+            Token::ShiftLeft => f.write_str("<<")
+            Token::ShiftRight => f.write_str(">>")
+            Token::Overlap => f.write_str("&&")
+            Token::PGSquareRoot => f.write_str("|/")
+            Token::PGCubeRoot => f.write_str("||/")
+            Token::AtDashAt => f.write_str("@-@")
+            Token::QuestionMarkDash => f.write_str("?-")
+            Token::AmpersandLeftAngleBracket => f.write_str("&<")
+            Token::AmpersandRightAngleBracket => f.write_str("&>")
+            Token::AmpersandLeftAngleBracketVerticalBar => f.write_str("&<|")
+            Token::VerticalBarAmpersandRightAngleBracket => f.write_str("|&>")
+            Token::VerticalBarRightAngleBracket => f.write_str("|>")
+            Token::TwoWayArrow => f.write_str("<->")
+            Token::LeftAngleBracketCaret => f.write_str("<^")
+            Token::RightAngleBracketCaret => f.write_str(">^")
+            Token::QuestionMarkSharp => f.write_str("?#")
+            Token::QuestionMarkDashVerticalBar => f.write_str("?-|")
+            Token::QuestionMarkDoubleVerticalBar => f.write_str("?||")
+            Token::TildeEqual => f.write_str("~=")
+            Token::ShiftLeftVerticalBar => f.write_str("<<|")
+            Token::VerticalBarShiftRight => f.write_str("|>>")
+            Token::Placeholder(ref s) => f.write_str(&format("{s}"))
+            Token::Arrow => f.write_str("->")
+            Token::LongArrow => f.write_str("->>")
+            Token::HashArrow => f.write_str("#>")
+            Token::HashLongArrow => f.write_str("#>>")
+            Token::AtArrow => f.write_str("@>")
+            Token::ArrowAt => f.write_str("<@")
+            Token::HashMinus => f.write_str("#-")
+            Token::AtQuestion => f.write_str("@?")
+            Token::AtAt => f.write_str("@@")
+            Token::Question => f.write_str("?")
+            Token::QuestionAnd => f.write_str("?&")
+            Token::QuestionPipe => f.write_str("?|")
+            Token::CustomBinaryOperator(s) => f.write_str(s)
+        }
+    }
+}
+
+impl Token {
+    pub fn make_keyword(keyword: &str) -> Self {
+        Token::make_word(keyword, None)
+    }
+    pub fn make_word(word: &str, quote_style: Option<char>) -> Self {
+        Token::Word(
+            Word {
+                keyword: keyword_lookup(word, quote_style),
+                value: word.to_string(),
+                quote_style,
+            },
+        )
+    }
+    fn make_word_owned(word: String, quote_style: Option<char>) -> Self {
+        Token::Word(
+            Word {
+                keyword: keyword_lookup(&word, quote_style),
+                value: word,
+                quote_style,
+            },
+        )
+    }
+}
+
+fn keyword_lookup(word: &str, quote_style: Option<char>) -> Keyword {
+    if quote_style.is_some() {
+        return Keyword::NoKeyword
+    }
+    ALL_KEYWORDS.binary_search_by(
+        fn(probe) {
+            let probe = probe.as_bytes()
+            let word = word.as_bytes()
+            for (p, w) in probe.iter().zip(word.iter()) {
+                let cmp = p.cmp(&w.to_ascii_uppercase())
+                if cmp != std::cmp::Ordering::Equal {
+                    return cmp
+                }
+            }
+            probe.len().cmp(&word.len())
+        },
+    ).map_or(Keyword::NoKeyword, fn(x) { ALL_KEYWORDS_INDEX[x] })
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct Word {
+    pub value: String
+    pub quote_style: Option<char>
+    pub keyword: Keyword
+}
+
+impl crate::ast::Visit for Word {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.value, visitor)?
+        crate::ast::Visit::visit(&self.quote_style, visitor)?
+        crate::ast::Visit::visit(&self.keyword, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for Word {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self.quote_style {
+            Some(s) if s == '"' || s == '[' || s == '`' => {
+                f.write_str(&format("{s}{}{}", self.value, Word::matching_end_quote(s)))
+            }
+            None => f.write_str(&self.value)
+            _ => panic("Unexpected quote_style!")
+        }
+    }
+}
+
+impl Word {
+    fn matching_end_quote(ch: char) -> char {
+        match ch {
+            '"' => '"'
+            '[' => ']'
+            '`' => '`'
+            _ => panic("unexpected quoting style!")
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum Whitespace {
+    Space
+    Newline
+    Tab
+    SingleLineComment {
+        comment: String
+        prefix: String
+    }
+    MultiLineComment(String)
+}
+
+impl crate::ast::Visit for Whitespace {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Space => {}
+            Self::Newline => {}
+            Self::Tab => {}
+            Self::SingleLineComment { comment, prefix } => {
+                crate::ast::Visit::visit(comment, visitor)?
+                crate::ast::Visit::visit(prefix, visitor)?
+            }
+            Self::MultiLineComment(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for Whitespace {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            Whitespace::Space => f.write_str(" ")
+            Whitespace::Newline => f.write_str("\n")
+            Whitespace::Tab => f.write_str("\t")
+            Whitespace::SingleLineComment { prefix, comment } => f.write_str(
+                &format("{prefix}{comment}\n"),
+            )
+            Whitespace::MultiLineComment(s) => f.write_str(&format("/*{s}*/"))
+        }
+    }
+}
+
+#[derive(Eq, PartialEq, Hash, Clone, Copy, Ord, PartialOrd)]
+pub struct Location {
+    pub line: u64
+    pub column: u64
+}
+
+impl crate::ast::Visit for Location {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.line, visitor)?
+        crate::ast::Visit::visit(&self.column, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for Location {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        if self.line == 0 {
+            return
+        }
+        f.write_str(&format(" at Line: {}, Column: {}", self.line, self.column))
+    }
+}
+
+impl fmt::Debug for Location {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("Location({},{})", self.line, self.column))
+    }
+}
+
+impl Location {
+    pub fn empty() -> Self {
+        Self { line: 0, column: 0 }
+    }
+    pub fn new(line: u64, column: u64) -> Self {
+        Self { line, column }
+    }
+    pub fn of(line: u64, column: u64) -> Self {
+        Self::new(line, column)
+    }
+    pub fn span_to(self, end: Self) -> Span {
+        Span { start: self, end }
+    }
+}
+
+impl From<(u64, u64)> for Location {
+    fn from(at: (u64, u64)) -> Self {
+        Self { line: at.0, column: at.1 }
+    }
+}
+
+#[derive(Eq, PartialEq, Hash, Clone, PartialOrd, Ord, Copy)]
+pub struct Span {
+    pub start: Location
+    pub end: Location
+}
+
+impl crate::ast::Visit for Span {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.start, visitor)?
+        crate::ast::Visit::visit(&self.end, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Debug for Span {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("Span({:?}..{:?})", self.start, self.end))
+    }
+}
+
+impl Span {
+    const EMPTY: Span = Self::empty()
+    pub fn new(start: Location, end: Location) -> Span {
+        Span { start, end }
+    }
+    pub const fn empty() -> Span {
+        Span {
+            start: Location { line: 0, column: 0 },
+            end: Location { line: 0, column: 0 },
+        }
+    }
+    pub fn union(&self, other: &Span) -> Span {
+        match (self, other) {
+            (&Span::EMPTY, _) => *other
+            (_, &Span::EMPTY) => *self
+            _ => Span {
+                start: cmp::min(self.start, other.start),
+                end: cmp::max(self.end, other.end),
+            }
+        }
+    }
+    pub fn union_opt(&self, other: &Option<Span>) -> Span {
+        match other {
+            Some(other) => self.union(other)
+            None => *self
+        }
+    }
+    pub fn union_iter<I>(iter: I) -> Span where I: IntoIterator<Item = Span> {
+        iter.into_iter().reduce(fn(acc, item) { acc.union(&item) }).unwrap_or(Span::empty())
+    }
+}
+
+#[deprecated(since = "0.53.0", note = "please use `TokenWithSpan` instead")]
+pub type TokenWithLocation = TokenWithSpan
+
+#[derive(Debug, Clone, Hash, Ord, PartialOrd, Eq, PartialEq)]
+pub struct TokenWithSpan {
+    pub token: Token
+    pub span: Span
+}
+
+impl crate::ast::Visit for TokenWithSpan {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.token, visitor)?
+        crate::ast::Visit::visit(&self.span, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl TokenWithSpan {
+    pub fn new(token: Token, span: Span) -> Self {
+        Self { token, span }
+    }
+    pub fn wrap(token: Token) -> Self {
+        Self::new(token, Span::empty())
+    }
+    pub fn at(token: Token, start: Location, end: Location) -> Self {
+        Self::new(token, Span::new(start, end))
+    }
+    pub fn new_eof() -> Self {
+        Self::wrap(Token::EOF)
+    }
+}
+
+impl PartialEq<Token> for TokenWithSpan {
+    fn eq(&self, other: &Token) -> bool {
+        &self.token == other
+    }
+}
+
+impl PartialEq<TokenWithSpan> for Token {
+    fn eq(&self, other: &TokenWithSpan) -> bool {
+        self == &other.token
+    }
+}
+
+impl fmt::Display for TokenWithSpan {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        self.token.fmt(f)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct TokenizerError {
+    pub message: String
+    pub location: Location
+}
+
+impl fmt::Display for TokenizerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.write_str(&format("{}{}", self.message, self.location))
+    }
+}
+
+impl std::error::Error for TokenizerError {}
+
+struct State<'a> {
+    peekable: Peekable<Chars<'a>>
+    line: u64
+    col: u64
+}
+
+impl State<'_> {
+    pub fn next(&mut self) -> Option<char> {
+        match self.peekable.next() {
+            None => None
+            Some(s) => {
+                if s == '\n' {
+                    self.line += 1
+                    self.col = 1
+                } else {
+                    self.col += 1
+                }
+                Some(s)
+            }
+        }
+    }
+    pub fn peek(&mut self) -> Option<&char> {
+        self.peekable.peek()
+    }
+    pub fn location(&self) -> Location {
+        Location {
+            line: self.line,
+            column: self.col,
+        }
+    }
+}
+
+#[derive(Copy, Clone)]
+enum NumStringQuoteChars {
+    One
+    Many(u8)
+}
+
+struct TokenizeQuotedStringSettings {
+    quote_style: char
+    num_quote_chars: NumStringQuoteChars
+    num_opening_quotes_to_consume: u8
+    backslash_escape: bool
+}
+
+pub struct Tokenizer<'a> {
+    dialect: &'a dyn Dialect
+    query: &'a str
+    unescape: bool
+}
+
+impl<'a> Tokenizer<'a> {
+    pub fn new(dialect: &'a dyn Dialect, query: &'a str) -> Self {
+        Self {
+            dialect,
+            query,
+            unescape: true,
+        }
+    }
+    pub fn with_unescape(mut self, unescape: bool) -> Self {
+        self.unescape = unescape
+        self
+    }
+    pub fn tokenize(&mut self) -> Result<Vec<Token>, TokenizerError> {
+        let twl = self.tokenize_with_location()?
+        Ok(twl.into_iter().map(fn(t) { t.token }).collect())
+    }
+    pub fn tokenize_with_location(&mut self) -> Result<Vec<TokenWithSpan>, TokenizerError> {
+        let mut tokens: Vec<TokenWithSpan> = Vec::new()
+        self.tokenize_with_location_into_buf(&mut tokens).map(fn(_) { tokens })
+    }
+    pub fn tokenize_with_location_into_buf(&mut self, buf: &mut Vec<TokenWithSpan>) -> Result<
+        (),
+        TokenizerError,
+    > {
+        self.tokenize_with_location_into_buf_with_mapper(buf, fn(token) { token })
+    }
+    pub fn tokenize_with_location_into_buf_with_mapper(
+        &mut self,
+        buf: &mut Vec<TokenWithSpan>,
+        mut mapper: impl FnMut(TokenWithSpan) -> TokenWithSpan,
+    ) -> Result<(), TokenizerError> {
+        let mut state = State {
+            peekable: self.query.chars().peekable(),
+            line: 1,
+            col: 1,
+        }
+        let mut location = state.location()
+        while let Some(token) = self.next_token(&mut state, buf.last().map(fn(t) { &t.token }))? {
+            let span = location.span_to(state.location())
+            match &token {
+                Token::Whitespace(
+                    Whitespace::MultiLineComment(comment),
+                ) if self.dialect.supports_multiline_comment_hints() &&
+                    comment.starts_with('!') => {
+                    self.tokenize_comment_hints(comment, span, buf, &mut mapper)?
+                }
+                _ => {
+                    buf.push(mapper(TokenWithSpan { token, span }))
+                }
+            }
+            location = state.location()
+        }
+        Ok(())
+    }
+    fn tokenize_comment_hints(
+        &self,
+        comment: &str,
+        span: Span,
+        buf: &mut Vec<TokenWithSpan>,
+        mut mapper: impl FnMut(TokenWithSpan) -> TokenWithSpan,
+    ) -> Result<(), TokenizerError> {
+        let hint_content = comment.strip_prefix('!').unwrap_or(comment).trim_start_matches(
+            fn(c: char) { c.is_ascii_digit() },
+        )
+        if hint_content.is_empty() {
+            return Ok(())
+        }
+        let inner = Tokenizer::new(self.dialect, hint_content).with_unescape(self.unescape)
+        let mut state = State {
+            peekable: hint_content.chars().peekable(),
+            line: span.start.line,
+            col: span.start.column,
+        }
+        let mut location = state.location()
+        while let Some(token) = inner.next_token(&mut state, buf.last().map(fn(t) { &t.token }))? {
+            let token_span = location.span_to(state.location())
+            buf.push(
+                mapper(
+                    TokenWithSpan {
+                        token,
+                        span: token_span,
+                    },
+                ),
+            )
+            location = state.location()
+        }
+        Ok(())
+    }
+    fn tokenize_identifier_or_keyword(
+        &self,
+        ch: impl IntoIterator<Item = char>,
+        chars: &mut State,
+    ) -> Result<Option<Token>, TokenizerError> {
+        chars.next()
+        let ch: String = ch.into_iter().collect()
+        let word = self.tokenize_word(ch, chars)
+        if word.chars().all(fn(x) { x.is_ascii_digit() || x == '.' }) {
+            let mut inner_state = State {
+                peekable: word.chars().peekable(),
+                line: 0,
+                col: 0,
+            }
+            let mut s = peeking_take_while(
+                &mut inner_state,
+                fn(ch) {
+                    match ch {
+                        '0'..='9' | '.' => true
+                        _ => false
+                    }
+                },
+            )
+            let s2 = peeking_take_while(
+                chars,
+                fn(ch) {
+                    match ch {
+                        '0'..='9' | '.' => true
+                        _ => false
+                    }
+                },
+            )
+            s += s2.as_str()
+            return Ok(Some(Token::Number(s, false)))
+        }
+        Ok(Some(Token::make_word_owned(word, None)))
+    }
+    fn next_token(&self, chars: &mut State, prev_token: Option<&Token>) -> Result<
+        Option<Token>,
+        TokenizerError,
+    > {
+        match chars.peek() {
+            Some(&ch) => match ch {
+                ' ' => self.consume_and_return(chars, Token::Whitespace(Whitespace::Space))
+                '\t' => self.consume_and_return(chars, Token::Whitespace(Whitespace::Tab))
+                '\n' => self.consume_and_return(chars, Token::Whitespace(Whitespace::Newline))
+                '\r' => {
+                    chars.next()
+                    if let Some('\n') = chars.peek() {
+                        chars.next()
+                    }
+                    Ok(Some(Token::Whitespace(Whitespace::Newline)))
+                }
+                b @ 'B' | b @ 'b' if self.dialect.kind() == crate::dialect::DialectKind::PostgreSql ||
+                    self.dialect.kind() == crate::dialect::DialectKind::Generic => {
+                    chars.next()
+                    match chars.peek() {
+                        Some('\'') => {
+                            if self.dialect.supports_triple_quoted_string() {
+                                return self.tokenize_single_or_triple_quoted_string::<fn(
+                                    String,
+                                ) -> Token>(
+                                    chars,
+                                    '\'',
+                                    false,
+                                    Token::SingleQuotedByteStringLiteral,
+                                    Token::TripleSingleQuotedByteStringLiteral,
+                                )
+                            }
+                            let s = self.tokenize_single_quoted_string(chars, '\'', false)?
+                            Ok(Some(Token::SingleQuotedByteStringLiteral(s)))
+                        }
+                        Some('\"') => {
+                            if self.dialect.supports_triple_quoted_string() {
+                                return self.tokenize_single_or_triple_quoted_string::<fn(
+                                    String,
+                                ) -> Token>(
+                                    chars,
+                                    '"',
+                                    false,
+                                    Token::DoubleQuotedByteStringLiteral,
+                                    Token::TripleDoubleQuotedByteStringLiteral,
+                                )
+                            }
+                            let s = self.tokenize_single_quoted_string(chars, '\"', false)?
+                            Ok(Some(Token::DoubleQuotedByteStringLiteral(s)))
+                        }
+                        _ => {
+                            let s = self.tokenize_word(b, chars)
+                            Ok(Some(Token::make_word_owned(s, None)))
+                        }
+                    }
+                }
+                b @ 'R' | b @ 'r' if self.dialect.kind() == crate::dialect::DialectKind::Generic => {
+                    chars.next()
+                    match chars.peek() {
+                        Some('\'') => self.tokenize_single_or_triple_quoted_string::<fn(
+                            String,
+                        ) -> Token>(
+                            chars,
+                            '\'',
+                            false,
+                            Token::SingleQuotedRawStringLiteral,
+                            Token::TripleSingleQuotedRawStringLiteral,
+                        )
+                        Some('\"') => self.tokenize_single_or_triple_quoted_string::<fn(
+                            String,
+                        ) -> Token>(
+                            chars,
+                            '"',
+                            false,
+                            Token::DoubleQuotedRawStringLiteral,
+                            Token::TripleDoubleQuotedRawStringLiteral,
+                        )
+                        _ => {
+                            let s = self.tokenize_word(b, chars)
+                            Ok(Some(Token::make_word_owned(s, None)))
+                        }
+                    }
+                }
+                n @ 'N' | n @ 'n' => {
+                    chars.next()
+                    match chars.peek() {
+                        Some('\'') => {
+                            let backslash_escape = self.dialect.supports_string_literal_backslash_escape()
+                            let s = self.tokenize_single_quoted_string(
+                                chars,
+                                '\'',
+                                backslash_escape,
+                            )?
+                            Ok(Some(Token::NationalStringLiteral(s)))
+                        }
+                        Some(&q @ 'q') | Some(
+                            &q @ 'Q',
+                        ) if self.dialect.supports_quote_delimited_string() => {
+                            chars.next()
+                            if let Some('\'') = chars.peek() {
+                                self.tokenize_quote_delimited_string(chars, &[n, q]).map(
+                                    fn(s) { Some(Token::NationalQuoteDelimitedStringLiteral(s)) },
+                                )
+                            } else {
+                                let s = self.tokenize_word(String::from_iter([n, q]), chars)
+                                Ok(Some(Token::make_word_owned(s, None)))
+                            }
+                        }
+                        _ => {
+                            let s = self.tokenize_word(n, chars)
+                            Ok(Some(Token::make_word_owned(s, None)))
+                        }
+                    }
+                }
+                q @ 'Q' | q @ 'q' if self.dialect.supports_quote_delimited_string() => {
+                    chars.next()
+                    if let Some('\'') = chars.peek() {
+                        self.tokenize_quote_delimited_string(chars, &[q]).map(
+                            fn(s) { Some(Token::QuoteDelimitedStringLiteral(s)) },
+                        )
+                    } else {
+                        let s = self.tokenize_word(q, chars)
+                        Ok(Some(Token::make_word_owned(s, None)))
+                    }
+                }
+                x @ 'e' | x @ 'E' if self.dialect.supports_string_escape_constant() => {
+                    let starting_loc = chars.location()
+                    chars.next()
+                    match chars.peek() {
+                        Some('\'') => {
+                            let s = self.tokenize_escaped_single_quoted_string(starting_loc, chars)?
+                            Ok(Some(Token::EscapedStringLiteral(s)))
+                        }
+                        _ => {
+                            let s = self.tokenize_word(x, chars)
+                            Ok(Some(Token::make_word_owned(s, None)))
+                        }
+                    }
+                }
+                x @ 'u' | x @ 'U' if self.dialect.supports_unicode_string_literal() => {
+                    chars.next()
+                    if chars.peek() == Some(&'&') {
+                        let mut chars_clone = chars.peekable.clone()
+                        chars_clone.next()
+                        if chars_clone.peek() == Some(&'\'') {
+                            chars.next()
+                            let s = unescape_unicode_single_quoted_string(chars)?
+                            return Ok(Some(Token::UnicodeStringLiteral(s)))
+                        }
+                    }
+                    let s = self.tokenize_word(x, chars)
+                    Ok(Some(Token::make_word_owned(s, None)))
+                }
+                x @ 'x' | x @ 'X' => {
+                    chars.next()
+                    match chars.peek() {
+                        Some('\'') => {
+                            let s = self.tokenize_single_quoted_string(chars, '\'', true)?
+                            Ok(Some(Token::HexStringLiteral(s)))
+                        }
+                        _ => {
+                            let s = self.tokenize_word(x, chars)
+                            Ok(Some(Token::make_word_owned(s, None)))
+                        }
+                    }
+                }
+                '\'' => {
+                    if self.dialect.supports_triple_quoted_string() {
+                        return self.tokenize_single_or_triple_quoted_string::<fn(String) -> Token>(
+                            chars,
+                            '\'',
+                            self.dialect.supports_string_literal_backslash_escape(),
+                            Token::SingleQuotedString,
+                            Token::TripleSingleQuotedString,
+                        )
+                    }
+                    let s = self.tokenize_single_quoted_string(
+                        chars,
+                        '\'',
+                        self.dialect.supports_string_literal_backslash_escape(),
+                    )?
+                    Ok(Some(Token::SingleQuotedString(s)))
+                }
+                '\"' if !self.dialect.is_delimited_identifier_start(ch) &&
+                    !self.dialect.is_identifier_start(ch) => {
+                    if self.dialect.supports_triple_quoted_string() {
+                        return self.tokenize_single_or_triple_quoted_string::<fn(String) -> Token>(
+                            chars,
+                            '"',
+                            self.dialect.supports_string_literal_backslash_escape(),
+                            Token::DoubleQuotedString,
+                            Token::TripleDoubleQuotedString,
+                        )
+                    }
+                    let s = self.tokenize_single_quoted_string(
+                        chars,
+                        '"',
+                        self.dialect.supports_string_literal_backslash_escape(),
+                    )?
+                    Ok(Some(Token::DoubleQuotedString(s)))
+                }
+                quote_start if self.dialect.is_delimited_identifier_start(ch) => {
+                    let word = self.tokenize_quoted_identifier(quote_start, chars)?
+                    Ok(Some(Token::make_word_owned(word, Some(quote_start))))
+                }
+                quote_start if self.dialect.is_nested_delimited_identifier_start(quote_start) &&
+                    self.dialect.peek_nested_delimited_identifier_quotes(
+                        chars.peekable.clone(),
+                    ).is_some() => {
+                    let Some(
+                        (quote_start, nested_quote_start),
+                    ) = self.dialect.peek_nested_delimited_identifier_quotes(
+                        chars.peekable.clone(),
+                    ) else {
+                        return self.tokenizer_error(
+                            chars.location(),
+                            format("Expected nested delimiter '{quote_start}' before EOF."),
+                        )
+                    }
+                    let Some(nested_quote_start) = nested_quote_start else {
+                        let word = self.tokenize_quoted_identifier(quote_start, chars)?
+                        return Ok(Some(Token::make_word_owned(word, Some(quote_start))))
+                    }
+                    let mut word = Vec::new()
+                    let quote_end = Word::matching_end_quote(quote_start)
+                    let nested_quote_end = Word::matching_end_quote(nested_quote_start)
+                    let error_loc = chars.location()
+                    chars.next()
+                    peeking_take_while(chars, fn(ch) { ch.is_whitespace() })
+                    if chars.peek() != Some(&nested_quote_start) {
+                        return self.tokenizer_error(
+                            error_loc,
+                            format("Expected nested delimiter '{nested_quote_start}' before EOF."),
+                        )
+                    }
+                    word.push(nested_quote_start.into())
+                    word.push(self.tokenize_quoted_identifier(nested_quote_end, chars)?)
+                    word.push(nested_quote_end.into())
+                    peeking_take_while(chars, fn(ch) { ch.is_whitespace() })
+                    if chars.peek() != Some(&quote_end) {
+                        return self.tokenizer_error(
+                            error_loc,
+                            format("Expected close delimiter '{quote_end}' before EOF."),
+                        )
+                    }
+                    chars.next()
+                    Ok(Some(Token::make_word_owned(word.concat(), Some(quote_start))))
+                }
+                '0'..='9' | '.' => {
+                    if ch == '.' && chars.peekable.clone().nth(1) == Some('_') {
+                        if let Some(Token::Word(_)) = prev_token {
+                            chars.next()
+                            return Ok(Some(Token::Period))
+                        }
+                        return self.tokenizer_error(
+                            chars.location(),
+                            "Unexpected character '_'".to_string(),
+                        )
+                    }
+                    let mut s = self.tokenize_number_part(chars, fn(ch) { ch.is_ascii_digit() })?
+                    if s == "0" && chars.peek() == Some(&'x') {
+                        chars.next()
+                        let s2 = self.tokenize_number_part(
+                            chars,
+                            fn(ch) { ch.is_ascii_hexdigit() },
+                        )?
+                        return Ok(Some(Token::HexStringLiteral(s2)))
+                    }
+                    if let Some('.') = chars.peek() {
+                        s.push('.')
+                        chars.next()
+                    }
+                    if s == "." && self.dialect.supports_numeric_prefix() {
+                        if let Some(Token::Word(_)) = prev_token {
+                            return Ok(Some(Token::Period))
+                        }
+                    }
+                    s += &self.tokenize_number_part(chars, fn(ch) { ch.is_ascii_digit() })?
+                    if s == "." {
+                        return Ok(Some(Token::Period))
+                    }
+                    let mut exponent_part = String::new()
+                    if chars.peek() == Some(&'e') || chars.peek() == Some(&'E') {
+                        let mut char_clone = chars.peekable.clone()
+                        exponent_part.push(char_clone.next().unwrap())
+                        match char_clone.peek() {
+                            Some(&c) if match c {
+                                '+' | '-' => true
+                                _ => false
+                            } => {
+                                exponent_part.push(c)
+                                char_clone.next()
+                            }
+                            _ => ()
+                        }
+                        match char_clone.peek() {
+                            Some(&c) if c.is_ascii_digit() ||
+                                (c == '_' &&
+                                    self.dialect.supports_numeric_literal_underscores()) => {
+                                for _ in 0..exponent_part.len() {
+                                    chars.next()
+                                }
+                                exponent_part += &self.tokenize_number_part(
+                                    chars,
+                                    fn(ch) { ch.is_ascii_digit() },
+                                )?
+                                s += exponent_part.as_str()
+                            }
+                            _ => ()
+                        }
+                    }
+                    if self.dialect.supports_numeric_prefix() {
+                        if exponent_part.is_empty() {
+                            let word = peeking_take_while(
+                                chars,
+                                fn(ch) { self.dialect.is_identifier_part(ch) },
+                            )
+                            if !word.is_empty() {
+                                s += word.as_str()
+                                return Ok(Some(Token::make_word_owned(s, None)))
+                            }
+                        } else if prev_token == Some(&Token::Period) {
+                            return Ok(Some(Token::make_word_owned(s, None)))
+                        }
+                    }
+                    let long = if chars.peek() == Some(&'L') {
+                        chars.next()
+                        true
+                    } else {
+                        false
+                    }
+                    Ok(Some(Token::Number(s, long)))
+                }
+                '(' => self.consume_and_return(chars, Token::LParen)
+                ')' => self.consume_and_return(chars, Token::RParen)
+                ',' => self.consume_and_return(chars, Token::Comma)
+                '-' => {
+                    chars.next()
+                    match chars.peek() {
+                        Some('-') => {
+                            let mut is_comment = true
+                            if self.dialect.requires_single_line_comment_whitespace() {
+                                is_comment = chars.peekable.clone().nth(1).is_some_and(
+                                    char::is_whitespace,
+                                )
+                            }
+                            if is_comment {
+                                chars.next()
+                                let comment = self.tokenize_single_line_comment(chars)
+                                return Ok(
+                                    Some(
+                                        Token::Whitespace(
+                                            Whitespace::SingleLineComment {
+                                                prefix: "--".to_owned(),
+                                                comment,
+                                            },
+                                        ),
+                                    ),
+                                )
+                            }
+                            self.start_binop(chars, "-", Token::Minus)
+                        }
+                        Some('>') => {
+                            chars.next()
+                            match chars.peek() {
+                                Some('>') => self.consume_for_binop(chars, "->>", Token::LongArrow)
+                                _ => self.start_binop(chars, "->", Token::Arrow)
+                            }
+                        }
+                        _ => self.start_binop(chars, "-", Token::Minus)
+                    }
+                }
+                '/' => {
+                    chars.next()
+                    match chars.peek() {
+                        Some('*') => {
+                            chars.next()
+                            self.tokenize_multiline_comment(chars)
+                        }
+                        Some('/') if false => {
+                            chars.next()
+                            let comment = self.tokenize_single_line_comment(chars)
+                            Ok(
+                                Some(
+                                    Token::Whitespace(
+                                        Whitespace::SingleLineComment {
+                                            prefix: "//".to_owned(),
+                                            comment,
+                                        },
+                                    ),
+                                ),
+                            )
+                        }
+                        Some(
+                            '/',
+                        ) if self.dialect.kind() == crate::dialect::DialectKind::Generic => {
+                            self.consume_and_return(chars, Token::DuckIntDiv)
+                        }
+                        _ => Ok(Some(Token::Div))
+                    }
+                }
+                '+' => self.consume_and_return(chars, Token::Plus)
+                '*' => self.consume_and_return(chars, Token::Mul)
+                '%' => {
+                    chars.next()
+                    match chars.peek() {
+                        Some(s) if s.is_whitespace() => Ok(Some(Token::Mod))
+                        Some(sch) if self.dialect.is_identifier_start('%') => {
+                            self.tokenize_identifier_or_keyword([ch, *sch], chars)
+                        }
+                        _ => self.start_binop(chars, "%", Token::Mod)
+                    }
+                }
+                '|' => {
+                    chars.next()
+                    match chars.peek() {
+                        Some('/') => self.consume_for_binop(chars, "|/", Token::PGSquareRoot)
+                        Some('|') => {
+                            chars.next()
+                            match chars.peek() {
+                                Some('/') => {
+                                    self.consume_for_binop(chars, "||/", Token::PGCubeRoot)
+                                }
+                                _ => self.start_binop(chars, "||", Token::StringConcat)
+                            }
+                        }
+                        Some('&') if self.dialect.supports_geometric_types() => {
+                            chars.next()
+                            match chars.peek() {
+                                Some('>') => self.consume_for_binop(
+                                    chars,
+                                    "|&>",
+                                    Token::VerticalBarAmpersandRightAngleBracket,
+                                )
+                                _ => self.start_binop_opt(chars, "|&", None)
+                            }
+                        }
+                        Some('>') if self.dialect.supports_geometric_types() => {
+                            chars.next()
+                            match chars.peek() {
+                                Some('>') => self.consume_for_binop(
+                                    chars,
+                                    "|>>",
+                                    Token::VerticalBarShiftRight,
+                                )
+                                _ => self.start_binop_opt(chars, "|>", None)
+                            }
+                        }
+                        Some('>') if self.dialect.supports_pipe_operator() => {
+                            self.consume_for_binop(chars, "|>", Token::VerticalBarRightAngleBracket)
+                        }
+                        _ => self.start_binop(chars, "|", Token::Pipe)
+                    }
+                }
+                '=' => {
+                    chars.next()
+                    match chars.peek() {
+                        Some('>') => self.consume_and_return(chars, Token::RArrow)
+                        Some('=') => self.consume_and_return(chars, Token::DoubleEq)
+                        _ => Ok(Some(Token::Eq))
+                    }
+                }
+                '!' => {
+                    chars.next()
+                    match chars.peek() {
+                        Some('=') => self.consume_and_return(chars, Token::Neq)
+                        Some('!') => self.consume_and_return(chars, Token::DoubleExclamationMark)
+                        Some('~') => {
+                            chars.next()
+                            match chars.peek() {
+                                Some('*') => self.consume_and_return(
+                                    chars,
+                                    Token::ExclamationMarkTildeAsterisk,
+                                )
+                                Some('~') => {
+                                    chars.next()
+                                    match chars.peek() {
+                                        Some('*') => self.consume_and_return(
+                                            chars,
+                                            Token::ExclamationMarkDoubleTildeAsterisk,
+                                        )
+                                        _ => Ok(Some(Token::ExclamationMarkDoubleTilde))
+                                    }
+                                }
+                                _ => Ok(Some(Token::ExclamationMarkTilde))
+                            }
+                        }
+                        _ => Ok(Some(Token::ExclamationMark))
+                    }
+                }
+                '<' => {
+                    chars.next()
+                    match chars.peek() {
+                        Some('=') => {
+                            chars.next()
+                            match chars.peek() {
+                                Some('>') => self.consume_for_binop(chars, "<=>", Token::Spaceship)
+                                Some('+') | Some('-') => Ok(Some(Token::LtEq))
+                                _ => self.start_binop(chars, "<=", Token::LtEq)
+                            }
+                        }
+                        Some('|') if self.dialect.supports_geometric_types() => {
+                            self.consume_for_binop(chars, "<<|", Token::ShiftLeftVerticalBar)
+                        }
+                        Some('>') => self.consume_for_binop(chars, "<>", Token::Neq)
+                        Some('<') if self.dialect.supports_geometric_types() => {
+                            chars.next()
+                            match chars.peek() {
+                                Some('|') => self.consume_for_binop(
+                                    chars,
+                                    "<<|",
+                                    Token::ShiftLeftVerticalBar,
+                                )
+                                _ => self.start_binop(chars, "<<", Token::ShiftLeft)
+                            }
+                        }
+                        Some('<') => self.consume_for_binop(chars, "<<", Token::ShiftLeft)
+                        Some('+') => Ok(Some(Token::Lt))
+                        Some('-') if self.dialect.supports_geometric_types() => {
+                            if chars.peekable.clone().nth(1) == Some('>') {
+                                chars.next()
+                                self.consume_for_binop(chars, "<->", Token::TwoWayArrow)
+                            } else {
+                                Ok(Some(Token::Lt))
+                            }
+                        }
+                        Some('^') if self.dialect.supports_geometric_types() => {
+                            self.consume_for_binop(chars, "<^", Token::LeftAngleBracketCaret)
+                        }
+                        Some('@') => self.consume_for_binop(chars, "<@", Token::ArrowAt)
+                        _ => self.start_binop(chars, "<", Token::Lt)
+                    }
+                }
+                '>' => {
+                    chars.next()
+                    match chars.peek() {
+                        Some('=') => self.consume_for_binop(chars, ">=", Token::GtEq)
+                        Some('>') => self.consume_for_binop(chars, ">>", Token::ShiftRight)
+                        Some('^') if self.dialect.supports_geometric_types() => {
+                            self.consume_for_binop(chars, ">^", Token::RightAngleBracketCaret)
+                        }
+                        _ => self.start_binop(chars, ">", Token::Gt)
+                    }
+                }
+                ':' => {
+                    chars.next()
+                    match chars.peek() {
+                        Some(':') => self.consume_and_return(chars, Token::DoubleColon)
+                        Some('=') => self.consume_and_return(chars, Token::Assignment)
+                        _ => Ok(Some(Token::Colon))
+                    }
+                }
+                ';' => self.consume_and_return(chars, Token::SemiColon)
+                '\\' => self.consume_and_return(chars, Token::Backslash)
+                '[' => self.consume_and_return(chars, Token::LBracket)
+                ']' => self.consume_and_return(chars, Token::RBracket)
+                '&' => {
+                    chars.next()
+                    match chars.peek() {
+                        Some('>') if self.dialect.supports_geometric_types() => {
+                            chars.next()
+                            self.consume_and_return(chars, Token::AmpersandRightAngleBracket)
+                        }
+                        Some('<') if self.dialect.supports_geometric_types() => {
+                            chars.next()
+                            match chars.peek() {
+                                Some('|') => self.consume_and_return(
+                                    chars,
+                                    Token::AmpersandLeftAngleBracketVerticalBar,
+                                )
+                                _ => {
+                                    self.start_binop(chars, "&<", Token::AmpersandLeftAngleBracket)
+                                }
+                            }
+                        }
+                        Some('&') => {
+                            chars.next()
+                            self.start_binop(chars, "&&", Token::Overlap)
+                        }
+                        _ => self.start_binop(chars, "&", Token::Ampersand)
+                    }
+                }
+                '^' => {
+                    chars.next()
+                    match chars.peek() {
+                        Some('@') => self.consume_and_return(chars, Token::CaretAt)
+                        _ => Ok(Some(Token::Caret))
+                    }
+                }
+                '{' => self.consume_and_return(chars, Token::LBrace)
+                '}' => self.consume_and_return(chars, Token::RBrace)
+                '#' if false => {
+                    chars.next()
+                    let comment = self.tokenize_single_line_comment(chars)
+                    Ok(
+                        Some(
+                            Token::Whitespace(
+                                Whitespace::SingleLineComment {
+                                    prefix: "#".to_owned(),
+                                    comment,
+                                },
+                            ),
+                        ),
+                    )
+                }
+                '~' => {
+                    chars.next()
+                    match chars.peek() {
+                        Some('*') => self.consume_for_binop(chars, "~*", Token::TildeAsterisk)
+                        Some('=') if self.dialect.supports_geometric_types() => {
+                            self.consume_for_binop(chars, "~=", Token::TildeEqual)
+                        }
+                        Some('~') => {
+                            chars.next()
+                            match chars.peek() {
+                                Some('*') => {
+                                    self.consume_for_binop(chars, "~~*", Token::DoubleTildeAsterisk)
+                                }
+                                _ => self.start_binop(chars, "~~", Token::DoubleTilde)
+                            }
+                        }
+                        _ => self.start_binop(chars, "~", Token::Tilde)
+                    }
+                }
+                '#' => {
+                    chars.next()
+                    match chars.peek() {
+                        Some('-') => self.consume_for_binop(chars, "#-", Token::HashMinus)
+                        Some('>') => {
+                            chars.next()
+                            match chars.peek() {
+                                Some('>') => {
+                                    self.consume_for_binop(chars, "#>>", Token::HashLongArrow)
+                                }
+                                _ => self.start_binop(chars, "#>", Token::HashArrow)
+                            }
+                        }
+                        Some(' ') => Ok(Some(Token::Sharp))
+                        Some('#') if self.dialect.supports_geometric_types() => {
+                            self.consume_for_binop(chars, "##", Token::DoubleSharp)
+                        }
+                        Some(sch) if self.dialect.is_identifier_start('#') => {
+                            self.tokenize_identifier_or_keyword([ch, *sch], chars)
+                        }
+                        _ => self.start_binop(chars, "#", Token::Sharp)
+                    }
+                }
+                '@' => {
+                    chars.next()
+                    match chars.peek() {
+                        Some('@') if self.dialect.supports_geometric_types() => {
+                            self.consume_and_return(chars, Token::AtAt)
+                        }
+                        Some('-') if self.dialect.supports_geometric_types() => {
+                            chars.next()
+                            match chars.peek() {
+                                Some('@') => self.consume_and_return(chars, Token::AtDashAt)
+                                _ => self.start_binop_opt(chars, "@-", None)
+                            }
+                        }
+                        Some('>') => self.consume_and_return(chars, Token::AtArrow)
+                        Some('?') => self.consume_and_return(chars, Token::AtQuestion)
+                        Some('@') => {
+                            chars.next()
+                            match chars.peek() {
+                                Some(' ') => Ok(Some(Token::AtAt))
+                                Some(tch) if self.dialect.is_identifier_start('@') => {
+                                    self.tokenize_identifier_or_keyword([ch, '@', *tch], chars)
+                                }
+                                _ => Ok(Some(Token::AtAt))
+                            }
+                        }
+                        Some(' ') => Ok(Some(Token::AtSign))
+                        Some('\'') => Ok(Some(Token::AtSign))
+                        Some('\"') => Ok(Some(Token::AtSign))
+                        Some('`') => Ok(Some(Token::AtSign))
+                        Some(sch) if self.dialect.is_identifier_start('@') => {
+                            self.tokenize_identifier_or_keyword([ch, *sch], chars)
+                        }
+                        _ => Ok(Some(Token::AtSign))
+                    }
+                }
+                '?' if self.dialect.supports_geometric_types() => {
+                    chars.next()
+                    match chars.peek() {
+                        Some('|') => {
+                            chars.next()
+                            match chars.peek() {
+                                Some('|') => self.consume_and_return(
+                                    chars,
+                                    Token::QuestionMarkDoubleVerticalBar,
+                                )
+                                _ => Ok(Some(Token::QuestionPipe))
+                            }
+                        }
+                        Some('&') => self.consume_and_return(chars, Token::QuestionAnd)
+                        Some('-') => {
+                            chars.next()
+                            match chars.peek() {
+                                Some('|') => self.consume_and_return(
+                                    chars,
+                                    Token::QuestionMarkDashVerticalBar,
+                                )
+                                _ => Ok(Some(Token::QuestionMarkDash))
+                            }
+                        }
+                        Some('#') => self.consume_and_return(chars, Token::QuestionMarkSharp)
+                        _ => Ok(Some(Token::Question))
+                    }
+                }
+                '?' => {
+                    chars.next()
+                    let s = peeking_take_while(chars, fn(ch) { ch.is_numeric() })
+                    Ok(Some(Token::Placeholder(format("?{s}"))))
+                }
+                ch if self.dialect.is_identifier_start(ch) => {
+                    self.tokenize_identifier_or_keyword([ch], chars)
+                }
+                '$' => Ok(Some(self.tokenize_dollar_preceded_value(chars)?))
+                ch if ch.is_whitespace() => {
+                    self.consume_and_return(chars, Token::Whitespace(Whitespace::Space))
+                }
+                other => self.consume_and_return(chars, Token::Char(other))
+            }
+            None => Ok(None)
+        }
+    }
+    fn consume_for_binop(&self, chars: &mut State, prefix: &str, default: Token) -> Result<
+        Option<Token>,
+        TokenizerError,
+    > {
+        chars.next()
+        self.start_binop_opt(chars, prefix, Some(default))
+    }
+    fn start_binop(&self, chars: &mut State, prefix: &str, default: Token) -> Result<
+        Option<Token>,
+        TokenizerError,
+    > {
+        self.start_binop_opt(chars, prefix, Some(default))
+    }
+    fn start_binop_opt(&self, chars: &mut State, prefix: &str, default: Option<Token>) -> Result<
+        Option<Token>,
+        TokenizerError,
+    > {
+        let mut custom = None
+        while let Some(&ch) = chars.peek() {
+            if !self.dialect.is_custom_operator_part(ch) {
+                break
+            }
+            custom.get_or_insert_with(fn() { prefix.to_string() }).push(ch)
+            chars.next()
+        }
+        match (custom, default) {
+            (Some(custom), _) => Ok(Token::CustomBinaryOperator(custom).into())
+            (None, Some(tok)) => Ok(Some(tok))
+            (None, None) => self.tokenizer_error(
+                chars.location(),
+                format("Expected a valid binary operator after '{prefix}'"),
+            )
+        }
+    }
+    fn tokenize_dollar_preceded_value(&self, chars: &mut State) -> Result<Token, TokenizerError> {
+        let mut s = String::new()
+        let mut value = String::new()
+        chars.next()
+        if match chars.peek() {
+            Some('$') => true
+            _ => false
+        } &&
+            !self.dialect.supports_dollar_placeholder() {
+            chars.next()
+            let mut is_terminated = false
+            let mut prev: Option<char> = None
+            while let Some(&ch) = chars.peek() {
+                if prev == Some('$') {
+                    if ch == '$' {
+                        chars.next()
+                        is_terminated = true
+                        break
+                    } else {
+                        s.push('$')
+                        s.push(ch)
+                    }
+                } else if ch != '$' {
+                    s.push(ch)
+                }
+                prev = Some(ch)
+                chars.next()
+            }
+            return if chars.peek().is_none() && !is_terminated {
+                self.tokenizer_error(chars.location(), "Unterminated dollar-quoted string")
+            } else {
+                Ok(
+                    Token::DollarQuotedString(
+                        DollarQuotedString {
+                            value: s,
+                            tag: None,
+                        },
+                    ),
+                )
+            }
+        } else {
+            value.push_str(
+                &peeking_take_while(
+                    chars,
+                    fn(ch) {
+                        ch.is_alphanumeric() || ch == '_' ||
+                            match ch {
+                                '$' if self.dialect.supports_dollar_placeholder() => true
+                                _ => false
+                            }
+                    },
+                ),
+            )
+            if match chars.peek() {
+                Some('.') => true
+                _ => false
+            } &&
+                self.dialect.supports_dollar_as_money_prefix() &&
+                !value.is_empty() &&
+                value.chars().all(fn(c) { c.is_ascii_digit() }) {
+                value.push('.')
+                chars.next()
+                value.push_str(&peeking_take_while(chars, fn(ch) { ch.is_ascii_digit() }))
+                return Ok(Token::Placeholder(format("${value}")))
+            }
+            if match chars.peek() {
+                Some('$') => true
+                _ => false
+            } &&
+                !self.dialect.supports_dollar_placeholder() {
+                chars.next()
+                let mut temp = String::new()
+                let end_delimiter = format("${value}$")
+                loop {
+                    match chars.next() {
+                        Some(ch) => {
+                            temp.push(ch)
+                            if temp.ends_with(&end_delimiter) {
+                                if let Some(temp) = temp.strip_suffix(&end_delimiter) {
+                                    s.push_str(temp)
+                                }
+                                break
+                            }
+                        }
+                        None => {
+                            if temp.ends_with(&end_delimiter) {
+                                if let Some(temp) = temp.strip_suffix(&end_delimiter) {
+                                    s.push_str(temp)
+                                }
+                                break
+                            }
+                            return self.tokenizer_error(
+                                chars.location(),
+                                "Unterminated dollar-quoted, expected $",
+                            )
+                        }
+                    }
+                }
+            } else {
+                return Ok(Token::Placeholder(format("${value}")))
+            }
+        }
+        Ok(
+            Token::DollarQuotedString(
+                DollarQuotedString {
+                    value: s,
+                    tag: if value.is_empty() {
+                        None
+                    } else {
+                        Some(value)
+                    },
+                },
+            ),
+        )
+    }
+    fn tokenizer_error<R>(&self, loc: Location, message: impl Into<String>) -> Result<
+        R,
+        TokenizerError,
+    > {
+        Err(
+            TokenizerError {
+                message: message.into(),
+                location: loc,
+            },
+        )
+    }
+    fn tokenize_number_part(&self, chars: &mut State, is_digit: impl Fn(char) -> bool) -> Result<
+        String,
+        TokenizerError,
+    > {
+        let supports_separator = self.dialect.supports_numeric_literal_underscores()
+        let mut s = String::new()
+        while let Some(&ch) = chars.peek() {
+            if is_digit(ch) {
+                chars.next()
+                s.push(ch)
+            } else if supports_separator && ch == '_' {
+                let next_char = chars.peekable.clone().nth(1)
+                if s.is_empty() || !next_char.is_some_and(&is_digit) {
+                    return self.tokenizer_error(chars.location(), "Unexpected character '_'")
+                }
+                chars.next()
+                s.push(ch)
+            } else {
+                break
+            }
+        }
+        Ok(s)
+    }
+    fn tokenize_single_line_comment(&self, chars: &mut State) -> String {
+        peeking_take_while(
+            chars,
+            fn(ch) {
+                match ch {
+                    '\n' => false
+                    '\r' if self.dialect.kind() == crate::dialect::DialectKind::PostgreSql => false
+                    _ => true
+                }
+            },
+        )
+    }
+    fn tokenize_word(&self, first_chars: impl Into<String>, chars: &mut State) -> String {
+        let mut s = first_chars.into()
+        s.push_str(&peeking_take_while(chars, fn(ch) { self.dialect.is_identifier_part(ch) }))
+        s
+    }
+    fn tokenize_quoted_identifier(&self, quote_start: char, chars: &mut State) -> Result<
+        String,
+        TokenizerError,
+    > {
+        let error_loc = chars.location()
+        chars.next()
+        let quote_end = Word::matching_end_quote(quote_start)
+        let (s, last_char) = self.parse_quoted_ident(chars, quote_end)
+        if last_char == Some(quote_end) {
+            Ok(s)
+        } else {
+            self.tokenizer_error(
+                error_loc,
+                format("Expected close delimiter '{quote_end}' before EOF."),
+            )
+        }
+    }
+    fn tokenize_escaped_single_quoted_string(
+        &self,
+        starting_loc: Location,
+        chars: &mut State,
+    ) -> Result<String, TokenizerError> {
+        if let Some(s) = unescape_single_quoted_string(chars) {
+            return Ok(s)
+        }
+        self.tokenizer_error(starting_loc, "Unterminated encoded string literal")
+    }
+    fn tokenize_single_or_triple_quoted_string<F>(
+        &self,
+        chars: &mut State,
+        quote_style: char,
+        backslash_escape: bool,
+        single_quote_token: F,
+        triple_quote_token: F,
+    ) -> Result<Option<Token>, TokenizerError> where F: Fn(String) -> Token {
+        let error_loc = chars.location()
+        let mut num_opening_quotes = 0u8
+        for _ in 0..3 {
+            if Some(&quote_style) == chars.peek() {
+                chars.next()
+                num_opening_quotes += 1
+            } else {
+                break
+            }
+        }
+        let (token_fn, num_quote_chars) = match num_opening_quotes {
+            1 => (single_quote_token, NumStringQuoteChars::One)
+            2 => {
+                return Ok(Some(single_quote_token("".into())))
+            }
+            3 => {
+                let num_quote_chars = 3u8
+                (triple_quote_token, NumStringQuoteChars::Many(num_quote_chars))
+            }
+            _ => {
+                return self.tokenizer_error(error_loc, "invalid string literal opening")
+            }
+        }
+        let settings = TokenizeQuotedStringSettings {
+            quote_style,
+            num_quote_chars,
+            num_opening_quotes_to_consume: 0,
+            backslash_escape,
+        }
+        self.tokenize_quoted_string(chars, settings).map(token_fn).map(Some)
+    }
+    fn tokenize_single_quoted_string(
+        &self,
+        chars: &mut State,
+        quote_style: char,
+        backslash_escape: bool,
+    ) -> Result<String, TokenizerError> {
+        self.tokenize_quoted_string(
+            chars,
+            TokenizeQuotedStringSettings {
+                quote_style,
+                num_quote_chars: NumStringQuoteChars::One,
+                num_opening_quotes_to_consume: 1,
+                backslash_escape,
+            },
+        )
+    }
+    fn tokenize_quote_delimited_string(&self, chars: &mut State, literal_prefix: &[char]) -> Result<
+        QuoteDelimitedString,
+        TokenizerError,
+    > {
+        let literal_start_loc = chars.location()
+        chars.next()
+        let start_quote_loc = chars.location()
+        let (start_quote, end_quote) = match chars.next() {
+            None | Some(' ') | Some('\t') | Some('\r') | Some('\n') => {
+                return self.tokenizer_error(
+                    start_quote_loc,
+                    format(
+                        "Invalid space, tab, newline, or EOF after '{}''",
+                        String::from_iter(literal_prefix),
+                    ),
+                )
+            }
+            Some(c) => (
+                c,
+                match c {
+                    '[' => ']'
+                    '{' => '}'
+                    '<' => '>'
+                    '(' => ')'
+                    c => c
+                },
+            )
+        }
+        let mut value = String::new()
+        while let Some(ch) = chars.next() {
+            if ch == end_quote {
+                if let Some('\'') = chars.peek() {
+                    chars.next()
+                    return Ok(
+                        QuoteDelimitedString {
+                            start_quote,
+                            value,
+                            end_quote,
+                        },
+                    )
+                }
+            }
+            value.push(ch)
+        }
+        self.tokenizer_error(literal_start_loc, "Unterminated string literal")
+    }
+    fn tokenize_quoted_string(
+        &self,
+        chars: &mut State,
+        settings: TokenizeQuotedStringSettings,
+    ) -> Result<String, TokenizerError> {
+        let mut s = String::new()
+        let error_loc = chars.location()
+        for _ in 0..settings.num_opening_quotes_to_consume {
+            if Some(settings.quote_style) != chars.next() {
+                return self.tokenizer_error(error_loc, "invalid string literal opening")
+            }
+        }
+        let mut num_consecutive_quotes = 0
+        while let Some(&ch) = chars.peek() {
+            let pending_final_quote = match settings.num_quote_chars {
+                NumStringQuoteChars::One => Some(NumStringQuoteChars::One)
+                n @ NumStringQuoteChars::Many(count) if num_consecutive_quotes + 1 == count => {
+                    Some(n)
+                }
+                NumStringQuoteChars::Many(_) => None
+            }
+            match ch {
+                char if char == settings.quote_style && pending_final_quote.is_some() => {
+                    chars.next()
+                    if let Some(NumStringQuoteChars::Many(count)) = pending_final_quote {
+                        let mut buf = s.chars()
+                        for _ in 1..count {
+                            buf.next_back()
+                        }
+                        return Ok(buf.as_str().to_string())
+                    } else if chars.peek().map(fn(c) { *c == settings.quote_style }).unwrap_or(
+                        false,
+                    ) {
+                        s.push(ch)
+                        if !self.unescape {
+                            s.push(ch)
+                        }
+                        chars.next()
+                    } else {
+                        return Ok(s)
+                    }
+                }
+                '\\' if settings.backslash_escape => {
+                    chars.next()
+                    num_consecutive_quotes = 0
+                    if let Some(next) = chars.peek() {
+                        if !self.unescape ||
+                            (self.dialect.ignores_wildcard_escapes() &&
+                                (*next == '%' || *next == '_')) {
+                            s.push(ch)
+                            s.push(*next)
+                            chars.next()
+                        } else {
+                            let n = match next {
+                                '0' => '\0'
+                                'a' => '\u{7}'
+                                'b' => '\u{8}'
+                                'f' => '\u{c}'
+                                'n' => '\n'
+                                'r' => '\r'
+                                't' => '\t'
+                                'Z' => '\u{1a}'
+                                _ => *next
+                            }
+                            s.push(n)
+                            chars.next()
+                        }
+                    }
+                }
+                ch => {
+                    chars.next()
+                    if ch == settings.quote_style {
+                        num_consecutive_quotes += 1
+                    } else {
+                        num_consecutive_quotes = 0
+                    }
+                    s.push(ch)
+                }
+            }
+        }
+        self.tokenizer_error(error_loc, "Unterminated string literal")
+    }
+    fn tokenize_multiline_comment(&self, chars: &mut State) -> Result<
+        Option<Token>,
+        TokenizerError,
+    > {
+        let mut s = String::new()
+        let mut nested = 1
+        let supports_nested_comments = self.dialect.supports_nested_comments()
+        loop {
+            match chars.next() {
+                Some('/') if match chars.peek() {
+                    Some('*') => true
+                    _ => false
+                } &&
+                    supports_nested_comments => {
+                    chars.next()
+                    s.push('/')
+                    s.push('*')
+                    nested += 1
+                }
+                Some('*') if match chars.peek() {
+                    Some('/') => true
+                    _ => false
+                } => {
+                    chars.next()
+                    nested -= 1
+                    if nested == 0 {
+                        break Ok(Some(Token::Whitespace(Whitespace::MultiLineComment(s))))
+                    }
+                    s.push('*')
+                    s.push('/')
+                }
+                Some(ch) => {
+                    s.push(ch)
+                }
+                None => {
+                    break self.tokenizer_error(
+                        chars.location(),
+                        "Unexpected EOF while in a multi-line comment",
+                    )
+                }
+            }
+        }
+    }
+    fn parse_quoted_ident(&self, chars: &mut State, quote_end: char) -> (String, Option<char>) {
+        let mut last_char = None
+        let mut s = String::new()
+        while let Some(ch) = chars.next() {
+            if ch == quote_end {
+                if chars.peek() == Some(&quote_end) {
+                    chars.next()
+                    s.push(ch)
+                    if !self.unescape {
+                        s.push(ch)
+                    }
+                } else {
+                    last_char = Some(quote_end)
+                    break
+                }
+            } else {
+                s.push(ch)
+            }
+        }
+        (s, last_char)
+    }
+    #[allow(clippy::unnecessary_wraps)]
+    fn consume_and_return(&self, chars: &mut State, t: Token) -> Result<
+        Option<Token>,
+        TokenizerError,
+    > {
+        chars.next()
+        Ok(Some(t))
+    }
+}
+
+fn peeking_take_while(chars: &mut State, mut predicate: impl FnMut(char) -> bool) -> String {
+    let mut s = String::new()
+    while let Some(&ch) = chars.peek() {
+        if predicate(ch) {
+            chars.next()
+            s.push(ch)
+        } else {
+            break
+        }
+    }
+    s
+}
+
+fn unescape_single_quoted_string(chars: &mut State<'_>) -> Option<String> {
+    Unescape::unescape(chars)
+}
+
+struct Unescape
+
+impl Unescape {
+    fn unescape(chars: &mut State<'_>) -> Option<String> {
+        let mut unescaped = String::new()
+        chars.next()
+        while let Some(c) = chars.next() {
+            if c == '\'' {
+                if chars.peek().map(fn(c) { *c == '\'' }).unwrap_or(false) {
+                    chars.next()
+                    unescaped.push('\'')
+                    continue
+                }
+                return Some(unescaped)
+            }
+            if c != '\\' {
+                unescaped.push(c)
+                continue
+            }
+            let c = match chars.next()? {
+                'b' => '\u{0008}'
+                'f' => '\u{000C}'
+                'n' => '\n'
+                'r' => '\r'
+                't' => '\t'
+                'u' => Self::unescape_unicode_16(chars)?
+                'U' => Self::unescape_unicode_32(chars)?
+                'x' => Self::unescape_hex(chars)?
+                c if c.is_digit(8) => Self::unescape_octal(chars, c)?
+                c => c
+            }
+            unescaped.push(Self::check_null(c)?)
+        }
+        None
+    }
+    #[inline]
+    fn check_null(c: char) -> Option<char> {
+        if c == '\0' {
+            None
+        } else {
+            Some(c)
+        }
+    }
+    #[inline]
+    fn byte_to_char<const RADIX: u32>(s: &str) -> Option<char> {
+        match u32::from_str_radix(s, RADIX) {
+            Err(_) => None
+            Ok(n) => {
+                let n = n & 0xFF
+                if n <= 127 {
+                    char::from_u32(n)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+    fn unescape_hex(chars: &mut State<'_>) -> Option<char> {
+        let mut s = String::new()
+        for _ in 0..2 {
+            match Self::next_hex_digit(chars) {
+                Some(c) => s.push(c)
+                None => break
+            }
+        }
+        if s.is_empty() {
+            return Some('x')
+        }
+        Self::byte_to_char::<16>(&s)
+    }
+    #[inline]
+    fn next_hex_digit(chars: &mut State<'_>) -> Option<char> {
+        match chars.peek() {
+            Some(c) if c.is_ascii_hexdigit() => chars.next()
+            _ => None
+        }
+    }
+    fn unescape_octal(chars: &mut State<'_>, c: char) -> Option<char> {
+        let mut s = String::new()
+        s.push(c)
+        for _ in 0..2 {
+            match Self::next_octal_digest(chars) {
+                Some(c) => s.push(c)
+                None => break
+            }
+        }
+        Self::byte_to_char::<8>(&s)
+    }
+    #[inline]
+    fn next_octal_digest(chars: &mut State<'_>) -> Option<char> {
+        match chars.peek() {
+            Some(c) if c.is_digit(8) => chars.next()
+            _ => None
+        }
+    }
+    fn unescape_unicode_16(chars: &mut State<'_>) -> Option<char> {
+        Self::unescape_unicode::<4>(chars)
+    }
+    fn unescape_unicode_32(chars: &mut State<'_>) -> Option<char> {
+        Self::unescape_unicode::<8>(chars)
+    }
+    fn unescape_unicode<const NUM: usize>(chars: &mut State<'_>) -> Option<char> {
+        let mut s = String::new()
+        for _ in 0..NUM {
+            s.push(chars.next()?)
+        }
+        match u32::from_str_radix(&s, 16) {
+            Err(_) => None
+            Ok(n) => char::from_u32(n)
+        }
+    }
+}
+
+fn unescape_unicode_single_quoted_string(chars: &mut State<'_>) -> Result<String, TokenizerError> {
+    let mut unescaped = String::new()
+    chars.next()
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                if chars.peek() == Some(&'\'') {
+                    chars.next()
+                    unescaped.push('\'')
+                } else {
+                    return Ok(unescaped)
+                }
+            }
+            '\\' => match chars.peek() {
+                Some('\\') => {
+                    chars.next()
+                    unescaped.push('\\')
+                }
+                Some('+') => {
+                    chars.next()
+                    unescaped.push(take_char_from_hex_digits(chars, 6)?)
+                }
+                _ => unescaped.push(take_char_from_hex_digits(chars, 4)?)
+            }
+            _ => {
+                unescaped.push(c)
+            }
+        }
+    }
+    Err(
+        TokenizerError {
+            message: "Unterminated unicode encoded string literal".to_string(),
+            location: chars.location(),
+        },
+    )
+}
+
+fn take_char_from_hex_digits(chars: &mut State<'_>, max_digits: usize) -> Result<
+    char,
+    TokenizerError,
+> {
+    let mut result = 0u32
+    for _ in 0..max_digits {
+        let next_char = chars.next().ok_or_else(
+            fn() {
+                TokenizerError {
+                    message: "Unexpected EOF while parsing hex digit in escaped unicode string.".to_string(),
+                    location: chars.location(),
+                }
+            },
+        )?
+        let digit = next_char.to_digit(16).ok_or_else(
+            fn() {
+                TokenizerError {
+                    message: format("Invalid hex digit in escaped unicode string: {next_char}"),
+                    location: chars.location(),
+                }
+            },
+        )?
+        result = result * 16 + digit
+    }
+    char::from_u32(result).ok_or_else(
+        fn() {
+            TokenizerError {
+                message: format("Invalid unicode character: {result:x}"),
+                location: chars.location(),
+            }
+        },
+    )
+}
