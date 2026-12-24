@@ -182,6 +182,7 @@ fn str::match_indices
 fn str::matches
 fn str::split_inclusive
 fn str::split_terminator
+fn Chars<'a>::as_str
 [string]
 fn String::extend
 struct FromUtf8Error
@@ -297,6 +298,7 @@ fn [T]::clone_from_slice
 fn [T]::sort_unstable_by_key
 fn [T]::strip_prefix
 fn [T]::strip_suffix
+fn from_ref
 [option]
 fn Option<T>::as_deref
 fn Option<T>::as_deref_mut
@@ -328,6 +330,7 @@ fn Option<T>::replace
 fn Option<T>::get_or_insert_with
 fn Option<&T>::cloned
 fn Option<&T>::copied
+fn Option<Result<T, E>>::transpose
 [result]
 fn Result<T, E>::as_deref
 enum Result
@@ -377,6 +380,7 @@ struct Repeat
 fn empty
 fn once
 fn repeat
+fn IntoIter<T>::as_slice
 [iter_ext]
 fn Iter<'a, T>::min
 fn Iter<'a, T>::max
@@ -693,6 +697,9 @@ fn OnceCell<T>::set
 fn OnceCell<T>::get_or_init
 fn OnceCell<T>::take
 fn OnceCell<T>::into_inner
+fn Cell<T>::take
+fn RefCell<T>::replace
+fn RefCell<T>::take
 [rc]
 struct Rc
 fn Rc<T>::new
@@ -870,6 +877,7 @@ trait Display
 struct Error
 type Result
 trait Write
+fn Formatter::align
 [io]
 fn Error::kind
 fn BufReader<R>::with_capacity

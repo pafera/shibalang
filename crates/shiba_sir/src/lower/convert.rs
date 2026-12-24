@@ -17,7 +17,9 @@ impl Lowerer<'_, '_> {
             return;
         };
         let is_result = self.tcx().def_name(source).as_str() == "Result";
-        let (ok, bad) = if is_result { (0, 1) } else { (1, 0) };
+        // `ControlFlow` is declared `Continue`, `Break`.
+        let is_flow = self.ctxt.is_lang(source, "ControlFlow");
+        let (ok, bad) = if is_result || is_flow { (0, 1) } else { (1, 0) };
         let value = self.expr(inner);
         let local = self.store(value, inner_ty);
         let place = Place::new(local);
@@ -51,6 +53,12 @@ impl Lowerer<'_, '_> {
         {
             // Identity: the error is the function's own type.
             self.read(place.downcast(1).field(0))
+        } else if let (true, Some((target_adt, target_substs))) = (is_flow, target.clone()) {
+            let payload = self.read(place.downcast(1).field(0));
+            let result = self.temp(ret);
+            let aggregate = AggKind::Adt(target_adt, 1, target_substs);
+            self.assign(result, Rvalue::Aggregate(aggregate, vec![payload]));
+            Operand::Move(Place::new(result))
         } else if known {
             match target {
                 // `None` has no payload: build the target's own `None`.
@@ -548,9 +556,23 @@ impl Lowerer<'_, '_> {
                 .unwrap_or(Place::new(Local::RETURN));
             let ty = place.ty(&self.body, self.ctxt);
             let (capture_ty, operand) = if let Some(mutability) = mode {
-                let reference = self
-                    .tcx()
-                    .intern(TyKind::Ref(Region::Erased, mutability, ty));
+                // What a `&'a` points to is lent for `'a` (typeck's
+                // `close_captures`).
+                let mut region = Region::Erased;
+                if let (Mutability::Not, Some((crate::Proj::Deref, through))) =
+                    (mutability, place.proj.split_last())
+                {
+                    let through = Place {
+                        local: place.local,
+                        proj: through.to_vec(),
+                    };
+                    if let TyKind::Ref(held, Mutability::Not, _) =
+                        self.tcx().kind(through.ty(&self.body, self.ctxt))
+                    {
+                        region = held;
+                    }
+                }
+                let reference = self.tcx().intern(TyKind::Ref(region, mutability, ty));
                 let temp = self.temp(reference);
                 self.assign(temp, Rvalue::Ref(mutability, place));
                 (reference, Operand::Move(Place::new(temp)))

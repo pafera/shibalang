@@ -1,3 +1,5 @@
+use std::cell::Cell
+use std::cell::RefCell
 use std::cmp::Ordering
 use std::collections::BTreeMap
 use std::collections::BTreeSet
@@ -7,6 +9,7 @@ use std::collections::PeekMut
 use std::collections::Set
 use std::collections::VecDeque
 use std::ffi::OsStr
+use std::fmt::Alignment
 use std::fmt::Formatter
 // ! The standard library's own tests.
 // !
@@ -8309,4 +8312,103 @@ fn a_type_refuses_a_value_in_its_own_words() {
         Ok(_) => panic("3 is odd")
         Err(error) => assert_eq(error.message(), "3 is odd")
     }
+}
+
+#[test]
+fn partly_ordered_sequences_compare() {
+    assert_eq([1.0, 2.0].partial_cmp(&[1.0, 3.0]), Some(Ordering::Less))
+    assert_eq(vec![1.0, f64::NAN].partial_cmp(&vec![1.0, 2.0]), None)
+    assert_eq(vec![1.0].partial_cmp(&vec![1.0, f64::NAN]), Some(Ordering::Less))
+    assert(vec![2, 1] > vec![1, 5, 6])
+}
+
+#[test]
+fn a_reference_is_a_slice_of_one() {
+    let value = 7
+    assert_eq(slice::from_ref(&value), &[7])
+}
+
+#[test]
+fn finished_iterators_print_what_is_left() {
+    let mut left = vec![1, 2, 3].into_iter()
+    left.next()
+    assert_eq(left.as_slice(), &[2, 3])
+    assert_eq(format("{left:?}"), "IntoIter([2, 3])")
+    let mut one = std::iter::once(4)
+    let kept = one.clone()
+    one.next()
+    assert_eq(format("{one:?} {kept:?}"), "Once(None) Once(Some(4))")
+}
+
+struct Sided {}
+
+impl Display for Sided {
+    fn fmt(&self, f: &mut Formatter) {
+        let side = match f.align() {
+            Some(Alignment::Left) => "left"
+            Some(Alignment::Right) => "right"
+            Some(Alignment::Center) => "center"
+            None => "none"
+        }
+        f.write_str(side)
+    }
+}
+
+#[test]
+fn a_formatter_tells_its_alignment() {
+    assert_eq(
+        format("{:<} {:>} {:^} {}", Sided {}, Sided {}, Sided {}, Sided {}),
+        "left right center none",
+    )
+}
+
+#[test]
+fn cells_give_their_value_away() {
+    let names = RefCell::new(vec!["a"])
+    assert_eq(names.replace(vec!["b"]), vec!["a"])
+    assert_eq(names.take(), vec!["b"])
+    assert(names.borrow().is_empty())
+    assert_eq(Cell::new(3).take(), 3)
+    std::thread::spawn(
+        fn() {
+            LOCAL_NAMES.set(vec![String::from("x")])
+            assert_eq(LOCAL_NAMES.replace(Vec::new()).len(), 1)
+            LOCAL_NAMES.set(vec![String::from("y")])
+            assert(LOCAL_NAMES.take()[0] == "y")
+            assert(LOCAL_NAMES.with_borrow(fn(names) { names.is_empty() }))
+            LOCAL_COUNT.set(5)
+            assert_eq((LOCAL_COUNT.take(), LOCAL_COUNT.get()), (5, 0))
+        },
+    ).join().unwrap()
+}
+
+#[test]
+fn a_peekable_copies_what_it_read_ahead() {
+    let mut chars = "abc".chars().peekable()
+    let fresh = chars.clone()
+    chars.peek()
+    let mut ahead = chars.clone()
+    chars.next()
+    assert_eq(ahead.next(), Some('a'))
+    assert_eq(ahead.collect::<String>(), "bc")
+    assert_eq(chars.collect::<String>(), "bc")
+    assert_eq(fresh.collect::<String>(), "abc")
+}
+
+#[test]
+fn chars_show_the_text_that_is_left() {
+    let mut chars = "aébc".chars()
+    chars.next()
+    chars.next_back()
+    assert_eq(chars.as_str(), "éb")
+}
+
+#[test]
+fn an_option_of_a_result_turns_around() {
+    let good: Option<Result<i32, String>> = Some(Ok(1))
+    assert_eq(good.transpose(), Ok(Some(1)))
+    let bad: Option<Result<i32, String>> = Some(Err(String::from("no")))
+    assert_eq(bad.transpose(), Err(String::from("no")))
+    let none: Option<Result<i32, String>> = None
+    assert_eq(none.transpose(), Ok(None))
 }

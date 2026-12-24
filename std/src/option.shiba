@@ -379,3 +379,15 @@ impl<T> Option<T> {
         None
     }
 }
+
+impl<T, E> Option<Result<T, E>> {
+    /// `Some(Ok(x))` as `Ok(Some(x))`, `Some(Err(e))` as `Err(e)` and `None`
+    /// as `Ok(None)`.
+    pub fn transpose(self) -> Result<Option<T>, E> {
+        match self {
+            Some(Ok(value)) => Ok(Some(value))
+            Some(Err(error)) => Err(error)
+            None => Ok(None)
+        }
+    }
+}

@@ -101,6 +101,12 @@ impl BitSet {
         union_in(&mut self.root, &other.root, self.depth, 0, len)
     }
 
+    /// Remove every member that is not in `other`.
+    pub(crate) fn intersect(&mut self, other: &BitSet) {
+        let len = self.len;
+        intersect_in(&mut self.root, &other.root, self.depth, 0, len);
+    }
+
     /// The set as a read-only view.
     pub(crate) fn row(&self) -> BitRow<'_> {
         BitRow { set: self }
@@ -283,6 +289,49 @@ fn union_in(mine: &mut Node, theirs: &Node, level: u32, base: usize, len: usize)
     if uniform {
         normalize(mine, level, base, len);
     }
+    true
+}
+
+/// Keep the members of `mine` that `theirs` has, answering whether it changed.
+fn intersect_in(mine: &mut Node, theirs: &Node, level: u32, base: usize, len: usize) -> bool {
+    crate::tally(1);
+    match (&*mine, theirs) {
+        (Node::Zeros, _) | (_, Node::Ones) => return false,
+        (Node::Inner(a), Node::Inner(b)) if Rc::ptr_eq(a, b) => return false,
+        (Node::Mixed(a), Node::Mixed(b)) if Rc::ptr_eq(a, b) => return false,
+        (Node::Ones, _) | (_, Node::Zeros) => {
+            *mine = theirs.clone();
+            return true;
+        }
+        _ => {}
+    }
+    if level == 0 {
+        let bits = chunk_bits(len, base);
+        let mut words = words_of(mine, bits);
+        for (word, theirs) in words.iter_mut().zip(words_of(theirs, bits)) {
+            *word &= theirs;
+        }
+        let next = normalized(&words, bits);
+        let changed = next != *mine;
+        *mine = next;
+        return changed;
+    }
+    let (Node::Inner(a), Node::Inner(b)) = (&*mine, theirs) else {
+        unreachable!("a chunk above the bottom level");
+    };
+    let below = span(level - 1);
+    let mut out: Option<[Node; FAN]> = None;
+    for at in 0..FAN {
+        let mut child = a[at].clone();
+        if intersect_in(&mut child, &b[at], level - 1, base + at * below, len) {
+            out.get_or_insert_with(|| (**a).clone())[at] = child;
+        }
+    }
+    let Some(children) = out else {
+        return false;
+    };
+    *mine = Node::Inner(Rc::new(children));
+    normalize(mine, level, base, len);
     true
 }
 

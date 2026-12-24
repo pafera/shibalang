@@ -119,6 +119,11 @@ pub struct Loans {
     /// Per such call, the loans that argument carries there; set once,
     /// from a first pass that removes nothing.
     lent: std::cell::OnceCell<FxHashMap<Location, BitSet>>,
+    /// Per local, the loans the region check lets it hold (`Solved::holds`).
+    holds: std::cell::OnceCell<Vec<Option<BitSet>>>,
+    /// The arguments through which the body reaches a value whose
+    /// `#[stores_args]` methods keep borrows (a `Scope`).
+    keepers: Vec<Local>,
     /// Per `(call, argument)` of `CallFlow::unlend`, the lending calls
     /// its value is derived from.
     unlenders: FxHashMap<(Location, usize), Vec<Location>>,
@@ -360,6 +365,11 @@ impl Loans {
             iterators,
             lend_chain,
             lent: std::cell::OnceCell::new(),
+            holds: std::cell::OnceCell::new(),
+            keepers: (1..=body.arg_count)
+                .map(|index| Local(index as u32))
+                .filter(|&local| reaches_keeper(ctxt, body.local(local).ty))
+                .collect(),
             unlenders,
             origins,
             calls,
@@ -439,6 +449,21 @@ impl Loans {
 
     pub fn at(&self, loc: Location) -> Option<u32> {
         self.origins.get(&loc).copied()
+    }
+
+    /// The loans that stand for what an argument borrows at entry, each with
+    /// that argument.
+    pub(crate) fn of_arguments(&self) -> Vec<(u32, Local)> {
+        let seeds = self.universal.iter().flat_map(|universal| {
+            (universal.first..)
+                .zip(&universal.seeds)
+                .map(|(index, seed)| (index, Local(seed.input as u32 + 1)))
+        });
+        let markers = self
+            .unrelated
+            .iter()
+            .map(|&(_, source, loan)| (loan, source));
+        seeds.chain(markers).collect()
     }
 
     /// The loan with index `index`.
@@ -3577,6 +3602,9 @@ pub(crate) fn check(
     let nll = unmoved.map(|live| {
         crate::regions::solve(ctxt, body, (owner, closure), &facts.summaries, &loans, live)
     });
+    if let Some(nll) = &nll {
+        let _ = loans.holds.set(nll.holds.clone());
+    }
     let before = states(body, paths, &loans, &Pruner::new(body, &loans, live));
     let escaping = (1..=body.arg_count)
         .map(|index| Local(index as u32))
@@ -3657,6 +3685,25 @@ pub(crate) fn has_stores_args(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
         .attrs
         .iter()
         .any(|attr| attr.name.name.as_str() == "stores_args")
+}
+
+/// Whether the type `def` has a `#[stores_args]` method.
+pub(crate) fn keeps_args(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
+    let keeps = |&method: &DefId| has_stores_args(ctxt, method);
+    (ctxt.inherent_impls_of(def).iter()).any(|&id| ctxt.pkg().children(id).iter().any(keeps))
+}
+
+/// Whether `ty` is or refers to a type with a `#[stores_args]` method.
+fn reaches_keeper(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
+    let tcx = ctxt.tcx();
+    let mut stack = vec![ty];
+    while let Some(ty) = stack.pop() {
+        if matches!(tcx.kind_ref(ty), TyKind::Adt(def, _) if keeps_args(ctxt, *def)) {
+            return true;
+        }
+        stack.extend(ty.walk(tcx));
+    }
+    false
 }
 
 /// Whether `ty` holds a reference anywhere: a loan stored through one outlives
@@ -3799,7 +3846,7 @@ fn solve(body: &Body, paths: &MovePaths, loans: &Loans, pruner: &Pruner<'_>) -> 
         if let Some(path) = paths.root(source) {
             let mut held = BitSet::new(loans.len());
             held.insert(loan);
-            add(&mut seed, path, &held);
+            add(paths, loans, &mut seed, path, &held);
         }
     }
     if let Some(universal) = &loans.universal {
@@ -3812,7 +3859,7 @@ fn solve(body: &Body, paths: &MovePaths, loans: &Loans, pruner: &Pruner<'_>) -> 
                 held.insert(loan);
             }
             if !held.is_empty() {
-                add(&mut seed, path, &held);
+                add(paths, loans, &mut seed, path, &held);
             }
         }
         // Each capture holds its own seeds.
@@ -3825,7 +3872,7 @@ fn solve(body: &Body, paths: &MovePaths, loans: &Loans, pruner: &Pruner<'_>) -> 
                 held.insert(loan);
             }
             if !held.is_empty() {
-                add(&mut seed, path, &held);
+                add(paths, loans, &mut seed, path, &held);
             }
         }
     }
@@ -4009,6 +4056,13 @@ fn transfer(body: &Body, paths: &MovePaths, loans: &Loans, loc: Location, state:
                                 carried.union(&operand_loans(paths, loans, state, arg));
                             }
                             store_through(paths, loans, state, &receiver.deref(), &carried);
+                            // The receiver may be a copy: the body got the
+                            // `Scope` itself from an argument.
+                            for &local in &loans.keepers {
+                                if let Some(path) = paths.root(local) {
+                                    add(paths, loans, state, path, &carried);
+                                }
+                            }
                         }
                     }
                 }
@@ -4129,7 +4183,7 @@ fn transfer(body: &Body, paths: &MovePaths, loans: &Loans, loc: Location, state:
                         .filter_map(|index| base_path(paths, &loans.get(index).place))
                         .collect();
                 for path in targets {
-                    add(state, path, &carried);
+                    add(paths, loans, state, path, &carried);
                 }
             }
             for operand in operands {
@@ -4709,9 +4763,9 @@ fn absorb(paths: &MovePaths, loans: &Loans, state: &mut State, place: &Place, he
         .iter()
         .filter_map(|index| base_path(paths, &loans.get(index).place))
         .collect();
-    add(state, base, held);
+    add(paths, loans, state, base, held);
     for path in pointees {
-        add(state, path, held);
+        add(paths, loans, state, path, held);
     }
 }
 
@@ -4816,7 +4870,10 @@ fn links(body: &Body, ctxt: &GlobalCtxt<'_>) -> FxHashMap<Local, std::rc::Rc<Vec
 }
 
 /// Add `held` to the loans of `path`.
-fn add(state: &mut State, path: MovePathIndex, held: &BitSet) {
+fn add(paths: &MovePaths, loans: &Loans, state: &mut State, path: MovePathIndex, held: &BitSet) {
+    let mut held = held.clone();
+    may_hold(paths, loans, path, &mut held);
+    let held = &held;
     match state.get_mut(&path) {
         Some(into) => {
             into.union(held);
@@ -4824,6 +4881,15 @@ fn add(state: &mut State, path: MovePathIndex, held: &BitSet) {
         None => {
             state.insert(path, held.clone());
         }
+    }
+}
+
+/// Remove from `held` what the region check says `path` cannot hold.
+fn may_hold(paths: &MovePaths, loans: &Loans, path: MovePathIndex, held: &mut BitSet) {
+    let local = paths.place(path).local;
+    let holds = loans.holds.get().and_then(|all| all.get(local.index()));
+    if let Some(Some(holds)) = holds {
+        held.intersect(holds);
     }
 }
 
@@ -4878,9 +4944,9 @@ fn store_through(
             }
         }
     }
-    add(state, base, held);
+    add(paths, loans, state, base, held);
     for path in pointees {
-        add(state, path, held);
+        add(paths, loans, state, path, held);
     }
 }
 
@@ -4894,6 +4960,7 @@ fn set(state: &mut State, paths: &MovePaths, loans: &Loans, place: &Place, mut h
         store_through(paths, loans, state, place, &held);
         return;
     };
+    may_hold(paths, loans, path, &mut held);
     for path in paths.subtree(path) {
         state.remove(&path);
     }

@@ -1172,6 +1172,18 @@ impl Checker<'_, '_> {
                 return ty;
             }
         }
+        // A trait the file imports by name wins over one that is always in
+        // scope: `x.fmt(f)` under `use fmt::Display`. The other is not in
+        // scope at all in Rust.
+        if candidates.len() > 1 {
+            let named = |candidate: &probe::Candidate| {
+                (candidate.trait_).is_some_and(|trait_| self.scope.contains(&trait_))
+            };
+            let mut found = (0..candidates.len()).filter(|&at| named(&candidates[at]));
+            if let (Some(only), None) = (found.next(), found.next()) {
+                candidates = vec![candidates.swap_remove(only)];
+            }
+        }
         let mut prechecked: Option<Vec<Ty>> = None;
         let candidate = match candidates.len() {
             0 => {

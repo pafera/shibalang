@@ -218,6 +218,13 @@ pub struct Chars<'a> {
     index: usize
 }
 
+impl<'a> Chars<'a> {
+    /// The text that is left.
+    pub fn as_str(&self) -> &'a str {
+        &self.text[self.index..self.length]
+    }
+}
+
 impl Chars {
     /// The byte `offset` past the current one.
     fn byte(&self, offset: usize) -> u32 {

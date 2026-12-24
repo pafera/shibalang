@@ -197,10 +197,15 @@ fn payload(
         .collect()
 }
 
+/// Whether glue calls the glue of `ty`, `depth` levels in, not inlines it.
+fn calls(ctxt: &GlobalCtxt<'_>, ty: Ty, depth: u32) -> bool {
+    depth > DEPTH_LIMIT || depth > 0 && !shiba_mono::glue_inlines(ctxt, ty)
+}
+
 /// Whether a panic in `ty`'s glue can find a part still to drop: one
 /// after another droppable part, or after the type's own `Drop::drop`.
 fn pending(m: &mut ModuleCtx<'_, '_>, ty: Ty, depth: u32) -> bool {
-    if depth > DEPTH_LIMIT || !needs_drop(m.ctxt, ty) {
+    if calls(m.ctxt, ty, depth) || !needs_drop(m.ctxt, ty) {
         return false;
     }
     let tcx = m.ctxt.tcx();
@@ -287,7 +292,7 @@ impl<'pkg> Walker<'_, '_, 'pkg> {
         if !needs_drop(self.ctxt, ty) {
             return;
         }
-        if depth > DEPTH_LIMIT {
+        if calls(self.ctxt, ty, depth) {
             let name = symbol(self.ctxt, &m.package, ty);
             let sig = signature(m);
             let id = m.func_id(&name, &sig, Linkage::Local);

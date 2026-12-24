@@ -19,16 +19,15 @@ fn r2<'a, 'b>(v: &'b [&'a str]) -> &'a str {
 fn r3<'a, 'b>(v: &'b [&'a str]) -> &'a str {
     let t = vec![shorten(v)]
     let mut i = t.iter().copied()
-//~ E0805 21:17
     let mut j = v.iter().copied()
     std::mem::swap(&mut i, &mut j)
     j.next().unwrap()
-//~ E0805 25:5
+//~ E0805 24:5
 }
 
 fn r4<'a, 'b>(v: &'b [&'a str]) -> &'a str {
     v.iter().copied().fold(
-//~ E0805 30:5
+//~ E0805 29:5
         shorten(v),
         fn(a, b) {
             if a > b {
@@ -43,7 +42,7 @@ fn r4<'a, 'b>(v: &'b [&'a str]) -> &'a str {
 fn r5<'a, 'b>(v: &'b [&'a str]) -> &'a str {
     let s = shorten(v)
     v.iter().copied().reduce(fn(a, b) { s }).unwrap()
-//~ E0805 45:5
+//~ E0805 44:5
 }
 
 fn r6<'a, 'b>(v: &'b [&'a str]) -> &'a str {
@@ -51,21 +50,20 @@ fn r6<'a, 'b>(v: &'b [&'a str]) -> &'a str {
     let t = vec![shorten(v)]
     if v.len() > 1 {
         w = t.as_slice()
-//~ E0805 53:13
     }
     w.iter().copied().max().unwrap()
-//~ E0805 56:5
+//~ E0805 54:5
 }
 
 fn r8<'a, 'b>(s: &'b S<'a>) -> &'a str {
     let t = [shorten(s.x.as_slice())]
     t.iter().copied().max().unwrap()
-//~ E0805 62:5
+//~ E0805 60:5
 }
 
 fn r9<'a>(s: &'a S<'a>) -> &'static str {
     s.x.iter().copied().max().unwrap()
-//~ E0805 67:5
+//~ E0805 65:5
 }
 
 fn r10() -> usize {
@@ -73,7 +71,7 @@ fn r10() -> usize {
     {
         let s = String::from("q")
         let t = [s.as_str()]
-//~ E0805 75:18
+//~ E0805 73:18
         m = t.iter().copied().max()
     }
     m.unwrap().len()
@@ -81,20 +79,20 @@ fn r10() -> usize {
 
 fn r15<'a, 'b>(v: &'b [&'a str]) -> Vec<&'a &'a str> {
     v.iter().filter(fn(x) { x.len() > 1 }).collect()
-//~ E0805 83:5
+//~ E0805 81:5
 }
 
 fn r17() -> usize {
     let t = vec!["a"]
     let mut i = t.iter().copied()
     drop(t)
-//~ E0804 90:5
+//~ E0804 88:5
     i.next().unwrap().len()
 }
 
 fn r20<'b>(v: &'b [&str]) -> &'static str {
     v.iter().copied().fold(
-//~ E0805 96:5
+//~ E0805 94:5
         "",
         fn(a, b) {
             if a > b {
@@ -111,7 +109,7 @@ fn r21() -> usize {
     let t = [s.as_str()]
     let m = t.iter().copied().fold("", fn(a, b) { b })
     drop(s)
-//~ E0804 113:5
+//~ E0804 111:5
     m.len()
 }
 
@@ -119,20 +117,20 @@ fn r22() -> usize {
     let t = vec![String::from("q")]
     let m = t.iter().fold("", fn(a, b) { b.as_str() })
     drop(t)
-//~ E0804 121:5
+//~ E0804 119:5
     m.len()
 }
 
 fn r24<'a, 'b>(v: &'b [&'a str], w: &'b str) -> Option<&'a str> {
     let t = [w]
     t.iter().copied().max()
-//~ E0805 128:5
+//~ E0805 126:5
 }
 
 fn d1<'b>(v: &'b [String]) -> &'static String {
     let u = vec![&v[0]]
     u.iter().copied().max().unwrap()
-//~ E0805 134:5
+//~ E0805 132:5
 }
 
 fn d4() -> usize {
@@ -140,13 +138,13 @@ fn d4() -> usize {
     let u = w.iter().collect::<Vec<_>>()
     let m = u.iter().copied().max()
     drop(w)
-//~ E0804 142:5
+//~ E0804 140:5
     m.unwrap().len()
 }
 
 fn d7<'a, 'b>(v: &'b [&str], w: &'a str) -> Vec<&'a str> {
     v.iter().copied().collect()
-//~ E0805 148:5
+//~ E0805 146:5
 }
 
 fn main() {}

@@ -1,0 +1,77 @@
+//! stdout:
+//! 24
+//! exit: 0
+// Each level's drop glue calls the glue of the enums below it. Holding a copy
+// of them all takes a frame that grows with the whole tree, megabytes here, so
+// dropping a few nested values overflowed the stack.
+enum L0 {
+    A(L1, Option<L1>, String)
+    B(L1, Option<L1>, String)
+    C(L1, Option<L1>, String)
+    D(L1, Option<L1>, String)
+    E(L1, Option<L1>, String)
+    F(L1, Option<L1>, String)
+}
+
+enum L1 {
+    A(L2, Option<L2>, String)
+    B(L2, Option<L2>, String)
+    C(L2, Option<L2>, String)
+    D(L2, Option<L2>, String)
+    E(L2, Option<L2>, String)
+    F(L2, Option<L2>, String)
+}
+
+enum L2 {
+    A(L3, Option<L3>, String)
+    B(L3, Option<L3>, String)
+    C(L3, Option<L3>, String)
+    D(L3, Option<L3>, String)
+    E(L3, Option<L3>, String)
+    F(L3, Option<L3>, String)
+}
+
+enum L3 {
+    A(L4, Option<L4>, String)
+    B(L4, Option<L4>, String)
+    C(L4, Option<L4>, String)
+    D(L4, Option<L4>, String)
+    E(L4, Option<L4>, String)
+    F(L4, Option<L4>, String)
+}
+
+enum L4 {
+    Name(String)
+    Again(Box<L0>)
+}
+
+fn nested(depth: usize) -> L0 {
+    let mut value = L4::Name("end".to_string())
+    for _ in 0..depth {
+        value = L4::Again(Box::new(wrap(value)))
+    }
+    wrap(value)
+}
+
+fn wrap(value: L4) -> L0 {
+    let third = L3::C(value, None, String::new())
+    let second = L2::B(third, None, String::new())
+    let first = L1::F(second, None, String::new())
+    L0::A(first, None, String::new())
+}
+
+fn depth(value: &L0) -> usize {
+    let L0::A(L1::F(L2::B(L3::C(last, _, _), _, _), _, _), _, _) = value else {
+        return 0
+    }
+    match last {
+        L4::Again(inner) => 1 + depth(inner)
+        L4::Name(_) => 0
+    }
+}
+
+fn main() {
+    let value = nested(24)
+    println("{}", depth(&value))
+    drop(value)
+}

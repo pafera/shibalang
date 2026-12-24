@@ -1,6 +1,8 @@
 use std::alloc
 use std::clone::Clone
 use std::cmp::PartialOrd
+use std::fmt::Debug
+use std::fmt::Formatter
 use std::intrinsics
 pub use std::iter_ext::Chain
 pub use std::iter_ext::Cloned
@@ -987,7 +989,29 @@ impl<T> Clone for IntoIter<T> where T: Clone {
 }
 
 // ---- std API expansion: methods added after the core above ----------------
+impl<T> Clone for Once<T> where T: Clone {
+    fn clone(&self) -> Once<T> {
+        Once { value: self.value.clone() }
+    }
+}
+
+impl<T> Debug for Once<T> where T: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.debug_tuple("Once").field(&self.value).finish()
+    }
+}
+
+impl<T> Debug for IntoIter<T> where T: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.debug_tuple("IntoIter").field(&self.as_slice()).finish()
+    }
+}
+
 impl<T> IntoIter<T> {
+    /// The values that are left.
+    pub fn as_slice(&self) -> &[T] {
+        &self.values[self.front..]
+    }
     /// How many values are left.
     pub fn len(&self) -> usize {
         self.values.len() - self.front

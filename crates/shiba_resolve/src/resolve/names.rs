@@ -273,6 +273,41 @@ impl Resolver<'_> {
         false
     }
 
+    /// The traits with a method `name` that `module` imports by a `use` of
+    /// its own, or a block's, and the one `impl_` is an impl of: they win over
+    /// the ones in scope everywhere.
+    pub(super) fn traits_imported(
+        &self,
+        module: DefId,
+        impl_: Option<DefId>,
+        name: Symbol,
+    ) -> Vec<DefId> {
+        let has = |id: DefId| {
+            self.package.def(id).kind == DefKind::Trait && self.child(id, name).is_some()
+        };
+        let mut out: Vec<DefId> = (self.block_uses.iter().map(|&(_, id)| id))
+            .filter(|&id| has(id))
+            .collect();
+        if let Some(hir::ItemKind::Impl(decl)) = impl_.and_then(|id| self.package.item(id)) {
+            out.extend(
+                decl.trait_ref
+                    .iter()
+                    .map(|tr| tr.trait_)
+                    .filter(|&id| has(id)),
+            );
+        }
+        let mut at = Some(module);
+        while let Some(module) = at {
+            if let Some(names) = self.imports.get(&module) {
+                out.extend(names.type_ns.values().copied().filter(|&id| has(id)));
+            }
+            at = self.around_block(module);
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     /// The `#[not_prelude]` traits with a method `name` that are in
     /// scope at `module` (under any name, a block's `use` included).
     pub(super) fn not_prelude_in_scope(&self, module: DefId, name: Symbol) -> Vec<DefId> {

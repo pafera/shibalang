@@ -210,10 +210,25 @@ impl Checker<'_, '_> {
         let mut tys = Vec::with_capacity(places.len());
         for (place, place_tys, mode) in places {
             let ty = place_tys.last().copied().unwrap_or_else(|| self.error_ty());
+            // What a `&'a` points to is lent for `'a`, however short the
+            // closure's borrow of the place holding that reference would be.
+            let mut region = Region::Erased;
+            if let (Some(Mutability::Not), Some(CaptureProj::Deref), [.., through, _]) =
+                (mode, place.projs.last(), place_tys.as_slice())
+            {
+                let through = if place.projs.len() == 1 {
+                    self.results.local(place.local)
+                } else {
+                    *through
+                };
+                if let TyKind::Ref(held, Mutability::Not, _) =
+                    self.tcx().kind(self.infcx.resolve(through))
+                {
+                    region = held;
+                }
+            }
             fields.push(match mode {
-                Some(mutability) => self
-                    .tcx()
-                    .intern(TyKind::Ref(Region::Erased, mutability, ty)),
+                Some(mutability) => self.tcx().intern(TyKind::Ref(region, mutability, ty)),
                 None => ty,
             });
             captures.push((place, mode));
@@ -300,6 +315,8 @@ impl Checker<'_, '_> {
     /// on a place rooted at one of `captured`.
     pub(super) fn writes_capture(&self, expr: &HirExpr, captured: &[LocalId]) -> bool {
         let place = match &expr.kind {
+            // `f(r)` writes through the `&mut` it hands on.
+            _ if self.reborrow_of(expr) == Some(Mutability::Mut) => expr,
             ExprKind::Assign(_, lhs, _) => lhs,
             ExprKind::Ref(Mutability::Mut, inner) => inner,
             // A `&mut` cast to a raw pointer reborrows uniquely.
@@ -321,6 +338,20 @@ impl Checker<'_, '_> {
             && self
                 .place_root(place)
                 .is_some_and(|root| captured.contains(&root))
+    }
+
+    /// The kind of borrow `expr`, a `&mut` place used as a value, is handed
+    /// on as: a coercion or a known reference type reborrows it, not moves.
+    pub(super) fn reborrow_of(&self, expr: &HirExpr) -> Option<Mutability> {
+        let key = self.hir(expr.id);
+        let from = *self.results.ref_coerced_from.get(&key)?;
+        if !self.is_mut_ref(from) || self.place_root(expr).is_none() {
+            return None;
+        }
+        match self.tcx().kind(self.infcx.resolve(self.results.expr(key)?)) {
+            TyKind::Ref(_, mutability, _) => Some(mutability),
+            _ => None,
+        }
     }
 
     /// Whether `call` is a method taking `&mut self`.
@@ -554,6 +585,9 @@ impl Checker<'_, '_> {
         let value = |expr: &HirExpr| self.consumes(expr, captured, true);
         let place = |expr: &HirExpr| self.consumes(expr, captured, false);
         let block = |block: &HirBlock| self.consumes_block(block, captured);
+        if moving && self.reborrow_of(expr).is_some() {
+            return place(expr);
+        }
         match &expr.kind {
             ExprKind::Res(res, _) => self.res_local(res).is_some_and(|id| {
                 moving && captured.contains(&id) && !self.copies(self.results.local(id))
@@ -1060,6 +1094,32 @@ impl Checker<'_, '_> {
         )
     }
 
+    /// Whether the method `call` takes by `&self` what the `&` place
+    /// `receiver` points to, not that reference itself: `self.shared.get()`
+    /// reads through `self.shared`, which the closure need not borrow.
+    fn received_through(&self, call: &HirExpr, receiver: &HirExpr) -> bool {
+        let shared = |ty: Ty| match self.tcx().kind(self.infcx.resolve(ty)) {
+            TyKind::Ref(_, Mutability::Not, inner) => Some(self.infcx.resolve(inner)),
+            _ => None,
+        };
+        let Some(resolution) = self.results.method_resolutions.get(&self.hir(call.id)) else {
+            return false;
+        };
+        let Some(first) = (self.ctxt.fn_sig(resolution.def)).and_then(|sig| sig.inputs.first())
+        else {
+            return false;
+        };
+        let Some(held) = self.results.expr(self.hir(receiver.id)) else {
+            return false;
+        };
+        let taken = shared(resolution.substs.subst(self.tcx(), *first));
+        let sees_through = |taken: Ty| {
+            taken != self.infcx.resolve(held)
+                && !matches!(self.tcx().kind(taken), TyKind::Ref(..) | TyKind::Infer(_))
+        };
+        shared(held).is_some() && taken.is_some_and(sees_through)
+    }
+
     /// The captured places a let-chain head uses: each `let` as a `match`.
     pub(super) fn parts_uses(&self, parts: &[CondPart], cx: &mut CaptureCx<'_>) {
         for part in parts {
@@ -1074,8 +1134,32 @@ impl Checker<'_, '_> {
         }
     }
 
+    /// Record a use of what the reference `expr` points to.
+    fn referent_uses(&self, expr: &HirExpr, ctx: Ctx, cx: &mut CaptureCx<'_>) {
+        if let Some((mut place, mut tys)) = self.expr_capture_path(expr) {
+            let ty = self.infcx.resolve(*tys.last().unwrap());
+            if let TyKind::Ref(_, _, pointee) = self.tcx().kind(ty) {
+                tys.push(pointee);
+                place.projs.push(CaptureProj::Deref);
+                self.note_use(place, tys, ctx, cx);
+                return;
+            }
+        }
+        self.expr_uses(expr, ctx, cx);
+    }
+
     /// Record the captured places `expr` uses, `ctx` saying how its value is.
     pub(super) fn expr_uses(&self, expr: &HirExpr, ctx: Ctx, cx: &mut CaptureCx<'_>) {
+        let handed_on = self.reborrow_of(expr).filter(|_| ctx == Ctx::Value);
+        if let Some(mutability) = handed_on {
+            let ctx = if mutability.is_mut() {
+                Ctx::Write
+            } else {
+                Ctx::Read
+            };
+            self.referent_uses(expr, ctx, cx);
+            return;
+        }
         if let Some((place, tys)) = self.expr_capture_path(expr) {
             self.note_use(place, tys, ctx, cx);
             return;
@@ -1113,19 +1197,7 @@ impl Checker<'_, '_> {
                 } else {
                     Ctx::Read
                 };
-                match self.expr_capture_path(inner) {
-                    Some((mut place, mut tys)) => {
-                        let ty = self.infcx.resolve(*tys.last().unwrap());
-                        if let TyKind::Ref(_, _, pointee) = self.tcx().kind(ty) {
-                            tys.push(pointee);
-                            place.projs.push(CaptureProj::Deref);
-                            self.note_use(place, tys, ctx, cx);
-                        } else {
-                            self.expr_uses(inner, ctx, cx);
-                        }
-                    }
-                    None => self.expr_uses(inner, ctx, cx),
-                }
+                self.referent_uses(inner, ctx, cx);
             }
             ExprKind::Unary(_, inner) | ExprKind::Try(inner) | ExprKind::Cast(inner, _) => {
                 self.expr_uses(inner, Ctx::Value, cx);
@@ -1175,7 +1247,11 @@ impl Checker<'_, '_> {
                     Some(TyKind::Ref(..)) | None => Ctx::Read,
                     Some(_) => Ctx::Value,
                 };
-                self.expr_uses(receiver, ctx, cx);
+                if ctx == Ctx::Read && self.received_through(expr, receiver) {
+                    self.referent_uses(receiver, ctx, cx);
+                } else {
+                    self.expr_uses(receiver, ctx, cx);
+                }
                 for arg in args {
                     self.expr_uses(arg, Ctx::Value, cx);
                 }

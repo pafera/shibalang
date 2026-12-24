@@ -14,6 +14,17 @@ extern "c" {
     fn shiba_rt_fmt_f64_exp(value: f64, places: usize, out: *mut u8, cap: usize) -> usize
 }
 
+/// Where a hole puts its text in the width it was given.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Alignment {
+    /// `{:<5}`.
+    Left
+    /// `{:>5}`.
+    Right
+    /// `{:^5}`.
+    Center
+}
+
 /// A writer that formatting writes text into.
 pub struct Formatter {
     text: String
@@ -113,6 +124,15 @@ impl Formatter {
         self.upper = false
         self.exp = 0
         self.indent = 0
+    }
+    /// The side the hole asks for: `Right` for `{:>5}`, `None` for `{:5}`.
+    pub fn align(&self) -> Option<Alignment> {
+        match self.align {
+            1 => Some(Alignment::Left)
+            2 => Some(Alignment::Center)
+            3 => Some(Alignment::Right)
+            _ => None
+        }
     }
     /// Whether the hole is `{:#?}` or `{:#x}`.
     pub fn alternate(&self) -> bool {
@@ -1129,6 +1149,12 @@ pub trait Write {
     /// Append `text`, as `write!` does.
     fn write_fmt(&mut self, text: &str) -> Result {
         self.write_str(text)
+    }
+}
+
+impl<W> Write for &mut W where W: ?Sized + Write {
+    fn write_str(&mut self, text: &str) -> Result {
+        W::write_str(&mut **self, text)
     }
 }
 

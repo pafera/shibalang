@@ -33,7 +33,20 @@ fn read_in_both() {
     })
 }
 
+fn through_a_copy() {
+    let mut x: i64 = 0
+    thread::scope(fn(s) {
+        let t = s
+        t.spawn(fn() { x += 1 })
+        x += 1
+//~ E0803 41:9
+//~ E0804 41:9
+    })
+    println("{x}")
+}
+
 fn main() {
+    through_a_copy()
     add_in_both()
     push_while_iterating()
     read_in_both()

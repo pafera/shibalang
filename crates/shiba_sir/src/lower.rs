@@ -663,10 +663,6 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
         match operand {
             Operand::Copy(place) => {
                 let ty = place.ty(&self.body, self.ctxt);
-                // A copied reference keeps its loans on the place it is read from.
-                if matches!(self.tcx().kind(ty), TyKind::Ref(..)) {
-                    return Operand::Copy(place);
-                }
                 Operand::Move(Place::new(self.store(Operand::Copy(place), ty)))
             }
             other => other,

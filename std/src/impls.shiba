@@ -326,9 +326,22 @@ impl<T, const N: usize> PartialEq<[T; N]> for &mut [T] where T: PartialEq<T> {
     }
 }
 
-impl<T> PartialOrd<[T]> for [T] where T: Ord {
+impl<T> PartialOrd<[T]> for [T] where T: PartialOrd<T> {
     fn partial_cmp(&self, other: &[T]) -> Option<Ordering> {
-        Some(self.cmp(other))
+        let common = if self.len() < other.len() {
+            self.len()
+        } else {
+            other.len()
+        }
+        let mut index = 0
+        while index < common {
+            let order = self[index].partial_cmp(&other[index])
+            if order != Some(Ordering::Equal) {
+                return order
+            }
+            index += 1
+        }
+        Some(self.len().cmp(&other.len()))
     }
 }
 
@@ -351,9 +364,9 @@ impl<T> Ord for [T] where T: Ord {
     }
 }
 
-impl<T> PartialOrd<Vec<T>> for Vec<T> where T: Ord {
+impl<T> PartialOrd<Vec<T>> for Vec<T> where T: PartialOrd<T> {
     fn partial_cmp(&self, other: &Vec<T>) -> Option<Ordering> {
-        Some(self.as_slice().cmp(other.as_slice()))
+        self.as_slice().partial_cmp(other.as_slice())
     }
 }
 

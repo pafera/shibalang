@@ -1559,10 +1559,13 @@ impl<'a> Parser<'a> {
             None
         };
         // Rust's `fn fmt(&self, f: &mut Formatter) -> fmt::Result`.
+        // A helper that `fmt` hands its formatter to is written the same way.
         let formatter = formatter_param(&params);
         let mut fmt_result = None;
-        if let (Some(ty), Some(_), "fmt") = (&ret, formatter, name.name.as_str()) {
-            if is_fmt_result(ty) {
+        if let (Some(ty), Some(_)) = (&ret, formatter) {
+            if is_fmt_result(ty)
+                && (name.name.as_str() == "fmt" || names_fmt(ty) && !self.body_names_err())
+            {
                 fmt_result = Some(Span::new(self.file, params_end, ty.span.hi));
                 ret = None;
             }
@@ -1588,7 +1591,7 @@ impl<'a> Parser<'a> {
                 self.rust_spelling(
                     "fmt_result",
                     span,
-                    "`fmt` returns nothing: writing to a `Formatter` cannot fail, so its `?` and `Ok(())` go too",
+                    "a `fmt` function returns nothing: writing to a `Formatter` cannot fail, so its `?` and `Ok(())` go too",
                     fixes,
                 );
             }
@@ -1612,6 +1615,22 @@ impl<'a> Parser<'a> {
             abi,
             span: self.span_from(lo),
         })
+    }
+
+    /// Whether the body ahead makes or looks at an error itself, by `Err`: such
+    /// a function has a result to give.
+    fn body_names_err(&self) -> bool {
+        let mut depth = 0usize;
+        for token in &self.tokens[self.pos..] {
+            match token.kind {
+                TokenKind::Punct(Punct::LBrace) => depth += 1,
+                TokenKind::Punct(Punct::RBrace) if depth <= 1 => return false,
+                TokenKind::Punct(Punct::RBrace) => depth -= 1,
+                TokenKind::TypeIdent if token_text(self.source, token) == "Err" => return true,
+                _ => {}
+            }
+        }
+        false
     }
 
     fn parse_struct(&mut self) -> Option<StructDecl> {
@@ -3723,6 +3742,12 @@ fn formatter_param(params: &[Param]) -> Option<Symbol> {
         },
         Param::Receiver(_) => None,
     })
+}
+
+/// Whether the path of `ty` is written through `fmt`: `fmt::Result`.
+fn names_fmt(ty: &Type) -> bool {
+    matches!(&ty.kind, TypeKind::Path(path, _)
+        if path.segments.iter().rev().nth(1).is_some_and(|module| module.name.as_str() == "fmt"))
 }
 
 /// `fmt::Result` or a bare `Result`: Rust's return type of `fmt`.

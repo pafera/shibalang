@@ -1,0 +1,25 @@
+//! stdout:
+//! 147421 1924 2595 2006
+//! true true false
+//! "\0"
+//! exit: 0
+// The classes are Unicode's own (17.0), not an approximation: the counts are
+// what rustc 1.97 gives.
+fn main() {
+    let mut letters = 0
+    let mut numbers = 0
+    let mut lower = 0
+    let mut upper = 0
+    for code in 0u32..0x110000u32 {
+        let Some(c) = char::from_u32(code) else {
+            continue
+        }
+        letters += c.is_alphabetic() as i64
+        numbers += c.is_numeric() as i64
+        lower += c.is_lowercase() as i64
+        upper += c.is_uppercase() as i64
+    }
+    println("{letters} {numbers} {lower} {upper}")
+    println("{} {} {}", 'Ꭿ'.is_alphabetic(), 'ʰ'.is_lowercase(), '\u{378}'.is_alphabetic())
+    println("{:?}", '\0'.to_uppercase().to_string())
+}

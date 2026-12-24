@@ -1,0 +1,72 @@
+// A borrow a value holds stays borrowed while a `&dyn Trait` of the value, or
+// an array of borrows, is alive.
+
+trait Size {
+    fn size(&self) -> usize
+}
+
+struct Text<'a> { s: &'a str }
+
+impl<'a> Size for Text<'a> {
+    fn size(&self) -> usize {
+        self.s.len()
+    }
+}
+
+struct Holder<'a> { d: &'a dyn Size }
+
+fn object() {
+    let s = String::from("abc")
+    let text = Text { s: &s }
+    let d: &dyn Size = &text
+    drop(s)
+//~ E0804 22:5
+    println("{}", d.size())
+}
+
+fn field() {
+    let s = String::from("abc")
+    let text = Text { s: &s }
+    let holder = Holder { d: &text }
+    drop(s)
+//~ E0804 31:5
+    println("{}", holder.d.size())
+}
+
+fn store<'a>(holder: &mut Holder<'a>, text: &Text) {
+    holder.d = text
+//~ E0805 37:5
+}
+
+fn array() {
+    let s = String::from("abc")
+    let all: [&str; 2] = [&s, "b"]
+    drop(s)
+//~ E0804 44:5
+    println("{}", all[0])
+}
+
+struct Counter<'a> { own: String, name: &'a str }
+//~ W0006 49:33
+//~ fix: 
+
+impl<'a> Counter<'a> {
+    fn go(&mut self, f: impl Fn(usize) -> usize) -> usize {
+        self.own.push('x')
+        f(1)
+    }
+    fn owned(&mut self) -> usize {
+        self.go(fn(x) { x + self.own.len() })
+//~ E0802 59:9
+    }
+    fn itself(&mut self) -> usize {
+        self.go(fn(x) { x + self.name.clone().len() })
+//~ E0802 63:9
+    }
+}
+
+fn main() {
+    object()
+    field()
+    array()
+}

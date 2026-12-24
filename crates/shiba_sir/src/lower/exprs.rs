@@ -103,35 +103,36 @@ impl Lowerer<'_, '_> {
         // A `&mut` reborrow goes through `IndexMut`/`DerefMut` (`f(v[i])`).
         let mutable = matches!(self.tcx().kind(target), TyKind::Ref(_, Mutability::Mut, _));
         let outer = std::mem::replace(&mut self.mutable_place, mutable);
-        let place = self.place(expr);
+        // A closure may hold only the referent.
+        let pointee = self.upvar_pointee(expr);
+        let place = match pointee {
+            Some(_) => None,
+            None => self.place(expr),
+        };
         self.mutable_place = outer;
-        let base = if let Some(place) = place {
-            place
-        } else {
-            let temp = self.temp(source);
-            self.expr_into(expr, Place::new(temp));
-            Place::new(temp)
+        let base = match (&pointee, place) {
+            (Some(pointee), _) => pointee.clone(),
+            (None, Some(place)) => place.deref(),
+            (None, None) => {
+                let temp = self.temp(source);
+                self.expr_into(expr, Place::new(temp));
+                Place::new(temp).deref()
+            }
         };
         self.unsizing.remove(&expr.id);
         let TyKind::Ref(_, mutability, referent) = self.tcx().kind(target) else {
-            let value = self.read(base);
-            self.assign(dest, Rvalue::Use(value));
-            return;
+            unreachable!("a reference is coerced to a reference")
         };
-        if let Some(reached) = self.deref_chain(base.clone().deref(), referent, mutability) {
+        if let Some(reached) = self.deref_chain(base.clone(), referent, mutability) {
             self.assign(dest, Rvalue::Ref(mutability, reached));
             return;
         }
-        let from = base.ty(&self.body, self.ctxt);
-        let source_referent = match self.tcx().kind(from) {
-            TyKind::Ref(_, _, inner) => inner,
-            _ => from,
-        };
+        let source_referent = base.ty(&self.body, self.ctxt);
         let borrowed = self
             .tcx()
             .intern(TyKind::Ref(Region::Erased, mutability, source_referent));
         let temp = self.temp(borrowed);
-        self.assign(temp, Rvalue::Ref(mutability, base.deref()));
+        self.assign(temp, Rvalue::Ref(mutability, base));
         let cast = Rvalue::Cast(CastKind::Unsize, Operand::Move(Place::new(temp)), target);
         self.assign(dest, cast);
     }

@@ -2254,6 +2254,34 @@ fn vtable_key(ctxt: &GlobalCtxt<'_>, ty: Ty, reference: &TraitRef) -> String {
     )
 }
 
+/// How many parts that need dropping a type may have, at every depth, for
+/// drop glue to inline it.
+const INLINE_PARTS: u32 = 48;
+
+/// Whether the drop glue around a value of `ty` inlines its drop, not calls
+/// its glue: in full, a large tree of enums makes every level's glue hold a
+/// copy of all the levels below, with megabytes of frame.
+pub fn glue_inlines(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
+    struct Inlines(bool);
+    let count = || {
+        let mut left = INLINE_PARTS;
+        let mut stack = vec![ty];
+        while let Some(ty) = stack.pop() {
+            for field in field_types(ctxt, ty) {
+                if needs_drop(ctxt, field) {
+                    if left == 0 {
+                        return Inlines(false);
+                    }
+                    left -= 1;
+                    stack.push(field);
+                }
+            }
+        }
+        Inlines(true)
+    };
+    ctxt.memo(ty, count).0
+}
+
 /// The types of `ty`'s fields, which its drop glue drops in turn.
 pub fn field_types(ctxt: &GlobalCtxt<'_>, ty: Ty) -> Vec<Ty> {
     let tcx = ctxt.tcx();
