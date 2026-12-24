@@ -4380,11 +4380,48 @@ fn absorbs(ctxt: &GlobalCtxt<'_>, mut ty: Ty) -> bool {
         TyKind::Tuple(items) => items,
         _ => vec![env],
     };
-    captures.iter().any(|&capture| match tcx.kind(capture) {
-        TyKind::Ref(_, Mutability::Mut, inner) => may_borrow(tcx, inner),
-        TyKind::Ref(_, Mutability::Not, inner) => may_borrow(tcx, inner) && interior(ctxt, inner),
-        _ => may_borrow(tcx, capture),
-    })
+    captures
+        .iter()
+        .enumerate()
+        .any(|(index, &capture)| match tcx.kind(capture) {
+            TyKind::Ref(_, Mutability::Mut, inner) => {
+                let others = captures.iter().enumerate().filter(|&(i, _)| i != index);
+                let others = others.map(|(_, &ty)| ty).chain(params.iter().copied());
+                may_borrow(tcx, inner) && !only_calls(ctxt, inner, others)
+            }
+            TyKind::Ref(_, Mutability::Not, inner) => {
+                may_borrow(tcx, inner) && interior(ctxt, inner)
+            }
+            _ => may_borrow(tcx, capture),
+        })
+}
+
+/// Whether `ty` is a closure that a closure holding a `&mut` to it can
+/// store no borrow in: its calls store none, and nothing in `others`, the
+/// holder's other captures and parameters, may be or make a closure to
+/// assign to it.
+fn only_calls(ctxt: &GlobalCtxt<'_>, ty: Ty, others: impl Iterator<Item = Ty>) -> bool {
+    let tcx = ctxt.tcx();
+    if !matches!(tcx.kind(ty), TyKind::Closure(..)) || absorbs(ctxt, ty) {
+        return false;
+    }
+    let mut stack: Vec<Ty> = others.collect();
+    while let Some(ty) = stack.pop() {
+        if matches!(
+            tcx.kind(ty),
+            TyKind::Closure(..)
+                | TyKind::Opaque(..)
+                | TyKind::Dyn(..)
+                | TyKind::FnPtr(..)
+                | TyKind::Param(..)
+                | TyKind::Projection { .. }
+                | TyKind::Infer(_)
+        ) {
+            return false;
+        }
+        stack.extend(ty.walk(tcx));
+    }
+    true
 }
 
 /// Per closure aggregate, each capture that is a `&mut` to a type that
@@ -4419,6 +4456,12 @@ fn self_stores(
                 };
                 // A `T` cannot take a local's loan (`OnceCell::set`).
                 if !may_borrow(tcx, inner) || holds_no_local(tcx, inner) {
+                    continue;
+                }
+                // An operand whose type is not known counts as a closure.
+                let others = operands.iter().enumerate().filter(|&(i, _)| i != index);
+                let others: Option<Vec<Ty>> = others.map(|(_, operand)| ty_of(operand)).collect();
+                if others.is_some_and(|others| only_calls(ctxt, inner, others.into_iter())) {
                     continue;
                 }
                 let targets = ref_targets(tcx, inner);
