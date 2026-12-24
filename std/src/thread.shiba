@@ -1,5 +1,7 @@
 use std::alloc
 use std::boxed::Box
+use std::cell::Cell
+use std::cell::RefCell
 use std::collections::VecDeque
 use std::error
 use std::fmt::Debug
@@ -40,6 +42,7 @@ extern "c" {
         handle: *mut *mut u8,
     ) -> i32
     fn shiba_rt_thread_set_name(name: *const u8)
+    fn shiba_rt_thread_locals() -> *mut *mut u8
     fn shiba_rt_thread_join(handle: *mut u8) -> i32
     fn shiba_rt_thread_contain(call: fn(*mut u8), argument: *mut u8) -> i32
     fn shiba_rt_thread_current() -> *mut u8
@@ -192,7 +195,155 @@ extern "c" fn shiba_std_thread_start(block: *mut u8) {
     unsafe {
         alloc::dealloc(block, size_of::<Job>(), align_of::<Job>())
     }
+    // Dropped after `job`, by a panic too.
+    let _locals = DropLocals {}
     job()
+}
+
+// ---- thread-local values --------------------------------------------------
+/// A `static` that holds one value per thread, made by `init` on the thread's
+/// first use: `static DEPTH: LocalKey<Cell<u32>> = LocalKey::new(zero)`. A
+/// spawned thread drops its values as it ends; the main thread does not.
+pub struct LocalKey<T> { init: fn() -> T }
+
+// Each thread reaches only its own value.
+unsafe impl<T> Send for LocalKey<T> {}
+
+unsafe impl<T> Sync for LocalKey<T> {}
+
+/// One value of this thread: whose it is, where, and how to drop it.
+struct Local {
+    key: usize
+    init: usize
+    value: *mut u8
+    free: fn(*mut u8)
+}
+
+/// `value` on the heap, until `free_local`.
+fn hold_local<T>(value: T) -> *mut T {
+    let block = alloc::alloc(size_of::<T>(), align_of::<T>()) as *mut T
+    unsafe {
+        ptr::write(block, value)
+    }
+    block
+}
+
+fn free_local<T>(value: *mut u8) {
+    unsafe {
+        ptr::drop_in_place(value as *mut T)
+        alloc::dealloc(value, size_of::<T>(), align_of::<T>())
+    }
+}
+
+/// This thread's values, made on first use.
+fn locals() -> *mut Vec<Local> {
+    let slot = unsafe {
+        shiba_rt_thread_locals()
+    }
+    unsafe {
+        if ptr::read(slot) as usize == 0 {
+            let fresh: Vec<Local> = Vec::new()
+            ptr::write(slot, hold_local(fresh) as *mut u8)
+        }
+        (ptr::read(slot) as *mut Vec<Local>)
+    }
+}
+
+struct DropLocals {}
+
+impl Drop for DropLocals {
+    fn drop(&mut self) {
+        let slot = unsafe {
+            shiba_rt_thread_locals()
+        }
+        if unsafe {
+            ptr::read(slot)
+        } as usize == 0 {
+            return
+        }
+        // A value's drop may make another.
+        while let Some(local) = unsafe {
+            &mut *locals()
+        }.pop() {
+            let free = local.free
+            free(local.value)
+        }
+        unsafe {
+            free_local::<Vec<Local>>(locals() as *mut u8)
+            ptr::write(slot, 0usize as *mut u8)
+        }
+    }
+}
+
+impl<T> LocalKey<T> where T: Static {
+    /// A key whose values `init` makes.
+    pub const fn new(init: fn() -> T) -> LocalKey<T> {
+        LocalKey { init }
+    }
+    fn find(&'static self) -> Option<*mut T> {
+        let key = self as *const LocalKey<T> as usize
+        let init = self.init as usize
+        let held = unsafe {
+            &*locals()
+        }
+        for local in held.iter() {
+            if local.key == key && local.init == init {
+                return Some(local.value as *mut T)
+            }
+        }
+        None
+    }
+    /// `f` of this thread's value.
+    pub fn with<F, R>(&'static self, f: F) -> R where F: FnOnce(&T) -> R {
+        let value = match self.find() {
+            Some(value) => value
+            None => {
+                let init = self.init
+                let value = hold_local(init())
+                let local = Local {
+                    key: self as *const LocalKey<T> as usize,
+                    init: self.init as usize,
+                    value: value as *mut u8,
+                    free: free_local::<T>,
+                }
+                unsafe {
+                    &mut *locals()
+                }.push(local)
+                value
+            }
+        }
+        f(
+            unsafe {
+                &*value
+            },
+        )
+    }
+}
+
+impl<T> LocalKey<Cell<T>> where T: Static {
+    /// A copy of this thread's value.
+    pub fn get(&'static self) -> T where T: Copy {
+        self.with(fn(cell) { cell.get() })
+    }
+    /// Store `value` for this thread.
+    pub fn set(&'static self, value: T) {
+        self.with(fn(cell) { cell.set(value) })
+    }
+    /// Store `value` for this thread, returning the old one.
+    pub fn replace(&'static self, value: T) -> T {
+        self.with(fn(cell) { cell.replace(value) })
+    }
+}
+
+impl<T> LocalKey<RefCell<T>> where T: Static {
+    /// `f` of this thread's value, borrowed.
+    pub fn with_borrow<F, R>(&'static self, f: F) -> R where F: FnOnce(&T) -> R {
+        self.with(fn(cell) { f(&*cell.borrow()) })
+    }
+    /// `f` of this thread's value, borrowed mutably.
+    pub fn with_borrow_mut<F, R>(&'static self, f: F) -> R where F: FnOnce(&mut T) -> R {
+        self.with(fn(cell) { f(&mut *cell.borrow_mut()) })
+    }
 }
 
 /// A call `contain` runs.
@@ -512,20 +663,20 @@ impl<'a, T> ScopedJoinHandle<'a, T> {
     }
 }
 
-/// Run `f` with a scope: every thread it spawns is joined before this returns,
-/// so a spawned closure may borrow what the call outlives.
-///
-/// The closure writes its result into a captured local rather than returning
-/// it: a call through a type parameter makes the result hold every borrowing
-/// argument's loans, so a returned `R` would be a borrow of this frame.
-pub fn scope<F>(f: F) where F: FnOnce(&Scope) {
+/// Run `f` with a scope and return its result: every thread it spawns is
+/// joined first, so a spawned closure may borrow what the call outlives.
+pub fn scope<F, R>(f: F) -> R where F: FnOnce(&Scope) -> R {
     let scope = Scope {
         handles: Mutex::new(Vec::new()),
         failure: Mutex::new(None),
     }
     // A panic in `f` must not skip the joins, since the threads
     // borrow from the frames it abandons: catch it, join, then raise it again.
-    let mut state: (Option<F>, &Scope) = (Some(f), &scope)
+    //
+    // The scope is passed by pointer: `f`'s bound is higher-ranked, so its
+    // result cannot hold the scope's borrow, which a call through a type
+    // parameter would otherwise be taken to do.
+    let mut state: (Option<F>, *const Scope, Option<R>) = (Some(f), &scope as *const Scope, None)
     let failed = {
         let place = &mut state
         let mut job: Contained = Box::new(fn() { run_scope(&mut *place) })
@@ -537,12 +688,19 @@ pub fn scope<F>(f: F) where F: FnOnce(&Scope) {
         panic_with(panic.code(), panic.message())
     }
     scope.join_all()
+    match state.2.take() {
+        Some(result) => result
+        None => panic("a scope left no result")
+    }
 }
 
 /// Run the scope body `state` holds, once.
-fn run_scope<F>(state: &mut (Option<F>, &Scope)) where F: FnOnce(&Scope) {
+fn run_scope<F, R>(state: &mut (Option<F>, *const Scope, Option<R>)) where F: FnOnce(&Scope) -> R {
     if let Some(f) = state.0.take() {
-        f(state.1)
+        let scope = unsafe {
+            &*state.1
+        }
+        state.2 = Some(f(scope))
     }
 }
 

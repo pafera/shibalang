@@ -16,6 +16,7 @@ use std::ops::Deref
 use std::ops::DerefMut
 use std::ops::Drop
 use std::option::Option
+use std::panic::panic
 use std::panic::panic_with
 use std::ptr
 use std::result::Result
@@ -25,7 +26,7 @@ pub struct Cell<T> { value: T }
 
 impl<T> Cell<T> {
     /// A cell holding `value`.
-    pub fn new(value: T) -> Cell<T> {
+    pub const fn new(value: T) -> Cell<T> {
         Cell { value }
     }
     /// A copy of the value.
@@ -55,6 +56,77 @@ impl<T> Cell<T> {
     }
 }
 
+/// A value written at most once through a shared reference.
+/// `std::sync::OnceLock` is the one threads can share.
+pub struct OnceCell<T> { slot: Cell<Option<T>> }
+
+impl<T> OnceCell<T> {
+    /// An empty cell.
+    pub const fn new() -> OnceCell<T> {
+        OnceCell { slot: Cell::new(None) }
+    }
+    /// The value, once set.
+    pub fn get(&self) -> Option<&T> {
+        // Sound: a set value is never replaced through `&self`.
+        let slot = (&self.slot.value as *const Option<T>)
+        unsafe {
+            &*slot
+        }.as_ref()
+    }
+    /// The value mutably, once set.
+    pub fn get_mut(&mut self) -> Option<&mut T> {
+        self.slot.value.as_mut()
+    }
+    /// Store `value`, or give it back when one is set.
+    pub fn set(&self, value: T) -> Result<(), T> {
+        if self.get().is_some() {
+            return Err(value)
+        }
+        self.slot.set(Some(value))
+        Ok(())
+    }
+    /// The value, set to `init()` first when there is none. Panics when `init`
+    /// itself sets it.
+    pub fn get_or_init<F>(&self, init: F) -> &T where F: FnOnce() -> T {
+        if self.get().is_none() {
+            let value = init()
+            if self.set(value).is_err() {
+                panic("reentrant init")
+            }
+        }
+        self.get().unwrap()
+    }
+    /// The value taken out, leaving the cell empty.
+    pub fn take(&mut self) -> Option<T> {
+        self.slot.replace(None)
+    }
+    /// The value, if set.
+    pub fn into_inner(self) -> Option<T> {
+        self.slot.into_inner()
+    }
+}
+
+impl<T> Debug for OnceCell<T> where T: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self.get() {
+            Some(value) => formatter.debug_tuple("OnceCell").field(value).finish()
+            None => formatter.write_str("OnceCell(<uninit>)")
+        }
+    }
+}
+
+impl<T> Default for OnceCell<T> {
+    fn default() -> OnceCell<T> {
+        OnceCell::new()
+    }
+}
+
+impl<T> Clone for OnceCell<T> where T: Clone {
+    fn clone(&self) -> OnceCell<T> {
+        OnceCell { slot: Cell::new(self.get().cloned()) }
+    }
+}
+
 /// A value borrowed by dynamically checked rules.
 ///
 /// `borrow` counts shared borrows; `-1` marks an exclusive one.
@@ -65,7 +137,7 @@ pub struct RefCell<T> {
 
 impl<T> RefCell<T> {
     /// A cell holding `value`.
-    pub fn new(value: T) -> RefCell<T> {
+    pub const fn new(value: T) -> RefCell<T> {
         RefCell {
             value,
             borrow: Cell::new(0),

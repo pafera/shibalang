@@ -8074,3 +8074,175 @@ fn sockets_open_on_every_form_of_address() {
     assert_eq(two.recv_from(&mut buffer).unwrap().0, 2)
     assert_eq(two.recv_from(&mut buffer).unwrap().0, 3)
 }
+
+fn start_at_seven() -> std::cell::Cell<i32> {
+    std::cell::Cell::new(7)
+}
+
+fn no_names() -> std::cell::RefCell<Vec<String>> {
+    std::cell::RefCell::new(Vec::new())
+}
+
+static LOCAL_COUNT: std::thread::LocalKey<std::cell::Cell<i32>> = std::thread::LocalKey::new(
+    start_at_seven,
+)
+
+static LOCAL_NAMES: std::thread::LocalKey<std::cell::RefCell<Vec<String>>> = std::thread::LocalKey::new(
+    no_names,
+)
+
+static LOCALS_DROPPED: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0)
+
+struct CountsItsDrop {}
+
+impl Drop for CountsItsDrop {
+    fn drop(&mut self) {
+        LOCALS_DROPPED.fetch_add(1)
+    }
+}
+
+fn counts_its_drop() -> CountsItsDrop {
+    CountsItsDrop {}
+}
+
+static LOCAL_DROPS: std::thread::LocalKey<CountsItsDrop> = std::thread::LocalKey::new(
+    counts_its_drop,
+)
+
+#[test]
+fn local_key_holds_one_value_per_thread() {
+    LOCAL_COUNT.set(1)
+    LOCAL_NAMES.with_borrow_mut(fn(names) { names.push(String::from("here")) })
+    let there = std::thread::spawn(
+        fn() {
+            LOCAL_NAMES.with_borrow_mut(fn(names) { names.push(String::from("there")) })
+            let old = LOCAL_COUNT.replace(40)
+            (old, LOCAL_COUNT.get(), LOCAL_NAMES.with_borrow(fn(names) { names.len() }))
+        },
+    ).join().unwrap()
+    assert(there == (7, 40, 1))
+    assert_eq(LOCAL_COUNT.with(fn(cell) { cell.get() }), 1)
+    assert(LOCAL_NAMES.with_borrow(fn(names) { names[0] == "here" }))
+}
+
+#[test]
+fn local_key_values_drop_as_their_thread_ends() {
+    let before = LOCALS_DROPPED.load()
+    std::thread::spawn(fn() { LOCAL_DROPS.with(fn(_) {}) }).join().unwrap()
+    let ended = std::thread::spawn(
+        fn() {
+            LOCAL_DROPS.with(fn(_) {})
+            panic("on purpose")
+        },
+    ).join()
+    assert(ended.is_err())
+    assert_eq(LOCALS_DROPPED.load() - before, 2)
+}
+
+#[test]
+fn once_cell_is_set_once() {
+    let cell: std::cell::OnceCell<String> = std::cell::OnceCell::new()
+    assert(cell.get().is_none())
+    assert_eq(cell.get_or_init(fn() { String::from("a") }).as_str(), "a")
+    assert_eq(cell.get_or_init(fn() { String::from("b") }).as_str(), "a")
+    assert_eq(cell.set(String::from("c")).unwrap_err().as_str(), "c")
+    assert_eq(cell.into_inner().unwrap().as_str(), "a")
+}
+
+struct KnowsItself {
+    me: std::sync::Weak<KnowsItself>
+    id: i32
+}
+
+struct KnowsItselfRc { me: std::rc::Weak<KnowsItselfRc> }
+
+#[test]
+fn new_cyclic_gives_a_weak_of_the_value() {
+    let made = std::sync::Arc::new_cyclic(
+        fn(me) {
+            assert(me.upgrade().is_none())
+            KnowsItself {
+                me: me.clone(),
+                id: 3,
+            }
+        },
+    )
+    assert_eq(made.me.upgrade().unwrap().id, 3)
+    assert_eq(std::sync::Arc::strong_count(&made), 1)
+    assert_eq(std::sync::Arc::weak_count(&made), 1)
+    let weak = made.me.clone()
+    drop(made)
+    assert(weak.upgrade().is_none())
+    let local = std::rc::Rc::new_cyclic(fn(me) { KnowsItselfRc { me: me.clone() } })
+    assert_eq(std::rc::Rc::strong_count(&local), 1)
+    assert(std::rc::Rc::ptr_eq(&local, &local.me.upgrade().unwrap()))
+}
+
+static STATIC_TREE: std::sync::Mutex<std::collections::BTreeMap<i32, i32>> = std::sync::Mutex::new(
+    std::collections::BTreeMap::new(),
+)
+
+#[test]
+fn a_static_may_hold_an_empty_btree_map() {
+    let mut tree = STATIC_TREE.lock()
+    tree.insert(2, 3)
+    assert_eq(tree.get(&2).copied(), Some(3))
+}
+
+#[test]
+fn conversions_imported_programs_use() {
+    use std::json
+    use std::net::Ipv4Addr
+    use std::path::PathBuf
+    let owned = String::from("a/b")
+    assert_eq(PathBuf::from(&owned).as_str(), "a/b")
+    assert_eq(PathBuf::from("a/b").as_str(), "a/b")
+    let path: PathBuf = owned.into()
+    assert_eq(path.as_str(), "a/b")
+    assert_eq(u32::from(Ipv4Addr::new(1, 2, 3, 4)), 0x01020304)
+    assert(Ipv4Addr::from(0x7f000001u32) == Ipv4Addr::new(127, 0, 0, 1))
+    assert(u128::default() == 0 && i128::default() == 0)
+    let mut queue: std::collections::VecDeque<u8> = std::collections::VecDeque::new()
+    queue.push_back(2)
+    queue.push_front(1)
+    assert_eq(Vec::from(queue), vec![1u8, 2])
+    let good: Result<i32, String> = Ok(4)
+    let bad: Result<i32, String> = Err(String::from("no"))
+    assert_eq(json::to_string(&good), "{\"Ok\":4}")
+    let back: Result<i32, String> = json::from_str(&json::to_string(&bad)).unwrap()
+    assert(back == bad)
+}
+
+#[test]
+fn a_scope_returns_what_its_closure_does() {
+    let words = vec![String::from("a"), String::from("bcd")]
+    let lengths = std::thread::scope(
+        fn(s) {
+            let handles: Vec<_> = words.iter().map(
+                fn(w) { s.spawn(move fn() { w.len() }) },
+            ).collect()
+            handles.into_iter().map(fn(h) { h.join().unwrap() }).collect::<Vec<usize>>()
+        },
+    )
+    assert_eq(lengths, vec![1usize, 3])
+    let longest: &str = std::thread::scope(fn(_) { words[1].as_str() })
+    assert_eq(longest, "bcd")
+}
+
+#[test]
+fn fetch_update_stores_or_leaves() {
+    let value = std::sync::atomic::AtomicUsize::new(3)
+    assert(value.fetch_update(fn(n) { Some(n * 2) }) == Ok(3))
+    assert(
+        value.fetch_update(
+            fn(n) {
+                if n < 5 {
+                    Some(0)
+                } else {
+                    None
+                }
+            },
+        ) == Err(6),
+    )
+    assert_eq(value.load(), 6)
+}

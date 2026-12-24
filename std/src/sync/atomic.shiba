@@ -167,6 +167,24 @@ impl AtomicI32 {
             }
         }
     }
+    /// Store what `change` makes of the value, trying again when another thread
+    /// changed it: the old value, or `Err` of it when `change` gives `None`.
+    pub fn fetch_update<F>(&self, change: F) -> Result<
+        i32,
+        i32,
+    > where F: FnMut(i32) -> Option<i32> {
+        let mut change = change
+        let mut current = self.load()
+        loop {
+            let Some(next) = change(current) else {
+                return Err(current)
+            }
+            match self.compare_exchange(current, next) {
+                Ok(old) => return Ok(old)
+                Err(found) => current = found
+            }
+        }
+    }
     /// Keep the larger of the value and `value`, returning the old value.
     pub fn fetch_max(&self, value: i32) -> i32 {
         let mut current = self.load()
@@ -283,6 +301,24 @@ impl AtomicU32 {
             }
             match self.compare_exchange(current, value) {
                 Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// Store what `change` makes of the value, trying again when another thread
+    /// changed it: the old value, or `Err` of it when `change` gives `None`.
+    pub fn fetch_update<F>(&self, change: F) -> Result<
+        u32,
+        u32,
+    > where F: FnMut(u32) -> Option<u32> {
+        let mut change = change
+        let mut current = self.load()
+        loop {
+            let Some(next) = change(current) else {
+                return Err(current)
+            }
+            match self.compare_exchange(current, next) {
+                Ok(old) => return Ok(old)
                 Err(found) => current = found
             }
         }
@@ -407,6 +443,21 @@ impl AtomicI8 {
             }
         }
     }
+    /// Store what `change` makes of the value, trying again when another thread
+    /// changed it: the old value, or `Err` of it when `change` gives `None`.
+    pub fn fetch_update<F>(&self, change: F) -> Result<i8, i8> where F: FnMut(i8) -> Option<i8> {
+        let mut change = change
+        let mut current = self.load()
+        loop {
+            let Some(next) = change(current) else {
+                return Err(current)
+            }
+            match self.compare_exchange(current, next) {
+                Ok(old) => return Ok(old)
+                Err(found) => current = found
+            }
+        }
+    }
     /// Keep the larger of the value and `value`, returning the old value.
     pub fn fetch_max(&self, value: i8) -> i8 {
         let mut current = self.load()
@@ -523,6 +574,21 @@ impl AtomicU8 {
             }
             match self.compare_exchange(current, value) {
                 Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// Store what `change` makes of the value, trying again when another thread
+    /// changed it: the old value, or `Err` of it when `change` gives `None`.
+    pub fn fetch_update<F>(&self, change: F) -> Result<u8, u8> where F: FnMut(u8) -> Option<u8> {
+        let mut change = change
+        let mut current = self.load()
+        loop {
+            let Some(next) = change(current) else {
+                return Err(current)
+            }
+            match self.compare_exchange(current, next) {
+                Ok(old) => return Ok(old)
                 Err(found) => current = found
             }
         }
@@ -647,6 +713,24 @@ impl AtomicI16 {
             }
         }
     }
+    /// Store what `change` makes of the value, trying again when another thread
+    /// changed it: the old value, or `Err` of it when `change` gives `None`.
+    pub fn fetch_update<F>(&self, change: F) -> Result<
+        i16,
+        i16,
+    > where F: FnMut(i16) -> Option<i16> {
+        let mut change = change
+        let mut current = self.load()
+        loop {
+            let Some(next) = change(current) else {
+                return Err(current)
+            }
+            match self.compare_exchange(current, next) {
+                Ok(old) => return Ok(old)
+                Err(found) => current = found
+            }
+        }
+    }
     /// Keep the larger of the value and `value`, returning the old value.
     pub fn fetch_max(&self, value: i16) -> i16 {
         let mut current = self.load()
@@ -763,6 +847,24 @@ impl AtomicU16 {
             }
             match self.compare_exchange(current, value) {
                 Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// Store what `change` makes of the value, trying again when another thread
+    /// changed it: the old value, or `Err` of it when `change` gives `None`.
+    pub fn fetch_update<F>(&self, change: F) -> Result<
+        u16,
+        u16,
+    > where F: FnMut(u16) -> Option<u16> {
+        let mut change = change
+        let mut current = self.load()
+        loop {
+            let Some(next) = change(current) else {
+                return Err(current)
+            }
+            match self.compare_exchange(current, next) {
+                Ok(old) => return Ok(old)
                 Err(found) => current = found
             }
         }
@@ -887,6 +989,24 @@ impl AtomicI64 {
             }
         }
     }
+    /// Store what `change` makes of the value, trying again when another thread
+    /// changed it: the old value, or `Err` of it when `change` gives `None`.
+    pub fn fetch_update<F>(&self, change: F) -> Result<
+        i64,
+        i64,
+    > where F: FnMut(i64) -> Option<i64> {
+        let mut change = change
+        let mut current = self.load()
+        loop {
+            let Some(next) = change(current) else {
+                return Err(current)
+            }
+            match self.compare_exchange(current, next) {
+                Ok(old) => return Ok(old)
+                Err(found) => current = found
+            }
+        }
+    }
     /// Keep the larger of the value and `value`, returning the old value.
     pub fn fetch_max(&self, value: i64) -> i64 {
         let mut current = self.load()
@@ -1007,6 +1127,24 @@ impl AtomicU64 {
             }
         }
     }
+    /// Store what `change` makes of the value, trying again when another thread
+    /// changed it: the old value, or `Err` of it when `change` gives `None`.
+    pub fn fetch_update<F>(&self, change: F) -> Result<
+        u64,
+        u64,
+    > where F: FnMut(u64) -> Option<u64> {
+        let mut change = change
+        let mut current = self.load()
+        loop {
+            let Some(next) = change(current) else {
+                return Err(current)
+            }
+            match self.compare_exchange(current, next) {
+                Ok(old) => return Ok(old)
+                Err(found) => current = found
+            }
+        }
+    }
     /// Keep the larger of the value and `value`, returning the old value.
     pub fn fetch_max(&self, value: u64) -> u64 {
         let mut current = self.load()
@@ -1123,6 +1261,24 @@ impl AtomicUsize {
             }
             match self.compare_exchange(current, value) {
                 Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// Store what `change` makes of the value, trying again when another thread
+    /// changed it: the old value, or `Err` of it when `change` gives `None`.
+    pub fn fetch_update<F>(&self, change: F) -> Result<
+        usize,
+        usize,
+    > where F: FnMut(usize) -> Option<usize> {
+        let mut change = change
+        let mut current = self.load()
+        loop {
+            let Some(next) = change(current) else {
+                return Err(current)
+            }
+            match self.compare_exchange(current, next) {
+                Ok(old) => return Ok(old)
                 Err(found) => current = found
             }
         }

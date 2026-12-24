@@ -897,6 +897,31 @@ impl<T> Arc<T> {
         }
         Arc { pointer }
     }
+    /// An `Arc` of what `build` makes from a `Weak` of it, which upgrades
+    /// only once `new_cyclic` has returned.
+    pub fn new_cyclic<F>(build: F) -> Arc<T> where F: FnOnce(&Weak<T>) -> T {
+        let align = if align_of::<T>() > 8 {
+            align_of::<T>()
+        } else {
+            8
+        }
+        let block = alloc::alloc(ARC_HEAD + size_of::<T>(), align)
+        let pointer = block.add(ARC_HEAD) as *mut T
+        unsafe {
+            ptr::write(block as *mut u64, 0)
+            ptr::write(arc_weak(pointer), 1)
+        }
+        // It holds the count all `Arc`s share, so a panic in `build` frees
+        // the block.
+        let weak: Weak<T> = Weak { pointer }
+        let value = build(&weak)
+        unsafe {
+            ptr::write(pointer, value)
+            shiba_rt_atomic_rmw_64(arc_strong(pointer), 0, 1)
+        }
+        mem::forget(weak)
+        Arc { pointer }
+    }
 }
 
 /// The value may be `dyn` or `str`, as Rust's `Arc` allows.

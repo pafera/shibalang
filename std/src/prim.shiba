@@ -4577,6 +4577,18 @@ impl Clone for f64 {
     }
 }
 
+impl Default for i128 {
+    fn default() -> i128 {
+        0
+    }
+}
+
+impl Default for u128 {
+    fn default() -> u128 {
+        0
+    }
+}
+
 impl Default for f64 {
     fn default() -> f64 {
         0.0
