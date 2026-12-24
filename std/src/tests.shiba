@@ -4895,8 +4895,10 @@ fn landlock_status_follows_the_kernel_abi() {
         (4, true, 4, Full),
         (4, true, 3, Partial),
         (9, true, 12, Full),
-        (10, false, 10, Partial),
-        (10, false, 9, Partial),
+        // 10 and 11 add no filesystem right; 12 is unknown.
+        (10, false, 9, Full),
+        (11, true, 11, Full),
+        (12, false, 11, Partial),
         (12, true, 12, Partial),
     ]
     for case in cases {
@@ -4927,7 +4929,7 @@ fn landlock_status_reports_the_kernel() {
     }
     let old = std::process::LandlockRuleset::new(1).unwrap()
     assert(old.status() == std::process::LandlockEnforcement::Full, "abi 1")
-    if abi >= 9 {
+    if abi >= 11 {
         let newer = std::process::LandlockRuleset::new(abi + 1).unwrap()
         assert(newer.status() == std::process::LandlockEnforcement::Partial, "unknown rights")
     }

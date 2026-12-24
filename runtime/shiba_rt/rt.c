@@ -2338,7 +2338,8 @@ int32_t shiba_rt_landlock_new(int64_t abi, int32_t net, int32_t *out) {
     return -ENOTSUP;
   }
   if (abi > 9) {
-    // A newer kernel: handle what ABI 9 names and leave the rest open.
+    // ABI 10 and 11 add no filesystem right; of a newer kernel, handle what
+    // ABI 9 names and leave the rest open.
     abi = 9;
   }
   memset(&attr, 0, sizeof attr);
