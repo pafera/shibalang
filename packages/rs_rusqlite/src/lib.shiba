@@ -1,0 +1,22 @@
+//! SQLite with the API of the Rust crate `rusqlite`.
+//!
+//! `shibac import` points a program's `rusqlite::` paths here. A macro is a
+//! call: `params![a, b]` is `params(&[param(&a), param(&b)])`.
+pub use connection::Connection
+pub use connection::OpenFlags
+pub use connection::Transaction
+pub use error::Error
+pub use error::OptionalExtension
+pub use error::Result
+pub use ffi::ErrorCode
+pub use params::ParamList
+pub use params::Params
+pub use params::param
+pub use params::params
+pub use params::params_from_iter
+pub use statement::MappedRows
+pub use statement::Row
+pub use statement::RowIndex
+pub use statement::Rows
+pub use statement::Statement
+pub use types::ToSql

@@ -1,0 +1,87 @@
+//! What can go wrong.
+use std::fmt::Formatter
+
+use types::Type
+
+/// `Result` whose error is an `Error` unless it says otherwise.
+pub type Result<T, E = Error> = std::result::Result<T, E>
+
+/// A failed call.
+#[derive(Debug, PartialEq)]
+pub enum Error {
+    /// SQLite's own error and its message.
+    SqliteFailure(ffi::Error, Option<String>)
+    /// A row was wanted and there was none.
+    QueryReturnedNoRows
+    /// A column's value does not fit the number asked for.
+    IntegralValueOutOfRange(usize, i64)
+    InvalidColumnIndex(usize)
+    InvalidColumnName(String)
+    /// A column's number, its name and the type it holds.
+    InvalidColumnType(usize, String, Type)
+    /// How many parameters were given, and how many the statement has.
+    InvalidParameterCount(usize, usize)
+    /// `execute` ran a statement that gives rows.
+    ExecuteReturnedResults
+    /// Text a column holds is not UTF-8, or a value could not be converted.
+    FromSqlConversionFailure(usize, Type, String)
+}
+
+impl Error {
+    pub(package) fn of(error: sqlite::Error) -> Error {
+        Error::SqliteFailure(ffi::Error::new(error.extended_code), Some(error.message))
+    }
+    /// SQLite's code, when it is SQLite's error.
+    pub fn sqlite_error_code(&self) -> Option<ffi::ErrorCode> {
+        match self {
+            Error::SqliteFailure(error, _) => Some(error.code)
+            _ => None
+        }
+    }
+}
+
+impl Display for Error {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let text = match self {
+            Error::SqliteFailure(_, Some(message)) => message.clone()
+            Error::SqliteFailure(error, None) => format("{error}")
+            Error::QueryReturnedNoRows => "Query returned no rows"
+            Error::IntegralValueOutOfRange(column, value) => {
+                format("Integer {value} out of range at index {column}")
+            }
+            Error::InvalidColumnIndex(index) => format("Invalid column index: {index}")
+            Error::InvalidColumnName(name) => format("Invalid column name: {name}")
+            Error::InvalidColumnType(index, name, kind) => {
+                format("Invalid column type {kind} at index: {index}, name: {name}")
+            }
+            Error::InvalidParameterCount(given, wanted) => {
+                format("Wrong number of parameters passed to query. Got {given}, needed {wanted}")
+            }
+            Error::ExecuteReturnedResults => {
+                "Execute returned results - did you mean to call query?"
+            }
+            Error::FromSqlConversionFailure(index, kind, message) => {
+                format("Conversion error from type {kind} at index: {index}, {message}")
+            }
+        }
+        formatter.write_str(&text)
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// `optional` on a query's result.
+pub trait OptionalExtension<T> {
+    /// `None` for `QueryReturnedNoRows`; other errors stay.
+    fn optional(self) -> Result<Option<T>>
+}
+
+impl<T> OptionalExtension<T> for std::result::Result<T, Error> {
+    fn optional(self) -> Result<Option<T>> {
+        match self {
+            Ok(value) => Ok(Some(value))
+            Err(Error::QueryReturnedNoRows) => Ok(None)
+            Err(error) => Err(error)
+        }
+    }
+}

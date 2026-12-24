@@ -1,0 +1,117 @@
+//! The parameters of a statement.
+use types::ToSql
+use types::Value
+
+/// What a statement takes: the `params` of a list, `params_from_iter`, an
+/// array or a tuple of values, or `()`.
+pub trait Params {
+    fn into_values(self) -> Vec<Value>
+}
+
+/// The values `params!` made.
+pub struct ParamList { values: Vec<Value> }
+
+/// `params![a, b]` is `params(&[param(&a), param(&b)])`.
+pub fn params(values: &[Value]) -> ParamList {
+    ParamList { values: values.to_vec() }
+}
+
+/// One value of `params`.
+pub fn param<T>(value: &T) -> Value where T: ?Sized + ToSql {
+    value.to_sql_value()
+}
+
+/// The items of `iter`, in order.
+pub fn params_from_iter<I>(iter: I) -> ParamList where I: IntoIterator, I::Item: ToSql {
+    let mut values: Vec<Value> = Vec::new()
+    for item in iter.into_iter() {
+        values.push(item.to_sql_value())
+    }
+    ParamList { values }
+}
+
+impl Params for ParamList {
+    fn into_values(self) -> Vec<Value> {
+        self.values
+    }
+}
+
+impl Params for () {
+    fn into_values(self) -> Vec<Value> {
+        Vec::new()
+    }
+}
+
+impl<T, const N: usize> Params for [T; N] where T: ToSql {
+    fn into_values(self) -> Vec<Value> {
+        self.iter().map(fn(value) { value.to_sql_value() }).collect()
+    }
+}
+
+impl<T, const N: usize> Params for &[T; N] where T: ToSql {
+    fn into_values(self) -> Vec<Value> {
+        self.iter().map(fn(value) { value.to_sql_value() }).collect()
+    }
+}
+
+impl<T> Params for &[T] where T: ToSql {
+    fn into_values(self) -> Vec<Value> {
+        self.iter().map(fn(value) { value.to_sql_value() }).collect()
+    }
+}
+
+impl<A> Params for (A,) where A: ToSql {
+    fn into_values(self) -> Vec<Value> {
+        vec![self.0.to_sql_value()]
+    }
+}
+
+impl<A, B> Params for (A, B) where A: ToSql, B: ToSql {
+    fn into_values(self) -> Vec<Value> {
+        vec![self.0.to_sql_value(), self.1.to_sql_value()]
+    }
+}
+
+impl<A, B, C> Params for (A, B, C) where A: ToSql, B: ToSql, C: ToSql {
+    fn into_values(self) -> Vec<Value> {
+        vec![self.0.to_sql_value(), self.1.to_sql_value(), self.2.to_sql_value()]
+    }
+}
+
+impl<A, B, C, D> Params for (A, B, C, D) where A: ToSql, B: ToSql, C: ToSql, D: ToSql {
+    fn into_values(self) -> Vec<Value> {
+        vec![
+            self.0.to_sql_value(),
+            self.1.to_sql_value(),
+            self.2.to_sql_value(),
+            self.3.to_sql_value(),
+        ]
+    }
+}
+
+impl<A, B, C, D, E> Params for (A, B, C, D, E) where A: ToSql, B: ToSql, C: ToSql, D: ToSql,
+    E: ToSql {
+    fn into_values(self) -> Vec<Value> {
+        vec![
+            self.0.to_sql_value(),
+            self.1.to_sql_value(),
+            self.2.to_sql_value(),
+            self.3.to_sql_value(),
+            self.4.to_sql_value(),
+        ]
+    }
+}
+
+impl<A, B, C, D, E, F> Params for (A, B, C, D, E, F) where A: ToSql, B: ToSql, C: ToSql, D: ToSql,
+    E: ToSql, F: ToSql {
+    fn into_values(self) -> Vec<Value> {
+        vec![
+            self.0.to_sql_value(),
+            self.1.to_sql_value(),
+            self.2.to_sql_value(),
+            self.3.to_sql_value(),
+            self.4.to_sql_value(),
+            self.5.to_sql_value(),
+        ]
+    }
+}

@@ -1,0 +1,155 @@
+use pkg::Connection
+use pkg::Error
+use pkg::ErrorCode
+use pkg::OpenFlags
+use pkg::OptionalExtension
+use pkg::Row
+use pkg::ToSql
+use pkg::param
+use pkg::params
+use pkg::params_from_iter
+use pkg::types::Type
+
+fn people() -> Connection {
+    let db = Connection::open_in_memory().unwrap()
+    db.execute_batch(
+        "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT UNIQUE, age INTEGER, photo BLOB);
+         INSERT INTO person(name, age) VALUES ('ada', 36), ('bob', NULL)",
+    ).unwrap()
+    db
+}
+
+fn count(db: &Connection) -> i64 {
+    db.query_row("SELECT count(*) FROM person", (), fn(r) { r.get(0) }).unwrap()
+}
+
+#[test]
+fn rows_come_back_as_the_types_asked_for() {
+    let db = people()
+    let photo = vec![1u8, 2, 3]
+    let changed = db.execute(
+        "INSERT INTO person(name, age, photo) VALUES (?1, ?2, ?3)",
+        params(&[param(&"cy"), param(&Some(7u32)), param(&photo)]),
+    ).unwrap()
+    assert_eq(changed, 1)
+    assert_eq(db.last_insert_rowid(), 3)
+    let mut statement = db.prepare("SELECT name, age, photo FROM person ORDER BY id").unwrap()
+    assert_eq(statement.column_names().len(), 3)
+    let all = statement.query_map(
+        (),
+        fn(r) {
+            let name: String = r.get(0)?
+            let age: Option<i32> = r.get("AGE")?
+            let photo: Option<Vec<u8>> = r.get(2)?
+            Ok((name, age, photo))
+        },
+    ).unwrap().collect::<pkg::Result<Vec<(String, Option<i32>, Option<Vec<u8>>)>>>().unwrap()
+    assert_eq(all.len(), 3)
+    assert(all[0] == (String::from("ada"), Some(36), None))
+    assert(all[1].1.is_none())
+    assert(all[2] == (String::from("cy"), Some(7), Some(photo)))
+}
+
+#[test]
+fn parameters_come_in_every_shape() {
+    let db = people()
+    let age = fn(r: &Row) -> pkg::Result<i64> { r.get(0) }
+    let sql = "SELECT age FROM person WHERE name = ?1"
+    assert_eq(db.query_row(sql, ["ada"], age).unwrap(), 36)
+    assert_eq(db.query_row(sql, ("ada",), age).unwrap(), 36)
+    assert_eq(db.query_row(sql, &["ada"], age).unwrap(), 36)
+    let mut boxed: Vec<Box<dyn ToSql>> = Vec::new()
+    boxed.push(Box::new(String::from("ada")))
+    boxed.push(Box::new(30i64))
+    let both = "SELECT age FROM person WHERE name = ?1 AND age > ?2"
+    assert_eq(
+        db.query_row(both, params_from_iter(boxed.iter().map(fn(p) { p.as_ref() })), age).unwrap(),
+        36,
+    )
+    assert(db.query_row(both, ["ada"], age) == Err(Error::InvalidParameterCount(1, 2)))
+}
+
+#[test]
+fn errors_are_rusqlites() {
+    let db = people()
+    let none = db.query_row("SELECT id FROM person WHERE id = 9", (), fn(r) { r.get::<_, i64>(0) })
+    assert(none == Err(Error::QueryReturnedNoRows))
+    assert(none.optional() == Ok(None))
+    let name = "SELECT name, 300 FROM person WHERE id = 1"
+    assert(
+        db.query_row(name, (), fn(r) { r.get::<_, i64>(0) }) == Err(
+            Error::InvalidColumnType(0, "name", Type::Text),
+        ),
+    )
+    assert(
+        db.query_row(name, (), fn(r) { r.get::<_, u8>(1) }) == Err(
+            Error::IntegralValueOutOfRange(1, 300),
+        ),
+    )
+    assert(
+        db.query_row(name, (), fn(r) { r.get::<_, i64>(5) }) == Err(Error::InvalidColumnIndex(5)),
+    )
+    assert(
+        db.query_row(name, (), fn(r) { r.get::<_, i64>("x") }) == Err(Error::InvalidColumnName("x")),
+    )
+    assert(db.execute("SELECT 1", ()) == Err(Error::ExecuteReturnedResults))
+    assert(db.execute("DELETE FROM person; DELETE FROM person", ()).is_err())
+    let twice = db.execute("INSERT INTO person(name) VALUES ('ada')", ()).unwrap_err()
+    assert(twice.sqlite_error_code() == Some(ErrorCode::ConstraintViolation))
+    assert(format("{twice}").contains("UNIQUE"), format("{twice}"))
+    assert_eq(count(&db), 2)
+}
+
+#[test]
+fn a_transaction_rolls_back_unless_committed() {
+    let mut db = people()
+    {
+        let tx = db.transaction().unwrap()
+        tx.execute("DELETE FROM person", ()).unwrap()
+        assert(!tx.is_autocommit())
+    }
+    assert_eq(count(&db), 2)
+    let tx = db.unchecked_transaction().unwrap()
+    tx.execute("DELETE FROM person WHERE id = ?1", [1]).unwrap()
+    assert(db.unchecked_transaction().is_err())
+    tx.commit().unwrap()
+    assert_eq(count(&db), 1)
+    db.unchecked_transaction().unwrap().rollback().unwrap()
+    assert(db.is_autocommit())
+}
+
+#[test]
+fn a_statement_runs_again_after_its_rows() {
+    let db = people()
+    let mut statement = db.prepare("SELECT name FROM person WHERE id >= ?1 ORDER BY id").unwrap()
+    statement.raw_bind_parameter(1, 1).unwrap()
+    let mut names: Vec<String> = Vec::new()
+    {
+        let mut rows = statement.raw_query()
+        while let Some(row) = rows.next().unwrap() {
+            names.push(row.get(0).unwrap())
+        }
+        assert(rows.next().unwrap().is_none())
+    }
+    assert(names == vec![String::from("ada"), "bob"])
+    assert(statement.exists([2]).unwrap() && !statement.exists([3]).unwrap())
+    // Dropped after one row, it starts from the first again.
+    assert(statement.query([1]).unwrap().next().unwrap().is_some())
+    let first: String = statement.query_row([1], fn(r) { r.get(0) }).unwrap()
+    assert_eq(first.as_str(), "ada")
+}
+
+#[test]
+fn a_file_opens_with_flags_and_takes_pragmas() {
+    let dir = std::fs::TempDir::new().unwrap()
+    let path = dir.path().join("a.db")
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
+    assert(Connection::open_with_flags(&path, flags).is_err())
+    let db = Connection::open(&path).unwrap()
+    db.pragma_update(None, "user_version", 4).unwrap()
+    db.pragma_update(None, "journal_mode", "WAL").unwrap()
+    assert(db.pragma_update(None, "a; b", 1).is_err())
+    let again = Connection::open_with_flags(&path, flags).unwrap()
+    let version: i64 = again.pragma_query_value(None, "user_version", fn(r) { r.get(0) }).unwrap()
+    assert_eq(version, 4)
+}

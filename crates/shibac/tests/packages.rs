@@ -104,6 +104,7 @@ every_package!(
     rs_http,
     rs_libc,
     rs_rand,
+    rs_rusqlite,
     rs_tracing,
     rs_tracing_subscriber,
     rs_tungstenite,

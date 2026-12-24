@@ -1,0 +1,207 @@
+//! Databases and transactions.
+use std::ops::BitOr
+use std::ops::Deref
+use std::path::AsPath
+use std::time::Duration
+
+use error::Error
+use error::Result
+use params::Params
+use statement::Row
+use statement::Statement
+use types::ToSql
+
+/// How to open a database; join them with `|`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OpenFlags { flags: sqlite::Flags }
+
+impl OpenFlags {
+    pub const SQLITE_OPEN_READ_ONLY: OpenFlags = OpenFlags { flags: sqlite::Flags::from_bits(0x1) }
+    pub const SQLITE_OPEN_READ_WRITE: OpenFlags = OpenFlags { flags: sqlite::Flags::from_bits(0x2) }
+    pub const SQLITE_OPEN_CREATE: OpenFlags = OpenFlags { flags: sqlite::Flags::from_bits(0x4) }
+    pub const SQLITE_OPEN_URI: OpenFlags = OpenFlags { flags: sqlite::Flags::from_bits(0x40) }
+    pub const SQLITE_OPEN_NO_MUTEX: OpenFlags = OpenFlags { flags: sqlite::Flags::from_bits(
+        0x8000,
+    ) }
+    pub const SQLITE_OPEN_FULL_MUTEX: OpenFlags = OpenFlags { flags: sqlite::Flags::from_bits(
+        0x10000,
+    ) }
+}
+
+impl BitOr for OpenFlags {
+    type Output = OpenFlags
+    fn bitor(self, other: OpenFlags) -> OpenFlags {
+        OpenFlags { flags: self.flags.or(other.flags) }
+    }
+}
+
+impl Default for OpenFlags {
+    fn default() -> OpenFlags {
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE |
+            OpenFlags::SQLITE_OPEN_NO_MUTEX |
+            OpenFlags::SQLITE_OPEN_URI
+    }
+}
+
+/// An open database.
+pub struct Connection { inner: sqlite::Connection }
+
+impl Connection {
+    /// Open the database at `path`, making it when there is none.
+    pub fn open<P>(path: P) -> Result<Connection> where P: AsPath {
+        Connection::open_with_flags(path, OpenFlags::default())
+    }
+    pub fn open_with_flags<P>(path: P, flags: OpenFlags) -> Result<Connection> where P: AsPath {
+        Connection::made(sqlite::Connection::open(path.as_path().as_str(), flags.flags))
+    }
+    pub fn open_in_memory() -> Result<Connection> {
+        Connection::made(sqlite::Connection::open(":memory:", OpenFlags::default().flags))
+    }
+    /// As rusqlite, wait up to five seconds for a lock unless told otherwise.
+    fn made(opened: std::result::Result<sqlite::Connection, sqlite::Error>) -> Result<Connection> {
+        let inner = opened.map_err(Error::of)?
+        inner.busy_timeout(Duration::from_secs(5)).map_err(Error::of)?
+        Ok(Connection { inner })
+    }
+    pub fn prepare(&self, sql: &str) -> Result<Statement<'_>> {
+        Ok(Statement::new(self.inner.prepare_single(sql).map_err(Error::of)?))
+    }
+    /// Run one statement that gives no rows; how many rows changed.
+    pub fn execute<P>(&self, sql: &str, params: P) -> Result<usize> where P: Params {
+        self.prepare(sql)?.execute(params)
+    }
+    /// Run every statement of `sql`.
+    pub fn execute_batch(&self, sql: &str) -> Result<()> {
+        self.inner.exec(sql).map_err(Error::of)
+    }
+    /// What `f` makes of the first row; `QueryReturnedNoRows` without one.
+    pub fn query_row<T, P, F>(
+        &self,
+        sql: &str,
+        params: P,
+        f: F,
+    ) -> Result<T> where P: Params, F: FnOnce(&Row) -> Result<T> {
+        self.prepare(sql)?.query_row(params, f)
+    }
+    pub fn last_insert_rowid(&self) -> i64 {
+        self.inner.last_insert_rowid()
+    }
+    pub fn changes(&self) -> u64 {
+        self.inner.changes() as u64
+    }
+    /// Whether no transaction is open.
+    pub fn is_autocommit(&self) -> bool {
+        self.inner.is_autocommit()
+    }
+    /// How long to wait for a lock.
+    pub fn busy_timeout(&self, timeout: Duration) -> Result<()> {
+        self.inner.busy_timeout(timeout).map_err(Error::of)
+    }
+    /// The file, if there is one.
+    pub fn path(&self) -> Option<String> {
+        self.inner.path()
+    }
+    /// Begin a transaction, which rolls back unless it is committed.
+    pub fn transaction(&mut self) -> Result<Transaction<'_>> {
+        self.unchecked_transaction()
+    }
+    /// `transaction` through a shared reference: one begun inside another is
+    /// SQLite's error, not the compiler's.
+    pub fn unchecked_transaction(&self) -> Result<Transaction<'_>> {
+        self.execute_batch("BEGIN DEFERRED")?
+        Ok(
+            Transaction {
+                connection: self,
+                ended: false,
+            },
+        )
+    }
+    /// Set a pragma; what it answers is ignored.
+    pub fn pragma_update<V>(
+        &self,
+        schema: Option<&str>,
+        name: &str,
+        value: V,
+    ) -> Result<()> where V: ToSql {
+        let text = match value.to_sql_value() {
+            types::Value::Text(text) => format("'{}'", text.replace("'", "''"))
+            types::Value::Integer(number) => number.to_string()
+            types::Value::Real(number) => number.to_string()
+            _ => return Err(Error::of(misuse("a pragma takes a number or text")))
+        }
+        self.execute_batch(&format("PRAGMA {}={text}", pragma(schema, name)?))
+    }
+    /// What `f` makes of a pragma's value.
+    pub fn pragma_query_value<T, F>(
+        &self,
+        schema: Option<&str>,
+        name: &str,
+        f: F,
+    ) -> Result<T> where F: FnOnce(&Row) -> Result<T> {
+        self.query_row(&format("PRAGMA {}", pragma(schema, name)?), (), f)
+    }
+    /// Close the database now.
+    pub fn close(self) -> std::result::Result<(), (Connection, Error)> {
+        Ok(())
+    }
+}
+
+fn misuse(message: &str) -> sqlite::Error {
+    sqlite::Error {
+        code: 21,
+        extended_code: 21,
+        message: String::from(message),
+    }
+}
+
+/// `schema.name`, when both are plain names.
+fn pragma(schema: Option<&str>, name: &str) -> Result<String> {
+    let plain = fn(text: &str) {
+        !text.is_empty() && text.chars().all(fn(c) { c.is_ascii_alphanumeric() || c == '_' })
+    }
+    if !plain(name) || schema.is_some_and(fn(schema) { !plain(schema) }) {
+        return Err(Error::of(misuse(&format("Invalid pragma \"{name}\""))))
+    }
+    Ok(
+        match schema {
+            Some(schema) => format("{schema}.{name}")
+            None => String::from(name)
+        },
+    )
+}
+
+/// A transaction, used as the connection it is on. Dropping it rolls back.
+pub struct Transaction<'c> {
+    connection: &'c Connection
+    ended: bool
+}
+
+impl<'c> Transaction<'c> {
+    pub fn commit(self) -> Result<()> {
+        let mut transaction = self
+        transaction.connection.execute_batch("COMMIT")?
+        transaction.ended = true
+        Ok(())
+    }
+    pub fn rollback(self) -> Result<()> {
+        let mut transaction = self
+        transaction.ended = true
+        transaction.connection.execute_batch("ROLLBACK")
+    }
+}
+
+impl<'c> Deref for Transaction<'c> {
+    type Target = Connection
+    fn deref(&self) -> &Connection {
+        self.connection
+    }
+}
+
+impl<'c> Drop for Transaction<'c> {
+    fn drop(&mut self) {
+        // SQLite may have ended it itself, after a full disk for one.
+        if !self.ended && !self.connection.is_autocommit() {
+            let _ = self.connection.execute_batch("ROLLBACK")
+        }
+    }
+}

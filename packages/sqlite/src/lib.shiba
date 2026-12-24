@@ -177,6 +177,10 @@ impl Flags {
     pub fn no_mutex() -> Flags {
         Flags { bits: 0x8000 }
     }
+    /// SQLite's own `SQLITE_OPEN_*` bits.
+    pub const fn from_bits(bits: i32) -> Flags {
+        Flags { bits }
+    }
     pub fn or(self, other: Flags) -> Flags {
         Flags { bits: self.bits | other.bits }
     }
@@ -308,6 +312,10 @@ impl Connection {
     /// (`execute` and the `query_*` methods refuse it instead).
     pub fn prepare(&self, sql: &str) -> Result<Statement> {
         self.prepare_inner(sql, false)
+    }
+    /// `prepare`, but more SQL after the statement is an error.
+    pub fn prepare_single(&self, sql: &str) -> Result<Statement> {
+        self.prepare_inner(sql, true)
     }
     /// `prepare`, but more SQL after the statement (past whitespace, `;` and
     /// comments) is an error, as rusqlite's `MultipleStatement`.
@@ -1016,6 +1024,13 @@ impl<'c> Statement<'c> {
     }
     /// Advances: `true` on a row, `false` when done.
     pub fn step(&mut self) -> Result<bool> {
+        self.advance()
+    }
+    /// The rows one at a time; the statement is the cursor's until it drops.
+    pub fn cursor(&mut self) -> Cursor {
+        Cursor { stmt: self }
+    }
+    fn advance(&self) -> Result<bool> {
         let rc = unsafe {
             ffi::sqlite3_step(self.stmt)
         }
@@ -1031,6 +1046,10 @@ impl<'c> Statement<'c> {
             ffi::sqlite3_reset(self.stmt)
         }
         Err(err)
+    }
+    /// `Connection::changes` of the connection it is on.
+    pub fn connection_changes(&self) -> i64 {
+        self.conn.changes()
     }
     /// Rewinds to run again; bindings stay.
     pub fn reset(&mut self) -> Result<()> {
@@ -1330,6 +1349,29 @@ impl<'c> Drop for Statement<'c> {
     fn drop(&mut self) {
         if !self.keep {
             finalize(self.stmt)
+        }
+    }
+}
+
+/// A run through a statement's rows, from [`Statement::cursor`]. Dropping it
+/// resets the statement.
+pub struct Cursor<'a> { stmt: &'a Statement<'a> }
+
+impl<'a> Cursor<'a> {
+    /// Advances: `true` on a row, `false` when done.
+    pub fn step(&mut self) -> Result<bool> {
+        self.stmt.advance()
+    }
+    /// The current row, valid until the next `step`.
+    pub fn row(&self) -> Row {
+        Row { stmt: self.stmt }
+    }
+}
+
+impl<'a> Drop for Cursor<'a> {
+    fn drop(&mut self) {
+        unsafe {
+            ffi::sqlite3_reset(self.stmt.stmt)
         }
     }
 }
