@@ -812,10 +812,6 @@ impl Calls {
         match (find(&names), inner) {
             (Full::Outside(_) | Full::Missing, Some(inner)) => self.ty(inner, owner, depth, find),
             (Full::Item(key), _) => self.alias(&key, depth),
-            // It points to what the program keeps there.
-            (Full::Outside(path), _) if path == ["tauri", "State"] => {
-                first_type(last).map_or(Ty::Unknown, |ty| self.ty(ty, owner, depth, find))
-            }
             (Full::Outside(path), _) => Ty::Outside(path),
             (Full::Missing, _)
                 if ["Option", "Result", "Vec", "String"].contains(&names[0].as_str()) =>
@@ -1135,6 +1131,19 @@ impl<'a> Here<'a> {
             .ty(ty, owner.or(self.owner.as_ref()), 0, &|path| {
                 self.full(path, Want::Type)
             })
+    }
+
+    /// The type whose methods a value of type `ty` has: tauri's `State` points to it.
+    pub fn held(&self, ty: &Type) -> Ty {
+        let found = self.ty(ty, None);
+        let state = matches!(&found, Ty::Outside(path) if *path == ["tauri", "State"]);
+        match ty {
+            Type::Reference(ty) if state => self.held(&ty.elem),
+            Type::Path(path) if state => (path.path.segments.last())
+                .and_then(first_type)
+                .map_or(found, |ty| self.ty(ty, None)),
+            _ => found,
+        }
     }
 
     /// The type a function of the project gives.

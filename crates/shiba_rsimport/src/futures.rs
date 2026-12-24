@@ -542,7 +542,7 @@ impl Futures<'_> {
             Pat::Type(typed) => match &*typed.pat {
                 Pat::Ident(name) => {
                     let kind = self.of_type(&typed.ty);
-                    self.bind(name, kind, self.here.ty(&typed.ty, None));
+                    self.bind(name, kind, self.here.held(&typed.ty));
                 }
                 other => self.pattern(other),
             },
@@ -1449,7 +1449,7 @@ impl<'ast> Visit<'ast> for Futures<'_> {
                 // `let name: _ = ..`
                 if let (Pat::Type(typed), true) = (other, kind != Kind::Other) {
                     if let Pat::Ident(name) = &*typed.pat {
-                        let ty = self.here.ty(&typed.ty, None);
+                        let ty = self.here.held(&typed.ty);
                         self.bind(name, kind, ty);
                     }
                 }

@@ -730,7 +730,7 @@ impl<'ast> Visit<'ast> for Finder<'_> {
     fn visit_pat_type(&mut self, typed: &'ast syn::PatType) {
         visit::visit_pat_type(self, typed);
         if let syn::Pat::Ident(name) = &*typed.pat {
-            let ty = self.here.ty(&typed.ty, None);
+            let ty = self.here.held(&typed.ty);
             self.locals.insert(name.ident.to_string(), ty);
         }
     }
