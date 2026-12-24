@@ -2247,11 +2247,17 @@ pub fn dyn_cast_slot(
 
 /// What a vtable is told apart by: the type and the trait reference.
 fn vtable_key(ctxt: &GlobalCtxt<'_>, ty: Ty, reference: &TraitRef) -> String {
-    format!(
-        "{}|{}",
+    let mut key = format!(
+        "{}|{}#{}",
         mangle::type_key(ctxt, ty),
-        reference.display(ctxt.tcx())
-    )
+        reference.display(ctxt.tcx()),
+        mangle::path(ctxt, reference.trait_)
+    );
+    for arg in reference.substs.tys() {
+        key.push(',');
+        key.push_str(&mangle::type_key(ctxt, arg));
+    }
+    key
 }
 
 /// How many parts that need dropping a type may have, at every depth, for

@@ -2682,7 +2682,7 @@ fn std_layout_reserves_what_every_std_file_allocates() {
     let mut session = Session::new(options(dir.path()));
     let loaded = session.load(&package).expect("read the sources");
     let std_count = loaded.iter().filter(|item| item.module.is_std()).count();
-    assert_eq!(std_count, 93);
+    assert_eq!(std_count, 95);
     let host = shiba_resolve::cfg::Config::default();
     let targets = [
         (
@@ -2727,7 +2727,8 @@ fn std_layout_reserves_what_every_std_file_allocates() {
                     .filter(|(path, _)| path.is_std())
                     .cloned()
                     .collect();
-                assert_eq!(std.len(), std_count - usize::from(!test), "{at}");
+                // `any_tests` and `bench_tests`.
+                assert_eq!(std.len(), std_count - if test { 0 } else { 2 }, "{at}");
                 let layout = std::sync::Arc::new(shiba_resolve::StdLayout::measure(&std));
                 let (mut pkg, _) = shiba_resolve::collect_laid_out(PkgId(0), &files, Some(&layout))
                     .unwrap_or_else(|| panic!("{at}: collect_laid_out"));
@@ -2788,7 +2789,7 @@ fn the_std_front_covers_every_std_file_cleanly() {
         .filter(|item| item.module.is_std() && !item.is_test_only())
         .map(|item| item.module.clone())
         .collect();
-    assert_eq!(std.len(), 92);
+    assert_eq!(std.len(), 93);
     let files = front.files();
     assert_eq!(files.len(), std.len() + 1);
     assert_eq!(front.resolved().file_count(), files.len());

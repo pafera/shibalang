@@ -2934,8 +2934,11 @@ impl<'a, 'b, 'pkg> Func<'a, 'b, 'pkg> {
                     other => other,
                 }
             }
-            "type_name" => {
-                let text = argument_ty(0).display(tcx).to_string();
+            "type_name" | "type_key" => {
+                let text = match name {
+                    "type_key" => shiba_mono::type_key(self.ctxt, argument_ty(0)),
+                    _ => argument_ty(0).display(tcx).to_string(),
+                };
                 let id = m.string_id(&text);
                 let addr = self.data_addr(m, id);
                 let len = self.builder.ins().iconst(self.ptr_ty, text.len() as i64);

@@ -60,7 +60,9 @@ pub const LEAN_MODULES: [&str; 36] = [
 /// [`the_lean_surface_names_only_what_std_has`] fails on a module that is in
 /// neither this list nor [`LEAN_MODULES`].
 #[cfg(test)]
-pub const LEAN_DROP: [(&str, &str); 42] = [
+pub const LEAN_DROP: [(&str, &str); 44] = [
+    ("any", "`Any` and `TypeId`, exactly Rust's"),
+    ("any_tests", "tests"),
     (
         "encoding",
         "the primer names it; `shibac api --search` finds the rest",

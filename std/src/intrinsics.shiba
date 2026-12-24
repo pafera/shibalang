@@ -21,6 +21,8 @@ pub extern "shiba-intrinsic" {
     fn is_copy<T>() -> bool
     /// The source name of `T`.
     fn type_name<T>() -> &'static str
+    /// A text that differs for each type of the program, lifetimes aside.
+    fn type_key<T>() -> &'static str where T: ?Sized
     /// The number of elements in `slice`.
     fn slice_len<T>(slice: &[T]) -> usize
     /// The address of the first element of `slice`.

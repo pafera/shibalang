@@ -1,0 +1,42 @@
+// A type known at run time tells no lifetimes apart, so a value that borrows is
+// neither an `Any` nor comes back out of an error with a longer borrow.
+use std::any::Any
+use std::any::TypeId
+use std::error::Error
+use std::fmt
+use std::fmt::Display
+
+fn boxed<'a>(text: &'a str) -> Box<dyn Any> {
+    Box::new(text)
+//~ E0710 10:5
+}
+
+fn id<'a>(_text: &'a str) -> TypeId {
+    TypeId::of::<&'a str>()
+//~ E0748 15:5
+}
+
+fn borrowed(text: &str) -> bool {
+    let any: &dyn Any = &text
+//~ E0710 20:25
+    any.is::<&'static str>()
+}
+
+#[derive(Debug)]
+struct Bad<'a>(&'a str)
+
+impl<'a> Display for Bad<'a> {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(self.0)
+    }
+}
+
+impl<'a> Error for Bad<'a> {}
+
+fn longer<'a>(bad: &Bad<'a>) -> &'static str {
+    let error: &dyn Error = bad
+    error.downcast_ref::<Bad<'static>>().unwrap().0
+//~ E0805 38:5
+}
+
+fn main() {}
