@@ -674,10 +674,31 @@ fn is_int_impl(header: (Option<&str>, Option<&str>)) -> bool {
     )
 }
 
+/// Past an impl's own parameters, `<'a, T>`, if it has them at `at`.
+fn past_params(toks: &[Tok<'_>], mut at: usize) -> usize {
+    let mut depth = 0usize;
+    while let Some(token) = toks.get(at) {
+        match token {
+            Tok::Open(b'<') => depth += 1,
+            Tok::Close(b'>') => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if depth == 0 {
+            return if *token == Tok::Close(b'>') {
+                at + 1
+            } else {
+                at
+            };
+        }
+        at += 1;
+    }
+    at
+}
+
 /// The first type argument of the trait of the impl whose header starts at
-/// `at`, without its own parameters (`impl From<Ipv4Addr> for u32`).
+/// `at` (`impl From<Ipv4Addr> for u32`).
 fn trait_arg<'t>(toks: &[Tok<'t>], at: usize) -> Option<&'t str> {
-    let header = toks.get(at..)?;
+    let header = toks.get(past_params(toks, at)..)?;
     let open = header
         .iter()
         .position(|token| !matches!(token, Tok::Word(_) | Tok::ColonColon))?;
@@ -690,20 +711,7 @@ fn trait_arg<'t>(toks: &[Tok<'t>], at: usize) -> Option<&'t str> {
 /// The trait and self type of the impl whose header starts at `at`.
 fn impl_header<'t>(toks: &[Tok<'t>], mut at: usize) -> (Option<&'t str>, Option<&'t str>) {
     let tok = |at: usize| toks.get(at).copied();
-    if tok(at) == Some(Tok::Open(b'<')) {
-        let mut depth = 0usize;
-        while let Some(token) = tok(at) {
-            match token {
-                Tok::Open(b'<') => depth += 1,
-                Tok::Close(b'>') => depth -= 1,
-                _ => {}
-            }
-            at += 1;
-            if depth == 0 {
-                break;
-            }
-        }
-    }
+    at = past_params(toks, at);
     let mut parts: Vec<Vec<Tok<'t>>> = vec![Vec::new()];
     let mut depth = 0usize;
     while let Some(token) = tok(at) {

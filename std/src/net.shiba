@@ -2792,6 +2792,14 @@ impl From<u32> for Ipv4Addr {
     }
 }
 
+/// An address and a port: `SocketAddr::from(([127, 0, 0, 1], 80))`.
+impl<I> From<(I, u16)> for SocketAddr where I: Into<IpAddr> {
+    fn from(parts: (I, u16)) -> SocketAddr {
+        let (ip, port) = parts
+        SocketAddr::new(ip.into(), port)
+    }
+}
+
 impl From<Ipv4Addr> for IpAddr {
     fn from(address: Ipv4Addr) -> IpAddr {
         IpAddr::V4(address)

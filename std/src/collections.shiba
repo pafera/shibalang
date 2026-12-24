@@ -1132,6 +1132,10 @@ impl<K, V> Map<K, V> {
             None => Entry::Vacant(VacantEntry { map: self, key })
         }
     }
+    /// Remove every entry and give them back, in insertion order.
+    pub fn drain<'a>(&'a mut self) -> Drain<'a, (K, V)> {
+        Drain::new(mem::replace(self, Map::new()).into_vec().into_iter())
+    }
     /// Keep the entries for which `keep` returns true.
     pub fn retain<F>(&mut self, mut keep: F) where F: FnMut(&K, &mut V) -> bool {
         let mut index = 0
@@ -1480,6 +1484,11 @@ impl<T> Set<T> {
     /// Keep the members for which `keep` returns true.
     pub fn retain<F>(&mut self, mut keep: F) where F: FnMut(&T) -> bool {
         self.map.retain(fn(key: &T, _: &mut ()) -> bool { keep(key) })
+    }
+    /// Remove every member and give them back, in insertion order.
+    pub fn drain<'a>(&'a mut self) -> Drain<'a, T> {
+        let members: Vec<T> = mem::replace(self, Set::new()).into_iter().collect()
+        Drain::new(members.into_iter())
     }
     /// Remove every member.
     pub fn clear(&mut self) {

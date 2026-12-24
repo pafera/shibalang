@@ -10,8 +10,12 @@ use std::ffi::OsString
 use std::fmt::Debug
 use std::fmt::Display
 use std::fmt::Formatter
+use std::fs
+use std::fs::Metadata
+use std::fs::ReadDir
 use std::hash::Hash
 use std::hash::Hasher
+use std::io
 use std::option::Option
 use std::result::Result
 use std::string::String
@@ -470,6 +474,10 @@ impl<'a> Component<'a> {
     /// `..` or the name.
     pub fn as_str(&self) -> &'a str {
         component_text(self)
+    }
+    /// The component's text as the name the operating system takes.
+    pub fn as_os_str(&self) -> OsStr<'a> {
+        OsStr::new(component_text(self))
     }
 }
 
@@ -1397,6 +1405,26 @@ impl<'a> Path<'a> {
             }
         }
     }
+    /// What the system knows of the file, following a symbolic link.
+    pub fn metadata(&self) -> Result<Metadata, io::Error> {
+        fs::metadata(self)
+    }
+    /// What the system knows of the path itself, a symbolic link included.
+    pub fn symlink_metadata(&self) -> Result<Metadata, io::Error> {
+        fs::symlink_metadata(self)
+    }
+    /// The absolute path without links, `.` or `..`. It has to exist.
+    pub fn canonicalize(&self) -> Result<PathBuf, io::Error> {
+        fs::canonicalize(self)
+    }
+    /// What a symbolic link points to.
+    pub fn read_link(&self) -> Result<PathBuf, io::Error> {
+        fs::read_link(self)
+    }
+    /// The entries of the directory.
+    pub fn read_dir(&self) -> Result<ReadDir, io::Error> {
+        fs::read_dir(self)
+    }
     /// An owned copy of the path.
     pub fn to_path_buf(&self) -> PathBuf {
         PathBuf::from(self.text)
@@ -1416,6 +1444,26 @@ impl PathBuf {
     pub fn is_file(&self) -> bool {
         self.as_path().is_file()
     }
+    /// What the system knows of the file, following a symbolic link.
+    pub fn metadata(&self) -> Result<Metadata, io::Error> {
+        fs::metadata(self)
+    }
+    /// What the system knows of the path itself, a symbolic link included.
+    pub fn symlink_metadata(&self) -> Result<Metadata, io::Error> {
+        fs::symlink_metadata(self)
+    }
+    /// The absolute path without links, `.` or `..`. It has to exist.
+    pub fn canonicalize(&self) -> Result<PathBuf, io::Error> {
+        fs::canonicalize(self)
+    }
+    /// What a symbolic link points to.
+    pub fn read_link(&self) -> Result<PathBuf, io::Error> {
+        fs::read_link(self)
+    }
+    /// The entries of the directory.
+    pub fn read_dir(&self) -> Result<ReadDir, io::Error> {
+        fs::read_dir(self)
+    }
     /// The path as text, when it is UTF-8.
     pub fn to_str(&self) -> Option<&str> {
         Some(self.as_str())
@@ -1427,6 +1475,24 @@ impl PathBuf {
     /// The path's bytes as an owned name.
     pub fn into_os_string(self) -> OsString {
         OsString::from_bytes(AsPath::path_bytes(&self))
+    }
+}
+
+impl From<PathBuf> for OsString {
+    fn from(path: PathBuf) -> OsString {
+        path.into_os_string()
+    }
+}
+
+impl From<&PathBuf> for OsString {
+    fn from(path: &PathBuf) -> OsString {
+        path.as_os_str().to_os_string()
+    }
+}
+
+impl<'a> From<Path<'a>> for OsString {
+    fn from(path: Path<'a>) -> OsString {
+        path.as_os_str().to_os_string()
     }
 }
 
