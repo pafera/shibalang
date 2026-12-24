@@ -190,6 +190,18 @@ fn names_item(line: &str, prefix: &str) -> bool {
 pub const LEAN_OMIT: &[&str] = &[
     // Called by the compiler only.
     "fn assigned_by_ref",
+    // The bound of `Option::as_deref`.
+    "trait DerefView",
+    // As `Mutex::lock_result`, which stays: Rust's call with the poison error.
+    "fn Mutex<T>::try_lock_result",
+    "fn RwLock<T>::read_result",
+    "fn RwLock<T>::write_result",
+    "fn RwLock<T>::try_read_result",
+    "fn RwLock<T>::try_write_result",
+    "fn Condvar::wait_result",
+    "fn Condvar::wait_while_result",
+    "fn Condvar::wait_timeout_result",
+    "fn Condvar::wait_timeout_while_result",
     // Called by derived impls only.
     "fn unread",
     "fn read_flat",

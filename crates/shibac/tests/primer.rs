@@ -258,7 +258,7 @@ fn every_dropped_rule_is_taught_by_a_diagnostic() {
             "OS text is `&str`/`String`",
         ),
         (
-            "use std::path::Path\n\nfn main() {\n    let p = Path::new(\"a/b\")\n    let n: String = p.file_name().unwrap().to_string_lossy().into_owned()\n}\n",
+            "use std::path::Path\n\nfn main() {\n    let p = Path::new(\"a/b\")\n    let n = p.file_name().unwrap().into_os_string()\n}\n",
             "E0715",
             "OS text is `&str`/`String`",
         ),
