@@ -1,0 +1,132 @@
+use flate::zip::Archive
+use flate::zip::Method
+use flate::zip::Writer
+
+use pkg::CellErrorType
+use pkg::Data
+use pkg::DataType
+use pkg::Error
+use pkg::Range
+use pkg::Reader
+use pkg::Sheets
+use pkg::open_workbook_auto
+
+const WORKBOOK: &str = "<?xml version=\"1.0\"?><workbook xmlns:r=\"r\"><sheets><sheet name=\"One &amp; two\" sheetId=\"1\" r:id=\"rId1\"/><sheet name='Chart' sheetId='2' r:id='rId2'/><sheet name='Empty' sheetId='3' r:id='rId3'/></sheets></workbook>"
+
+const RELATIONS: &str = "<Relationships><Relationship Id=\"rId3\" Type=\"x/worksheet\" Target=\"/xl/worksheets/sheet3.xml\"/><Relationship Id=\"rId1\" Type=\"x/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"x/chartsheet\" Target=\"chartsheets/sheet1.xml\"/></Relationships>"
+
+const STRINGS: &str = "<sst><si><t>name</t></si><si><r><rPr><b/></rPr><t>ri</t></r><r><t xml:space=\"preserve\">ch </t></r><rPh><t>no</t></rPh></si><si><t/></si></sst>"
+
+const STYLES: &str = "<styleSheet><numFmts><numFmt numFmtId=\"164\" formatCode=\"yyyy\\-mm\\-dd\"/><numFmt numFmtId=\"165\" formatCode=\"0.0&quot; days&quot;\"/><numFmt numFmtId=\"166\" formatCode=\"[hh]:mm\"/><numFmt numFmtId=\"167\" formatCode=\"[Red]0.00\"/></numFmts><cellStyleXfs><xf numFmtId=\"14\"/></cellStyleXfs><cellXfs><xf numFmtId=\"0\"/><xf numFmtId=\"164\"/><xf numFmtId=\"165\"/><xf numFmtId=\"166\"/><xf numFmtId=\"22\"/><xf numFmtId=\"167\"/></cellXfs></styleSheet>"
+
+fn workbook(sheet: &str) -> Vec<u8> {
+    let mut archive = Writer::new()
+    let parts = [
+        ("xl/workbook.xml", WORKBOOK),
+        ("xl/_rels/workbook.xml.rels", RELATIONS),
+        ("xl/sharedStrings.xml", STRINGS),
+        ("xl/styles.xml", STYLES),
+        ("xl/worksheets/sheet1.xml", sheet),
+        ("xl/worksheets/sheet3.xml", "<worksheet><sheetData/></worksheet>"),
+    ]
+    for (name, text) in parts {
+        archive.start_file(name, Method::Deflated, 0).unwrap()
+        archive.write(text.as_bytes()).unwrap()
+        archive.end_file().unwrap()
+    }
+    archive.finish().unwrap().into_vec()
+}
+
+fn first_sheet(sheet: &str) -> Result<Range<Data>, Error> {
+    let mut book = Sheets::open(Archive::new(&workbook(sheet)).unwrap())?
+    book.worksheet_range_at(0).unwrap()
+}
+
+#[test]
+fn every_kind_of_cell_is_read() {
+    let range = first_sheet(
+        "<x:worksheet><x:sheetData><x:row r=\"2\"><x:c r=\"B2\" t=\"s\"><x:v>0</x:v></x:c><x:c r=\"C2\" t=\"s\"><x:v>1</x:v></x:c><x:c r=\"D2\" t=\"inlineStr\"><x:is><x:t>a &lt; b &#x41;</x:t></x:is></x:c></x:row><x:row r=\"4\"><x:c r=\"B4\"><x:v>1.5</x:v></x:c><x:c r=\"C4\" t=\"b\"><x:v>1</x:v></x:c><x:c r=\"D4\" t=\"e\"><x:v>#N/A</x:v></x:c><x:c r=\"E4\" t=\"str\"><x:f>A1&amp;\"x\"</x:f><x:v>made</x:v></x:c></x:row></x:sheetData></x:worksheet>",
+    ).unwrap()
+    assert_eq(range.get_size(), (3, 4))
+    assert(range.start() == Some((1, 1)) && range.end() == Some((3, 4)))
+    let rows: Vec<&[Data]> = range.rows().collect()
+    assert(rows[0][0] == Data::String("name"))
+    assert(rows[0][1] == Data::String("rich "))
+    assert(rows[0][2] == Data::String("a < b A"))
+    assert(rows[0][3] == Data::Empty)
+    assert(rows[1].iter().all(fn(cell) { cell.is_empty() }))
+    assert(rows[2][0] == Data::Float(1.5) && rows[2][1] == Data::Bool(true))
+    assert(rows[2][2] == Data::Error(CellErrorType::NA))
+    assert_eq(range[(2, 3)].to_string().as_str(), "made")
+    assert(range.get_value((3, 1)) == Some(&Data::Float(1.5)))
+    assert(range.get_value((0, 0)).is_none() && range.get((0, 4)).is_none())
+    assert_eq(range.used_cells().count(), 7)
+    assert_eq(range.cells().count(), 12)
+    assert_eq(range.headers().unwrap()[1].as_str(), "rich ")
+}
+
+#[test]
+fn a_number_shown_as_a_date_is_one() {
+    let range = first_sheet(
+        "<worksheet><sheetData><row><c s=\"0\"><v>1</v></c><c s=\"1\"><v>45000.5</v></c><c s=\"2\"><v>3</v></c><c s=\"3\"><v>2</v></c><c s=\"4\"><v>4</v></c><c s=\"5\"><v>5</v></c><c s=\"99\"><v>6</v></c></row></sheetData></worksheet>",
+    ).unwrap()
+    let kinds: Vec<bool> = range.cells().map(fn(cell) { cell.2.is_datetime() }).collect()
+    assert_eq(kinds, vec![false, true, false, true, true, false, false])
+    let date = range[(0, 1)].get_datetime().unwrap()
+    assert(date.is_datetime() && date.as_f64() == 45000.5)
+    assert(range[(0, 3)].get_datetime().unwrap().is_duration())
+    assert_eq(range[(0, 1)].to_string().as_str(), "45000.5")
+    assert_eq(range[(0, 0)].to_string().as_str(), "1")
+}
+
+#[test]
+fn sheets_are_found_by_name_and_place() {
+    let mut book = Sheets::open(Archive::new(&workbook("<worksheet/>")).unwrap()).unwrap()
+    assert_eq(book.sheet_names(), vec![String::from("One & two"), "Empty"])
+    assert(book.worksheet_range("Empty").unwrap().is_empty())
+    assert_eq(book.worksheet_range("Empty").unwrap().rows().count(), 0)
+    assert(
+        match book.worksheet_range("Chart") {
+            Err(Error::WorksheetNotFound(_)) => {
+                true
+            }
+            _ => {
+                false
+            }
+        },
+    )
+    assert(book.worksheet_range_at(2).is_none())
+    assert_eq(book.worksheets().len(), 2)
+}
+
+#[test]
+fn damaged_workbooks_are_errors() {
+    for sheet in [
+        "<worksheet><sheetData><row r=\"0\"/></sheetData></worksheet>",
+        "<worksheet><sheetData><row r=\"9999999\"/></sheetData></worksheet>",
+        "<worksheet><sheetData><row><c r=\"ZZZZ1\"><v>1</v></c></row></sheetData></worksheet>",
+        "<worksheet><sheetData><row><c r=\"A1\" t=\"s\"><v>7</v></c></row></sheetData></worksheet>",
+        "<worksheet><sheetData><row><c r=\"A1\" t=\"n\"><v>x</v></c></row></sheetData></worksheet>",
+        "<worksheet><sheetData><row><c r=",
+    ] {
+        assert(first_sheet(sheet).is_err(), sheet)
+    }
+    assert(
+        match open_workbook_auto("/no/such/file.xlsx") {
+            Err(Error::Io(_)) => {
+                true
+            }
+            _ => {
+                false
+            }
+        },
+    )
+}
+
+#[test]
+fn values_convert_as_calamine_converts_them() {
+    assert(Data::Float(2.9).as_i64() == Some(2) && Data::Bool(true).as_f64() == Some(1.0))
+    assert(Data::String("1.5").as_f64() == Some(1.5))
+    assert(Data::String("x").as_f64().is_none() && Data::Empty.as_string().is_none())
+    assert(Data::Float(1.0).as_string() == Some(String::from("1")))
+}

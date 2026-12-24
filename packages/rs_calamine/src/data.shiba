@@ -1,0 +1,463 @@
+//! Cell values and ranges of them.
+use std::fmt::Formatter
+use std::ops::Index
+
+/// The error a cell shows.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CellErrorType {
+    Div0
+    NA
+    Name
+    Null
+    Num
+    Ref
+    Value
+    GettingData
+}
+
+impl Display for CellErrorType {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(
+            match self {
+                CellErrorType::Div0 => "#DIV/0!"
+                CellErrorType::NA => "#N/A"
+                CellErrorType::Name => "#NAME?"
+                CellErrorType::Null => "#NULL!"
+                CellErrorType::Num => "#NUM!"
+                CellErrorType::Ref => "#REF!"
+                CellErrorType::Value => "#VALUE!"
+                CellErrorType::GettingData => "#DATA!"
+            },
+        )
+    }
+}
+
+impl CellErrorType {
+    pub(package) fn parse(text: &str) -> Option<CellErrorType> {
+        Some(
+            match text {
+                "#DIV/0!" => CellErrorType::Div0
+                "#N/A" => CellErrorType::NA
+                "#NAME?" => CellErrorType::Name
+                "#NULL!" => CellErrorType::Null
+                "#NUM!" => CellErrorType::Num
+                "#REF!" => CellErrorType::Ref
+                "#VALUE!" => CellErrorType::Value
+                "#DATA!" | "#GETTING_DATA" => CellErrorType::GettingData
+                _ => return None
+            },
+        )
+    }
+}
+
+/// A date, a time or a duration: days since the workbook's first day.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExcelDateTime {
+    value: f64
+    duration: bool
+    is_1904: bool
+}
+
+impl ExcelDateTime {
+    pub(package) fn new(value: f64, duration: bool, is_1904: bool) -> ExcelDateTime {
+        ExcelDateTime {
+            value,
+            duration,
+            is_1904,
+        }
+    }
+    pub fn is_duration(&self) -> bool {
+        self.duration
+    }
+    pub fn is_datetime(&self) -> bool {
+        !self.duration
+    }
+    /// The days as the workbook stores them.
+    pub fn as_f64(&self) -> f64 {
+        self.value
+    }
+}
+
+impl Display for ExcelDateTime {
+    fn fmt(&self, formatter: &mut Formatter) {
+        Display::fmt(&self.value, formatter)
+    }
+}
+
+/// What a cell holds.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Data {
+    Int(i64)
+    Float(f64)
+    String(String)
+    Bool(bool)
+    DateTime(ExcelDateTime)
+    DateTimeIso(String)
+    DurationIso(String)
+    Error(CellErrorType)
+    Empty
+}
+
+impl Default for Data {
+    fn default() -> Data {
+        Data::Empty
+    }
+}
+
+impl Display for Data {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            Data::Int(value) => Display::fmt(value, formatter)
+            Data::Float(value) => Display::fmt(value, formatter)
+            Data::String(value) => Display::fmt(value, formatter)
+            Data::Bool(value) => Display::fmt(value, formatter)
+            Data::DateTime(value) => Display::fmt(value, formatter)
+            Data::DateTimeIso(value) => Display::fmt(value, formatter)
+            Data::DurationIso(value) => Display::fmt(value, formatter)
+            Data::Error(value) => Display::fmt(value, formatter)
+            Data::Empty => {}
+        }
+    }
+}
+
+/// The questions a program asks of a cell.
+pub trait DataType {
+    fn is_empty(&self) -> bool
+    fn is_int(&self) -> bool
+    fn is_float(&self) -> bool
+    fn is_bool(&self) -> bool
+    fn is_string(&self) -> bool
+    fn is_error(&self) -> bool
+    fn is_datetime(&self) -> bool
+    fn get_int(&self) -> Option<i64>
+    fn get_float(&self) -> Option<f64>
+    fn get_bool(&self) -> Option<bool>
+    fn get_string(&self) -> Option<&str>
+    fn get_datetime(&self) -> Option<&ExcelDateTime>
+    fn get_error(&self) -> Option<&CellErrorType>
+    /// The value as text, when it is a number or text.
+    fn as_string(&self) -> Option<String>
+    /// The value as a whole number, when it is one, or a number, a `bool` or
+    /// text that reads as one.
+    fn as_i64(&self) -> Option<i64>
+    /// The value as a number, likewise.
+    fn as_f64(&self) -> Option<f64>
+}
+
+impl DataType for Data {
+    fn is_empty(&self) -> bool {
+        match self {
+            Data::Empty => {
+                true
+            }
+            _ => {
+                false
+            }
+        }
+    }
+    fn is_int(&self) -> bool {
+        match self {
+            Data::Int(_) => {
+                true
+            }
+            _ => {
+                false
+            }
+        }
+    }
+    fn is_float(&self) -> bool {
+        match self {
+            Data::Float(_) => {
+                true
+            }
+            _ => {
+                false
+            }
+        }
+    }
+    fn is_bool(&self) -> bool {
+        match self {
+            Data::Bool(_) => {
+                true
+            }
+            _ => {
+                false
+            }
+        }
+    }
+    fn is_string(&self) -> bool {
+        match self {
+            Data::String(_) => {
+                true
+            }
+            _ => {
+                false
+            }
+        }
+    }
+    fn is_error(&self) -> bool {
+        match self {
+            Data::Error(_) => {
+                true
+            }
+            _ => {
+                false
+            }
+        }
+    }
+    fn is_datetime(&self) -> bool {
+        match self {
+            Data::DateTime(_) => {
+                true
+            }
+            _ => {
+                false
+            }
+        }
+    }
+    fn get_int(&self) -> Option<i64> {
+        match self {
+            Data::Int(value) => Some(*value)
+            _ => None
+        }
+    }
+    fn get_float(&self) -> Option<f64> {
+        match self {
+            Data::Float(value) => Some(*value)
+            _ => None
+        }
+    }
+    fn get_bool(&self) -> Option<bool> {
+        match self {
+            Data::Bool(value) => Some(*value)
+            _ => None
+        }
+    }
+    fn get_string(&self) -> Option<&str> {
+        match self {
+            Data::String(value) => Some(value.as_str())
+            _ => None
+        }
+    }
+    fn get_datetime(&self) -> Option<&ExcelDateTime> {
+        match self {
+            Data::DateTime(value) => Some(value)
+            _ => None
+        }
+    }
+    fn get_error(&self) -> Option<&CellErrorType> {
+        match self {
+            Data::Error(value) => Some(value)
+            _ => None
+        }
+    }
+    fn as_string(&self) -> Option<String> {
+        match self {
+            Data::Int(value) => Some(value.to_string())
+            Data::Float(value) => Some(value.to_string())
+            Data::String(value) => Some(value.clone())
+            _ => None
+        }
+    }
+    fn as_i64(&self) -> Option<i64> {
+        match self {
+            Data::Int(value) => Some(*value)
+            Data::Float(value) => Some(*value as i64)
+            Data::Bool(value) => Some(*value as i64)
+            Data::String(value) => value.parse::<i64>().ok()
+            _ => None
+        }
+    }
+    fn as_f64(&self) -> Option<f64> {
+        match self {
+            Data::Int(value) => Some(*value as f64)
+            Data::Float(value) => Some(*value)
+            Data::Bool(value) => Some(
+                if *value {
+                    1.0
+                } else {
+                    0.0
+                },
+            )
+            Data::String(value) => value.parse::<f64>().ok()
+            _ => None
+        }
+    }
+}
+
+/// The cells of a sheet from its first used row and column to its last.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Range<T> {
+    start: (u32, u32)
+    end: (u32, u32)
+    cells: Vec<T>
+}
+
+impl<T> Range<T> {
+    /// A range of no cells.
+    pub fn empty() -> Range<T> {
+        Range {
+            start: (0, 0),
+            end: (0, 0),
+            cells: Vec::new(),
+        }
+    }
+    /// The first cell's row and column, counted from 0.
+    pub fn start(&self) -> Option<(u32, u32)> {
+        if self.is_empty() {
+            None
+        } else {
+            Some(self.start)
+        }
+    }
+    /// The last cell's row and column.
+    pub fn end(&self) -> Option<(u32, u32)> {
+        if self.is_empty() {
+            None
+        } else {
+            Some(self.end)
+        }
+    }
+    pub fn width(&self) -> usize {
+        if self.is_empty() {
+            0
+        } else {
+            (self.end.1 - self.start.1 + 1) as usize
+        }
+    }
+    pub fn height(&self) -> usize {
+        if self.is_empty() {
+            0
+        } else {
+            (self.end.0 - self.start.0 + 1) as usize
+        }
+    }
+    /// The height and the width.
+    pub fn get_size(&self) -> (usize, usize) {
+        (self.height(), self.width())
+    }
+    pub fn is_empty(&self) -> bool {
+        self.cells.is_empty()
+    }
+    /// The cell at a row and column of the sheet.
+    pub fn get_value(&self, position: (u32, u32)) -> Option<&T> {
+        let (row, column) = position
+        if row < self.start.0 || column < self.start.1 {
+            return None
+        }
+        self.get(((row - self.start.0) as usize, (column - self.start.1) as usize))
+    }
+    /// The cell at a row and column of the range.
+    pub fn get(&self, position: (usize, usize)) -> Option<&T> {
+        let (row, column) = position
+        if row >= self.height() || column >= self.width() {
+            return None
+        }
+        self.cells.get(row * self.width() + column)
+    }
+    /// Each row, as a slice of `width` cells.
+    pub fn rows(&self) -> Rows<'_, T> {
+        Rows {
+            cells: self.cells.as_slice(),
+            width: self.width(),
+        }
+    }
+    /// Each cell, with its row and column in the range.
+    pub fn cells(&self) -> Cells<'_, T> {
+        Cells {
+            cells: self.cells.as_slice(),
+            width: self.width(),
+            at: 0,
+        }
+    }
+}
+
+impl Range<Data> {
+    /// The smallest range that holds `found`, cells by row and column.
+    pub(package) fn of(found: Vec<((u32, u32), Data)>) -> Result<Range<Data>, String> {
+        let Some(first) = found.first() else {
+            return Ok(Range::empty())
+        }
+        let mut start = first.0
+        let mut end = first.0
+        for (at, _) in found.iter() {
+            start = (start.0.min(at.0), start.1.min(at.1))
+            end = (end.0.max(at.0), end.1.max(at.1))
+        }
+        let width = (end.1 - start.1 + 1) as usize
+        let height = (end.0 - start.0 + 1) as usize
+        let mut cells: Vec<Data> = Vec::with_capacity(width * height)
+        for _ in 0..width * height {
+            cells.push(Data::Empty)
+        }
+        for (at, value) in found {
+            cells[(at.0 - start.0) as usize * width + (at.1 - start.1) as usize] = value
+        }
+        Ok(
+            Range {
+                start,
+                end,
+                cells,
+            },
+        )
+    }
+    /// Each cell that is not empty.
+    pub fn used_cells(&self) -> impl Iterator<Item = (usize, usize, &Data)> {
+        self.cells().filter(fn(cell) { !cell.2.is_empty() })
+    }
+    /// The first row as text.
+    pub fn headers(&self) -> Option<Vec<String>> {
+        self.rows().next().map(fn(row) { row.iter().map(fn(c) { c.to_string() }).collect() })
+    }
+}
+
+impl<T> Index<(usize, usize)> for Range<T> {
+    type Output = T
+    fn index(&self, position: (usize, usize)) -> &T {
+        self.get(position).expect("the cell is outside the range")
+    }
+}
+
+/// See `Range::rows`.
+pub struct Rows<'a, T> {
+    cells: &'a [T]
+    width: usize
+}
+
+impl<'a, T> Iterator for Rows<'a, T> {
+    type Item = &'a [T]
+    fn next(&mut self) -> Option<&'a [T]> {
+        if self.cells.is_empty() {
+            return None
+        }
+        let cells: &'a [T] = self.cells
+        self.cells = &cells[self.width..]
+        Some(&cells[..self.width])
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let left = if self.width == 0 {
+            0
+        } else {
+            self.cells.len() / self.width
+        }
+        (left, Some(left))
+    }
+}
+
+/// See `Range::cells`.
+pub struct Cells<'a, T> {
+    cells: &'a [T]
+    width: usize
+    at: usize
+}
+
+impl<'a, T> Iterator for Cells<'a, T> {
+    type Item = (usize, usize, &'a T)
+    fn next(&mut self) -> Option<(usize, usize, &'a T)> {
+        let cells: &'a [T] = self.cells
+        let value = cells.get(self.at)?
+        let at = self.at
+        self.at += 1
+        Some((at / self.width, at % self.width, value))
+    }
+}

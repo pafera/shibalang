@@ -1,0 +1,8 @@
+[package]
+name = "rs_calamine"
+version = "0.1.0"
+description = "the reading API of the Rust crate calamine 0.40 for xlsx files, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies]
+flate = { path = "../flate" }

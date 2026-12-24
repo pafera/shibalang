@@ -98,6 +98,7 @@ every_package!(
     natsort,
     pdf,
     regex,
+    rs_calamine,
     rs_http,
     rs_rand,
     rs_tungstenite,
