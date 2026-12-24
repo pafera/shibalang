@@ -1071,7 +1071,19 @@ fn the_value_of_a_task_nobody_waits_for_may_wait_when_dropped() {
     let mut from = from
     to.send(1).unwrap()
     let last = to.clone()
-    let _ = spawn(move fn() { LastWord(last) })
+    // The handle is gone before the task ends, or this thread would drop the
+    // value, and wait for room in the channel that only it empties.
+    let alone = Arc::new(AtomicBool::new(false))
+    let left = alone.clone()
+    let _ = spawn(
+        move fn() {
+            while !left.load() {
+                time::sleep(Duration::from_millis(1))
+            }
+            LastWord(last)
+        },
+    )
+    alone.store(true)
     time::sleep(Duration::from_millis(30))
     let other = spawn(move fn() { to.send(2).unwrap() })
     time::sleep(Duration::from_millis(30))
