@@ -787,6 +787,10 @@ fn a_scope_ends_though_another_thread_stops_waiting_for_its_task() {
 fn a_boxed_closure_can_be_waited_for() {
     let boxed: Box<dyn FnOnce() -> i32 + Send> = Box::new(fn() { 6 })
     assert_eq(boxed.wait_task(), 6)
+    let boxed: Box<dyn FnOnce() -> i32 + Send> = Box::new(pkg::once(fn() { 7 }))
+    assert_eq(boxed.wait_task(), 7)
+    let boxed = Box::new(pkg::once(fn() { 8 }))
+    assert_eq(boxed(), 8)
 }
 
 #[test]

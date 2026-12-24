@@ -56,6 +56,7 @@ pub fn rewrite(
         waited: BTreeSet::new(),
         handed: BTreeSet::new(),
         settled: BTreeSet::new(),
+        typed: BTreeSet::new(),
         boxed: false,
         edits,
         out,
@@ -126,6 +127,8 @@ struct Futures<'a> {
     handed: BTreeSet<usize>,
     /// The calls that need nothing more.
     settled: BTreeSet<(usize, usize)>,
+    /// Where each `Box::pin` starts that gets a `dyn FnOnce` type.
+    typed: BTreeSet<usize>,
     /// Whether this module waits for what may be a boxed closure.
     boxed: bool,
     edits: &'a mut Edits,
@@ -826,14 +829,24 @@ impl Futures<'_> {
         let Expr::Reference(given) = bare(expr) else {
             return false;
         };
-        let future = match bare(&given.expr) {
-            Expr::Field(field) => match &field.member {
-                syn::Member::Named(name) => (["Future", "BoxFuture"].iter())
-                    .any(|word| self.crates.all_have(&format!(".{name}"), word)),
-                syn::Member::Unnamed(_) => false,
-            },
-            inner => self.kind(inner) == Kind::Future,
-        };
+        let mut inner = bare(&given.expr);
+        while let Expr::Unary(syn::ExprUnary {
+            op: syn::UnOp::Deref(_),
+            expr,
+            ..
+        }) = inner
+        {
+            inner = bare(expr);
+        }
+        let future = given.mutability.is_some()
+            && match inner {
+                Expr::Field(field) => match &field.member {
+                    syn::Member::Named(name) => (["Future", "BoxFuture"].iter())
+                        .any(|word| self.crates.all_have(&format!(".{name}"), word)),
+                    syn::Member::Unnamed(_) => false,
+                },
+                inner => self.kind(inner) == Kind::Future,
+            };
         if future {
             let line = expr.span().start().line;
             self.out.differ.push((line, RESUMED.to_string()));
@@ -851,22 +864,21 @@ impl Futures<'_> {
                 "|| "
             };
             futures.edits.before(whole.start, start);
-            if matches!(expr, Expr::Reference(_)) {
+            futures.count();
+            let borrows = matches!(expr, Expr::Reference(_));
+            if borrows {
                 futures.edits.before(whole.start, "(");
+            }
+            futures.visit_expr(expr);
+            if borrows {
                 futures.edits.after(whole.end, ")");
             }
             futures.boxed |= matches!(bare(expr), Expr::Path(_) | Expr::Field(_));
-            let resumed = futures.resumes(expr);
-            let wait = if resumed { ".resume()" } else { ".wait_task()" };
-            futures.edits.after(whole.end, wait);
-            futures.count();
+            futures.edits.after(whole.end, ".wait_task()");
         };
         match bare(expr) {
             Expr::Path(_) if self.kind(expr) == Kind::Other && place == Place::Here => wait(self),
-            Expr::Field(_) | Expr::Reference(_) if place == Place::Here => {
-                self.visit_expr(expr);
-                wait(self);
-            }
+            Expr::Field(_) | Expr::Reference(_) if place == Place::Here => wait(self),
             call @ (Expr::Call(_) | Expr::MethodCall(_)) => match self.way(call) {
                 Way::Gives => self.visit_expr(expr),
                 Way::Runs => self.call(call, place),
@@ -896,6 +908,21 @@ impl Futures<'_> {
                 || ["recv", "recv_many", "next", "changed", "tick"].contains(&name.as_str()))
     }
 
+    /// What to call for tokio's `sleep` and `timeout`, whose time runs from when they are made.
+    fn clock(&self, call: &Expr) -> Option<&'static str> {
+        let Expr::Call(call) = call else {
+            return None;
+        };
+        let Expr::Path(path) = bare(&call.func) else {
+            return None;
+        };
+        match self.outside(&path.path)? {
+            ("tokio", name) if name == "sleep" => Some("tokio::time::sleep_until"),
+            ("tokio", name) if name == "timeout" => Some("tokio::time::timeout_at"),
+            _ => None,
+        }
+    }
+
     /// `f(a, b())` as `move || f(a, b)`, with what it is given made first.
     fn call(&mut self, call: &Expr, place: Place) {
         self.settled.insert(key(call));
@@ -911,7 +938,8 @@ impl Futures<'_> {
             Place::Here => all.iter().all(|given| is_pure(given)),
             Place::Away => all.iter().all(|given| is_plain(given)),
         };
-        if free && !all.iter().any(|given| self.makes_guard(given)) {
+        let clock = (place == Place::Away).then(|| self.clock(call)).flatten();
+        if free && clock.is_none() && !all.iter().any(|given| self.makes_guard(given)) {
             let start = match place {
                 Place::Here => "|| ",
                 Place::Away => "move || ",
@@ -921,7 +949,10 @@ impl Futures<'_> {
         }
         // What is called, without its arguments.
         let (callee, mutable) = match call {
-            Expr::Call(call) => (self.text[range(&*call.func)].to_string(), false),
+            Expr::Call(call) => {
+                let func = clock.unwrap_or(&self.text[range(&*call.func)]);
+                (func.to_string(), false)
+            }
             Expr::MethodCall(call) => {
                 let open = range(&call.paren_token.span.open()).start;
                 let name = &self.text[range(&call.method).start..open];
@@ -954,6 +985,10 @@ impl Futures<'_> {
         if let (Some(receiver), Some(given)) = (receiver, given.first()) {
             self.edits
                 .replace(range(receiver).end..range(given).start, ", ");
+        }
+        if clock.is_some() {
+            self.edits.before(first.start, "tokio::time::after(");
+            self.edits.after(first.end, ")");
         }
         let last = range(all[all.len() - 1]);
         let passed = names[usize::from(receiver.is_some())..].join(", ");
@@ -1346,6 +1381,7 @@ impl<'ast> Visit<'ast> for Futures<'_> {
             if let Expr::Call(call) = tail(&closure.body) {
                 let boxed = call.func.to_token_stream().to_string() == "Box :: pin";
                 if boxed && futures.kind(tail(&closure.body)) == Kind::Future {
+                    futures.typed.insert(range(call).start);
                     futures
                         .edits
                         .after(range(call).end, " as Box<dyn FnOnce() -> _ + Send>");
@@ -1401,9 +1437,7 @@ impl<'ast> Visit<'ast> for Futures<'_> {
             comments::erase(self.text, end..word.end, &self.holders, self.edits);
         } else {
             self.boxed |= !matches!(base, Expr::Call(_) | Expr::Reference(_));
-            let resumed = self.resumes(base);
-            let wait = if resumed { "resume()" } else { "wait_task()" };
-            self.edits.replace(word, wait);
+            self.edits.replace(word, "wait_task()");
         }
         self.count();
         visit::visit_expr_await(self, wait);
@@ -1414,7 +1448,14 @@ impl<'ast> Visit<'ast> for Futures<'_> {
             if path.path.to_token_stream().to_string() == "Box :: pin" {
                 if let Some(made) = call.args.first() {
                     if self.kind(made) == Kind::Future {
-                        self.edits.replace(range(path), "Box::new");
+                        if self.typed.contains(&range(call).start) {
+                            self.edits.replace(range(path), "Box::new");
+                        } else {
+                            // A borrow of `dyn FnOnce` or of `once(..)` cannot be called.
+                            self.edits.replace(range(path), "Box::new(tokio::once");
+                            let close = range(&call.paren_token.span.close());
+                            self.edits.replace(close, "))");
+                        }
                     }
                 }
             }
@@ -1463,6 +1504,15 @@ impl<'ast> Visit<'ast> for Futures<'_> {
             return self.future(work, Place::Away);
         }
         visit::visit_expr_method_call(self, call);
+    }
+
+    fn visit_expr_reference(&mut self, given: &'ast syn::ExprReference) {
+        let whole = range(given);
+        if self.resumes(&Expr::Reference(given.clone())) {
+            self.edits.before(whole.start, "(");
+            self.edits.after(whole.end, ").resume()");
+        }
+        visit::visit_expr_reference(self, given);
     }
 
     fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
@@ -1713,6 +1763,14 @@ mod tests {
                 "let mut a = tokio::spawn(g());\n    (&mut a).await;",
                 "(&mut a).wait_task()",
             ),
+            (
+                "let mut a = Box::pin(g());\n    keep(1, &mut a).await;",
+                "keep(1, (&mut a).resume())",
+            ),
+            (
+                "let mut a = Box::pin(g());\n    let b = &mut *a;",
+                "let b = (&mut *a).resume();",
+            ),
         ] {
             let out = run(
                 &format!("async fn g() {{}}\nasync fn f() {{\n    {code}\n}}\n"),
@@ -1721,6 +1779,22 @@ mod tests {
             assert!(out.text.contains(wanted), "{code}: {}", out.text);
             let told = out.differ.iter().any(|(_, what)| what == super::RESUMED);
             assert_eq!(told, wanted.contains("resume"), "{code}");
+        }
+    }
+
+    #[test]
+    fn the_time_of_a_kept_timer_runs_from_when_it_is_made() {
+        for (work, wanted) in [
+            ("sleep(d)", "{ let a0 = tokio::time::after(d); move || tokio::time::sleep_until(a0) }"),
+            (
+                "timeout(d, async { 1 })",
+                "{ let (a0, a1) = (tokio::time::after(d), || { 1 }); move || tokio::time::timeout_at(a0, a1) }",
+            ),
+        ] {
+            let out = new(&format!(
+                "async fn f() {{\n    let mut a = Box::pin(tokio::time::{work});\n    loop {{\n        tokio::select! {{\n            _ = &mut a => break,\n            _ = g() => {{}}\n        }}\n    }}\n}}\n"
+            ));
+            assert!(out.contains(&format!("kept_tasks.task({wanted})")), "{out}");
         }
     }
 

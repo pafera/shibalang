@@ -535,8 +535,14 @@ pub trait WaitTask {
     fn wait_task(self) -> Self::Output
 }
 
-// Not for every `F: FnOnce`: `&mut` of a boxed closure is one too, and would run its work
-// again where Rust goes on with the future.
+/// `f` as a future is: it runs once. `shibac import` writes `Box::new(once(f))` for a boxed
+/// future, so that `&mut` of it cannot be called: `f` would do its work again, where Rust goes
+/// on with the future.
+pub fn once<F, T>(f: F) -> impl FnOnce() -> T where F: FnOnce() -> T {
+    f
+}
+
+// Not for every `F: FnOnce`, which `&mut` of a boxed closure can be too: see `once`.
 impl<'a, T> WaitTask for Box<dyn FnOnce() -> T + 'a> {
     type Output = T
     fn wait_task(self) -> T {

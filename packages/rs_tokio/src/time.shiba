@@ -8,8 +8,9 @@ pub use std::time::Instant
 use pkg::wait
 use pkg::wait::Interest
 
-/// `duration` from now; one too long for the clock is 30 years, as in tokio.
-fn after(duration: Duration) -> Instant {
+/// `duration` from now; one too long for the clock is 30 years, as in tokio. `shibac import`
+/// calls it where a `sleep` or `timeout` is made before it is waited for.
+pub fn after(duration: Duration) -> Instant {
     let now = Instant::now()
     now.checked_add(duration).unwrap_or_else(fn() { now + Duration::from_secs(86400 * 365 * 30) })
 }

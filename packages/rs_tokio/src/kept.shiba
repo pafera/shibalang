@@ -1,7 +1,8 @@
 //! Futures kept in a variable: `let mut f = Box::pin(work())`, then `&mut f` in the
 //! `select!` of a loop.
 //!
-//! Such a future starts when it is first waited for, takes steps only while something
+//! Such a future starts when it is first waited for (the time of a `sleep` or `timeout`
+//! runs from when it is made, so give those a deadline: `sleep_until(after(..))`), takes steps only while something
 //! waits for it, and ends when it is dropped. Here it is a thread that is polled only
 //! then.
 use std::cell::RefCell
