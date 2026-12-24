@@ -1839,8 +1839,8 @@ fn read_value(out: &mut Out, target: &Target, variant: &VariantRef, index: usize
     }
     if field.json.skip {
         // serde's `skip`: the member is never read.
-        let value = own_default(field)
-            .unwrap_or_else(|| "std::default::Default::default()".to_string());
+        let value =
+            own_default(field).unwrap_or_else(|| "std::default::Default::default()".to_string());
         out.line(&format!("let {var} = {value}"));
         return;
     }
