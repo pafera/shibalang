@@ -612,7 +612,6 @@ pub fn owner(value: &Expr) -> Option<String> {
     }
 }
 
-/// `Ok(..)`.
 /// `Ordering::SeqCst`, of an atomic.
 fn is_ordering(value: &Expr) -> bool {
     matches!(value, Expr::Path(path) if matches!(
@@ -621,6 +620,7 @@ fn is_ordering(value: &Expr) -> bool {
     ))
 }
 
+/// `Ok(..)`.
 fn is_ok_of(pattern: &syn::Pat) -> bool {
     matches!(pattern, syn::Pat::TupleStruct(pattern) if pattern.path.is_ident("Ok"))
 }

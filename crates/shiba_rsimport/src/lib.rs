@@ -13,6 +13,7 @@ mod errors;
 mod foreign;
 mod forms;
 mod json;
+mod kinds;
 mod layout;
 mod locals;
 mod manifest;

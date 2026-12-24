@@ -252,6 +252,8 @@ pub struct Crate {
     /// The words of the type or first value of each static, function, parameter
     /// and local, and of each field by `.name`: one set for each declaration.
     pub typed: BTreeMap<String, Vec<BTreeSet<String>>>,
+    /// The words of what each function returns.
+    pub returns: BTreeMap<String, Vec<BTreeSet<String>>>,
     /// The words of what each `type` alias stands for.
     pub aliases: BTreeMap<String, BTreeSet<String>>,
 }
@@ -278,12 +280,20 @@ impl Crate {
 
     /// Whether every `name` of the crate has a type that names `word`.
     pub fn all_have(&self, name: &str, word: &str) -> bool {
-        let names = |words: &BTreeSet<String>| {
-            words.contains(word)
-                || (words.iter().filter_map(|other| self.aliases.get(other)))
-                    .any(|words| words.contains(word))
-        };
-        (self.typed.get(name)).is_some_and(|all| all.iter().all(names))
+        (self.typed.get(name)).is_some_and(|all| all.iter().all(|words| self.in_words(words, word)))
+    }
+
+    /// Whether every function `name` of the crate returns a type that names `word`.
+    pub fn all_return(&self, name: &str, word: &str) -> bool {
+        (self.returns.get(name))
+            .is_some_and(|all| all.iter().all(|words| self.in_words(words, word)))
+    }
+
+    /// Whether `word` is in `words`, or in what an alias there stands for.
+    pub fn in_words(&self, words: &BTreeSet<String>, word: &str) -> bool {
+        words.contains(word)
+            || (words.iter().filter_map(|other| self.aliases.get(other)))
+                .any(|words| words.contains(word))
     }
 
     /// The Cargo package a path's first name stands for.
@@ -345,6 +355,14 @@ impl<'ast> Visit<'ast> for Typed<'_> {
     fn visit_signature(&mut self, signature: &'ast syn::Signature) {
         self.0.functions.insert(signature.ident.to_string());
         self.add(&signature.ident, &signature.output);
+        let mut found = BTreeSet::new();
+        words(signature.output.to_token_stream(), &mut found);
+        let all = self
+            .0
+            .returns
+            .entry(signature.ident.to_string())
+            .or_default();
+        all.push(found);
         visit::visit_signature(self, signature);
     }
 

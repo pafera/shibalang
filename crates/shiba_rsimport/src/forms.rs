@@ -3,21 +3,64 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::ToTokens;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Token, Type};
 
 use crate::edits::Edits;
+use crate::kinds::Kinds;
 use crate::names::{self, Crate};
-use crate::rules::{count, range, Rewritten};
+use crate::rules::{count, range, whole_line, Rewritten};
 
 const RULE: &str = "R19 syntax forms";
 
 /// Parameters, types and `concat!`. The patterns come next, since one may be
 /// in a parameter.
 pub fn items(text: &str, file: &syn::File, edits: &mut Edits, out: &mut Rewritten) {
+    docs(text, file.to_token_stream(), edits, out);
     Items { text, edits, out }.visit_file(file);
+}
+
+/// Doc comments go above the attributes they come after.
+fn docs(text: &str, tokens: TokenStream, edits: &mut Edits, out: &mut Rewritten) {
+    let mut run: Vec<Range<usize>> = Vec::new();
+    let mut tokens = tokens.into_iter().peekable();
+    loop {
+        let token = tokens.next();
+        if let (Some(TokenTree::Punct(mark)), Some(TokenTree::Group(list))) =
+            (&token, tokens.peek())
+        {
+            if mark.as_char() == '#' && list.delimiter() == Delimiter::Bracket {
+                run.push(range(mark).start..range(list).end);
+                tokens.next();
+                continue;
+            }
+        }
+        let is_doc = |place: &Range<usize>| {
+            let own = &text[place.clone()];
+            own.starts_with("///") || own.starts_with("/**")
+        };
+        if let Some(first) = run.iter().position(|place| !is_doc(place)) {
+            let mut moved = String::new();
+            for place in run[first..].iter().filter(|place| is_doc(place)) {
+                moved.push_str(text[place.clone()].trim_end());
+                moved.push('\n');
+                edits.replace(whole_line(text, place.clone()), "");
+            }
+            if !moved.is_empty() {
+                edits.before(run[first].start, moved);
+                count(&mut out.counts, RULE, 1);
+            }
+        }
+        run.clear();
+        match token {
+            Some(TokenTree::Group(group)) => docs(text, group.stream(), edits, out),
+            Some(_) => {}
+            None => return,
+        }
+    }
 }
 
 pub fn patterns(
@@ -39,6 +82,7 @@ pub fn patterns(
         text,
         crates,
         ids,
+        kinds: Kinds::of(file, crates),
         edits,
         out,
     }
@@ -243,6 +287,7 @@ struct Patterns<'a> {
     crates: &'a Crate,
     /// What the file calls `std::process::id`.
     ids: BTreeSet<String>,
+    kinds: Kinds<'a>,
     edits: &'a mut Edits,
     out: &'a mut Rewritten,
 }
@@ -276,6 +321,22 @@ impl Patterns<'_> {
     /// Whether no function of the crate has that name.
     fn outside(&self, name: &str) -> bool {
         !self.crates.functions.contains(name)
+    }
+
+    /// Whether `value` is declared a `serde_json::Value`.
+    fn is_json(&self, value: &Expr) -> bool {
+        let Some(ty) = self.kinds.declared(value) else {
+            return false;
+        };
+        let parts: Vec<String> = ty.split("::").map(String::from).collect();
+        let json = |path: &[String]| match path {
+            [head, last] => last == "Value" && self.crates.package(head) == Some("serde_json"),
+            _ => false,
+        };
+        json(&parts)
+            || (parts.len() == 1 && !self.crates.defined.contains(&ty))
+                && (self.crates.imported.get(&ty))
+                    .is_some_and(|all| all.iter().all(|path| json(path)))
     }
 
     /// The times of a file's `Metadata`, which cannot fail here.
@@ -411,13 +472,26 @@ impl<'ast> Visit<'ast> for Patterns<'_> {
         }
         self.time(call);
         // Of an `Option<PathBuf>`: here a `Path` is a value.
-        let path = |name: String| {
+        let old = crate::rules::owner(&call.receiver).is_some_and(|name| {
             self.crates.all_have(&name, "PathBuf") && !self.crates.all_have(&name, "Vec")
-        };
-        if call.method == "as_deref" && crate::rules::owner(&call.receiver).is_some_and(path) {
+        });
+        let is = |word| self.kinds.is(&call.receiver, word);
+        if call.method == "as_deref" && (old || is("PathBuf") && !is("Vec")) {
             let place = range(&call.method).start..range(call).end;
             self.edits.replace(place, "as_ref().map(|p| p.as_path())");
             count(&mut self.out.counts, RULE, 1);
+        }
+        if let (Some(only), 1) = (call.args.first(), call.args.len()) {
+            // `Command::args` takes a slice here.
+            if call.method == "args" && matches!(only, Expr::Array(_)) && self.outside("args") {
+                self.edits.before(range(only).start, "&");
+                count(&mut self.out.counts, RULE, 1);
+            }
+            let number = matches!(only, Expr::Lit(lit) if matches!(lit.lit, syn::Lit::Int(_)));
+            if call.method == "get" && number && self.is_json(&call.receiver) {
+                self.edits.replace(range(&call.method), "at");
+                count(&mut self.out.counts, RULE, 1);
+            }
         }
         visit::visit_expr_method_call(self, call);
     }

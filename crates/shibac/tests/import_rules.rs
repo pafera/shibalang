@@ -862,7 +862,13 @@ fn text(v: &Value) -> Result<String, serde_json::Error> {
     let s = serde_json::to_string(v)?;
     Ok(s)
 }
+fn first(list: &[Value]) -> Option<&Value> {
+    list.get(0)
+}
 fn main() {
+    let two: Value = json!([7, 8]);
+    println!("{:?} {:?}", two.get(0).and_then(|v| v.as_i64()), two.get(2).is_none());
+    println!("{}", first(two.as_array().unwrap()).is_some());
     let key = String::from("k");
     let v = json!({"a": {&key: [1, 2.5], "b": null}, "c": 3});
     println!("{v}");
@@ -886,7 +892,7 @@ fn main() {
     let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
     assert_eq!(code, 0, "{all}");
     // What serde_json 1 with `preserve_order` prints.
-    let wanted = "{\"a\":{\"k\":[1,2.5],\"b\":null},\"c\":3}\n\
+    let wanted = "Some(7) true\ntrue\n{\"a\":{\"k\":[1,2.5],\"b\":null},\"c\":3}\n\
                   {\"a\":{\"k\":[1,2.5],\"b\":null},\"c\":3} {\n  \"k\": [\n    1,\n    2.5\n  ],\n  \"b\": null\n}\n\
                   Some(3.0) None\n34\n[1, 2]\n2\n2.5 null\n";
     assert_eq!(all.get(..wanted.len()), Some(wanted), "{all}");
@@ -909,6 +915,25 @@ fn found(name: &str) -> Option<PathBuf> {
 fn long(p: Option<&Path>) -> usize {
     p.map_or(0, |p| p.to_str().unwrap().len())
 }
+struct Log {
+    dir: Option<PathBuf>,
+}
+impl Log {
+    fn dir(&self) -> usize {
+        long(self.dir.as_deref())
+    }
+}
+struct Shown {
+    dir: String,
+}
+fn run(words: &[&str]) -> String {
+    let out = process::Command::new("echo").args(["-n", "x"]).args(words).output();
+    String::from_utf8_lossy(&out.unwrap().stdout).into_owned()
+}
+#[inline]
+/// The first.
+#[must_use]
+/// Of all.
 fn size(r: &RangeInclusive<i32>) -> i32 {
     *r.end() - *r.start() + 1
 }
@@ -917,6 +942,13 @@ fn main() {
     let same: u32 = process::id();
     println!("{} {}", same == std::process::id(), process::id() < 1);
     println!("{} {}", long(found("a/b").as_deref()), long(found("").as_deref()));
+    let near = found("near/it");
+    let here = (words.len() > 1).then(|| PathBuf::from("a/bcd")).filter(|p| !p.is_absolute());
+    let made = (words.len() > 1).then(|| found("ab").unwrap());
+    let shown = Shown { dir: "d".into() };
+    println!("{} {} {}", long(near.as_deref()), long(here.as_deref()), shown.dir);
+    println!("{} {}", long(made.as_deref()), Log { dir: near.clone() }.dir());
+    println!("{}", run(&["y", "z"]));
     println!("{words:?} {:?} {}", Some("x").map(str::to_string), size(&(2..=5)));
 }
 "#,
