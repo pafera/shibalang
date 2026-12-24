@@ -142,3 +142,8 @@ compound_assign_ref W0006 let mut add = || {
 impl_lifetime_alone E0010 fn one() -> impl 'static {
 impl_lifetime_alone W0006 fn one() -> impl 'static {
 region_opaque_and_call_static W0006 fn rpit<T: Debug>(x: T) -> impl Debug + 'static {
+# rustc reports each of these functions once, at the mark each still has.
+inferred_static E0805 let mut f = fn() { v.push(x) }
+inferred_static E0805 b()
+copied_items E0805 w = t.as_slice()
+copied_items E0805 let mut i = t.iter().copied()

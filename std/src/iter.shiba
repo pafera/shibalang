@@ -1012,7 +1012,6 @@ impl<T> IntoIter<T> {
     pub fn as_slice(&self) -> &[T] {
         &self.values[self.front..]
     }
-
     /// How many values are left.
     pub fn len(&self) -> usize {
         self.values.len() - self.front

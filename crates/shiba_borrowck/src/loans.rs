@@ -121,6 +121,9 @@ pub struct Loans {
     lent: std::cell::OnceCell<FxHashMap<Location, BitSet>>,
     /// Per local, the loans the region check lets it hold (`Solved::holds`).
     holds: std::cell::OnceCell<Vec<Option<BitSet>>>,
+    /// The arguments through which the body reaches a value whose
+    /// `#[stores_args]` methods keep borrows (a `Scope`).
+    keepers: Vec<Local>,
     /// Per `(call, argument)` of `CallFlow::unlend`, the lending calls
     /// its value is derived from.
     unlenders: FxHashMap<(Location, usize), Vec<Location>>,
@@ -363,6 +366,10 @@ impl Loans {
             lend_chain,
             lent: std::cell::OnceCell::new(),
             holds: std::cell::OnceCell::new(),
+            keepers: (1..=body.arg_count)
+                .map(|index| Local(index as u32))
+                .filter(|&local| reaches_keeper(ctxt, body.local(local).ty))
+                .collect(),
             unlenders,
             origins,
             calls,
@@ -442,6 +449,21 @@ impl Loans {
 
     pub fn at(&self, loc: Location) -> Option<u32> {
         self.origins.get(&loc).copied()
+    }
+
+    /// The loans that stand for what an argument borrows at entry, each with
+    /// that argument.
+    pub(crate) fn of_arguments(&self) -> Vec<(u32, Local)> {
+        let seeds = self.universal.iter().flat_map(|universal| {
+            (universal.first..)
+                .zip(&universal.seeds)
+                .map(|(index, seed)| (index, Local(seed.input as u32 + 1)))
+        });
+        let markers = self
+            .unrelated
+            .iter()
+            .map(|&(_, source, loan)| (loan, source));
+        seeds.chain(markers).collect()
     }
 
     /// The loan with index `index`.
@@ -3665,6 +3687,25 @@ pub(crate) fn has_stores_args(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
         .any(|attr| attr.name.name.as_str() == "stores_args")
 }
 
+/// Whether the type `def` has a `#[stores_args]` method.
+pub(crate) fn keeps_args(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
+    let keeps = |&method: &DefId| has_stores_args(ctxt, method);
+    (ctxt.inherent_impls_of(def).iter()).any(|&id| ctxt.pkg().children(id).iter().any(keeps))
+}
+
+/// Whether `ty` is or refers to a type with a `#[stores_args]` method.
+fn reaches_keeper(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
+    let tcx = ctxt.tcx();
+    let mut stack = vec![ty];
+    while let Some(ty) = stack.pop() {
+        if matches!(tcx.kind_ref(ty), TyKind::Adt(def, _) if keeps_args(ctxt, *def)) {
+            return true;
+        }
+        stack.extend(ty.walk(tcx));
+    }
+    false
+}
+
 /// Whether `ty` holds a reference anywhere: a loan stored through one outlives
 /// the body. A `&mut` takes a loan by assignment; a shared one only through
 /// `#[stores_args]`, which is what `Scope::spawn` is.
@@ -4015,6 +4056,13 @@ fn transfer(body: &Body, paths: &MovePaths, loans: &Loans, loc: Location, state:
                                 carried.union(&operand_loans(paths, loans, state, arg));
                             }
                             store_through(paths, loans, state, &receiver.deref(), &carried);
+                            // The receiver may be a copy: the body got the
+                            // `Scope` itself from an argument.
+                            for &local in &loans.keepers {
+                                if let Some(path) = paths.root(local) {
+                                    add(paths, loans, state, path, &carried);
+                                }
+                            }
                         }
                     }
                 }

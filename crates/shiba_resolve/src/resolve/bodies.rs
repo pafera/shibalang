@@ -544,7 +544,12 @@ impl<'r, 'a> Lowering<'r, 'a> {
                 hir::ExprKind::Call(callee, args)
             }
             ast::ExprKind::MethodCall(receiver, name, turbofish, args) => {
-                let scoped = self.r.not_prelude_in_scope(self.ctx.module, name.name);
+                let mut scoped = self.r.not_prelude_in_scope(self.ctx.module, name.name);
+                for id in (self.r).traits_imported(self.ctx.module, self.ctx.self_ty, name.name) {
+                    if !scoped.contains(&id) {
+                        scoped.push(id);
+                    }
+                }
                 if !scoped.is_empty() {
                     self.scoped.push((expr.id, scoped));
                 }

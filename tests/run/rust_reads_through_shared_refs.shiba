@@ -1,0 +1,182 @@
+//! stdout:
+//! 3
+//! 4
+//! 13
+//! 10
+//! 1 2 -1
+//! [<1>] AB<1>
+//! Ok(None)
+//! inner One(Inner)
+//! ["abc", "x"]
+//! exit: 0
+
+// Programs Rust accepts: a closure that reads through a `&` field while the
+// value holding it is borrowed mutably, borrows of a call the signature keeps
+// apart, a `fmt` helper written with `write!` and `?`, and a method named by
+// the trait the file imports.
+
+use std::fmt
+use std::fmt::{Display, Write}
+
+trait Weight {
+    fn weight(&self) -> i32
+}
+
+struct Stone { k: i32 }
+
+impl Stone {
+    fn own(&self) -> i32 {
+        self.k
+    }
+}
+
+impl Weight for Stone {
+    fn weight(&self) -> i32 {
+        7
+    }
+}
+
+struct Pile<'a> { top: &'a Stone, any: &'a dyn Weight, names: &'a Vec<String>, at: i32 }
+
+impl<'a> Pile<'a> {
+    fn go(&mut self, mut f: impl FnMut(i32) -> i32) -> i32 {
+        self.at += 1
+        f(self.at)
+    }
+    fn field(&mut self) -> i32 {
+        self.go(fn(x) { x + self.top.k })
+    }
+    fn method(&mut self) -> i32 {
+        self.go(fn(x) { x + self.top.own() })
+    }
+    fn object(&mut self) -> i32 {
+        self.go(fn(x) { x + self.any.weight() + self.top.own() + 1 })
+    }
+    fn container(&mut self) -> i32 {
+        self.go(fn(x) { x + self.names.iter().map(fn(name) { i32::saturating_from(name.len()) }).sum::<i32>() })
+    }
+}
+
+struct Item { v: i32 }
+
+const END: Item = Item { v: -1 }
+
+struct Items { all: Vec<Item>, index: usize }
+
+impl Items {
+    fn peek<const N: usize>(&self) -> [&Item; N] {
+        let mut index = self.index
+        std::array::from_fn(
+            fn(_) {
+                let item = self.all.get(index)
+                index += 1
+                item.unwrap_or(&END)
+            },
+        )
+    }
+}
+
+#[derive(Debug)]
+struct Num { n: i32 }
+
+impl Display for Num {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        write!(f, "<{}>", self.n)
+    }
+}
+
+fn bracketed(f: &mut fmt::Formatter, num: &Num) -> fmt::Result {
+    write!(f, "[")?
+    num.fmt(f)?
+    write!(f, "]")
+}
+
+struct Upper<W> { w: W }
+
+impl<W> Write for Upper<W> where W: Write {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.w.write_str(&s.to_uppercase())
+    }
+}
+
+struct Both { num: Num }
+
+impl Display for Both {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        bracketed(f, &self.num)
+        let _ = write!(Upper { w: f }, " ab{}", self.num)
+    }
+}
+
+// What `text` points to outlives the closure that reads it.
+fn collect<'a>(out: &mut Vec<&'a str>, text: &'a String, held: &Reader<'a>) {
+    let mut add = fn() {
+        out.push(text.as_str())
+        out.push(held.text.trim())
+    }
+    add()
+}
+
+mod plain {
+    use std::fmt
+
+    #[derive(Debug)]
+    pub struct Inner {}
+
+    impl fmt::Display for Inner {
+        fn fmt(&self, f: &mut fmt::Formatter) {
+            f.write_str("inner")
+        }
+    }
+
+    // `Display` is in scope inside its own impl.
+    #[derive(Debug)]
+    pub enum Outer {
+        One(Inner)
+    }
+
+    impl fmt::Display for Outer {
+        fn fmt(&self, f: &mut fmt::Formatter) {
+            match self {
+                Outer::One(inner) => inner.fmt(f)
+            }
+        }
+    }
+}
+
+struct State<'a> { chars: std::iter::Peekable<std::str::Chars<'a>> }
+
+struct Reader<'a> { text: &'a str }
+
+impl<'a> Reader<'a> {
+    fn first(&self, state: &mut State, prefix: &str) -> Result<Option<String>, i32> {
+        self.second(state, prefix, Some(1))
+    }
+    fn second(&self, state: &mut State, _prefix: &str, _n: Option<i32>) -> Result<Option<String>, i32> {
+        state.chars.next()
+        Ok(None)
+    }
+}
+
+fn main() {
+    let stone = Stone { k: 2 }
+    let names = vec!["ab".to_string(), "cdef".to_string()]
+    let mut pile = Pile { top: &stone, any: &stone, names: &names, at: 0 }
+    println("{}", pile.field())
+    println("{}", pile.method())
+    println("{}", pile.object())
+    println("{}", pile.container())
+    let items = Items { all: vec![Item { v: 1 }, Item { v: 2 }], index: 0 }
+    let [a, b, c] = items.peek::<3>()
+    println("{} {} {}", a.v, b.v, c.v)
+    println("{}", Both { num: Num { n: 1 } })
+    let reader = Reader { text: "x" }
+    let mut state = State { chars: "abc".chars().peekable() }
+    println("{:?}", reader.first(&mut state, reader.text))
+    let outer = plain::Outer::One(plain::Inner {})
+    println("{} {:?}", outer, outer)
+    let text = "abc".to_string()
+    let mut out = Vec::new()
+    collect(&mut out, &text, &reader)
+    println("{:?}", out)
+}

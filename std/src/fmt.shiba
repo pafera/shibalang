@@ -1152,6 +1152,12 @@ pub trait Write {
     }
 }
 
+impl<W> Write for &mut W where W: ?Sized + Write {
+    fn write_str(&mut self, text: &str) -> Result {
+        W::write_str(&mut **self, text)
+    }
+}
+
 impl Write for Formatter {
     fn write_str(&mut self, text: &str) -> Result {
         Formatter::write_str(self, text)

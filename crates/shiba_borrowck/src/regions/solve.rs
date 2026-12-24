@@ -6,7 +6,7 @@ use shiba_hir::DefId;
 use shiba_sir::{Body, Local};
 use shiba_span::Span;
 use shiba_typeck::GlobalCtxt;
-use shiba_types::{GenericArg, Region, Ty, TyKind};
+use shiba_types::{GenericArg, Region, Ty, TyCtxt, TyKind};
 
 use super::closure::{closure_build, local_ty};
 use super::ty::{map, vars_of, Site, Summaries};
@@ -114,9 +114,8 @@ pub(crate) fn solve(
             }
         }
     }
-    let mut shows = FxHashMap::default();
     let shown: Vec<bool> = (build.locals.iter())
-        .map(|&ty| shows_borrows(ctxt, ty, &mut shows))
+        .map(|&ty| shows_borrows(ctxt, ty))
         .collect();
     let mut out = Solved {
         holds: Vec::new(),
@@ -189,6 +188,22 @@ pub(crate) fn solve(
             }
         }
     }
+    // An argument's own borrows go where its regions do.
+    if closure.is_none() {
+        for (index, arg) in loans.of_arguments() {
+            let Some(&ty) = build.locals.get(arg.index()) else {
+                continue;
+            };
+            judged.insert(index);
+            for v in vars_of(tcx, ty) {
+                let reached = graph.reach(v, &|_| false);
+                for to in std::iter::once(v).chain(reached.iter().map(|r| r.0)) {
+                    let holding = holders.get(&to).into_iter().flatten();
+                    held.extend(holding.map(|&local| (local, index)));
+                }
+            }
+        }
+    }
     let mut any = BitSet::new(loans.len());
     for index in (0..loans.len() as u32).filter(|&index| !judged.contains(index)) {
         any.insert(index);
@@ -209,8 +224,8 @@ pub(crate) fn solve(
 
 /// Whether every borrow a value of `ty` can hold is in a region `ty` names:
 /// it has no trait object, closure or opaque type, whose borrows only the
-/// dataflow follows. `adts` has the answers for the types it is made of.
-fn shows_borrows(ctxt: &GlobalCtxt<'_>, ty: Ty, adts: &mut FxHashMap<DefId, bool>) -> bool {
+/// dataflow follows.
+fn shows_borrows(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
     let tcx = ctxt.tcx();
     let mut stack = vec![ty];
     while let Some(ty) = stack.pop() {
@@ -225,12 +240,18 @@ fn shows_borrows(ctxt: &GlobalCtxt<'_>, ty: Ty, adts: &mut FxHashMap<DefId, bool
             | TyKind::Never
             | TyKind::Const(_)
             | TyKind::Slice(_)
-            | TyKind::Array(..)
             | TyKind::Tuple(_) => {}
+            // Its length holds nothing.
+            TyKind::Array(item, _) => {
+                stack.push(*item);
+                continue;
+            }
+            // What is behind `&dyn Trait` borrows no more than the `&` does.
+            TyKind::Ref(Region::Infer(_), _, inner) if plain_object(tcx, *inner) => continue,
             TyKind::Ref(Region::Infer(_), ..) => {}
             TyKind::Adt(id, substs) => {
                 let named = |arg: &GenericArg| !matches!(arg, GenericArg::Region(region) if !matches!(region, Region::Infer(_)));
-                if !substs.0.iter().all(named) || !fields_show(ctxt, *id, adts) {
+                if !substs.0.iter().all(named) || !fields_show(ctxt, *id) {
                     return false;
                 }
             }
@@ -241,35 +262,47 @@ fn shows_borrows(ctxt: &GlobalCtxt<'_>, ty: Ty, adts: &mut FxHashMap<DefId, bool
     true
 }
 
-/// Whether no field of the type `def`, at any depth, hides a borrow its type
-/// does not name: a closure behind a `dyn`.
-fn fields_show(ctxt: &GlobalCtxt<'_>, def: DefId, adts: &mut FxHashMap<DefId, bool>) -> bool {
-    if let Some(&known) = adts.get(&def) {
-        return known;
-    }
-    // A type within itself hides nothing more.
-    adts.insert(def, true);
-    let tcx = ctxt.tcx();
-    let mut stack: Vec<Ty> = match ctxt.adt_def(def) {
-        Some(adt) => (adt.variants.iter())
-            .flat_map(|variant| variant.fields.iter().map(|field| field.ty))
-            .collect(),
-        None => Vec::new(),
+/// Whether `ty` is a `dyn` of a trait that is not a closure's.
+fn plain_object(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
+    let TyKind::Dyn(refs, ..) = tcx.kind_ref(ty) else {
+        return false;
     };
-    let mut shows = true;
-    while let Some(ty) = stack.pop() {
-        shows &= match tcx.kind_ref(ty) {
-            TyKind::Dyn(..) | TyKind::Opaque(..) | TyKind::Closure(..) => false,
-            TyKind::Adt(inner, _) => fields_show(ctxt, *inner, adts),
-            _ => true,
-        };
-        if !shows {
-            break;
+    !refs.iter().any(|reference| {
+        let name = tcx.def_name(reference.trait_);
+        matches!(name.as_str(), "Fn" | "FnMut" | "FnOnce")
+    })
+}
+
+/// Whether nothing in the type `def`, at any depth, hides a borrow its type
+/// does not name: a closure behind a `dyn`, or what a `#[stores_args]` method
+/// keeps in it (`Scope`).
+fn fields_show(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
+    let tcx = ctxt.tcx();
+    ctxt.names_borrows(def, || {
+        let mut seen = FxHashSet::from_iter([def]);
+        let mut defs = vec![def];
+        while let Some(def) = defs.pop() {
+            if crate::loans::keeps_args(ctxt, def) {
+                return false;
+            }
+            let fields = ctxt.adt_def(def).into_iter().flat_map(|adt| &adt.variants);
+            let mut stack: Vec<Ty> = fields
+                .flat_map(|variant| variant.fields.iter().map(|field| field.ty))
+                .collect();
+            while let Some(ty) = stack.pop() {
+                match tcx.kind_ref(ty) {
+                    TyKind::Ref(_, _, inner) if plain_object(tcx, *inner) => continue,
+                    TyKind::Dyn(..) | TyKind::Opaque(..) | TyKind::Closure(..) => {
+                        return false;
+                    }
+                    TyKind::Adt(inner, _) if seen.insert(*inner) => defs.push(*inner),
+                    _ => {}
+                }
+                stack.extend(ty.walk(tcx));
+            }
         }
-        stack.extend(ty.walk(tcx));
-    }
-    adts.insert(def, shows);
-    shows
+        true
+    })
 }
 
 fn fn_locals(build: &mut Build<'_, '_>, owner: DefId) {

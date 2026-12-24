@@ -985,7 +985,17 @@ impl Lowerer<'_, '_> {
                 Place::new(temp)
             }
             (None, TyKind::Ref(_, Mutability::Mut, _)) => self.mut_place(receiver),
-            (None, _) => self.base_place(receiver),
+            // A closure may hold only what the reference points to: it has a
+            // reference of its own to that, which serves as the receiver.
+            (None, _) => match (self.upvar_place(receiver), self.upvar_pointee(receiver)) {
+                (None, Some(mut pointee)) => {
+                    if matches!(pointee.proj.last(), Some(Proj::Deref)) {
+                        pointee.proj.pop();
+                    }
+                    pointee
+                }
+                _ => self.base_place(receiver),
+            },
         };
         for _ in 0..8 {
             let ty = place.ty(&self.body, self.ctxt);

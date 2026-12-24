@@ -1,12 +1,13 @@
+//! stdout:
+//! 3 4 y
+//! ["b", "e"]
+//! Some("b")
+//! [1, 2, 9, 9]
+//! ["a"]
+//! ["b"]
+//! 1 2
+//! Break("stop") Continue(())
 //! exit: 0
-//! stdout: 3 4 y
-//! stdout: ["b", "e"]
-//! stdout: Some("b")
-//! stdout: [1, 2, 9, 9]
-//! stdout: ["a"]
-//! stdout: ["b"]
-//! stdout: 1 2
-//! stdout: Break("stop") Continue(())
 
 // Borrows a coarser check ties to more than Rust does.
 use std::ops::ControlFlow

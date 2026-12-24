@@ -210,10 +210,25 @@ impl Checker<'_, '_> {
         let mut tys = Vec::with_capacity(places.len());
         for (place, place_tys, mode) in places {
             let ty = place_tys.last().copied().unwrap_or_else(|| self.error_ty());
+            // What a `&'a` points to is lent for `'a`, however short the
+            // closure's borrow of the place holding that reference would be.
+            let mut region = Region::Erased;
+            if let (Some(Mutability::Not), Some(CaptureProj::Deref), [.., through, _]) =
+                (mode, place.projs.last(), place_tys.as_slice())
+            {
+                let through = if place.projs.len() == 1 {
+                    self.results.local(place.local)
+                } else {
+                    *through
+                };
+                if let TyKind::Ref(held, Mutability::Not, _) =
+                    self.tcx().kind(self.infcx.resolve(through))
+                {
+                    region = held;
+                }
+            }
             fields.push(match mode {
-                Some(mutability) => self
-                    .tcx()
-                    .intern(TyKind::Ref(Region::Erased, mutability, ty)),
+                Some(mutability) => self.tcx().intern(TyKind::Ref(region, mutability, ty)),
                 None => ty,
             });
             captures.push((place, mode));
@@ -1079,6 +1094,32 @@ impl Checker<'_, '_> {
         )
     }
 
+    /// Whether the method `call` takes by `&self` what the `&` place
+    /// `receiver` points to, not that reference itself: `self.shared.get()`
+    /// reads through `self.shared`, which the closure need not borrow.
+    fn received_through(&self, call: &HirExpr, receiver: &HirExpr) -> bool {
+        let shared = |ty: Ty| match self.tcx().kind(self.infcx.resolve(ty)) {
+            TyKind::Ref(_, Mutability::Not, inner) => Some(self.infcx.resolve(inner)),
+            _ => None,
+        };
+        let Some(resolution) = self.results.method_resolutions.get(&self.hir(call.id)) else {
+            return false;
+        };
+        let Some(first) = (self.ctxt.fn_sig(resolution.def)).and_then(|sig| sig.inputs.first())
+        else {
+            return false;
+        };
+        let Some(held) = self.results.expr(self.hir(receiver.id)) else {
+            return false;
+        };
+        let taken = shared(resolution.substs.subst(self.tcx(), *first));
+        let sees_through = |taken: Ty| {
+            taken != self.infcx.resolve(held)
+                && !matches!(self.tcx().kind(taken), TyKind::Ref(..) | TyKind::Infer(_))
+        };
+        shared(held).is_some() && taken.is_some_and(sees_through)
+    }
+
     /// The captured places a let-chain head uses: each `let` as a `match`.
     pub(super) fn parts_uses(&self, parts: &[CondPart], cx: &mut CaptureCx<'_>) {
         for part in parts {
@@ -1206,7 +1247,11 @@ impl Checker<'_, '_> {
                     Some(TyKind::Ref(..)) | None => Ctx::Read,
                     Some(_) => Ctx::Value,
                 };
-                self.expr_uses(receiver, ctx, cx);
+                if ctx == Ctx::Read && self.received_through(expr, receiver) {
+                    self.referent_uses(receiver, ctx, cx);
+                } else {
+                    self.expr_uses(receiver, ctx, cx);
+                }
                 for arg in args {
                     self.expr_uses(arg, Ctx::Value, cx);
                 }

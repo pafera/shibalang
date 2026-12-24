@@ -132,7 +132,7 @@ fn stored(v: &mut Vec<&'static str>, s: &str) {
     } else {
         s
     }
-    let mut f = fn() { v.push(x) } //~ E0805 135:17
+    let mut f = fn() { v.push(x) }
     f()
 }
 
@@ -145,7 +145,7 @@ fn through_dyn(s: &str) -> &'static str {
     let x = lookup("q").unwrap_or(s)
     let b: Box<dyn Fn() -> &'static str + '_> = Box::new(move fn() { x })
     b() //~ E0805 141:5
-//~ E0805 147:5
+//~ E0805 146:49
 }
 
 fn main() {

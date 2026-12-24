@@ -337,6 +337,8 @@ pub struct GlobalCtxt<'pkg> {
     pointer_size: u64,
     /// The variances of each definition's lifetime and type parameters.
     variances: Mutex<FxHashMap<DefId, Variances>>,
+    /// Whether each type names every borrow it can hold ([`Self::names_borrows`]).
+    names_borrows: Mutex<FxHashMap<DefId, bool>>,
 }
 
 /// A [`GlobalCtxt`] without the package it borrows, kept by a resident
@@ -563,6 +565,7 @@ impl Detached {
             consts: crate::consts::Cache::default(),
             pointer_size,
             variances: Mutex::default(),
+            names_borrows: Mutex::default(),
         };
         // Only a generics span can name a moved position.
         for (id, data) in pkg.iter_defs() {
@@ -924,6 +927,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
             consts: crate::consts::Cache::default(),
             pointer_size: 8,
             variances: Mutex::default(),
+            names_borrows: Mutex::default(),
         }
     }
 
@@ -957,6 +961,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
             consts: _,
             pointer_size,
             variances: _,
+            names_borrows: _,
         } = self;
         Detached {
             tcx: tcx.detach(),
@@ -1619,6 +1624,20 @@ impl<'pkg> GlobalCtxt<'pkg> {
         self.trait_impls
             .iter()
             .map(|(&trait_, impls)| (trait_, impls.as_slice()))
+    }
+
+    /// What `compute` answers for the type `def`, worked out once.
+    pub fn names_borrows(&self, def: DefId, compute: impl FnOnce() -> bool) -> bool {
+        let known = |map: &Mutex<FxHashMap<DefId, bool>>| {
+            let map = map.lock().unwrap_or_else(PoisonError::into_inner);
+            map.get(&def).copied()
+        };
+        known(&self.names_borrows).unwrap_or_else(|| {
+            let names = compute();
+            let mut map = (self.names_borrows.lock()).unwrap_or_else(PoisonError::into_inner);
+            map.insert(def, names);
+            names
+        })
     }
 
     /// Every inherent impl block of an ADT, in source order.

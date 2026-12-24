@@ -336,6 +336,12 @@ impl<T> Clone for Cell<T> where T: Copy {
     }
 }
 
+impl<T> From<T> for Cell<T> {
+    fn from(value: T) -> Cell<T> {
+        Cell::new(value)
+    }
+}
+
 impl<T> Default for Cell<T> where T: Default {
     fn default() -> Cell<T> {
         Cell::new(T::default())
@@ -369,6 +375,12 @@ impl<T> Clone for RefCell<T> where T: Clone {
     #[track_caller]
     fn clone(&self) -> RefCell<T> {
         RefCell::new(self.borrow().clone())
+    }
+}
+
+impl<T> From<T> for RefCell<T> {
+    fn from(value: T) -> RefCell<T> {
+        RefCell::new(value)
     }
 }
 

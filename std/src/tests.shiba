@@ -1,3 +1,5 @@
+use std::cell::Cell
+use std::cell::RefCell
 use std::cmp::Ordering
 use std::collections::BTreeMap
 use std::collections::BTreeSet
@@ -7,6 +9,7 @@ use std::collections::PeekMut
 use std::collections::Set
 use std::collections::VecDeque
 use std::ffi::OsStr
+use std::fmt::Alignment
 use std::fmt::Formatter
 // ! The standard library's own tests.
 // !
@@ -8340,11 +8343,11 @@ fn finished_iterators_print_what_is_left() {
 struct Sided {}
 
 impl Display for Sided {
-    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+    fn fmt(&self, f: &mut Formatter) {
         let side = match f.align() {
-            Some(fmt::Alignment::Left) => "left"
-            Some(fmt::Alignment::Right) => "right"
-            Some(fmt::Alignment::Center) => "center"
+            Some(Alignment::Left) => "left"
+            Some(Alignment::Right) => "right"
+            Some(Alignment::Center) => "center"
             None => "none"
         }
         f.write_str(side)
@@ -8353,7 +8356,10 @@ impl Display for Sided {
 
 #[test]
 fn a_formatter_tells_its_alignment() {
-    assert_eq(format("{:<} {:>} {:^} {}", Sided {}, Sided {}, Sided {}, Sided {}), "left right center none")
+    assert_eq(
+        format("{:<} {:>} {:^} {}", Sided {}, Sided {}, Sided {}, Sided {}),
+        "left right center none",
+    )
 }
 
 #[test]

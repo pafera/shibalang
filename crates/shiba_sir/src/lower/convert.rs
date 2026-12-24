@@ -556,9 +556,23 @@ impl Lowerer<'_, '_> {
                 .unwrap_or(Place::new(Local::RETURN));
             let ty = place.ty(&self.body, self.ctxt);
             let (capture_ty, operand) = if let Some(mutability) = mode {
-                let reference = self
-                    .tcx()
-                    .intern(TyKind::Ref(Region::Erased, mutability, ty));
+                // What a `&'a` points to is lent for `'a` (typeck's
+                // `close_captures`).
+                let mut region = Region::Erased;
+                if let (Mutability::Not, Some((crate::Proj::Deref, through))) =
+                    (mutability, place.proj.split_last())
+                {
+                    let through = Place {
+                        local: place.local,
+                        proj: through.to_vec(),
+                    };
+                    if let TyKind::Ref(held, Mutability::Not, _) =
+                        self.tcx().kind(through.ty(&self.body, self.ctxt))
+                    {
+                        region = held;
+                    }
+                }
+                let reference = self.tcx().intern(TyKind::Ref(region, mutability, ty));
                 let temp = self.temp(reference);
                 self.assign(temp, Rvalue::Ref(mutability, place));
                 (reference, Operand::Move(Place::new(temp)))

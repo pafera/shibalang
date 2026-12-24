@@ -334,7 +334,8 @@ pub struct Body {
     pub params: Vec<(LocalId, HirPat)>,
     pub value: HirExpr,
     pub locals: Vec<LocalData>,
-    /// Per method call, the `#[not_prelude]` traits in scope there.
+    /// Per method call, the traits with that method that a `use` brings in
+    /// scope there, and the other `#[not_prelude]` ones in scope.
     pub scoped: Vec<(NodeId, Vec<DefId>)>,
 }
 
