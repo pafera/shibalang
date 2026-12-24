@@ -539,10 +539,7 @@ fn paths_of_core_and_of_mapped_crates_move() {
     }
     let other = &files["src/b.shiba"];
     assert!(other.contains("map: &Map)"), "{other}");
-    has(
-        &findings(&data),
-        "`env!(\"CARGO_MANIFEST_DIR\")`: Cargo sets it",
-    );
+    has(&findings(&data), "`CARGO_MANIFEST_DIR` is `.` now");
 }
 
 /// Every place the crate table leads to exists.

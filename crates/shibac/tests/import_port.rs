@@ -134,7 +134,7 @@ fn a_finding_names_the_shiba_line() {
         (
             "rs/src/main.rs",
             "struct A; struct B;\nimpl A { fn go(&self) -> i64 { 1 } }\nimpl B {\n    fn go(&self) {\n        \
-             let a = 1; let b = 2; println!(\"{}\", a + b);\n        let k = env!(\"CARGO_MANIFEST_DIR\");\n    }\n}\n\
+             let a = 1; let b = 2; println!(\"{}\", a + b);\n        let k = env!(\"CARGO_CRATE_NAME\");\n    }\n}\n\
              fn main() { B.go(); A.go(); }\n",
         ),
     ]);
@@ -143,7 +143,7 @@ fn a_finding_names_the_shiba_line() {
     let lines: Vec<&str> = files["src/main.shiba"].lines().collect();
     let line = lines
         .iter()
-        .position(|line| line.contains("CARGO_MANIFEST_DIR"))
+        .position(|line| line.contains("CARGO_CRATE_NAME"))
         .expect("the line")
         + 1;
     assert_ne!(line, 6, "formatting moved it");

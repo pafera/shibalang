@@ -111,7 +111,7 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R6 | write a module with a `cfg` inline in its parent |
 | R7 | replace crate paths by the table of §6 |
 | R8 | turn `lock().unwrap_or_else(\|e\| e.into_inner())` into `lock_ignore_poison()`, and the same for `read` and `write` |
-| R9 | replace `env!("CARGO_PKG_NAME")` and `CARGO_PKG_VERSION` by their text |
+| R9 | replace `env!("CARGO_PKG_NAME")` and `CARGO_PKG_VERSION` by their text, and `CARGO_MANIFEST_DIR` by `.`, which `PORT.md` reports |
 | R10 | comment out `macro_rules!` and list each use |
 | R12 | add `()` to a closure or block whose last statement throws its value away |
 | R13 | remove `async` and `.await`, and turn `#[tokio::test]` into `#[test]` |
@@ -129,8 +129,9 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R25 | write each static of `thread_local!` as a `static` of type `std::thread::LocalKey` |
 | R26 | with a bundled `rs_tokio`: write a future that is kept as a value as a closure, which does its work when called, and its type as `FnOnce() -> T`; `.await` calls it, or is `.wait_task()` on a task, a receiver and what the names do not tell; write `join!(a, b)` as `join2(a, b)`, and drop `pin_mut!`; `&mut` of a future that is a closure now does not compile, as a closure starts its work again where a future goes on |
 | R27 | with a bundled `rs_tokio`: write `select!` as a `match` on `tokio::select2` and its like, and a future pinned outside it as a task of `tokio::task_scope`; one with `biased`, `else`, or a `?` in a branch's future stays |
+| R28 | with a bundled `rs_tauri`: give each `#[tauri::command] fn f` a second function `f__command`, which reads the arguments of a request; write `generate_handler!` and `collect_commands!` as a `vec!` of those, and `generate_context!` as the configuration, the front end's files and the capabilities, each included |
 
-R22, R23, R24, R26 and R27 need the package. Without it that code stays, and `PORT.md` explains the shiba form.
+R22, R23, R24, R26, R27 and R28 need the package. Without it that code stays, and `PORT.md` explains the shiba form.
 
 R26 and R27 follow each call to where it is defined, through the modules, `use` lines, types and crates of the whole project (`scopes.rs`). `.await` goes away only on a call that is surely an `async` function of the project, or one that waits in a crate such as `tokio`; a method there counts only if the project has none of its name that gives a task, or if it is one of tokio's own that `INHERENT` lists and no trait of the project has the name. Where `cfg` picks between definitions that differ, neither is trusted, and the call is one of the others. Any other is `.wait_task()`, a compile error if the call gives no task, and a line in `PORT.md` if it may be an `async` function whose result is a task or a closure, which is then waited for or called too. A call that nothing awaits and that may be `async` is a line in `PORT.md`.
 

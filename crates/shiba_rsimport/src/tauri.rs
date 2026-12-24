@@ -125,7 +125,7 @@ fn options(attribute: &syn::Attribute) -> Result<Options, String> {
         let words: Vec<&str> = text.iter().map(String::as_str).collect();
         match (words.as_slice(), value.as_deref()) {
             // `root` is where the macro finds the crate.
-            ([], _) | (["root", ..], _) | (["rename_all", "=", _], Some("camelCase")) => {}
+            ([] | ["root", ..], _) | (["rename_all", "=", _], Some("camelCase")) => {}
             (["async"], _) => options.async_ = true,
             (["rename_all", "=", _], Some("snake_case")) => options.snake = true,
             (["rename", "=", _], Some(name)) => options.name = Some(name.to_string()),

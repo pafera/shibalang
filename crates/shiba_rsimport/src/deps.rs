@@ -511,8 +511,10 @@ impl Rule<'_> {
         self.globbed(name).is_some_and(|target| target.plain)
     }
 
-    /// R9: `env!("CARGO_PKG_VERSION")` and its name.
+    /// R9: `env!("CARGO_PKG_VERSION")`, its name, and its directory, which is where the
+    /// tests run.
     fn version(&mut self, tokens: TokenStream) {
+        let here = ".".to_string();
         let tokens: Vec<TokenTree> = tokens.into_iter().collect();
         for (at, token) in tokens.iter().enumerate() {
             let TokenTree::Group(group) = token else {
@@ -537,8 +539,15 @@ impl Rule<'_> {
             let value = match name.as_str() {
                 "CARGO_PKG_VERSION" => Some(&self.crates.version),
                 "CARGO_PKG_NAME" => Some(&self.crates.name),
+                "CARGO_MANIFEST_DIR" => Some(&here),
                 _ => None,
             };
+            if name == "CARGO_MANIFEST_DIR" && word == "env" {
+                let text = "`CARGO_MANIFEST_DIR` is `.` now: right only for a program started in the package's directory, and the `.rs` files there are `.shiba` files";
+                self.out
+                    .differ
+                    .push((word.span().start().line, text.to_string()));
+            }
             match value {
                 Some(value) if word == "env" => {
                     // `core::env!` too.
