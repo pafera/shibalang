@@ -1,0 +1,120 @@
+//! stdout:
+//! 3 5 7
+//! 4 4
+//! 1 2 1 2
+//! Some(3) None
+//! 3 3 3 3 3
+// The sound programs next to `bound_lets_a_callee_store`, and borrows of a boxed
+// `dyn` that end with the call that made them.
+use std::sync::Mutex
+
+trait Say {
+    fn say(&self) -> usize
+}
+
+struct Text<'a>(&'a str)
+
+impl<'a> Say for Text<'a> {
+    fn say(&self) -> usize {
+        self.0.len()
+    }
+}
+
+struct Count { last: usize }
+
+impl Say for Count {
+    fn say(&self) -> usize {
+        self.last
+    }
+}
+
+impl dyn Say {
+    fn twice(&mut self) -> Option<usize> {
+        Some(self.say() * 2)
+    }
+    fn itself(&self) -> &dyn Say {
+        self
+    }
+}
+
+fn push<'a, F>(f: F, out: &mut Vec<Box<dyn Say + 'a>>) where F: Say + 'a {
+    out.push(Box::new(f))
+}
+
+fn same<'x>(text: &'x str, out: &mut Vec<Box<dyn Say + 'x>>) {
+    push(Text(text), out)
+}
+
+fn longer<'x: 'y, 'y>(text: &'x str, out: &mut Vec<Box<dyn Say + 'y>>) {
+    push(Text(text), out)
+}
+
+fn stores() {
+    let text = "abc".to_string()
+    let more = "defgh".to_string()
+    let mut out = Vec::new()
+    push(Text(text.as_str()), &mut out)
+    same(&more, &mut out)
+    longer("static!", &mut out)
+    println("{} {} {}", out[0].say(), out[1].say(), out[2].say())
+}
+
+fn static_only<'a>(value: &'a mut dyn Say + 'static) -> &'a mut dyn Say + 'static {
+    value
+}
+
+fn borrows_end() {
+    let mut value: Box<dyn Say> = Box::new(Count { last: 2 })
+    let first = value.twice().unwrap()
+    let second = static_only(&mut *value).twice().unwrap()
+    println("{first} {second}")
+    let owner = value
+    drop(owner)
+}
+
+/// The box in a result of `Fn` is `'static`, also behind a guard.
+type Hook = Box<dyn Fn(&str) -> Result<usize, Box<dyn Send>> + Send>
+
+struct Hooks { one: Mutex<Option<Hook>> }
+
+impl Hooks {
+    fn take(&self) -> Option<Hook> {
+        self.one.lock().take()
+    }
+    fn take_named(&self) -> Option<Hook> {
+        let mut guard = self.one.lock()
+        let out: Option<Hook> = guard.take()
+        out
+    }
+}
+
+/// A box with no lifetime, in a `fn` type written in a body, may hold a borrow.
+fn borrows_in_fn_types(text: &str) {
+    let count: fn(Box<dyn Fn() -> usize>) -> usize = fn(f) { f() }
+    let boxed: Box<dyn Fn(Box<dyn Say>) -> usize> = Box::new(fn(value) { value.say() })
+    let mut many: Vec<Box<dyn Fn(Box<dyn Say>) -> usize>> = Vec::new()
+    many.push(Box::new(fn(value) { value.say() }))
+    let make: Box<dyn Fn() -> Box<dyn Say> + '_> = Box::new(move fn() { Box::new(Text(text)) })
+    let maybe: &dyn Fn() -> Option<Box<dyn Say>> = &fn() { Some(Box::new(Text(text))) }
+    println(
+        "{} {} {} {} {}",
+        count(Box::new(fn() { text.len() })),
+        boxed(Box::new(Text(text))),
+        many[0](Box::new(Text(text))),
+        make().say(),
+        maybe().unwrap().say(),
+    )
+}
+
+fn main() {
+    stores()
+    borrows_end()
+    let value: Box<dyn Say> = Box::new(Count { last: 1 })
+    let other: Box<dyn Say> = Box::new(Count { last: 2 })
+    println("{} {} {} {}", value.itself().say(), other.itself().say(), value.say(), other.say())
+    let hooks = Hooks { one: Mutex::new(Some(Box::new(fn(text) { Ok(text.len()) }))) }
+    let hook = hooks.take()
+    println("{:?} {:?}", hook.unwrap()("abc").ok(), hooks.take_named().map(fn(_) { 1 }))
+    let local = "abc".to_string()
+    borrows_in_fn_types(&local)
+}

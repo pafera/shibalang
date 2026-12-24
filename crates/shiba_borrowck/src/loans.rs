@@ -2359,6 +2359,9 @@ fn call_flow(
                 }
             }
         }
+        if let Some(def) = def {
+            bound_sinks(ctxt, def, &sig.inputs, &mut flow);
+        }
         flow
     } else {
         let borrowing: Vec<usize> = (0..args.len())
@@ -2450,6 +2453,49 @@ fn call_flow(
             .collect();
     }
     Some(flow)
+}
+
+/// The arguments that `def` may store by a bound: `F: 'a` lets it put an `F`
+/// in the `Box<dyn Tr + 'a>` that another argument holds, though no type names
+/// both.
+fn bound_sinks(ctxt: &GlobalCtxt<'_>, def: DefId, inputs: &[Ty], flow: &mut CallFlow) {
+    let bounds = ctxt.declared_param_outlives(def);
+    if bounds.is_empty() {
+        return;
+    }
+    let tcx = ctxt.tcx();
+    let declared = ctxt.declared_outlives(def);
+    let ins: Vec<Mentions> = inputs.iter().map(|&ty| Mentions::of(tcx, ty)).collect();
+    let sinks: Vec<(usize, Mentions)> = (inputs.iter().enumerate())
+        .filter_map(|(at, &ty)| match tcx.kind(ty) {
+            TyKind::Ref(_, _, inner) => Some((at, Mentions::of(tcx, inner))),
+            _ => None,
+        })
+        .collect();
+    for (source, input) in ins.iter().enumerate() {
+        // The lifetimes the argument outlives, by its bounds and theirs.
+        let mut shorts: Vec<u32> = (bounds.iter())
+            .filter(|(param, _)| input.params().any(|own| own == param))
+            .map(|&(_, short)| short)
+            .collect();
+        let mut at = 0;
+        while let Some(&long) = shorts.get(at) {
+            for &(_, short) in declared.iter().filter(|&&(l, _)| l == long) {
+                if !shorts.contains(&short) {
+                    shorts.push(short);
+                }
+            }
+            at += 1;
+        }
+        for &(sink, ref held) in &sinks {
+            if sink != source
+                && held.names(&shorts)
+                && !flow.sinks.iter().any(|&(s, o, _)| s == sink && o == source)
+            {
+                flow.sinks.push((sink, source, !input.owned.is_empty()));
+            }
+        }
+    }
 }
 
 /// Whether `ty` may hold a lender itself or a lifetime-carrying data type,

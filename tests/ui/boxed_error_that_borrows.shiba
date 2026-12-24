@@ -46,7 +46,7 @@ fn n5() -> Box<dyn Say> {
     let r = id(e2(&text))
 //~ E0805 46:19
     match r {
-        Ok(_) => panic("")
+        Ok(n) => panic(&n.to_string())
         Err(e) => e
     }
 }
