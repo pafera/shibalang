@@ -4,9 +4,10 @@
 use shiba_diag::{codes, Diagnostic, ErrorSink};
 use shiba_hir::visit::{walk, Visitor};
 use shiba_hir::{DefId, DefKind, ExprKind, HirExpr, HirId};
-use shiba_types::{Ty, TyKind};
+use shiba_types::{Folder, Ty, TyCtxt, TyKind};
 
 use crate::global::{GlobalCtxt, Scope};
+use crate::impls::Erase;
 use crate::infer::TypeckResults;
 
 /// Report every `#[export]` function whose signature has a type C cannot see.
@@ -87,7 +88,8 @@ fn is_ffi_safe(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
 /// What `shibac fix` compares before and after a rewrite of the body of
 /// `def`: each fact one line, sorted, by kind (`bind`, `drop`,
 /// `call`, `method`, `op`, `assign`, `index`, `cast`, `try`, `coerce`,
-/// `capture`). Names and types only: no node ids or spans.
+/// `capture`). Names and types only: no node ids or spans, and no lifetimes,
+/// which are checked but never change what runs.
 #[must_use]
 pub fn body_digest(ctxt: &GlobalCtxt<'_>, def: DefId, results: &TypeckResults) -> Vec<String> {
     let pkg = ctxt.pkg();
@@ -95,7 +97,7 @@ pub fn body_digest(ctxt: &GlobalCtxt<'_>, def: DefId, results: &TypeckResults) -
     let Some(body) = pkg.bodies.get(&def) else {
         return Vec::new();
     };
-    let show = |ty: Ty| ty.display(tcx).to_string();
+    let show = |ty: Ty| show(tcx, ty);
     let mut facts = Vec::new();
     for (index, local) in body.locals.iter().enumerate() {
         let (Some(name), Some(&ty)) = (local.name, results.local_ty.get(index)) else {
@@ -148,6 +150,10 @@ pub fn body_digest(ctxt: &GlobalCtxt<'_>, def: DefId, results: &TypeckResults) -
     facts
 }
 
+fn show(tcx: &TyCtxt<'_>, ty: Ty) -> String {
+    Erase.fold_ty(tcx, ty).display(tcx).to_string()
+}
+
 struct Digest<'a, 'pkg> {
     ctxt: &'a GlobalCtxt<'pkg>,
     def: DefId,
@@ -160,7 +166,7 @@ impl Digest<'_, '_> {
         self.results
             .expr_ty
             .get(&HirId::new(self.def, expr.id))
-            .map_or_else(String::new, |&ty| ty.display(self.ctxt.tcx()).to_string())
+            .map_or_else(String::new, |&ty| show(self.ctxt.tcx(), ty))
     }
 
     /// `std::num::{i32}::bit_and`: the module path, an impl's self type, the name.
@@ -173,7 +179,7 @@ impl Digest<'_, '_> {
                 let ty = self
                     .ctxt
                     .type_of(id)
-                    .map_or_else(String::new, |ty| ty.display(self.ctxt.tcx()).to_string());
+                    .map_or_else(String::new, |ty| show(self.ctxt.tcx(), ty));
                 parts.push(format!("{{{ty}}}"));
             } else {
                 parts.push(data.name.to_string());
@@ -192,11 +198,9 @@ impl Digest<'_, '_> {
             .results
             .method_resolutions
             .get(&HirId::new(self.def, expr.id))?;
-        Some(format!(
-            "{}[{}]",
-            self.path(found.def),
-            found.substs.display(self.ctxt.tcx())
-        ))
+        let tcx = self.ctxt.tcx();
+        let substs = Erase.fold_substs(tcx, found.substs.clone());
+        Some(format!("{}[{}]", self.path(found.def), substs.display(tcx)))
     }
 }
 
