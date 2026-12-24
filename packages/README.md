@@ -82,6 +82,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_anyhow`](rs_anyhow/README.md) | one error type with context, as `anyhow` 1 |
 | [`rs_base64`](rs_base64/README.md) | base64 engines, as `base64` |
 | [`rs_calamine`](rs_calamine/README.md) | reading xlsx files, as `calamine` 0.40 |
+| [`rs_chacha20poly1305`](rs_chacha20poly1305/README.md) | ChaCha20-Poly1305, as `chacha20poly1305` |
 | [`rs_dirs`](rs_dirs/README.md) | the user's directories, as `dirs` 6 |
 | [`rs_getrandom`](rs_getrandom/README.md) | random bytes, as `getrandom` |
 | [`rs_http`](rs_http/README.md) | the types of `http` 1 |

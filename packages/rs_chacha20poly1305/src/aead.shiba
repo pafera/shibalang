@@ -1,0 +1,52 @@
+//! The traits of a cipher.
+/// Making a cipher from its key.
+use std::fmt::Formatter
+
+pub trait KeyInit: Sized {
+    fn new(key: &Key) -> Self
+}
+
+/// Encrypting and decrypting whole messages.
+pub trait Aead {
+    /// The ciphertext and then the tag.
+    fn encrypt<'m, P>(&self, nonce: &Nonce, plaintext: P) -> Result<
+        Vec<u8>,
+        Error,
+    > where P: Into<Payload<'m>>
+    /// The plaintext, or an error when the tag does not match.
+    fn decrypt<'m, P>(&self, nonce: &Nonce, ciphertext: P) -> Result<
+        Vec<u8>,
+        Error,
+    > where P: Into<Payload<'m>>
+}
+
+/// A message and what is authenticated with it but not encrypted.
+#[derive(Clone, Copy)]
+pub struct Payload<'a> {
+    pub msg: &'a [u8]
+    pub aad: &'a [u8]
+}
+
+impl<'a> From<&'a [u8]> for Payload<'a> {
+    fn from(msg: &'a [u8]) -> Payload<'a> {
+        Payload { msg, aad: &[] }
+    }
+}
+
+impl<'a> From<&'a Vec<u8>> for Payload<'a> {
+    fn from(msg: &'a Vec<u8>) -> Payload<'a> {
+        Payload { msg: msg.as_slice(), aad: &[] }
+    }
+}
+
+/// A failure, which does not say what failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Error {}
+
+impl Display for Error {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("aead::Error")
+    }
+}
+
+impl std::error::Error for Error {}

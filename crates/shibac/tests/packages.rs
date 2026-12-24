@@ -102,6 +102,7 @@ every_package!(
     rs_anyhow,
     rs_base64,
     rs_calamine,
+    rs_chacha20poly1305,
     rs_dirs,
     rs_getrandom,
     rs_http,

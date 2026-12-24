@@ -1,0 +1,38 @@
+//! ChaCha20-Poly1305 with the API of the Rust crate `chacha20poly1305`.
+use aead::Aead
+use aead::Error
+use aead::KeyInit
+use aead::Payload
+
+/// 32 bytes.
+pub type Key = [u8; 32]
+
+/// 12 bytes, never used twice under one key.
+pub type Nonce = [u8; 12]
+
+/// A cipher with its key.
+#[derive(Clone)]
+pub struct ChaCha20Poly1305 { inner: ciphers::ChaCha20Poly1305 }
+
+impl KeyInit for ChaCha20Poly1305 {
+    fn new(key: &Key) -> ChaCha20Poly1305 {
+        ChaCha20Poly1305 { inner: ciphers::ChaCha20Poly1305::new(key) }
+    }
+}
+
+impl Aead for ChaCha20Poly1305 {
+    fn encrypt<'m, P>(&self, nonce: &Nonce, plaintext: P) -> Result<
+        Vec<u8>,
+        Error,
+    > where P: Into<Payload<'m>> {
+        let payload = plaintext.into()
+        Ok(self.inner.seal(nonce, payload.aad, payload.msg))
+    }
+    fn decrypt<'m, P>(&self, nonce: &Nonce, ciphertext: P) -> Result<
+        Vec<u8>,
+        Error,
+    > where P: Into<Payload<'m>> {
+        let payload = ciphertext.into()
+        self.inner.open(nonce, payload.aad, payload.msg).map_err(fn(_) { Error {} })
+    }
+}

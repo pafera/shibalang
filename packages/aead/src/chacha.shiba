@@ -1,0 +1,334 @@
+//! ChaCha20-Poly1305 (RFC 8439).
+use pkg::gcm::Error
+
+/// The words of "expand 32-byte k".
+const SIGMA: [u32; 4] = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574]
+
+/// The low 26 bits: one limb of a Poly1305 number.
+const LIMB: u64 = 0x3ffffff
+
+/// A ChaCha20-Poly1305 key.
+#[derive(Clone)]
+pub struct ChaCha20Poly1305 { key: [u32; 8] }
+
+impl ChaCha20Poly1305 {
+    pub fn new(key: &[u8; 32]) -> ChaCha20Poly1305 {
+        let mut words = [0u32; 8]
+        for i in 0..8 {
+            words[i] = word(key, i * 4)
+        }
+        ChaCha20Poly1305 { key: words }
+    }
+    /// `plaintext` encrypted and authenticated with `aad`, as ciphertext and
+    /// then a 16-byte tag. A nonce must never repeat under one key.
+    pub fn seal(&self, nonce: &[u8; 12], aad: &[u8], plaintext: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(plaintext.len() + 16)
+        self.apply(nonce, plaintext, &mut out)
+        let tag = self.tag(nonce, aad, &out)
+        out.extend_from_slice(&tag)
+        out
+    }
+    /// The plaintext of what `seal` returned, or `Error` if the tag does not
+    /// match.
+    pub fn open(&self, nonce: &[u8; 12], aad: &[u8], sealed: &[u8]) -> Result<Vec<u8>, Error> {
+        if sealed.len() < 16 {
+            return Err(Error::new("the data is shorter than a tag"))
+        }
+        let (text, given) = sealed.split_at(sealed.len() - 16)
+        let tag = self.tag(nonce, aad, text)
+        // Every byte is compared, so the time does not say which differs.
+        let mut differs = 0u8
+        for i in 0..16 {
+            differs |= tag[i] ^ given[i]
+        }
+        if differs != 0 {
+            return Err(Error::new("the tag does not match"))
+        }
+        let mut out = Vec::with_capacity(text.len())
+        self.apply(nonce, text, &mut out)
+        Ok(out)
+    }
+    /// The 64 bytes of key stream number `counter`.
+    fn block(&self, nonce: &[u8; 12], counter: u32) -> [u8; 64] {
+        let mut start = [0u32; 16]
+        for i in 0..4 {
+            start[i] = SIGMA[i]
+        }
+        for i in 0..8 {
+            start[i + 4] = self.key[i]
+        }
+        start[12] = counter
+        for i in 0..3 {
+            start[i + 13] = word(nonce, i * 4)
+        }
+        let mut state = start
+        for _ in 0..10 {
+            quarter(&mut state, 0, 4, 8, 12)
+            quarter(&mut state, 1, 5, 9, 13)
+            quarter(&mut state, 2, 6, 10, 14)
+            quarter(&mut state, 3, 7, 11, 15)
+            quarter(&mut state, 0, 5, 10, 15)
+            quarter(&mut state, 1, 6, 11, 12)
+            quarter(&mut state, 2, 7, 8, 13)
+            quarter(&mut state, 3, 4, 9, 14)
+        }
+        let mut out = [0u8; 64]
+        for i in 0..16 {
+            let bytes = state[i].wrapping_add(start[i]).to_le_bytes()
+            for j in 0..4 {
+                out[i * 4 + j] = bytes[j]
+            }
+        }
+        out
+    }
+    /// `input` with the key stream applied, from block 1, onto `out`.
+    fn apply(&self, nonce: &[u8; 12], input: &[u8], out: &mut Vec<u8>) {
+        // The counter is 32 bits and block 0 makes the tag's key.
+        assert(input.len() as u64 / 64 < 0xffffffff, "more than 256 GiB under one nonce")
+        let mut counter = 0u32
+        for chunk in input.chunks(64) {
+            counter += 1
+            let stream = self.block(nonce, counter)
+            for i in 0..chunk.len() {
+                out.push(chunk[i] ^ stream[i])
+            }
+        }
+    }
+    fn tag(&self, nonce: &[u8; 12], aad: &[u8], text: &[u8]) -> [u8; 16] {
+        let mut mac = Poly1305::new(&self.block(nonce, 0))
+        mac.padded(aad)
+        mac.padded(text)
+        let mut lengths = [0u8; 16]
+        lengths[..8].copy_from_slice(&(aad.len() as u64).to_le_bytes())
+        lengths[8..].copy_from_slice(&(text.len() as u64).to_le_bytes())
+        mac.block(&lengths)
+        mac.finish()
+    }
+}
+
+/// The little-endian word at `at`.
+fn word(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+fn quarter(state: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
+    state[a] = state[a].wrapping_add(state[b])
+    state[d] = (state[d] ^ state[a]).rotate_left(16)
+    state[c] = state[c].wrapping_add(state[d])
+    state[b] = (state[b] ^ state[c]).rotate_left(12)
+    state[a] = state[a].wrapping_add(state[b])
+    state[d] = (state[d] ^ state[a]).rotate_left(8)
+    state[c] = state[c].wrapping_add(state[d])
+    state[b] = (state[b] ^ state[c]).rotate_left(7)
+}
+
+/// Poly1305 over whole blocks, in five limbs of 26 bits.
+struct Poly1305 {
+    r: [u64; 5]
+    h: [u64; 5]
+    /// Added at the end.
+    pad: [u32; 4]
+}
+
+impl Poly1305 {
+    /// The one-time key is the first 32 bytes of `key`.
+    fn new(key: &[u8]) -> Poly1305 {
+        let mut clamped = [0u8; 16]
+        for i in 0..16 {
+            clamped[i] = key[i]
+        }
+        for i in [3usize, 7, 11, 15] {
+            clamped[i] &= 15
+        }
+        for i in [4usize, 8, 12] {
+            clamped[i] &= 252
+        }
+        Poly1305 {
+            r: limbs(&clamped),
+            h: [0; 5],
+            pad: [word(key, 16), word(key, 20), word(key, 24), word(key, 28)],
+        }
+    }
+    /// Take in `data`, with zeros to a whole number of blocks.
+    fn padded(&mut self, data: &[u8]) {
+        for chunk in data.chunks(16) {
+            let mut block = [0u8; 16]
+            for i in 0..chunk.len() {
+                block[i] = chunk[i]
+            }
+            self.block(&block)
+        }
+    }
+    fn block(&mut self, block: &[u8; 16]) {
+        let add = limbs(block)
+        let mut h = self.h
+        for i in 0..5 {
+            h[i] += add[i]
+        }
+        // The bit after the block's last.
+        h[4] += 1 << 24
+        let r = self.r
+        let mut sums = [0u64; 5]
+        for i in 0..5 {
+            for j in 0..5 {
+                // 2^130 is 5 modulo 2^130 - 5.
+                let factor = if i + j >= 5 {
+                    r[j] * 5
+                } else {
+                    r[j]
+                }
+                sums[(i + j) % 5] += h[i] * factor
+            }
+        }
+        let mut carry = 0u64
+        for i in 0..5 {
+            let sum = sums[i] + carry
+            h[i] = sum & LIMB
+            carry = sum >> 26
+        }
+        h[0] += carry * 5
+        h[1] += h[0] >> 26
+        h[0] &= LIMB
+        self.h = h
+    }
+    fn finish(self) -> [u8; 16] {
+        let mut h = self.h
+        let mut carry = 0u64
+        // Twice round, so that every limb is 26 bits.
+        for _ in 0..2 {
+            for i in 0..5 {
+                let sum = h[i] + carry
+                h[i] = sum & LIMB
+                carry = sum >> 26
+            }
+            carry *= 5
+        }
+        h[0] += carry
+        // `h` minus the prime, kept when it is not negative.
+        let mut less = [0u64; 5]
+        let mut carry = 5u64
+        for i in 0..5 {
+            let sum = h[i] + carry
+            less[i] = sum & LIMB
+            carry = sum >> 26
+        }
+        let keep = 0u64.wrapping_sub(carry)
+        for i in 0..5 {
+            h[i] = (h[i] & !keep) | (less[i] & keep)
+        }
+        let words = [
+            h[0] | (h[1] << 26),
+            (h[1] >> 6) | (h[2] << 20),
+            (h[2] >> 12) | (h[3] << 14),
+            (h[3] >> 18) | (h[4] << 8),
+        ]
+        let mut out = [0u8; 16]
+        let mut carry = 0u64
+        for i in 0..4 {
+            let sum = (words[i] & 0xffffffff) + self.pad[i] as u64 + carry
+            carry = sum >> 32
+            let bytes = ((sum & 0xffffffff) as u32).to_le_bytes()
+            for j in 0..4 {
+                out[i * 4 + j] = bytes[j]
+            }
+        }
+        out
+    }
+}
+
+/// 16 bytes as limbs.
+fn limbs(block: &[u8; 16]) -> [u64; 5] {
+    let a = word(block, 0) as u64
+    let b = word(block, 4) as u64
+    let c = word(block, 8) as u64
+    let d = word(block, 12) as u64
+    [
+        a & LIMB,
+        ((a >> 26) | (b << 6)) & LIMB,
+        ((b >> 20) | (c << 12)) & LIMB,
+        ((c >> 14) | (d << 18)) & LIMB,
+        d >> 8,
+    ]
+}
+
+/// `bytes` in hexadecimal.
+#[cfg(test)]
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(fn(b) { format("{b:02x}") }).collect()
+}
+
+/// RFC 8439, section 2.8.2.
+#[test]
+fn seals_the_rfcs_example() {
+    let mut key = [0u8; 32]
+    for i in 0..32 {
+        key[i] = 0x80 + i as u8
+    }
+    let nonce: [u8; 12] = [7, 0, 0, 0, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47]
+    let aad: [u8; 12] = [0x50, 0x51, 0x52, 0x53, 0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7]
+    let text = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+    let cipher = ChaCha20Poly1305::new(&key)
+    let sealed = cipher.seal(&nonce, &aad, text.as_bytes())
+    let want = [
+        "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca96712",
+        "82fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58",
+        "fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b61161ae10b594f09",
+        "e26a7e902ecbd0600691",
+    ]
+    assert_eq(hex(&sealed), want.concat())
+    assert(cipher.open(&nonce, &aad, &sealed).unwrap() == text.as_bytes())
+}
+
+/// 400 messages of 0 to 399 bytes, each under a key made of the last tag, so
+/// the last tag depends on them all. It is what OpenSSL gives.
+#[test]
+fn agrees_with_openssl_at_every_length() {
+    let mut tag = [1u8; 16]
+    for n in 0usize..400 {
+        let mut key = [0u8; 32]
+        let mut nonce = [0u8; 12]
+        for i in 0..16 {
+            key[i] = tag[i]
+            key[i + 16] = tag[i] ^ 0xff
+        }
+        nonce.copy_from_slice(&tag[..12])
+        let text: Vec<u8> = (0..n).map(
+            fn(i) {
+                if n % 3 == 0 {
+                    255
+                } else {
+                    (i * 7 + n & 255) as u8
+                }
+            },
+        ).collect()
+        let aad: Vec<u8> = (0..n % 37).map(
+            fn(i) {
+                if n % 5 == 0 {
+                    255
+                } else {
+                    i as u8
+                }
+            },
+        ).collect()
+        let cipher = ChaCha20Poly1305::new(&key)
+        let sealed = cipher.seal(&nonce, &aad, &text)
+        assert(cipher.open(&nonce, &aad, &sealed).unwrap() == text)
+        tag.copy_from_slice(&sealed[n..])
+    }
+    assert_eq(hex(&tag).as_str(), "3bdd92416b9cde43cf7096e290fa5637")
+}
+
+#[test]
+fn any_change_is_refused() {
+    let cipher = ChaCha20Poly1305::new(&[5; 32])
+    let nonce = [6u8; 12]
+    let sealed = cipher.seal(&nonce, b"ad", b"secret")
+    for i in 0..sealed.len() {
+        let mut bad = sealed.clone()
+        bad[i] ^= 1
+        assert(cipher.open(&nonce, b"ad", &bad).is_err())
+    }
+    assert(cipher.open(&nonce, b"ax", &sealed).is_err())
+    assert(cipher.open(&[7; 12], b"ad", &sealed).is_err())
+    assert(cipher.open(&nonce, b"ad", &sealed[..15]).is_err())
+}

@@ -20,6 +20,9 @@ fn fits(len: usize) -> bool {
 pub struct Error { message: String }
 
 impl Error {
+    pub(package) fn new(message: &str) -> Error {
+        Error { message: String::from(message) }
+    }
     /// What went wrong.
     pub fn message(&self) -> &str {
         &self.message
