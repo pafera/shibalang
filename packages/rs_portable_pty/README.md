@@ -29,4 +29,7 @@ Differences from Rust:
   may be anything.
 - `ExitStatus::signal` is there, as in 0.9.
 
+On macOS, as with the crate, a program does not end before its output is read: read in
+another thread while you `wait`.
+
 Left out: serial ports, `tty_name`, `get_termios`, `controlling_tty` and the Windows types.

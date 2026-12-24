@@ -1,7 +1,10 @@
 //! The traits of a cipher.
-/// Making a cipher from its key.
 use std::fmt::Formatter
 
+use pkg::Key
+use pkg::Nonce
+
+/// Making a cipher from its key.
 pub trait KeyInit: Sized {
     fn new(key: &Key) -> Self
 }

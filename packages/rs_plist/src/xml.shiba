@@ -2,6 +2,9 @@
 use std::encoding::base64
 
 use error::Error
+use value::Value
+
+use pkg::MAX_DEPTH
 
 const HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n"
 

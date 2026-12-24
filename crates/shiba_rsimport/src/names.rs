@@ -305,8 +305,10 @@ impl Crate {
         // `use crate::helpers as serde_json;` in any file: it may be that.
         let same = |path: &Vec<String>| match path.as_slice() {
             [name] => self.crates.get(name) == Some(package),
+            // `use anyhow::anyhow;` brings in a macro.
             [first, .., last] => {
-                matches!(first.as_str(), "crate" | "self" | "super") && last == head
+                (matches!(first.as_str(), "crate" | "self" | "super") || first == head)
+                    && last == head
             }
             [] => false,
         };

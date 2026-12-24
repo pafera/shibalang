@@ -966,7 +966,10 @@ impl<'a> Files<'a> {
             if stands {
                 crates.standing.insert(dep.package.clone());
             }
-            if !mounts(&head) && stands {
+            // shiba's own package of that name may come in by way of another.
+            let own =
+                (bundled.iter()).any(|dir| dir.join(&head).join(shiba_pkg::MANIFEST).is_file());
+            if stands && (own || !mounts(&head)) {
                 let new = format!("{}_crate", head.to_lowercase());
                 let used = (package.deps.iter()).any(|dep| dep.key.replace('-', "_") == new);
                 if mounts(&new) && !used {

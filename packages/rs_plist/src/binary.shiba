@@ -3,7 +3,14 @@
 use std::time::Duration
 use std::time::UNIX_EPOCH
 
+use dictionary::Dictionary
 use error::Error
+use value::Date
+use value::Integer
+use value::Uid
+use value::Value
+
+use pkg::MAX_DEPTH
 
 /// From 1970 to 2001, where a binary date counts from.
 const TO_2001: u64 = 978307200

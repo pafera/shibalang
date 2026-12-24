@@ -67,10 +67,12 @@ fn input_goes_in_and_ends() {
     assert(pair.master.get_size().unwrap() == size(11, 22))
     writer.write_all(b"text\n").unwrap()
     drop(writer)
+    // On macOS a program does not end before its output is read.
+    let reading = std::thread::spawn(fn() { all(reader) })
     let status = child.wait().unwrap()
     assert(status.success() && status.to_string() == "Success")
     drop(pair.master)
-    assert_eq(all(reader).as_str(), "11 22\r\nend text\r\n")
+    assert_eq(reading.join().unwrap().as_str(), "11 22\r\nend text\r\n")
 }
 
 #[test]
@@ -88,8 +90,8 @@ fn a_program_is_ended_from_another_thread() {
     // One that ignores the hang-up is killed.
     let pair = native_pty_system().openpty(PtySize::default()).unwrap()
     let mut child = pair.slave.spawn_command(sh("trap '' HUP; echo; sleep 100")).unwrap()
-    let mut one = [0u8; 1]
-    pair.master.try_clone_reader().unwrap().read_exact(&mut one).unwrap()
+    let mut line = [0u8; 2]
+    pair.master.try_clone_reader().unwrap().read_exact(&mut line).unwrap()
     child.kill().unwrap()
     assert(child.wait().unwrap().to_string().starts_with("Terminated by Killed"))
 }

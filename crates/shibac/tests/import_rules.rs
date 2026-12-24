@@ -1226,3 +1226,106 @@ fn main() {
 "##,
     );
 }
+
+/// Several crates at once: `rs_regex` uses shiba's own `regex`, whose name the
+/// code gives the crate.
+#[test]
+#[cfg(unix)]
+fn bundled_packages_do_what_their_crates_do() {
+    let source = r#"
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use regex::Regex;
+use rusqlite::{params, Connection, OptionalExtension};
+use std::io::Write;
+use std::sync::{Arc, Mutex};
+use tracing::{info, warn};
+
+#[derive(Clone, Default)]
+struct Sink(Arc<Mutex<Vec<u8>>>);
+impl Write for Sink {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn small(n: i64) -> Result<i64> {
+    ensure!(n != 3, "three: {n}");
+    if n > 5 {
+        bail!("{} is too much", n);
+    }
+    Ok(n)
+}
+
+fn stored(db: &Connection, name: &str) -> Result<Option<i64>> {
+    let found = db
+        .query_row("SELECT n FROM t WHERE name = ?1", params![name], |r| r.get(0))
+        .optional()
+        .context("reading")?;
+    Ok(found)
+}
+
+fn main() -> Result<()> {
+    let sink = Sink::default();
+    let out = sink.clone();
+    tracing_subscriber::fmt()
+        .with_writer(move || out.clone())
+        .with_ansi(false)
+        .without_time()
+        .init();
+    println!("{:?} {}", small(2).ok(), small(3).unwrap_err());
+    println!("{:#}", small(9).context("asked").unwrap_err());
+    println!("{}", anyhow!("own {}", 1));
+
+    let db = Connection::open_in_memory()?;
+    db.execute_batch("CREATE TABLE t(name TEXT, n INTEGER)")?;
+    for (name, n) in [("a", 1), ("b", 2)] {
+        db.execute("INSERT INTO t VALUES (?1, ?2)", params![name, n])?;
+    }
+    println!("{:?} {:?}", stored(&db, "b")?, stored(&db, "c")?);
+
+    let word = Regex::new(r"(\w+)=(\d+)")?;
+    let all: Vec<String> = word
+        .captures_iter("x=1, yy=22")
+        .map(|c| format!("{}:{}", &c[2], &c[1]))
+        .collect();
+    println!("{all:?} {}", word.replace_all("x=1", "$2"));
+    let ahead = fancy_regex::Regex::new(r"\d+(?=px)").unwrap();
+    println!("{:?}", ahead.find("3em 14px").unwrap().map(|m| m.as_str()));
+    let table: toml::Table = toml::from_str("[a]\nb = 4")?;
+    println!("{}", table["a"]["b"]);
+    println!("{}", unsafe { libc::getpid() } as u32 == std::process::id());
+
+    let id = 7;
+    info!(id, name = %"n", "started {}", 1);
+    warn!(what = ?Some(1), "careful");
+    print!("{}", String::from_utf8_lossy(&sink.0.lock().unwrap()));
+    Ok(())
+}
+"#;
+    let cargo = manifest_with(
+        "anyhow = \"1\"\nfancy-regex = \"0.19\"\nlibc = \"0.2\"\nregex = \"1\"\nrusqlite = \"0.44\"\n\
+         toml = \"1\"\ntracing = \"0.1\"\ntracing-subscriber = \"0.3\"\n",
+    );
+    let dir = tree(&[("rs/Cargo.toml", &cargo), ("rs/src/main.rs", source)]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}\n{}", files["src/main.shiba"]);
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    // What the crates print.
+    let wanted = r#"Some(2) three: 3
+asked: 9 is too much
+own 1
+Some(2) None
+["1:x", "22:yy"] 1
+Some("14")
+4
+true
+ INFO app: started 1 id=7 name=n
+ WARN app: careful what=Some(1)
+"#;
+    assert_eq!(all.get(..wanted.len()), Some(wanted), "{all}");
+}

@@ -29,6 +29,13 @@ Differences from Rust:
 
 - On Linux, threads are not listed as processes.
 - `name` is an `OsStr` and `exe` and `cwd` are `Path`s, by value.
+- On macOS:
+  - `status` is `Run` for nearly every live process, sleeping ones too.
+  - The processes include 0, `kernel_task`.
+  - Of another user's process, memory and CPU time are 0, `cwd` is `None`, and
+    `cmd` and `environ` are empty.
+  - The name is the program's file name, or the kernel's 16 bytes of it when the
+    path cannot be read.
 
 Left out: Windows, memory and processor totals, disks, networks, components, users and
 groups.

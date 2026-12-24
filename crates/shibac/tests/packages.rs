@@ -59,6 +59,22 @@ fn canonical_and_green(name: &str) {
     let (ok, text) = shibac(&dir, args);
     assert!(ok, "{name} fails its tests:\n{text}");
     assert!(text.contains("0 failed"), "{name}:\n{text}");
+    works_as_a_dependency(name, &dir);
+}
+
+/// A missing `use` is forgiven in the package that is built, not in one it uses.
+fn works_as_a_dependency(name: &str, package: &Path) {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = package.canonicalize().expect("the package");
+    let manifest = format!(
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\n{name} = {{ path = {:?} }}\n",
+        path.to_string_lossy()
+    );
+    std::fs::create_dir(dir.path().join("src")).expect("src");
+    std::fs::write(dir.path().join("shiba.toml"), manifest).expect("shiba.toml");
+    std::fs::write(dir.path().join("src/main.shiba"), "fn main() {}\n").expect("main.shiba");
+    let (ok, text) = shibac(dir.path(), &["check", "--errors-only"]);
+    assert!(ok, "{name} has errors as a dependency:\n{text}");
 }
 
 /// One test per package, so the runner spreads them over the cores.

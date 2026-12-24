@@ -6,6 +6,7 @@ use std::path::AsPath
 use std::time::DateTime
 use std::time::SystemTime
 
+use dictionary::Dictionary
 use error::Error
 
 /// A whole number, from the least `i64` to the greatest `u64`.

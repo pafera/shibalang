@@ -152,7 +152,7 @@ This file is the starting point for a person or a model, so its size is capped. 
 
 ## 6. Crate table
 
-`deps.toml` says what each Rust crate becomes. The comment at its top explains every key. A crate that the table does not rewrite can have a stand-in: a bundled package `packages/rs_<crate>`, with `_` for `-`, that offers the crate's own paths. The importer finds it by its name and adds it to `shiba.toml`, so the code keeps its paths and the table needs no entry, except for `differs`. A crate named like a module of `std`, such as `libc`, is mounted as `libc_crate`, and its paths change. What the package leaves out must stay a compile error, never a stub.
+`deps.toml` says what each Rust crate becomes. The comment at its top explains every key. A crate that the table does not rewrite can have a stand-in: a bundled package `packages/rs_<crate>`, with `_` for `-`, that offers the crate's own paths. The importer finds it by its name and adds it to `shiba.toml`, so the code keeps its paths and the table needs no entry, except for `differs`. A crate named like a module of `std`, such as `libc`, or like a bundled package of shiba's own, such as `regex`, is mounted as `libc_crate` or `regex_crate`, and its paths change. What the package leaves out must stay a compile error, never a stub.
 
 Add an `items` entry only with a test that compares the output of the Rust and shiba programs. A compiler test checks that every target path exists in `std`.
 

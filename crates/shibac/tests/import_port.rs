@@ -72,15 +72,15 @@ fn every_failing_program_is_listed() {
 fn errors_go_to_the_crate_they_come_from() {
     let app = manifest(
         "app",
-        "[dependencies]\ntokio = \"1\"\nmine = { package = \"sqlparser\", version = \"1\" }\n\
-         unused-one = \"1\"\nserde_json = \"1\"\ndirs = \"5\"\n",
+        "[dependencies]\ntokio = \"1\"\nmine = { package = \"whatlang\", version = \"1\" }\n\
+         unused-one = \"1\"\nserde_json = \"1\"\nhex = \"0.4\"\n",
     );
     let dir = tree(&[
         ("rs/Cargo.toml", &app),
         (
             "rs/src/main.rs",
             "mod a;\nmod b;\nuse tokio::sync::Notify;\n\nfn main() {\n    let n = Notify::new();\n    \
-             a::a();\n    dirs::home_dir();\n    let x: i64 = \"a\";\n    \
+             a::a();\n    hex::encode_to_slice();\n    let x: i64 = \"a\";\n    \
              let y = serde_json::to_string(&1).unwrap();\n}\n",
         ),
         ("rs/src/a.rs", "use crate::b::b;\n\npub fn a() {\n    mine::parse();\n    b();\n    unknown_name();\n}\n"),
@@ -95,8 +95,8 @@ fn errors_go_to_the_crate_they_come_from() {
         found.map_or(0, |cause| cause["errors"].as_u64().expect("count"))
     };
     assert!(count("crate", "tokio") >= 2, "{causes:#?}");
-    assert_eq!(count("crate", "sqlparser"), 1, "{causes:#?}");
-    assert_eq!(count("crate", "dirs"), 1, "{causes:#?}");
+    assert_eq!(count("crate", "whatlang"), 1, "{causes:#?}");
+    assert_eq!(count("crate", "hex"), 1, "{causes:#?}");
     assert_eq!(count("code", "expected `…`, found `…`"), 2, "{causes:#?}");
     let port = &files["PORT.md"];
     let decisions = section(port, "Decisions");
@@ -105,8 +105,8 @@ fn errors_go_to_the_crate_they_come_from() {
         &[
             "**`tokio`**",
             "No async",
-            "**`sqlparser`**: 1 errors, 1 uses in 1 files: `parse` 1. No replacement is known",
-            "`pub fn home_dir() -> Option<PathBuf>`",
+            "**`whatlang`**: 1 errors, 1 uses in 1 files: `parse` 1. No replacement is known",
+            "`pub fn decode(",
             "not named in the code: `unused-one`",
         ],
     );
@@ -226,13 +226,13 @@ fn fix_runs_before_the_check_when_asked() {
 
 #[test]
 fn a_macro_of_a_crate_counts_for_the_crate() {
-    let app = manifest("app", "[dependencies]\ntracing = \"0.1\"\nanyhow = \"1\"\n");
+    let app = manifest("app", "[dependencies]\ntokio = \"1\"\nfutures = \"0.3\"\n");
     let dir = tree(&[
         ("rs/Cargo.toml", &app),
         (
             "rs/src/main.rs",
-            "use anyhow::bail;\nmacro_rules! own { () => {} }\n\nfn main() {\n    \
-             tracing::warn!(\"a {}\", 1);\n    bail!(\"b\");\n    own!();\n}\n",
+            "use futures::pin_mut;\nmacro_rules! own { () => {} }\n\nfn main() {\n    \
+             tokio::join!(1);\n    pin_mut!(b);\n    own!();\n}\n",
         ),
     ]);
     let (data, _) = import(&dir);
@@ -244,8 +244,8 @@ fn a_macro_of_a_crate_counts_for_the_crate() {
             )
         })
         .collect();
-    assert!(causes.contains(&("crate", "tracing")), "{causes:#?}");
-    assert!(causes.contains(&("crate", "anyhow")), "{causes:#?}");
+    assert!(causes.contains(&("crate", "tokio")), "{causes:#?}");
+    assert!(causes.contains(&("crate", "futures")), "{causes:#?}");
     assert!(
         causes.contains(&("code", "shiba has no macros: `own!`")),
         "{causes:#?}"

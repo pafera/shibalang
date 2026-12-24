@@ -6,6 +6,8 @@ use flate::zip::Method
 use result::ZipResult
 use result::invalid
 
+use pkg::CompressionMethod
+
 /// How to store an entry; `Deflated` unless told otherwise.
 #[derive(Debug, Clone, Copy)]
 pub struct SimpleFileOptions { method: CompressionMethod }
