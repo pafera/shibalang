@@ -123,9 +123,10 @@ int32_t shiba_wv_app_schemes(int64_t app, const char *schemes, char *err,
  * thread. `headers` is a "name: value\n" line for each, the names in lower
  * case. `origin` among them is the asking page's, set by the engine: a page
  * cannot choose it, but a FOREIGN page can send a request without one, as the
- * program's own page does to its own scheme. The answer is hidden from a foreign
- * page, but what the program did is done: act only on the exact `origin` of its
- * own page, on a scheme other than the page's. The pointers live until the callback returns;
+ * program's own page does to its own origin. A foreign page cannot read the
+ * answer unless a CORS header allows it, but what the program did is done: act
+ * only on the exact `origin` of its own page, on a scheme other than the
+ * page's. The pointers live until the callback returns;
  * `request` until it is answered, or its page or window is gone.
  *
  * On macOS a body over 64 MiB is answered with 413 and never gets here, and a

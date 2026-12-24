@@ -38,7 +38,7 @@ impl Request {
     }
     /// The origin of the page that asks, which the engine sets and a page cannot
     /// choose. `None` tells nothing: a page load has no origin, nor has a request
-    /// to the page's own scheme, nor a foreign page's image or `no-cors` POST.
+    /// to the page's own origin, nor a foreign page's image or `no-cors` POST.
     pub fn origin(&self) -> Option<&str> {
         self.header("origin")
     }

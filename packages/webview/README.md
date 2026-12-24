@@ -98,17 +98,19 @@ fn main() {
 - **Give commands a scheme of their own, and check their origin.** Name two
   schemes, such as `app` for the page and `ipc` for its commands. Do what an
   `ipc` request asks only when `request.origin()` is `Some("app://localhost")`.
-  A foreign page or frame in the window can send requests too. It cannot read
-  the answer, but your program has already acted by then.
+  A foreign page or frame in the window can send requests too. It cannot
+  read the answer unless a CORS header allows it, but your program has already
+  acted by then.
 - **`origin()` of `None` does not mean your own page.** A page load has no origin,
-  and neither has a request to the page's own scheme. But a foreign page can also
+  and neither has a request to the page's own origin. But a foreign page can also
   send one without an origin, a `POST` with `mode: "no-cors"` for example.
 - `init_script` also runs in a foreign page that the main frame goes to. Put no
   secret in it.
 - The body is empty when the page sends a `Blob`, or a `FormData` with a file. The
   engine does not hand those over. Send an `ArrayBuffer` instead.
 - A page that calls another scheme with `fetch` needs
-  `access-control-allow-origin` in the answer.
+  `access-control-allow-origin` in the answer. Name the page's exact origin there,
+  such as `app://localhost`, never `*`.
 - A header can be in an answer only once. `answer` returns `false` for a second one.
 - A request that you drop is answered with status 500. After `app.run()` has
   returned, nothing is answered.
