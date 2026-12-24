@@ -597,13 +597,32 @@ impl Early<'_> {
     /// shiba also what making it leaves.
     fn extended(&mut self, value: &Expr) {
         match bare(value) {
-            Expr::Reference(borrow) => self.lent(root(&borrow.expr)),
+            Expr::Reference(borrow) => {
+                self.indexes(&borrow.expr);
+                self.lent(root(&borrow.expr));
+            }
             Expr::Cast(value) => self.extended(&value.expr),
             // `Some(&e)`
             Expr::Call(call) if called(call).is_some_and(|name| !is_name(name)) => {
                 call.args.iter().for_each(|given| self.extended(given));
             }
             value => parts(value).for_each(|part| self.extended(part)),
+        }
+    }
+
+    /// Note the indexes in `place`, which is borrowed.
+    fn indexes(&mut self, place: &Expr) {
+        match bare(place) {
+            Expr::Field(part) => self.indexes(&part.base),
+            Expr::Unary(part) => self.indexes(&part.expr),
+            Expr::Index(part) => {
+                self.indexes(&part.expr);
+                if keeps(&part.index, self.crates) {
+                    let place = range(&*part.index);
+                    self.borrowed.insert((place.start, place.end));
+                }
+            }
+            _ => {}
         }
     }
 
@@ -949,6 +968,11 @@ mod tests {
                 "let a = &(({ let made = n().len() + 1; made }));".into(),
             ),
             ("let a = &name().trim().to_string();".into(), String::new()),
+            (
+                "let a = &v[*m.lock().unwrap()].b;".into(),
+                "let a = &v[({ let made = *m.lock().unwrap(); made })].b;".into(),
+            ),
+            ("let a = &v[i + 1];".into(), String::new()),
             ("let a = json!({ \"n\": n().len() });".into(), String::new()),
             (
                 "let a = json!({ \"n\": n().len(), A::B: 1 });".into(),
