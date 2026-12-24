@@ -67,8 +67,7 @@ itself a `select` or `join`.
 - A `Drop` that panics while work is stopped ends the program.
 - `Notify::notified()` waits from where it is called. Code that makes the future
   first, then checks a condition, then awaits can miss a `notify_waiters` in between.
-- A kept task may only borrow what outlives its `task_scope`. The compiler checks this
-  where the scope is made, but not in a function the scope is passed to.
+- A kept task may only borrow what outlives its `task_scope`.
 - A `Runtime`'s settings have no effect, dropping one does not stop its tasks, and
   any thread may wait; `Handle::try_current` still says which threads are tasks.
 

@@ -10,6 +10,7 @@ use std::fmt::Formatter
 use std::fmt::format
 use std::intrinsics
 use std::io
+use std::marker::PhantomData
 use std::marker::Send
 use std::marker::Static
 use std::marker::Sync
@@ -530,12 +531,23 @@ fn counted(pointer: *const u8, length: usize) -> &'static str {
 // ---- scoped threads -------------------------------------------------------
 /// A scope: every thread spawned from it is joined before `scope` returns, so
 /// a spawned closure may borrow anything the `scope` call outlives.
-pub struct Scope {
+///
+/// `'env` is how long what the threads borrow lives at least. A helper that
+/// spawns a thread on borrowed data names it, as in Rust:
+/// `fn measure<'env>(scope: &Scope<'env>, text: &'env str)`.
+pub struct Scope<'env> {
+    threads: Threads
+    /// Makes `'env` exact: a scope of longer borrows is not one of shorter ones.
+    env: PhantomData<fn(&'env ()) -> &'env ()>
+}
+
+/// The threads a scope has started and not joined, and the first panic of one.
+struct Threads {
     handles: Mutex<Vec<*mut u8>>
     failure: Mutex<Option<Panic>>
 }
 
-impl Scope {
+impl<'env> Scope<'env> {
     /// Run `f` on a new thread, joined before `scope` returns.
     ///
     /// The closure may borrow anything that outlives the `scope` call, but
@@ -543,7 +555,10 @@ impl Scope {
     /// `*self` (`#[stores_args]`) and checked like any other borrow that
     /// outlives its owner.
     #[stores_args]
-    pub fn spawn<F, T>(&self, f: F) -> ScopedJoinHandle<T> where F: FnOnce() -> T + Send, T: Send {
+    pub fn spawn<F, T>(
+        &self,
+        f: F,
+    ) -> ScopedJoinHandle<T> where F: FnOnce() -> T + Send + 'env, T: Send + 'env {
         let packet = Arc::new(Packet { result: Mutex::new(None) })
         let mine = packet.clone()
         let job: Job = Box::new(
@@ -571,13 +586,16 @@ impl Scope {
             }
             panic("failed to spawn thread")
         }
-        self.handles.lock().deref_mut().push(handle)
+        self.threads.handles.lock().deref_mut().push(handle)
         ScopedJoinHandle {
-            scope: self,
+            threads: &self.threads,
             handle,
             packet,
         }
     }
+}
+
+impl Threads {
     /// Join every thread still here, then report the first panic: the closure
     /// that spawned it did not, so the scope does it and panics on its behalf.
     fn join_all(&self) {
@@ -644,7 +662,7 @@ impl Scope {
 /// A thread spawned from a `Scope`: joining it takes the result, and the scope
 /// joins whatever is left when the closure returns.
 pub struct ScopedJoinHandle<'a, T> {
-    scope: &'a Scope
+    threads: &'a Threads
     handle: *mut u8
     packet: Arc<Packet<T>>
 }
@@ -657,9 +675,9 @@ impl<'a, T> ScopedJoinHandle<'a, T> {
         let panicked = unsafe {
             shiba_rt_thread_join(handle)
         }
-        self.scope.forget(handle)
+        self.threads.forget(handle)
         let failure = if panicked != 0 {
-            Some(self.scope.failure_of(handle))
+            Some(self.threads.failure_of(handle))
         } else {
             None
         }
@@ -690,10 +708,10 @@ impl<'a, T> ScopedJoinHandle<'a, T> {
 
 /// Run `f` with a scope and return its result: every thread it spawns is
 /// joined first, so a spawned closure may borrow what the call outlives.
-pub fn scope<F, R>(f: F) -> R where F: FnOnce(&Scope) -> R {
-    let scope = Scope {
-        handles: Mutex::new(Vec::new()),
-        failure: Mutex::new(None),
+pub fn scope<'env, F, R>(f: F) -> R where F: FnOnce(&Scope<'env>) -> R {
+    let scope: Scope<'env> = Scope {
+        threads: Threads { handles: Mutex::new(Vec::new()), failure: Mutex::new(None) },
+        env: PhantomData,
     }
     // A panic in `f` must not skip the joins, since the threads
     // borrow from the frames it abandons: catch it, join, then raise it again.
@@ -701,18 +719,22 @@ pub fn scope<F, R>(f: F) -> R where F: FnOnce(&Scope) -> R {
     // The scope is passed by pointer: `f`'s bound is higher-ranked, so its
     // result cannot hold the scope's borrow, which a call through a type
     // parameter would otherwise be taken to do.
-    let mut state: (Option<F>, *const Scope, Option<R>) = (Some(f), &scope as *const Scope, None)
+    let mut state: (Option<F>, *const Scope<'env>, Option<R>) = (
+        Some(f),
+        &scope as *const Scope<'env>,
+        None,
+    )
     let failed = {
         let place = &mut state
         let mut job: Contained = Box::new(fn() { run_scope(&mut *place) })
         catch_contained(&mut job)
     }
     if let Some(panic) = failed {
-        let _ = mem::replace(scope.failure.lock().deref_mut(), None)
-        scope.join_threads()
+        let _ = mem::replace(scope.threads.failure.lock().deref_mut(), None)
+        scope.threads.join_threads()
         resume_unwind(panic)
     }
-    scope.join_all()
+    scope.threads.join_all()
     match state.2.take() {
         Some(result) => result
         None => panic("a scope left no result")
@@ -720,7 +742,9 @@ pub fn scope<F, R>(f: F) -> R where F: FnOnce(&Scope) -> R {
 }
 
 /// Run the scope body `state` holds, once.
-fn run_scope<F, R>(state: &mut (Option<F>, *const Scope, Option<R>)) where F: FnOnce(&Scope) -> R {
+fn run_scope<'env, F, R>(
+    state: &mut (Option<F>, *const Scope<'env>, Option<R>),
+) where F: FnOnce(&Scope<'env>) -> R {
     if let Some(f) = state.0.take() {
         let scope = unsafe {
             &*state.1

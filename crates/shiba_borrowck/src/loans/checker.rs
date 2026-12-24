@@ -1535,6 +1535,11 @@ impl LoanChecker<'_, '_> {
             return;
         }
         let tcx = self.ctxt.tcx();
+        // One that runs once can hand on the `&mut` it holds.
+        let once = self
+            .closure
+            .and_then(|def| self.ctxt.closure_info(def))
+            .is_some_and(|(kind, ..)| kind == shiba_typeck::ClosureKind::FnOnce);
         for index in held.iter() {
             let loan = self.loans.get(index);
             if loan.place.local != Local(1) || self.reported.contains(&index) {
@@ -1577,6 +1582,7 @@ impl LoanChecker<'_, '_> {
             }
             let message = match unique {
                 Some(false) => continue,
+                Some(true) if once => continue,
                 Some(true) => "captured variable cannot escape `FnMut` closure body",
                 None => "returns a reference to a captured variable which escapes the closure body",
             };

@@ -6,6 +6,7 @@
 //! then.
 use std::cell::RefCell
 use std::intrinsics
+use std::marker::PhantomData
 use std::panic
 use std::panic::Panic
 use std::sync::Arc
@@ -152,12 +153,20 @@ impl Drop for Dropped<'_> {
 }
 
 /// Where kept tasks live: all have ended when `task_scope` returns.
-pub struct TaskScope { tasks: RefCell<Vec<Arc<Kept>>> }
+/// `'env` is how long what the tasks borrow lives at least.
+pub struct TaskScope<'env> {
+    tasks: RefCell<Vec<Arc<Kept>>>
+    /// Makes `'env` exact: a scope of longer borrows is not one of shorter ones.
+    env: PhantomData<fn(&'env ()) -> &'env ()>
+}
 
-impl TaskScope {
+impl<'env> TaskScope<'env> {
     /// Keep `f` to be waited for. It may borrow what outlives the `task_scope` call.
     #[stores_args]
-    pub fn task<F, T>(&self, f: F) -> KeptTask<T> where F: FnOnce() -> T + Send, T: Send {
+    pub fn task<F, T>(
+        &self,
+        f: F,
+    ) -> KeptTask<T> where F: FnOnce() -> T + Send + 'env, T: Send + 'env {
         let waiter = Waiter::polled()
         let result = Arc::new(Mutex::new(None))
         let place = result.clone()
@@ -235,11 +244,11 @@ impl<T> Drop for KeptTask<T> {
 }
 
 /// Ends what tasks are left.
-struct EndAll<'a>(&'a TaskScope)
+struct EndAll<'a>(&'a RefCell<Vec<Arc<Kept>>>)
 
 impl Drop for EndAll<'_> {
     fn drop(&mut self) {
-        let tasks = std::mem::take(&mut *self.0.tasks.borrow_mut())
+        let tasks = std::mem::take(&mut *self.0.borrow_mut())
         for task in &tasks {
             task.end()
         }
@@ -247,8 +256,8 @@ impl Drop for EndAll<'_> {
 }
 
 /// Run `f` with a scope whose kept tasks may borrow what this call outlives.
-pub fn task_scope<F, R>(f: F) -> R where F: FnOnce(&TaskScope) -> R {
-    let scope = TaskScope { tasks: RefCell::new(Vec::new()) }
-    let _end = EndAll(&scope)
+pub fn task_scope<'env, F, R>(f: F) -> R where F: FnOnce(&TaskScope<'env>) -> R {
+    let scope: TaskScope<'env> = TaskScope { tasks: RefCell::new(Vec::new()), env: PhantomData }
+    let _end = EndAll(&scope.tasks)
     f(&scope)
 }

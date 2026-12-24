@@ -456,6 +456,9 @@ pub struct TypeckResults {
     /// The type a `-> impl Trait` body returns.
     pub hidden: Option<Ty>,
     pub closure_kinds: FxHashMap<DefId, ClosureKind>,
+    /// The closures written where only `FnOnce` is asked for: they are
+    /// `FnOnce` if they write a capture, as in Rust.
+    pub once_closures: FxHashSet<DefId>,
     /// A closure's parameter and return types, keyed by its definition.
     pub closure_sigs: FxHashMap<DefId, (Vec<Ty>, Ty)>,
     /// The parsed template of each `std::fmt` call, keyed by the call.
