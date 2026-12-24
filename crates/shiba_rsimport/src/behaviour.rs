@@ -110,6 +110,9 @@ const LATER: &str = "`.await` on a value, not a call: the work ran where the val
                      nothing waits here";
 const EARLY: &str = "an `async fn` called without `.await` runs here, to its end, not when it is \
                      awaited";
+const MAYBE: &str =
+    "if this is the project's `async` method, it runs here, to its end, not when it \
+                     is awaited";
 const TAIL: &str = "the value a block ends with holds a lock or a borrow, which is let go before \
                     the block's locals, not after";
 const KEPT: &str =
@@ -369,14 +372,11 @@ impl<'ast> Visit<'ast> for Finder<'_> {
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
         let name = call.method.to_string();
-        // `tx.send(..)` may be another type's, so a name of one word counts
-        // only on `self`.
+        // `tx.send(..)` may be another type's.
         let own = matches!(&*call.receiver, syn::Expr::Path(path) if path.path.is_ident("self"));
-        if (own || name.contains('_'))
-            && self.asyncs.methods.get(&name) == Some(&true)
-            && self.early(call, own)
-        {
-            self.say(&call.method, EARLY);
+        if self.asyncs.methods.get(&name) == Some(&true) && self.early(call, own) {
+            let sure = own || name.contains('_');
+            self.say(&call.method, if sure { EARLY } else { MAYBE });
         }
         visit::visit_expr_method_call(self, call);
     }

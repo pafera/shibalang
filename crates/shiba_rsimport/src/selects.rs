@@ -7,6 +7,7 @@ use std::ops::Range;
 
 use quote::ToTokens;
 use syn::parse::{Parse, ParseStream};
+use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt, Token};
 
@@ -16,6 +17,9 @@ use crate::names::{self, Crate};
 use crate::rules::{arguments, count, range, whole_line, Rewritten};
 
 const RULE: &str = "R27 select";
+const SELECT: &str =
+    "`select!` makes what a branch is given when that branch first runs, and not at \
+                      all where its `if` is false";
 /// The scope's name.
 const TASKS: &str = "kept_tasks";
 
@@ -25,6 +29,8 @@ struct Branch {
     work: Expr,
     when: Option<Expr>,
     arrow: Token![=>],
+    /// Where a comma is missing, for another arm to follow.
+    open: Option<usize>,
 }
 
 struct Branches(Vec<Branch>);
@@ -42,17 +48,21 @@ impl Parse for Branches {
                 when = Some(input.parse()?);
             }
             let arrow = input.parse()?;
+            let mut open = None;
             if input.peek(syn::token::Brace) {
                 input.parse::<syn::Block>()?;
             } else {
-                input.parse::<Expr>()?;
+                open = Some(range(&input.parse::<Expr>()?).end);
             }
-            input.parse::<Option<Token![,]>>()?;
+            if input.parse::<Option<Token![,]>>()?.is_some() {
+                open = None;
+            }
             all.push(Branch {
                 pattern,
                 work,
                 when,
                 arrow,
+                open,
             });
         }
         Ok(Branches(all))
@@ -168,6 +178,19 @@ fn nameless(text: &str, pattern: &Pat) -> Option<String> {
     edits.apply(&text[whole]).filter(|_| !names.hard)
 }
 
+/// The same of a macro's tokens.
+fn exits(tokens: proc_macro2::TokenStream) -> bool {
+    use proc_macro2::TokenTree;
+    tokens.into_iter().any(|token| match token {
+        TokenTree::Group(group) => exits(group.stream()),
+        TokenTree::Punct(mark) => mark.as_char() == '?',
+        TokenTree::Ident(word) => ["await", "return", "break", "continue"]
+            .iter()
+            .any(|exit| word == exit),
+        TokenTree::Literal(_) => false,
+    })
+}
+
 /// Whether `expr` may leave the function around it, or waits itself.
 fn leaves(expr: &Expr) -> bool {
     struct Leaves(bool);
@@ -189,6 +212,9 @@ fn leaves(expr: &Expr) -> bool {
         }
         fn visit_expr_async(&mut self, _: &'ast syn::ExprAsync) {}
         fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
+        fn visit_macro(&mut self, call: &'ast syn::Macro) {
+            self.0 |= exits(call.tokens.clone());
+        }
     }
     let mut found = Leaves(false);
     found.visit_expr(expr);
@@ -265,9 +291,15 @@ impl Selects<'_> {
         );
         if partial {
             // A branch whose pattern does not fit is out.
+            if let Some(end) = all.last().and_then(|last| last.open) {
+                self.edits.after(end, ",");
+            }
             self.edits
                 .before(braces.close().byte_range().start, "_ => unreachable!(),\n");
         }
+        self.out
+            .differ
+            .push((call.path.span().start().line, SELECT.to_string()));
         count(&mut self.out.counts, RULE, 1);
     }
 
@@ -502,6 +534,13 @@ mod tests {
     }
 
     #[test]
+    fn a_last_arm_without_a_comma_gets_one() {
+        let out =
+            new("fn f() {\n    let v = tokio::select! { Some(x) = b() => x, x = a() => x };\n}\n");
+        assert!(out.contains("B(x) => x, _ => unreachable!(),"), "{out}");
+    }
+
+    #[test]
     fn what_the_package_does_not_do_stays() {
         for body in [
             "tokio::select! { biased; _ = a() => {} _ = b() => {} }",
@@ -509,6 +548,7 @@ mod tests {
             "tokio::select! { x = a(b()?) => {} _ = c() => {} }",
             "futures::select! { x = a() => {} _ = c() => {} }",
             "tokio::select! { P { x } = a() => {} _ = c() => {} }",
+            "tokio::select! { x = a(m!(\"{}\", b()?)) => {} _ = c() => {} }",
         ] {
             let out = new(&format!("fn f() {{\n    {body}\n}}\n"));
             assert!(out.contains(body), "{out}");
