@@ -78,6 +78,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 
 | package | what it does |
 |---|---|
+| [`rs_anyhow`](rs_anyhow/README.md) | one error type with context, as `anyhow` 1 |
 | [`rs_calamine`](rs_calamine/README.md) | reading xlsx files, as `calamine` 0.40 |
 | [`rs_dirs`](rs_dirs/README.md) | the user's directories, as `dirs` 6 |
 | [`rs_http`](rs_http/README.md) | the types of `http` 1 |

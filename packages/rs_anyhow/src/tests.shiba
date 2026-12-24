@@ -1,0 +1,67 @@
+use std::fmt::Formatter
+
+use pkg::Context
+use pkg::Error
+use pkg::Result
+
+fn number(text: &str) -> Result<i32> {
+    Ok(text.parse::<i32>()?)
+}
+
+fn read(path: &str) -> Result<String> {
+    let text = std::fs::read_to_string(path).with_context(fn() { format("reading {path}") })?
+    if text.is_empty() {
+        return Err(Error::msg("empty"))
+    }
+    Ok(text)
+}
+
+#[test]
+fn any_error_converts_and_takes_context() {
+    assert_eq(number("4").unwrap(), 4)
+    let error = number("x").context("the port").context("the settings").unwrap_err()
+    assert_eq(format("{error}").as_str(), "the settings")
+    let whole = format("{error:#}")
+    assert(whole.starts_with("the settings: the port: "), whole)
+    let shown = format("{error:?}")
+    assert(shown.starts_with("the settings\n\nCaused by:\n    0: the port\n    1: "), shown)
+    assert_eq(error.chain().count(), 3)
+    let missing = read("/no/such/file").unwrap_err()
+    assert_eq(missing.to_string().as_str(), "reading /no/such/file")
+}
+
+#[test]
+fn a_message_and_a_missing_value_are_errors() {
+    let error = Error::msg(format("bad {}", 1))
+    assert_eq(format("{error} {error:?} {error:#}").as_str(), "bad 1 bad 1 bad 1")
+    let none: Option<i32> = None
+    assert_eq(none.context("nothing").unwrap_err().to_string().as_str(), "nothing")
+    assert_eq(Some(2).context("nothing").unwrap(), 2)
+}
+
+struct Outer { inner: std::num::ParseIntError }
+
+impl Debug for Outer {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("Outer")
+    }
+}
+
+impl Display for Outer {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("outer")
+    }
+}
+
+impl std::error::Error for Outer {
+    fn source(&self) -> Option<&dyn std::error::Error + 'static> {
+        Some(&self.inner)
+    }
+}
+
+#[test]
+fn an_errors_own_sources_are_in_the_chain() {
+    let error = Error::new(Outer { inner: "x".parse::<i32>().unwrap_err() })
+    assert_eq(error.chain().count(), 2)
+    assert(format("{error:?}").starts_with("outer\n\nCaused by:\n    "))
+}

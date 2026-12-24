@@ -1,0 +1,144 @@
+//! The API of the Rust crate `anyhow` 1: one error type that holds any other,
+//! with context.
+//!
+//! `shibac import` points a program's `anyhow::` paths here. A macro is a call:
+//! `anyhow!("..")` is `Error::msg(format(".."))`.
+use std::error::Error as StdError
+use std::fmt::Formatter
+
+/// `Result` whose error is an `Error` unless it says otherwise.
+pub type Result<T, E = Error> = std::result::Result<T, E>
+
+/// Any error, with the contexts given to it.
+pub struct Error {
+    /// The latest context first.
+    contexts: Vec<String>
+    cause: Box<dyn StdError + Send + Sync>
+}
+
+/// The cause of an `Error` made from a message.
+struct Message { text: String }
+
+impl Debug for Message {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&self.text)
+    }
+}
+
+impl Display for Message {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&self.text)
+    }
+}
+
+impl StdError for Message {}
+
+impl<E> From<E> for Error where E: StdError + Send + Sync + Static {
+    fn from(error: E) -> Error {
+        Error::new(error)
+    }
+}
+
+impl Error {
+    /// An error with `error` as its cause.
+    pub fn new<E>(error: E) -> Error where E: StdError + Send + Sync + Static {
+        Error {
+            contexts: Vec::new(),
+            cause: Box::new(error),
+        }
+    }
+    /// An error that says `message`.
+    pub fn msg<M>(message: M) -> Error where M: Display {
+        Error::new(Message { text: message.to_string() })
+    }
+    /// This error, with `context` before what it says.
+    pub fn context<C>(self, context: C) -> Error where C: Display {
+        let mut error = self
+        error.contexts.insert(0, context.to_string())
+        error
+    }
+    /// What each error in the chain says, the latest context first.
+    pub fn chain(&self) -> impl Iterator<Item = String> {
+        self.messages().into_iter()
+    }
+    fn messages(&self) -> Vec<String> {
+        let mut out = self.contexts.clone()
+        out.push(self.cause.to_string())
+        let mut source = self.cause.source()
+        while let Some(error) = source {
+            out.push(error.to_string())
+            source = error.source()
+        }
+        out
+    }
+}
+
+/// The latest context, or the cause when there is none; `{:#}` gives the
+/// whole chain, separated by `: `.
+impl Display for Error {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let messages = self.messages()
+        if formatter.alternate() {
+            formatter.write_str(&messages.join(": "))
+        } else {
+            formatter.write_str(&messages[0])
+        }
+    }
+}
+
+/// The message, then the causes on lines of their own, as `main` prints it.
+impl Debug for Error {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let messages = self.messages()
+        formatter.write_str(&messages[0])
+        if messages.len() == 1 {
+            return
+        }
+        formatter.write_str("\n\nCaused by:")
+        for index in 1..messages.len() {
+            if messages.len() == 2 {
+                formatter.write_str(&format("\n    {}", messages[index]))
+            } else {
+                formatter.write_str(&format("\n    {}: {}", index - 1, messages[index]))
+            }
+        }
+    }
+}
+
+/// `context` on a `Result` or an `Option`.
+pub trait Context<T> {
+    /// The value, or an `Error` that says `context`.
+    fn context<C>(self, context: C) -> Result<T> where C: Display
+    /// `context`, made only for an error.
+    fn with_context<C, F>(self, context: F) -> Result<T> where C: Display, F: FnOnce() -> C
+}
+
+impl<T, E> Context<T> for std::result::Result<T, E> where E: Into<Error> {
+    fn context<C>(self, context: C) -> Result<T> where C: Display {
+        match self {
+            Ok(value) => Ok(value)
+            Err(error) => {
+                let error: Error = error.into()
+                Err(error.context(context))
+            }
+        }
+    }
+    fn with_context<C, F>(self, context: F) -> Result<T> where C: Display, F: FnOnce() -> C {
+        match self {
+            Ok(value) => Ok(value)
+            Err(error) => {
+                let error: Error = error.into()
+                Err(error.context(context()))
+            }
+        }
+    }
+}
+
+impl<T> Context<T> for Option<T> {
+    fn context<C>(self, context: C) -> Result<T> where C: Display {
+        self.ok_or_else(fn() { Error::msg(context) })
+    }
+    fn with_context<C, F>(self, context: F) -> Result<T> where C: Display, F: FnOnce() -> C {
+        self.ok_or_else(fn() { Error::msg(context()) })
+    }
+}
