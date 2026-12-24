@@ -486,10 +486,21 @@ impl Checker<'_, '_> {
             }
             let tcx = self.tcx();
             let mut callee = self.infcx.resolve(obligation.self_ty);
-            // `&F` and `&mut F` call as `F`.
+            // `&F`, `&mut F` and `Box<F>` call as `F`; a boxed `dyn` is below.
             let mut peeled = false;
-            while let TyKind::Ref(_, _, inner) = tcx.kind(callee) {
-                callee = self.infcx.resolve(inner);
+            loop {
+                let inner = match tcx.kind(callee) {
+                    TyKind::Ref(_, _, inner) => Some(inner),
+                    TyKind::Adt(id, substs) if self.ctxt.lang_item("Box") == Some(id) => {
+                        let held = substs.ty(0).map(|ty| self.infcx.resolve(ty));
+                        held.filter(|&ty| !matches!(tcx.kind(ty), TyKind::Dyn(..)))
+                    }
+                    _ => None,
+                };
+                let Some(inner) = inner.map(|ty| self.infcx.resolve(ty)) else {
+                    break;
+                };
+                callee = inner;
                 peeled = true;
             }
             let (inputs, output) = match tcx.kind(callee) {

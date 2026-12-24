@@ -1297,6 +1297,35 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
                 ty = inner;
                 *func = Operand::Copy(place.clone());
             }
+            // A box of a closure or a named function, or a reference to one,
+            // calls what it holds. A box moved into the call goes after it:
+            // whole, or only its memory if the closure's body took the rest.
+            let boxed = match tcx.kind(ty) {
+                TyKind::Ref(_, _, inner) => inner,
+                _ => ty,
+            };
+            if is_box(tcx, boxed) && callable_box(tcx, boxed, 0) {
+                let moved = boxed == ty && matches!(func, Operand::Move(_));
+                if boxed != ty {
+                    place = place.deref();
+                }
+                ty = boxed;
+                let mut boxes = Vec::new();
+                while let (true, TyKind::Adt(_, held)) = (is_box(tcx, ty), tcx.kind(ty)) {
+                    let Some(inner) = held.ty(0) else { break };
+                    boxes.push(place.clone());
+                    place = place.field(0).deref();
+                    ty = inner;
+                }
+                *func = Operand::Copy(place.clone());
+                let whole =
+                    !matches!(tcx.kind(ty), TyKind::Closure(def, _) if !self.kept.contains(&def));
+                if moved && whole {
+                    dropped.push((index, boxes.swap_remove(0)));
+                } else if moved {
+                    freed.extend(boxes.into_iter().map(|place| (index, place)));
+                }
+            }
             match tcx.kind(ty) {
                 TyKind::Closure(def, substs) => {
                     // A closure moved into a call whose body keeps its
