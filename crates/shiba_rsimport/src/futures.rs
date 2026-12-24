@@ -1016,7 +1016,11 @@ impl Futures<'_> {
                 return false;
             }
             if !is_place(value) && is_part(value) {
-                return mutable || matches!(value, Expr::Index(_));
+                let local = |all: &syn::ExprIndex| {
+                    ident(&all.expr).is_some_and(|name| self.find(&name).is_some())
+                };
+                return mutable
+                    || matches!(value, Expr::Index(all) if !(detached && local(all)));
             }
             if is_self(value) {
                 let shared = self.owned && own == Some(Own::Shared);
@@ -1788,6 +1792,7 @@ mod tests {
                    async fn end(self, a: u8) {}\n}\nimpl T {\n    async fn run(self) {}\n}\n\
                    impl U {\n    async fn run(&mut self) {}\n}\nasync fn go<F: Future>(f: F) {}\n";
         for (code, wanted) in [
+            ("async fn f(v: Vec<S>) {\n    tokio::spawn(v[0].end(n()));\n}", "(v[0], n())"),
             (
                 "async fn f(s: &mut S) {\n    go(s.add(1)).await;\n}",
                 "go(|| s.add(1))",
