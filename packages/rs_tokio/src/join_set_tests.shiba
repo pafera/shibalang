@@ -1,0 +1,305 @@
+//! Tests of `task::JoinSet`.
+use std::panic
+use std::sync::Arc
+use std::sync::atomic::AtomicBool
+use std::sync::atomic::AtomicUsize
+use std::time::Duration
+use std::time::Instant
+
+use pkg::Select2
+use pkg::join2
+use pkg::pending
+use pkg::select2
+use pkg::spawn
+use pkg::sync::Notify
+use pkg::sync::mpsc
+use pkg::task::JoinSet
+use pkg::time
+
+fn ms(count: u64) -> Duration {
+    Duration::from_millis(count)
+}
+
+/// Counts its drops.
+struct Counted(Arc<AtomicUsize>)
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        let _ = self.0.fetch_add(1)
+    }
+}
+
+/// Wait until `ready`, at most 10 s.
+fn eventually<F>(ready: F) where F: Fn() -> bool {
+    let end = Instant::now() + Duration::from_secs(10)
+    while !ready() {
+        assert(Instant::now() < end, "it did not happen")
+        time::sleep(ms(1))
+    }
+}
+
+#[test]
+fn results_come_in_the_order_the_tasks_end() {
+    let gates: Vec<Arc<Notify>> = (0..3).map(fn(_) { Arc::new(Notify::new()) }).collect()
+    let mut set = JoinSet::new()
+    for (n, gate) in gates.iter().enumerate() {
+        let gate = gate.clone()
+        let _ = set.spawn(
+            move fn() {
+                gate.notified()
+                n
+            },
+        )
+    }
+    assert_eq(set.len(), 3)
+    assert(set.try_join_next().is_none())
+    for n in [2, 0, 1] {
+        gates[n].notify_one()
+        assert_eq(set.join_next().unwrap().unwrap(), n)
+    }
+    assert(set.is_empty())
+    assert(set.join_next().is_none())
+    assert(set.try_join_next().is_none())
+}
+
+#[test]
+fn a_branch_that_loses_takes_no_result() {
+    let mut set = JoinSet::new()
+    let mut sent = 0
+    let mut got = Vec::new()
+    let mut ticks = 0
+    while got.len() < 300 {
+        while sent < 300 && set.len() < 8 {
+            let n = sent
+            let _ = set.spawn(
+                move fn() {
+                    if n % 3 == 0 {
+                        time::sleep(Duration::from_micros(n % 7 * 50))
+                    }
+                    n
+                },
+            )
+            sent += 1
+        }
+        let first = select2(
+            fn() { Some(time::sleep(Duration::from_micros(ticks % 5 * 40))) },
+            fn() { set.join_next() },
+        )
+        match first {
+            Select2::A(()) => ticks += 1
+            Select2::B(result) => got.push(result.unwrap())
+        }
+    }
+    got.sort()
+    assert_eq(got, (0..300).collect::<Vec<u64>>())
+    assert(set.is_empty())
+}
+
+#[test]
+fn a_timeout_around_join_next_takes_no_result() {
+    let gate = Arc::new(Notify::new())
+    let theirs = gate.clone()
+    let mut set = JoinSet::new()
+    let _ = set.spawn(
+        move fn() {
+            theirs.notified()
+            7
+        },
+    )
+    for _ in 0..5 {
+        assert(time::timeout(ms(2), fn() { set.join_next() }).is_err())
+        assert_eq(set.len(), 1)
+    }
+    gate.notify_one()
+    assert_eq(set.join_next().unwrap().unwrap(), 7)
+}
+
+#[test]
+fn an_empty_set_leaves_a_select() {
+    let mut set: JoinSet<i32> = JoinSet::new()
+    let first = select2(fn() { set.join_next() }, fn() { Some(time::sleep(ms(5))) })
+    assert(
+        match first {
+            Select2::B(()) => true
+            _ => false
+        },
+    )
+}
+
+#[test]
+fn abort_all_leaves_the_results() {
+    let mut set: JoinSet<i32> = JoinSet::new()
+    let _ = set.spawn(fn() { 1 })
+    let first = set.join_next().unwrap()
+    assert_eq(first.unwrap(), 1)
+    let _ = set.spawn(fn() { pending() })
+    let _ = set.spawn(fn() { pending() })
+    set.abort_all()
+    assert_eq(set.len(), 2)
+    for left in [1, 0] {
+        assert(set.join_next().unwrap().unwrap_err().is_cancelled())
+        assert_eq(set.len(), left)
+    }
+    let _ = set.spawn(fn() { 2 })
+    assert_eq(set.join_next().unwrap().unwrap(), 2)
+}
+
+#[test]
+fn spawn_gives_what_aborts_that_task() {
+    let mut set: JoinSet<i32> = JoinSet::new()
+    let one = set.spawn(fn() { pending() })
+    let _ = set.spawn(fn() { pending() })
+    one.abort()
+    assert(set.join_next().unwrap().unwrap_err().is_cancelled())
+    assert(one.is_finished())
+    assert_eq(set.len(), 1)
+    assert(set.try_join_next().is_none())
+}
+
+#[test]
+fn dropping_the_set_stops_its_tasks() {
+    let drops = Arc::new(AtomicUsize::new(0))
+    let mut set: JoinSet<()> = JoinSet::new()
+    let (tx, rx) = mpsc::channel(4)
+    let mut rx = rx
+    for _ in 0..4 {
+        let held = Counted(drops.clone())
+        let tx = tx.clone()
+        let _ = set.spawn(
+            move fn() {
+                let _held = held
+                tx.send(()).unwrap()
+                pending()
+            },
+        )
+    }
+    for _ in 0..4 {
+        rx.recv().unwrap()
+    }
+    assert_eq(drops.load(), 0)
+    drop(set)
+    eventually(fn() { drops.load() == 4 })
+}
+
+#[test]
+fn a_result_nobody_took_is_dropped_with_the_set() {
+    let drops = Arc::new(AtomicUsize::new(0))
+    let mut set = JoinSet::new()
+    let held = Counted(drops.clone())
+    let task = set.spawn(move fn() { held })
+    eventually(fn() { task.is_finished() })
+    assert_eq(drops.load(), 0)
+    drop(set)
+    eventually(fn() { drops.load() == 1 })
+}
+
+#[test]
+fn detached_tasks_go_on() {
+    let done = Arc::new(AtomicBool::new(false))
+    let gate = Arc::new(Notify::new())
+    let (theirs, theirs_gate) = (done.clone(), gate.clone())
+    let mut set = JoinSet::new()
+    let ended = set.spawn(fn() {})
+    eventually(fn() { ended.is_finished() })
+    let _ = set.spawn(
+        move fn() {
+            theirs_gate.notified()
+            theirs.store(true)
+        },
+    )
+    set.detach_all()
+    assert(set.is_empty())
+    assert(set.join_next().is_none())
+    let _ = set.spawn(fn() {})
+    // An end of a detached task is not one of this set's.
+    gate.notify_one()
+    eventually(fn() { done.load() })
+    set.join_next().unwrap().unwrap()
+    assert(set.is_empty())
+    drop(set)
+}
+
+#[test]
+fn shutdown_waits_for_every_task() {
+    let drops = Arc::new(AtomicUsize::new(0))
+    let mut set: JoinSet<()> = JoinSet::new()
+    for _ in 0..4 {
+        let held = Counted(drops.clone())
+        let _ = set.spawn(
+            move fn() {
+                let _held = held
+                pending()
+            },
+        )
+    }
+    set.shutdown()
+    assert(set.is_empty())
+    // What a task holds is dropped before its result is there, or, if it never
+    // began, soon after.
+    eventually(fn() { drops.load() == 4 })
+}
+
+#[test]
+fn a_panic_is_a_result() {
+    let mut set: JoinSet<i32> = JoinSet::new()
+    let _ = set.spawn(fn() { panic("oh") })
+    let why = set.join_next().unwrap().unwrap_err()
+    assert(why.is_panic())
+    assert_eq(why.into_panic().message(), "oh")
+}
+
+#[test]
+fn join_all_gives_the_values_or_the_panic() {
+    let mut set = JoinSet::new()
+    for n in 0..10 {
+        let _ = set.spawn(move fn() { n })
+    }
+    let mut all = set.join_all()
+    all.sort()
+    assert_eq(all, (0..10).collect::<Vec<i32>>())
+    let drops = Arc::new(AtomicUsize::new(0))
+    let held = Counted(drops.clone())
+    let mut set: JoinSet<()> = JoinSet::new()
+    let _ = set.spawn(fn() { panic("oh") })
+    let _ = set.spawn(
+        move fn() {
+            let _held = held
+            pending()
+        },
+    )
+    let why = panic::catch(fn() { set.join_all() }).unwrap_err()
+    assert_eq(why.message(), "oh")
+    eventually(fn() { drops.load() == 1 })
+}
+
+#[test]
+fn a_task_may_fill_a_set_of_its_own() {
+    let task = spawn(
+        fn() {
+            let mut set = JoinSet::new()
+            for n in 0..20_i32 {
+                let _ = set.spawn(
+                    move fn() {
+                        let mut inner = JoinSet::new()
+                        let _ = inner.spawn(move fn() { n * 2 })
+                        inner.join_next().unwrap().unwrap()
+                    },
+                )
+            }
+            set.join_all().iter().sum::<i32>()
+        },
+    )
+    assert_eq(task.wait_task().unwrap(), 380)
+}
+
+#[test]
+fn both_branches_of_a_join_can_use_a_set_each() {
+    let run = fn(from: i32) -> i32 {
+        let mut set = JoinSet::new()
+        for n in from..from + 5 {
+            let _ = set.spawn_blocking(move fn() { n })
+        }
+        set.join_all().into_iter().sum()
+    }
+    assert_eq(join2(fn() { run(0) }, fn() { run(10) }), (10, 60))
+}

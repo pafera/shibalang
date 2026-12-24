@@ -40,7 +40,7 @@ The program needs `panic = "unwind"` in its profile, which `shibac import` write
 | `let mut f = pin!(work())`, then `&mut f` | `let mut f = s.task(fn() { work() })` in a `task_scope(fn(s) { .. })`, then `f.wait_task()` |
 
 - `task`: `spawn`, `spawn_blocking`, `yield_now`, `block_in_place`, `JoinHandle`,
-  `AbortHandle`, `JoinError`.
+  `AbortHandle`, `JoinError`, `JoinSet` (without task ids and local tasks).
 - `time`: `sleep`, `sleep_until`, `timeout`, `timeout_at`, `interval`, `interval_at`.
 - `sync`: `Mutex`, `Notify`, `Semaphore`, `mpsc`, `oneshot`.
 - `net`: `TcpListener`, `TcpStream` and its owned halves. `io`: `AsyncReadExt` and
@@ -72,5 +72,5 @@ itself a `select` or `join`.
   any thread may wait; `Handle::try_current` still says which threads are tasks.
 
 Left out: `fs`, `process`, `signal`, UDP and Unix sockets, `sync::watch`,
-`broadcast`, `RwLock`, `Barrier` and `OnceCell`, `task::LocalSet` and `JoinSet`,
+`broadcast`, `RwLock`, `Barrier` and `OnceCell`, `task::LocalSet`,
 paused time, `io::split` and the buffered readers and writers.
