@@ -147,3 +147,5 @@ inferred_static E0805 let mut f = fn() { v.push(x) }
 inferred_static E0805 b()
 copied_items E0805 w = t.as_slice()
 copied_items E0805 let mut i = t.iter().copied()
+# rustc accepts it: a `let` keeps the guard that `&*` borrows from.
+deref_borrows E0805 let r = &*outer.lock()

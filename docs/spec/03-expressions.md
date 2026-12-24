@@ -85,7 +85,7 @@ Range ends infer like literals: `let r = 1..3; &v[r]` gives `usize`. Ends that n
 
 `if let P = e { A } else { B }`, `while let P = e { A }` and `let P = e else { D }` are as in Rust. Each means its `match`, so §5.4's rules for exhaustiveness, binding by reference and drop order apply.
 
-- `else if let` chains. A condition may join `let`s and `bool`s with `&&`, as in Rust 2024. A binding is in scope in the later parts and the body, not in the `else`. The chain's scrutinee temporaries drop before the `else`.
+- `else if let` chains. A condition may join `let`s and `bool`s with `&&`, as in Rust 2024. A binding is in scope in the later parts and the body, not in the `else`. Temporaries drop before the `else`, and at the end of each `&&` or `||` operand and `format`.
 - A `let` under `||`, `!` or parentheses is `E0331`.
 - `D` must have type `!` (`return`, `break`, `continue`, `panic`, …); one that completes is `E0710`.
 - `let … else` is canonical for any `match` whose other arm leaves (§5.4).
