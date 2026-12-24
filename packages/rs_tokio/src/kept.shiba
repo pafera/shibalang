@@ -2,7 +2,8 @@
 //! `select!` of a loop.
 //!
 //! Such a future starts when it is first waited for (the time of a `sleep` or `timeout`
-//! runs from when it is made, so give those a deadline: `sleep_until(after(..))`), takes steps only while something
+//! runs from when it is made, so give those a deadline: `sleep_until(after(..))`; and a
+//! `notified` hears from when it is made: `listen`), takes steps only while something
 //! waits for it, and ends when it is dropped. Here it is a thread that is polled only
 //! then.
 use std::cell::RefCell
