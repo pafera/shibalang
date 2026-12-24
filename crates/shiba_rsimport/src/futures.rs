@@ -1698,6 +1698,24 @@ mod tests {
         run(text, true).text
     }
 
+    #[test]
+    fn a_state_points_to_the_projects_own_type() {
+        let text = new(
+            "struct Logs;\nimpl Logs {\n    async fn read(&self) {}\n}\n\
+             async fn f(logs: tauri::State<'_, Logs>) {\n    logs.read().await;\n}\n",
+        );
+        assert!(!text.contains("wait_task"), "{text}");
+    }
+
+    #[test]
+    fn a_maker_is_known_by_the_full_path_of_future() {
+        let text = new("async fn again<T, F>(f: impl Fn() -> F) -> T\nwhere\n    \
+             F: std::future::Future<Output = T>,\n{\n    f().await\n}\n\
+             struct S;\nimpl S {\n    async fn get(&self, a: u8) {}\n}\n\
+             async fn g(s: &S, a: u8) {\n    again(|| s.get(a)).await;\n}\n");
+        assert!(text.contains("again(|| || s.get(a))"), "{text}");
+    }
+
     /// `body` in a function, beside the project's own `async` functions.
     fn body(body: &str) -> String {
         let own = "async fn g() {}\nfn live() -> S {}\nasync fn q(a: u8) {}\nasync fn work(a: S, b: u8) -> u8 {\n    b\n}\n\

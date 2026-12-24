@@ -2,6 +2,7 @@
 
 use syn::parse::Parser;
 use syn::punctuated::Punctuated;
+use syn::visit::{self, Visit};
 use syn::{Expr, Token};
 
 use crate::calls;
@@ -19,6 +20,12 @@ pub fn rewrite(
 ) {
     if !crates.standing.contains("rusqlite") {
         return;
+    }
+    let mut empty = Empty(Vec::new());
+    empty.visit_file(file);
+    count(&mut out.counts, "R24 rusqlite", empty.0.len());
+    for place in empty.0 {
+        edits.replace(place, "()");
     }
     for found in calls::of(text, file, crates, "rusqlite") {
         let Some(group) = found.given.filter(|_| found.name == "params") else {
@@ -61,6 +68,26 @@ pub fn rewrite(
     }
 }
 
+/// The `[]`s given as parameters: shiba cannot tell what they are empty of.
+struct Empty(Vec<std::ops::Range<usize>>);
+
+impl<'ast> Visit<'ast> for Empty {
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        let at = match (call.method.to_string().as_str(), call.args.len()) {
+            ("execute", 2) | ("query_row" | "query_row_and_then" | "query_one", 3) => 1,
+            ("execute" | "query" | "exists" | "insert", 1)
+            | ("query_map" | "query_and_then" | "query_row" | "query_one", 2) => 0,
+            _ => return visit::visit_expr_method_call(self, call),
+        };
+        if let Expr::Array(given) = &call.args[at] {
+            if given.elems.is_empty() {
+                self.0.push(range(given));
+            }
+        }
+        visit::visit_expr_method_call(self, call);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::names::Crate;
@@ -83,6 +110,19 @@ mod tests {
             "use rusqlite::Connection;\nfn f() {\n    c.execute(S, rusqlite::params(&[rusqlite::param(&e.id), \
              rusqlite::param(&&n), rusqlite::param(&(a as i64)),]))?;\n    \
              c.query(S, (), |r| r.get(0));\n}\n"
+        );
+    }
+
+    #[test]
+    fn no_parameters_are_a_unit() {
+        let new = after(
+            "fn f() {\n    c.execute(S, [])?;\n    c.query_row(S, [], |r| g(r, []))?;\n    \
+             s.query([])?;\n    s.query_map([], g)?;\n    s.push([]);\n    s.query([1])?;\n}\n",
+        );
+        assert_eq!(
+            new,
+            "fn f() {\n    c.execute(S, ())?;\n    c.query_row(S, (), |r| g(r, []))?;\n    \
+             s.query(())?;\n    s.query_map((), g)?;\n    s.push([]);\n    s.query([1])?;\n}\n"
         );
     }
 

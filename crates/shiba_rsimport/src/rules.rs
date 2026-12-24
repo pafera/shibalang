@@ -357,6 +357,18 @@ fn is_idle_condition(attribute: &syn::Attribute) -> bool {
             .all(|path| is_idle(path) || is_lint(path) || is_hint(path))
 }
 
+/// Whether it is `#[tokio::test(start_paused = true)]`.
+fn starts_paused(attribute: &syn::Attribute) -> bool {
+    let metas = attribute
+        .parse_args_with(Punctuated::<syn::Meta, Token![,]>::parse_terminated)
+        .unwrap_or_default();
+    metas.iter().any(|meta| {
+        matches!(meta, syn::Meta::NameValue(pair) if pair.path.is_ident("start_paused")
+            && !matches!(&pair.value, Expr::Lit(value)
+                if matches!(&value.lit, syn::Lit::Bool(on) if !on.value)))
+    })
+}
+
 fn is_idle_attribute(attribute: &syn::Attribute) -> bool {
     let path = attribute.path();
     is_idle(path) || (path.is_ident("cfg_attr") && is_idle_condition(attribute))
@@ -415,6 +427,10 @@ impl<'ast> Visit<'ast> for Names<'_> {
         } else if !is_idle_attribute(attribute) {
             let last = last_name(path);
             if path.segments.len() == 2 && last == "test" {
+                if starts_paused(attribute) {
+                    let text = "`start_paused` was dropped: the test waits for real time";
+                    self.out.findings.push((line, text.to_string()));
+                }
                 self.edits.replace(place, "#[test]");
                 self.count("R13 async");
             } else if path.segments.len() == 2 && last == "main" {
@@ -511,6 +527,10 @@ impl<'ast> Visit<'ast> for Names<'_> {
         ) {
             self.guard(&call.receiver);
         }
+        if call.method == "try_lock" && call.args.is_empty() && self.is_std_mutex(&call.receiver) {
+            self.edits.after(range(&call.method).end, "_result");
+            self.count("R16 locks as a `Result`");
+        }
         if call.method == "fetch_update" && call.args.len() == 3 {
             let last = range(&call.args[2]).start;
             if call.args.iter().take(2).all(is_ordering) {
@@ -599,6 +619,22 @@ impl Names<'_> {
         }
         self.edits.after(range(&call.method).end, "_result");
         self.count("R16 locks as a `Result`");
+    }
+
+    /// Whether `lock`, or what it is an element of, is a `std` `Mutex`: a file and
+    /// tokio's have a `try_lock` too.
+    fn is_std_mutex(&self, lock: &Expr) -> bool {
+        let lock = match lock {
+            Expr::Index(at) => &*at.expr,
+            lock => lock,
+        };
+        let from_std = (self.crates.imported.get("Mutex"))
+            .is_some_and(|all| all.iter().all(|path| *path == ["std", "sync", "Mutex"]));
+        owner(lock).is_some_and(|name| {
+            self.crates.all_have(&name, "Mutex")
+                && !self.crates.all_have(&name, "tokio")
+                && (from_std || self.crates.all_have(&name, "std"))
+        })
     }
 
     /// Delete `async` and the space after it.
@@ -1259,6 +1295,42 @@ mod tests {
     fn check(cases: &[(&str, &str)]) {
         for (rust, wanted) in cases {
             assert_eq!(&body(rust), wanted, "from {rust}");
+        }
+    }
+
+    #[test]
+    fn try_lock_gives_a_result() {
+        let new = |mutex: &str, lock: &str| {
+            let text = format!(
+                "use {mutex};\nstruct A {{\n    m: Mutex<u8>,\n    all: Vec<Mutex<u8>>,\n    \
+                 t: tokio::sync::Mutex<u8>,\n    f: File,\n}}\n\
+                 fn f(a: &A) {{\n    {lock}.try_lock().is_ok();\n}}\n"
+            );
+            let file = syn::parse_file(&text).unwrap();
+            let mut crates = crate::names::Crate::default();
+            crates.add(&file, text.parse().unwrap());
+            let new = super::rewrite(&text, &crates);
+            new.is_some_and(|new| new.unwrap().text.contains("try_lock_result()"))
+        };
+        for lock in ["a.m", "a.all[0]"] {
+            assert!(new("std::sync::Mutex", lock), "{lock}");
+            assert!(!new("tokio::sync::Mutex", lock), "{lock}");
+        }
+        for lock in ["a.t", "a.f"] {
+            assert!(!new("std::sync::Mutex", lock), "{lock}");
+        }
+    }
+
+    #[test]
+    fn a_paused_test_is_said() {
+        for (given, told) in [
+            ("start_paused = true", 1),
+            ("start_paused = false", 0),
+            ("flavor = \"x\"", 0),
+        ] {
+            let text = format!("#[tokio::test({given})]\nasync fn t() {{}}\n");
+            let out = rewrite(&text).unwrap().unwrap();
+            assert_eq!(out.findings.len(), told, "{given}");
         }
     }
 

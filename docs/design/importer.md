@@ -114,10 +114,10 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R9 | replace `env!("CARGO_PKG_NAME")` and `CARGO_PKG_VERSION` by their text |
 | R10 | comment out `macro_rules!` and list each use |
 | R12 | add `()` to a closure or block whose last statement throws its value away |
-| R13 | remove `async` and `.await`, and turn `#[tokio::test]` into `#[test]` |
+| R13 | remove `async` and `.await`, and turn `#[tokio::test]` into `#[test]`; report `start_paused` |
 | R14 | write `r#import` for a name that only shiba reserves |
 | R15 | add the parentheses Rust implies between mixed operators |
-| R16 | write `lock_result()` for `lock()`, and the same for `read` and `write`, where the code uses a `Result`, if every declaration of the name is a `Mutex` or `RwLock` |
+| R16 | write `lock_result()` for `lock()`, and the same for `read` and `write`, where the code uses a `Result`, if every declaration of the name is a `Mutex` or `RwLock`; write `try_lock_result()` for `try_lock()` of a `std` `Mutex` |
 | R17 | make `serde_json` calls fit `std::json`, whose `to_string`, `to_value` and `Number::from_f64` cannot fail; build a `json!` object with a computed key by `insert` |
 | R18 | write `std` forms that shiba names otherwise: `str::to_string` as a value, `*r.start()` of a `RangeInclusive`, `fetch_update` without its orderings |
 | R19 | write syntax that shiba lacks another way: a pattern as a parameter, `S { mut a }`, `Self` in a field's type, `impl T + ?Sized`, a `cfg` on a field of a struct value, `concat!` of raw strings; also a `Result` for `Metadata::modified`, `SystemTime::elapsed` and `duration_since`, a `u32` for `process::id`, `as_ref().map(..)` for `as_deref` of an `Option<PathBuf>`, `args(&[..])` for `args([..])`, and `at(0)` for `get(0)` of a JSON value; doc comments go above attributes |
@@ -125,7 +125,7 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R21 | write the `Display`, `Error` and `From` impls that `#[derive(thiserror::Error)]` stands for; a type with a type parameter, a `Backtrace` or `fmt = ..` keeps the derive |
 | R22 | with a bundled `rs_anyhow`: write `anyhow!`, `bail!`, `ensure!` and `anyhow::Ok` as calls |
 | R23 | with a bundled `rs_tracing`: write `warn!` and the other event macros as `tracing::event` |
-| R24 | with a bundled `rs_rusqlite`: write `params!` as a call |
+| R24 | with a bundled `rs_rusqlite`: write `params!` as a call, and `[]` given as parameters as `()` |
 | R25 | write each static of `thread_local!` as a `static` of type `std::thread::LocalKey` |
 | R26 | with a bundled `rs_tokio`: write a future that is kept as a value as a closure, which does its work when called, and its type as `FnOnce() -> T`; `.await` calls it, or is `.wait_task()` on a task, a receiver and what the names do not tell; write `join!(a, b)` as `join2(a, b)`, and drop `pin_mut!`; a kept `sleep` or `timeout` gets its deadline where it is made, a kept `notified()` listens from there (`listen()`), and a kept `join_all` takes all from its iterator there; `Box::pin(work())` is `Box::new(tokio::once(\|\| work()))`, whose `&mut` cannot be called, as a closure starts its work again where a future goes on |
 | R27 | with a bundled `rs_tokio`: write `select!` as a `match` on `tokio::select2` and its like, and a future pinned outside it as a task of `tokio::task_scope`; one with `biased`, `else`, or a `?` in a branch's future stays |

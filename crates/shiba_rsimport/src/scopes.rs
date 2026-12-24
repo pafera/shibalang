@@ -154,6 +154,11 @@ fn params(generics: &syn::Generics) -> BTreeSet<String> {
         .collect()
 }
 
+fn is_future(bound: &syn::TypeParamBound) -> bool {
+    matches!(bound, syn::TypeParamBound::Trait(bound)
+        if bound.path.segments.last().is_some_and(|last| last.ident == "Future"))
+}
+
 fn takes_makers(signature: &syn::Signature) -> bool {
     struct Makers<'a>(&'a BTreeSet<String>, bool);
     impl<'ast> Visit<'ast> for Makers<'_> {
@@ -169,13 +174,14 @@ fn takes_makers(signature: &syn::Signature) -> bool {
     }
     let params = (signature.generics.type_params())
         .filter(|param| {
-            let bounds = param.bounds.to_token_stream().to_string();
-            let rules = signature
-                .generics
-                .where_clause
-                .to_token_stream()
-                .to_string();
-            bounds.contains("Future") || rules.contains(&format!("{} : Future", param.ident))
+            let rules = signature.generics.where_clause.iter();
+            let rules = rules.flat_map(|rules| &rules.predicates);
+            param.bounds.iter().any(is_future)
+                || rules.into_iter().any(|rule| {
+                    matches!(rule, syn::WherePredicate::Type(rule)
+                        if matches!(&rule.bounded_ty, Type::Path(ty) if ty.path.is_ident(&param.ident))
+                            && rule.bounds.iter().any(is_future))
+                })
         })
         .map(|param| plain(&param.ident))
         .collect();
@@ -806,6 +812,10 @@ impl Calls {
         match (find(&names), inner) {
             (Full::Outside(_) | Full::Missing, Some(inner)) => self.ty(inner, owner, depth, find),
             (Full::Item(key), _) => self.alias(&key, depth),
+            // It points to what the program keeps there.
+            (Full::Outside(path), _) if path == ["tauri", "State"] => {
+                first_type(last).map_or(Ty::Unknown, |ty| self.ty(ty, owner, depth, find))
+            }
             (Full::Outside(path), _) => Ty::Outside(path),
             (Full::Missing, _)
                 if ["Option", "Result", "Vec", "String"].contains(&names[0].as_str()) =>
