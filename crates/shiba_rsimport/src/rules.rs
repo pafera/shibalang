@@ -67,7 +67,6 @@ pub fn rewrite_in(
         // A second time for one inside another.
         &|text, file, edits, out| selects::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| selects::rewrite(text, file, crates, edits, out),
-        &elses::rewrite,
         &|text, file, edits, out| futures::rewrite(text, file, crates, here, edits, out),
         &|text, file, edits, out| rusqlite::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| tracing::rewrite(text, file, crates, module, edits, out),
@@ -80,6 +79,8 @@ pub fn rewrite_in(
         // Before the paths change.
         &|text, file, edits, out| json::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| deps::rewrite(text, file, crates, edits, out),
+        // Where no rule looks for a `let` any more.
+        &elses::rewrite,
         &block_comments,
         &breaks,
         &values,

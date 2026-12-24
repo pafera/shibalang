@@ -6,6 +6,7 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 
 use crate::names::Crate;
+use crate::rules::arguments;
 use crate::scopes::{picked, Called, Here, Ty};
 use crate::{deps, elses, futures, scopes, tree};
 
@@ -597,6 +598,9 @@ impl<'ast> Visit<'ast> for Finder<'_> {
             if may_act(&local.ty) {
                 self.say(&local.name, KEPT);
             }
+        }
+        for given in &arguments(call) {
+            self.visit_expr(given);
         }
         visit::visit_macro(self, call);
     }

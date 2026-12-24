@@ -129,7 +129,7 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R25 | write each static of `thread_local!` as a `static` of type `std::thread::LocalKey` |
 | R26 | with a bundled `rs_tokio`: write a future that is kept as a value as a closure, which does its work when called, and its type as `FnOnce() -> T`; `.await` calls it, or is `.wait_task()` on a task, a receiver and what the names do not tell; write `join!(a, b)` as `join2(a, b)`, and drop `pin_mut!`; a kept `sleep` or `timeout` gets its deadline where it is made, a kept `notified()` listens from there (`listen()`), and a kept `join_all` takes all from its iterator there; what a call borrows from a value made in the same statement, such as a guard, it gets through `tokio::on(&mut m.lock(), ..)`, so that value lives to the end of the statement; `Box::pin(work())` is `Box::new(tokio::once(\|\| work()))`, whose `&mut` cannot be called, as a closure starts its work again where a future goes on |
 | R27 | with a bundled `rs_tokio`: write `select!` as a `match` on `tokio::select2` and its like, and a future pinned outside it as a task of `tokio::task_scope`; one with `biased`, `else`, or a `?` in a branch's future stays |
-| R30 | write the value of `let P = e else { D }` as a block, which drops what `e` leaves, such as a lock, before `D` runs, as Rust does; not where `D` only leaves, or `e` is a part of what it holds |
+| R30 | write the value of `let P = e else { D }` as a block, so that what `e` leaves, such as a lock, and a value that `P` does not match are dropped before `D` runs, as in Rust; not where `D` only leaves, where names such as `parse` and `get` tell that nothing is held, or where `e` is a part of what it holds |
 
 R22, R23, R24, R26 and R27 need the package. Without it that code stays, and `PORT.md` explains the shiba form.
 
@@ -171,11 +171,11 @@ Add an `items` entry only with a test that compares the output of the Rust and s
 - an integer literal with no other type is `i64`, not `i32`
 - a panic exits with 134, not 101, when panics abort
 - temporaries in a tail expression or an `if let` may drop at a different time, depending on the crate's edition
-- a `let .. else` whose value is a part of a lock or of another temporary holds that through its `else`; R30 writes the others
+- a `let .. else` whose value is a part of a lock or of another temporary holds that through its `else`; R30 changes the others
 - a trait method can lose to a shiba method of the same name
 - JSON objects and hash maps keep insertion order
 
-It cannot see inside macro arguments, so an `await` or a lock inside `select!` or `assert!` is not found.
+It sees inside a macro only if the arguments are expressions, as in `join!` or `assert!`. An `await` or a lock inside `select!` is not found.
 
 ## 8. Tests
 

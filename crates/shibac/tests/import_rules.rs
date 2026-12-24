@@ -821,8 +821,42 @@ fn pair(c: &RefCell<Vec<i32>>) -> i32 {
     };
     a + b
 }
+struct Lease<'a>(&'a RefCell<i32>);
+impl Drop for Lease<'_> {
+    fn drop(&mut self) {
+        *self.0.borrow_mut() -= 1;
+    }
+}
+fn lease(n: &RefCell<i32>, ok: bool) -> Result<Lease<'_>, Lease<'_>> {
+    *n.borrow_mut() += 1;
+    if ok {
+        Ok(Lease(n))
+    } else {
+        Err(Lease(n))
+    }
+}
+fn held(n: &RefCell<i32>, ok: bool) -> i32 {
+    let Ok(_lease) = lease(n, ok) else {
+        return *n.borrow() - 10;
+    };
+    let now = *n.borrow();
+    now
+}
+fn in_a_macro(m: &Mutex<BTreeMap<String, i32>>) {
+    assert!({
+        let Some(1) = m.lock().unwrap().insert(String::from("a"), 1) else {
+            m.lock().unwrap().clear();
+            println!("cleared");
+            return;
+        };
+        true
+    });
+}
 fn main() {
+    let n = RefCell::new(0);
+    println!("{} {}", held(&n, true), held(&n, false));
     let m = Mutex::new(BTreeMap::new());
+    in_a_macro(&m);
     println!("{} {}", load(&m, "a"), load(&m, "a"));
     let c = RefCell::new(vec![]);
     println!("{} {}", pair(&c), pair(&c));
