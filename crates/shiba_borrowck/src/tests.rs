@@ -909,26 +909,50 @@ fn scale_source(shape: &str, n: usize) -> String {
     out
 }
 
-#[test]
-fn borrowck_work_grows_linearly_with_the_body() {
-    for shape in ["calls", "mutcalls", "lets", "loops", "match"] {
-        let mut work = Vec::new();
-        for n in [1000, 4000] {
-            let source = scale_source(shape, n);
-            crate::take_work();
-            let diags = check(&source, "main");
-            assert!(diags.is_empty(), "{shape}: {diags:#?}");
-            work.push(crate::take_work());
-        }
-        // Linear is 4x, ~6x with the bit sets' extra tree level; the
-        // quadratic work is 16x and more.
-        assert!(
-            work[1] < work[0] * 8,
-            "{shape}: work {} at 1000, {} at 4000",
-            work[0],
-            work[1]
-        );
+/// The work of borrow checking `shape` is linear in the body. Each shape is a
+/// test of its own: they take minutes one after the other.
+fn work_grows_linearly(shape: &str) {
+    let mut work = Vec::new();
+    for n in [1000, 4000] {
+        let source = scale_source(shape, n);
+        crate::take_work();
+        let diags = check(&source, "main");
+        assert!(diags.is_empty(), "{shape}: {diags:#?}");
+        work.push(crate::take_work());
     }
+    // Linear is 4x, ~6x with the bit sets' extra tree level; the
+    // quadratic work is 16x and more.
+    assert!(
+        work[1] < work[0] * 8,
+        "{shape}: work {} at 1000, {} at 4000",
+        work[0],
+        work[1]
+    );
+}
+
+#[test]
+fn borrowck_work_grows_linearly_with_calls() {
+    work_grows_linearly("calls");
+}
+
+#[test]
+fn borrowck_work_grows_linearly_with_mutable_calls() {
+    work_grows_linearly("mutcalls");
+}
+
+#[test]
+fn borrowck_work_grows_linearly_with_lets() {
+    work_grows_linearly("lets");
+}
+
+#[test]
+fn borrowck_work_grows_linearly_with_loops() {
+    work_grows_linearly("loops");
+}
+
+#[test]
+fn borrowck_work_grows_linearly_with_match_arms() {
+    work_grows_linearly("match");
 }
 
 /// Flag bookkeeping per statement visits the flags of one local, so a
