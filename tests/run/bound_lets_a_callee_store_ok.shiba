@@ -4,6 +4,7 @@
 //! 1 2 1 2
 //! Some(3) None
 //! 3 3 3 3 3
+//! 12 1 8
 // The sound programs next to `bound_lets_a_callee_store`, and borrows of a boxed
 // `dyn` that end with the call that made them.
 use std::sync::Mutex
@@ -106,6 +107,23 @@ fn borrows_in_fn_types(text: &str) {
     )
 }
 
+struct Hub<'a> { all: Vec<Box<dyn Fn(i32) -> i32 + 'a>> }
+
+/// A closure owes what it captures, not every parameter of its function.
+impl<'a> Hub<'a> {
+    fn on<F>(&mut self, f: F) where F: Fn(i32) -> i32 + 'a {
+        self.all.push(Box::new(f))
+    }
+    fn scale<T>(&mut self, by: T) where T: Into<i32> {
+        let by: i32 = by.into()
+        self.on(move fn(x) { x * by })
+        self.on(fn(_) { 1 })
+    }
+    fn twice<F>(&mut self, f: F) where F: Fn(i32) -> i32 + 'a {
+        self.on(move fn(x) { f(f(x)) })
+    }
+}
+
 fn main() {
     stores()
     borrows_end()
@@ -117,4 +135,9 @@ fn main() {
     println("{:?} {:?}", hook.unwrap()("abc").ok(), hooks.take_named().map(fn(_) { 1 }))
     let local = "abc".to_string()
     borrows_in_fn_types(&local)
+    let step = 2
+    let mut hub = Hub { all: Vec::new() }
+    hub.scale(3 as i16)
+    hub.twice(fn(x) { x + step })
+    println("{} {} {}", hub.all[0](4), hub.all[1](4), hub.all[2](4))
 }
