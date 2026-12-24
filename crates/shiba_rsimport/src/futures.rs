@@ -8,7 +8,7 @@ use quote::ToTokens;
 use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt, Type};
 
-use crate::behaviour::{bare, is_async};
+use crate::behaviour::{bare, type_name, Asyncs};
 use crate::edits::Edits;
 use crate::names::{self, Crate};
 use crate::rules::{arguments, count, range, whole_line, Rewritten};
@@ -44,9 +44,13 @@ pub fn rewrite(
         .filter(|leaf| !leaf.glob)
         .map(|leaf| (leaf.local().to_string(), leaf.path))
         .collect();
+    let mut here = Asyncs::default();
+    here.add(file, "");
     let mut futures = Futures {
         text,
         crates,
+        here,
+        owner: String::new(),
         imported,
         holders: comments::holders(file),
         scopes: Vec::new(),
@@ -67,6 +71,8 @@ enum Kind {
     Future,
     /// What gives one when called.
     Maker,
+    /// What waits by itself when called.
+    Work,
     /// An iterator of tasks.
     Tasks,
     Other,
@@ -98,6 +104,10 @@ enum Place {
 struct Futures<'a> {
     text: &'a str,
     crates: &'a Crate,
+    /// The functions of this file.
+    here: Asyncs,
+    /// The type or trait whose methods these are.
+    owner: String,
     imported: BTreeMap<String, Vec<String>>,
     holders: Vec<Range<usize>>,
     scopes: Vec<HashMap<String, Name>>,
@@ -144,10 +154,6 @@ fn is_pure(expr: &Expr) -> bool {
         Expr::Unary(inner) => is_pure(&inner.expr),
         Expr::Tuple(tuple) => tuple.elems.iter().all(is_pure),
         Expr::Array(array) => array.elems.iter().all(is_pure),
-        Expr::Struct(made) => {
-            made.fields.iter().all(|field| is_pure(&field.expr))
-                && made.rest.as_deref().is_none_or(is_pure)
-        }
         // `Some(x)`
         Expr::Call(call) => {
             matches!(&*call.func, Expr::Path(path) if path.path.segments.last().is_some_and(
@@ -163,9 +169,12 @@ fn is_plain(expr: &Expr) -> bool {
 }
 
 /// Methods that hand out what was stored.
-const TAKES: [&str; 9] = [
+const TAKES: [&str; 12] = [
     "unwrap",
+    "unwrap_or",
+    "unwrap_or_else",
     "expect",
+    "into_inner",
     "take",
     "remove",
     "swap_remove",
@@ -414,8 +423,83 @@ impl Futures<'_> {
         if let Some(from) = self.imported.get(first) {
             parts.splice(..1, from.iter().cloned());
         }
+        if self.is_own(&parts[0]) {
+            self.passed(&mut parts);
+        }
         let package = self.crates.package(parts.first()?)?;
         Some((package, parts.pop()?))
+    }
+
+    fn is_own(&self, name: &str) -> bool {
+        matches!(name, "Self" | "self" | "crate" | "super") || self.crates.defined.contains(name)
+    }
+
+    /// `rt::sleep` as `tokio::time::sleep`, where `rt` only passes it on.
+    fn passed(&self, parts: &mut Vec<String>) {
+        for at in (1..parts.len()).rev() {
+            let name = &parts[at];
+            if self.crates.functions.contains(name) || self.crates.defined.contains(name) {
+                continue;
+            }
+            let from = self.crates.imported.get(name);
+            if let Some(from) = from
+                .filter(|from| from.len() == 1)
+                .and_then(|from| from.first())
+            {
+                parts.splice(..=at, from.iter().cloned());
+                return;
+            }
+        }
+    }
+
+    /// Whether the function of the project that `call` names is `async`, if it names one.
+    fn waits(&self, call: &Expr) -> Option<bool> {
+        let asyncs = &self.crates.asyncs;
+        match call {
+            Expr::Call(call) => {
+                let Expr::Path(path) = bare(&call.func) else {
+                    return None;
+                };
+                let mut parts: Vec<String> = (path.path.segments.iter())
+                    .map(|part| part.ident.to_string())
+                    .collect();
+                if let [name] = parts.as_slice() {
+                    if let Some(known) = self.find(name) {
+                        return (known.kind == Kind::Work).then_some(true);
+                    }
+                }
+                if self.outside(&path.path).is_some() {
+                    return None;
+                }
+                if let Some(from) = self.imported.get(&parts[0]) {
+                    parts.splice(..1, from.iter().cloned());
+                }
+                match parts.as_slice() {
+                    [name] => self.here.free(name).or_else(|| asyncs.free(name)),
+                    [.., owner, name] => {
+                        let ty = if owner == "Self" { &self.owner } else { owner };
+                        if let Some(known) = asyncs.owned(ty, name) {
+                            return Some(known);
+                        }
+                        // Not `TcpListener::bind`.
+                        if !self.is_own(owner) {
+                            None
+                        } else if owner.starts_with(char::is_uppercase) {
+                            asyncs.methods(name)
+                        } else {
+                            asyncs.free(name)
+                        }
+                    }
+                    [] => None,
+                }
+            }
+            // Another type may have a method of that name.
+            Expr::MethodCall(call) if is_self(&call.receiver) => {
+                let name = call.method.to_string();
+                (asyncs.owned(&self.owner, &name)).or_else(|| asyncs.methods(&name))
+            }
+            _ => None,
+        }
     }
 
     /// Whether `call` starts a task.
@@ -439,16 +523,7 @@ impl Futures<'_> {
 
     /// Whether `call` is one of the project's `async fn`s, as far as names tell.
     fn is_work(&self, call: &Expr) -> bool {
-        match call {
-            Expr::Call(call) => matches!(&*call.func, Expr::Path(path)
-                if is_async(&path.path, self.crates, |name| self.find(name).is_some())),
-            Expr::MethodCall(call) => {
-                // Another type may have a method of that name.
-                let own = matches!(&*call.receiver, Expr::Path(path) if path.path.is_ident("self"));
-                own && self.crates.asyncs.method(&call.method.to_string())
-            }
-            _ => false,
-        }
+        self.waits(call) == Some(true)
     }
 
     /// Whether every function the call may mean returns a type that names `word`.
@@ -503,6 +578,9 @@ impl Futures<'_> {
     /// Whether what `call` gives may be a task or a closure, for all the names tell.
     /// Waiting for it is a compile error if it is neither; to call it only would lose it.
     fn unsure(&self, call: &Expr) -> bool {
+        if let Some(waits) = self.waits(call) {
+            return !waits;
+        }
         match call {
             Expr::Call(call) => {
                 let Expr::Path(path) = bare(&call.func) else {
@@ -515,29 +593,53 @@ impl Futures<'_> {
                 if path.path.get_ident().is_some() && self.find(&name).is_some() {
                     return true;
                 }
-                if self.outside(&path.path).is_some() || self.crates.asyncs.any(&name) {
+                if self.outside(&path.path).is_some() {
                     return false;
                 }
                 let first = path.path.segments[0].ident.to_string();
                 let head = self.imported.get(&first).and_then(|from| from.first());
                 if ["std", "core", "alloc"].contains(&head.unwrap_or(&first).as_str()) {
-                    return false;
+                    // `std::mem::replace`
+                    return TAKES.contains(&name.as_str());
                 }
                 // A function of the project, or one it passes on.
                 self.crates.functions.contains(&name) || path.path.segments.len() > 1
             }
             Expr::MethodCall(call) => {
                 let name = call.method.to_string();
-                let own = matches!(&*call.receiver, Expr::Path(path) if path.path.is_ident("self"));
-                !self.crates.asyncs.method(&name) && (own || TAKES.contains(&name.as_str()))
+                !self.crates.asyncs.method(&name)
+                    && (is_self(&call.receiver)
+                        || TAKES.contains(&name.as_str())
+                        || self.may_give(&name))
             }
             _ => false,
         }
     }
 
+    /// Whether some function `name` of the project returns a task or a future.
+    fn may_give(&self, name: &str) -> bool {
+        (self.crates.returns.get(name).into_iter().flatten()).any(|words| {
+            ["JoinHandle", "Receiver", "Future", "BoxFuture"]
+                .iter()
+                .any(|word| self.crates.in_words(words, word))
+        })
+    }
+
+    /// Whether the body of a closure is only a call of another value's `async` method.
+    fn is_late(&self, body: &Expr) -> bool {
+        matches!(bare(body), Expr::MethodCall(call)
+            if !is_self(&call.receiver)
+                && self.crates.asyncs.method(&call.method.to_string())
+                && is_pure(&call.receiver)
+                && call.args.iter().all(is_pure))
+    }
+
     fn kind(&self, expr: &Expr) -> Kind {
         match tail(expr) {
             Expr::Async(_) => Kind::Future,
+            Expr::Closure(made) if made.asyncness.is_some() || self.is_late(&made.body) => {
+                Kind::Work
+            }
             Expr::Closure(made) if self.kind(&made.body) == Kind::Future => Kind::Maker,
             Expr::Path(path) => (path.path.get_ident())
                 .and_then(|name| self.find(&name.to_string()))
@@ -587,15 +689,30 @@ impl Futures<'_> {
                 if self.gives(call) {
                     self.visit_expr(expr);
                 } else if self.starts(call) || !self.is_work(call) && self.unsure(call) {
+                    // The call is made here; only the wait is for later.
                     self.boxed = true;
                     self.visit_expr(expr);
-                    wait(self);
+                    let whole = range(expr);
+                    self.edits.before(whole.start, "{ let a0 = ");
+                    self.edits.after(whole.end, "; move || a0.wait_task() }");
+                    self.count();
                 } else {
                     self.call(call, place);
                 }
             }
             _ => self.visit_expr(expr),
         }
+    }
+
+    /// Whether `call` changes what it is called on, a name or a field.
+    fn changes(&self, call: &Expr) -> bool {
+        let Expr::MethodCall(call) = call else {
+            return false;
+        };
+        let name = call.method.to_string();
+        is_place(&call.receiver)
+            && (self.crates.asyncs.mutable(&name)
+                || ["recv", "recv_many", "next", "changed", "tick"].contains(&name.as_str()))
     }
 
     /// `f(a, b())` as `move || f(a, b)`, with what it is given made first.
@@ -737,6 +854,10 @@ impl Futures<'_> {
     }
 }
 
+fn is_self(expr: &Expr) -> bool {
+    matches!(expr, Expr::Path(path) if path.path.is_ident("self"))
+}
+
 fn method(call: &syn::ExprMethodCall, name: &str) -> bool {
     call.method == name
 }
@@ -806,6 +927,12 @@ impl<'ast> Visit<'ast> for Waited<'_, '_> {
         self.within(|found| visit::visit_block(found, block));
     }
 
+    // A value comes before the names it is given.
+    fn visit_expr_let(&mut self, head: &'ast syn::ExprLet) {
+        self.visit_expr(&head.expr);
+        self.visit_pat(&head.pat);
+    }
+
     fn visit_expr_if(&mut self, branch: &'ast syn::ExprIf) {
         self.within(|found| visit::visit_expr_if(found, branch));
     }
@@ -815,7 +942,11 @@ impl<'ast> Visit<'ast> for Waited<'_, '_> {
     }
 
     fn visit_expr_for_loop(&mut self, each: &'ast syn::ExprForLoop) {
-        self.within(|found| visit::visit_expr_for_loop(found, each));
+        self.visit_expr(&each.expr);
+        self.within(|found| {
+            found.visit_pat(&each.pat);
+            found.visit_block(&each.body);
+        });
     }
 
     fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {
@@ -834,6 +965,18 @@ impl<'ast> Visit<'ast> for Futures<'_> {
         if let Some((_, items)) = &module.content {
             self.module(items, |futures| visit::visit_item_mod(futures, module));
         }
+    }
+
+    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+        let outer = std::mem::replace(&mut self.owner, type_name(&item.self_ty));
+        visit::visit_item_impl(self, item);
+        self.owner = outer;
+    }
+
+    fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
+        let outer = std::mem::replace(&mut self.owner, item.ident.to_string());
+        visit::visit_item_trait(self, item);
+        self.owner = outer;
     }
 
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
@@ -927,6 +1070,12 @@ impl<'ast> Visit<'ast> for Futures<'_> {
             if work && init.diverge.is_none() {
                 kind = Kind::Future;
                 self.call(made, Place::Here);
+                // A closure that changes what it holds is called through `mut`.
+                if let (Pat::Ident(name), true) = (&local.pat, self.changes(made)) {
+                    if name.mutability.is_none() {
+                        self.edits.before(range(&name.ident).start, "mut ");
+                    }
+                }
             } else {
                 self.visit_local_init(init);
             }
@@ -1151,7 +1300,7 @@ mod tests {
         }
         let file = syn::parse_file(text).expect("Rust");
         crates.add(&file, text.parse().expect("tokens"));
-        crates.asyncs.add(&file);
+        crates.asyncs.add(&file, "");
         rewrite(text, &crates).expect("Rust").expect("rewritten")
     }
 
@@ -1259,7 +1408,16 @@ mod tests {
             ("let h = all.remove(0);\n    h.await;", "let h = all.remove(0);\n    h.wait_task();"),
             ("let _ = rt::spawn(x).await;", "let _ = rt::spawn(x).wait_task();"),
             ("for h in hooks {\n        tokio::time::timeout(d, h(2)).await;\n    }",
-             "for h in hooks {\n        tokio::time::timeout(d, || h(2).wait_task());\n    }"),
+             "for h in hooks {\n        tokio::time::timeout(d, { let a0 = h(2); move || a0.wait_task() });\n    }"),
+            ("tokio::spawn(all.remove(0));",
+             "tokio::spawn({ let a0 = all.remove(0); move || a0.wait_task() });"),
+            ("let _ = std::mem::replace(&mut a, b).await;", "let _ = std::mem::replace(&mut a, b).wait_task();"),
+            ("let _ = a.unwrap_or_else(|| b).await;", "let _ = a.unwrap_or_else(|| b).wait_task();"),
+            ("let r = q();\n    if let Some(r) = r.await {}", "let r = || q();\n    if let Some(r) = r() {}"),
+            ("let r = rx.recv();\n    r.await;", "let mut r = || rx.recv();\n    r();"),
+            ("let r = q();\n    for r in r.await {}", "let r = || q();\n    for r in r() {}"),
+            ("let a = work(Guard { n: 1 }, 1);\n    a.await;",
+             "let a = { let (a0, a1) = (Guard { n: 1 }, 1); move || work(a0, a1) };\n    a();"),
             // Only the second `h` is awaited.
             ("{\n        let h = std::thread::spawn(g);\n        let _ = &h;\n    }\n    let h = q();\n    h.await;",
              "{\n        let h = std::thread::spawn(g);\n        let _ = &h;\n    }\n    let h = || q();\n    h();"),
@@ -1276,6 +1434,55 @@ mod tests {
             out.contains("let h = server::start(1);\n    h.wait_task();"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn a_name_is_told_by_what_it_belongs_to() {
+        let own = "struct A;\nstruct B;\nimpl A {\n    async fn run(&self) {}\n    async fn start(&self) {}\n    async fn go(&self) {\n        AT\n    }\n}\n\
+                   impl B {\n    fn run(&self) {}\n    fn give(&self) -> Task {\n        x()\n    }\n}\n\
+                   type Task = JoinHandle<()>;\nfn start(a: u8) -> Task {\n    x(a)\n}\n\
+                   mod a {\n    pub async fn load() {}\n}\nmod b {\n    pub fn load() -> Task {\n        x()\n    }\n}\n\
+                   mod rt {\n    pub use tokio::task::spawn;\n    pub use tokio::time;\n    pub use tokio::time::sleep;\n}\n";
+        for (old, wanted) in [
+            ("self.run().await;", "self.run();"),
+            ("Self::run(self).await;", "Self::run(self);"),
+            ("B::run(b).await;", "B::run(b).wait_task();"),
+            ("a::load().await;", "a::load();"),
+            ("b::load().await;", "b::load().wait_task();"),
+            ("start(1).await;", "start(1).wait_task();"),
+            (
+                "let h = start(1);\n        h.await;",
+                "let h = start(1);\n        h.wait_task();",
+            ),
+            ("b.give().await;", "b.give().wait_task();"),
+            ("rt::sleep(d).await;", "rt::sleep(d);"),
+            (
+                "crate::rt::time::sleep(d).await;",
+                "crate::rt::time::sleep(d);",
+            ),
+            (
+                "rt::spawn(async { 1 }).await;",
+                "rt::spawn(|| { 1 }).wait_task();",
+            ),
+            (
+                "let two = async |n: i32| n * 2;\n        two(2).await;",
+                "let two = |n: i32| n * 2;\n        two(2);",
+            ),
+            (
+                "let one = |n| c.start(n);\n        one(1).await;",
+                "let one = |n| c.start(n);\n        one(1);",
+            ),
+            (
+                "let one = |n| c.start(n);\n        let f = one(1);\n        f.await;",
+                "let one = |n| c.start(n);\n        let f = || one(1);\n        f();",
+            ),
+        ] {
+            let out = new(&own.replace("AT", old));
+            assert!(
+                out.contains(&format!("fn go(&self) {{\n        {wanted}\n    }}")),
+                "{old}\n{out}"
+            );
+        }
     }
 
     #[test]

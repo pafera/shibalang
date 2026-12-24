@@ -58,7 +58,8 @@ impl Items {
             return;
         };
         let tokens: TokenStream = text.parse().unwrap_or_default();
-        self.asyncs.add(&file);
+        let name = place.1.last().map_or("", String::as_str);
+        self.asyncs.add(&file, name);
         names::words(tokens.clone(), &mut self.words);
         let foreign: BTreeSet<String> = (names::uses(&file).into_iter())
             .flat_map(|item| item.leaves)

@@ -21,13 +21,33 @@ pub struct Asyncs {
     free: BTreeMap<String, bool>,
     /// In an `impl` or a trait.
     methods: BTreeMap<String, bool>,
+    /// Both, by the name of the type, trait or module they are in.
+    owned: BTreeMap<(String, String), bool>,
     /// The methods with `&mut self`.
     mutable: BTreeSet<String>,
 }
 
 impl Asyncs {
-    pub fn add(&mut self, file: &syn::File) {
-        self.visit_file(file);
+    /// Add the file of the module `name`.
+    pub fn add(&mut self, file: &syn::File, name: &str) {
+        let owner = name.to_string();
+        Adding { all: self, owner }.visit_file(file);
+    }
+
+    /// Whether every function `name` is `async`, if there is one.
+    pub fn free(&self, name: &str) -> Option<bool> {
+        self.free.get(name).copied()
+    }
+
+    /// Whether every method `name` is `async`, if there is one.
+    pub fn methods(&self, name: &str) -> Option<bool> {
+        self.methods.get(name).copied()
+    }
+
+    /// Whether `owner::name` is `async`, if the project has one.
+    pub fn owned(&self, owner: &str, name: &str) -> Option<bool> {
+        let key = (owner.to_string(), name.to_string());
+        self.owned.get(&key).copied()
     }
 
     /// Whether every method `name` is `async`.
@@ -46,10 +66,6 @@ impl Asyncs {
 }
 
 /// Whether `path` names an `async fn` of the project.
-pub fn is_async(path: &syn::Path, crates: &Crate, local: impl Fn(&str) -> bool) -> bool {
-    named_async(path, crates, &crates.asyncs, local)
-}
-
 fn named_async(
     path: &syn::Path,
     crates: &Crate,
@@ -65,6 +81,9 @@ fn named_async(
         [name] => !local(name) && asyncs.free.get(name) == Some(&true),
         // Not `TcpListener::bind`.
         [.., owner, name] => {
+            if let Some(known) = asyncs.owned(owner, name) {
+                return known;
+            }
             let own = matches!(owner.as_str(), "Self" | "self" | "crate" | "super");
             (own || crates.defined.contains(owner)) && asyncs.any(name)
         }
@@ -72,33 +91,89 @@ fn named_async(
     }
 }
 
-fn note(names: &mut BTreeMap<String, bool>, signature: &syn::Signature) {
-    let all = names.entry(signature.ident.to_string()).or_insert(true);
-    *all &= signature.asyncness.is_some();
+/// The name of the type an `impl` is for.
+pub fn type_name(ty: &syn::Type) -> String {
+    match ty {
+        syn::Type::Path(path) => (path.path.segments.last())
+            .map(|last| last.ident.to_string())
+            .unwrap_or_default(),
+        syn::Type::Reference(ty) => type_name(&ty.elem),
+        _ => String::new(),
+    }
 }
 
-impl<'ast> Visit<'ast> for Asyncs {
+struct Adding<'a> {
+    all: &'a mut Asyncs,
+    owner: String,
+}
+
+impl Adding<'_> {
+    fn note(&mut self, signature: &syn::Signature, method: bool) {
+        let name = signature.ident.to_string();
+        let waits = signature.asyncness.is_some();
+        if !self.owner.is_empty() {
+            let key = (self.owner.clone(), name.clone());
+            *self.all.owned.entry(key).or_insert(true) &= waits;
+        }
+        let names = if method {
+            &mut self.all.methods
+        } else {
+            &mut self.all.free
+        };
+        *names.entry(name).or_insert(true) &= waits;
+    }
+
+    fn within(&mut self, owner: String, inside: impl FnOnce(&mut Self)) {
+        let outer = std::mem::replace(&mut self.owner, owner);
+        inside(self);
+        self.owner = outer;
+    }
+}
+
+impl<'ast> Visit<'ast> for Adding<'_> {
+    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+        self.within(item.ident.to_string(), |all| {
+            visit::visit_item_mod(all, item);
+        });
+    }
+
+    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+        self.within(type_name(&item.self_ty), |all| {
+            visit::visit_item_impl(all, item);
+        });
+    }
+
+    fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
+        self.within(item.ident.to_string(), |all| {
+            visit::visit_item_trait(all, item);
+        });
+    }
+
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
-        note(&mut self.free, &item.sig);
+        self.note(&item.sig, false);
         visit::visit_item_fn(self, item);
+    }
+
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        self.within(String::new(), |all| visit::visit_block(all, block));
     }
 
     fn visit_signature(&mut self, signature: &'ast syn::Signature) {
         if let Some(syn::FnArg::Receiver(own)) = signature.inputs.first() {
             if matches!(own.kind, syn::ReceiverKind::Reference(_, _, Some(_))) {
-                self.mutable.insert(signature.ident.to_string());
+                self.all.mutable.insert(signature.ident.to_string());
             }
         }
         visit::visit_signature(self, signature);
     }
 
     fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
-        note(&mut self.methods, &item.sig);
+        self.note(&item.sig, true);
         visit::visit_impl_item_fn(self, item);
     }
 
     fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
-        note(&mut self.methods, &item.sig);
+        self.note(&item.sig, true);
         visit::visit_trait_item_fn(self, item);
     }
 }
@@ -456,7 +531,7 @@ mod tests {
         let text = "async fn f() {}\nasync fn g() {\n    let a = f();\n    a.await;\n    f();\n}\n";
         let file = syn::parse_file(text).expect("Rust");
         let mut asyncs = Asyncs::default();
-        asyncs.add(&file);
+        asyncs.add(&file, "");
         let mut crates = Crate::default();
         let found = |crates: &Crate| find(text, crates, &asyncs, 2021).0;
         let line = |line: usize, what: &str| (line, what.to_string());

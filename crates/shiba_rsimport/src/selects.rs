@@ -500,7 +500,7 @@ mod tests {
         crates.standing.insert("tokio".into());
         let file = syn::parse_file(text).expect("Rust");
         crates.add(&file, text.parse().expect("tokens"));
-        crates.asyncs.add(&file);
+        crates.asyncs.add(&file, "");
         rewrite(text, &crates)
             .expect("Rust")
             .expect("rewritten")
