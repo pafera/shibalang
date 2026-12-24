@@ -111,19 +111,51 @@ impl<'hir> Visitor<'hir> for Shape<'hir> {
     }
 }
 
-/// Publish the type a `-> impl Trait` body returns, unless it is unknown or
-/// names the function's own opaque type.
+/// Collects the opaque types of `owner` a type names, each once.
+struct OwnOpaques {
+    owner: DefId,
+    found: Vec<(u32, Substs)>,
+}
+
+impl Folder for OwnOpaques {
+    fn fold_ty(&mut self, tcx: &shiba_types::TyCtxt, ty: Ty) -> Ty {
+        if let TyKind::Opaque(def, index, substs) = tcx.kind(ty) {
+            if def == self.owner && self.found.iter().all(|found| found.0 != index) {
+                self.found.push((index, substs));
+            }
+        }
+        shiba_types::fold_ty(self, tcx, ty)
+    }
+}
+
+/// Replaces each opaque type of `owner` by its hidden type.
+struct Reveal<'a> {
+    owner: DefId,
+    hidden: &'a [Ty],
+}
+
+impl Folder for Reveal<'_> {
+    fn fold_ty(&mut self, tcx: &shiba_types::TyCtxt, ty: Ty) -> Ty {
+        match tcx.kind(ty) {
+            TyKind::Opaque(def, index, _) if def == self.owner => {
+                self.hidden.get(index as usize).copied().unwrap_or(ty)
+            }
+            _ => shiba_types::fold_ty(self, tcx, ty),
+        }
+    }
+}
+
+/// Publish the types a body returns for its `impl Trait`s, unless one is
+/// unknown or names an opaque type of the function itself.
 fn record_hidden(ctxt: &GlobalCtxt<'_>, def: DefId, results: &TypeckResults, sink: &mut ErrorSink) {
-    let Some(hidden) = results.hidden else {
-        return;
-    };
+    let hidden = &results.hidden;
     let tcx = ctxt.tcx();
-    if hidden.has_infer(tcx) || hidden.has_error(tcx) {
+    if hidden.is_empty() || (hidden.iter()).any(|ty| ty.has_infer(tcx) || ty.has_error(tcx)) {
         return;
     }
-    let mut stack = vec![hidden];
+    let mut stack = hidden.clone();
     while let Some(ty) = stack.pop() {
-        if matches!(tcx.kind(ty), TyKind::Opaque(id, _) if id == def) {
+        if matches!(tcx.kind(ty), TyKind::Opaque(id, ..) if id == def) {
             let name = ctxt.pkg().def(def).name;
             sink.emit(Diagnostic::error(
                 codes::E0701,
@@ -134,7 +166,7 @@ fn record_hidden(ctxt: &GlobalCtxt<'_>, def: DefId, results: &TypeckResults, sin
         }
         stack.extend(ty.walk(tcx));
     }
-    ctxt.record_hidden(def, hidden);
+    ctxt.record_hidden(def, hidden.clone());
 }
 
 /// Shared, `Arc`/`Rc`, held, by reference: how a callee was reached.
@@ -435,7 +467,7 @@ pub(crate) fn chain_identity(ctxt: &GlobalCtxt<'_>, def: DefId) -> Vec<Ty> {
 
 /// `env` with every supertrait bound it implies, transitively: `T: Ord`
 /// gives `T: Eq`, `T: PartialOrd<T>` and `T: PartialEq<T>`.
-pub(crate) fn elaborate(ctxt: &GlobalCtxt<'_>, env: Vec<TraitRef>) -> Vec<TraitRef> {
+pub fn elaborate(ctxt: &GlobalCtxt<'_>, env: Vec<TraitRef>) -> Vec<TraitRef> {
     let tcx = ctxt.tcx();
     let mut out: Vec<TraitRef> = Vec::with_capacity(env.len());
     let mut pending = env;
@@ -575,7 +607,7 @@ fn not_dispatchable(ctxt: &GlobalCtxt<'_>, method: DefId) -> Option<&'static str
         Some("has generic parameters")
     } else if matches!(tcx.kind(sig.output), TyKind::Projection { name, .. }
         if shiba_hir::opaque_assoc_method(name).is_some())
-        || matches!(tcx.kind(sig.output), TyKind::Opaque(def, _) if def == method)
+        || matches!(tcx.kind(sig.output), TyKind::Opaque(def, ..) if def == method)
     {
         Some("returns `impl Trait`, whose type each impl decides")
     } else if sig.inputs[1..]
@@ -1027,11 +1059,11 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
             // are walked, and the associated types its bounds bind too — a
             // binding is a `Sized` position, so `impl Iterator<Item = Vec<str>>`
             // rejects where `impl Iterator<Item = Box<str>>` accepts.
-            TyKind::Opaque(def, substs) => {
+            TyKind::Opaque(def, index, substs) => {
                 for arg in substs.tys() {
                     self.check_sized_ty(arg, span);
                 }
-                let bounds = self.ctxt.opaque_bounds(def, &substs);
+                let bounds = self.ctxt.opaque_bounds(def, index, &substs);
                 // `impl Fn() -> Vec<str>`: the result is the bound's own type
                 // argument, not a `Name = Type` binding.
                 for reference in &bounds.traits {
@@ -1057,37 +1089,48 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
         }
     }
 
-    /// `-> impl Trait`: the body decides the type returned, a variable that
-    /// owes the bounds as a generic callee's parameter would.
+    /// The body decides the type of each `impl Trait` it returns: a variable
+    /// that owes the bounds as a generic callee's parameter would.
     fn open_opaque(&mut self) {
-        let TyKind::Opaque(def, substs) = self.tcx().kind(self.ret_ty) else {
-            return;
-        };
-        if def != self.owner {
+        if !self.ctxt.returns_opaque(self.owner) {
             return;
         }
         let span = self
             .ctxt
             .pkg()
-            .fn_sig(def)
-            .map_or(self.ctxt.pkg().def(def).span, |sig| sig.output.span);
-        let hidden = self.infcx.var_at(VarKind::General, span);
-        let bounds = self.ctxt.opaque_bounds(def, &substs);
-        let bindings: Vec<(Ty, DefId, Ty)> = bounds
-            .bindings
-            .iter()
-            .map(|&(_, assoc, value)| (hidden, assoc, value))
-            .collect();
-        for bound in bounds.traits {
-            let reference = TraitRef {
-                self_ty: hidden,
-                ..bound
-            };
-            self.obligations
-                .push((reference, span, bindings.clone(), None));
+            .fn_sig(self.owner)
+            .map_or(self.ctxt.pkg().def(self.owner).span, |sig| sig.output.span);
+        let mut own = OwnOpaques {
+            owner: self.owner,
+            found: Vec::new(),
+        };
+        own.fold_ty(self.tcx(), self.ret_ty);
+        own.found.sort_by_key(|&(index, _)| index);
+        let mut hidden = Vec::with_capacity(own.found.len());
+        for (index, substs) in own.found {
+            let var = self.infcx.var_at(VarKind::General, span);
+            let bounds = self.ctxt.opaque_bounds(self.owner, index, &substs);
+            let bindings: Vec<(Ty, DefId, Ty)> = bounds
+                .bindings
+                .iter()
+                .map(|&(_, assoc, value)| (var, assoc, value))
+                .collect();
+            for bound in bounds.traits {
+                let reference = TraitRef {
+                    self_ty: var,
+                    ..bound
+                };
+                self.obligations
+                    .push((reference, span, bindings.clone(), None));
+            }
+            hidden.push(var);
         }
-        self.results.hidden = Some(hidden);
-        self.ret_ty = hidden;
+        self.ret_ty = Reveal {
+            owner: self.owner,
+            hidden: &hidden,
+        }
+        .fold_ty(self.tcx(), self.ret_ty);
+        self.results.hidden = hidden;
     }
 
     // ---- helpers ----------------------------------------------------------
@@ -1260,7 +1303,7 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
         for ty in &mut self.results.local_ty {
             *ty = infcx.resolve(*ty);
         }
-        if let Some(ty) = &mut self.results.hidden {
+        for ty in &mut self.results.hidden {
             *ty = infcx.resolve(*ty);
         }
         for resolution in self.results.method_resolutions.values_mut() {

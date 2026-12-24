@@ -9,8 +9,8 @@ use shiba_typeck::GlobalCtxt;
 use shiba_types::{Ty, TyKind};
 
 use super::closure::{closure_build, local_ty};
-use super::ty::{map, vars_of, Site, Summaries};
-use super::{infer, opaque_regions};
+use super::ty::{capture, map, vars_of, Site, Summaries};
+use super::{infer, opaque_regions, var};
 use super::{Build, Solved, STATIC};
 use crate::bitset::BitSet;
 use crate::dataflow::Location;
@@ -193,7 +193,20 @@ fn fn_locals(build: &mut Build<'_, '_>, owner: DefId) {
         .collect();
     let output = body.local(Local::RETURN).ty;
     let receiver = ctxt.fn_sig(owner).is_some_and(|sig| sig.has_self);
-    let (ins, out) = build.instantiate(&inputs, output, receiver, true, &names);
+    let (ins, mut out, sources) = build.instantiate_from(&inputs, output, receiver, true, &names);
+    let mut opaques = Vec::new();
+    opaque_regions(tcx, out, &mut opaques);
+    if !opaques.is_empty() {
+        build.opaque = Some(owner);
+        let captured = build.captured(&names, &ins, &sources);
+        for &region in &opaques {
+            build.known.insert((var(captured[0]), region));
+        }
+        for source in sources {
+            build.known.insert((source, var(captured[0])));
+        }
+        out = capture(tcx, owner, out, &captured);
+    }
     // The elided regions are the caller's, not placeholders.
     build.placeholders.clear();
     build.universals = build.next;
@@ -223,10 +236,8 @@ fn fn_locals(build: &mut Build<'_, '_>, owner: DefId) {
             }
         }
     }
-    let mut opaques = Vec::new();
-    opaque_regions(tcx, out, &mut opaques);
-    if let Some(&region) = opaques.first() {
-        build.opaque = Some((owner, region));
+    // Each may hold whatever an argument lends.
+    for region in opaques {
         for &ty in &ins {
             for long in vars_of(tcx, ty) {
                 build.known.insert((long, region));

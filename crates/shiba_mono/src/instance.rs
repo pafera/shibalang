@@ -2759,10 +2759,10 @@ fn note_opaque_uses(ctxt: &GlobalCtxt<'_>, def: DefId, body: &Body) {
         .filter(|&ty| tcx.flags(ty).intersects(TyFlags::PROJECTION))
         .collect();
     while let Some(ty) = stack.pop() {
-        if let TyKind::Opaque(opaque, _) = tcx.kind(ty) {
+        if let TyKind::Opaque(opaque, ..) = tcx.kind(ty) {
             if !found.contains(&opaque) {
                 found.push(opaque);
-                stack.extend(ctxt.hidden_ty(opaque));
+                stack.extend(ctxt.hidden_tys(opaque));
             }
         }
         stack.extend(ty.walk(tcx));
@@ -2823,12 +2823,12 @@ fn assoc_values(ctxt: &GlobalCtxt<'_>, def: DefId, substs: &Substs) -> Vec<(Ty, 
 fn normalize_projection(ctxt: &GlobalCtxt<'_>, ty: Ty) -> Ty {
     let tcx = ctxt.tcx();
     // A `-> impl Trait` is the type its function's body returns.
-    if let TyKind::Opaque(def, substs) = tcx.kind(ty) {
+    if let TyKind::Opaque(def, index, substs) = tcx.kind(ty) {
         if let Some(revealed) = impl_opaque(ctxt, def, &substs) {
             return revealed;
         }
         return ctxt
-            .hidden_ty(def)
+            .hidden_ty(def, index)
             .map_or(ty, |hidden| substs.subst(tcx, hidden));
     }
     let TyKind::Projection {

@@ -5,7 +5,8 @@ use shiba_hir::{DefId, DefKind};
 use shiba_typeck::{ImplSource, Solver, DEPTH_LIMIT};
 use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyKind};
 
-use super::ty::{erase, is_fn_trait, map, vars_of, Site};
+use super::relate::regions_in;
+use super::ty::{capture, erase, is_fn_trait, map, vars_of, with_captures, Site, Var, UNKNOWN};
 use super::{hides_any, hides_fn, infer, opaque_regions, split, var, Build, STATIC};
 
 impl Build<'_, '_> {
@@ -52,8 +53,20 @@ impl Build<'_, '_> {
             substs.push(GenericArg::Ty(ty));
         }
         let substs = Substs(substs);
-        let (inputs, output) =
-            self.instantiate(&sig.inputs, sig.output, sig.has_self, false, &lifetimes);
+        let (inputs, mut output, sources) =
+            self.instantiate_from(&sig.inputs, sig.output, sig.has_self, false, &lifetimes);
+        if ctxt.returns_opaque(def) {
+            let captured = self.captured(&lifetimes, &inputs, &sources);
+            for source in sources {
+                self.outlives(source, var(captured[0]));
+            }
+            let mut own = Vec::new();
+            opaque_regions(tcx, output, &mut own);
+            for short in own {
+                self.outlives(var(captured[0]), short);
+            }
+            output = capture(tcx, def, output, &captured);
+        }
         let mut ins = Vec::new();
         for ty in inputs {
             let ty = substs.subst(tcx, ty);
@@ -164,13 +177,14 @@ impl Build<'_, '_> {
     /// `ty` at `substs`, its elided regions fresh.
     pub(super) fn put(&mut self, ty: Ty, substs: &Substs) -> Ty {
         let mut next = self.next;
+        let ty = with_captures(self.ctxt, ty);
         let ty = map(
             self.ctxt,
             ty,
             Site::Plain,
             false,
             &mut |region| match region {
-                Region::Erased => {
+                Region::Erased | UNKNOWN => {
                     next += 1;
                     infer(next - 1)
                 }
@@ -425,6 +439,32 @@ impl Build<'_, '_> {
                 self.bound_items(id, &substs);
                 self.depth -= 1;
                 Some((id, substs))
+            }
+            // What its `impl Trait` names.
+            ImplSource::Param(_) if matches!(tcx.kind(self_ty), TyKind::Opaque(..)) => {
+                let TyKind::Opaque(def, index, own) = tcx.kind(self_ty) else {
+                    return None;
+                };
+                let bounds = self.opaque_bounds(def, index, &own).traits;
+                let same = |bound: &TraitRef| {
+                    let (haves, wants) = (bound.substs.tys(), args.iter());
+                    bound.trait_ == trait_
+                        && (haves.map(|ty| erase(tcx, ty))).eq(wants.map(|&ty| erase(tcx, ty)))
+                };
+                let bounds = shiba_typeck::elaborate(self.ctxt, bounds);
+                let Some(bound) = bounds.into_iter().find(same) else {
+                    self.gap();
+                    return None;
+                };
+                for (have, &want) in bound.substs.tys().zip(args) {
+                    let have = self.own(have);
+                    self.eq(have, want);
+                }
+                for (have, &want) in regions_in(&bound.substs).into_iter().zip(regions) {
+                    let have = self.own_region(have);
+                    self.region(have, want, Var::Inv);
+                }
+                None
             }
             ImplSource::Param(index) => {
                 let bound = self.env.get(index as usize)?.clone();

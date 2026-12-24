@@ -470,7 +470,7 @@ fn check_method(
     }
     // A `-> impl B` with a default body or type parameters: the
     // impl's return type meets `B`.
-    let opaque = matches!(tcx.kind(want.output), TyKind::Opaque(def, _) if def == wanted);
+    let opaque = matches!(tcx.kind(want.output), TyKind::Opaque(def, ..) if def == wanted);
     if !opaque {
         pairs.push(("the return type".to_string(), want.output, have.output));
     }
@@ -531,10 +531,10 @@ fn check_method(
     }
     check_where(ctxt, id, wanted, method, &mut folder, sink);
     if opaque {
-        let TyKind::Opaque(_, identity) = tcx.kind(want.output) else {
+        let TyKind::Opaque(_, index, identity) = tcx.kind(want.output) else {
             return;
         };
-        let bounds = ctxt.opaque_bounds(wanted, &identity);
+        let bounds = ctxt.opaque_bounds(wanted, index, &identity);
         let mut substs = crate::check::trait_substs(ctxt, reference).0;
         substs.extend(folder.own.iter().map(|&ty| shiba_types::GenericArg::Ty(ty)));
         let what = format!("`-> impl …` of `{name}`");

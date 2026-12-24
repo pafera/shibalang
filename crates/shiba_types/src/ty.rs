@@ -68,7 +68,7 @@ impl Ty {
             TyKind::Adt(_, substs)
             | TyKind::FnDef(_, substs)
             | TyKind::Closure(_, substs)
-            | TyKind::Opaque(_, substs)
+            | TyKind::Opaque(_, _, substs)
             | TyKind::Projection { substs, .. } => {
                 children.extend(substs.tys());
             }
@@ -260,7 +260,7 @@ pub enum TyKind {
     Closure(DefId, Substs),
     /// What `fn f() -> impl Trait` returns: the function and its arguments.
     /// Typeck knows only the bounds; mono replaces it with the body's type.
-    Opaque(DefId, Substs),
+    Opaque(DefId, u32, Substs),
     /// The traits, then each associated type the `dyn` binds
     /// (`dyn Iterator<Item = u32>`): the associated type's def and its value,
     /// sorted by def; then the object's own region (`+ 'a`), defaulted as in

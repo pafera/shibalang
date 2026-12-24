@@ -245,7 +245,7 @@ pub(crate) fn describe(
             }
             for opaque in opaques {
                 sources.push(Src::Opaque(opaque));
-                if let Some(hidden) = ctxt.hidden_ty(opaque) {
+                for hidden in ctxt.hidden_tys(opaque) {
                     type_sources(ctxt, kept, hidden, &mut sources);
                 }
             }
@@ -1096,10 +1096,7 @@ impl Session {
                 }
                 return None;
             };
-            let returns_opaque = ctxt
-                .fn_sig(def)
-                .is_some_and(|sig| matches!(tcx.kind(sig.output), TyKind::Opaque(..)));
-            if returns_opaque {
+            if ctxt.returns_opaque(def) {
                 return None;
             }
             seeds.push((def, substs));

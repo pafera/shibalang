@@ -2,11 +2,11 @@
 
 use super::{
     active_blocks, aggregate_fields, behind_elided, box_pointer, codes, erase_regions,
-    lifetime_span, may_borrow, names_region, names_static, needs_static, operand_loans, outlived,
-    overlaps, path_loans, referent_loans, repoints, shallow_overlaps, static_dyn, static_only,
-    tied_inputs, transfer, AggKind, BitSet, ConstKind, DefId, DefKind, Diagnostic, Fix, FxHashMap,
-    GenericArg, Loan, LoanChecker, Local, Location, Mutability, Operand, Place, Proj, Region,
-    Rvalue, State, Stmt, Substs, Terminator, TraitRef, Ty, TyKind,
+    holds_opaque, lifetime_span, may_borrow, names_region, names_static, needs_static,
+    operand_loans, outlived, overlaps, path_loans, referent_loans, repoints, shallow_overlaps,
+    static_dyn, static_only, tied_inputs, transfer, AggKind, BitSet, ConstKind, DefId, DefKind,
+    Diagnostic, Fix, FxHashMap, GenericArg, Loan, LoanChecker, Local, Location, Mutability,
+    Operand, Place, Proj, Region, Rvalue, State, Stmt, Substs, Terminator, TraitRef, Ty, TyKind,
 };
 
 impl LoanChecker<'_, '_> {
@@ -1410,10 +1410,7 @@ impl LoanChecker<'_, '_> {
         );
         // A `-> impl Trait` may be a closure, whose borrow of a by-value
         // argument dies with the call as one of a `let` does.
-        let opaque = matches!(
-            self.ctxt.tcx().kind(self.body.local(Local::RETURN).ty),
-            TyKind::Opaque(..)
-        );
+        let opaque = holds_opaque(self.ctxt.tcx(), self.body.local(Local::RETURN).ty);
         for index in held.iter() {
             let loan = self.loans.get(index);
             let argument = opaque

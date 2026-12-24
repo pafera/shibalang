@@ -1,0 +1,40 @@
+//! stdout:
+//! 2 0
+//! 1 1
+// Results of two calls that lent the same lifetime are one type.
+use std::cell::RefCell
+use std::rc::Rc
+
+type Reg<T> = Rc<RefCell<Vec<T>>>
+
+trait Merge {
+    fn merge(&self, o: &Self)
+}
+
+impl<T> Merge for Reg<T> {
+    fn merge(&self, o: &Self) {
+        let v = o.borrow_mut().pop()
+        self.borrow_mut().extend(v)
+    }
+}
+
+fn same(r: Reg<&String>) -> impl Merge {
+    r
+}
+
+fn pick<'a>(first: bool, a: Reg<&'a String>, b: Reg<&'a String>) -> impl Merge {
+    if first {
+        return a
+    }
+    b
+}
+
+fn main() {
+    let (s, t) = ("s".to_string(), "t".to_string())
+    let a: Reg<&String> = Rc::new(RefCell::new(vec![&s]))
+    let b: Reg<&String> = Rc::new(RefCell::new(vec![&t]))
+    same(a.clone()).merge(&same(b.clone()))
+    println("{} {}", a.borrow().len(), b.borrow().len())
+    pick(false, a.clone(), b.clone()).merge(&pick(true, a.clone(), b.clone()))
+    println("{} {}", a.borrow().len(), b.borrow().len())
+}

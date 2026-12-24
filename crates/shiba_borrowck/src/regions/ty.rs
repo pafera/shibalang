@@ -4,7 +4,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use shiba_hir::DefId;
 use shiba_typeck::GlobalCtxt;
-use shiba_types::{GenericArg, Region, RegionVar, Substs, TraitRef, Ty, TyCtxt, TyKind};
+use shiba_types::{GenericArg, Region, RegionVar, Substs, TraitRef, Ty, TyCtxt, TyFlags, TyKind};
 
 pub(super) use shiba_typeck::{Var, Variances};
 
@@ -198,7 +198,7 @@ pub(super) fn regions_of(tcx: &TyCtxt<'_>, ty: Ty, out: &mut Vec<Region>) {
         TyKind::Adt(_, substs)
         | TyKind::FnDef(_, substs)
         | TyKind::Closure(_, substs)
-        | TyKind::Opaque(_, substs)
+        | TyKind::Opaque(_, _, substs)
         | TyKind::Projection { substs, .. } => {
             for arg in &substs.0 {
                 match arg {
@@ -260,6 +260,70 @@ pub(super) enum Site {
     Plain,
     /// Behind a reference of this region.
     Behind(Region),
+}
+
+/// A region still to be numbered, by `Build::renumber` or `Build::own`.
+pub(super) const UNKNOWN: Region = Region::Infer(RegionVar(u32::MAX));
+
+/// How many regions an `impl Trait` that `def` returns captures: what an elided
+/// one in its bounds is, the lifetimes in scope, and each one written or elided
+/// in a parameter.
+fn captures(ctxt: &GlobalCtxt<'_>, def: DefId) -> usize {
+    let inputs = ctxt.fn_sig(def).map_or(&[][..], |sig| &sig.inputs);
+    let elided: usize = (inputs.iter())
+        .map(|&ty| map(ctxt, ty, Site::Plain, false, &mut |_| UNKNOWN))
+        .map(|ty| vars_of(ctxt.tcx(), ty).len())
+        .sum();
+    1 + ctxt.lifetimes_above(Some(def)) as usize + elided
+}
+
+/// `ty` with each opaque type's regions, when it has none yet: the one its
+/// value is valid for, then those it captures.
+pub(super) fn with_captures(ctxt: &GlobalCtxt<'_>, ty: Ty) -> Ty {
+    struct Add<'a, 'pkg>(&'a GlobalCtxt<'pkg>);
+    impl shiba_types::Folder for Add<'_, '_> {
+        fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+            let ty = shiba_types::fold_ty(self, tcx, ty);
+            let TyKind::Opaque(def, index, mut substs) = tcx.kind(ty) else {
+                return ty;
+            };
+            let known = |arg: &GenericArg| matches!(arg, GenericArg::Region(Region::Infer(_)));
+            if substs.0.iter().any(known) {
+                return ty;
+            }
+            substs.0.retain(|arg| matches!(arg, GenericArg::Ty(_)));
+            let regions = 1 + captures(self.0, def);
+            substs
+                .0
+                .extend(std::iter::repeat_n(GenericArg::Region(UNKNOWN), regions));
+            tcx.intern(TyKind::Opaque(def, index, substs))
+        }
+    }
+    if ctxt.tcx().flags(ty).intersects(TyFlags::PROJECTION) {
+        shiba_types::Folder::fold_ty(&mut Add(ctxt), ctxt.tcx(), ty)
+    } else {
+        ty
+    }
+}
+
+/// `ty`, the declared result of a call of `def`, with the regions its opaque
+/// types capture there.
+pub(super) fn capture(tcx: &TyCtxt<'_>, def: DefId, ty: Ty, captured: &[Region]) -> Ty {
+    struct Capture<'a>(DefId, &'a [Region]);
+    impl shiba_types::Folder for Capture<'_> {
+        fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+            let ty = shiba_types::fold_ty(self, tcx, ty);
+            match tcx.kind(ty) {
+                TyKind::Opaque(def, index, mut substs) if def == self.0 => {
+                    let captured = self.1.iter().map(|&region| GenericArg::Region(region));
+                    substs.0.extend(captured);
+                    tcx.intern(TyKind::Opaque(def, index, substs))
+                }
+                _ => ty,
+            }
+        }
+    }
+    shiba_types::Folder::fold_ty(&mut Capture(def, captured), tcx, ty)
 }
 
 /// `ty` with each region replaced by `f`; `fn` types keep their elided ones.
@@ -333,11 +397,16 @@ pub(super) fn map(
             substs: map_args(&substs, bound, f),
             name,
         },
-        TyKind::Opaque(id, substs) => {
-            let own = substs.0.iter().rev().find_map(|arg| match arg {
-                GenericArg::Region(region @ Region::Infer(_)) => Some(*region),
-                _ => None,
-            });
+        TyKind::Opaque(id, index, substs) => {
+            let mut own: Vec<Region> = (substs.0.iter())
+                .filter_map(|arg| match arg {
+                    GenericArg::Region(region @ Region::Infer(_)) => Some(*region),
+                    _ => None,
+                })
+                .collect();
+            if own.is_empty() {
+                own.push(Region::Erased);
+            }
             let mut args = map_args(
                 &Substs(
                     substs
@@ -351,8 +420,8 @@ pub(super) fn map(
                 f,
             );
             args.0
-                .push(GenericArg::Region(f(own.unwrap_or(Region::Erased))));
-            TyKind::Opaque(id, args)
+                .extend(own.into_iter().map(|region| GenericArg::Region(f(region))));
+            TyKind::Opaque(id, index, args)
         }
         TyKind::FnPtr(inputs, output) => TyKind::FnPtr(
             inputs
@@ -408,9 +477,9 @@ pub(super) fn erase(tcx: &TyCtxt<'_>, ty: Ty) -> Ty {
                 TyKind::Dyn(refs, bindings, Region::Erased) if was_static => {
                     tcx.intern(TyKind::Dyn(refs, bindings, Region::Static))
                 }
-                TyKind::Opaque(id, mut substs) => {
+                TyKind::Opaque(id, index, mut substs) => {
                     substs.0.retain(|arg| matches!(arg, GenericArg::Ty(_)));
-                    tcx.intern(TyKind::Opaque(id, substs))
+                    tcx.intern(TyKind::Opaque(id, index, substs))
                 }
                 _ => ty,
             }

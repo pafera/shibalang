@@ -1,0 +1,110 @@
+// The lifetimes in an `impl Trait`'s own bounds are those the call captured, so
+// what goes in through one lives as long as what the arguments hold.
+use std::cell::RefCell
+use std::rc::Rc
+
+type Reg<T> = Rc<RefCell<Vec<T>>>
+
+trait Put<T> {
+    fn put(&self, x: T)
+}
+
+impl<T> Put<T> for Reg<T> {
+    fn put(&self, x: T) {
+        self.borrow_mut().push(x)
+    }
+}
+
+trait Keep {
+    type Item
+    fn keep(&self, x: Self::Item)
+}
+
+impl<T> Keep for Reg<T> {
+    type Item = T
+    fn keep(&self, x: T) {
+        self.borrow_mut().push(x)
+    }
+}
+
+trait Lend<'x> {
+    fn lend(&self, x: &'x String)
+}
+
+impl<'x> Lend<'x> for Reg<&'x String> {
+    fn lend(&self, x: &'x String) {
+        self.borrow_mut().push(x)
+    }
+}
+
+fn param<T>(r: Reg<T>) -> impl Put<T> {
+    r
+}
+
+fn named<'a>(r: Reg<&'a String>) -> impl Put<&'a String> {
+    r
+}
+
+fn elided(r: Reg<&String>) -> impl Put<&String> {
+    r
+}
+
+fn item<'a>(r: Reg<&'a String>) -> impl Keep<Item = &'a String> {
+    r
+}
+
+fn life<'a>(r: Reg<&'a String>) -> impl Lend<'a> {
+    r
+}
+
+fn call<'a, 'b>(n: &'a String, r: Reg<&'b String>) -> impl Fn(&'b String) {
+    println("{n}")
+    move fn(s) { r.borrow_mut().push(s) }
+}
+
+fn body_named<'a>(r: Reg<&'static String>, x: &'a String) -> impl Put<&'a String> {
+    println("{x}")
+    r //~ E0805 66:5
+}
+
+fn body_elided(r: Reg<&'static String>, x: &String) -> impl Put<&String> {
+    println("{x}")
+    r //~ E0805 71:5
+}
+
+fn body_life<'a>(r: Reg<&'static String>, x: &'a String) -> impl Lend<'a> {
+    println("{x}")
+    r //~ E0805 76:5
+}
+
+fn from_param(long: Reg<&'static String>) {
+    let s = "s".to_string()
+    param(long.clone()).put(&s) //~ E0805 82:29
+}
+
+fn from_named(long: Reg<&'static String>) {
+    let s = "s".to_string()
+    named(long.clone()).put(&s) //~ E0805 87:29
+}
+
+fn from_elided(long: Reg<&'static String>) {
+    let s = "s".to_string()
+    elided(long.clone()).put(&s) //~ E0805 92:30
+}
+
+fn from_item(long: Reg<&'static String>) {
+    let s = "s".to_string()
+    item(long.clone()).keep(&s) //~ E0805 97:29
+}
+
+fn from_life(long: Reg<&'static String>) {
+    let s = "s".to_string()
+    life(long.clone()).lend(&s) //~ E0805 102:29
+}
+
+fn from_call(long: Reg<&'static String>) {
+    let s = "s".to_string()
+    call(&s, long.clone())(&s) //~ E0805 107:28
+}
+
+fn main() {}

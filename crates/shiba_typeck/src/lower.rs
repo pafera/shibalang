@@ -203,6 +203,16 @@ pub(crate) struct Lowerer<'a, 'pkg> {
     /// `static`/`const` item's type (there is no caller to elide from), and is
     /// erased in a function signature.
     pub(crate) elide_static: bool,
+    /// The `impl Trait`s met so far in the return type of the function being
+    /// lowered; `None` where one may not stand.
+    slots: Option<Slots>,
+}
+
+/// The opaque types of one return type, in the order they are written.
+struct Slots {
+    owner: DefId,
+    identity: Substs,
+    found: Vec<(Ty, Vec<HirTraitRef>, Span)>,
 }
 
 /// The first index of an associated type's parameter. Substitutions never reach
@@ -233,6 +243,7 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
             stack: Vec::new(),
             hole: None,
             elide_static: false,
+            slots: None,
         }
     }
 
@@ -300,6 +311,7 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
                 // `static F: fn(&str) -> &'static str` is `for<'a> fn(&'a str)`.
                 let enclosing = self.elide_static;
                 self.elide_static = false;
+                let slots = self.slots.take();
                 let mut lowered = Vec::with_capacity(inputs.len());
                 for input in inputs {
                     lowered.push(self.ty(owner, input));
@@ -309,9 +321,28 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
                     None => self.ctxt.tcx().unit(),
                 };
                 self.elide_static = enclosing;
+                self.slots = slots;
                 self.ctxt.tcx().intern(TyKind::FnPtr(lowered, output))
             }
-            TypeKind::Dyn(refs, bound) => self.dyn_ty(owner, ty.span, refs, *bound, None),
+            TypeKind::Dyn(refs, bound) => {
+                let slots = self.slots.take();
+                let object = self.dyn_ty(owner, ty.span, refs, *bound, None);
+                self.slots = slots;
+                object
+            }
+            TypeKind::Impl(refs) if self.slots.as_ref().is_some_and(|s| s.owner == owner) => {
+                let tcx = self.ctxt.tcx();
+                match &mut self.slots {
+                    Some(slots) => {
+                        let index = slots.found.len() as u32;
+                        let opaque =
+                            tcx.intern(TyKind::Opaque(owner, index, slots.identity.clone()));
+                        slots.found.push((opaque, refs.clone(), ty.span));
+                        opaque
+                    }
+                    None => tcx.error(),
+                }
+            }
             TypeKind::Impl(_) => self.error(
                 ty.span,
                 "`impl Trait` is a function parameter's type or a function's whole return \
@@ -329,12 +360,19 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
                 ),
             },
             TypeKind::Const(_) => self.const_error(ty.span, "expected a type, found a const"),
-            TypeKind::Qualifier(inner) | TypeKind::QSelf(inner, _) => self.ty(owner, inner),
+            TypeKind::Qualifier(inner) | TypeKind::QSelf(inner, _) => {
+                let slots = self.slots.take();
+                let ty = self.ty(owner, inner);
+                self.slots = slots;
+                ty
+            }
             // Read by `ambiguous_const` only.
             TypeKind::Candidates(..) => self.error(ty.span, "a trait list is not a type"),
             TypeKind::QPath(inner, reference, assoc) => {
+                let slots = self.slots.take();
                 let self_ty = self.ty(owner, inner);
                 let reference = self.trait_ref(owner, reference, self_ty);
+                self.slots = slots;
                 let mut args = vec![GenericArg::Ty(self_ty)];
                 args.extend(reference.substs.0.iter().copied());
                 self.ctxt.tcx().intern(TyKind::Projection {
@@ -459,7 +497,7 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
                     DefKind::AssocType => {
                         // `J::It`'s `J`, from resolve.
                         let base = match args.first().map(|arg| &arg.kind) {
-                            Some(TypeKind::Qualifier(inner)) => Some(self.ty(owner, inner)),
+                            Some(TypeKind::Qualifier(_)) => Some(self.ty(owner, &args[0])),
                             _ => None,
                         };
                         self.projection(owner, id, name, span, base)
@@ -950,47 +988,68 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
         }
     }
 
-    /// A function's signature.
-    pub(crate) fn sig(&mut self, id: DefId, sig: &HirSig) -> FnSig {
+    /// A function's signature, and the bounds of each `impl Trait` in its
+    /// return type.
+    pub(crate) fn sig(&mut self, id: DefId, sig: &HirSig) -> (FnSig, Vec<OpaqueBounds>) {
         let mut inputs = Vec::with_capacity(sig.inputs.len());
         for input in &sig.inputs {
             inputs.push(self.ty(id, input));
         }
-        let output = match &sig.output.kind {
-            TypeKind::Impl(_) if self.returns_opaque(id) => {
-                // Every parameter in scope: an impl's too.
-                let own = self.ctxt.generics_of(id).identity(self.ctxt.tcx());
-                let regions = own
-                    .0
-                    .into_iter()
-                    .filter(|arg| matches!(arg, GenericArg::Region(_)));
-                let tys = crate::check::chain_identity(self.ctxt, id).into_iter();
-                let identity = Substs::new(regions.chain(tys.map(GenericArg::Ty)).collect());
-                self.ctxt.tcx().intern(TyKind::Opaque(id, identity))
+        if self.returns_opaque(id, sig) {
+            // Every parameter in scope: an impl's too.
+            let own = self.ctxt.generics_of(id).identity(self.ctxt.tcx());
+            let regions = own
+                .0
+                .into_iter()
+                .filter(|arg| matches!(arg, GenericArg::Region(_)));
+            let tys = crate::check::chain_identity(self.ctxt, id).into_iter();
+            self.slots = Some(Slots {
+                owner: id,
+                identity: Substs::new(regions.chain(tys.map(GenericArg::Ty)).collect()),
+                found: Vec::new(),
+            });
+        }
+        let output = self.ty(id, &sig.output);
+        let found = self.slots.take().map_or_else(Vec::new, |slots| slots.found);
+        // `type Second<A, B> = B`: nothing would decide the first.
+        for (opaque, _, span) in &found {
+            let mut stack = vec![output];
+            let mut held = output.has_error(self.ctxt.tcx());
+            while let Some(ty) = stack.pop() {
+                held |= ty == *opaque;
+                stack.extend(ty.walk(self.ctxt.tcx()));
             }
-            _ => self.ty(id, &sig.output),
-        };
-        FnSig {
+            if !held {
+                self.error(
+                    *span,
+                    "the return type leaves this `impl Trait` out, so no value decides it",
+                );
+            }
+        }
+        let bounds = found
+            .iter()
+            .map(|(opaque, refs, _)| self.opaque_bounds(id, refs, *opaque))
+            .collect();
+        let sig = FnSig {
             inputs,
             output,
             is_unsafe: sig.is_unsafe,
             abi: sig.abi,
             has_self: sig.has_self,
-        }
+        };
+        (sig, bounds)
     }
 
-    /// Whether `id` may return `impl Trait`: a function outside
-    /// a trait, whose hidden type that body decides.
-    fn returns_opaque(&self, id: DefId) -> bool {
+    /// Whether `id` may return `impl Trait`: a function whose hidden type its
+    /// body decides, as its whole return type.
+    fn returns_opaque(&self, id: DefId, sig: &HirSig) -> bool {
         matches!(self.ctxt.pkg().item(id), Some(ItemKind::Fn(_)))
+            && matches!(sig.output.kind, TypeKind::Impl(_))
     }
 
     /// The bounds `-> impl A + B<Name = T>` puts on `opaque`.
-    pub(crate) fn opaque_bounds(&mut self, id: DefId, sig: &HirSig, opaque: Ty) -> OpaqueBounds {
+    fn opaque_bounds(&mut self, id: DefId, refs: &[HirTraitRef], opaque: Ty) -> OpaqueBounds {
         let mut out = OpaqueBounds::default();
-        let TypeKind::Impl(refs) = &sig.output.kind else {
-            return out;
-        };
         for reference in refs {
             out.traits.push(self.trait_ref(id, reference, opaque));
             for binding in &reference.bindings {

@@ -1,0 +1,80 @@
+//! stdout:
+//! short
+//! 6 s
+// The lifetimes in an `impl Trait`'s own bounds are those the call captured.
+use std::cell::RefCell
+use std::rc::Rc
+
+type Reg<T> = Rc<RefCell<Vec<T>>>
+
+trait Put<T> {
+    fn put(&self, x: T)
+}
+
+impl<T> Put<T> for Reg<T> {
+    fn put(&self, x: T) {
+        self.borrow_mut().push(x)
+    }
+}
+
+trait Keep {
+    type Item
+    fn keep(&self, x: Self::Item)
+}
+
+impl<T> Keep for Reg<T> {
+    type Item = T
+    fn keep(&self, x: T) {
+        self.borrow_mut().push(x)
+    }
+}
+
+trait Lend<'x> {
+    fn lend(&self, x: &'x String)
+}
+
+impl<'x> Lend<'x> for Reg<&'x String> {
+    fn lend(&self, x: &'x String) {
+        self.borrow_mut().push(x)
+    }
+}
+
+fn param<T>(r: Reg<T>) -> impl Put<T> {
+    r
+}
+
+fn named<'a>(r: Reg<&'a String>) -> impl Put<&'a String> {
+    r
+}
+
+fn elided(r: Reg<&String>) -> impl Put<&String> {
+    r
+}
+
+fn item<'a>(r: Reg<&'a String>) -> impl Keep<Item = &'a String> {
+    r
+}
+
+fn life<'a>(r: Reg<&'a String>) -> impl Lend<'a> {
+    r
+}
+
+fn call<'a, 'b>(n: &'a String, r: Reg<&'b String>) -> impl Fn(&'b String) {
+    println("{n}")
+    move fn(s) { r.borrow_mut().push(s) }
+}
+
+fn main() {
+    let s = "s".to_string()
+    let all: Reg<&String> = Rc::new(RefCell::new(Vec::new()))
+    param(all.clone()).put(&s)
+    named(all.clone()).put(&s)
+    elided(all.clone()).put(&s)
+    item(all.clone()).keep(&s)
+    life(all.clone()).lend(&s)
+    {
+        let short = "short".to_string()
+        call(&short, all.clone())(&s)
+    }
+    println("{} {}", all.borrow().len(), all.borrow()[5])
+}

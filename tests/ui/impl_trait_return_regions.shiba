@@ -1,0 +1,38 @@
+// Every `return` of an `impl Trait` agrees on one type, lifetimes included, and
+// results of calls that lent different ones are different types.
+use std::cell::RefCell
+use std::rc::Rc
+
+type Reg<T> = Rc<RefCell<Vec<T>>>
+
+trait Merge {
+    fn merge(&self, o: &Self)
+}
+
+impl<T> Merge for Reg<T> {
+    fn merge(&self, o: &Self) {
+        let v = o.borrow_mut().pop()
+        self.borrow_mut().extend(v)
+    }
+}
+
+fn same(r: Reg<&String>) -> impl Merge {
+    r
+}
+
+fn returns(x: Option<&String>, long: Reg<&'static String>) -> impl Merge {
+    if let Some(x) = x {
+        let short: Reg<&String> = Rc::new(RefCell::new(Vec::new()))
+        short.borrow_mut().push(x) //~ E0805 24:5
+        return short
+    }
+    long
+}
+
+fn calls(long: Reg<&'static String>) {
+    let s = "s".to_string()
+    let short: Reg<&String> = Rc::new(RefCell::new(vec![&s])) //~ E0805 34:57
+    same(long).merge(&same(short))
+}
+
+fn main() {}
