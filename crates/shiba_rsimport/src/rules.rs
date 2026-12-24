@@ -531,6 +531,10 @@ impl<'ast> Visit<'ast> for Names<'_> {
             self.edits.after(range(&call.method).end, "_result");
             self.count("R16 locks as a `Result`");
         }
+        if self.waits_on_std(call) {
+            self.edits.after(range(&call.method).end, "_result");
+            self.count("R16 locks as a `Result`");
+        }
         if call.method == "fetch_update" && call.args.len() == 3 {
             let last = range(&call.args[2]).start;
             if call.args.iter().take(2).all(is_ordering) {
@@ -621,6 +625,37 @@ impl Names<'_> {
         self.count("R16 locks as a `Result`");
     }
 
+    /// Whether `call` waits on a `Condvar` of `std`. A receiver of unknown type counts if
+    /// the project has no such method: the arguments tell it from other waits.
+    fn waits_on_std(&self, call: &syn::ExprMethodCall) -> bool {
+        let name = call.method.to_string();
+        let given = match name.as_str() {
+            "wait" => 1,
+            "wait_while" | "wait_timeout" => 2,
+            "wait_timeout_while" => 3,
+            _ => return false,
+        };
+        let mut on = &call.receiver;
+        while let Expr::Field(field) = &**on {
+            if matches!(field.member, syn::Member::Named(_)) {
+                break;
+            }
+            on = &field.base;
+        }
+        call.args.len() == given
+            && self.is_from_std("Condvar")
+            && match owner(on).filter(|name| self.crates.typed.contains_key(name)) {
+                Some(owner) => self.crates.all_have(&owner, "Condvar"),
+                None => !self.crates.functions.contains(&name),
+            }
+    }
+
+    /// Whether every `use` of a `name` is of the one in `std::sync`.
+    fn is_from_std(&self, name: &str) -> bool {
+        (self.crates.imported.get(name))
+            .is_some_and(|all| all.iter().all(|path| *path == ["std", "sync", name]))
+    }
+
     /// Whether `lock`, or what it is an element of, is a `std` `Mutex`: a file and
     /// tokio's have a `try_lock` too.
     fn is_std_mutex(&self, lock: &Expr) -> bool {
@@ -628,12 +663,10 @@ impl Names<'_> {
             Expr::Index(at) => &*at.expr,
             lock => lock,
         };
-        let from_std = (self.crates.imported.get("Mutex"))
-            .is_some_and(|all| all.iter().all(|path| *path == ["std", "sync", "Mutex"]));
         owner(lock).is_some_and(|name| {
             self.crates.all_have(&name, "Mutex")
                 && !self.crates.all_have(&name, "tokio")
-                && (from_std || self.crates.all_have(&name, "std"))
+                && (self.is_from_std("Mutex") || self.crates.all_have(&name, "std"))
         })
     }
 
@@ -1318,6 +1351,32 @@ mod tests {
         }
         for lock in ["a.t", "a.f"] {
             assert!(!new("std::sync::Mutex", lock), "{lock}");
+        }
+    }
+
+    #[test]
+    fn a_wait_on_a_condvar_gives_a_result() {
+        let new = |from: &str, wait: &str| {
+            let text = format!(
+                "use {from}::Condvar;\nstruct A {{\n    c: Condvar,\n    p: (Mutex<u8>, Condvar),\n    \
+                 b: Barrier,\n}}\nfn f(a: &A, child: Child) {{\n    let (m, v) = &*pair;\n    {wait};\n}}\n"
+            );
+            let file = syn::parse_file(&text).unwrap();
+            let mut crates = crate::names::Crate::default();
+            crates.add(&file, text.parse().unwrap());
+            let new = super::rewrite(&text, &crates);
+            new.is_some_and(|new| new.unwrap().text.contains("_result("))
+        };
+        for wait in [
+            "g = a.c.wait(g).unwrap()",
+            "a.p.1.wait_timeout_while(g, d, |b| *b)",
+            "g = v.wait_timeout(g, d).unwrap().0",
+        ] {
+            assert!(new("std::sync", wait), "{wait}");
+            assert!(!new("parking_lot", wait), "{wait}");
+        }
+        for wait in ["a.b.wait()", "child.wait_timeout(d)", "a.b.wait(g)"] {
+            assert!(!new("std::sync", wait), "{wait}");
         }
     }
 
