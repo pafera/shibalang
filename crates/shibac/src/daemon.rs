@@ -1532,9 +1532,8 @@ impl Server {
         if gone(&stream) {
             return;
         }
-        if ahead > 0 {
-            let _ = write_frame(&mut out, b's', b"").and_then(|()| out.flush());
-        }
+        // Always: the work may say nothing for longer than the client's STALL.
+        let _ = write_frame(&mut out, b's', b"").and_then(|()| out.flush());
         tick("SHIBA_TIMINGS", "queue", &mut start);
         let mut state = self.lock();
         state.last = Instant::now();

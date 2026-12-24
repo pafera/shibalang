@@ -1593,6 +1593,28 @@ fn a_stop_refuses_the_queued_requests_and_lets_the_running_one_finish() {
     assert_eq!(first.status()["running"], false);
 }
 
+/// A request that works for longer than the stall limit without a word is
+/// still served: the daemon has said that it began.
+#[test]
+fn a_long_silent_request_is_not_taken_for_a_stall() {
+    let fixture = Fixture::new(WAITING);
+    let client = fixture
+        .command_with(shibac(), &["test"], Ask::Always)
+        .env("DRAIN_GO", fixture.go())
+        .env("SHIBA_CLIENT_TIMINGS", "1")
+        .env("SHIBA_DAEMON_STALL_S", "3")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn a client");
+    fixture.ping_until(shibac(), |status| status["busy"] == true);
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    fs::write(fixture.go(), "").expect("go");
+    let run = finished(client);
+    assert_eq!(run.code, 0, "{}", run.text());
+    assert!(served(&run), "not served: {}", run.text());
+}
+
 /// The compiler binary replaced mid-request (as
 /// `scripts/install.sh` does, by a rename): the running request finishes, served;
 /// the queued one is refused and compiles in-process; the new binary's
