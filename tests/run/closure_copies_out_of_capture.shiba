@@ -1,0 +1,32 @@
+//! stdout:
+//! Some("b") None b
+//! Some("a") b b
+// A closure that copies a reference out of a variable it captures does not
+// lend the variable.
+fn second<'a>(line: &'a str) -> Option<&'a str> {
+    let parts: Vec<&str> = line.split(" ").collect()
+    (parts.len() > 1).then(fn() { parts[1] })
+}
+
+fn called<'a>(line: &'a str) -> &'a str {
+    let parts: Vec<&str> = line.split(" ").collect()
+    let last = fn() { parts[parts.len() - 1] }
+    last()
+}
+
+fn first<'a>(line: &'a str) -> Option<&'a str> {
+    let parts: Vec<&str> = line.split(" ").collect()
+    None.or_else(fn() { parts.first().copied() })
+}
+
+fn kept_after_a_drop(line: &str) -> &str {
+    let parts: Vec<&str> = line.split(" ").collect()
+    let found = (parts.len() > 1).then(fn() { parts[1] })
+    drop(parts)
+    found.unwrap_or("none")
+}
+
+fn main() {
+    println("{:?} {:?} {}", second("a b"), second("a"), called("a b"))
+    println("{:?} {} {}", first("a b"), kept_after_a_drop("a b"), called("b"))
+}

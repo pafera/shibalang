@@ -1,6 +1,7 @@
+//! stdout:
+//! ["px", "pyz", "qx", "qyz", "own0", "t0", "own1", "t1"] 10
 // A closure that calls another through a `&mut` capture does not keep what
 // it passes, when the other stores none of its arguments.
-
 fn main() {
     let mut names: Vec<String> = Vec::new()
     let mut total = 0usize
