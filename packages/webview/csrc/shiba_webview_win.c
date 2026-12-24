@@ -1734,6 +1734,8 @@ int32_t shiba_wv_window_focus(int64_t win) {
     }
     if (IsIconic(state->hwnd)) {
         ShowWindow(state->hwnd, SW_RESTORE);
+    } else if (!IsWindowVisible(state->hwnd)) {
+        ShowWindow(state->hwnd, SW_SHOW);
     }
     if (!SetForegroundWindow(state->hwnd)) {
         FLASHWINFO flash;
@@ -1748,6 +1750,15 @@ int32_t shiba_wv_window_focus(int64_t win) {
         state->controller->lpVtbl->MoveFocus(state->controller,
                                             COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
     }
+    return 1;
+}
+
+int32_t shiba_wv_window_hide(int64_t win) {
+    WindowState *state = window_state(win);
+    if (state == NULL || state->closed || !on_main() || state->hwnd == NULL) {
+        return 0;
+    }
+    ShowWindow(state->hwnd, SW_HIDE);
     return 1;
 }
 

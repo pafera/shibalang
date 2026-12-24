@@ -137,6 +137,8 @@ fn the_window_opens_navigates_and_closes() {
     )
     println("load_html: an inline page is showing")
     assert(window.focus(), "an open window can be brought forward")
+    assert(window.hide() && !window.visible_probe(), "a hidden window is not on the screen")
+    assert(window.focus() && window.visible_probe(), "focus shows a hidden window again")
     match window.navigate("about:blank") {
         Ok(()) => println("navigate: about:blank")
         Err(text) => assert(false, format("navigate on an open window failed: {text}"))

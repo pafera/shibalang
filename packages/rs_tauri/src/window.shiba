@@ -31,7 +31,15 @@ impl WebviewWindow {
             },
         )
     }
-    /// As `set_focus`: a window here is never hidden, only minimized or behind.
+    /// Take it off the screen. It stays open.
+    pub fn hide(&self) -> Result<()> {
+        self.with(
+            fn(window) {
+                let _ = window.hide()
+            },
+        )
+    }
+    /// As `set_focus`, which shows a hidden window too.
     pub fn show(&self) -> Result<()> {
         self.set_focus()
     }

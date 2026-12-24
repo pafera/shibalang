@@ -1623,6 +1623,13 @@ impl Window {
             ffi::shiba_wv_window_focus(self.handle) != 0
         }
     }
+    /// Take the window off the screen. It stays open, and `focus` shows it
+    /// again. `false` when the window is closed.
+    pub fn hide(&self) -> bool {
+        unsafe {
+            ffi::shiba_wv_window_hide(self.handle) != 0
+        }
+    }
     /// The window's frame in screen coordinates and its size, or `None` when the
     /// window is closed: there is no frame to measure.
     pub fn frame(&self) -> Option<(i32, i32, u32, u32)> {
@@ -1927,6 +1934,10 @@ impl Window {
     ) where F: Fn(i32, i32, u32, u32, bool) + Send + Static {}
     /// No window to bring forward.
     pub fn focus(&self) -> bool {
+        false
+    }
+    /// No window to hide.
+    pub fn hide(&self) -> bool {
         false
     }
     /// No window to measure.

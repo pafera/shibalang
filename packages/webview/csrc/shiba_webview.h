@@ -221,6 +221,11 @@ int32_t shiba_wv_window_set_title(int64_t win, const char *title, char *err,
  * 0 when the window is closed or this is not the main thread. */
 int32_t shiba_wv_window_focus(int64_t win);
 
+/* Take the window off the screen; it stays open, and `focus` shows it again.
+ * Returns 1 when it ran, 0 when the window is closed or this is not the main
+ * thread. */
+int32_t shiba_wv_window_hide(int64_t win);
+
 /* The window's frame in screen coordinates, and its size. Returns 1 when the
  * pointers were filled, 0 when the window is closed (they are left alone). */
 int32_t shiba_wv_window_frame(int64_t win, int32_t *x, int32_t *y, int32_t *width,

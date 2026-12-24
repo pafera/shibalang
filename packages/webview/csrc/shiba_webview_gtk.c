@@ -736,6 +736,15 @@ int32_t shiba_wv_window_focus(int64_t win) {
     return 1;
 }
 
+int32_t shiba_wv_window_hide(int64_t win) {
+    Window *state = open_window(win, NULL, 0);
+    if (state == NULL) {
+        return 0;
+    }
+    lib.gtk_widget_hide(state->window);
+    return 1;
+}
+
 static void put(int32_t *out, int32_t value) {
     if (out != NULL) {
         *out = value;

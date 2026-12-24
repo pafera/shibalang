@@ -279,6 +279,10 @@ int32_t shiba_wv_window_focus(int64_t win) {
     (void)win;
     return 0;
 }
+int32_t shiba_wv_window_hide(int64_t win) {
+    (void)win;
+    return 0;
+}
 int32_t shiba_wv_window_frame(int64_t win, int32_t *x, int32_t *y,
                               int32_t *width, int32_t *height) {
     (void)win;
@@ -2367,6 +2371,15 @@ int32_t shiba_wv_window_focus(int64_t win) {
     msg_void_bool(state->window, "setIsMiniaturized:", false);
     msg_void_id(state->window, "makeKeyAndOrderFront:", (id)0);
     msg_void_id(g_app.application, "activateIgnoringOtherApps:", (id)1);
+    return 1;
+}
+
+int32_t shiba_wv_window_hide(int64_t win) {
+    WindowState *state = window_state(win);
+    if (state == NULL || state->closed || !on_main()) {
+        return 0;
+    }
+    msg_void_id(state->window, "orderOut:", (id)0);
     return 1;
 }
 

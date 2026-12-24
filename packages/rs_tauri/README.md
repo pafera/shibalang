@@ -47,7 +47,7 @@ The page uses `@tauri-apps/api` as it is: `invoke`, `listen`, `once`, `emit` and
   runs it as a task, as Tauri does an `async fn`. A task is a thread, as in `rs_tokio`.
 - `setup` runs in `App::run`, before the main loop starts.
 - Only the program's own page may call commands. Tauri can also allow remote pages.
-- A window is never hidden, so `show` and `unminimize` do what `set_focus` does.
+- `show` and `unminimize` do what `set_focus` does: they also bring the window to the front.
 - Of a window's settings in `tauri.conf.json`, `label`, `title`, `url`, `width`, `height`,
   `maximized` and `create` count. The others are ignored.
 - Of `app.security`, `csp` and `capabilities` count. The others, such as `headers` and

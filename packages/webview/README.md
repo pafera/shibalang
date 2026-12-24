@@ -55,7 +55,7 @@ replaces the one before.
 | `on_drop(f)` | files dragged onto the window, as a `DropEvent` |
 | `on_close(f)`, `on_close_veto(f)` | after closing, and before; return `false` from the veto to stay open |
 | `on_frame_changed(f)` | the window moved or changed size |
-| `set_title`, `focus`, `close` | control the window |
+| `set_title`, `focus`, `hide`, `close` | control the window |
 | `frame`, `set_frame`, `last_frame`, `content_size`, `is_maximized`, `set_maximized` | position and size |
 
 ## Your own schemes
