@@ -476,6 +476,14 @@ pub(crate) fn chain_identity(ctxt: &GlobalCtxt<'_>, def: DefId) -> Vec<Ty> {
     tys
 }
 
+/// `trait_substs` with the lifetime arguments of `bound` too.
+fn bound_substs(ctxt: &GlobalCtxt<'_>, bound: &TraitRef) -> Substs {
+    let mut substs = trait_substs(ctxt, bound);
+    let regions = (bound.substs.0.iter()).filter(|arg| matches!(arg, GenericArg::Region(_)));
+    substs.0.splice(0..0, regions.copied());
+    substs
+}
+
 /// `env` with every supertrait bound it implies, transitively: `T: Ord`
 /// gives `T: Eq`, `T: PartialOrd<T>` and `T: PartialEq<T>`.
 pub fn elaborate(ctxt: &GlobalCtxt<'_>, env: Vec<TraitRef>) -> Vec<TraitRef> {
@@ -487,17 +495,7 @@ pub fn elaborate(ctxt: &GlobalCtxt<'_>, env: Vec<TraitRef>) -> Vec<TraitRef> {
         if out.contains(&bound) {
             continue;
         }
-        let mut substs = trait_substs(ctxt, &bound);
-        // The bound's lifetime arguments reach the supertrait's.
-        substs.0.splice(
-            0..0,
-            bound
-                .substs
-                .0
-                .iter()
-                .filter(|arg| matches!(arg, GenericArg::Region(_)))
-                .copied(),
-        );
+        let substs = bound_substs(ctxt, &bound);
         for supertrait in ctxt.predicates_of(bound.trait_).iter().rev() {
             let mut args: Vec<GenericArg> = Vec::new();
             for arg in &supertrait.substs.0 {
@@ -783,7 +781,7 @@ pub fn param_env(ctxt: &GlobalCtxt<'_>, owner: DefId) -> Vec<TraitRef> {
         if !matches!(tcx.kind(bound.self_ty), TyKind::Param(..)) {
             continue;
         }
-        let substs = trait_substs(ctxt, bound);
+        let substs = bound_substs(ctxt, bound);
         for &child in ctxt.pkg().children(bound.trait_) {
             if ctxt.pkg().def(child).kind != DefKind::AssocType {
                 continue;
@@ -793,10 +791,14 @@ pub fn param_env(ctxt: &GlobalCtxt<'_>, owner: DefId) -> Vec<TraitRef> {
                     trait_: assoc.trait_,
                     self_ty: substs.subst(tcx, assoc.self_ty),
                     substs: Substs::new(
-                        assoc
-                            .substs
-                            .tys()
-                            .map(|ty| GenericArg::Ty(substs.subst(tcx, ty)))
+                        (assoc.substs.0.iter())
+                            .map(|arg| match *arg {
+                                GenericArg::Ty(ty) => GenericArg::Ty(substs.subst(tcx, ty)),
+                                GenericArg::Region(Region::Param(index)) => GenericArg::Region(
+                                    substs.region(index as usize).unwrap_or(Region::Erased),
+                                ),
+                                region @ GenericArg::Region(_) => region,
+                            })
                             .collect(),
                     ),
                 });

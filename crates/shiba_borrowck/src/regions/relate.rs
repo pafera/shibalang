@@ -161,9 +161,24 @@ impl Build<'_, '_> {
                     }
                 }
             }
-            (TyKind::Projection { substs: xs, .. }, TyKind::Projection { substs: ys, .. }) => {
+            (
+                TyKind::Projection {
+                    substs: xs, name, ..
+                },
+                TyKind::Projection { substs: ys, .. },
+            ) => {
                 for (x, y) in xs.tys().zip(ys.tys()) {
                     self.relate(x, y, Var::Inv);
+                }
+                // A trait method's `-> impl Trait`: what it captured is equal.
+                if shiba_hir::opaque_assoc_method(name).is_some() {
+                    let (xs, ys) = (regions_in(&xs), regions_in(&ys));
+                    if xs.len() != ys.len() {
+                        self.gap();
+                    }
+                    for (&x, &y) in xs.iter().zip(&ys) {
+                        self.region(x, y, Var::Inv);
+                    }
                 }
             }
             (TyKind::Projection { .. }, _) | (_, TyKind::Projection { .. }) => {

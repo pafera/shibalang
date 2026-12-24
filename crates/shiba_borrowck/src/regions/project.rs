@@ -111,6 +111,7 @@ impl Build<'_, '_> {
                     .find(|b| is(b.1) && erase(tcx, b.0) == erased)
                     .map(|b| b.2);
                 if let Some(found) = found {
+                    let found = self.elided_bound(self_ty, found);
                     return Some(self.own(found));
                 }
             }
@@ -129,6 +130,8 @@ impl Build<'_, '_> {
                 GenericArg::Ty(_) => {}
             }
         }
+        // What a trait method's `impl Trait` captured comes after them.
+        named.truncate(self.ctxt.lifetimes_above(Some(trait_)) as usize);
         let found = (|| {
             let (id, own) = self.holds(trait_, self_ty, &args, &named, 0)?;
             let ty = self.ctxt.impl_assoc_ty(id, name)?;

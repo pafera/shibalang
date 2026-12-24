@@ -205,7 +205,7 @@ fn fn_locals(build: &mut Build<'_, '_>, owner: DefId) {
         for source in sources {
             build.known.insert((source, var(captured[0])));
         }
-        out = capture(tcx, owner, out, &captured);
+        out = capture(ctxt, owner, out, &captured);
     }
     // The elided regions are the caller's, not placeholders.
     build.placeholders.clear();
