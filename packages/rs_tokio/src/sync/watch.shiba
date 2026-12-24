@@ -1,0 +1,355 @@
+//! `tokio::sync::watch`: a value, and who is told that it changed.
+use std::error::Error
+use std::fmt
+use std::fmt::Debug
+use std::fmt::Display
+use std::ops::Deref
+use std::sync::Arc
+use std::sync::Mutex
+use std::sync::RwLock
+use std::sync::RwLockReadGuard
+
+use pkg::wait
+use pkg::wait::Interest
+use pkg::wait::Waiters
+
+pub mod error {
+    pub use pkg::sync::watch::RecvError
+    pub use pkg::sync::watch::SendError
+}
+
+struct Channel<T> {
+    /// Held while a change waits for `value`, so that later readers wait for it.
+    gate: Mutex<()>
+    /// Locked before `state` by what needs both.
+    value: RwLock<T>
+    state: Mutex<State>
+}
+
+struct State {
+    /// Counts the changes. It goes up while `value` is locked for writing, so who
+    /// holds `value` knows its version.
+    version: u64
+    senders: usize
+    receivers: usize
+    /// Who waits for a change, or for the last sender to go.
+    changed: Waiters
+    /// Who waits for the last receiver to go.
+    unwatched: Waiters
+}
+
+impl<T> Channel<T> {
+    fn version(&self) -> u64 {
+        self.state.lock().version
+    }
+    fn look(&self, seen: u64) -> Ref<T> {
+        drop(self.gate.lock_ignore_poison())
+        let inner = self.value.read_ignore_poison()
+        Ref { has_changed: self.version() != seen, inner }
+    }
+    /// Wait until the version is not `seen`, which it then is.
+    fn wait(&self, seen: &mut u64) -> Result<(), RecvError> {
+        wait::until(
+            Interest::Wake,
+            fn(me) {
+                let mut state = self.state.lock()
+                if state.version != *seen {
+                    *seen = state.version
+                    return Some(Ok(()))
+                }
+                if state.senders == 0 {
+                    return Some(Err(RecvError(())))
+                }
+                state.changed.add(me)
+                None
+            },
+        )
+    }
+}
+
+/// A channel that holds `init`, which its receiver has seen.
+pub fn channel<T>(init: T) -> (Sender<T>, Receiver<T>) {
+    let sender = Sender::new(init)
+    let receiver = sender.subscribe()
+    (sender, receiver)
+}
+
+/// Changes the value.
+pub struct Sender<T> { channel: Arc<Channel<T>> }
+
+impl<T> Sender<T> {
+    /// One whose channel has no receiver yet.
+    pub fn new(init: T) -> Sender<T> {
+        let state = State {
+            version: 0,
+            senders: 1,
+            receivers: 0,
+            changed: Waiters::new(),
+            unwatched: Waiters::new(),
+        }
+        Sender { channel: Arc::new(
+            Channel { gate: Mutex::new(()), value: RwLock::new(init), state: Mutex::new(state) },
+        ) }
+    }
+    /// Replace the value; without a receiver it stays, and `value` comes back.
+    pub fn send(&self, value: T) -> Result<(), SendError<T>> {
+        if self.receiver_count() == 0 {
+            return Err(SendError(value))
+        }
+        drop(self.send_replace(value))
+        Ok(())
+    }
+    /// Change the value in place, also without a receiver.
+    pub fn send_modify<F>(&self, modify: F) where F: FnOnce(&mut T) {
+        let _ = self.send_if_modified(
+            fn(value) {
+                modify(value)
+                true
+            },
+        )
+    }
+    /// Change the value in place; the receivers are told if `modify` returns
+    /// `true`, which this returns too.
+    pub fn send_if_modified<F>(&self, modify: F) -> bool where F: FnOnce(&mut T) -> bool {
+        {
+            let gate = self.channel.gate.lock_ignore_poison()
+            let mut value = self.channel.value.write_ignore_poison()
+            drop(gate)
+            if !modify(&mut *value) {
+                return false
+            }
+            self.channel.state.lock().version += 1
+        }
+        self.channel.state.lock().changed.wake()
+        true
+    }
+    /// Replace the value, also without a receiver, and return the one before.
+    pub fn send_replace(&self, value: T) -> T {
+        let mut value = value
+        self.send_modify(fn(old) { std::mem::swap(old, &mut value) })
+        value
+    }
+    /// The value now. A `send` waits until the result is dropped.
+    pub fn borrow(&self) -> Ref<T> {
+        let mut now = self.channel.look(0)
+        now.has_changed = false
+        now
+    }
+    /// A receiver that has seen the value there is now.
+    pub fn subscribe(&self) -> Receiver<T> {
+        let mut state = self.channel.state.lock()
+        state.receivers += 1
+        Receiver { channel: self.channel.clone(), seen: state.version }
+    }
+    /// Wait until there is no receiver.
+    pub fn closed(&self) {
+        wait::until(
+            Interest::Wake,
+            fn(me) {
+                let mut state = self.channel.state.lock()
+                if state.receivers == 0 {
+                    return Some(())
+                }
+                state.unwatched.add(me)
+                None
+            },
+        )
+    }
+    /// Whether there is no receiver.
+    pub fn is_closed(&self) -> bool {
+        self.receiver_count() == 0
+    }
+    pub fn receiver_count(&self) -> usize {
+        self.channel.state.lock().receivers
+    }
+    pub fn sender_count(&self) -> usize {
+        self.channel.state.lock().senders
+    }
+    pub fn same_channel(&self, other: &Sender<T>) -> bool {
+        Arc::ptr_eq(&self.channel, &other.channel)
+    }
+}
+
+impl<T> Clone for Sender<T> {
+    fn clone(&self) -> Sender<T> {
+        self.channel.state.lock().senders += 1
+        Sender { channel: self.channel.clone() }
+    }
+}
+
+impl<T> Drop for Sender<T> {
+    fn drop(&mut self) {
+        let mut state = self.channel.state.lock()
+        state.senders -= 1
+        if state.senders == 0 {
+            state.changed.wake()
+        }
+    }
+}
+
+impl<T> Default for Sender<T> where T: Default {
+    fn default() -> Sender<T> {
+        Sender::new(T::default())
+    }
+}
+
+impl<T> Debug for Sender<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("Sender { .. }")
+    }
+}
+
+/// Reads the value and waits for its changes. A clone has seen what this one has.
+pub struct Receiver<T> {
+    channel: Arc<Channel<T>>
+    /// The version last seen. One that is never reached is `mark_changed`'s.
+    seen: u64
+}
+
+impl<T> Receiver<T> {
+    /// The value now, which does not count as seen. A `send` waits until the
+    /// result is dropped, and a `borrow` after that for the `send`: a thread that
+    /// holds one result while it asks for another may wait forever, as in tokio.
+    pub fn borrow(&self) -> Ref<T> {
+        self.channel.look(self.seen)
+    }
+    /// The value now, which counts as seen.
+    pub fn borrow_and_update(&mut self) -> Ref<T> {
+        let now = self.channel.look(self.seen)
+        self.seen = self.channel.version()
+        now
+    }
+    /// Whether there is a value this has not seen; an error without a sender.
+    pub fn has_changed(&self) -> Result<bool, RecvError> {
+        let state = self.channel.state.lock()
+        if state.senders == 0 {
+            return Err(RecvError(()))
+        }
+        Ok(state.version != self.seen)
+    }
+    /// Whether there is no sender.
+    pub fn is_closed(&self) -> bool {
+        self.channel.state.lock().senders == 0
+    }
+    /// Count the value now as not seen.
+    pub fn mark_changed(&mut self) {
+        self.seen = u64::MAX
+    }
+    /// Count the value now as seen.
+    pub fn mark_unchanged(&mut self) {
+        self.seen = self.channel.version()
+    }
+    /// Wait for a value this has not seen, which then counts as seen; an error
+    /// once there is none and no sender.
+    pub fn changed(&mut self) -> Result<(), RecvError> {
+        self.channel.wait(&mut self.seen)
+    }
+    /// Wait until `wanted` says yes to the value, starting with the one now. The
+    /// values it was asked about count as seen.
+    pub fn wait_for<F>(&mut self, wanted: F) -> Result<
+        Ref<T>,
+        RecvError,
+    > where F: FnMut(&T) -> bool {
+        let mut wanted = wanted
+        let channel = &*self.channel
+        let mut closed = false
+        loop {
+            {
+                let now = channel.look(self.seen)
+                self.seen = channel.version()
+                if (!closed || now.has_changed) && wanted(&*now) {
+                    return Ok(now)
+                }
+            }
+            if closed {
+                return Err(RecvError(()))
+            }
+            closed = channel.wait(&mut self.seen).is_err()
+        }
+    }
+    pub fn same_channel(&self, other: &Receiver<T>) -> bool {
+        Arc::ptr_eq(&self.channel, &other.channel)
+    }
+}
+
+impl<T> Clone for Receiver<T> {
+    fn clone(&self) -> Receiver<T> {
+        self.channel.state.lock().receivers += 1
+        Receiver { channel: self.channel.clone(), seen: self.seen }
+    }
+}
+
+impl<T> Drop for Receiver<T> {
+    fn drop(&mut self) {
+        let mut state = self.channel.state.lock()
+        state.receivers -= 1
+        if state.receivers == 0 {
+            state.unwatched.wake()
+        }
+    }
+}
+
+impl<T> Debug for Receiver<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("Receiver { .. }")
+    }
+}
+
+/// The value, which does not change while this is held.
+pub struct Ref<'a, T> {
+    inner: RwLockReadGuard<'a, T>
+    has_changed: bool
+}
+
+impl<T> Ref<'_, T> {
+    /// Whether the receiver this is from had not seen the value.
+    pub fn has_changed(&self) -> bool {
+        self.has_changed
+    }
+}
+
+impl<T> Deref for Ref<'_, T> {
+    type Target = T
+    fn deref(&self) -> &T {
+        &*self.inner
+    }
+}
+
+impl<T> Debug for Ref<'_, T> where T: Debug {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.debug_struct("Ref").field("inner", &**self).field(
+            "has_changed",
+            &self.has_changed,
+        ).finish()
+    }
+}
+
+/// There is no receiver; the value comes back.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct SendError<T>(pub T)
+
+impl<T> Debug for SendError<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("SendError { .. }")
+    }
+}
+
+impl<T> Display for SendError<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("channel closed")
+    }
+}
+
+impl<T> Error for SendError<T> {}
+
+/// There is no sender.
+#[derive(Clone, Debug)]
+pub struct RecvError(())
+
+impl Display for RecvError {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("channel closed")
+    }
+}
+
+impl Error for RecvError {}

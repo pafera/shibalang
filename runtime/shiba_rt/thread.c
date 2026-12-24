@@ -1193,6 +1193,11 @@ static void *trampoline(void *raw) {
   }
   unwind = NULL;
   current = NULL;
+  // The text of the last panic a `catch` took.
+  free(caught_code);
+  free(caught_message);
+  caught_code = NULL;
+  caught_message = NULL;
   free(held);
   held = NULL;
   held_len = held_cap = 0;

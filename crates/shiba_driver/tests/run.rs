@@ -179,9 +179,11 @@ const MIN_FIXTURES: usize = 349;
 /// 118th. `io_sys_port_rust` (sockets, processes, threads) the 119th.
 /// `impl_trait_static_bound` (threads) the 120th. `cancel_is_not_a_panic`,
 /// `catch_in_a_drop_keeps_the_panic` and `resume_unwind_is_quiet` (threads, no
-/// catch point) the 121st-123rd.
+/// catch point) the 121st-123rd. `println_lines_of_threads`,
+/// `scope_given_to_a_helper` and `threads_reuse_small_blocks` (threads) the
+/// 124th-126th.
 #[cfg(feature = "llvm")]
-const MAX_WASM_SKIP: usize = 123;
+const MAX_WASM_SKIP: usize = 126;
 
 /// Fixtures whose spawned thread panics under the default `panic = "abort"`,
 /// which drops nothing in its frames (SPEC §5): what they held is not a leak

@@ -41,9 +41,11 @@ The program needs `panic = "unwind"` in its profile, which `shibac import` write
 | `let mut f = pin!(work())`, then `&mut f` | `let mut f = s.task(fn() { work() })` in a `task_scope(fn(s) { .. })`, then `f.wait_task()` |
 
 - `task`: `spawn`, `spawn_blocking`, `yield_now`, `block_in_place`, `JoinHandle`,
-  `AbortHandle`, `JoinError`.
+  `AbortHandle`, `JoinError`, `JoinSet` (without task ids,
+  local tasks, `spawn_on`, `spawn_blocking_on`, `poll_join_next` and `build_task`).
 - `time`: `sleep`, `sleep_until`, `timeout`, `timeout_at`, `interval`, `interval_at`.
-- `sync`: `Mutex`, `Notify`, `Semaphore`, `mpsc`, `oneshot`.
+- `sync`: `Mutex`, `Notify`, `Semaphore`, `mpsc`, `oneshot`, `watch`, `broadcast`
+  (without weak senders).
 - `net`: `TcpListener`, `TcpStream` and its owned halves. `io`: `AsyncReadExt` and
   `AsyncWriteExt`.
 - `runtime`: `Runtime`, `Builder`, `Handle`.
@@ -66,12 +68,17 @@ itself a `select` or `join`.
   stopped until it waits here. Nor is a host name's lookup in `TcpStream::connect`.
 - A `catch_unwind` around a wait catches the stop. The next wait stops again.
 - A `Drop` that panics while work is stopped ends the program.
+- A `Drop` that waits, which Rust has no way to write, may be cut short if its task is
+  stopped. The drop of a result nobody takes is not.
 - `Notify::notified()` waits at once. Code that makes the future first, then checks a
   condition, then awaits is `let heard = notify.listen()`, the check, `heard.wait_task()`.
+- `{:?}` of a channel's ends shows only which type they are.
+- A `watch::Ref` is not `Send`, so a branch cannot return one: return what is needed of
+  the value, as in `rx.wait_for(..).map(fn(r) { r.clone() })`.
 - A kept task may only borrow what outlives its `task_scope`.
 - A `Runtime`'s settings have no effect, dropping one does not stop its tasks, and
   any thread may wait; `Handle::try_current` still says which threads are tasks.
 
-Left out: `fs`, `process`, `signal`, UDP and Unix sockets, `sync::watch`,
-`broadcast`, `RwLock`, `Barrier` and `OnceCell`, `task::LocalSet` and `JoinSet`,
-paused time, `io::split` and the buffered readers and writers.
+Left out: `fs`, `process`, `signal`, UDP and Unix sockets, `sync::RwLock`,
+`Barrier` and `OnceCell`, `task::LocalSet`, paused time, `io::split` and the
+buffered readers and writers.
