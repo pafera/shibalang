@@ -546,7 +546,14 @@ impl Lowerer<'_, '_> {
                 base = base.deref();
                 continue;
             }
-            break;
+            if matches!(self.tcx().kind(ty), TyKind::Array(..) | TyKind::Slice(_)) {
+                break;
+            }
+            // Or behind a user `Deref`.
+            let Some(target) = self.overloaded_deref(base.clone(), self.mutable_place) else {
+                break;
+            };
+            base = target;
         }
         let base_ty = base.ty(&self.body, self.ctxt);
         let length = match self.tcx().kind(base_ty) {

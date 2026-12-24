@@ -15,6 +15,8 @@ use std::hash::Hash
 use std::hash::Hasher
 use std::intrinsics
 use std::iter::Iterator
+use std::iter_ext::FromIterator
+use std::mem
 use std::mem::align_of
 use std::mem::size_of
 use std::ops::Deref
@@ -161,9 +163,21 @@ impl<T> Debug for Box<T> where T: ?Sized + Debug {
     }
 }
 
-impl<T> Clone for Box<T> where T: Clone {
+impl<T> Clone for Box<T> where T: Sized + Clone {
     fn clone(&self) -> Box<T> {
         Box::new(self.get().clone())
+    }
+}
+
+impl<T> Clone for Box<[T]> where T: Clone {
+    fn clone(&self) -> Box<[T]> {
+        Box::from(self.get().to_vec())
+    }
+}
+
+impl Clone for Box<str> {
+    fn clone(&self) -> Box<str> {
+        Box::from(self.get())
     }
 }
 
@@ -214,6 +228,75 @@ impl<T, const N: usize> From<[T; N]> for Box<[T]> {
             intrinsics::slice_from_raw_parts_mut(pointer, N) as *mut [T]
         }
         Box { pointer: slice }
+    }
+}
+
+impl<T> From<Vec<T>> for Box<[T]> {
+    fn from(value: Vec<T>) -> Box<[T]> {
+        let mut value = value
+        let length = value.len()
+        let pointer = alloc::alloc(size_of::<T>() * length, align_of::<T>()) as *mut T
+        let slice = unsafe {
+            ptr::copy_nonoverlapping(value.as_ptr(), pointer, length)
+            // They are the box's now.
+            value.set_len(0)
+            intrinsics::slice_from_raw_parts_mut(pointer, length) as *mut [T]
+        }
+        Box { pointer: slice }
+    }
+}
+
+impl<T> From<&[T]> for Box<[T]> where T: Clone {
+    fn from(value: &[T]) -> Box<[T]> {
+        Box::from(value.to_vec())
+    }
+}
+
+impl<T> FromIterator<T> for Box<[T]> {
+    fn from_items(items: Vec<T>) -> Box<[T]> {
+        Box::from(items)
+    }
+}
+
+impl<T> Box<[T]> {
+    /// The values as a `Vec`.
+    pub fn into_vec(self) -> Vec<T> {
+        let length = self.len()
+        let mut out: Vec<T> = Vec::with_capacity(length)
+        let pointer = self.pointer
+        mem::forget(self)
+        unsafe {
+            ptr::copy_nonoverlapping(pointer as *const T, out.as_mut_ptr(), length)
+            // They are the vector's now.
+            out.set_len(length)
+            alloc::dealloc(pointer as *mut u8, size_of::<T>() * length, align_of::<T>())
+        }
+        out
+    }
+}
+
+impl<T> From<Box<[T]>> for Vec<T> {
+    fn from(value: Box<[T]>) -> Vec<T> {
+        value.into_vec()
+    }
+}
+
+impl Box<str> {
+    /// The text as a `String`.
+    pub fn into_string(self) -> String {
+        String::from(&*self)
+    }
+}
+
+impl From<Box<str>> for String {
+    fn from(value: Box<str>) -> String {
+        value.into_string()
+    }
+}
+
+impl From<String> for Box<str> {
+    fn from(value: String) -> Box<str> {
+        Box::from(value.as_str())
     }
 }
 

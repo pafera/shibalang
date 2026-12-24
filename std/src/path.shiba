@@ -1,4 +1,3 @@
-use std::option::DerefView
 use std::cmp::Eq
 use std::cmp::Ord
 use std::cmp::Ordering
@@ -17,6 +16,7 @@ use std::fs::ReadDir
 use std::hash::Hash
 use std::hash::Hasher
 use std::io
+use std::option::DerefView
 use std::option::Option
 use std::result::Result
 use std::string::String

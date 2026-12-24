@@ -392,6 +392,16 @@ int shiba_rt_rwlock_lock_unpoisoned(void *slot, int write) {
   return 0;
 }
 
+/// The same without blocking: 0 locked, -1 busy.
+int shiba_rt_rwlock_try_lock_unpoisoned(void *slot, int write) {
+  shiba_rwlock *l = lazy(slot, shiba_rt_rwlock_new, shiba_rt_rwlock_free);
+  if (try_rwlock(l, write) != 0) {
+    return -1;
+  }
+  hold(l, write ? HELD_WRITE : HELD_READ);
+  return 0;
+}
+
 /// Whether a panicking writer poisoned the lock.
 int shiba_rt_rwlock_poisoned(void *slot) {
   shiba_rwlock *l = made(slot);

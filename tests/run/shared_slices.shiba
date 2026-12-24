@@ -1,0 +1,123 @@
+//! stdout:
+//! a b c d a b
+//! [1, 2] ["x", "y"] [3, 4] [5, 6] [7, 8] []
+//! 2 false x
+//! boxed [1, 2] [3, 4] ab ab 2
+//! dropped 1 2
+//! last
+//! dropped 3
+//! read true write WouldBlock
+//! write true read WouldBlock
+//! poisoned 5
+//! fmt error: true
+//! exit: 0
+// `Arc<str>`, `Arc<[T]>`, `Box<[T]>` and the same of `Rc`, made from what Rust makes them from.
+use std::collections::HashMap
+use std::error::Error
+use std::rc::Rc
+use std::sync::Arc
+use std::sync::RwLock
+use std::sync::TryLockError
+use std::thread
+
+struct Noisy(i32)
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        print(" {}", self.0)
+    }
+}
+
+fn texts() {
+    let a: Arc<str> = Arc::from("a")
+    let b: Arc<str> = String::from("b").into()
+    let c: Arc<str> = Arc::from(Box::<str>::from("c"))
+    let d: Rc<str> = "d".into()
+    let mut ids: HashMap<Arc<str>, i32> = HashMap::new()
+    let _ = ids.insert(a.clone(), 1)
+    println(
+        "{a} {b} {c} {d} {} {}",
+        ids.keys().next().unwrap(),
+        thread::spawn(fn() { "b".to_string() }).join().unwrap(),
+    )
+}
+
+fn slices() {
+    let a: Arc<[i32]> = vec![1, 2].into()
+    let b: Arc<[String]> = Arc::from(vec!["x".to_string(), "y".to_string()])
+    let c: Arc<[i32]> = [3, 4].into_iter().collect()
+    let d: Rc<[i32]> = Rc::from(&[5, 6][..])
+    let e: Rc<[i64]> = vec![7, 8].into()
+    let f: Arc<[i32]> = Vec::<i32>::new().into()
+    println("{a:?} {b:?} {c:?} {d:?} {e:?} {f:?}")
+    let more = b.clone()
+    println("{} {} {}", Arc::strong_count(&b), Arc::ptr_eq(&a, &c), more[0])
+}
+
+fn boxes() {
+    let a: Box<[i32]> = vec![1, 2].into_boxed_slice()
+    let b: Box<[i32]> = vec![3, 4].into_iter().collect()
+    let c: Box<str> = "ab".to_string().into_boxed_str()
+    let words: Box<[String]> = vec!["x".to_string(), "y".to_string()].into()
+    let shared: Arc<[String]> = Arc::from(words)
+    println("boxed {:?} {b:?} {c} {} {}", a.into_vec(), c.clone().into_string(), shared.len())
+}
+
+fn drops() {
+    let two: Arc<[Noisy]> = vec![Noisy(1), Noisy(2)].into()
+    let weak = Arc::downgrade(&two)
+    print("dropped")
+    drop(two)
+    println("")
+    assert(weak.upgrade().is_none())
+    let one: Rc<[Noisy]> = vec![Noisy(3)].into()
+    let last = one.clone()
+    drop(one)
+    println("last")
+    print("dropped")
+    drop(last)
+    println("")
+}
+
+fn locks() {
+    let lock = Arc::new(RwLock::new(5))
+    let reading = lock.read()
+    println(
+        "read {} write {:?}",
+        lock.try_read_result().is_ok(),
+        lock.try_write_result().map(fn(_) { 0 }).unwrap_err(),
+    )
+    drop(reading)
+    let writing = lock.try_write_result().unwrap()
+    let other = lock.clone()
+    let why = thread::spawn(
+        move fn() { format("{:?}", other.try_read_result().map(fn(_) { 0 }).unwrap_err()) },
+    ).join().unwrap()
+    println("write true read {why}")
+    drop(writing)
+    let other = lock.clone()
+    let _ = thread::spawn(
+        move fn() {
+            let _held = other.write()
+            panic("left behind")
+        },
+    ).join()
+    match lock.try_read_result() {
+        Err(TryLockError::Poisoned(e)) => println("poisoned {}", *e.into_inner())
+        _ => println("wrong")
+    }
+}
+
+fn is_fmt(e: &dyn Error + 'static) -> bool {
+    let q: &dyn Error + 'static = e
+    q.is::<std::fmt::Error>()
+}
+
+fn main() {
+    texts()
+    slices()
+    boxes()
+    drops()
+    locks()
+    println("fmt error: {}", is_fmt(&std::fmt::Error))
+}

@@ -315,6 +315,13 @@ impl Checker<'_, '_> {
                 },
             };
             current = self.infcx.resolve(next);
+            // An array or slice behind it (`m.lock()[0]`); SIR takes the same steps.
+            if let TyKind::Array(inner, _) | TyKind::Slice(inner) = self.tcx().kind(current) {
+                if index_ty == self.usize_ty() {
+                    self.check_raw_place(raw, expr.span);
+                    return inner;
+                }
+            }
             if let Some(ty) = self.index_output(current, index_ty) {
                 self.check_raw_place(raw, expr.span);
                 self.unify_index(current, index_ty);

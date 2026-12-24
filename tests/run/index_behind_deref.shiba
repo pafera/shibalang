@@ -1,0 +1,36 @@
+//! stdout:
+//! [3, 2]
+//! [3, 7]
+//! [9, 4] 9
+//! 2 1
+//! 8 6 5
+//! exit: 134
+use std::cell::RefCell
+use std::rc::Rc
+// Indexing goes through every reference, box and `Deref` to the array or slice.
+use std::sync::Mutex
+
+struct D(i32)
+
+fn main() {
+    let m = Mutex::new([1, 2])
+    let mut g = m.lock()
+    let mut bump = fn() { g[0] += 1 }
+    bump()
+    bump()
+    println("{:?}", *g)
+    drop(g)
+    m.lock()[1] += 5
+    println("{:?}", m.lock())
+    let c = Rc::new(RefCell::new([[1, 2], [3, 4]]))
+    c.borrow_mut()[1][0] = 9
+    println("{:?} {}", c.borrow()[1], c.borrow()[1][0])
+    let a: std::sync::Arc<[D]> = vec![D(1), D(2)].into()
+    let i = 1
+    println("{} {}", a[i].0, (&a[0]).0)
+    let two = Rc::new(Rc::new([7, 8]))
+    let cow: std::borrow::Cow<[i32]> = std::borrow::Cow::Borrowed(&[6])
+    let nested = &&[5]
+    println("{} {} {}", two[1], cow[0], nested[0])
+    println("{}", m.lock()[a.len()])
+}
