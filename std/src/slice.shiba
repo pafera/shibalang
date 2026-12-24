@@ -217,6 +217,13 @@ impl<T> [T] {
     }
 }
 
+/// A slice of the one element `value` is.
+pub fn from_ref<T>(value: &T) -> &[T] {
+    unsafe {
+        intrinsics::slice_from_raw_parts(value as *const T, 1)
+    }
+}
+
 /// Whether `left` and `right` hold the same bytes. A string-literal pattern
 /// tests with this.
 pub fn str_equal(left: &str, right: &str) -> bool {

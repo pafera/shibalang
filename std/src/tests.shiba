@@ -8310,3 +8310,48 @@ fn a_type_refuses_a_value_in_its_own_words() {
         Err(error) => assert_eq(error.message(), "3 is odd")
     }
 }
+
+#[test]
+fn partly_ordered_sequences_compare() {
+    assert_eq([1.0, 2.0].partial_cmp(&[1.0, 3.0]), Some(Ordering::Less))
+    assert_eq(vec![1.0, f64::NAN].partial_cmp(&vec![1.0, 2.0]), None)
+    assert_eq(vec![1.0].partial_cmp(&vec![1.0, f64::NAN]), Some(Ordering::Less))
+    assert(vec![2, 1] > vec![1, 5, 6])
+}
+
+#[test]
+fn a_reference_is_a_slice_of_one() {
+    let value = 7
+    assert_eq(slice::from_ref(&value), &[7])
+}
+
+#[test]
+fn finished_iterators_print_what_is_left() {
+    let mut left = vec![1, 2, 3].into_iter()
+    left.next()
+    assert_eq(left.as_slice(), &[2, 3])
+    assert_eq(format("{left:?}"), "IntoIter([2, 3])")
+    let mut one = std::iter::once(4)
+    let kept = one.clone()
+    one.next()
+    assert_eq(format("{one:?} {kept:?}"), "Once(None) Once(Some(4))")
+}
+
+struct Sided {}
+
+impl Display for Sided {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        let side = match f.align() {
+            Some(fmt::Alignment::Left) => "left"
+            Some(fmt::Alignment::Right) => "right"
+            Some(fmt::Alignment::Center) => "center"
+            None => "none"
+        }
+        f.write_str(side)
+    }
+}
+
+#[test]
+fn a_formatter_tells_its_alignment() {
+    assert_eq(format("{:<} {:>} {:^} {}", Sided {}, Sided {}, Sided {}, Sided {}), "left right center none")
+}

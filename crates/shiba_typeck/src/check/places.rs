@@ -501,6 +501,7 @@ impl Checker<'_, '_> {
         let target = probe::adt_of(self.ctxt, ret_ty);
         let lang = |name: &str| probe::named(self.ctxt, name, DefKind::Enum);
         let (result, option) = (lang("Result"), lang("Option"));
+        let flow = self.ctxt.lang_item("ControlFlow");
         match Some(source) {
             id if id == result => {
                 let ok = source_substs.ty(0).unwrap_or_else(|| self.error_ty());
@@ -577,6 +578,35 @@ impl Checker<'_, '_> {
                     ),
                 }
                 some
+            }
+            // `Break` leaves the function with the same value, unconverted.
+            id if id == flow => {
+                let broken = source_substs.ty(0).unwrap_or_else(|| self.error_ty());
+                let going = source_substs.ty(1).unwrap_or_else(|| self.error_ty());
+                let target_break = match target {
+                    Some((adt, substs)) if Some(adt) == flow => substs.ty(0),
+                    _ => None,
+                };
+                match target_break {
+                    None => self.emit(
+                        codes::E0717,
+                        span,
+                        "`?` on a `ControlFlow` needs the function to return `ControlFlow`",
+                    ),
+                    Some(wanted) => {
+                        let broken = self.normalize(broken);
+                        let wanted = self.normalize(wanted);
+                        if !self.infcx.unify(wanted, broken) {
+                            let message = format!(
+                                "`?` breaks with `{}`, but the function breaks with `{}`",
+                                self.show(broken),
+                                self.show(wanted)
+                            );
+                            self.emit(codes::E0717, span, message);
+                        }
+                    }
+                }
+                going
             }
             _ => {
                 let message = format!(
