@@ -26,7 +26,8 @@ const post = (path, body) => fetch("ipc://localhost/" + path, {method: "POST", b
   const frame = document.createElement("iframe");
   frame.sandbox = "allow-scripts";
   frame.srcdoc = `<script>
-    fetch("ipc://localhost/run", {method: "POST", body: "foreign", headers: {Origin: "app://localhost"}})
+    fetch("ipc://localhost/run", {method: "POST", body: "quiet", mode: "no-cors"}).catch(() => {})
+      .then(() => fetch("ipc://localhost/run", {method: "POST", body: "foreign", headers: {Origin: "app://localhost"}}))
       .then(r => r.text()).then(t => "read " + t, () => "no answer")
       .then(t => parent.postMessage(t, "*"))
   <\/script>`;
@@ -125,8 +126,10 @@ fn own_schemes_reach_the_program() {
         // The frame's command did not run, whatever origin it claimed.
         assert_eq(seen.ran.len(), 1)
         assert_eq(seen.ran[0], "POST k1 own \u{e9}")
-        assert_eq(seen.refused.len(), 1)
-        assert_eq(seen.refused[0], "null foreign")
+        assert_eq(seen.refused.len(), 2)
+        // A `no-cors` request names no origin.
+        assert_eq(seen.refused[0], "none quiet")
+        assert_eq(seen.refused[1], "null foreign")
         assert_eq(seen.said[0], "201 m1 done \u{e9} | failed")
         assert_eq(seen.said[1], "frame: no answer")
     }

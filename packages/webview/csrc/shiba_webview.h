@@ -116,17 +116,20 @@ int32_t shiba_wv_app_schemes(int64_t app, const char *schemes, char *err,
                              int32_t err_cap);
 
 /* Like `shiba_wv_window_new`, for a page of the program's own. `init_script`
- * runs before the page's scripts, in the main frame only; NULL for none.
+ * runs before the scripts of every page in the main frame, a foreign one too;
+ * NULL for none.
  *
  * `on_request` gets each request for one of the program's schemes, on the main
  * thread. `headers` is a "name: value\n" line for each, the names in lower
  * case. `origin` among them is the asking page's, set by the engine: a page
- * cannot choose it. A request from a FOREIGN page or frame gets here too, and a
- * CORS header only hides the answer from it, so check `origin` before doing
- * what the request asks. The pointers live until the callback returns;
+ * cannot choose it, but a FOREIGN page can send a request without one, as the
+ * program's own page does to its own scheme. The answer is hidden from a foreign
+ * page, but what the program did is done: act only on the exact `origin` of its
+ * own page, on a scheme other than the page's. The pointers live until the callback returns;
  * `request` until it is answered, or its page or window is gone.
  *
- * On macOS a body over 64 MiB is answered with 413 and never gets here. */
+ * On macOS a body over 64 MiB is answered with 413 and never gets here, and a
+ * body made of a Blob or a File is empty. */
 int64_t shiba_wv_window_new_own(int64_t app, const char *title, int32_t width,
                                 int32_t height, const char *init_script,
                                 void *ctx,
@@ -139,7 +142,8 @@ int64_t shiba_wv_window_new_own(int64_t app, const char *title, int32_t width,
                                 char *err, int32_t err_cap);
 
 /* Answer `request`, from any thread. The bytes are copied before this returns
- * and sent on the main thread. `headers` as above; NULL for none. 1 when
+ * and sent on the main thread. `headers` as above, each name once; NULL for
+ * none. 1 when
  * accepted, which is not yet delivered: the page may go first. 0 when it was
  * answered already, is gone, `status` is not in 200..599, or the application's
  * loop has ended. */

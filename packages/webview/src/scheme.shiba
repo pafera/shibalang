@@ -6,7 +6,8 @@
 //!
 //! A request from a foreign page or frame in the window gets here too. The page
 //! cannot read an answer that lacks a CORS header, but whatever the program did
-//! for the request is done: check `Request::origin` before you act.
+//! for the request is done. So give commands a scheme of their own, beside the
+//! page's, and act only when `Request::origin` is exactly the page's origin.
 use std::option::Option
 use std::string::String
 use std::vec::Vec
@@ -20,6 +21,8 @@ pub struct Request {
     pub url: String
     /// The names in lower case.
     pub headers: Vec<(String, String)>
+    /// Empty when the page sent a `Blob` or a form with a file, which the engine
+    /// does not hand over: have the page send an `ArrayBuffer`.
     pub body: Vec<u8>
 }
 
@@ -34,13 +37,15 @@ impl Request {
         None
     }
     /// The origin of the page that asks, which the engine sets and a page cannot
-    /// choose. `None` when the engine sends none, as it does for a page load.
+    /// choose. `None` tells nothing: a page load has no origin, nor has a request
+    /// to the page's own scheme, nor a foreign page's image or `no-cors` POST.
     pub fn origin(&self) -> Option<&str> {
         self.header("origin")
     }
     /// Send the answer. `true` when it was accepted; the page may still go before
     /// it arrives. `false` when the page or the window is gone, `status` is not
-    /// in 200 to 599, or a header has a line break or a name that is not one.
+    /// in 200 to 599, the application's loop has ended, or a header has a line
+    /// break, a name that is not one, or the name of one before it.
     pub fn answer(self, status: u16, headers: &[(&str, &str)], body: &[u8]) -> bool {
         let Some(lines) = header_lines(headers) else {
             return false
@@ -59,7 +64,11 @@ impl Drop for Request {
 /// `name: value` lines, or `None` when one would not read back as it is.
 fn header_lines(headers: &[(&str, &str)]) -> Option<String> {
     let mut lines = String::new()
-    for (name, value) in headers.iter() {
+    for (at, (name, value)) in headers.iter().enumerate() {
+        // The engine would keep only the last.
+        if headers[..at].iter().any(fn(other) { other.0.eq_ignore_ascii_case(name) }) {
+            return None
+        }
         let good = !name.is_empty() &&
             name.bytes().all(fn(b) { b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b) })
         if !good || value.contains('\n') || value.contains('\r') || value.contains('\0') {
@@ -111,6 +120,11 @@ pub(package) fn pending() -> i64 {
     }
 }
 
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub(package) fn pending() -> i64 {
+    0
+}
+
 /// The C strings and bytes of one request, copied.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(package) fn read(
@@ -153,6 +167,11 @@ mod tests {
         let back = read_lines(&lines)
         assert_eq(back.len(), 2)
         assert_eq(back[1], ("x-a".to_string(), "b: c".to_string()))
+    }
+
+    #[test]
+    fn a_header_comes_once() {
+        assert(header_lines(&[("x-a", "1"), ("X-A", "2")]).is_none())
     }
 
     #[test]

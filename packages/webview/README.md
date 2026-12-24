@@ -89,19 +89,31 @@ fn main() {
 | name | what it does |
 |---|---|
 | `app.own_schemes(&names)` | names the schemes; once, before the first window |
-| `Window::new_own(&app, title, width, height, init_script, f)` | opens a window; `f` gets each `Request`; `init_script` runs before the page's scripts |
+| `Window::new_own(&app, title, width, height, init_script, f)` | opens a window; `f` gets each `Request`; `init_script` runs before the scripts of each page in the main frame |
 | `request.method`, `url`, `headers`, `body` | what the page sent; header names are in lower case |
 | `request.header(name)`, `request.origin()` | one header; the asking page's origin |
 | `request.answer(status, &headers, &body) -> bool` | sends the answer, from any thread |
 | `window.eval(js, done) -> bool` | runs JavaScript in the page |
 
-- **Check `request.origin()` before you do what a request asks.** A foreign page
-  or frame in the window can send requests too. It cannot read an answer without
-  a CORS header, but your program has already acted by then.
+- **Give commands a scheme of their own, and check their origin.** Name two
+  schemes, such as `app` for the page and `ipc` for its commands. Do what an
+  `ipc` request asks only when `request.origin()` is `Some("app://localhost")`.
+  A foreign page or frame in the window can send requests too. It cannot read
+  the answer, but your program has already acted by then.
+- **`origin()` of `None` does not mean your own page.** A page load has no origin,
+  and neither has a request to the page's own scheme. But a foreign page can also
+  send one without an origin, a `POST` with `mode: "no-cors"` for example.
+- `init_script` also runs in a foreign page that the main frame goes to. Put no
+  secret in it.
+- The body is empty when the page sends a `Blob`, or a `FormData` with a file. The
+  engine does not hand those over. Send an `ArrayBuffer` instead.
 - A page that calls another scheme with `fetch` needs
   `access-control-allow-origin` in the answer.
-- A request that you drop is answered with status 500.
-- A body over 64 MiB is answered with status 413, and `f` does not see it.
+- A header can be in an answer only once. `answer` returns `false` for a second one.
+- A request that you drop is answered with status 500. After `app.run()` has
+  returned, nothing is answered.
+- A body over 64 MiB is answered with status 413, and `f` does not see it. A page
+  that calls another scheme sees a network error instead.
 
 ## Panes
 

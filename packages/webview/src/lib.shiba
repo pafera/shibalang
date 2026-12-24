@@ -472,7 +472,9 @@ impl App {
     /// engine handles, a second call, or a call off the main thread. Windows
     /// has no support for them yet.
     pub fn own_schemes(&self, names: &[&str]) -> Result<(), String> {
-        if names.iter().any(fn(name) { name.is_empty() || name.contains(' ') }) {
+        if names.iter().any(
+            fn(name) { name.is_empty() || name.contains(' ') || name.contains('\0') },
+        ) {
             return Err("not a scheme's name")
         }
         let all = cstring(&names.join(" "))
@@ -1444,6 +1446,8 @@ impl Window {
     /// As `new`, for a page of the program's own: `request` gets each request for
     /// one of the schemes of `App::own_schemes`, on the main thread. `init_script`
     /// runs before the page's own scripts, in the main frame only; `""` for none.
+    /// It runs in every page the main frame loads, a foreign one too, so put no
+    /// secret in it.
     ///
     /// A foreign page or frame can make requests too: see `scheme`.
     pub fn new_own<F>(
