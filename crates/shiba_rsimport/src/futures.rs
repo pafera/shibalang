@@ -374,8 +374,22 @@ fn is_place(expr: &Expr) -> bool {
     match expr {
         Expr::Path(_) => true,
         Expr::Field(field) => is_place(&field.base),
+        Expr::Paren(inner) => is_place(&inner.expr),
         _ => false,
     }
+}
+
+/// Part of something else, which a copy would leave as it was: `a[0]`, `*a`, `a().b`.
+fn is_part(expr: &Expr) -> bool {
+    matches!(
+        bare(expr),
+        Expr::Index(_)
+            | Expr::Field(_)
+            | Expr::Unary(syn::ExprUnary {
+                op: syn::UnOp::Deref(_),
+                ..
+            })
+    )
 }
 
 /// The `Output` of a bound that is `Future<Output = R>`.
@@ -899,13 +913,13 @@ impl Futures<'_> {
         }
     }
 
-    /// Whether `call` changes what it is called on, a name or a field.
+    /// Whether `call` changes what it is called on, which has a name or is a part.
     fn changes(&self, call: &Expr) -> bool {
         let Expr::MethodCall(call) = call else {
             return false;
         };
         let name = call.method.to_string();
-        is_place(&call.receiver)
+        (is_place(&call.receiver) || is_part(&call.receiver))
             && (self.crates.asyncs.mutable(&name)
                 || ["recv", "recv_many", "next", "changed", "tick"].contains(&name.as_str()))
     }
@@ -969,7 +983,10 @@ impl Futures<'_> {
             _ => return,
         };
         let names: Vec<String> = (0..all.len()).map(|at| format!("a{at}")).collect();
-        let borrowed = receiver.is_some_and(|value| {
+        let borrowed = receiver.map(bare).is_some_and(|value| {
+            if !is_place(value) && is_part(value) {
+                return mutable || matches!(value, Expr::Index(_));
+            }
             is_place(value)
                 && !matches!(value, Expr::Path(path) if path.path.is_ident("self"))
                 && (place == Place::Here
@@ -2026,6 +2043,10 @@ mod tests {
             ("tokio::spawn(s.clone().edit_all());",
              "tokio::spawn({ let mut a0 = s.clone(); move || a0.edit_all() });"),
             ("let a = t.run_all(1);\n    a.await;", "let a = || t.run_all(1);\n    a();"),
+            ("tokio::time::timeout(d, (s).stop(n())).await;",
+             "tokio::time::timeout(d, { let (a0, a1) = (&(s), n()); move || a0.stop(a1) });"),
+            ("tokio::time::timeout(d, s.v[0].edit_all()).await;",
+             "tokio::time::timeout(d, { let a0 = &mut s.v[0]; move || a0.edit_all() });"),
             ("let a = t.run_all(n());\n    a.await;",
              "let a = { let (a0, a1) = (&t, n()); move || a0.run_all(a1) };\n    a();"),
             ("let a = t.db.query(\"q\");\n    tokio::join!(a, g());",
