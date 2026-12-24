@@ -1,0 +1,232 @@
+//! Regular expressions with look-around and back-references, with the API of
+//! the Rust crate `fancy-regex`.
+//!
+//! A pattern without those goes to the package `regex`, whose time grows in
+//! step with the text. The others may try many ways, up to a limit.
+use std::borrow::Cow
+use std::fmt::Formatter
+
+use engine::Program
+pub use error::Error
+pub use error::RuntimeError
+pub use rs_regex::Captures
+pub use rs_regex::Match
+pub use rs_regex::Replacer
+
+/// The result of a call here.
+pub type Result<T> = std::result::Result<T, Error>
+
+/// A pattern that matches exactly `text`.
+pub fn escape(text: &str) -> String {
+    rs_regex::escape(text)
+}
+
+/// The settings of a pattern.
+#[derive(Debug, Clone)]
+pub struct RegexBuilder {
+    pattern: String
+    limit: usize
+    size: Option<usize>
+    ignore_case: bool
+}
+
+impl RegexBuilder {
+    pub fn new(pattern: &str) -> RegexBuilder {
+        RegexBuilder {
+            pattern: String::from(pattern),
+            limit: 1000000,
+            size: None,
+            ignore_case: false,
+        }
+    }
+    /// How often one search may go back to try another way.
+    pub fn backtrack_limit(&mut self, limit: usize) -> &mut RegexBuilder {
+        self.limit = limit
+        self
+    }
+    /// How many bytes a pattern without look-around may take.
+    pub fn delegate_size_limit(&mut self, bytes: usize) -> &mut RegexBuilder {
+        self.size = Some(bytes)
+        self
+    }
+    /// `(?i)`.
+    pub fn case_insensitive(&mut self, yes: bool) -> &mut RegexBuilder {
+        self.ignore_case = yes
+        self
+    }
+    pub fn build(&self) -> Result<Regex> {
+        let source = if self.ignore_case {
+            format("(?i){}", self.pattern)
+        } else {
+            self.pattern.clone()
+        }
+        let tree = parse::parse(&source)?
+        let kind = if tree.fancy {
+            Kind::Fancy(Program::new(tree)?)
+        } else {
+            let mut builder = rs_regex::RegexBuilder::new(&source)
+            if let Some(bytes) = self.size {
+                builder.size_limit(bytes)
+            }
+            Kind::Plain(
+                builder.build().map_err(fn(error) { Error::CompileError(error.to_string()) })?,
+            )
+        }
+        Ok(
+            Regex {
+                pattern: self.pattern.clone(),
+                kind,
+                limit: self.limit,
+            },
+        )
+    }
+}
+
+#[derive(Debug)]
+enum Kind {
+    Plain(rs_regex::Regex)
+    Fancy(Program)
+}
+
+/// A compiled pattern.
+#[derive(Debug)]
+pub struct Regex {
+    pattern: String
+    kind: Kind
+    limit: usize
+}
+
+impl Display for Regex {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&self.pattern)
+    }
+}
+
+impl Regex {
+    pub fn new(pattern: &str) -> Result<Regex> {
+        RegexBuilder::new(pattern).build()
+    }
+    /// The pattern.
+    pub fn as_str(&self) -> &str {
+        &self.pattern
+    }
+    /// How many groups there are, the whole match included.
+    pub fn captures_len(&self) -> usize {
+        match &self.kind {
+            Kind::Plain(regex) => regex.captures_len()
+            Kind::Fancy(program) => program.groups
+        }
+    }
+    pub fn is_match(&self, text: &str) -> Result<bool> {
+        match &self.kind {
+            Kind::Plain(regex) => Ok(regex.is_match(text))
+            Kind::Fancy(program) => Ok(program.search(text, 0, self.limit)?.is_some())
+        }
+    }
+    /// The first match.
+    pub fn find<'h>(&self, text: &'h str) -> Result<Option<Match<'h>>> {
+        self.find_from_pos(text, 0)
+    }
+    /// The first match that starts at `from` or later.
+    pub fn find_from_pos<'h>(&self, text: &'h str, from: usize) -> Result<Option<Match<'h>>> {
+        match &self.kind {
+            Kind::Plain(regex) => Ok(regex.find_at(text, from))
+            Kind::Fancy(_) => {
+                Ok(self.captures_from_pos(text, from)?.and_then(fn(groups) { groups.get(0) }))
+            }
+        }
+    }
+    /// The groups of the first match.
+    pub fn captures<'h>(&self, text: &'h str) -> Result<Option<Captures<'h>>> {
+        self.captures_from_pos(text, 0)
+    }
+    /// The groups of the first match that starts at `from` or later.
+    pub fn captures_from_pos<'h>(
+        &self,
+        text: &'h str,
+        from: usize,
+    ) -> Result<Option<Captures<'h>>> {
+        match &self.kind {
+            Kind::Plain(regex) => Ok(regex.captures_at(text, from))
+            Kind::Fancy(program) => {
+                let Some(groups) = program.search(text, from, self.limit)? else {
+                    return Ok(None)
+                }
+                Ok(Some(Captures::new(text, groups, program.names.clone())))
+            }
+        }
+    }
+    /// The matches, none overlapping another. After an error there are none.
+    pub fn find_iter<'h>(&self, text: &'h str) -> std::vec::IntoIter<Result<Match<'h>>> {
+        let mut out: Vec<Result<Match<'h>>> = Vec::new()
+        for found in self.captures_iter(text) {
+            match found {
+                Ok(groups) => {
+                    if let Some(whole) = groups.get(0) {
+                        out.push(Ok(whole))
+                    }
+                }
+                Err(error) => out.push(Err(error))
+            }
+        }
+        out.into_iter()
+    }
+    /// The groups of each match. After an error there are none.
+    pub fn captures_iter<'h>(&self, text: &'h str) -> std::vec::IntoIter<Result<Captures<'h>>> {
+        let mut out: Vec<Result<Captures<'h>>> = Vec::new()
+        if let Kind::Plain(regex) = &self.kind {
+            for groups in regex.captures_iter(text) {
+                out.push(Ok(groups))
+            }
+            return out.into_iter()
+        }
+        let mut from = 0
+        let mut last: Option<usize> = None
+        while from <= text.len() {
+            let groups = match self.captures_from_pos(text, from) {
+                Ok(Some(groups)) => groups
+                Ok(None) => break
+                Err(error) => {
+                    out.push(Err(error))
+                    break
+                }
+            }
+            let Some(whole) = groups.get(0) else {
+                break
+            }
+            // An empty match right after the last one is not another.
+            let again = whole.is_empty() && last == Some(whole.end())
+            if whole.is_empty() {
+                from = whole.end() + text[whole.end()..].chars().next().map_or(1, char::len_utf8)
+            } else {
+                from = whole.end()
+            }
+            last = Some(whole.end())
+            if !again {
+                out.push(Ok(groups))
+            }
+        }
+        out.into_iter()
+    }
+    /// Replace the first match with a template (`$1`, `$name`, `${name}`) or
+    /// what a closure makes of its groups. Panics when a search gives up.
+    pub fn replace<'h, R>(&self, text: &'h str, with: R) -> Cow<'h, str> where R: Replacer {
+        self.replacen(text, 1, with)
+    }
+    /// Replace every match. Panics when a search gives up.
+    pub fn replace_all<'h, R>(&self, text: &'h str, with: R) -> Cow<'h, str> where R: Replacer {
+        self.replacen(text, 0, with)
+    }
+    /// Replace the first `limit` matches, or every one for 0. Panics when a
+    /// search gives up.
+    pub fn replacen<'h, R>(&self, text: &'h str, limit: usize, with: R) -> Cow<
+        'h,
+        str,
+    > where R: Replacer {
+        let mut all: Vec<Captures<'h>> = Vec::new()
+        for groups in self.captures_iter(text) {
+            all.push(groups.unwrap())
+        }
+        rs_regex::captures::replaced(text, all.into_iter(), limit, with)
+    }
+}

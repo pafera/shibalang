@@ -1,0 +1,27 @@
+use std::path::PathBuf
+
+#[test]
+fn a_user_directory_is_read_from_its_file() {
+    let home = PathBuf::from("/home/a")
+    let text = "# comment\nXDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_DOWNLOAD_DIR=\"$HOME/My \\\"new\\\" files\"\nXDG_MUSIC_DIR=\"/srv/music\"\nXDG_VIDEOS_DIR=\"videos\"\nXDG_PICTURES_DIR=$HOME/p\n"
+    let of = fn(key: &str) { pkg::user_dir(text, key, &home).map(fn(p) { p.as_str().to_string() }) }
+    assert_eq(of("XDG_DESKTOP_DIR").unwrap().as_str(), "/home/a/Desktop")
+    assert_eq(of("XDG_DOWNLOAD_DIR").unwrap().as_str(), "/home/a/My \"new\" files")
+    assert_eq(of("XDG_MUSIC_DIR").unwrap().as_str(), "/srv/music")
+    // Relative, unquoted, and not there.
+    assert(of("XDG_VIDEOS_DIR").is_none() && of("XDG_PICTURES_DIR").is_none())
+    assert(of("XDG_DOCUMENTS_DIR").is_none())
+}
+
+#[test]
+fn directories_are_under_home_or_where_a_variable_says() {
+    let Some(home) = pkg::home_dir() else {
+        return
+    }
+    for found in [pkg::config_dir(), pkg::data_dir(), pkg::data_local_dir(), pkg::cache_dir()] {
+        assert(found.unwrap().as_path().is_absolute())
+    }
+    #[cfg(target_os = "macos")]
+    assert_eq(pkg::download_dir().unwrap().as_str(), home.join("Downloads").as_str())
+    let _ = home
+}

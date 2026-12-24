@@ -343,15 +343,29 @@ impl Parser<'_> {
 
     /// `E0310` for one chain that mixes two of `& | ^ << >>`.
     fn check_bit_mixing(&mut self, operands: &[Expr], ops: &[BinOp]) {
-        let first = ops[0];
-        if ops.iter().all(|op| *op == first) {
+        if ops.iter().all(|op| *op == ops[0]) {
             return;
         }
-        let mut end = 0;
-        while end < ops.len() && ops[end] == first {
+        // The run Rust and C bind tightest: `a | b << c` is `a | (b << c)`.
+        let tightness = |op: &BinOp| match op {
+            BinOp::Shl | BinOp::Shr => 3,
+            BinOp::BitAnd => 2,
+            BinOp::BitXor => 1,
+            _ => 0,
+        };
+        let tightest = ops.iter().map(tightness).max();
+        let Some(start) = ops.iter().position(|op| Some(tightness(op)) == tightest) else {
+            return;
+        };
+        let mut end = start;
+        while end < ops.len() && ops[end] == ops[start] {
             end += 1;
         }
-        let span = Span::new(self.file, operands[0].span.lo, operands[end].span.hi);
+        // The last operand is missing after a syntax error.
+        let Some(last) = operands.get(end) else {
+            return;
+        };
+        let span = Span::new(self.file, operands[start].span.lo, last.span.hi);
         let text = self
             .source
             .get(span.lo as usize..span.hi as usize)

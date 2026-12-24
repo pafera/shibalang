@@ -1,6 +1,7 @@
 # aead
 
-AES-256-GCM (NIST SP 800-38D) and encrypted cookies, in pure shiba.
+AES-256-GCM (NIST SP 800-38D), ChaCha20-Poly1305 (RFC 8439) and encrypted cookies,
+in pure shiba.
 
 ```toml
 [dependencies]
@@ -31,6 +32,11 @@ one key. `seal_random` picks a random nonce for you.
 | `Aes256Gcm::open_random(aad, data) -> Result<Vec<u8>, Error>` | reads what `seal_random` wrote |
 
 The key is `[u8; 32]` and the nonce is `[u8; 12]`.
+
+## ChaCha20-Poly1305
+
+`ChaCha20Poly1305::new(&key)` has `seal` and `open` with the same arguments and the
+same rule: never use a nonce twice with one key.
 
 ## Cookies
 

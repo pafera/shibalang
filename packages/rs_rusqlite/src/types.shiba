@@ -1,0 +1,315 @@
+//! Values, and converting to and from them.
+use std::fmt::Formatter
+
+use error::Error
+pub use sqlite::Value
+
+/// What kind of value a column holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Type {
+    Null
+    Integer
+    Real
+    Text
+    Blob
+}
+
+impl Display for Type {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&format("{:?}", self))
+    }
+}
+
+pub(package) fn type_of(value: &Value) -> Type {
+    match value {
+        Value::Null => Type::Null
+        Value::Integer(_) => Type::Integer
+        Value::Real(_) => Type::Real
+        Value::Text(_) => Type::Text
+        Value::Blob(_) => Type::Blob
+    }
+}
+
+/// Why a value is not the type asked for.
+#[derive(Debug)]
+pub enum FromSqlError {
+    InvalidType
+    OutOfRange(i64)
+    Other(String)
+}
+
+impl FromSqlError {
+    pub(package) fn at(self, index: usize, name: String, kind: Type) -> Error {
+        match self {
+            FromSqlError::InvalidType => Error::InvalidColumnType(index, name, kind)
+            FromSqlError::OutOfRange(value) => Error::IntegralValueOutOfRange(index, value)
+            FromSqlError::Other(message) => Error::FromSqlConversionFailure(index, kind, message)
+        }
+    }
+}
+
+/// A type a column can be read as.
+pub trait FromSql: Sized {
+    fn column_result(value: Value) -> Result<Self, FromSqlError>
+}
+
+/// A type a parameter can have.
+pub trait ToSql {
+    fn to_sql_value(&self) -> Value
+}
+
+impl FromSql for Value {
+    fn column_result(value: Value) -> Result<Value, FromSqlError> {
+        Ok(value)
+    }
+}
+
+impl FromSql for i64 {
+    fn column_result(value: Value) -> Result<i64, FromSqlError> {
+        match value {
+            Value::Integer(number) => Ok(number)
+            _ => Err(FromSqlError::InvalidType)
+        }
+    }
+}
+
+impl FromSql for i8 {
+    fn column_result(value: Value) -> Result<i8, FromSqlError> {
+        let number = i64::column_result(value)?
+        i8::try_from(number).map_err(fn(_) { FromSqlError::OutOfRange(number) })
+    }
+}
+
+impl ToSql for i8 {
+    fn to_sql_value(&self) -> Value {
+        Value::Integer(*self as i64)
+    }
+}
+
+impl FromSql for i16 {
+    fn column_result(value: Value) -> Result<i16, FromSqlError> {
+        let number = i64::column_result(value)?
+        i16::try_from(number).map_err(fn(_) { FromSqlError::OutOfRange(number) })
+    }
+}
+
+impl ToSql for i16 {
+    fn to_sql_value(&self) -> Value {
+        Value::Integer(*self as i64)
+    }
+}
+
+impl FromSql for i32 {
+    fn column_result(value: Value) -> Result<i32, FromSqlError> {
+        let number = i64::column_result(value)?
+        i32::try_from(number).map_err(fn(_) { FromSqlError::OutOfRange(number) })
+    }
+}
+
+impl ToSql for i32 {
+    fn to_sql_value(&self) -> Value {
+        Value::Integer(*self as i64)
+    }
+}
+
+impl FromSql for isize {
+    fn column_result(value: Value) -> Result<isize, FromSqlError> {
+        let number = i64::column_result(value)?
+        isize::try_from(number).map_err(fn(_) { FromSqlError::OutOfRange(number) })
+    }
+}
+
+impl ToSql for isize {
+    fn to_sql_value(&self) -> Value {
+        Value::Integer(*self as i64)
+    }
+}
+
+impl FromSql for u8 {
+    fn column_result(value: Value) -> Result<u8, FromSqlError> {
+        let number = i64::column_result(value)?
+        u8::try_from(number).map_err(fn(_) { FromSqlError::OutOfRange(number) })
+    }
+}
+
+impl ToSql for u8 {
+    fn to_sql_value(&self) -> Value {
+        Value::Integer(*self as i64)
+    }
+}
+
+impl FromSql for u16 {
+    fn column_result(value: Value) -> Result<u16, FromSqlError> {
+        let number = i64::column_result(value)?
+        u16::try_from(number).map_err(fn(_) { FromSqlError::OutOfRange(number) })
+    }
+}
+
+impl ToSql for u16 {
+    fn to_sql_value(&self) -> Value {
+        Value::Integer(*self as i64)
+    }
+}
+
+impl FromSql for u32 {
+    fn column_result(value: Value) -> Result<u32, FromSqlError> {
+        let number = i64::column_result(value)?
+        u32::try_from(number).map_err(fn(_) { FromSqlError::OutOfRange(number) })
+    }
+}
+
+impl ToSql for u32 {
+    fn to_sql_value(&self) -> Value {
+        Value::Integer(*self as i64)
+    }
+}
+
+impl FromSql for u64 {
+    fn column_result(value: Value) -> Result<u64, FromSqlError> {
+        let number = i64::column_result(value)?
+        u64::try_from(number).map_err(fn(_) { FromSqlError::OutOfRange(number) })
+    }
+}
+
+impl FromSql for usize {
+    fn column_result(value: Value) -> Result<usize, FromSqlError> {
+        let number = i64::column_result(value)?
+        usize::try_from(number).map_err(fn(_) { FromSqlError::OutOfRange(number) })
+    }
+}
+
+impl FromSql for bool {
+    fn column_result(value: Value) -> Result<bool, FromSqlError> {
+        Ok(i64::column_result(value)? != 0)
+    }
+}
+
+impl FromSql for f64 {
+    fn column_result(value: Value) -> Result<f64, FromSqlError> {
+        match value {
+            Value::Integer(number) => Ok(number as f64)
+            Value::Real(number) => Ok(number)
+            _ => Err(FromSqlError::InvalidType)
+        }
+    }
+}
+
+impl FromSql for f32 {
+    fn column_result(value: Value) -> Result<f32, FromSqlError> {
+        Ok(f64::column_result(value)? as f32)
+    }
+}
+
+impl FromSql for String {
+    fn column_result(value: Value) -> Result<String, FromSqlError> {
+        match value {
+            Value::Text(text) => Ok(text)
+            _ => Err(FromSqlError::InvalidType)
+        }
+    }
+}
+
+impl FromSql for Vec<u8> {
+    fn column_result(value: Value) -> Result<Vec<u8>, FromSqlError> {
+        match value {
+            Value::Blob(bytes) => Ok(bytes)
+            _ => Err(FromSqlError::InvalidType)
+        }
+    }
+}
+
+impl<T> FromSql for Option<T> where T: FromSql {
+    fn column_result(value: Value) -> Result<Option<T>, FromSqlError> {
+        match value {
+            Value::Null => Ok(None)
+            value => Ok(Some(T::column_result(value)?))
+        }
+    }
+}
+
+impl ToSql for Value {
+    fn to_sql_value(&self) -> Value {
+        self.clone()
+    }
+}
+
+impl ToSql for i64 {
+    fn to_sql_value(&self) -> Value {
+        Value::Integer(*self)
+    }
+}
+
+impl ToSql for bool {
+    fn to_sql_value(&self) -> Value {
+        Value::Integer(
+            if *self {
+                1
+            } else {
+                0
+            },
+        )
+    }
+}
+
+impl ToSql for f64 {
+    fn to_sql_value(&self) -> Value {
+        Value::Real(*self)
+    }
+}
+
+impl ToSql for f32 {
+    fn to_sql_value(&self) -> Value {
+        Value::Real(*self as f64)
+    }
+}
+
+impl ToSql for str {
+    fn to_sql_value(&self) -> Value {
+        Value::Text(String::from(self))
+    }
+}
+
+impl ToSql for String {
+    fn to_sql_value(&self) -> Value {
+        Value::Text(self.clone())
+    }
+}
+
+impl ToSql for [u8] {
+    fn to_sql_value(&self) -> Value {
+        Value::Blob(self.to_vec())
+    }
+}
+
+impl<const N: usize> ToSql for [u8; N] {
+    fn to_sql_value(&self) -> Value {
+        Value::Blob(self.to_vec())
+    }
+}
+
+impl ToSql for Vec<u8> {
+    fn to_sql_value(&self) -> Value {
+        Value::Blob(self.clone())
+    }
+}
+
+impl<T> ToSql for Option<T> where T: ToSql {
+    fn to_sql_value(&self) -> Value {
+        match self {
+            Some(value) => value.to_sql_value()
+            None => Value::Null
+        }
+    }
+}
+
+impl<'a, T> ToSql for &'a T where T: ?Sized + ToSql {
+    fn to_sql_value(&self) -> Value {
+        (**self).to_sql_value()
+    }
+}
+
+impl<T> ToSql for Box<T> where T: ?Sized + ToSql {
+    fn to_sql_value(&self) -> Value {
+        (**self).to_sql_value()
+    }
+}

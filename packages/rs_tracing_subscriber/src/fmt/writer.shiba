@@ -1,0 +1,43 @@
+//! Where lines go.
+use std::io::Write
+
+/// What makes a writer for each line: a function or closure that gives one.
+pub trait MakeWriter {
+    /// Write one line, dropping an error: a log that cannot be written has
+    /// nowhere to say so.
+    fn write_line(&self, line: &[u8])
+}
+
+impl<F, W> MakeWriter for F where F: Fn() -> W, W: Write {
+    fn write_line(&self, line: &[u8]) {
+        let mut writer = self()
+        let _ = writer.write_all(line)
+        let _ = writer.flush()
+    }
+}
+
+/// Two writers that each get every line; see `MakeWriterExt::and`.
+pub struct Tee<A, B> {
+    first: A
+    second: B
+}
+
+impl<A, B> MakeWriter for Tee<A, B> where A: MakeWriter, B: MakeWriter {
+    fn write_line(&self, line: &[u8]) {
+        self.first.write_line(line)
+        self.second.write_line(line)
+    }
+}
+
+/// Joining writers.
+pub trait MakeWriterExt: MakeWriter + Sized {
+    /// Write each line here and to `other`.
+    fn and<B>(self, other: B) -> Tee<Self, B> where B: MakeWriter {
+        Tee {
+            first: self,
+            second: other,
+        }
+    }
+}
+
+impl<M> MakeWriterExt for M where M: MakeWriter {}

@@ -1,0 +1,445 @@
+//! Processes and facts about the system, with the API of the Rust crate
+//! `sysinfo`, on Linux and macOS.
+//!
+//! What differs by system is in `platform`; each gives the same functions.
+use std::collections::HashMap
+use std::ffi::OsStr
+use std::ffi::OsString
+use std::fmt::Formatter
+use std::ops::Deref
+use std::path::Path
+use std::path::PathBuf
+use std::time::Duration
+use std::time::Instant
+
+#[cfg(target_os = "linux")]
+use linux as platform
+#[cfg(target_os = "macos")]
+use macos as platform
+
+/// Refreshes closer together than this measure no processor use.
+pub const MINIMUM_CPU_UPDATE_INTERVAL: Duration = Duration::from_millis(200)
+
+/// A process's number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Pid { number: u32 }
+
+impl Pid {
+    pub fn from_u32(number: u32) -> Pid {
+        Pid { number }
+    }
+    pub fn as_u32(self) -> u32 {
+        self.number
+    }
+}
+
+impl From<usize> for Pid {
+    fn from(number: usize) -> Pid {
+        Pid { number: number as u32 }
+    }
+}
+
+impl Display for Pid {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&self.number.to_string())
+    }
+}
+
+/// A user's number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Uid { number: u32 }
+
+impl Deref for Uid {
+    type Target = u32
+    fn deref(&self) -> &u32 {
+        &self.number
+    }
+}
+
+/// What a process is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessStatus {
+    Idle
+    Run
+    Sleep
+    Stop
+    /// Ended, with a parent that has not asked how.
+    Zombie
+    Tracing
+    Dead
+    UninterruptibleDiskSleep
+    Unknown(u32)
+}
+
+impl Display for ProcessStatus {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let text = match self {
+            ProcessStatus::Idle => "Idle"
+            ProcessStatus::Run => "Runnable"
+            ProcessStatus::Sleep => "Sleeping"
+            ProcessStatus::Stop => "Stopped"
+            ProcessStatus::Zombie => "Zombie"
+            ProcessStatus::Tracing => "Tracing"
+            ProcessStatus::Dead => "Dead"
+            ProcessStatus::UninterruptibleDiskSleep => "UninterruptibleDiskSleep"
+            ProcessStatus::Unknown(_) => "Unknown"
+        }
+        formatter.write_str(text)
+    }
+}
+
+/// Which processes to look at.
+pub enum ProcessesToUpdate<'a> {
+    All
+    Some(&'a [Pid])
+}
+
+/// When to read a fact that rarely changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateKind {
+    Never
+    Always
+    /// Once for each process.
+    OnlyIfNotSet
+}
+
+/// What to read about each process besides its name, parent, status and
+/// start time.
+#[derive(Debug, Clone, Copy)]
+pub struct ProcessRefreshKind {
+    cpu: bool
+    memory: bool
+    user: UpdateKind
+    exe: UpdateKind
+    cmd: UpdateKind
+    cwd: UpdateKind
+    environ: UpdateKind
+}
+
+impl ProcessRefreshKind {
+    pub fn nothing() -> ProcessRefreshKind {
+        ProcessRefreshKind::all(false, UpdateKind::Never)
+    }
+    pub fn everything() -> ProcessRefreshKind {
+        ProcessRefreshKind::all(true, UpdateKind::OnlyIfNotSet)
+    }
+    fn all(on: bool, kind: UpdateKind) -> ProcessRefreshKind {
+        ProcessRefreshKind {
+            cpu: on,
+            memory: on,
+            user: kind,
+            exe: kind,
+            cmd: kind,
+            cwd: kind,
+            environ: kind,
+        }
+    }
+    pub fn with_cpu(self) -> ProcessRefreshKind {
+        let mut kind = self
+        kind.cpu = true
+        kind
+    }
+    pub fn with_memory(self) -> ProcessRefreshKind {
+        let mut kind = self
+        kind.memory = true
+        kind
+    }
+    pub fn with_user(self, when: UpdateKind) -> ProcessRefreshKind {
+        let mut kind = self
+        kind.user = when
+        kind
+    }
+    pub fn with_exe(self, when: UpdateKind) -> ProcessRefreshKind {
+        let mut kind = self
+        kind.exe = when
+        kind
+    }
+    pub fn with_cmd(self, when: UpdateKind) -> ProcessRefreshKind {
+        let mut kind = self
+        kind.cmd = when
+        kind
+    }
+    pub fn with_cwd(self, when: UpdateKind) -> ProcessRefreshKind {
+        let mut kind = self
+        kind.cwd = when
+        kind
+    }
+    pub fn with_environ(self, when: UpdateKind) -> ProcessRefreshKind {
+        let mut kind = self
+        kind.environ = when
+        kind
+    }
+}
+
+/// What `platform` says of one process. A time is in seconds since the epoch.
+pub(package) struct Found {
+    pub(package) name: OsString
+    pub(package) parent: Option<u32>
+    pub(package) status: ProcessStatus
+    pub(package) start_time: u64
+    /// Processor time used so far, in nanoseconds.
+    pub(package) cpu_time: u64
+    /// Bytes of it in memory.
+    pub(package) resident: u64
+    /// Bytes of address space.
+    pub(package) virtual_size: u64
+    /// The user it was started by.
+    pub(package) user: Option<u32>
+}
+
+/// A process, as it was at the last refresh.
+#[derive(Debug, Clone)]
+pub struct Process {
+    pid: Pid
+    name: OsString
+    parent: Option<Pid>
+    status: ProcessStatus
+    start_time: u64
+    cpu_usage: f32
+    /// The processor time at `cpu_at`.
+    cpu_time: u64
+    cpu_at: Option<Instant>
+    memory: u64
+    virtual_memory: u64
+    user: Option<Uid>
+    exe: Option<PathBuf>
+    cmd: Vec<OsString>
+    cwd: Option<PathBuf>
+    environ: Vec<OsString>
+}
+
+impl Process {
+    pub fn pid(&self) -> Pid {
+        self.pid
+    }
+    /// Linux keeps only the first 15 bytes.
+    pub fn name(&self) -> OsStr {
+        self.name.as_os_str()
+    }
+    pub fn parent(&self) -> Option<Pid> {
+        self.parent
+    }
+    pub fn status(&self) -> ProcessStatus {
+        self.status
+    }
+    /// Seconds since the epoch.
+    pub fn start_time(&self) -> u64 {
+        self.start_time
+    }
+    /// How many seconds it has run.
+    pub fn run_time(&self) -> u64 {
+        now().saturating_sub(self.start_time)
+    }
+    /// Percent of one processor, between the last two refreshes: 0 after one.
+    pub fn cpu_usage(&self) -> f32 {
+        self.cpu_usage
+    }
+    /// Bytes of it in memory.
+    pub fn memory(&self) -> u64 {
+        self.memory
+    }
+    /// Bytes of address space.
+    pub fn virtual_memory(&self) -> u64 {
+        self.virtual_memory
+    }
+    pub fn user_id(&self) -> Option<&Uid> {
+        self.user.as_ref()
+    }
+    /// The program's file, where this user may know it.
+    pub fn exe(&self) -> Option<Path> {
+        self.exe.as_ref().map(fn(path) { path.as_path() })
+    }
+    /// The program and its arguments; empty where this user may not know them.
+    pub fn cmd(&self) -> &[OsString] {
+        &self.cmd
+    }
+    pub fn cwd(&self) -> Option<Path> {
+        self.cwd.as_ref().map(fn(path) { path.as_path() })
+    }
+    /// `NAME=value` for each variable it started with; empty where this user
+    /// may not know them, and on macOS.
+    pub fn environ(&self) -> &[OsString] {
+        &self.environ
+    }
+    /// End it at once; whether the signal was sent.
+    pub fn kill(&self) -> bool {
+        platform::end(self.pid.number)
+    }
+}
+
+/// Seconds since the epoch.
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(
+        0,
+        fn(d) { d.as_secs() },
+    )
+}
+
+/// Whether to read a fact, given whether it is known.
+fn wanted(kind: UpdateKind, known: bool) -> bool {
+    kind == UpdateKind::Always || (kind == UpdateKind::OnlyIfNotSet && !known)
+}
+
+/// What was read about the system's processes.
+#[derive(Debug, Default)]
+pub struct System { processes: HashMap<Pid, Process> }
+
+impl System {
+    /// Nothing read yet.
+    pub fn new() -> System {
+        System { processes: HashMap::new() }
+    }
+    /// Every process, with all there is to know.
+    pub fn new_all() -> System {
+        let mut system = System::new()
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::everything(),
+        )
+        system
+    }
+    pub fn processes(&self) -> &HashMap<Pid, Process> {
+        &self.processes
+    }
+    pub fn process(&self, pid: Pid) -> Option<&Process> {
+        self.processes.get(&pid)
+    }
+    /// Read processes again, with their processor use, memory and program;
+    /// how many were read.
+    pub fn refresh_processes(&mut self, which: ProcessesToUpdate, remove_dead: bool) -> usize {
+        self.refresh_processes_specifics(
+            which,
+            remove_dead,
+            ProcessRefreshKind::nothing().with_memory().with_cpu().with_exe(
+                UpdateKind::OnlyIfNotSet,
+            ),
+        )
+    }
+    /// Read processes again, with what `kind` asks for; how many were read.
+    /// `remove_dead` forgets those looked at that are gone.
+    pub fn refresh_processes_specifics(
+        &mut self,
+        which: ProcessesToUpdate,
+        remove_dead: bool,
+        kind: ProcessRefreshKind,
+    ) -> usize {
+        let pids: Vec<Pid> = match which {
+            ProcessesToUpdate::All => {
+                platform::pids().iter().map(fn(number) { Pid::from_u32(*number) }).collect()
+            }
+            ProcessesToUpdate::Some(pids) => pids.to_vec()
+        }
+        let boot = platform::boot_time()
+        let mut read = 0
+        for &pid in &pids {
+            match platform::find(pid.number, boot) {
+                Some(found) => {
+                    self.update(pid, found, kind)
+                    read += 1
+                }
+                None => {
+                    if remove_dead {
+                        self.processes.remove(&pid)
+                    }
+                }
+            }
+        }
+        if remove_dead &&
+            match which {
+                ProcessesToUpdate::All => {
+                    true
+                }
+                _ => {
+                    false
+                }
+            } {
+            let live: std::collections::HashSet<Pid> = pids.into_iter().collect()
+            self.processes.retain(fn(pid, _) { live.contains(pid) })
+        }
+        read
+    }
+    fn update(&mut self, pid: Pid, found: Found, kind: ProcessRefreshKind) {
+        // The same number with another start is another process.
+        let old = self.processes.remove(&pid).filter(fn(old) { old.start_time == found.start_time })
+        let mut process = old.unwrap_or(
+            Process {
+                pid,
+                name: OsString::new(),
+                parent: None,
+                status: found.status,
+                start_time: found.start_time,
+                cpu_usage: 0.0,
+                cpu_time: 0,
+                cpu_at: None,
+                memory: 0,
+                virtual_memory: 0,
+                user: None,
+                exe: None,
+                cmd: Vec::new(),
+                cwd: None,
+                environ: Vec::new(),
+            },
+        )
+        process.name = found.name
+        process.parent = found.parent.map(Pid::from_u32)
+        process.status = found.status
+        if kind.memory {
+            process.memory = found.resident
+            process.virtual_memory = found.virtual_size
+        }
+        if kind.cpu {
+            let at = Instant::now()
+            match process.cpu_at {
+                Some(before) => {
+                    let wall = at.duration_since(before)
+                    if wall >= MINIMUM_CPU_UPDATE_INTERVAL {
+                        let used = found.cpu_time.saturating_sub(process.cpu_time)
+                        process.cpu_usage = (used as f64 / 10000000.0 / wall.as_secs_f64()) as f32
+                        process.cpu_time = found.cpu_time
+                        process.cpu_at = Some(at)
+                    }
+                }
+                None => {
+                    process.cpu_time = found.cpu_time
+                    process.cpu_at = Some(at)
+                }
+            }
+        }
+        if wanted(kind.user, process.user.is_some()) {
+            process.user = found.user.map(fn(number) { Uid { number } })
+        }
+        if wanted(kind.exe, process.exe.is_some()) {
+            process.exe = platform::exe(pid.number)
+        }
+        if wanted(kind.cmd, !process.cmd.is_empty()) {
+            process.cmd = platform::cmd(pid.number)
+        }
+        if wanted(kind.cwd, process.cwd.is_some()) {
+            process.cwd = platform::cwd(pid.number)
+        }
+        if wanted(kind.environ, !process.environ.is_empty()) {
+            process.environ = platform::environ(pid.number)
+        }
+        self.processes.insert(pid, process)
+    }
+    /// The system's name: "Darwin", or the Linux distribution's.
+    pub fn name() -> Option<String> {
+        platform::name()
+    }
+    /// The version of the system: "15.5", or the distribution's.
+    pub fn os_version() -> Option<String> {
+        platform::os_version()
+    }
+    pub fn kernel_version() -> Option<String> {
+        platform::kernel_version()
+    }
+    /// When the system started, in seconds since the epoch.
+    pub fn boot_time() -> u64 {
+        platform::boot_time()
+    }
+    /// How many seconds the system has run.
+    pub fn uptime() -> u64 {
+        now().saturating_sub(platform::boot_time())
+    }
+}

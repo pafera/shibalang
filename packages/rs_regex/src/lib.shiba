@@ -1,0 +1,226 @@
+//! Regular expressions with the API of the Rust crate `regex`, over the
+//! package `regex`: the time to match grows in step with the text.
+use std::borrow::Cow
+use std::fmt::Formatter
+
+pub use captures::CaptureMatches
+pub use captures::Captures
+pub use captures::Match
+pub use captures::Matches
+pub use captures::Replacer
+
+/// A pattern that is not valid, or is too large.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Error { message: String }
+
+impl Display for Error {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// A pattern that matches exactly `text`.
+pub fn escape(text: &str) -> String {
+    regex::regex::escape(text)
+}
+
+/// The settings of a pattern.
+#[derive(Debug, Clone)]
+pub struct RegexBuilder {
+    pattern: String
+    flags: String
+    size: Option<usize>
+}
+
+impl RegexBuilder {
+    pub fn new(pattern: &str) -> RegexBuilder {
+        RegexBuilder {
+            pattern: String::from(pattern),
+            flags: String::new(),
+            size: None,
+        }
+    }
+    fn flag(&mut self, flag: char, yes: bool) -> &mut RegexBuilder {
+        self.flags.retain(fn(c) { c != flag })
+        if yes {
+            self.flags.push(flag)
+        }
+        self
+    }
+    /// `(?i)`.
+    pub fn case_insensitive(&mut self, yes: bool) -> &mut RegexBuilder {
+        self.flag('i', yes)
+    }
+    /// `(?m)`.
+    pub fn multi_line(&mut self, yes: bool) -> &mut RegexBuilder {
+        self.flag('m', yes)
+    }
+    /// `(?s)`.
+    pub fn dot_matches_new_line(&mut self, yes: bool) -> &mut RegexBuilder {
+        self.flag('s', yes)
+    }
+    /// `(?x)`.
+    pub fn ignore_whitespace(&mut self, yes: bool) -> &mut RegexBuilder {
+        self.flag('x', yes)
+    }
+    /// How many bytes the compiled pattern may take.
+    pub fn size_limit(&mut self, bytes: usize) -> &mut RegexBuilder {
+        self.size = Some(bytes)
+        self
+    }
+    pub fn build(&self) -> Result<Regex, Error> {
+        let source = if self.flags.is_empty() {
+            self.pattern.clone()
+        } else {
+            format("(?{}){}", self.flags, self.pattern)
+        }
+        let mut builder = regex::RegexBuilder::new(&source)
+        if let Some(bytes) = self.size {
+            builder = builder.size_limit(bytes)
+        }
+        match builder.build() {
+            Ok(inner) => {
+                Ok(
+                    Regex {
+                        inner,
+                        pattern: self.pattern.clone(),
+                    },
+                )
+            }
+            Err(error) => Err(Error { message: error.message })
+        }
+    }
+}
+
+/// A compiled pattern.
+#[derive(Debug)]
+pub struct Regex {
+    inner: regex::Regex
+    pattern: String
+}
+
+impl Display for Regex {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&self.pattern)
+    }
+}
+
+impl Regex {
+    pub fn new(pattern: &str) -> Result<Regex, Error> {
+        RegexBuilder::new(pattern).build()
+    }
+    /// The pattern.
+    pub fn as_str(&self) -> &str {
+        &self.pattern
+    }
+    pub fn is_match(&self, text: &str) -> bool {
+        self.inner.is_match(text)
+    }
+    /// The first match.
+    pub fn find<'h>(&self, text: &'h str) -> Option<Match<'h>> {
+        self.find_at(text, 0)
+    }
+    /// The first match that starts at `start` or later.
+    pub fn find_at<'h>(&self, text: &'h str, start: usize) -> Option<Match<'h>> {
+        let found = self.inner.find_from(text, start)?
+        Some(Match::new(text, found.start, found.end))
+    }
+    /// The matches, none overlapping another.
+    pub fn find_iter<'h>(&self, text: &'h str) -> Matches<'h> {
+        let mut all: Vec<Match<'h>> = Vec::new()
+        for found in self.inner.find_iter(text) {
+            all.push(Match::new(text, found.start, found.end))
+        }
+        Matches::new(all)
+    }
+    fn capture<'h>(&self, text: &'h str, found: &regex::Captures) -> Captures<'h> {
+        let mut groups: Vec<Option<(usize, usize)>> = Vec::new()
+        for index in 0..self.inner.captures_len() {
+            groups.push(
+                match (found.start(index), found.end(index)) {
+                    (Some(start), Some(end)) => Some((start, end))
+                    _ => None
+                },
+            )
+        }
+        Captures::new(text, groups, self.names())
+    }
+    /// The groups of the first match.
+    pub fn captures<'h>(&self, text: &'h str) -> Option<Captures<'h>> {
+        let found = self.inner.captures(text)?
+        Some(self.capture(text, &found))
+    }
+    /// The groups of the first match that starts at `start` or later.
+    pub fn captures_at<'h>(&self, text: &'h str, start: usize) -> Option<Captures<'h>> {
+        let found = self.inner.captures_from(text, start)?
+        Some(self.capture(text, &found))
+    }
+    /// The groups of each match.
+    pub fn captures_iter<'h>(&self, text: &'h str) -> CaptureMatches<'h> {
+        let mut all: Vec<Captures<'h>> = Vec::new()
+        for found in self.inner.captures_iter(text) {
+            all.push(self.capture(text, &found))
+        }
+        CaptureMatches::new(all)
+    }
+    /// How many groups there are, the whole match included.
+    pub fn captures_len(&self) -> usize {
+        self.inner.captures_len()
+    }
+    fn names(&self) -> Vec<(String, usize)> {
+        let mut out: Vec<(String, usize)> = Vec::new()
+        for name in self.inner.group_names() {
+            if let Some(index) = self.inner.group_index(&name) {
+                out.push((name, index))
+            }
+        }
+        out
+    }
+    /// Each group's name, the whole match first.
+    pub fn capture_names(&self) -> std::vec::IntoIter<Option<String>> {
+        let mut out: Vec<Option<String>> = vec![None; self.captures_len()]
+        for (name, index) in self.names() {
+            out[index] = Some(name)
+        }
+        out.into_iter()
+    }
+    /// Replace the first match with a template (`$1`, `$name`, `${name}`) or
+    /// what a closure makes of its groups.
+    pub fn replace<'h, R>(&self, text: &'h str, with: R) -> Cow<'h, str> where R: Replacer {
+        self.replacen(text, 1, with)
+    }
+    /// Replace every match.
+    pub fn replace_all<'h, R>(&self, text: &'h str, with: R) -> Cow<'h, str> where R: Replacer {
+        self.replacen(text, 0, with)
+    }
+    /// Replace the first `limit` matches, or every one for 0.
+    pub fn replacen<'h, R>(&self, text: &'h str, limit: usize, with: R) -> Cow<
+        'h,
+        str,
+    > where R: Replacer {
+        if !self.inner.is_match(text) {
+            return Cow::Borrowed(text)
+        }
+        captures::replaced(text, self.captures_iter(text), limit, with)
+    }
+    /// The parts between matches.
+    pub fn split<'h>(&self, text: &'h str) -> std::vec::IntoIter<&'h str> {
+        self.splitn(text, 0)
+    }
+    /// At most `limit` parts, the last with the rest; every one for 0.
+    pub fn splitn<'h>(&self, text: &'h str, limit: usize) -> std::vec::IntoIter<&'h str> {
+        let mut out: Vec<&'h str> = Vec::new()
+        let mut from = 0
+        for found in self.find_iter(text) {
+            if limit > 0 && out.len() + 1 >= limit {
+                break
+            }
+            out.push(&text[from..found.start()])
+            from = found.end()
+        }
+        out.push(&text[from..])
+        out.into_iter()
+    }
+}

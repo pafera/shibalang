@@ -1,0 +1,13 @@
+//! The text output of the Rust crate `tracing-subscriber` 0.3: `fmt()`,
+//! `EnvFilter`, and writers joined with `and`.
+//!
+//! `shibac import` points a program's `tracing_subscriber::` paths here.
+pub use filter::EnvFilter
+pub use filter::ParseError
+use fmt::SubscriberBuilder
+
+/// Start a subscriber that writes each event as a line of text: to standard
+/// output, from `INFO` up, unless told otherwise.
+pub fn fmt() -> SubscriberBuilder {
+    SubscriberBuilder::new()
+}

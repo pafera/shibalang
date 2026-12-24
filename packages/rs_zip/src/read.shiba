@@ -1,0 +1,98 @@
+//! Reading archives.
+use std::io::Cursor
+use std::io::Read
+use std::iter::IntoIter
+
+use result::ZipError
+use result::ZipResult
+use result::invalid
+
+/// An archive, held in memory whole.
+pub struct ZipArchive { inner: flate::zip::Archive }
+
+impl ZipArchive {
+    /// Read all of `reader`.
+    pub fn new<R>(reader: R) -> ZipResult<ZipArchive> where R: Read {
+        let mut reader = reader
+        let mut bytes: Vec<u8> = Vec::new()
+        reader.read_to_end(&mut bytes)?
+        Ok(ZipArchive { inner: flate::zip::Archive::new(&bytes).map_err(invalid)? })
+    }
+    pub fn len(&self) -> usize {
+        self.inner.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
+    /// The entries' names, in the archive's order.
+    pub fn file_names(&self) -> IntoIter<String> {
+        let mut names: Vec<String> = Vec::new()
+        for index in 0..self.inner.len() {
+            names.push(self.inner.entry(index).name.clone())
+        }
+        names.into_iter()
+    }
+    /// The entry called `name`; the last, when several are.
+    pub fn by_name(&mut self, name: &str) -> ZipResult<ZipFile> {
+        for index in (0..self.inner.len()).rev() {
+            if self.inner.entry(index).name == name {
+                return self.by_index(index)
+            }
+        }
+        Err(ZipError::FileNotFound)
+    }
+    /// The entry at `index`. Its bytes are unpacked and checked here, so a
+    /// damaged entry is an error now and not on a later read.
+    pub fn by_index(&mut self, index: usize) -> ZipResult<ZipFile> {
+        if index >= self.inner.len() {
+            return Err(ZipError::FileNotFound)
+        }
+        let entry = self.inner.entry(index)
+        let limit = usize::try_from(entry.size).unwrap_or(usize::MAX)
+        let bytes = self.inner.read(index, limit).map_err(invalid)?
+        Ok(
+            ZipFile {
+                name: entry.name.clone(),
+                compressed: entry.compressed,
+                size: entry.size,
+                is_dir: entry.is_dir,
+                bytes: Cursor::new(bytes),
+            },
+        )
+    }
+}
+
+/// One entry, read as a file.
+pub struct ZipFile {
+    name: String
+    compressed: u64
+    size: u64
+    is_dir: bool
+    bytes: Cursor<Vec<u8>>
+}
+
+impl ZipFile {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    /// How many bytes it holds.
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+    /// How many bytes it takes in the archive.
+    pub fn compressed_size(&self) -> u64 {
+        self.compressed
+    }
+    pub fn is_dir(&self) -> bool {
+        self.is_dir
+    }
+    pub fn is_file(&self) -> bool {
+        !self.is_dir
+    }
+}
+
+impl Read for ZipFile {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, std::io::Error> {
+        self.bytes.read(buffer)
+    }
+}

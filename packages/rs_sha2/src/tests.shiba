@@ -1,0 +1,25 @@
+use pkg::Digest
+use pkg::Sha256
+use pkg::Sha512
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(fn(b) { format("{b:02x}") }).collect()
+}
+
+#[test]
+fn the_standards_examples_hash_as_they_should() {
+    let whole = Sha256::digest(b"abc")
+    assert_eq(
+        hex(&whole).as_str(),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    )
+    let mut hasher = Sha256::new()
+    hasher.update("a")
+    hasher.update(vec![98u8, 99])
+    let parts: [u8; 32] = hasher.finalize().into()
+    assert(parts == whole)
+    assert(hex(&Sha512::digest("abc")).starts_with("ddaf35a193617abacc417349ae204131"))
+    let mut key = [0u8; 64]
+    key[..32].copy_from_slice(&Sha256::digest(&parts))
+    assert(key[..32] == Sha256::digest(whole)[..])
+}

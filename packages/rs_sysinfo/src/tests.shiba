@@ -1,0 +1,93 @@
+use std::process::Command
+use std::time::Duration
+
+use pkg::Pid
+use pkg::ProcessRefreshKind
+use pkg::ProcessStatus
+use pkg::ProcessesToUpdate
+use pkg::System
+use pkg::UpdateKind
+
+fn me() -> Pid {
+    Pid::from_u32(std::process::id() as u32)
+}
+
+#[test]
+fn this_process_is_described() {
+    let mut system = System::new()
+    let kind = ProcessRefreshKind::everything()
+    assert_eq(system.refresh_processes_specifics(ProcessesToUpdate::Some(&[me()]), true, kind), 1)
+    let process = system.process(me()).unwrap()
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+    assert(process.start_time() <= now + 1 && process.start_time() + 600 > now)
+    assert(process.parent().is_some() && process.status() != ProcessStatus::Zombie)
+    assert(process.memory() > 100000 && process.virtual_memory() >= process.memory())
+    assert(process.exe() == std::env::current_exe().ok().as_ref().map(fn(path) { path.as_path() }))
+    assert(process.cwd() == std::env::current_dir().ok().as_ref().map(fn(path) { path.as_path() }))
+    assert(!process.cmd().is_empty() && !process.name().is_empty())
+    assert(process.user_id().is_some())
+}
+
+#[test]
+fn a_child_is_found_then_a_zombie_then_gone() {
+    let mut child = Command::new("sleep").arg("61.5").env("RS_SYSINFO", "yes").spawn().unwrap()
+    let pid = Pid::from_u32(child.id())
+    let kind = ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always).with_environ(
+        UpdateKind::Always,
+    )
+    let mut system = System::new()
+    // Until it is `sleep`, it is a copy of this program.
+    for _ in 0..200 {
+        system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind)
+        if system.process(pid).is_some_and(fn(p) { p.name().to_string_lossy() == "sleep" }) {
+            break
+        }
+        std::thread::sleep(Duration::from_millis(10))
+    }
+    let process = system.process(pid).unwrap()
+    assert(process.parent() == Some(me()))
+    assert(process.cmd().iter().any(fn(word) { word.to_string_lossy() == "61.5" }))
+    if cfg(target_os = "linux") {
+        assert(
+            process.environ().iter().any(fn(word) { word.to_string_lossy() == "RS_SYSINFO=yes" }),
+        )
+    }
+    assert(process.user_id().is_none(), "the user was not asked for")
+    assert(system.processes().len() > 1 && process.kill())
+    let mut status = process.status()
+    for _ in 0..200 {
+        system.refresh_processes(ProcessesToUpdate::Some(&[pid]), true)
+        status = system.process(pid).unwrap().status()
+        if status == ProcessStatus::Zombie {
+            break
+        }
+        std::thread::sleep(Duration::from_millis(10))
+    }
+    assert(status == ProcessStatus::Zombie)
+    child.wait().unwrap()
+    system.refresh_processes(ProcessesToUpdate::Some(&[pid]), true)
+    assert(system.process(pid).is_none())
+}
+
+#[test]
+fn a_busy_process_uses_its_processor() {
+    let mut child = Command::new("sh").args(&["-c", "while :; do :; done"]).spawn().unwrap()
+    let pid = Pid::from_u32(child.id())
+    let kind = ProcessRefreshKind::nothing().with_cpu()
+    let mut system = System::new()
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind)
+    let first = system.process(pid).unwrap().cpu_usage()
+    std::thread::sleep(Duration::from_millis(500))
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind)
+    let second = system.process(pid).unwrap().cpu_usage()
+    child.kill().unwrap()
+    child.wait().unwrap()
+    assert(first == 0.0 && second > 1.0 && second < 150.0, format("{first} {second}"))
+}
+
+#[test]
+fn the_system_is_named() {
+    assert(System::name().is_some_and(fn(name) { !name.is_empty() }))
+    assert(System::kernel_version().is_some_and(fn(version) { version.contains(".") }))
+    assert(System::boot_time() > 1000000000 && System::uptime() > 0)
+}

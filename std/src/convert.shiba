@@ -141,6 +141,18 @@ impl AsBytes for &&Vec<u8> {
     }
 }
 
+impl<const N: usize> AsBytes for [u8; N] {
+    fn byte_slice(&self) -> &[u8] {
+        self
+    }
+}
+
+impl<const N: usize> AsBytes for &[u8; N] {
+    fn byte_slice(&self) -> &[u8] {
+        *self
+    }
+}
+
 /// A type that renders itself as an owned string.
 pub trait ToString {
     /// The rendered form of `self`.

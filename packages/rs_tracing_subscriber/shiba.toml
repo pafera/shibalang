@@ -1,0 +1,8 @@
+[package]
+name = "rs_tracing_subscriber"
+version = "0.1.0"
+description = "the text output of the Rust crate tracing-subscriber 0.3, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies]
+rs_tracing = { path = "../rs_tracing" }

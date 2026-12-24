@@ -4,6 +4,7 @@ use std::cmp::Ordering
 use std::cmp::PartialEq
 use std::cmp::PartialOrd
 use std::fmt::Debug
+use std::fmt::Formatter
 use std::hash::Hash
 use std::marker::Copy
 use std::option::Option
@@ -26,6 +27,20 @@ pub struct RangeInclusive<T> {
     pub end: T
     /// Set once iteration has yielded `end`.
     pub exhausted: bool
+}
+
+impl<T> PartialEq for Range<T> where T: PartialEq {
+    fn eq(&self, other: &Range<T>) -> bool {
+        self.start == other.start && self.end == other.end
+    }
+}
+
+impl<T> Debug for Range<T> where T: Debug {
+    fn fmt(&self, f: &mut Formatter) {
+        Debug::fmt(&self.start, f)
+        f.write_str("..")
+        Debug::fmt(&self.end, f)
+    }
 }
 
 /// The values from `start` on, written `start..`.

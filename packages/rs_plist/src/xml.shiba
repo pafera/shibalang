@@ -1,0 +1,323 @@
+//! Property lists as XML.
+use std::encoding::base64
+
+use error::Error
+
+const HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n"
+
+pub(package) fn write(value: &Value) -> Result<String, Error> {
+    let mut out = String::from(HEAD)
+    element(value, 0, &mut out)?
+    out.push_str("</plist>")
+    Ok(out)
+}
+
+fn element(value: &Value, depth: usize, out: &mut String) -> Result<(), Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::new("nested too deep"))
+    }
+    let indent = "\t".repeat(depth)
+    match value {
+        Value::Array(items) if items.is_empty() => out.push_str(&format("{indent}<array/>\n"))
+        Value::Array(items) => {
+            out.push_str(&format("{indent}<array>\n"))
+            for item in items {
+                element(item, depth + 1, out)?
+            }
+            out.push_str(&format("{indent}</array>\n"))
+        }
+        Value::Dictionary(entries) if entries.is_empty() => {
+            out.push_str(&format("{indent}<dict/>\n"))
+        }
+        Value::Dictionary(entries) => {
+            out.push_str(&format("{indent}<dict>\n"))
+            for (key, item) in entries.iter() {
+                out.push_str(&format("{indent}\t<key>{}</key>\n", escaped(key)?))
+                element(item, depth + 1, out)?
+            }
+            out.push_str(&format("{indent}</dict>\n"))
+        }
+        Value::Boolean(on) => out.push_str(&format("{indent}<{on}/>\n"))
+        Value::Data(bytes) => {
+            out.push_str(
+                &format(
+                    "{indent}<data>\n{indent}{}\n{indent}</data>\n",
+                    base64::Engine::Standard.encode(bytes),
+                ),
+            )
+        }
+        Value::Date(date) => {
+            out.push_str(&format("{indent}<date>{}</date>\n", date.to_xml_format()))
+        }
+        Value::Real(number) => out.push_str(&format("{indent}<real>{number}</real>\n"))
+        Value::Integer(number) => out.push_str(&format("{indent}<integer>{number}</integer>\n"))
+        Value::String(text) => {
+            out.push_str(&format("{indent}<string>{}</string>\n", escaped(text)?))
+        }
+        Value::Uid(_) => return Err(Error::new("a UID has no XML form"))
+    }
+    Ok(())
+}
+
+fn escaped(text: &str) -> Result<String, Error> {
+    let mut out = String::with_capacity(text.len())
+    for c in text.chars() {
+        match c {
+            '<' => out.push_str("&lt;")
+            '>' => out.push_str("&gt;")
+            '&' => out.push_str("&amp;")
+            '\r' => out.push_str("&#13;")
+            '\t' | '\n' => out.push(c)
+            c if (c as u32) < 32 => return Err(Error::new("a control character has no XML form"))
+            c => out.push(c)
+        }
+    }
+    Ok(out)
+}
+
+pub(package) fn read(bytes: &[u8]) -> Result<Value, Error> {
+    let bytes = if bytes.starts_with(b"\xef\xbb\xbf") {
+        &bytes[3..]
+    } else {
+        bytes
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Err(Error::new("not a property list: neither binary nor UTF-8 text"))
+    }
+    let mut parser = Parser {
+        text,
+        at: 0,
+    }
+    let first = parser.tag()?
+    if first != Tag::Open(String::from("plist")) {
+        // The value may stand alone.
+        let value = parser.value(first, 0)?
+        parser.end()?
+        return Ok(value)
+    }
+    let inner = parser.tag()?
+    let value = parser.value(inner, 0)?
+    if parser.tag()? != Tag::Close(String::from("plist")) {
+        return Err(parser.wrong("expected </plist>"))
+    }
+    parser.end()?
+    Ok(value)
+}
+
+#[derive(Debug, PartialEq)]
+enum Tag {
+    Open(String)
+    Close(String)
+    /// `<name/>`.
+    Empty(String)
+}
+
+struct Parser<'t> {
+    text: &'t str
+    at: usize
+}
+
+impl<'t> Parser<'t> {
+    fn rest(&self) -> &'t str {
+        &self.text[self.at..]
+    }
+    fn wrong(&self, message: &str) -> Error {
+        let line = self.text[..self.at].matches("\n").count() + 1
+        Error::new(&format("{message} on line {line}"))
+    }
+    /// Go past `end`.
+    fn past(&mut self, end: &str) -> Result<(), Error> {
+        match self.rest().find(end) {
+            Some(length) => {
+                self.at += length + end.len()
+                Ok(())
+            }
+            None => Err(self.wrong(&format("missing {end}")))
+        }
+    }
+    /// Go past space, comments, `<?..?>` and the document type.
+    fn skip(&mut self) -> Result<(), Error> {
+        loop {
+            let rest = self.rest()
+            self.at += rest.len() - rest.trim_start().len()
+            let rest = self.rest()
+            if rest.starts_with("<!--") {
+                self.past("-->")?
+            } else if rest.starts_with("<?") {
+                self.past("?>")?
+            } else if rest.starts_with("<!DOCTYPE") {
+                // One with declarations in `[..]` could define entities.
+                let end = rest.find(">").unwrap_or(rest.len())
+                if rest[..end].contains("[") {
+                    return Err(self.wrong("a document type with declarations is not read"))
+                }
+                self.past(">")?
+            } else {
+                return Ok(())
+            }
+        }
+    }
+    fn end(&mut self) -> Result<(), Error> {
+        self.skip()?
+        if self.rest().is_empty() {
+            Ok(())
+        } else {
+            Err(self.wrong("text after the end"))
+        }
+    }
+    fn tag(&mut self) -> Result<Tag, Error> {
+        self.skip()?
+        let rest = self.rest()
+        if !rest.starts_with("<") {
+            return Err(self.wrong("expected a tag"))
+        }
+        let Some(length) = rest.find(">") else {
+            return Err(self.wrong("a tag without its end"))
+        }
+        let inner = &rest[1..length]
+        let (kind, inner) = if let Some(name) = inner.strip_prefix("/") {
+            (0, name)
+        } else if let Some(name) = inner.strip_suffix("/") {
+            (1, name)
+        } else {
+            (2, inner)
+        }
+        let Some(name) = inner.split_whitespace().next() else {
+            return Err(self.wrong("a tag without a name"))
+        }
+        let name = String::from(name)
+        self.at += length + 1
+        Ok(
+            match kind {
+                0 => Tag::Close(name)
+                1 => Tag::Empty(name)
+                _ => Tag::Open(name)
+            },
+        )
+    }
+    /// The text up to `</name>`, which it goes past.
+    fn content(&mut self, name: &str) -> Result<String, Error> {
+        let mut out = String::new()
+        loop {
+            let rest = self.rest()
+            let Some(length) = rest.find("<") else {
+                return Err(self.wrong(&format("missing </{name}>")))
+            }
+            self.unescape(&rest[..length], &mut out)?
+            self.at += length
+            let rest = self.rest()
+            if rest.starts_with("<![CDATA[") {
+                let Some(end) = rest.find("]]>") else {
+                    return Err(self.wrong("missing ]]>"))
+                }
+                out.push_str(&rest[9..end])
+                self.at += end + 3
+            } else if rest.starts_with("<!--") {
+                self.past("-->")?
+            } else if self.tag()? == Tag::Close(String::from(name)) {
+                return Ok(out)
+            } else {
+                return Err(self.wrong(&format("expected </{name}>")))
+            }
+        }
+    }
+    fn unescape(&self, text: &str, out: &mut String) -> Result<(), Error> {
+        let mut rest = text
+        while let Some(at) = rest.find("&") {
+            out.push_str(&rest[..at])
+            let Some(length) = rest[at..].find(";") else {
+                return Err(self.wrong("`&` without `;`"))
+            }
+            let name = &rest[at + 1..at + length]
+            let c = match name {
+                "lt" => Some('<')
+                "gt" => Some('>')
+                "amp" => Some('&')
+                "quot" => Some('"')
+                "apos" => Some('\'')
+                _ => {
+                    let number = if let Some(hex) = name.strip_prefix("#x") {
+                        u32::from_str_radix(hex, 16).ok()
+                    } else {
+                        name.strip_prefix("#").and_then(fn(digits) { digits.parse::<u32>().ok() })
+                    }
+                    number.and_then(char::from_u32)
+                }
+            }
+            let Some(c) = c else {
+                return Err(self.wrong(&format("unknown entity &{name};")))
+            }
+            out.push(c)
+            rest = &rest[at + length + 1..]
+        }
+        out.push_str(rest)
+        Ok(())
+    }
+    /// The value that `tag` starts.
+    fn value(&mut self, tag: Tag, depth: usize) -> Result<Value, Error> {
+        if depth > MAX_DEPTH {
+            return Err(self.wrong("nested too deep"))
+        }
+        let (name, empty) = match tag {
+            Tag::Open(name) => (name, false)
+            Tag::Empty(name) => (name, true)
+            Tag::Close(name) => return Err(self.wrong(&format("unexpected </{name}>")))
+        }
+        match name {
+            "array" => {
+                let mut items: Vec<Value> = Vec::new()
+                while !empty {
+                    let next = self.tag()?
+                    if next == Tag::Close("array") {
+                        break
+                    }
+                    items.push(self.value(next, depth + 1)?)
+                }
+                Ok(Value::Array(items))
+            }
+            "dict" => {
+                let mut entries = Dictionary::new()
+                while !empty {
+                    let key = match self.tag()? {
+                        Tag::Close(name) if name == "dict" => break
+                        Tag::Open(name) if name == "key" => self.content("key")?
+                        Tag::Empty(name) if name == "key" => String::new()
+                        _ => return Err(self.wrong("expected <key>"))
+                    }
+                    let next = self.tag()?
+                    let value = self.value(next, depth + 1)?
+                    entries.insert(key, value)
+                }
+                Ok(Value::Dictionary(entries))
+            }
+            "true" | "false" => {
+                if !empty && !self.content(&name)?.trim().is_empty() {
+                    return Err(self.wrong("text in a boolean"))
+                }
+                Ok(Value::Boolean(name == "true"))
+            }
+            _ => {
+                let text = if empty {
+                    String::new()
+                } else {
+                    self.content(&name)?
+                }
+                self.scalar(&name, text)
+            }
+        }
+    }
+    fn scalar(&self, name: &str, text: String) -> Result<Value, Error> {
+        let found = match name {
+            "string" => Some(Value::String(text))
+            "integer" => Integer::parse(text.trim()).map(Value::Integer)
+            "real" => text.trim().parse::<f64>().ok().map(Value::Real)
+            "date" => Date::from_xml_format(text.trim()).ok().map(Value::Date)
+            "data" => {
+                let packed: String = text.split_whitespace().collect()
+                base64::Engine::Standard.decode(&packed).ok().map(Value::Data)
+            }
+            _ => return Err(self.wrong(&format("unknown element <{name}>")))
+        }
+        found.ok_or_else(fn() { self.wrong(&format("invalid <{name}>")) })
+    }
+}

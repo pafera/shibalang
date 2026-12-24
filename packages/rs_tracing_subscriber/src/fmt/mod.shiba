@@ -1,0 +1,136 @@
+//! Events as lines of text.
+use std::marker::Static
+use std::time::DateTime
+use std::time::SystemTime
+
+use filter::EnvFilter
+use rs_tracing::Event
+use rs_tracing::Level
+use rs_tracing::SetGlobalDefaultError
+use rs_tracing::Subscriber
+use writer::MakeWriter
+
+/// The settings `fmt()` starts from.
+pub struct SubscriberBuilder {
+    filter: Option<EnvFilter>
+    last: Level
+    ansi: bool
+    target: bool
+    time: bool
+    writer: Box<dyn MakeWriter + Send + Sync>
+}
+
+impl SubscriberBuilder {
+    pub(package) fn new() -> SubscriberBuilder {
+        SubscriberBuilder {
+            filter: None,
+            last: Level::INFO,
+            ansi: std::env::var("NO_COLOR").unwrap_or_default().is_empty(),
+            target: true,
+            time: true,
+            writer: Box::new(std::io::stdout),
+        }
+    }
+    /// Let through what `filter` does, in place of a level.
+    pub fn with_env_filter<F>(self, filter: F) -> SubscriberBuilder where F: Into<EnvFilter> {
+        let mut builder = self
+        builder.filter = Some(filter.into())
+        builder
+    }
+    /// Let through the events up to `level`.
+    pub fn with_max_level(self, level: Level) -> SubscriberBuilder {
+        let mut builder = self
+        builder.last = level
+        builder
+    }
+    /// Whether lines are coloured.
+    pub fn with_ansi(self, on: bool) -> SubscriberBuilder {
+        let mut builder = self
+        builder.ansi = on
+        builder
+    }
+    /// Whether lines name the event's target.
+    pub fn with_target(self, on: bool) -> SubscriberBuilder {
+        let mut builder = self
+        builder.target = on
+        builder
+    }
+    /// Leave out the time.
+    pub fn without_time(self) -> SubscriberBuilder {
+        let mut builder = self
+        builder.time = false
+        builder
+    }
+    /// Write to what `writer` makes: a function such as `std::io::stderr`, or
+    /// two joined with `and`.
+    pub fn with_writer<W>(
+        self,
+        writer: W,
+    ) -> SubscriberBuilder where W: MakeWriter + Send + Sync + Static {
+        let mut builder = self
+        builder.writer = Box::new(writer)
+        builder
+    }
+    /// Receive every event from now on, or fail when something already does.
+    pub fn try_init(self) -> Result<(), SetGlobalDefaultError> {
+        rs_tracing::set_global_default(Box::new(self))
+    }
+    /// `try_init`, or panic.
+    pub fn init(self) {
+        self.try_init().expect("Unable to install global subscriber")
+    }
+    /// The line for `event`, with `time` in front.
+    pub(package) fn line(&self, event: &Event, time: &str) -> String {
+        let paint = fn(code: &str, text: &str) {
+            if self.ansi {
+                format("\u{1b}[{code}m{text}\u{1b}[0m")
+            } else {
+                String::from(text)
+            }
+        }
+        let mut out = String::new()
+        if self.time {
+            out.push_str(&paint("2", time))
+            out.push(' ')
+        }
+        let color = match event.level {
+            Level::ERROR => "31"
+            Level::WARN => "33"
+            Level::INFO => "32"
+            Level::DEBUG => "34"
+            _ => "35"
+        }
+        out.push_str(&paint(color, &format("{:>5}", event.level.as_str())))
+        out.push(' ')
+        if self.target {
+            out.push_str(&paint("2", event.target))
+            out.push_str(&paint("2", ":"))
+            out.push(' ')
+        }
+        out.push_str(event.message)
+        for (index, (name, value)) in event.fields.iter().enumerate() {
+            if index > 0 || !event.message.is_empty() {
+                out.push(' ')
+            }
+            out.push_str(&paint("3", name))
+            out.push_str(&paint("2", "="))
+            out.push_str(value)
+        }
+        out.push('\n')
+        out
+    }
+}
+
+impl Subscriber for SubscriberBuilder {
+    fn enabled(&self, level: Level, target: &str) -> bool {
+        match &self.filter {
+            Some(filter) => filter.passes(level, target)
+            None => level <= self.last
+        }
+    }
+    fn event(&self, event: &Event) {
+        let now = SystemTime::now()
+        let time = DateTime::from_system_time_utc(now).format("%Y-%m-%dT%H:%M:%S.%6fZ")
+        self.writer.write_line(self.line(event, &time).as_bytes())
+    }
+}

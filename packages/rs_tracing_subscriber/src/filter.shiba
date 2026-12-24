@@ -1,0 +1,119 @@
+//! Which events pass.
+use std::convert::AsRef
+use std::env
+use std::fmt::Formatter
+
+use rs_tracing::Level
+
+/// Directives by target: `info`, `warn,db=debug`, `net=off`.
+#[derive(Debug, Clone)]
+pub struct EnvFilter {
+    /// A target's start and the last level that passes, `None` for `off`.
+    directives: Vec<(String, Option<Level>)>
+}
+
+/// A directive names no level.
+#[derive(Debug)]
+pub struct ParseError { text: String }
+
+impl Display for ParseError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&self.text)
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+impl EnvFilter {
+    /// The filter `text` describes; a directive that is wrong is reported on
+    /// standard error and left out.
+    pub fn new<S>(text: S) -> EnvFilter where S: AsRef<str> {
+        let mut directives: Vec<(String, Option<Level>)> = Vec::new()
+        for part in text.as_ref().split(',') {
+            if part.trim().is_empty() {
+                continue
+            }
+            match directive(part.trim()) {
+                Ok(found) => directives.push(found)
+                Err(error) => eprintln("ignoring `{}`: {error}", part.trim())
+            }
+        }
+        EnvFilter { directives }
+    }
+    /// The filter `text` describes, or what is wrong with it.
+    pub fn try_new<S>(text: S) -> Result<EnvFilter, ParseError> where S: AsRef<str> {
+        let mut directives: Vec<(String, Option<Level>)> = Vec::new()
+        for part in text.as_ref().split(',') {
+            if !part.trim().is_empty() {
+                directives.push(directive(part.trim())?)
+            }
+        }
+        Ok(EnvFilter { directives })
+    }
+    /// The filter in the variable `RUST_LOG`.
+    pub fn try_from_default_env() -> Result<EnvFilter, ParseError> {
+        match env::var("RUST_LOG") {
+            Ok(text) => EnvFilter::try_new(text)
+            Err(error) => Err(ParseError { text: format("{error}") })
+        }
+    }
+    /// The filter in the variable `RUST_LOG`; only errors pass without one.
+    pub fn from_default_env() -> EnvFilter {
+        EnvFilter::new(env::var("RUST_LOG").unwrap_or_default())
+    }
+    /// The longest directive that starts `target` decides.
+    pub(package) fn passes(&self, level: Level, target: &str) -> bool {
+        if self.directives.is_empty() {
+            return level <= Level::ERROR
+        }
+        let mut best: Option<&(String, Option<Level>)> = None
+        for directive in self.directives.iter() {
+            if target.starts_with(directive.0.as_str()) &&
+                best.is_none_or(fn(held) { directive.0.len() >= held.0.len() }) {
+                best = Some(directive)
+            }
+        }
+        match best {
+            Some((_, Some(last))) => level <= *last
+            _ => false
+        }
+    }
+}
+
+fn directive(text: &str) -> Result<(String, Option<Level>), ParseError> {
+    if text.contains("[") {
+        return Err(ParseError { text: "span and field directives are not supported" })
+    }
+    let Some((target, level)) = text.split_once('=') else {
+        // A bare word is a level, or else a target with every level.
+        if text.eq_ignore_ascii_case("off") {
+            return Ok((String::new(), None))
+        }
+        return Ok(
+            match Level::parse(text) {
+                Some(level) => (String::new(), Some(level))
+                None => (String::from(text), Some(Level::TRACE))
+            },
+        )
+    }
+    let (target, level) = (target.trim(), level.trim())
+    if level.eq_ignore_ascii_case("off") {
+        return Ok((String::from(target), None))
+    }
+    match Level::parse(level) {
+        Some(level) => Ok((String::from(target), Some(level)))
+        None => Err(ParseError { text: format("invalid filter directive: `{level}` is no level") })
+    }
+}
+
+impl From<&str> for EnvFilter {
+    fn from(text: &str) -> EnvFilter {
+        EnvFilter::new(text)
+    }
+}
+
+impl From<String> for EnvFilter {
+    fn from(text: String) -> EnvFilter {
+        EnvFilter::new(text)
+    }
+}

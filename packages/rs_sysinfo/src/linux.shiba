@@ -1,0 +1,167 @@
+//! Linux: what `/proc` says.
+use std::ffi::OsString
+use std::fs
+use std::path::PathBuf
+
+use pkg::Found
+use pkg::ProcessStatus
+
+extern "c" {
+    fn kill(pid: i32, signal: i32) -> i32
+    fn sysconf(name: i32) -> i64
+    fn getpagesize() -> i32
+}
+
+const SIGKILL: i32 = 9
+
+/// Clock ticks a second.
+const SC_CLK_TCK: i32 = 2
+
+/// Kill it.
+pub(package) fn end(pid: u32) -> bool {
+    // 0 and "negative" numbers would be a group's.
+    let Ok(pid) = i32::try_from(pid) else {
+        return false
+    }
+    pid > 0 &&
+        unsafe {
+            kill(pid, SIGKILL) == 0
+        }
+}
+
+/// Every process, without threads.
+pub(package) fn pids() -> Vec<u32> {
+    let mut out: Vec<u32> = Vec::new()
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return out
+    }
+    for entry in entries {
+        if let Ok(entry) = entry {
+            if let Ok(number) = entry.file_name().to_string_lossy().parse::<u32>() {
+                out.push(number)
+            }
+        }
+    }
+    out
+}
+
+/// The process `pid`, if there is one. `boot` is `boot_time()`.
+pub(package) fn find(pid: u32, boot: u64) -> Option<Found> {
+    let stat = fs::read(format("/proc/{pid}/stat")).ok()?
+    // `pid (name) state ...`, where the name may hold spaces and `)`.
+    let open = stat.iter().position(fn(b) { *b == b'(' })?
+    let close = stat.iter().rposition(fn(b) { *b == b')' })?
+    if close < open {
+        return None
+    }
+    let rest = String::from_utf8_lossy(&stat[close + 1..])
+    // Field 3 of the manual page is the first here.
+    let fields: Vec<&str> = rest.split_whitespace().collect()
+    let field = fn(number: usize) -> Option<u64> { fields.get(number - 3)?.parse::<u64>().ok() }
+    let status = match *fields.first()? {
+        "R" => ProcessStatus::Run
+        "S" => ProcessStatus::Sleep
+        "I" => ProcessStatus::Idle
+        "D" => ProcessStatus::UninterruptibleDiskSleep
+        "Z" => ProcessStatus::Zombie
+        "T" => ProcessStatus::Stop
+        "t" => ProcessStatus::Tracing
+        "X" | "x" => ProcessStatus::Dead
+        other => ProcessStatus::Unknown(other.as_bytes()[0] as u32)
+    }
+    let ticks = unsafe {
+        sysconf(SC_CLK_TCK) as u64
+    }
+    let page = unsafe {
+        getpagesize() as u64
+    }
+    Some(
+        Found {
+            name: OsString::from_vec(stat[open + 1..close].to_vec()),
+            parent: field(4).filter(fn(number) { *number != 0 }).map(fn(number) { number as u32 }),
+            status,
+            start_time: boot + field(22)? / ticks,
+            cpu_time: (field(14)? + field(15)?) * (1000000000 / ticks),
+            resident: field(24)? * page,
+            virtual_size: field(23)?,
+            user: user(pid),
+        },
+    )
+}
+
+/// The user who started it: the first number after `Uid:`.
+fn user(pid: u32) -> Option<u32> {
+    let status = fs::read(format("/proc/{pid}/status")).ok()?
+    let status = String::from_utf8_lossy(&status)
+    let line = status.lines().find_map(fn(line) { line.strip_prefix("Uid:") })?
+    line.split_whitespace().next()?.parse::<u32>().ok()
+}
+
+pub(package) fn exe(pid: u32) -> Option<PathBuf> {
+    fs::read_link(format("/proc/{pid}/exe")).ok()
+}
+
+pub(package) fn cwd(pid: u32) -> Option<PathBuf> {
+    fs::read_link(format("/proc/{pid}/cwd")).ok()
+}
+
+pub(package) fn cmd(pid: u32) -> Vec<OsString> {
+    strings(&format("/proc/{pid}/cmdline"))
+}
+
+pub(package) fn environ(pid: u32) -> Vec<OsString> {
+    strings(&format("/proc/{pid}/environ"))
+}
+
+/// The strings of a file, each ended by a zero byte.
+fn strings(path: &str) -> Vec<OsString> {
+    let Ok(bytes) = fs::read(path) else {
+        return Vec::new()
+    }
+    let mut out: Vec<OsString> = Vec::new()
+    let mut start = 0
+    for (at, &byte) in bytes.iter().enumerate() {
+        if byte == 0 {
+            out.push(OsString::from_vec(bytes[start..at].to_vec()))
+            start = at + 1
+        }
+    }
+    if start < bytes.len() {
+        out.push(OsString::from_vec(bytes[start..].to_vec()))
+    }
+    out
+}
+
+/// The value of `key` in the distribution's `os-release`.
+fn release(key: &str) -> Option<String> {
+    let text = fs::read_to_string("/etc/os-release").or_else(
+        fn(_) { fs::read_to_string("/usr/lib/os-release") },
+    ).ok()?
+    for line in text.lines() {
+        if let Some((name, value)) = line.split_once("=") {
+            if name == key {
+                return Some(String::from(value.trim().trim_matches('"')))
+            }
+        }
+    }
+    None
+}
+
+pub(package) fn name() -> Option<String> {
+    release("NAME")
+}
+
+pub(package) fn os_version() -> Option<String> {
+    release("VERSION_ID")
+}
+
+pub(package) fn kernel_version() -> Option<String> {
+    let text = fs::read_to_string("/proc/sys/kernel/osrelease").ok()?
+    Some(String::from(text.trim()))
+}
+
+pub(package) fn boot_time() -> u64 {
+    let text = fs::read_to_string("/proc/stat").unwrap_or_default()
+    let line = text.lines().find_map(fn(line) { line.strip_prefix("btime ") })
+    line.and_then(fn(number) { number.trim().parse::<u64>().ok() }).unwrap_or(0)
+}

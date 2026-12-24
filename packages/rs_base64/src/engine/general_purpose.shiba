@@ -1,0 +1,52 @@
+//! The four usual engines.
+use std::convert::AsBytes
+use std::encoding::DecodeError
+use std::encoding::base64
+
+use engine::Engine
+
+/// One of the constants below.
+#[derive(Debug, Clone, Copy)]
+pub struct GeneralPurpose {
+    url: bool
+    pad: bool
+}
+
+/// `+` and `/`, padded.
+pub const STANDARD: GeneralPurpose = GeneralPurpose { url: false, pad: true }
+
+/// `+` and `/`, without padding.
+pub const STANDARD_NO_PAD: GeneralPurpose = GeneralPurpose { url: false, pad: false }
+
+/// `-` and `_`, padded.
+pub const URL_SAFE: GeneralPurpose = GeneralPurpose { url: true, pad: true }
+
+/// `-` and `_`, without padding.
+pub const URL_SAFE_NO_PAD: GeneralPurpose = GeneralPurpose { url: true, pad: false }
+
+impl GeneralPurpose {
+    fn engine(&self) -> base64::Engine {
+        match (self.url, self.pad) {
+            (false, true) => base64::Engine::Standard
+            (false, false) => base64::Engine::StandardNoPad
+            (true, true) => base64::Engine::UrlSafe
+            (true, false) => base64::Engine::UrlSafeNoPad
+        }
+    }
+}
+
+impl Engine for GeneralPurpose {
+    fn encode<T>(&self, input: T) -> String where T: AsBytes {
+        self.engine().encode(input.byte_slice())
+    }
+    fn decode<T>(&self, input: T) -> Result<Vec<u8>, DecodeError> where T: AsBytes {
+        match std::str::from_utf8(input.byte_slice()) {
+            // `std` takes padding or leaves it; the crate wants what it writes.
+            Ok(text) if (self.pad && text.len() % 4 != 0) || (!self.pad && text.ends_with('=')) => {
+                Err(DecodeError::new(text.len(), "invalid padding"))
+            }
+            Ok(text) => self.engine().decode(text)
+            Err(error) => Err(DecodeError::new(error.valid_up_to(), "invalid symbol"))
+        }
+    }
+}

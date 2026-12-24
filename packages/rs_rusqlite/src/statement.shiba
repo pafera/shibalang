@@ -1,0 +1,205 @@
+//! Statements and the rows they give.
+use error::Error
+use error::Result
+use params::Params
+use types::FromSql
+use types::ToSql
+use types::type_of
+
+/// A compiled statement of a connection.
+pub struct Statement<'c> { inner: sqlite::Statement<'c> }
+
+impl<'c> Statement<'c> {
+    pub(package) fn new(inner: sqlite::Statement<'c>) -> Statement<'c> {
+        Statement { inner }
+    }
+    /// Start again with `params`.
+    fn start<P>(&mut self, params: P) -> Result<()> where P: Params {
+        let values = params.into_values()
+        let wanted = self.parameter_count()
+        if values.len() != wanted {
+            return Err(Error::InvalidParameterCount(values.len(), wanted))
+        }
+        self.inner.reset().map_err(Error::of)?
+        self.inner.clear_bindings().map_err(Error::of)?
+        self.inner.bind_all(&values).map_err(Error::of)
+    }
+    /// Run it to the end; how many rows changed.
+    pub fn execute<P>(&mut self, params: P) -> Result<usize> where P: Params {
+        self.start(params)?
+        self.raw_execute()
+    }
+    /// `execute` with the parameters bound before.
+    pub fn raw_execute(&mut self) -> Result<usize> {
+        let row = self.inner.step().map_err(Error::of)?
+        let changed = self.inner.connection_changes()
+        self.inner.reset().map_err(Error::of)?
+        if row || self.inner.column_count() > 0 {
+            return Err(Error::ExecuteReturnedResults)
+        }
+        Ok(changed as usize)
+    }
+    /// The rows, one `next` at a time.
+    pub fn query<P>(&mut self, params: P) -> Result<Rows<'_>> where P: Params {
+        self.start(params)?
+        Ok(self.raw_query())
+    }
+    /// `query` with the parameters bound before.
+    pub fn raw_query(&mut self) -> Rows<'_> {
+        Rows {
+            cursor: self.inner.cursor(),
+            done: false,
+        }
+    }
+    /// What `f` makes of each row.
+    pub fn query_map<T, P, F>(&mut self, params: P, f: F) -> Result<MappedRows<
+        '_,
+        F,
+    >> where P: Params, F: FnMut(&Row) -> Result<T> {
+        Ok(
+            MappedRows {
+                rows: self.query(params)?,
+                f,
+            },
+        )
+    }
+    /// What `f` makes of the first row; `QueryReturnedNoRows` without one.
+    pub fn query_row<T, P, F>(
+        &mut self,
+        params: P,
+        f: F,
+    ) -> Result<T> where P: Params, F: FnOnce(&Row) -> Result<T> {
+        self.start(params)?
+        if !self.inner.step().map_err(Error::of)? {
+            return Err(Error::QueryReturnedNoRows)
+        }
+        let out = f(&Row { row: self.inner.row() })
+        self.inner.reset().map_err(Error::of)?
+        out
+    }
+    /// Whether it gives a row.
+    pub fn exists<P>(&mut self, params: P) -> Result<bool> where P: Params {
+        self.start(params)?
+        let found = self.inner.step().map_err(Error::of)?
+        self.inner.reset().map_err(Error::of)?
+        Ok(found)
+    }
+    /// Bind one parameter, counted from 1, for `raw_query` and `raw_execute`.
+    pub fn raw_bind_parameter<T>(&mut self, index: usize, value: T) -> Result<()> where T: ToSql {
+        self.inner.bind_value(index as i64, &value.to_sql_value()).map_err(Error::of)
+    }
+    pub fn parameter_count(&self) -> usize {
+        self.inner.parameter_count() as usize
+    }
+    pub fn column_count(&self) -> usize {
+        self.inner.column_count() as usize
+    }
+    pub fn column_names(&self) -> Vec<String> {
+        (0..self.inner.column_count()).map(fn(index) { self.inner.column_name(index) }).collect()
+    }
+}
+
+/// The rows of a query. Dropping it lets the statement run again.
+pub struct Rows<'s> {
+    cursor: sqlite::Cursor<'s>
+    done: bool
+}
+
+impl<'s> Rows<'s> {
+    fn advance(&mut self) -> Result<bool> {
+        if self.done {
+            return Ok(false)
+        }
+        match self.cursor.step() {
+            Ok(true) => Ok(true)
+            Ok(false) => {
+                self.done = true
+                Ok(false)
+            }
+            Err(error) => {
+                self.done = true
+                Err(Error::of(error))
+            }
+        }
+    }
+    /// The next row, which lasts until the one after it.
+    pub fn next(&mut self) -> Result<Option<Row<'_>>> {
+        if !self.advance()? {
+            return Ok(None)
+        }
+        Ok(Some(Row { row: self.cursor.row() }))
+    }
+}
+
+/// The iterator of `query_map`.
+pub struct MappedRows<'s, F> {
+    rows: Rows<'s>
+    f: F
+}
+
+impl<'s, T, F> Iterator for MappedRows<'s, F> where F: FnMut(&Row) -> Result<T> {
+    type Item = Result<T>
+    fn next(&mut self) -> Option<Result<T>> {
+        match self.rows.advance() {
+            Ok(true) => {
+                let f = &mut self.f
+                Some(f(&Row { row: self.rows.cursor.row() }))
+            }
+            Ok(false) => None
+            Err(error) => Some(Err(error))
+        }
+    }
+}
+
+/// One row.
+pub struct Row<'a> { row: sqlite::Row<'a> }
+
+impl<'a> Row<'a> {
+    /// A column, by its number from 0 or its name, as a `T`.
+    pub fn get<I, T>(&self, index: I) -> Result<T> where I: RowIndex, T: FromSql {
+        let index = index.idx(self)?
+        let value = self.row.value(index as i64).map_err(
+            fn(error) { Error::FromSqlConversionFailure(index, types::Type::Text, error.message) },
+        )?
+        let kind = type_of(&value)
+        T::column_result(value).map_err(
+            fn(error) { error.at(index, self.row.column_name(index as i64), kind) },
+        )
+    }
+    /// `get`, or panic.
+    pub fn get_unwrap<I, T>(&self, index: I) -> T where I: RowIndex, T: FromSql {
+        self.get(index).unwrap()
+    }
+}
+
+/// What names a column.
+pub trait RowIndex {
+    fn idx(&self, row: &Row) -> Result<usize>
+}
+
+impl RowIndex for usize {
+    fn idx(&self, row: &Row) -> Result<usize> {
+        if *self >= row.row.column_count() as usize {
+            return Err(Error::InvalidColumnIndex(*self))
+        }
+        Ok(*self)
+    }
+}
+
+/// An untyped number.
+impl RowIndex for i64 {
+    fn idx(&self, row: &Row) -> Result<usize> {
+        usize::try_from(*self).unwrap_or(usize::MAX).idx(row)
+    }
+}
+
+impl RowIndex for &str {
+    fn idx(&self, row: &Row) -> Result<usize> {
+        for index in 0..row.row.column_count() {
+            if row.row.column_name(index).eq_ignore_ascii_case(*self) {
+                return Ok(index as usize)
+            }
+        }
+        Err(Error::InvalidColumnName(String::from(*self)))
+    }
+}

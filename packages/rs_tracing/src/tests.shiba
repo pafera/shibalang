@@ -1,0 +1,41 @@
+use std::sync::Mutex
+
+use pkg::Event
+use pkg::Level
+use pkg::Subscriber
+
+static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new())
+
+struct Keeps {}
+
+impl Subscriber for Keeps {
+    fn enabled(&self, level: Level, target: &str) -> bool {
+        level <= Level::INFO && target != "quiet"
+    }
+    fn event(&self, event: &Event) {
+        SEEN.lock().push(
+            format("{} {} {} {:?}", event.level, event.target, event.message, event.fields),
+        )
+    }
+}
+
+#[test]
+fn events_go_to_the_first_subscriber_that_wants_them() {
+    pkg::event(Level::ERROR, "app", "before any", &[])
+    assert(!pkg::enabled(Level::ERROR, "app"))
+    pkg::set_global_default(Box::new(Keeps {})).unwrap()
+    assert(pkg::set_global_default(Box::new(Keeps {})).is_err())
+    pkg::event(Level::WARN, "app", "slow", &[("rows", pkg::value(&3)), ("sql", pkg::value("x"))])
+    pkg::event(Level::DEBUG, "app", "hidden", &[])
+    pkg::event(Level::ERROR, "quiet", "hidden", &[])
+    assert_eq(
+        SEEN.lock().clone(),
+        vec![String::from("WARN app slow [(\"rows\", \"3\"), (\"sql\", \"\\\"x\\\"\")]")],
+    )
+}
+
+#[test]
+fn levels_order_and_read_as_in_rust() {
+    assert(Level::ERROR < Level::WARN && Level::DEBUG < Level::TRACE)
+    assert(Level::parse("Warn") == Some(Level::WARN) && Level::parse("loud").is_none())
+}

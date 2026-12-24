@@ -1,0 +1,50 @@
+//! SHA-2 with the API of the Rust crate `sha2`, over `digest`.
+use std::convert::AsBytes
+
+/// A hash function and its state.
+pub trait Digest: Sized {
+    type Output
+    fn new() -> Self
+    /// Take in more bytes.
+    fn update<T>(&mut self, data: T) where T: AsBytes
+    /// The hash of everything taken in.
+    fn finalize(self) -> Self::Output
+    /// The hash of `data`.
+    fn digest<T>(data: T) -> Self::Output where T: AsBytes {
+        let mut hasher = Self::new()
+        hasher.update(data)
+        hasher.finalize()
+    }
+}
+
+/// SHA-256.
+pub struct Sha256 { inner: digest::sha256::Sha256 }
+
+impl Digest for Sha256 {
+    type Output = [u8; 32]
+    fn new() -> Sha256 {
+        Sha256 { inner: digest::sha256::Sha256::new() }
+    }
+    fn update<T>(&mut self, data: T) where T: AsBytes {
+        self.inner.update(data.byte_slice())
+    }
+    fn finalize(self) -> [u8; 32] {
+        self.inner.finish()
+    }
+}
+
+/// SHA-512.
+pub struct Sha512 { inner: digest::sha512::Sha512 }
+
+impl Digest for Sha512 {
+    type Output = [u8; 64]
+    fn new() -> Sha512 {
+        Sha512 { inner: digest::sha512::Sha512::new() }
+    }
+    fn update<T>(&mut self, data: T) where T: AsBytes {
+        self.inner.update(data.byte_slice())
+    }
+    fn finalize(self) -> [u8; 64] {
+        self.inner.finish()
+    }
+}

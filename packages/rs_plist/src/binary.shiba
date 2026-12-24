@@ -1,0 +1,182 @@
+//! Binary property lists (`bplist00`): a table of where each object starts,
+//! and objects that name others by their place in it.
+use std::time::Duration
+use std::time::UNIX_EPOCH
+
+use error::Error
+
+/// From 1970 to 2001, where a binary date counts from.
+const TO_2001: u64 = 978307200
+
+/// The most values made: objects may be shared, so a small file could
+/// otherwise stand for a huge one.
+const MAX_VALUES: usize = 10000000
+
+struct Reader<'b> {
+    bytes: &'b [u8]
+    /// Where the table starts, which is where the objects end.
+    table: usize
+    offset_size: usize
+    ref_size: usize
+    count: usize
+    made: usize
+}
+
+pub(package) fn read(bytes: &[u8]) -> Result<Value, Error> {
+    if bytes.len() < 40 {
+        return Err(broken())
+    }
+    let trailer = &bytes[bytes.len() - 32..]
+    let mut reader = Reader {
+        bytes,
+        table: bytes.len() - 32,
+        offset_size: trailer[6] as usize,
+        ref_size: trailer[7] as usize,
+        count: 0,
+        made: 0,
+    }
+    let count = usize::try_from(number(&trailer[8..16])).map_err(fn(_) { broken() })?
+    let top = usize::try_from(number(&trailer[16..24])).map_err(fn(_) { broken() })?
+    let table = usize::try_from(number(&trailer[24..32])).map_err(fn(_) { broken() })?
+    let sizes_ok = (1..=8).contains(&reader.offset_size) && (1..=8).contains(&reader.ref_size)
+    if !sizes_ok || table > reader.table || count > (reader.table - table) / reader.offset_size {
+        return Err(broken())
+    }
+    reader.table = table
+    reader.count = count
+    reader.object(top, 0)
+}
+
+fn broken() -> Error {
+    Error::new("a damaged binary property list")
+}
+
+/// Up to eight bytes, the greatest first.
+fn number(bytes: &[u8]) -> u64 {
+    let mut out = 0u64
+    for &byte in bytes {
+        out = (out << 8) | byte as u64
+    }
+    out
+}
+
+impl<'b> Reader<'b> {
+    /// `length` bytes from `at`, which must be before the table.
+    fn part(&self, at: usize, length: usize) -> Result<&'b [u8], Error> {
+        if at > self.table || length > self.table - at {
+            return Err(broken())
+        }
+        Ok(&self.bytes[at..at + length])
+    }
+    /// The object number `index`.
+    fn object(&mut self, index: usize, depth: usize) -> Result<Value, Error> {
+        self.made += 1
+        if index >= self.count || self.made > MAX_VALUES {
+            return Err(broken())
+        }
+        // A list that holds itself ends here.
+        if depth > MAX_DEPTH {
+            return Err(Error::new("nested too deep"))
+        }
+        let entry = self.table + index * self.offset_size
+        let at = usize::try_from(number(&self.bytes[entry..entry + self.offset_size])).map_err(
+            fn(_) { broken() },
+        )?
+        let marker = self.part(at, 1)?[0]
+        let low = (marker & 15) as usize
+        match marker >> 4 {
+            0 if low == 8 || low == 9 => Ok(Value::Boolean(low == 9))
+            1 if low <= 4 => {
+                let bytes = self.part(at + 1, 1 << low)?
+                // Eight bytes are signed; sixteen hold a `u64` that is not.
+                if low == 4 {
+                    if number(&bytes[..8]) != 0 {
+                        return Err(broken())
+                    }
+                    return Ok(Value::Integer(Integer::from(number(&bytes[8..]))))
+                }
+                let size = number(bytes)
+                Ok(
+                    Value::Integer(
+                        if low == 3 {
+                            Integer::from(size as i64)
+                        } else {
+                            Integer::from(size)
+                        },
+                    ),
+                )
+            }
+            2 if low == 2 => {
+                Ok(Value::Real(f32::from_bits(number(self.part(at + 1, 4)?) as u32) as f64))
+            }
+            2 if low == 3 => Ok(Value::Real(f64::from_bits(number(self.part(at + 1, 8)?))))
+            3 if low == 3 => {
+                let seconds = f64::from_bits(number(self.part(at + 1, 8)?)) + TO_2001 as f64
+                // Up to the year 9999.
+                if !(seconds >= 0.0 && seconds < 253402300800.0) {
+                    return Err(Error::new("a date before 1970 or after 9999 is not read"))
+                }
+                Ok(Value::Date(Date::from(UNIX_EPOCH + Duration::from_secs_f64(seconds))))
+            }
+            4 => {
+                let (start, length) = self.length(at, low)?
+                Ok(Value::Data(self.part(start, length)?.to_vec()))
+            }
+            5 => {
+                let (start, length) = self.length(at, low)?
+                let text = self.part(start, length)?
+                std::str::from_utf8(text).map(
+                    fn(text) { Value::String(String::from(text)) },
+                ).map_err(fn(_) { broken() })
+            }
+            6 => {
+                let (start, length) = self.length(at, low)?
+                let bytes = self.part(start, length.checked_mul(2).ok_or_else(broken)?)?
+                let units: Vec<u16> = bytes.chunks(2).map(fn(two) { number(two) as u16 }).collect()
+                String::from_utf16(&units).map(Value::String).map_err(fn(_) { broken() })
+            }
+            8 if low < 8 => Ok(Value::Uid(Uid::new(number(self.part(at + 1, low + 1)?))))
+            10 => {
+                let (start, length) = self.length(at, low)?
+                let refs = self.refs(start, length)?
+                let mut items: Vec<Value> = Vec::new()
+                for item in refs {
+                    items.push(self.object(item, depth + 1)?)
+                }
+                Ok(Value::Array(items))
+            }
+            13 => {
+                let (start, length) = self.length(at, low)?
+                let refs = self.refs(start, length.checked_mul(2).ok_or_else(broken)?)?
+                let mut entries = Dictionary::new()
+                for i in 0..length {
+                    let Value::String(key) = self.object(refs[i], depth + 1)? else {
+                        return Err(broken())
+                    }
+                    let value = self.object(refs[length + i], depth + 1)?
+                    entries.insert(key, value)
+                }
+                Ok(Value::Dictionary(entries))
+            }
+            _ => Err(broken())
+        }
+    }
+    /// Where an object's contents start and how many there are: `low`, or the
+    /// integer after the marker when it is 15.
+    fn length(&self, at: usize, low: usize) -> Result<(usize, usize), Error> {
+        if low < 15 {
+            return Ok((at + 1, low))
+        }
+        let marker = self.part(at + 1, 1)?[0]
+        if (marker >> 4) != 1 || (marker & 15) > 3 {
+            return Err(broken())
+        }
+        let size = 1usize << (marker & 15)
+        let length = usize::try_from(number(self.part(at + 2, size)?)).map_err(fn(_) { broken() })?
+        Ok((at + 2 + size, length))
+    }
+    fn refs(&self, start: usize, count: usize) -> Result<Vec<usize>, Error> {
+        let bytes = self.part(start, count.checked_mul(self.ref_size).ok_or_else(broken)?)?
+        Ok(bytes.chunks(self.ref_size).map(fn(one) { number(one) as usize }).collect())
+    }
+}

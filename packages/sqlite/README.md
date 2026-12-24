@@ -31,6 +31,7 @@ fn main() {
 | `query_map_rows(sql, params, f) -> Vec<Result<T>>` | all rows; one bad row does not stop the rest |
 | `query_map(sql, params, f) -> Result<Vec<T>>` | all rows; stops at the first bad one (deprecated) |
 | `prepare(sql) -> Result<Statement>` | a statement to run many times |
+| `prepare_single(sql)` | the same, but more SQL after the statement is an error |
 | `transaction(f)`, `transaction_immediate(f)` | commits if `f` returns `Ok`, and rolls back if not |
 | `busy_timeout(duration)`, `set_journal_mode("WAL")` | settings |
 | `pragma_query(name)`, `pragma_update(name, value)` | read or set a pragma |
@@ -49,7 +50,8 @@ number of parameters must match the SQL.
   `bind_null`, `bind_value`, `bind_all` and `bind_named`. Parameter numbers
   start at 1.
 - Run: `step()` returns `true` while there is a row. `reset()` starts again.
-  `execute`, `query_row` and `query_map_rows` do both.
+  `execute`, `query_row` and `query_map_rows` do both. `cursor()` steps through
+  the rows and resets when it drops.
 - Read a `Statement`: `column_i64`, `column_f64`, `column_text`, `column_blob`,
   `column_value`, `column_is_null`. Column numbers start at 0.
 - Read a `Row`: `i64`, `f64`, `text`, `blob`, `value`, `is_null`.

@@ -1,0 +1,11 @@
+//! What encodes and decodes.
+use std::convert::AsBytes
+use std::encoding::DecodeError
+
+/// An alphabet, with padding or without.
+pub trait Engine {
+    fn encode<T>(&self, input: T) -> String where T: AsBytes
+    /// An error for a character outside the alphabet, or for padding that is
+    /// not what this engine writes.
+    fn decode<T>(&self, input: T) -> Result<Vec<u8>, DecodeError> where T: AsBytes
+}

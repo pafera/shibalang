@@ -1,0 +1,32 @@
+use pkg::ChaCha20Poly1305
+use pkg::aead::Aead
+use pkg::aead::KeyInit
+use pkg::aead::Payload
+
+#[test]
+fn a_message_opens_only_with_its_nonce_and_data() {
+    let key = [3u8; 32]
+    let cipher = ChaCha20Poly1305::new(&key.into())
+    let nonce = [1u8; 12]
+    let body = b"hello".to_vec()
+    let sealed = cipher.encrypt(
+        &nonce.into(),
+        Payload {
+            msg: &body,
+            aad: b"frame",
+        },
+    ).unwrap()
+    assert_eq(sealed.len(), 21)
+    let opened = cipher.decrypt(
+        &nonce.into(),
+        Payload {
+            msg: &sealed,
+            aad: b"frame",
+        },
+    )
+    assert(opened.unwrap() == body)
+    assert(cipher.decrypt(&nonce, sealed.as_slice()).is_err())
+    let plain = cipher.encrypt(&nonce, &body).unwrap()
+    assert(cipher.decrypt(&nonce, &plain).unwrap() == body)
+    assert(cipher.decrypt(&[2; 12], &plain).is_err())
+}

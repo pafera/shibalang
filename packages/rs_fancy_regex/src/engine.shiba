@@ -1,0 +1,606 @@
+//! The matcher that goes back and tries another way.
+//!
+//! A pattern becomes steps for a small machine. Going back is a list of its
+//! own rather than recursion, so long texts take no stack; only a
+//! look-around or an atomic group, which nest as the pattern does, recurse.
+use error::Error
+use error::RuntimeError
+use parse::Node
+use parse::Place
+use parse::Tree
+
+/// The most steps a pattern may become.
+const MAX_STEPS: usize = 200000
+
+/// No place in the text.
+const NOWHERE: usize = usize::MAX
+
+#[derive(Debug, Clone)]
+enum Step {
+    Literal(char)
+    Set(usize)
+    Any(bool)
+    At(Place)
+    Again(usize, bool)
+    /// Note the place in a slot.
+    Save(usize)
+    Jump(usize)
+    /// Go on at the first; after going back, at the second.
+    Split(usize, usize)
+    /// Go to the step unless nothing was matched since the slot was noted.
+    Loop(usize, usize)
+    /// Run the steps after this one to their `Done`, then go on at `next`:
+    /// from where they ended when `take`, or else from here.
+    Look {
+        next: usize
+        take: bool
+        not: bool
+    }
+    /// The same, for steps that must end here, starting `least` to `most`
+    /// characters back.
+    Behind {
+        next: usize
+        least: usize
+        most: Option<usize>
+        not: bool
+    }
+    Done
+}
+
+/// The characters of a `[..]` or a `\w`.
+#[derive(Debug)]
+struct Set {
+    ascii: Vec<bool>
+    regex: regex::Regex
+}
+
+impl Set {
+    fn new(source: &str) -> Result<Set, Error> {
+        let regex = regex::Regex::new(&format("^(?:{source})$")).map_err(
+            fn(error) { Error::CompileError(error.message) },
+        )?
+        let mut ascii: Vec<bool> = Vec::new()
+        for code in 0u8..128 {
+            ascii.push(regex.is_match(&String::from(code as char)))
+        }
+        Ok(
+            Set {
+                ascii,
+                regex,
+            },
+        )
+    }
+    /// Whether it has `c`, which is `text`.
+    fn has(&self, c: char, text: &str) -> bool {
+        let code = c as usize
+        if code < 128 {
+            self.ascii[code]
+        } else {
+            self.regex.is_match(text)
+        }
+    }
+}
+
+/// A pattern as steps.
+#[derive(Debug)]
+pub(package) struct Program {
+    steps: Vec<Step>
+    sets: Vec<Set>
+    /// The set `\w`.
+    word: usize
+    /// Two for each group, and one for each loop.
+    slots: usize
+    pub(package) groups: usize
+    pub(package) names: Vec<(String, usize)>
+}
+
+struct Builder {
+    steps: Vec<Step>
+    slots: usize
+}
+
+/// The fewest and the most characters `node` takes.
+fn width(node: &Node) -> (usize, Option<usize>) {
+    match node {
+        Node::Empty | Node::At(_) | Node::Look { .. } | Node::Keep => (0, Some(0))
+        Node::Literal(_) | Node::Set(_) | Node::Any(_) => (1, Some(1))
+        Node::Again(..) => (0, None)
+        Node::Group(inner, _) | Node::Atomic(inner) => width(inner)
+        Node::All(items) => {
+            let mut least = 0usize
+            let mut most: Option<usize> = Some(0)
+            for item in items {
+                let (low, high) = width(item)
+                least = least.saturating_add(low)
+                most = match (most, high) {
+                    (Some(a), Some(b)) => a.checked_add(b)
+                    _ => None
+                }
+            }
+            (least, most)
+        }
+        Node::Either(arms) => {
+            let mut least = usize::MAX
+            let mut most: Option<usize> = Some(0)
+            for arm in arms {
+                let (low, high) = width(arm)
+                least = least.min(low)
+                most = match (most, high) {
+                    (Some(a), Some(b)) => Some(a.max(b))
+                    _ => None
+                }
+            }
+            (least, most)
+        }
+        Node::Repeat { node, least, most, .. } => {
+            let (low, high) = width(node)
+            let most = match (high, most) {
+                (Some(0), _) => Some(0)
+                (Some(high), Some(most)) => high.checked_mul(*most)
+                _ => None
+            }
+            (low.saturating_mul(*least), most)
+        }
+    }
+}
+
+impl Builder {
+    fn push(&mut self, step: Step) -> Result<usize, Error> {
+        if self.steps.len() >= MAX_STEPS {
+            return Err(Error::CompileError("the pattern is too large"))
+        }
+        self.steps.push(step)
+        Ok(self.steps.len() - 1)
+    }
+    fn add(&mut self, node: &Node) -> Result<(), Error> {
+        match node {
+            Node::Empty => {}
+            Node::Literal(c) => {
+                self.push(Step::Literal(*c))?
+            }
+            Node::Set(index) => {
+                self.push(Step::Set(*index))?
+            }
+            Node::Any(newline) => {
+                self.push(Step::Any(*newline))?
+            }
+            Node::At(place) => {
+                self.push(Step::At(*place))?
+            }
+            Node::Again(group, ignore_case) => {
+                self.push(Step::Again(*group, *ignore_case))?
+            }
+            Node::Keep => {
+                self.push(Step::Save(0))?
+            }
+            Node::Group(inner, index) => {
+                self.push(Step::Save(*index * 2))?
+                self.add(inner)?
+                self.push(Step::Save(*index * 2 + 1))?
+            }
+            Node::All(items) => {
+                for item in items {
+                    self.add(item)?
+                }
+            }
+            Node::Either(arms) => {
+                let mut ends: Vec<usize> = Vec::new()
+                for (index, arm) in arms.iter().enumerate() {
+                    if index + 1 == arms.len() {
+                        self.add(arm)?
+                        break
+                    }
+                    let split = self.push(Step::Split(0, 0))?
+                    self.add(arm)?
+                    ends.push(self.push(Step::Jump(0))?)
+                    self.steps[split] = Step::Split(split + 1, self.steps.len())
+                }
+                let after = self.steps.len()
+                for end in ends {
+                    self.steps[end] = Step::Jump(after)
+                }
+            }
+            Node::Repeat { node, least, most, greedy } => self.repeat(node, *least, *most, *greedy)?
+            Node::Atomic(inner) => self.look(inner, true, false)?
+            Node::Look { node, behind, not } => {
+                if !*behind {
+                    return self.look(node, false, *not)
+                }
+                let (least, most) = width(node)
+                let at = self.push(Step::Done)?
+                self.add(node)?
+                self.push(Step::Done)?
+                self.steps[at] = Step::Behind {
+                    next: self.steps.len(),
+                    least,
+                    most,
+                    not: *not,
+                }
+            }
+        }
+        Ok(())
+    }
+    fn look(&mut self, node: &Node, take: bool, not: bool) -> Result<(), Error> {
+        let at = self.push(Step::Done)?
+        self.add(node)?
+        self.push(Step::Done)?
+        self.steps[at] = Step::Look {
+            next: self.steps.len(),
+            take,
+            not,
+        }
+        Ok(())
+    }
+    /// A split that goes on at `more` first when `greedy`.
+    fn split(more: usize, after: usize, greedy: bool) -> Step {
+        if greedy {
+            Step::Split(more, after)
+        } else {
+            Step::Split(after, more)
+        }
+    }
+    fn repeat(&mut self, node: &Node, least: usize, most: Option<usize>, greedy: bool) -> Result<
+        (),
+        Error,
+    > {
+        for _ in 0..least {
+            let before = self.steps.len()
+            self.add(node)?
+            // Nothing (`(?:(?i)){1000}`) again is still nothing.
+            if self.steps.len() == before {
+                return Ok(())
+            }
+        }
+        let Some(most) = most else {
+            let empty = width(node).0 == 0
+            let slot = self.slots
+            let start = self.push(Step::Split(0, 0))?
+            if empty {
+                self.slots += 1
+                self.push(Step::Save(slot))?
+            }
+            self.add(node)?
+            self.push(
+                if empty {
+                    Step::Loop(slot, start)
+                } else {
+                    Step::Jump(start)
+                },
+            )?
+            self.steps[start] = Builder::split(start + 1, self.steps.len(), greedy)
+            return Ok(())
+        }
+        let mut splits: Vec<usize> = Vec::new()
+        for _ in least..most {
+            splits.push(self.push(Step::Split(0, 0))?)
+            self.add(node)?
+        }
+        let after = self.steps.len()
+        for at in splits {
+            self.steps[at] = Builder::split(at + 1, after, greedy)
+        }
+        Ok(())
+    }
+}
+
+/// What to do on going back, the last first.
+#[derive(Clone, Copy)]
+enum Undo {
+    /// Go on at this step and place.
+    Try(usize, usize)
+    /// Put a slot back.
+    Slot(usize, usize)
+}
+
+struct Machine<'p> {
+    program: &'p Program
+    text: &'p str
+    slots: Vec<usize>
+    undo: Vec<Undo>
+    /// How many more times it may go back.
+    left: usize
+}
+
+impl Program {
+    pub(package) fn new(tree: Tree) -> Result<Program, Error> {
+        let mut builder = Builder {
+            steps: Vec::new(),
+            slots: tree.groups * 2,
+        }
+        builder.add(&tree.node)?
+        builder.push(Step::Done)?
+        let mut sets: Vec<Set> = Vec::new()
+        for source in &tree.sets {
+            sets.push(Set::new(source)?)
+        }
+        let word = sets.len()
+        sets.push(Set::new("\\w")?)
+        Ok(
+            Program {
+                steps: builder.steps,
+                sets,
+                word,
+                slots: builder.slots,
+                groups: tree.groups,
+                names: tree.names,
+            },
+        )
+    }
+    /// The groups of the first match that starts at `from` or later. `limit`
+    /// is how often it may go back.
+    pub(package) fn search(&self, text: &str, from: usize, limit: usize) -> Result<
+        Option<Vec<Option<(usize, usize)>>>,
+        Error,
+    > {
+        let mut machine = Machine {
+            program: self,
+            text,
+            slots: vec![NOWHERE; self.slots],
+            undo: Vec::new(),
+            left: limit,
+        }
+        // Most patterns start with a character, and most places lack it.
+        let first = match &self.steps[0] {
+            Step::Literal(c) => Some(*c)
+            _ => None
+        }
+        let mut start = from
+        loop {
+            if let Some(c) = first {
+                let Some(at) = text[start..].find(c) else {
+                    return Ok(None)
+                }
+                start += at
+            }
+            machine.slots.fill(NOWHERE)
+            machine.slots[0] = start
+            machine.undo.clear()
+            if let Some(end) = machine.run(0, start, None)? {
+                machine.slots[1] = end
+                let mut groups: Vec<Option<(usize, usize)>> = Vec::new()
+                for group in 0..self.groups {
+                    let (low, high) = (machine.slots[group * 2], machine.slots[group * 2 + 1])
+                    groups.push(
+                        if low == NOWHERE || high == NOWHERE {
+                            None
+                        } else {
+                            Some((low, high))
+                        },
+                    )
+                }
+                return Ok(Some(groups))
+            }
+            let Some(c) = text[start..].chars().next() else {
+                return Ok(None)
+            }
+            start += c.len_utf8()
+        }
+    }
+}
+
+impl<'p> Machine<'p> {
+    fn next(&self, at: usize) -> Option<char> {
+        self.text[at..].chars().next()
+    }
+    fn before(&self, at: usize) -> Option<char> {
+        self.text[..at].chars().next_back()
+    }
+    fn is_word(&self, c: Option<char>) -> bool {
+        let Some(c) = c else {
+            return false
+        }
+        self.program.sets[self.program.word].has(c, &String::from(c))
+    }
+    fn holds(&self, place: Place, at: usize) -> bool {
+        match place {
+            Place::Start => at == 0
+            Place::End => at == self.text.len()
+            Place::EndOrNewline => self.text[at..].bytes().all(fn(b) { b == b'\n' })
+            Place::LineStart => at == 0 || self.before(at) == Some('\n')
+            Place::LineEnd => at == self.text.len() || self.next(at) == Some('\n')
+            Place::Word => self.is_word(self.before(at)) != self.is_word(self.next(at))
+            Place::NotWord => self.is_word(self.before(at)) == self.is_word(self.next(at))
+        }
+    }
+    fn save(&mut self, slot: usize, value: usize) {
+        self.undo.push(Undo::Slot(slot, self.slots[slot]))
+        self.slots[slot] = value
+    }
+    /// Where the text of `group` ends when it is at `at` again.
+    fn again(&self, group: usize, ignore_case: bool, at: usize) -> Option<usize> {
+        let (low, high) = (self.slots[group * 2], self.slots[group * 2 + 1])
+        if low == NOWHERE || high == NOWHERE || low > high {
+            return None
+        }
+        let want = &self.text[low..high]
+        if !ignore_case {
+            return if self.text[at..].starts_with(want) {
+                Some(at + want.len())
+            } else {
+                None
+            }
+        }
+        let mut end = at
+        for c in want.chars() {
+            let here = self.next(end)?
+            if here != c &&
+                here.to_lowercase().collect::<String>() != c.to_lowercase().collect::<String>() {
+                return None
+            }
+            end += here.len_utf8()
+        }
+        Some(end)
+    }
+    /// Keep what the slots hold and forget the other ways since `base`.
+    fn settle(&mut self, base: usize) {
+        let mut kept = base
+        for index in base..self.undo.len() {
+            let entry = self.undo[index]
+            if match entry {
+                Undo::Slot(..) => {
+                    true
+                }
+                _ => {
+                    false
+                }
+            } {
+                self.undo[kept] = entry
+                kept += 1
+            }
+        }
+        self.undo.truncate(kept)
+    }
+    /// Put the slots back as they were at `base`.
+    fn unwind(&mut self, base: usize) {
+        while self.undo.len() > base {
+            if let Some(Undo::Slot(slot, value)) = self.undo.pop() {
+                self.slots[slot] = value
+            }
+        }
+    }
+    /// Run from step `from` at `start` to `Done`: where that is, or `None`
+    /// when no way matches. A way that is done elsewhere than at `must` is not
+    /// one. Other ways stay in `undo`.
+    fn run(&mut self, from: usize, start: usize, must: Option<usize>) -> Result<
+        Option<usize>,
+        Error,
+    > {
+        let base = self.undo.len()
+        let program = self.program
+        let mut step = from
+        let mut at = start
+        loop {
+            let went: Option<(usize, usize)> = match &program.steps[step] {
+                Step::Literal(c) => {
+                    if self.next(at) == Some(*c) {
+                        Some((step + 1, at + c.len_utf8()))
+                    } else {
+                        None
+                    }
+                }
+                Step::Any(newline) => {
+                    match self.next(at) {
+                        Some(c) if *newline || c != '\n' => Some((step + 1, at + c.len_utf8()))
+                        _ => None
+                    }
+                }
+                Step::Set(index) => {
+                    match self.next(at) {
+                        Some(c) => {
+                            let end = at + c.len_utf8()
+                            if program.sets[*index].has(c, &self.text[at..end]) {
+                                Some((step + 1, end))
+                            } else {
+                                None
+                            }
+                        }
+                        None => None
+                    }
+                }
+                Step::At(place) => if self.holds(*place, at) {
+                    Some((step + 1, at))
+                } else {
+                    None
+                }
+                Step::Again(group, ignore_case) => {
+                    self.again(*group, *ignore_case, at).map(fn(end) { (step + 1, end) })
+                }
+                Step::Save(slot) => {
+                    self.save(*slot, at)
+                    Some((step + 1, at))
+                }
+                Step::Jump(to) => Some((*to, at))
+                Step::Split(first, second) => {
+                    self.undo.push(Undo::Try(*second, at))
+                    Some((*first, at))
+                }
+                Step::Loop(slot, to) => {
+                    Some(
+                        if self.slots[*slot] == at {
+                            (step + 1, at)
+                        } else {
+                            (*to, at)
+                        },
+                    )
+                }
+                Step::Look { next, take, not } => {
+                    let mark = self.undo.len()
+                    let end = self.run(step + 1, at, None)?
+                    self.looked(mark, end.is_some(), *not).then(
+                        fn() {
+                            (
+                                *next,
+                                if *take {
+                                    end.unwrap_or(at)
+                                } else {
+                                    at
+                                },
+                            )
+                        },
+                    )
+                }
+                Step::Behind { next, least, most, not } => {
+                    let mark = self.undo.len()
+                    let mut found = false
+                    let mut back = 0
+                    let mut from = at
+                    loop {
+                        if back >= *least && self.run(step + 1, from, Some(at))?.is_some() {
+                            found = true
+                            break
+                        }
+                        if most.is_some_and(fn(most) { back >= most }) {
+                            break
+                        }
+                        let Some(c) = self.before(from) else {
+                            break
+                        }
+                        from -= c.len_utf8()
+                        back += 1
+                    }
+                    self.looked(mark, found, *not).then(fn() { (*next, at) })
+                }
+                Step::Done => {
+                    if must.is_none_or(fn(must) { must == at }) {
+                        return Ok(Some(at))
+                    }
+                    None
+                }
+            }
+            if let Some((to, place)) = went {
+                step = to
+                at = place
+                continue
+            }
+            // Go back to the last other way.
+            if self.left == 0 {
+                return Err(Error::RuntimeError(RuntimeError::BacktrackLimitExceeded))
+            }
+            self.left -= 1
+            loop {
+                if self.undo.len() == base {
+                    return Ok(None)
+                }
+                match self.undo.pop() {
+                    Some(Undo::Try(to, place)) => {
+                        step = to
+                        at = place
+                        break
+                    }
+                    Some(Undo::Slot(slot, value)) => self.slots[slot] = value
+                    None => return Ok(None)
+                }
+            }
+        }
+    }
+    /// End a look-around that began at `mark`: whether it holds.
+    fn looked(&mut self, mark: usize, found: bool, not: bool) -> bool {
+        if not {
+            // What it matched is not kept.
+            self.unwind(mark)
+            return !found
+        }
+        self.settle(mark)
+        found
+    }
+}

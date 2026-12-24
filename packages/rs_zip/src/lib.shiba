@@ -1,0 +1,49 @@
+//! ZIP archives with the API of the Rust crate `zip`, over `flate`.
+pub use read::ZipArchive
+pub use read::ZipFile
+pub use write::ZipWriter
+
+/// How an entry is stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompressionMethod {
+    Stored
+    Deflated
+}
+
+pub mod result {
+    /// What can go wrong.
+    use std::fmt::Formatter
+
+    #[derive(Debug)]
+    pub enum ZipError {
+        Io(std::io::Error)
+        InvalidArchive(String)
+        FileNotFound
+    }
+
+    /// The result of a call here.
+    pub type ZipResult<T> = Result<T, ZipError>
+
+    impl Display for ZipError {
+        fn fmt(&self, formatter: &mut Formatter) {
+            let text = match self {
+                ZipError::Io(error) => format("i/o error: {error}")
+                ZipError::InvalidArchive(message) => format("invalid Zip archive: {message}")
+                ZipError::FileNotFound => "specified file not found in archive"
+            }
+            formatter.write_str(&text)
+        }
+    }
+
+    impl std::error::Error for ZipError {}
+
+    impl From<std::io::Error> for ZipError {
+        fn from(error: std::io::Error) -> ZipError {
+            ZipError::Io(error)
+        }
+    }
+
+    pub(package) fn invalid(error: flate::ZipError) -> ZipError {
+        ZipError::InvalidArchive(error.message)
+    }
+}

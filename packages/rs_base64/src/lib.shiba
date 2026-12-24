@@ -1,0 +1,4 @@
+//! Base64 with the API of the Rust crate `base64`, over `std::encoding::base64`.
+pub use std::encoding::DecodeError
+
+pub use engine::Engine

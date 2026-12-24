@@ -1,0 +1,109 @@
+use std::io::Read
+use std::io::Write
+use std::sync::mpsc
+
+use pkg::Child
+use pkg::ChildKiller
+use pkg::CommandBuilder
+use pkg::MasterPty
+use pkg::PtySize
+use pkg::native_pty_system
+
+fn size(rows: u16, cols: u16) -> PtySize {
+    PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }
+}
+
+fn sh(script: &str) -> CommandBuilder {
+    let mut command = CommandBuilder::new("/bin/sh")
+    command.args(["-c", script])
+    command
+}
+
+/// Everything a program writes until its terminal closes.
+fn all(mut reader: Box<dyn Read + Send>) -> String {
+    let mut out: Vec<u8> = Vec::new()
+    let mut buffer = [0u8; 4096]
+    loop {
+        let count = reader.read(&mut buffer).unwrap_or(0)
+        if count == 0 {
+            return String::from_utf8_lossy(&out)
+        }
+        out.extend_from_slice(&buffer[..count])
+    }
+}
+
+#[test]
+fn a_program_runs_in_a_terminal() {
+    let pair = native_pty_system().openpty(size(30, 100)).unwrap()
+    // A reader from before the start waits for it.
+    let early = pair.master.try_clone_reader().unwrap()
+    let reading = std::thread::spawn(fn() { all(early) })
+    let mut command = sh("stty size; pwd; echo $PTY_VALUE; test -t 0 && echo tty; exit 3")
+    command.env("PTY_VALUE", "é b")
+    command.cwd("/")
+    let mut child = pair.slave.spawn_command(command).unwrap()
+    assert(child.process_id().unwrap() > 1 && pair.master.as_raw_fd().is_some())
+    assert(pair.slave.spawn_command(sh("true")).is_err())
+    drop(pair.slave)
+    let status = child.wait().unwrap()
+    assert(status.exit_code() == 3 && !status.success())
+    assert_eq(status.to_string().as_str(), "Exited with code 3")
+    assert_eq(reading.join().unwrap().as_str(), "30 100\r\n/\r\né b\r\ntty\r\n")
+}
+
+#[test]
+fn input_goes_in_and_ends() {
+    let pair = native_pty_system().openpty(PtySize::default()).unwrap()
+    let mut child = pair.slave.spawn_command(
+        sh("stty -echo; echo go; read a; stty size; cat >/dev/null; echo end $a"),
+    ).unwrap()
+    let mut reader = pair.master.try_clone_reader().unwrap()
+    let mut writer = pair.master.take_writer().unwrap()
+    assert(pair.master.take_writer().is_err())
+    let mut first = [0u8; 4]
+    reader.read_exact(&mut first).unwrap()
+    assert(&first == b"go\r\n")
+    pair.master.resize(size(11, 22)).unwrap()
+    assert(pair.master.get_size().unwrap() == size(11, 22))
+    writer.write_all(b"text\n").unwrap()
+    drop(writer)
+    let status = child.wait().unwrap()
+    assert(status.success() && status.to_string() == "Success")
+    drop(pair.master)
+    assert_eq(all(reader).as_str(), "11 22\r\nend text\r\n")
+}
+
+#[test]
+fn a_program_is_ended_from_another_thread() {
+    let pair = native_pty_system().openpty(PtySize::default()).unwrap()
+    let mut child = pair.slave.spawn_command(sh("exec sleep 100")).unwrap()
+    assert(child.try_wait().unwrap().is_none())
+    let mut killer = child.clone_killer()
+    let (sender, receiver) = mpsc::channel()
+    std::thread::spawn(move fn() { sender.send(child.wait().unwrap()) })
+    killer.kill().unwrap()
+    let status = receiver.recv().unwrap()
+    assert(status.to_string().starts_with("Terminated by Hangup"), status.to_string())
+    assert(status.exit_code() == 1)
+    // One that ignores the hang-up is killed.
+    let pair = native_pty_system().openpty(PtySize::default()).unwrap()
+    let mut child = pair.slave.spawn_command(sh("trap '' HUP; echo; sleep 100")).unwrap()
+    let mut one = [0u8; 1]
+    pair.master.try_clone_reader().unwrap().read_exact(&mut one).unwrap()
+    child.kill().unwrap()
+    assert(child.wait().unwrap().to_string().starts_with("Terminated by Killed"))
+}
+
+#[test]
+fn what_cannot_start_is_an_error() {
+    let pair = native_pty_system().openpty(PtySize::default()).unwrap()
+    let Err(error) = pair.slave.spawn_command(CommandBuilder::new("/no/such")) else {
+        panic("it started")
+    }
+    assert(error.to_string().contains("/no/such"), error.to_string())
+    // Nothing will be started here any more, so there is nothing to read.
+    let mut reader = pair.master.try_clone_reader().unwrap()
+    drop(pair.slave)
+    let mut buffer = [0u8; 1]
+    assert(reader.read(&mut buffer).unwrap() == 0)
+}

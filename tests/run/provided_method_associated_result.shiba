@@ -1,0 +1,54 @@
+//! stdout:
+//! 1 1 4 2 7
+//! [1, 2]
+//! 2..5 true
+// What a provided trait method returns as `Self::Output` is indexed, sliced
+// and read as the type the impl names.
+trait Digest: Sized {
+    type Output
+    fn new() -> Self
+    fn finalize(self) -> Self::Output
+    fn digest() -> Self::Output {
+        Self::new().finalize()
+    }
+}
+
+struct Bytes {}
+
+impl Digest for Bytes {
+    type Output = [u8; 4]
+    fn new() -> Bytes {
+        Bytes {}
+    }
+    fn finalize(self) -> [u8; 4] {
+        [1, 2, 3, 4]
+    }
+}
+
+struct Named { size: i32 }
+
+struct Whole {}
+
+impl Digest for Whole {
+    type Output = Named
+    fn new() -> Whole {
+        Whole {}
+    }
+    fn finalize(self) -> Named {
+        Named { size: 7 }
+    }
+}
+
+fn main() {
+    let held = Bytes::digest()
+    println(
+        "{} {} {} {} {}",
+        Bytes::digest()[0],
+        held[0],
+        Bytes::digest().len(),
+        held[1],
+        Whole::digest().size,
+    )
+    println("{:?}", Bytes::digest()[..2])
+    println("{:?} {}", 2..5, (2..5) == (2..5))
+}

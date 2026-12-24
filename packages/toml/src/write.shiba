@@ -2,6 +2,8 @@
 // ! scalars first, then `[a.b]` tables and `[[a]]` arrays of tables, in order.
 use std::json
 
+use pkg::DATETIME
+use pkg::value::Datetime
 use pkg::value::TomlError
 
 /// One `[header]` and its `key = value` lines, in creation order.
@@ -100,6 +102,17 @@ pub fn to_string_json(value: &json::Value, pretty: bool, strict: bool) -> Result
     Ok(text)
 }
 
+/// The text of the datetime that `value` stands for.
+fn datetime(value: &json::Value) -> Option<&str> {
+    let members = value.as_object()?
+    if members.len() != 1 {
+        return None
+    }
+    let text = members.get(DATETIME)?.as_str()?
+    Datetime::parse(text).ok()?
+    Some(text)
+}
+
 impl Out {
     fn how(&self, value: &json::Value) -> Result<How, TomlError> {
         match value {
@@ -108,13 +121,14 @@ impl Out {
             } else {
                 Ok(How::Skip)
             }
+            json::Value::Object(_) if datetime(value).is_some() => Ok(How::Value)
             json::Value::Object(_) => Ok(How::Table)
             json::Value::Array(items) => {
                 if items.is_empty() {
                     return Ok(How::Value)
                 }
                 for item in items {
-                    if !item.is_object() {
+                    if !item.is_object() || datetime(item).is_some() {
                         return Ok(How::Value)
                     }
                 }
@@ -180,6 +194,10 @@ impl Out {
         Ok(())
     }
     fn value(&self, out: &mut String, value: &json::Value) -> Result<(), TomlError> {
+        if let Some(text) = datetime(value) {
+            out.push_str(text)
+            return Ok(())
+        }
         match value {
             json::Value::Null => {
                 return Err(

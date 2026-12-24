@@ -1,32 +1,93 @@
 //! stdout:
-//! 0 0 0
-//! 0 h 0
+//! x/80/Fast/None/[a]
+//! y/80/Slow/Some(n)/[]
+//! x/7/Fast/None/[a]/1
+//! p/3
+//! 5/none
 //! exit: 0
-// serde container `#[json(default)]`: every field falls back to `Default`
-// when absent (a field's own `default = "path"` still wins).
+// serde container `#[json(default)]`: a missing member is that field of the
+// struct's own `Default`, or of what the function named returns, and not the
+// default of the field's type. A field's own `default` still wins.
 use std::json
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+enum Mode {
+    Fast
+    Slow
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[json(default)]
-pub struct Profile {
-    pub nickname: String
-    pub host: String
-    pub port: i64
+struct Settings {
+    name: String
+    port: u16
+    mode: Mode
+    note: Option<String>
+    hosts: Vec<String>
+    #[json(skip)]
+    runs: u32
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            name: String::from("x"),
+            port: 80,
+            mode: Mode::Fast,
+            note: None,
+            hosts: vec![String::from("a")],
+            runs: 1,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[json(default = "point")]
+struct Point {
+    label: String
+    #[json(default)]
+    x: i32
+    #[json(default = "three")]
+    y: i32
+}
+
+fn three() -> i32 {
+    3
+}
+
+fn point() -> Point {
+    Point {
+        label: String::from("p"),
+        x: 9,
+        y: 9,
+    }
+}
+
+#[derive(Deserialize)]
+#[json(default, lenient)]
+struct Loose {
+    n: i32
+    s: String
+}
+
+impl Default for Loose {
+    fn default() -> Loose {
+        Loose { n: 5, s: String::from("none") }
+    }
+}
+
+fn shown(s: &Settings) -> String {
+    format("{}/{}/{:?}/{:?}/[{}]", s.name, s.port, s.mode, s.note, s.hosts.join(",")).replace("\"", "")
 }
 
 fn main() {
-    println(
-        "{}",
-        match json::from_str::<Profile>("{}") {
-            Ok(p) => format("{} {} {}", p.nickname.len(), p.host.len(), p.port)
-            Err(e) => format("ERR {}", e.message())
-        },
-    )
-    println(
-        "{}",
-        match json::from_str::<Profile>("{\"host\":\"h\"}") {
-            Ok(p) => format("{} {} {}", p.nickname.len(), p.host, p.port)
-            Err(e) => format("ERR {}", e.message())
-        },
-    )
+    println("{}", shown(&json::from_str::<Settings>("{}").unwrap()))
+    let text = "{\"name\":\"y\",\"mode\":\"Slow\",\"note\":\"n\",\"hosts\":[]}"
+    println("{}", shown(&json::from_str::<Settings>(text).unwrap()))
+    let some = json::from_str::<Settings>("{\"port\":7,\"runs\":4}").unwrap()
+    println("{}/{}", shown(&some), some.runs)
+    let point = json::from_str::<Point>("{}").unwrap()
+    println("{}/{}", point.label, point.x + point.y)
+    let loose = json::from_str::<Loose>("{\"n\":\"no\"}").unwrap()
+    println("{}/{}", loose.n, loose.s)
 }
