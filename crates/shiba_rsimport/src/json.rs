@@ -135,6 +135,25 @@ impl Json<'_> {
         Some((true, item.head))
     }
 
+    /// `Number::from_f64` has no number for a NaN or an infinity.
+    fn finite(&mut self, call: &syn::ExprCall) {
+        let Expr::Path(path) = &*call.func else {
+            return;
+        };
+        let item = self.item(&path.path);
+        if call.args.len() != 1 || item.is_none_or(|item| item.rest != "Number::from_f64") {
+            return;
+        }
+        let name = range(path);
+        let rest = format!(
+            ".filter(|n| n.is_finite()).map({})",
+            &self.text[name.clone()]
+        );
+        self.edits.replace(name, "Some::<f64>");
+        self.edits.after(range(call).end, rest);
+        count(&mut self.out.counts, RULE, 1);
+    }
+
     fn borrow(&mut self, argument: &Expr) {
         let place = range(argument);
         match argument {
@@ -276,6 +295,7 @@ impl<'ast> Visit<'ast> for Json<'_> {
             self.edits.before(place.start, open);
             self.edits.after(place.end, ")");
         }
+        self.finite(call);
         visit::visit_expr_call(self, call);
     }
 

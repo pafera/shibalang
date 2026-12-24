@@ -866,6 +866,8 @@ fn main() {
     }
     let whole: Map<String, Value> = serde_json::from_value(v).unwrap();
     println!("{}", whole.len());
+    let of = |x: f64| serde_json::Number::from_f64(x).map_or(Value::Null, Value::Number);
+    println!("{} {}", of(2.5), of(f64::NAN));
 }
 "#;
     let cargo = manifest_with("serde_json = \"1\"\n");
@@ -877,7 +879,7 @@ fn main() {
     // What serde_json 1 with `preserve_order` prints.
     let wanted = "{\"a\":{\"k\":[1,2.5],\"b\":null},\"c\":3}\n\
                   {\"a\":{\"k\":[1,2.5],\"b\":null},\"c\":3} {\n  \"k\": [\n    1,\n    2.5\n  ],\n  \"b\": null\n}\n\
-                  Some(3.0) None\n34\n[1, 2]\n2\n";
+                  Some(3.0) None\n34\n[1, 2]\n2\n2.5 null\n";
     assert_eq!(all.get(..wanted.len()), Some(wanted), "{all}");
 }
 
