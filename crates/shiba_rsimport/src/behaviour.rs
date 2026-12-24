@@ -47,6 +47,11 @@ pub struct Asyncs {
     consts: BTreeMap<String, BTreeSet<String>>,
     /// A type of the project is a future, so any function may give one.
     futures: bool,
+    /// The types a function gives by value, and those of a type's fields.
+    given: BTreeMap<String, BTreeSet<String>>,
+    fields: BTreeMap<String, BTreeSet<String>>,
+    /// The type of the `impl` being read.
+    owner: Option<String>,
 }
 
 impl Asyncs {
@@ -92,6 +97,31 @@ impl Asyncs {
     /// Whether a trait has a method `name`.
     pub fn in_trait(&self, name: &str) -> bool {
         self.traits.contains(name)
+    }
+
+    /// Whether what the project's functions `name` give drops nothing but memory, if it has any.
+    pub fn gives_plain(&self, name: &str) -> Option<bool> {
+        let words = self.given.get(name)?;
+        Some(words.iter().all(|word| self.is_plain(word)))
+    }
+
+    fn is_plain(&self, word: &str) -> bool {
+        const PLAIN: [&str; 7] = ["Cow", "Error", "Map", "Path", "Result", "Value", "Weak"];
+        let mut seen = BTreeSet::new();
+        let mut left = vec![word];
+        while let Some(word) = left.pop() {
+            if !seen.insert(word) || is_quiet(word) || PLAIN.contains(&word) {
+                continue;
+            }
+            let fields = self.fields.get(word).or_else(|| self.aliases.get(word));
+            match fields {
+                Some(fields) if !self.drops.contains(word) => {
+                    left.extend(fields.iter().map(String::as_str));
+                }
+                _ => return false,
+            }
+        }
+        true
     }
 
     /// Whether the path `name` is a value whose drop does something.
@@ -201,6 +231,33 @@ fn head(ty: &syn::Type, params: &BTreeSet<String>) -> Option<String> {
     }
 }
 
+/// The names in `ty`, but for what is behind a `&`. `owner` is `Self`.
+fn owned(ty: &syn::Type, owner: Option<&str>, words: &mut BTreeSet<String>) {
+    struct Owned<'a>(Option<&'a str>, &'a mut BTreeSet<String>);
+    impl<'ast> Visit<'ast> for Owned<'_> {
+        fn visit_type_reference(&mut self, _: &'ast syn::TypeReference) {}
+        fn visit_type_fn_ptr(&mut self, _: &'ast syn::TypeFnPtr) {}
+        fn visit_type_trait_object(&mut self, _: &'ast syn::TypeTraitObject) {
+            self.1.insert("dyn".to_string());
+        }
+        fn visit_type_impl_trait(&mut self, _: &'ast syn::TypeImplTrait) {
+            self.1.insert("impl".to_string());
+        }
+        fn visit_type_macro(&mut self, _: &'ast syn::TypeMacro) {
+            self.1.insert("macro".to_string());
+        }
+        fn visit_path(&mut self, path: &'ast syn::Path) {
+            if let Some(last) = path.segments.last() {
+                let name = last.ident.to_string();
+                let name = (self.0.filter(|_| name == "Self")).map_or(name, str::to_string);
+                self.1.insert(name);
+            }
+            visit::visit_path(self, path);
+        }
+    }
+    Owned(owner, words).visit_type(ty);
+}
+
 fn note(names: &mut BTreeMap<String, bool>, signature: &syn::Signature) {
     let all = names.entry(signature.ident.to_string()).or_insert(true);
     *all &= signature.asyncness.is_some();
@@ -222,6 +279,10 @@ impl<'ast> Visit<'ast> for Asyncs {
                 self.some.insert((name.clone(), given - 1, true));
             }
             self.some.insert((name.clone(), given, false));
+        }
+        let given = self.given.entry(name.clone()).or_default();
+        if let syn::ReturnType::Type(_, ty) = &signature.output {
+            owned(ty, self.owner.as_deref(), given);
         }
         if let syn::ReturnType::Type(_, ty) = &signature.output {
             let mut params = self.params.clone();
@@ -259,7 +320,18 @@ impl<'ast> Visit<'ast> for Asyncs {
             let words = self.consts.entry(one.ident.to_string()).or_default();
             words.insert(item.ident.to_string());
         }
+        let words = self.fields.entry(item.ident.to_string()).or_default();
+        for field in item.variants.iter().flat_map(|one| &one.fields) {
+            owned(&field.ty, None, words);
+        }
         visit::visit_item_enum(self, item);
+    }
+
+    fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
+        let words = self.fields.entry(item.ident.to_string()).or_default();
+        for field in &item.fields {
+            owned(&field.ty, None, words);
+        }
     }
 
     fn visit_item_type(&mut self, item: &'ast syn::ItemType) {
@@ -307,7 +379,9 @@ impl<'ast> Visit<'ast> for Asyncs {
         self.params = (item.generics.type_params())
             .map(|one| one.ident.to_string())
             .collect();
+        self.owner = head(&item.self_ty, &BTreeSet::new());
         visit::visit_item_impl(self, item);
+        self.owner = None;
         self.params.clear();
     }
 
@@ -523,7 +597,7 @@ fn takes_apart(pat: &syn::Pat) -> bool {
 }
 
 /// Whether `expr` makes a guard and lets it go at its own end.
-fn guards(expr: &syn::Expr) -> bool {
+pub fn guards(expr: &syn::Expr) -> bool {
     struct Guards(bool);
     impl<'ast> Visit<'ast> for Guards {
         fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
@@ -545,6 +619,13 @@ fn guards(expr: &syn::Expr) -> bool {
 
 /// Whether dropping a `ty` can do more than free memory, as far as names tell.
 fn may_act(ty: &syn::Type) -> bool {
+    let mut words = BTreeSet::new();
+    crate::names::words(quote::ToTokens::to_token_stream(ty), &mut words);
+    !words.iter().all(|word| is_quiet(word))
+}
+
+/// Whether dropping a type of the name frees memory and no more.
+fn is_quiet(word: &str) -> bool {
     const QUIET: [&str; 36] = [
         "std",
         "core",
@@ -583,13 +664,8 @@ fn may_act(ty: &syn::Type) -> bool {
         "usize",
         "isize",
     ];
-    let mut words = BTreeSet::new();
-    crate::names::words(quote::ToTokens::to_token_stream(ty), &mut words);
-    let number = |word: &str| {
-        word.strip_prefix(['i', 'u'])
-            .is_some_and(|bits| bits.parse::<u8>().is_ok())
-    };
-    (words.iter()).any(|word| !QUIET.contains(&word.as_str()) && !number(word))
+    QUIET.contains(&word)
+        || (word.strip_prefix(['i', 'u'])).is_some_and(|bits| bits.parse::<u8>().is_ok())
 }
 
 impl<'ast> Visit<'ast> for Finder<'_> {
@@ -599,7 +675,13 @@ impl<'ast> Visit<'ast> for Finder<'_> {
                 self.say(&local.name, KEPT);
             }
         }
+        let joins = (call.path.segments.last())
+            .is_some_and(|last| last.ident == "join" || last.ident == "try_join");
         for given in &arguments(call) {
+            if joins {
+                let place = given.span().byte_range();
+                self.awaited.insert((place.start, place.end));
+            }
             self.visit_expr(given);
         }
         visit::visit_macro(self, call);
@@ -801,7 +883,7 @@ impl<'ast> Visit<'ast> for Finder<'_> {
     }
 
     fn visit_local(&mut self, local: &'ast syn::Local) {
-        if elses::held(local) == Some(elses::Held::Part) {
+        if elses::held(local, self.crates) == Some(elses::Held::Part) {
             self.say(local, FALLBACK);
         }
         // The value does not see the name.

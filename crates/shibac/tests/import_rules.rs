@@ -866,6 +866,52 @@ fn main() {
 }
 
 #[test]
+fn a_lock_in_a_condition_or_a_format_is_let_go_there() {
+    same(
+        r#"
+use std::sync::Mutex;
+struct Names {
+    list: Mutex<Vec<String>>,
+}
+impl Names {
+    fn add(&self, name: &str) -> bool {
+        self.list.lock().unwrap().push(name.to_string());
+        true
+    }
+    fn next(&self) -> bool {
+        self.add(&format!("item-{}", self.list.lock().unwrap().len()))
+    }
+    fn ready(&self) -> bool {
+        !self.list.lock().unwrap().is_empty() || self.add("first")
+    }
+    fn number(&self) -> usize {
+        let Ok(n) = format!("{}x", self.list.lock().unwrap().len()).parse::<usize>() else {
+            return self.list.lock().unwrap().len() * 10;
+        };
+        n
+    }
+    fn reset(&self) -> usize {
+        let Ok(names) = self.list.lock() else {
+            return self.list.lock().unwrap().len();
+        };
+        names.len() + 100
+    }
+}
+fn main() {
+    let names = Names {
+        list: Mutex::new(vec![]),
+    };
+    println!("{} {}", names.ready(), names.ready());
+    if names.list.lock().unwrap().len() == 1 && names.next() && names.next() {
+        println!("{}", names.list.lock().unwrap().join(" "));
+    }
+    println!("{} {}", names.number(), names.reset());
+}
+"#,
+    );
+}
+
+#[test]
 fn a_lock_used_as_a_result_still_locks() {
     same(
         r#"

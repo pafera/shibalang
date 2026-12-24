@@ -80,7 +80,7 @@ pub fn rewrite_in(
         &|text, file, edits, out| json::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| deps::rewrite(text, file, crates, edits, out),
         // Where no rule looks for a `let` any more.
-        &elses::rewrite,
+        &|text, file, edits, out| elses::rewrite(text, file, crates, edits, out),
         &block_comments,
         &breaks,
         &values,
