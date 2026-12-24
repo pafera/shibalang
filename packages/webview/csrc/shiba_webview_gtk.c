@@ -67,6 +67,8 @@ typedef void (*AsyncReady)(void *source, void *result, void *data);
     X(gtk_file_chooser_native_new, void *,                                        \
       (const char *, void *, int, const char *, const char *))                    \
     X(gtk_native_dialog_run, int, (void *))                                       \
+    X(gtk_native_dialog_hide, void, (void *))                                     \
+    X(gtk_dialog_response, void, (void *, int))                                   \
     X(gtk_file_chooser_set_current_folder, int, (void *, const char *))           \
     X(gtk_file_chooser_set_current_name, void, (void *, const char *))            \
     X(gtk_file_chooser_set_select_multiple, void, (void *, int))                  \
@@ -307,16 +309,35 @@ int32_t shiba_wv_app_dispatch(int64_t app, void *ctx, void (*run)(void *)) {
     return 1;
 }
 
+/* The dialogs that wait for an answer, the newest first. Each has a loop of its
+ * own, which `gtk_main_quit` does not end. */
+typedef struct Asking {
+    void *dialog;
+    void (*cancel)(void *dialog);
+    struct Asking *next;
+} Asking;
+static Asking *g_asking;
+/* No dialog opens any more. */
+static bool g_quitting;
+
+static void quit_now(void) {
+    g_quitting = true;
+    for (Asking *at = g_asking; at != NULL; at = at->next) {
+        at->cancel(at->dialog);
+    }
+    lib.gtk_main_quit();
+}
+
 static void run_quit(void *ctx) {
     (void)ctx;
     if (lib.gtk_main_level() > 0) {
-        lib.gtk_main_quit();
+        quit_now();
     }
 }
 
 void shiba_wv_app_quit(int64_t app) {
     if (app == APP && atomic_load(&g_ready) && on_main() && lib.gtk_main_level() > 0) {
-        lib.gtk_main_quit();
+        quit_now();
         return;
     }
     /* Before the loop, it ends the loop's first turn. */
@@ -1235,6 +1256,21 @@ int32_t shiba_wv_window_free(int64_t win) {
 /* The last answer, whole: the paths with a newline between. Empty for a cancel. */
 static char *g_answer;
 
+/* Run a dialog until it is answered or the program quits: its answer, or
+ * GTK_RESPONSE_CANCEL. */
+static int ask(void *dialog, int (*run)(void *), void (*cancel)(void *)) {
+    if (g_quitting) {
+        return -6;
+    }
+    Asking own = {dialog, cancel, g_asking};
+    g_asking = &own;
+    int answer = run(dialog);
+    g_asking = own.next;
+    return answer;
+}
+
+static void cancel_message(void *dialog) { lib.gtk_dialog_response(dialog, -6); }
+
 /* The window a dialog stands on: the one in use, or else the newest. */
 static void *dialog_parent(void) {
     for (Window *at = g_windows; at != NULL; at = at->next) {
@@ -1297,7 +1333,7 @@ static int32_t run_chooser(void *chooser, const char *directory, char *out, int3
     }
     free(g_answer);
     g_answer = NULL;
-    bool accepted = lib.gtk_native_dialog_run(chooser) == -3 /* GTK_RESPONSE_ACCEPT */;
+    bool accepted = ask(chooser, lib.gtk_native_dialog_run, lib.gtk_native_dialog_hide) == -3 /* GTK_RESPONSE_ACCEPT */;
     bool kept = !accepted || keep_answer(chooser, err, err_cap);
     lib.g_object_unref(chooser);
     return kept ? shiba_wv_dialog_last_answer(out, cap) : -1;
@@ -1413,7 +1449,7 @@ int32_t shiba_wv_dialog_message(const char *title, const char *message,
     }
     /* Its parent may be closed, and take it along, while it runs. */
     lib.g_object_ref(dialog);
-    int pressed = lib.gtk_dialog_run(dialog);
+    int pressed = ask(dialog, lib.gtk_dialog_run, cancel_message);
     lib.gtk_widget_destroy(dialog);
     lib.g_object_unref(dialog);
     return pressed >= 0 && pressed < count ? pressed : -1;

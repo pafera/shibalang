@@ -220,7 +220,10 @@ fn files_are_found_as_in_tauri() {
     assert_eq(get("/docs"), "200 text/html; charset=utf-8 <p>docs")
     assert_eq(get("/some/route"), "200 text/html; charset=utf-8 <p>first")
     let policy = page::file(&context, "/").headers[1].1.clone()
-    assert_eq(policy, "default-src 'self'; img-src 'self' data:")
+    assert_eq(
+        policy,
+        "default-src 'self'; img-src 'self' data:; connect-src 'self' ipc://localhost",
+    )
     assert_eq(page::file(&context, "/a%20b.js").headers.len(), 1)
     let empty = Context::new(CONFIG, "1", Vec::new(), Vec::new())
     assert_eq(page::file(&empty, "/x").status, 404)

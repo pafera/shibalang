@@ -13,7 +13,8 @@ use std::string::String
 use std::vec::Vec
 
 /// What an open panel may choose. `file_extensions` restricts files (not
-/// directories) to those extensions, without a leading dot; empty means any.
+/// directories) to those extensions, without a leading dot; empty means any, and
+/// so does a `*` in the list.
 pub struct OpenDialogSpec {
     pub title: Option<String>
     pub directory: Option<String>
@@ -87,10 +88,13 @@ pub fn dialog_route(on_main: bool) -> DialogRoute {
     }
 }
 
-/// The extensions as one comma-separated string ("" for none), the form the
+/// The extensions as one comma-separated string ("" for any), the form the
 /// C side splits back apart.
 pub fn extensions_text(spec: &OpenDialogSpec) -> String {
     let mut out = String::new()
+    if spec.file_extensions.iter().any(fn(one) { one == "*" }) {
+        return out
+    }
     let mut at = 0
     while at < spec.file_extensions.len() {
         if at > 0 {
@@ -134,7 +138,8 @@ pub fn buttons_text(buttons: &[String]) -> String {
         if at > 0 {
             out.push('\n')
         }
-        out.push_str(&buttons[at])
+        // A line break would make two buttons of one.
+        out.push_str(&buttons[at].replace("\n", " "))
         at += 1
     }
     out

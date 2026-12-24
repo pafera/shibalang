@@ -21,6 +21,7 @@ program's messages; `confirm` then returns a promise.
 
 - All filters are shown as one, without their names. A dialog that saves has none.
 - `MessageDialogKind` has no effect.
+- A message that is closed without a button answers with its last custom label, or `Cancel`.
 - `FilePath` has only the variant `Path`.
 - There are no `parent`, `set_parent`, `set_can_create_directories`, `set_picker_mode` and
   `set_file_access_mode`.

@@ -50,8 +50,12 @@ The page uses `@tauri-apps/api` as it is: `invoke`, `listen`, `once`, `emit` and
 - A window is never hidden, so `show` and `unminimize` do what `set_focus` does.
 - Of a window's settings in `tauri.conf.json`, `label`, `title`, `url`, `width`, `height`,
   `maximized` and `create` count. The others are ignored.
-- A content security policy is sent as written. Tauri adds the hashes of the page's inline
-  scripts, so a page with one needs them in its policy.
+- Of `app.security`, `csp` and `capabilities` count. The others, such as `headers` and
+  `freezePrototype`, are ignored, and so is `app.withGlobalTauri`: there is no
+  `window.__TAURI__`, so a page has to import `@tauri-apps/api`.
+- A content security policy is sent with `ipc://localhost` added to its `connect-src`, for the
+  page's commands. Tauri also adds the hashes of the page's inline scripts, so a page with one
+  needs them in its policy.
 - A permission that is narrowed (`{"identifier": "opener:default", "allow": [..]}`) gives
   nothing, and permissions of a plugin's own other than `default`, `allow-..` and `deny-..`
   are not known.

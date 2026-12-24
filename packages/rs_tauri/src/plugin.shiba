@@ -11,6 +11,7 @@ pub struct TauriPlugin {
     pub(package) name: &'static str
     pub(package) commands: Vec<Command>
     pub(package) default: Vec<&'static str>
+    aliases: Vec<(&'static str, &'static str)>
     pub(package) core: bool
     pub(package) setup: Mutex<Option<Setup>>
     pub(package) script: Option<&'static str>
@@ -26,6 +27,7 @@ impl TauriPlugin {
             name,
             commands: Vec::new(),
             default: Vec::new(),
+            aliases: Vec::new(),
             core: false,
             setup: Mutex::new(None),
             script: None,
@@ -38,9 +40,15 @@ impl TauriPlugin {
         self.commands = commands
         self
     }
-    /// The commands that the permission `<name>:default` gives.
+    /// The commands that the permission `<name>:default` gives. It may also name what
+    /// is no command, for `Invoke::may`.
     pub fn default_permission(mut self, commands: &[&'static str]) -> TauriPlugin {
         self.default = commands.to_vec()
+        self
+    }
+    /// `<name>:allow-<alias>` and `<name>:deny-<alias>` speak of `command`.
+    pub fn permission_alias(mut self, alias: &'static str, command: &'static str) -> TauriPlugin {
+        self.aliases.push((alias, command))
         self
     }
     /// Runs in `Builder::build`, before there is a window.
@@ -76,6 +84,11 @@ impl TauriPlugin {
         self.setup.lock().take()
     }
     pub(package) fn permissions(&self) -> Commands<'_> {
-        Commands { plugin: self.name, core: self.core, default: &self.default }
+        Commands {
+            plugin: self.name,
+            core: self.core,
+            default: &self.default,
+            aliases: &self.aliases,
+        }
     }
 }

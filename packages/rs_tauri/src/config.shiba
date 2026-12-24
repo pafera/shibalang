@@ -16,6 +16,8 @@ pub struct Config {
     pub plugins: Value
     pub(package) windows: Vec<WindowConfig>
     pub(package) csp: Option<String>
+    /// `app.security.capabilities`.
+    pub(package) capabilities: Vec<Value>
 }
 
 /// A window that is opened at the start.
@@ -63,15 +65,16 @@ impl Context {
                 Err(why) => failed = Some(why)
             }
         }
-        Context {
-            config: read_config(config),
-            version,
-            assets,
-            capabilities: match failed {
-                None => Ok(read)
-                Some(why) => Err(why)
-            },
+        let config = read_config(config)
+        let capabilities = match failed {
+            Some(why) => Err(why)
+            None => match &config {
+                Ok(config) => Capability::chosen(read, &config.capabilities)
+                // `build` returns that error.
+                Err(_) => Ok(Vec::new())
+            }
         }
+        Context { config, version, assets, capabilities }
     }
     /// The configuration. Panics when the text is not one: `build` returns the
     /// error.
@@ -120,7 +123,10 @@ fn read_config(text: &str) -> Result<Config> {
             identifier: identifier.to_string(),
             plugins: whole.get("plugins").cloned().unwrap_or_else(fn() { json!({}) }),
             windows,
-            csp,
+            csp: csp.map(fn(text) { with_ipc(&text) }),
+            capabilities: app.pointer("/security/capabilities").and_then(
+                fn(list) { list.as_array() },
+            ).cloned().unwrap_or_default(),
         },
     )
 }
@@ -142,6 +148,35 @@ fn read_window(from: &Value) -> WindowConfig {
     }
 }
 
+/// The policy, with the requests that carry the page's commands allowed.
+fn with_ipc(policy: &str) -> String {
+    let own = "ipc://localhost"
+    let mut parts: Vec<(String, String)> = Vec::new()
+    for part in policy.split(';') {
+        let mut words = part.split_whitespace()
+        if let Some(name) = words.next() {
+            parts.push((name.to_ascii_lowercase(), words.collect::<Vec<&str>>().join(" ")))
+        }
+    }
+    let add = fn(sources: &str) {
+        if sources.is_empty() || sources.eq_ignore_ascii_case("'none'") {
+            own.to_string()
+        } else {
+            format("{sources} {own}")
+        }
+    }
+    if let Some(at) = parts.iter().position(fn(part) { part.0 == "connect-src" }) {
+        parts[at].1 = add(&parts[at].1)
+    } else if let Some(at) = parts.iter().position(fn(part) { part.0 == "default-src" }) {
+        let sources = add(&parts[at].1)
+        parts.push(("connect-src".to_string(), sources))
+    }
+    let parts: Vec<String> = parts.iter().map(
+        fn(part) { format("{} {}", part.0, part.1).trim().to_string() },
+    ).collect()
+    parts.join("; ")
+}
+
 /// A policy is a text, or a map from each directive to a text or a list.
 fn read_csp(from: &Value) -> Option<String> {
     let one_line = fn(text: &str) { !text.contains('\n') && !text.contains('\r') }
@@ -159,4 +194,21 @@ fn read_csp(from: &Value) -> Option<String> {
         parts.push(format("{directive} {sources}"))
     }
     Some(parts.join("; ")).filter(fn(text) { one_line(text) })
+}
+
+#[cfg(test)]
+mod tests {
+    use pkg::config::*
+
+    #[test]
+    fn a_policy_lets_commands_through() {
+        for (have, want) in [
+            ("default-src 'self'", "default-src 'self'; connect-src 'self' ipc://localhost"),
+            ("Connect-Src 'none'; img-src a", "connect-src ipc://localhost; img-src a"),
+            ("connect-src a b;", "connect-src a b ipc://localhost"),
+            ("img-src a; upgrade-insecure-requests", "img-src a; upgrade-insecure-requests"),
+        ] {
+            assert_eq(with_ipc(have), want)
+        }
+    }
 }

@@ -10,6 +10,7 @@ Builder::default().plugin(rs_tauri_plugin_opener::init())
 `open_url`, `open_path`, `reveal_item_in_dir` and `reveal_items_in_dir` are also functions of
 the package. A link of the page that leads out of the program opens in the browser. With
 `opener:default` a page can open `http`, `https`, `mailto` and `tel` addresses and show files
-in the file manager.
+in the file manager. `opener:allow-open-url` alone opens nothing: it also needs
+`opener:allow-default-urls`.
 
 Linux needs `xdg-open`. Windows is not supported yet.

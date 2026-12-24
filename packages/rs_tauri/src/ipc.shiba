@@ -70,6 +70,17 @@ impl Invoke {
     pub fn app(&self) -> AppHandle {
         self.app.clone()
     }
+    /// Whether the page's window has the permission `<plugin>:allow-<what>`, or
+    /// `<plugin>:default` has it.
+    pub fn may(&self, plugin: &str, what: &str) -> bool {
+        let shared = &self.app.shared
+        let found = shared.plugins.iter().find(fn(one) { one.name == plugin })
+        found.is_some_and(
+            fn(plugin) {
+                pkg::acl::allows(&shared.capabilities, &self.label, &plugin.permissions(), what)
+            },
+        )
+    }
     /// The window whose page called.
     pub fn window(&self) -> WebviewWindow {
         WebviewWindow { app: self.app.clone(), label: self.label.clone() }

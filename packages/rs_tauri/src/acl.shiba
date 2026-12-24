@@ -9,6 +9,9 @@ use pkg::error::Result
 /// What the pages of some windows may do.
 #[derive(Debug, Clone)]
 pub(package) struct Capability {
+    identifier: String
+    /// For this system, and for the program's own pages.
+    applies: bool
     /// Patterns of labels, where `*` stands for any text.
     windows: Vec<String>
     permissions: Vec<String>
@@ -24,7 +27,29 @@ impl Capability {
             Some(list) => list.clone()
             None => vec![whole.clone()]
         }
-        Ok(list.iter().filter(fn(one) { is_for_here(one) }).map(read_one).collect())
+        Ok(list.iter().map(read_one).collect())
+    }
+    /// Those that `app.security.capabilities` of `tauri.conf.json` turns on: names of
+    /// `known`, or whole capabilities. An empty list there turns on all.
+    pub(package) fn chosen(known: Vec<Capability>, list: &[Value]) -> Result<Vec<Capability>> {
+        if list.is_empty() {
+            return Ok(known)
+        }
+        let mut out = Vec::new()
+        for one in list {
+            let Some(name) = one.as_str() else {
+                out.push(read_one(one))
+                continue
+            }
+            let before = out.len()
+            out.extend(known.iter().filter(fn(it) { it.identifier == name }).cloned())
+            if out.len() == before {
+                return Err(
+                    Error::InvalidConfig(format("tauri.conf.json: no capability is called {name}")),
+                )
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -58,7 +83,12 @@ fn read_one(from: &Value) -> Capability {
     }
     let mut windows = texts("windows")
     windows.extend(texts("webviews"))
-    Capability { windows, permissions: texts("permissions") }
+    Capability {
+        identifier: from.get_str("identifier").unwrap_or("").to_string(),
+        applies: is_for_here(from),
+        windows,
+        permissions: texts("permissions"),
+    }
 }
 
 /// The commands of a plugin, for the permissions that name them.
@@ -68,6 +98,8 @@ pub(package) struct Commands<'a> {
     pub(package) core: bool
     /// The commands of the plugin's `default` permission.
     pub(package) default: &'a [&'static str]
+    /// Other names that permissions have for a command: the name, and the command.
+    pub(package) aliases: &'a [(&'static str, &'static str)]
 }
 
 /// Whether a page of the window `label` may call `command`.
@@ -78,15 +110,13 @@ pub(package) fn allows(
     command: &str,
 ) -> bool {
     let mut allowed = false
-    for one in capabilities {
-        if !one.windows.iter().any(fn(pattern) { matches_label(pattern, label) }) {
-            continue
-        }
+    for one in capabilities.iter().filter(fn(one) { one.applies }) {
+        let here = one.windows.iter().any(fn(pattern) { matches_label(pattern, label) })
         for permission in one.permissions.iter() {
             match permission_says(permission, commands, command) {
-                // A denial wins over all else.
+                // A denial wins over all else, and counts for every window.
                 Some(false) => return false
-                Some(true) => allowed = true
+                Some(true) => allowed = allowed || here
                 None => {}
             }
         }
@@ -108,14 +138,17 @@ fn permission_says(permission: &str, commands: &Commands<'_>, command: &str) -> 
     if plugin != commands.plugin {
         return None
     }
-    let spelled = command.replace("_", "-")
+    let is_command = fn(name: &str) {
+        name == command.replace("_", "-") ||
+            commands.aliases.iter().any(fn(it) { it.0 == name && it.1 == command })
+    }
     if what == "default" {
         return Some(true).filter(fn(_) { commands.default.contains(&command) })
     }
-    if what.strip_prefix("allow-") == Some(spelled.as_str()) {
+    if what.strip_prefix("allow-").is_some_and(is_command) {
         return Some(true)
     }
-    if what.strip_prefix("deny-") == Some(spelled.as_str()) {
+    if what.strip_prefix("deny-").is_some_and(is_command) {
         return Some(false)
     }
     None
@@ -145,11 +178,16 @@ mod tests {
     use pkg::acl::*
 
     fn event() -> Commands<'static> {
-        Commands { plugin: "event", core: true, default: &["listen", "emit_to"] }
+        Commands { plugin: "event", core: true, default: &["listen", "emit_to"], aliases: &[] }
     }
 
     fn dialog() -> Commands<'static> {
-        Commands { plugin: "dialog", core: false, default: &["open"] }
+        Commands {
+            plugin: "dialog",
+            core: false,
+            default: &["open"],
+            aliases: &[("ask", "message")],
+        }
     }
 
     #[test]
@@ -165,6 +203,30 @@ mod tests {
         ] {
             assert(matches_label(pattern, label) == wanted, format("{pattern} {label}"))
         }
+    }
+
+    #[test]
+    fn a_denial_counts_for_every_window() {
+        let have = Capability::read(
+            "[{\"windows\": [\"main\"], \"permissions\": [\"dialog:default\", \"dialog:allow-ask\"]}, {\"windows\": [\"side\"], \"permissions\": [\"dialog:deny-open\"]}]",
+        ).unwrap()
+        assert(!allows(&have, "main", &dialog(), "open"))
+        assert(allows(&have, "main", &dialog(), "message"))
+        assert(!allows(&have, "side", &dialog(), "message"))
+    }
+
+    #[test]
+    fn the_configuration_chooses_capabilities() {
+        let known = Capability::read(
+            "[{\"identifier\": \"safe\", \"windows\": [\"*\"]}, {\"identifier\": \"dev\", \"windows\": [\"*\"], \"permissions\": [\"dialog:default\"]}]",
+        ).unwrap()
+        let choose = fn(list: Value) { Capability::chosen(known.clone(), list.as_array().unwrap()) }
+        let may = fn(list: Value) { allows(&choose(list).unwrap(), "main", &dialog(), "open") }
+        assert(may(json!([])))
+        assert(!may(json!(["safe"])))
+        assert(may(json!(["safe", "dev"])))
+        assert(may(json!(["safe", {"windows": ["main"], "permissions": ["dialog:allow-open"]}])))
+        assert(choose(json!(["gone"])).is_err())
     }
 
     #[test]
@@ -189,7 +251,7 @@ mod tests {
     fn a_narrowed_permission_or_another_system_gives_nothing() {
         let text = "[{\"windows\": [\"*\"], \"permissions\": [{\"identifier\": \"dialog:default\"}]}, {\"windows\": [\"*\"], \"platforms\": [\"iOS\"], \"permissions\": [\"dialog:default\"]}]"
         let have = Capability::read(text).unwrap()
-        assert_eq(have.len(), 1)
+        assert_eq(have.iter().filter(fn(one) { one.applies }).count(), 1)
         assert(!allows(&have, "main", &dialog(), "open"))
     }
 }

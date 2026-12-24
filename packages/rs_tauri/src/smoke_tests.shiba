@@ -65,7 +65,7 @@ const listen = (event, handler, target = { kind: 'Any' }) => invoke('plugin:even
 
 const CONFIG: &str = r#"{"productName": "Smoke", "identifier": "com.example.smoke", "app": {
   "windows": [{"title": "Smoke", "width": 320, "height": 200}],
-  "security": {"csp": "default-src 'self'; connect-src ipc: 'self'"}}}"#
+  "security": {"csp": "default-src 'self'"}}}"#
 
 const CAPABILITY: &str = r#"{"windows": ["main"], "permissions": ["core:default"]}"#
 

@@ -72,7 +72,9 @@ pub fn init() -> TauriPlugin {
             Command::new_async("open_url", open_url_command),
             Command::new_async("reveal_item_in_dir", reveal_command),
         ],
-    ).default_permission(&["open_url", "reveal_item_in_dir"]).script(include_str("links.js"))
+    ).default_permission(&["open_url", "reveal_item_in_dir", "default_urls"]).script(
+        include_str("links.js"),
+    )
 }
 
 /// `app.opener()`.
@@ -226,7 +228,8 @@ fn finish(command: &mut process::Command) -> Result<()> {
     Err(Error::Failed(said))
 }
 
-/// The permission `opener:default` lets a page open these in their own program.
+/// The permission `opener:allow-default-urls` lets a page open these in their own
+/// program. `opener:default` has it.
 fn is_allowed(url: &str) -> bool {
     let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase()
     scheme.len() < url.len() && ["http", "https", "mailto", "tel"].contains(&scheme.as_str())
@@ -235,7 +238,7 @@ fn is_allowed(url: &str) -> bool {
 fn open_url_command(call: &Invoke) -> std::result::Result<Value, Value> {
     let url: String = call.arg("url")?
     let with: Option<String> = call.arg("with")?
-    if with.is_some() || !is_allowed(&url) {
+    if with.is_some() || !is_allowed(&url) || !call.may("opener", "default_urls") {
         return Err(Error::ForbiddenUrl { url, with }.to_json())
     }
     open_url(&url, None).map_err(fn(why) { why.to_json() })?

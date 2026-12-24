@@ -22,7 +22,10 @@ pub fn init() -> TauriPlugin {
             Command::new_async("save", save),
             Command::new_async("message", message),
         ],
-    ).default_permission(&["message", "save", "open"]).script(include_str("script.js"))
+    ).default_permission(&["message", "save", "open"]).permission_alias(
+        "ask",
+        "message",
+    ).permission_alias("confirm", "message").script(include_str("script.js"))
 }
 
 /// `app.dialog()`.
@@ -82,6 +85,17 @@ impl MessageDialogButtons {
             }
         }
         words.iter().map(fn(word) { word.to_string() }).collect()
+    }
+    /// The label that a message closed without a button answers with.
+    fn when_closed(&self) -> Option<String> {
+        match self {
+            MessageDialogButtons::OkCancelCustom(_, last) | MessageDialogButtons::YesNoCancelCustom(
+                _,
+                _,
+                last,
+            ) => Some(last.clone())
+            _ => None
+        }
     }
     /// What the page says: a name, or an object of a name and its labels.
     fn read(value: &Value) -> Result<MessageDialogButtons, Value> {
@@ -197,17 +211,21 @@ impl MessageDialogBuilder {
     }
     /// Show it, and wait. Whether the first button was pressed.
     pub fn blocking_show(self) -> bool {
-        let first = self.buttons.labels().swap_remove(0)
-        self.blocking_show_with_result().into_label() == first
+        self.pressed().is_some_and(fn(label) { label == self.buttons.labels()[0] })
     }
-    /// Show it, and wait. A message that cannot be shown is a cancelled one.
+    /// Show it, and wait. To close a message is to press its last button, if it has
+    /// more than one, and one that cannot be shown is a closed one.
     pub fn blocking_show_with_result(self) -> MessageDialogResult {
-        let pressed = self.app.webview_app().and_then(
-            fn(app) {
-                app.message_dialog(&self.title, &self.message, &self.buttons.labels(), 0).ok()
-            },
-        )
-        MessageDialogResult::of(pressed.flatten())
+        MessageDialogResult::of(self.pressed().or_else(fn() { self.buttons.when_closed() }))
+    }
+    /// The label of the button that was pressed.
+    fn pressed(&self) -> Option<String> {
+        self.app.webview_app()?.message_dialog(
+            &self.title,
+            &self.message,
+            &self.buttons.labels(),
+            0,
+        ).ok().flatten()
     }
 }
 
@@ -427,6 +445,9 @@ mod tests {
     #[test]
     fn a_closed_message_is_a_cancelled_one() {
         assert_eq(MessageDialogResult::of(None), MessageDialogResult::Cancel)
+        let custom = MessageDialogButtons::OkCancelCustom("Cancel".to_string(), "Go on".to_string())
+        assert_eq(custom.when_closed().as_deref(), Some("Go on"))
+        assert_eq(MessageDialogButtons::YesNo.when_closed(), None)
         assert_eq(MessageDialogResult::of(Some("Go".to_string())).into_label(), "Go")
     }
 
