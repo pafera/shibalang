@@ -3,6 +3,7 @@
 //! 3
 //! 5
 //! 7
+//! i64
 //! exit: 0
 // What a call of type `!` takes is not moved on the path that does not make it.
 struct Quit { code: i32 }
@@ -61,10 +62,38 @@ fn unit(bad: bool) {
     }
 }
 
+// A literal's default comes first: `i64` tells what the call returns.
+trait Turn<B> { fn turn(self) -> B }
+
+impl Turn<String> for i32 {
+    fn turn(self) -> String {
+        println("i32")
+        String::new()
+    }
+}
+
+impl Turn<u8> for i64 {
+    fn turn(self) -> u8 {
+        println("i64")
+        1
+    }
+}
+
+fn turn<A, B>(a: A) -> B where A: Turn<B> {
+    a.turn()
+}
+
+fn literal(go: bool) {
+    if go {
+        turn(5)
+    }
+}
+
 fn main() {
     println("{}", plain("ab".to_string(), false))
     println("{}", method("abc".to_string(), false, &Quit { code: 1 }))
     println("{}", pointer("abcde".to_string(), false, stop))
     println("{}", arm("abc".to_string(), Some(2)))
     unit(false)
+    literal(true)
 }

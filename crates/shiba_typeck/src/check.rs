@@ -384,9 +384,11 @@ struct Checker<'a, 'pkg> {
     negations: Vec<(Ty, Span)>,
     /// The `Ok` types of `?` operands, which default to `()` (`Err(e)?`),
     /// and the return types of closures whose bodies diverge, which default
-    /// to `()` as Rust's never-type fallback does (`|| panic!()`). Also
-    /// the types of calls that end a block with no value (`if c { any() }`).
+    /// to `()` as Rust's never-type fallback does (`|| panic!()`).
     try_oks: Vec<Ty>,
+    /// The types of calls that end a block with no value (`if c { any() }`),
+    /// which are `()` if not even a literal's default decides them.
+    lone_calls: Vec<Ty>,
     /// The `Box<dyn Fn…>` the closure about to be checked is boxed into.
     boxed_closure: Option<Ty>,
     /// Matches on a type with a literal variable left, checked after defaults.
@@ -857,6 +859,7 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
             tail_closures: Vec::new(),
             negations: Vec::new(),
             try_oks: Vec::new(),
+            lone_calls: Vec::new(),
             boxed_closure: None,
             open_matches: Vec::new(),
             casts: Vec::new(),
@@ -922,15 +925,8 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
         self.bind_associated_obligations();
         // `Item = F` may have said what `F: FnOnce() -> T` is about.
         self.match_fn_bounds(true);
-        for ok in std::mem::take(&mut self.try_oks) {
-            let ok = self.infcx.resolve(ok);
-            if matches!(self.tcx().kind(ok), TyKind::Infer(_))
-                && matches!(self.infcx.var_kind_of(ok), Some(VarKind::General))
-            {
-                let unit = self.tcx().unit();
-                self.infcx.unify(ok, unit);
-            }
-        }
+        let oks = std::mem::take(&mut self.try_oks);
+        self.default_to_unit(oks);
         // rustc checks casts before the literal fallback.
         self.open_ref_casts();
         self.solve_literal_bounds();
@@ -938,6 +934,12 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
         // A literal's default may decide what was waiting on it
         // (`let v: Vec<_> = (0..4).map(|i| i * 2).collect()`).
         if self.infcx.default_literals() {
+            self.solve_open_bounds();
+            self.solve_open_selves();
+            self.bind_associated_obligations();
+        }
+        let calls = std::mem::take(&mut self.lone_calls);
+        if self.default_to_unit(calls) {
             self.solve_open_bounds();
             self.solve_open_selves();
             self.bind_associated_obligations();
@@ -966,6 +968,22 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
         }
         self.check_decided();
         self.check_sized_args();
+    }
+
+    /// Make those of `types` that are still open `()`; whether there were any.
+    fn default_to_unit(&mut self, types: Vec<Ty>) -> bool {
+        let mut any = false;
+        for ty in types {
+            let ty = self.infcx.resolve(ty);
+            if matches!(self.tcx().kind(ty), TyKind::Infer(_))
+                && matches!(self.infcx.var_kind_of(ty), Some(VarKind::General))
+            {
+                let unit = self.tcx().unit();
+                self.infcx.unify(ty, unit);
+                any = true;
+            }
+        }
+        any
     }
 
     /// A type argument the language requires to be `Sized` is, as
