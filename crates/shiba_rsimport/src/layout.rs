@@ -15,8 +15,8 @@ use crate::names::Crate;
 use crate::oracle::{self, Unformatted};
 use crate::tree::{self, Module, Root};
 use crate::{
-    behaviour, deps, paths, rules, Error, Extension, Finding, Imported, Kind, Options, OutFile,
-    Package, Source, Within,
+    behaviour, deps, errors, paths, rules, Error, Extension, Finding, Imported, Kind, Options,
+    OutFile, Package, Source, Within,
 };
 
 /// One shiba package being laid out.
@@ -135,6 +135,13 @@ pub fn build(
         files.add(plan.dir.join(shiba_pkg::MANIFEST), text.into_bytes());
         out.packages.push(summary);
     }
+    // Nothing is left to do for a crate that only derived.
+    let mut derived = std::mem::take(&mut files.derived);
+    for package in &out.packages {
+        if package.crates.contains_key(errors::CRATE) {
+            derived.remove(&package.cargo);
+        }
+    }
     let provided: BTreeSet<(String, String)> = (out.packages.iter())
         .flat_map(|package| {
             let names = package.provided.keys().cloned();
@@ -143,7 +150,11 @@ pub fn build(
         .collect();
     for package in &mut out.packages {
         let cargo = package.cargo.clone();
-        (package.unmapped).retain(|dep| !provided.contains(&(cargo.clone(), dep.name.clone())));
+        let done = derived.contains(&cargo);
+        (package.unmapped).retain(|dep| {
+            !(provided.contains(&(cargo.clone(), dep.name.clone()))
+                || done && dep.name == errors::CRATE)
+        });
     }
     out.hangs = files.stuck;
     let extensions = files.extensions;
@@ -822,6 +833,8 @@ struct Files<'a> {
     extensions: Vec<Extension>,
     /// The iteration order was said.
     hashed: bool,
+    /// The Cargo packages with a rewritten `thiserror` derive.
+    derived: BTreeSet<String>,
     /// Each converted file's places, with the package's index.
     converted: HashMap<PathBuf, Vec<(PathBuf, PathBuf)>>,
     /// Source directories whose contents move, longest first.
@@ -882,6 +895,7 @@ impl<'a> Files<'a> {
             out: BTreeMap::new(),
             extensions: Vec::new(),
             hashed: false,
+            derived: BTreeSet::new(),
             converted,
             moved,
             assets: HashMap::new(),
@@ -1078,7 +1092,14 @@ impl<'a> Files<'a> {
         let text = tree::read(self.source, rust).ok()?;
         summary.lines += text.lines().count();
         let crates = &known.crates;
+        let replaced = errors::replaced(&text, crates);
+        if replaced {
+            self.derived.insert(package.name.clone());
+        }
         for (package, item, _) in deps::sites(&text, crates) {
+            if replaced && package == errors::CRATE {
+                continue;
+            }
             let used = summary.crates.entry(package).or_default();
             *used.items.entry(item).or_default() += 1;
             used.files.insert(rust.clone());

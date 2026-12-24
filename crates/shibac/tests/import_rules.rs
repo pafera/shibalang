@@ -958,6 +958,102 @@ fn main() {
 }
 
 #[test]
+fn a_thiserror_derive_does_what_the_crate_does() {
+    let source = r#"
+use std::error::Error as _;
+use thiserror::Error;
+
+/// Why it failed.
+#[derive(Debug, Error)]
+enum Fail {
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+    /// Two fields.
+    #[error("bad {code:>4} {why:?} {{}} {}", .why.len())]
+    Bad { code: i32, why: String },
+    #[error("{n}-{}\\u{{41}} \u{41}", .1, n = .0 + 1)]
+    Pair(i32, String),
+    #[error("{0}, {0:?}")]
+    Twice(String),
+    #[error("unit")]
+    Unit,
+    #[error(transparent)]
+    Inner(#[from] Inner),
+    #[error("boxed, {}", if *.deep { "deep" } else { "flat" })]
+    Boxed {
+        #[source]
+        why: Box<Inner>,
+        deep: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[error("inner {code}")]
+struct Inner {
+    code: i32,
+    hidden: bool,
+}
+
+#[derive(Debug, Error)]
+#[error("outer")]
+struct Outer {
+    source: Inner,
+}
+
+#[derive(Debug, Error)]
+#[error("at {}, {:?}", .0, .1)]
+struct At<'a>(&'a str, Option<u8>);
+
+fn read(path: &str) -> Result<String, Fail> {
+    Ok(std::fs::read_to_string(path)?)
+}
+
+fn inner(hidden: bool) -> Result<(), Fail> {
+    Err(Inner { code: 7, hidden })?;
+    Ok(())
+}
+
+fn main() {
+    let e = read("/no/such/file").unwrap_err();
+    println!("{} {}", e.to_string().starts_with("io: "), e.source().is_some());
+    let boxed = Box::new(Inner { code: 8, hidden: true });
+    for e in [
+        Fail::Bad { code: 3, why: "x".into() },
+        Fail::Pair(1, "b".into()),
+        Fail::Unit,
+        Fail::Twice("t".into()),
+        inner(false).unwrap_err(),
+        Fail::Boxed { why: boxed, deep: true },
+    ] {
+        println!("{e} | {}", e.source().map_or(String::new(), |e| e.to_string()));
+    }
+    let outer = Outer { source: Inner { code: 9, hidden: false } };
+    println!("{outer} | {}", outer.source().unwrap());
+    println!("{}", At("here", Some(1)));
+}
+"#;
+    let cargo = manifest_with("thiserror = \"2\"\n");
+    let dir = tree(&[("rs/Cargo.toml", &cargo), ("rs/src/main.rs", source)]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}\n{}", files["src/main.shiba"]);
+    assert_eq!(data["packages"][0]["unmapped"], serde_json::json!([]));
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    // What thiserror 2 prints.
+    let wanted = r#"true true
+bad    3 "x" {} 1 | 
+2-b\u{41} A | 
+unit | 
+t, "t" | 
+inner 7 | 
+boxed, deep | inner 8
+outer | inner 9
+at here, Some(1)
+"#;
+    assert_eq!(all.get(..wanted.len()), Some(wanted), "{all}");
+}
+
+#[test]
 fn file_times_are_results() {
     same(
         r#"

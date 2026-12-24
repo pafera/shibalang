@@ -122,6 +122,7 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R18 | write `std` forms that shiba names otherwise: `str::to_string` as a value, `*r.start()` of a `RangeInclusive` |
 | R19 | write syntax that shiba lacks another way: a pattern as a parameter, `S { mut a }`, `Self` in a field's type, `impl T + ?Sized`, a `cfg` on a field of a struct value, `concat!` of raw strings; also a `Result` for `Metadata::modified`, `SystemTime::elapsed` and `duration_since`, a `u32` for `process::id`, and `as_ref().map(..)` for `as_deref` of an `Option<PathBuf>` |
 | R20 | give a private foreign function shiba's casing, with its symbol in `#[export(name = "..")]`; `link_name` becomes the same attribute; the type `extern "C" fn(..)` becomes `fn(..)`, also for `f as *const () as usize` |
+| R21 | write the `Display`, `Error` and `From` impls that `#[derive(thiserror::Error)]` stands for; a type with a type parameter, a `Backtrace` or `fmt = ..` keeps the derive |
 
 `anyhow!`, `bail!` and `.context(..)` are never rewritten; `PORT.md` explains the shiba form.
 
