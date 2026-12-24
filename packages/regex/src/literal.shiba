@@ -45,7 +45,8 @@ pub fn required_literal(pattern: &[u8]) -> Vec<u8> {
                     keep(&mut best, &mut run)
                     // `\p{L}`, `\P{Greek}` and `\u{1F600}` carry braces that
                     // belong to the escape, not to the pattern's literals.
-                    if escaped == b'p' || escaped == b'P' || escaped == b'U' || escaped == b'u' {
+                    if escaped == b'p' || escaped == b'P' || escaped == b'U' || escaped == b'u' ||
+                        escaped == b'x' {
                         if at + 2 < pattern.len() && pattern[at + 2] == b'{' {
                             let mut scan = at + 3
                             while scan < pattern.len() && pattern[scan] != b'}' {
@@ -57,25 +58,13 @@ pub fn required_literal(pattern: &[u8]) -> Vec<u8> {
                             at = scan + 1
                             continue
                         }
-                        // The one-letter form: `\pL` is the escape and one
-                        // letter, nothing more.
-                        at += 3
-                        continue
-                    }
-                    if escaped == b'x' {
-                        // `\xHH`
-                        if at + 2 < pattern.len() && pattern[at + 2] == b'{' {
-                            let mut scan = at + 3
-                            while scan < pattern.len() && pattern[scan] != b'}' {
-                                scan += 1
-                            }
-                            if scan >= pattern.len() {
-                                return Vec::new()
-                            }
-                            at = scan + 1
-                            continue
+                        // `\pL`, `\x41`, `\u0041` and `\U00000041`.
+                        at += match escaped {
+                            b'x' => 4
+                            b'u' => 6
+                            b'U' => 10
+                            _ => 3
                         }
-                        at += 4
                         continue
                     }
                 }
@@ -85,27 +74,8 @@ pub fn required_literal(pattern: &[u8]) -> Vec<u8> {
         }
         if byte == b'[' {
             // A character class: skip to its `]` and break the run.
-            let mut scan = at + 1
-            if scan < pattern.len() && pattern[scan] == b'^' {
-                scan += 1
-            }
-            if scan < pattern.len() && pattern[scan] == b']' {
-                scan += 1
-            }
-            let mut closed = false
-            while scan < pattern.len() {
-                if pattern[scan] == b'\\' {
-                    scan += 2
-                    continue
-                }
-                if pattern[scan] == b']' {
-                    closed = true
-                    scan += 1
-                    break
-                }
-                scan += 1
-            }
-            if !closed {
+            let scan = class_end(pattern, at)
+            if scan == 0 {
                 return Vec::new()
             }
             keep(&mut best, &mut run)
@@ -113,6 +83,17 @@ pub fn required_literal(pattern: &[u8]) -> Vec<u8> {
             continue
         }
         if byte == b'(' {
+            let end = group_end(pattern, at)
+            if end == 0 {
+                return Vec::new()
+            }
+            let (after, may_miss) = repeats(pattern, end)
+            if may_miss {
+                // No part of a group that may not be there is required.
+                keep(&mut best, &mut run)
+                at = after
+                continue
+            }
             // A group: skip any prefix (`(?:`, `(?i)`, `(?imsx:`, `(?P<n>`,
             // `(?<n>`), then let its contents contribute a literal.
             depth += 1
@@ -153,32 +134,15 @@ pub fn required_literal(pattern: &[u8]) -> Vec<u8> {
             at += 1
             continue
         }
-        if byte == b'*' || byte == b'?' {
-            // `*` and `?` make what precedes them optional.
-            run.clear()
-            at += 1
-            continue
-        }
-        if byte == b'+' {
-            // `+` keeps one copy of the run.
-            keep(&mut best, &mut run)
-            at += 1
-            continue
-        }
-        if byte == b'{' {
-            // `{m,n}`: only a minimum of 1 or more keeps the run.
-            let Some((end, least)) = brace_count(pattern, at) else {
-                // A literal `{`, which this dialect allows unescaped.
-                run.push(byte)
-                at += 1
-                continue
-            }
-            if least == 0 {
+        let (after, may_miss) = repeats(pattern, at)
+        if after > at {
+            // One copy of the run is there unless the least count is 0.
+            if may_miss {
                 run.clear()
             } else {
                 keep(&mut best, &mut run)
             }
-            at = end
+            at = after
             continue
         }
         if byte == b'.' || byte == b'^' || byte == b'$' {
@@ -221,6 +185,7 @@ pub fn required_class(pattern: &[u8]) -> Vec<u8> {
     if folds_the_pattern(pattern) {
         return Vec::new()
     }
+    let mut found: Vec<u8> = Vec::new()
     let mut at = 0
     while at < pattern.len() {
         let byte = pattern[at]
@@ -236,25 +201,96 @@ pub fn required_class(pattern: &[u8]) -> Vec<u8> {
             at += 2
             continue
         }
+        if byte == b'(' {
+            let end = group_end(pattern, at)
+            if end == 0 {
+                return Vec::new()
+            }
+            let (after, may_miss) = repeats(pattern, end)
+            at = if may_miss {
+                after
+            } else {
+                at + 1
+            }
+            continue
+        }
         if byte == b'[' {
             let scan = class_end(pattern, at)
             if scan == 0 {
                 return Vec::new()
             }
-            let mut members = bracket_members(pattern, at, scan)
-            if !members.is_empty() && !optional(pattern, scan) {
-                return members
+            // Read on: a `|` later makes this one of two ways.
+            if found.is_empty() && !repeats(pattern, scan).1 {
+                found = bracket_members(pattern, at, scan)
             }
-            members.clear()
             at = scan
             continue
         }
         at += 1
     }
-    Vec::new()
+    found
 }
 
-/// Where the `[...]` starting at `at` ends, or `0` when it never closes.
+/// Past the repeats (`*`, `+?`, `{2,}`, `+*`) at `at`, and whether they let
+/// what they repeat be missing. `at` itself when there are none.
+fn repeats(pattern: &[u8], at: usize) -> (usize, bool) {
+    let mut at = at
+    let mut may_miss = false
+    while at < pattern.len() {
+        match pattern[at] {
+            b'*' | b'?' => {
+                may_miss = true
+                at += 1
+            }
+            b'+' => at += 1
+            b'{' => {
+                let Some((end, least)) = brace_count(pattern, at) else {
+                    break
+                }
+                may_miss = may_miss || least == 0
+                at = end
+            }
+            _ => break
+        }
+        // A `?` right after a repeat only makes it lazy.
+        if at < pattern.len() && pattern[at] == b'?' {
+            at += 1
+        }
+    }
+    (at, may_miss)
+}
+
+/// Past the `)` of the group that starts at `at`, or `0` when there is none.
+fn group_end(pattern: &[u8], at: usize) -> usize {
+    let mut depth = 0
+    let mut at = at
+    while at < pattern.len() {
+        match pattern[at] {
+            b'\\' => at += 1
+            b'[' => {
+                let end = class_end(pattern, at)
+                if end == 0 {
+                    return 0
+                }
+                at = end
+                continue
+            }
+            b'(' => depth += 1
+            b')' => {
+                depth -= 1
+                if depth == 0 {
+                    return at + 1
+                }
+            }
+            _ => {}
+        }
+        at += 1
+    }
+    0
+}
+
+/// Where the `[...]` starting at `at` ends, or `0` when it never closes or
+/// has another set inside, which this does not model.
 fn class_end(pattern: &[u8], at: usize) -> usize {
     let mut scan = at + 1
     if scan < pattern.len() && pattern[scan] == b'^' {
@@ -267,6 +303,9 @@ fn class_end(pattern: &[u8], at: usize) -> usize {
         if pattern[scan] == b'\\' {
             scan += 2
             continue
+        }
+        if pattern[scan] == b'[' {
+            return 0
         }
         if pattern[scan] == b']' {
             return scan + 1
@@ -329,27 +368,6 @@ fn bracket_members(pattern: &[u8], at: usize, end: usize) -> Vec<u8> {
     members
 }
 
-/// Whether the element ending at `at` is optional: `*`, `?` or `{0,…}`.
-fn optional(pattern: &[u8], at: usize) -> bool {
-    if at >= pattern.len() {
-        return false
-    }
-    if pattern[at] == b'*' || pattern[at] == b'?' {
-        return true
-    }
-    if pattern[at] == b'{' {
-        return match brace_count(pattern, at) {
-            Some((_, least)) => {
-                least == 0
-            }
-            None => {
-                false
-            }
-        }
-    }
-    false
-}
-
 /// Whether a `(?i)`/`(?x)` group makes the pattern's own bytes meaningless as
 /// a required literal: under `i` a match's bytes differ in case, and under `x`
 /// the pattern's spaces and newlines are not matched at all.
@@ -410,6 +428,9 @@ fn escape_literal(byte: u8) -> Option<u8> {
     }
     if byte == b'v' {
         return Some(11)
+    }
+    if byte == b'a' {
+        return Some(7)
     }
     if byte == b'0' {
         return Some(0)

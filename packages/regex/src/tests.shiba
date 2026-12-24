@@ -48,7 +48,7 @@ fn classes() {
     assert(matched("[0-9a-f]+", "cafe"), "two ranges")
     assert(matched("[\\d-]+", "1-2"), "escape inside a class")
     assert(matched("\\x41", "A"), "hex escape")
-    assert(matched("[[:alpha:]]", "a") == false, "POSIX classes are not accepted as a match")
+    assert(matched("[[:alpha:]]", "a") && !matched("[[:alpha:]]", ":1]"), "a POSIX class")
 }
 
 #[test]
@@ -743,4 +743,81 @@ fn the_error_converts_with_a_question_mark() {
     }
     let shown = Regex::new("a(").err().unwrap().message
     assert_eq(compile().err().unwrap().to_string(), shown)
+}
+
+#[test]
+fn what_may_be_missing_is_not_required() {
+    assert(required_literal(b"(a.b)?").is_empty(), "a group")
+    assert(same(required_literal(b"(a.(bb)+)*?c").as_slice(), b"c"), "a nested group")
+    assert(same(required_literal(b"(a.bb){0,2}(c.)+").as_slice(), b"c"), "a count")
+    assert(
+        required_literal(b"(?:a+)*").is_empty() && required_class(b"([ab]c)?").is_empty(),
+        "repeats",
+    )
+    assert(same(required_literal(b"(ab)+?").as_slice(), b"ab"), "a lazy repeat")
+    for (pattern, text) in [
+        ("(a.b)?c", "c"),
+        ("( +x)?", "b"),
+        ("([ab]c)?d", "d"),
+        ("(?:a+)*b", "b"),
+        ("[ab]|c", "c"),
+    ] {
+        assert(pkg::Regex::new(pattern).unwrap().is_match(text), pattern)
+    }
+}
+
+#[test]
+fn sets_nest_and_combine() {
+    let cases = [
+        ("[[:alpha:]_]+", "12ab_c3", "ab_c"),
+        ("[[:^digit:]]+", "12ab", "ab"),
+        ("[a-z&&[^aeiou]]+", "aebcd", "bcd"),
+        ("[\\w--[a-c]]+", "abcdé", "dé"),
+        ("[a-c~~b-d]+", "bcad", "ad"),
+        ("(?i)[a-z&&[^b]]+", "BbAcC", "AcC"),
+        ("[^[ab]c]+", "abcxé", "xé"),
+        ("[]a]+", "xa]", "a]"),
+        ("[-a]+", "x-a", "-a"),
+        ("[a\\-c]+", "b-c", "-c"),
+        ("(?x)[ a b ]+", " ab", "ab"),
+        ("[\\x{e9}-\\u00eb\\U0001F600]+", "aéê😀", "éê😀"),
+        ("\\x{9b}[0-9]\\u{41}\\u0042\\x43", "\u{9b}1ABC", "\u{9b}1ABC"),
+        ("\\a", "a\x07", "\x07"),
+    ]
+    for (pattern, text, want) in cases {
+        let found = pkg::Regex::new(pattern).unwrap().find(text).unwrap()
+        assert_eq(&text[found.start..found.end], want)
+    }
+}
+
+#[test]
+fn what_rust_refuses_is_refused() {
+    let wrong = [
+        "(a)\\1",
+        "\\y",
+        "\\<a",
+        "(?<!a)(?>b)",
+        "(?<1a>b)",
+        "(?<a>b)(?<a>c)",
+        "\\x{110000}",
+        "\\ud800",
+        "\\x4",
+        "[[a]",
+        "[\\b]",
+        "[a",
+        "\\é",
+    ]
+    for pattern in wrong {
+        assert(pkg::Regex::new(pattern).is_err(), pattern)
+    }
+}
+
+#[test]
+fn a_repeat_of_nothing_ends() {
+    let groups = pkg::Regex::new("(\\b)*").unwrap().captures("ab").unwrap()
+    assert(groups.end(0) == Some(0) && groups.end(1) == Some(0))
+    let groups = pkg::Regex::new("((?:a*|b)){2,}").unwrap().captures("bb").unwrap()
+    assert(groups.end(0) == Some(0))
+    let groups = pkg::Regex::new("(a|b?)*?c").unwrap().captures("abac").unwrap()
+    assert(groups.end(0) == Some(4) && groups.start(1) == Some(2))
 }

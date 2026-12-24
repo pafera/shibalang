@@ -47,9 +47,10 @@ Positions are byte offsets.
 
 | pattern | meaning |
 |---|---|
-| `abc`, `\.`, `\n`, `\t`, `\x41` | characters |
+| `abc`, `\.`, `\n`, `\t`, `\x41`, `\x{1f600}`, `\u0041` | characters |
 | `.` | any character but a newline |
-| `[abc]`, `[^abc]`, `[a-z]` | one of a set |
+| `[abc]`, `[^abc]`, `[a-z]`, `[[:alpha:]_]` | one of a set |
+| `[\w&&[^a-c]]`, `[\w--a]`, `[a-c~~b-d]` | in both sets, in the first only, in just one |
 | `\d \w \s`, `\D \W \S` | digit, word character, space (Unicode), and the opposites |
 | `\p{Greek}`, `\pL`, `\p{sc=Greek}`, `\P{...}` | Unicode properties |
 | `^ $`, `\A \z`, `\b \B` | start and end, and word boundaries |

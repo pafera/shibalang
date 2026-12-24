@@ -622,6 +622,16 @@ impl Parser {
                 }
                 let bytes = self.pattern.slice(self.at - (self.at - start), self.at)
                 name = String::from_utf8(bytes.to_vec()).unwrap_or_default()
+                let lead = name.chars().next().unwrap_or('0')
+                if !(lead.is_alphabetic() || lead == '_') ||
+                    !name.chars().all(fn(c) { c.is_alphanumeric() || "_.[]".contains(c) }) {
+                    self.fail("a group name is not a name")
+                    return self.empty()
+                }
+                if self.names.contains(&name) {
+                    self.fail("two groups have one name")
+                    return self.empty()
+                }
                 self.at += 1
             } else {
                 // Flags: `(?i)` or `(?i:…)`.
@@ -718,37 +728,88 @@ impl Parser {
         )
     }
     fn class(&mut self, flags: u32) -> usize {
-        let mut set = empty_class()
-        let mut ranges: Vec<u32> = Vec::new()
-        let mut negate = false
-        if self.peek() == 94 {
-            negate = true
+        let Some(chars) = self.set(flags) else {
+            return self.empty()
+        }
+        self.push(
+            Node {
+                kind: KIND_CLASS,
+                byte: 0,
+                class: chars.ascii,
+                ranges: chars.ranges,
+                kids: Vec::new(),
+                min: 0,
+                max: 0,
+                greedy: true,
+                index: 0,
+            },
+        )
+    }
+    /// The chars of a `[..]`, from after its `[` to past its `]`.
+    fn set(&mut self, flags: u32) -> Option<Chars> {
+        if self.depth >= self.nest_limit {
+            self.fail("groups nest deeper than the nest limit")
+            return None
+        }
+        self.depth += 1
+        let negate = self.peek() == 94
+        if negate {
             self.at += 1
         }
+        let mut chars = Chars::new()
+        // What stands left of `&&`, `--` or `~~`, and which one it was.
+        let mut left: Option<(Chars, u8)> = None
+        // A `-` that comes first is one of the set.
         let mut first = true
+        while self.peek() == 45 {
+            self.at += 1
+            first = false
+            add_range(&mut chars.ascii, &mut chars.ranges, 45, 45)
+        }
         loop {
             if self.at >= self.pattern.len() {
                 self.fail("a class is never closed")
-                return self.empty()
+                return None
             }
             let byte = self.pattern[self.at]
+            self.at += 1
             if byte == b']' && !first {
-                self.at += 1
                 break
             }
             first = false
-            self.at += 1
+            if (byte == b'&' || byte == b'-' || byte == b'~') && self.peek() == byte as u32 {
+                self.at += 1
+                left = Some((chars.after(left, flags), byte))
+                chars = Chars::new()
+                continue
+            }
+            if (flags & FLAG_X) != 0 && (byte as char).is_ascii_whitespace() {
+                continue
+            }
+            if byte == b'[' {
+                let inner = match self.posix() {
+                    Some(inner) => inner
+                    None => self.set(flags)?
+                }
+                chars.add(&inner)
+                continue
+            }
             let mut low = byte as u32
             if byte == b'\\' {
                 let escaped = self.class_escape()
                 if escaped == -7 || escaped == -8 {
-                    if !self.add_property(&mut set, &mut ranges, escaped == -8, flags) {
-                        return self.empty()
+                    if !self.add_property(
+                        &mut chars.ascii,
+                        &mut chars.ranges,
+                        escaped == -8,
+                        flags,
+                    ) {
+                        return None
                     }
                     continue
                 }
                 if escaped < 0 {
-                    self.add_named_class(&mut set, &mut ranges, (0 - escaped) as u32)
+                    self.add_named_class(&mut chars.ascii, &mut chars.ranges, (0 - escaped) as u32)
                     continue
                 }
                 low = escaped as u32
@@ -756,7 +817,8 @@ impl Parser {
                 low = self.char_from(byte)
             }
             if self.peek() == 45 && self.at + 1 < self.pattern.len() &&
-                self.pattern[self.at + 1] != b']' {
+                self.pattern[self.at + 1] != b']' &&
+                self.pattern[self.at + 1] != b'-' {
                 self.at += 1
                 let lead = self.pattern[self.at]
                 self.at += 1
@@ -765,7 +827,7 @@ impl Parser {
                     let escaped = self.class_escape()
                     if escaped < 0 {
                         self.fail("a class range cannot end in a named class")
-                        return self.empty()
+                        return None
                     }
                     high = escaped as u32
                 } else if lead >= 128 {
@@ -773,33 +835,54 @@ impl Parser {
                 }
                 if high < low {
                     self.fail("a class range ends before it starts")
-                    return self.empty()
+                    return None
                 }
-                add_range(&mut set, &mut ranges, low, high)
+                add_range(&mut chars.ascii, &mut chars.ranges, low, high)
                 continue
             }
-            add_range(&mut set, &mut ranges, low, low)
+            add_range(&mut chars.ascii, &mut chars.ranges, low, low)
         }
-        if (flags & FLAG_I) != 0 {
-            fold_expand(&mut set, &mut ranges)
+        self.depth -= 1
+        chars = chars.after(left, flags)
+        if negate {
+            chars.negate()
+        }
+        Some(chars)
+    }
+    /// A `[:alpha:]` or `[:^alpha:]` inside a class, from after its `[`.
+    /// `None`, and nowhere further, when it is not one.
+    fn posix(&mut self) -> Option<Chars> {
+        let rest = std::str::from_utf8(&self.pattern[self.at..]).unwrap_or("")
+        let inner = rest.strip_prefix(":")?
+        let end = inner.find(":]")?
+        let name = &inner[..end]
+        let negate = name.starts_with("^")
+        let pairs: &str = match name.trim_start_matches("^") {
+            "alnum" => "09AZaz"
+            "alpha" => "AZaz"
+            "ascii" => "\0\x7f"
+            "blank" => "\t\t  "
+            "cntrl" => "\0\x1f\x7f\x7f"
+            "digit" => "09"
+            "graph" => "!~"
+            "lower" => "az"
+            "print" => " ~"
+            "punct" => "!/:@[`{~"
+            "space" => "\t\r  "
+            "upper" => "AZ"
+            "word" => "09AZaz__"
+            "xdigit" => "09AFaf"
+            _ => return None
+        }
+        let mut chars = Chars::new()
+        for pair in pairs.as_bytes().chunks(2) {
+            add_range(&mut chars.ascii, &mut chars.ranges, pair[0] as u32, pair[1] as u32)
         }
         if negate {
-            class_negate(&mut set)
-            ranges = negate_ranges(ranges.as_slice())
+            chars.negate()
         }
-        self.push(
-            Node {
-                kind: KIND_CLASS,
-                byte: 0,
-                class: set,
-                ranges,
-                kids: Vec::new(),
-                min: 0,
-                max: 0,
-                greedy: true,
-                index: 0,
-            },
-        )
+        self.at += end + 3
+        Some(chars)
     }
     /// An escape inside a class: a byte, or `-kind` for a named class.
     fn class_escape(&mut self) -> i32 {
@@ -869,22 +952,67 @@ impl Parser {
         if byte == b'0' {
             return 0
         }
+        if byte == b'a' {
+            return 7
+        }
         if byte == b'x' {
-            let mut value: i32 = 0
-            let mut i = 0
-            while i < 2 && self.at < self.pattern.len() {
-                let digit = hex_digit(self.pattern[self.at])
-                if digit < 0 {
-                    self.fail("`\\x` needs two hex digits")
-                    return 0
-                }
-                value = value * 16 + digit
-                self.at += 1
-                i += 1
-            }
-            return value
+            return self.hex(2)
+        }
+        if byte == b'u' {
+            return self.hex(4)
+        }
+        if byte == b'U' {
+            return self.hex(8)
+        }
+        // `\<` and `\>` are the ends of a word in Rust, which this lacks.
+        let c = byte as char
+        if byte >= 128 || c.is_ascii_alphanumeric() || c == '<' || c == '>' {
+            self.fail(
+                if c.is_ascii_digit() {
+                    "back-references are not supported"
+                } else {
+                    "an unknown escape"
+                },
+            )
+            return 0
         }
         byte as i32
+    }
+    /// The char of `count` hex digits, or of any number of them in `{..}`.
+    fn hex(&mut self, count: usize) -> i32 {
+        let braced = self.peek() == 123
+        if braced {
+            self.at += 1
+        }
+        let mut value: i32 = 0
+        let mut digits = 0
+        while braced || digits < count {
+            if braced && digits > 0 && self.peek() == 125 {
+                self.at += 1
+                break
+            }
+            let digit = if self.at < self.pattern.len() {
+                hex_digit(self.pattern[self.at])
+            } else {
+                -1
+            }
+            if digit < 0 {
+                self.fail("an escape needs more hex digits")
+                return 0
+            }
+            value = value * 16 + digit
+            if value > 0x10ffff {
+                self.fail("an escape is no character")
+                return 0
+            }
+            self.at += 1
+            digits += 1
+        }
+        if value >= 0xd800 && value < 0xe000 {
+            self.fail("an escape is no character")
+            return 0
+        }
+        value
     }
     fn escape(&mut self, flags: u32) -> usize {
         if self.at >= self.pattern.len() {
@@ -1162,6 +1290,64 @@ fn has_bit(set: &[u8], byte: u32) -> bool {
     let at = (byte / 8) as usize
     let bit = (1 << (byte & 7) as u32) as u8
     (set[at] & bit) != 0
+}
+
+/// A set of chars: ASCII as bits, the others as pairs of ends.
+struct Chars {
+    ascii: Vec<u8>
+    ranges: Vec<u32>
+}
+
+impl Chars {
+    fn new() -> Chars {
+        Chars {
+            ascii: empty_class(),
+            ranges: Vec::new(),
+        }
+    }
+    fn add(&mut self, other: &Chars) {
+        class_or(&mut self.ascii, other.ascii.as_slice())
+        self.ranges.extend_from_slice(other.ranges.as_slice())
+    }
+    fn negate(&mut self) {
+        class_negate(&mut self.ascii)
+        self.ranges = negate_ranges(self.ranges.as_slice())
+    }
+    /// Keep what `other` has too.
+    fn keep(&mut self, other: Chars) {
+        let mut other = other
+        self.negate()
+        other.negate()
+        self.add(&other)
+        self.negate()
+    }
+    /// These, with every case under `(?i)`, right of an operator and what
+    /// stands left of it.
+    fn after(self, left: Option<(Chars, u8)>, flags: u32) -> Chars {
+        let mut right = self
+        if (flags & FLAG_I) != 0 {
+            fold_expand(&mut right.ascii, &mut right.ranges)
+        }
+        let Some((left, operator)) = left else {
+            return right
+        }
+        let mut left = left
+        if operator == b'~' {
+            // In one of them and not in both.
+            let mut either = Chars::new()
+            either.add(&left)
+            either.add(&right)
+            left.keep(right)
+            left.negate()
+            left.keep(either)
+            return left
+        }
+        if operator == b'-' {
+            right.negate()
+        }
+        left.keep(right)
+        left
+    }
 }
 
 fn class_or(set: &mut Vec<u8>, other: &[u8]) {
@@ -1713,6 +1899,23 @@ fn emit_class(program: &mut Program, set: Vec<u8>, ranges: Vec<u32>) {
     }
 }
 
+/// Whether `node` can match no text at all.
+fn may_be_empty(nodes: &[Node], node: usize) -> bool {
+    let kids = &nodes[node].kids
+    let kind = nodes[node].kind
+    if kind == KIND_LITERAL || kind == KIND_CLASS || kind == KIND_ANY {
+        return false
+    }
+    if kind == KIND_REPEAT {
+        return nodes[node].min == 0 || may_be_empty(nodes, kids[0])
+    }
+    if kind == KIND_ALTERNATE {
+        return kids.iter().any(fn(kid) { may_be_empty(nodes, *kid) })
+    }
+    // A sequence, a group, a place or nothing.
+    kids.iter().all(fn(kid) { may_be_empty(nodes, *kid) })
+}
+
 /// Compile `node` into `program`.
 fn compile(program: &mut Program, nodes: &[Node], node: usize, flags: u32) {
     let kind = nodes[node].kind
@@ -1791,6 +1994,38 @@ fn compile(program: &mut Program, nodes: &[Node], node: usize, flags: u32) {
     let min = nodes[node].min
     let max = nodes[node].max
     let greedy = nodes[node].greedy
+    if max == UNBOUNDED && may_be_empty(nodes, inner) {
+        // As Rust does it: `(x+)?` for `x*`, and the last of the least copies
+        // is the one that repeats. A copy that matched nothing then ends the
+        // repeat, with its groups set, rather than skip over the text.
+        let skip = program.insts.len()
+        if min == 0 {
+            program.emit(simple(INST_SPLIT))
+        }
+        for _ in 1..min {
+            compile(program, nodes, inner, flags)
+        }
+        let body = program.insts.len()
+        compile(program, nodes, inner, flags)
+        let again = program.emit(simple(INST_SPLIT))
+        let after = program.insts.len()
+        for split in [skip, again] {
+            if split == skip && min > 0 {
+                continue
+            }
+            program.insts[split].a = if greedy {
+                body
+            } else {
+                after
+            }
+            program.insts[split].b = if greedy {
+                after
+            } else {
+                body
+            }
+        }
+        return
+    }
     for i in 0..min {
         compile(program, nodes, inner, flags)
     }
