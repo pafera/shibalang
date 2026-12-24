@@ -138,3 +138,8 @@ compound_assign_ref W0006 p.y += &3
 compound_assign_ref W0006 x: i32,
 compound_assign_ref W0006 y: i32,
 compound_assign_ref W0006 let mut add = || {
+
+# `'static` is now a bound on `impl Trait`, not dropped with a W0006.
+impl_lifetime_alone E0010 fn one() -> impl 'static {
+impl_lifetime_alone W0006 fn one() -> impl 'static {
+region_opaque_and_call_static W0006 fn rpit<T: Debug>(x: T) -> impl Debug + 'static {
