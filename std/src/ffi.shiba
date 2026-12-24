@@ -1,3 +1,4 @@
+use std::option::DerefView
 use std::clone::Clone
 use std::cmp::Eq
 use std::cmp::Ord
@@ -518,5 +519,12 @@ pub struct OsDisplay<'a> { bytes: &'a [u8] }
 impl<'a> Display for OsDisplay<'a> {
     fn fmt(&self, formatter: &mut Formatter) {
         formatter.pad(&String::from_utf8_lossy(self.bytes))
+    }
+}
+
+impl<'a> DerefView<'a> for OsString {
+    type View = OsStr<'a>
+    fn deref_view(&'a self) -> OsStr<'a> {
+        self.as_os_str()
     }
 }

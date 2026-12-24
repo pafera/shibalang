@@ -41,6 +41,7 @@ extern "c" {
     fn shiba_rt_mutex_lock_unpoisoned(slot: *mut u8) -> i32
     fn shiba_rt_mutex_poison(slot: *mut u8)
     fn shiba_rt_mutex_try_lock(slot: *mut u8) -> i32
+    fn shiba_rt_mutex_try_lock_unpoisoned(slot: *mut u8) -> i32
     fn shiba_rt_mutex_unlock(slot: *mut u8)
     fn shiba_rt_mutex_poisoned(slot: *mut u8) -> i32
     fn shiba_rt_rwlock_free(lock: *mut u8)
@@ -116,6 +117,40 @@ impl<G> Debug for PoisonError<G> {
 
 impl<G> std::error::Error for PoisonError<G> {}
 
+/// Why `try_lock_result` gives no guard.
+pub enum TryLockError<G> {
+    /// A panicking holder left it behind. It is held all the same.
+    Poisoned(PoisonError<G>)
+    /// Somebody holds it.
+    WouldBlock
+}
+
+impl<G> Display for TryLockError<G> {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            TryLockError::Poisoned(error) => formatter.write_display(error)
+            TryLockError::WouldBlock => formatter.write_str("the lock is held")
+        }
+    }
+}
+
+impl<G> Debug for TryLockError<G> {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            TryLockError::Poisoned(_) => formatter.write_str("Poisoned(..)")
+            TryLockError::WouldBlock => formatter.write_str("WouldBlock")
+        }
+    }
+}
+
+impl<G> std::error::Error for TryLockError<G> {}
+
+impl<G> From<PoisonError<G>> for TryLockError<G> {
+    fn from(error: PoisonError<G>) -> TryLockError<G> {
+        TryLockError::Poisoned(error)
+    }
+}
+
 // ---- Mutex ---------------------------------------------------------------
 /// A value only one thread at a time may reach, through `lock`.
 ///
@@ -169,6 +204,22 @@ impl<T> Mutex<T> {
             return None
         }
         Some(MutexGuard { lock: self })
+    }
+    /// `try_lock` as Rust has it: a poisoned lock is an `Err` that holds the
+    /// guard, not a panic.
+    pub fn try_lock_result(&self) -> Result<MutexGuard<T>, TryLockError<MutexGuard<T>>> {
+        let state = unsafe {
+            shiba_rt_mutex_try_lock_unpoisoned(slot(&self.raw))
+        }
+        if state != 0 {
+            return Err(TryLockError::WouldBlock)
+        }
+        let guard = MutexGuard { lock: self }
+        // Read while the lock is held, so no holder can panic in between.
+        if self.is_poisoned() {
+            return Err(TryLockError::Poisoned(PoisonError { guard }))
+        }
+        Ok(guard)
     }
     /// Whether a thread panicked while holding the lock.
     pub fn is_poisoned(&self) -> bool {

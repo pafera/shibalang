@@ -736,10 +736,14 @@ impl Command {
         self.arguments.push(argument.as_bytes().to_vec())
         self
     }
-    /// Pass every argument of `list`: a slice of `&str` or of `String`.
-    pub fn args<S>(&mut self, list: &[S]) -> &mut Command where S: AsRef<str> {
-        for index in 0..list.len() {
-            self.arguments.push(list[index].as_ref().as_bytes().to_vec())
+    /// Pass every argument of `list`: an array, a slice, a `Vec` or an iterator of
+    /// `&str` or `String`.
+    pub fn args<I>(&mut self, list: I) -> &mut Command where
+        I: IntoIterator,
+        I::Item: AsRef<str>
+    {
+        for argument in list {
+            self.arguments.push(argument.as_ref().as_bytes().to_vec())
         }
         self
     }

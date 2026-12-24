@@ -1,0 +1,44 @@
+// `std::backtrace`: Rust's interface. The runtime cannot walk the stack, so every
+// backtrace says it is unsupported, as Rust's does on such a platform.
+use std::fmt::Formatter
+
+/// A list of the calls that led to where it was captured.
+pub struct Backtrace {}
+
+/// What a `Backtrace` holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BacktraceStatus {
+    /// Nothing: calls cannot be listed here.
+    Unsupported
+    /// Nothing: it was not asked for.
+    Disabled
+    /// The calls.
+    Captured
+}
+
+impl Backtrace {
+    /// The calls that lead here, if the environment asks for them.
+    pub fn capture() -> Backtrace {
+        Backtrace {}
+    }
+    /// The calls that lead here.
+    pub fn force_capture() -> Backtrace {
+        Backtrace {}
+    }
+    /// Always `Unsupported`.
+    pub fn status(&self) -> BacktraceStatus {
+        BacktraceStatus::Unsupported
+    }
+}
+
+impl Display for Backtrace {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("unsupported backtrace")
+    }
+}
+
+impl Debug for Backtrace {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("<unsupported>")
+    }
+}

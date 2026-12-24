@@ -1,0 +1,7 @@
+// `std::hint`: hints to the optimizer and the processor.
+pub use std::test::black_box
+
+/// Give way while spinning on something another thread is about to change.
+pub fn spin_loop() {
+    std::thread::yield_now()
+}

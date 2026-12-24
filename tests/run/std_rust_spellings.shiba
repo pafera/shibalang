@@ -1,0 +1,122 @@
+//! stdout:
+//! would block
+//! poisoned 7
+//! free 8
+//! ok 1 seen 1
+//! err no seen no
+//! link true false true
+//! take 3 "abc" left 0, then "def"
+//! line "ab"
+//! name x.txt
+//! view /a/b None
+//! os c
+//! args [a] [b] [c] [d] [2]
+//! mode 600
+//! group true
+//! unsupported backtrace
+//! hint 5
+//! exit: 0
+// Names and shapes of Rust's `std` that ported code uses as they are.
+use std::backtrace::Backtrace
+use std::ffi::OsString
+use std::fs
+use std::fs::OpenOptions
+use std::hint
+use std::io::BufRead
+use std::io::Read
+use std::path::Path
+use std::path::PathBuf
+use std::process::Command
+use std::sync::Arc
+use std::sync::Mutex
+use std::sync::TryLockError
+use std::thread
+
+fn locks() {
+    let m = Arc::new(Mutex::new(7))
+    let held = m.lock()
+    let other = m.clone()
+    thread::spawn(
+        move fn() {
+            match other.try_lock_result() {
+                Err(TryLockError::WouldBlock) => println("would block")
+                _ => println("wrong")
+            }
+        },
+    ).join().unwrap()
+    drop(held)
+    let other = m.clone()
+    let _ = thread::spawn(
+        move fn() {
+            let _held = other.lock()
+            panic("left behind")
+        },
+    ).join()
+    match m.try_lock_result() {
+        Err(TryLockError::Poisoned(error)) => println("poisoned {}", *error.into_inner())
+        _ => println("wrong")
+    }
+    let m = Mutex::new(8)
+    println("free {}", *m.try_lock_result().unwrap())
+}
+
+fn results() {
+    let mut seen = 0
+    let ok: Result<i32, String> = Ok(1)
+    let ok = ok.inspect(fn(v) { seen = *v }).inspect_err(fn(_) { println("wrong") })
+    println("ok {} seen {seen}", ok.unwrap())
+    let mut seen = String::new()
+    let err: Result<i32, String> = Err("no".to_string())
+    let err = err.inspect(fn(_) { println("wrong") }).inspect_err(fn(e) { seen = e.clone() })
+    println("err {} seen {seen}", err.unwrap_err())
+}
+
+fn show(path: Option<Path>) -> String {
+    format("{:?}", path.map(fn(p) { p.display().to_string() }))
+}
+
+fn main() {
+    locks()
+    results()
+    let dir = std::env::temp_dir().join(format("std_rust_spellings_{}", std::process::id()))
+    fs::create_dir_all(&dir).unwrap()
+    let (file, link) = (dir.join("x.txt"), dir.join("link"))
+    fs::write(&file, "abcdef").unwrap()
+    fs::symlink("nowhere", &link).unwrap()
+    println("link {} {} {}", link.is_symlink(), file.is_symlink(), link.as_path().is_symlink())
+    let mut open = fs::File::open(&file).unwrap()
+    let (mut first, mut rest) = (String::new(), String::new())
+    let mut some = (&mut open).take(3)
+    let count = some.read_to_string(&mut first).unwrap()
+    let left = some.limit()
+    let _ = open.read_to_string(&mut rest).unwrap()
+    println("take {count} {first:?} left {left}, then {rest:?}")
+    let mut line = String::new()
+    let _ = std::io::BufReader::new(&b"abc\n"[..]).take(2).read_line(&mut line).unwrap()
+    println("line {line:?}")
+    println("name {}", file.file_name().unwrap().to_string_lossy())
+    let (some, none) = (Some(PathBuf::from("/a/b")), None::<PathBuf>)
+    println("view {} {}", some.as_deref().unwrap().display(), show(none.as_deref()))
+    println("os {}", Some(OsString::from("c")).as_deref().unwrap().to_string_lossy())
+    let mut command = Command::new("printf")
+    command.arg("[%s] ").args(["a", "b"]).args(&["c"]).args(vec!["d".to_string()])
+    command.args([1, 2].iter().skip(1).map(fn(n) { n.to_string() }))
+    let shown = command.output().unwrap()
+    println("args {}", String::from_utf8_lossy(&shown.stdout).trim())
+    let secret = dir.join("secret")
+    let mut options = OpenOptions::new()
+    options.write(true).create(true)
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 384)
+    let _ = options.open(&secret).unwrap()
+    println("mode {:o}", fs::metadata(&secret).unwrap().mode() & 511)
+    let mut command = Command::new("sh")
+    command.args(["-c", "ps -o pgid= -p $$ | tr -d ' '; echo $$"])
+    std::os::unix::process::CommandExt::process_group(&mut command, 0)
+    let shown = String::from_utf8(command.output().unwrap().stdout).unwrap()
+    let ids: Vec<&str> = shown.lines().collect()
+    println("group {}", ids.len() == 2 && ids[0] == ids[1])
+    println("{}", Backtrace::force_capture())
+    hint::spin_loop()
+    println("hint {}", hint::black_box(5))
+    fs::remove_dir_all(&dir).unwrap()
+}

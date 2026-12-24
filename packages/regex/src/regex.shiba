@@ -1,6 +1,7 @@
 // ! The `Regex` type: matching, iteration, captures and replacement.
 use std::fmt::Formatter
 use std::intrinsics
+use std::sync::Arc
 
 use pkg::Captures
 use pkg::Error
@@ -9,8 +10,9 @@ use pkg::engine::Cache
 use pkg::engine::Program
 use pkg::engine::search
 
-/// A compiled regular expression.
-pub struct Regex { program: Program }
+/// A compiled regular expression. A clone shares what was compiled.
+#[derive(Clone)]
+pub struct Regex { program: Arc<Program> }
 
 impl Debug for Regex {
     fn fmt(&self, f: &mut Formatter) {
@@ -54,7 +56,7 @@ impl RegexBuilder {
     /// Compile the pattern.
     pub fn build(&self) -> Result<Regex, Error> {
         let program = Program::new(&self.pattern, self.size_limit, self.nest_limit)?
-        Ok(Regex { program })
+        Ok(Regex { program: Arc::new(program) })
     }
 }
 

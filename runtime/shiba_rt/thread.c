@@ -247,6 +247,16 @@ int shiba_rt_mutex_try_lock(void *slot) {
   return 0;
 }
 
+/// As `shiba_rt_mutex_try_lock`, but a poisoned lock is locked too.
+int shiba_rt_mutex_try_lock_unpoisoned(void *slot) {
+  shiba_mutex *m = lazy(slot, shiba_rt_mutex_new, shiba_rt_mutex_free);
+  if (pthread_mutex_trylock(&m->mutex) != 0) {
+    return -1;
+  }
+  hold(m, HELD_MUTEX);
+  return 0;
+}
+
 void shiba_rt_mutex_unlock(void *slot) {
   shiba_mutex *m = made(slot);
   if (release(m, HELD_MUTEX)) {

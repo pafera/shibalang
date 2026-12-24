@@ -60,7 +60,7 @@ pub const LEAN_MODULES: [&str; 36] = [
 /// [`the_lean_surface_names_only_what_std_has`] fails on a module that is in
 /// neither this list nor [`LEAN_MODULES`].
 #[cfg(test)]
-pub const LEAN_DROP: [(&str, &str); 44] = [
+pub const LEAN_DROP: [(&str, &str); 46] = [
     ("any", "`Any` and `TypeId`, exactly Rust's"),
     ("any_tests", "tests"),
     (
@@ -77,6 +77,8 @@ pub const LEAN_DROP: [(&str, &str); 44] = [
     ),
     ("alloc", "allocator plumbing; no program calls it directly"),
     ("array", "array impls; `vec![..]` and `for` show their use"),
+    ("backtrace", "Rust's interface; every one says unsupported"),
+    ("hint", "`black_box` and `spin_loop`, exactly Rust's"),
     (
         "bench_tests",
         "the map benchmarks; `shibac bench` runs them",

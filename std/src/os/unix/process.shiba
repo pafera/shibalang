@@ -1,0 +1,15 @@
+// `std::os::unix::process`, as Rust spells it. The methods are inherent on
+// `Command` too, so importing the trait is harmless.
+use std::process::Command
+
+/// `Command::process_group`.
+#[not_prelude]
+pub trait CommandExt {
+    fn process_group(&mut self, pgroup: i32) -> &mut Self
+}
+
+impl CommandExt for Command {
+    fn process_group(&mut self, pgroup: i32) -> &mut Command {
+        Command::process_group(self, pgroup)
+    }
+}

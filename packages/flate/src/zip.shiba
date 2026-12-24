@@ -733,6 +733,16 @@ impl Archive {
             Err(why) => Err(why)
         }
     }
+    /// The bytes of the entry at `index` as they are stored, not unpacked or checked.
+    pub fn read_raw(&self, index: usize) -> Result<Vec<u8>, ZipError> {
+        let entry = &self.entries[index]
+        let start = self.data_start(entry)?
+        let mut bytes: Vec<u8> = Vec::new()
+        copy_to(&self.source, start, entry.compressed, &mut bytes).map_err(
+            fn(why) { ZipError::new(why.message()) },
+        )?
+        Ok(bytes)
+    }
     /// Write the entry at `index` to `out`, a chunk at a time, refusing more
     /// than `limit` bytes; how many were written. The CRC is checked at the
     /// end, so a caller that keeps the output must wait for `Ok`.

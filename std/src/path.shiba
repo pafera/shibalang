@@ -1,3 +1,4 @@
+use std::option::DerefView
 use std::cmp::Eq
 use std::cmp::Ord
 use std::cmp::Ordering
@@ -1056,6 +1057,13 @@ impl<'a> PartialEq<Path<'a>> for Path<'a> {
 
 impl<'a> Eq for Path<'a> {}
 
+impl<'a> DerefView<'a> for PathBuf {
+    type View = Path<'a>
+    fn deref_view(&'a self) -> Path<'a> {
+        self.as_path()
+    }
+}
+
 impl PartialEq<PathBuf> for PathBuf {
     fn eq(&self, other: &PathBuf) -> bool {
         compare_paths(&self.text, &other.text) == Ordering::Equal
@@ -1394,6 +1402,10 @@ impl<'a> Path<'a> {
             }
         }
     }
+    /// Whether the path itself is a symbolic link.
+    pub fn is_symlink(&self) -> bool {
+        fs::symlink_metadata(self).is_ok_and(fn(found) { found.is_symlink() })
+    }
     /// Whether the path names a regular file, following a symbolic link.
     pub fn is_file(&self) -> bool {
         match std::fs::metadata(self.text) {
@@ -1439,6 +1451,10 @@ impl PathBuf {
     /// Whether the path names a directory, following a symbolic link.
     pub fn is_dir(&self) -> bool {
         self.as_path().is_dir()
+    }
+    /// Whether the path itself is a symbolic link.
+    pub fn is_symlink(&self) -> bool {
+        fs::symlink_metadata(self).is_ok_and(fn(found) { found.is_symlink() })
     }
     /// Whether the path names a regular file, following a symbolic link.
     pub fn is_file(&self) -> bool {
