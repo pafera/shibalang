@@ -153,16 +153,27 @@ fn record_hidden(ctxt: &GlobalCtxt<'_>, def: DefId, results: &TypeckResults, sin
     if hidden.is_empty() || (hidden.iter()).any(|ty| ty.has_infer(tcx) || ty.has_error(tcx)) {
         return;
     }
+    ctxt.record_written(def, hidden.clone());
+    // Through the functions whose `impl Trait` it holds, too.
+    let mut seen: Vec<(DefId, u32)> = Vec::new();
     let mut stack = hidden.clone();
     while let Some(ty) = stack.pop() {
-        if matches!(tcx.kind(ty), TyKind::Opaque(id, ..) if id == def) {
-            let name = ctxt.pkg().def(def).name;
-            sink.emit(Diagnostic::error(
-                codes::E0701,
-                ctxt.pkg().def(def).span,
-                format!("the `impl Trait` `{name}` returns is its own type; return a named type"),
-            ));
-            return;
+        if let TyKind::Opaque(id, index, _) = tcx.kind(ty) {
+            if id == def {
+                let name = ctxt.pkg().def(def).name;
+                sink.emit(Diagnostic::error(
+                    codes::E0701,
+                    ctxt.pkg().def(def).span,
+                    format!(
+                        "the `impl Trait` `{name}` returns is its own type; return a named type"
+                    ),
+                ));
+                return;
+            }
+            if !seen.contains(&(id, index)) {
+                seen.push((id, index));
+                stack.extend(ctxt.written_ty(id, index));
+            }
         }
         stack.extend(ty.walk(tcx));
     }

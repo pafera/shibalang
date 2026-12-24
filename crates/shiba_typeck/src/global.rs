@@ -329,6 +329,8 @@ pub struct GlobalCtxt<'pkg> {
     /// The type each checked body returns for each of its `impl Trait`s, in the
     /// function's parameters; mono replaces the opaque types with them.
     hidden: Mutex<FxHashMap<DefId, Vec<Ty>>>,
+    /// The same before the check that none is made of itself.
+    written: Mutex<FxHashMap<DefId, Vec<Ty>>>,
     /// The functions whose opaque type each body mono instantiated names:
     /// its object depends on their bodies too.
     opaque_uses: Mutex<FxHashMap<DefId, Vec<DefId>>>,
@@ -560,6 +562,7 @@ impl Detached {
             memos: Memos::default(),
             closures: Mutex::default(),
             hidden: Mutex::default(),
+            written: Mutex::default(),
             opaque_uses: Mutex::default(),
             consts: crate::consts::Cache::default(),
             pointer_size,
@@ -921,6 +924,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
             memos: Memos::default(),
             closures: Mutex::default(),
             hidden: Mutex::default(),
+            written: Mutex::default(),
             opaque_uses: Mutex::default(),
             consts: crate::consts::Cache::default(),
             pointer_size: 8,
@@ -954,6 +958,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
             memos: _,
             closures: _,
             hidden: _,
+            written: _,
             opaque_uses: _,
             consts: _,
             pointer_size,
@@ -1472,6 +1477,30 @@ impl<'pkg> GlobalCtxt<'pkg> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(def, tys);
+    }
+
+    /// Record what `record_hidden` will, once no cycle is found.
+    pub(crate) fn record_written(&self, def: DefId, tys: Vec<Ty>) {
+        self.written
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(def, tys);
+    }
+
+    /// `hidden_ty`, also of a type that may turn out to be made of itself.
+    pub(crate) fn written_ty(&self, def: DefId, index: u32) -> Option<Ty> {
+        let recorded = || {
+            self.written
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&def)
+                .cloned()
+        };
+        let tys = recorded().or_else(|| {
+            let _ = self.hidden_tys(def);
+            recorded()
+        })?;
+        tys.get(index as usize).copied()
     }
 
     /// The type behind the opaque type `index` of those `def` returns.
