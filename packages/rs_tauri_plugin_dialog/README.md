@@ -20,5 +20,8 @@ The `blocking_` functions wait for the answer. Use them in a command made with
 program's messages; `confirm` then returns a promise.
 
 - All filters are shown as one, without their names. A dialog that saves has none.
-- `kind` has no effect.
+- `MessageDialogKind` has no effect.
+- `FilePath` has only the variant `Path`.
+- There are no `parent`, `set_parent`, `set_can_create_directories`, `set_picker_mode` and
+  `set_file_access_mode`.
 - Dialogs work on macOS and Linux. On Windows a dialog counts as cancelled.
