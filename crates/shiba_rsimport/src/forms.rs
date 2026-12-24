@@ -112,7 +112,8 @@ impl Items<'_> {
     }
 }
 
-/// Each `impl A + ?Sized`, with its parentheses, and its bounds.
+/// Each `impl A + ?Sized` or `impl A + 'static`, with its parentheses, and its
+/// bounds. As a type parameter's, shiba keeps both.
 struct Unsized(Vec<(Range<usize>, Range<usize>)>);
 
 impl Unsized {
@@ -120,9 +121,11 @@ impl Unsized {
         let Type::ImplTrait(bounds) = inner else {
             return false;
         };
-        let maybe = bounds.bounds.iter().any(
-            |bound| matches!(bound, syn::TypeParamBound::Trait(bound) if bound.maybe.is_some()),
-        );
+        let maybe = bounds.bounds.iter().any(|bound| match bound {
+            syn::TypeParamBound::Trait(bound) => bound.maybe.is_some(),
+            syn::TypeParamBound::Lifetime(name) => name.ident == "static",
+            _ => false,
+        });
         if maybe {
             self.0.push((range(whole), range(&bounds.bounds)));
         }

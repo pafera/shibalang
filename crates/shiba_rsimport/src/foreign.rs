@@ -15,13 +15,27 @@ const RULE: &str = "R20 foreign names";
 
 /// `fn GetTickCount()` in an `extern` block becomes `get_tick_count` with
 /// `#[export(name = "GetTickCount")]`, and `link_name` that attribute.
-/// `extern "C" fn(..)` as a type is `fn(..)`.
-pub fn rewrite(_text: &str, file: &syn::File, edits: &mut Edits, out: &mut Rewritten) {
+/// `extern "C" fn(..)` as a type is `fn(..)`, and a function is cast to an
+/// address by way of that.
+pub fn rewrite(text: &str, file: &syn::File, edits: &mut Edits, out: &mut Rewritten) {
     let mut found = Foreign::default();
     found.visit_file(file);
     count(&mut out.counts, RULE, found.callbacks.len());
     for place in std::mem::take(&mut found.callbacks) {
         edits.replace(place, "");
+    }
+    for (name, place) in std::mem::take(&mut found.casts) {
+        if found.bound.contains(&name) {
+            continue;
+        }
+        if let Some(Some(ty)) = found
+            .functions
+            .get(&name)
+            .map(|f| pointer(text, f.as_ref()?))
+        {
+            edits.replace(place, ty);
+            count(&mut out.counts, RULE, 1);
+        }
     }
     if found.names.is_empty() && found.links.is_empty() {
         return;
@@ -62,9 +76,70 @@ struct Foreign {
     links: Vec<(std::ops::Range<usize>, String)>,
     /// The `extern "C" ` of each function type.
     callbacks: Vec<std::ops::Range<usize>>,
+    /// Every function by its name, `None` if there are more of them.
+    functions: BTreeMap<String, Option<syn::Signature>>,
+    /// The names of locals and parameters.
+    bound: BTreeSet<String>,
+    /// The `*const ()` of each `name as *const () as usize`.
+    casts: Vec<(String, std::ops::Range<usize>)>,
+}
+
+/// `fn(i32) -> i32` for that signature.
+fn pointer(text: &str, signature: &syn::Signature) -> Option<String> {
+    let whole = &text[range(signature)];
+    if !signature.generics.params.is_empty()
+        || signature.variadic.is_some()
+        || !matches!(signature.safety, syn::Safety::Default)
+        || whole.matches("extern").count() > usize::from(signature.abi.is_some())
+    {
+        return None;
+    }
+    let mut inputs = Vec::new();
+    for input in &signature.inputs {
+        let syn::FnArg::Typed(input) = input else {
+            return None;
+        };
+        inputs.push(&text[range(&input.ty)]);
+    }
+    let output = match &signature.output {
+        syn::ReturnType::Default => String::new(),
+        syn::ReturnType::Type(_, ty) => format!(" -> {}", &text[range(ty)]),
+    };
+    Some(format!("fn({}){output}", inputs.join(", ")))
 }
 
 impl<'ast> Visit<'ast> for Foreign {
+    fn visit_signature(&mut self, signature: &'ast syn::Signature) {
+        let name = signature.ident.to_string();
+        self.functions
+            .entry(name)
+            .and_modify(|found| *found = None)
+            .or_insert_with(|| Some(signature.clone()));
+        visit::visit_signature(self, signature);
+    }
+
+    fn visit_macro(&mut self, call: &'ast syn::Macro) {
+        for argument in &crate::rules::arguments(call) {
+            Foreign::visit_expr(self, argument);
+        }
+    }
+
+    fn visit_pat_ident(&mut self, name: &'ast syn::PatIdent) {
+        self.bound.insert(name.ident.to_string());
+        visit::visit_pat_ident(self, name);
+    }
+
+    fn visit_expr_cast(&mut self, cast: &'ast syn::ExprCast) {
+        if let (Expr::Cast(inner), syn::Type::Path(ty)) = (&*cast.expr, &*cast.ty) {
+            if let (Expr::Path(name), syn::Type::Ptr(_)) = (&*inner.expr, &*inner.ty) {
+                if let Some(name) = name.path.get_ident().filter(|_| ty.path.is_ident("usize")) {
+                    self.casts.push((name.to_string(), range(&inner.ty)));
+                }
+            }
+        }
+        visit::visit_expr_cast(self, cast);
+    }
+
     fn visit_type_fn_ptr(&mut self, ty: &'ast syn::TypeFnPtr) {
         if let Some(abi) = &ty.abi {
             let name = abi.name.as_ref().map(syn::LitStr::value);

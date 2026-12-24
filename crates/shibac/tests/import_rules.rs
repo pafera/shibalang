@@ -929,6 +929,7 @@ fn main() {
     let mut list = [2, 9, 4];
     unsafe { qsort(list.as_mut_ptr(), 3, 4, down) };
     println!("{list:?} {}", twice(down));
+    println!("{}", down as *const () as usize != 0);
 }
 "#,
     );
@@ -957,6 +958,9 @@ const RAW: &str = concat!(r"(a\d+)", "|b", r#"q"q"#, 3);
 fn pair((a, b): (i32, i32), arg: i32) -> i32 {
     a + b + arg
 }
+fn later(f: impl Fn() -> i32 + Send + 'static) -> i32 {
+    std::thread::spawn(move || f()).join().unwrap()
+}
 fn hello(out: &mut (impl Write + ?Sized)) {
     out.write_all(b"hi\n").unwrap();
 }
@@ -978,6 +982,7 @@ fn main() {
     };
     println!("{} {}", node.n + node.u, node.parent.lock().unwrap().upgrade().is_none());
     println!("{RAW} {} {}", pair((1, 2), 3), grown(Shape::Square { side: 1 }) + grown(Shape::Point));
+    println!("{}", later(|| 7));
     hello(&mut std::io::stdout());
     let out: &mut dyn Write = &mut std::io::stdout();
     hello(out);
