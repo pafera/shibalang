@@ -24,6 +24,7 @@ use std::mem::size_of
 use std::ops::Deref
 use std::ops::DerefMut
 use std::ops::Drop
+use std::ops::FnMut
 use std::ops::FnOnce
 use std::option::Option
 use std::panic::panic
@@ -642,6 +643,73 @@ impl Condvar {
             self.wait_timeout(&mut guard, timeout - waited)
         }
         (guard, WaitTimeoutResult { timed_out: false })
+    }
+    /// `wait` as Rust has it: it takes the guard and gives it back, in an `Err` when a
+    /// panicking thread poisoned the lock meanwhile.
+    pub fn wait_result<'a, T>(&self, guard: MutexGuard<'a, T>) -> Result<
+        MutexGuard<'a, T>,
+        PoisonError<MutexGuard<'a, T>>,
+    > {
+        let _ = self.wait_raw(&guard, 18446744073709551615)
+        if guard.lock.is_poisoned() {
+            return Err(PoisonError { guard })
+        }
+        Ok(guard)
+    }
+    /// `wait_result` while `condition` holds.
+    pub fn wait_while_result<'a, T, F>(&self, guard: MutexGuard<'a, T>, condition: F) -> Result<
+        MutexGuard<'a, T>,
+        PoisonError<MutexGuard<'a, T>>,
+    > where F: FnMut(&mut T) -> bool {
+        let mut guard = guard
+        let mut condition = condition
+        while condition(&mut *guard) {
+            guard = self.wait_result(guard)?
+        }
+        Ok(guard)
+    }
+    /// `wait_result`, giving up after `timeout`.
+    pub fn wait_timeout_result<'a, T>(&self, guard: MutexGuard<'a, T>, timeout: Duration) -> Result<
+        (MutexGuard<'a, T>, WaitTimeoutResult),
+        PoisonError<(MutexGuard<'a, T>, WaitTimeoutResult)>,
+    > {
+        // `u64::MAX` means no timeout to the runtime.
+        let nanos = timeout.saturating_nanos().min(18446744073709551614)
+        let timed_out = self.wait_raw(&guard, nanos)
+        let poisoned = guard.lock.is_poisoned()
+        let found = (guard, WaitTimeoutResult { timed_out })
+        if poisoned {
+            return Err(PoisonError { guard: found })
+        }
+        Ok(found)
+    }
+    /// `wait_result` while `condition` holds, at most `timeout` in all.
+    pub fn wait_timeout_while_result<'a, T, F>(
+        &self,
+        guard: MutexGuard<'a, T>,
+        timeout: Duration,
+        condition: F,
+    ) -> Result<
+        (MutexGuard<'a, T>, WaitTimeoutResult),
+        PoisonError<(MutexGuard<'a, T>, WaitTimeoutResult)>,
+    > where F: FnMut(&mut T) -> bool {
+        let mut guard = guard
+        let mut condition = condition
+        let start = Instant::now()
+        while condition(&mut *guard) {
+            let waited = start.elapsed()
+            if waited >= timeout {
+                return Ok((guard, WaitTimeoutResult { timed_out: true }))
+            }
+            guard = self.wait_timeout_result(guard, timeout - waited)?.0
+        }
+        Ok((guard, WaitTimeoutResult { timed_out: false }))
+    }
+    /// Release `guard`'s lock, wait and lock it again: whether `nanos` passed first.
+    fn wait_raw<T>(&self, guard: &MutexGuard<T>, nanos: u64) -> bool {
+        unsafe {
+            shiba_rt_condvar_wait(slot(&self.raw), slot(&guard.lock.raw), nanos)
+        } != 0
     }
     /// Wake one waiting thread.
     pub fn notify_one(&self) {

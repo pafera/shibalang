@@ -1,0 +1,63 @@
+//! stdout:
+//! true
+//! 3
+//! 3 true
+//! 3 false
+//! poisoned 3
+//! true
+//! exit: 0
+// `Condvar`'s waits as Rust has them: they take the guard and give it back.
+use std::panic
+use std::sync::Arc
+use std::sync::Condvar
+use std::sync::Mutex
+use std::thread
+use std::time::Duration
+
+fn main() {
+    let shared = Arc::new((Mutex::new(0), Condvar::new()))
+    let other = shared.clone()
+    let t = thread::spawn(
+        move fn() {
+            for _ in 0..3 {
+                thread::sleep(Duration::from_millis(5))
+                *other.0.lock() += 1
+                other.1.notify_all()
+            }
+        },
+    )
+    let (lock, cv) = (&shared.0, &shared.1)
+    let mut st = lock.lock_result().unwrap()
+    st = cv.wait_result(st).unwrap_or_else(fn(e) { e.into_inner() })
+    println("{}", *st > 0)
+    st = cv.wait_while_result(st, fn(n) { *n < 3 }).unwrap()
+    println("{}", *st)
+    st = cv.wait_timeout_result(st, Duration::from_millis(5)).unwrap_or_else(
+        fn(e) { e.into_inner() },
+    ).0
+    let (st, out) = cv.wait_timeout_while_result(
+        st,
+        Duration::from_millis(5),
+        fn(n) { *n < 9 },
+    ).unwrap()
+    println("{} {}", *st, out.timed_out())
+    let (st, out) = cv.wait_timeout_while_result(st, Duration::MAX, fn(n) { *n > 9 }).unwrap()
+    println("{} {}", *st, out.timed_out())
+    drop(st)
+    t.join().unwrap()
+    let other = shared.clone()
+    let mut st = lock.lock()
+    let t = thread::spawn(
+        move fn() {
+            let _st = other.0.lock()
+            other.1.notify_all()
+            panic("poison")
+        },
+    )
+    match cv.wait_timeout_result(st, Duration::from_secs(20)) {
+        Err(e) => println("poisoned {}", *e.into_inner().0)
+        Ok(_) => println("wrong")
+    }
+    let _ = t.join()
+    println("{}", cv.wait_timeout_result(lock.lock_ignore_poison(), Duration::ZERO).is_err())
+}

@@ -1187,6 +1187,10 @@ impl Checker<'_, '_> {
         // first and the call is fine. A name only the primitives define
         // (`wrapping_add`, `abs`) cannot be probed on `{integer}`, which is
         // what rustc reports.
+        // A type that is known has no such method, which is what to say.
+        if !matches!(self.tcx().kind(ty), TyKind::Infer(_)) {
+            return false;
+        }
         let Some(options) = self.literal_types(self.infcx.var_kind_of(ty).unwrap_or(VarKind::Int))
         else {
             return false;
