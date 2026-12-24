@@ -21,8 +21,9 @@ pub struct Request {
     pub url: String
     /// The names in lower case.
     pub headers: Vec<(String, String)>
-    /// Empty when the page sent a `Blob` or a form with a file, which the engine
-    /// does not hand over: have the page send an `ArrayBuffer`.
+    /// Read only when `origin` is the `body_origin` of `Window::new_own`; empty
+    /// otherwise. Empty too when the page sent a `Blob` or a form with a file,
+    /// which the engine does not hand over: have the page send an `ArrayBuffer`.
     pub body: Vec<u8>
 }
 

@@ -119,6 +119,10 @@ int32_t shiba_wv_app_schemes(int64_t app, const char *schemes, char *err,
  * runs before the scripts of every page in the main frame, a foreign one too;
  * NULL for none.
  *
+ * `body_origin` is the one origin whose requests' bodies are read, such as
+ * "app://localhost"; NULL or "" for none. A request with another origin, or
+ * without one, gets to `on_request` with no body.
+ *
  * `on_request` gets each request for one of the program's schemes, on the main
  * thread. `headers` is a "name: value\n" line for each, the names in lower
  * case. `origin` among them is the asking page's, set by the engine: a page
@@ -127,13 +131,14 @@ int32_t shiba_wv_app_schemes(int64_t app, const char *schemes, char *err,
  * answer unless a CORS header allows it, but what the program did is done: act
  * only on the exact `origin` of its own page, on a scheme other than the
  * page's. The pointers live until the callback returns;
- * `request` until it is answered, or its page or window is gone.
+ * `request` until it is answered, or its page or window is gone. `body` may be
+ * NULL when `body_len` is 0.
  *
- * On macOS a body over 64 MiB is answered with 413 and never gets here, and a
+ * On macOS a body over 64 MiB that would be read is answered with 413 and never gets here, and a
  * body made of a Blob or a File is empty. */
 int64_t shiba_wv_window_new_own(int64_t app, const char *title, int32_t width,
                                 int32_t height, const char *init_script,
-                                void *ctx,
+                                const char *body_origin, void *ctx,
                                 void (*on_request)(void *ctx, int64_t request,
                                                    const char *method,
                                                    const char *url,

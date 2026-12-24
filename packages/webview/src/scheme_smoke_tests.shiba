@@ -103,6 +103,7 @@ fn own_schemes_reach_the_program() {
         320,
         200,
         "window.fromInit = 'init ran'",
+        "app://localhost",
         move fn(request: Request) { answer(request, &mine) },
     ).unwrap()
     window.navigate("app://localhost/index.html").unwrap()
@@ -127,9 +128,9 @@ fn own_schemes_reach_the_program() {
         assert_eq(seen.ran.len(), 1)
         assert_eq(seen.ran[0], "POST k1 own \u{e9}")
         assert_eq(seen.refused.len(), 2)
-        // A `no-cors` request names no origin.
-        assert_eq(seen.refused[0], "none quiet")
-        assert_eq(seen.refused[1], "null foreign")
+        // A `no-cors` request names no origin. Neither body was read.
+        assert_eq(seen.refused[0], "none ")
+        assert_eq(seen.refused[1], "null ")
         assert_eq(seen.said[0], "201 m1 done \u{e9} | failed")
         assert_eq(seen.said[1], "frame: no answer")
     }

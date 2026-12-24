@@ -1552,7 +1552,7 @@ int32_t shiba_wv_app_schemes(int64_t app, const char *schemes, char *err,
 }
 int64_t shiba_wv_window_new_own(int64_t app, const char *title, int32_t width,
                                 int32_t height, const char *init_script,
-                                void *ctx,
+                                const char *body_origin, void *ctx,
                                 void (*on_request)(void *, int64_t, const char *,
                                                    const char *, const char *,
                                                    const uint8_t *, size_t),
@@ -1562,6 +1562,7 @@ int64_t shiba_wv_window_new_own(int64_t app, const char *title, int32_t width,
     (void)width;
     (void)height;
     (void)init_script;
+    (void)body_origin;
     (void)ctx;
     (void)on_request;
     fail(err, cap, "own schemes are not supported on Windows yet");

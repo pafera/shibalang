@@ -183,7 +183,7 @@ int32_t shiba_wv_app_schemes(int64_t app, const char *schemes, char *err,
 }
 int64_t shiba_wv_window_new_own(int64_t app, const char *title, int32_t width,
                                 int32_t height, const char *init_script,
-                                void *ctx,
+                                const char *body_origin, void *ctx,
                                 void (*on_request)(void *, int64_t, const char *,
                                                    const char *, const char *,
                                                    const uint8_t *, size_t),
@@ -193,6 +193,7 @@ int64_t shiba_wv_window_new_own(int64_t app, const char *title, int32_t width,
     (void)width;
     (void)height;
     (void)init_script;
+    (void)body_origin;
     (void)ctx;
     (void)on_request;
     unsupported(err, cap);
@@ -766,6 +767,7 @@ typedef struct WindowState {
     int32_t closed;
     /* The program's own schemes; NULL without them. */
     id scheme_handler;
+    char *body_origin;
     void *request_ctx;
     void (*request_run)(void *, int64_t, const char *, const char *, const char *,
                         const uint8_t *, size_t);
@@ -1886,6 +1888,14 @@ static void read_body(id request, Bytes *out) {
     free(part);
 }
 
+/* Whether the page that asks is the one whose bodies are read. */
+static bool may_send_body(const WindowState *state, id request) {
+    const char *origin = msg_cstr(
+        msg_id_id(request, "valueForHTTPHeaderField:", nsstring("Origin")), "UTF8String");
+    return state != NULL && state->body_origin != NULL && state->body_origin[0] != '\0' &&
+           origin != NULL && strcmp(origin, state->body_origin) == 0;
+}
+
 /* webView:startURLSchemeTask: */
 static void scheme_start(id self, SEL _cmd, id webview, id task) {
     (void)_cmd;
@@ -1898,7 +1908,9 @@ static void scheme_start(id self, SEL _cmd, id webview, id task) {
     Bytes headers = {0};
     Bytes body = {0};
     read_headers(asked, &headers);
-    read_body(asked, &body);
+    if (may_send_body(state, asked)) {
+        read_body(asked, &body);
+    }
     if (made == NULL || url == NULL || headers.failed || body.failed || body.len > MAX_BODY) {
         free(made);
         task_answer(task, body.len > MAX_BODY ? 413 : 500, NULL, NULL, 0);
@@ -1955,6 +1967,8 @@ static void scheme_detach(WindowState *state) {
         msg_void_id(state->scheme_handler, "release", (id)0);
         state->scheme_handler = NULL;
     }
+    free(state->body_origin);
+    state->body_origin = NULL;
 }
 
 /* Run `source` before each page's own scripts. */
@@ -1973,6 +1987,7 @@ static void add_init_script(id configuration, const char *text, bool main_only) 
 /* What a page of the program's own has beside a window's rest. */
 typedef struct Own {
     const char *init_script;
+    const char *body_origin;
     void *ctx;
     void (*run)(void *, int64_t, const char *, const char *, const char *,
                 const uint8_t *, size_t);
@@ -1992,7 +2007,7 @@ int64_t shiba_wv_window_new(int64_t app, const char *title, int32_t width,
 
 int64_t shiba_wv_window_new_own(int64_t app, const char *title, int32_t width,
                                 int32_t height, const char *init_script,
-                                void *ctx,
+                                const char *body_origin, void *ctx,
                                 void (*on_request)(void *, int64_t, const char *,
                                                    const char *, const char *,
                                                    const uint8_t *, size_t),
@@ -2001,7 +2016,7 @@ int64_t shiba_wv_window_new_own(int64_t app, const char *title, int32_t width,
         fail(err, err_cap, "name the schemes first");
         return 0;
     }
-    Own own = {init_script, ctx, on_request};
+    Own own = {init_script, body_origin, ctx, on_request};
     id pool = pool_open();
     int64_t handle = window_new(app, title, width, height, &own, err, err_cap);
     pool_close(pool);
@@ -2049,6 +2064,7 @@ static int64_t window_new(int64_t app, const char *title, int32_t width,
     if (own != NULL) {
         state->request_ctx = own->ctx;
         state->request_run = own->run;
+        state->body_origin = strdup(own->body_origin == NULL ? "" : own->body_origin);
         state->scheme_handler = make_delegate(scheme_handler_class(), state);
         add_init_script(configuration, own->init_script, true);
         for (int32_t i = 0; i < g_scheme_count; i += 1) {

@@ -76,6 +76,7 @@ fn main() {
         800,
         600,
         "",
+        "",
         fn(request: Request) {
             let page = "<h1>Hello</h1>"
             let _ = request.answer(200, &[("content-type", "text/html")], page.as_bytes())
@@ -89,7 +90,7 @@ fn main() {
 | name | what it does |
 |---|---|
 | `app.own_schemes(&names)` | names the schemes; once, before the first window |
-| `Window::new_own(&app, title, width, height, init_script, f)` | opens a window; `f` gets each `Request`; `init_script` runs before the scripts of each page in the main frame |
+| `Window::new_own(&app, title, width, height, init_script, body_origin, f)` | opens a window; `f` gets each `Request`; `init_script` runs before the scripts of each page in the main frame |
 | `request.method`, `url`, `headers`, `body` | what the page sent; header names are in lower case |
 | `request.header(name)`, `request.origin()` | one header; the asking page's origin |
 | `request.answer(status, &headers, &body) -> bool` | sends the answer, from any thread |
@@ -101,12 +102,14 @@ fn main() {
   A foreign page or frame in the window can send requests too. It cannot
   read the answer unless a CORS header allows it, but your program has already
   acted by then.
+- `body_origin` is the one origin whose requests' bodies are read; `""` for none. A
+  request with another origin, or without one, comes with an empty `body`.
 - **`origin()` of `None` does not mean your own page.** A page load has no origin,
   and neither has a request to the page's own origin. But a foreign page can also
   send one without an origin, a `POST` with `mode: "no-cors"` for example.
 - `init_script` also runs in a foreign page that the main frame goes to. Put no
   secret in it.
-- The body is empty when the page sends a `Blob`, or a `FormData` with a file. The
+- The body is also empty when the page sends a `Blob`, or a `FormData` with a file. The
   engine does not hand those over. Send an `ArrayBuffer` instead.
 - A page that calls another scheme with `fetch` needs
   `access-control-allow-origin` in the answer. Name the page's exact origin there,
@@ -114,7 +117,7 @@ fn main() {
 - A header can be in an answer only once. `answer` returns `false` for a second one.
 - A request that you drop is answered with status 500. After `app.run()` has
   returned, nothing is answered.
-- A body over 64 MiB is answered with status 413, and `f` does not see it. A page
+- A body over 64 MiB that would be read is answered with status 413, and `f` does not see it. A page
   that calls another scheme sees a network error instead.
 
 ## Panes

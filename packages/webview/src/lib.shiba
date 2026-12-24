@@ -1447,7 +1447,8 @@ impl Window {
     /// one of the schemes of `App::own_schemes`, on the main thread. `init_script`
     /// runs before the page's own scripts, in the main frame only; `""` for none.
     /// It runs in every page the main frame loads, a foreign one too, so put no
-    /// secret in it.
+    /// secret in it. `body_origin` is the one origin whose requests' bodies are
+    /// read, such as `app://localhost`; `""` for none.
     ///
     /// A foreign page or frame can make requests too: see `scheme`.
     pub fn new_own<F>(
@@ -1456,10 +1457,12 @@ impl Window {
         width: u32,
         height: u32,
         init_script: &str,
+        body_origin: &str,
         request: F,
     ) -> Result<Window, String> where F: Fn(scheme::Request) + Send + Static {
         let text = cstring(title)
         let script = cstring(init_script)
+        let origin = cstring(body_origin)
         let mut callbacks = Callbacks::empty()
         callbacks.request = Some(Arc::new(Box::new(request)))
         let raw = Box::leak(Box::new(callbacks)) as *mut Callbacks
@@ -1471,6 +1474,7 @@ impl Window {
                 i32::saturating_from(width),
                 i32::saturating_from(height),
                 script.as_ptr(),
+                origin.as_ptr(),
                 raw as *mut u8,
                 on_request,
                 err.as_mut_ptr(),
@@ -1874,6 +1878,7 @@ impl Window {
         _width: u32,
         _height: u32,
         _init_script: &str,
+        _body_origin: &str,
         _request: F,
     ) -> Result<Window, String> where F: Fn(scheme::Request) + Send + Static {
         Err(unsupported())
