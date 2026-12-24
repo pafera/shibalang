@@ -1,0 +1,169 @@
+//! stdout:
+//! drop 6
+//! drop 11
+//! drop 11
+//! drop 6
+//! drop 16
+//! drop 6
+//! drop two 2 3
+//! drop two 3 3
+//! drop big 2 3
+//! drop big 2 3
+//! logs 100
+//! 2 3 4
+//! 5 6
+//! exit: 0
+// A closure that only reads its captures works on them, not on a copy.
+use std::cell::Cell
+use std::cell::RefCell
+use std::sync::Arc
+use std::sync::Mutex
+
+struct Count { n: Cell<i64> }
+
+impl Drop for Count {
+    fn drop(&mut self) {
+        println("drop {}", self.n.get())
+    }
+}
+
+impl Count {
+    fn work(&self) -> i64 {
+        self.n.set(self.n.get() + 5)
+        self.n.get()
+    }
+}
+
+struct Two {
+    a: Cell<i64>
+    b: Cell<i64>
+}
+
+impl Drop for Two {
+    fn drop(&mut self) {
+        println("drop two {} {}", self.a.get(), self.b.get())
+    }
+}
+
+struct Big {
+    a: Cell<i64>
+    b: Cell<i64>
+    c: Cell<i64>
+    d: Cell<i64>
+}
+
+impl Drop for Big {
+    fn drop(&mut self) {
+        println("drop big {} {}", self.a.get(), self.d.get())
+    }
+}
+
+struct Logs { v: Mutex<Vec<String>> }
+
+impl Drop for Logs {
+    fn drop(&mut self) {
+        println("logs {}", self.v.lock().len())
+    }
+}
+
+fn once<F>(f: F) where F: FnOnce() {
+    f()
+}
+
+fn many<F>(f: F) where F: Fn() {
+    f()
+    f()
+}
+
+fn by_ref(f: &dyn Fn()) {
+    f()
+    f()
+}
+
+fn main() {
+    let c = Count { n: Cell::new(1) }
+    once(
+        move fn() {
+            let _ = c.work()
+        },
+    )
+    let c = Count { n: Cell::new(1) }
+    many(
+        move fn() {
+            let _ = c.work()
+        },
+    )
+    let c = Count { n: Cell::new(1) }
+    by_ref(
+        &move fn() {
+            let _ = c.work()
+        },
+    )
+    let c = Count { n: Cell::new(1) }
+    let b: Box<dyn FnOnce()> = Box::new(
+        move fn() {
+            let _ = c.work()
+        },
+    )
+    b()
+    let c = Count { n: Cell::new(1) }
+    let f = move fn() {
+        let _ = c.work()
+    }
+    f()
+    f()
+    let r = &f
+    r()
+    drop(f)
+    let c = Count { n: Cell::new(1) }
+    std::thread::spawn(
+        move fn() {
+            let _ = c.work()
+        },
+    ).join().unwrap()
+    let t = Two { a: Cell::new(1), b: Cell::new(1) }
+    once(
+        move fn() {
+            t.a.set(2)
+            t.b.set(3)
+        },
+    )
+    let t = Two { a: Cell::new(1), b: Cell::new(1) }
+    many(
+        move fn() {
+            t.a.set(t.a.get() + 1)
+            t.b.set(3)
+        },
+    )
+    let t = Big { a: Cell::new(1), b: Cell::new(1), c: Cell::new(1), d: Cell::new(1) }
+    once(
+        move fn() {
+            t.a.set(2)
+            t.d.set(3)
+        },
+    )
+    let t = Big { a: Cell::new(1), b: Cell::new(1), c: Cell::new(1), d: Cell::new(1) }
+    let b: Box<dyn FnOnce()> = Box::new(
+        move fn() {
+            t.a.set(2)
+            t.d.set(3)
+        },
+    )
+    b()
+    let l = Logs { v: Mutex::new(vec!["a".to_string()]) }
+    std::thread::spawn(
+        move fn() {
+            for i in 0..99 {
+                l.v.lock().push(format("line {i}"))
+            }
+        },
+    ).join().unwrap()
+    let plain = Cell::new(1)
+    let f = move fn() {
+        plain.set(plain.get() + 1)
+        plain.get()
+    }
+    println("{} {} {}", f(), f(), f())
+    let a: Arc<dyn Fn() -> i32> = Arc::new(f)
+    println("{} {}", a(), a())
+}

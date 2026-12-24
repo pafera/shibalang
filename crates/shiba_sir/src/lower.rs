@@ -385,16 +385,22 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
         } else {
             self.tcx().intern(TyKind::Tuple(upvar_tys))
         };
-        // An `FnMut` body writes its environment, which the caller still owns:
-        // it takes `&mut` to it, and upvar places deref it.
-        let by_mut = matches!(kind, ClosureKind::FnMut) && env_ty != self.tcx().unit();
-        let env_ty = if by_mut {
-            self.tcx()
-                .intern(TyKind::Ref(Region::Erased, Mutability::Mut, env_ty))
-        } else {
-            env_ty
+        // The caller still owns the environment of an `Fn` or `FnMut` body,
+        // which takes a reference to it: a copy would lose what the body writes
+        // through a `Cell`. Upvar places deref it.
+        let mutability = match kind {
+            ClosureKind::Fn => Some(Mutability::Not),
+            ClosureKind::FnMut => Some(Mutability::Mut),
+            ClosureKind::FnOnce => None,
+        }
+        .filter(|_| env_ty != self.tcx().unit());
+        let env_ty = match mutability {
+            Some(mutability) => self
+                .tcx()
+                .intern(TyKind::Ref(Region::Erased, mutability, env_ty)),
+            None => env_ty,
         };
-        inner.env_ref = by_mut;
+        inner.env_ref = mutability.is_some();
         let env = inner.declare(env_ty, false, Some(Symbol::intern("env")), span);
         debug_assert_eq!(env, ENV);
         inner.env = upvars.to_vec();

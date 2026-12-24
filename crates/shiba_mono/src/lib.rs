@@ -7,9 +7,9 @@ mod unwind;
 
 pub use instance::{
     closure_body_substs, collect_instances, collect_instances_keeping, collect_instances_lazy,
-    collect_instances_with, collect_recording, dyn_cast_slot, field_types, fn_trait_of,
-    glue_inlines, has_attr, inline_hint, inline_kind, is_fat_pointer, is_fn_trait, is_unsize_ptr,
-    is_upcast, normalize, public_roots, roots, roots_with, subst_body, upcast_slot,
+    collect_instances_with, collect_recording, dyn_cast_slot, env_reference, field_types,
+    fn_trait_of, glue_inlines, has_attr, inline_hint, inline_kind, is_fat_pointer, is_fn_trait,
+    is_unsize_ptr, is_upcast, normalize, public_roots, roots, roots_with, subst_body, upcast_slot,
     upcast_vtable_refs, vtable_methods, Elaborated, Inline, Instance, Provided, Recorded, Use,
     VTABLE_ALIGN, VTABLE_DROP, VTABLE_FIRST_METHOD, VTABLE_SIZE, WIDE_CONST,
 };
