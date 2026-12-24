@@ -314,10 +314,15 @@ fn concurrent_clients_of_two_roots_are_served_in_turn() {
     }
     for (round, index, child) in children {
         let output = child.wait_with_output().expect("client");
+        // On a busy machine a client says that it waits.
+        let stderr = String::from_utf8(output.stderr).expect("UTF-8");
+        let stderr: String = (stderr.split_inclusive('\n'))
+            .filter(|line| !line.starts_with("shibac: waiting for the daemon ("))
+            .collect();
         let run = Run {
             code: output.status.code().expect("exited"),
             stdout: output.stdout,
-            stderr: output.stderr,
+            stderr: stderr.into_bytes(),
         };
         assert_eq!(run, expected[index], "round {round}: {}", run.text());
     }
