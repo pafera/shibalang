@@ -207,6 +207,8 @@ fn String::retain
 fn String::drain
 fn String::replace_range
 fn String::split_off
+fn String::from_utf16
+fn String::from_utf16_lossy
 [vec]
 fn Vec<T>::splice
 fn Vec<T>::extend_from_slice
@@ -293,6 +295,8 @@ fn [T]::rotate_right
 fn [T]::copy_from_slice
 fn [T]::clone_from_slice
 fn [T]::sort_unstable_by_key
+fn [T]::strip_prefix
+fn [T]::strip_suffix
 [option]
 fn Option<T>::as_deref
 fn Option<T>::as_deref_mut
@@ -682,6 +686,13 @@ struct BorrowMutError
 fn RefCell<T>::into_inner
 struct Ref
 struct RefMut
+fn OnceCell<T>::new
+fn OnceCell<T>::get
+fn OnceCell<T>::get_mut
+fn OnceCell<T>::set
+fn OnceCell<T>::get_or_init
+fn OnceCell<T>::take
+fn OnceCell<T>::into_inner
 [rc]
 struct Rc
 fn Rc<T>::new
@@ -700,6 +711,7 @@ fn Weak<T>::upgrade
 fn Weak<T>::strong_count
 fn Weak<T>::weak_count
 fn Weak<T>::ptr_eq
+fn Rc<T>::new_cyclic
 [mem]
 fn size_of
 fn align_of
@@ -770,6 +782,7 @@ fn Receiver<T>::try_iter
 struct TryIter
 struct IntoIter
 struct Iter
+fn Arc<T>::new_cyclic
 [time]
 fn Duration::as_secs_f32
 fn Instant::checked_add
