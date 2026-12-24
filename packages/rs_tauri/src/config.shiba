@@ -116,6 +116,12 @@ fn read_config(text: &str) -> Result<Config> {
         None | Some(Value::Null) => None
         Some(csp) => Some(read_csp(csp).ok_or_else(fn() { bad("`csp` is not a policy") })?)
     }
+    let capabilities = match app.pointer("/security/capabilities") {
+        None => Vec::new()
+        Some(list) => list.as_array().ok_or_else(
+            fn() { bad("`capabilities` is not a list") },
+        )?.clone()
+    }
     Ok(
         Config {
             product_name: whole.get_str("productName").map(fn(s) { s.to_string() }),
@@ -124,9 +130,7 @@ fn read_config(text: &str) -> Result<Config> {
             plugins: whole.get("plugins").cloned().unwrap_or_else(fn() { json!({}) }),
             windows,
             csp: csp.map(fn(text) { with_ipc(&text) }),
-            capabilities: app.pointer("/security/capabilities").and_then(
-                fn(list) { list.as_array() },
-            ).cloned().unwrap_or_default(),
+            capabilities,
         },
     )
 }

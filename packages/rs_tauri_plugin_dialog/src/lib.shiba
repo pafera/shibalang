@@ -213,8 +213,8 @@ impl MessageDialogBuilder {
     pub fn blocking_show(self) -> bool {
         self.pressed().is_some_and(fn(label) { label == self.buttons.labels()[0] })
     }
-    /// Show it, and wait. To close a message is to press its last button, if it has
-    /// more than one, and one that cannot be shown is a closed one.
+    /// Show it, and wait. A message closed without a button, or one that cannot be
+    /// shown, answers with its last custom label, or else `Cancel`.
     pub fn blocking_show_with_result(self) -> MessageDialogResult {
         MessageDialogResult::of(self.pressed().or_else(fn() { self.buttons.when_closed() }))
     }

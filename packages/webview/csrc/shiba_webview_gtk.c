@@ -325,14 +325,15 @@ static void quit_now(void) {
     for (Asking *at = g_asking; at != NULL; at = at->next) {
         at->cancel(at->dialog);
     }
-    lib.gtk_main_quit();
+    /* No loop yet: a dialog before it runs this, and `app_run` sees the mark. */
+    if (lib.gtk_main_level() > 0) {
+        lib.gtk_main_quit();
+    }
 }
 
 static void run_quit(void *ctx) {
     (void)ctx;
-    if (lib.gtk_main_level() > 0) {
-        quit_now();
-    }
+    quit_now();
 }
 
 void shiba_wv_app_quit(int64_t app) {
@@ -348,7 +349,9 @@ void shiba_wv_app_run(int64_t app) {
     if (!app_here(app, NULL, 0) || lib.gtk_main_level() > 0) {
         return;
     }
-    lib.gtk_main();
+    if (!g_quitting) {
+        lib.gtk_main();
+    }
     pthread_mutex_lock(&g_queue_lock);
     g_ended = true;
     pthread_mutex_unlock(&g_queue_lock);

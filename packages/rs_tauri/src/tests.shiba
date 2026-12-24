@@ -250,4 +250,6 @@ fn a_bad_configuration_is_an_error() {
     assert_eq(bad(twice).to_string(), "a window with label `main` already exists")
     let split = "{\"identifier\": \"a\", \"app\": {\"security\": {\"csp\": \"a\\nb: c\"}}}"
     assert(bad(split).to_string().contains("`csp` is not a policy"))
+    let named = "{\"identifier\": \"a\", \"app\": {\"security\": {\"capabilities\": \"safe\"}}}"
+    assert(bad(named).to_string().contains("`capabilities` is not a list"))
 }
