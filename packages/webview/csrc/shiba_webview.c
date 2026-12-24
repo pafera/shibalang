@@ -1388,29 +1388,83 @@ static pthread_mutex_t g_queue = PTHREAD_MUTEX_INITIALIZER;
  * tells whether the pass it just ran left another one behind. */
 static _Atomic int64_t g_queued;
 
+/* CoreFoundation, declared here rather than pulled from a header. */
+extern const void *kCFRunLoopDefaultMode;
+extern const void *kCFRunLoopCommonModes;
+extern int32_t CFRunLoopRunInMode(const void *mode, double seconds, bool stop);
+extern void *CFRunLoopGetMain(void);
+extern void CFRunLoopPerformBlock(void *loop, const void *mode, void (^block)(void));
+extern void CFRunLoopWakeUp(void *loop);
+
+/* The jobs, oldest first, under `g_queue`. Not libdispatch's main queue: a job
+ * of that one that opens a dialog holds up all others until it is answered. */
+typedef struct QueuedJob {
+    void *ctx;
+    void (*run)(void *);
+    struct QueuedJob *next;
+} QueuedJob;
+static QueuedJob *g_jobs;
+static QueuedJob **g_jobs_end = &g_jobs;
+
+static void run_next_job(void);
+
+static void wake_for_job(void) {
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
+        run_next_job();
+    });
+    CFRunLoopWakeUp(CFRunLoopGetMain());
+}
+
+static void run_next_job(void) {
+    pthread_mutex_lock(&g_queue);
+    QueuedJob *job = g_jobs;
+    if (job != NULL) {
+        g_jobs = job->next;
+        if (g_jobs == NULL) {
+            g_jobs_end = &g_jobs;
+        }
+    }
+    bool more = g_jobs != NULL;
+    pthread_mutex_unlock(&g_queue);
+    if (job == NULL) {
+        return;
+    }
+    if (more) {
+        /* This job may open a dialog, whose loop sees only what is asked now. */
+        wake_for_job();
+    }
+    void *ctx = job->ctx;
+    void (*run)(void *) = job->run;
+    free(job);
+    run(ctx);
+}
+
 int32_t shiba_wv_app_dispatch(int64_t app, void *ctx, void (*run)(void *)) {
     if (run == NULL) {
         return 0;
     }
+    QueuedJob *job = malloc(sizeof(QueuedJob));
+    if (job == NULL) {
+        return 0;
+    }
+    *job = (QueuedJob){ctx, run, NULL};
     AppState *state = app_state(app);
     pthread_mutex_lock(&g_queue);
     if (state != NULL && atomic_load(&state->run_finished)) {
         /* Nothing will ever drain this, so say so and let the caller free it. */
         pthread_mutex_unlock(&g_queue);
+        free(job);
         return 0;
     }
-    dispatch_async_f(dispatch_get_main_queue(), ctx, run);
+    *g_jobs_end = job;
+    g_jobs_end = &job->next;
     atomic_fetch_add(&g_queued, 1);
     pthread_mutex_unlock(&g_queue);
+    wake_for_job();
     return 1;
 }
 
-/* CoreFoundation, declared here rather than pulled from a header: the one call
- * that runs the main queue's blocks after AppKit's loop has returned. */
-extern const void *kCFRunLoopDefaultMode;
-extern int32_t CFRunLoopRunInMode(const void *mode, double seconds, bool stop);
-
-/* Run the main queue's jobs once the loop has returned. A job the loop's last
+/* Run the queue's jobs once the loop has returned. A job the loop's last
  * turn queued would otherwise sit there forever while `dispatch` had answered
  * `1`; a job one of these queues is caught by the next pass, and the bound
  * stops a job that keeps queueing from hanging the return. */
@@ -1426,14 +1480,28 @@ static void drain_main_queue(void) {
     }
 }
 
+/* The app to quit once the open dialog is gone, or NULL. */
+static AppState *g_quit_after_dialog;
+
 /* The main-thread half of a quit posted from another thread. */
 static void run_quit(void *ctx) {
     AppState *state = (AppState *)ctx;
     if (state == NULL || state->application == NULL) {
         return;
     }
-    msg_void_id(state->application, "stop:", (id)0);
-    /* `stop:` only takes effect when the loop next looks for an event, and a
+    /* A dialog has a loop of its own, and `stop:` would end only that one. */
+    id dialog = msg(state->application, "modalWindow");
+    if (dialog != NULL) {
+        g_quit_after_dialog = state;
+        if (msg_bool_class(dialog, "isKindOfClass:", (Class)cls("NSSavePanel"))) {
+            msg_void_id(dialog, "cancel:", (id)0);
+        } else {
+            msg_void_id(state->application, "stopModal", (id)0);
+        }
+    } else {
+        msg_void_id(state->application, "stop:", (id)0);
+    }
+    /* Either only takes effect when the loop next looks for an event, and a
      * loop with no window event pending blocks in `nextEventMatchingMask:`
      * forever. Posting an application-defined event is what wakes it, which is
      * why a quit from a worker thread needs it. */
@@ -1444,6 +1512,19 @@ static void run_quit(void *ctx) {
     if (event != NULL) {
         msg_void_id_id(state->application, "postEvent:atStart:", event, (id)1);
     }
+}
+
+/* Show an alert or a panel. A quit that comes meanwhile cancels it, answers 0
+ * (a stopped alert may say that its button was pressed), and goes on after it. */
+static int64_t run_dialog(id dialog) {
+    int64_t answer = msg_i64(dialog, "runModal");
+    AppState *state = g_quit_after_dialog;
+    if (state != NULL) {
+        g_quit_after_dialog = NULL;
+        run_quit(state);
+        return 0;
+    }
+    return answer;
 }
 
 void shiba_wv_app_quit(int64_t app) {
@@ -4068,7 +4149,7 @@ int32_t shiba_wv_dialog_open(const char *title, const char *directory,
             msg_void_id(panel, "setAllowedContentTypes:", types);
         }
     }
-    int64_t answer = msg_i64(panel, "runModal");
+    int64_t answer = run_dialog(panel);
     int32_t result = 0;
     if (answer == 1) { /* NSModalResponseOK */
         /* Retain the FULL answer first (see `retain_paths`), then copy it
@@ -4115,7 +4196,7 @@ int32_t shiba_wv_dialog_save(const char *title, const char *directory,
     if (default_name != NULL && default_name[0] != '\0') {
         msg_void_id(panel, "setNameFieldStringValue:", nsstring(default_name));
     }
-    int64_t answer = msg_i64(panel, "runModal");
+    int64_t answer = run_dialog(panel);
     int32_t result = 0;
     if (answer == 1) {
         id url = msg(panel, "URL");
@@ -4215,7 +4296,7 @@ int32_t shiba_wv_dialog_message(const char *title, const char *message,
                     nsstring(at == def ? "\r" : ""));
     }
     msg_void_id(collected, "release", (id)0);
-    int64_t which = msg_i64(alert, "runModal");
+    int64_t which = run_dialog(alert);
     pool_close(pool);
     if (which < 1000) { /* NSAlertFirstButtonReturn and up */
         return -1;

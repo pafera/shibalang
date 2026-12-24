@@ -538,3 +538,65 @@ fn the_custom_menu_title_and_close_veto_work() {
     let _ = timer.join()
     println("menu: loop drained the queued build")
 }
+
+/// A quit from another thread cancels the open dialog and ends the loop.
+fn quit_during(kind: &'static str) {
+    let app = App::new("ShibaCode").unwrap()
+    let ended = Arc::new(AtomicBool::new(false))
+    let watch = ended.clone()
+    let quitter = app.dispatcher()
+    let _ = thread::spawn(
+        move fn() {
+            thread::sleep(Duration::from_secs(2))
+            quitter.quit()
+            thread::sleep(Duration::from_secs(10))
+            if !watch.load() {
+                println("{kind}: the loop did not end")
+                process::exit(1)
+            }
+        },
+    )
+    let asker = app.dispatcher()
+    let asked = thread::spawn(
+        move fn() {
+            let asker = asker.app()
+            match kind {
+                "message" => asker.message_dialog("t", "m", &["OK".to_string()], 0).unwrap()
+                "save" => asker.save_dialog(None, None, None).unwrap()
+                _ => {
+                    let spec = pkg::dialog::OpenDialogSpec {
+                        title: None,
+                        directory: None,
+                        can_choose_files: true,
+                        can_choose_directories: false,
+                        allows_multiple_selection: false,
+                        file_extensions: Vec::new(),
+                    }
+                    asker.open_dialog(&spec).unwrap().map(fn(_) { "a file".to_string() })
+                }
+            }
+        },
+    )
+    app.run()
+    ended.store(true)
+    assert_eq(asked.join().unwrap(), None, "{kind}: a quit cancels the dialog")
+    println("{kind}: ended")
+}
+
+#[ignore]
+#[test]
+fn a_quit_ends_the_loop_during_a_message() {
+    quit_during("message")
+}
+
+#[ignore]
+#[test]
+fn a_quit_ends_the_loop_during_an_open_dialog() {
+    quit_during("open")
+}
+
+#[ignore]
+#[test]
+fn a_quit_ends_the_loop_during_a_save_dialog() {
+    quit_during("save")
+}

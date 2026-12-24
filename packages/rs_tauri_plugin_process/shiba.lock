@@ -17,4 +17,4 @@ checksum = "sha256:46138f3e59d182600667d41c1e697d896ea586bedf219cfbd54800dcbfb1e
 name = "webview"
 version = "0.1.0"
 source = "path+../webview"
-checksum = "sha256:0340a5d249ca165612f4ca3d74800964646c6a4d32fca11e4fff72eb5f29639d"
+checksum = "sha256:71b9b2fde4e282cd38e60a47fcb99c4ee44781b27fc783f3020bf5c0dfd56a5f"
