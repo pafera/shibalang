@@ -118,6 +118,9 @@ pub struct Solver<'a, 'pkg> {
     defaults: RefCell<Option<(Symbol, NamedMethods)>>,
     /// The search passed the limit: all of it is an overflow, as in rustc.
     overflowed: Cell<bool>,
+    /// What a callable's signature is read through, for a caller whose types
+    /// name what is behind each `-> impl Trait`.
+    reveal: Option<&'a dyn Fn(Ty) -> Ty>,
 }
 
 /// Impls, each with its method of one name and how that takes `self`.
@@ -157,7 +160,15 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             named: RefCell::default(),
             defaults: RefCell::default(),
             overflowed: Cell::new(false),
+            reveal: None,
         }
+    }
+
+    /// This solver, reading each callable's signature through `reveal`.
+    #[must_use]
+    pub fn revealing(mut self, reveal: &'a dyn Fn(Ty) -> Ty) -> Solver<'a, 'pkg> {
+        self.reveal = Some(reveal);
+        self
     }
 
     /// This solver, also reading closure signatures from `sigs`.
@@ -340,7 +351,8 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         } else {
             tcx.intern(TyKind::Tuple(inputs))
         };
-        Some(vec![args, self.infcx.resolve(output)])
+        let reveal = |ty| self.reveal.map_or(ty, |reveal| reveal(ty));
+        Some(vec![reveal(args), reveal(self.infcx.resolve(output))])
     }
 
     /// The self type the one impl gives whose trait arguments are this
