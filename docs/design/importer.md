@@ -63,7 +63,7 @@ The importer copies the files a crate root reaches and the assets named by a lit
 | `layout.rs` | decides which shiba packages a Cargo package becomes |
 | `manifest.rs` | writes `shiba.toml` |
 | `names.rs` | resolves names to the paths they were imported from |
-| `rules.rs`, `comments.rs`, `consts.rs`, `json.rs` | the rewrites of §5.4 |
+| `rules.rs`, `comments.rs`, `consts.rs`, `json.rs`, `forms.rs` | the rewrites of §5.4 |
 | `deps.rs`, `deps.toml` | the crate table of §6 |
 | `behaviour.rs` | finds the changes of §7 |
 | `oracle.rs` | checks that Rust and shiba read the same statements |
@@ -120,6 +120,7 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R16 | wrap `lock()`, `read()` and `write()` in `Ok::<_, Infallible>(..)` where the code uses a `Result`, if every declaration of the name is a `Mutex` or `RwLock` |
 | R17 | make `serde_json` calls fit `std::json`, whose `to_string` and `to_value` cannot fail; build a `json!` object with a computed key by `insert` |
 | R18 | write `std` forms that shiba names otherwise: `str::to_string` as a value, `*r.start()` of a `RangeInclusive` |
+| R19 | write syntax that shiba lacks another way: a pattern as a parameter, `S { mut a }`, `Self` in a field's type, `impl T + ?Sized`, a `cfg` on a field of a struct value, `concat!` of raw strings |
 
 `anyhow!`, `bail!` and `.context(..)` are never rewritten; `PORT.md` explains the shiba form.
 

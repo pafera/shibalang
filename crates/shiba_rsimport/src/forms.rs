@@ -1,0 +1,345 @@
+//! R19: Rust syntax that shiba's grammar does not have, written another way.
+
+use std::collections::BTreeSet;
+use std::ops::Range;
+
+use quote::ToTokens;
+use syn::punctuated::Punctuated;
+use syn::visit::{self, Visit};
+use syn::{Expr, Pat, Token, Type};
+
+use crate::edits::Edits;
+use crate::names;
+use crate::rules::{count, range, Rewritten};
+
+const RULE: &str = "R19 syntax forms";
+
+/// Parameters, types and `concat!`. The patterns come next, since one may be
+/// in a parameter.
+pub fn items(text: &str, file: &syn::File, edits: &mut Edits, out: &mut Rewritten) {
+    Items { text, edits, out }.visit_file(file);
+}
+
+pub fn patterns(text: &str, file: &syn::File, edits: &mut Edits, out: &mut Rewritten) {
+    Patterns { text, edits, out }.visit_file(file);
+}
+
+struct Items<'a> {
+    text: &'a str,
+    edits: &'a mut Edits,
+    out: &'a mut Rewritten,
+}
+
+impl Items<'_> {
+    fn count(&mut self) {
+        count(&mut self.out.counts, RULE, 1);
+    }
+
+    fn function(&mut self, signature: &syn::Signature, body: Option<&syn::Block>) {
+        let mut words = BTreeSet::new();
+        names::words(signature.to_token_stream(), &mut words);
+        if let Some(body) = body {
+            names::words(body.to_token_stream(), &mut words);
+        }
+        let mut fresh = |name: &str| {
+            let mut found = name.to_string();
+            let mut number = 1;
+            while !words.insert(found.clone()) {
+                number += 1;
+                found = format!("{name}{number}");
+            }
+            found
+        };
+        let mut lets = String::new();
+        let mut generics = Vec::new();
+        for input in &signature.inputs {
+            let syn::FnArg::Typed(input) = input else {
+                continue;
+            };
+            if body.is_some() && !matches!(&*input.pat, Pat::Ident(_) | Pat::Wild(_)) {
+                let name = fresh("arg");
+                let place = range(&input.pat);
+                lets.push_str(&format!(
+                    "\n    let {} = {name};",
+                    &self.text[place.clone()]
+                ));
+                self.edits.replace(place, name);
+                self.count();
+            }
+            let mut unsized_ = Unsized(Vec::new());
+            unsized_.visit_type(&input.ty);
+            for (place, bounds) in unsized_.0 {
+                let name = fresh("Impl");
+                generics.push(format!("{name}: {}", &self.text[bounds]));
+                self.edits.replace(place, name);
+                self.count();
+            }
+        }
+        if let Some(body) = body.filter(|_| !lets.is_empty()) {
+            self.edits
+                .after(range(&body.brace_token.span.open()).end, lets);
+        }
+        if generics.is_empty() {
+            return;
+        }
+        let new = generics.join(", ");
+        match (
+            &signature.generics.gt_token,
+            signature.generics.params.last(),
+        ) {
+            (Some(_), Some(last)) => self.edits.after(range(last).end, format!(", {new}")),
+            (Some(close), None) => self.edits.before(range(close).start, new),
+            _ => {
+                let at = range(&signature.ident).end;
+                self.edits.after(at, format!("<{new}>"));
+            }
+        }
+    }
+
+    /// `Self` in the types of a struct's or an enum's fields.
+    fn fields(&mut self, name: &syn::Ident, generics: &syn::Generics, fields: &syn::Fields) {
+        let (_, arguments, _) = generics.split_for_impl();
+        let arguments = arguments.to_token_stream().to_string().replace(' ', "");
+        let whole = format!("{name}{arguments}");
+        for field in fields {
+            let mut found = Selves(Vec::new());
+            found.visit_type(&field.ty);
+            for place in found.0 {
+                self.edits.replace(place, whole.clone());
+                self.count();
+            }
+        }
+    }
+}
+
+/// Each `impl A + ?Sized`, with its parentheses, and its bounds.
+struct Unsized(Vec<(Range<usize>, Range<usize>)>);
+
+impl Unsized {
+    fn add(&mut self, whole: &Type, inner: &Type) -> bool {
+        let Type::ImplTrait(bounds) = inner else {
+            return false;
+        };
+        let maybe = bounds.bounds.iter().any(
+            |bound| matches!(bound, syn::TypeParamBound::Trait(bound) if bound.maybe.is_some()),
+        );
+        if maybe {
+            self.0.push((range(whole), range(&bounds.bounds)));
+        }
+        maybe
+    }
+}
+
+impl<'ast> Visit<'ast> for Unsized {
+    fn visit_type(&mut self, ty: &'ast Type) {
+        let inner = match ty {
+            Type::Paren(paren) => &paren.elem,
+            _ => ty,
+        };
+        if !self.add(ty, inner) {
+            visit::visit_type(self, ty);
+        }
+    }
+}
+
+struct Selves(Vec<Range<usize>>);
+
+impl<'ast> Visit<'ast> for Selves {
+    fn visit_type_path(&mut self, path: &'ast syn::TypePath) {
+        if path.qself.is_none() && path.path.is_ident("Self") {
+            self.0.push(range(path));
+        }
+        visit::visit_type_path(self, path);
+    }
+}
+
+/// The text a `concat!` of literals makes, if one of them is a raw string:
+/// shiba takes the others.
+fn concat(call: &syn::Macro) -> Option<String> {
+    if !call.path.is_ident("concat") {
+        return None;
+    }
+    let parts = call
+        .parse_body_with(Punctuated::<syn::Lit, Token![,]>::parse_terminated)
+        .ok()?;
+    let mut out = String::new();
+    let mut raw = false;
+    for part in &parts {
+        match part {
+            syn::Lit::Str(text) => {
+                raw |= text.token().to_string().starts_with('r');
+                out.push_str(&text.value());
+            }
+            syn::Lit::Char(ch) => out.push(ch.value()),
+            syn::Lit::Bool(value) => out.push_str(&value.value.to_string()),
+            syn::Lit::Int(number) => out.push_str(number.base10_digits()),
+            _ => return None,
+        }
+    }
+    raw.then(|| format!("{out:?}"))
+}
+
+impl<'ast> Visit<'ast> for Items<'_> {
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        self.function(&item.sig, Some(&item.block));
+        visit::visit_item_fn(self, item);
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+        self.function(&item.sig, Some(&item.block));
+        visit::visit_impl_item_fn(self, item);
+    }
+
+    fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
+        self.function(&item.sig, item.default.as_ref());
+        visit::visit_trait_item_fn(self, item);
+    }
+
+    fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
+        self.fields(&item.ident, &item.generics, &item.fields);
+    }
+
+    fn visit_item_enum(&mut self, item: &'ast syn::ItemEnum) {
+        for variant in &item.variants {
+            self.fields(&item.ident, &item.generics, &variant.fields);
+        }
+    }
+
+    fn visit_macro(&mut self, call: &'ast syn::Macro) {
+        if let Some(text) = concat(call) {
+            self.edits.replace(range(call), text);
+            self.count();
+            return;
+        }
+        for argument in &crate::rules::arguments(call) {
+            self.visit_expr(argument);
+        }
+    }
+}
+
+struct Patterns<'a> {
+    text: &'a str,
+    edits: &'a mut Edits,
+    out: &'a mut Rewritten,
+}
+
+impl Patterns<'_> {
+    /// `X.strip_prefix(y)` used as a `Result`, so a path's: here an
+    /// `Option` of a `&str`.
+    fn stripped(&mut self, value: &Expr) {
+        if matches!(value, Expr::MethodCall(call)
+            if call.method == "strip_prefix" && call.args.len() == 1)
+        {
+            self.edits
+                .after(range(value).end, ".map(std::path::Path::new).ok_or(())");
+            count(&mut self.out.counts, RULE, 1);
+        }
+    }
+
+    /// A struct with fields under one `cfg`: the whole of it twice, since
+    /// shiba takes no attribute there.
+    fn conditional(&mut self, value: &syn::ExprStruct) -> Option<()> {
+        let cfg = |field: &syn::FieldValue| match field.attrs.as_slice() {
+            [only] if only.path().is_ident("cfg") => match &only.meta {
+                syn::Meta::List(list) => Some(self.text[range(&list.tokens)].to_string()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let mut conditions = value.fields.iter().filter_map(cfg);
+        let condition = conditions.next()?;
+        let marked = value.fields.iter().filter(|field| !field.attrs.is_empty());
+        if conditions.any(|other| other != condition) || marked.clone().count() == 0 {
+            return None;
+        }
+        if marked.clone().any(|field| cfg(field).is_none()) {
+            return None;
+        }
+        let whole = range(value);
+        let (mut with, mut without) = (Edits::default(), Edits::default());
+        for pair in value.fields.pairs() {
+            let field = *pair.value();
+            let Some(attribute) = field.attrs.first() else {
+                continue;
+            };
+            let from = range(attribute).start - whole.start;
+            let start = range(&field.member).start - whole.start;
+            let end = pair
+                .punct()
+                .map_or(range(field).end, |comma| range(*comma).end);
+            with.replace(from..start, "");
+            without.replace(from..end - whole.start, "");
+        }
+        let text = &self.text[whole.clone()];
+        let (with, without) = (with.apply(text)?, without.apply(text)?);
+        self.edits.replace(
+            whole,
+            format!(
+                "{{\n#[cfg({condition})]\nlet value = {with};\n#[cfg(not({condition}))]\n\
+                 let value = {without};\nvalue\n}}"
+            ),
+        );
+        count(&mut self.out.counts, RULE, 1);
+        Some(())
+    }
+}
+
+fn is_ok_of(pattern: &Pat) -> bool {
+    matches!(pattern, Pat::TupleStruct(pattern) if pattern.path.is_ident("Ok"))
+}
+
+impl<'ast> Visit<'ast> for Patterns<'_> {
+    fn visit_field_pat(&mut self, field: &'ast syn::FieldPat) {
+        if let (None, Pat::Ident(name)) = (&field.colon_token, &*field.pat) {
+            if name.mutability.is_some() || name.by_ref.is_some() {
+                let start = range(&*field.pat).start;
+                self.edits.before(start, format!("{}: ", name.ident));
+                count(&mut self.out.counts, RULE, 1);
+            }
+        }
+        visit::visit_field_pat(self, field);
+    }
+
+    fn visit_expr_struct(&mut self, value: &'ast syn::ExprStruct) {
+        if self.conditional(value).is_none() {
+            visit::visit_expr_struct(self, value);
+        }
+    }
+
+    fn visit_expr_let(&mut self, test: &'ast syn::ExprLet) {
+        if is_ok_of(&test.pat) {
+            self.stripped(&test.expr);
+        }
+        visit::visit_expr_let(self, test);
+    }
+
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        if let Some(init) = local.init.as_ref().filter(|_| is_ok_of(&local.pat)) {
+            self.stripped(&init.expr);
+        }
+        visit::visit_local(self, local);
+    }
+
+    fn visit_expr_match(&mut self, choice: &'ast syn::ExprMatch) {
+        if choice.arms.iter().any(|arm| is_ok_of(&arm.pat)) {
+            self.stripped(&choice.expr);
+        }
+        visit::visit_expr_match(self, choice);
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        if matches!(
+            call.method.to_string().as_str(),
+            "ok" | "map_err" | "is_ok" | "is_err"
+        ) {
+            self.stripped(&call.receiver);
+        }
+        visit::visit_expr_method_call(self, call);
+    }
+
+    fn visit_macro(&mut self, call: &'ast syn::Macro) {
+        for argument in &crate::rules::arguments(call) {
+            self.visit_expr(argument);
+        }
+    }
+}

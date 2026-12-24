@@ -12,7 +12,7 @@ use syn::{BinOp, Expr, Stmt, Token};
 
 use crate::edits::Edits;
 use crate::names::Crate;
-use crate::{comments, deps, json, tree};
+use crate::{comments, deps, forms, json, tree};
 
 /// How often each rule was used.
 pub type Counts = BTreeMap<&'static str, usize>;
@@ -41,7 +41,9 @@ type Pass<'a> = dyn Fn(&str, &syn::File, &mut Edits, &mut Rewritten) + 'a;
 pub fn rewrite(text: &str, crates: &Crate) -> Option<Result<Rewritten, &'static str>> {
     let mut out = Rewritten::default();
     let mut text = text.to_string();
-    let passes: [&Pass<'_>; 6] = [
+    let passes: [&Pass<'_>; 8] = [
+        &forms::items,
+        &forms::patterns,
         &|text, file, edits, out| names(text, file, crates, edits, out),
         // Before the paths change.
         &|text, file, edits, out| json::rewrite(text, file, crates, edits, out),
@@ -215,6 +217,12 @@ pub fn is_format(name: &str) -> bool {
             | "ensure"
     )
 }
+
+/// Types whose own `to_string` is no path in shiba.
+const PLAIN: &[&str] = &[
+    "str", "bool", "char", "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64",
+    "u128", "usize", "f32", "f64",
+];
 
 fn last_name(path: &syn::Path) -> String {
     path.segments
@@ -428,8 +436,13 @@ impl<'ast> Visit<'ast> for Names<'_> {
         let names: Vec<String> = (path.path.segments.iter())
             .map(|part| part.ident.to_string())
             .collect();
-        if path.qself.is_none() && names == ["str", "to_string"] {
-            self.edits.replace(range(path), "|s: &str| s.to_string()");
+        let own = match names.as_slice() {
+            [ty, method] if path.qself.is_none() && method == "to_string" => Some(ty.as_str()),
+            _ => None,
+        };
+        if let Some(ty) = own.filter(|ty| PLAIN.contains(ty)) {
+            self.edits
+                .replace(range(path), format!("|s: &{ty}| s.to_string()"));
             self.count("R18 `std` forms");
         }
         visit::visit_expr_path(self, path);
@@ -1410,6 +1423,48 @@ mod tests {
     }
 
     #[test]
+    fn r19_writes_syntax_shiba_has() {
+        for (rust, wanted) in [
+            (
+                "fn f(a: i32, (b, c): (i32, i32)) -> i32 { a + b + c }\n",
+                "fn f(a: i32, arg: (i32, i32)) -> i32 {\n    let (b, c) = arg; a + b + c }\n",
+            ),
+            (
+                "fn f(arg: i32, S { mut a }: S) { g(arg, a) }\n",
+                "fn f(arg: i32, arg2: S) {\n    let S { a: mut a } = arg2; g(arg, a) }\n",
+            ),
+            (
+                "fn f<T>(o: &mut (impl Write + ?Sized), t: T) {}\n",
+                "fn f<T, Impl: Write + ?Sized>(o: &mut Impl, t: T) {}\n",
+            ),
+            (
+                "struct S<T> { me: Weak<Self>, t: T }\n",
+                "struct S<T> { me: Weak<S<T>>, t: T }\n",
+            ),
+            (
+                "const A: &str = concat!(r\"\\d\", \"b\", 1);\n",
+                "const A: &str = \"\\\\db1\";\n",
+            ),
+            (
+                "fn f(p: &Path) { if let Ok(r) = p.strip_prefix(\"a\") { g(r) } }\n",
+                "fn f(p: &Path) { if let Ok(r) = p.strip_prefix(\"a\").map(std::path::Path::new).ok_or(()) { g(r) } }\n",
+            ),
+        ] {
+            assert_eq!(whole(rust), wanted, "from {rust}");
+        }
+        for same in [
+            "fn f(a: i32, _: i32) {}\n",
+            "fn f(o: &mut impl Write) {}\n",
+            "impl S { fn f(self: &Arc<Self>) {} }\n",
+            "const A: &str = concat!(\"a\", 1);\n",
+            "fn f(p: &str) { if let Some(r) = p.strip_prefix(\"a\") { g(r) } }\n",
+            "fn f() { let S { a: mut b, c } = s; }\n",
+        ] {
+            assert_eq!(whole(same), same);
+        }
+    }
+
+    #[test]
     fn r18_names_what_std_has() {
         let new = |body: &str| {
             let text = format!("fn f(r: &RangeInclusive<i32>, m: Match) {{\n{body}\n}}\n");
@@ -1427,6 +1482,8 @@ mod tests {
             ("g(*r.start(), *r.end() + 1);", "g(r.start, r.end + 1);"),
             ("str::to_string(a);", "str::to_string(a);"),
             ("a.map(str::trim);", "a.map(str::trim);"),
+            ("a.map(u16::to_string);", "a.map(|s: &u16| s.to_string());"),
+            ("a.map(T::to_string);", "a.map(T::to_string);"),
             ("g(*m.start());", "g(*m.start());"),
         ] {
             assert_eq!(new(rust), wanted);

@@ -900,3 +900,60 @@ fn main() {
 "#,
     );
 }
+
+#[test]
+fn syntax_that_shiba_lacks_is_written_another_way() {
+    same(
+        r##"
+use std::io::Write;
+use std::path::Path;
+use std::sync::{Mutex, Weak};
+struct Node {
+    parent: Mutex<Weak<Self>>,
+    n: i32,
+    #[cfg(windows)]
+    w: i32,
+    #[cfg(not(windows))]
+    u: i32,
+}
+enum Shape {
+    Square { side: i32 },
+    Point,
+}
+const RAW: &str = concat!(r"(a\d+)", "|b", r#"q"q"#, 3);
+fn pair((a, b): (i32, i32), arg: i32) -> i32 {
+    a + b + arg
+}
+fn hello(out: &mut (impl Write + ?Sized)) {
+    out.write_all(b"hi\n").unwrap();
+}
+fn grown(shape: Shape) -> i32 {
+    match shape {
+        Shape::Square { mut side } => {
+            side += 1;
+            side
+        }
+        Shape::Point => 0,
+    }
+}
+fn main() {
+    let node = Node {
+        parent: Mutex::new(Weak::new()),
+        n: 1,
+        #[cfg(not(windows))]
+        u: 5,
+    };
+    println!("{} {}", node.n + node.u, node.parent.lock().unwrap().upgrade().is_none());
+    println!("{RAW} {} {}", pair((1, 2), 3), grown(Shape::Square { side: 1 }) + grown(Shape::Point));
+    hello(&mut std::io::stdout());
+    let out: &mut dyn Write = &mut std::io::stdout();
+    hello(out);
+    if let Ok(rest) = Path::new("/a/b").strip_prefix("/a") {
+        println!("{}", rest.display());
+    }
+    let texts: Vec<String> = [1u16, 2].iter().map(u16::to_string).collect();
+    println!("{texts:?}");
+}
+"##,
+    );
+}
