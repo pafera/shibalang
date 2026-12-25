@@ -74,11 +74,75 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 
 ## For imported Rust programs
 
-
-
-## Working on a package
 `shibac import` uses these. Each has the API of the Rust crate it is named after.
-| [`rs_percent_encoding`](rs_percent_encoding/README.md) | percent-encoding, as `percent-encoding` 2 |
-| [`rs_pulldown_cmark`](rs_pulldown_cmark/README.md) | Markdown to events and HTML, as `pulldown-cmark` 0.12 |
+
 | package | what it does |
 |---|---|
+| [`rs_aho_corasick`](rs_aho_corasick/README.md) | many strings found at once, as `aho-corasick` 1 |
+| [`rs_anyhow`](rs_anyhow/README.md) | one error type with context, as `anyhow` 1 |
+| [`rs_apple_native_keyring_store`](rs_apple_native_keyring_store/README.md) | the macOS keychain, as `apple-native-keyring-store` 1 |
+| [`rs_base64`](rs_base64/README.md) | base64 engines, as `base64` |
+| [`rs_bytes`](rs_bytes/README.md) | buffers that are cheap to share and cut, as `bytes` 1 |
+| [`rs_calamine`](rs_calamine/README.md) | reading xlsx files, as `calamine` 0.40 |
+| [`rs_chacha20poly1305`](rs_chacha20poly1305/README.md) | ChaCha20-Poly1305, as `chacha20poly1305` |
+| [`rs_chrono`](rs_chrono/README.md) | dates, times and time zones, as `chrono` 0.4 |
+| [`rs_chrono_tz`](rs_chrono_tz/README.md) | the zones of the tz database, as `chrono-tz` 0.10 |
+| [`rs_dirs`](rs_dirs/README.md) | the user's directories, as `dirs` 6 |
+| [`rs_fancy_regex`](rs_fancy_regex/README.md) | regular expressions with look-around, as `fancy-regex` |
+| [`rs_futures`](rs_futures/README.md) | streams, sinks and `join_all` on threads, as `futures` 0.3 |
+| [`rs_getrandom`](rs_getrandom/README.md) | random bytes, as `getrandom` |
+| [`rs_http`](rs_http/README.md) | the types of `http` 1 |
+| [`rs_keyring_core`](rs_keyring_core/README.md) | passwords, as `keyring-core` 1 |
+| [`rs_libc`](rs_libc/README.md) | process, user and clock calls of `libc` |
+| [`rs_percent_encoding`](rs_percent_encoding/README.md) | percent-encoding, as `percent-encoding` 2 |
+| [`rs_plist`](rs_plist/README.md) | property lists, as `plist` |
+| [`rs_portable_pty`](rs_portable_pty/README.md) | programs in a terminal, as `portable-pty` |
+| [`rs_pulldown_cmark`](rs_pulldown_cmark/README.md) | Markdown to events and HTML, as `pulldown-cmark` 0.12 |
+| [`rs_rand`](rs_rand/README.md) | the common part of `rand` 0.9 |
+| [`rs_regex`](rs_regex/README.md) | regular expressions, as `regex` |
+| [`rs_rusqlite`](rs_rusqlite/README.md) | SQLite, as `rusqlite` |
+| [`rs_rust_decimal`](rs_rust_decimal/README.md) | decimal numbers, as `rust_decimal` 1.43 |
+| [`rs_serde`](rs_serde/README.md) | hand-written `serde` impls over `std::json`, as `serde` 1 |
+| [`rs_sha2`](rs_sha2/README.md) | SHA-256 and SHA-512, as `sha2` |
+| [`rs_sqlparser`](rs_sqlparser/README.md) | SQL to a syntax tree, as `sqlparser` 0.63 |
+| [`rs_sysinfo`](rs_sysinfo/README.md) | processes and the system, as `sysinfo` |
+| [`rs_tauri`](rs_tauri/README.md) | desktop programs with a web page, as `tauri` 2 |
+| [`rs_tauri_plugin_dialog`](rs_tauri_plugin_dialog/README.md) | file dialogs and messages, as `tauri-plugin-dialog` 2 |
+| [`rs_tauri_plugin_notification`](rs_tauri_plugin_notification/README.md) | messages in the notification area, as `tauri-plugin-notification` 2 |
+| [`rs_tauri_plugin_opener`](rs_tauri_plugin_opener/README.md) | open links and files in the system's programs, as `tauri-plugin-opener` 2 |
+| [`rs_tauri_plugin_process`](rs_tauri_plugin_process/README.md) | the page ends or restarts its program, as `tauri-plugin-process` 2 |
+| [`rs_tauri_plugin_single_instance`](rs_tauri_plugin_single_instance/README.md) | one running copy of a program, as `tauri-plugin-single-instance` 2 |
+| [`rs_tauri_specta`](rs_tauri_specta/README.md) | the commands of a program, as `tauri-specta` 2 |
+| [`rs_tempfile`](rs_tempfile/README.md) | temporary files and directories, as `tempfile` 3 |
+| [`rs_tokio`](rs_tokio/README.md) | tasks, time, sync and TCP on threads, as `tokio` 1 |
+| [`rs_tokio_postgres`](rs_tokio_postgres/README.md) | PostgreSQL client, as `tokio-postgres` 0.7 |
+| [`rs_tokio_util`](rs_tokio_util/README.md) | the codecs of `tokio-util` 0.7 |
+| [`rs_toml`](rs_toml/README.md) | TOML, as `toml` |
+| [`rs_tracing`](rs_tracing/README.md) | events and levels, as `tracing` 0.1 |
+| [`rs_tracing_subscriber`](rs_tracing_subscriber/README.md) | events as text, as `tracing-subscriber` 0.3 |
+| [`rs_tungstenite`](rs_tungstenite/README.md) | WebSockets, as `tungstenite` 0.27 |
+| [`rs_zip`](rs_zip/README.md) | ZIP archives, as `zip` |
+
+## Working on a package
+
+Run these in the package's folder:
+
+```sh
+shibac fmt --check
+shibac test
+```
+
+`cargo test --workspace` does this for every package.
+
+`scripts/package.sh` puts the packages in `dist/registry/` and in the release. They are
+also in the [public registry](https://github.com/pafera/shiba-packages), where a version
+never changes: raise the `version` of a package when you change it.
+To use another registry, set `SHIBA_REGISTRY`, or `[registries.default]` in
+`~/.shiba/config.toml`.
+
+## Licences
+
+The packages are under GPL-3.0-or-later with the
+[runtime exception](../RUNTIME-EXCEPTION.md): a program that uses one may have any
+licence. Some contain code or data from other projects. Those have a `NOTICE` file that names the project, its licence and
+the files it applies to. If you add such code, add or update the `NOTICE`.

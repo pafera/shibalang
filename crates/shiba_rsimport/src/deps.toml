@@ -110,10 +110,6 @@ api = ["std::encoding::base64"]
 advice = "`std::encoding::hex`"
 api = ["std::encoding::hex"]
 
-[percent-encoding]
-advice = "`std::encoding::percent`: functions for a component, a path and a form"
-api = ["std::encoding::percent"]
-
 [zip]
 plain = ["ZipArchive", "read::ZipArchive"]
 differs = "`zip`: a `ZipArchive` holds the whole archive in memory; a `ZipWriter` dropped without `finish` leaves an incomplete one; no directories, times, permissions or encryption"

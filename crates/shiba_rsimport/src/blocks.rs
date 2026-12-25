@@ -121,6 +121,17 @@ impl<'ast> Visit<'ast> for Blocks<'_> {
     /// A check the compiler made is a test, or a statement in a function.
     fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
         visit::visit_item_const(self, item);
+        // A constant holds no reference to a struct; `percent-encoding` takes
+        // the set itself too.
+        if let (syn::Type::Reference(of), Expr::Reference(set)) = (&*item.ty, &*item.expr) {
+            let own =
+                |path: &syn::Path| path.segments.last().is_some_and(|p| p.ident == "AsciiSet");
+            if matches!(&*of.elem, syn::Type::Path(path) if own(&path.path)) {
+                (self.edits).replace(range(of).start..range(&*of.elem).start, "");
+                (self.edits).replace(range(set).start..range(&*set.expr).start, "");
+                self.rust += 1;
+            }
+        }
         let unit = matches!(&*item.ty, syn::Type::Tuple(tuple) if tuple.elems.is_empty());
         if item.ident != "_" || !unit {
             return;

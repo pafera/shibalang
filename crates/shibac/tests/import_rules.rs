@@ -1520,6 +1520,37 @@ true
     assert_eq!(all.get(..wanted.len()), Some(wanted), "{all}");
 }
 
+/// `rs_*` packages stand in for crates without an entry in `deps.toml`.
+#[test]
+fn text_packages_do_what_their_crates_do() {
+    let source = r#"
+use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, CONTROLS, NON_ALPHANUMERIC};
+use pulldown_cmark::{html, Options, Parser};
+
+const PATH: &AsciiSet = &CONTROLS.add(b' ').add(b'/').add(b'%');
+
+fn main() {
+    println!("{}", utf8_percent_encode("a b/ü%", PATH));
+    let all: String = utf8_percent_encode("a-b", NON_ALPHANUMERIC).collect();
+    println!("{all} {:?}", percent_decode_str("a%20b").decode_utf8().unwrap());
+    println!("{}", percent_decode_str("%ff").decode_utf8().is_err());
+    let mut out = String::new();
+    let parser = Parser::new_ext("T\n=\n\n~~a~~ *b*", Options::ENABLE_STRIKETHROUGH);
+    html::push_html(&mut out, parser);
+    print!("{out}");
+}
+"#;
+    let cargo = manifest_with("percent-encoding = \"2\"\npulldown-cmark = \"0.12\"\n");
+    let dir = tree(&[("rs/Cargo.toml", &cargo), ("rs/src/main.rs", source)]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}\n{}", files["src/main.shiba"]);
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    let wanted =
+        "a%20b%2F%C3%BC%25\na%2Db \"a b\"\ntrue\n<h1>T</h1>\n<p><del>a</del> <em>b</em></p>\n";
+    assert_eq!(all.get(..wanted.len()), Some(wanted), "{all}");
+}
+
 /// R34: a derive of the project's own is run only when asked for.
 #[test]
 fn derives_of_the_project_are_run_when_asked() {

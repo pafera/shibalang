@@ -185,7 +185,7 @@ const MIN_FIXTURES: usize = 349;
 /// the 121st-127th. `condvar_result_waits`, `shared_slices`,
 /// `sync_rwlock_writer_gets_in`, `std_rust_spellings` (threads),
 /// `std_rust_values` (networking) and `let_extends_branches` (no catch point)
-/// the 128th-133rd. `sync_rwlock_reader_gets_in` (threads) the 134th.
+/// the 128th-133rd. `commands_take_paths` (spawns processes) the 134th.
 #[cfg(feature = "llvm")]
 const MAX_WASM_SKIP: usize = 134;
 
