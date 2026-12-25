@@ -1,0 +1,210 @@
+//! Byte and substring search with the API of the Rust crate `memchr` 2.
+use std::iter::DoubleEndedIterator
+use std::iter::Rev
+use std::mem
+
+/// Where `needle` first is in `haystack`.
+pub fn memchr(needle: u8, haystack: &[u8]) -> Option<usize> {
+    let at = mem::find_byte(haystack, needle, 0)
+    if at < haystack.len() {
+        Some(at)
+    } else {
+        None
+    }
+}
+
+/// Where either byte first is.
+pub fn memchr2(needle1: u8, needle2: u8, haystack: &[u8]) -> Option<usize> {
+    haystack.iter().position(
+        fn(item) {
+            let &b = item
+            b == needle1 || b == needle2
+        },
+    )
+}
+
+/// Where one of the three bytes first is.
+pub fn memchr3(needle1: u8, needle2: u8, needle3: u8, haystack: &[u8]) -> Option<usize> {
+    haystack.iter().position(
+        fn(item) {
+            let &b = item
+            b == needle1 || b == needle2 || b == needle3
+        },
+    )
+}
+
+/// Where `needle` last is in `haystack`.
+pub fn memrchr(needle: u8, haystack: &[u8]) -> Option<usize> {
+    haystack.iter().rposition(
+        fn(item) {
+            let &b = item
+            b == needle
+        },
+    )
+}
+
+/// Where either byte last is.
+pub fn memrchr2(needle1: u8, needle2: u8, haystack: &[u8]) -> Option<usize> {
+    haystack.iter().rposition(
+        fn(item) {
+            let &b = item
+            b == needle1 || b == needle2
+        },
+    )
+}
+
+/// Where one of the three bytes last is.
+pub fn memrchr3(needle1: u8, needle2: u8, needle3: u8, haystack: &[u8]) -> Option<usize> {
+    haystack.iter().rposition(
+        fn(item) {
+            let &b = item
+            b == needle1 || b == needle2 || b == needle3
+        },
+    )
+}
+
+/// Every place of `needle`.
+pub fn memchr_iter(needle: u8, haystack: &[u8]) -> Memchr<'_> {
+    Memchr::new(needle, haystack)
+}
+
+/// Every place of either byte.
+pub fn memchr2_iter(needle1: u8, needle2: u8, haystack: &[u8]) -> Memchr2<'_> {
+    Memchr2::new(needle1, needle2, haystack)
+}
+
+/// Every place of one of the three bytes.
+pub fn memchr3_iter(needle1: u8, needle2: u8, needle3: u8, haystack: &[u8]) -> Memchr3<'_> {
+    Memchr3::new(needle1, needle2, needle3, haystack)
+}
+
+/// Every place of `needle`, the last first.
+pub fn memrchr_iter(needle: u8, haystack: &[u8]) -> Rev<Memchr<'_>> {
+    Memchr::new(needle, haystack).rev()
+}
+
+/// Every place of either byte, the last first.
+pub fn memrchr2_iter(needle1: u8, needle2: u8, haystack: &[u8]) -> Rev<Memchr2<'_>> {
+    Memchr2::new(needle1, needle2, haystack).rev()
+}
+
+/// Every place of one of the three bytes, the last first.
+pub fn memrchr3_iter(needle1: u8, needle2: u8, needle3: u8, haystack: &[u8]) -> Rev<Memchr3<'_>> {
+    Memchr3::new(needle1, needle2, needle3, haystack).rev()
+}
+
+/// The part of a haystack an iterator has left, and where it starts.
+#[derive(Clone, Debug)]
+struct Rest<'h> {
+    haystack: &'h [u8]
+    start: usize
+}
+
+impl<'h> Rest<'h> {
+    /// Past a match at `at` of what is left; its place in the whole haystack.
+    fn front(&mut self, at: Option<usize>) -> Option<usize> {
+        let at = at?
+        let found = self.start + at
+        self.haystack = &self.haystack[at + 1..]
+        self.start = found + 1
+        Some(found)
+    }
+    fn back(&mut self, at: Option<usize>) -> Option<usize> {
+        let at = at?
+        self.haystack = &self.haystack[..at]
+        Some(self.start + at)
+    }
+}
+
+/// The places of one byte.
+#[derive(Clone, Debug)]
+pub struct Memchr<'h> {
+    needle: u8
+    rest: Rest<'h>
+}
+
+impl<'h> Memchr<'h> {
+    pub fn new(needle1: u8, haystack: &'h [u8]) -> Memchr<'h> {
+        Memchr { needle: needle1, rest: Rest { haystack, start: 0 } }
+    }
+}
+
+impl<'h> Iterator for Memchr<'h> {
+    type Item = usize
+    fn next(&mut self) -> Option<usize> {
+        let at = memchr(self.needle, self.rest.haystack)
+        self.rest.front(at)
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (0, Some(self.rest.haystack.len()))
+    }
+}
+
+impl<'h> DoubleEndedIterator for Memchr<'h> {
+    fn next_back(&mut self) -> Option<usize> {
+        let at = memrchr(self.needle, self.rest.haystack)
+        self.rest.back(at)
+    }
+}
+
+/// The places of two bytes.
+#[derive(Clone, Debug)]
+pub struct Memchr2<'h> {
+    needles: [u8; 2]
+    rest: Rest<'h>
+}
+
+impl<'h> Memchr2<'h> {
+    pub fn new(needle1: u8, needle2: u8, haystack: &'h [u8]) -> Memchr2<'h> {
+        Memchr2 { needles: [needle1, needle2], rest: Rest { haystack, start: 0 } }
+    }
+}
+
+impl<'h> Iterator for Memchr2<'h> {
+    type Item = usize
+    fn next(&mut self) -> Option<usize> {
+        let at = memchr2(self.needles[0], self.needles[1], self.rest.haystack)
+        self.rest.front(at)
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (0, Some(self.rest.haystack.len()))
+    }
+}
+
+impl<'h> DoubleEndedIterator for Memchr2<'h> {
+    fn next_back(&mut self) -> Option<usize> {
+        let at = memrchr2(self.needles[0], self.needles[1], self.rest.haystack)
+        self.rest.back(at)
+    }
+}
+
+/// The places of three bytes.
+#[derive(Clone, Debug)]
+pub struct Memchr3<'h> {
+    needles: [u8; 3]
+    rest: Rest<'h>
+}
+
+impl<'h> Memchr3<'h> {
+    pub fn new(needle1: u8, needle2: u8, needle3: u8, haystack: &'h [u8]) -> Memchr3<'h> {
+        Memchr3 { needles: [needle1, needle2, needle3], rest: Rest { haystack, start: 0 } }
+    }
+}
+
+impl<'h> Iterator for Memchr3<'h> {
+    type Item = usize
+    fn next(&mut self) -> Option<usize> {
+        let at = memchr3(self.needles[0], self.needles[1], self.needles[2], self.rest.haystack)
+        self.rest.front(at)
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (0, Some(self.rest.haystack.len()))
+    }
+}
+
+impl<'h> DoubleEndedIterator for Memchr3<'h> {
+    fn next_back(&mut self) -> Option<usize> {
+        let at = memrchr3(self.needles[0], self.needles[1], self.needles[2], self.rest.haystack)
+        self.rest.back(at)
+    }
+}

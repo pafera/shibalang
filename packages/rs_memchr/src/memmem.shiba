@@ -1,0 +1,393 @@
+//! Substring search. The time is at most linear in the haystack and the
+//! needle together: a search starts by comparing at each place, forward only at
+//! those of one byte of the needle, and goes on with Knuth, Morris and Pratt's once that compared
+//! too much.
+use std::borrow::Cow
+use std::convert::AsBytes
+use std::convert::AsRef
+use std::mem
+
+/// What can be searched for: Rust's `AsRef<[u8]>`.
+pub trait Needle {
+    fn needle_bytes(&self) -> &[u8]
+}
+
+impl Needle for [u8] {
+    fn needle_bytes(&self) -> &[u8] {
+        self
+    }
+}
+
+impl Needle for str {
+    fn needle_bytes(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
+impl<const N: usize> Needle for [u8; N] {
+    fn needle_bytes(&self) -> &[u8] {
+        self
+    }
+}
+
+impl Needle for Vec<u8> {
+    fn needle_bytes(&self) -> &[u8] {
+        self
+    }
+}
+
+impl Needle for String {
+    fn needle_bytes(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
+impl Needle for Cow<'_, [u8]> {
+    fn needle_bytes(&self) -> &[u8] {
+        &**self
+    }
+}
+
+impl Needle for Box<[u8]> {
+    fn needle_bytes(&self) -> &[u8] {
+        &**self
+    }
+}
+
+impl<T> Needle for &T where T: ?Sized + Needle {
+    fn needle_bytes(&self) -> &[u8] {
+        (**self).needle_bytes()
+    }
+}
+
+/// Where `needle` first is in `haystack`.
+pub fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    forward(haystack, needle, anchor(needle))
+}
+
+/// Where `needle` last is in `haystack`.
+pub fn rfind(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    backward(haystack, needle)
+}
+
+/// Every place of `needle` that does not overlap the one before.
+pub fn find_iter<'a, N>(
+    haystack: &'a [u8],
+    needle: &'a N,
+) -> FindIter<'a> where N: ?Sized + Needle {
+    FindIter { haystack, finder: Finder::new(needle), pos: 0 }
+}
+
+/// The same from the end.
+pub fn rfind_iter<'a, N>(
+    haystack: &'a [u8],
+    needle: &'a N,
+) -> FindRevIter<'a> where N: ?Sized + Needle {
+    FindRevIter { haystack, finder: FinderRev::new(needle), pos: Some(haystack.len()) }
+}
+
+/// A needle to find in many haystacks.
+#[derive(Clone, Debug)]
+pub struct Finder<'n> {
+    needle: Cow<'n, [u8]>
+    anchor: usize
+}
+
+impl<'n> Finder<'n> {
+    pub fn new<B>(needle: &'n B) -> Finder<'n> where B: ?Sized + Needle {
+        let needle = needle.needle_bytes()
+        Finder { needle: Cow::Borrowed(needle), anchor: anchor(needle) }
+    }
+    pub fn find(&self, haystack: &[u8]) -> Option<usize> {
+        forward(haystack, &self.needle, self.anchor)
+    }
+    pub fn find_iter<'a>(&'a self, haystack: &'a [u8]) -> FindIter<'a> {
+        FindIter { haystack, finder: self.as_ref(), pos: 0 }
+    }
+    /// The same finder with a needle of its own.
+    pub fn into_owned(self) -> Finder<'static> {
+        Finder { needle: Cow::Owned(self.needle.into_owned()), anchor: self.anchor }
+    }
+    pub fn as_ref(&self) -> Finder<'_> {
+        Finder { needle: Cow::Borrowed(&*self.needle), anchor: self.anchor }
+    }
+    pub fn needle(&self) -> &[u8] {
+        &self.needle
+    }
+}
+
+/// A needle to find from the end of many haystacks.
+#[derive(Clone, Debug)]
+pub struct FinderRev<'n> { needle: Cow<'n, [u8]> }
+
+impl<'n> FinderRev<'n> {
+    pub fn new<B>(needle: &'n B) -> FinderRev<'n> where B: ?Sized + Needle {
+        FinderRev { needle: Cow::Borrowed(needle.needle_bytes()) }
+    }
+    pub fn rfind<B>(&self, haystack: B) -> Option<usize> where B: AsBytes {
+        backward(haystack.byte_slice(), &self.needle)
+    }
+    pub fn rfind_iter<'a>(&'a self, haystack: &'a [u8]) -> FindRevIter<'a> {
+        FindRevIter { haystack, finder: self.as_ref(), pos: Some(haystack.len()) }
+    }
+    /// The same finder with a needle of its own.
+    pub fn into_owned(self) -> FinderRev<'static> {
+        FinderRev { needle: Cow::Owned(self.needle.into_owned()) }
+    }
+    pub fn as_ref(&self) -> FinderRev<'_> {
+        FinderRev { needle: Cow::Borrowed(&*self.needle) }
+    }
+    pub fn needle(&self) -> &[u8] {
+        &self.needle
+    }
+}
+
+/// The places [`find_iter`] finds.
+#[derive(Clone, Debug)]
+pub struct FindIter<'a> {
+    haystack: &'a [u8]
+    finder: Finder<'a>
+    pos: usize
+}
+
+impl<'a> FindIter<'a> {
+    /// The same iterator with a copy of the needle. Its type still has the
+    /// lifetime of the first needle.
+    pub fn into_owned(self) -> FindIter<'a> {
+        FindIter {
+            haystack: self.haystack,
+            finder: Finder {
+                needle: Cow::Owned(self.finder.needle.into_owned()),
+                anchor: self.finder.anchor,
+            },
+            pos: self.pos,
+        }
+    }
+}
+
+impl<'a> Iterator for FindIter<'a> {
+    type Item = usize
+    fn next(&mut self) -> Option<usize> {
+        if self.pos > self.haystack.len() {
+            return None
+        }
+        let at = self.pos + self.finder.find(&self.haystack[self.pos..])?
+        self.pos = at + self.finder.needle.len().max(1)
+        Some(at)
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        if self.pos > self.haystack.len() {
+            return (0, Some(0))
+        }
+        let left = self.haystack.len() - self.pos
+        match self.finder.needle.len() {
+            0 => (left + 1, Some(left + 1))
+            width => (0, Some(left / width))
+        }
+    }
+}
+
+/// The places [`rfind_iter`] finds.
+#[derive(Clone, Debug)]
+pub struct FindRevIter<'a> {
+    haystack: &'a [u8]
+    finder: FinderRev<'a>
+    pos: Option<usize>
+}
+
+impl<'a> FindRevIter<'a> {
+    /// The same iterator with a copy of the needle. Its type still has the
+    /// lifetime of the first needle.
+    pub fn into_owned(self) -> FindRevIter<'a> {
+        FindRevIter {
+            haystack: self.haystack,
+            finder: FinderRev { needle: Cow::Owned(self.finder.needle.into_owned()) },
+            pos: self.pos,
+        }
+    }
+}
+
+impl<'a> Iterator for FindRevIter<'a> {
+    type Item = usize
+    fn next(&mut self) -> Option<usize> {
+        let end = self.pos?
+        let at = backward(&self.haystack[..end], &self.finder.needle)?
+        self.pos = if at == end {
+            end.checked_sub(1)
+        } else {
+            Some(at)
+        }
+        Some(at)
+    }
+}
+
+/// What makes a finder.
+#[derive(Clone, Debug, Default)]
+pub struct FinderBuilder
+
+impl FinderBuilder {
+    pub fn new() -> FinderBuilder {
+        FinderBuilder
+    }
+    pub fn build_forward<'n, B>(&self, needle: &'n B) -> Finder<'n> where B: ?Sized + Needle {
+        Finder::new(needle)
+    }
+    pub fn build_reverse<'n, B>(&self, needle: &'n B) -> FinderRev<'n> where B: ?Sized + Needle {
+        FinderRev::new(needle)
+    }
+    pub fn build_forward_owned<B>(&self, needle: B) -> Finder<'static> where B: Needle {
+        Finder::new(&needle).into_owned()
+    }
+    pub fn build_reverse_owned<B>(&self, needle: B) -> FinderRev<'static> where B: Needle {
+        FinderRev::new(&needle).into_owned()
+    }
+    /// Takes what Rust's does; the search is the same.
+    pub fn prefilter(&mut self, prefilter: Prefilter) -> &mut FinderBuilder {
+        let _ = prefilter
+        self
+    }
+}
+
+/// Whether Rust's search looks for rare bytes first.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum Prefilter {
+    None
+    #[default]
+    Auto
+}
+
+/// Comparisons a search may spend on places that do not match, per byte it
+/// passed, before it goes on with the one that never compares a byte again.
+const PATIENCE: usize = 4
+
+/// The place in `needle` of its byte that is rarest in most texts.
+fn anchor(needle: &[u8]) -> usize {
+    let mut best = 0
+    let mut least = 255
+    for (at, &byte) in needle.iter().enumerate() {
+        let rank = match byte {
+            0 | b' ' | b'e' | b't' | b'a' => 5
+            b'o' | b'i' | b'n' | b's' | b'r' | b'l' | b'\n' => 4
+            b'a'..=b'z' => 3
+            b'0'..=b'9' | b'.' | b',' | b'"' | b'/' | b'_' | b'-' | b'=' | 255 => 2
+            b'A'..=b'Z' => 1
+            _ => 0
+        }
+        if rank < least {
+            least = rank
+            best = at
+        }
+    }
+    best
+}
+
+fn forward(haystack: &[u8], needle: &[u8], anchor: usize) -> Option<usize> {
+    let width = needle.len()
+    if width == 0 {
+        return Some(0)
+    }
+    if width > haystack.len() {
+        return None
+    }
+    let last = haystack.len() - width
+    let mut spent = 0
+    let mut pos = 0
+    while pos <= last {
+        let hit = mem::find_byte(haystack, needle[anchor], pos + anchor)
+        if hit > last + anchor {
+            return None
+        }
+        let start = hit - anchor
+        let mut same = 0
+        while same < width && haystack[start + same] == needle[same] {
+            same += 1
+        }
+        if same == width {
+            return Some(start)
+        }
+        spent += same
+        pos = start + 1
+        if spent > PATIENCE * (pos + width) {
+            return linear(&haystack[pos..], needle, false).map(fn(at) { pos + at })
+        }
+    }
+    None
+}
+
+fn backward(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    let width = needle.len()
+    if width == 0 {
+        return Some(haystack.len())
+    }
+    if width > haystack.len() {
+        return None
+    }
+    let places = haystack.len() - width + 1
+    let mut spent = 0
+    for passed in 0..places {
+        let start = places - 1 - passed
+        let mut left = width
+        while left > 0 && haystack[start + left - 1] == needle[left - 1] {
+            left -= 1
+        }
+        if left == 0 {
+            return Some(start)
+        }
+        spent += width - left
+        if spent > PATIENCE * (passed + width) {
+            // The places from `start` on do not match.
+            return linear(&haystack[..start + width - 1], needle, true)
+        }
+    }
+    None
+}
+
+/// Knuth, Morris and Pratt's search; with `reverse`, of both texts read from the
+/// end. `needle` is not empty.
+fn linear(haystack: &[u8], needle: &[u8], reverse: bool) -> Option<usize> {
+    let width = needle.len()
+    let length = haystack.len()
+    let wanted = fn(at: usize) -> u8 {
+        if reverse {
+            needle[width - 1 - at]
+        } else {
+            needle[at]
+        }
+    }
+    // For each start of the needle, its longest proper prefix that also ends it.
+    let mut border: Vec<usize> = vec![0; width]
+    let mut same = 0
+    for at in 1..width {
+        while same > 0 && wanted(at) != wanted(same) {
+            same = border[same - 1]
+        }
+        if wanted(at) == wanted(same) {
+            same += 1
+        }
+        border[at] = same
+    }
+    same = 0
+    for at in 0..length {
+        let byte = if reverse {
+            haystack[length - 1 - at]
+        } else {
+            haystack[at]
+        }
+        while same > 0 && byte != wanted(same) {
+            same = border[same - 1]
+        }
+        if byte == wanted(same) {
+            same += 1
+        }
+        if same == width {
+            return Some(
+                if reverse {
+                    length - 1 - at
+                } else {
+                    at + 1 - width
+                },
+            )
+        }
+    }
+    None
+}

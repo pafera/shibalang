@@ -1,0 +1,82 @@
+use pkg::*
+
+fn pairs(input: &str) -> Vec<(String, String)> {
+    parse(input.as_bytes()).into_owned().collect()
+}
+
+#[test]
+fn parses_and_decodes() {
+    let found = pairs("&a=1&&b+c=%C3%A9%2b&d&=e&f=g=h&%zz=%4")
+    let expected = [("a", "1"), ("b c", "é+"), ("d", ""), ("", "e"), ("f", "g=h"), ("%zz", "%4")]
+    assert_eq(found.len(), expected.len())
+    for (pair, (name, value)) in found.iter().zip(expected) {
+        assert_eq(pair.0, name)
+        assert_eq(pair.1, value)
+    }
+    // What is not UTF-8 becomes U+FFFD, once per broken sequence.
+    assert_eq(pairs("%ff%C3=a%E2%82")[0].0, "\u{fffd}\u{fffd}")
+    assert(
+        match parse(b"plain=1").next().unwrap().0 {
+            Cow::Borrowed(_) => {
+                true
+            }
+            _ => {
+                false
+            }
+        },
+    )
+}
+
+#[test]
+fn every_byte_survives() {
+    let text: String = (0..=0x10ffff).step_by(97).filter_map(fn(c) { char::from_u32(c) }).collect()
+    let encoded = Serializer::new(String::new()).append_pair(&text, &text).finish()
+    assert_eq(pairs(&encoded), vec![(text.clone(), text)])
+    let all: Vec<u8> = (0..=255).map(fn(b) { b as u8 }).collect()
+    let encoded: String = byte_serialize(&all).collect()
+    assert(encoded.starts_with("%00%01"))
+    assert(encoded.contains("%1F+%21"))
+    assert(encoded.contains("xyz%7B"))
+    assert(encoded.ends_with("%FE%FF"))
+}
+
+#[test]
+fn a_serializer_writes_pairs() {
+    let list = vec![("x", "1"), ("y", "2")]
+    let mut out = "https://host/?q=0".to_string()
+    let start = "https://host/?".len()
+    Serializer::for_suffix(&mut out, start).append_pair("saison", "Été+hiver").extend_pairs(
+        &list,
+    ).append_key_only("k y").finish()
+    assert_eq(out, "https://host/?q=0&saison=%C3%89t%C3%A9%2Bhiver&x=1&y=2&k+y")
+    let mut cleared = Serializer::for_suffix("a?b=c".to_string(), 2)
+    assert_eq(cleared.clear().append_pair("d", "e").finish(), "a?d=e")
+}
+
+#[test]
+#[should_panic(expected = "double finish")]
+fn finishing_twice_panics() {
+    let mut serializer = Serializer::new(String::new())
+    serializer.finish()
+    serializer.finish()
+}
+
+#[test]
+fn keys_only_and_another_encoding() {
+    let shout = fn(text: &str) -> std::borrow::Cow<[u8]> {
+        std::borrow::Cow::Owned(text.to_uppercase().into_bytes())
+    }
+    let mut serializer = Serializer::new(String::new())
+    serializer.extend_keys_only::<_, &str>(vec!["a", "b c"]).encoding_override(
+        Some(&shout),
+    ).append_pair("d", "é")
+    assert_eq(serializer.finish(), "a&b+c&D=%C3%89")
+}
+
+#[test]
+#[should_panic]
+fn appending_after_finish_panics() {
+    let mut serializer = Serializer::new(String::new())
+    let _ = serializer.finish()
+    serializer.append_pair("a", "b")
+}

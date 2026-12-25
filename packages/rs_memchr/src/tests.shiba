@@ -1,0 +1,135 @@
+use pkg::*
+use pkg::memmem::{Finder, FinderRev}
+
+/// Every text of up to `length` letters `a` and `b`.
+fn words(length: usize) -> Vec<Vec<u8>> {
+    let mut all: Vec<Vec<u8>> = Vec::new()
+    for size in 0..=length {
+        for bits in 0..1 << size {
+            all.push(
+                (0..size).map(
+                    fn(i) {
+                        if ((bits >> i) & 1) == 1 {
+                            b'b'
+                        } else {
+                            b'a'
+                        }
+                    },
+                ).collect(),
+            )
+        }
+    }
+    all
+}
+
+#[test]
+fn finds_what_a_plain_search_finds() {
+    let needles = words(4)
+    for hay in words(9) {
+        for needle in &needles {
+            let places: Vec<usize> = (0..=hay.len()).filter(
+                fn(item) {
+                    let &at = item
+                    hay[at..].starts_with(needle)
+                },
+            ).collect()
+            assert_eq(memmem::find(&hay, needle), places.first().copied())
+            assert_eq(memmem::rfind(&hay, needle), places.last().copied())
+            let mut apart: Vec<usize> = Vec::new()
+            for &at in &places {
+                if apart.last().is_none_or(
+                    fn(item) {
+                        let &last = item
+                        at >= last + needle.len()
+                    },
+                ) {
+                    apart.push(at)
+                }
+            }
+            assert_eq(memmem::find_iter(&hay, needle).collect::<Vec<usize>>(), apart)
+            let mut back: Vec<usize> = Vec::new()
+            for &at in places.iter().rev() {
+                if back.last().is_none_or(fn(last) { at + needle.len().max(1) <= *last }) {
+                    back.push(at)
+                }
+            }
+            assert_eq(memmem::rfind_iter(&hay, needle).collect::<Vec<usize>>(), back)
+        }
+    }
+}
+
+#[test]
+fn bytes_from_both_ends() {
+    let hay = b"a-b-c--d"
+    assert_eq(memchr(b'-', hay), Some(1))
+    assert_eq(memrchr(b'-', hay), Some(6))
+    assert_eq(memchr2(b'c', b'b', hay), Some(2))
+    assert_eq(memrchr3(b'a', b'b', b'c', hay), Some(4))
+    assert_eq(memchr(b'x', hay), None)
+    assert_eq(memrchr_iter(b'-', hay).collect::<Vec<usize>>(), vec![6, 5, 3, 1])
+    let mut both = memchr_iter(b'-', hay)
+    assert_eq(
+        (both.next(), both.next_back(), both.next(), both.next(), both.next()),
+        (Some(1), Some(6), Some(3), Some(5), None),
+    )
+    assert_eq(both.next_back(), None)
+}
+
+#[test]
+fn an_empty_needle_is_everywhere() {
+    assert_eq(memmem::find_iter(b"ab", b"").collect::<Vec<usize>>(), vec![0, 1, 2])
+    assert_eq(memmem::rfind_iter(b"ab", b"").collect::<Vec<usize>>(), vec![2, 1, 0])
+}
+
+#[test]
+fn a_finder_is_used_again_and_owns_its_needle() {
+    let finder = {
+        let needle = "foo".to_string()
+        Finder::new(&needle).into_owned()
+    }
+    assert_eq(finder.find(b"a foo"), Some(2))
+    assert_eq(finder.find_iter(b"foo foofoo").collect::<Vec<usize>>(), vec![0, 4, 7])
+    assert_eq(finder.needle(), b"foo")
+    assert_eq(FinderRev::new("foo").rfind("foo foo"), Some(4))
+}
+
+/// The needle nearly matches so often that both searches go on with the linear one.
+#[test]
+fn finds_around_the_switch() {
+    let mut needle = vec![b'a'; 20]
+    needle.push(b'e')
+    let mut back = needle.clone()
+    back.reverse()
+    for before in 20..80 {
+        let mut hay = vec![b'a'; before]
+        hay.push(b'e')
+        assert_eq(memmem::find(&hay, &needle), Some(before - 20))
+        hay.reverse()
+        assert_eq(memmem::rfind(&hay, &back), Some(0))
+    }
+}
+
+/// Some of these make a search that starts again at each place compare 10^10 bytes.
+#[test]
+fn hostile_texts_take_linear_time() {
+    let start = std::time::Instant::now()
+    let mut hay = vec![b'a'; 200000]
+    let half = vec![b'a'; 100000]
+    let mut last = half.clone()
+    last.push(b'b')
+    let mut first = vec![b'b']
+    first.extend_from_slice(&half)
+    let mut common = half.clone()
+    common.push(b'e')
+    for needle in [last, first, common] {
+        assert_eq(memmem::find(&hay, &needle), None)
+        assert_eq(memmem::rfind(&hay, &needle), None)
+    }
+    // The byte that a forward search looks for is everywhere.
+    let mut needle = vec![b'b']
+    needle.extend_from_slice(&vec![b'e'; 100000])
+    needle.push(b'b')
+    hay = vec![b'e'; 200000]
+    assert_eq(memmem::find(&hay, &needle), None)
+    assert(start.elapsed().as_secs() < 20, "it took too long")
+}
