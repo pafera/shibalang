@@ -1,0 +1,311 @@
+//! What a handler takes, made of the request.
+use std::convert::Infallible
+
+pub use connect_info::ConnectInfo
+pub use limit::DefaultBodyLimit
+pub use matched_path::MatchedPath
+pub use matched_path::NestedPath
+pub use matched_path::OriginalUri
+pub use multipart::Multipart
+pub use path::Path
+pub use path::RawPathParams
+pub use query::Query
+pub use query::RawForm
+pub use query::RawQuery
+use rejection::*
+use rs_bytes::Bytes
+use rs_bytes::BytesMut
+use rs_http::Extensions
+use rs_http::HeaderMap
+use rs_http::Method
+use rs_http::Uri
+use rs_http::Version
+use rs_http::header
+use rs_http::request::Parts
+pub use ws::WebSocketUpgrade
+
+pub use pkg::Extension
+pub use pkg::Form
+pub use pkg::Json
+use pkg::body
+use pkg::body::Body
+use pkg::body::HttpBody
+use pkg::response::IntoResponse
+use pkg::response::Response
+
+pub type Request<T = Body> = rs_http::Request<T>
+
+/// Which way an extractor of a last argument takes the request. A type is at most one of
+/// them, so that a handler's arguments say which.
+pub mod private {
+    /// By its head alone.
+    pub enum ViaParts {}
+
+    pub enum ViaRequest {}
+}
+
+/// An argument made of the request's head.
+pub trait FromRequestParts<S>: Sized {
+    /// Sent instead if the request has none.
+    type Rejection: IntoResponse
+    fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection>
+}
+
+/// An argument that may take the body: only a handler's last one.
+pub trait FromRequest<S, M = private::ViaRequest>: Sized {
+    /// Sent instead if the request has none.
+    type Rejection: IntoResponse
+    fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection>
+}
+
+impl<S, T> FromRequest<S, private::ViaParts> for T where T: FromRequestParts<S> {
+    type Rejection = T::Rejection
+    fn from_request(req: Request, state: &S) -> Result<T, T::Rejection> {
+        let (mut parts, _) = req.into_parts()
+        T::from_request_parts(&mut parts, state)
+    }
+}
+
+/// What `Option<Self>` is as an argument of the request's head.
+pub trait OptionalFromRequestParts<S>: Sized {
+    type Rejection: IntoResponse
+    fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Option<Self>, Self::Rejection>
+}
+
+/// What `Option<Self>` is as an argument that may take the body.
+pub trait OptionalFromRequest<S>: Sized {
+    type Rejection: IntoResponse
+    fn from_request(req: Request, state: &S) -> Result<Option<Self>, Self::Rejection>
+}
+
+impl<S, T> FromRequestParts<S> for Option<T> where T: OptionalFromRequestParts<S> {
+    type Rejection = T::Rejection
+    fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Option<T>, T::Rejection> {
+        T::from_request_parts(parts, state)
+    }
+}
+
+impl<S, T> FromRequest<S> for Option<T> where T: OptionalFromRequest<S> {
+    type Rejection = T::Rejection
+    fn from_request(req: Request, state: &S) -> Result<Option<T>, T::Rejection> {
+        T::from_request(req, state)
+    }
+}
+
+impl<S, T, E> FromRequestParts<S> for Result<T, E> where T: FromRequestParts<S, Rejection = E> {
+    type Rejection = Infallible
+    fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Result<T, E>, Infallible> {
+        Ok(T::from_request_parts(parts, state))
+    }
+}
+
+impl<S, T, E> FromRequest<S> for Result<T, E> where T: FromRequest<S, Rejection = E> {
+    type Rejection = Infallible
+    fn from_request(req: Request, state: &S) -> Result<Result<T, E>, Infallible> {
+        Ok(T::from_request(req, state))
+    }
+}
+
+/// A part of the state, for a handler that takes only that.
+pub trait FromRef<T> {
+    fn from_ref(input: &T) -> Self
+}
+
+impl<T> FromRef<T> for T where T: Clone {
+    fn from_ref(input: &T) -> T {
+        input.clone()
+    }
+}
+
+/// The router's state, or a part of it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct State<S>(pub S)
+
+impl<O, I> FromRequestParts<O> for State<I> where I: FromRef<O> {
+    type Rejection = Infallible
+    fn from_request_parts(_parts: &mut Parts, state: &O) -> Result<State<I>, Infallible> {
+        Ok(State(I::from_ref(state)))
+    }
+}
+
+impl<S> std::ops::Deref for State<S> {
+    type Target = S
+    fn deref(&self) -> &S {
+        &self.0
+    }
+}
+
+impl<S> std::ops::DerefMut for State<S> {
+    fn deref_mut(&mut self) -> &mut S {
+        &mut self.0
+    }
+}
+
+impl<S> FromRequestParts<S> for Method {
+    type Rejection = Infallible
+    fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Method, Infallible> {
+        Ok(parts.method.clone())
+    }
+}
+
+impl<S> FromRequestParts<S> for Uri {
+    type Rejection = Infallible
+    fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Uri, Infallible> {
+        Ok(parts.uri.clone())
+    }
+}
+
+impl<S> FromRequestParts<S> for Version {
+    type Rejection = Infallible
+    fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Version, Infallible> {
+        Ok(parts.version)
+    }
+}
+
+impl<S> FromRequestParts<S> for HeaderMap {
+    type Rejection = Infallible
+    fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<HeaderMap, Infallible> {
+        Ok(parts.headers.clone())
+    }
+}
+
+impl<S> FromRequestParts<S> for Extensions {
+    type Rejection = Infallible
+    fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Extensions, Infallible> {
+        Ok(parts.extensions.clone())
+    }
+}
+
+impl<S> FromRequestParts<S> for Parts {
+    type Rejection = Infallible
+    fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Parts, Infallible> {
+        Ok(parts.clone())
+    }
+}
+
+impl<S> FromRequestParts<S> for () {
+    type Rejection = Infallible
+    fn from_request_parts(_parts: &mut Parts, _state: &S) -> Result<(), Infallible> {
+        Ok(())
+    }
+}
+
+impl<S> FromRequest<S> for Request {
+    type Rejection = Infallible
+    fn from_request(req: Request, _state: &S) -> Result<Request, Infallible> {
+        Ok(req)
+    }
+}
+
+impl<S> FromRequest<S> for Body {
+    type Rejection = Infallible
+    fn from_request(req: Request, _state: &S) -> Result<Body, Infallible> {
+        Ok(req.into_body())
+    }
+}
+
+/// The whole body, which may not be longer than the limit in force.
+fn whole_body(req: Request) -> Result<Bytes, FailedToBufferBody> {
+    body::to_bytes(req.into_limited_body(), usize::MAX).map_err(FailedToBufferBody::of)
+}
+
+impl<S> FromRequest<S> for Bytes {
+    type Rejection = BytesRejection
+    fn from_request(req: Request, _state: &S) -> Result<Bytes, BytesRejection> {
+        Ok(whole_body(req)?)
+    }
+}
+
+impl<S> FromRequest<S> for BytesMut {
+    type Rejection = BytesRejection
+    fn from_request(req: Request, _state: &S) -> Result<BytesMut, BytesRejection> {
+        Ok(BytesMut::from(&whole_body(req)?[..]))
+    }
+}
+
+impl<S> FromRequest<S> for String {
+    type Rejection = StringRejection
+    fn from_request(req: Request, _state: &S) -> Result<String, StringRejection> {
+        let bytes = whole_body(req)?
+        Ok(String::from_utf8(bytes.into()).map_err(InvalidUtf8::from_err)?)
+    }
+}
+
+/// What a request can do besides.
+pub trait RequestExt: Sized {
+    /// Extract `E`, as a handler without state does.
+    fn extract<E, M>(self) -> Result<E, E::Rejection> where E: FromRequest<(), M>
+    fn extract_with_state<E, S, M>(self, state: &S) -> Result<
+        E,
+        E::Rejection,
+    > where E: FromRequest<S, M>
+    fn extract_parts<E>(&mut self) -> Result<E, E::Rejection> where E: FromRequestParts<()>
+    fn extract_parts_with_state<E, S>(&mut self, state: &S) -> Result<
+        E,
+        E::Rejection,
+    > where E: FromRequestParts<S>
+    /// With a body that fails past the limit in force.
+    fn with_limited_body(self) -> Request
+    fn into_limited_body(self) -> Body
+}
+
+impl RequestExt for Request {
+    fn extract<E, M>(self) -> Result<E, E::Rejection> where E: FromRequest<(), M> {
+        E::from_request(self, &())
+    }
+    fn extract_with_state<E, S, M>(self, state: &S) -> Result<
+        E,
+        E::Rejection,
+    > where E: FromRequest<S, M> {
+        E::from_request(self, state)
+    }
+    fn extract_parts<E>(&mut self) -> Result<E, E::Rejection> where E: FromRequestParts<()> {
+        self.extract_parts_with_state(&())
+    }
+    fn extract_parts_with_state<E, S>(&mut self, state: &S) -> Result<
+        E,
+        E::Rejection,
+    > where E: FromRequestParts<S> {
+        let (mut parts, body) = std::mem::replace(self, Request::new(Body::empty())).into_parts()
+        let result = E::from_request_parts(&mut parts, state)
+        *self = Request::from_parts(parts, body)
+        result
+    }
+    fn with_limited_body(self) -> Request {
+        let limit = limit::of(self.extensions())
+        match limit {
+            Some(limit) => self.map(fn(body) { Body::new(body::Limited::new(body, limit)) })
+            None => self
+        }
+    }
+    fn into_limited_body(self) -> Body {
+        self.with_limited_body().into_body()
+    }
+}
+
+/// What a request's head can do besides.
+pub trait RequestPartsExt {
+    /// Extract `E`, as a handler without state does.
+    fn extract<E>(&mut self) -> Result<E, E::Rejection> where E: FromRequestParts<()>
+    fn extract_with_state<E, S>(&mut self, state: &S) -> Result<
+        E,
+        E::Rejection,
+    > where E: FromRequestParts<S>
+}
+
+impl RequestPartsExt for Parts {
+    fn extract<E>(&mut self) -> Result<E, E::Rejection> where E: FromRequestParts<()> {
+        E::from_request_parts(self, &())
+    }
+    fn extract_with_state<E, S>(&mut self, state: &S) -> Result<
+        E,
+        E::Rejection,
+    > where E: FromRequestParts<S> {
+        E::from_request_parts(self, state)
+    }
+}
+
+/// The content type, if it is text.
+pub(package) fn content_type(headers: &HeaderMap) -> Option<&str> {
+    headers.get(header::CONTENT_TYPE)?.to_str().ok()
+}

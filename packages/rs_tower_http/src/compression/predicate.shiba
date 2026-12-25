@@ -1,0 +1,131 @@
+//! Which responses are worth compressing.
+use std::borrow::Cow
+
+use rs_axum::body::HttpBody
+use rs_http::Extensions
+use rs_http::HeaderMap
+use rs_http::Response
+use rs_http::StatusCode
+use rs_http::Version
+
+pub trait Predicate: Clone {
+    fn should_compress<B>(&self, response: &Response<B>) -> bool where B: HttpBody
+    /// Both this and `other`.
+    fn and<P>(self, other: P) -> And<Self, P> where Self: Sized, P: Predicate {
+        And { lhs: self, rhs: other }
+    }
+}
+
+impl<F> Predicate for F where F: Fn(StatusCode, Version, &HeaderMap, &Extensions) -> bool + Clone {
+    fn should_compress<B>(&self, response: &Response<B>) -> bool where B: HttpBody {
+        self(response.status(), response.version(), response.headers(), response.extensions())
+    }
+}
+
+impl<P> Predicate for Option<P> where P: Predicate {
+    fn should_compress<B>(&self, response: &Response<B>) -> bool where B: HttpBody {
+        self.as_ref().is_none_or(fn(predicate) { predicate.should_compress(response) })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct And<Lhs, Rhs> {
+    lhs: Lhs
+    rhs: Rhs
+}
+
+impl<Lhs, Rhs> Predicate for And<Lhs, Rhs> where Lhs: Predicate, Rhs: Predicate {
+    fn should_compress<B>(&self, response: &Response<B>) -> bool where B: HttpBody {
+        self.lhs.should_compress(response) && self.rhs.should_compress(response)
+    }
+}
+
+/// Everything but small responses, gRPC, images and server-sent events.
+#[derive(Clone, Debug)]
+pub struct DefaultPredicate { size: SizeAbove }
+
+impl DefaultPredicate {
+    pub fn new() -> DefaultPredicate {
+        DefaultPredicate { size: SizeAbove::default() }
+    }
+}
+
+impl Default for DefaultPredicate {
+    fn default() -> DefaultPredicate {
+        DefaultPredicate::new()
+    }
+}
+
+impl Predicate for DefaultPredicate {
+    fn should_compress<B>(&self, response: &Response<B>) -> bool where B: HttpBody {
+        self.size.should_compress(response) && NotForContentType::GRPC.should_compress(response) &&
+            NotForContentType::IMAGES.should_compress(response) &&
+            NotForContentType::SSE.should_compress(response)
+    }
+}
+
+/// Responses of at least this many bytes, and those of unknown length.
+#[derive(Clone, Copy, Debug)]
+pub struct SizeAbove(u16)
+
+impl SizeAbove {
+    pub const fn new(min_size_bytes: u16) -> SizeAbove {
+        SizeAbove(min_size_bytes)
+    }
+}
+
+impl Default for SizeAbove {
+    fn default() -> SizeAbove {
+        SizeAbove(32)
+    }
+}
+
+impl Predicate for SizeAbove {
+    fn should_compress<B>(&self, response: &Response<B>) -> bool where B: HttpBody {
+        let size = response.body().size_hint().exact().or_else(
+            fn() {
+                let length = response.headers().get("content-length")?
+                length.to_str().ok()?.parse::<u64>().ok()
+            },
+        )
+        size.is_none_or(fn(size) { size >= self.0 as u64 })
+    }
+}
+
+/// Responses whose content type doesn't start with this.
+#[derive(Clone, Debug)]
+pub struct NotForContentType {
+    content_type: Cow<'static, str>
+    exception: Option<&'static str>
+}
+
+impl NotForContentType {
+    pub const GRPC: NotForContentType = NotForContentType {
+        content_type: Cow::Borrowed("application/grpc"),
+        exception: Some("application/grpc-web"),
+    }
+    pub const IMAGES: NotForContentType = NotForContentType {
+        content_type: Cow::Borrowed("image/"),
+        exception: Some("image/svg+xml"),
+    }
+    pub const SSE: NotForContentType = NotForContentType::const_new("text/event-stream")
+    pub fn new(content_type: &str) -> NotForContentType {
+        NotForContentType { content_type: Cow::Owned(content_type.to_string()), exception: None }
+    }
+    pub const fn const_new(content_type: &'static str) -> NotForContentType {
+        NotForContentType { content_type: Cow::Borrowed(content_type), exception: None }
+    }
+}
+
+impl Predicate for NotForContentType {
+    fn should_compress<B>(&self, response: &Response<B>) -> bool where B: HttpBody {
+        let kind = match response.headers().get("content-type") {
+            Some(value) => value.to_str().unwrap_or("")
+            None => ""
+        }
+        if self.exception.is_some_and(fn(exception) { kind.starts_with(exception) }) {
+            return true
+        }
+        !kind.starts_with(self.content_type.as_ref())
+    }
+}

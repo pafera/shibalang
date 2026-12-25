@@ -1,0 +1,82 @@
+//! What follows the `?` of a URL, and forms as they come.
+use std::convert::Infallible
+use std::json::Deserialize
+
+use rs_bytes::Bytes
+use rs_http::Method
+use rs_http::Uri
+use rs_http::request::Parts
+
+use pkg::extract::FromRequest
+use pkg::extract::FromRequestParts
+use pkg::extract::Request
+use pkg::extract::content_type
+use pkg::extract::rejection::FailedToDeserializeQueryString
+use pkg::extract::rejection::InvalidFormContentType
+use pkg::extract::rejection::QueryRejection
+use pkg::extract::rejection::RawFormRejection
+use pkg::texts
+use pkg::util
+
+/// The query as a `T`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Query<T>(pub T)
+
+impl<T> Query<T> where T: Deserialize {
+    pub fn try_from_uri(uri: &Uri) -> Result<Query<T>, QueryRejection> {
+        let pairs = util::form_pairs(uri.query().unwrap_or("").as_bytes())
+        match texts::of_pairs::<T>(pairs) {
+            Ok(value) => Ok(Query(value))
+            Err(e) => Err(FailedToDeserializeQueryString::from_err(e).into())
+        }
+    }
+}
+
+impl<T, S> FromRequestParts<S> for Query<T> where T: Deserialize {
+    type Rejection = QueryRejection
+    fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Query<T>, QueryRejection> {
+        Query::try_from_uri(&parts.uri)
+    }
+}
+
+impl<T> std::ops::Deref for Query<T> {
+    type Target = T
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for Query<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.0
+    }
+}
+
+/// The query as it is.
+#[derive(Clone, Debug)]
+pub struct RawQuery(pub Option<String>)
+
+impl<S> FromRequestParts<S> for RawQuery {
+    type Rejection = Infallible
+    fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<RawQuery, Infallible> {
+        Ok(RawQuery(parts.uri.query().map(fn(query) { query.to_string() })))
+    }
+}
+
+/// The query of a `GET`, or the body of a form.
+#[derive(Clone, Debug)]
+pub struct RawForm(pub Bytes)
+
+impl<S> FromRequest<S> for RawForm {
+    type Rejection = RawFormRejection
+    fn from_request(req: Request, state: &S) -> Result<RawForm, RawFormRejection> {
+        if *req.method() == Method::GET {
+            return Ok(RawForm(Bytes::copy_from_slice(req.uri().query().unwrap_or("").as_bytes())))
+        }
+        let form = "application/x-www-form-urlencoded"
+        if !content_type(req.headers()).is_some_and(fn(kind) { kind.starts_with(form) }) {
+            return Err(InvalidFormContentType.into())
+        }
+        Ok(RawForm(Bytes::from_request(req, state)?))
+    }
+}

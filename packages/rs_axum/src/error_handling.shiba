@@ -1,0 +1,1115 @@
+//! Responses for the errors of layers that can fail.
+use std::convert::Infallible
+use std::marker::PhantomData
+
+use rs_tower::Layer
+use rs_tower::Service
+
+use pkg::extract::FromRequestParts
+use pkg::extract::Request
+use pkg::response::IntoResponse
+use pkg::response::Response
+
+/// A layer that makes a response of an error with a function, which takes extractors of the
+/// request and then the error.
+pub struct HandleErrorLayer<F, T> {
+    f: F
+    marker: PhantomData<fn() -> T>
+}
+
+impl<F, T> Clone for HandleErrorLayer<F, T> where F: Clone {
+    fn clone(&self) -> HandleErrorLayer<F, T> {
+        HandleErrorLayer { f: self.f.clone(), marker: PhantomData }
+    }
+}
+
+impl<I, F, T> Layer<I> for HandleErrorLayer<F, T> where F: Clone {
+    type Service = HandleError<I, F, T>
+    fn layer(&self, inner: I) -> HandleError<I, F, T> {
+        HandleError { f: self.f.clone(), inner, marker: PhantomData }
+    }
+}
+
+pub struct HandleError<I, F, T> {
+    f: F
+    inner: I
+    marker: PhantomData<fn() -> T>
+}
+
+impl<I, F, T> Clone for HandleError<I, F, T> where F: Clone, I: Clone {
+    fn clone(&self) -> HandleError<I, F, T> {
+        HandleError {
+            f: self.f.clone(),
+            inner: self.inner.clone(),
+            marker: PhantomData,
+        }
+    }
+}
+
+impl<F, T> HandleErrorLayer<F, T> {
+    pub fn new(f: F) -> HandleErrorLayer<F, T> {
+        HandleErrorLayer { f, marker: PhantomData }
+    }
+}
+
+impl<I, F, T> HandleError<I, F, T> {
+    pub fn new(inner: I, f: F) -> HandleError<I, F, T> {
+        HandleError { f, inner, marker: PhantomData }
+    }
+}
+
+impl<I, F, R> Service<Request> for HandleError<I, F, ()> where I: Service<Request> + Clone,
+    I::Response: IntoResponse, F: FnOnce(I::Error) -> R + Clone, R: IntoResponse {
+    type Response = Response
+    type Error = Infallible
+    fn call(&mut self, req: Request) -> Result<Response, Infallible> {
+        let mut inner = self.inner.clone()
+        match inner.wait_ready().and_then(fn(_) { inner.call(req) }) {
+            Ok(res) => Ok(res.into_response())
+            Err(e) => Ok(self.f.clone()(e).into_response())
+        }
+    }
+}
+
+impl<I, F, R, T1> Service<Request> for HandleError<I, F, (T1,)> where I: Service<Request> + Clone,
+    I::Response: IntoResponse, F: FnOnce(T1, I::Error) -> R + Clone, R: IntoResponse,
+    T1: FromRequestParts<()> {
+    type Response = Response
+    type Error = Infallible
+    fn call(&mut self, req: Request) -> Result<Response, Infallible> {
+        let (mut parts, body) = req.into_parts()
+        let t1 = match T1::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let req = Request::from_parts(parts, body)
+        let mut inner = self.inner.clone()
+        match inner.wait_ready().and_then(fn(_) { inner.call(req) }) {
+            Ok(res) => Ok(res.into_response())
+            Err(e) => Ok(self.f.clone()(t1, e).into_response())
+        }
+    }
+}
+
+impl<I, F, R, T1, T2> Service<Request> for HandleError<I, F, (T1, T2)> where I: Service<Request> +
+    Clone, I::Response: IntoResponse, F: FnOnce(T1, T2, I::Error) -> R + Clone, R: IntoResponse,
+    T1: FromRequestParts<()>, T2: FromRequestParts<()> {
+    type Response = Response
+    type Error = Infallible
+    fn call(&mut self, req: Request) -> Result<Response, Infallible> {
+        let (mut parts, body) = req.into_parts()
+        let t1 = match T1::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t2 = match T2::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let req = Request::from_parts(parts, body)
+        let mut inner = self.inner.clone()
+        match inner.wait_ready().and_then(fn(_) { inner.call(req) }) {
+            Ok(res) => Ok(res.into_response())
+            Err(e) => Ok(self.f.clone()(t1, t2, e).into_response())
+        }
+    }
+}
+
+impl<I, F, R, T1, T2, T3> Service<Request> for HandleError<
+    I,
+    F,
+    (T1, T2, T3),
+> where I: Service<Request> + Clone, I::Response: IntoResponse,
+    F: FnOnce(T1, T2, T3, I::Error) -> R + Clone, R: IntoResponse, T1: FromRequestParts<()>,
+    T2: FromRequestParts<()>, T3: FromRequestParts<()> {
+    type Response = Response
+    type Error = Infallible
+    fn call(&mut self, req: Request) -> Result<Response, Infallible> {
+        let (mut parts, body) = req.into_parts()
+        let t1 = match T1::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t2 = match T2::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t3 = match T3::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let req = Request::from_parts(parts, body)
+        let mut inner = self.inner.clone()
+        match inner.wait_ready().and_then(fn(_) { inner.call(req) }) {
+            Ok(res) => Ok(res.into_response())
+            Err(e) => Ok(self.f.clone()(t1, t2, t3, e).into_response())
+        }
+    }
+}
+
+impl<I, F, R, T1, T2, T3, T4> Service<Request> for HandleError<
+    I,
+    F,
+    (T1, T2, T3, T4),
+> where I: Service<Request> + Clone, I::Response: IntoResponse,
+    F: FnOnce(T1, T2, T3, T4, I::Error) -> R + Clone, R: IntoResponse, T1: FromRequestParts<()>,
+    T2: FromRequestParts<()>, T3: FromRequestParts<()>, T4: FromRequestParts<()> {
+    type Response = Response
+    type Error = Infallible
+    fn call(&mut self, req: Request) -> Result<Response, Infallible> {
+        let (mut parts, body) = req.into_parts()
+        let t1 = match T1::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t2 = match T2::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t3 = match T3::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t4 = match T4::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let req = Request::from_parts(parts, body)
+        let mut inner = self.inner.clone()
+        match inner.wait_ready().and_then(fn(_) { inner.call(req) }) {
+            Ok(res) => Ok(res.into_response())
+            Err(e) => Ok(self.f.clone()(t1, t2, t3, t4, e).into_response())
+        }
+    }
+}
+
+impl<I, F, R, T1, T2, T3, T4, T5> Service<Request> for HandleError<
+    I,
+    F,
+    (T1, T2, T3, T4, T5),
+> where I: Service<Request> + Clone, I::Response: IntoResponse,
+    F: FnOnce(T1, T2, T3, T4, T5, I::Error) -> R + Clone, R: IntoResponse, T1: FromRequestParts<()>,
+    T2: FromRequestParts<()>, T3: FromRequestParts<()>, T4: FromRequestParts<()>,
+    T5: FromRequestParts<()> {
+    type Response = Response
+    type Error = Infallible
+    fn call(&mut self, req: Request) -> Result<Response, Infallible> {
+        let (mut parts, body) = req.into_parts()
+        let t1 = match T1::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t2 = match T2::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t3 = match T3::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t4 = match T4::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t5 = match T5::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let req = Request::from_parts(parts, body)
+        let mut inner = self.inner.clone()
+        match inner.wait_ready().and_then(fn(_) { inner.call(req) }) {
+            Ok(res) => Ok(res.into_response())
+            Err(e) => Ok(self.f.clone()(t1, t2, t3, t4, t5, e).into_response())
+        }
+    }
+}
+
+impl<I, F, R, T1, T2, T3, T4, T5, T6> Service<Request> for HandleError<
+    I,
+    F,
+    (T1, T2, T3, T4, T5, T6),
+> where I: Service<Request> + Clone, I::Response: IntoResponse,
+    F: FnOnce(T1, T2, T3, T4, T5, T6, I::Error) -> R + Clone, R: IntoResponse,
+    T1: FromRequestParts<()>, T2: FromRequestParts<()>, T3: FromRequestParts<()>,
+    T4: FromRequestParts<()>, T5: FromRequestParts<()>, T6: FromRequestParts<()> {
+    type Response = Response
+    type Error = Infallible
+    fn call(&mut self, req: Request) -> Result<Response, Infallible> {
+        let (mut parts, body) = req.into_parts()
+        let t1 = match T1::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t2 = match T2::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t3 = match T3::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t4 = match T4::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t5 = match T5::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t6 = match T6::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let req = Request::from_parts(parts, body)
+        let mut inner = self.inner.clone()
+        match inner.wait_ready().and_then(fn(_) { inner.call(req) }) {
+            Ok(res) => Ok(res.into_response())
+            Err(e) => Ok(self.f.clone()(t1, t2, t3, t4, t5, t6, e).into_response())
+        }
+    }
+}
+
+impl<I, F, R, T1, T2, T3, T4, T5, T6, T7> Service<Request> for HandleError<
+    I,
+    F,
+    (T1, T2, T3, T4, T5, T6, T7),
+> where I: Service<Request> + Clone, I::Response: IntoResponse,
+    F: FnOnce(T1, T2, T3, T4, T5, T6, T7, I::Error) -> R + Clone, R: IntoResponse,
+    T1: FromRequestParts<()>, T2: FromRequestParts<()>, T3: FromRequestParts<()>,
+    T4: FromRequestParts<()>, T5: FromRequestParts<()>, T6: FromRequestParts<()>,
+    T7: FromRequestParts<()> {
+    type Response = Response
+    type Error = Infallible
+    fn call(&mut self, req: Request) -> Result<Response, Infallible> {
+        let (mut parts, body) = req.into_parts()
+        let t1 = match T1::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t2 = match T2::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t3 = match T3::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t4 = match T4::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t5 = match T5::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t6 = match T6::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t7 = match T7::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let req = Request::from_parts(parts, body)
+        let mut inner = self.inner.clone()
+        match inner.wait_ready().and_then(fn(_) { inner.call(req) }) {
+            Ok(res) => Ok(res.into_response())
+            Err(e) => Ok(self.f.clone()(t1, t2, t3, t4, t5, t6, t7, e).into_response())
+        }
+    }
+}
+
+impl<I, F, R, T1, T2, T3, T4, T5, T6, T7, T8> Service<Request> for HandleError<
+    I,
+    F,
+    (T1, T2, T3, T4, T5, T6, T7, T8),
+> where I: Service<Request> + Clone, I::Response: IntoResponse,
+    F: FnOnce(T1, T2, T3, T4, T5, T6, T7, T8, I::Error) -> R + Clone, R: IntoResponse,
+    T1: FromRequestParts<()>, T2: FromRequestParts<()>, T3: FromRequestParts<()>,
+    T4: FromRequestParts<()>, T5: FromRequestParts<()>, T6: FromRequestParts<()>,
+    T7: FromRequestParts<()>, T8: FromRequestParts<()> {
+    type Response = Response
+    type Error = Infallible
+    fn call(&mut self, req: Request) -> Result<Response, Infallible> {
+        let (mut parts, body) = req.into_parts()
+        let t1 = match T1::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t2 = match T2::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t3 = match T3::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t4 = match T4::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t5 = match T5::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t6 = match T6::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t7 = match T7::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t8 = match T8::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let req = Request::from_parts(parts, body)
+        let mut inner = self.inner.clone()
+        match inner.wait_ready().and_then(fn(_) { inner.call(req) }) {
+            Ok(res) => Ok(res.into_response())
+            Err(e) => Ok(self.f.clone()(t1, t2, t3, t4, t5, t6, t7, t8, e).into_response())
+        }
+    }
+}
+
+impl<I, F, R, T1, T2, T3, T4, T5, T6, T7, T8, T9> Service<Request> for HandleError<
+    I,
+    F,
+    (T1, T2, T3, T4, T5, T6, T7, T8, T9),
+> where I: Service<Request> + Clone, I::Response: IntoResponse,
+    F: FnOnce(T1, T2, T3, T4, T5, T6, T7, T8, T9, I::Error) -> R + Clone, R: IntoResponse,
+    T1: FromRequestParts<()>, T2: FromRequestParts<()>, T3: FromRequestParts<()>,
+    T4: FromRequestParts<()>, T5: FromRequestParts<()>, T6: FromRequestParts<()>,
+    T7: FromRequestParts<()>, T8: FromRequestParts<()>, T9: FromRequestParts<()> {
+    type Response = Response
+    type Error = Infallible
+    fn call(&mut self, req: Request) -> Result<Response, Infallible> {
+        let (mut parts, body) = req.into_parts()
+        let t1 = match T1::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t2 = match T2::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t3 = match T3::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t4 = match T4::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t5 = match T5::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t6 = match T6::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t7 = match T7::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t8 = match T8::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t9 = match T9::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let req = Request::from_parts(parts, body)
+        let mut inner = self.inner.clone()
+        match inner.wait_ready().and_then(fn(_) { inner.call(req) }) {
+            Ok(res) => Ok(res.into_response())
+            Err(e) => Ok(self.f.clone()(t1, t2, t3, t4, t5, t6, t7, t8, t9, e).into_response())
+        }
+    }
+}
+
+impl<I, F, R, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10> Service<Request> for HandleError<
+    I,
+    F,
+    (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10),
+> where I: Service<Request> + Clone, I::Response: IntoResponse,
+    F: FnOnce(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, I::Error) -> R + Clone, R: IntoResponse,
+    T1: FromRequestParts<()>, T2: FromRequestParts<()>, T3: FromRequestParts<()>,
+    T4: FromRequestParts<()>, T5: FromRequestParts<()>, T6: FromRequestParts<()>,
+    T7: FromRequestParts<()>, T8: FromRequestParts<()>, T9: FromRequestParts<()>,
+    T10: FromRequestParts<()> {
+    type Response = Response
+    type Error = Infallible
+    fn call(&mut self, req: Request) -> Result<Response, Infallible> {
+        let (mut parts, body) = req.into_parts()
+        let t1 = match T1::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t2 = match T2::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t3 = match T3::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t4 = match T4::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t5 = match T5::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t6 = match T6::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t7 = match T7::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t8 = match T8::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t9 = match T9::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t10 = match T10::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let req = Request::from_parts(parts, body)
+        let mut inner = self.inner.clone()
+        match inner.wait_ready().and_then(fn(_) { inner.call(req) }) {
+            Ok(res) => Ok(res.into_response())
+            Err(e) => Ok(self.f.clone()(t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, e).into_response())
+        }
+    }
+}
+
+impl<I, F, R, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11> Service<Request> for HandleError<
+    I,
+    F,
+    (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11),
+> where I: Service<Request> + Clone, I::Response: IntoResponse,
+    F: FnOnce(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, I::Error) -> R + Clone, R: IntoResponse,
+    T1: FromRequestParts<()>, T2: FromRequestParts<()>, T3: FromRequestParts<()>,
+    T4: FromRequestParts<()>, T5: FromRequestParts<()>, T6: FromRequestParts<()>,
+    T7: FromRequestParts<()>, T8: FromRequestParts<()>, T9: FromRequestParts<()>,
+    T10: FromRequestParts<()>, T11: FromRequestParts<()> {
+    type Response = Response
+    type Error = Infallible
+    fn call(&mut self, req: Request) -> Result<Response, Infallible> {
+        let (mut parts, body) = req.into_parts()
+        let t1 = match T1::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t2 = match T2::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t3 = match T3::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t4 = match T4::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t5 = match T5::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t6 = match T6::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t7 = match T7::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t8 = match T8::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t9 = match T9::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t10 = match T10::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t11 = match T11::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let req = Request::from_parts(parts, body)
+        let mut inner = self.inner.clone()
+        match inner.wait_ready().and_then(fn(_) { inner.call(req) }) {
+            Ok(res) => Ok(res.into_response())
+            Err(e) => Ok(
+                self.f.clone()(t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, e).into_response(),
+            )
+        }
+    }
+}
+
+impl<I, F, R, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12> Service<Request> for HandleError<
+    I,
+    F,
+    (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12),
+> where I: Service<Request> + Clone, I::Response: IntoResponse,
+    F: FnOnce(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, I::Error) -> R + Clone,
+    R: IntoResponse, T1: FromRequestParts<()>, T2: FromRequestParts<()>, T3: FromRequestParts<()>,
+    T4: FromRequestParts<()>, T5: FromRequestParts<()>, T6: FromRequestParts<()>,
+    T7: FromRequestParts<()>, T8: FromRequestParts<()>, T9: FromRequestParts<()>,
+    T10: FromRequestParts<()>, T11: FromRequestParts<()>, T12: FromRequestParts<()> {
+    type Response = Response
+    type Error = Infallible
+    fn call(&mut self, req: Request) -> Result<Response, Infallible> {
+        let (mut parts, body) = req.into_parts()
+        let t1 = match T1::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t2 = match T2::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t3 = match T3::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t4 = match T4::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t5 = match T5::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t6 = match T6::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t7 = match T7::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t8 = match T8::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t9 = match T9::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t10 = match T10::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t11 = match T11::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t12 = match T12::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let req = Request::from_parts(parts, body)
+        let mut inner = self.inner.clone()
+        match inner.wait_ready().and_then(fn(_) { inner.call(req) }) {
+            Ok(res) => Ok(res.into_response())
+            Err(e) => Ok(
+                self.f.clone()(t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, e).into_response(),
+            )
+        }
+    }
+}
+
+impl<
+    I,
+    F,
+    R,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+> Service<Request> for HandleError<
+    I,
+    F,
+    (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13),
+> where I: Service<Request> + Clone, I::Response: IntoResponse,
+    F: FnOnce(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, I::Error) -> R + Clone,
+    R: IntoResponse, T1: FromRequestParts<()>, T2: FromRequestParts<()>, T3: FromRequestParts<()>,
+    T4: FromRequestParts<()>, T5: FromRequestParts<()>, T6: FromRequestParts<()>,
+    T7: FromRequestParts<()>, T8: FromRequestParts<()>, T9: FromRequestParts<()>,
+    T10: FromRequestParts<()>, T11: FromRequestParts<()>, T12: FromRequestParts<()>,
+    T13: FromRequestParts<()> {
+    type Response = Response
+    type Error = Infallible
+    fn call(&mut self, req: Request) -> Result<Response, Infallible> {
+        let (mut parts, body) = req.into_parts()
+        let t1 = match T1::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t2 = match T2::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t3 = match T3::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t4 = match T4::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t5 = match T5::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t6 = match T6::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t7 = match T7::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t8 = match T8::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t9 = match T9::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t10 = match T10::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t11 = match T11::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t12 = match T12::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t13 = match T13::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let req = Request::from_parts(parts, body)
+        let mut inner = self.inner.clone()
+        match inner.wait_ready().and_then(fn(_) { inner.call(req) }) {
+            Ok(res) => Ok(res.into_response())
+            Err(e) => Ok(
+                self.f.clone()(
+                    t1,
+                    t2,
+                    t3,
+                    t4,
+                    t5,
+                    t6,
+                    t7,
+                    t8,
+                    t9,
+                    t10,
+                    t11,
+                    t12,
+                    t13,
+                    e,
+                ).into_response(),
+            )
+        }
+    }
+}
+
+impl<
+    I,
+    F,
+    R,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+    T14,
+> Service<Request> for HandleError<
+    I,
+    F,
+    (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14),
+> where I: Service<Request> + Clone, I::Response: IntoResponse,
+    F: FnOnce(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, I::Error) -> R + Clone,
+    R: IntoResponse, T1: FromRequestParts<()>, T2: FromRequestParts<()>, T3: FromRequestParts<()>,
+    T4: FromRequestParts<()>, T5: FromRequestParts<()>, T6: FromRequestParts<()>,
+    T7: FromRequestParts<()>, T8: FromRequestParts<()>, T9: FromRequestParts<()>,
+    T10: FromRequestParts<()>, T11: FromRequestParts<()>, T12: FromRequestParts<()>,
+    T13: FromRequestParts<()>, T14: FromRequestParts<()> {
+    type Response = Response
+    type Error = Infallible
+    fn call(&mut self, req: Request) -> Result<Response, Infallible> {
+        let (mut parts, body) = req.into_parts()
+        let t1 = match T1::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t2 = match T2::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t3 = match T3::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t4 = match T4::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t5 = match T5::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t6 = match T6::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t7 = match T7::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t8 = match T8::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t9 = match T9::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t10 = match T10::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t11 = match T11::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t12 = match T12::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t13 = match T13::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t14 = match T14::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let req = Request::from_parts(parts, body)
+        let mut inner = self.inner.clone()
+        match inner.wait_ready().and_then(fn(_) { inner.call(req) }) {
+            Ok(res) => Ok(res.into_response())
+            Err(e) => Ok(
+                self.f.clone()(
+                    t1,
+                    t2,
+                    t3,
+                    t4,
+                    t5,
+                    t6,
+                    t7,
+                    t8,
+                    t9,
+                    t10,
+                    t11,
+                    t12,
+                    t13,
+                    t14,
+                    e,
+                ).into_response(),
+            )
+        }
+    }
+}
+
+impl<
+    I,
+    F,
+    R,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+    T14,
+    T15,
+> Service<Request> for HandleError<
+    I,
+    F,
+    (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15),
+> where I: Service<Request> + Clone, I::Response: IntoResponse,
+    F: FnOnce(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, I::Error) -> R +
+    Clone, R: IntoResponse, T1: FromRequestParts<()>, T2: FromRequestParts<()>,
+    T3: FromRequestParts<()>, T4: FromRequestParts<()>, T5: FromRequestParts<()>,
+    T6: FromRequestParts<()>, T7: FromRequestParts<()>, T8: FromRequestParts<()>,
+    T9: FromRequestParts<()>, T10: FromRequestParts<()>, T11: FromRequestParts<()>,
+    T12: FromRequestParts<()>, T13: FromRequestParts<()>, T14: FromRequestParts<()>,
+    T15: FromRequestParts<()> {
+    type Response = Response
+    type Error = Infallible
+    fn call(&mut self, req: Request) -> Result<Response, Infallible> {
+        let (mut parts, body) = req.into_parts()
+        let t1 = match T1::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t2 = match T2::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t3 = match T3::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t4 = match T4::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t5 = match T5::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t6 = match T6::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t7 = match T7::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t8 = match T8::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t9 = match T9::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t10 = match T10::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t11 = match T11::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t12 = match T12::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t13 = match T13::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t14 = match T14::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t15 = match T15::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let req = Request::from_parts(parts, body)
+        let mut inner = self.inner.clone()
+        match inner.wait_ready().and_then(fn(_) { inner.call(req) }) {
+            Ok(res) => Ok(res.into_response())
+            Err(e) => Ok(
+                self.f.clone()(
+                    t1,
+                    t2,
+                    t3,
+                    t4,
+                    t5,
+                    t6,
+                    t7,
+                    t8,
+                    t9,
+                    t10,
+                    t11,
+                    t12,
+                    t13,
+                    t14,
+                    t15,
+                    e,
+                ).into_response(),
+            )
+        }
+    }
+}
+
+impl<
+    I,
+    F,
+    R,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+    T14,
+    T15,
+    T16,
+> Service<Request> for HandleError<
+    I,
+    F,
+    (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16),
+> where I: Service<Request> + Clone, I::Response: IntoResponse,
+    F: FnOnce(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, I::Error) -> R +
+    Clone, R: IntoResponse, T1: FromRequestParts<()>, T2: FromRequestParts<()>,
+    T3: FromRequestParts<()>, T4: FromRequestParts<()>, T5: FromRequestParts<()>,
+    T6: FromRequestParts<()>, T7: FromRequestParts<()>, T8: FromRequestParts<()>,
+    T9: FromRequestParts<()>, T10: FromRequestParts<()>, T11: FromRequestParts<()>,
+    T12: FromRequestParts<()>, T13: FromRequestParts<()>, T14: FromRequestParts<()>,
+    T15: FromRequestParts<()>, T16: FromRequestParts<()> {
+    type Response = Response
+    type Error = Infallible
+    fn call(&mut self, req: Request) -> Result<Response, Infallible> {
+        let (mut parts, body) = req.into_parts()
+        let t1 = match T1::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t2 = match T2::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t3 = match T3::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t4 = match T4::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t5 = match T5::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t6 = match T6::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t7 = match T7::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t8 = match T8::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t9 = match T9::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t10 = match T10::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t11 = match T11::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t12 = match T12::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t13 = match T13::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t14 = match T14::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t15 = match T15::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let t16 = match T16::from_request_parts(&mut parts, &()) {
+            Ok(value) => value
+            Err(e) => return Ok(e.into_response())
+        }
+        let req = Request::from_parts(parts, body)
+        let mut inner = self.inner.clone()
+        match inner.wait_ready().and_then(fn(_) { inner.call(req) }) {
+            Ok(res) => Ok(res.into_response())
+            Err(e) => Ok(
+                self.f.clone()(
+                    t1,
+                    t2,
+                    t3,
+                    t4,
+                    t5,
+                    t6,
+                    t7,
+                    t8,
+                    t9,
+                    t10,
+                    t11,
+                    t12,
+                    t13,
+                    t14,
+                    t15,
+                    t16,
+                    e,
+                ).into_response(),
+            )
+        }
+    }
+}

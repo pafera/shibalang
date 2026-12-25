@@ -1,0 +1,68 @@
+//! How long a body may be.
+use rs_http::Extensions
+use rs_http::Request
+use rs_tower::Layer
+use rs_tower::Service
+
+/// What a body may have where nothing else is said: 2 MiB.
+const DEFAULT: usize = 2097152
+
+#[derive(Clone, Copy, Debug)]
+enum Kind {
+    Disable
+    Limit(usize)
+}
+
+/// How many bytes `Bytes` and the extractors made of it (`String`, `Json`, `Form`), and
+/// `Multipart`, take: a layer. A longer body is a 413.
+#[derive(Clone, Copy, Debug)]
+pub struct DefaultBodyLimit { kind: Kind }
+
+impl DefaultBodyLimit {
+    /// No limit but that of another layer.
+    pub const fn disable() -> DefaultBodyLimit {
+        DefaultBodyLimit { kind: Kind::Disable }
+    }
+    pub const fn max(limit: usize) -> DefaultBodyLimit {
+        DefaultBodyLimit { kind: Kind::Limit(limit) }
+    }
+    /// Set it for one request.
+    pub fn apply<B>(self, req: &mut Request<B>) {
+        let _ = req.extensions_mut().insert(self.kind)
+    }
+}
+
+/// The limit in force.
+pub(package) fn of(extensions: &Extensions) -> Option<usize> {
+    match extensions.get::<Kind>() {
+        Some(Kind::Disable) => None
+        Some(Kind::Limit(limit)) => Some(*limit)
+        None => Some(DEFAULT)
+    }
+}
+
+impl<S> Layer<S> for DefaultBodyLimit {
+    type Service = DefaultBodyLimitService<S>
+    fn layer(&self, inner: S) -> DefaultBodyLimitService<S> {
+        DefaultBodyLimitService { inner, limit: *self }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct DefaultBodyLimitService<S> {
+    inner: S
+    limit: DefaultBodyLimit
+}
+
+impl<S, B> Service<Request<B>> for DefaultBodyLimitService<S> where S: Service<Request<B>> {
+    type Response = S::Response
+    type Error = S::Error
+    fn wait_ready(&mut self) -> Result<(), S::Error> {
+        self.inner.wait_ready()
+    }
+    fn call(&mut self, req: Request<B>) -> Result<S::Response, S::Error> {
+        let mut req = req
+        self.limit.apply(&mut req)
+        self.inner.call(req)
+    }
+}

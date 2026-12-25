@@ -1,0 +1,12 @@
+//! Services that serve files.
+pub use fs::ServeDir
+pub use fs::ServeFile
+
+pub mod fs {
+    /// The body of a file's response.
+    pub use rs_axum::body::Body as ServeFileSystemResponseBody
+
+    pub use pkg::serve_dir::DefaultServeDirFallback
+    pub use pkg::serve_dir::ServeDir
+    pub use pkg::serve_dir::ServeFile
+}

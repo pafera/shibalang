@@ -1,0 +1,34 @@
+//! Any error of a body or an extractor.
+use pkg::BoxError
+
+pub struct Error { inner: BoxError }
+
+impl Error {
+    pub fn new<E>(error: E) -> Error where E: Into<BoxError> {
+        Error { inner: error.into() }
+    }
+    pub fn into_inner(self) -> BoxError {
+        self.inner
+    }
+    pub(package) fn inner(&self) -> &dyn std::error::Error + Send + Sync + 'static {
+        &*self.inner
+    }
+}
+
+impl std::fmt::Debug for Error {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.debug_struct("Error").field("inner", &self.inner).finish()
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str(&self.inner.to_string())
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&dyn std::error::Error> {
+        Some(&*self.inner)
+    }
+}

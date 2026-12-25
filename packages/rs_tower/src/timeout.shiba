@@ -1,0 +1,72 @@
+//! `tower::timeout`.
+use std::time::Duration
+
+use rs_tokio::time
+
+use pkg::BoxError
+use pkg::layer::Layer
+use pkg::service::Service
+
+pub mod error {
+    /// The response took longer than the limit.
+    #[derive(Debug, Default)]
+    pub struct Elapsed(())
+
+    impl Elapsed {
+        pub const fn new() -> Elapsed {
+            Elapsed(())
+        }
+    }
+
+    impl std::fmt::Display for Elapsed {
+        fn fmt(&self, f: &mut std::fmt::Formatter) {
+            f.pad("request timed out")
+        }
+    }
+
+    impl std::error::Error for Elapsed {}
+}
+
+/// A service that has to answer in time.
+#[derive(Clone, Debug)]
+pub struct Timeout<S> {
+    inner: S
+    limit: Duration
+}
+
+impl<S> Timeout<S> {
+    pub fn new(inner: S, limit: Duration) -> Timeout<S> {
+        Timeout { inner, limit }
+    }
+}
+
+impl<S, Request> Service<Request> for Timeout<S> where S: Service<Request>,
+    S::Error: Into<BoxError> {
+    type Response = S::Response
+    type Error = BoxError
+    fn wait_ready(&mut self) -> Result<(), BoxError> {
+        self.inner.wait_ready().map_err(fn(e) { e.into() })
+    }
+    fn call(&mut self, request: Request) -> Result<S::Response, BoxError> {
+        match time::timeout(self.limit, fn() { self.inner.call(request) }) {
+            Ok(result) => result.map_err(fn(e) { e.into() })
+            Err(_) => Err(Box::new(error::Elapsed::new()))
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct TimeoutLayer { limit: Duration }
+
+impl TimeoutLayer {
+    pub fn new(limit: Duration) -> TimeoutLayer {
+        TimeoutLayer { limit }
+    }
+}
+
+impl<S> Layer<S> for TimeoutLayer {
+    type Service = Timeout<S>
+    fn layer(&self, inner: S) -> Timeout<S> {
+        Timeout::new(inner, self.limit)
+    }
+}

@@ -1,0 +1,218 @@
+//! Serve a router over TCP.
+use std::io
+use std::net::SocketAddr
+use std::panic
+use std::sync::Arc
+use std::time::Duration
+
+use rs_tokio::WaitTask
+use rs_tokio::net::TcpListener
+use rs_tokio::net::TcpStream
+use rs_tokio::raw
+use rs_tokio::raw::Interest
+use rs_tokio::task
+use rs_tokio::time
+use shutdown::Shutdown
+
+use pkg::routing::MakeRoute
+
+/// Where connections come from.
+pub trait Listener: Send + 'static {
+    /// The next connection that `stop` does not end the wait for.
+    fn next<F>(&mut self, stop: F) -> Option<(
+        TcpStream,
+        SocketAddr,
+    )> where F: Fn(&Arc<raw::Waiter>) -> bool
+    fn local_addr(&self) -> Result<SocketAddr, io::Error>
+}
+
+impl Listener for TcpListener {
+    fn next<F>(&mut self, stop: F) -> Option<(
+        TcpStream,
+        SocketAddr,
+    )> where F: Fn(&Arc<raw::Waiter>) -> bool {
+        loop {
+            let next = raw::until(
+                Interest::Read(self.fd()),
+                fn(me) {
+                    if stop(me) {
+                        return Some(None)
+                    }
+                    match self.try_accept() {
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => None
+                        result => Some(Some(result))
+                    }
+                },
+            )
+            match next? {
+                Ok(connection) => return Some(connection)
+                Err(e) => {
+                    let gone = match e.kind() {
+                        io::ErrorKind::ConnectionRefused | io::ErrorKind::ConnectionAborted | io::ErrorKind::ConnectionReset => true
+                        _ => false
+                    }
+                    // Too many open files, say: some may close.
+                    if !gone && pause(Duration::from_secs(1), &stop) {
+                        return None
+                    }
+                }
+            }
+        }
+    }
+    fn local_addr(&self) -> Result<SocketAddr, io::Error> {
+        TcpListener::local_addr(self)
+    }
+}
+
+/// Wait for `time`; whether `stop` ended that.
+fn pause<F>(time: Duration, stop: &F) -> bool where F: Fn(&Arc<raw::Waiter>) -> bool {
+    let limit = std::time::Instant::now() + time
+    raw::until_at(Interest::Wake, Some(limit), fn(me) { stop(me).then_some(()) }).is_some()
+}
+
+/// What a listener can do besides.
+pub trait ListenerExt: Listener + Sized {
+    /// Give each connection to `f` first.
+    fn tap_io<F>(self, f: F) -> TapIo<Self, F> where F: FnMut(&mut TcpStream) + Send + 'static {
+        TapIo { listener: self, f }
+    }
+}
+
+impl<L> ListenerExt for L where L: Listener {}
+
+pub struct TapIo<L, F> {
+    listener: L
+    f: F
+}
+
+impl<L, F> Listener for TapIo<L, F> where L: Listener, F: FnMut(&mut TcpStream) + Send + 'static {
+    fn next<G>(&mut self, stop: G) -> Option<(
+        TcpStream,
+        SocketAddr,
+    )> where G: Fn(&Arc<raw::Waiter>) -> bool {
+        let (mut stream, from) = self.listener.next(stop)?
+        (self.f)(&mut stream)
+        Some((stream, from))
+    }
+    fn local_addr(&self) -> Result<SocketAddr, io::Error> {
+        self.listener.local_addr()
+    }
+}
+
+/// A connection, as `Connected` sees it.
+#[derive(Copy, Debug)]
+pub struct IncomingStream<'a> {
+    stream: &'a TcpStream
+    remote_addr: &'a SocketAddr
+}
+
+impl Clone for IncomingStream<'_> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<'a> IncomingStream<'a> {
+    pub fn io(&self) -> &'a TcpStream {
+        self.stream
+    }
+    pub fn remote_addr(&self) -> &'a SocketAddr {
+        self.remote_addr
+    }
+}
+
+/// Answer what comes over `listener` with `make`: a router, or what one is made into. Nothing
+/// happens before `wait_task`.
+pub fn serve<L, M>(listener: L, make: M) -> Serve<L, M> where L: Listener, M: MakeRoute {
+    Serve { listener, make }
+}
+
+/// A server that has not started.
+pub struct Serve<L, M> {
+    listener: L
+    make: M
+}
+
+impl<L, M> Serve<L, M> where L: Listener, M: MakeRoute {
+    /// End once `signal` returns: no more connections are taken, and those with a request in
+    /// progress are waited for.
+    pub fn with_graceful_shutdown<F>(self, signal: F) -> WithGracefulShutdown<
+        L,
+        M,
+        F,
+    > where F: FnOnce() + Send + 'static {
+        WithGracefulShutdown { listener: self.listener, make: self.make, signal }
+    }
+    pub fn local_addr(&self) -> Result<SocketAddr, io::Error> {
+        self.listener.local_addr()
+    }
+}
+
+impl<L, M> WaitTask for Serve<L, M> where L: Listener, M: MakeRoute {
+    type Output = Result<(), io::Error>
+    /// Serve; it never returns.
+    fn wait_task(self) -> Result<(), io::Error> {
+        run(self.listener, self.make, Shutdown::new())
+        Ok(())
+    }
+}
+
+/// A server that has not started, and what ends it.
+pub struct WithGracefulShutdown<L, M, F> {
+    listener: L
+    make: M
+    signal: F
+}
+
+impl<L, M, F> WithGracefulShutdown<L, M, F> where L: Listener {
+    pub fn local_addr(&self) -> Result<SocketAddr, io::Error> {
+        self.listener.local_addr()
+    }
+}
+
+impl<L, M, F> WaitTask for WithGracefulShutdown<L, M, F> where L: Listener, M: MakeRoute,
+    F: FnOnce() + Send + 'static {
+    type Output = Result<(), io::Error>
+    fn wait_task(self) -> Result<(), io::Error> {
+        let shutdown = Shutdown::new()
+        let (begin, signal) = (shutdown.clone(), self.signal)
+        let _ = task::spawn(
+            move fn() {
+                // Also when it panics, as dropping the future does.
+                let _begin = Begin(begin)
+                signal()
+            },
+        )
+        run(self.listener, self.make, shutdown.clone())
+        shutdown.wait_empty()
+        Ok(())
+    }
+}
+
+struct Begin(Arc<Shutdown>)
+
+impl Drop for Begin {
+    fn drop(&mut self) {
+        self.0.begin()
+    }
+}
+
+/// Take connections until `shutdown` begins.
+fn run<L, M>(listener: L, make: M, shutdown: Arc<Shutdown>) where L: Listener, M: MakeRoute {
+    let mut listener = listener
+    while let Some((stream, from)) = listener.next(fn(me) { shutdown.is_on(me) }) {
+        let service = make.make_route(IncomingStream { stream: &stream, remote_addr: &from })
+        let counted = shutdown.count()
+        // Without a thread for it, the connection is closed.
+        let _ = panic::catch(
+            fn() {
+                let _ = task::spawn(
+                    move fn() {
+                        conn::run(stream, &service, &counted.shutdown)
+                        drop(counted)
+                    },
+                )
+            },
+        )
+    }
+}

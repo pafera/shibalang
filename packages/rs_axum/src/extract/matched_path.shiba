@@ -1,0 +1,123 @@
+//! Which route a request took, and its address before nested routers changed it.
+use std::convert::Infallible
+use std::sync::Arc
+
+use rs_http::Extensions
+use rs_http::Uri
+use rs_http::request::Parts
+
+use pkg::extract::FromRequestParts
+use pkg::extract::OptionalFromRequestParts
+use pkg::extract::rejection::MatchedPathMissing
+use pkg::extract::rejection::MatchedPathRejection
+use pkg::extract::rejection::NestedPathRejection
+use pkg::routing::NEST_TAIL
+
+/// The path of the route as the router was given it.
+#[derive(Clone, Debug)]
+pub struct MatchedPath(Arc<str>)
+
+impl MatchedPath {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<S> FromRequestParts<S> for MatchedPath {
+    type Rejection = MatchedPathRejection
+    fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<
+        MatchedPath,
+        MatchedPathRejection,
+    > {
+        match parts.extensions.get::<MatchedPath>() {
+            Some(path) => Ok(path.clone())
+            None => Err(MatchedPathRejection::MatchedPathMissing(MatchedPathMissing))
+        }
+    }
+}
+
+impl<S> OptionalFromRequestParts<S> for MatchedPath {
+    type Rejection = Infallible
+    fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<
+        Option<MatchedPath>,
+        Infallible,
+    > {
+        Ok(parts.extensions.get::<MatchedPath>().cloned())
+    }
+}
+
+/// The path so far, inside a nested service.
+#[derive(Clone, Debug)]
+struct MatchedNestedPath(Arc<str>)
+
+/// Note that `path` matched, inside what matched before.
+pub(package) fn matched(path: &Arc<str>, extensions: &mut Extensions) {
+    let before = extensions.get::<MatchedPath>().map(fn(m) { m.0.clone() }).or_else(
+        fn() { extensions.get::<MatchedNestedPath>().map(fn(m) { m.0.clone() }) },
+    )
+    let path: Arc<str> = match before {
+        Some(before) => {
+            let before = before.strip_suffix(NEST_TAIL).unwrap_or(&before)
+            Arc::from(format("{before}{path}"))
+        }
+        None => path.clone()
+    }
+    if path.ends_with(NEST_TAIL) {
+        extensions.insert(MatchedNestedPath(path))
+        extensions.remove::<MatchedPath>()
+    } else {
+        extensions.insert(MatchedPath(path))
+        extensions.remove::<MatchedNestedPath>()
+    }
+}
+
+/// Where the router is nested.
+#[derive(Clone, Debug)]
+pub struct NestedPath(Arc<str>)
+
+impl NestedPath {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    /// Note that a router nested at `path` has the request.
+    pub(package) fn enter(path: &Arc<str>, extensions: &mut Extensions) {
+        let path: Arc<str> = match extensions.get::<NestedPath>() {
+            Some(before) if &*before.0 != "/" => {
+                Arc::from(format("{}{path}", before.0.trim_end_matches('/')))
+            }
+            _ => path.clone()
+        }
+        let _ = extensions.insert(NestedPath(path))
+    }
+}
+
+impl<S> FromRequestParts<S> for NestedPath {
+    type Rejection = NestedPathRejection
+    fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<
+        NestedPath,
+        NestedPathRejection,
+    > {
+        parts.extensions.get::<NestedPath>().cloned().ok_or(NestedPathRejection)
+    }
+}
+
+/// The address the client asked for, which a nested router shortens.
+#[derive(Clone, Debug)]
+pub struct OriginalUri(pub Uri)
+
+impl<S> FromRequestParts<S> for OriginalUri {
+    type Rejection = Infallible
+    fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<OriginalUri, Infallible> {
+        match parts.extensions.get::<OriginalUri>() {
+            Some(uri) => Ok(uri.clone())
+            None => Ok(OriginalUri(parts.uri.clone()))
+        }
+    }
+}
+
+impl std::ops::Deref for OriginalUri {
+    type Target = Uri
+    fn deref(&self) -> &Uri {
+        &self.0
+    }
+}

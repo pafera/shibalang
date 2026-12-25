@@ -1,0 +1,10 @@
+//! The API of the Rust crate `tower`, on threads: a service's `call` waits for the
+//! response and returns it.
+pub use builder::ServiceBuilder
+pub use layer::Layer
+pub use service::Service
+pub use service::ServiceExt
+pub use service::service_fn
+
+/// Any error.
+pub type BoxError = Box<dyn std::error::Error + Send + Sync>

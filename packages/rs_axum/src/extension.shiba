@@ -1,0 +1,113 @@
+//! `Extension`: a value that goes with a request or response.
+use std::convert::Infallible
+
+use rs_http::Request
+use rs_http::request::Parts
+use rs_tower::Layer
+use rs_tower::Service
+
+use pkg::body::Body
+use pkg::extract::FromRequestParts
+use pkg::extract::OptionalFromRequestParts
+use pkg::extract::rejection::ExtensionRejection
+use pkg::extract::rejection::MissingExtension
+use pkg::response::IntoResponse
+use pkg::response::IntoResponseParts
+use pkg::response::Response
+use pkg::response::ResponseParts
+
+/// As an argument, the `T` of the request; as a layer, gives each request one; in a
+/// response, adds it to that.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Extension<T>(pub T)
+
+impl<T, S> FromRequestParts<S> for Extension<T> where T: Clone + Send + Sync + 'static {
+    type Rejection = ExtensionRejection
+    fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<
+        Extension<T>,
+        ExtensionRejection,
+    > {
+        match parts.extensions.get::<T>() {
+            Some(value) => Ok(Extension(value.clone()))
+            None => {
+                let name = std::any::type_name::<T>()
+                Err(
+                    ExtensionRejection::MissingExtension(
+                        MissingExtension::from_err(
+                            format(
+                                "Extension of type `{name}` was not found. Perhaps you forgot to add it? See `axum::Extension`.",
+                            ),
+                        ),
+                    ),
+                )
+            }
+        }
+    }
+}
+
+impl<T, S> OptionalFromRequestParts<S> for Extension<T> where T: Clone + Send + Sync + 'static {
+    type Rejection = Infallible
+    fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<
+        Option<Extension<T>>,
+        Infallible,
+    > {
+        Ok(parts.extensions.get::<T>().map(fn(value) { Extension(value.clone()) }))
+    }
+}
+
+impl<T> std::ops::Deref for Extension<T> {
+    type Target = T
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for Extension<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.0
+    }
+}
+
+impl<T> IntoResponseParts for Extension<T> where T: Clone + Send + Sync + 'static {
+    type Error = Infallible
+    fn into_response_parts(self, res: ResponseParts) -> Result<ResponseParts, Infallible> {
+        let mut res = res
+        res.extensions_mut().insert(self.0)
+        Ok(res)
+    }
+}
+
+impl<T> IntoResponse for Extension<T> where T: Clone + Send + Sync + 'static {
+    fn into_response(self) -> Response {
+        let mut res = Response::new(Body::empty())
+        res.extensions_mut().insert(self.0)
+        res
+    }
+}
+
+impl<S, T> Layer<S> for Extension<T> where T: Clone + Send + Sync + 'static {
+    type Service = AddExtension<S, T>
+    fn layer(&self, inner: S) -> AddExtension<S, T> {
+        AddExtension { inner, value: self.0.clone() }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct AddExtension<S, T> {
+    inner: S
+    value: T
+}
+
+impl<B, S, T> Service<Request<B>> for AddExtension<S, T> where S: Service<Request<B>>,
+    T: Clone + Send + Sync + 'static {
+    type Response = S::Response
+    type Error = S::Error
+    fn wait_ready(&mut self) -> Result<(), S::Error> {
+        self.inner.wait_ready()
+    }
+    fn call(&mut self, req: Request<B>) -> Result<S::Response, S::Error> {
+        let mut req = req
+        req.extensions_mut().insert(self.value.clone())
+        self.inner.call(req)
+    }
+}

@@ -1,0 +1,255 @@
+//! Compresses responses with gzip or brotli, for clients that take them.
+use std::io::Write
+
+pub use predicate::DefaultPredicate
+pub use predicate::Predicate
+use rs_axum::body::Body
+use rs_axum::body::HttpBody
+use rs_bytes::Bytes
+use rs_http::HeaderValue
+use rs_http::Request
+use rs_http::Response
+use rs_tower::Layer
+use rs_tower::Service
+
+use pkg::encoding
+use pkg::encoding::Encoding
+use pkg::encoding::Supported
+
+/// How hard to compress.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CompressionLevel {
+    Fastest
+    Best
+    #[default]
+    Default
+    /// One of the encoding's own levels.
+    Precise(i32)
+}
+
+impl CompressionLevel {
+    fn gzip(self) -> u8 {
+        match self {
+            CompressionLevel::Fastest => 1
+            CompressionLevel::Best => 9
+            CompressionLevel::Default => 6
+            CompressionLevel::Precise(level) => level.clamp(0, 9) as u8
+        }
+    }
+    /// `brotli` has 0 to 6.
+    fn brotli(self) -> u32 {
+        match self {
+            CompressionLevel::Fastest => 1
+            CompressionLevel::Best => 6
+            CompressionLevel::Default => 4
+            CompressionLevel::Precise(level) => level.clamp(0, 6) as u32
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct CompressionLayer<P = DefaultPredicate> {
+    accept: Supported
+    predicate: P
+    quality: CompressionLevel
+}
+
+impl CompressionLayer {
+    pub fn new() -> CompressionLayer {
+        CompressionLayer {
+            accept: Supported { gzip: true, br: true, deflate: false, zstd: false },
+            predicate: DefaultPredicate::new(),
+            quality: CompressionLevel::Default,
+        }
+    }
+}
+
+impl Default for CompressionLayer {
+    fn default() -> CompressionLayer {
+        CompressionLayer::new()
+    }
+}
+
+impl<P> CompressionLayer<P> {
+    pub fn gzip(mut self, enable: bool) -> CompressionLayer<P> {
+        self.accept.gzip = enable
+        self
+    }
+    pub fn br(mut self, enable: bool) -> CompressionLayer<P> {
+        self.accept.br = enable
+        self
+    }
+    pub fn no_gzip(self) -> CompressionLayer<P> {
+        self.gzip(false)
+    }
+    pub fn no_br(self) -> CompressionLayer<P> {
+        self.br(false)
+    }
+    /// It never is used.
+    pub fn no_deflate(self) -> CompressionLayer<P> {
+        self
+    }
+    /// It never is used.
+    pub fn no_zstd(self) -> CompressionLayer<P> {
+        self
+    }
+    pub fn quality(mut self, quality: CompressionLevel) -> CompressionLayer<P> {
+        self.quality = quality
+        self
+    }
+    /// Only the responses `predicate` says yes to.
+    pub fn compress_when<C>(self, predicate: C) -> CompressionLayer<C> where C: Predicate {
+        CompressionLayer { accept: self.accept, predicate, quality: self.quality }
+    }
+}
+
+impl<S, P> Layer<S> for CompressionLayer<P> where P: Predicate {
+    type Service = Compression<S, P>
+    fn layer(&self, inner: S) -> Compression<S, P> {
+        Compression { inner, layer: self.clone() }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Compression<S, P = DefaultPredicate> {
+    inner: S
+    layer: CompressionLayer<P>
+}
+
+impl<S> Compression<S> {
+    pub fn new(inner: S) -> Compression<S> {
+        Compression { inner, layer: CompressionLayer::new() }
+    }
+}
+
+impl<S, P, A, B> Service<Request<A>> for Compression<
+    S,
+    P,
+> where S: Service<Request<A>, Response = Response<B>>, B: HttpBody + 'static, P: Predicate {
+    type Response = Response<Body>
+    type Error = S::Error
+    fn wait_ready(&mut self) -> Result<(), S::Error> {
+        self.inner.wait_ready()
+    }
+    fn call(&mut self, req: Request<A>) -> Result<Response<Body>, S::Error> {
+        let accepted = encoding::accepted(req.headers(), self.layer.accept)
+        let chosen = encoding::preferred(&accepted).unwrap_or(Encoding::Identity)
+        let res = self.inner.call(req)?
+        let wanted = !res.headers().contains_key("content-encoding") &&
+            !res.headers().contains_key("content-range") &&
+            self.layer.predicate.should_compress(&res)
+        let (mut parts, body) = res.into_parts()
+        let body = Body::new(body)
+        if !wanted {
+            return Ok(Response::from_parts(parts, body))
+        }
+        let varies = parts.headers.get_all("vary").iter().any(
+            fn(value) {
+                value.as_bytes().to_ascii_lowercase().windows(15).any(
+                    fn(at) { at == b"accept-encoding" },
+                )
+            },
+        )
+        if !varies {
+            parts.headers.append("vary", HeaderValue::from_static("accept-encoding"))
+        }
+        let quality = self.layer.quality
+        let encoder = match chosen {
+            Encoding::Gzip => Encoder::gzip(quality.gzip())
+            Encoding::Brotli => {
+                Encoder::Brotli(brotli::Encoder::new(Vec::new(), quality.brotli()))
+            }
+            _ => return Ok(Response::from_parts(parts, body))
+        }
+        parts.headers.remove("accept-ranges")
+        parts.headers.remove("content-length")
+        parts.headers.insert("content-encoding", HeaderValue::from_static(chosen.name()))
+        let body = Body::new(CompressedBody { body, encoder: Some(encoder) })
+        Ok(Response::from_parts(parts, body))
+    }
+}
+
+enum Encoder {
+    Gzip {
+        deflater: flate::deflate::Deflater
+        crc: flate::crc32::Crc32
+        length: u32
+        out: Vec<u8>
+    }
+    Brotli(brotli::Encoder<Vec<u8>>)
+}
+
+impl Encoder {
+    fn gzip(level: u8) -> Encoder {
+        Encoder::Gzip {
+            deflater: flate::deflate::Deflater::new(level),
+            crc: flate::crc32::Crc32::new(),
+            length: 0,
+            // No name, no time, any system.
+            out: vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff],
+        }
+    }
+    /// What `data` becomes, such that the client can read all of it at once.
+    fn push(&mut self, data: &[u8]) -> Result<Vec<u8>, rs_axum::Error> {
+        match self {
+            Encoder::Gzip { deflater, crc, length, out } => {
+                crc.update(data)
+                *length = length.wrapping_add(data.len() as u32)
+                deflater.push(data, out).map_err(rs_axum::Error::new)?
+                deflater.flush(out).map_err(rs_axum::Error::new)?
+                Ok(std::mem::take(out))
+            }
+            Encoder::Brotli(encoder) => {
+                encoder.write_all(data).map_err(rs_axum::Error::new)?
+                encoder.flush().map_err(rs_axum::Error::new)?
+                Ok(std::mem::take(encoder.get_mut()))
+            }
+        }
+    }
+    /// The end of the stream.
+    fn finish(self) -> Result<Vec<u8>, rs_axum::Error> {
+        match self {
+            Encoder::Gzip { deflater, crc, length, out } => {
+                let mut deflater = deflater
+                let mut out = out
+                deflater.finish(&mut out).map_err(rs_axum::Error::new)?
+                out.extend_from_slice(&crc.finish().to_le_bytes())
+                out.extend_from_slice(&length.to_le_bytes())
+                Ok(out)
+            }
+            Encoder::Brotli(encoder) => encoder.finish().map_err(rs_axum::Error::new)
+        }
+    }
+}
+
+struct CompressedBody {
+    body: Body
+    encoder: Option<Encoder>
+}
+
+impl HttpBody for CompressedBody {
+    fn wait_data(&mut self) -> Option<Result<Bytes, rs_axum::Error>> {
+        let encoder = self.encoder.as_mut()?
+        loop {
+            match self.body.wait_data() {
+                Some(Ok(data)) => {
+                    if data.is_empty() {
+                        continue
+                    }
+                    return Some(encoder.push(&data).map(fn(out) { Bytes::from(out) }))
+                }
+                Some(Err(error)) => {
+                    self.encoder = None
+                    return Some(Err(error))
+                }
+                None => {
+                    let encoder = self.encoder.take()?
+                    return Some(encoder.finish().map(fn(out) { Bytes::from(out) }))
+                }
+            }
+        }
+    }
+    fn is_end_stream(&self) -> bool {
+        self.encoder.is_none()
+    }
+}

@@ -1,0 +1,100 @@
+//! Values made of the texts of a query, form or path.
+use std::cell::RefCell
+use std::json
+use std::json::Deserialize
+use std::json::JsonError
+use std::json::Object
+use std::json::Value
+use std::thread::LocalKey
+
+/// A `T` of the pairs of a query or form, or why not, as `serde_urlencoded` says it.
+pub(package) fn of_pairs<T>(pairs: Vec<(String, String)>) -> Result<
+    T,
+    String,
+> where T: Deserialize {
+    if let Some((keys, false)) = T::__json_keys() {
+        for (at, (name, _)) in pairs.iter().enumerate() {
+            if keys.contains(name) && pairs[..at].iter().any(fn(pair) { pair.0 == *name }) {
+                return Err(format("duplicate field `{name}`"))
+            }
+        }
+    }
+    let mut members = Object::new()
+    for (name, value) in &pairs {
+        members.insert(name.clone(), Value::String(value.clone()))
+    }
+    let read = json::from_texts::<T>(&Value::Object(members), fn(_, _, why) { why.to_string() })
+    let e = match read {
+        Ok(value) => return Ok(value)
+        Err(e) => e
+    }
+    if T::__json_keys().is_none() {
+        // A list of pairs.
+        let items = pairs.into_iter().map(
+            fn(pair) { Value::Array(vec![Value::String(pair.0), Value::String(pair.1)]) },
+        ).collect()
+        let read = json::from_texts::<T>(&Value::Array(items), fn(_, _, why) { why.to_string() })
+        if let Ok(value) = read {
+            return Ok(value)
+        }
+    }
+    let (path, message) = split(&e)
+    Err(
+        if path.is_empty() {
+            message.to_string()
+        } else {
+            format("{path}: {message}")
+        },
+    )
+}
+
+/// Where in the document an error is, and what it is.
+pub(package) fn split(e: &JsonError) -> (&str, &str) {
+    let text = e.message()
+    let parts = text.strip_prefix("field `").and_then(fn(rest) { rest.split_once("`: ") })
+    parts.unwrap_or(("", text))
+}
+
+/// The text and the name of the type it is not.
+static MISREAD: LocalKey<RefCell<Option<(String, String)>>> = LocalKey::new(nothing)
+
+fn nothing() -> RefCell<Option<(String, String)>> {
+    RefCell::new(None)
+}
+
+/// What went wrong with a path's texts.
+pub(package) struct Misread {
+    /// The member it was in, or empty.
+    pub(package) path: String
+    pub(package) message: String
+    /// The text that is no number or `bool`, and the type's name in Rust.
+    pub(package) parse: Option<(String, String)>
+}
+
+/// `value` as a `T`.
+pub(package) fn read<T>(value: &Value) -> Result<T, Misread> where T: Deserialize {
+    MISREAD.with_borrow_mut(fn(m) { *m = None })
+    let read = json::from_texts::<T>(
+        value,
+        fn(text, name, why) {
+            // serde asks for these as 64 bits.
+            let name = match name {
+                "usize" => "u64"
+                "isize" => "i64"
+                other => other
+            }
+            MISREAD.with_borrow_mut(fn(m) { *m = Some((text.to_string(), name.to_string())) })
+            why.to_string()
+        },
+    )
+    read.map_err(
+        fn(e) {
+            let (path, message) = split(&e)
+            Misread {
+                path: path.to_string(),
+                message: message.to_string(),
+                parse: MISREAD.with_borrow_mut(fn(m) { m.take() }),
+            }
+        },
+    )
+}

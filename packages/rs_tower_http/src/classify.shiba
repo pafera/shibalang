@@ -1,0 +1,60 @@
+//! Which responses `trace` takes for failures.
+use rs_http::StatusCode
+
+/// Tells a failure from a success. The crate's trait of this name works by request and
+/// by body; this one looks at the status or the service's error.
+pub trait MakeClassifier: Clone {
+    type FailureClass
+    fn classify_status(&self, status: StatusCode) -> Option<Self::FailureClass>
+    fn classify_error(&self, error: String) -> Self::FailureClass
+}
+
+/// Every request has the same classifier.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SharedClassifier<C> { classifier: C }
+
+impl<C> SharedClassifier<C> {
+    pub fn new(classifier: C) -> SharedClassifier<C> {
+        SharedClassifier { classifier }
+    }
+}
+
+impl MakeClassifier for SharedClassifier<ServerErrorsAsFailures> {
+    type FailureClass = ServerErrorsFailureClass
+    fn classify_status(&self, status: StatusCode) -> Option<ServerErrorsFailureClass> {
+        status.is_server_error().then(fn() { ServerErrorsFailureClass::StatusCode(status) })
+    }
+    fn classify_error(&self, error: String) -> ServerErrorsFailureClass {
+        ServerErrorsFailureClass::Error(error)
+    }
+}
+
+/// A 5xx response is a failure.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ServerErrorsAsFailures
+
+impl ServerErrorsAsFailures {
+    pub fn new() -> ServerErrorsAsFailures {
+        ServerErrorsAsFailures
+    }
+    pub fn make_classifier() -> SharedClassifier<ServerErrorsAsFailures> {
+        SharedClassifier::new(ServerErrorsAsFailures)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ServerErrorsFailureClass {
+    StatusCode(StatusCode)
+    Error(String)
+}
+
+impl std::fmt::Display for ServerErrorsFailureClass {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        match self {
+            ServerErrorsFailureClass::StatusCode(code) => f.write_str(
+                &format("Status code: {code}"),
+            )
+            ServerErrorsFailureClass::Error(error) => f.write_str(&format("Error: {error}"))
+        }
+    }
+}

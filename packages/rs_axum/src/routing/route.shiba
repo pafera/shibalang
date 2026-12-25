@@ -1,0 +1,113 @@
+//! One service that answers requests.
+use std::convert::Infallible
+use std::sync::Arc
+
+use rs_http::HeaderValue
+use rs_http::Method
+use rs_http::StatusCode
+use rs_http::header
+use rs_tower::Layer
+use rs_tower::Service
+
+use pkg::body::Body
+use pkg::body::HttpBody
+use pkg::extract::Request
+use pkg::response::IntoResponse
+use pkg::response::Response
+
+/// A service of any type. Each request has a clone of its own.
+pub struct Route { serve: Arc<dyn Fn(Request) -> Response + Send + Sync> }
+
+impl Clone for Route {
+    fn clone(&self) -> Route {
+        Route { serve: self.serve.clone() }
+    }
+}
+
+impl std::fmt::Debug for Route {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str("Route")
+    }
+}
+
+impl Route {
+    pub(package) fn of<T>(
+        service: T,
+    ) -> Route where T: Service<Request> + Clone + Send + Sync + 'static, T::Response: IntoResponse,
+        T::Error: Into<Infallible> {
+        Route { serve: Arc::new(
+            move fn(req: Request) -> Response {
+                let mut service = service.clone()
+                match service.wait_ready().and_then(fn(_) { service.call(req) }) {
+                    Ok(res) => res.into_response()
+                    Err(e) => {
+                        let never: Infallible = e.into()
+                        match never {}
+                    }
+                }
+            },
+        ) }
+    }
+    pub(package) fn not_found() -> Route {
+        Route { serve: Arc::new(
+            fn(_: Request) -> Response { StatusCode::NOT_FOUND.into_response() },
+        ) }
+    }
+    pub(package) fn layer<L>(
+        self,
+        layer: &L,
+    ) -> Route where L: Layer<Route>, L::Service: Service<Request> + Clone + Send + Sync + 'static,
+        <L::Service as Service<Request>>::Response: IntoResponse,
+        <L::Service as Service<Request>>::Error: Into<Infallible> {
+        Route::of(layer.layer(self))
+    }
+    /// The response, as a layer around sees it.
+    pub(package) fn run(&self, req: Request) -> Response {
+        let connect = *req.method() == Method::CONNECT
+        let res = (self.serve)(req)
+        if connect {
+            return to_connect(res)
+        }
+        res
+    }
+    /// The response of a router: with its length and `allow`, and to a `HEAD` without a body.
+    pub(package) fn answer(&self, req: Request, allow: Option<&str>) -> Response {
+        let method = req.method().clone()
+        let mut res = (self.serve)(req)
+        if method == Method::CONNECT && res.status().is_success() {
+            return to_connect(res)
+        }
+        if let Some(allow) = allow {
+            if !res.headers().contains_key(header::ALLOW) {
+                res.headers_mut().insert(header::ALLOW, HeaderValue::from_str(allow).unwrap())
+            }
+        }
+        if !res.headers().contains_key(header::CONTENT_LENGTH) {
+            if let Some(size) = res.body().size_hint().exact() {
+                res.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from(size))
+            }
+        }
+        if method == Method::HEAD {
+            *res.body_mut() = Body::empty()
+        }
+        res
+    }
+}
+
+/// A response that accepts a `CONNECT` has no body.
+fn to_connect(res: Response) -> Response {
+    let sized = res.headers().contains_key(header::CONTENT_LENGTH) ||
+        res.headers().contains_key(header::TRANSFER_ENCODING)
+    if res.status().is_success() && (sized || res.body().size_hint().lower() != 0) {
+        return res.map(fn(_) { Body::empty() })
+    }
+    res
+}
+
+impl Service<Request> for Route {
+    type Response = Response
+    type Error = Infallible
+    fn call(&mut self, req: Request) -> Result<Response, Infallible> {
+        Ok(self.run(req))
+    }
+}

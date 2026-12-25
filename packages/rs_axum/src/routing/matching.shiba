@@ -1,0 +1,265 @@
+//! Which route a path takes, by the rules of the crate `matchit`: in each segment what is
+//! written out goes before a parameter, and the longer beginning before the shorter.
+use std::collections::HashMap
+use std::sync::Arc
+
+/// Why a path cannot be added.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(package) enum InsertError {
+    Conflict(String)
+    InvalidParamSegment
+    InvalidParam
+    InvalidCatchAll
+}
+
+impl std::fmt::Display for InsertError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        let text = match self {
+            InsertError::Conflict(with) => {
+                format("Insertion failed due to conflict with previously registered route: {with}")
+            }
+            InsertError::InvalidParamSegment => {
+                "Only one parameter is allowed per path segment".to_string()
+            }
+            InsertError::InvalidParam => {
+                "Parameters must be registered with a valid name".to_string()
+            }
+            InsertError::InvalidCatchAll => {
+                "Catch-all parameters are only allowed at the end of a route".to_string()
+            }
+        }
+        formatter.write_str(&text)
+    }
+}
+
+/// One segment of a route's path.
+enum Segment {
+    Text(String)
+    /// `text{name}`
+    Param(String, Arc<str>)
+    /// `text{*name}`
+    Rest(String, Arc<str>)
+}
+
+/// The segments of `path`, which starts with `/`.
+fn segments_of(path: &str) -> Result<Vec<Segment>, InsertError> {
+    let bytes = path.as_bytes()
+    let mut out = Vec::new()
+    let mut text: Vec<u8> = Vec::new()
+    let mut param: Option<(bool, Arc<str>)> = None
+    let mut at = 1
+    loop {
+        if at == bytes.len() || bytes[at] == b'/' {
+            let text = String::from_utf8_lossy(&std::mem::take(&mut text))
+            out.push(
+                match param.take() {
+                    None => Segment::Text(text)
+                    Some((false, name)) => Segment::Param(text, name)
+                    Some((true, name)) => {
+                        if at < bytes.len() {
+                            return Err(InsertError::InvalidCatchAll)
+                        }
+                        Segment::Rest(text, name)
+                    }
+                },
+            )
+            if at == bytes.len() {
+                return Ok(out)
+            }
+            at += 1
+            continue
+        }
+        if param.is_some() {
+            return Err(InsertError::InvalidParamSegment)
+        }
+        let b = bytes[at]
+        let twice = at + 1 < bytes.len() && bytes[at + 1] == b
+        if (b == b'{' || b == b'}') && twice {
+            text.push(b)
+            at += 2
+            continue
+        }
+        if b == b'}' {
+            return Err(InsertError::InvalidParam)
+        }
+        if b != b'{' {
+            text.push(b)
+            at += 1
+            continue
+        }
+        let rest = at + 1 < bytes.len() && bytes[at + 1] == b'*'
+        at += if rest {
+            2
+        } else {
+            1
+        }
+        let mut name: Vec<u8> = Vec::new()
+        loop {
+            if at == bytes.len() || bytes[at] == b'/' || bytes[at] == b'*' {
+                return Err(InsertError::InvalidParam)
+            }
+            let twice = at + 1 < bytes.len() && bytes[at + 1] == bytes[at]
+            if bytes[at] == b'}' && !twice {
+                break
+            }
+            if twice && (bytes[at] == b'{' || bytes[at] == b'}') {
+                at += 1
+            }
+            name.push(bytes[at])
+            at += 1
+        }
+        at += 1
+        if name.is_empty() {
+            return Err(InsertError::InvalidParam)
+        }
+        param = Some((rest, Arc::from(String::from_utf8_lossy(&name))))
+    }
+}
+
+/// A route that ends in a node.
+#[derive(Clone)]
+struct End {
+    id: usize
+    path: String
+    names: Vec<Arc<str>>
+}
+
+#[derive(Clone, Default)]
+struct Node {
+    texts: HashMap<String, Node>
+    /// By the text before the parameter, the longest first.
+    params: Vec<(String, Node)>
+    rests: Vec<(String, End)>
+    end: Option<End>
+}
+
+impl Node {
+    /// A route in here, for a message.
+    fn any(&self) -> Option<&End> {
+        if let Some(end) = &self.end {
+            return Some(end)
+        }
+        if let Some((_, end)) = self.rests.first() {
+            return Some(end)
+        }
+        let params = self.params.iter().map(fn(param) { &param.1 })
+        params.chain(self.texts.values()).find_map(fn(node) { node.any() })
+    }
+}
+
+#[derive(Clone, Default)]
+pub(package) struct Matcher { root: Node }
+
+impl Matcher {
+    /// Give `path` to route `id`.
+    pub(package) fn insert(&mut self, path: &str, id: usize) -> Result<(), InsertError> {
+        let segments = segments_of(path)?
+        let mut names = Vec::new()
+        let mut node = &mut self.root
+        for segment in segments {
+            match segment {
+                Segment::Text(text) => {
+                    node = node.texts.entry(text).or_default()
+                }
+                Segment::Param(text, name) => {
+                    names.push(name)
+                    if let Some((_, end)) = node.rests.iter().find(fn(rest) { rest.0 == text }) {
+                        return Err(InsertError::Conflict(end.path.clone()))
+                    }
+                    let at = match node.params.iter().position(fn(param) { param.0 == text }) {
+                        Some(at) => at
+                        None => {
+                            let len = text.len()
+                            let at = node.params.iter().position(
+                                fn(param) { param.0.len() < len },
+                            ).unwrap_or(node.params.len())
+                            node.params.insert(at, (text, Node::default()))
+                            at
+                        }
+                    }
+                    node = &mut node.params[at].1
+                }
+                Segment::Rest(text, name) => {
+                    names.push(name)
+                    let other = node.rests.iter().find(fn(rest) { rest.0 == text }).map(
+                        fn(rest) { rest.1.path.clone() },
+                    ).or_else(
+                        fn() {
+                            node.params.iter().find(fn(param) { param.0 == text }).and_then(
+                                fn(param) { param.1.any() },
+                            ).map(fn(end) { end.path.clone() })
+                        },
+                    )
+                    if let Some(other) = other {
+                        return Err(InsertError::Conflict(other))
+                    }
+                    let len = text.len()
+                    let at = node.rests.iter().position(fn(rest) { rest.0.len() < len }).unwrap_or(
+                        node.rests.len(),
+                    )
+                    node.rests.insert(at, (text, End { id, path: path.to_string(), names }))
+                    return Ok(())
+                }
+            }
+        }
+        if let Some(end) = &node.end {
+            return Err(InsertError::Conflict(end.path.clone()))
+        }
+        node.end = Some(End { id, path: path.to_string(), names })
+        Ok(())
+    }
+    /// The route `path` takes and its parameters, not decoded.
+    pub(package) fn at<'p>(&self, path: &'p str) -> Option<(usize, Vec<(Arc<str>, &'p str)>)> {
+        let path = path.strip_prefix('/')?
+        let mut values = Vec::new()
+        let end = find(&self.root, path, &mut values)?
+        Some((end.id, end.names.iter().cloned().zip(values).collect()))
+    }
+}
+
+fn find<'n, 'p>(node: &'n Node, path: &'p str, values: &mut Vec<&'p str>) -> Option<&'n End> {
+    let (segment, rest) = match path.split_once('/') {
+        Some((segment, rest)) => (segment, Some(rest))
+        None => (path, None)
+    }
+    let next = fn(node: &'n Node, values: &mut Vec<&'p str>) -> Option<&'n End> {
+        match rest {
+            Some(rest) => find(node, rest, values)
+            None => node.end.as_ref()
+        }
+    }
+    if let Some(node) = node.texts.get(segment) {
+        if let Some(end) = next(node, values) {
+            return Some(end)
+        }
+    }
+    // Both lists have the longest texts first.
+    let mut rests = node.rests.iter().peekable()
+    for (text, node) in &node.params {
+        while let Some((longer, end)) = rests.peek() {
+            if longer.len() < text.len() {
+                break
+            }
+            if path.len() > longer.len() && path.starts_with(longer.as_str()) {
+                values.push(&path[longer.len()..])
+                return Some(end)
+            }
+            rests.next()
+        }
+        if segment.len() > text.len() && segment.starts_with(text.as_str()) {
+            let before = values.len()
+            values.push(&segment[text.len()..])
+            if let Some(end) = next(node, values) {
+                return Some(end)
+            }
+            values.truncate(before)
+        }
+    }
+    for (text, end) in rests {
+        if path.len() > text.len() && path.starts_with(text.as_str()) {
+            values.push(&path[text.len()..])
+            return Some(end)
+        }
+    }
+    None
+}

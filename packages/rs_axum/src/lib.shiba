@@ -1,0 +1,14 @@
+//! The API of the Rust crate `axum`, on threads: a handler, middleware or extractor is a
+//! function that waits and returns, and each connection has a thread.
+pub use error::Error
+pub use extension::Extension
+pub use extract::RequestExt
+pub use extract::RequestPartsExt
+pub use form::Form
+pub use json::Json
+pub use routing::Router
+pub use rs_http as http
+pub use serve::serve
+
+/// Any error.
+pub type BoxError = Box<dyn std::error::Error + Send + Sync>

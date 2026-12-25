@@ -1,0 +1,117 @@
+//! Turns a panic of the service into a response.
+use std::any::Any
+use std::panic
+
+use rs_axum::body::Body
+use rs_axum::body::HttpBody
+use rs_http::HeaderValue
+use rs_http::Request
+use rs_http::Response
+use rs_http::StatusCode
+use rs_tokio::raw
+use rs_tower::Layer
+use rs_tower::Service
+use rs_tracing::Level
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CatchPanicLayer<T> { panic_handler: T }
+
+impl CatchPanicLayer<DefaultResponseForPanic> {
+    pub fn new() -> CatchPanicLayer<DefaultResponseForPanic> {
+        CatchPanicLayer { panic_handler: DefaultResponseForPanic }
+    }
+}
+
+impl<T> CatchPanicLayer<T> {
+    /// Answers a panic with what `panic_handler` makes of it.
+    pub fn custom(panic_handler: T) -> CatchPanicLayer<T> where T: ResponseForPanic {
+        CatchPanicLayer { panic_handler }
+    }
+}
+
+impl<T, S> Layer<S> for CatchPanicLayer<T> where T: Clone {
+    type Service = CatchPanic<S, T>
+    fn layer(&self, inner: S) -> CatchPanic<S, T> {
+        CatchPanic { inner, panic_handler: self.panic_handler.clone() }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CatchPanic<S, T> {
+    inner: S
+    panic_handler: T
+}
+
+impl<S> CatchPanic<S, DefaultResponseForPanic> {
+    pub fn new(inner: S) -> CatchPanic<S, DefaultResponseForPanic> {
+        CatchPanic { inner, panic_handler: DefaultResponseForPanic }
+    }
+}
+
+impl<S, T> CatchPanic<S, T> {
+    pub fn custom(inner: S, panic_handler: T) -> CatchPanic<S, T> where T: ResponseForPanic {
+        CatchPanic { inner, panic_handler }
+    }
+}
+
+impl<S, T, A, B> Service<Request<A>> for CatchPanic<
+    S,
+    T,
+> where S: Service<Request<A>, Response = Response<B>>, B: HttpBody + 'static, T: ResponseForPanic,
+    T::ResponseBody: HttpBody + 'static {
+    type Response = Response<Body>
+    type Error = S::Error
+    fn wait_ready(&mut self) -> Result<(), S::Error> {
+        self.inner.wait_ready()
+    }
+    fn call(&mut self, req: Request<A>) -> Result<Response<Body>, S::Error> {
+        match panic::catch(fn() { self.inner.call(req) }) {
+            Ok(result) => result.map(fn(res) { res.map(fn(body) { Body::new(body) }) })
+            // A timeout, or a client that went away.
+            Err(why) if raw::is_stop(&why) => panic::resume_unwind(why)
+            Err(why) => {
+                let mut handler = self.panic_handler.clone()
+                let payload: Box<dyn Any + Send> = Box::new(why.message().to_string())
+                Ok(handler.response_for_panic(payload).map(fn(body) { Body::new(body) }))
+            }
+        }
+    }
+}
+
+/// Makes the response for a panic. Its payload is always a `String`.
+pub trait ResponseForPanic: Clone {
+    type ResponseBody
+    fn response_for_panic(&mut self, err: Box<dyn Any + Send>) -> Response<Self::ResponseBody>
+}
+
+impl<F, B> ResponseForPanic for F where F: FnMut(Box<dyn Any + Send>) -> Response<B> + Clone {
+    type ResponseBody = B
+    fn response_for_panic(&mut self, err: Box<dyn Any + Send>) -> Response<B> {
+        self(err)
+    }
+}
+
+/// Logs the panic and answers 500.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DefaultResponseForPanic
+
+impl ResponseForPanic for DefaultResponseForPanic {
+    type ResponseBody = Body
+    fn response_for_panic(&mut self, err: Box<dyn Any + Send>) -> Response<Body> {
+        let text = match err.downcast_ref::<String>() {
+            Some(text) => text.clone()
+            None => String::new()
+        }
+        rs_tracing::event(
+            Level::ERROR,
+            "tower_http::catch_panic",
+            &format("Service panicked: {text}"),
+            &[],
+        )
+        let mut res = Response::new(Body::from("Service panicked"))
+        *res.status_mut() = StatusCode::INTERNAL_SERVER_ERROR
+        let kind = HeaderValue::from_static("text/plain; charset=utf-8")
+        res.headers_mut().insert("content-type", kind)
+        res
+    }
+}

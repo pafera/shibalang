@@ -1,0 +1,395 @@
+//! What a handler gives back.
+use std::borrow::Cow
+use std::convert::Infallible
+use std::fmt::Display
+
+pub use redirect::Redirect
+use rs_bytes::Bytes
+use rs_bytes::BytesMut
+use rs_http::Extensions
+use rs_http::HeaderMap
+use rs_http::HeaderName
+use rs_http::HeaderValue
+use rs_http::StatusCode
+use rs_http::header
+pub use sse::Sse
+
+pub use pkg::Extension
+pub use pkg::Form
+pub use pkg::Json
+use pkg::body::Body
+use pkg::body::HttpBody
+
+pub type Response<T = Body> = rs_http::Response<T>
+
+pub type Result<T, E = ErrorResponse> = std::result::Result<T, E>
+
+/// What can be made a response of.
+pub trait IntoResponse {
+    fn into_response(self) -> Response
+}
+
+/// What can be added to a response.
+pub trait IntoResponseParts {
+    type Error: IntoResponse
+    fn into_response_parts(self, res: ResponseParts) -> Result<ResponseParts, Self::Error>
+}
+
+/// The response being made, without its body.
+#[derive(Debug)]
+pub struct ResponseParts { res: Response }
+
+impl ResponseParts {
+    pub(package) fn new(res: Response) -> ResponseParts {
+        ResponseParts { res }
+    }
+    pub(package) fn into_inner(self) -> Response {
+        self.res
+    }
+    pub fn headers(&self) -> &HeaderMap {
+        self.res.headers()
+    }
+    pub fn headers_mut(&mut self) -> &mut HeaderMap {
+        self.res.headers_mut()
+    }
+    pub fn extensions(&self) -> &Extensions {
+        self.res.extensions()
+    }
+    pub fn extensions_mut(&mut self) -> &mut Extensions {
+        self.res.extensions_mut()
+    }
+}
+
+/// A response made of any error, for `?`.
+#[derive(Debug)]
+pub struct ErrorResponse(Response)
+
+impl<T> From<T> for ErrorResponse where T: IntoResponse {
+    fn from(value: T) -> ErrorResponse {
+        ErrorResponse(value.into_response())
+    }
+}
+
+impl<T> IntoResponse for Result<T, ErrorResponse> where T: IntoResponse {
+    fn into_response(self) -> Response {
+        match self {
+            Ok(value) => value.into_response()
+            Err(e) => e.0
+        }
+    }
+}
+
+impl<T, E> IntoResponse for Result<T, E> where T: IntoResponse, E: IntoResponse {
+    fn into_response(self) -> Response {
+        match self {
+            Ok(value) => value.into_response()
+            Err(e) => e.into_response()
+        }
+    }
+}
+
+impl IntoResponse for StatusCode {
+    fn into_response(self) -> Response {
+        let mut res = Response::new(Body::empty())
+        *res.status_mut() = self
+        res
+    }
+}
+
+impl IntoResponse for () {
+    fn into_response(self) -> Response {
+        Response::new(Body::empty())
+    }
+}
+
+impl IntoResponse for Infallible {
+    fn into_response(self) -> Response {
+        match self {}
+    }
+}
+
+impl<B> IntoResponse for rs_http::Response<B> where B: HttpBody + 'static {
+    fn into_response(self) -> Response {
+        self.map(Body::new)
+    }
+}
+
+impl IntoResponse for rs_http::response::Parts {
+    fn into_response(self) -> Response {
+        Response::from_parts(self, Body::empty())
+    }
+}
+
+impl IntoResponse for Body {
+    fn into_response(self) -> Response {
+        Response::new(self)
+    }
+}
+
+/// A body of a content type.
+pub(package) fn typed<B>(kind: &'static str, body: B) -> Response where B: Into<Body> {
+    let mut res = Response::new(body.into())
+    res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(kind))
+    res
+}
+
+const TEXT: &str = "text/plain; charset=utf-8"
+
+const BYTES: &str = "application/octet-stream"
+
+impl IntoResponse for &'static str {
+    fn into_response(self) -> Response {
+        typed(TEXT, self)
+    }
+}
+
+impl IntoResponse for String {
+    fn into_response(self) -> Response {
+        typed(TEXT, self)
+    }
+}
+
+impl IntoResponse for Box<str> {
+    fn into_response(self) -> Response {
+        typed(TEXT, self.to_string())
+    }
+}
+
+impl IntoResponse for Cow<'static, str> {
+    fn into_response(self) -> Response {
+        typed(TEXT, self)
+    }
+}
+
+impl IntoResponse for Bytes {
+    fn into_response(self) -> Response {
+        typed(BYTES, self)
+    }
+}
+
+impl IntoResponse for BytesMut {
+    fn into_response(self) -> Response {
+        typed(BYTES, self)
+    }
+}
+
+impl IntoResponse for &'static [u8] {
+    fn into_response(self) -> Response {
+        typed(BYTES, self)
+    }
+}
+
+impl<const N: usize> IntoResponse for &'static [u8; N] {
+    fn into_response(self) -> Response {
+        typed(BYTES, self.to_vec())
+    }
+}
+
+impl<const N: usize> IntoResponse for [u8; N] {
+    fn into_response(self) -> Response {
+        typed(BYTES, self.to_vec())
+    }
+}
+
+impl IntoResponse for Vec<u8> {
+    fn into_response(self) -> Response {
+        typed(BYTES, self)
+    }
+}
+
+impl IntoResponse for HeaderMap {
+    fn into_response(self) -> Response {
+        let mut res = Response::new(Body::empty())
+        *res.headers_mut() = self
+        res
+    }
+}
+
+impl IntoResponse for Extensions {
+    fn into_response(self) -> Response {
+        let mut res = Response::new(Body::empty())
+        *res.extensions_mut() = self
+        res
+    }
+}
+
+impl<K, V, const N: usize> IntoResponse for [(K, V); N] where K: TryInto<HeaderName>,
+    V: TryInto<HeaderValue>, K::Error: Display, V::Error: Display {
+    fn into_response(self) -> Response {
+        (self, ()).into_response()
+    }
+}
+
+impl<R> IntoResponse for (R,) where R: IntoResponse {
+    fn into_response(self) -> Response {
+        self.0.into_response()
+    }
+}
+
+impl<R> IntoResponse for (StatusCode, R) where R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (status, res) = self
+        let mut res = res.into_response()
+        *res.status_mut() = status
+        res
+    }
+}
+
+impl<R> IntoResponse for (rs_http::response::Parts, R) where R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (parts, res) = self
+        let mut res = res.into_response()
+        res.headers_mut().extend(parts.headers)
+        res.extensions_mut().extend(parts.extensions)
+        *res.status_mut() = parts.status
+        res
+    }
+}
+
+impl<R> IntoResponse for (rs_http::Response<()>, R) where R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (template, res) = self
+        (template.into_parts().0, res).into_response()
+    }
+}
+
+impl<T> IntoResponseParts for Option<T> where T: IntoResponseParts {
+    type Error = T::Error
+    fn into_response_parts(self, res: ResponseParts) -> Result<ResponseParts, T::Error> {
+        match self {
+            Some(parts) => parts.into_response_parts(res)
+            None => Ok(res)
+        }
+    }
+}
+
+impl IntoResponseParts for HeaderMap {
+    type Error = Infallible
+    fn into_response_parts(self, res: ResponseParts) -> Result<ResponseParts, Infallible> {
+        let mut res = res
+        res.headers_mut().extend(self)
+        Ok(res)
+    }
+}
+
+impl IntoResponseParts for Extensions {
+    type Error = Infallible
+    fn into_response_parts(self, res: ResponseParts) -> Result<ResponseParts, Infallible> {
+        let mut res = res
+        res.extensions_mut().extend(self)
+        Ok(res)
+    }
+}
+
+impl IntoResponseParts for () {
+    type Error = Infallible
+    fn into_response_parts(self, res: ResponseParts) -> Result<ResponseParts, Infallible> {
+        Ok(res)
+    }
+}
+
+/// A name or value that is none of a header.
+#[derive(Debug)]
+pub struct TryIntoHeaderError {
+    name: bool
+    message: String
+}
+
+impl Display for TryIntoHeaderError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str(
+            if self.name {
+                "failed to convert key to a header name"
+            } else {
+                "failed to convert value to a header value"
+            },
+        )
+    }
+}
+
+impl std::error::Error for TryIntoHeaderError {}
+
+impl IntoResponse for TryIntoHeaderError {
+    fn into_response(self) -> Response {
+        (StatusCode::INTERNAL_SERVER_ERROR, self.message).into_response()
+    }
+}
+
+fn header_of<K, V>(name: K, value: V) -> Result<
+    (HeaderName, HeaderValue),
+    TryIntoHeaderError,
+> where K: TryInto<HeaderName>, V: TryInto<HeaderValue>, K::Error: Display, V::Error: Display {
+    let name = name.try_into().map_err(
+        fn(e) { TryIntoHeaderError { name: true, message: e.to_string() } },
+    )?
+    let value = value.try_into().map_err(
+        fn(e) { TryIntoHeaderError { name: false, message: e.to_string() } },
+    )?
+    Ok((name, value))
+}
+
+impl<K, V, const N: usize> IntoResponseParts for [(K, V); N] where K: TryInto<HeaderName>,
+    V: TryInto<HeaderValue>, K::Error: Display, V::Error: Display {
+    type Error = TryIntoHeaderError
+    fn into_response_parts(self, res: ResponseParts) -> Result<ResponseParts, TryIntoHeaderError> {
+        let mut res = res
+        for (name, value) in self {
+            let (name, value) = header_of(name, value)?
+            res.headers_mut().insert(name, value)
+        }
+        Ok(res)
+    }
+}
+
+/// Headers to add to those of the same names.
+#[derive(Clone, Copy, Debug)]
+pub struct AppendHeaders<I>(pub I)
+
+impl<I, K, V> IntoResponse for AppendHeaders<I> where I: IntoIterator<Item = (K, V)>,
+    K: TryInto<HeaderName>, V: TryInto<HeaderValue>, K::Error: Display, V::Error: Display {
+    fn into_response(self) -> Response {
+        (self, ()).into_response()
+    }
+}
+
+impl<I, K, V> IntoResponseParts for AppendHeaders<I> where I: IntoIterator<Item = (K, V)>,
+    K: TryInto<HeaderName>, V: TryInto<HeaderValue>, K::Error: Display, V::Error: Display {
+    type Error = TryIntoHeaderError
+    fn into_response_parts(self, res: ResponseParts) -> Result<ResponseParts, TryIntoHeaderError> {
+        let mut res = res
+        for (name, value) in self.0 {
+            let (name, value) = header_of(name, value)?
+            res.headers_mut().append(name, value)
+        }
+        Ok(res)
+    }
+}
+
+/// HTML, by its content type.
+#[derive(Clone, Copy, Debug)]
+pub struct Html<T>(pub T)
+
+impl<T> IntoResponse for Html<T> where T: IntoResponse {
+    fn into_response(self) -> Response {
+        (
+            [(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"))],
+            self.0,
+        ).into_response()
+    }
+}
+
+impl<T> From<T> for Html<T> {
+    fn from(inner: T) -> Html<T> {
+        Html(inner)
+    }
+}
+
+/// A 204.
+#[derive(Clone, Copy, Debug)]
+pub struct NoContent
+
+impl IntoResponse for NoContent {
+    fn into_response(self) -> Response {
+        StatusCode::NO_CONTENT.into_response()
+    }
+}

@@ -1,0 +1,1780 @@
+//! Tuples: parts to add to a response, in order, then the response.
+use rs_http::StatusCode
+
+use pkg::response::IntoResponse
+use pkg::response::IntoResponseParts
+use pkg::response::Response
+use pkg::response::ResponseParts
+
+/// `res` with what `parts` adds, or the response `parts` failed with.
+fn with_parts<P, R>(parts: P, res: R) -> Response where P: IntoResponseParts, R: IntoResponse {
+    match parts.into_response_parts(ResponseParts::new(res.into_response())) {
+        Ok(parts) => parts.into_inner()
+        Err(e) => e.into_response()
+    }
+}
+
+impl<T1> IntoResponseParts for (T1,) where T1: IntoResponseParts {
+    type Error = Response
+    fn into_response_parts(self, res: ResponseParts) -> Result<ResponseParts, Response> {
+        let (t1,) = self
+        let res = t1.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        Ok(res)
+    }
+}
+
+impl<T1, T2> IntoResponseParts for (T1, T2) where T1: IntoResponseParts, T2: IntoResponseParts {
+    type Error = Response
+    fn into_response_parts(self, res: ResponseParts) -> Result<ResponseParts, Response> {
+        let (t1, t2) = self
+        let res = t1.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t2.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        Ok(res)
+    }
+}
+
+impl<T1, T2, T3> IntoResponseParts for (T1, T2, T3) where T1: IntoResponseParts,
+    T2: IntoResponseParts, T3: IntoResponseParts {
+    type Error = Response
+    fn into_response_parts(self, res: ResponseParts) -> Result<ResponseParts, Response> {
+        let (t1, t2, t3) = self
+        let res = t1.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t2.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t3.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        Ok(res)
+    }
+}
+
+impl<T1, T2, T3, T4> IntoResponseParts for (T1, T2, T3, T4) where T1: IntoResponseParts,
+    T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts {
+    type Error = Response
+    fn into_response_parts(self, res: ResponseParts) -> Result<ResponseParts, Response> {
+        let (t1, t2, t3, t4) = self
+        let res = t1.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t2.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t3.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t4.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        Ok(res)
+    }
+}
+
+impl<T1, T2, T3, T4, T5> IntoResponseParts for (T1, T2, T3, T4, T5) where T1: IntoResponseParts,
+    T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts, T5: IntoResponseParts {
+    type Error = Response
+    fn into_response_parts(self, res: ResponseParts) -> Result<ResponseParts, Response> {
+        let (t1, t2, t3, t4, t5) = self
+        let res = t1.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t2.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t3.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t4.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t5.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        Ok(res)
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6> IntoResponseParts for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts {
+    type Error = Response
+    fn into_response_parts(self, res: ResponseParts) -> Result<ResponseParts, Response> {
+        let (t1, t2, t3, t4, t5, t6) = self
+        let res = t1.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t2.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t3.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t4.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t5.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t6.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        Ok(res)
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7> IntoResponseParts for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts {
+    type Error = Response
+    fn into_response_parts(self, res: ResponseParts) -> Result<ResponseParts, Response> {
+        let (t1, t2, t3, t4, t5, t6, t7) = self
+        let res = t1.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t2.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t3.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t4.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t5.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t6.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t7.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        Ok(res)
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8> IntoResponseParts for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts {
+    type Error = Response
+    fn into_response_parts(self, res: ResponseParts) -> Result<ResponseParts, Response> {
+        let (t1, t2, t3, t4, t5, t6, t7, t8) = self
+        let res = t1.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t2.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t3.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t4.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t5.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t6.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t7.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t8.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        Ok(res)
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9> IntoResponseParts for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts {
+    type Error = Response
+    fn into_response_parts(self, res: ResponseParts) -> Result<ResponseParts, Response> {
+        let (t1, t2, t3, t4, t5, t6, t7, t8, t9) = self
+        let res = t1.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t2.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t3.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t4.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t5.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t6.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t7.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t8.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t9.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        Ok(res)
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10> IntoResponseParts for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts {
+    type Error = Response
+    fn into_response_parts(self, res: ResponseParts) -> Result<ResponseParts, Response> {
+        let (t1, t2, t3, t4, t5, t6, t7, t8, t9, t10) = self
+        let res = t1.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t2.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t3.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t4.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t5.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t6.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t7.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t8.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t9.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t10.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        Ok(res)
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11> IntoResponseParts for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, T11: IntoResponseParts {
+    type Error = Response
+    fn into_response_parts(self, res: ResponseParts) -> Result<ResponseParts, Response> {
+        let (t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11) = self
+        let res = t1.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t2.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t3.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t4.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t5.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t6.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t7.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t8.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t9.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t10.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t11.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        Ok(res)
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12> IntoResponseParts for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, T11: IntoResponseParts, T12: IntoResponseParts {
+    type Error = Response
+    fn into_response_parts(self, res: ResponseParts) -> Result<ResponseParts, Response> {
+        let (t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12) = self
+        let res = t1.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t2.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t3.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t4.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t5.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t6.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t7.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t8.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t9.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t10.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t11.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t12.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        Ok(res)
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13> IntoResponseParts for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, T11: IntoResponseParts, T12: IntoResponseParts,
+    T13: IntoResponseParts {
+    type Error = Response
+    fn into_response_parts(self, res: ResponseParts) -> Result<ResponseParts, Response> {
+        let (t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13) = self
+        let res = t1.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t2.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t3.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t4.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t5.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t6.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t7.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t8.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t9.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t10.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t11.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t12.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t13.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        Ok(res)
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14> IntoResponseParts for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+    T14,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, T11: IntoResponseParts, T12: IntoResponseParts,
+    T13: IntoResponseParts, T14: IntoResponseParts {
+    type Error = Response
+    fn into_response_parts(self, res: ResponseParts) -> Result<ResponseParts, Response> {
+        let (t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14) = self
+        let res = t1.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t2.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t3.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t4.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t5.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t6.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t7.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t8.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t9.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t10.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t11.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t12.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t13.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t14.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        Ok(res)
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15> IntoResponseParts for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+    T14,
+    T15,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, T11: IntoResponseParts, T12: IntoResponseParts,
+    T13: IntoResponseParts, T14: IntoResponseParts, T15: IntoResponseParts {
+    type Error = Response
+    fn into_response_parts(self, res: ResponseParts) -> Result<ResponseParts, Response> {
+        let (t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15) = self
+        let res = t1.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t2.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t3.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t4.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t5.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t6.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t7.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t8.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t9.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t10.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t11.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t12.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t13.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t14.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t15.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        Ok(res)
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16> IntoResponseParts for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+    T14,
+    T15,
+    T16,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, T11: IntoResponseParts, T12: IntoResponseParts,
+    T13: IntoResponseParts, T14: IntoResponseParts, T15: IntoResponseParts,
+    T16: IntoResponseParts {
+    type Error = Response
+    fn into_response_parts(self, res: ResponseParts) -> Result<ResponseParts, Response> {
+        let (t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16) = self
+        let res = t1.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t2.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t3.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t4.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t5.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t6.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t7.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t8.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t9.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t10.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t11.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t12.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t13.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t14.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t15.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        let res = t16.into_response_parts(res).map_err(fn(e) { e.into_response() })?
+        Ok(res)
+    }
+}
+
+impl<T1, R> IntoResponse for (T1, R) where T1: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (t1, res) = self
+        with_parts((t1,), res)
+    }
+}
+
+impl<T1, R> IntoResponse for (StatusCode, T1, R) where T1: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (status, t1, res) = self
+        (status, with_parts((t1,), res)).into_response()
+    }
+}
+
+impl<T1, R> IntoResponse for (rs_http::response::Parts, T1, R) where T1: IntoResponseParts,
+    R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (parts, t1, res) = self
+        (parts, with_parts((t1,), res)).into_response()
+    }
+}
+
+impl<T1, R> IntoResponse for (rs_http::Response<()>, T1, R) where T1: IntoResponseParts,
+    R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (template, t1, res) = self
+        (template.into_parts().0, with_parts((t1,), res)).into_response()
+    }
+}
+
+impl<T1, T2, R> IntoResponse for (T1, T2, R) where T1: IntoResponseParts, T2: IntoResponseParts,
+    R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (t1, t2, res) = self
+        with_parts((t1, t2), res)
+    }
+}
+
+impl<T1, T2, R> IntoResponse for (StatusCode, T1, T2, R) where T1: IntoResponseParts,
+    T2: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (status, t1, t2, res) = self
+        (status, with_parts((t1, t2), res)).into_response()
+    }
+}
+
+impl<T1, T2, R> IntoResponse for (rs_http::response::Parts, T1, T2, R) where T1: IntoResponseParts,
+    T2: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (parts, t1, t2, res) = self
+        (parts, with_parts((t1, t2), res)).into_response()
+    }
+}
+
+impl<T1, T2, R> IntoResponse for (rs_http::Response<()>, T1, T2, R) where T1: IntoResponseParts,
+    T2: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (template, t1, t2, res) = self
+        (template.into_parts().0, with_parts((t1, t2), res)).into_response()
+    }
+}
+
+impl<T1, T2, T3, R> IntoResponse for (T1, T2, T3, R) where T1: IntoResponseParts,
+    T2: IntoResponseParts, T3: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (t1, t2, t3, res) = self
+        with_parts((t1, t2, t3), res)
+    }
+}
+
+impl<T1, T2, T3, R> IntoResponse for (StatusCode, T1, T2, T3, R) where T1: IntoResponseParts,
+    T2: IntoResponseParts, T3: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (status, t1, t2, t3, res) = self
+        (status, with_parts((t1, t2, t3), res)).into_response()
+    }
+}
+
+impl<T1, T2, T3, R> IntoResponse for (
+    rs_http::response::Parts,
+    T1,
+    T2,
+    T3,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (parts, t1, t2, t3, res) = self
+        (parts, with_parts((t1, t2, t3), res)).into_response()
+    }
+}
+
+impl<T1, T2, T3, R> IntoResponse for (
+    rs_http::Response<()>,
+    T1,
+    T2,
+    T3,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (template, t1, t2, t3, res) = self
+        (template.into_parts().0, with_parts((t1, t2, t3), res)).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, R> IntoResponse for (T1, T2, T3, T4, R) where T1: IntoResponseParts,
+    T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (t1, t2, t3, t4, res) = self
+        with_parts((t1, t2, t3, t4), res)
+    }
+}
+
+impl<T1, T2, T3, T4, R> IntoResponse for (
+    StatusCode,
+    T1,
+    T2,
+    T3,
+    T4,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (status, t1, t2, t3, t4, res) = self
+        (status, with_parts((t1, t2, t3, t4), res)).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, R> IntoResponse for (
+    rs_http::response::Parts,
+    T1,
+    T2,
+    T3,
+    T4,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (parts, t1, t2, t3, t4, res) = self
+        (parts, with_parts((t1, t2, t3, t4), res)).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, R> IntoResponse for (
+    rs_http::Response<()>,
+    T1,
+    T2,
+    T3,
+    T4,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (template, t1, t2, t3, t4, res) = self
+        (template.into_parts().0, with_parts((t1, t2, t3, t4), res)).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, R> IntoResponse for (T1, T2, T3, T4, T5, R) where T1: IntoResponseParts,
+    T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts, T5: IntoResponseParts,
+    R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (t1, t2, t3, t4, t5, res) = self
+        with_parts((t1, t2, t3, t4, t5), res)
+    }
+}
+
+impl<T1, T2, T3, T4, T5, R> IntoResponse for (
+    StatusCode,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (status, t1, t2, t3, t4, t5, res) = self
+        (status, with_parts((t1, t2, t3, t4, t5), res)).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, R> IntoResponse for (
+    rs_http::response::Parts,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (parts, t1, t2, t3, t4, t5, res) = self
+        (parts, with_parts((t1, t2, t3, t4, t5), res)).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, R> IntoResponse for (
+    rs_http::Response<()>,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (template, t1, t2, t3, t4, t5, res) = self
+        (template.into_parts().0, with_parts((t1, t2, t3, t4, t5), res)).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, R> IntoResponse for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (t1, t2, t3, t4, t5, t6, res) = self
+        with_parts((t1, t2, t3, t4, t5, t6), res)
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, R> IntoResponse for (
+    StatusCode,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (status, t1, t2, t3, t4, t5, t6, res) = self
+        (status, with_parts((t1, t2, t3, t4, t5, t6), res)).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, R> IntoResponse for (
+    rs_http::response::Parts,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (parts, t1, t2, t3, t4, t5, t6, res) = self
+        (parts, with_parts((t1, t2, t3, t4, t5, t6), res)).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, R> IntoResponse for (
+    rs_http::Response<()>,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (template, t1, t2, t3, t4, t5, t6, res) = self
+        (template.into_parts().0, with_parts((t1, t2, t3, t4, t5, t6), res)).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, R> IntoResponse for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (t1, t2, t3, t4, t5, t6, t7, res) = self
+        with_parts((t1, t2, t3, t4, t5, t6, t7), res)
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, R> IntoResponse for (
+    StatusCode,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (status, t1, t2, t3, t4, t5, t6, t7, res) = self
+        (status, with_parts((t1, t2, t3, t4, t5, t6, t7), res)).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, R> IntoResponse for (
+    rs_http::response::Parts,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (parts, t1, t2, t3, t4, t5, t6, t7, res) = self
+        (parts, with_parts((t1, t2, t3, t4, t5, t6, t7), res)).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, R> IntoResponse for (
+    rs_http::Response<()>,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (template, t1, t2, t3, t4, t5, t6, t7, res) = self
+        (template.into_parts().0, with_parts((t1, t2, t3, t4, t5, t6, t7), res)).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, R> IntoResponse for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (t1, t2, t3, t4, t5, t6, t7, t8, res) = self
+        with_parts((t1, t2, t3, t4, t5, t6, t7, t8), res)
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, R> IntoResponse for (
+    StatusCode,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (status, t1, t2, t3, t4, t5, t6, t7, t8, res) = self
+        (status, with_parts((t1, t2, t3, t4, t5, t6, t7, t8), res)).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, R> IntoResponse for (
+    rs_http::response::Parts,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (parts, t1, t2, t3, t4, t5, t6, t7, t8, res) = self
+        (parts, with_parts((t1, t2, t3, t4, t5, t6, t7, t8), res)).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, R> IntoResponse for (
+    rs_http::Response<()>,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (template, t1, t2, t3, t4, t5, t6, t7, t8, res) = self
+        (template.into_parts().0, with_parts((t1, t2, t3, t4, t5, t6, t7, t8), res)).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, R> IntoResponse for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (t1, t2, t3, t4, t5, t6, t7, t8, t9, res) = self
+        with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9), res)
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, R> IntoResponse for (
+    StatusCode,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (status, t1, t2, t3, t4, t5, t6, t7, t8, t9, res) = self
+        (status, with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9), res)).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, R> IntoResponse for (
+    rs_http::response::Parts,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (parts, t1, t2, t3, t4, t5, t6, t7, t8, t9, res) = self
+        (parts, with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9), res)).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, R> IntoResponse for (
+    rs_http::Response<()>,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (template, t1, t2, t3, t4, t5, t6, t7, t8, t9, res) = self
+        (
+            template.into_parts().0,
+            with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9), res),
+        ).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, R> IntoResponse for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, res) = self
+        with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9, t10), res)
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, R> IntoResponse for (
+    StatusCode,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (status, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, res) = self
+        (status, with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9, t10), res)).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, R> IntoResponse for (
+    rs_http::response::Parts,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (parts, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, res) = self
+        (parts, with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9, t10), res)).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, R> IntoResponse for (
+    rs_http::Response<()>,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (template, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, res) = self
+        (
+            template.into_parts().0,
+            with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9, t10), res),
+        ).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, R> IntoResponse for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, T11: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, res) = self
+        with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11), res)
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, R> IntoResponse for (
+    StatusCode,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, T11: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (status, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, res) = self
+        (status, with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11), res)).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, R> IntoResponse for (
+    rs_http::response::Parts,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, T11: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (parts, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, res) = self
+        (parts, with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11), res)).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, R> IntoResponse for (
+    rs_http::Response<()>,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, T11: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (template, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, res) = self
+        (
+            template.into_parts().0,
+            with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11), res),
+        ).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, R> IntoResponse for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, T11: IntoResponseParts, T12: IntoResponseParts,
+    R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, res) = self
+        with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12), res)
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, R> IntoResponse for (
+    StatusCode,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, T11: IntoResponseParts, T12: IntoResponseParts,
+    R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (status, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, res) = self
+        (
+            status,
+            with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12), res),
+        ).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, R> IntoResponse for (
+    rs_http::response::Parts,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, T11: IntoResponseParts, T12: IntoResponseParts,
+    R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (parts, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, res) = self
+        (
+            parts,
+            with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12), res),
+        ).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, R> IntoResponse for (
+    rs_http::Response<()>,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, T11: IntoResponseParts, T12: IntoResponseParts,
+    R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (template, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, res) = self
+        (
+            template.into_parts().0,
+            with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12), res),
+        ).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, R> IntoResponse for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, T11: IntoResponseParts, T12: IntoResponseParts,
+    T13: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, res) = self
+        with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13), res)
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, R> IntoResponse for (
+    StatusCode,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, T11: IntoResponseParts, T12: IntoResponseParts,
+    T13: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (status, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, res) = self
+        (
+            status,
+            with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13), res),
+        ).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, R> IntoResponse for (
+    rs_http::response::Parts,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, T11: IntoResponseParts, T12: IntoResponseParts,
+    T13: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (parts, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, res) = self
+        (
+            parts,
+            with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13), res),
+        ).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, R> IntoResponse for (
+    rs_http::Response<()>,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, T11: IntoResponseParts, T12: IntoResponseParts,
+    T13: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (template, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, res) = self
+        (
+            template.into_parts().0,
+            with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13), res),
+        ).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, R> IntoResponse for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+    T14,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, T11: IntoResponseParts, T12: IntoResponseParts,
+    T13: IntoResponseParts, T14: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, res) = self
+        with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14), res)
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, R> IntoResponse for (
+    StatusCode,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+    T14,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, T11: IntoResponseParts, T12: IntoResponseParts,
+    T13: IntoResponseParts, T14: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (status, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, res) = self
+        (
+            status,
+            with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14), res),
+        ).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, R> IntoResponse for (
+    rs_http::response::Parts,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+    T14,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, T11: IntoResponseParts, T12: IntoResponseParts,
+    T13: IntoResponseParts, T14: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (parts, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, res) = self
+        (
+            parts,
+            with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14), res),
+        ).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, R> IntoResponse for (
+    rs_http::Response<()>,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+    T14,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, T11: IntoResponseParts, T12: IntoResponseParts,
+    T13: IntoResponseParts, T14: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (template, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, res) = self
+        (
+            template.into_parts().0,
+            with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14), res),
+        ).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, R> IntoResponse for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+    T14,
+    T15,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, T11: IntoResponseParts, T12: IntoResponseParts,
+    T13: IntoResponseParts, T14: IntoResponseParts, T15: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, res) = self
+        with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15), res)
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, R> IntoResponse for (
+    StatusCode,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+    T14,
+    T15,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, T11: IntoResponseParts, T12: IntoResponseParts,
+    T13: IntoResponseParts, T14: IntoResponseParts, T15: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (status, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, res) = self
+        (
+            status,
+            with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15), res),
+        ).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, R> IntoResponse for (
+    rs_http::response::Parts,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+    T14,
+    T15,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, T11: IntoResponseParts, T12: IntoResponseParts,
+    T13: IntoResponseParts, T14: IntoResponseParts, T15: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (parts, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, res) = self
+        (
+            parts,
+            with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15), res),
+        ).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, R> IntoResponse for (
+    rs_http::Response<()>,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+    T14,
+    T15,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, T11: IntoResponseParts, T12: IntoResponseParts,
+    T13: IntoResponseParts, T14: IntoResponseParts, T15: IntoResponseParts, R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (template, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, res) = self
+        (
+            template.into_parts().0,
+            with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15), res),
+        ).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, R> IntoResponse for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+    T14,
+    T15,
+    T16,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, T11: IntoResponseParts, T12: IntoResponseParts,
+    T13: IntoResponseParts, T14: IntoResponseParts, T15: IntoResponseParts, T16: IntoResponseParts,
+    R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16, res) = self
+        with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16), res)
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, R> IntoResponse for (
+    StatusCode,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+    T14,
+    T15,
+    T16,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, T11: IntoResponseParts, T12: IntoResponseParts,
+    T13: IntoResponseParts, T14: IntoResponseParts, T15: IntoResponseParts, T16: IntoResponseParts,
+    R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (
+            status,
+            t1,
+            t2,
+            t3,
+            t4,
+            t5,
+            t6,
+            t7,
+            t8,
+            t9,
+            t10,
+            t11,
+            t12,
+            t13,
+            t14,
+            t15,
+            t16,
+            res,
+        ) = self
+        (
+            status,
+            with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16), res),
+        ).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, R> IntoResponse for (
+    rs_http::response::Parts,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+    T14,
+    T15,
+    T16,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, T11: IntoResponseParts, T12: IntoResponseParts,
+    T13: IntoResponseParts, T14: IntoResponseParts, T15: IntoResponseParts, T16: IntoResponseParts,
+    R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (
+            parts,
+            t1,
+            t2,
+            t3,
+            t4,
+            t5,
+            t6,
+            t7,
+            t8,
+            t9,
+            t10,
+            t11,
+            t12,
+            t13,
+            t14,
+            t15,
+            t16,
+            res,
+        ) = self
+        (
+            parts,
+            with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16), res),
+        ).into_response()
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, R> IntoResponse for (
+    rs_http::Response<()>,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+    T14,
+    T15,
+    T16,
+    R,
+) where T1: IntoResponseParts, T2: IntoResponseParts, T3: IntoResponseParts, T4: IntoResponseParts,
+    T5: IntoResponseParts, T6: IntoResponseParts, T7: IntoResponseParts, T8: IntoResponseParts,
+    T9: IntoResponseParts, T10: IntoResponseParts, T11: IntoResponseParts, T12: IntoResponseParts,
+    T13: IntoResponseParts, T14: IntoResponseParts, T15: IntoResponseParts, T16: IntoResponseParts,
+    R: IntoResponse {
+    fn into_response(self) -> Response {
+        let (
+            template,
+            t1,
+            t2,
+            t3,
+            t4,
+            t5,
+            t6,
+            t7,
+            t8,
+            t9,
+            t10,
+            t11,
+            t12,
+            t13,
+            t14,
+            t15,
+            t16,
+            res,
+        ) = self
+        (
+            template.into_parts().0,
+            with_parts((t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16), res),
+        ).into_response()
+    }
+}

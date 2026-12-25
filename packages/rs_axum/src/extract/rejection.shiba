@@ -1,0 +1,1523 @@
+//! Why an extractor refused a request, and the response that says so.
+use rs_http::StatusCode
+
+use pkg::BoxError
+use pkg::Error
+use pkg::extract::path::FailedToDeserializePathParams
+use pkg::extract::path::InvalidUtf8InPathParam
+use pkg::response::IntoResponse
+use pkg::response::Response
+
+impl FailedToBufferBody {
+    /// What reading a body failed with.
+    pub(package) fn of(e: Error) -> FailedToBufferBody {
+        // A layer's `Limited` may be inside the extractor's, each error in one of ours.
+        let mut inner = e.inner()
+        while let Some(next) = inner.downcast_ref::<Error>() {
+            inner = next.inner()
+        }
+        if inner.is::<pkg::body::LengthLimitError>() {
+            FailedToBufferBody::LengthLimitError(LengthLimitError(e))
+        } else {
+            FailedToBufferBody::UnknownBodyError(UnknownBodyError(e))
+        }
+    }
+}
+
+/// UNSUPPORTED_MEDIA_TYPE: "Expected request with `Content-Type: application/json`".
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MissingJsonContentType
+
+impl MissingJsonContentType {
+    pub fn body_text(&self) -> String {
+        self.to_string()
+    }
+    pub fn status(&self) -> StatusCode {
+        StatusCode::UNSUPPORTED_MEDIA_TYPE
+    }
+}
+
+impl std::fmt::Display for MissingJsonContentType {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str("Expected request with `Content-Type: application/json`")
+    }
+}
+
+impl std::error::Error for MissingJsonContentType {}
+
+impl IntoResponse for MissingJsonContentType {
+    fn into_response(self) -> Response {
+        (self.status(), self.body_text()).into_response()
+    }
+}
+
+/// INTERNAL_SERVER_ERROR: "No paths parameters found for matched route".
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MissingPathParams
+
+impl MissingPathParams {
+    pub fn body_text(&self) -> String {
+        self.to_string()
+    }
+    pub fn status(&self) -> StatusCode {
+        StatusCode::INTERNAL_SERVER_ERROR
+    }
+}
+
+impl std::fmt::Display for MissingPathParams {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str("No paths parameters found for matched route")
+    }
+}
+
+impl std::error::Error for MissingPathParams {}
+
+impl IntoResponse for MissingPathParams {
+    fn into_response(self) -> Response {
+        (self.status(), self.body_text()).into_response()
+    }
+}
+
+/// UNSUPPORTED_MEDIA_TYPE: "Form requests must have `Content-Type: application/x-www-form-urlencoded`".
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InvalidFormContentType
+
+impl InvalidFormContentType {
+    pub fn body_text(&self) -> String {
+        self.to_string()
+    }
+    pub fn status(&self) -> StatusCode {
+        StatusCode::UNSUPPORTED_MEDIA_TYPE
+    }
+}
+
+impl std::fmt::Display for InvalidFormContentType {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str(
+            "Form requests must have `Content-Type: application/x-www-form-urlencoded`",
+        )
+    }
+}
+
+impl std::error::Error for InvalidFormContentType {}
+
+impl IntoResponse for InvalidFormContentType {
+    fn into_response(self) -> Response {
+        (self.status(), self.body_text()).into_response()
+    }
+}
+
+/// INTERNAL_SERVER_ERROR: "No matched path found".
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MatchedPathMissing
+
+impl MatchedPathMissing {
+    pub fn body_text(&self) -> String {
+        self.to_string()
+    }
+    pub fn status(&self) -> StatusCode {
+        StatusCode::INTERNAL_SERVER_ERROR
+    }
+}
+
+impl std::fmt::Display for MatchedPathMissing {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str("No matched path found")
+    }
+}
+
+impl std::error::Error for MatchedPathMissing {}
+
+impl IntoResponse for MatchedPathMissing {
+    fn into_response(self) -> Response {
+        (self.status(), self.body_text()).into_response()
+    }
+}
+
+/// INTERNAL_SERVER_ERROR: "The matched route is not nested".
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NestedPathRejection
+
+impl NestedPathRejection {
+    pub fn body_text(&self) -> String {
+        self.to_string()
+    }
+    pub fn status(&self) -> StatusCode {
+        StatusCode::INTERNAL_SERVER_ERROR
+    }
+}
+
+impl std::fmt::Display for NestedPathRejection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str("The matched route is not nested")
+    }
+}
+
+impl std::error::Error for NestedPathRejection {}
+
+impl IntoResponse for NestedPathRejection {
+    fn into_response(self) -> Response {
+        (self.status(), self.body_text()).into_response()
+    }
+}
+
+/// BAD_REQUEST: "Invalid `boundary` for `multipart/form-data` request".
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InvalidBoundary
+
+impl InvalidBoundary {
+    pub fn body_text(&self) -> String {
+        self.to_string()
+    }
+    pub fn status(&self) -> StatusCode {
+        StatusCode::BAD_REQUEST
+    }
+}
+
+impl std::fmt::Display for InvalidBoundary {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str("Invalid `boundary` for `multipart/form-data` request")
+    }
+}
+
+impl std::error::Error for InvalidBoundary {}
+
+impl IntoResponse for InvalidBoundary {
+    fn into_response(self) -> Response {
+        (self.status(), self.body_text()).into_response()
+    }
+}
+
+/// METHOD_NOT_ALLOWED: "Request method must be `GET`".
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MethodNotGet
+
+impl MethodNotGet {
+    pub fn body_text(&self) -> String {
+        self.to_string()
+    }
+    pub fn status(&self) -> StatusCode {
+        StatusCode::METHOD_NOT_ALLOWED
+    }
+}
+
+impl std::fmt::Display for MethodNotGet {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str("Request method must be `GET`")
+    }
+}
+
+impl std::error::Error for MethodNotGet {}
+
+impl IntoResponse for MethodNotGet {
+    fn into_response(self) -> Response {
+        (self.status(), self.body_text()).into_response()
+    }
+}
+
+/// METHOD_NOT_ALLOWED: "Request method must be `CONNECT`".
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MethodNotConnect
+
+impl MethodNotConnect {
+    pub fn body_text(&self) -> String {
+        self.to_string()
+    }
+    pub fn status(&self) -> StatusCode {
+        StatusCode::METHOD_NOT_ALLOWED
+    }
+}
+
+impl std::fmt::Display for MethodNotConnect {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str("Request method must be `CONNECT`")
+    }
+}
+
+impl std::error::Error for MethodNotConnect {}
+
+impl IntoResponse for MethodNotConnect {
+    fn into_response(self) -> Response {
+        (self.status(), self.body_text()).into_response()
+    }
+}
+
+/// BAD_REQUEST: "Connection header did not include 'upgrade'".
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InvalidConnectionHeader
+
+impl InvalidConnectionHeader {
+    pub fn body_text(&self) -> String {
+        self.to_string()
+    }
+    pub fn status(&self) -> StatusCode {
+        StatusCode::BAD_REQUEST
+    }
+}
+
+impl std::fmt::Display for InvalidConnectionHeader {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str("Connection header did not include 'upgrade'")
+    }
+}
+
+impl std::error::Error for InvalidConnectionHeader {}
+
+impl IntoResponse for InvalidConnectionHeader {
+    fn into_response(self) -> Response {
+        (self.status(), self.body_text()).into_response()
+    }
+}
+
+/// BAD_REQUEST: "`Upgrade` header did not include 'websocket'".
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InvalidUpgradeHeader
+
+impl InvalidUpgradeHeader {
+    pub fn body_text(&self) -> String {
+        self.to_string()
+    }
+    pub fn status(&self) -> StatusCode {
+        StatusCode::BAD_REQUEST
+    }
+}
+
+impl std::fmt::Display for InvalidUpgradeHeader {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str("`Upgrade` header did not include 'websocket'")
+    }
+}
+
+impl std::error::Error for InvalidUpgradeHeader {}
+
+impl IntoResponse for InvalidUpgradeHeader {
+    fn into_response(self) -> Response {
+        (self.status(), self.body_text()).into_response()
+    }
+}
+
+/// BAD_REQUEST: "`Sec-WebSocket-Version` header did not include '13'".
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InvalidWebSocketVersionHeader
+
+impl InvalidWebSocketVersionHeader {
+    pub fn body_text(&self) -> String {
+        self.to_string()
+    }
+    pub fn status(&self) -> StatusCode {
+        StatusCode::BAD_REQUEST
+    }
+}
+
+impl std::fmt::Display for InvalidWebSocketVersionHeader {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str("`Sec-WebSocket-Version` header did not include '13'")
+    }
+}
+
+impl std::error::Error for InvalidWebSocketVersionHeader {}
+
+impl IntoResponse for InvalidWebSocketVersionHeader {
+    fn into_response(self) -> Response {
+        (self.status(), self.body_text()).into_response()
+    }
+}
+
+/// BAD_REQUEST: "`Sec-WebSocket-Key` header missing".
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WebSocketKeyHeaderMissing
+
+impl WebSocketKeyHeaderMissing {
+    pub fn body_text(&self) -> String {
+        self.to_string()
+    }
+    pub fn status(&self) -> StatusCode {
+        StatusCode::BAD_REQUEST
+    }
+}
+
+impl std::fmt::Display for WebSocketKeyHeaderMissing {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str("`Sec-WebSocket-Key` header missing")
+    }
+}
+
+impl std::error::Error for WebSocketKeyHeaderMissing {}
+
+impl IntoResponse for WebSocketKeyHeaderMissing {
+    fn into_response(self) -> Response {
+        (self.status(), self.body_text()).into_response()
+    }
+}
+
+/// UPGRADE_REQUIRED: "WebSocket request couldn't be upgraded since no upgrade state was present".
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ConnectionNotUpgradable
+
+impl ConnectionNotUpgradable {
+    pub fn body_text(&self) -> String {
+        self.to_string()
+    }
+    pub fn status(&self) -> StatusCode {
+        StatusCode::UPGRADE_REQUIRED
+    }
+}
+
+impl std::fmt::Display for ConnectionNotUpgradable {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str(
+            "WebSocket request couldn't be upgraded since no upgrade state was present",
+        )
+    }
+}
+
+impl std::error::Error for ConnectionNotUpgradable {}
+
+impl IntoResponse for ConnectionNotUpgradable {
+    fn into_response(self) -> Response {
+        (self.status(), self.body_text()).into_response()
+    }
+}
+
+/// PAYLOAD_TOO_LARGE: "Failed to buffer the request body: " and why.
+#[derive(Debug)]
+pub struct LengthLimitError(Error)
+
+impl LengthLimitError {
+    pub(package) fn from_err<E>(e: E) -> LengthLimitError where E: Into<BoxError> {
+        LengthLimitError(Error::new(e))
+    }
+    pub fn body_text(&self) -> String {
+        self.to_string()
+    }
+    pub fn status(&self) -> StatusCode {
+        StatusCode::PAYLOAD_TOO_LARGE
+    }
+}
+
+impl std::fmt::Display for LengthLimitError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str("Failed to buffer the request body: ")
+        formatter.write_str(&self.0.to_string())
+    }
+}
+
+impl std::error::Error for LengthLimitError {
+    fn source(&self) -> Option<&dyn std::error::Error> {
+        Some(&self.0)
+    }
+}
+
+impl IntoResponse for LengthLimitError {
+    fn into_response(self) -> Response {
+        (self.status(), self.body_text()).into_response()
+    }
+}
+
+/// BAD_REQUEST: "Failed to buffer the request body: " and why.
+#[derive(Debug)]
+pub struct UnknownBodyError(Error)
+
+impl UnknownBodyError {
+    pub(package) fn from_err<E>(e: E) -> UnknownBodyError where E: Into<BoxError> {
+        UnknownBodyError(Error::new(e))
+    }
+    pub fn body_text(&self) -> String {
+        self.to_string()
+    }
+    pub fn status(&self) -> StatusCode {
+        StatusCode::BAD_REQUEST
+    }
+}
+
+impl std::fmt::Display for UnknownBodyError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str("Failed to buffer the request body: ")
+        formatter.write_str(&self.0.to_string())
+    }
+}
+
+impl std::error::Error for UnknownBodyError {
+    fn source(&self) -> Option<&dyn std::error::Error> {
+        Some(&self.0)
+    }
+}
+
+impl IntoResponse for UnknownBodyError {
+    fn into_response(self) -> Response {
+        (self.status(), self.body_text()).into_response()
+    }
+}
+
+/// BAD_REQUEST: "Request body didn't contain valid UTF-8: " and why.
+#[derive(Debug)]
+pub struct InvalidUtf8(Error)
+
+impl InvalidUtf8 {
+    pub(package) fn from_err<E>(e: E) -> InvalidUtf8 where E: Into<BoxError> {
+        InvalidUtf8(Error::new(e))
+    }
+    pub fn body_text(&self) -> String {
+        self.to_string()
+    }
+    pub fn status(&self) -> StatusCode {
+        StatusCode::BAD_REQUEST
+    }
+}
+
+impl std::fmt::Display for InvalidUtf8 {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str("Request body didn't contain valid UTF-8: ")
+        formatter.write_str(&self.0.to_string())
+    }
+}
+
+impl std::error::Error for InvalidUtf8 {
+    fn source(&self) -> Option<&dyn std::error::Error> {
+        Some(&self.0)
+    }
+}
+
+impl IntoResponse for InvalidUtf8 {
+    fn into_response(self) -> Response {
+        (self.status(), self.body_text()).into_response()
+    }
+}
+
+/// UNPROCESSABLE_ENTITY: "Failed to deserialize the JSON body into the target type: " and why.
+#[derive(Debug)]
+pub struct JsonDataError(Error)
+
+impl JsonDataError {
+    pub(package) fn from_err<E>(e: E) -> JsonDataError where E: Into<BoxError> {
+        JsonDataError(Error::new(e))
+    }
+    pub fn body_text(&self) -> String {
+        self.to_string()
+    }
+    pub fn status(&self) -> StatusCode {
+        StatusCode::UNPROCESSABLE_ENTITY
+    }
+}
+
+impl std::fmt::Display for JsonDataError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str("Failed to deserialize the JSON body into the target type: ")
+        formatter.write_str(&self.0.to_string())
+    }
+}
+
+impl std::error::Error for JsonDataError {
+    fn source(&self) -> Option<&dyn std::error::Error> {
+        Some(&self.0)
+    }
+}
+
+impl IntoResponse for JsonDataError {
+    fn into_response(self) -> Response {
+        (self.status(), self.body_text()).into_response()
+    }
+}
+
+/// BAD_REQUEST: "Failed to parse the request body as JSON: " and why.
+#[derive(Debug)]
+pub struct JsonSyntaxError(Error)
+
+impl JsonSyntaxError {
+    pub(package) fn from_err<E>(e: E) -> JsonSyntaxError where E: Into<BoxError> {
+        JsonSyntaxError(Error::new(e))
+    }
+    pub fn body_text(&self) -> String {
+        self.to_string()
+    }
+    pub fn status(&self) -> StatusCode {
+        StatusCode::BAD_REQUEST
+    }
+}
+
+impl std::fmt::Display for JsonSyntaxError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str("Failed to parse the request body as JSON: ")
+        formatter.write_str(&self.0.to_string())
+    }
+}
+
+impl std::error::Error for JsonSyntaxError {
+    fn source(&self) -> Option<&dyn std::error::Error> {
+        Some(&self.0)
+    }
+}
+
+impl IntoResponse for JsonSyntaxError {
+    fn into_response(self) -> Response {
+        (self.status(), self.body_text()).into_response()
+    }
+}
+
+/// INTERNAL_SERVER_ERROR: "Missing request extension: " and why.
+#[derive(Debug)]
+pub struct MissingExtension(Error)
+
+impl MissingExtension {
+    pub(package) fn from_err<E>(e: E) -> MissingExtension where E: Into<BoxError> {
+        MissingExtension(Error::new(e))
+    }
+    pub fn body_text(&self) -> String {
+        self.to_string()
+    }
+    pub fn status(&self) -> StatusCode {
+        StatusCode::INTERNAL_SERVER_ERROR
+    }
+}
+
+impl std::fmt::Display for MissingExtension {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str("Missing request extension: ")
+        formatter.write_str(&self.0.to_string())
+    }
+}
+
+impl std::error::Error for MissingExtension {
+    fn source(&self) -> Option<&dyn std::error::Error> {
+        Some(&self.0)
+    }
+}
+
+impl IntoResponse for MissingExtension {
+    fn into_response(self) -> Response {
+        (self.status(), self.body_text()).into_response()
+    }
+}
+
+/// BAD_REQUEST: "Failed to deserialize form: " and why.
+#[derive(Debug)]
+pub struct FailedToDeserializeForm(Error)
+
+impl FailedToDeserializeForm {
+    pub(package) fn from_err<E>(e: E) -> FailedToDeserializeForm where E: Into<BoxError> {
+        FailedToDeserializeForm(Error::new(e))
+    }
+    pub fn body_text(&self) -> String {
+        self.to_string()
+    }
+    pub fn status(&self) -> StatusCode {
+        StatusCode::BAD_REQUEST
+    }
+}
+
+impl std::fmt::Display for FailedToDeserializeForm {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str("Failed to deserialize form: ")
+        formatter.write_str(&self.0.to_string())
+    }
+}
+
+impl std::error::Error for FailedToDeserializeForm {
+    fn source(&self) -> Option<&dyn std::error::Error> {
+        Some(&self.0)
+    }
+}
+
+impl IntoResponse for FailedToDeserializeForm {
+    fn into_response(self) -> Response {
+        (self.status(), self.body_text()).into_response()
+    }
+}
+
+/// UNPROCESSABLE_ENTITY: "Failed to deserialize form body: " and why.
+#[derive(Debug)]
+pub struct FailedToDeserializeFormBody(Error)
+
+impl FailedToDeserializeFormBody {
+    pub(package) fn from_err<E>(e: E) -> FailedToDeserializeFormBody where E: Into<BoxError> {
+        FailedToDeserializeFormBody(Error::new(e))
+    }
+    pub fn body_text(&self) -> String {
+        self.to_string()
+    }
+    pub fn status(&self) -> StatusCode {
+        StatusCode::UNPROCESSABLE_ENTITY
+    }
+}
+
+impl std::fmt::Display for FailedToDeserializeFormBody {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str("Failed to deserialize form body: ")
+        formatter.write_str(&self.0.to_string())
+    }
+}
+
+impl std::error::Error for FailedToDeserializeFormBody {
+    fn source(&self) -> Option<&dyn std::error::Error> {
+        Some(&self.0)
+    }
+}
+
+impl IntoResponse for FailedToDeserializeFormBody {
+    fn into_response(self) -> Response {
+        (self.status(), self.body_text()).into_response()
+    }
+}
+
+/// BAD_REQUEST: "Failed to deserialize query string: " and why.
+#[derive(Debug)]
+pub struct FailedToDeserializeQueryString(Error)
+
+impl FailedToDeserializeQueryString {
+    pub(package) fn from_err<E>(e: E) -> FailedToDeserializeQueryString where E: Into<BoxError> {
+        FailedToDeserializeQueryString(Error::new(e))
+    }
+    pub fn body_text(&self) -> String {
+        self.to_string()
+    }
+    pub fn status(&self) -> StatusCode {
+        StatusCode::BAD_REQUEST
+    }
+}
+
+impl std::fmt::Display for FailedToDeserializeQueryString {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str("Failed to deserialize query string: ")
+        formatter.write_str(&self.0.to_string())
+    }
+}
+
+impl std::error::Error for FailedToDeserializeQueryString {
+    fn source(&self) -> Option<&dyn std::error::Error> {
+        Some(&self.0)
+    }
+}
+
+impl IntoResponse for FailedToDeserializeQueryString {
+    fn into_response(self) -> Response {
+        (self.status(), self.body_text()).into_response()
+    }
+}
+
+#[derive(Debug)]
+pub enum FailedToBufferBody {
+    LengthLimitError(LengthLimitError)
+    UnknownBodyError(UnknownBodyError)
+}
+
+impl FailedToBufferBody {
+    pub fn body_text(&self) -> String {
+        match self {
+            FailedToBufferBody::LengthLimitError(inner) => inner.body_text()
+            FailedToBufferBody::UnknownBodyError(inner) => inner.body_text()
+        }
+    }
+    pub fn status(&self) -> StatusCode {
+        match self {
+            FailedToBufferBody::LengthLimitError(inner) => inner.status()
+            FailedToBufferBody::UnknownBodyError(inner) => inner.status()
+        }
+    }
+}
+
+impl std::fmt::Display for FailedToBufferBody {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        match self {
+            FailedToBufferBody::LengthLimitError(inner) => inner.fmt(formatter)
+            FailedToBufferBody::UnknownBodyError(inner) => inner.fmt(formatter)
+        }
+    }
+}
+
+impl std::error::Error for FailedToBufferBody {
+    fn source(&self) -> Option<&dyn std::error::Error> {
+        match self {
+            FailedToBufferBody::LengthLimitError(inner) => inner.source()
+            FailedToBufferBody::UnknownBodyError(inner) => inner.source()
+        }
+    }
+}
+
+impl IntoResponse for FailedToBufferBody {
+    fn into_response(self) -> Response {
+        match self {
+            FailedToBufferBody::LengthLimitError(inner) => inner.into_response()
+            FailedToBufferBody::UnknownBodyError(inner) => inner.into_response()
+        }
+    }
+}
+
+impl From<LengthLimitError> for FailedToBufferBody {
+    fn from(inner: LengthLimitError) -> FailedToBufferBody {
+        FailedToBufferBody::LengthLimitError(inner)
+    }
+}
+
+impl From<UnknownBodyError> for FailedToBufferBody {
+    fn from(inner: UnknownBodyError) -> FailedToBufferBody {
+        FailedToBufferBody::UnknownBodyError(inner)
+    }
+}
+
+#[derive(Debug)]
+pub enum BytesRejection {
+    FailedToBufferBody(FailedToBufferBody)
+}
+
+impl BytesRejection {
+    pub fn body_text(&self) -> String {
+        match self {
+            BytesRejection::FailedToBufferBody(inner) => inner.body_text()
+        }
+    }
+    pub fn status(&self) -> StatusCode {
+        match self {
+            BytesRejection::FailedToBufferBody(inner) => inner.status()
+        }
+    }
+}
+
+impl std::fmt::Display for BytesRejection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        match self {
+            BytesRejection::FailedToBufferBody(inner) => inner.fmt(formatter)
+        }
+    }
+}
+
+impl std::error::Error for BytesRejection {
+    fn source(&self) -> Option<&dyn std::error::Error> {
+        match self {
+            BytesRejection::FailedToBufferBody(inner) => inner.source()
+        }
+    }
+}
+
+impl IntoResponse for BytesRejection {
+    fn into_response(self) -> Response {
+        match self {
+            BytesRejection::FailedToBufferBody(inner) => inner.into_response()
+        }
+    }
+}
+
+impl From<FailedToBufferBody> for BytesRejection {
+    fn from(inner: FailedToBufferBody) -> BytesRejection {
+        BytesRejection::FailedToBufferBody(inner)
+    }
+}
+
+#[derive(Debug)]
+pub enum StringRejection {
+    FailedToBufferBody(FailedToBufferBody)
+    InvalidUtf8(InvalidUtf8)
+}
+
+impl StringRejection {
+    pub fn body_text(&self) -> String {
+        match self {
+            StringRejection::FailedToBufferBody(inner) => inner.body_text()
+            StringRejection::InvalidUtf8(inner) => inner.body_text()
+        }
+    }
+    pub fn status(&self) -> StatusCode {
+        match self {
+            StringRejection::FailedToBufferBody(inner) => inner.status()
+            StringRejection::InvalidUtf8(inner) => inner.status()
+        }
+    }
+}
+
+impl std::fmt::Display for StringRejection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        match self {
+            StringRejection::FailedToBufferBody(inner) => inner.fmt(formatter)
+            StringRejection::InvalidUtf8(inner) => inner.fmt(formatter)
+        }
+    }
+}
+
+impl std::error::Error for StringRejection {
+    fn source(&self) -> Option<&dyn std::error::Error> {
+        match self {
+            StringRejection::FailedToBufferBody(inner) => inner.source()
+            StringRejection::InvalidUtf8(inner) => inner.source()
+        }
+    }
+}
+
+impl IntoResponse for StringRejection {
+    fn into_response(self) -> Response {
+        match self {
+            StringRejection::FailedToBufferBody(inner) => inner.into_response()
+            StringRejection::InvalidUtf8(inner) => inner.into_response()
+        }
+    }
+}
+
+impl From<FailedToBufferBody> for StringRejection {
+    fn from(inner: FailedToBufferBody) -> StringRejection {
+        StringRejection::FailedToBufferBody(inner)
+    }
+}
+
+impl From<InvalidUtf8> for StringRejection {
+    fn from(inner: InvalidUtf8) -> StringRejection {
+        StringRejection::InvalidUtf8(inner)
+    }
+}
+
+#[derive(Debug)]
+pub enum QueryRejection {
+    FailedToDeserializeQueryString(FailedToDeserializeQueryString)
+}
+
+impl QueryRejection {
+    pub fn body_text(&self) -> String {
+        match self {
+            QueryRejection::FailedToDeserializeQueryString(inner) => inner.body_text()
+        }
+    }
+    pub fn status(&self) -> StatusCode {
+        match self {
+            QueryRejection::FailedToDeserializeQueryString(inner) => inner.status()
+        }
+    }
+}
+
+impl std::fmt::Display for QueryRejection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        match self {
+            QueryRejection::FailedToDeserializeQueryString(inner) => inner.fmt(formatter)
+        }
+    }
+}
+
+impl std::error::Error for QueryRejection {
+    fn source(&self) -> Option<&dyn std::error::Error> {
+        match self {
+            QueryRejection::FailedToDeserializeQueryString(inner) => inner.source()
+        }
+    }
+}
+
+impl IntoResponse for QueryRejection {
+    fn into_response(self) -> Response {
+        match self {
+            QueryRejection::FailedToDeserializeQueryString(inner) => inner.into_response()
+        }
+    }
+}
+
+impl From<FailedToDeserializeQueryString> for QueryRejection {
+    fn from(inner: FailedToDeserializeQueryString) -> QueryRejection {
+        QueryRejection::FailedToDeserializeQueryString(inner)
+    }
+}
+
+#[derive(Debug)]
+pub enum FormRejection {
+    InvalidFormContentType(InvalidFormContentType)
+    FailedToDeserializeForm(FailedToDeserializeForm)
+    FailedToDeserializeFormBody(FailedToDeserializeFormBody)
+    BytesRejection(BytesRejection)
+}
+
+impl FormRejection {
+    pub fn body_text(&self) -> String {
+        match self {
+            FormRejection::InvalidFormContentType(inner) => inner.body_text()
+            FormRejection::FailedToDeserializeForm(inner) => inner.body_text()
+            FormRejection::FailedToDeserializeFormBody(inner) => inner.body_text()
+            FormRejection::BytesRejection(inner) => inner.body_text()
+        }
+    }
+    pub fn status(&self) -> StatusCode {
+        match self {
+            FormRejection::InvalidFormContentType(inner) => inner.status()
+            FormRejection::FailedToDeserializeForm(inner) => inner.status()
+            FormRejection::FailedToDeserializeFormBody(inner) => inner.status()
+            FormRejection::BytesRejection(inner) => inner.status()
+        }
+    }
+}
+
+impl std::fmt::Display for FormRejection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        match self {
+            FormRejection::InvalidFormContentType(inner) => inner.fmt(formatter)
+            FormRejection::FailedToDeserializeForm(inner) => inner.fmt(formatter)
+            FormRejection::FailedToDeserializeFormBody(inner) => inner.fmt(formatter)
+            FormRejection::BytesRejection(inner) => inner.fmt(formatter)
+        }
+    }
+}
+
+impl std::error::Error for FormRejection {
+    fn source(&self) -> Option<&dyn std::error::Error> {
+        match self {
+            FormRejection::InvalidFormContentType(inner) => inner.source()
+            FormRejection::FailedToDeserializeForm(inner) => inner.source()
+            FormRejection::FailedToDeserializeFormBody(inner) => inner.source()
+            FormRejection::BytesRejection(inner) => inner.source()
+        }
+    }
+}
+
+impl IntoResponse for FormRejection {
+    fn into_response(self) -> Response {
+        match self {
+            FormRejection::InvalidFormContentType(inner) => inner.into_response()
+            FormRejection::FailedToDeserializeForm(inner) => inner.into_response()
+            FormRejection::FailedToDeserializeFormBody(inner) => inner.into_response()
+            FormRejection::BytesRejection(inner) => inner.into_response()
+        }
+    }
+}
+
+impl From<InvalidFormContentType> for FormRejection {
+    fn from(inner: InvalidFormContentType) -> FormRejection {
+        FormRejection::InvalidFormContentType(inner)
+    }
+}
+
+impl From<FailedToDeserializeForm> for FormRejection {
+    fn from(inner: FailedToDeserializeForm) -> FormRejection {
+        FormRejection::FailedToDeserializeForm(inner)
+    }
+}
+
+impl From<FailedToDeserializeFormBody> for FormRejection {
+    fn from(inner: FailedToDeserializeFormBody) -> FormRejection {
+        FormRejection::FailedToDeserializeFormBody(inner)
+    }
+}
+
+impl From<BytesRejection> for FormRejection {
+    fn from(inner: BytesRejection) -> FormRejection {
+        FormRejection::BytesRejection(inner)
+    }
+}
+
+#[derive(Debug)]
+pub enum RawFormRejection {
+    InvalidFormContentType(InvalidFormContentType)
+    BytesRejection(BytesRejection)
+}
+
+impl RawFormRejection {
+    pub fn body_text(&self) -> String {
+        match self {
+            RawFormRejection::InvalidFormContentType(inner) => inner.body_text()
+            RawFormRejection::BytesRejection(inner) => inner.body_text()
+        }
+    }
+    pub fn status(&self) -> StatusCode {
+        match self {
+            RawFormRejection::InvalidFormContentType(inner) => inner.status()
+            RawFormRejection::BytesRejection(inner) => inner.status()
+        }
+    }
+}
+
+impl std::fmt::Display for RawFormRejection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        match self {
+            RawFormRejection::InvalidFormContentType(inner) => inner.fmt(formatter)
+            RawFormRejection::BytesRejection(inner) => inner.fmt(formatter)
+        }
+    }
+}
+
+impl std::error::Error for RawFormRejection {
+    fn source(&self) -> Option<&dyn std::error::Error> {
+        match self {
+            RawFormRejection::InvalidFormContentType(inner) => inner.source()
+            RawFormRejection::BytesRejection(inner) => inner.source()
+        }
+    }
+}
+
+impl IntoResponse for RawFormRejection {
+    fn into_response(self) -> Response {
+        match self {
+            RawFormRejection::InvalidFormContentType(inner) => inner.into_response()
+            RawFormRejection::BytesRejection(inner) => inner.into_response()
+        }
+    }
+}
+
+impl From<InvalidFormContentType> for RawFormRejection {
+    fn from(inner: InvalidFormContentType) -> RawFormRejection {
+        RawFormRejection::InvalidFormContentType(inner)
+    }
+}
+
+impl From<BytesRejection> for RawFormRejection {
+    fn from(inner: BytesRejection) -> RawFormRejection {
+        RawFormRejection::BytesRejection(inner)
+    }
+}
+
+#[derive(Debug)]
+pub enum JsonRejection {
+    JsonDataError(JsonDataError)
+    JsonSyntaxError(JsonSyntaxError)
+    MissingJsonContentType(MissingJsonContentType)
+    BytesRejection(BytesRejection)
+}
+
+impl JsonRejection {
+    pub fn body_text(&self) -> String {
+        match self {
+            JsonRejection::JsonDataError(inner) => inner.body_text()
+            JsonRejection::JsonSyntaxError(inner) => inner.body_text()
+            JsonRejection::MissingJsonContentType(inner) => inner.body_text()
+            JsonRejection::BytesRejection(inner) => inner.body_text()
+        }
+    }
+    pub fn status(&self) -> StatusCode {
+        match self {
+            JsonRejection::JsonDataError(inner) => inner.status()
+            JsonRejection::JsonSyntaxError(inner) => inner.status()
+            JsonRejection::MissingJsonContentType(inner) => inner.status()
+            JsonRejection::BytesRejection(inner) => inner.status()
+        }
+    }
+}
+
+impl std::fmt::Display for JsonRejection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        match self {
+            JsonRejection::JsonDataError(inner) => inner.fmt(formatter)
+            JsonRejection::JsonSyntaxError(inner) => inner.fmt(formatter)
+            JsonRejection::MissingJsonContentType(inner) => inner.fmt(formatter)
+            JsonRejection::BytesRejection(inner) => inner.fmt(formatter)
+        }
+    }
+}
+
+impl std::error::Error for JsonRejection {
+    fn source(&self) -> Option<&dyn std::error::Error> {
+        match self {
+            JsonRejection::JsonDataError(inner) => inner.source()
+            JsonRejection::JsonSyntaxError(inner) => inner.source()
+            JsonRejection::MissingJsonContentType(inner) => inner.source()
+            JsonRejection::BytesRejection(inner) => inner.source()
+        }
+    }
+}
+
+impl IntoResponse for JsonRejection {
+    fn into_response(self) -> Response {
+        match self {
+            JsonRejection::JsonDataError(inner) => inner.into_response()
+            JsonRejection::JsonSyntaxError(inner) => inner.into_response()
+            JsonRejection::MissingJsonContentType(inner) => inner.into_response()
+            JsonRejection::BytesRejection(inner) => inner.into_response()
+        }
+    }
+}
+
+impl From<JsonDataError> for JsonRejection {
+    fn from(inner: JsonDataError) -> JsonRejection {
+        JsonRejection::JsonDataError(inner)
+    }
+}
+
+impl From<JsonSyntaxError> for JsonRejection {
+    fn from(inner: JsonSyntaxError) -> JsonRejection {
+        JsonRejection::JsonSyntaxError(inner)
+    }
+}
+
+impl From<MissingJsonContentType> for JsonRejection {
+    fn from(inner: MissingJsonContentType) -> JsonRejection {
+        JsonRejection::MissingJsonContentType(inner)
+    }
+}
+
+impl From<BytesRejection> for JsonRejection {
+    fn from(inner: BytesRejection) -> JsonRejection {
+        JsonRejection::BytesRejection(inner)
+    }
+}
+
+#[derive(Debug)]
+pub enum ExtensionRejection {
+    MissingExtension(MissingExtension)
+}
+
+impl ExtensionRejection {
+    pub fn body_text(&self) -> String {
+        match self {
+            ExtensionRejection::MissingExtension(inner) => inner.body_text()
+        }
+    }
+    pub fn status(&self) -> StatusCode {
+        match self {
+            ExtensionRejection::MissingExtension(inner) => inner.status()
+        }
+    }
+}
+
+impl std::fmt::Display for ExtensionRejection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        match self {
+            ExtensionRejection::MissingExtension(inner) => inner.fmt(formatter)
+        }
+    }
+}
+
+impl std::error::Error for ExtensionRejection {
+    fn source(&self) -> Option<&dyn std::error::Error> {
+        match self {
+            ExtensionRejection::MissingExtension(inner) => inner.source()
+        }
+    }
+}
+
+impl IntoResponse for ExtensionRejection {
+    fn into_response(self) -> Response {
+        match self {
+            ExtensionRejection::MissingExtension(inner) => inner.into_response()
+        }
+    }
+}
+
+impl From<MissingExtension> for ExtensionRejection {
+    fn from(inner: MissingExtension) -> ExtensionRejection {
+        ExtensionRejection::MissingExtension(inner)
+    }
+}
+
+#[derive(Debug)]
+pub enum PathRejection {
+    FailedToDeserializePathParams(FailedToDeserializePathParams)
+    MissingPathParams(MissingPathParams)
+}
+
+impl PathRejection {
+    pub fn body_text(&self) -> String {
+        match self {
+            PathRejection::FailedToDeserializePathParams(inner) => inner.body_text()
+            PathRejection::MissingPathParams(inner) => inner.body_text()
+        }
+    }
+    pub fn status(&self) -> StatusCode {
+        match self {
+            PathRejection::FailedToDeserializePathParams(inner) => inner.status()
+            PathRejection::MissingPathParams(inner) => inner.status()
+        }
+    }
+}
+
+impl std::fmt::Display for PathRejection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        match self {
+            PathRejection::FailedToDeserializePathParams(inner) => inner.fmt(formatter)
+            PathRejection::MissingPathParams(inner) => inner.fmt(formatter)
+        }
+    }
+}
+
+impl std::error::Error for PathRejection {
+    fn source(&self) -> Option<&dyn std::error::Error> {
+        match self {
+            PathRejection::FailedToDeserializePathParams(inner) => inner.source()
+            PathRejection::MissingPathParams(inner) => inner.source()
+        }
+    }
+}
+
+impl IntoResponse for PathRejection {
+    fn into_response(self) -> Response {
+        match self {
+            PathRejection::FailedToDeserializePathParams(inner) => inner.into_response()
+            PathRejection::MissingPathParams(inner) => inner.into_response()
+        }
+    }
+}
+
+impl From<FailedToDeserializePathParams> for PathRejection {
+    fn from(inner: FailedToDeserializePathParams) -> PathRejection {
+        PathRejection::FailedToDeserializePathParams(inner)
+    }
+}
+
+impl From<MissingPathParams> for PathRejection {
+    fn from(inner: MissingPathParams) -> PathRejection {
+        PathRejection::MissingPathParams(inner)
+    }
+}
+
+#[derive(Debug)]
+pub enum RawPathParamsRejection {
+    InvalidUtf8InPathParam(InvalidUtf8InPathParam)
+    MissingPathParams(MissingPathParams)
+}
+
+impl RawPathParamsRejection {
+    pub fn body_text(&self) -> String {
+        match self {
+            RawPathParamsRejection::InvalidUtf8InPathParam(inner) => inner.body_text()
+            RawPathParamsRejection::MissingPathParams(inner) => inner.body_text()
+        }
+    }
+    pub fn status(&self) -> StatusCode {
+        match self {
+            RawPathParamsRejection::InvalidUtf8InPathParam(inner) => inner.status()
+            RawPathParamsRejection::MissingPathParams(inner) => inner.status()
+        }
+    }
+}
+
+impl std::fmt::Display for RawPathParamsRejection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        match self {
+            RawPathParamsRejection::InvalidUtf8InPathParam(inner) => inner.fmt(formatter)
+            RawPathParamsRejection::MissingPathParams(inner) => inner.fmt(formatter)
+        }
+    }
+}
+
+impl std::error::Error for RawPathParamsRejection {
+    fn source(&self) -> Option<&dyn std::error::Error> {
+        match self {
+            RawPathParamsRejection::InvalidUtf8InPathParam(inner) => inner.source()
+            RawPathParamsRejection::MissingPathParams(inner) => inner.source()
+        }
+    }
+}
+
+impl IntoResponse for RawPathParamsRejection {
+    fn into_response(self) -> Response {
+        match self {
+            RawPathParamsRejection::InvalidUtf8InPathParam(inner) => inner.into_response()
+            RawPathParamsRejection::MissingPathParams(inner) => inner.into_response()
+        }
+    }
+}
+
+impl From<InvalidUtf8InPathParam> for RawPathParamsRejection {
+    fn from(inner: InvalidUtf8InPathParam) -> RawPathParamsRejection {
+        RawPathParamsRejection::InvalidUtf8InPathParam(inner)
+    }
+}
+
+impl From<MissingPathParams> for RawPathParamsRejection {
+    fn from(inner: MissingPathParams) -> RawPathParamsRejection {
+        RawPathParamsRejection::MissingPathParams(inner)
+    }
+}
+
+#[derive(Debug)]
+pub enum MatchedPathRejection {
+    MatchedPathMissing(MatchedPathMissing)
+}
+
+impl MatchedPathRejection {
+    pub fn body_text(&self) -> String {
+        match self {
+            MatchedPathRejection::MatchedPathMissing(inner) => inner.body_text()
+        }
+    }
+    pub fn status(&self) -> StatusCode {
+        match self {
+            MatchedPathRejection::MatchedPathMissing(inner) => inner.status()
+        }
+    }
+}
+
+impl std::fmt::Display for MatchedPathRejection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        match self {
+            MatchedPathRejection::MatchedPathMissing(inner) => inner.fmt(formatter)
+        }
+    }
+}
+
+impl std::error::Error for MatchedPathRejection {
+    fn source(&self) -> Option<&dyn std::error::Error> {
+        match self {
+            MatchedPathRejection::MatchedPathMissing(inner) => inner.source()
+        }
+    }
+}
+
+impl IntoResponse for MatchedPathRejection {
+    fn into_response(self) -> Response {
+        match self {
+            MatchedPathRejection::MatchedPathMissing(inner) => inner.into_response()
+        }
+    }
+}
+
+impl From<MatchedPathMissing> for MatchedPathRejection {
+    fn from(inner: MatchedPathMissing) -> MatchedPathRejection {
+        MatchedPathRejection::MatchedPathMissing(inner)
+    }
+}
+
+#[derive(Debug)]
+pub enum MultipartRejection {
+    InvalidBoundary(InvalidBoundary)
+}
+
+impl MultipartRejection {
+    pub fn body_text(&self) -> String {
+        match self {
+            MultipartRejection::InvalidBoundary(inner) => inner.body_text()
+        }
+    }
+    pub fn status(&self) -> StatusCode {
+        match self {
+            MultipartRejection::InvalidBoundary(inner) => inner.status()
+        }
+    }
+}
+
+impl std::fmt::Display for MultipartRejection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        match self {
+            MultipartRejection::InvalidBoundary(inner) => inner.fmt(formatter)
+        }
+    }
+}
+
+impl std::error::Error for MultipartRejection {
+    fn source(&self) -> Option<&dyn std::error::Error> {
+        match self {
+            MultipartRejection::InvalidBoundary(inner) => inner.source()
+        }
+    }
+}
+
+impl IntoResponse for MultipartRejection {
+    fn into_response(self) -> Response {
+        match self {
+            MultipartRejection::InvalidBoundary(inner) => inner.into_response()
+        }
+    }
+}
+
+impl From<InvalidBoundary> for MultipartRejection {
+    fn from(inner: InvalidBoundary) -> MultipartRejection {
+        MultipartRejection::InvalidBoundary(inner)
+    }
+}
+
+#[derive(Debug)]
+pub enum WebSocketUpgradeRejection {
+    MethodNotGet(MethodNotGet)
+    MethodNotConnect(MethodNotConnect)
+    InvalidConnectionHeader(InvalidConnectionHeader)
+    InvalidUpgradeHeader(InvalidUpgradeHeader)
+    InvalidWebSocketVersionHeader(InvalidWebSocketVersionHeader)
+    WebSocketKeyHeaderMissing(WebSocketKeyHeaderMissing)
+    ConnectionNotUpgradable(ConnectionNotUpgradable)
+}
+
+impl WebSocketUpgradeRejection {
+    pub fn body_text(&self) -> String {
+        match self {
+            WebSocketUpgradeRejection::MethodNotGet(inner) => inner.body_text()
+            WebSocketUpgradeRejection::MethodNotConnect(inner) => inner.body_text()
+            WebSocketUpgradeRejection::InvalidConnectionHeader(inner) => inner.body_text()
+            WebSocketUpgradeRejection::InvalidUpgradeHeader(inner) => inner.body_text()
+            WebSocketUpgradeRejection::InvalidWebSocketVersionHeader(inner) => inner.body_text()
+            WebSocketUpgradeRejection::WebSocketKeyHeaderMissing(inner) => inner.body_text()
+            WebSocketUpgradeRejection::ConnectionNotUpgradable(inner) => inner.body_text()
+        }
+    }
+    pub fn status(&self) -> StatusCode {
+        match self {
+            WebSocketUpgradeRejection::MethodNotGet(inner) => inner.status()
+            WebSocketUpgradeRejection::MethodNotConnect(inner) => inner.status()
+            WebSocketUpgradeRejection::InvalidConnectionHeader(inner) => inner.status()
+            WebSocketUpgradeRejection::InvalidUpgradeHeader(inner) => inner.status()
+            WebSocketUpgradeRejection::InvalidWebSocketVersionHeader(inner) => inner.status()
+            WebSocketUpgradeRejection::WebSocketKeyHeaderMissing(inner) => inner.status()
+            WebSocketUpgradeRejection::ConnectionNotUpgradable(inner) => inner.status()
+        }
+    }
+}
+
+impl std::fmt::Display for WebSocketUpgradeRejection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        match self {
+            WebSocketUpgradeRejection::MethodNotGet(inner) => inner.fmt(formatter)
+            WebSocketUpgradeRejection::MethodNotConnect(inner) => inner.fmt(formatter)
+            WebSocketUpgradeRejection::InvalidConnectionHeader(inner) => inner.fmt(formatter)
+            WebSocketUpgradeRejection::InvalidUpgradeHeader(inner) => inner.fmt(formatter)
+            WebSocketUpgradeRejection::InvalidWebSocketVersionHeader(inner) => inner.fmt(formatter)
+            WebSocketUpgradeRejection::WebSocketKeyHeaderMissing(inner) => inner.fmt(formatter)
+            WebSocketUpgradeRejection::ConnectionNotUpgradable(inner) => inner.fmt(formatter)
+        }
+    }
+}
+
+impl std::error::Error for WebSocketUpgradeRejection {
+    fn source(&self) -> Option<&dyn std::error::Error> {
+        match self {
+            WebSocketUpgradeRejection::MethodNotGet(inner) => inner.source()
+            WebSocketUpgradeRejection::MethodNotConnect(inner) => inner.source()
+            WebSocketUpgradeRejection::InvalidConnectionHeader(inner) => inner.source()
+            WebSocketUpgradeRejection::InvalidUpgradeHeader(inner) => inner.source()
+            WebSocketUpgradeRejection::InvalidWebSocketVersionHeader(inner) => inner.source()
+            WebSocketUpgradeRejection::WebSocketKeyHeaderMissing(inner) => inner.source()
+            WebSocketUpgradeRejection::ConnectionNotUpgradable(inner) => inner.source()
+        }
+    }
+}
+
+impl IntoResponse for WebSocketUpgradeRejection {
+    fn into_response(self) -> Response {
+        match self {
+            WebSocketUpgradeRejection::MethodNotGet(inner) => inner.into_response()
+            WebSocketUpgradeRejection::MethodNotConnect(inner) => inner.into_response()
+            WebSocketUpgradeRejection::InvalidConnectionHeader(inner) => inner.into_response()
+            WebSocketUpgradeRejection::InvalidUpgradeHeader(inner) => inner.into_response()
+            WebSocketUpgradeRejection::InvalidWebSocketVersionHeader(inner) => inner.into_response()
+            WebSocketUpgradeRejection::WebSocketKeyHeaderMissing(inner) => inner.into_response()
+            WebSocketUpgradeRejection::ConnectionNotUpgradable(inner) => inner.into_response()
+        }
+    }
+}
+
+impl From<MethodNotGet> for WebSocketUpgradeRejection {
+    fn from(inner: MethodNotGet) -> WebSocketUpgradeRejection {
+        WebSocketUpgradeRejection::MethodNotGet(inner)
+    }
+}
+
+impl From<MethodNotConnect> for WebSocketUpgradeRejection {
+    fn from(inner: MethodNotConnect) -> WebSocketUpgradeRejection {
+        WebSocketUpgradeRejection::MethodNotConnect(inner)
+    }
+}
+
+impl From<InvalidConnectionHeader> for WebSocketUpgradeRejection {
+    fn from(inner: InvalidConnectionHeader) -> WebSocketUpgradeRejection {
+        WebSocketUpgradeRejection::InvalidConnectionHeader(inner)
+    }
+}
+
+impl From<InvalidUpgradeHeader> for WebSocketUpgradeRejection {
+    fn from(inner: InvalidUpgradeHeader) -> WebSocketUpgradeRejection {
+        WebSocketUpgradeRejection::InvalidUpgradeHeader(inner)
+    }
+}
+
+impl From<InvalidWebSocketVersionHeader> for WebSocketUpgradeRejection {
+    fn from(inner: InvalidWebSocketVersionHeader) -> WebSocketUpgradeRejection {
+        WebSocketUpgradeRejection::InvalidWebSocketVersionHeader(inner)
+    }
+}
+
+impl From<WebSocketKeyHeaderMissing> for WebSocketUpgradeRejection {
+    fn from(inner: WebSocketKeyHeaderMissing) -> WebSocketUpgradeRejection {
+        WebSocketUpgradeRejection::WebSocketKeyHeaderMissing(inner)
+    }
+}
+
+impl From<ConnectionNotUpgradable> for WebSocketUpgradeRejection {
+    fn from(inner: ConnectionNotUpgradable) -> WebSocketUpgradeRejection {
+        WebSocketUpgradeRejection::ConnectionNotUpgradable(inner)
+    }
+}

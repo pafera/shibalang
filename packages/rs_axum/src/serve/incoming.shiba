@@ -1,0 +1,726 @@
+//! The bytes a connection receives, and the body of a request among them.
+use std::io::ErrorKind
+use std::sync::Arc
+use std::sync::Mutex
+
+use rs_bytes::Bytes
+use rs_tokio::net::TcpStream
+use rs_tokio::raw
+use rs_tokio::raw::Interest
+use rs_tokio::raw::Look
+use rs_tokio::raw::Waiters
+
+use pkg::Error
+use pkg::body::HttpBody
+use pkg::body::SizeHint
+use pkg::serve::head
+use pkg::serve::head::Length
+
+/// How much is read at once.
+const PART: usize = 16384
+
+/// How much of a body is kept that nobody reads yet.
+const AHEAD: usize = 65536
+
+/// How long the extensions of a body's chunks, and its trailers, may be.
+const EXTENSIONS: usize = 16384
+
+const TRAILERS: usize = 16384
+
+/// The head a request may have.
+pub(package) const MAX_HEAD: usize = 417792
+
+/// The reading side of a connection, which the request's body shares.
+pub(package) struct Input {
+    pub(package) stream: Arc<TcpStream>
+    state: Mutex<State>
+}
+
+struct State {
+    /// What came and is not yet used is from `at` on.
+    buffer: Vec<u8>
+    at: usize
+    eof: bool
+    body: Decoder
+    /// Which request the body is of.
+    request: u64
+    /// Whether that body still has an owner.
+    held: bool
+    /// Whether the rest of the body was not wanted.
+    given_up: bool
+    /// How often the dropping thread had waited when the body was dropped unread.
+    dropped: Option<u64>
+    /// What wants to know of new bytes or of the end of the body.
+    waiters: Waiters
+    expect: Expect
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Expect {
+    /// Nothing to send before the body is read.
+    Nothing
+    /// The client waits for a `100 Continue`.
+    Asked
+    /// It is being written.
+    Writing
+}
+
+enum Decoder {
+    Done
+    /// This many bytes are left.
+    Length(u64)
+    Chunked(Chunked)
+    /// The rest cannot be read.
+    Broken
+}
+
+struct Chunked {
+    at: Chunk
+    /// The bytes left of a chunk, or its size as read so far.
+    size: u64
+    /// How long the extensions are so far.
+    extensions: usize
+    /// The trailers so far, and how many.
+    trailers: Vec<u8>
+    count: usize
+}
+
+#[derive(Clone, Copy)]
+enum Chunk {
+    Start
+    Size
+    Space
+    Extension
+    SizeLf
+    Body
+    BodyCr
+    BodyLf
+    Trailer
+    TrailerLf
+    EndCr
+    EndLf
+}
+
+/// What a step of reading the body gave.
+enum Step {
+    Data(Vec<u8>)
+    End
+    /// More has to arrive.
+    Wait
+    Failed(&'static str)
+}
+
+const CUT: &str = "end of file before message length reached"
+
+impl State {
+    fn rest(&self) -> &[u8] {
+        &self.buffer[self.at..]
+    }
+    fn use_up(&mut self, count: usize) {
+        self.at += count
+        if self.at == self.buffer.len() {
+            self.buffer.clear()
+            self.at = 0
+        }
+    }
+    /// Up to `most` of the bytes that came.
+    fn take(&mut self, most: u64) -> Vec<u8> {
+        let there = self.buffer.len() - self.at
+        if self.at == 0 && there as u64 <= most {
+            return std::mem::take(&mut self.buffer)
+        }
+        let count = (there as u64).min(most) as usize
+        let part = self.buffer[self.at..self.at + count].to_vec()
+        self.use_up(count)
+        part
+    }
+    /// Read what is there into the buffer; whether anything changed.
+    fn fill(&mut self, stream: &TcpStream) -> Result<bool, std::io::Error> {
+        if self.eof {
+            return Ok(false)
+        }
+        if self.at > 0 {
+            self.buffer.drain(..self.at)
+            self.at = 0
+        }
+        let before = self.buffer.len()
+        self.buffer.resize(before + PART, 0)
+        let result = stream.try_read(&mut self.buffer[before..])
+        self.buffer.truncate(before + *result.as_ref().unwrap_or(&0))
+        match result {
+            Ok(count) => {
+                self.eof = count == 0
+                self.waiters.wake()
+                Ok(true)
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(false)
+            Err(e) if e.kind() == ErrorKind::Interrupted => Ok(true)
+            Err(e) => {
+                self.eof = true
+                self.waiters.wake()
+                Err(e)
+            }
+        }
+    }
+    /// The next part of the body in the buffer.
+    fn step(&mut self) -> Step {
+        let step = match std::mem::replace(&mut self.body, Decoder::Broken) {
+            Decoder::Done => {
+                self.body = Decoder::Done
+                Step::End
+            }
+            Decoder::Broken => Step::Failed(CUT)
+            Decoder::Length(left) => {
+                if self.rest().is_empty() {
+                    if self.eof {
+                        return self.over(Step::Failed(CUT))
+                    }
+                    self.body = Decoder::Length(left)
+                    return Step::Wait
+                }
+                let part = self.take(left)
+                let left = left - part.len() as u64
+                self.body = if left == 0 {
+                    Decoder::Done
+                } else {
+                    Decoder::Length(left)
+                }
+                Step::Data(part)
+            }
+            Decoder::Chunked(chunked) => {
+                let mut chunked = chunked
+                let step = chunked.step(self)
+                match &step {
+                    Step::End => self.body = Decoder::Done
+                    Step::Data(_) | Step::Wait => self.body = Decoder::Chunked(chunked)
+                    Step::Failed(_) => {}
+                }
+                step
+            }
+        }
+        self.over(step)
+    }
+    /// Tell the connection if the body has come to its end.
+    fn over(&mut self, step: Step) -> Step {
+        if !self.is_reading() {
+            self.waiters.wake()
+        }
+        step
+    }
+    /// Whether some of the body has yet to be read.
+    fn is_reading(&self) -> bool {
+        match &self.body {
+            Decoder::Length(_) | Decoder::Chunked(_) => true
+            _ => false
+        }
+    }
+    fn is_done(&self) -> bool {
+        match &self.body {
+            Decoder::Done => true
+            _ => false
+        }
+    }
+    /// Give up a body nobody wants, unless what is there is the end of it.
+    fn drain(&mut self, stream: &TcpStream) {
+        self.dropped = None
+        if !self.is_reading() {
+            return
+        }
+        self.expect = Expect::Nothing
+        if self.rest().is_empty() {
+            let _ = self.fill(stream)
+        }
+        // The end of a chunked body is not in its last part.
+        let steps = if let Decoder::Chunked(_) = &self.body {
+            2
+        } else {
+            1
+        }
+        for _ in 0..steps {
+            let _ = self.step()
+        }
+        if !self.is_done() {
+            self.given_up = true
+            self.body = Decoder::Broken
+        }
+    }
+}
+
+impl Chunked {
+    fn new() -> Chunked {
+        Chunked { at: Chunk::Start, size: 0, extensions: 0, trailers: Vec::new(), count: 0 }
+    }
+    fn digit(&mut self, b: u8) -> Result<bool, &'static str> {
+        let digit = match b {
+            b'0'..=b'9' => b - b'0'
+            b'a'..=b'f' => b - b'a' + 10
+            b'A'..=b'F' => b - b'A' + 10
+            _ => return Ok(false)
+        }
+        let size = self.size.checked_mul(16).and_then(fn(size) { size.checked_add(digit as u64) })
+        self.size = size.ok_or("invalid chunk size: overflow")?
+        Ok(true)
+    }
+    fn step(&mut self, input: &mut State) -> Step {
+        loop {
+            let Some(b) = input.rest().first().copied() else {
+                return if input.eof {
+                    Step::Failed(CUT)
+                } else {
+                    Step::Wait
+                }
+            }
+            if let Chunk::Body = self.at {
+                let part = input.take(self.size)
+                self.size -= part.len() as u64
+                if self.size == 0 {
+                    self.at = Chunk::BodyCr
+                }
+                return Step::Data(part)
+            }
+            input.use_up(1)
+            match self.next(b) {
+                Ok(Some(next)) => self.at = next
+                Ok(None) => return self.end()
+                Err(why) => return Step::Failed(why)
+            }
+        }
+    }
+    /// Where `b` leads; `None` is the end.
+    fn next(&mut self, b: u8) -> Result<Option<Chunk>, &'static str> {
+        let next = match self.at {
+            Chunk::Start => {
+                self.size = 0
+                if !self.digit(b)? {
+                    return Err("Invalid chunk size line: missing size digit")
+                }
+                Chunk::Size
+            }
+            Chunk::Size => {
+                if self.digit(b)? {
+                    return Ok(Some(Chunk::Size))
+                }
+                match b {
+                    b'\t' | b' ' => Chunk::Space
+                    b';' => Chunk::Extension
+                    b'\r' => Chunk::SizeLf
+                    _ => return Err("Invalid chunk size line: Invalid Size")
+                }
+            }
+            Chunk::Space => {
+                match b {
+                    b'\t' | b' ' => Chunk::Space
+                    b';' => Chunk::Extension
+                    b'\r' => Chunk::SizeLf
+                    _ => return Err("Invalid chunk size linear white space")
+                }
+            }
+            Chunk::Extension => {
+                match b {
+                    b'\r' => Chunk::SizeLf
+                    b'\n' => return Err("invalid chunk extension contains newline")
+                    _ => {
+                        self.extensions += 1
+                        if self.extensions >= EXTENSIONS {
+                            return Err("chunk extensions over limit")
+                        }
+                        Chunk::Extension
+                    }
+                }
+            }
+            Chunk::SizeLf => {
+                if b != b'\n' {
+                    return Err("Invalid chunk size LF")
+                }
+                if self.size == 0 {
+                    Chunk::EndCr
+                } else {
+                    Chunk::Body
+                }
+            }
+            Chunk::Body => Chunk::Body
+            Chunk::BodyCr => {
+                if b != b'\r' {
+                    return Err("Invalid chunk body CR")
+                }
+                Chunk::BodyLf
+            }
+            Chunk::BodyLf => {
+                if b != b'\n' {
+                    return Err("Invalid chunk body LF")
+                }
+                Chunk::Start
+            }
+            Chunk::Trailer => {
+                self.trailer(b)?
+                match b {
+                    b'\r' => Chunk::TrailerLf
+                    b'\n' => return Err("Invalid trailer line ending")
+                    _ => Chunk::Trailer
+                }
+            }
+            Chunk::TrailerLf => {
+                if b != b'\n' {
+                    return Err("Invalid trailer end LF")
+                }
+                if self.count >= head::MAX_HEADERS {
+                    return Err("chunk trailers count overflow")
+                }
+                self.count += 1
+                self.trailer(b)?
+                Chunk::EndCr
+            }
+            Chunk::EndCr => {
+                match b {
+                    b'\r' => Chunk::EndLf
+                    b'\n' => return Err("Invalid trailer line ending")
+                    _ => {
+                        self.trailer(b)?
+                        Chunk::Trailer
+                    }
+                }
+            }
+            Chunk::EndLf => {
+                if b != b'\n' {
+                    return Err("Invalid chunk end LF")
+                }
+                return Ok(None)
+            }
+        }
+        Ok(Some(next))
+    }
+    fn trailer(&mut self, b: u8) -> Result<(), &'static str> {
+        if self.trailers.len() >= TRAILERS {
+            return Err("chunk trailers bytes over limit")
+        }
+        self.trailers.push(b)
+        Ok(())
+    }
+    fn end(&self) -> Step {
+        let mut trailers = self.trailers.clone()
+        if !trailers.is_empty() {
+            trailers.extend_from_slice(b"\r\n")
+            if head::check_headers(&trailers).is_err() {
+                return Step::Failed("failed to parse trailers")
+            }
+        }
+        Step::End
+    }
+}
+
+/// What a wait for the next request finds.
+pub(package) enum Next {
+    /// Bytes of its head: look at them.
+    Bytes
+    /// The client is gone.
+    Closed
+    /// The server is to end.
+    Stop
+}
+
+impl Input {
+    pub(package) fn new(stream: Arc<TcpStream>) -> Arc<Input> {
+        Arc::new(
+            Input {
+                stream,
+                state: Mutex::new(
+                    State {
+                        buffer: Vec::new(),
+                        at: 0,
+                        eof: false,
+                        body: Decoder::Done,
+                        request: 0,
+                        held: false,
+                        given_up: false,
+                        dropped: None,
+                        waiters: Waiters::new(),
+                        expect: Expect::Nothing,
+                    },
+                ),
+            },
+        )
+    }
+    /// Run `f` with the bytes that came, and use up as many as it says.
+    pub(package) fn look<F, T>(&self, f: F) -> T where F: FnOnce(&[u8]) -> (T, usize) {
+        let mut state = self.state.lock()
+        let (value, used) = f(state.rest())
+        state.use_up(used)
+        value
+    }
+    /// Wait for more bytes, or for `stop` to say so.
+    pub(package) fn more<F>(&self, stop: F) -> Next where F: Fn(&Arc<raw::Waiter>) -> bool {
+        raw::until(
+            Interest::Read(self.stream.fd()),
+            fn(me) {
+                if stop(me) {
+                    return Some(Next::Stop)
+                }
+                let mut state = self.state.lock()
+                match state.fill(&self.stream) {
+                    Err(_) => Some(Next::Closed)
+                    Ok(_) if state.eof => Some(Next::Closed)
+                    Ok(true) => Some(Next::Bytes)
+                    Ok(false) => None
+                }
+            },
+        )
+    }
+    /// The body of the request whose head was just read.
+    pub(package) fn body(self: &Arc<Input>, length: Length, expects: bool) -> Incoming {
+        let mut state = self.state.lock()
+        state.request += 1
+        state.held = true
+        state.dropped = None
+        state.given_up = false
+        state.expect = Expect::Nothing
+        state.body = match length {
+            Length::Known(0) => Decoder::Done
+            Length::Known(length) => Decoder::Length(length)
+            Length::Chunked => Decoder::Chunked(Chunked::new())
+        }
+        if expects && state.is_reading() {
+            state.expect = Expect::Asked
+        }
+        Incoming {
+            input: self.clone(),
+            request: state.request,
+            length,
+            over: length == Length::Known(0),
+        }
+    }
+    /// What `unless_gone` asks while the handler or its response waits for something else.
+    pub(package) fn watch(&self) -> Look {
+        let mut state = self.state.lock()
+        if state.dropped.is_some() {
+            state.drain(&self.stream)
+        }
+        if state.is_done() {
+            // The next request can wait; a client that went away needs no response.
+            if !state.rest().is_empty() {
+                return Look::Enough
+            }
+            return match state.fill(&self.stream) {
+                Err(_) => Look::Gone
+                Ok(_) if state.eof => Look::Gone
+                Ok(_) => Look::Again
+            }
+        }
+        if !state.is_reading() || state.rest().len() >= AHEAD {
+            return Look::Enough
+        }
+        match state.fill(&self.stream) {
+            Ok(_) if !state.eof => Look::Again
+            // Reading the body will tell.
+            _ => Look::Enough
+        }
+    }
+    /// Before a response starts: whether the connection can go on after it, as far as the
+    /// body tells. From now on no `100 Continue` is sent.
+    pub(package) fn before_response(&self) -> bool {
+        raw::until(
+            Interest::Wake,
+            fn(me) {
+                let mut state = self.state.lock()
+                if state.expect == Expect::Writing {
+                    state.waiters.add(me)
+                    return None
+                }
+                state.expect = Expect::Nothing
+                // hyper sees a dropped body when the handler waits.
+                if state.dropped.is_some_and(fn(rests) { rests != raw::rests() }) {
+                    state.drain(&self.stream)
+                }
+                Some(!state.given_up)
+            },
+        )
+    }
+    /// After a response: whether the body is at its end, waiting for one that is still held.
+    pub(package) fn after_response(&self) -> bool {
+        raw::until(
+            Interest::Read(self.stream.fd()),
+            fn(me) {
+                let mut state = self.state.lock()
+                if state.dropped.is_some() {
+                    state.drain(&self.stream)
+                }
+                if !state.is_reading() {
+                    return Some(state.is_done())
+                }
+                state.waiters.add(me)
+                if state.rest().len() < AHEAD {
+                    let _ = state.fill(&self.stream)
+                }
+                None
+            },
+        )
+    }
+    /// What came after the request, for what takes over the connection.
+    pub(package) fn take_rest(&self) -> Vec<u8> {
+        self.state.lock().take(u64::MAX)
+    }
+}
+
+/// The body of a request that came over a connection.
+pub(package) struct Incoming {
+    input: Arc<Input>
+    request: u64
+    length: Length
+    over: bool
+}
+
+enum Found {
+    Step(Step)
+    /// The client wants to hear a `100 Continue` first.
+    Continue
+}
+
+impl Incoming {
+    /// Whether it is the body of the current request.
+    fn is_current(&self, state: &State) -> bool {
+        state.request == self.request
+    }
+    fn next(&mut self) -> Step {
+        loop {
+            let found = raw::until(
+                Interest::Read(self.input.stream.fd()),
+                fn(me) {
+                    let mut state = self.input.state.lock()
+                    if !self.is_current(&state) {
+                        return Some(Found::Step(Step::Failed(CUT)))
+                    }
+                    if let Expect::Asked = state.expect {
+                        state.expect = Expect::Writing
+                        return Some(Found::Continue)
+                    }
+                    loop {
+                        match state.step() {
+                            Step::Wait => {}
+                            step => return Some(Found::Step(step))
+                        }
+                        match state.fill(&self.input.stream) {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                state.waiters.add(me)
+                                return None
+                            }
+                            Err(_) => return Some(Found::Step(Step::Failed(CUT)))
+                        }
+                    }
+                },
+            )
+            match found {
+                Found::Step(step) => return step
+                Found::Continue => {
+                    let _done = Continued(&self.input)
+                    if write_all(&self.input.stream, b"HTTP/1.1 100 Continue\r\n\r\n").is_err() {
+                        return Step::Failed(CUT)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Lets a response start once the `100 Continue` is written.
+struct Continued<'a>(&'a Input)
+
+impl Drop for Continued<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.state.lock()
+        state.expect = Expect::Nothing
+        state.waiters.wake()
+    }
+}
+
+impl HttpBody for Incoming {
+    fn wait_data(&mut self) -> Option<Result<Bytes, Error>> {
+        if self.over {
+            return None
+        }
+        match self.next() {
+            Step::Data(part) => {
+                if let Length::Known(left) = self.length {
+                    self.length = Length::Known(left - part.len() as u64)
+                    self.over = self.length == Length::Known(0)
+                }
+                Some(Ok(Bytes::from(part)))
+            }
+            Step::Failed(why) => {
+                self.over = true
+                Some(Err(Error::new(ReadError { why: Why(why) })))
+            }
+            Step::End | Step::Wait => {
+                self.over = true
+                None
+            }
+        }
+    }
+    fn size_hint(&self) -> SizeHint {
+        match self.length {
+            Length::Known(left) => SizeHint::with_exact(left)
+            Length::Chunked => SizeHint::new()
+        }
+    }
+    fn is_end_stream(&self) -> bool {
+        self.length == Length::Known(0)
+    }
+}
+
+impl Drop for Incoming {
+    fn drop(&mut self) {
+        let mut state = self.input.state.lock()
+        if self.is_current(&state) {
+            state.held = false
+            if state.is_reading() {
+                state.dropped = Some(raw::rests())
+            }
+            state.waiters.wake()
+        }
+    }
+}
+
+/// Write all of `bytes`, waiting for room.
+pub(package) fn write_all(stream: &TcpStream, bytes: &[u8]) -> Result<(), std::io::Error> {
+    let mut done = 0
+    while done < bytes.len() {
+        done += raw::until(
+            Interest::Write(stream.fd()),
+            fn(_) {
+                match stream.try_write(&bytes[done..]) {
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => None
+                    Err(e) if e.kind() == ErrorKind::Interrupted => Some(Ok(0))
+                    Ok(0) => Some(Err(std::io::Error::new(ErrorKind::WriteZero, "no room")))
+                    result => Some(result)
+                }
+            },
+        )?
+    }
+    Ok(())
+}
+
+/// The rest of a body could not be read.
+#[derive(Debug)]
+struct ReadError { why: Why }
+
+impl std::fmt::Display for ReadError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str("error reading a body from connection")
+    }
+}
+
+impl std::error::Error for ReadError {
+    fn source(&self) -> Option<&dyn std::error::Error> {
+        Some(&self.why)
+    }
+}
+
+#[derive(Debug)]
+struct Why(&'static str)
+
+impl std::fmt::Display for Why {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Why {}

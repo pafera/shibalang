@@ -1,0 +1,654 @@
+//! Connections that become WebSockets.
+use std::borrow::Cow
+use std::collections::BTreeSet
+use std::io::Read
+use std::io::Write
+use std::sync::Arc
+use std::sync::Mutex
+
+use rs_bytes::Bytes
+use rs_futures::sink::Sink
+use rs_futures::stream::Halves
+use rs_futures::stream::Stream
+use rs_http::HeaderMap
+use rs_http::HeaderName
+use rs_http::HeaderValue
+use rs_http::Method
+use rs_http::StatusCode
+use rs_http::header
+use rs_http::request::Parts
+use rs_tokio::net::TcpStream
+use rs_tokio::raw
+use rs_tokio::raw::Interest
+use rs_tokio::task
+use rs_tungstenite::handshake::derive_accept_key
+use rs_tungstenite::protocol
+use rs_tungstenite::protocol::Role
+use rs_tungstenite::protocol::WebSocketConfig
+
+use pkg::Error
+use pkg::body::Body
+use pkg::extract::FromRequestParts
+use pkg::extract::rejection::ConnectionNotUpgradable
+use pkg::extract::rejection::InvalidConnectionHeader
+use pkg::extract::rejection::InvalidUpgradeHeader
+use pkg::extract::rejection::InvalidWebSocketVersionHeader
+use pkg::extract::rejection::MethodNotGet
+use pkg::extract::rejection::WebSocketKeyHeaderMissing
+use pkg::extract::rejection::WebSocketUpgradeRejection
+use pkg::response::Response
+use pkg::serve::upgrade::OnUpgrade
+use pkg::serve::upgrade::Upgraded
+
+/// Why a request is no WebSocket's.
+pub mod rejection {
+    pub use pkg::extract::rejection::ConnectionNotUpgradable
+    pub use pkg::extract::rejection::InvalidConnectionHeader
+    pub use pkg::extract::rejection::InvalidUpgradeHeader
+    pub use pkg::extract::rejection::InvalidWebSocketVersionHeader
+    pub use pkg::extract::rejection::MethodNotConnect
+    pub use pkg::extract::rejection::MethodNotGet
+    pub use pkg::extract::rejection::WebSocketKeyHeaderMissing
+    pub use pkg::extract::rejection::WebSocketUpgradeRejection
+}
+
+/// Codes of a `CloseFrame`.
+pub mod close_code {
+    pub const NORMAL: u16 = 1000
+
+    pub const AWAY: u16 = 1001
+
+    pub const PROTOCOL: u16 = 1002
+
+    pub const UNSUPPORTED: u16 = 1003
+
+    pub const STATUS: u16 = 1005
+
+    pub const ABNORMAL: u16 = 1006
+
+    pub const INVALID: u16 = 1007
+
+    pub const POLICY: u16 = 1008
+
+    pub const SIZE: u16 = 1009
+
+    pub const EXTENSION: u16 = 1010
+
+    pub const ERROR: u16 = 1011
+
+    pub const RESTART: u16 = 1012
+
+    pub const AGAIN: u16 = 1013
+}
+
+/// A request to go on as a WebSocket.
+pub struct WebSocketUpgrade {
+    config: WebSocketConfig
+    protocol: Option<HeaderValue>
+    accept: String
+    on_upgrade: OnUpgrade
+    requested: BTreeSet<HeaderValue>
+    on_failed: Option<Box<dyn FnOnce(Error) + Send>>
+}
+
+impl std::fmt::Debug for WebSocketUpgrade {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.debug_struct("WebSocketUpgrade").field("protocol", &self.protocol).finish()
+    }
+}
+
+fn is(headers: &HeaderMap, name: HeaderName, wanted: &str) -> bool {
+    headers.get(name).is_some_and(fn(v) { v.as_bytes().eq_ignore_ascii_case(wanted.as_bytes()) })
+}
+
+fn contains(headers: &HeaderMap, name: HeaderName, wanted: &str) -> bool {
+    headers.get(name).and_then(fn(v) { std::str::from_utf8(v.as_bytes()).ok() }).is_some_and(
+        fn(text) { text.to_ascii_lowercase().contains(wanted) },
+    )
+}
+
+impl<S> FromRequestParts<S> for WebSocketUpgrade {
+    type Rejection = WebSocketUpgradeRejection
+    fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<
+        WebSocketUpgrade,
+        WebSocketUpgradeRejection,
+    > {
+        if parts.method != Method::GET {
+            return Err(MethodNotGet.into())
+        }
+        if !contains(&parts.headers, header::CONNECTION, "upgrade") {
+            return Err(InvalidConnectionHeader.into())
+        }
+        if !is(&parts.headers, header::UPGRADE, "websocket") {
+            return Err(InvalidUpgradeHeader.into())
+        }
+        let Some(key) = parts.headers.get(header::SEC_WEBSOCKET_KEY) else {
+            return Err(WebSocketKeyHeaderMissing.into())
+        }
+        let accept = derive_accept_key(key.as_bytes())
+        if !is(&parts.headers, header::SEC_WEBSOCKET_VERSION, "13") {
+            return Err(InvalidWebSocketVersionHeader.into())
+        }
+        let Some(on_upgrade) = parts.extensions.remove::<OnUpgrade>() else {
+            return Err(ConnectionNotUpgradable.into())
+        }
+        let mut requested = BTreeSet::new()
+        for value in parts.headers.get_all(header::SEC_WEBSOCKET_PROTOCOL).iter() {
+            for part in value.as_bytes().split(fn(b) { *b == b',' }) {
+                let _ = requested.insert(HeaderValue::from_bytes(part.trim_ascii()).unwrap())
+            }
+        }
+        Ok(
+            WebSocketUpgrade {
+                config: WebSocketConfig::default(),
+                protocol: None,
+                accept,
+                on_upgrade,
+                requested,
+                on_failed: None,
+            },
+        )
+    }
+}
+
+impl WebSocketUpgrade {
+    /// Buffers are as large as they need to be here.
+    pub fn read_buffer_size(self, _size: usize) -> WebSocketUpgrade {
+        self
+    }
+    pub fn write_buffer_size(self, _size: usize) -> WebSocketUpgrade {
+        self
+    }
+    /// The longest message to receive: 64 MiB if nothing is said.
+    pub fn max_message_size(self, max: usize) -> WebSocketUpgrade {
+        let mut upgrade = self
+        upgrade.config.max_message_size = Some(max)
+        upgrade
+    }
+    /// The longest frame to receive: 16 MiB if nothing is said.
+    pub fn max_frame_size(self, max: usize) -> WebSocketUpgrade {
+        let mut upgrade = self
+        upgrade.config.max_frame_size = Some(max)
+        upgrade
+    }
+    /// Choose the first of `protocols` that the client asked for.
+    pub fn protocols<I>(
+        self,
+        protocols: I,
+    ) -> WebSocketUpgrade where I: IntoIterator, I::Item: Into<Cow<'static, str>> {
+        let mut upgrade = self
+        upgrade.protocol = protocols.into_iter().find_map(
+            fn(name) {
+                let name: Cow<'static, str> = name.into()
+                HeaderValue::from_str(&name).ok().filter(fn(v) { upgrade.requested.contains(v) })
+            },
+        )
+        upgrade
+    }
+    pub fn requested_protocols(&self) -> std::vec::IntoIter<&HeaderValue> {
+        self.requested.iter().collect::<Vec<_>>().into_iter()
+    }
+    pub fn set_selected_protocol(&mut self, protocol: HeaderValue) {
+        self.protocol = Some(protocol)
+    }
+    pub fn selected_protocol(&self) -> Option<&HeaderValue> {
+        self.protocol.as_ref()
+    }
+    /// What to call if the connection does not become a WebSocket after all.
+    pub fn on_failed_upgrade<C>(
+        self,
+        callback: C,
+    ) -> WebSocketUpgrade where C: FnOnce(Error) + Send + 'static {
+        let mut upgrade = self
+        upgrade.on_failed = Some(Box::new(callback))
+        upgrade
+    }
+    /// The response that accepts it. `callback` runs on a thread of its own once it is sent.
+    pub fn on_upgrade<C>(
+        self,
+        callback: C,
+    ) -> Response where C: FnOnce(WebSocket) + Send + 'static {
+        let (config, protocol) = (self.config, self.protocol.clone())
+        let (on_upgrade, on_failed) = (self.on_upgrade, self.on_failed)
+        let _ = task::spawn(
+            move fn() {
+                match on_upgrade.wait() {
+                    Some(upgraded) => callback(WebSocket::new(upgraded, config, protocol))
+                    None => {
+                        if let Some(on_failed) = on_failed {
+                            on_failed(Error::new("upgrade expected but not completed"))
+                        }
+                    }
+                }
+            },
+        )
+        let mut res = Response::new(Body::empty())
+        *res.status_mut() = StatusCode::SWITCHING_PROTOCOLS
+        let headers = res.headers_mut()
+        headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"))
+        headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"))
+        headers.insert(header::SEC_WEBSOCKET_ACCEPT, HeaderValue::from_str(&self.accept).unwrap())
+        if let Some(protocol) = self.protocol {
+            headers.insert(header::SEC_WEBSOCKET_PROTOCOL, protocol)
+        }
+        res
+    }
+}
+
+/// A connection that never waits, but says what it would wait for.
+struct Socket {
+    stream: Arc<TcpStream>
+    /// Whether the last wait would be for room to write.
+    writing: bool
+}
+
+impl Read for Socket {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, std::io::Error> {
+        self.writing = false
+        self.stream.try_read(buffer)
+    }
+}
+
+impl Write for Socket {
+    fn write(&mut self, bytes: &[u8]) -> Result<usize, std::io::Error> {
+        self.writing = true
+        self.stream.try_write(bytes)
+    }
+    fn flush(&mut self) -> Result<(), std::io::Error> {
+        Ok(())
+    }
+}
+
+type Inner = protocol::WebSocket<Socket>
+
+/// Ends the connection with the last half.
+struct Shared {
+    stream: Arc<TcpStream>
+    inner: Mutex<Inner>
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        self.stream.end()
+    }
+}
+
+/// How much may wait to be sent before a sender waits too.
+const FULL: usize = 131072
+
+impl Shared {
+    /// Do `f` until it does not have to wait.
+    fn run<F, T>(&self, f: F) -> Result<
+        T,
+        rs_tungstenite::Error,
+    > where F: FnMut(&mut Inner) -> Result<T, rs_tungstenite::Error> {
+        let mut f = f
+        loop {
+            let (result, writing) = {
+                let mut inner = self.inner.lock()
+                (f(&mut inner), inner.get_ref().writing)
+            }
+            match result {
+                Err(
+                    rs_tungstenite::Error::Io(e),
+                ) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                result => return result
+            }
+            let fd = self.stream.fd()
+            let mut asked = false
+            raw::until(
+                if writing {
+                    Interest::Write(fd)
+                } else {
+                    Interest::Read(fd)
+                },
+                fn(_) { std::mem::replace(&mut asked, true).then_some(()) },
+            )
+        }
+    }
+    fn send(&self, message: Message) -> Result<(), Error> {
+        let mut inner = self.inner.lock()
+        inner.write(message.into_inner()).map_err(Error::new)
+    }
+    fn flush(&self) -> Result<(), Error> {
+        self.run(fn(inner) { inner.flush() }).map_err(Error::new)
+    }
+}
+
+/// A connection that sends and receives messages.
+pub struct WebSocket {
+    receiver: Receiver
+    sender: Sender
+    protocol: Option<HeaderValue>
+}
+
+struct Receiver {
+    shared: Arc<Shared>
+    ended: bool
+}
+
+struct Sender {
+    shared: Arc<Shared>
+    /// About how much waits to be sent.
+    waiting: usize
+}
+
+impl std::fmt::Debug for WebSocket {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.debug_struct("WebSocket").field("protocol", &self.protocol).finish()
+    }
+}
+
+impl WebSocket {
+    fn new(
+        upgraded: Upgraded,
+        config: WebSocketConfig,
+        protocol: Option<HeaderValue>,
+    ) -> WebSocket {
+        let socket = Socket { stream: upgraded.stream.clone(), writing: false }
+        let inner = Inner::from_partially_read(socket, upgraded.read, Role::Server, Some(config))
+        let shared = Arc::new(Shared { stream: upgraded.stream, inner: Mutex::new(inner) })
+        WebSocket {
+            receiver: Receiver { shared: shared.clone(), ended: false },
+            sender: Sender { shared, waiting: 0 },
+            protocol,
+        }
+    }
+    /// The next message; `None` once the connection is closed.
+    pub fn recv(&mut self) -> Option<Result<Message, Error>> {
+        self.receiver.wait_next()
+    }
+    /// Send `message` and wait until it has gone out.
+    pub fn send(&mut self, message: Message) -> Result<(), Error> {
+        self.sender.wait_ready()?
+        self.sender.start_send(message)?
+        self.sender.wait_flush()
+    }
+    pub fn protocol(&self) -> Option<&HeaderValue> {
+        self.protocol.as_ref()
+    }
+}
+
+impl Stream for Receiver {
+    type Item = Result<Message, Error>
+    fn wait_next(&mut self) -> Option<Result<Message, Error>> {
+        if self.ended {
+            return None
+        }
+        match self.shared.run(fn(inner) { inner.read() }) {
+            Ok(message) => Some(Ok(Message::of(message)))
+            Err(e) => {
+                self.ended = true
+                match e {
+                    rs_tungstenite::Error::ConnectionClosed | rs_tungstenite::Error::AlreadyClosed => {
+                        None
+                    }
+                    e => Some(Err(Error::new(e)))
+                }
+            }
+        }
+    }
+}
+
+impl Sink<Message> for Sender {
+    type Error = Error
+    fn wait_ready(&mut self) -> Result<(), Error> {
+        if self.waiting >= FULL {
+            return self.wait_flush()
+        }
+        Ok(())
+    }
+    fn start_send(&mut self, message: Message) -> Result<(), Error> {
+        self.waiting += message.len()
+        self.shared.send(message)
+    }
+    fn wait_flush(&mut self) -> Result<(), Error> {
+        self.waiting = 0
+        self.shared.flush()
+    }
+    fn wait_close(&mut self) -> Result<(), Error> {
+        self.shared.run(fn(inner) { inner.close(None) }).map_err(Error::new)
+    }
+}
+
+impl Stream for WebSocket {
+    type Item = Result<Message, Error>
+    fn wait_next(&mut self) -> Option<Result<Message, Error>> {
+        self.receiver.wait_next()
+    }
+}
+
+impl Sink<Message> for WebSocket {
+    type Error = Error
+    fn wait_ready(&mut self) -> Result<(), Error> {
+        self.sender.wait_ready()
+    }
+    fn start_send(&mut self, message: Message) -> Result<(), Error> {
+        self.sender.start_send(message)
+    }
+    fn wait_flush(&mut self) -> Result<(), Error> {
+        self.sender.wait_flush()
+    }
+    fn wait_close(&mut self) -> Result<(), Error> {
+        self.sender.wait_close()
+    }
+}
+
+impl Halves<Message> for WebSocket {
+    fn halves(self) -> (
+        Box<dyn Stream<Item = Result<Message, Error>> + Send>,
+        Box<dyn Sink<Message, Error = Error> + Send>,
+    ) {
+        (Box::new(self.receiver), Box::new(self.sender))
+    }
+}
+
+/// Text as bytes that are UTF-8.
+#[derive(Debug, Default, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Utf8Bytes { text: String }
+
+impl Utf8Bytes {
+    pub fn from_static(text: &'static str) -> Utf8Bytes {
+        Utf8Bytes { text: text.to_string() }
+    }
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+}
+
+impl std::ops::Deref for Utf8Bytes {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
+
+impl std::fmt::Display for Utf8Bytes {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str(&self.text)
+    }
+}
+
+impl TryFrom<Bytes> for Utf8Bytes {
+    type Error = std::str::Utf8Error
+    fn try_from(bytes: Bytes) -> Result<Utf8Bytes, std::str::Utf8Error> {
+        Ok(Utf8Bytes { text: std::str::from_utf8(&bytes)?.to_string() })
+    }
+}
+
+impl TryFrom<Vec<u8>> for Utf8Bytes {
+    type Error = std::str::Utf8Error
+    fn try_from(bytes: Vec<u8>) -> Result<Utf8Bytes, std::str::Utf8Error> {
+        Ok(Utf8Bytes { text: std::str::from_utf8(&bytes)?.to_string() })
+    }
+}
+
+impl From<String> for Utf8Bytes {
+    fn from(text: String) -> Utf8Bytes {
+        Utf8Bytes { text }
+    }
+}
+
+impl From<&str> for Utf8Bytes {
+    fn from(text: &str) -> Utf8Bytes {
+        Utf8Bytes { text: text.to_string() }
+    }
+}
+
+impl From<&String> for Utf8Bytes {
+    fn from(text: &String) -> Utf8Bytes {
+        Utf8Bytes { text: text.clone() }
+    }
+}
+
+impl From<Utf8Bytes> for Bytes {
+    fn from(text: Utf8Bytes) -> Bytes {
+        Bytes::from(text.text)
+    }
+}
+
+impl PartialEq<str> for Utf8Bytes {
+    fn eq(&self, other: &str) -> bool {
+        self.text.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for Utf8Bytes {
+    fn eq(&self, other: &&str) -> bool {
+        self.text.as_str() == *other
+    }
+}
+
+impl PartialEq<String> for Utf8Bytes {
+    fn eq(&self, other: &String) -> bool {
+        &self.text == other
+    }
+}
+
+/// Why a connection is closed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloseFrame {
+    pub code: u16
+    pub reason: Utf8Bytes
+}
+
+/// One message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Message {
+    Text(Utf8Bytes)
+    Binary(Bytes)
+    /// It is answered without a hand in it.
+    Ping(Bytes)
+    Pong(Bytes)
+    Close(Option<CloseFrame>)
+}
+
+impl Message {
+    fn into_inner(self) -> protocol::Message {
+        match self {
+            Message::Text(text) => protocol::Message::Text(text.text)
+            Message::Binary(data) => protocol::Message::Binary(data.into())
+            Message::Ping(data) => protocol::Message::Ping(data.into())
+            Message::Pong(data) => protocol::Message::Pong(data.into())
+            Message::Close(frame) => protocol::Message::Close(
+                frame.map(
+                    fn(frame) {
+                        protocol::CloseFrame { code: frame.code.into(), reason: frame.reason.text }
+                    },
+                ),
+            )
+        }
+    }
+    fn of(message: protocol::Message) -> Message {
+        match message {
+            protocol::Message::Text(text) => Message::Text(text.into())
+            protocol::Message::Binary(data) => Message::Binary(data.into())
+            protocol::Message::Ping(data) => Message::Ping(data.into())
+            protocol::Message::Pong(data) => Message::Pong(data.into())
+            protocol::Message::Close(frame) => Message::Close(
+                frame.map(
+                    fn(frame) {
+                        CloseFrame { code: frame.code.into(), reason: frame.reason.into() }
+                    },
+                ),
+            )
+        }
+    }
+    fn len(&self) -> usize {
+        match self {
+            Message::Text(text) => text.len()
+            Message::Binary(data) | Message::Ping(data) | Message::Pong(data) => data.len()
+            Message::Close(_) => 0
+        }
+    }
+    pub fn into_data(self) -> Bytes {
+        match self {
+            Message::Text(text) => text.into()
+            Message::Binary(data) | Message::Ping(data) | Message::Pong(data) => data
+            Message::Close(None) => Bytes::new()
+            Message::Close(Some(frame)) => frame.reason.into()
+        }
+    }
+    pub fn into_text(self) -> Result<Utf8Bytes, Error> {
+        match self {
+            Message::Text(text) => Ok(text)
+            Message::Binary(data) | Message::Ping(data) | Message::Pong(data) => {
+                Utf8Bytes::try_from(data).map_err(Error::new)
+            }
+            Message::Close(None) => Ok(Utf8Bytes::default())
+            Message::Close(Some(frame)) => Ok(frame.reason)
+        }
+    }
+    pub fn to_text(&self) -> Result<&str, Error> {
+        match self {
+            Message::Text(text) => Ok(text.as_str())
+            Message::Binary(data) | Message::Ping(data) | Message::Pong(data) => {
+                std::str::from_utf8(data).map_err(Error::new)
+            }
+            Message::Close(None) => Ok("")
+            Message::Close(Some(frame)) => Ok(frame.reason.as_str())
+        }
+    }
+    pub fn text<S>(text: S) -> Message where S: Into<Utf8Bytes> {
+        Message::Text(text.into())
+    }
+    pub fn binary<B>(data: B) -> Message where B: Into<Bytes> {
+        Message::Binary(data.into())
+    }
+}
+
+impl From<String> for Message {
+    fn from(text: String) -> Message {
+        Message::Text(text.into())
+    }
+}
+
+impl From<&str> for Message {
+    fn from(text: &str) -> Message {
+        Message::Text(text.into())
+    }
+}
+
+impl From<&[u8]> for Message {
+    fn from(data: &[u8]) -> Message {
+        Message::Binary(Bytes::copy_from_slice(data))
+    }
+}
+
+impl From<Bytes> for Message {
+    fn from(data: Bytes) -> Message {
+        Message::Binary(data)
+    }
+}
+
+impl From<Vec<u8>> for Message {
+    fn from(data: Vec<u8>) -> Message {
+        Message::Binary(data.into())
+    }
+}
+
+impl From<Message> for Vec<u8> {
+    fn from(message: Message) -> Vec<u8> {
+        message.into_data().to_vec()
+    }
+}

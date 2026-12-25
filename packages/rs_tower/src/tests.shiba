@@ -1,0 +1,110 @@
+//! Tests.
+use std::convert::Infallible
+use std::sync::Arc
+use std::sync::atomic::AtomicUsize
+use std::time::Duration
+
+use rs_tokio::join_all
+use rs_tokio::time
+
+use pkg::BoxError
+use pkg::Layer
+use pkg::Service
+use pkg::ServiceBuilder
+use pkg::ServiceExt
+use pkg::service_fn
+use pkg::timeout::TimeoutLayer
+use pkg::timeout::error::Elapsed
+use pkg::util::BoxCloneService
+use pkg::util::BoxService
+
+/// Writes its name around what goes in and comes out.
+#[derive(Clone)]
+struct Named(&'static str)
+
+#[derive(Clone)]
+struct Around<S> {
+    name: &'static str
+    inner: S
+}
+
+impl<S> Layer<S> for Named {
+    type Service = Around<S>
+    fn layer(&self, inner: S) -> Around<S> {
+        Around { name: self.0, inner }
+    }
+}
+
+impl<S> Service<String> for Around<S> where S: Service<String, Response = String> {
+    type Response = String
+    type Error = S::Error
+    fn call(&mut self, request: String) -> Result<String, S::Error> {
+        let out = self.inner.call(format("{request}>{}", self.name))?
+        Ok(format("{out}<{}", self.name))
+    }
+}
+
+fn echo(request: String) -> Result<String, Infallible> {
+    Ok(format("{request}|"))
+}
+
+#[test]
+fn the_first_layer_is_outermost() {
+    let builder = ServiceBuilder::new().layer(Named("a")).option_layer(Some(Named("b"))).layer(
+        Named("c"),
+    ).option_layer(None::<Named>)
+    let service = builder.service(service_fn(echo))
+    assert_eq(service.oneshot("x").unwrap(), "x>a>b>c|<c<b<a")
+    let nested = ServiceBuilder::new().layer(Named("o")).layer(builder.clone())
+    assert_eq(nested.service_fn(echo).oneshot("").unwrap(), ">o>a>b>c|<c<b<a<o")
+}
+
+#[test]
+fn a_service_changed_and_boxed() {
+    let mut service = service_fn(echo).map_request(fn(n: i64) { n.to_string() }).map_response(
+        fn(text) { text.len() },
+    )
+    assert_eq(service.ready().unwrap().call(100), Ok(4))
+    let mut boxed: BoxService<i64, usize, Infallible> = service.clone().boxed()
+    assert_eq(boxed.call(7), Ok(2))
+    let first = BoxCloneService::new(service)
+    assert_eq(first.clone().oneshot(1), first.oneshot(2))
+}
+
+#[test]
+fn a_late_answer_is_an_error() {
+    let slow = service_fn(
+        fn(ms: u64) -> Result<u64, BoxError> {
+            time::sleep(Duration::from_millis(ms))
+            Ok(ms)
+        },
+    )
+    let mut service = TimeoutLayer::new(Duration::from_millis(40)).layer(slow)
+    assert_eq(service.call(1).unwrap(), 1)
+    let late = service.call(60000).unwrap_err()
+    assert(late.is::<Elapsed>())
+    assert_eq(late.to_string(), "request timed out")
+}
+
+#[test]
+fn a_limit_makes_the_others_wait() {
+    let (now, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)))
+    let (inside, seen) = (now.clone(), most.clone())
+    let service = ServiceBuilder::new().concurrency_limit(2).service_fn(
+        move fn(_: ()) -> Result<(), Infallible> {
+            seen.fetch_max(inside.fetch_add(1) + 1)
+            time::sleep(Duration::from_millis(5))
+            inside.fetch_sub(1)
+            Ok(())
+        },
+    )
+    join_all(
+        (0..6).map(
+            fn(_) {
+                let mut service = service.clone()
+                move fn() { service.call(()).unwrap() }
+            },
+        ),
+    )
+    assert_eq((now.load(), most.load()), (0, 2))
+}

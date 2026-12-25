@@ -1,0 +1,21 @@
+[package]
+name = "rs_tower_http"
+version = "0.1.0"
+description = "the API of the Rust crate tower-http 0.6 on threads, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies]
+brotli = { path = "../brotli" }
+flate = { path = "../flate" }
+rs_axum = { path = "../rs_axum" }
+rs_bytes = { path = "../rs_bytes" }
+rs_http = { path = "../rs_http" }
+rs_tokio = { path = "../rs_tokio" }
+rs_tower = { path = "../rs_tower" }
+rs_tracing = { path = "../rs_tracing" }
+
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"
