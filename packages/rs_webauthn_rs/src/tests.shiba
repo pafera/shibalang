@@ -1,0 +1,257 @@
+use std::json
+use std::json::{Deserialize, Object, Serialize, Value}
+
+use rs_webauthn_rs_core::proto as p
+
+use pkg::prelude::*
+
+fn failed(error: &WebauthnError) -> String {
+    let debug = format("{error:?}")
+    format("err {} | {error}", debug.split('(').next().unwrap())
+}
+
+fn server(cfg: &Value) -> Webauthn {
+    let origins: Vec<Url> = cfg["origins"].as_array().unwrap().iter().map(
+        fn(origin) { Url::parse(origin.as_str().unwrap()).unwrap() },
+    ).collect()
+    let mut builder = WebauthnBuilder::new(cfg["rp"].as_str().unwrap(), &origins[0]).unwrap()
+    builder = builder.allow_subdomains(cfg["sub"].as_bool().unwrap())
+    builder = builder.allow_any_port(cfg["port"].as_bool().unwrap())
+    for origin in &origins[1..] {
+        builder = builder.append_allowed_origin(origin)
+    }
+    builder.build().unwrap()
+}
+
+fn read<T>(case: &Value, name: &str) -> Result<T, String> where T: Deserialize {
+    json::from_str(case[name].as_str().unwrap()).map_err(fn(_) { format("json {name}") })
+}
+
+/// The passkey whose `cred` is `cred`.
+fn passkey(cred: &Value) -> Passkey {
+    let mut whole = Object::new()
+    whole.insert("cred".to_string(), cred.clone())
+    json::from_value(&Value::Object(whole)).unwrap()
+}
+
+/// The result of a sign-in, and each key that it updates.
+fn signed_in(result: Result<AuthenticationResult, WebauthnError>, creds: &[Value]) -> Result<
+    String,
+    String,
+> {
+    let result = result.map_err(fn(error) { failed(&error) })?
+    let mut out = json::to_string(&result)
+    out += &format(" {} {}", result.needs_update(), result.user_verified())
+    out += &format(" {}", result.counter())
+    for cred in creds {
+        let mut key = passkey(cred)
+        let updated = key.update_credential(&result)
+        if updated.is_some() {
+            out += &format(" {updated:?} {}", json::to_string(&key))
+        }
+    }
+    Ok(out)
+}
+
+fn register(case: &Value) -> Result<String, String> {
+    let state: PasskeyRegistration = read(case, "state")?
+    let answer: RegisterPublicKeyCredential = read(case, "cred")?
+    match server(&case["cfg"]).finish_passkey_registration(&answer, &state) {
+        Ok(key) => Ok(json::to_string(&key))
+        Err(error) => Err(failed(&error))
+    }
+}
+
+fn sign_in(case: &Value) -> Result<String, String> {
+    let state: PasskeyAuthentication = read(case, "state")?
+    let answer: PublicKeyCredential = read(case, "cred")?
+    let creds = json::parse(case["state"].as_str().unwrap()).unwrap()["ast"]["credentials"].clone()
+    signed_in(
+        server(&case["cfg"]).finish_passkey_authentication(&answer, &state),
+        creds.as_array().unwrap(),
+    )
+}
+
+fn discover(case: &Value) -> Result<String, String> {
+    let server = server(&case["cfg"])
+    let state: DiscoverableAuthentication = read(case, "state")?
+    let answer: PublicKeyCredential = read(case, "cred")?
+    let who = match server.identify_discoverable_authentication(&answer) {
+        Ok((user, id)) => format("{user} {id:?}")
+        Err(error) => failed(&error)
+    }
+    let creds: Vec<Value> = case["keys"].as_array().unwrap().iter().map(
+        fn(key) { json::parse(key.as_str().unwrap()).unwrap()["cred"].clone() },
+    ).collect()
+    let keys: Vec<DiscoverableKey> = creds.iter().map(
+        fn(cred) { DiscoverableKey::from(&passkey(cred)) },
+    ).collect()
+    let result = signed_in(server.finish_discoverable_authentication(&answer, state, &keys), &creds)
+    Ok(format("{who} {}", result.unwrap_or_else(fn(error) { error })))
+}
+
+fn again<T>(case: &Value) -> Result<String, String> where T: Deserialize + Serialize {
+    read::<T>(case, "text").map(fn(value) { json::to_string(&value) })
+}
+
+fn stored(case: &Value) -> Result<String, String> {
+    match case["type"].as_str().unwrap() {
+        "Passkey" => again::<Passkey>(case)
+        "PasskeyRegistration" => again::<PasskeyRegistration>(case)
+        "PasskeyAuthentication" => again::<PasskeyAuthentication>(case)
+        "DiscoverableAuthentication" => again::<DiscoverableAuthentication>(case)
+        "RegisterPublicKeyCredential" => again::<RegisterPublicKeyCredential>(case)
+        "PublicKeyCredential" => again::<PublicKeyCredential>(case)
+        "CreationChallengeResponse" => again::<CreationChallengeResponse>(case)
+        "RequestChallengeResponse" => again::<RequestChallengeResponse>(case)
+        "AuthenticationResult" => again::<AuthenticationResult>(case)
+        "CollectedClientData" => again::<p::CollectedClientData>(case)
+        other => panic(&format("{other}"))
+    }
+}
+
+/// Each case has what a program with the Rust crate printed for it. The keys and the
+/// answers are from an authenticator made for the test.
+#[test]
+fn results_are_those_of_the_rust_crate() {
+    let mut count = 0
+    for line in include_str("../fixtures/cases.jsonl").lines() {
+        let case = json::parse(line).unwrap()
+        let result = match case["op"].as_str().unwrap() {
+            "reg" => register(&case)
+            "auth" => sign_in(&case)
+            "disc" => discover(&case)
+            _ => stored(&case)
+        }
+        let text = result.map(fn(text) { format("ok {text}") }).unwrap_or_else(fn(text) { text })
+        assert_eq(text, case["expect"].as_str().unwrap(), "case {count}")
+        count += 1
+    }
+    assert(count > 80)
+}
+
+fn case(expect: &str) -> Value {
+    let cases = include_str("../fixtures/cases.jsonl").lines().map(
+        fn(line) { json::parse(line).unwrap() },
+    )
+    let mut cases = cases.filter(fn(case) { case["op"].as_str() == Some("auth") })
+    cases.find(fn(case) { case["expect"].as_str().unwrap().starts_with(expect) }).unwrap()
+}
+
+/// An answer that is good is refused when any one bit of what is signed, of the
+/// signature or of the credential's id changes.
+#[test]
+fn a_changed_bit_is_refused() {
+    let good = case("ok ")
+    let server = server(&good["cfg"])
+    let state: PasskeyAuthentication = read(&good, "state").unwrap()
+    let answer: PublicKeyCredential = read(&good, "cred").unwrap()
+    server.finish_passkey_authentication(&answer, &state).unwrap()
+    let parts: [fn(&mut PublicKeyCredential) -> &mut p::Base64UrlSafeData; 4] = [
+        fn(answer) { &mut answer.response.authenticator_data },
+        fn(answer) { &mut answer.response.client_data_json },
+        fn(answer) { &mut answer.response.signature },
+        fn(answer) { &mut answer.raw_id },
+    ]
+    for part in parts {
+        let whole: Vec<u8> = part(&mut answer.clone()).as_ref().to_vec()
+        for bit in 0..whole.len() * 8 {
+            let mut changed = whole.clone()
+            changed[bit / 8] ^= 1u8 << bit % 8
+            let mut answer = answer.clone()
+            *part(&mut answer) = changed.into()
+            assert(
+                server.finish_passkey_authentication(&answer, &state).is_err(),
+                &format("bit {bit}"),
+            )
+        }
+        for len in 0..whole.len() {
+            let mut answer = answer.clone()
+            *part(&mut answer) = whole[..len].to_vec().into()
+            assert(
+                server.finish_passkey_authentication(&answer, &state).is_err(),
+                &format("{len} bytes"),
+            )
+        }
+    }
+}
+
+#[test]
+fn an_answer_is_only_good_for_its_challenge() {
+    let good = case("ok ")
+    let server = server(&good["cfg"])
+    let answer: PublicKeyCredential = read(&good, "cred").unwrap()
+    let state = json::parse(good["state"].as_str().unwrap()).unwrap()
+    let key = passkey(&state["ast"]["credentials"][0])
+    let (_, state) = server.start_passkey_authentication(&[key.clone()]).unwrap()
+    assert_eq(
+        server.finish_passkey_authentication(&answer, &state).unwrap_err(),
+        WebauthnError::MismatchedChallenge,
+    )
+    let (_, state) = server.start_discoverable_authentication().unwrap()
+    assert_eq(
+        server.finish_discoverable_authentication(&answer, state, &[(&key).into()]).unwrap_err(),
+        WebauthnError::MismatchedChallenge,
+    )
+}
+
+fn example() -> Webauthn {
+    let origin = Url::parse("https://login.example.com").unwrap()
+    WebauthnBuilder::new("example.com", &origin).unwrap().rp_name("Example").build().unwrap()
+}
+
+#[test]
+fn a_challenge_has_what_a_browser_needs() {
+    let server = example()
+    let known = CredentialID::from(vec![1u8, 2, 255])
+    let (mut challenge, state) = server.start_passkey_registration(
+        Uuid::from_u128(77),
+        "ann",
+        "Ann",
+        Some(vec![known]),
+    ).unwrap()
+    assert_eq(challenge.public_key.challenge.len(), 32)
+    let secret = json::to_value(&challenge)["publicKey"]["challenge"].as_str().unwrap().to_string()
+    assert_eq(json::to_value(&state)["rs"]["challenge"].as_str(), Some(secret.as_str()))
+    let text = json::to_string(&challenge).replace(&secret, "C")
+    assert_eq(
+        text,
+        "{\"publicKey\":{\"rp\":{\"name\":\"Example\",\"id\":\"example.com\"},\"user\":{\"id\":\"AAAAAAAAAAAAAAAAAAAATQ\",\"name\":\"ann\",\"displayName\":\"Ann\"},\"challenge\":\"C\",\"pubKeyCredParams\":[{\"type\":\"public-key\",\"alg\":-7},{\"type\":\"public-key\",\"alg\":-257}],\"timeout\":300000,\"excludeCredentials\":[{\"type\":\"public-key\",\"id\":\"AQL_\"}],\"authenticatorSelection\":{\"residentKey\":\"discouraged\",\"requireResidentKey\":false,\"userVerification\":\"required\"},\"attestation\":\"none\",\"extensions\":{\"credentialProtectionPolicy\":\"userVerificationRequired\",\"enforceCredentialProtectionPolicy\":false,\"uvm\":true,\"credProps\":true}}}",
+    )
+    let selection = challenge.public_key.authenticator_selection.as_mut().unwrap()
+    selection.resident_key = Some(p::ResidentKeyRequirement::Preferred)
+    assert(json::to_string(&challenge).contains("\"residentKey\":\"preferred\""))
+}
+
+#[test]
+fn challenges_differ() {
+    let server = example()
+    let (a, _) = server.start_discoverable_authentication().unwrap()
+    let (b, _) = server.start_discoverable_authentication().unwrap()
+    assert_ne(a.public_key.challenge, b.public_key.challenge)
+    assert(a.mediation.is_some())
+}
+
+#[test]
+fn the_origin_must_belong_to_the_domain() {
+    for (rp, origin, good) in [
+        ("example.com", "https://example.com", true),
+        ("example.com", "https://a.b.example.com:8443", true),
+        ("example.com", "https://badexample.com", false),
+        ("example.com", "https://example.com.evil.org", false),
+        ("login.example.com", "https://example.com", false),
+        ("127.0.0.1", "https://127.0.0.1", false),
+        ("Example.com", "https://example.com", false),
+    ] {
+        let origin = Url::parse(origin).unwrap()
+        assert_eq(WebauthnBuilder::new(rp, &origin).is_ok(), good, "{rp} {origin}")
+    }
+}
+
+#[test]
+fn names_must_not_be_empty() {
+    for (name, shown) in [("", "x"), ("x", "")] {
+        let refused = example().start_passkey_registration(Uuid::nil(), name, shown, None)
+        assert_eq(refused.unwrap_err(), WebauthnError::InvalidUsername)
+    }
+}

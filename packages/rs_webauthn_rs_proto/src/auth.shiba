@@ -1,0 +1,108 @@
+//! Signing in: the challenge and the answer.
+use std::json::{Deserialize, JsonError, Serialize, Value}
+
+use pkg::base64urlsafedata::Base64UrlSafeData
+use pkg::extensions::{AuthenticationExtensionsClientOutputs, RequestAuthenticationExtensions}
+use pkg::options::{AllowCredentials, PublicKeyCredentialHints, UserVerificationPolicy}
+
+/// The options of `navigator.credentials.get()`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[json(rename_all = "camelCase")]
+pub struct PublicKeyCredentialRequestOptions {
+    pub challenge: Base64UrlSafeData
+    /// Milliseconds.
+    #[json(skip_if_none)]
+    pub timeout: Option<u32>
+    pub rp_id: String
+    pub allow_credentials: Vec<AllowCredentials>
+    pub user_verification: UserVerificationPolicy
+    #[json(skip_if_none)]
+    pub hints: Option<Vec<PublicKeyCredentialHints>>
+    #[json(skip_if_none)]
+    pub extensions: Option<RequestAuthenticationExtensions>
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[json(rename_all = "camelCase")]
+pub enum Mediation {
+    /// Offer credentials in the autofill of a field.
+    Conditional
+}
+
+/// What the browser needs to sign in.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[json(rename_all = "camelCase")]
+pub struct RequestChallengeResponse {
+    pub public_key: PublicKeyCredentialRequestOptions
+    #[json(skip_if_none)]
+    pub mediation: Option<Mediation>
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AuthenticatorAssertionResponseRaw {
+    #[json(rename = "authenticatorData")]
+    pub authenticator_data: Base64UrlSafeData
+    #[json(rename = "clientDataJSON")]
+    pub client_data_json: Base64UrlSafeData
+    pub signature: Base64UrlSafeData
+    #[json(rename = "userHandle")]
+    pub user_handle: Option<Base64UrlSafeData>
+}
+
+/// The browser's answer.
+#[derive(Clone, Debug, Serialize)]
+pub struct PublicKeyCredential {
+    pub id: String
+    #[json(rename = "rawId")]
+    pub raw_id: Base64UrlSafeData
+    pub response: AuthenticatorAssertionResponseRaw
+    pub extensions: AuthenticationExtensionsClientOutputs
+    #[json(rename = "type")]
+    pub type_: String
+}
+
+impl PublicKeyCredential {
+    /// The id given for the user at the registration, if the answer has it. The
+    /// signature does not cover it.
+    pub fn get_user_unique_id(&self) -> Option<&[u8]> {
+        self.response.user_handle.as_ref().map(fn(handle) { handle.as_slice() })
+    }
+    pub fn get_credential_id(&self) -> &[u8] {
+        self.raw_id.as_slice()
+    }
+}
+
+impl Deserialize for PublicKeyCredential {
+    fn from_json(value: &Value) -> Result<PublicKeyCredential, JsonError> {
+        Ok(
+            PublicKeyCredential {
+                id: member(value, "id")?,
+                raw_id: member(value, "rawId")?,
+                response: member(value, "response")?,
+                extensions: client_extensions(value)?,
+                type_: member(value, "type")?,
+            },
+        )
+    }
+}
+
+pub(package) fn member<T>(value: &Value, name: &str) -> Result<T, JsonError> where T: Deserialize {
+    let Some(members) = value.as_object() else {
+        return Err(std::json::wrong_type(value, "a credential"))
+    }
+    let Some(found) = members.get(name) else {
+        return Err(JsonError::of(&format("missing field `{name}`")))
+    }
+    T::from_json(found).map_err(fn(error) { JsonError::at(name, error) })
+}
+
+/// The extensions, which have two names; having both is an error, as in Rust.
+pub(package) fn client_extensions<T>(value: &Value) -> Result<T, JsonError> where T: Deserialize +
+    Default {
+    match (value.get("extensions"), value.get("clientExtensionResults")) {
+        (None, None) => Ok(T::default())
+        (Some(_), None) => member(value, "extensions")
+        (None, Some(_)) => member(value, "clientExtensionResults")
+        (Some(_), Some(_)) => Err(JsonError::of("duplicate field `extensions`"))
+    }
+}

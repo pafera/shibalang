@@ -1,0 +1,72 @@
+//! Registration: the challenge and the answer.
+use std::json::{Deserialize, JsonError, Serialize, Value}
+
+use pkg::auth::{client_extensions, member}
+use pkg::base64urlsafedata::Base64UrlSafeData
+use pkg::extensions::{RegistrationExtensionsClientOutputs, RequestRegistrationExtensions}
+use pkg::options::{AttestationConveyancePreference, AttestationFormat, AuthenticatorSelectionCriteria, AuthenticatorTransport, PubKeyCredParams, PublicKeyCredentialDescriptor, PublicKeyCredentialHints, RelyingParty, User}
+
+/// The options of `navigator.credentials.create()`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[json(rename_all = "camelCase")]
+pub struct PublicKeyCredentialCreationOptions {
+    pub rp: RelyingParty
+    pub user: User
+    pub challenge: Base64UrlSafeData
+    pub pub_key_cred_params: Vec<PubKeyCredParams>
+    /// Milliseconds.
+    #[json(skip_if_none)]
+    pub timeout: Option<u32>
+    #[json(skip_if_none)]
+    pub exclude_credentials: Option<Vec<PublicKeyCredentialDescriptor>>
+    #[json(skip_if_none)]
+    pub authenticator_selection: Option<AuthenticatorSelectionCriteria>
+    #[json(skip_if_none)]
+    pub hints: Option<Vec<PublicKeyCredentialHints>>
+    #[json(skip_if_none)]
+    pub attestation: Option<AttestationConveyancePreference>
+    #[json(skip_if_none)]
+    pub attestation_formats: Option<Vec<AttestationFormat>>
+    #[json(skip_if_none)]
+    pub extensions: Option<RequestRegistrationExtensions>
+}
+
+/// What the browser needs to make a credential.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[json(rename_all = "camelCase")]
+pub struct CreationChallengeResponse { pub public_key: PublicKeyCredentialCreationOptions }
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AuthenticatorAttestationResponseRaw {
+    #[json(rename = "attestationObject")]
+    pub attestation_object: Base64UrlSafeData
+    #[json(rename = "clientDataJSON")]
+    pub client_data_json: Base64UrlSafeData
+    pub transports: Option<Vec<AuthenticatorTransport>>
+}
+
+/// The browser's answer.
+#[derive(Clone, Debug, Serialize)]
+pub struct RegisterPublicKeyCredential {
+    pub id: String
+    #[json(rename = "rawId")]
+    pub raw_id: Base64UrlSafeData
+    pub response: AuthenticatorAttestationResponseRaw
+    #[json(rename = "type")]
+    pub type_: String
+    pub extensions: RegistrationExtensionsClientOutputs
+}
+
+impl Deserialize for RegisterPublicKeyCredential {
+    fn from_json(value: &Value) -> Result<RegisterPublicKeyCredential, JsonError> {
+        Ok(
+            RegisterPublicKeyCredential {
+                id: member(value, "id")?,
+                raw_id: member(value, "rawId")?,
+                response: member(value, "response")?,
+                type_: member(value, "type")?,
+                extensions: client_extensions(value)?,
+            },
+        )
+    }
+}

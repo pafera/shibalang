@@ -1,0 +1,278 @@
+//! The types that a program keeps between requests and in its database. Their JSON is
+//! the one of the Rust crate.
+use std::json::{Deserialize, JsonError, Serialize, Value}
+
+use rs_uuid::Uuid
+use rs_webauthn_rs_proto::base64urlsafedata::HumanBinaryData
+use rs_webauthn_rs_proto::{AttestationFormat, AuthenticationExtensions, AuthenticatorAttachment, AuthenticatorTransport, COSEAlgorithm, RegisteredExtensions, RequestRegistrationExtensions, UserVerificationPolicy}
+
+use pkg::x509::X509
+
+/// The make of an authenticator.
+pub type Aaguid = [u8; 16]
+
+/// How often a credential was used.
+pub type Counter = u32
+
+pub type CredentialID = HumanBinaryData
+
+pub type Credential = CredentialV5
+
+/// A registration that waits for its answer. Keep it on the server.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RegistrationState {
+    pub(package) policy: UserVerificationPolicy
+    pub(package) exclude_credentials: Vec<CredentialID>
+    pub(package) challenge: HumanBinaryData
+    pub(package) credential_algorithms: Vec<COSEAlgorithm>
+    pub(package) require_resident_key: bool
+    pub(package) authenticator_attachment: Option<AuthenticatorAttachment>
+    pub(package) extensions: RequestRegistrationExtensions
+    pub(package) allow_synchronised_authenticators: bool
+}
+
+/// A sign-in that waits for its answer. Keep it on the server.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AuthenticationState {
+    pub(package) credentials: Vec<Credential>
+    pub(package) policy: UserVerificationPolicy
+    pub(package) challenge: HumanBinaryData
+    pub(package) appid: Option<String>
+    pub(package) allow_backup_eligible_upgrade: bool
+}
+
+impl AuthenticationState {
+    /// The credentials that may sign in, when they are known only from the answer.
+    pub fn set_allowed_credentials(&mut self, credentials: Vec<Credential>) {
+        self.credentials = credentials
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EDDSACurve {
+    ED25519 = 6
+    ED448 = 7
+}
+
+impl EDDSACurve {
+    pub(package) fn coordinate_size(&self) -> usize {
+        match self {
+            EDDSACurve::ED25519 => 32
+            EDDSACurve::ED448 => 57
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ECDSACurve {
+    SECP256R1 = 1
+    SECP384R1 = 2
+    SECP521R1 = 3
+}
+
+impl ECDSACurve {
+    pub(package) fn coordinate_size(&self) -> usize {
+        match self {
+            ECDSACurve::SECP256R1 => 32
+            ECDSACurve::SECP384R1 => 48
+            ECDSACurve::SECP521R1 => 66
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct COSEEC2Key {
+    pub curve: ECDSACurve
+    pub x: HumanBinaryData
+    pub y: HumanBinaryData
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct COSEOKPKey {
+    pub curve: EDDSACurve
+    pub x: HumanBinaryData
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct COSERSAKey {
+    /// The modulus.
+    pub n: HumanBinaryData
+    /// The exponent.
+    pub e: [u8; 3]
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum COSEKeyType {
+    EC_OKP(COSEOKPKey)
+    EC_EC2(COSEEC2Key)
+    RSA(COSERSAKey)
+}
+
+/// The public key of a credential.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct COSEKey {
+    pub type_: COSEAlgorithm
+    pub key: COSEKeyType
+}
+
+/// A credential as the server keeps it. Two are equal when their ids are.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CredentialV5 {
+    pub cred_id: CredentialID
+    pub cred: COSEKey
+    pub counter: Counter
+    /// How a browser may reach the authenticator, which is only a hint.
+    pub transports: Option<Vec<AuthenticatorTransport>>
+    /// Whether the user was verified at the registration.
+    pub user_verified: bool
+    /// Whether the private key may leave the authenticator.
+    pub backup_eligible: bool
+    /// Whether it has.
+    pub backup_state: bool
+    pub registration_policy: UserVerificationPolicy
+    pub extensions: RegisteredExtensions
+    pub attestation: ParsedAttestation
+    pub attestation_format: AttestationFormat
+}
+
+impl PartialEq for CredentialV5 {
+    fn eq(&self, other: &CredentialV5) -> bool {
+        self.cred_id == other.cred_id
+    }
+}
+
+/// What an authenticator proved about its make.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ParsedAttestation {
+    pub data: ParsedAttestationData
+    pub metadata: AttestationMetadata
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub enum AttestationMetadata {
+    #[default]
+    None
+    Packed { aaguid: Uuid }
+    Tpm {
+        aaguid: Uuid
+        firmware_version: u64
+    }
+    AndroidKey {
+        /// Whether the key is in a trusted execution environment.
+        is_km_tee: bool
+        /// Whether the attestation is from one.
+        is_attest_tee: bool
+    }
+    AndroidSafetyNet {
+        apk_package_name: String
+        apk_certificate_digest_sha256: Vec<HumanBinaryData>
+        cts_profile_match: bool
+        basic_integrity: bool
+        evaluation_type: Option<String>
+    }
+}
+
+/// The certificates of an attestation, the authenticator's own one first. No root is
+/// checked.
+#[derive(Clone, Debug, Default)]
+pub enum ParsedAttestationData {
+    Basic(Vec<X509>)
+    /// Signed by the key of the credential itself; `Self_` in Rust.
+    SelfSigned
+    AttCa(Vec<X509>)
+    AnonCa(Vec<X509>)
+    ECDAA
+    #[default]
+    None
+    Uncertain
+}
+
+#[derive(Serialize, Deserialize)]
+enum Kept {
+    Basic(Vec<HumanBinaryData>)
+    #[json(rename = "Self_")]
+    SelfSigned
+    AttCa(Vec<HumanBinaryData>)
+    AnonCa(Vec<HumanBinaryData>)
+    ECDAA
+    None
+    Uncertain
+}
+
+fn kept(chain: &[X509]) -> Vec<HumanBinaryData> {
+    chain.iter().map(fn(cert) { HumanBinaryData::from(cert.der()) }).collect()
+}
+
+fn read(chain: &[HumanBinaryData]) -> Result<Vec<X509>, JsonError> {
+    chain.iter().map(
+        fn(der) { X509::from_der(der.as_slice()).map_err(JsonError::custom) },
+    ).collect()
+}
+
+impl Serialize for ParsedAttestationData {
+    fn to_json(&self) -> Value {
+        match self {
+            ParsedAttestationData::Basic(chain) => Kept::Basic(kept(chain))
+            ParsedAttestationData::SelfSigned => Kept::SelfSigned
+            ParsedAttestationData::AttCa(chain) => Kept::AttCa(kept(chain))
+            ParsedAttestationData::AnonCa(chain) => Kept::AnonCa(kept(chain))
+            ParsedAttestationData::ECDAA => Kept::ECDAA
+            ParsedAttestationData::None => Kept::None
+            ParsedAttestationData::Uncertain => Kept::Uncertain
+        }.to_json()
+    }
+}
+
+impl Deserialize for ParsedAttestationData {
+    fn from_json(value: &Value) -> Result<ParsedAttestationData, JsonError> {
+        Ok(
+            match Kept::from_json(value)? {
+                Kept::Basic(chain) => ParsedAttestationData::Basic(read(&chain)?)
+                Kept::SelfSigned => ParsedAttestationData::SelfSigned
+                Kept::AttCa(chain) => ParsedAttestationData::AttCa(read(&chain)?)
+                Kept::AnonCa(chain) => ParsedAttestationData::AnonCa(read(&chain)?)
+                Kept::ECDAA => ParsedAttestationData::ECDAA
+                Kept::None => ParsedAttestationData::None
+                Kept::Uncertain => ParsedAttestationData::Uncertain
+            },
+        )
+    }
+}
+
+/// What a sign-in that succeeded says. Give it to the credential, and store that again
+/// if it changed.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AuthenticationResult {
+    pub(package) cred_id: CredentialID
+    pub(package) needs_update: bool
+    pub(package) user_verified: bool
+    pub(package) backup_state: bool
+    pub(package) backup_eligible: bool
+    pub(package) counter: Counter
+    pub(package) extensions: AuthenticationExtensions
+}
+
+impl AuthenticationResult {
+    pub fn cred_id(&self) -> &CredentialID {
+        &self.cred_id
+    }
+    /// Whether the stored credential must change.
+    pub fn needs_update(&self) -> bool {
+        self.needs_update
+    }
+    pub fn user_verified(&self) -> bool {
+        self.user_verified
+    }
+    pub fn backup_state(&self) -> bool {
+        self.backup_state
+    }
+    pub fn backup_eligible(&self) -> bool {
+        self.backup_eligible
+    }
+    pub fn counter(&self) -> Counter {
+        self.counter
+    }
+    pub fn extensions(&self) -> &AuthenticationExtensions {
+        &self.extensions
+    }
+}

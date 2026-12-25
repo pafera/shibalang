@@ -1,0 +1,15 @@
+[package]
+name = "rs_webauthn_rs_proto"
+version = "0.1.0"
+description = "the API of the Rust crate webauthn-rs-proto 0.5, for programs made by `shibac import`"
+license = "GPL-3.0-or-later AND MPL-2.0" # GPL with the exception in RUNTIME-EXCEPTION.md; see NOTICE
+
+[dependencies]
+rs_base64 = { path = "../rs_base64" }
+rs_url = { path = "../rs_url" }
+
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"

@@ -1,0 +1,416 @@
+//! CBOR as `serde_cbor_2` reads it: bounded, and strict about codes, lengths and UTF-8.
+//! Nothing is reserved for a length before its bytes are there.
+use std::collections::BTreeMap
+
+use pkg::error::CborError
+
+/// Arrays, maps and tags in one another.
+const DEPTH: usize = 127
+
+#[derive(Clone, Debug, PartialEq)]
+pub(package) enum Value {
+    Null
+    Bool(bool)
+    Integer(i128)
+    /// A number that nothing here looks at.
+    Float
+    Bytes(Vec<u8>)
+    Text(String)
+    Array(Vec<Value>)
+    /// In the order of the bytes; the last of two equal keys counts.
+    Map(Vec<(Value, Value)>)
+}
+
+impl Value {
+    pub(package) fn as_int(&self) -> Option<i128> {
+        match self {
+            Value::Integer(number) => Some(*number)
+            _ => None
+        }
+    }
+    pub(package) fn as_bytes(&self) -> Option<&[u8]> {
+        match self {
+            Value::Bytes(bytes) => Some(bytes.as_slice())
+            _ => None
+        }
+    }
+    pub(package) fn as_text(&self) -> Option<&str> {
+        match self {
+            Value::Text(text) => Some(text.as_str())
+            _ => None
+        }
+    }
+    pub(package) fn as_array(&self) -> Option<&[Value]> {
+        match self {
+            Value::Array(items) => Some(items.as_slice())
+            _ => None
+        }
+    }
+    pub(package) fn as_map(&self) -> Option<Map<'_>> {
+        match self {
+            Value::Map(members) => Some(Map(members.as_slice()))
+            _ => None
+        }
+    }
+    /// Whether every whole number in it is at least `i64::MIN`.
+    fn fits(&self) -> bool {
+        match self {
+            Value::Integer(number) => *number >= i64::MIN as i128
+            Value::Array(items) => items.iter().all(fn(item) { item.fits() })
+            Value::Map(members) => members.iter().all(fn(m) { m.0.fits() && m.1.fits() })
+            _ => true
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(package) struct Map<'a>(&'a [(Value, Value)])
+
+impl<'a> Map<'a> {
+    pub(package) fn text(&self, name: &str) -> Option<&'a Value> {
+        self.0.iter().rev().find(fn(m) { m.0.as_text() == Some(name) }).map(fn(m) { &m.1 })
+    }
+    pub(package) fn int(&self, key: i128) -> Option<&'a Value> {
+        self.0.iter().rev().find(fn(m) { m.0.as_int() == Some(key) }).map(fn(m) { &m.1 })
+    }
+}
+
+struct Reader<'a> {
+    data: &'a [u8]
+    at: usize
+    depth: usize
+}
+
+const END: CborError = CborError("EOF while parsing a value")
+
+const CODE: CborError = CborError("unassigned or unexpected code")
+
+const TYPE: CborError = CborError("invalid type")
+
+const BREAK: u8 = 0xff
+
+const NULL: u8 = 0xf6
+
+impl<'a> Reader<'a> {
+    fn new(data: &'a [u8]) -> Reader<'a> {
+        Reader { data, at: 0, depth: 0 }
+    }
+    fn peek(&self) -> Result<u8, CborError> {
+        self.data.get(self.at).copied().ok_or(END)
+    }
+    fn byte(&mut self) -> Result<u8, CborError> {
+        let byte = self.peek()?
+        self.at += 1
+        Ok(byte)
+    }
+    fn take(&mut self, len: u64) -> Result<&'a [u8], CborError> {
+        let rest = &self.data[self.at..]
+        if len > rest.len() as u64 {
+            return Err(END)
+        }
+        let len = len as usize
+        self.at += len
+        Ok(&rest[..len])
+    }
+    /// The number in the low five bits of a code, or in the bytes after it.
+    fn argument(&mut self, low: u8) -> Result<u64, CborError> {
+        let size = match low {
+            0..=23 => return Ok(low as u64)
+            24..=27 => 1u64 << low - 24
+            _ => return Err(CODE)
+        }
+        Ok(self.take(size)?.iter().fold(0u64, fn(all, byte) { (all << 8) | *byte as u64 }))
+    }
+    fn enter(&mut self) -> Result<(), CborError> {
+        if self.depth == DEPTH {
+            return Err(CborError("recursion limit exceeded"))
+        }
+        self.depth += 1
+        Ok(())
+    }
+    /// The bytes of a string whose code is read.
+    fn string(&mut self, kind: u8, low: u8) -> Result<Vec<u8>, CborError> {
+        if low != 31 {
+            let len = self.argument(low)?
+            return Ok(self.take(len)?.to_vec())
+        }
+        let mut all = Vec::new()
+        loop {
+            let code = self.byte()?
+            if code == BREAK {
+                return Ok(all)
+            }
+            if (code >> 5) != kind {
+                return Err(CODE)
+            }
+            let len = self.argument(code & 31)?
+            all.extend_from_slice(self.take(len)?)
+        }
+    }
+    /// Whether an array or a map goes on; `left` is `None` for one without a length.
+    fn more(&mut self, left: &mut Option<u64>) -> Result<bool, CborError> {
+        match left {
+            Some(0) => Ok(false)
+            Some(count) => {
+                *count -= 1
+                Ok(true)
+            }
+            None => {
+                if self.peek()? == BREAK {
+                    self.at += 1
+                    return Ok(false)
+                }
+                Ok(true)
+            }
+        }
+    }
+    fn count(&mut self, low: u8) -> Result<Option<u64>, CborError> {
+        if low == 31 {
+            Ok(None)
+        } else {
+            self.argument(low).map(Some)
+        }
+    }
+    fn value(&mut self) -> Result<Value, CborError> {
+        let code = self.byte()?
+        let low = code & 31
+        match code >> 5 {
+            0 => Ok(Value::Integer(self.argument(low)? as i128))
+            1 => Ok(Value::Integer(-1 - self.argument(low)? as i128))
+            2 => Ok(Value::Bytes(self.string(2, low)?))
+            3 => {
+                String::from_utf8(self.string(3, low)?).map(Value::Text).map_err(
+                    fn(_) { CborError("invalid UTF-8") },
+                )
+            }
+            4 => {
+                self.enter()?
+                let mut left = self.count(low)?
+                let mut items = Vec::new()
+                while self.more(&mut left)? {
+                    items.push(self.value()?)
+                }
+                self.depth -= 1
+                Ok(Value::Array(items))
+            }
+            5 => {
+                self.enter()?
+                let mut left = self.count(low)?
+                let mut members = Vec::new()
+                while self.more(&mut left)? {
+                    let key = self.value()?
+                    members.push((key, self.value()?))
+                }
+                self.depth -= 1
+                Ok(Value::Map(members))
+            }
+            6 => {
+                self.argument(low)?
+                self.enter()?
+                let inner = self.value()?
+                self.depth -= 1
+                Ok(inner)
+            }
+            _ => {
+                match low {
+                    20 => Ok(Value::Bool(false))
+                    21 => Ok(Value::Bool(true))
+                    22 | 23 => Ok(Value::Null)
+                    25..=27 => {
+                        self.argument(low)?
+                        Ok(Value::Float)
+                    }
+                    _ => Err(CODE)
+                }
+            }
+        }
+    }
+    /// The code of the next value that is not a tag.
+    fn untagged(&mut self) -> Result<u8, CborError> {
+        loop {
+            let code = self.byte()?
+            if (code >> 5) != 6 {
+                return Ok(code)
+            }
+            self.argument(code & 31)?
+        }
+    }
+    /// Bytes or a text in one piece.
+    fn slice(&mut self) -> Result<&'a [u8], CborError> {
+        let code = self.untagged()?
+        if (code >> 5) != 2 && (code >> 5) != 3 {
+            return Err(TYPE)
+        }
+        let len = self.argument(code & 31)?
+        self.take(len)
+    }
+    fn null(&mut self) -> Result<bool, CborError> {
+        let found = self.peek()? == NULL
+        if found {
+            self.at += 1
+        }
+        Ok(found)
+    }
+}
+
+/// The value at the start of `data`, and the bytes after it.
+pub(package) fn first(data: &[u8]) -> Result<(Value, &[u8]), CborError> {
+    let mut reader = Reader::new(data)
+    let value = reader.value()?
+    Ok((value, &data[reader.at..]))
+}
+
+/// An attestation object before its parts are read.
+pub(package) struct Attestation {
+    pub(package) format: String
+    pub(package) statement: Value
+    pub(package) auth_data: Vec<u8>
+}
+
+const FIELDS: &[&str] = &["fmt", "attStmt", "authData", "epAtt", "largeBlobKey"]
+
+#[derive(Default)]
+struct Fields {
+    format: Option<String>
+    statement: Option<Value>
+    auth_data: Option<Vec<u8>>
+    seen: [bool; 5]
+}
+
+impl Fields {
+    fn read(&mut self, field: usize, reader: &mut Reader<'_>) -> Result<(), CborError> {
+        if self.seen[field] {
+            return Err(CborError("duplicate field"))
+        }
+        self.seen[field] = true
+        match field {
+            0 => {
+                let text = std::str::from_utf8(reader.slice()?).map_err(fn(_) { TYPE })?
+                self.format = Some(text.to_string())
+            }
+            1 => self.statement = Some(reader.value()?)
+            2 => self.auth_data = Some(reader.slice()?.to_vec())
+            3 => {
+                if !reader.null()? && ![0xf4, 0xf5].contains(&reader.untagged()?) {
+                    return Err(TYPE)
+                }
+            }
+            _ => {
+                if !reader.null()? {
+                    reader.slice()?
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The attestation object that `data` is: a map with the names or the numbers of the
+/// fields, or an array of all.
+pub(package) fn attestation(data: &[u8]) -> Result<Attestation, CborError> {
+    let (_, rest) = first(data)?
+    if !rest.is_empty() {
+        return Err(CborError("trailing data"))
+    }
+    let mut reader = Reader::new(data)
+    let code = reader.untagged()?
+    let 4 | 5 = code >> 5 else {
+        return Err(TYPE)
+    }
+    let mut left = reader.count(code & 31)?
+    let mut fields = Fields::default()
+    if (code >> 5) == 4 {
+        for field in 0..FIELDS.len() {
+            if !reader.more(&mut left)? {
+                return Err(CborError("invalid length"))
+            }
+            fields.read(field, &mut reader)?
+        }
+        if reader.more(&mut left)? {
+            return Err(CborError("trailing data"))
+        }
+    } else {
+        while reader.more(&mut left)? {
+            let field = match reader.value()? {
+                Value::Text(name) => FIELDS.iter().position(fn(field) { *field == name })
+                Value::Bytes(name) => FIELDS.iter().position(fn(field) { field.as_bytes() == name })
+                Value::Integer(number) if number >= 0 => {
+                    if number < FIELDS.len() as i128 {
+                        Some(number as usize)
+                    } else {
+                        None
+                    }
+                }
+                _ => return Err(TYPE)
+            }
+            match field {
+                Some(field) => fields.read(field, &mut reader)?
+                None => {
+                    reader.value()?
+                }
+            }
+        }
+    }
+    match (fields.format, fields.statement, fields.auth_data) {
+        (Some(format), Some(statement), Some(auth_data)) => {
+            Ok(Attestation { format, statement, auth_data })
+        }
+        _ => Err(CborError("missing field"))
+    }
+}
+
+/// The extensions of a registration that have a meaning here.
+#[derive(Clone, Debug, Default)]
+pub(package) struct Signed {
+    /// From 1 to 3.
+    pub(package) cred_protect: Option<u8>
+    pub(package) hmac_secret: Option<bool>
+}
+
+/// Reads the extensions, whose names are texts or UTF-8 bytes. Those of a sign-in
+/// have no meaning yet, but are still checked.
+pub(package) fn extensions(value: &Value, registration: bool) -> Result<Signed, CborError> {
+    let Value::Map(members) = value else {
+        return Err(TYPE)
+    }
+    let mut names: BTreeMap<(bool, &[u8]), &Value> = BTreeMap::new()
+    for (name, value) in members {
+        let key = match name {
+            Value::Text(text) => (true, text.as_bytes())
+            Value::Bytes(bytes) if std::str::from_utf8(bytes).is_ok() => (false, bytes.as_slice())
+            _ => return Err(TYPE)
+        }
+        names.insert(key, value)
+    }
+    let mut signed = Signed::default()
+    if registration {
+        signed.cred_protect = match known(&mut names, "credProtect")? {
+            None | Some(Value::Null) => None
+            Some(Value::Integer(policy)) if (1..=3).contains(policy) => Some(*policy as u8)
+            Some(_) => return Err(TYPE)
+        }
+        signed.hmac_secret = match known(&mut names, "hmac-secret")? {
+            None | Some(Value::Null) => None
+            Some(Value::Bool(made)) => Some(*made)
+            Some(_) => return Err(TYPE)
+        }
+    }
+    if names.values().all(fn(value) { value.fits() }) {
+        Ok(signed)
+    } else {
+        Err(CborError("integer out of range"))
+    }
+}
+
+/// Takes the value of `name` out of `names`.
+fn known<'a>(names: &mut BTreeMap<(bool, &'a [u8]), &'a Value>, name: &'a str) -> Result<
+    Option<&'a Value>,
+    CborError,
+> {
+    let text = names.remove(&(true, name.as_bytes()))
+    let bytes = names.remove(&(false, name.as_bytes()))
+    if text.is_some() && bytes.is_some() {
+        return Err(CborError("duplicate field"))
+    }
+    Ok(text.or(bytes))
+}

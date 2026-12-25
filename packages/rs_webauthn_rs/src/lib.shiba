@@ -1,0 +1,198 @@
+//! Passkeys for a server, with the API of the Rust crate `webauthn-rs` 0.5.
+//!
+//! A ceremony has two steps: `start_…` gives a challenge for the browser and a state
+//! that the server keeps, and `finish_…` checks the browser's answer against the state.
+use std::time::Duration
+
+use rs_url::Url
+use rs_uuid::Uuid
+use rs_webauthn_rs_core::WebauthnCore
+use rs_webauthn_rs_core::error::{WebauthnError, WebauthnResult}
+use rs_webauthn_rs_core::proto::{AttestationConveyancePreference, AuthenticationResult, COSEAlgorithm, CreationChallengeResponse, CredProtect, CredentialID, CredentialProtectionPolicy, Mediation, PublicKeyCredential, RegisterPublicKeyCredential, RequestAuthenticationExtensions, RequestChallengeResponse, RequestRegistrationExtensions, UserVerificationPolicy}
+
+use pkg::interface::{DiscoverableAuthentication, DiscoverableKey, Passkey, PasskeyAuthentication, PasskeyRegistration}
+
+/// How long a browser lets a ceremony take.
+pub const DEFAULT_AUTHENTICATOR_TIMEOUT: Duration = Duration::from_secs(300)
+
+/// Makes a [`Webauthn`].
+#[derive(Debug)]
+pub struct WebauthnBuilder<'a> {
+    rp_name: Option<&'a str>
+    rp_id: &'a str
+    allowed_origins: Vec<Url>
+    allow_subdomains: bool
+    allow_any_port: bool
+    timeout: Duration
+}
+
+impl<'a> WebauthnBuilder<'a> {
+    /// `rp_id` is the domain that credentials belong to, and never changes. The host of
+    /// `rp_origin` must be it or a subdomain.
+    pub fn new(rp_id: &'a str, rp_origin: &'a Url) -> WebauthnResult<WebauthnBuilder<'a>> {
+        let valid = match rp_origin.domain() {
+            Some(domain) => domain == rp_id || domain.ends_with(&format(".{rp_id}"))
+            None => false
+        }
+        if !valid {
+            return Err(WebauthnError::Configuration)
+        }
+        Ok(
+            WebauthnBuilder {
+                rp_name: None,
+                rp_id,
+                allowed_origins: vec![rp_origin.clone()],
+                allow_subdomains: false,
+                allow_any_port: false,
+                timeout: DEFAULT_AUTHENTICATOR_TIMEOUT,
+            },
+        )
+    }
+    /// Take answers from subdomains of the origins too.
+    pub fn allow_subdomains(mut self, allow: bool) -> WebauthnBuilder<'a> {
+        self.allow_subdomains = allow
+        self
+    }
+    /// Do not look at the port of an origin.
+    pub fn allow_any_port(mut self, allow: bool) -> WebauthnBuilder<'a> {
+        self.allow_any_port = allow
+        self
+    }
+    /// Another origin to take answers from. It is not compared with the `rp_id`.
+    pub fn append_allowed_origin(mut self, origin: &Url) -> WebauthnBuilder<'a> {
+        self.allowed_origins.push(origin.clone())
+        self
+    }
+    pub fn timeout(mut self, timeout: Duration) -> WebauthnBuilder<'a> {
+        self.timeout = timeout
+        self
+    }
+    /// The name that users see; by default the `rp_id`.
+    pub fn rp_name(mut self, rp_name: &'a str) -> WebauthnBuilder<'a> {
+        self.rp_name = Some(rp_name)
+        self
+    }
+    pub fn build(self) -> WebauthnResult<Webauthn> {
+        Ok(
+            Webauthn { core: WebauthnCore::new_unsafe_experts_only(
+                self.rp_name.unwrap_or(self.rp_id),
+                self.rp_id,
+                self.allowed_origins,
+                self.timeout,
+                Some(self.allow_subdomains),
+                Some(self.allow_any_port),
+            ) },
+        )
+    }
+}
+
+/// A server that registers passkeys and signs users in with them.
+#[derive(Clone, Debug)]
+pub struct Webauthn { core: WebauthnCore }
+
+impl Webauthn {
+    pub fn get_allowed_origins(&self) -> &[Url] {
+        self.core.get_allowed_origins()
+    }
+    /// `user_unique_id` must never change for the user, and `exclude_credentials` are
+    /// those that the user has already.
+    pub fn start_passkey_registration(
+        &self,
+        user_unique_id: Uuid,
+        user_name: &str,
+        user_display_name: &str,
+        exclude_credentials: Option<Vec<CredentialID>>,
+    ) -> WebauthnResult<(CreationChallengeResponse, PasskeyRegistration)> {
+        let extensions = RequestRegistrationExtensions {
+            cred_protect: Some(
+                CredProtect {
+                    credential_protection_policy: CredentialProtectionPolicy::UserVerificationRequired,
+                    enforce_credential_protection_policy: Some(false),
+                },
+            ),
+            uvm: Some(true),
+            cred_props: Some(true),
+            min_pin_length: None,
+            hmac_create_secret: None,
+        }
+        let builder = self.core.new_challenge_register_builder(
+            user_unique_id.as_bytes(),
+            user_name,
+            user_display_name,
+        )?.attestation(AttestationConveyancePreference::None).credential_algorithms(
+            COSEAlgorithm::secure_algs(),
+        ).user_verification_policy(UserVerificationPolicy::Required).exclude_credentials(
+            exclude_credentials,
+        ).extensions(Some(extensions))
+        let (challenge, rs) = self.core.generate_challenge_register(builder)?
+        Ok((challenge, PasskeyRegistration { rs }))
+    }
+    /// The new passkey. Check that no user has its id before you store it.
+    pub fn finish_passkey_registration(
+        &self,
+        reg: &RegisterPublicKeyCredential,
+        state: &PasskeyRegistration,
+    ) -> WebauthnResult<Passkey> {
+        Ok(Passkey { cred: self.core.register_credential(reg, &state.rs)? })
+    }
+    /// A sign-in of a user who has the passkeys `creds`.
+    pub fn start_passkey_authentication(&self, creds: &[Passkey]) -> WebauthnResult<(
+        RequestChallengeResponse,
+        PasskeyAuthentication,
+    )> {
+        let builder = self.core.new_challenge_authenticate_builder(
+            creds.iter().map(fn(key) { key.cred.clone() }).collect(),
+            Some(UserVerificationPolicy::Required),
+        )?.allow_backup_eligible_upgrade(true)
+        let (challenge, ast) = self.core.generate_challenge_authenticate(builder)?
+        Ok((challenge, PasskeyAuthentication { ast }))
+    }
+    /// Give the result to [`Passkey::update_credential`].
+    pub fn finish_passkey_authentication(
+        &self,
+        reg: &PublicKeyCredential,
+        state: &PasskeyAuthentication,
+    ) -> WebauthnResult<AuthenticationResult> {
+        self.core.authenticate_credential(reg, &state.ast)
+    }
+    /// A sign-in that starts without a user name.
+    pub fn start_discoverable_authentication(&self) -> WebauthnResult<(
+        RequestChallengeResponse,
+        DiscoverableAuthentication,
+    )> {
+        let builder = self.core.new_challenge_authenticate_builder(
+            Vec::new(),
+            Some(UserVerificationPolicy::Required),
+        )?.extensions(
+            Some(
+                RequestAuthenticationExtensions {
+                    appid: None,
+                    uvm: Some(true),
+                    hmac_get_secret: None,
+                },
+            ),
+        )
+        let (challenge, ast) = self.core.generate_challenge_authenticate(builder)?
+        let mut challenge = challenge
+        challenge.mediation = Some(Mediation::Conditional)
+        Ok((challenge, DiscoverableAuthentication { ast }))
+    }
+    /// The user and the credential that the answer names. Nothing is checked yet.
+    pub fn identify_discoverable_authentication<'a>(
+        &self,
+        reg: &'a PublicKeyCredential,
+    ) -> WebauthnResult<(Uuid, &'a [u8])> {
+        let user = reg.get_user_unique_id().and_then(fn(id) { Uuid::from_slice(id).ok() })
+        Ok((user.ok_or(WebauthnError::InvalidUserUniqueId)?, reg.get_credential_id()))
+    }
+    /// `creds` are the keys of the user that the answer names.
+    pub fn finish_discoverable_authentication(
+        &self,
+        reg: &PublicKeyCredential,
+        mut state: DiscoverableAuthentication,
+        creds: &[DiscoverableKey],
+    ) -> WebauthnResult<AuthenticationResult> {
+        state.ast.set_allowed_credentials(creds.iter().map(fn(key) { key.cred.clone() }).collect())
+        self.core.authenticate_credential(reg, &state.ast)
+    }
+}

@@ -1,0 +1,367 @@
+//! Certificates: OpenSSL reads and checks them, and a strict reader of DER finds the
+//! parts that an attestation needs. It refuses what `x509-parser` refuses, and more.
+use pkg::error::OpenSslError
+
+import c "shiba_webauthn.h" as webauthn_c
+
+/// A certificate that OpenSSL could read.
+#[derive(Clone, PartialEq, Eq)]
+pub struct X509 { der: Vec<u8> }
+
+impl std::fmt::Debug for X509 {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.write_str(&format("X509({} bytes)", self.der.len()))
+    }
+}
+
+impl X509 {
+    /// The certificate at the start of `der`.
+    pub fn from_der(der: &[u8]) -> Result<X509, OpenSslError> {
+        let mut out = vec![0u8; der.len() + 16]
+        loop {
+            let len = unsafe {
+                webauthn_c::shiba_webauthn_cert(
+                    der.as_ptr(),
+                    der.len() as i64,
+                    out.as_mut_ptr(),
+                    out.len() as i64,
+                )
+            }
+            if len < 0 {
+                return Err(OpenSslError("no valid certificate"))
+            }
+            let len = len as usize
+            if len <= out.len() {
+                out.truncate(len)
+                return Ok(X509 { der: out })
+            }
+            out.resize(len, 0)
+        }
+    }
+    pub(package) fn der(&self) -> &[u8] {
+        self.der.as_slice()
+    }
+}
+
+/// Bytes that are not the DER that was expected.
+#[derive(Debug)]
+pub(package) struct Malformed
+
+pub(package) type Read<T> = Result<T, Malformed>
+
+pub(package) const UNIVERSAL: u8 = 0
+
+pub(package) const CONTEXT: u8 = 2
+
+const BOOLEAN: u32 = 1
+
+const INTEGER: u32 = 2
+
+const BIT_STRING: u32 = 3
+
+const OCTET_STRING: u32 = 4
+
+const OID: u32 = 6
+
+const ENUMERATED: u32 = 10
+
+const SEQUENCE: u32 = 16
+
+const SET: u32 = 17
+
+/// One value.
+#[derive(Clone, Copy)]
+pub(package) struct Item<'a> {
+    pub(package) class: u8
+    pub(package) constructed: bool
+    pub(package) tag: u32
+    pub(package) content: &'a [u8]
+}
+
+impl<'a> Item<'a> {
+    fn is(&self, tag: u32) -> bool {
+        self.class == UNIVERSAL && self.tag == tag &&
+            self.constructed == (tag == SEQUENCE || tag == SET)
+    }
+    pub(package) fn inside(&self) -> Der<'a> {
+        Der { rest: self.content }
+    }
+}
+
+/// Values in a row.
+#[derive(Clone, Copy)]
+pub(package) struct Der<'a> { rest: &'a [u8] }
+
+impl<'a> Der<'a> {
+    pub(package) fn new(data: &'a [u8]) -> Der<'a> {
+        Der { rest: data }
+    }
+    pub(package) fn is_empty(&self) -> bool {
+        self.rest.is_empty()
+    }
+    fn byte(&mut self) -> Read<u8> {
+        let (first, rest) = self.rest.split_first().ok_or(Malformed)?
+        self.rest = rest
+        Ok(*first)
+    }
+    pub(package) fn next(&mut self) -> Read<Item<'a>> {
+        let first = self.byte()?
+        let mut tag = (first & 31) as u32
+        if tag == 31 {
+            tag = 0
+            loop {
+                let byte = self.byte()?
+                if tag >= (1 << 21) {
+                    return Err(Malformed)
+                }
+                tag = (tag << 7) | (byte & 127) as u32
+                if byte < 128 {
+                    break
+                }
+            }
+        }
+        let mut len = self.byte()? as usize
+        if len >= 128 {
+            let count = len - 128
+            if count == 0 || count > 4 {
+                return Err(Malformed)
+            }
+            len = 0
+            for _ in 0..count {
+                len = (len << 8) | self.byte()? as usize
+            }
+        }
+        if len > self.rest.len() {
+            return Err(Malformed)
+        }
+        let (content, rest) = self.rest.split_at(len)
+        self.rest = rest
+        Ok(Item { class: first >> 6, constructed: (first & 32) != 0, tag, content })
+    }
+    fn expect(&mut self, tag: u32) -> Read<&'a [u8]> {
+        let item = self.next()?
+        if item.is(tag) {
+            Ok(item.content)
+        } else {
+            Err(Malformed)
+        }
+    }
+    pub(package) fn sequence(&mut self) -> Read<Der<'a>> {
+        Ok(Der { rest: self.expect(SEQUENCE)? })
+    }
+    pub(package) fn octets(&mut self) -> Read<&'a [u8]> {
+        self.expect(OCTET_STRING)
+    }
+    pub(package) fn integer(&mut self) -> Read<&'a [u8]> {
+        number(self.expect(INTEGER)?)
+    }
+    pub(package) fn u32(&mut self) -> Read<u32> {
+        small(self.integer()?)
+    }
+    pub(package) fn enumerated(&mut self) -> Read<u32> {
+        small(number(self.expect(ENUMERATED)?)?)
+    }
+    /// The next value if it has the tag, else nothing.
+    pub(package) fn optional(&mut self, class: u8, tag: u32) -> Read<Option<Item<'a>>> {
+        let mut ahead = *self
+        if ahead.is_empty() {
+            return Ok(None)
+        }
+        let item = ahead.next()?
+        if item.class != class || item.tag != tag {
+            return Ok(None)
+        }
+        *self = ahead
+        Ok(Some(item))
+    }
+    fn boolean(&mut self) -> Read<bool> {
+        match self.optional(UNIVERSAL, BOOLEAN)? {
+            None => Ok(false)
+            Some(Item { constructed: false, content: [0], .. }) => Ok(false)
+            Some(Item { constructed: false, content: [255], .. }) => Ok(true)
+            Some(_) => Err(Malformed)
+        }
+    }
+    fn end(&self) -> Read<()> {
+        if self.is_empty() {
+            Ok(())
+        } else {
+            Err(Malformed)
+        }
+    }
+}
+
+/// The bytes of a whole number that has no needless one in front.
+fn number(content: &[u8]) -> Read<&[u8]> {
+    match content {
+        [] => Err(Malformed)
+        [0, second, ..] if *second < 128 => Err(Malformed)
+        [255, second, ..] if *second >= 128 => Err(Malformed)
+        _ => Ok(content)
+    }
+}
+
+fn small(content: &[u8]) -> Read<u32> {
+    if content[0] >= 128 || content.len() > 5 {
+        return Err(Malformed)
+    }
+    let whole = content.iter().fold(0u64, fn(all, byte) { (all << 8) | *byte as u64 })
+    u32::try_from(whole).map_err(fn(_) { Malformed })
+}
+
+pub(package) struct Extension<'a> {
+    pub(package) oid: &'a [u8]
+    pub(package) critical: bool
+    pub(package) value: &'a [u8]
+}
+
+/// The parts of a certificate that attestations look at.
+pub(package) struct Certificate<'a> {
+    /// From 0.
+    pub(package) version: u32
+    /// The names and values of the subject.
+    pub(package) subject: Vec<(&'a [u8], Item<'a>)>
+    pub(package) extensions: Vec<Extension<'a>>
+}
+
+impl<'a> Certificate<'a> {
+    pub(package) fn read(der: &'a [u8]) -> Read<Certificate<'a>> {
+        let mut all = Der::new(der).sequence()?
+        let mut tbs = all.sequence()?
+        algorithm(&mut all)?
+        bits(all.expect(BIT_STRING)?)?
+        all.end()?
+        let version = match tbs.optional(CONTEXT, 0)? {
+            Some(item) => item.inside().u32()?
+            None => 0
+        }
+        tbs.integer()?
+        algorithm(&mut tbs)?
+        name(&mut tbs)?
+        let mut validity = tbs.sequence()?
+        time(validity.next()?)?
+        time(validity.next()?)?
+        validity.end()?
+        let subject = name(&mut tbs)?
+        let mut key = tbs.sequence()?
+        algorithm(&mut key)?
+        bits(key.expect(BIT_STRING)?)?
+        for tag in [1, 2] {
+            if let Some(id) = tbs.optional(CONTEXT, tag)? {
+                bits(id.content)?
+            }
+        }
+        let mut extensions = Vec::new()
+        if let Some(item) = tbs.optional(CONTEXT, 3)? {
+            let mut outer = item.inside()
+            let mut list = outer.sequence()?
+            outer.end()?
+            while !list.is_empty() {
+                let mut one = list.sequence()?
+                let oid = one.expect(OID)?
+                let critical = one.boolean()?
+                let value = one.octets()?
+                one.end()?
+                extensions.push(Extension { oid, critical, value })
+            }
+        }
+        tbs.end()?
+        Ok(Certificate { version, subject, extensions })
+    }
+    /// The first value that the subject has for `oid`.
+    pub(package) fn subject(&self, oid: &[u8]) -> Option<&Item<'a>> {
+        self.subject.iter().find(fn(part) { part.0 == oid }).map(fn(part) { &part.1 })
+    }
+    pub(package) fn extension(&self, oid: &[u8]) -> Option<&Extension<'a>> {
+        self.extensions.iter().find(fn(one) { one.oid == oid })
+    }
+    /// The extension, if there is one; an error if there are more.
+    pub(package) fn unique(&self, oid: &[u8]) -> Read<Option<&Extension<'a>>> {
+        if self.extensions.iter().filter(fn(one) { one.oid == oid }).count() > 1 {
+            return Err(Malformed)
+        }
+        Ok(self.extension(oid))
+    }
+}
+
+/// Whether basic constraints say that the certificate is of an authority.
+pub(package) fn is_authority(value: &[u8]) -> Read<bool> {
+    let mut parts = Der::new(value).sequence()?
+    let authority = parts.boolean()?
+    if !parts.is_empty() {
+        parts.u32()?
+    }
+    parts.end()?
+    Ok(authority)
+}
+
+fn algorithm(from: &mut Der<'_>) -> Read<()> {
+    let mut parts = from.sequence()?
+    parts.expect(OID)?
+    if !parts.is_empty() {
+        parts.next()?
+    }
+    parts.end()
+}
+
+/// Checks that the unused bits of a bit string are zero.
+fn bits(content: &[u8]) -> Read<()> {
+    match content {
+        [0, ..] => Ok(())
+        [unused, .., last] if *unused < 8 && (*last & (1u8 << *unused) - 1) == 0 => Ok(())
+        _ => Err(Malformed)
+    }
+}
+
+fn name<'a>(from: &mut Der<'a>) -> Read<Vec<(&'a [u8], Item<'a>)>> {
+    let mut parts = Vec::new()
+    let mut sets = from.sequence()?
+    while !sets.is_empty() {
+        let mut set = Der::new(sets.expect(SET)?)
+        loop {
+            let mut one = set.sequence()?
+            let oid = one.expect(OID)?
+            let value = one.next()?
+            one.end()?
+            parts.push((oid, value))
+            if set.is_empty() {
+                break
+            }
+        }
+    }
+    Ok(parts)
+}
+
+/// Checks a date as RFC 5280 has it: `YYMMDDHHMMSSZ`, or with four digits for the year.
+fn time(item: Item<'_>) -> Read<()> {
+    let years = match item.tag {
+        23 => 2
+        24 => 4
+        _ => return Err(Malformed)
+    }
+    let text = item.content
+    if item.class != UNIVERSAL || item.constructed || text.len() != years + 11 {
+        return Err(Malformed)
+    }
+    let (digits, zone) = text.split_at(years + 10)
+    if zone != b"Z" || !digits.iter().all(fn(b) { b.is_ascii_digit() }) {
+        return Err(Malformed)
+    }
+    let number = fn(part: &[u8]) -> u32 {
+        part.iter().fold(0u32, fn(all, b) { all * 10 + (*b - b'0') as u32 })
+    }
+    let year = number(&digits[..years])
+    let rest: Vec<u32> = digits[years..].chunks(2).map(fn(pair) { number(pair) }).collect()
+    let leap = year % 4 == 0 && (years == 2 || year % 100 != 0 || year % 400 == 0)
+    let days = match rest[0] {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31
+        4 | 6 | 9 | 11 => 30
+        2 if leap => 29
+        2 => 28
+        _ => return Err(Malformed)
+    }
+    if rest[1] == 0 || rest[1] > days || rest[2] > 23 || rest[3] > 59 || rest[4] > 59 {
+        return Err(Malformed)
+    }
+    Ok(())
+}

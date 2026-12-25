@@ -1,0 +1,486 @@
+//! What was wrong with an answer.
+use std::fmt::{Display, Formatter}
+use std::json::JsonError
+
+/// A [`WebauthnError`] on failure.
+pub type WebauthnResult<T> = Result<T, WebauthnError>
+
+/// Bytes that are not CBOR, or not the CBOR that was expected.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CborError(pub(package) &'static str)
+
+impl Display for CborError {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for CborError {}
+
+/// A key or a certificate that OpenSSL does not take.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenSslError(pub(package) &'static str)
+
+impl Display for OpenSslError {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for OpenSslError {}
+
+/// Why a ceremony failed. Two are equal when their variants are.
+#[derive(Debug)]
+pub enum WebauthnError {
+    Configuration
+    InvalidClientDataType
+    MismatchedChallenge
+    ChallengeNotFound
+    InvalidRPOrigin
+    InvalidRPIDHash
+    UserNotPresent
+    UserNotVerified
+    InvalidExtensions
+    AuthenticatorDataMissingExtension
+    MissingAttestationCredentialData
+    AttestationNotSupported
+    ChallengePersistenceError
+    AttestationStatementMapInvalid
+    AttestationStatementResponseMissing
+    AttestationStatementResponseInvalid
+    AttestationStatementSigMissing
+    AttestationStatementSigInvalid
+    AttestationStatementVerMissing
+    AttestationStatementVerInvalid
+    AttestationStatementVerUnsupported
+    AttestationStatementX5CMissing
+    AttestationStatementX5CInvalid
+    AttestationStatementAlgMissing
+    AttestationStatementCertInfoMissing
+    AttestationStatementMissingExtension
+    AttestationStatementPubAreaMissing
+    AttestationStatementAlgMismatch
+    AttestationStatementAlgInvalid
+    AttestationTrustFailure
+    AttestationCertificateAAGUIDMismatch
+    AttestationCertificateNonceMismatch
+    AttestationTpmStInvalid
+    AttestationTpmPubAreaMismatch
+    AttestationTpmExtraDataInvalid
+    AttestationTpmExtraDataMismatch
+    AttestationTpmPubAreaHashUnknown
+    AttestationTpmPubAreaHashInvalid
+    AttestationTpmAttestCertifyInvalid
+    AttestationCertificateRequirementsNotMet
+    AttestationCertificateTrustStoreEmpty
+    AttestationLeafCertMissing
+    AttestationNotVerifiable
+    AttestationUntrustedAaguid
+    AttestationFormatMissingAaguid
+    AttestationChainNotTrusted(String)
+    CertificatePublicKeyInvalid
+    ParseBase64Failure(rs_base64::DecodeError)
+    ParseCBORFailure(CborError)
+    ParseJSONFailure(JsonError)
+    ParseNOMFailure
+    ParseInsufficientBytesAvailable
+    OpenSSLError(OpenSslError)
+    OpenSSLErrorNoCurveName
+    COSEKeyInvalidCBORValue
+    COSEKeyInvalidType
+    COSEKeyEDUnsupported
+    COSEKeyECDSAXYInvalid
+    COSEKeyRSANEInvalid
+    COSEKeyECDSAInvalidCurve
+    COSEKeyEDDSAXInvalid
+    COSEKeyEDDSAInvalidCurve
+    COSEKeyInvalidAlgorithm
+    CredentialMayNotBeHardwareBound
+    CredentialInsecureCryptography
+    CredentialExistCheckError
+    CredentialAlreadyExists
+    CredentialPersistenceError
+    CredentialRetrievalError
+    CredentialNotFound
+    CredentialAlteredAlgFromRequest
+    CredentialExcludedFromRequest
+    CredentialPossibleCompromise
+    CredentialCounterUpdateFailure
+    CredentialCompromiseReportFailure
+    CredentialBackupEligibilityInconsistent
+    TrustFailure
+    AuthenticationFailure
+    InconsistentUserVerificationPolicy
+    InvalidUsername
+    InvalidUserUniqueId
+    ECDSACurveInvalidNid
+    AttestationCredentialSubjectKeyMismatch
+    CredentialCrossOrigin
+    MissingAttestationCaList
+    SshPublicKeyBackupState
+    SshPublicKeyEDUnsupported
+    SshPublicKeyInvalidCurve
+    SshPublicKeyInvalidPubkey
+    SshPublicKeyInconsistentUserVerification
+}
+
+impl WebauthnError {
+    /// A number of its own and the text.
+    fn parts(&self) -> (i64, &'static str) {
+        match self {
+            WebauthnError::Configuration => (1, "The configuration was invalid")
+            WebauthnError::InvalidClientDataType => (
+                2,
+                "The JSON from the client did not indicate webauthn.<method> correctly",
+            )
+            WebauthnError::MismatchedChallenge => (
+                3,
+                "The client response challenge differs from the latest challenge issued to the userId",
+            )
+            WebauthnError::ChallengeNotFound => (
+                4,
+                "There are no challenges associated to the UserId",
+            )
+            WebauthnError::InvalidRPOrigin => (
+                5,
+                "The clients relying party origin does not match our servers information",
+            )
+            WebauthnError::InvalidRPIDHash => (
+                6,
+                "The clients relying party id hash does not match the hash of our relying party id",
+            )
+            WebauthnError::UserNotPresent => (7, "The user present bit is not set, and required")
+            WebauthnError::UserNotVerified => (
+                8,
+                "The user verified bit is not set, and required by policy",
+            )
+            WebauthnError::InvalidExtensions => (9, "The extensions are unknown to this server")
+            WebauthnError::AuthenticatorDataMissingExtension => (
+                10,
+                "An extension for this identifier was not in the authenticator data",
+            )
+            WebauthnError::MissingAttestationCredentialData => (
+                11,
+                "The required attestation data is not present in the response",
+            )
+            WebauthnError::AttestationNotSupported => (
+                12,
+                "The attestation format requested is not able to be processed by this server - please report an issue to add the attestation format",
+            )
+            WebauthnError::ChallengePersistenceError => (
+                13,
+                "A failure occurred in persisting the Challenge data",
+            )
+            WebauthnError::AttestationStatementMapInvalid => (
+                14,
+                "The attestation statement map is not valid",
+            )
+            WebauthnError::AttestationStatementResponseMissing => (
+                15,
+                "The attestation statement response is not present",
+            )
+            WebauthnError::AttestationStatementResponseInvalid => (
+                16,
+                "The attestation statement response is not valid",
+            )
+            WebauthnError::AttestationStatementSigMissing => (
+                17,
+                "The attestation statement signature is not present",
+            )
+            WebauthnError::AttestationStatementSigInvalid => (
+                18,
+                "The attestation statement signature is not valid",
+            )
+            WebauthnError::AttestationStatementVerMissing => (
+                19,
+                "The attestation statement version is not present",
+            )
+            WebauthnError::AttestationStatementVerInvalid => (
+                20,
+                "The attestation statement version is not valid",
+            )
+            WebauthnError::AttestationStatementVerUnsupported => (
+                21,
+                "The attestation statement version not supported",
+            )
+            WebauthnError::AttestationStatementX5CMissing => (
+                22,
+                "The attestation statement x5c (trust root) is not present",
+            )
+            WebauthnError::AttestationStatementX5CInvalid => (
+                23,
+                "The attestation statement x5c (trust root) is not valid",
+            )
+            WebauthnError::AttestationStatementAlgMissing => (
+                24,
+                "The attestation statement algorithm is not present",
+            )
+            WebauthnError::AttestationStatementCertInfoMissing => (
+                25,
+                "The attestation statement certInfo is not present",
+            )
+            WebauthnError::AttestationStatementMissingExtension => (
+                26,
+                "A required extension was not in the attestation statement",
+            )
+            WebauthnError::AttestationStatementPubAreaMissing => (
+                27,
+                "The attestation statement pubArea is not present",
+            )
+            WebauthnError::AttestationStatementAlgMismatch => (
+                28,
+                "The attestation statement alg does not match algorithm of the credentialPublicKey in authenticatorData",
+            )
+            WebauthnError::AttestationStatementAlgInvalid => (
+                29,
+                "The attestation statement alg does not match algorithm of the credentialPublicKey in authenticatorData",
+            )
+            WebauthnError::AttestationTrustFailure => (
+                30,
+                "The attestation trust could not be established",
+            )
+            WebauthnError::AttestationCertificateAAGUIDMismatch => (
+                31,
+                "The attestation Certificate's OID 1.3.6.1.4.1.45724.1.1.4 aaguid does not match the aaguid of the token",
+            )
+            WebauthnError::AttestationCertificateNonceMismatch => (
+                32,
+                "The attestation Certificate's OID 1.2.840.113635.100.8.2 value does not match the computed nonce",
+            )
+            WebauthnError::AttestationTpmStInvalid => (
+                33,
+                "The attestation created by the TPM is not correct",
+            )
+            WebauthnError::AttestationTpmPubAreaMismatch => (
+                34,
+                "The TPM attestation and key algorithms do not match",
+            )
+            WebauthnError::AttestationTpmExtraDataInvalid => (
+                35,
+                "The TPM attestation extraData is missing or invalid",
+            )
+            WebauthnError::AttestationTpmExtraDataMismatch => (
+                36,
+                "The TPM attestation extraData does not match the hash of the verification data",
+            )
+            WebauthnError::AttestationTpmPubAreaHashUnknown => (
+                37,
+                "The TPM requested hash over pubArea is unknown",
+            )
+            WebauthnError::AttestationTpmPubAreaHashInvalid => (
+                38,
+                "The TPM requested hash over pubArea is invalid",
+            )
+            WebauthnError::AttestationTpmAttestCertifyInvalid => (
+                39,
+                "The TPM attest certify structure is invalid",
+            )
+            WebauthnError::AttestationCertificateRequirementsNotMet => (
+                40,
+                "The requirements of https://w3c.github.io/webauthn/#sctn-packed-attestation-cert-requirements are not met by this attestation certificate",
+            )
+            WebauthnError::AttestationCertificateTrustStoreEmpty => (
+                41,
+                "The provided list of CA's for attestation is empty, allowing no trust path to be established",
+            )
+            WebauthnError::AttestationLeafCertMissing => (
+                42,
+                "The leaf certificate we intented to verify is missing.",
+            )
+            WebauthnError::AttestationNotVerifiable => (
+                43,
+                "The attestation was parsed, but is not a format valid for CA chain validation",
+            )
+            WebauthnError::AttestationUntrustedAaguid => (
+                44,
+                "The attestation CA that was trusted limits the aaguids allowed, this device is not a member of that set",
+            )
+            WebauthnError::AttestationFormatMissingAaguid => (
+                45,
+                "The attestation CA that was trusted limits the aaguids allowed, but this device does not have an aaguid",
+            )
+            WebauthnError::AttestationChainNotTrusted(_) => (
+                46,
+                "The attestation was parsed, but is not trusted by one of the selected CA certificates",
+            )
+            WebauthnError::CertificatePublicKeyInvalid => (
+                47,
+                "The X5C trust root is not a valid algorithm for signing",
+            )
+            WebauthnError::ParseBase64Failure(_) => (48, "A base64 parser failure has occurred")
+            WebauthnError::ParseCBORFailure(_) => (49, "A CBOR parser failure has occurred")
+            WebauthnError::ParseJSONFailure(_) => (50, "A JSON parser failure has occurred")
+            WebauthnError::ParseNOMFailure => (51, "A NOM parser failure has occurred")
+            WebauthnError::ParseInsufficientBytesAvailable => (
+                52,
+                "In parsing the attestation object, there was insufficient data",
+            )
+            WebauthnError::OpenSSLError(_) => (53, "An OpenSSL Error has occurred")
+            WebauthnError::OpenSSLErrorNoCurveName => (
+                54,
+                "The requested OpenSSL curve is not supported by OpenSSL",
+            )
+            WebauthnError::COSEKeyInvalidCBORValue => (
+                55,
+                "The COSEKey contains invalid CBOR which can not be processed",
+            )
+            WebauthnError::COSEKeyInvalidType => (
+                56,
+                "The COSEKey type is not supported by this implementation",
+            )
+            WebauthnError::COSEKeyEDUnsupported => (
+                57,
+                "ED25519 and ED448 keys are not supported by this implementation",
+            )
+            WebauthnError::COSEKeyECDSAXYInvalid => (
+                58,
+                "The COSEKey contains invalid ECDSA X/Y coordinate data",
+            )
+            WebauthnError::COSEKeyRSANEInvalid => (
+                59,
+                "The COSEKey contains invalid RSA modulus/exponent data",
+            )
+            WebauthnError::COSEKeyECDSAInvalidCurve => (
+                60,
+                "The COSEKey uses a curve that is not supported by this implementation",
+            )
+            WebauthnError::COSEKeyEDDSAXInvalid => (
+                61,
+                "The COSEKey contains invalid EDDSA X coordinate data",
+            )
+            WebauthnError::COSEKeyEDDSAInvalidCurve => (
+                62,
+                "The COSEKey uses a curve that is not supported by this implementation",
+            )
+            WebauthnError::COSEKeyInvalidAlgorithm => (
+                63,
+                "The COSEKey contains invalid cryptographic algorithm request",
+            )
+            WebauthnError::CredentialMayNotBeHardwareBound => (
+                64,
+                "The credential may be a passkey and not truly bound to hardware.",
+            )
+            WebauthnError::CredentialInsecureCryptography => (
+                65,
+                "The credential uses insecure cryptographic routines and is not trusted",
+            )
+            WebauthnError::CredentialExistCheckError => (66, "The credential exist check failed")
+            WebauthnError::CredentialAlreadyExists => (67, "The credential already exists")
+            WebauthnError::CredentialPersistenceError => (
+                68,
+                "The credential was not able to be persisted",
+            )
+            WebauthnError::CredentialRetrievalError => (
+                69,
+                "The credential was not able to be retrieved",
+            )
+            WebauthnError::CredentialNotFound => (70, "The credential requested could not be found")
+            WebauthnError::CredentialAlteredAlgFromRequest => (
+                71,
+                "A credential alg that was not allowed in the request was attempted.",
+            )
+            WebauthnError::CredentialExcludedFromRequest => (
+                72,
+                "A credential that was excluded in the request attempted to register.",
+            )
+            WebauthnError::CredentialPossibleCompromise => (
+                73,
+                "The credential may have be compromised and should be inspected",
+            )
+            WebauthnError::CredentialCounterUpdateFailure => (
+                74,
+                "The credential counter could not be updated",
+            )
+            WebauthnError::CredentialCompromiseReportFailure => (
+                75,
+                "The provided call back failed to allow reporting the credential failure",
+            )
+            WebauthnError::CredentialBackupEligibilityInconsistent => (
+                76,
+                "The backup (passkey) eligibility of this device has changed, meaning it must be re-enrolled for security validation",
+            )
+            WebauthnError::TrustFailure => (77, "The trust path could not be established")
+            WebauthnError::AuthenticationFailure => (78, "Authentication has failed")
+            WebauthnError::InconsistentUserVerificationPolicy => (
+                79,
+                "Inconsistent Credential Verification and User Verification Policy",
+            )
+            WebauthnError::InvalidUsername => (80, "Invalid User Name supplied for registration")
+            WebauthnError::InvalidUserUniqueId => (
+                81,
+                "Invalid UserID supplied during authentication",
+            )
+            WebauthnError::ECDSACurveInvalidNid => (
+                82,
+                "Supplied Nid does not correspond to a supported ECDSA curve",
+            )
+            WebauthnError::AttestationCredentialSubjectKeyMismatch => (
+                83,
+                "The attested credential public key and subject public key do not match",
+            )
+            WebauthnError::CredentialCrossOrigin => (
+                84,
+                "The credential was created in a cross-origin context (while cross-origin was disallowed)",
+            )
+            WebauthnError::MissingAttestationCaList => (
+                85,
+                "The attestation ca list can not be empty",
+            )
+            WebauthnError::SshPublicKeyBackupState => (
+                86,
+                "This key has an invalid backup state flag",
+            )
+            WebauthnError::SshPublicKeyEDUnsupported => (
+                87,
+                "ED25519 and ED448 keys are not supported by this implementation",
+            )
+            WebauthnError::SshPublicKeyInvalidCurve => (
+                88,
+                "The requested ssh public key curve is invalid",
+            )
+            WebauthnError::SshPublicKeyInvalidPubkey => (89, "The SSH public key is invalid")
+            WebauthnError::SshPublicKeyInconsistentUserVerification => (
+                90,
+                "The attestation requst indicates cred protect was required, but user verification was not performed",
+            )
+        }
+    }
+}
+
+impl Display for WebauthnError {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(self.parts().1)
+    }
+}
+
+impl std::error::Error for WebauthnError {}
+
+impl PartialEq for WebauthnError {
+    fn eq(&self, other: &WebauthnError) -> bool {
+        self.parts().0 == other.parts().0
+    }
+}
+
+impl From<rs_base64::DecodeError> for WebauthnError {
+    fn from(error: rs_base64::DecodeError) -> WebauthnError {
+        WebauthnError::ParseBase64Failure(error)
+    }
+}
+
+impl From<CborError> for WebauthnError {
+    fn from(error: CborError) -> WebauthnError {
+        WebauthnError::ParseCBORFailure(error)
+    }
+}
+
+impl From<JsonError> for WebauthnError {
+    fn from(error: JsonError) -> WebauthnError {
+        WebauthnError::ParseJSONFailure(error)
+    }
+}
+
+impl From<OpenSslError> for WebauthnError {
+    fn from(error: OpenSslError) -> WebauthnError {
+        WebauthnError::OpenSSLError(error)
+    }
+}

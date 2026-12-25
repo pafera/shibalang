@@ -1,0 +1,21 @@
+[package]
+name = "rs_webauthn_rs_core"
+version = "0.1.0"
+description = "the part of the Rust crate webauthn-rs-core 0.5 that passkeys need, over OpenSSL 3, for programs made by `shibac import`"
+license = "GPL-3.0-or-later AND MPL-2.0" # GPL with the exception in RUNTIME-EXCEPTION.md; see NOTICE
+
+[dependencies]
+digest = { path = "../digest" }
+rs_base64 = { path = "../rs_base64" }
+rs_url = { path = "../rs_url" }
+rs_uuid = { path = "../rs_uuid" }
+rs_webauthn_rs_proto = { path = "../rs_webauthn_rs_proto" }
+
+[dependencies.c]
+shiba_webauthn = { header = "csrc/shiba_webauthn.h", sources = ["csrc/shiba_webauthn.c"], include = ["csrc"], pkg-config = "openssl" }
+
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"

@@ -1,0 +1,300 @@
+//! The forms of attestation. No certificate is traced to a root here.
+use rs_uuid::Uuid
+use rs_webauthn_rs_proto::COSEAlgorithm
+
+use pkg::cbor::{Map, Value}
+use pkg::crypto::{compute_sha256, verify_signature}
+use pkg::data::{Attested, Registered}
+use pkg::error::WebauthnError
+use pkg::interface::{AttestationMetadata, COSEKey, ParsedAttestationData}
+use pkg::tpm
+use pkg::x509::{CONTEXT, Certificate, Der, Malformed, Read, UNIVERSAL, X509, is_authority}
+
+type Proof = Result<(ParsedAttestationData, AttestationMetadata), WebauthnError>
+
+/// 1.3.6.1.4.1.45724.1.1.4, the make of the authenticator.
+const AAGUID: &[u8] = b"\x2b\x06\x01\x04\x01\x82\xe5\x1c\x01\x01\x04"
+
+/// 1.3.6.1.4.1.11129.2.1.17
+const ANDROID: &[u8] = b"\x2b\x06\x01\x04\x01\xd6\x79\x02\x01\x11"
+
+/// 1.2.840.113635.100.8.2
+const APPLE: &[u8] = b"\x2a\x86\x48\x86\xf7\x63\x64\x08\x02"
+
+/// 2.5.29.19
+const BASIC_CONSTRAINTS: &[u8] = b"\x55\x1d\x13"
+
+/// 2.5.4.6, 2.5.4.10, 2.5.4.11 and 2.5.4.3
+const COUNTRY: &[u8] = b"\x55\x04\x06"
+
+const ORGANIZATION: &[u8] = b"\x55\x04\x0a"
+
+const UNIT: &[u8] = b"\x55\x04\x0b"
+
+const COMMON_NAME: &[u8] = b"\x55\x04\x03"
+
+const NOT_MET: WebauthnError = WebauthnError::AttestationCertificateRequirementsNotMet
+
+fn statement(reg: &Registered) -> Result<Map<'_>, WebauthnError> {
+    reg.statement.as_map().ok_or(WebauthnError::AttestationStatementMapInvalid)
+}
+
+fn algorithm(map: Map<'_>) -> Result<COSEAlgorithm, WebauthnError> {
+    let value = map.text("alg").ok_or(WebauthnError::AttestationStatementAlgMissing)?
+    let number = value.as_int().ok_or(WebauthnError::AttestationStatementAlgInvalid)?
+    COSEAlgorithm::try_from(number).map_err(fn(_) { WebauthnError::COSEKeyInvalidAlgorithm })
+}
+
+/// The certificates of `x5c`, of which there is at least one.
+fn chain(x5c: &Value) -> Result<Vec<X509>, WebauthnError> {
+    let items = x5c.as_array().ok_or(WebauthnError::AttestationStatementX5CInvalid)?
+    let mut certs = Vec::new()
+    for item in items {
+        let der = item.as_bytes().ok_or(WebauthnError::AttestationStatementX5CInvalid)?
+        certs.push(X509::from_der(der)?)
+    }
+    if certs.is_empty() {
+        return Err(WebauthnError::AttestationStatementX5CInvalid)
+    }
+    Ok(certs)
+}
+
+fn read(cert: &X509) -> Result<Certificate<'_>, WebauthnError> {
+    Certificate::read(cert.der()).map_err(fn(_) { WebauthnError::AttestationStatementX5CInvalid })
+}
+
+fn signature<'a>(map: Map<'a>) -> Result<&'a [u8], WebauthnError> {
+    map.text("sig").ok_or(WebauthnError::AttestationStatementSigMissing)?.as_bytes().ok_or(
+        WebauthnError::COSEKeyInvalidCBORValue,
+    )
+}
+
+/// The signature, where another type counts as none.
+fn required_signature<'a>(map: Map<'a>) -> Result<&'a [u8], WebauthnError> {
+    map.text("sig").and_then(fn(value) { value.as_bytes() }).ok_or(
+        WebauthnError::AttestationStatementSigMissing,
+    )
+}
+
+fn check(signed: bool) -> Result<(), WebauthnError> {
+    if signed {
+        Ok(())
+    } else {
+        Err(WebauthnError::AttestationStatementSigInvalid)
+    }
+}
+
+pub(package) fn packed(acd: &Attested, reg: &Registered, hash: &[u8]) -> Proof {
+    let map = statement(reg)?
+    let alg = algorithm(map)?
+    let signed = [reg.auth_data.as_slice(), hash].concat()
+    if let Some(x5c) = map.text("x5c") {
+        let certs = chain(x5c)?
+        check(verify_signature(alg, &certs[0], signature(map)?, &signed)?)?
+        let cert = read(&certs[0])?
+        packed_requirements(&cert)?
+        if let Some(extension) = cert.extension(AAGUID) {
+            let aaguid = Der::new(extension.value).octets().ok().filter(
+                fn(octets) { octets.len() == 16 },
+            ).ok_or(WebauthnError::AttestationStatementX5CInvalid)?
+            if aaguid != acd.aaguid {
+                return Err(WebauthnError::AttestationCertificateAAGUIDMismatch)
+            }
+        }
+        let aaguid = Uuid::from_bytes(acd.aaguid)
+        return Ok((ParsedAttestationData::Basic(certs), AttestationMetadata::Packed { aaguid }))
+    }
+    if map.text("ecdaaKeyId").is_some() {
+        return Err(WebauthnError::AttestationNotSupported)
+    }
+    let key = COSEKey::from_cbor(&acd.key)?
+    if alg != key.type_ {
+        return Err(WebauthnError::AttestationStatementAlgMismatch)
+    }
+    check(key.verify_signature(signature(map)?, &signed)?)?
+    Ok((ParsedAttestationData::SelfSigned, AttestationMetadata::None))
+}
+
+fn packed_requirements(cert: &Certificate<'_>) -> Result<(), WebauthnError> {
+    if cert.version != 2 {
+        return Err(NOT_MET)
+    }
+    for oid in [COUNTRY, ORGANIZATION, COMMON_NAME] {
+        cert.subject(oid).ok_or(NOT_MET)?
+    }
+    let unit = cert.subject(UNIT).ok_or(NOT_MET)?
+    // The kinds of string that can have this text.
+    let is_text = unit.class == UNIVERSAL && [12, 19, 20, 22, 26, 27].contains(&unit.tag)
+    if !is_text || unit.content != b"Authenticator Attestation" {
+        return Err(NOT_MET)
+    }
+    if let Some(aaguid) = cert.unique(AAGUID).map_err(fn(_) { NOT_MET })? {
+        if aaguid.critical {
+            return Err(NOT_MET)
+        }
+    }
+    let basic = cert.unique(BASIC_CONSTRAINTS).map_err(fn(_) { NOT_MET })?.ok_or(NOT_MET)?
+    match is_authority(basic.value) {
+        Ok(false) => Ok(())
+        _ => Err(NOT_MET)
+    }
+}
+
+pub(package) fn fido_u2f(acd: &Attested, reg: &Registered, hash: &[u8]) -> Proof {
+    let map = statement(reg)?
+    let x5c = map.text("x5c").ok_or(WebauthnError::AttestationStatementX5CMissing)?
+    let signature = required_signature(map)?
+    let Some([one]) = x5c.as_array() else {
+        return Err(WebauthnError::AttestationStatementX5CInvalid)
+    }
+    let der = one.as_bytes().ok_or(WebauthnError::COSEKeyInvalidCBORValue)?
+    let cert = X509::from_der(der)?
+    let key = COSEKey::from_cbor(&acd.key)?.uncompressed()?
+    let signed = [
+        b"\0",
+        reg.data.rp_id_hash.as_slice(),
+        hash,
+        acd.credential_id.as_slice(),
+        key.as_slice(),
+    ].concat()
+    check(verify_signature(COSEAlgorithm::ES256, &cert, signature, &signed)?)?
+    Ok((ParsedAttestationData::Basic(vec![cert]), AttestationMetadata::None))
+}
+
+/// Always an error, and the one that Rust gives.
+pub(package) fn tpm(acd: &Attested, reg: &Registered) -> Proof {
+    let map = statement(reg)?
+    let version = map.text("ver").ok_or(WebauthnError::AttestationStatementVerMissing)?
+    match version.as_text() {
+        Some("2.0") => {}
+        Some(_) => return Err(WebauthnError::AttestationStatementVerUnsupported)
+        None => return Err(WebauthnError::AttestationStatementVerInvalid)
+    }
+    let alg = algorithm(map)?
+    let bytes = fn(name: &str, missing: WebauthnError) -> Result<&[u8], WebauthnError> {
+        map.text(name).and_then(fn(value) { value.as_bytes() }).ok_or(missing)
+    }
+    let info = tpm::Info::read(
+        bytes("certInfo", WebauthnError::AttestationStatementCertInfoMissing)?,
+    ).ok_or(WebauthnError::ParseNOMFailure)?
+    let public = tpm::Public::read(
+        bytes("pubArea", WebauthnError::AttestationStatementPubAreaMissing)?,
+    ).ok_or(WebauthnError::ParseNOMFailure)?
+    if !tpm::is_signature(required_signature(map)?) {
+        return Err(WebauthnError::ParseNOMFailure)
+    }
+    chain(map.text("x5c").ok_or(WebauthnError::AttestationStatementX5CMissing)?)?
+    if !public.is_of(&COSEKey::from_cbor(&acd.key)?.key) {
+        return Err(WebauthnError::AttestationTpmPubAreaMismatch)
+    }
+    Err(info.refused(alg))
+}
+
+pub(package) fn apple(acd: &Attested, reg: &Registered, hash: &[u8]) -> Proof {
+    let map = statement(reg)?
+    let x5c = map.text("x5c").ok_or(WebauthnError::AttestationStatementX5CMissing)?
+    if x5c.as_array().is_none() {
+        return Err(WebauthnError::AttestationStatementX5CInvalid)
+    }
+    let key = COSEKey::from_cbor(&acd.key)?
+    let certs = chain(x5c)?
+    let expected = compute_sha256(&[reg.auth_data.as_slice(), hash].concat())
+    let cert = read(&certs[0])?
+    let extension = cert.extension(APPLE).ok_or(
+        WebauthnError::AttestationStatementMissingExtension,
+    )?
+    let nonce = apple_nonce(extension.value).map_err(
+        fn(_) { WebauthnError::AttestationStatementX5CInvalid },
+    )?
+    if nonce != expected {
+        return Err(WebauthnError::AttestationCertificateNonceMismatch)
+    }
+    if key != COSEKey::from_cert(key.type_, &certs[0])? {
+        return Err(WebauthnError::AttestationCredentialSubjectKeyMismatch)
+    }
+    Ok((ParsedAttestationData::AnonCa(certs), AttestationMetadata::None))
+}
+
+fn apple_nonce(value: &[u8]) -> Read<&[u8]> {
+    let item = Der::new(value).sequence()?.next()?
+    if item.class != CONTEXT || !item.constructed || item.tag != 1 {
+        return Err(Malformed)
+    }
+    let nonce = item.inside().octets()?
+    if nonce.len() == 32 {
+        Ok(nonce)
+    } else {
+        Err(Malformed)
+    }
+}
+
+pub(package) fn android_key(acd: &Attested, reg: &Registered, hash: &[u8]) -> Proof {
+    let map = statement(reg)?
+    let alg = algorithm(map)?
+    let signature = required_signature(map)?
+    let certs = chain(map.text("x5c").ok_or(WebauthnError::AttestationStatementX5CMissing)?)?
+    let signed = [reg.auth_data.as_slice(), hash].concat()
+    check(verify_signature(alg, &certs[0], signature, &signed)?)?
+    let key = COSEKey::from_cbor(&acd.key)?
+    if key != COSEKey::from_cert(key.type_, &certs[0])? {
+        return Err(WebauthnError::AttestationCredentialSubjectKeyMismatch)
+    }
+    let cert = read(&certs[0])?
+    let extension = cert.extension(ANDROID).ok_or(
+        WebauthnError::AttestationStatementMissingExtension,
+    )?
+    let (challenge, metadata) = android_data(extension.value).map_err(
+        fn(_) { WebauthnError::AttestationStatementX5CInvalid },
+    )?
+    if challenge != hash {
+        return Err(WebauthnError::AttestationCertificateNonceMismatch)
+    }
+    Ok((ParsedAttestationData::Basic(certs), metadata))
+}
+
+/// The challenge that a key was made for, and where it is kept.
+fn android_data(value: &[u8]) -> Read<(&[u8], AttestationMetadata)> {
+    let mut data = Der::new(value).sequence()?
+    data.integer()?
+    let attest = data.enumerated()?
+    data.integer()?
+    let master = data.enumerated()?
+    let challenge = data.octets()?
+    data.octets()?
+    let software = is_signing_key(data.sequence()?)?
+    let tee = is_signing_key(data.sequence()?)?
+    if attest > 1 || master > 1 || !(software || tee) {
+        return Err(Malformed)
+    }
+    Ok(
+        (
+            challenge,
+            AttestationMetadata::AndroidKey { is_km_tee: master == 1, is_attest_tee: attest == 1 },
+        ),
+    )
+}
+
+/// Whether the list is of a key made in the device to sign; false if it says neither,
+/// and an error if it says something else or that all apps may use the key.
+fn is_signing_key(list: Der<'_>) -> Read<bool> {
+    let mut list = list
+    let mut origin = None
+    let mut purpose = None
+    while !list.is_empty() {
+        let item = list.next()?
+        if item.class != CONTEXT || !item.constructed {
+            return Err(Malformed)
+        }
+        match item.tag {
+            600 => return Err(Malformed)
+            702 => origin = Some(item.inside().u32()?)
+            1 => purpose = Some(item.inside().next()?.inside().u32()?)
+            _ => {}
+        }
+    }
+    match (origin, purpose) {
+        (Some(0), Some(2)) => Ok(true)
+        (None, None) => Ok(false)
+        _ => Err(Malformed)
+    }
+}

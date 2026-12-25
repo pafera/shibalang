@@ -1,0 +1,157 @@
+//! The structures of an attestation by a TPM. The Rust crate cannot finish checking
+//! one, so this gives only the error for it.
+use rs_webauthn_rs_proto::COSEAlgorithm
+
+use pkg::error::WebauthnError
+use pkg::interface::{COSEKeyType, ECDSACurve}
+
+struct Reader<'a> { rest: &'a [u8] }
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, len: usize) -> Option<&'a [u8]> {
+        if len > self.rest.len() {
+            return None
+        }
+        let (taken, rest) = self.rest.split_at(len)
+        self.rest = rest
+        Some(taken)
+    }
+    fn number(&mut self, len: usize) -> Option<u64> {
+        Some(self.take(len)?.iter().fold(0u64, fn(all, byte) { (all << 8) | *byte as u64 }))
+    }
+    /// Bytes with their length in front.
+    fn sized(&mut self) -> Option<&'a [u8]> {
+        let len = self.number(2)?
+        self.take(len as usize)
+    }
+}
+
+const MAGIC: u64 = 0xff544347
+
+const CERTIFY: u64 = 0x8017
+
+const KINDS: &[u64] = &[
+    0xc4,
+    0x8000,
+    0x8001,
+    0x8002,
+    0x8003,
+    0x8004,
+    0x8014,
+    0x8015,
+    0x8016,
+    CERTIFY,
+    0x8018,
+    0x8019,
+    0x801a,
+    0x801b,
+    0x8021,
+    0x8022,
+    0x8023,
+    0x8024,
+    0x8025,
+    0x8029,
+]
+
+const RSA: u64 = 1
+
+const NONE: u64 = 16
+
+const ECC: u64 = 35
+
+const ALGORITHMS: &[u64] = &[0, RSA, 4, 5, 6, 11, 12, 13, NONE, 20, 22, 24, 26, ECC]
+
+const CURVES: &[u64] = &[0, 1, 2, 3, 4, 5, 16, 17, 32]
+
+/// What `certInfo` says.
+pub(package) struct Info {
+    certifies: bool
+    /// Whether it has a hash of the data.
+    extra: bool
+}
+
+impl Info {
+    pub(package) fn read(data: &[u8]) -> Option<Info> {
+        let mut from = Reader { rest: data }
+        if from.number(4)? != MAGIC {
+            return None
+        }
+        let kind = from.number(2)?
+        if !KINDS.contains(&kind) {
+            return None
+        }
+        from.sized()?
+        let extra = !from.sized()?.is_empty()
+        // The clock and the version of the firmware.
+        from.take(17 + 8)?
+        from.sized()?
+        from.sized()?
+        Some(Info { certifies: kind == CERTIFY, extra })
+    }
+    /// Why the attestation is refused.
+    pub(package) fn refused(&self, alg: COSEAlgorithm) -> WebauthnError {
+        if !self.certifies {
+            WebauthnError::AttestationTpmStInvalid
+        } else if !self.extra {
+            WebauthnError::AttestationTpmExtraDataInvalid
+        } else if alg == COSEAlgorithm::INSECURE_RS1 {
+            WebauthnError::CredentialInsecureCryptography
+        } else {
+            WebauthnError::COSEKeyInvalidType
+        }
+    }
+}
+
+/// The key in `pubArea`.
+pub(package) enum Public<'a> {
+    Rsa(&'a [u8])
+    Ecc(u64, &'a [u8], &'a [u8])
+}
+
+impl<'a> Public<'a> {
+    pub(package) fn read(data: &'a [u8]) -> Option<Public<'a>> {
+        let mut from = Reader { rest: data }
+        let kind = from.number(2)?
+        if !ALGORITHMS.contains(&kind) || !ALGORITHMS.contains(&from.number(2)?) {
+            return None
+        }
+        from.take(4)?
+        from.sized()?
+        if (kind != RSA && kind != ECC) || from.number(2)? != NONE || from.number(2)? != NONE {
+            return None
+        }
+        if kind == RSA {
+            from.take(6)?
+            return Some(Public::Rsa(from.sized()?))
+        }
+        let curve = from.number(2)?
+        if !CURVES.contains(&curve) || from.number(2)? != NONE {
+            return None
+        }
+        let x = from.sized()?
+        Some(Public::Ecc(curve, x, from.sized()?))
+    }
+    pub(package) fn is_of(&self, key: &COSEKeyType) -> bool {
+        match (key, self) {
+            (COSEKeyType::RSA(key), Public::Rsa(n)) => key.n.as_slice() == *n
+            (COSEKeyType::EC_EC2(key), Public::Ecc(curve, x, y)) => {
+                let expected: u64 = match key.curve {
+                    ECDSACurve::SECP256R1 => 3
+                    ECDSACurve::SECP384R1 => 4
+                    ECDSACurve::SECP521R1 => 5
+                }
+                *curve == expected && key.x.as_slice() == *x && key.y.as_slice() == *y
+            }
+            _ => false
+        }
+    }
+}
+
+/// Whether `data` is a signature in the only form that is taken: one that does not
+/// start with the number of an algorithm.
+pub(package) fn is_signature(data: &[u8]) -> bool {
+    match (Reader { rest: data }.number(2)) {
+        Some(start) => !ALGORITHMS.contains(&start)
+        None => false
+    }
+}

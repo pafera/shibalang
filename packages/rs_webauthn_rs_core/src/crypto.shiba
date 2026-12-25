@@ -1,0 +1,241 @@
+//! Keys and signatures, by OpenSSL.
+use digest::sha256::sha256
+use rs_webauthn_rs_proto::COSEAlgorithm
+
+use pkg::cbor::Value
+use pkg::error::{OpenSslError, WebauthnError}
+use pkg::interface::{COSEEC2Key, COSEKey, COSEKeyType, COSEOKPKey, COSERSAKey, ECDSACurve, EDDSACurve}
+use pkg::x509::X509
+
+import c "shiba_webauthn.h" as webauthn_c
+
+const BAD_KEY: WebauthnError = WebauthnError::OpenSSLError(OpenSslError("no valid public key"))
+
+const INVALID: WebauthnError = WebauthnError::COSEKeyInvalidCBORValue
+
+pub(package) fn compute_sha256(data: &[u8]) -> [u8; 32] {
+    sha256(data)
+}
+
+/// The shim's number for an algorithm that signatures are checked with.
+fn algorithm(alg: COSEAlgorithm) -> Result<i32, WebauthnError> {
+    match alg {
+        COSEAlgorithm::ES256 => Ok(1)
+        COSEAlgorithm::RS256 => Ok(2)
+        COSEAlgorithm::EDDSA => Ok(3)
+        COSEAlgorithm::INSECURE_RS1 => Err(WebauthnError::CredentialInsecureCryptography)
+        _ => Err(WebauthnError::COSEKeyInvalidType)
+    }
+}
+
+fn answer(result: i32) -> Result<bool, WebauthnError> {
+    match result {
+        1 => Ok(true)
+        0 => Ok(false)
+        _ => Err(WebauthnError::OpenSSLError(OpenSslError("the signature cannot be checked")))
+    }
+}
+
+/// Whether the key of `cert` signed `data`.
+pub(package) fn verify_signature(
+    alg: COSEAlgorithm,
+    cert: &X509,
+    signature: &[u8],
+    data: &[u8],
+) -> Result<bool, WebauthnError> {
+    let der = cert.der()
+    if unsafe {
+        webauthn_c::shiba_webauthn_cert_key(der.as_ptr(), der.len() as i64)
+    } != 1 {
+        return Err(BAD_KEY)
+    }
+    let algorithm = algorithm(alg)?
+    answer(
+        unsafe {
+            webauthn_c::shiba_webauthn_cert_verify(
+                der.as_ptr(),
+                der.len() as i64,
+                algorithm,
+                signature.as_ptr(),
+                signature.len() as i64,
+                data.as_ptr(),
+                data.len() as i64,
+            )
+        },
+    )
+}
+
+fn int(value: Option<&Value>) -> Result<i128, WebauthnError> {
+    value.and_then(fn(value) { value.as_int() }).ok_or(INVALID)
+}
+
+fn bytes<'a>(value: Option<&'a Value>) -> Result<&'a [u8], WebauthnError> {
+    value.and_then(fn(value) { value.as_bytes() }).ok_or(INVALID)
+}
+
+impl COSEKey {
+    /// The key in an authenticator's CBOR.
+    pub(package) fn from_cbor(value: &Value) -> Result<COSEKey, WebauthnError> {
+        let map = value.as_map().ok_or(INVALID)?
+        let kind = int(map.int(1))?
+        let type_ = COSEAlgorithm::try_from(int(map.int(3))?).map_err(
+            fn(_) { WebauthnError::COSEKeyInvalidAlgorithm },
+        )?
+        let key = match (kind, type_) {
+            (2, COSEAlgorithm::ES256 | COSEAlgorithm::ES384 | COSEAlgorithm::ES512) => {
+                let curve = match int(map.int(-1))? {
+                    1 => ECDSACurve::SECP256R1
+                    2 => ECDSACurve::SECP384R1
+                    3 => ECDSACurve::SECP521R1
+                    _ => return Err(WebauthnError::COSEKeyECDSAInvalidCurve)
+                }
+                let x = bytes(map.int(-2))?
+                let y = bytes(map.int(-3))?
+                let size = curve.coordinate_size()
+                if x.len() != size || y.len() != size {
+                    return Err(WebauthnError::COSEKeyECDSAXYInvalid)
+                }
+                COSEKeyType::EC_EC2(COSEEC2Key { curve, x: x.into(), y: y.into() })
+            }
+            (3, COSEAlgorithm::RS256) => {
+                let n = bytes(map.int(-1))?
+                let e = bytes(map.int(-2))?
+                match e {
+                    [e0, e1, e2] if n.len() == 256 => {
+                        COSEKeyType::RSA(COSERSAKey { n: n.into(), e: [*e0, *e1, *e2] })
+                    }
+                    _ => return Err(WebauthnError::COSEKeyRSANEInvalid)
+                }
+            }
+            (1, COSEAlgorithm::EDDSA) => {
+                let curve = match int(map.int(-1))? {
+                    6 => EDDSACurve::ED25519
+                    7 => EDDSACurve::ED448
+                    _ => return Err(WebauthnError::COSEKeyEDDSAInvalidCurve)
+                }
+                let x = bytes(map.int(-2))?
+                if x.len() != curve.coordinate_size() {
+                    return Err(WebauthnError::COSEKeyEDDSAXInvalid)
+                }
+                COSEKeyType::EC_OKP(COSEOKPKey { curve, x: x.into() })
+            }
+            _ => return Err(WebauthnError::COSEKeyInvalidType)
+        }
+        let key = COSEKey { type_, key }
+        key.validate()?
+        Ok(key)
+    }
+    /// The key of `cert`, which must be one for `alg`.
+    pub(package) fn from_cert(alg: COSEAlgorithm, cert: &X509) -> Result<COSEKey, WebauthnError> {
+        match alg {
+            COSEAlgorithm::ES256 | COSEAlgorithm::ES384 | COSEAlgorithm::ES512 => {}
+            _ => return Err(WebauthnError::COSEKeyInvalidType)
+        }
+        let mut x = [0u8; 66]
+        let mut y = [0u8; 66]
+        let mut x_len = 0i32
+        let mut y_len = 0i32
+        let der = cert.der()
+        let kind = unsafe {
+            webauthn_c::shiba_webauthn_cert_ec(
+                der.as_ptr(),
+                der.len() as i64,
+                x.as_mut_ptr(),
+                &mut x_len,
+                y.as_mut_ptr(),
+                &mut y_len,
+            )
+        }
+        let curve = match kind {
+            1 => ECDSACurve::SECP256R1
+            2 => ECDSACurve::SECP384R1
+            3 => ECDSACurve::SECP521R1
+            0 => return Err(WebauthnError::ECDSACurveInvalidNid)
+            _ => return Err(BAD_KEY)
+        }
+        // As in Rust, one key in 128 has a leading zero and is refused.
+        let size = curve.coordinate_size()
+        if x_len as usize != size || y_len as usize != size {
+            return Err(WebauthnError::COSEKeyECDSAXYInvalid)
+        }
+        Ok(
+            COSEKey {
+                type_: alg,
+                key: COSEKeyType::EC_EC2(
+                    COSEEC2Key {
+                        curve,
+                        x: x[..size].into(),
+                        y: y[..size].into(),
+                    },
+                ),
+            },
+        )
+    }
+    /// The key as FIDO U2F signs it.
+    pub(package) fn uncompressed(&self) -> Result<Vec<u8>, WebauthnError> {
+        match &self.key {
+            COSEKeyType::EC_EC2(key) => Ok([b"\x04", key.x.as_slice(), key.y.as_slice()].concat())
+            _ => Err(WebauthnError::COSEKeyInvalidType)
+        }
+    }
+    /// The shim's kind of the key and its two parts.
+    fn parts(&self) -> (i32, &[u8], &[u8]) {
+        match &self.key {
+            COSEKeyType::EC_EC2(key) => {
+                let kind = match key.curve {
+                    ECDSACurve::SECP256R1 => 1
+                    ECDSACurve::SECP384R1 => 2
+                    ECDSACurve::SECP521R1 => 3
+                }
+                (kind, key.x.as_slice(), key.y.as_slice())
+            }
+            COSEKeyType::RSA(key) => (4, key.n.as_slice(), key.e.as_slice())
+            COSEKeyType::EC_OKP(key) => {
+                let kind = match key.curve {
+                    EDDSACurve::ED25519 => 5
+                    EDDSACurve::ED448 => 6
+                }
+                (kind, key.x.as_slice(), &[])
+            }
+        }
+    }
+    pub(package) fn validate(&self) -> Result<(), WebauthnError> {
+        let (kind, a, b) = self.parts()
+        let good = unsafe {
+            webauthn_c::shiba_webauthn_key_check(
+                kind,
+                a.as_ptr(),
+                a.len() as i64,
+                b.as_ptr(),
+                b.len() as i64,
+            )
+        }
+        if good == 1 {
+            Ok(())
+        } else {
+            Err(BAD_KEY)
+        }
+    }
+    /// Whether the key signed `data`.
+    pub fn verify_signature(&self, signature: &[u8], data: &[u8]) -> Result<bool, WebauthnError> {
+        self.validate()?
+        let algorithm = algorithm(self.type_)?
+        let (kind, a, b) = self.parts()
+        answer(
+            unsafe {
+                webauthn_c::shiba_webauthn_key_verify(
+                    kind,
+                    a.as_ptr(),
+                    a.len() as i64,
+                    b.as_ptr(),
+                    b.len() as i64,
+                    algorithm,
+                    signature.as_ptr(),
+                    signature.len() as i64,
+                    data.as_ptr(),
+                    data.len() as i64,
+                )
+            },
+        )
+    }
+}
