@@ -29,7 +29,7 @@ checksum = "sha256:1031a1406eae73773aefdd3b6dc658b83ed2656b3331e6896b3d752d2c99d
 name = "rs_tokio"
 version = "0.1.0"
 source = "path+../rs_tokio"
-checksum = "sha256:d5d8d8c45e61b659e1075b07e9dfe5c2713fd34f036f4dee061898cdfe124050"
+checksum = "sha256:42ca804d44e90a6c20535ee4c0c95944dd7d93675e71b528194c70922537cf79"
 
 [[package]]
 name = "rs_tower"

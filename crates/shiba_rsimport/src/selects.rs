@@ -33,11 +33,26 @@ struct Branch {
     open: Option<usize>,
 }
 
-struct Branches(Vec<Branch>);
+struct Branches {
+    /// The `biased;` before them.
+    biased: Option<Range<usize>>,
+    all: Vec<Branch>,
+}
+
+mod word {
+    syn::custom_keyword!(biased);
+}
 
 impl Parse for Branches {
     fn parse(input: ParseStream<'_>) -> syn::Result<Branches> {
         let mut all = Vec::new();
+        let biased = if input.peek(word::biased) && input.peek2(Token![;]) {
+            let word = input.parse::<word::biased>()?;
+            let mark = input.parse::<Token![;]>()?;
+            Some(range(&word).start..range(&mark).end)
+        } else {
+            None
+        };
         while !input.is_empty() {
             let pattern = input.call(Pat::parse_multi_with_leading_vert)?;
             input.parse::<Token![=]>()?;
@@ -65,7 +80,7 @@ impl Parse for Branches {
                 open,
             });
         }
-        Ok(Branches(all))
+        Ok(Branches { biased, all })
     }
 }
 
@@ -235,22 +250,23 @@ impl Selects<'_> {
     }
 
     /// The branches of a `select!` that this rule can write.
-    fn branches(&self, call: &syn::Macro) -> Option<Vec<Branch>> {
+    fn branches(&self, call: &syn::Macro) -> Option<Branches> {
         if !self.is(call, "select") || !matches!(call.delimiter, syn::MacroDelimiter::Brace(_)) {
             return None;
         }
-        // `biased;` and `else` do not parse.
-        let Branches(all) = call.parse_body().ok()?;
+        // An `else` does not parse.
+        let found: Branches = call.parse_body().ok()?;
         let simple = |branch: &Branch| {
             !leaves(&branch.work)
                 && !branch.when.as_ref().is_some_and(leaves)
                 && (takes_all(&branch.pattern) || nameless(self.text, &branch.pattern).is_some())
         };
-        ((2..=6).contains(&all.len()) && all.iter().all(simple)).then_some(all)
+        let some = (2..=6).contains(&found.all.len());
+        (some && found.all.iter().all(simple)).then_some(found)
     }
 
     fn select(&mut self, call: &syn::Macro) {
-        let Some(all) = self.branches(call) else {
+        let Some(Branches { biased, all }) = self.branches(call) else {
             return;
         };
         let text = self.text;
@@ -287,8 +303,17 @@ impl Selects<'_> {
         let start = range(&call.path).start;
         self.edits.replace(
             start..braces.open().byte_range().start,
-            format!("match tokio::select{of}({}) ", works.join(", ")),
+            match biased {
+                None => format!("match tokio::select{of}({}) ", works.join(", ")),
+                Some(_) => format!(
+                    "match tokio::biased(|| tokio::select{of}({})) ",
+                    works.join(", ")
+                ),
+            },
         );
+        if let Some(place) = biased {
+            self.edits.replace(whole_line(text, place), "");
+        }
         if partial {
             // A branch whose pattern does not fit is out.
             if let Some(end) = all.last().and_then(|last| last.open) {
@@ -393,7 +418,7 @@ struct Lends<'a, 'b> {
 
 impl<'ast> Visit<'ast> for Lends<'_, '_> {
     fn visit_macro(&mut self, call: &'ast syn::Macro) {
-        for branch in self.selects.branches(call).unwrap_or_default() {
+        for branch in (self.selects.branches(call)).map_or_else(Vec::new, |found| found.all) {
             self.names.extend(lent(&branch.work));
         }
     }
@@ -528,6 +553,10 @@ mod tests {
                 "use tokio::select;\nasync fn f(rx: &mut R) {\n    let v = select! {\n        Some((a, B)) = rx.recv(), if a > 1 => a,\n        _ = &mut t => 2,\n    };\n}\n",
                 "use tokio::select;\nfn f(rx: &mut R) {\n    let v = match tokio::select2(|| { if a > 1 { match rx.recv() { value @ (Some((_, B))) => Some(value), _ => None } } else { None } }, || { Some((&mut t).wait_task()) }) {\n        tokio::Select2::A(Some((a, B))) => a,\n        tokio::Select2::B(_) => 2,\n    _ => unreachable!(),\n};\n}\n",
             ),
+            (
+                "async fn f() {\n    tokio::select! {\n        biased;\n        _ = c() => {}\n        _ = g() => {}\n    }\n}\n",
+                "fn f() {\n    match tokio::biased(|| tokio::select2(|| { Some(c()) }, || { Some(g()) })) {\n        tokio::Select2::A(_) => {}\n        tokio::Select2::B(_) => {}\n    }\n}\n",
+            ),
         ] {
             assert_eq!(new(old), wanted);
         }
@@ -553,7 +582,6 @@ mod tests {
     #[test]
     fn what_the_package_does_not_do_stays() {
         for body in [
-            "tokio::select! { biased; _ = a() => {} _ = b() => {} }",
             "tokio::select! { Some(x) = a() => {} else => {} }",
             "tokio::select! { x = a(b()?) => {} _ = c() => {} }",
             "futures::select! { x = a() => {} _ = c() => {} }",

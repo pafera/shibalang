@@ -56,7 +56,9 @@ impl Checker<'_, '_> {
             );
             return;
         }
-        if !self.pat_irrefutable(pat, expected) {
+        // A type that has its own error says nothing of its patterns.
+        let unknown = self.infcx.resolve(expected).has_error(self.tcx());
+        if !unknown && !self.pat_irrefutable(pat, expected) {
             let message = format!("this {context} pattern can fail to match; use `match` instead");
             self.emit(codes::E0336, pat.span, message);
         }
@@ -169,6 +171,14 @@ impl Checker<'_, '_> {
                     let key = self.hir(bound.id);
                     self.results.pat_ty.insert(key, expected);
                     let ty = match &bound.kind {
+                        PatKind::Wild => continue,
+                        PatKind::Lit(
+                            Lit::Bool(_) | Lit::Str(_) | Lit::RawStr(_) | Lit::ByteStr(_),
+                        ) => {
+                            let message = "a range bound must be a number or a `char`";
+                            self.emit(codes::E0710, bound.span, message);
+                            self.error_ty()
+                        }
                         PatKind::Lit(lit) => self.lit_ty(lit, bound.span, Some(expected)),
                         PatKind::Res(res)
                             if res.def().is_some_and(|id| {

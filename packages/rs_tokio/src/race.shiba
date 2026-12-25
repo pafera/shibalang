@@ -5,6 +5,7 @@ use std::panic::Panic
 use std::sync::Arc
 use std::sync::Mutex
 use std::thread
+use std::thread::LocalKey
 
 use pkg::wait
 use pkg::wait::Interest
@@ -48,6 +49,20 @@ fn run_branch(me: &Arc<Waiter>, branch: Branch<'_>, ended: &Ended) {
     me.end()
 }
 
+fn unset() -> Cell<bool> {
+    Cell::new(false)
+}
+
+/// Whether the next race of this thread polls its first branch first.
+static BIASED: LocalKey<Cell<bool>> = LocalKey::new(unset)
+
+/// `select! { biased; .. }`: run `select`, a call of [`crate::select2`] or its like,
+/// so that of the branches that are ready the first one wins.
+pub fn biased<F, T>(select: F) -> T where F: FnOnce() -> T {
+    BIASED.with(fn(set) { set.set(true) })
+    select()
+}
+
 /// Another index below `len` each time, for which branch is polled first (splitmix64).
 fn some_index(len: usize) -> usize {
     let mut n = wait::fresh_id().wrapping_mul(0x9e3779b97f4a7c15)
@@ -60,6 +75,7 @@ fn some_index(len: usize) -> usize {
 /// Run `branches`; with `first`, until one gives `true`, and which it was. `None`
 /// when all have ended without.
 pub fn run(branches: Vec<Branch<'_>>, first: bool) -> Option<usize> {
+    let biased = BIASED.with(fn(set) { set.replace(false) })
     let me = wait::me()
     let count = branches.len()
     let waiters: Vec<Arc<Waiter>> = branches.iter().map(fn(_) { Waiter::polled() }).collect()
@@ -83,7 +99,7 @@ pub fn run(branches: Vec<Branch<'_>>, first: bool) -> Option<usize> {
                     wait::until(
                         Interest::Wake,
                         fn(me) {
-                            let from = if first && count > 0 {
+                            let from = if first && !biased && count > 0 {
                                 some_index(count)
                             } else {
                                 0

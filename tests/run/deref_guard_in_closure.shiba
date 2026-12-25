@@ -1,0 +1,57 @@
+//! stdout:
+//! running 7
+//! after 7
+//! exit: 0
+use std::ops::Deref
+// A closure reaches through a guard that holds a `dyn`: its borrow ends with
+// the call.
+use std::sync::Arc
+use std::sync::Mutex
+use std::sync::MutexGuard
+
+struct Pty { jobs: Mutex<Vec<String>> }
+
+impl Pty {
+    fn is_running(&self, id: &str) -> bool {
+        self.jobs.lock().iter().any(fn(j) { j == id })
+    }
+}
+
+struct Orch { pty: Arc<Pty> }
+
+impl Orch {
+    fn pty(&self) -> &Arc<Pty> {
+        &self.pty
+    }
+}
+
+struct State {
+    orch: Orch
+    count: u32
+}
+
+struct Guard<'a>(MutexGuard<'a, State>, Box<dyn Fn() -> u32 + Send + Sync>)
+
+impl<'a> Deref for Guard<'a> {
+    type Target = State
+    fn deref(&self) -> &State {
+        &self.0
+    }
+}
+
+static IDS: [&str; 2] = ["a", "b"]
+
+fn main() {
+    let shared = Mutex::new(
+        State {
+            orch: Orch { pty: Arc::new(Pty { jobs: Mutex::new(vec!["job:b".to_string()]) }) },
+            count: 7,
+        },
+    )
+    let state = Guard(shared.lock(), Box::new(fn() { 1 }))
+    if IDS.iter().any(fn(id) { state.orch.pty().is_running(&format("job:{id}")) }) {
+        println("running {}", state.count)
+    }
+    println("after {}", state.count)
+    drop(state)
+}

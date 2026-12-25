@@ -1456,15 +1456,21 @@ impl<'pkg> Interp<'_, 'pkg> {
             }
             PatKind::Range(lo, hi, inclusive) => {
                 let ty = self.pat_ty(pat);
-                let lo = self.pattern_bound(lo, ty)?;
-                let hi = self.pattern_bound(hi, ty)?;
+                let open = |bound: &HirPat| matches!(bound.kind, PatKind::Wild);
                 let found = self.value(value.clone())?;
-                let below = |a: &ConstValue, b: &ConstValue| self.compare(a, b, ty);
-                let above_lo = below(&lo, &found)? != std::cmp::Ordering::Greater;
-                let order = below(&found, &hi)?;
-                let under_hi = order == std::cmp::Ordering::Less
-                    || (*inclusive && order == std::cmp::Ordering::Equal);
-                Ok(above_lo && under_hi)
+                if !open(lo) {
+                    let lo = self.pattern_bound(lo, ty)?;
+                    if self.compare(&lo, &found, ty)? == std::cmp::Ordering::Greater {
+                        return Ok(false);
+                    }
+                }
+                if open(hi) {
+                    return Ok(true);
+                }
+                let hi = self.pattern_bound(hi, ty)?;
+                let order = self.compare(&found, &hi, ty)?;
+                Ok(order == std::cmp::Ordering::Less
+                    || (*inclusive && order == std::cmp::Ordering::Equal))
             }
             PatKind::Res(res) => {
                 let Res::Def(def) = res else {

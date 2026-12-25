@@ -23,6 +23,7 @@ mod daemon;
 mod fork_server;
 mod harness;
 mod import;
+mod import_macros;
 mod lsp;
 mod port;
 mod primer;

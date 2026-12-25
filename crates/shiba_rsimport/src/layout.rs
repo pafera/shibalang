@@ -106,6 +106,7 @@ pub fn build(
         }
         let mut crates = files.names(plan, package, &options.bundled);
         crates.asyncs.clone_from(&items.asyncs);
+        crates.wires.clone_from(&items.wires);
         summary.externs = (crates.crates.iter())
             .filter(|(head, _)| crates.package(head).is_some())
             .map(|(head, package)| (head.clone(), package.clone()))
@@ -809,6 +810,15 @@ fn stand_in(name: &str, bundled: &[PathBuf]) -> Option<(String, PathBuf)> {
     Some((own, dir))
 }
 
+/// The bundled package beside `std` for the Cargo package `name`, and its place.
+fn beside(name: &str, bundled: &[PathBuf]) -> Option<(String, PathBuf)> {
+    let own = deps::table().get(name)?.beside.clone()?;
+    let dir = (bundled.iter())
+        .map(|dir| dir.join(&own))
+        .find(|dir| dir.join(shiba_pkg::MANIFEST).is_file())?;
+    Some((own, dir))
+}
+
 /// The crates the package names that a bundled one stands in for: the Cargo
 /// package, the bundled one, the dependency.
 fn stand_ins(
@@ -818,8 +828,11 @@ fn stand_ins(
     bundled: &[PathBuf],
 ) -> Vec<(String, String, DepOut)> {
     let mut found = Vec::new();
-    for (name, _) in (summary.crates.iter()).filter(|(_, used)| !used.items.is_empty()) {
-        let Some((own, dir)) = stand_in(name, bundled) else {
+    for (name, used) in (summary.crates.iter()).filter(|(_, used)| !used.items.is_empty()) {
+        let items = deps::table().get(name).map(|entry| &entry.items);
+        let more = |item: &String| items.is_none_or(|items| !items.contains_key(item));
+        let aside = || beside(name, bundled).filter(|_| used.items.keys().any(more));
+        let Some((own, dir)) = stand_in(name, bundled).or_else(aside) else {
             continue;
         };
         // By the name the code uses; dev only if every entry is.
@@ -950,9 +963,9 @@ impl<'a> Files<'a> {
     /// What a crate's stand-in does otherwise, once for each package.
     fn differences(&mut self, package: &CargoPackage, summary: &Package) {
         for name in summary.crates.keys() {
-            let Some(entry) = (deps::table().get(name))
-                .filter(|entry| entry.to.is_some() || summary.provided.contains_key(name))
-            else {
+            let Some(entry) = (deps::table().get(name)).filter(|entry| {
+                entry.to.is_some() && entry.beside.is_none() || summary.provided.contains_key(name)
+            }) else {
                 continue;
             };
             let has = |feature: &String| {
@@ -986,6 +999,9 @@ impl<'a> Files<'a> {
             let stands = stand_in(&dep.package, bundled).is_some();
             if stands {
                 crates.standing.insert(dep.package.clone());
+            }
+            if beside(&dep.package, bundled).is_some() && mounts(&head) {
+                crates.beside.insert(dep.package.clone());
             }
             // shiba's own package of that name may come in by way of another.
             let own =

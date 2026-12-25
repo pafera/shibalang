@@ -1,0 +1,161 @@
+use std::json::{Deserialize, Serialize}
+
+use pkg::format::strftime::StrftimeItems
+use pkg::{DateTime, Datelike, Duration, DurationRound, FixedOffset, Local, LocalResult, Months}
+use pkg::{NaiveDate, NaiveDateTime, NaiveTime, Offset, SecondsFormat, SubsecRound, TimeZone}
+use pkg::{Timelike, Utc, Weekday}
+
+fn day(year: i32, month: u32, day: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(year, month, day).unwrap()
+}
+
+fn time(text: &str) -> DateTime<FixedOffset> {
+    DateTime::parse_from_rfc3339(text).unwrap()
+}
+
+#[test]
+fn a_date_is_made_only_when_it_exists() {
+    assert(NaiveDate::from_ymd_opt(2024, 2, 29).is_some())
+    assert(NaiveDate::from_ymd_opt(2023, 2, 29).is_none())
+    assert(NaiveDate::from_ymd_opt(1900, 2, 29).is_none())
+    assert(NaiveDate::from_ymd_opt(2024, 13, 1).is_none())
+    assert(day(2024, 1, 31).with_month(2).is_none())
+    assert_eq(NaiveDate::from_yo_opt(2024, 366).unwrap(), day(2024, 12, 31))
+    assert(NaiveDate::MAX.succ_opt().is_none())
+    assert(NaiveDate::MIN.pred_opt().is_none())
+}
+
+#[test]
+fn iso_weeks_cross_the_year() {
+    let week = day(2024, 12, 30).iso_week()
+    assert_eq((week.year(), week.week()), (2025, 1))
+    let week = day(2021, 1, 3).iso_week()
+    assert_eq((week.year(), week.week()), (2020, 53))
+    assert_eq(NaiveDate::from_isoywd_opt(2020, 53, Weekday::Sun).unwrap(), day(2021, 1, 3))
+    assert(NaiveDate::from_isoywd_opt(2021, 53, Weekday::Mon).is_none())
+}
+
+#[test]
+fn dates_move_by_days_and_months() {
+    assert_eq(day(2024, 2, 28) + Duration::days(2), day(2024, 3, 1))
+    assert_eq(day(2024, 1, 31) + Months::new(1), day(2024, 2, 29))
+    assert_eq(day(2024, 3, 1).signed_duration_since(day(2023, 3, 1)).num_days(), 366)
+    assert_eq(day(2023, 12, 31).succ_opt().unwrap(), day(2024, 1, 1))
+    assert(day(2023, 12, 31) < day(2024, 1, 1))
+}
+
+#[test]
+fn a_time_before_the_epoch_keeps_its_fraction() {
+    let t = DateTime::from_timestamp_millis(-1).unwrap()
+    assert_eq(t.to_rfc3339().as_str(), "1969-12-31T23:59:59.999+00:00")
+    assert_eq((t.timestamp(), t.timestamp_subsec_millis()), (-1, 999))
+    assert_eq(t.timestamp_millis(), -1)
+    assert(DateTime::from_timestamp(i64::MAX, 0).is_none())
+}
+
+#[test]
+fn formats_print_as_strftime() {
+    let t = time("2024-07-04T05:06:07.089+05:30")
+    assert_eq(
+        t.format("%A %a %e %B %b %y %j %U %W %G-W%V-%u").to_string().as_str(),
+        "Thursday Thu  4 July Jul 24 186 26 27 2024-W27-4",
+    )
+    assert_eq(
+        t.format("%H %I %p %P %M %S%.f %3f %z %:z %s %% %-d").to_string().as_str(),
+        "05 05 AM am 06 07.089 089 +0530 +05:30 1720049767 % 4",
+    )
+    assert_eq(t.to_rfc2822().as_str(), "Thu, 4 Jul 2024 05:06:07 +0530")
+    let utc = t.with_timezone(&Utc)
+    assert_eq(
+        utc.to_rfc3339_opts(SecondsFormat::Micros, true).as_str(),
+        "2024-07-03T23:36:07.089000Z",
+    )
+    assert_eq(format("{utc}").as_str(), "2024-07-03 23:36:07.089 UTC")
+    assert_eq(format("{utc:?}").as_str(), "2024-07-03T23:36:07.089Z")
+    assert_eq(format("[{:>12}]", t.format("%F")).as_str(), "[  2024-07-04]")
+}
+
+#[test]
+#[should_panic]
+fn an_unknown_pattern_does_not_print() {
+    let _ = Utc::now().format("%!").to_string()
+}
+
+#[test]
+fn an_unknown_pattern_is_an_error_when_read() {
+    assert(StrftimeItems::new("%Y %!").parse().is_err())
+    assert(StrftimeItems::new("%Y %m").parse().is_ok())
+}
+
+#[test]
+fn texts_are_read_back() {
+    let t = DateTime::parse_from_str("2024-02-29 23:59:60 -0330", "%F %T %z").unwrap()
+    assert_eq(t.second(), 59)
+    assert_eq(t.nanosecond(), 1_000_000_000)
+    assert_eq(t.offset().fix().local_minus_utc(), -12600)
+    let t = DateTime::parse_from_rfc2822("Tue, 1 Jul 2003 10:52:37 +0200").unwrap()
+    assert_eq(t.timestamp(), 1057049557)
+    assert(DateTime::parse_from_rfc2822("Mon, 1 Jul 2003 10:52:37 +0200").is_err())
+    assert_eq(
+        NaiveDateTime::parse_from_str("4/7/24 3:04 PM", "%d/%m/%y %I:%M %p").unwrap(),
+        day(2024, 7, 4).and_hms_opt(15, 4, 0).unwrap(),
+    )
+    let error = NaiveDate::parse_from_str("2024-02-30", "%Y-%m-%d").unwrap_err()
+    assert_eq(error.to_string().as_str(), "input is out of range")
+    let error = "12:3x".parse::<NaiveTime>().unwrap_err()
+    assert_eq(error.to_string().as_str(), "trailing input")
+}
+
+#[test]
+fn zones_change_the_clock_and_not_the_moment() {
+    let east = FixedOffset::east_opt(3600).unwrap()
+    let t = east.with_ymd_and_hms(2024, 1, 1, 0, 30, 0).unwrap()
+    assert_eq(t.with_timezone(&Utc).date_naive(), day(2023, 12, 31))
+    assert(t == t.with_timezone(&Utc))
+    assert_eq(t.naive_utc() + Duration::hours(1), t.naive_local())
+    assert(FixedOffset::east_opt(86_400).is_none())
+    let here = Local.timestamp_opt(1_700_000_000, 0).unwrap()
+    let clock = here.naive_local()
+    let back = match clock.and_local_timezone(Local) {
+        LocalResult::Single(back) => back
+        LocalResult::Ambiguous(first, _) => first
+        LocalResult::None => panic("the time exists")
+    }
+    assert_eq(back.naive_local(), clock)
+    assert_eq(here.timestamp(), 1_700_000_000)
+}
+
+#[test]
+fn durations_print_and_round() {
+    assert_eq(format("{}", Duration::milliseconds(-1500)).as_str(), "-PT1.5S")
+    assert_eq(format("{}", Duration::days(2)).as_str(), "PT172800S")
+    assert_eq(Duration::milliseconds(-1500).num_seconds(), -1)
+    assert(Duration::try_days(i64::MAX).is_none())
+    let t = time("2024-07-04T05:06:37.987+00:00")
+    assert_eq(t.duration_round(Duration::minutes(5)).unwrap(), time("2024-07-04T05:05:00Z"))
+    assert_eq(t.round_subsecs(1), time("2024-07-04T05:06:38Z"))
+    assert_eq(t.trunc_subsecs(1), time("2024-07-04T05:06:37.9Z"))
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Debug)]
+struct Entry {
+    at: DateTime<Utc>
+    #[json(with = "pkg::serde::ts_milliseconds")]
+    stamp: DateTime<Utc>
+    day: Option<NaiveDate>
+    weekday: Weekday
+}
+
+#[test]
+fn json_is_in_the_form_of_serde() {
+    let at = DateTime::from_timestamp(1_720_049_767, 5_000_000).unwrap()
+    let entry = Entry { at, stamp: at, day: Some(at.date_naive()), weekday: at.weekday() }
+    let text = std::json::to_string(&entry)
+    assert_eq(
+        text.as_str(),
+        "{\"at\":\"2024-07-03T23:36:07.005Z\",\"stamp\":1720049767005,\"day\":\"2024-07-03\",\"weekday\":\"Wed\"}",
+    )
+    assert_eq(std::json::from_str::<Entry>(&text).unwrap(), entry)
+    let error = std::json::from_str::<NaiveDate>("\"2024-02-30\"").unwrap_err()
+    assert(error.to_string().contains("input is out of range"))
+}

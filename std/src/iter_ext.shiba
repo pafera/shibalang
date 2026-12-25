@@ -29,6 +29,7 @@ use std::str::Pattern
 use std::str::RSplit
 use std::str::RSplitN
 use std::str::Split
+use std::str::SplitAsciiWhitespace
 use std::str::SplitN
 use std::str::SplitWhitespace
 use std::string::String
@@ -1830,6 +1831,13 @@ impl<'a, P> IntoVec<&'a str> for SplitN<'a, P> where P: Pattern {
 }
 
 impl<'a, P> IntoVec<&'a str> for RSplitN<'a, P> where P: Pattern {
+    fn into_vec(self) -> Vec<&'a str> {
+        let mut iter = self
+        iter.drain_all()
+    }
+}
+
+impl<'a> IntoVec<&'a str> for SplitAsciiWhitespace<'a> {
     fn into_vec(self) -> Vec<&'a str> {
         let mut iter = self
         iter.drain_all()

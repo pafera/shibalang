@@ -276,6 +276,10 @@ pub enum Command {
         /// Do not check the new packages: `PORT.md` then has no errors in it.
         #[arg(long = "no-check", conflicts_with = "fix")]
         no_check: bool,
+        /// Build the project's own derive macros with cargo and run them. This
+        /// runs code of the project, and may download what that depends on.
+        #[arg(long = "run-macros")]
+        run_macros: bool,
     },
     /// Compile the package.
     Build {
@@ -664,9 +668,18 @@ pub fn run(cli: Cli) -> u8 {
             members,
             fix,
             no_check,
+            run_macros,
         } => (
             "import",
-            import::import(&globals, source, dest, members, *fix, !*no_check),
+            import::import(
+                &globals,
+                source,
+                dest,
+                members,
+                *fix,
+                !*no_check,
+                *run_macros,
+            ),
         ),
         Command::Build {
             lib_type,

@@ -1,0 +1,68 @@
+//! Dates, times and time zones, with the API of the Rust crate chrono.
+pub use time_delta::OutOfRangeError
+pub use time_delta::TimeDelta
+
+/// Alias of [`TimeDelta`].
+pub type Duration = TimeDelta
+
+use std::fmt
+
+/// A convenience module appropriate for glob imports (`use chrono::prelude::*;`).
+pub mod prelude {
+    pub use pkg::Local
+    pub use pkg::SubsecRound
+    pub use pkg::{DateTime, SecondsFormat}
+    pub use pkg::{Datelike, Month, Timelike, Weekday}
+    pub use pkg::{FixedOffset, Utc}
+    pub use pkg::{NaiveDate, NaiveDateTime, NaiveTime}
+    pub use pkg::{Offset, TimeZone}
+}
+
+pub use datetime::DateTime
+pub use datetime::{MAX_DATETIME, MIN_DATETIME}
+pub use format::{ParseError, ParseResult, SecondsFormat}
+pub use month::ParseMonthError
+pub use month::{Month, Months}
+pub use naive::{Days, NaiveDate, NaiveDateTime, NaiveTime}
+pub use naive::{IsoWeek, NaiveWeek}
+pub use offset::Local
+pub use offset::LocalResult
+pub use offset::MappedLocalTime
+pub use offset::{FixedOffset, Offset, TimeZone, Utc}
+pub use round::{DurationRound, RoundingError, SubsecRound}
+pub use traits::{Datelike, Timelike}
+pub use weekday::ParseWeekdayError
+pub use weekday::Weekday
+pub use weekday_set::WeekdaySet
+
+/// Out of range error type used in various converting APIs
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+pub struct OutOfRange { _private: () }
+
+impl OutOfRange {
+    const fn new() -> OutOfRange {
+        OutOfRange { _private: () }
+    }
+}
+
+impl fmt::Display for OutOfRange {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("out of range")
+    }
+}
+
+impl fmt::Debug for OutOfRange {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("out of range")
+    }
+}
+
+impl std::error::Error for OutOfRange {}
+
+/// `Option::expect` for a `const fn`.
+pub(package) const fn expect<T>(opt: Option<T>, msg: &str) -> T where T: Copy {
+    match opt {
+        Some(val) => val
+        None => panic(msg)
+    }
+}

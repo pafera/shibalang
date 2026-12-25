@@ -42,11 +42,12 @@ shiba_resolve.workspace = true
 shiba_rsimport.workspace = true
 shiba_span.workspace = true
 target-lexicon.workspace = true
+tempfile.workspace = true
+toml.workspace = true
 
 [dev-dependencies]
 serde.workspace = true
 shiba_eval.workspace = true
-tempfile.workspace = true
 
 [[test]]
 name = "main"

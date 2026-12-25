@@ -1,0 +1,90 @@
+//! The zones with no area; made by tools/generate.py.
+use pkg::Tz
+
+pub const CET: Tz = Tz::CET
+
+pub const CST6CDT: Tz = Tz::CST6CDT
+
+pub const CUBA: Tz = Tz::Cuba
+
+pub const EET: Tz = Tz::EET
+
+pub const EST: Tz = Tz::EST
+
+pub const EST5EDT: Tz = Tz::EST5EDT
+
+pub const EGYPT: Tz = Tz::Egypt
+
+pub const EIRE: Tz = Tz::Eire
+
+pub const GB: Tz = Tz::GB
+
+pub const GB_EIRE: Tz = Tz::GBEire
+
+pub const GMT: Tz = Tz::GMT
+
+pub const GMT_PLUS0: Tz = Tz::GMTPlus0
+
+pub const GMT_MINUS0: Tz = Tz::GMTMinus0
+
+pub const GMT0: Tz = Tz::GMT0
+
+pub const GREENWICH: Tz = Tz::Greenwich
+
+pub const HST: Tz = Tz::HST
+
+pub const HONGKONG: Tz = Tz::Hongkong
+
+pub const ICELAND: Tz = Tz::Iceland
+
+pub const IRAN: Tz = Tz::Iran
+
+pub const ISRAEL: Tz = Tz::Israel
+
+pub const JAMAICA: Tz = Tz::Jamaica
+
+pub const JAPAN: Tz = Tz::Japan
+
+pub const KWAJALEIN: Tz = Tz::Kwajalein
+
+pub const LIBYA: Tz = Tz::Libya
+
+pub const MET: Tz = Tz::MET
+
+pub const MST: Tz = Tz::MST
+
+pub const MST7MDT: Tz = Tz::MST7MDT
+
+pub const NZ: Tz = Tz::NZ
+
+pub const NZCHAT: Tz = Tz::NZCHAT
+
+pub const NAVAJO: Tz = Tz::Navajo
+
+pub const PRC: Tz = Tz::PRC
+
+pub const PST8PDT: Tz = Tz::PST8PDT
+
+pub const POLAND: Tz = Tz::Poland
+
+pub const PORTUGAL: Tz = Tz::Portugal
+
+pub const ROC: Tz = Tz::ROC
+
+pub const ROK: Tz = Tz::ROK
+
+pub const SINGAPORE: Tz = Tz::Singapore
+
+pub const TURKEY: Tz = Tz::Turkey
+
+pub const UCT: Tz = Tz::UCT
+
+pub const UTC: Tz = Tz::UTC
+
+pub const UNIVERSAL: Tz = Tz::Universal
+
+pub const WSU: Tz = Tz::WSU
+
+pub const WET: Tz = Tz::WET
+
+pub const ZULU: Tz = Tz::Zulu

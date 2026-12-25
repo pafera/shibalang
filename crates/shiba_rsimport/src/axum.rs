@@ -1,4 +1,4 @@
-//! R32: what the macros of `axum` make: `#[derive(FromRef)]` as its impls. `#[debug_handler]`
+//! R37: what the macros of `axum` make: `#[derive(FromRef)]` as its impls. `#[debug_handler]`
 //! and `#[debug_middleware]` only check, and go. What a panic handler looks into is always a
 //! `String`.
 
@@ -10,7 +10,7 @@ use crate::edits::Edits;
 use crate::names::{self, Crate};
 use crate::rules::{count, range, whole_line, Rewritten};
 
-const RULE: &str = "R32 axum";
+const RULE: &str = "R37 axum";
 const CHECKS: [&str; 2] = ["debug_handler", "debug_middleware"];
 
 type Paths = syn::punctuated::Punctuated<syn::Path, syn::Token![,]>;

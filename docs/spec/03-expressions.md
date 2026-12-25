@@ -112,7 +112,7 @@ fn area(shape: &Shape) -> f64 {
 - A `match` must be exhaustive; otherwise it is `E0330`, whose fix lists the missing arms.
 - An arm's body is a block `{ … }` or an expression. `P => e` and `P => { e }` are both canonical, and `shibac fmt` keeps the one that was written.
 - Patterns:
-  - literals (numbers may be negative: `-1`, `-2.5`), and ranges `0..=9` (`-5..=-1`; a bound may name a constant: `i32::MIN..=-1`, `0..LIMIT`);
+  - literals (numbers may be negative: `-1`, `-2.5`), and ranges `0..=9` (`-5..=-1`; a bound may name a constant: `i32::MIN..=-1`, `0..LIMIT`). One bound may be left out: `1..`, `..=9`, `..LIMIT`;
   - tuples, structs and enums, with one `..` in a tuple or tuple-struct pattern for the fields between (`(a, .., z)`, `P(x, ..)`; `(..)` is `_`);
   - slices `[first, .., last]`. `rest @ ..` binds the skipped elements: `[T; N-k]` from a `[T; N]`, `&[T; N-k]` from a `&[T; N]`, `&[T]` from a `&[T]`. `..` needs an array of known length. Elements move out of an array by value;
   - bindings `x @ pat`, and `ref x`/`ref mut x`, which borrow and never move;

@@ -8,6 +8,7 @@ use toml::{Table, Value};
 use crate::{paths, Finding, Kind};
 
 const CARGO: &str = "Cargo.toml";
+pub const MACRO_CRATE: &str = "a proc-macro crate: shiba has no macros";
 
 /// The packages to import and the profiles, which Cargo reads from the root only.
 #[derive(Debug)]
@@ -26,6 +27,8 @@ pub struct CargoPackage {
     pub edition: u16,
     pub license: Option<String>,
     pub lib: Option<Target>,
+    /// Whether that is a library of procedural macros.
+    pub macros: bool,
     pub bins: Vec<Target>,
     /// Integration tests: each a crate of its own.
     pub tests: Vec<Target>,
@@ -51,6 +54,8 @@ pub struct Dep {
     pub dev: bool,
     pub optional: bool,
     pub features: Vec<String>,
+    /// Whether it takes the crate's default features.
+    pub defaults: bool,
     /// The `cfg(..)` or triple of a `[target.…]` table.
     pub target: Option<String>,
     /// Its directory, when it is in the source tree.
@@ -310,9 +315,11 @@ impl Reader<'_> {
                 findings.push(note(dir, format!("`{key}` has no counterpart")));
             }
         }
+        let mut macros = false;
         if let Some(lib) = table.get("lib").and_then(Value::as_table) {
-            if lib.get("proc-macro").and_then(Value::as_bool) == Some(true) {
-                findings.push(note(dir, "a proc-macro crate: shiba has no macros"));
+            macros = lib.get("proc-macro").and_then(Value::as_bool) == Some(true);
+            if macros {
+                findings.push(note(dir, MACRO_CRATE));
             }
             let kinds = strings(lib.get("crate-type"));
             if kinds.iter().any(|kind| kind != "lib" && kind != "rlib") {
@@ -332,6 +339,7 @@ impl Reader<'_> {
                 .unwrap_or(2015),
             license: text("license")?,
             lib,
+            macros,
             bins,
             tests: self.found(dir, &table, "test", "tests"),
             deps,
@@ -587,7 +595,8 @@ impl Reader<'_> {
                 ));
             }
         }
-        if path.is_some() && of("default-features").and_then(Value::as_bool) == Some(false) {
+        let defaults = of("default-features").and_then(Value::as_bool) != Some(false);
+        if path.is_some() && !defaults {
             findings.push(note(
                 dir,
                 format!("`{key}` has `default-features = false`, which shiba cannot say"),
@@ -603,6 +612,7 @@ impl Reader<'_> {
                 .and_then(Value::as_bool)
                 == Some(true),
             features,
+            defaults,
             target: None,
             path,
         })

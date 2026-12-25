@@ -444,14 +444,94 @@ fn a_word_only_shiba_reserves_is_still_a_name() {
     );
 }
 
-/// R10: a macro of one's own goes, and every use of it is named.
+/// R32: a macro of one's own is written out where it is called.
+#[test]
+fn macros_are_expanded_as_rust_does() {
+    same(
+        r#"
+macro_rules! double { ($x:expr) => { $x * 2 }; }
+macro_rules! or_zero {
+    ($e:expr) => { match $e { Ok(v) => v, Err(r) => { println!("no: {r}"); return 0 } } };
+}
+macro_rules! codes {
+    ($(#[$m:meta])* $vis:vis enum $name:ident { $($(#[$vm:meta])* $v:ident => $s:literal),+ $(,)? }) => {
+        $(#[$m])* #[derive(Clone, Copy)]
+        $vis enum $name { $($(#[$vm])* $v),+ }
+        impl $name {
+            const ALL: [$name; [$(stringify!($v)),+].len()] = [$($name::$v),+];
+            fn code(self) -> &'static str { match self { $($name::$v => $s),+ } }
+            fn parse(code: &str) -> Option<$name> { match code { $($s => Some($name::$v),)+ _ => None } }
+        }
+    };
+}
+macro_rules! part { ($p:literal) => { concat!("x = ", $p) }; }
+macro_rules! whole { () => { concat!("where ", part!("$1"), " and ", part!("$2")) }; }
+macro_rules! largest {
+    ($x:expr) => { $x };
+    ($x:expr, $($r:expr),+ $(,)?) => {{ let a = $x; let b = largest!($($r),+); if a > b { a } else { b } }};
+}
+macro_rules! getter {
+    ($name:ident -> $t:ty = $value:expr) => { fn $name() -> $t { $value } };
+}
+macro_rules! map {
+    ($($k:expr => $v:expr),* $(,)?) => {{
+        let mut m = std::collections::BTreeMap::new();
+        $(m.insert($k, $v);)*
+        m
+    }};
+}
+macro_rules! show { ($($t:tt)*) => { println!("{}", stringify!($($t)*)) }; }
+macro_rules! declare { ($n:ident) => { let $n = 5; let hidden = 7; println!("{}", $n + hidden); }; }
+
+codes! {
+    /// The kinds.
+    pub enum Kind {
+        /// First.
+        First => "first",
+        Second => "second",
+    }
+}
+
+getter!(limit -> Vec<i64> = vec![double!(1 + 2), 10 - double!(1 + 2)]);
+
+fn parse(text: &str) -> i64 {
+    let r = 1;
+    let n: i64 = or_zero!(text.parse::<i64>().map_err(|v| v.to_string()));
+    n + r
+}
+
+mod inner {
+    pub fn f(a: i32, b: i32) -> i32 { largest!(a, b, a + b - 1) }
+}
+
+fn main() {
+    println!("{:?} {} {}", limit(), parse("41"), parse("x"));
+    for kind in Kind::ALL { print!("{} {} ", kind.code(), Kind::parse(kind.code()).is_some()); }
+    println!("{} {}", Kind::parse("third").is_none(), whole!());
+    let (a, b) = (3, 4);
+    println!("{} {}", largest!(b, a, a * b, 2), inner::f(5, 1));
+    let m = 2;
+    println!("{:?}", map! { "k" => m, "j" => m + 1, });
+    show!(word);
+    let hidden = 100;
+    declare!(shown);
+    println!("{shown} {hidden}");
+    macro_rules! local { () => { hidden + 1 }; }
+    println!("{}", local!());
+    if double!(m) == 4 { println!("four") }
+}
+"#,
+    );
+}
+
+/// R10: a macro that cannot be expanded goes, and every use of it is named.
 #[test]
 fn a_macro_is_commented_out_and_its_uses_listed() {
     let dir = tree(&[
         MANIFEST,
         (
             "rs/src/main.rs",
-            "mod a;\n/// Twice.\nmacro_rules! twice {\n    ($e:expr) => {\n        $e * 2 /* x */\n    };\n}\n\
+            "mod a;\n/// Twice.\nmacro_rules! twice {\n    ($e:stmt) => {\n        $e * 2 /* x */\n    };\n}\n\
              fn main() {\n    println!(\"{}\", twice!(4));\n    a::f();\n}\n",
         ),
         ("rs/src/a.rs", "pub fn f() {\n    twice!(1);\n}\n"),
@@ -668,7 +748,7 @@ fn a_crate_macro_is_not_the_projects() {
             "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nlog = \"0.4\"\n",
         ),
         ("rs/src/lib.rs", "#[macro_use]\nmod mac;\nfn go() {\n    log::info!(\"a\");\n}\n"),
-        ("rs/src/mac.rs", "macro_rules! info {\n    () => {};\n}\nfn own() {\n    info!();\n}\n"),
+        ("rs/src/mac.rs", "macro_rules! info {\n    ($s:stmt) => {};\n}\nfn own() {\n    info!(1);\n}\n"),
     ]);
     let (data, _) = import(&dir);
     let found = findings(&data);
@@ -1436,6 +1516,292 @@ Some("14")
 true
  INFO app: started 1 id=7 name=n
  WARN app: careful what=Some(1)
+"#;
+    assert_eq!(all.get(..wanted.len()), Some(wanted), "{all}");
+}
+
+/// `rs_*` packages stand in for crates without an entry in `deps.toml`.
+#[test]
+fn text_packages_do_what_their_crates_do() {
+    let source = r#"
+use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, CONTROLS, NON_ALPHANUMERIC};
+use pulldown_cmark::{html, Options, Parser};
+
+const PATH: &AsciiSet = &CONTROLS.add(b' ').add(b'/').add(b'%');
+
+fn main() {
+    println!("{}", utf8_percent_encode("a b/ü%", PATH));
+    let all: String = utf8_percent_encode("a-b", NON_ALPHANUMERIC).collect();
+    println!("{all} {:?}", percent_decode_str("a%20b").decode_utf8().unwrap());
+    println!("{}", percent_decode_str("%ff").decode_utf8().is_err());
+    let mut out = String::new();
+    let parser = Parser::new_ext("T\n=\n\n~~a~~ *b*", Options::ENABLE_STRIKETHROUGH);
+    html::push_html(&mut out, parser);
+    print!("{out}");
+}
+"#;
+    let cargo = manifest_with("percent-encoding = \"2\"\npulldown-cmark = \"0.12\"\n");
+    let dir = tree(&[("rs/Cargo.toml", &cargo), ("rs/src/main.rs", source)]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}\n{}", files["src/main.shiba"]);
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    let wanted =
+        "a%20b%2F%C3%BC%25\na%2Db \"a b\"\ntrue\n<h1>T</h1>\n<p><del>a</del> <em>b</em></p>\n";
+    assert_eq!(all.get(..wanted.len()), Some(wanted), "{all}");
+}
+
+/// R34: a derive of the project's own is run only when asked for.
+#[test]
+fn derives_of_the_project_are_run_when_asked() {
+    let package = |name: &str, rest: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{rest}")
+    };
+    let app = package(
+        "app",
+        "[dependencies]\nnamed-derive = { path = \"../named\" }\n",
+    );
+    let named = package("named-derive", "[lib]\nproc-macro = true\n");
+    let main = r#"
+use named_derive::Named;
+
+/// A row.
+#[derive(Debug, Named)]
+#[named(table = "rows")]
+struct Row {
+    #[named(skip)]
+    id: i64,
+    title: String,
+}
+
+#[derive(Named)]
+struct Tag { word: String }
+
+mod old {
+    #[derive(Default, named_derive::Named)]
+    pub struct Broken { pub fails: i64 }
+}
+
+fn main() {
+    let row = Row { id: 1, title: "a".to_string() };
+    println!("{row:?} {} {} {}", row.id, Row::NAME, Tag::NAME);
+    println!("{}", Tag { word: "w".to_string() }.word);
+    println!("{}", old::Broken::default().fails);
+}
+"#;
+    let lib = r#"
+use proc_macro::{TokenStream, TokenTree};
+
+#[proc_macro_derive(Named, attributes(named))]
+pub fn named(input: TokenStream) -> TokenStream {
+    let text = input.to_string();
+    if text.contains("fails") { panic!("no name for this"); }
+    let mut trees = input.into_iter();
+    while let Some(tree) = trees.next() {
+        if matches!(&tree, TokenTree::Ident(word) if word.to_string() == "struct") { break; }
+    }
+    let name = trees.next().unwrap().to_string();
+    let helped = text.matches("named").count();
+    format!("impl {name} {{ pub const NAME: &'static str = \"{name} {helped}\"; }}").parse().unwrap()
+}
+"#;
+    let build = |main: &str| {
+        tree(&[
+            (
+                "rs/Cargo.toml",
+                "[workspace]\nmembers = [\"app\", \"named\"]\n",
+            ),
+            ("rs/app/Cargo.toml", &app),
+            ("rs/app/src/main.rs", main),
+            ("rs/named/Cargo.toml", &named),
+            ("rs/named/src/lib.rs", lib),
+        ])
+    };
+    let dir = build(main);
+    let port = |args: &[&str], out: &str| {
+        let args = [&["import", "--no-check"], args, &["rs", out]].concat();
+        let (code, _, all) = shibac(dir.path(), &args);
+        assert_eq!(code, 0, "{all}");
+        std::fs::read_to_string(dir.path().join(out).join("PORT.md")).expect("read PORT.md")
+    };
+    let text = port(&[], "plain");
+    assert!(text.contains("derive `Named` was not run"), "{text}");
+    let text = port(&["--run-macros"], "partly");
+    assert!(text.contains("it panicked: no name for this"), "{text}");
+    assert!(!dir.path().join("rs/target").exists());
+
+    let dir = build(&main.replace(", named_derive::Named)", ")"));
+    let (code, _, all) = shibac(dir.path(), &["import", "--run-macros", "rs", "out"]);
+    assert_eq!(code, 0, "{all}");
+    let text = std::fs::read_to_string(dir.path().join("out/PORT.md")).expect("read PORT.md");
+    assert!(!text.contains("macro"), "{text}");
+    let at = ["out", "out/app"].map(|at| dir.path().join(at));
+    let at = at
+        .iter()
+        .find(|at| at.join("shiba.toml").exists())
+        .expect("a package");
+    let (code, _, all) = shibac(at, &["run"]);
+    assert_eq!(code, 0, "{all}");
+    let rust = "Row { id: 1, title: \"a\" } 1 Row 2 Tag 0\nw\n0\n";
+    assert_eq!(all.get(..rust.len()), Some(rust), "{all}");
+}
+
+/// R33: labelled blocks and what else has another spelling.
+#[test]
+fn forms_with_another_spelling_mean_the_same() {
+    same(
+        r#"
+mod a { pub fn one() -> i32 { 1 } pub mod b { pub fn two() -> i32 { 2 } } }
+use {a::one, a::b::two};
+struct Loud(i32);
+impl Drop for Loud { fn drop(&mut self) { print!("drop {} ", self.0); } }
+fn early(n: i32) -> i32 {
+    let _outer = Loud(n);
+    let got = 'found: {
+        let _inner = Loud(-n);
+        if n == 1 { break 'found 10; }
+        if n == 2 { return 20; }
+        n * 100
+    };
+    got + 1
+}
+fn rounds() {
+    let mut seen = 0;
+    'all: for i in 0..6 {
+        'step: {
+            if i == 1 { continue 'all; }
+            if i == 4 { break 'all; }
+            for j in 0..3 { if j == 1 { break; } if i == 3 { break 'step; } }
+            seen += i;
+        }
+        seen += 100;
+    }
+    println!("{seen}");
+}
+fn main() {
+    println!("{} {} {}", early(1), early(2), early(3));
+    rounds();
+    let parts: Vec<Vec<i32>> = [1, 2, 3].chunks(2).map(<[_]>::to_vec).collect();
+    println!("{parts:?} {} {}", one(), two());
+    if one() == 1 { println!("a") } println!("b");
+}
+"#,
+    );
+}
+
+/// R35.
+#[test]
+fn bounds_without_for_and_unpin_mean_the_same() {
+    same(
+        r#"
+struct Holder<'a> { text: &'a str }
+fn call<F>(f: F) -> usize where F: for<'a> Fn(&'a str) -> &'a str { f("abc").len() }
+fn boxed(f: Box<dyn for<'a> Fn(&'a str) -> &'a str + Unpin>) -> usize { f("abc").len() }
+fn given(f: impl for<'a> Fn(&'a str) -> &'a str) -> usize { f("abc").len() }
+fn before<F>(f: F) -> usize where for<'a> F: Fn(Holder<'a>) -> usize + Unpin { f(Holder { text: "abcd" }) }
+fn pointer(f: for<'a> fn(&'a str, &str) -> &'a str) -> usize { f("abc", "").len() }
+fn own<T: Unpin>(t: T) -> T { t }
+fn first<'a>(s: &'a str, _: &str) -> &'a str { &s[1..] }
+fn main() {
+    println!("{} {}", call(|s| &s[1..]), boxed(Box::new(|s| &s[1..])));
+    println!("{} {}", given(|s| &s[2..]), before(|h| h.text.len()));
+    println!("{} {}", pointer(first), own(3));
+}
+"#,
+    );
+}
+
+/// Zones have other names in shiba, and `with` names a module of the package.
+#[test]
+#[cfg(unix)]
+fn dates_zones_and_decimals_do_what_their_crates_do() {
+    let source = r#"
+use chrono::{DateTime, TimeZone, Utc};
+use chrono_tz::America::New_York;
+use chrono_tz::Europe;
+use chrono_tz::{Tz, UTC};
+
+const HOME: Tz = chrono_tz::Asia::Tokyo;
+
+fn name(tz: Tz) -> &'static str {
+    match tz {
+        Tz::Europe__Berlin => "berlin",
+        chrono_tz::US::Pacific => "pacific",
+        _ => tz.name(),
+    }
+}
+
+mod inner {
+    use chrono_tz::{America, Tz};
+    pub fn zones() -> Vec<Tz> {
+        vec![America::Argentina::Buenos_Aires, America::New_York, Tz::America__PortauPrince, Tz::EST5EDT, chrono_tz::GBEire]
+    }
+    pub fn read(name: &str) -> Option<Tz> {
+        use std::str::FromStr;
+        Tz::from_str(name).ok()
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug)]
+struct Row {
+    #[serde(with = "chrono::serde::ts_seconds")]
+    at: DateTime<Utc>,
+    #[serde(default, with = "chrono::serde::ts_milliseconds_option")]
+    end: Option<DateTime<Utc>>,
+    #[serde(with = "rust_decimal::serde::str")]
+    price: rust_decimal::Decimal,
+    zone: Tz,
+}
+
+/// `Tz` is a type of any zone here, and that of `chrono-tz` elsewhere.
+fn day<Tz: TimeZone>(t: &DateTime<Tz>) -> String {
+    t.date_naive().to_string()
+}
+
+/// Named as the zones that `main` has.
+#[derive(serde::Serialize, serde::Deserialize, Debug)]
+enum City {
+    London,
+    Rome,
+}
+
+fn main() {
+    use chrono_tz::Europe::London;
+    let cities: Vec<City> = serde_json::from_str("[\"London\",\"Rome\"]").unwrap();
+    println!("{} {:?} {}", serde_json::to_string(&cities).unwrap(), City::London, London);
+    println!("{:?} {:?}", inner::zones(), inner::read("Asia/Tokyo"));
+    let row = Row { at: Utc.timestamp_opt(5, 0).unwrap(), end: None, price: rust_decimal::Decimal::new(150, 2), zone: Europe::Berlin };
+    let text = serde_json::to_string(&row).unwrap();
+    println!("{} {:?}", text, serde_json::from_str::<Row>(&text).unwrap());
+    let t = Utc.with_ymd_and_hms(2024, 7, 1, 12, 0, 0).unwrap();
+    let b: DateTime<Tz> = t.with_timezone(&New_York);
+    println!("{} {}", b, t.with_timezone(&Europe::Berlin));
+    println!("{} {} {}", name(Europe::Berlin), name(HOME), name(UTC));
+    println!("{}", t.with_timezone(&chrono_tz::Etc::GMTPlus5));
+    println!("{}", t.with_timezone(&Tz::Asia__Kolkata));
+    println!("{}", day(&t.with_timezone(&Tz::Pacific__Auckland)));
+}
+"#;
+    let cargo = manifest_with(
+        "chrono = { version = \"0.4\", features = [\"serde\"] }\n\
+         chrono-tz = { version = \"0.10\", features = [\"serde\"] }\n\
+         rust_decimal = { version = \"1\", features = [\"serde-with-str\"] }\n\
+         serde = { version = \"1\", features = [\"derive\"] }\nserde_json = \"1\"\n",
+    );
+    let dir = tree(&[("rs/Cargo.toml", &cargo), ("rs/src/main.rs", source)]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}\n{}", files["src/main.shiba"]);
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    // What the crates print.
+    let wanted = r#"["London","Rome"] London Europe/London
+[America/Argentina/Buenos_Aires, America/New_York, America/Port-au-Prince, EST5EDT, GB-Eire] Some(Asia/Tokyo)
+{"at":5,"end":null,"price":"1.50","zone":"Europe/Berlin"} Row { at: 1970-01-01T00:00:05Z, end: None, price: 1.50, zone: Europe/Berlin }
+2024-07-01 08:00:00 EDT 2024-07-01 14:00:00 CEST
+berlin Asia/Tokyo UTC
+2024-07-01 07:00:00 -05
+2024-07-01 17:30:00 IST
+2024-07-02
 "#;
     assert_eq!(all.get(..wanted.len()), Some(wanted), "{all}");
 }

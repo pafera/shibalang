@@ -38,6 +38,8 @@ pub struct Items {
     scopes: HashMap<Place, Scope>,
     pub asyncs: Asyncs,
     pub functions: Calls,
+    /// The functions fields name (R36).
+    pub wires: BTreeSet<String>,
     /// By crate root, the root each outside name leads to.
     externs: HashMap<usize, BTreeMap<String, usize>>,
     /// Every word of the project: no new name may be one.
@@ -61,6 +63,7 @@ impl Items {
         };
         let tokens: TokenStream = text.parse().unwrap_or_default();
         self.asyncs.add(&file);
+        self.wires.extend(crate::serdes::wires(&file));
         self.functions.add(&file.items, place);
         if picked(&file.attrs) {
             self.functions.leave_out(place);
@@ -441,7 +444,7 @@ fn fresh(name: &str, words: &BTreeSet<String>) -> String {
 }
 
 /// `actp_name` and `NominalKey` as `ACTP_NAME` and `NOMINAL_KEY`.
-fn upper(name: &str) -> String {
+pub fn upper(name: &str) -> String {
     let mut out = String::new();
     let bare = name.trim_start_matches('_');
     let chars: Vec<char> = bare.chars().collect();

@@ -41,7 +41,7 @@ impl Display for TryFromSliceError {
 }
 
 /// `[f(0), f(1), .., f(N - 1)]`.
-pub fn from_fn<T, F, const N: usize>(f: F) -> [T; N] where F: FnMut(usize) -> T {
+pub fn from_fn<T, const N: usize, F>(f: F) -> [T; N] where F: FnMut(usize) -> T {
     let mut f = f
     let mut items: Vec<T> = Vec::with_capacity(N)
     for index in 0..N {

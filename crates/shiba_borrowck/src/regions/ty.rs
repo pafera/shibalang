@@ -195,8 +195,13 @@ fn variance_in(
             variance_in(ctxt, output, at, uses, guess, seen);
         }
         // `dyn Tr<..> + 'r`: covariant in `'r`, invariant in the rest.
-        TyKind::Dyn(_, _, own) => {
+        TyKind::Dyn(refs, _, own) => {
             region(own, at, uses);
+            for arg in refs.iter().flat_map(|r| &r.substs.0) {
+                if let GenericArg::Region(named) = arg {
+                    region(*named, Var::Inv, uses);
+                }
+            }
             for part in ty.walk(tcx) {
                 variance_in(ctxt, part, Var::Inv, uses, guess, seen);
             }

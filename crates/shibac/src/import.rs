@@ -23,6 +23,7 @@ pub fn import(
     members: &[String],
     fix: bool,
     check: bool,
+    macros: bool,
 ) -> Report {
     let (source, dest) = match places(source, dest) {
         Ok(places) => places,
@@ -35,6 +36,7 @@ pub fn import(
         bundled: (crate::commands::bundled_dir(globals).iter())
             .filter_map(|dir| std::path::absolute(dir).ok())
             .collect(),
+        macros: macros.then_some(crate::import_macros::run),
     };
     let mut imported = match shiba_rsimport::import(&source, &options) {
         Ok(imported) => imported,

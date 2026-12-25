@@ -1,0 +1,47 @@
+mod unlocalized {
+    #[derive(Copy, Clone, Debug)]
+    pub(package) struct Locale
+
+    pub(package) const fn default_locale() -> Locale {
+        Locale
+    }
+
+    pub(package) const fn short_months(_locale: Locale) -> &'static [&'static str] {
+        &["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    }
+
+    pub(package) const fn long_months(_locale: Locale) -> &'static [&'static str] {
+        &[
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
+        ]
+    }
+
+    pub(package) const fn short_weekdays(_locale: Locale) -> &'static [&'static str] {
+        &["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+    }
+
+    pub(package) const fn long_weekdays(_locale: Locale) -> &'static [&'static str] {
+        &["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+    }
+
+    pub(package) const fn am_pm(_locale: Locale) -> &'static [&'static str] {
+        &["AM", "PM"]
+    }
+
+    pub(package) const fn decimal_point(_locale: Locale) -> &'static str {
+        "."
+    }
+}
+
+pub(package) use unlocalized::*

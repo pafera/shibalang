@@ -242,6 +242,13 @@ pub struct Crate {
     pub renamed: BTreeMap<String, String>,
     /// The Cargo packages that a bundled package stands in for.
     pub standing: BTreeSet<String>,
+    /// Those that `std` stands in for, and a bundled package for the rest.
+    pub beside: BTreeSet<String>,
+    /// The functions that a `serialize_with` or `deserialize_with` of the
+    /// project names.
+    pub wires: BTreeSet<String>,
+    /// Whether it has a `serialize` or `deserialize` that is not of `serde`.
+    pub serdes: bool,
     /// The functions and methods of its own.
     pub functions: BTreeSet<String>,
     /// Those that take `self`.
@@ -250,6 +257,8 @@ pub struct Crate {
     pub heads: BTreeSet<String>,
     /// The types, traits, modules and aliases it defines.
     pub defined: BTreeSet<String>,
+    /// The variants of its enums.
+    pub variants: BTreeSet<String>,
     /// Where each name brought in by `use` comes from.
     pub imported: BTreeMap<String, BTreeSet<Vec<String>>>,
     /// The words of the type or first value of each static, function, parameter
@@ -279,7 +288,12 @@ impl Crate {
                 self.imported.entry(local).or_default().insert(leaf.path);
             }
         }
-        Defined(&mut self.defined).visit_file(file);
+        Defined {
+            names: &mut self.defined,
+            parameters: true,
+        }
+        .visit_file(file);
+        Variants(&mut self.variants).visit_file(file);
         Typed(self).visit_file(file);
     }
 
@@ -323,6 +337,11 @@ impl Crate {
     }
 }
 
+/// Whether it has the name of a method of `serde`.
+fn is_serde(signature: &syn::Signature) -> bool {
+    signature.ident == "serialize" || signature.ident == "deserialize"
+}
+
 struct Typed<'a>(&'a mut Crate);
 
 impl Typed<'_> {
@@ -347,6 +366,19 @@ impl<'ast> Visit<'ast> for Typed<'_> {
         if let Some(name) = &field.ident {
             self.add(&format!(".{name}"), &field.ty);
         }
+    }
+
+    fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
+        self.0.serdes |= (item.items.iter())
+            .any(|item| matches!(item, syn::TraitItem::Fn(item) if is_serde(&item.sig)));
+        visit::visit_item_trait(self, item);
+    }
+
+    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+        self.0.serdes |= item.trait_.is_none()
+            && (item.items.iter())
+                .any(|item| matches!(item, syn::ImplItem::Fn(item) if is_serde(&item.sig)));
+        visit::visit_item_impl(self, item);
     }
 
     fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
@@ -389,7 +421,31 @@ impl<'ast> Visit<'ast> for Typed<'_> {
     }
 }
 
-struct Defined<'a>(&'a mut BTreeSet<String>);
+struct Variants<'a>(&'a mut BTreeSet<String>);
+
+impl<'ast> Visit<'ast> for Variants<'_> {
+    fn visit_variant(&mut self, variant: &'ast syn::Variant) {
+        self.0.insert(variant.ident.to_string());
+        visit::visit_variant(self, variant);
+    }
+}
+
+/// The types, traits, modules and aliases that one file defines.
+pub fn defined_in(file: &syn::File) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    Defined {
+        names: &mut names,
+        parameters: false,
+    }
+    .visit_file(file);
+    names
+}
+
+struct Defined<'a> {
+    names: &'a mut BTreeSet<String>,
+    /// Whether the `T` of `fn f<T>` counts.
+    parameters: bool,
+}
 
 impl<'ast> Visit<'ast> for Defined<'_> {
     fn visit_item(&mut self, item: &'ast syn::Item) {
@@ -403,11 +459,13 @@ impl<'ast> Visit<'ast> for Defined<'_> {
             syn::Item::Mod(item) => &item.ident,
             _ => return visit::visit_item(self, item),
         };
-        self.0.insert(name.to_string());
+        self.names.insert(name.to_string());
         visit::visit_item(self, item);
     }
 
     fn visit_type_param(&mut self, param: &'ast syn::TypeParam) {
-        self.0.insert(param.ident.to_string());
+        if self.parameters {
+            self.names.insert(param.ident.to_string());
+        }
     }
 }

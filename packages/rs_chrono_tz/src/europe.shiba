@@ -1,0 +1,130 @@
+//! The zones of `Europe`; made by tools/generate.py.
+use pkg::Tz
+
+pub const AMSTERDAM: Tz = Tz::EuropeAmsterdam
+
+pub const ANDORRA: Tz = Tz::EuropeAndorra
+
+pub const ASTRAKHAN: Tz = Tz::EuropeAstrakhan
+
+pub const ATHENS: Tz = Tz::EuropeAthens
+
+pub const BELFAST: Tz = Tz::EuropeBelfast
+
+pub const BELGRADE: Tz = Tz::EuropeBelgrade
+
+pub const BERLIN: Tz = Tz::EuropeBerlin
+
+pub const BRATISLAVA: Tz = Tz::EuropeBratislava
+
+pub const BRUSSELS: Tz = Tz::EuropeBrussels
+
+pub const BUCHAREST: Tz = Tz::EuropeBucharest
+
+pub const BUDAPEST: Tz = Tz::EuropeBudapest
+
+pub const BUSINGEN: Tz = Tz::EuropeBusingen
+
+pub const CHISINAU: Tz = Tz::EuropeChisinau
+
+pub const COPENHAGEN: Tz = Tz::EuropeCopenhagen
+
+pub const DUBLIN: Tz = Tz::EuropeDublin
+
+pub const GIBRALTAR: Tz = Tz::EuropeGibraltar
+
+pub const GUERNSEY: Tz = Tz::EuropeGuernsey
+
+pub const HELSINKI: Tz = Tz::EuropeHelsinki
+
+pub const ISLE_OF_MAN: Tz = Tz::EuropeIsleOfMan
+
+pub const ISTANBUL: Tz = Tz::EuropeIstanbul
+
+pub const JERSEY: Tz = Tz::EuropeJersey
+
+pub const KALININGRAD: Tz = Tz::EuropeKaliningrad
+
+pub const KIEV: Tz = Tz::EuropeKiev
+
+pub const KIROV: Tz = Tz::EuropeKirov
+
+pub const KYIV: Tz = Tz::EuropeKyiv
+
+pub const LISBON: Tz = Tz::EuropeLisbon
+
+pub const LJUBLJANA: Tz = Tz::EuropeLjubljana
+
+pub const LONDON: Tz = Tz::EuropeLondon
+
+pub const LUXEMBOURG: Tz = Tz::EuropeLuxembourg
+
+pub const MADRID: Tz = Tz::EuropeMadrid
+
+pub const MALTA: Tz = Tz::EuropeMalta
+
+pub const MARIEHAMN: Tz = Tz::EuropeMariehamn
+
+pub const MINSK: Tz = Tz::EuropeMinsk
+
+pub const MONACO: Tz = Tz::EuropeMonaco
+
+pub const MOSCOW: Tz = Tz::EuropeMoscow
+
+pub const NICOSIA: Tz = Tz::EuropeNicosia
+
+pub const OSLO: Tz = Tz::EuropeOslo
+
+pub const PARIS: Tz = Tz::EuropeParis
+
+pub const PODGORICA: Tz = Tz::EuropePodgorica
+
+pub const PRAGUE: Tz = Tz::EuropePrague
+
+pub const RIGA: Tz = Tz::EuropeRiga
+
+pub const ROME: Tz = Tz::EuropeRome
+
+pub const SAMARA: Tz = Tz::EuropeSamara
+
+pub const SAN_MARINO: Tz = Tz::EuropeSanMarino
+
+pub const SARAJEVO: Tz = Tz::EuropeSarajevo
+
+pub const SARATOV: Tz = Tz::EuropeSaratov
+
+pub const SIMFEROPOL: Tz = Tz::EuropeSimferopol
+
+pub const SKOPJE: Tz = Tz::EuropeSkopje
+
+pub const SOFIA: Tz = Tz::EuropeSofia
+
+pub const STOCKHOLM: Tz = Tz::EuropeStockholm
+
+pub const TALLINN: Tz = Tz::EuropeTallinn
+
+pub const TIRANE: Tz = Tz::EuropeTirane
+
+pub const TIRASPOL: Tz = Tz::EuropeTiraspol
+
+pub const ULYANOVSK: Tz = Tz::EuropeUlyanovsk
+
+pub const UZHGOROD: Tz = Tz::EuropeUzhgorod
+
+pub const VADUZ: Tz = Tz::EuropeVaduz
+
+pub const VATICAN: Tz = Tz::EuropeVatican
+
+pub const VIENNA: Tz = Tz::EuropeVienna
+
+pub const VILNIUS: Tz = Tz::EuropeVilnius
+
+pub const VOLGOGRAD: Tz = Tz::EuropeVolgograd
+
+pub const WARSAW: Tz = Tz::EuropeWarsaw
+
+pub const ZAGREB: Tz = Tz::EuropeZagreb
+
+pub const ZAPOROZHYE: Tz = Tz::EuropeZaporozhye
+
+pub const ZURICH: Tz = Tz::EuropeZurich

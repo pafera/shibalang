@@ -454,10 +454,11 @@ impl char {
     pub fn is_ascii_lowercase(&self) -> bool {
         within(*self as u32, 97, 122)
     }
-    /// Whether the character is ASCII white space.
+    /// Whether the character is a space, tab, line feed, form feed or carriage
+    /// return.
     pub fn is_ascii_whitespace(&self) -> bool {
         let code = *self as u32
-        code == 32 || within(code, 9, 13)
+        code == 32 || within(code, 9, 10) || within(code, 12, 13)
     }
     /// Whether the character is an ASCII control character.
     pub fn is_ascii_control(&self) -> bool {

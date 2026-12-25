@@ -174,18 +174,24 @@ impl Lowerer<'_, '_> {
             }
             PatKind::Range(start, end, inclusive) => {
                 let ty = place.ty(&self.body, self.ctxt);
-                let value = self.read(place.clone());
-                let low = self.range_bound(start, ty);
+                let open = |bound: &HirPat| matches!(bound.kind, PatKind::Wild);
+                if !open(start) {
+                    let value = self.read(place.clone());
+                    let low = self.range_bound(start, ty);
+                    let above = self.temp(self.tcx().bool());
+                    self.assign(above, Rvalue::BinOp(BinOp::Ge, value, low));
+                    let mid = if open(end) { success } else { self.new_block() };
+                    self.terminate(Terminator::SwitchInt(
+                        Operand::Move(Place::new(above)),
+                        vec![(1, mid)],
+                        failure,
+                    ));
+                    if open(end) {
+                        return;
+                    }
+                    self.start(mid);
+                }
                 let high = self.range_bound(end, ty);
-                let above = self.temp(self.tcx().bool());
-                self.assign(above, Rvalue::BinOp(BinOp::Ge, value, low));
-                let mid = self.new_block();
-                self.terminate(Terminator::SwitchInt(
-                    Operand::Move(Place::new(above)),
-                    vec![(1, mid)],
-                    failure,
-                ));
-                self.start(mid);
                 let value = self.read(place.clone());
                 let op = if *inclusive { BinOp::Le } else { BinOp::Lt };
                 let below = self.temp(self.tcx().bool());

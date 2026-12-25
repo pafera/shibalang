@@ -1,3 +1,4 @@
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
 //! stdout:
 //! a b c d a b
 //! [1, 2] ["x", "y"] [3, 4] [5, 6] [7, 8] []

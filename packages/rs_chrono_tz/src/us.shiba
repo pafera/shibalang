@@ -1,0 +1,26 @@
+//! The zones of `US`; made by tools/generate.py.
+use pkg::Tz
+
+pub const ALASKA: Tz = Tz::USAlaska
+
+pub const ALEUTIAN: Tz = Tz::USAleutian
+
+pub const ARIZONA: Tz = Tz::USArizona
+
+pub const CENTRAL: Tz = Tz::USCentral
+
+pub const EAST_INDIANA: Tz = Tz::USEastIndiana
+
+pub const EASTERN: Tz = Tz::USEastern
+
+pub const HAWAII: Tz = Tz::USHawaii
+
+pub const INDIANA_STARKE: Tz = Tz::USIndianaStarke
+
+pub const MICHIGAN: Tz = Tz::USMichigan
+
+pub const MOUNTAIN: Tz = Tz::USMountain
+
+pub const PACIFIC: Tz = Tz::USPacific
+
+pub const SAMOA: Tz = Tz::USSamoa

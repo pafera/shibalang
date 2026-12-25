@@ -650,6 +650,54 @@ impl<'a> DoubleEndedIterator for SplitWhitespace<'a> {
     }
 }
 
+/// The words between ASCII whitespace; see `str::split_ascii_whitespace`.
+pub struct SplitAsciiWhitespace<'a> {
+    text: &'a str
+    /// Where the next search starts.
+    index: usize
+    /// Where the word still to produce ends.
+    end: usize
+}
+
+impl<'a> Iterator for SplitAsciiWhitespace<'a> {
+    type Item = &'a str
+    fn next(&mut self) -> Option<&'a str> {
+        let bytes = self.text.as_bytes()
+        let mut index = self.index
+        while index < self.end && bytes[index].is_ascii_whitespace() {
+            index += 1
+        }
+        let begin = index
+        while index < self.end && !bytes[index].is_ascii_whitespace() {
+            index += 1
+        }
+        self.index = index
+        if begin == index {
+            return None
+        }
+        Some(self.text.slice_unchecked(begin, index))
+    }
+}
+
+impl<'a> DoubleEndedIterator for SplitAsciiWhitespace<'a> {
+    fn next_back(&mut self) -> Option<&'a str> {
+        let bytes = self.text.as_bytes()
+        let mut end = self.end
+        while end > self.index && bytes[end - 1].is_ascii_whitespace() {
+            end -= 1
+        }
+        let last = end
+        while end > self.index && !bytes[end - 1].is_ascii_whitespace() {
+            end -= 1
+        }
+        self.end = end
+        if end == last {
+            return None
+        }
+        Some(self.text.slice_unchecked(end, last))
+    }
+}
+
 /// Every byte offset with the character that starts there, from either end;
 /// see `str::char_indices`.
 pub struct CharIndices<'a> {
@@ -1796,8 +1844,12 @@ impl str {
         true
     }
     /// The parts between runs of ASCII whitespace.
-    pub fn split_ascii_whitespace(&self) -> SplitWhitespace {
-        self.split_whitespace()
+    pub fn split_ascii_whitespace(&self) -> SplitAsciiWhitespace {
+        SplitAsciiWhitespace {
+            text: self,
+            index: 0,
+            end: self.len(),
+        }
     }
     /// The string with its first `count` matches of `from` replaced by `to`.
     pub fn replacen<P>(&self, from: P, to: &str, count: usize) -> String where P: Pattern {

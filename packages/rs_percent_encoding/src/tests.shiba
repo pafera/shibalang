@@ -1,0 +1,142 @@
+use std::borrow::Cow
+
+use crate::*
+
+const FRAGMENT: AsciiSet = CONTROLS.add(b' ').add(b'"').add(b'<').add(b'>').add(b'`')
+
+const PATH: AsciiSet = NON_ALPHANUMERIC.remove(b'/').remove(b'.')
+
+fn members(set: AsciiSet) -> Vec<u8> {
+    (0u8..128).filter(fn(byte) { set.contains(*byte) }).collect()
+}
+
+#[test]
+fn the_named_sets_hold_what_their_names_say() {
+    for byte in 0u8..128 {
+        assert_eq(CONTROLS.contains(byte), byte < 0x20 || byte == 0x7F)
+        assert_eq(NON_ALPHANUMERIC.contains(byte), !byte.is_ascii_alphanumeric())
+    }
+    assert(members(AsciiSet::EMPTY).is_empty())
+}
+
+#[test]
+fn sets_add_remove_join_and_invert() {
+    let a = AsciiSet::EMPTY.add(b'A')
+    let both = a.add(b'B')
+    assert_eq(members(both), b"AB".to_vec())
+    assert_eq(both.remove(b'B'), a)
+    assert_eq(a.union(AsciiSet::EMPTY.add(b'B')), both)
+    assert_eq(members(!both).len(), 126)
+    assert_eq(both.complement().complement(), both)
+}
+
+#[test]
+fn a_byte_encodes_to_upper_case_hex() {
+    for byte in 0..=255u8 {
+        assert_eq(percent_encode_byte(byte), format("%{byte:02X}"))
+    }
+}
+
+#[test]
+fn encoding_takes_a_set_by_value_or_reference() {
+    assert_eq(utf8_percent_encode("a <b>", FRAGMENT).to_string(), "a%20%3Cb%3E")
+    assert_eq(utf8_percent_encode("a <b>", &FRAGMENT).to_string(), "a%20%3Cb%3E")
+    assert_eq(utf8_percent_encode("/a b.c", PATH).to_string(), "/a%20b.c")
+    assert_eq(utf8_percent_encode("é", AsciiSet::EMPTY).to_string(), "%C3%A9")
+    assert_eq(percent_encode(b"\xFF\x00a", CONTROLS).to_string(), "%FF%00a")
+}
+
+#[test]
+fn encoding_yields_the_unchanged_runs_whole() {
+    let parts: Vec<&str> = utf8_percent_encode("foo bar?", NON_ALPHANUMERIC).collect()
+    assert_eq(parts, vec!["foo", "%20", "bar", "%3F"])
+    assert_eq(utf8_percent_encode("", NON_ALPHANUMERIC).size_hint(), (0, Some(0)))
+    assert_eq(utf8_percent_encode("abc", NON_ALPHANUMERIC).size_hint(), (1, Some(3)))
+}
+
+#[test]
+fn encoding_borrows_when_nothing_changes() {
+    let same: Cow<str> = utf8_percent_encode("foo", NON_ALPHANUMERIC).into()
+    assert(
+        match same {
+            Cow::Borrowed("foo") => true
+            _ => false
+        },
+    )
+    let empty: Cow<str> = utf8_percent_encode("", NON_ALPHANUMERIC).into()
+    assert(
+        match empty {
+            Cow::Borrowed("") => true
+            _ => false
+        },
+    )
+    let changed: Cow<str> = utf8_percent_encode("a b c", NON_ALPHANUMERIC).into()
+    assert(
+        match &changed {
+            Cow::Owned(_) => true
+            _ => false
+        },
+    )
+    assert_eq(changed.into_owned(), "a%20b%20c")
+}
+
+#[test]
+fn decoding_leaves_a_percent_sign_that_starts_nothing() {
+    for (text, want) in [
+        ("foo%20bar%3f", "foo bar?"),
+        ("%", "%"),
+        ("%4", "%4"),
+        ("%zz%41", "%zzA"),
+        ("%%41", "%A"),
+        ("%4%41", "%4A"),
+        ("%+1", "%+1"),
+        ("%2541", "%41"),
+    ] {
+        assert_eq(percent_decode_str(text).decode_utf8().unwrap().into_owned(), want)
+    }
+}
+
+#[test]
+fn decoding_borrows_when_nothing_changes() {
+    let same: Cow<[u8]> = percent_decode(b"100% %zz").into()
+    assert(
+        match same {
+            Cow::Borrowed(_) => true
+            _ => false
+        },
+    )
+    let changed: Cow<[u8]> = percent_decode(b"a%00").into()
+    assert(
+        match &changed {
+            Cow::Owned(_) => true
+            _ => false
+        },
+    )
+    assert_eq(changed.into_owned(), b"a\x00".to_vec())
+    assert(
+        match percent_decode(b"abc").decode_utf8() {
+            Ok(Cow::Borrowed("abc")) => true
+            _ => false
+        },
+    )
+    assert(
+        match percent_decode(b"abc").decode_utf8_lossy() {
+            Cow::Borrowed("abc") => true
+            _ => false
+        },
+    )
+}
+
+#[test]
+fn decoding_reports_or_replaces_what_is_not_utf8() {
+    let error = percent_decode(b"%00%9F%92%96").decode_utf8().unwrap_err()
+    assert_eq(error.valid_up_to(), 1)
+    assert_eq(error.error_len(), Some(1))
+    let raw = percent_decode(b"ab\xE2\x82").decode_utf8().unwrap_err()
+    assert_eq((raw.valid_up_to(), raw.error_len()), (2, None))
+    assert_eq(percent_decode(b"%F0%9F%92%96").decode_utf8_lossy().into_owned(), "💖")
+    assert_eq(
+        percent_decode(b"%00%9F%92%96").decode_utf8_lossy().into_owned(),
+        "\u{0}\u{FFFD}\u{FFFD}\u{FFFD}",
+    )
+}

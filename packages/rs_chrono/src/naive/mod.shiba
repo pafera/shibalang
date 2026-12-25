@@ -1,0 +1,102 @@
+//! Date and time types unconcerned with timezones.
+use std::hash::{Hash, Hasher}
+use std::ops::RangeInclusive
+
+use pkg::Weekday
+use pkg::expect
+pub use pkg::naive::date::{MAX_DATE, MIN_DATE}
+pub use pkg::naive::date::{NaiveDate, NaiveDateDaysIterator, NaiveDateWeeksIterator}
+pub use pkg::naive::datetime::{MAX_DATETIME, MIN_DATETIME, NaiveDateTime}
+pub use pkg::naive::isoweek::IsoWeek
+pub use pkg::naive::time::NaiveTime
+
+/// A week represented by a [`NaiveDate`] and a [`Weekday`] which is the first
+/// day of the week.
+#[derive(Clone, Copy, Debug)]
+pub struct NaiveWeek {
+    date: NaiveDate
+    start: Weekday
+}
+
+impl NaiveWeek {
+    /// Create a new `NaiveWeek`
+    pub(package) const fn new(date: NaiveDate, start: Weekday) -> Self {
+        Self { date, start }
+    }
+    #[track_caller]
+    pub const fn first_day(&self) -> NaiveDate {
+        expect(self.checked_first_day(), "first weekday out of range for `NaiveDate`")
+    }
+    pub const fn checked_first_day(&self) -> Option<NaiveDate> {
+        let start = self.start.num_days_from_monday() as i32
+        let ref_day = self.date.weekday_of().num_days_from_monday() as i32
+        // Calculate the number of days to subtract from `self.date`.
+        // Do not construct an intermediate date beyond `self.date`, because that may be out of
+        // range if `date` is close to `NaiveDate::MAX`.
+        let days = start -
+            ref_day -
+            if start > ref_day {
+                7
+            } else {
+                0
+            }
+        self.date.add_days(days)
+    }
+    #[track_caller]
+    pub const fn last_day(&self) -> NaiveDate {
+        expect(self.checked_last_day(), "last weekday out of range for `NaiveDate`")
+    }
+    pub const fn checked_last_day(&self) -> Option<NaiveDate> {
+        let end = self.start.pred().num_days_from_monday() as i32
+        let ref_day = self.date.weekday_of().num_days_from_monday() as i32
+        // Calculate the number of days to add to `self.date`.
+        // Do not construct an intermediate date before `self.date` (like with `first_day()`),
+        // because that may be out of range if `date` is close to `NaiveDate::MIN`.
+        let days = end -
+            ref_day +
+            if end < ref_day {
+                7
+            } else {
+                0
+            }
+        self.date.add_days(days)
+    }
+    #[track_caller]
+    pub fn days(&self) -> RangeInclusive<NaiveDate> {
+        // `expect` doesn't work because `RangeInclusive` is not `Copy`
+        self.checked_days().unwrap_or_else(
+            fn() { panic("first or last weekday is out of range for `NaiveDate`") },
+        )
+    }
+    pub fn checked_days(&self) -> Option<RangeInclusive<NaiveDate>> {
+        match (self.checked_first_day(), self.checked_last_day()) {
+            (Some(first), Some(last)) => Some(first..=last)
+            (_, _) => None
+        }
+    }
+}
+
+impl Eq for NaiveWeek {}
+
+impl PartialEq for NaiveWeek {
+    fn eq(&self, other: &Self) -> bool {
+        self.first_day() == other.first_day()
+    }
+}
+
+impl Hash for NaiveWeek {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        self.first_day().hash(state)
+    }
+}
+
+/// A duration in calendar days.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, PartialOrd, Ord)]
+pub struct Days(pub(package) u64)
+
+impl Days {
+    /// Construct a new `Days` from a number of days
+    pub const fn new(num: u64) -> Self {
+        Self(num)
+    }
+}

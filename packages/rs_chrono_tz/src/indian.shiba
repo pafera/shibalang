@@ -1,0 +1,24 @@
+//! The zones of `Indian`; made by tools/generate.py.
+use pkg::Tz
+
+pub const ANTANANARIVO: Tz = Tz::IndianAntananarivo
+
+pub const CHAGOS: Tz = Tz::IndianChagos
+
+pub const CHRISTMAS: Tz = Tz::IndianChristmas
+
+pub const COCOS: Tz = Tz::IndianCocos
+
+pub const COMORO: Tz = Tz::IndianComoro
+
+pub const KERGUELEN: Tz = Tz::IndianKerguelen
+
+pub const MAHE: Tz = Tz::IndianMahe
+
+pub const MALDIVES: Tz = Tz::IndianMaldives
+
+pub const MAURITIUS: Tz = Tz::IndianMauritius
+
+pub const MAYOTTE: Tz = Tz::IndianMayotte
+
+pub const REUNION: Tz = Tz::IndianReunion

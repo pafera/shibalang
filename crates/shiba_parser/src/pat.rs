@@ -102,6 +102,8 @@ impl Parser<'_> {
                 self.bump();
                 Some(self.pattern(lo, PatKind::Wild))
             }
+            TokenKind::Punct(Punct::DotDotEq) => self.range_to(lo),
+            TokenKind::Punct(Punct::DotDot) if self.at_bound(1) => self.range_to(lo),
             TokenKind::Punct(Punct::DotDot) => {
                 self.bump();
                 Some(self.pattern(lo, PatKind::Rest))
@@ -234,9 +236,16 @@ impl Parser<'_> {
             return start;
         }
         let inclusive = self.at_punct(Punct::DotDotEq);
+        let open = !inclusive && !self.at_bound(1);
         self.bump();
-        let Some(end) = self.range_bound() else {
-            return start;
+        let end = if open {
+            let lo = self.lo();
+            self.pattern(lo, PatKind::Wild)
+        } else {
+            let Some(end) = self.range_bound() else {
+                return start;
+            };
+            end
         };
         self.pattern(
             lo,
@@ -244,13 +253,44 @@ impl Parser<'_> {
         )
     }
 
+    /// `..end` or `..=end`.
+    fn range_to(&mut self, lo: u32) -> Option<Pattern> {
+        let inclusive = self.at_punct(Punct::DotDotEq);
+        let start = self.pattern(lo, PatKind::Wild);
+        self.bump();
+        let end = self.range_bound()?;
+        Some(self.pattern(
+            lo,
+            PatKind::Range(Box::new(start), Box::new(end), inclusive),
+        ))
+    }
+
+    /// Whether the token `ahead` starts a range's bound.
+    fn at_bound(&self, ahead: usize) -> bool {
+        matches!(
+            self.peek_n(ahead),
+            TokenKind::Int { .. }
+                | TokenKind::Float { .. }
+                | TokenKind::Str
+                | TokenKind::RawStr
+                | TokenKind::ByteStr
+                | TokenKind::Char
+                | TokenKind::Ident
+                | TokenKind::TypeIdent
+                | TokenKind::ConstIdent
+                | TokenKind::Punct(Punct::Minus)
+                | TokenKind::Kw(Keyword::SelfTy)
+        )
+    }
+
     /// A range's end: a literal or a path to a constant.
     fn range_bound(&mut self) -> Option<Pattern> {
         let lo = self.lo();
         let kind = match self.peek() {
-            TokenKind::Ident | TokenKind::TypeIdent | TokenKind::ConstIdent => {
-                PatKind::Path(self.parse_path()?)
-            }
+            TokenKind::Ident
+            | TokenKind::TypeIdent
+            | TokenKind::ConstIdent
+            | TokenKind::Kw(Keyword::SelfTy) => PatKind::Path(self.parse_path()?),
             _ => PatKind::Lit(self.pattern_literal()?),
         };
         Some(self.pattern(lo, kind))

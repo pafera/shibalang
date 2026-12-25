@@ -1,0 +1,5 @@
+[package]
+name = "rs_serde"
+version = "0.1.0"
+description = "the traits of the Rust crate serde 1 over std::json, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md

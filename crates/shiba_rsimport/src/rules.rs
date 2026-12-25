@@ -14,8 +14,8 @@ use crate::edits::Edits;
 use crate::names::Crate;
 use crate::scopes::Here;
 use crate::{
-    absent, anyhow, axum, comments, deps, elses, errors, foreign, forms, futures, json, locals,
-    rusqlite, selects, tauri, threads, tracing, tree,
+    absent, anyhow, axum, blocks, bounds, comments, deps, elses, errors, foreign, forms, futures,
+    json, locals, rusqlite, selects, serdes, tauri, threads, tracing, tree,
 };
 
 /// How often each rule was used.
@@ -61,7 +61,10 @@ pub fn rewrite_in(
 ) -> Option<Result<Rewritten, &'static str>> {
     let mut out = Rewritten::default();
     let mut text = text.to_string();
-    let passes: [&Pass<'_>; 22] = [
+    let passes: [&Pass<'_>; 25] = [
+        &blocks::rewrite,
+        &bounds::rewrite,
+        &|text, file, edits, out| serdes::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| absent::rewrite(text, file, crates, edits, out),
         // What it makes is for the others to see.
         &locals::rewrite,
@@ -256,7 +259,7 @@ pub fn is_format(name: &str) -> bool {
 }
 
 /// Types whose own `to_string` is no path in shiba.
-const PLAIN: &[&str] = &[
+pub const PLAIN: &[&str] = &[
     "str", "bool", "char", "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64",
     "u128", "usize", "f32", "f64",
 ];

@@ -20,7 +20,7 @@ Two rules always hold:
 - A rewrite keeps the program's behaviour. Where it cannot, or cannot prove that it does, `PORT.md` names the file and line. Code that compiles and quietly behaves differently is worse than an error.
 - Soundness is separate. A program that shiba accepts and miscompiles is a compiler bug.
 
-The importer does not expand macros, port front ends (TypeScript, HTML), or keep the two projects in sync later.
+The importer does not run procedural macros, port front ends (TypeScript, HTML), or keep the two projects in sync later.
 
 ## 2. Differences that shape the design
 
@@ -38,14 +38,15 @@ The importer does not expand macros, port front ends (TypeScript, HTML), or keep
 ## 3. The command
 
 ```
-shibac import <SRC> <DST> [--member <name>]... [--fix | --no-check] [--json]
+shibac import <SRC> <DST> [--member <name>]... [--fix | --no-check] [--run-macros] [--json]
 ```
 
-- `SRC` holds a `Cargo.toml`. The importer only reads it. It never runs `cargo`, `build.rs` or a procedural macro, and never uses the network.
+- `SRC` holds a `Cargo.toml`. The importer only reads it. Without `--run-macros` it never runs `cargo`, `build.rs` or a procedural macro, and never uses the network.
 - `DST` must be missing or empty. Neither directory may be inside the other.
 - `--member` imports one workspace member and the path dependencies it needs.
 - `--fix` also runs `shibac fix` on each package. This can take minutes.
 - `--no-check` skips the check, so `PORT.md` lists no errors.
+- `--run-macros` runs the project's own derive macros (R34). This runs code of the project and of what its macro crate depends on, and cargo may download that. Use it only on a project you would also build.
 - Exit codes: 0 when the import finished, even if errors remain in the new code; 2 for wrong usage; 3 for an internal error.
 - A Rust file that `syn` cannot parse is copied unchanged and listed in `PORT.md`.
 - Output is written beside `DST` and renamed at the end, so an interrupted run leaves nothing half done.
@@ -63,13 +64,16 @@ The importer copies the files a crate root reaches and the assets named by a lit
 | `layout.rs` | decides which shiba packages a Cargo package becomes |
 | `manifest.rs` | writes `shiba.toml` |
 | `names.rs` | resolves names to the paths they were imported from |
-| `rules.rs`, `comments.rs`, `consts.rs`, `json.rs`, `forms.rs` | the rewrites of §5.4 |
+| `expand.rs` | expands the project's macros (R32) |
+| `reach.rs` | where each of those macros is known, as Rust reads the crate |
+| `derives.rs` | puts in what the project's derives write (R34) |
+| `rules.rs`, `blocks.rs`, `bounds.rs`, `comments.rs`, `consts.rs`, `json.rs`, `forms.rs`, `serdes.rs` | the rewrites of §5.4 |
 | `deps.rs`, `deps.toml` | the crate table of §6 |
 | `behaviour.rs` | finds the changes of §7 |
 | `oracle.rs` | checks that Rust and shiba read the same statements |
 | `edits.rs` | applies edits by byte offset |
 
-In `shibac`, `import.rs` runs the import and `port.rs` writes `PORT.md`.
+In `shibac`, `import.rs` runs the import, `import_macros.rs` runs derive macros and `port.rs` writes `PORT.md`.
 
 The importer parses Rust with `syn` and edits byte ranges of the original text, so comments and layout survive. `syn` sees macro arguments as plain tokens. For well-known macros the importer parses the arguments as expressions; other arguments are left alone.
 
@@ -133,9 +137,14 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R29 | write `std::thread::Scope<'scope, 'env>` as `Scope<'env>`; a helper whose threads borrow data for `'scope` does not compile until that is `'env` |
 | R30 | put a value in a block of its own: that of an object in a `json!`, where Rust drops what it leaves, such as a lock, at the end of the value; and `e` in `let P: T = e else { D }`, as shiba does not read that type |
 | R31 | make a function that only tests use, and that needs a crate with no form here, panic with the name of that crate, so that the other tests run |
-| R32 | with a bundled `rs_axum`: write the impls of `#[derive(FromRef)]`, and drop `#[debug_handler]`; a closure given to a route, a middleware or `on_upgrade` does its work when called; what a panic handler looks for in its payload is a `String`, never a `&str` |
+| R32 | write out each call of the project's own `macro_rules!`, and drop the definitions; the macro's locals keep apart from the caller's names. This runs before every other rule. A call that cannot be written out stays, and `PORT.md` names it (R10) |
+| R33 | `const _: () = check` is a test, or a statement in a function; `const { x }` is `x`; `pub(in path)` is `pub(crate)`; a raw byte string gets escapes; `LazyLock::new(Default::default)` gets a closure; `use {a, b}` is two; `'a: { .. }` is a loop that ends in its first round; two statements on a line are two lines |
+| R34 | with `--run-macros`, a derive of the project's own macro crate is run on each type that has it, and what it writes goes after the type; a derive that panics, writes `compile_error!` or is on a type with a `cfg` is reported. Without the flag a finding names the derives |
+| R35 | `for<'a>` goes from bounds and function types, with its lifetimes; `Unpin` goes; `Deserialize<'a>` in a bound is `Deserialize` |
+| R36 | hand-written `serde` code, with a bundled `rs_serde`: an `impl Deserialize` or `Serialize` gets `from_json` or `to_json` with the body it had; `'de` goes; `T::deserialize(d)` names its trait; a module for `with` gets `to_json` and `from_json`, and a function for `serialize_with` or `deserialize_with` gets a module `f__json` beside it (`g__f__json` beside the type for both); an `Option` with one of these is written `std::option::Option`, so a missing member stays an error; `format_args!` for `custom` and `collect_str` is `format!`; `forward_to_deserialize_any!` goes. What has another form stays, with a finding |
+| R37 | with a bundled `rs_axum`: write the impls of `#[derive(FromRef)]`, and drop `#[debug_handler]`; a closure given to a route, a middleware or `on_upgrade` does its work when called; what a panic handler looks for in its payload is a `String`, never a `&str` |
 
-R22, R23, R24, R26, R27, R28 and R32 need the package. Without it that code stays, and `PORT.md` explains the shiba form.
+R22, R23, R24, R26, R27, R28 and R37 need the package. Without it that code stays, and `PORT.md` explains the shiba form.
 
 R26 and R27 follow each call to where it is defined, through the modules, `use` lines, types and crates of the whole project (`scopes.rs`). `.await` goes away only on a call that is surely an `async` function of the project, or one that waits in a crate such as `tokio`; a method there counts only if the project has none of its name that gives a task, or if it is one of tokio's own that `INHERENT` lists and no trait of the project has the name. Where `cfg` picks between definitions that differ, neither is trusted, and the call is one of the others. Any other is `.wait_task()`, a compile error if the call gives no task, and a line in `PORT.md` if it may be an `async` function whose result is a task or a closure, which is then waited for or called too. A call that nothing awaits and that may be an `async` function of the project is a line in `PORT.md`; one of a crate such as `tokio` (`let _ = tx.send(1);`, which does nothing in Rust) is not, and it runs.
 
@@ -161,7 +170,7 @@ This file is the starting point for a person or a model, so its size is capped. 
 
 ## 6. Crate table
 
-`deps.toml` says what each Rust crate becomes. The comment at its top explains every key. A crate that the table does not rewrite can have a stand-in: a bundled package `packages/rs_<crate>`, with `_` for `-`, that offers the crate's own paths. The importer finds it by its name and adds it to `shiba.toml`, so the code keeps its paths and the table needs no entry, except for `differs`. A crate named like a module of `std`, such as `libc`, or like a bundled package of shiba's own, such as `regex`, is mounted as `libc_crate` or `regex_crate`, and its paths change. What the package leaves out must stay a compile error, never a stub.
+`deps.toml` says what each Rust crate becomes. The comment at its top explains every key. A crate that the table does not rewrite can have a stand-in: a bundled package `packages/rs_<crate>`, with `_` for `-`, that offers the crate's own paths. The importer finds it by its name and adds it to `shiba.toml`, so the code keeps its paths and the table needs no entry, except for `differs`. Where `std` has a part of the crate, `beside` names the package with the rest: `serde` is `std::json`, and `rs_serde` is added only to a package that uses more. A crate named like a module of `std`, such as `libc`, or like a bundled package of shiba's own, such as `regex`, is mounted as `libc_crate` or `regex_crate`, and its paths change. What the package leaves out must stay a compile error, never a stub.
 
 Add an `items` entry only with a test that compares the output of the Rust and shiba programs. A compiler test checks that every target path exists in `std`.
 
@@ -187,6 +196,7 @@ It sees inside a macro only if the arguments are expressions, as in `join!` or `
 |---|---|
 | `crates/shiba_rsimport/src/rules.rs` | each rule: a case it rewrites, a case it must leave alone |
 | `crates/shibac/tests/import_rules.rs` | the same program under `rustc` and after import must print the same |
+| `crates/shibac/tests/import_serde.rs` | hand-written `serde` code must print what it printed in Rust, kept in `import_fixtures/serde` |
 | `crates/shibac/tests/import_behaviour.rs` | each row of §7 |
 | `crates/shibac/tests/import_port.rs` | the content of `PORT.md` |
 | `crates/shibac/tests/import.rs` | the command line, layout and refusals |

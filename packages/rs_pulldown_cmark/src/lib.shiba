@@ -1,0 +1,388 @@
+use std::fmt::Display
+
+pub use pkg::options::Options
+pub use pkg::parse::{BrokenLink, BrokenLinkCallback, DefaultBrokenLinkCallback, OffsetIter, Parser, RefDefs}
+pub use pkg::strings::{CowStr, InlineStr}
+pub use pkg::utils::*
+
+/// Codeblock kind.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CodeBlockKind<'a> {
+    Indented
+    /// The value contained in the tag describes the language of the code, which may be empty.
+    Fenced(CowStr<'a>)
+}
+
+impl<'a> CodeBlockKind<'a> {
+    pub fn is_indented(&self) -> bool {
+        match *self {
+            CodeBlockKind::Indented => true
+            _ => false
+        }
+    }
+    pub fn is_fenced(&self) -> bool {
+        match *self {
+            CodeBlockKind::Fenced(_) => true
+            _ => false
+        }
+    }
+    pub fn into_static(self) -> CodeBlockKind<'static> {
+        match self {
+            CodeBlockKind::Indented => CodeBlockKind::Indented
+            CodeBlockKind::Fenced(s) => CodeBlockKind::Fenced(s.into_static())
+        }
+    }
+}
+
+/// BlockQuote kind (Note, Tip, Important, Warning, Caution).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum BlockQuoteKind {
+    Note
+    Tip
+    Important
+    Warning
+    Caution
+}
+
+/// Metadata block kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MetadataBlockKind {
+    YamlStyle
+    PlusesStyle
+}
+
+/// Tags for elements that can contain other elements.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Tag<'a> {
+    /// A paragraph of text and other inline elements.
+    Paragraph
+    /// A heading, with optional identifier, classes and custom attributes.
+    /// The identifier is prefixed with `#` and the last one in the attributes
+    /// list is chosen, classes are prefixed with `.` and custom attributes
+    /// have no prefix and can optionally have a value (`myattr` or `myattr=myvalue`).
+    Heading {
+        level: HeadingLevel
+        id: Option<CowStr<'a>>
+        classes: Vec<CowStr<'a>>
+        /// The first item of the tuple is the attr and second one the value.
+        attrs: Vec<(CowStr<'a>, Option<CowStr<'a>>)>
+    }
+    BlockQuote(Option<BlockQuoteKind>)
+    /// A code block.
+    CodeBlock(CodeBlockKind<'a>)
+    /// A HTML block.
+    HtmlBlock
+    /// A list. If the list is ordered the field indicates the number of the first item.
+    /// Contains only list items.
+    List(Option<u64>)  // TODO: add delim and tight for ast (not needed for html)
+    /// A list item.
+    Item
+    /// A footnote definition. The value contained is the footnote's label by which it can
+    /// be referred to.
+    FootnoteDefinition(CowStr<'a>)
+    DefinitionList
+    DefinitionListTitle
+    DefinitionListDefinition
+    /// A table. Contains a vector describing the text-alignment for each of its columns.
+    Table(Vec<Alignment>)
+    /// A table header. Contains only `TableCell`s. Note that the table body starts immediately
+    /// after the closure of the `TableHead` tag. There is no `TableBody` tag.
+    TableHead
+    /// A table row. Is used both for header rows as body rows. Contains only `TableCell`s.
+    TableRow
+    TableCell
+    // span-level tags
+    Emphasis
+    Strong
+    Strikethrough
+    /// A link.
+    Link {
+        link_type: LinkType
+        dest_url: CowStr<'a>
+        title: CowStr<'a>
+        /// Identifier of reference links, e.g. `world` in the link `[hello][world]`.
+        id: CowStr<'a>
+    }
+    /// An image. The first field is the link type, the second the destination URL and the third is a title,
+    /// the fourth is the link identifier.
+    Image {
+        link_type: LinkType
+        dest_url: CowStr<'a>
+        title: CowStr<'a>
+        /// Identifier of reference links, e.g. `world` in the link `[hello][world]`.
+        id: CowStr<'a>
+    }
+    /// A metadata block.
+    MetadataBlock(MetadataBlockKind)
+}
+
+impl<'a> Tag<'a> {
+    pub fn to_end(&self) -> TagEnd {
+        match self {
+            Tag::Paragraph => TagEnd::Paragraph
+            Tag::Heading { level, .. } => TagEnd::Heading(*level)
+            Tag::BlockQuote(kind) => TagEnd::BlockQuote(*kind)
+            Tag::CodeBlock(_) => TagEnd::CodeBlock
+            Tag::HtmlBlock => TagEnd::HtmlBlock
+            Tag::List(number) => TagEnd::List(number.is_some())
+            Tag::Item => TagEnd::Item
+            Tag::FootnoteDefinition(_) => TagEnd::FootnoteDefinition
+            Tag::Table(_) => TagEnd::Table
+            Tag::TableHead => TagEnd::TableHead
+            Tag::TableRow => TagEnd::TableRow
+            Tag::TableCell => TagEnd::TableCell
+            Tag::Emphasis => TagEnd::Emphasis
+            Tag::Strong => TagEnd::Strong
+            Tag::Strikethrough => TagEnd::Strikethrough
+            Tag::Link { .. } => TagEnd::Link
+            Tag::Image { .. } => TagEnd::Image
+            Tag::MetadataBlock(kind) => TagEnd::MetadataBlock(*kind)
+            Tag::DefinitionList => TagEnd::DefinitionList
+            Tag::DefinitionListTitle => TagEnd::DefinitionListTitle
+            Tag::DefinitionListDefinition => TagEnd::DefinitionListDefinition
+        }
+    }
+    pub fn into_static(self) -> Tag<'static> {
+        match self {
+            Tag::Paragraph => Tag::Paragraph
+            Tag::Heading { level, id, classes, attrs } => Tag::Heading {
+                level,
+                id: static_option(id),
+                classes: static_classes(classes),
+                attrs: static_attrs(attrs),
+            }
+            Tag::BlockQuote(k) => Tag::BlockQuote(k)
+            Tag::CodeBlock(kb) => Tag::CodeBlock(kb.into_static())
+            Tag::HtmlBlock => Tag::HtmlBlock
+            Tag::List(v) => Tag::List(v)
+            Tag::Item => Tag::Item
+            Tag::FootnoteDefinition(a) => Tag::FootnoteDefinition(a.into_static())
+            Tag::Table(v) => Tag::Table(v)
+            Tag::TableHead => Tag::TableHead
+            Tag::TableRow => Tag::TableRow
+            Tag::TableCell => Tag::TableCell
+            Tag::Emphasis => Tag::Emphasis
+            Tag::Strong => Tag::Strong
+            Tag::Strikethrough => Tag::Strikethrough
+            Tag::Link { link_type, dest_url, title, id } => Tag::Link {
+                link_type,
+                dest_url: dest_url.into_static(),
+                title: title.into_static(),
+                id: id.into_static(),
+            }
+            Tag::Image { link_type, dest_url, title, id } => Tag::Image {
+                link_type,
+                dest_url: dest_url.into_static(),
+                title: title.into_static(),
+                id: id.into_static(),
+            }
+            Tag::MetadataBlock(v) => Tag::MetadataBlock(v)
+            Tag::DefinitionList => Tag::DefinitionList
+            Tag::DefinitionListTitle => Tag::DefinitionListTitle
+            Tag::DefinitionListDefinition => Tag::DefinitionListDefinition
+        }
+    }
+}
+
+/// The end of a `Tag`.
+#[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
+pub enum TagEnd {
+    Paragraph
+    Heading(HeadingLevel)
+    BlockQuote(Option<BlockQuoteKind>)
+    CodeBlock
+    HtmlBlock
+    /// A list, `true` for ordered lists.
+    List(bool)
+    Item
+    FootnoteDefinition
+    DefinitionList
+    DefinitionListTitle
+    DefinitionListDefinition
+    Table
+    TableHead
+    TableRow
+    TableCell
+    Emphasis
+    Strong
+    Strikethrough
+    Link
+    Image
+    MetadataBlock(MetadataBlockKind)
+}
+
+impl<'a> From<Tag<'a>> for TagEnd {
+    fn from(value: Tag) -> Self {
+        value.to_end()
+    }
+}
+
+#[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
+pub enum HeadingLevel {
+    H1 = 1
+    H2
+    H3
+    H4
+    H5
+    H6
+}
+
+impl Display for HeadingLevel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) {
+        match self {
+            Self::H1 => f.write_str("h1")
+            Self::H2 => f.write_str("h2")
+            Self::H3 => f.write_str("h3")
+            Self::H4 => f.write_str("h4")
+            Self::H5 => f.write_str("h5")
+            Self::H6 => f.write_str("h6")
+        }
+    }
+}
+
+/// Returned when trying to convert a `usize` into a `Heading` but it fails
+/// because the usize isn't a valid heading level
+#[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
+pub struct InvalidHeadingLevel(usize)
+
+impl TryFrom<usize> for HeadingLevel {
+    type Error = InvalidHeadingLevel
+    fn try_from(value: usize) -> Result<Self, Self::Error> {
+        match value {
+            1 => Ok(Self::H1)
+            2 => Ok(Self::H2)
+            3 => Ok(Self::H3)
+            4 => Ok(Self::H4)
+            5 => Ok(Self::H5)
+            6 => Ok(Self::H6)
+            _ => Err(InvalidHeadingLevel(value))
+        }
+    }
+}
+
+/// Type specifier for inline links. See [the Tag::Link](enum.Tag.html#variant.Link) for more information.
+#[derive(Clone, Debug, PartialEq, Copy)]
+pub enum LinkType {
+    /// Inline link like `[foo](bar)`
+    Inline
+    /// Reference link like `[foo][bar]`
+    Reference
+    /// Reference without destination in the document, but resolved by the broken_link_callback
+    ReferenceUnknown
+    /// Collapsed link like `[foo][]`
+    Collapsed
+    /// Collapsed link without destination in the document, but resolved by the broken_link_callback
+    CollapsedUnknown
+    /// Shortcut link like `[foo]`
+    Shortcut
+    /// Shortcut without destination in the document, but resolved by the broken_link_callback
+    ShortcutUnknown
+    /// Autolink like `<http://foo.bar/baz>`
+    Autolink
+    /// Email address in autolink like `<john@example.org>`
+    Email
+}
+
+impl LinkType {
+    /// Map the link type to an equivalent _Unknown link type.
+    fn to_unknown(self) -> Self {
+        match self {
+            LinkType::Reference => LinkType::ReferenceUnknown
+            LinkType::Collapsed => LinkType::CollapsedUnknown
+            LinkType::Shortcut => LinkType::ShortcutUnknown
+            _ => unreachable()
+        }
+    }
+}
+
+/// Markdown events that are generated in a preorder traversal of the document
+/// tree, with additional `End` events whenever all of an inner node's children
+/// have been visited.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event<'a> {
+    /// Start of a tagged element. Events that are yielded after this event
+    /// and before its corresponding `End` event are inside this element.
+    /// Start and end events are guaranteed to be balanced.
+    Start(Tag<'a>)
+    /// End of a tagged element.
+    End(TagEnd)
+    /// A text node.
+    Text(CowStr<'a>)
+    /// An inline code node.
+    Code(CowStr<'a>)
+    /// An inline math environment node.
+    InlineMath(CowStr<'a>)
+    /// A display math environment node.
+    DisplayMath(CowStr<'a>)
+    /// An HTML node.
+    Html(CowStr<'a>)
+    /// An inline HTML node.
+    InlineHtml(CowStr<'a>)
+    /// A reference to a footnote with given label, which may or may not be defined
+    /// by an event with a `Tag::FootnoteDefinition` tag. Definitions and references to them may
+    /// occur in any order.
+    FootnoteReference(CowStr<'a>)
+    /// A soft line break.
+    SoftBreak
+    /// A hard line break.
+    HardBreak
+    /// A horizontal ruler.
+    Rule
+    /// A task list marker, rendered as a checkbox in HTML. Contains a true when it is checked.
+    TaskListMarker(bool)
+}
+
+impl<'a> Event<'a> {
+    pub fn into_static(self) -> Event<'static> {
+        match self {
+            Event::Start(t) => Event::Start(t.into_static())
+            Event::End(e) => Event::End(e)
+            Event::Text(s) => Event::Text(s.into_static())
+            Event::Code(s) => Event::Code(s.into_static())
+            Event::InlineMath(s) => Event::InlineMath(s.into_static())
+            Event::DisplayMath(s) => Event::DisplayMath(s.into_static())
+            Event::Html(s) => Event::Html(s.into_static())
+            Event::InlineHtml(s) => Event::InlineHtml(s.into_static())
+            Event::FootnoteReference(s) => Event::FootnoteReference(s.into_static())
+            Event::SoftBreak => Event::SoftBreak
+            Event::HardBreak => Event::HardBreak
+            Event::Rule => Event::Rule
+            Event::TaskListMarker(b) => Event::TaskListMarker(b)
+        }
+    }
+}
+
+/// Table column text alignment.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum Alignment {
+    /// Default text alignment.
+    None
+    Left
+    Center
+    Right
+}
+
+fn static_option(text: Option<CowStr<'_>>) -> Option<CowStr<'static>> {
+    match text {
+        Some(text) => Some(text.into_static())
+        None => None
+    }
+}
+
+fn static_classes(classes: Vec<CowStr<'_>>) -> Vec<CowStr<'static>> {
+    let mut out: Vec<CowStr<'static>> = Vec::with_capacity(classes.len())
+    for class in classes {
+        out.push(class.into_static())
+    }
+    out
+}
+
+type Attrs<'a> = Vec<(CowStr<'a>, Option<CowStr<'a>>)>
+
+fn static_attrs(attrs: Attrs<'_>) -> Attrs<'static> {
+    let mut out: Attrs<'static> = Vec::with_capacity(attrs.len())
+    for (key, value) in attrs {
+        out.push((key.into_static(), static_option(value)))
+    }
+    out
+}

@@ -1,0 +1,25 @@
+//! stdout:
+//! ["a\u{b}b\u{a0}c", "d", "\u{2003}e"]
+//! ["\u{2003}e", "d", "a\u{b}b\u{a0}c"]
+//! Some("one") Some("three") Some("two") None None
+//! None
+//! [9, 10, 12, 13, 32]
+
+fn main() {
+    let text = " a\u{b}b\u{a0}c\u{c}d \t\u{2003}e\r\n"
+    let words: Vec<&str> = text.split_ascii_whitespace().collect()
+    println("{:?}", words)
+    let words: Vec<&str> = text.split_ascii_whitespace().rev().collect()
+    println("{:?}", words)
+    let mut both = "one two  three".split_ascii_whitespace()
+    println("{:?} {:?} {:?} {:?} {:?}", both.next(), both.next_back(), both.next(), both.next(), both.next_back())
+    println("{:?}", " \t".split_ascii_whitespace().next())
+    let mut found: Vec<u32> = Vec::new()
+    for code in 0..256_u32 {
+        let c = char::from_u32(code).unwrap()
+        if c.is_ascii_whitespace() {
+            found.push(code)
+        }
+    }
+    println("{:?}", found)
+}

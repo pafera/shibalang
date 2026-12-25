@@ -293,6 +293,7 @@ pub enum PatKind {
     Wild,
     Lit(Lit),
     /// Each bound is a `Lit` or a `Res` naming a constant.
+    /// A bound that is left out is `Wild`.
     Range(Box<HirPat>, Box<HirPat>, bool),
     /// The binding's [`LocalId`] replaces the name; the name is in
     /// `Body::locals`.

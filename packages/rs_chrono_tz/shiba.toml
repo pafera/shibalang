@@ -1,0 +1,8 @@
+[package]
+name = "rs_chrono_tz"
+version = "0.1.0"
+description = "the zones of the tz database with the API of the Rust crate chrono-tz, for programs made by `shibac import`"
+license = "GPL-3.0-or-later AND MIT" # GPL with the exception in RUNTIME-EXCEPTION.md; see NOTICE
+
+[dependencies]
+rs_chrono = { path = "../rs_chrono" }

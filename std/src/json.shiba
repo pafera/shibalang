@@ -1,3 +1,5 @@
+use std::borrow::Cow
+use std::borrow::ToOwned
 use std::cell::Cell
 use std::clone::Clone
 use std::cmp::Ordering
@@ -4058,6 +4060,96 @@ impl<A, B, C, D> Deserialize for (A, B, C, D) where A: Deserialize, B: Deseriali
         let third: C = item(items, 2)?
         let fourth: D = item(items, 3)?
         Ok((first, second, third, fourth))
+    }
+}
+
+impl<A, B, C, D, E> Serialize for (A, B, C, D, E) where A: Serialize, B: Serialize, C: Serialize,
+    D: Serialize, E: Serialize {
+    fn to_json(&self) -> Value {
+        let mut items: Vec<Value> = Vec::new()
+        items.push(self.0.to_json())
+        items.push(self.1.to_json())
+        items.push(self.2.to_json())
+        items.push(self.3.to_json())
+        items.push(self.4.to_json())
+        Value::Array(items)
+    }
+}
+
+impl<A, B, C, D, E> Deserialize for (A, B, C, D, E) where A: Deserialize, B: Deserialize,
+    C: Deserialize, D: Deserialize, E: Deserialize {
+    fn from_json(value: &Value) -> Result<(A, B, C, D, E), JsonError> {
+        let items = value.as_array().ok_or_else(fn() { mismatch(value, "an array") })?
+        if items.len() != 5 {
+            return Err(JsonError::of("expected an array of 5 elements"))
+        }
+        let first: A = Deserialize::from_json(&items.as_slice()[0])?
+        let second: B = Deserialize::from_json(&items.as_slice()[1])?
+        let third: C = Deserialize::from_json(&items.as_slice()[2])?
+        let fourth: D = Deserialize::from_json(&items.as_slice()[3])?
+        let fifth: E = Deserialize::from_json(&items.as_slice()[4])?
+        Ok((first, second, third, fourth, fifth))
+    }
+}
+
+impl<A, B, C, D, E, F> Serialize for (A, B, C, D, E, F) where A: Serialize, B: Serialize,
+    C: Serialize, D: Serialize, E: Serialize, F: Serialize {
+    fn to_json(&self) -> Value {
+        let mut items: Vec<Value> = Vec::new()
+        items.push(self.0.to_json())
+        items.push(self.1.to_json())
+        items.push(self.2.to_json())
+        items.push(self.3.to_json())
+        items.push(self.4.to_json())
+        items.push(self.5.to_json())
+        Value::Array(items)
+    }
+}
+
+impl<A, B, C, D, E, F> Deserialize for (A, B, C, D, E, F) where A: Deserialize, B: Deserialize,
+    C: Deserialize, D: Deserialize, E: Deserialize, F: Deserialize {
+    fn from_json(value: &Value) -> Result<(A, B, C, D, E, F), JsonError> {
+        let items = value.as_array().ok_or_else(fn() { mismatch(value, "an array") })?
+        if items.len() != 6 {
+            return Err(JsonError::of("expected an array of 6 elements"))
+        }
+        let first: A = Deserialize::from_json(&items.as_slice()[0])?
+        let second: B = Deserialize::from_json(&items.as_slice()[1])?
+        let third: C = Deserialize::from_json(&items.as_slice()[2])?
+        let fourth: D = Deserialize::from_json(&items.as_slice()[3])?
+        let fifth: E = Deserialize::from_json(&items.as_slice()[4])?
+        let sixth: F = Deserialize::from_json(&items.as_slice()[5])?
+        Ok((first, second, third, fourth, fifth, sixth))
+    }
+}
+
+impl<T, const N: usize> Serialize for [T; N] where T: Serialize {
+    fn to_json(&self) -> Value {
+        self.as_slice().to_json()
+    }
+}
+
+impl<T, const N: usize> Deserialize for [T; N] where T: Deserialize {
+    fn from_json(value: &Value) -> Result<[T; N], JsonError> {
+        let items: Vec<T> = Deserialize::from_json(value)?
+        if items.len() != N {
+            return Err(JsonError::of(&format("expected an array of {N} elements")))
+        }
+        let mut items = items.into_iter()
+        Ok(std::array::from_fn(fn(_: usize) { items.next().unwrap() }))
+    }
+}
+
+impl<'a, B> Serialize for Cow<'a, B> where B: ?Sized + ToOwned + Serialize {
+    fn to_json(&self) -> Value {
+        (**self).to_json()
+    }
+}
+
+/// Always owned, as a parsed document does not outlive the read.
+impl<'a, B> Deserialize for Cow<'a, B> where B: ?Sized + ToOwned, B::Owned: Deserialize {
+    fn from_json(value: &Value) -> Result<Cow<'a, B>, JsonError> {
+        Ok(Cow::Owned(Deserialize::from_json(value)?))
     }
 }
 

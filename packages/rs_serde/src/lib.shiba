@@ -1,0 +1,5 @@
+//! The traits of the Rust crate `serde` 1 over `std::json`, for programs made by `shibac import`.
+pub use std::json::{Deserialize, Serialize}
+
+pub use pkg::de::Deserializer
+pub use pkg::ser::Serializer

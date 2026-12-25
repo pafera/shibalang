@@ -1,0 +1,41 @@
+//! stdout:
+//! true
+//! true
+//! true
+//! false
+//! exit: 0
+// A receiver that lives longer than the call's other arguments can call a
+// default method of a trait with a lifetime.
+trait Pair<'a> {
+    fn longer(&self, other: &'a str) -> bool {
+        other.len() > 1
+    }
+}
+
+impl<'a> Pair<'a> for &'a str {}
+
+struct Words<'a>(Vec<&'a str>)
+
+impl<'a> Pair<'a> for Words<'a> {}
+
+const LIT: &str = "lit"
+
+fn literal(other: &str) -> bool {
+    "a".longer(other) && LIT.longer(other)
+}
+
+fn field(words: Words<'static>, other: &str) -> bool {
+    words.longer(other)
+}
+
+fn named<'a, 'b>(long: &'b str, other: &'a str) -> bool {
+    long.longer(other)
+}
+
+fn main() {
+    let text = "bc".to_string()
+    println("{}", literal(&text))
+    println("{}", field(Words(vec!["a"]), &text))
+    println("{}", named("a", &text))
+    println("{}", literal("b"))
+}

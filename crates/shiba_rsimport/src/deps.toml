@@ -12,6 +12,8 @@
 # differs  what compiles and behaves differently
 # without  the same, when the crate lacks this feature
 # package  the bundled package to use
+# beside   the bundled package, by the crate's name, for what `items` lacks;
+#          `differs` is then about that package
 # drop     attributes and derives with no meaning here
 # advice   what to do about it
 # api      what of `std` to show the signatures of
@@ -44,10 +46,15 @@ preserve_order = "JSON objects keep insertion order; serde_json sorted their key
 
 [serde]
 to = "std::json"
+beside = "rs_serde"
+drop = ["forward_to_deserialize_any"]
 advice = "`#[derive(Serialize, Deserialize)]` needs no import; `#[serde(..)]` is `#[json(..)]`"
+differs = "hand-written `serde` code: an error of a `Serialize` impl stops the program; a visitor gets every string by `visit_str`; `null` in a flattened, tagged or untagged type is `visit_none` for `deserialize_option`, where serde calls `visit_unit`; an `Option` read from a plain value such as `5i32.into_deserializer()` is `Some`, where serde refuses; a member given twice is read once, the last one; an error has no line and column"
 
 [serde.items]
 "Serialize" = "Serialize"
+"ser::Serialize" = "Serialize"
+"de::Deserialize" = "Deserialize"
 "Deserialize" = "Deserialize"
 "de::DeserializeOwned" = "Deserialize"
 
@@ -74,6 +81,15 @@ differs = "`portable-pty`: the terminal opens when its program starts, so a read
 [sqlparser]
 differs = "`sqlparser`: the dialects are `AnsiDialect`, `GenericDialect` and `PostgreSqlDialect`, and `Dialect::kind` says which one a dialect is; no `dialect_of!`, `VisitMut`, `serde` or `bigdecimal`; the message for a number that cannot be parsed says `as a number`, not the Rust type; a failed `write_char` in three `Display` impls is not reported"
 
+[chrono]
+differs = "`chrono`: `write!` with an invalid pattern panics instead of returning an error; a `TZ` that is a rule has no daylight saving time before 1970; no old `Date` type, `ymd` and the like, locales or `rkyv`"
+
+[chrono-tz]
+differs = "`chrono-tz`: `Europe::Berlin` is `europe::BERLIN` and `Tz::Europe__Berlin` is `Tz::EuropeBerlin`; no `from_str_insensitive`"
+
+[rust_decimal]
+differs = "`rust_decimal`: no `MathematicalOps`, `dec!`, `{:e}`, `Num` or `CheckedAdd` and the like; in JSON a number is always a string"
+
 [sysinfo]
 differs = "`sysinfo`: on Linux threads are not listed; on macOS `status` is `Run` for sleeping processes too, and another user's process has no memory, processor time, folder or arguments; `exe` and `cwd` are `Path` values; no Windows, memory totals, disks or networks"
 
@@ -93,10 +109,6 @@ api = ["std::encoding::base64"]
 [hex]
 advice = "`std::encoding::hex`"
 api = ["std::encoding::hex"]
-
-[percent-encoding]
-advice = "`std::encoding::percent`: functions for a component, a path and a form"
-api = ["std::encoding::percent"]
 
 [zip]
 plain = ["ZipArchive", "read::ZipArchive"]
@@ -151,6 +163,9 @@ timespec = "Timespec"
 differs = "`anyhow`: `chain()` gives the text of each error; there is no backtrace"
 drop = ["anyhow", "bail", "ensure"]
 advice = "`Result<T, Error>` with `std::error::Error`; `bail!(..)` is `return Err(..)`"
+
+[async-trait]
+drop = ["async_trait"]
 
 [thiserror]
 advice = "write `impl Display` and `impl Error` for the enum, and `From` for each `#[from]`"

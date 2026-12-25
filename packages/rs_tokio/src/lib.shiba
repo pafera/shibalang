@@ -8,6 +8,7 @@
 pub use kept::KeptTask
 pub use kept::task_scope
 pub use macros::*
+pub use race::biased
 pub use task::spawn
 pub use wait::WaitTask
 pub use wait::{on, once}
