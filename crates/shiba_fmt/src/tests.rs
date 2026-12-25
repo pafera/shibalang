@@ -502,6 +502,19 @@ fn an_extern_fn_where_clause_keeps_the_next_doc_comment() {
 }
 
 #[test]
+fn a_comment_after_a_where_clause_without_a_body_stays_there() {
+    let source = "// A.\nstruct A<T> where T: Copy\n\n// B.\nstruct B<T>(T) where T: Copy  // Of B.\n\n// C.\ntrait C {\n    fn a<T>(t: T) where T: Copy\n    // F.\n    fn b()\n}\n";
+    assert_eq!(format(source), source);
+    // As does one after a last comma.
+    let comma = "struct A<T>\nwhere\n    T: Copy,\n\n// B.\nstruct B\n";
+    let once = "struct A<T> where T: Copy\n\n// B.\nstruct B\n";
+    assert_eq!(format(comma), once);
+    // A `;` on its own line still ends the item.
+    let semi = "struct A<T>\nwhere\n    T: Copy\n;\n\n// B.\nstruct B\n";
+    assert_eq!(format(semi), once);
+}
+
+#[test]
 fn a_trait_where_clause_and_a_bound_on_a_type_with_arguments_are_kept() {
     let source = "trait K<'a>: Debug where Self: 'a, T: Debug {}\n\nfn f<T>() where Wr<T>: O {}\n";
     let once = format(source);

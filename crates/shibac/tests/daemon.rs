@@ -699,6 +699,53 @@ fn an_include_target_edit_matches_in_process() {
 }
 
 #[test]
+fn an_included_file_may_come_back() {
+    let fixture =
+        Fixture::new("fn main() {\n    println(\"{}\", include_str(\"data.txt\").trim())\n}\n");
+    let data = fixture.root().join("src/data.txt");
+    fixture.start();
+    for round in ["one\n", "two\n"] {
+        for command in ["check", "build"] {
+            let gone = fixture.same(&[command]);
+            assert_ne!(gone.code, 0, "{}", gone.text());
+            assert!(gone.text().contains("E0750"), "{}", gone.text());
+        }
+        fs::write(&data, round).expect("data");
+        for command in ["check", "build"] {
+            let back = fixture.same(&[command]);
+            assert_eq!(back.code, 0, "{}", back.text());
+        }
+        let output = Command::new(fixture.exe()).output().expect("run app");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), round);
+        fs::remove_file(&data).expect("remove");
+    }
+}
+
+#[test]
+fn an_environment_variable_is_the_clients() {
+    let fixture = Fixture::new(
+        "fn main() {\n    println(\"{}\", option_env(\"OF_CLIENT\").unwrap_or(\"unset\"))\n}\n",
+    );
+    fixture.start();
+    for value in [None, Some("one"), Some("two"), None] {
+        for ask in [Ask::Always, Ask::Never] {
+            let before = fixture.builds();
+            let served = matches!(ask, Ask::Always);
+            let mut command = fixture.command(&["build"], ask);
+            if let Some(value) = value {
+                command.env("OF_CLIENT", value);
+            }
+            let output = command.output().expect("run shibac");
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(fixture.builds(), before + u64::from(served));
+            let output = Command::new(fixture.exe()).output().expect("run app");
+            let printed = String::from_utf8_lossy(&output.stdout).into_owned();
+            assert_eq!(printed.trim(), value.unwrap_or("unset"));
+        }
+    }
+}
+
+#[test]
 fn an_unchanged_rebuild_reads_and_parses_nothing() {
     let fixture = Fixture::new(MAIN);
     fixture.start();

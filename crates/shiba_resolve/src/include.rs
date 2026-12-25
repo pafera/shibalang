@@ -1,9 +1,10 @@
 //! `include_bytes` and `include_str`: the compiler reads the file they name
 //! and puts a literal in their place.
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use rustc_hash::FxHashMap;
 use sha2::{Digest, Sha256};
@@ -17,6 +18,21 @@ use shiba_span::Span;
 /// How large an included file may be.
 const LIMIT: u64 = 256 << 20;
 
+/// What `env("N")` reads instead of this process's environment.
+static ENV: RwLock<Option<BTreeMap<String, String>>> = RwLock::new(None);
+
+/// Let `env("N")` read `vars`: a daemon builds with its client's environment.
+pub fn set_env(vars: BTreeMap<String, String>) {
+    *ENV.write().unwrap_or_else(PoisonError::into_inner) = Some(vars);
+}
+
+fn env_var(name: &str) -> Option<String> {
+    match &*ENV.read().unwrap_or_else(PoisonError::into_inner) {
+        Some(vars) => vars.get(name).cloned(),
+        None => std::env::var(name).ok(),
+    }
+}
+
 /// Which of the two functions a call names.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Include {
@@ -28,7 +44,8 @@ enum Include {
 
 /// Replace every `include_bytes`/`include_str` call in `file` with the
 /// literal it names, and record each file read in `used`, with the SHA-256 of
-/// what it held, so an edit to it invalidates the build.
+/// what it held, so an edit to it invalidates the build. One that cannot be read is
+/// recorded with a hash that no file has, so the next build looks again.
 ///
 /// `dir` is the directory of the file the calls are written in: a relative
 /// path is resolved against it, as in Rust. An absolute path is used as it is,
@@ -201,7 +218,7 @@ impl Walker<'_> {
         };
         let name = name.clone();
         let at = arg.span;
-        let value = std::env::var(name.as_str()).ok();
+        let value = env_var(name.as_str());
         let held = Sha256::digest(match &value {
             Some(text) => format!("1{text}"),
             None => "0".to_string(),
@@ -248,7 +265,13 @@ impl Walker<'_> {
                                     expr.kind = ExprKind::Lit(literal);
                                     return;
                                 }
-                                Err(fault) => Some(fault),
+                                Err(fault) => {
+                                    let at = self.resolved(named.as_str());
+                                    if !self.used.iter().any(|(path, _)| *path == at) {
+                                        self.used.push((at, [0; 32]));
+                                    }
+                                    Some(fault)
+                                }
                             }
                         }
                         _ => Some((
@@ -378,13 +401,14 @@ impl Walker<'_> {
         }
     }
 
+    /// The file that `path` names here; an absolute path stays as it is.
+    fn resolved(&self, path: &str) -> PathBuf {
+        self.dir.join(path)
+    }
+
     /// The literal `path` names, read now.
     fn read(&mut self, which: Include, path: &str, at: Span) -> Result<Lit, (Code, Span, String)> {
-        let resolved = if Path::new(path).is_absolute() {
-            PathBuf::from(path)
-        } else {
-            self.dir.join(path)
-        };
+        let resolved = self.resolved(path);
         let meta = match std::fs::metadata(&resolved) {
             Ok(meta) => meta,
             Err(why) => {

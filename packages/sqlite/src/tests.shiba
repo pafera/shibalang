@@ -490,16 +490,21 @@ fn another_process_writes_while_we_read() {
     for i in 0..500 {
         script.push_str(&format("INSERT INTO t VALUES ({i});"))
     }
-    let mut child = Command::new("sqlite3").arg(&path).arg(&script).spawn().unwrap()
+    // The CLI gives up at once when the file is locked, which a reader's connection
+    // does for a moment too, unless told to wait.
+    let mut child = Command::new("sqlite3").args(&["-cmd", ".timeout 30000"]).arg(&path).arg(
+        &script,
+    ).spawn().unwrap()
     let mut last = 0
-    loop {
+    let status = loop {
         let n = w.query_row("SELECT count(*) FROM t", &[], fn(x) { Ok(x.i64(0)) }).unwrap()
         assert(n >= last, "counts only grow")
         last = n
-        if child.try_wait().unwrap().is_some() {
-            break
+        if let Some(status) = child.try_wait().unwrap() {
+            break status
         }
     }
+    assert(status.success(), "the CLI wrote every row")
     let n = w.query_row("SELECT count(*) FROM t", &[], fn(x) { Ok(x.i64(0)) }).unwrap()
     assert_eq(n, 500)
 }
