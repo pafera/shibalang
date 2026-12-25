@@ -48,10 +48,10 @@ pub struct Body {
     pub span: Span,
     /// The shared references a match guard sees a binding through,
     /// named as the binding.
-    pub guard_views: Vec<Local>,
+    pub guard_views: Box<[Local]>,
     /// The shared references a match guard holds to the places its
     /// arm tests: shallow, as Rust's fake borrows (a write below them is fine).
-    pub fake_borrows: Vec<Local>,
+    pub fake_borrows: Box<[Local]>,
     /// `let` bindings with a written type.
     pub annotated: Vec<Local>,
     /// What a panic drops while unwinding through this frame, in order.
@@ -63,6 +63,9 @@ pub struct Body {
     /// statement count, the call that does).
     /// Boxed: rarely any, and `Body` is moved often.
     pub user_fns: Box<[(BlockId, usize, Ty)]>,
+    /// The locals in the order their scopes end, where a panic drops them too.
+    /// One that no scope holds lives as long as the body, and is not here.
+    pub deaths: Box<[Local]>,
 }
 
 /// A temporary promoted to `'static`: the value it holds, emitted as a
@@ -142,10 +145,11 @@ impl Body {
         self.blocks.shrink_to_fit();
         self.locals.shrink_to_fit();
         self.unwind.shrink_to_fit();
-        self.guard_views = Vec::new();
-        self.fake_borrows = Vec::new();
+        self.guard_views = Box::default();
+        self.fake_borrows = Box::default();
         self.annotated = Vec::new();
         self.user_fns = Box::default();
+        self.deaths = Box::default();
     }
 
     #[must_use]

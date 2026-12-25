@@ -1966,12 +1966,13 @@ impl<'a, 'pkg> ModuleCtx<'a, 'pkg> {
             blocks,
             arg_count: 0,
             span,
-            guard_views: Vec::new(),
-            fake_borrows: Vec::new(),
+            guard_views: Box::default(),
+            fake_borrows: Box::default(),
             annotated: Vec::new(),
             unwind: Vec::new(),
             promoted: Vec::new(),
             user_fns: Box::default(),
+            deaths: Box::default(),
         }
     }
 

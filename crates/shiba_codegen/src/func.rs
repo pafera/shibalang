@@ -358,7 +358,8 @@ impl<'a, 'b, 'pkg> Func<'a, 'b, 'pkg> {
             *slot |= forced;
         }
         let pairs = checked_pairs(self.body);
-        for (index, decl) in self.body.locals.iter().enumerate() {
+        for index in self.slot_order() {
+            let decl = &self.body.locals[index];
             if pairs[index] && !forced[index] {
                 if let Some((first, second)) = self.scalar_pair(m, decl.ty) {
                     let value = self.builder.declare_var(first);
@@ -388,6 +389,26 @@ impl<'a, 'b, 'pkg> Func<'a, 'b, 'pkg> {
             }
             self.declare_local_storage(m, index, &layout);
         }
+    }
+
+    /// The locals in the order they get their slots. A frame's record drops what the
+    /// later slots hold first, so those of the unwind table swap places among
+    /// themselves until their order is the table's, reversed. A local that is in it
+    /// twice (mono puts a boxed closure that is called by value at the front, for the
+    /// time of the call) has the place of its last entry, its own.
+    fn slot_order(&self) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.body.locals.len()).collect();
+        let mut seen = vec![false; order.len()];
+        let dropped: Vec<usize> = (self.body.unwind.iter().rev())
+            .filter(|entry| entry.during.is_none() && entry.fill.is_none())
+            .map(|entry| entry.place.local.index())
+            .filter(|&local| !std::mem::replace(&mut seen[local], true))
+            .collect();
+        let at = (0..order.len()).filter(|&local| seen[local]);
+        for (at, local) in at.zip(dropped) {
+            order[at] = local;
+        }
+        order
     }
 
     /// The register types of a tuple of two scalars.

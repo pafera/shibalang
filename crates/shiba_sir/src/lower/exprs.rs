@@ -1,11 +1,13 @@
 //! Expressions, blocks and statements.
 
 use super::{
-    extending, pattern_bindings, AggKind, ByRef, CastKind, Const, ConstKind, DefKind, ExprKind,
-    HirBlock, HirExpr, HirId, HirPat, HirStmt, Lit, Local, Lowerer, Mutability, Operand, PatKind,
-    Place, Region, Res, Rvalue, Span, Stmt, StmtKind, Substs, Symbol, Ty, TyKind,
+    pattern_bindings, AggKind, ByRef, CastKind, Const, ConstKind, DefKind, ExprKind, HirBlock,
+    HirExpr, HirId, HirPat, HirStmt, Lit, Local, Lowerer, Mutability, Operand, PatKind, Place,
+    Region, Res, Rvalue, Span, Stmt, StmtKind, Substs, Symbol, Ty, TyKind,
 };
 use shiba_hir::{HirType, TypeKind};
+
+use shiba_hir::let_else_operand;
 
 impl Lowerer<'_, '_> {
     /// Whether a `let`'s written type says what its lifetimes are. What is
@@ -502,6 +504,18 @@ impl Lowerer<'_, '_> {
         for stmt in &block.stmts {
             self.stmt(stmt);
         }
+        // `let P = e else { D }` where `P` binds nothing is a statement at the
+        // end of a block too.
+        let (tail, last) = match block.tail.as_deref() {
+            Some(tail) if let_else_operand(tail).is_some() => (None, Some(tail)),
+            tail => (tail, None),
+        };
+        if let Some(last) = last {
+            self.span = last.span;
+            self.let_stmt(let_else_operand(last), |this| {
+                let _ = this.expr(last);
+            });
+        }
         // The tail's temporaries (a `MutexGuard`) die before the block's
         // locals (the `Mutex`), as in Rust 2024; its value is moved out of
         // them first, to a temporary of the enclosing scope.
@@ -511,13 +525,13 @@ impl Lowerer<'_, '_> {
         self.enter_temps();
         // A tail whose value typeck discarded is a statement: it runs,
         // and its value is dropped at the block's end.
-        let discarded = block.tail.as_deref().is_some_and(|tail| {
+        let discarded = tail.is_some_and(|tail| {
             self.results
                 .discarded_tails
                 .contains(&HirId::new(self.hir_owner, tail.id))
         });
         let value = if discarded {
-            if let Some(tail) = block.tail.as_deref() {
+            if let Some(tail) = tail {
                 // A moved place (`x`) is moved into a temporary, so it
                 // drops here, as Rust's `x;`.
                 if let Operand::Move(place) = self.expr(tail) {
@@ -534,7 +548,7 @@ impl Lowerer<'_, '_> {
             }
             None
         } else {
-            block.tail.as_deref().map(|tail| self.expr(tail))
+            tail.map(|tail| self.expr(tail))
         };
         let value = match value {
             Some(value) if self.current.is_some() => Some(self.escape_temp(value)),
@@ -544,7 +558,7 @@ impl Lowerer<'_, '_> {
         if self.current.is_some() {
             self.exit_scope();
         } else {
-            self.scopes.pop();
+            self.pop_scope();
         }
         let value = match value {
             Some(value) if self.current.is_some() => Some(self.escape(value)),
@@ -562,13 +576,26 @@ impl Lowerer<'_, '_> {
 
     pub(super) fn stmt(&mut self, stmt: &HirStmt) {
         self.span = stmt.span;
+        let init = match &stmt.kind {
+            StmtKind::Let(_, _, Some(init)) => Some(let_else_operand(init).unwrap_or(init)),
+            StmtKind::Expr(expr) => let_else_operand(expr),
+            _ => None,
+        };
+        self.let_stmt(init, |this| this.stmt_kind(stmt));
+    }
+
+    /// Lower a statement by `run`. What `init`, the initializer of a `let`,
+    /// borrows itself lives to the end of the block.
+    fn let_stmt(&mut self, init: Option<&HirExpr>, run: impl FnOnce(&mut Self)) {
         self.enter_temps();
         let outer = self.let_scope;
-        if let StmtKind::Let(_, _, Some(init)) = &stmt.kind {
-            extending(self.ctxt.pkg(), init, &mut self.extended);
+        if let Some(init) = init {
+            shiba_hir::extending(self.ctxt.pkg(), init, &mut |expr| {
+                self.extended.insert(expr.id);
+            });
             self.let_scope = Some(self.scopes.len() - 1);
         }
-        self.stmt_kind(stmt);
+        run(self);
         self.let_scope = outer;
         self.exit_scope();
     }
@@ -594,6 +621,7 @@ impl Lowerer<'_, '_> {
                         // A move into the binding happens at the initializer.
                         self.span = init.span;
                         self.assign(Place::new(local), Rvalue::Use(value));
+                        self.scoped_last(local);
                     }
                     return;
                 }

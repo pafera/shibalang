@@ -1,0 +1,87 @@
+// `let .. else` keeps what its initializer borrows to the end of the block, a
+// `match` to the end of the statement: with a guard there the second `lock` would
+// wait for ever, so no rewrite is offered.
+use std::cell::RefCell
+use std::sync::Mutex
+
+fn locked(m: &Mutex<Option<i32>>) -> i32 {
+    let n = match &*m.lock() {
+        Some(n) => *n
+        None => return 0
+    }
+    n + m.lock().unwrap_or(0)
+}
+
+fn renamed(m: &Mutex<(Option<i32>, i32)>) -> i32 {
+    let n = match (&m.lock().1, 1) {
+        (1, n) => n
+        _ => return 0
+    }
+    m.lock().1 = 2
+    n
+}
+
+fn borrowed(cell: &RefCell<Vec<i32>>) -> usize {
+    let n = match (cell.borrow().len(), &cell.borrow()[..]) {
+        (n, [_, ..]) => n
+        _ => return 0
+    }
+    cell.borrow_mut().push(1)
+    n
+}
+
+// The same for any value whose drop shows: a unit struct, or a range of them.
+struct Loud
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println("dropped")
+    }
+}
+
+fn unit(o: Option<i32>) -> i32 {
+    let n = match (&Loud, o) {
+        (_, Some(n)) => n
+        _ => return 0
+    }
+    n
+}
+
+fn assigned(o: Option<i32>) -> i32 {
+    let mut k = 0
+    k = match (&Loud, o) {
+        (_, Some(n)) => n + 1
+        _ => return 0
+    }
+    println("after")
+    k
+}
+
+fn statement(o: Option<i32>) {
+    match (&Loud, o) {
+        (_, Some(n)) => println("arm {n}")
+        _ => return
+    }
+    println("after")
+}
+
+fn range(o: Option<i32>) -> i32 {
+    let n = match (&(Loud..Loud), o) {
+        (_, Some(n)) => n
+        _ => return 0
+    }
+    n
+}
+
+// Nothing shows when this one is dropped.
+fn plain(n: i32) -> i32 {
+    let m = match (&(n + 1), Some(n)) {
+        (_, Some(m)) => m
+        _ => return 0
+    }
+    m
+}
+
+fn main() {}
+//~ W0008 78:19
+//~ fix: (_, Some(m)) =

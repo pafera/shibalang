@@ -192,7 +192,6 @@ Add an `items` entry only with a test that compares the output of the Rust and s
 - an integer literal with no other type is `i64`, not `i32`
 - a panic exits with 134, not 101, when panics abort
 - temporaries in a tail expression or an `if let` may drop at a different time, depending on the crate's edition
-- a `let .. else` whose value is a part of a lock or of another temporary holds that through its `else`; R30 changes the others it knows to matter
 - a trait method can lose to a shiba method of the same name
 - JSON objects and hash maps keep insertion order
 

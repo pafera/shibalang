@@ -968,15 +968,20 @@ impl Planner<'_, '_> {
             .collect()
     }
 
-    /// The frame's unwind table, in drop order: locals in reverse
-    /// declaration order, a partly moved one's remaining fields in order.
+    /// The frame's unwind table, in drop order: locals as their scopes end, those
+    /// that no scope holds in reverse, a partly moved one's remaining fields in order.
     fn unwind_table(&self) -> Vec<UnwindDrop> {
         let mut out = Vec::new();
-        for local in (1..self.body.locals.len()).rev() {
-            let Some(root) = self.paths.root(Local(local as u32)) else {
+        let mut seen = FxHashSet::default();
+        let rest = (1..self.body.locals.len() as u32).rev().map(Local);
+        for local in self.body.deaths.iter().copied().chain(rest) {
+            if !seen.insert(local) {
+                continue;
+            }
+            let Some(root) = self.paths.root(local) else {
                 continue;
             };
-            if self.slots.contains_key(&root) && Some(Local(local as u32)) != self.kept {
+            if self.slots.contains_key(&root) && Some(local) != self.kept {
                 self.unwind_entries(root, None, &mut out);
             }
         }
@@ -1497,6 +1502,7 @@ impl Rewriter<'_, '_> {
             promoted: self.body.promoted.clone(),
             // Its locations are the lowered body's; borrowck is done.
             user_fns: Box::default(),
+            deaths: Box::default(),
         }
     }
 

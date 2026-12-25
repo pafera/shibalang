@@ -1,0 +1,158 @@
+//! panic: unwind
+//! stdout:
+//! body
+//! drop plain of temp
+//! drop temp
+//! body tuple
+//! drop tuple of temp
+//! drop temp
+//! drop tuple of temp
+//! drop temp
+//! else
+//! start
+//! drop tail
+//! start
+//! drop tail
+//! else
+//! drop plain of temp
+//! drop temp
+//! true
+//! drop tuple of temp
+//! drop temp
+//! true
+//! drop first of one
+//! drop one
+//! true
+//! drop outer of two
+//! drop inner of one
+//! drop one
+//! drop two
+//! true
+//! look at closure
+//! drop closure
+//! true
+//! exit: 0
+//! wasm: skip no catch point on wasm32-wasip1 (a panic ends the process)
+// A binding dies before the temporaries its initializer keeps, so it may use them
+// in its `drop`; a `let .. else` keeps its own at the end of a block too. A panic
+// drops in the same order.
+use std::panic
+
+struct Noisy(&'static str)
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println("drop {}", self.0)
+    }
+}
+
+struct Holds<'a> {
+    name: &'static str
+    of: &'a Noisy
+}
+
+impl Drop for Holds<'_> {
+    fn drop(&mut self) {
+        println("drop {} of {}", self.name, self.of.0)
+    }
+}
+
+fn plain() {
+    let _one = Holds { name: "plain", of: &Noisy("temp") }
+    println("body")
+}
+
+fn tuple(on: bool) {
+    let (true, x) = (on, Holds { name: "tuple", of: &Noisy("temp") }) else {
+        println("else")
+        return
+    }
+    println("body {}", x.name)
+}
+
+fn tail(on: bool) {
+    println("start")
+    let (true, _) = (on, &Noisy("tail")) else {
+        println("else")
+        return
+    }
+}
+
+fn boom() -> bool {
+    panic("boom")
+}
+
+fn plain_panics() {
+    let _one = Holds { name: "plain", of: &Noisy("temp") }
+    panic("body")
+}
+
+fn tuple_panics(on: bool) {
+    let (true, _x) = (on, Holds { name: "tuple", of: &Noisy("temp") }) else {
+        return
+    }
+    panic("body")
+}
+
+// In the initializer, before there is a binding.
+fn early() {
+    let (_x, true) = (Holds { name: "first", of: &Noisy("one") }, boom()) else {
+        return
+    }
+}
+
+fn nested() {
+    let two = Noisy("two")
+    let _inner = Holds { name: "inner", of: &Noisy("one") }
+    {
+        let _outer = Holds { name: "outer", of: &two }
+        boom()
+    }
+}
+
+trait Named {
+    fn name(&self) -> String
+}
+
+impl Named for Box<dyn Fn() -> String> {
+    fn name(&self) -> String {
+        (*self)()
+    }
+}
+
+struct Look<'a, F>(&'a F) where F: Named
+
+impl<F> Drop for Look<'_, F> where F: Named {
+    fn drop(&mut self) {
+        println("look at {}", self.0.name())
+    }
+}
+
+// A boxed closure that is called by value has two entries in the unwind table.
+fn called<F>(f: F, stop: bool) -> String where F: FnOnce() -> String + Named {
+    let look = Look(&f)
+    if stop {
+        panic("stop")
+    }
+    drop(look)
+    f()
+}
+
+fn boxed() {
+    let name = Noisy("closure")
+    let f: Box<dyn Fn() -> String> = Box::new(move fn() { name.0.to_string() })
+    let _ = called(f, true)
+}
+
+fn main() {
+    plain()
+    tuple(true)
+    tuple(false)
+    tail(true)
+    tail(false)
+    println("{}", panic::catch(plain_panics).is_err())
+    println("{}", panic::catch(fn() { tuple_panics(true) }).is_err())
+    println("{}", panic::catch(early).is_err())
+    println("{}", panic::catch(nested).is_err())
+    println("{}", panic::catch(boxed).is_err())
+}

@@ -2629,12 +2629,13 @@ fn constructor_body(ctxt: &GlobalCtxt<'_>, def: DefId) -> Option<Body> {
         blocks: vec![block],
         arg_count: found.fields.len(),
         span,
-        guard_views: Vec::new(),
-        fake_borrows: Vec::new(),
+        guard_views: Box::default(),
+        fake_borrows: Box::default(),
         annotated: Vec::new(),
         unwind: Vec::new(),
         promoted: Vec::new(),
         user_fns: Box::default(),
+        deaths: Box::default(),
     })
 }
 
