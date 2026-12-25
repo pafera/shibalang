@@ -542,6 +542,8 @@ pub fn start() -> u8 {
             if !matches!(cli.command, Command::Lsp { .. }) {
                 cli.globals.target_dir = context::effective_target_dir(&cli.globals);
             }
+            // An upgrade while this waits for the daemon must not change its keys.
+            shiba_driver::know_compiler();
             match daemon::forward(&cli) {
                 Some(code) => code,
                 None => run(cli),
