@@ -1,3 +1,4 @@
+use std::borrow::Cow
 use std::cell::Cell
 use std::cell::RefCell
 use std::cmp::Ordering
@@ -2098,6 +2099,86 @@ fn find_bytes_anchors_on_the_rarest_byte() {
     assert_eq(find_bytes(hay, b"k", 0), 8)
     assert_eq(find_bytes(hay, b"", 7), 7)
     assert_eq(find_bytes(hay, b"the quick brown fox jumps", 0), 0)
+}
+
+/// Long partial matches everywhere: comparing at each place would take 10^10
+/// steps here. `t` is as common as `a`, so the search looks for the first `a`.
+#[test]
+fn find_bytes_is_linear() {
+    let mut hay = vec![b'a'; 400_000]
+    let mut needle = vec![b'a'; 100_000]
+    needle[50_000] = b't'
+    assert_eq(find_bytes(&hay, &needle, 0), hay.len())
+    hay[340_000] = b't'
+    assert_eq(find_bytes(&hay, &needle, 0), 290_000)
+    assert_eq(find_bytes(&hay, &needle, 290_000), 290_000)
+    assert_eq(find_bytes(&hay, &needle, 290_001), hay.len())
+    // The start of a match again and again, with other text between.
+    let mut hay = b"at".repeat(200_000)
+    let mut needle = b"at".repeat(50_000)
+    needle[99_999] = b'a'
+    assert_eq(find_bytes(&hay, &needle, 0), hay.len())
+    hay[300_001] = b'a'
+    assert_eq(find_bytes(&hay, &needle, 0), 200_002)
+}
+
+/// Texts of long partial matches and of other letters, against a plain search.
+#[test]
+fn find_bytes_finds_the_first_place() {
+    let mut seed: u32 = 1
+    let mut next = fn(below: usize) -> usize {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345)
+        (seed >> 16) as usize % below
+    }
+    for _ in 0..4000 {
+        let mut hay: Vec<u8> = Vec::new()
+        while hay.len() < 400 {
+            let other = [b't', b't', b'e'][next(3)]
+            let run = next(60)
+            hay.resize(hay.len() + run, b'a')
+            hay.push(other)
+        }
+        let from = next(370)
+        let mut needle = hay[from..from + 2 + next(24)].to_vec()
+        if next(3) == 0 {
+            let changed = next(needle.len())
+            needle[changed] = b't'
+        }
+        let at = next(40)
+        let plain = (at..=hay.len() - needle.len()).find(
+            fn(start) { hay[*start..*start + needle.len()] == needle[..] },
+        ).unwrap_or(hay.len())
+        assert_eq(find_bytes(&hay, &needle, at), plain, "{needle:?} from {at} in {hay:?}")
+    }
+}
+
+#[test]
+fn the_last_character_comes_from_the_end() {
+    let text = "a\u{e9}\u{65e5}\u{1f600}"
+    assert_eq(text.chars().last(), Some('\u{1f600}'))
+    assert_eq(text.char_indices().last(), Some((6, '\u{1f600}')))
+    assert_eq(text.bytes().last(), Some(0x80))
+    let mut chars = text.chars()
+    chars.next_back()
+    chars.next()
+    assert_eq(chars.last(), Some('\u{65e5}'))
+    assert_eq("".chars().last(), None)
+    // From the front, this would read 10^10 characters.
+    let long = "\u{e9}".repeat(100_000)
+    for _ in 0..100_000 {
+        assert_eq(long.chars().last(), Some('\u{e9}'))
+    }
+}
+
+#[test]
+fn a_cow_compares_with_text() {
+    let owned = "ab".to_string()
+    for cow in [Cow::Borrowed("ab"), Cow::Owned(owned.clone())] {
+        assert(cow == "ab" && "ab" == cow, "&str")
+        assert(cow == *"ab" && *"ab" == cow, "str")
+        assert(cow == owned && owned == cow, "String")
+        assert(cow != "abc" && "abc" != cow && cow != "abc".to_string(), "other text")
+    }
 }
 
 #[test]

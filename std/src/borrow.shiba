@@ -185,6 +185,36 @@ impl<'a, 'b> PartialEq<&'b str> for Cow<'a, str> {
     }
 }
 
+impl<'a> PartialEq<str> for Cow<'a, str> {
+    fn eq(&self, other: &str) -> bool {
+        self.deref() == other
+    }
+}
+
+impl<'a> PartialEq<String> for Cow<'a, str> {
+    fn eq(&self, other: &String) -> bool {
+        self.deref() == other.as_str()
+    }
+}
+
+impl<'a, 'b> PartialEq<Cow<'a, str>> for &'b str {
+    fn eq(&self, other: &Cow<'a, str>) -> bool {
+        *self == other.deref()
+    }
+}
+
+impl<'a> PartialEq<Cow<'a, str>> for str {
+    fn eq(&self, other: &Cow<'a, str>) -> bool {
+        self == other.deref()
+    }
+}
+
+impl<'a> PartialEq<Cow<'a, str>> for String {
+    fn eq(&self, other: &Cow<'a, str>) -> bool {
+        self.as_str() == other.deref()
+    }
+}
+
 impl<'a> From<&'a str> for Cow<'a, str> {
     fn from(value: &'a str) -> Cow<'a, str> {
         Cow::Borrowed(value)
