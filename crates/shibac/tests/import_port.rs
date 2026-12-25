@@ -72,14 +72,14 @@ fn every_failing_program_is_listed() {
 fn errors_go_to_the_crate_they_come_from() {
     let app = manifest(
         "app",
-        "[dependencies]\nreqwest = \"0.12\"\nmine = { package = \"whatlang\", version = \"1\" }\n\
+        "[dependencies]\nureq = \"3\"\nmine = { package = \"whatlang\", version = \"1\" }\n\
          unused-one = \"1\"\nserde_json = \"1\"\nhex = \"0.4\"\n",
     );
     let dir = tree(&[
         ("rs/Cargo.toml", &app),
         (
             "rs/src/main.rs",
-            "mod a;\nmod b;\nuse reqwest::Client;\n\nfn main() {\n    let n = Client::new();\n    \
+            "mod a;\nmod b;\nuse ureq::Agent;\n\nfn main() {\n    let n = Agent::new();\n    \
              a::a();\n    hex::encode_to_slice();\n    let x: i64 = \"a\";\n    \
              let y = serde_json::to_string(&1).unwrap();\n}\n",
         ),
@@ -94,7 +94,7 @@ fn errors_go_to_the_crate_they_come_from() {
             .find(|c| c["kind"] == kind && c["text"].as_str().is_some_and(|t| t.contains(text)));
         found.map_or(0, |cause| cause["errors"].as_u64().expect("count"))
     };
-    assert!(count("crate", "reqwest") >= 2, "{causes:#?}");
+    assert!(count("crate", "ureq") >= 2, "{causes:#?}");
     assert_eq!(count("crate", "whatlang"), 1, "{causes:#?}");
     assert_eq!(count("crate", "hex"), 1, "{causes:#?}");
     assert_eq!(count("code", "expected `…`, found `…`"), 2, "{causes:#?}");
@@ -103,7 +103,7 @@ fn errors_go_to_the_crate_they_come_from() {
     holds(
         decisions,
         &[
-            "**`reqwest`**",
+            "**`ureq`**",
             "**`whatlang`**: 1 errors, 1 uses in 1 files: `parse` 1. No replacement is known",
             "`pub fn decode(",
             "not named in the code: `unused-one`",
@@ -121,7 +121,7 @@ fn errors_go_to_the_crate_they_come_from() {
     );
     holds(
         section(port, "Causes"),
-        &["`unknown_name` 1", "from the crate `reqwest`"],
+        &["`unknown_name` 1", "from the crate `ureq`"],
     );
 }
 
@@ -305,21 +305,21 @@ fn a_program_with_no_error_of_its_own_hides_no_others() {
 
 #[test]
 fn a_module_named_like_a_crate_is_not_the_crate() {
-    let app = manifest("app", "[dependencies]\nlog = \"0.4\"\nreqwest = \"0.12\"\n");
+    let app = manifest("app", "[dependencies]\nlog = \"0.4\"\nureq = \"3\"\n");
     let dir = tree(&[
         ("rs/Cargo.toml", &app),
         (
             "rs/src/main.rs",
-            "mod log;\n#[cfg(unix)]\nmod plat;\nuse log::missing;\nuse reqwest::Client;\nfn main() {\n    missing();\n    let _n = Client::new();\n}\n",
+            "mod log;\n#[cfg(unix)]\nmod plat;\nuse log::missing;\nuse ureq::Agent;\nfn main() {\n    missing();\n    let _n = Agent::new();\n}\n",
         ),
         ("rs/src/log.rs", "pub fn there() {}\n"),
         ("rs/src/plat.rs", "pub fn go() {}\n"),
     ]);
     let (_, files) = import(&dir);
     let causes = section(&files["PORT.md"], "Causes");
-    holds(causes, &["from the crate `reqwest`"]);
+    holds(causes, &["from the crate `ureq`"]);
     assert!(!causes.contains("from the crate `log`"), "{causes}");
-    assert!(!causes.contains("cannot find `…`: `Client`"), "{causes}");
+    assert!(!causes.contains("cannot find `…`: `Agent`"), "{causes}");
 }
 
 #[test]
