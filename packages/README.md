@@ -88,6 +88,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_chacha20poly1305`](rs_chacha20poly1305/README.md) | ChaCha20-Poly1305, as `chacha20poly1305` |
 | [`rs_chrono`](rs_chrono/README.md) | dates, times and time zones, as `chrono` 0.4 |
 | [`rs_chrono_tz`](rs_chrono_tz/README.md) | the zones of the tz database, as `chrono-tz` 0.10 |
+| [`rs_directories`](rs_directories/README.md) | the user's directories, as `directories` 5 |
 | [`rs_dirs`](rs_dirs/README.md) | the user's directories, as `dirs` 6 |
 | [`rs_fancy_regex`](rs_fancy_regex/README.md) | regular expressions with look-around, as `fancy-regex` |
 | [`rs_futures`](rs_futures/README.md) | streams, sinks and `join_all` on threads, as `futures` 0.3 |

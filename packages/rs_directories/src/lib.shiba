@@ -1,0 +1,189 @@
+//! The user's directories, with the API of the Rust crate `directories` 5.
+use std::path::Path
+use std::path::PathBuf
+
+// Every file compiles on every system; these say which one answers.
+#[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+use crate::linux as system
+#[cfg(target_os = "macos")]
+use crate::macos as system
+#[cfg(target_os = "windows")]
+use crate::windows as system
+
+/// The user's directories for programs.
+#[derive(Debug, Clone)]
+pub struct BaseDirs {
+    pub(package) home_dir: PathBuf
+    pub(package) cache_dir: PathBuf
+    pub(package) config_dir: PathBuf
+    pub(package) config_local_dir: PathBuf
+    pub(package) data_dir: PathBuf
+    pub(package) data_local_dir: PathBuf
+    pub(package) executable_dir: Option<PathBuf>
+    pub(package) preference_dir: PathBuf
+    pub(package) runtime_dir: Option<PathBuf>
+    pub(package) state_dir: Option<PathBuf>
+}
+
+/// The user's own directories.
+#[derive(Debug, Clone)]
+pub struct UserDirs {
+    pub(package) home_dir: PathBuf
+    pub(package) audio_dir: Option<PathBuf>
+    pub(package) desktop_dir: Option<PathBuf>
+    pub(package) document_dir: Option<PathBuf>
+    pub(package) download_dir: Option<PathBuf>
+    pub(package) font_dir: Option<PathBuf>
+    pub(package) picture_dir: Option<PathBuf>
+    pub(package) public_dir: Option<PathBuf>
+    pub(package) template_dir: Option<PathBuf>
+    pub(package) video_dir: Option<PathBuf>
+}
+
+/// The directories of one program.
+#[derive(Debug, Clone)]
+pub struct ProjectDirs {
+    pub(package) project_path: PathBuf
+    pub(package) cache_dir: PathBuf
+    pub(package) config_dir: PathBuf
+    pub(package) config_local_dir: PathBuf
+    pub(package) data_dir: PathBuf
+    pub(package) data_local_dir: PathBuf
+    pub(package) preference_dir: PathBuf
+    pub(package) runtime_dir: Option<PathBuf>
+    pub(package) state_dir: Option<PathBuf>
+}
+
+impl BaseDirs {
+    /// `None` when there is no home directory.
+    pub fn new() -> Option<BaseDirs> {
+        system::base_dirs()
+    }
+    pub fn home_dir(&self) -> &Path {
+        self.home_dir.as_path()
+    }
+    /// What a program can make again.
+    pub fn cache_dir(&self) -> &Path {
+        self.cache_dir.as_path()
+    }
+    /// Settings.
+    pub fn config_dir(&self) -> &Path {
+        self.config_dir.as_path()
+    }
+    /// Settings that stay on this machine.
+    pub fn config_local_dir(&self) -> &Path {
+        self.config_local_dir.as_path()
+    }
+    /// Data.
+    pub fn data_dir(&self) -> &Path {
+        self.data_dir.as_path()
+    }
+    /// Data that stays on this machine.
+    pub fn data_local_dir(&self) -> &Path {
+        self.data_local_dir.as_path()
+    }
+    /// The user's own programs; Linux only.
+    pub fn executable_dir(&self) -> Option<&Path> {
+        self.executable_dir.as_deref()
+    }
+    /// Preferences; elsewhere than the settings on macOS only.
+    pub fn preference_dir(&self) -> &Path {
+        self.preference_dir.as_path()
+    }
+    /// Sockets and the like; Linux only.
+    pub fn runtime_dir(&self) -> Option<&Path> {
+        self.runtime_dir.as_deref()
+    }
+    /// Logs, history and the like; Linux only.
+    pub fn state_dir(&self) -> Option<&Path> {
+        self.state_dir.as_deref()
+    }
+}
+
+impl UserDirs {
+    /// `None` when there is no home directory.
+    pub fn new() -> Option<UserDirs> {
+        system::user_dirs()
+    }
+    pub fn home_dir(&self) -> &Path {
+        self.home_dir.as_path()
+    }
+    pub fn audio_dir(&self) -> Option<&Path> {
+        self.audio_dir.as_deref()
+    }
+    pub fn desktop_dir(&self) -> Option<&Path> {
+        self.desktop_dir.as_deref()
+    }
+    pub fn document_dir(&self) -> Option<&Path> {
+        self.document_dir.as_deref()
+    }
+    pub fn download_dir(&self) -> Option<&Path> {
+        self.download_dir.as_deref()
+    }
+    /// Not on Windows.
+    pub fn font_dir(&self) -> Option<&Path> {
+        self.font_dir.as_deref()
+    }
+    pub fn picture_dir(&self) -> Option<&Path> {
+        self.picture_dir.as_deref()
+    }
+    pub fn public_dir(&self) -> Option<&Path> {
+        self.public_dir.as_deref()
+    }
+    /// Not on macOS.
+    pub fn template_dir(&self) -> Option<&Path> {
+        self.template_dir.as_deref()
+    }
+    pub fn video_dir(&self) -> Option<&Path> {
+        self.video_dir.as_deref()
+    }
+}
+
+impl ProjectDirs {
+    /// The directories of `application`: `application` on Linux, in lower case and without
+    /// spaces, `qualifier.organization.application` on macOS, `organization\application` on
+    /// Windows.
+    pub fn from(qualifier: &str, organization: &str, application: &str) -> Option<ProjectDirs> {
+        ProjectDirs::from_path(system::project_path(qualifier, organization, application))
+    }
+    /// The directories with `project_path` added to each base directory.
+    pub fn from_path(project_path: PathBuf) -> Option<ProjectDirs> {
+        system::project_dirs(project_path)
+    }
+    /// What is added to each base directory.
+    pub fn project_path(&self) -> &Path {
+        self.project_path.as_path()
+    }
+    /// What a program can make again.
+    pub fn cache_dir(&self) -> &Path {
+        self.cache_dir.as_path()
+    }
+    /// Settings.
+    pub fn config_dir(&self) -> &Path {
+        self.config_dir.as_path()
+    }
+    /// Settings that stay on this machine.
+    pub fn config_local_dir(&self) -> &Path {
+        self.config_local_dir.as_path()
+    }
+    /// Data.
+    pub fn data_dir(&self) -> &Path {
+        self.data_dir.as_path()
+    }
+    /// Data that stays on this machine.
+    pub fn data_local_dir(&self) -> &Path {
+        self.data_local_dir.as_path()
+    }
+    /// Preferences; elsewhere than the settings on macOS only.
+    pub fn preference_dir(&self) -> &Path {
+        self.preference_dir.as_path()
+    }
+    /// Sockets and the like; Linux only.
+    pub fn runtime_dir(&self) -> Option<&Path> {
+        self.runtime_dir.as_deref()
+    }
+    /// Logs, history and the like; Linux only.
+    pub fn state_dir(&self) -> Option<&Path> {
+        self.state_dir.as_deref()
+    }
+}

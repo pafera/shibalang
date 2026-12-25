@@ -1,0 +1,90 @@
+import c "shiba_directories.h" as ffi
+
+use std::path::PathBuf
+
+use crate::BaseDirs
+use crate::ProjectDirs
+use crate::UserDirs
+
+/// The longest path of Windows is 32,767 UTF-16 units, each at most three bytes.
+const LONGEST: usize = 3 * 32_768
+
+/// The folder with this GUID, wherever the user moved it.
+fn known(id1: u32, id2: u32, id3: u32, id4: u32) -> Option<PathBuf> {
+    let mut path = vec![0_u8; LONGEST]
+    // The call writes at most the length given.
+    let length = unsafe {
+        ffi::shiba_known_folder(id1, id2, id3, id4, path.as_mut_ptr(), LONGEST as i32)
+    }
+    path.truncate(usize::try_from(length).ok()?)
+    Some(PathBuf::from(String::from_utf8(path).ok()?))
+}
+
+fn home() -> Option<PathBuf> {
+    known(0x5e6c_858f, 0x0e22_4760, 0x9afe_ea33, 0x17b6_7173)
+}
+
+fn roaming() -> Option<PathBuf> {
+    known(0x3eb6_85db, 0x65f9_4cf6, 0xa03a_e3ef, 0x6572_9f3d)
+}
+
+fn local() -> Option<PathBuf> {
+    known(0xf1b3_2785, 0x6fba_4fcf, 0x9d55_7b8e, 0x7f15_7091)
+}
+
+pub(package) fn base_dirs() -> Option<BaseDirs> {
+    let (roaming, local) = (roaming()?, local()?)
+    Some(
+        BaseDirs {
+            home_dir: home()?,
+            cache_dir: local.clone(),
+            config_dir: roaming.clone(),
+            config_local_dir: local.clone(),
+            data_dir: roaming.clone(),
+            data_local_dir: local,
+            executable_dir: None,
+            preference_dir: roaming,
+            runtime_dir: None,
+            state_dir: None,
+        },
+    )
+}
+
+pub(package) fn user_dirs() -> Option<UserDirs> {
+    Some(
+        UserDirs {
+            home_dir: home()?,
+            audio_dir: known(0x4bd8_d571, 0x6d19_48d3, 0xbe97_4222, 0x2008_0e43),
+            desktop_dir: known(0xb4bf_cc3a, 0xdb2c_424c, 0xb029_7fe9, 0x9a87_c641),
+            document_dir: known(0xfdd3_9ad0, 0x238f_46af, 0xadb4_6c85, 0x4803_69c7),
+            download_dir: known(0x374d_e290, 0x123f_4565, 0x9164_39c4, 0x925e_467b),
+            font_dir: None,
+            picture_dir: known(0x33e2_8130, 0x4e1e_4676, 0x835a_9839, 0x5c3b_c3bb),
+            public_dir: known(0xdfdf_76a2, 0xc82a_4d63, 0x906a_5644, 0xac45_7385),
+            template_dir: known(0xa632_93e8, 0x664e_48db, 0xa079_df75, 0x9e05_09f7),
+            video_dir: known(0x1898_9b1d, 0x99b5_455b, 0x841c_ab7c, 0x74e4_ddfc),
+        },
+    )
+}
+
+pub(package) fn project_path(_qualifier: &str, organization: &str, application: &str) -> PathBuf {
+    PathBuf::from(organization).join(application)
+}
+
+pub(package) fn project_dirs(project_path: PathBuf) -> Option<ProjectDirs> {
+    let local = local()?.join(&project_path)
+    let roaming = roaming()?.join(&project_path)
+    Some(
+        ProjectDirs {
+            project_path,
+            cache_dir: local.join("cache"),
+            config_dir: roaming.join("config"),
+            config_local_dir: local.join("config"),
+            data_dir: roaming.join("data"),
+            data_local_dir: local.join("data"),
+            preference_dir: roaming.join("config"),
+            runtime_dir: None,
+            state_dir: None,
+        },
+    )
+}

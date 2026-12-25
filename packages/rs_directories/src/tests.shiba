@@ -1,0 +1,49 @@
+use std::path::Path
+use std::path::PathBuf
+
+use crate::BaseDirs
+use crate::ProjectDirs
+use crate::UserDirs
+use crate::xdg
+
+#[test]
+fn the_directories_of_a_user_are_there() {
+    let base = BaseDirs::new().unwrap()
+    let user = UserDirs::new().unwrap()
+    assert_eq(base.home_dir(), user.home_dir())
+    assert(base.home_dir().is_absolute(), "a whole path")
+    assert(base.cache_dir().is_absolute() && base.data_dir().is_absolute(), "whole paths")
+    assert_eq(user.font_dir().is_none(), cfg(windows))
+}
+
+#[test]
+fn a_program_has_its_own() {
+    let own = ProjectDirs::from("org", "Foo Corp", " Bar App ").unwrap()
+    let base = BaseDirs::new().unwrap()
+    let path = if cfg(windows) {
+        "Foo Corp\\ Bar App "
+    } else if cfg(target_os = "macos") {
+        "org.Foo-Corp.-Bar-App-"
+    } else {
+        "barapp"
+    }
+    assert_eq(own.project_path(), Path::new(path))
+    let last = if cfg(windows) {
+        "config"
+    } else {
+        ""
+    }
+    let config = base.config_dir().join(path).join(last)
+    assert_eq(own.config_dir(), config.as_path())
+    let at = ProjectDirs::from_path(PathBuf::from("mine")).unwrap()
+    assert(at.cache_dir().starts_with(base.cache_dir().join("mine")), "under the base")
+}
+
+#[test]
+fn a_linux_desktop_names_the_user_directories() {
+    let text = "# XDG_NO_DIR\nXDG_MUSIC_DIR=\"$HOME/My \\\"Music\\\"\"\n\tXDG_VIDEOS_DIR = \"/video\" \nXDG_DESKTOP_DIR=\"$HOME/\"\nXDG_PICTURES_DIR=\"pictures\"\nXDG_DOWNLOAD_DIR=$HOME/down\n"
+    let found = xdg::user_dirs(text, Path::new("/home/me"))
+    assert_eq(found.len(), 2)
+    assert_eq(found["MUSIC"], Path::new("/home/me").join("My \"Music\""))
+    assert_eq(found["VIDEOS"], PathBuf::from("/video"))
+}

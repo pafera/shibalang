@@ -1,0 +1,50 @@
+//! The file `user-dirs.dirs` of a Linux desktop.
+use std::collections::HashMap
+use std::path::Path
+use std::path::PathBuf
+
+/// The directories `text` names, by the word between `XDG_` and `_DIR`.
+pub(package) fn user_dirs(text: &str, home: &Path) -> HashMap<String, PathBuf> {
+    let mut found = HashMap::new()
+    for line in text.split('\n') {
+        if let Some((name, path)) = entry(line, home) {
+            found.insert(name.to_string(), path)
+        }
+    }
+    found
+}
+
+/// `XDG_MUSIC_DIR="$HOME/Music"`; anything but an absolute path or one under the home
+/// directory is not read, and neither is the home directory itself, which stands for none.
+fn entry<'a>(line: &'a str, home: &Path) -> Option<(&'a str, PathBuf)> {
+    let blank = [' ', '\t']
+    let (name, value) = line.split_once('=')?
+    let name = name.trim_matches(&blank[..]).strip_prefix("XDG_")?.strip_suffix("_DIR")?
+    let value = value.trim_matches(&blank[..]).strip_prefix("\"")?.strip_suffix("\"")?
+    if let Some(under) = value.strip_prefix("$HOME/") {
+        return if under.is_empty() {
+            None
+        } else {
+            Some((name, home.join(plain(under))))
+        }
+    }
+    if value.starts_with("/") {
+        Some((name, PathBuf::from(plain(value))))
+    } else {
+        None
+    }
+}
+
+/// `text` without the backslashes that quote a character.
+fn plain(text: &str) -> String {
+    let mut out = String::new()
+    let mut chars = text.chars()
+    while let Some(char) = chars.next() {
+        if char != '\\' {
+            out.push(char)
+        } else if let Some(quoted) = chars.next() {
+            out.push(quoted)
+        }
+    }
+    out
+}
