@@ -1408,7 +1408,7 @@ fn with_entry(mut text: String, tests: &[Test], mode: Mode, shadowed: &[&str]) -
     let groups: Vec<&[(usize, &Test)]> = run.chunks(GROUP).collect();
     for (group, chunk) in groups.iter().enumerate() {
         text.push_str(&format!(
-            "\nfn __run{group}(__index: &str, __filter: &str, __exact: bool) {{\n"
+            "\nfn __run{group}(__index: &str, __filter: &str, __exact: bool) -> bool {{\n    let mut __ran = false\n"
         ));
         for (index, test) in *chunk {
             text.push_str(&format!(
@@ -1429,9 +1429,9 @@ fn with_entry(mut text: String, tests: &[Test], mode: Mode, shadowed: &[&str]) -
                     ));
                 }
             }
-            text.push_str("    }\n");
+            text.push_str("        __ran = true\n    }\n");
         }
-        text.push_str("}\n");
+        text.push_str("    __ran\n}\n");
     }
     text.push_str("\nfn main() {\n");
     // Only a test binary is a fork server.
@@ -1453,9 +1453,16 @@ fn with_entry(mut text: String, tests: &[Test], mode: Mode, shadowed: &[&str]) -
     text.push_str("    }\n");
     // Every group runs: a filter matches as many tests as it names, and each
     // matching one runs.
+    text.push_str("    let mut __ran = false\n");
     for group in 0..groups.len() {
-        text.push_str(&format!("    __run{group}(&__index, &__filter, __exact)\n"));
+        text.push_str(&format!(
+            "    if __run{group}(&__index, &__filter, __exact) {{\n        __ran = true\n    }}\n"
+        ));
     }
+    // A filter may match nothing, as in Rust. A number names one test.
+    text.push_str("    if !__ran && __index.len() != 0 && __filter.len() == 0 {\n");
+    text.push_str("        eprintln(\"this program has no test {__index}\")\n");
+    text.push_str("        std::process::exit(2)\n    }\n");
     text.push_str("}\n");
     text
 }

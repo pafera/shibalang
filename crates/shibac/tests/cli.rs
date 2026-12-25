@@ -5900,6 +5900,29 @@ fn parent() {
 }
 "#;
 
+/// A test program that is run by hand says so when it does not have the test.
+#[test]
+fn a_test_program_without_the_test_fails() {
+    let dir = package("fn main() {}\n\n#[test]\nfn one() {}\n\n#[test]\n#[ignore]\nfn two() {}\n");
+    assert_eq!(shibac(dir.path(), &["test"]).code, 0);
+    let programs = dir.path().join("target/shiba/debug/tests");
+    let program = programs.join(crate::exe_name("app"));
+    for (args, code) in [
+        (&["0"][..], 0),
+        (&["1"], 2),
+        (&["2"], 2),
+        (&["one"], 0),
+        (&["none"], 0),
+        (&["none", "7"], 0),
+    ] {
+        let output = std::process::Command::new(&program).args(args).output();
+        let output = output.expect("run");
+        assert_eq!(output.status.code(), Some(code), "{args:?}");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(said.contains("has no test"), code == 2, "{args:?}: {said}");
+    }
+}
+
 /// `shibac test` through the test binary's fork server prints and
 /// exits as one spawn per test does, and each child draws its own hash seed.
 #[cfg(unix)] // the fork server is Unix only (docs/windows.md): Windows spawns a process per test
