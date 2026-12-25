@@ -1016,10 +1016,13 @@ struct A<'a> { x: &'a str }
 struct B<'a> { x: std::Cell<&'a str> }
 struct C<'a> { f: fn(&'a str) }
 struct D<'a, T> { x: &'a mut T }
+trait Tr<'a> { fn f(&self, x: &'a str) }
+struct E<'a> { x: &'static dyn Tr<'a> }
 struct L<T> { next: Option<Box<L<T>>>, t: T }
 ";
     let ctxt = leaked(source);
     assert_eq!(lifetime_variance(ctxt, "A"), Var::Co);
+    assert_eq!(lifetime_variance(ctxt, "E"), Var::Inv);
     assert_eq!(lifetime_variance(ctxt, "B"), Var::Inv);
     assert_eq!(lifetime_variance(ctxt, "C"), Var::Contra);
     assert_eq!(lifetime_variance(ctxt, "D"), Var::Co);
