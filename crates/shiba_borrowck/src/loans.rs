@@ -752,8 +752,8 @@ fn callees(body: &Body) -> FxHashMap<Local, DefId> {
 }
 
 /// Whether a value of `ty` may hold a borrow: a reference, a type with a
-/// lifetime argument, a type parameter, an opaque type, a closure or a trait
-/// object.
+/// lifetime argument, a type parameter, an associated type, an opaque type, a closure or a
+/// trait object.
 pub(crate) fn may_borrow(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
     let mut stack = vec![ty];
     while let Some(ty) = stack.pop() {
@@ -762,7 +762,11 @@ pub(crate) fn may_borrow(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
             TyKind::Adt(id, _) if matches!(tcx.def_name(id).as_str(), "Ref" | "RefMut") => {
                 return true;
             }
-            TyKind::Ref(..) | TyKind::Param(..) | TyKind::Opaque(..) | TyKind::Dyn(..) => {
+            TyKind::Ref(..)
+            | TyKind::Param(..)
+            | TyKind::Projection { .. }
+            | TyKind::Opaque(..)
+            | TyKind::Dyn(..) => {
                 return true;
             }
             TyKind::Adt(_, substs) | TyKind::Closure(_, substs)
@@ -3747,6 +3751,7 @@ pub(crate) fn check(
         nll,
         unwinding,
         suspects: None,
+        drop_paths: std::cell::RefCell::default(),
         sink: ErrorSink::new(),
     };
     checker.run();
@@ -3796,6 +3801,7 @@ pub(crate) fn escaping_at(body: &Body, ctxt: &GlobalCtxt<'_>, loc: Location) -> 
         nll: None,
         unwinding: &Unwinding::default(),
         suspects: None,
+        drop_paths: std::cell::RefCell::default(),
         sink: ErrorSink::new(),
     };
     checker.escaping_loans(loc).iter().count()
@@ -5111,6 +5117,8 @@ struct LoanChecker<'a, 'pkg> {
     unwinding: &'a Unwinding,
     /// What `LoanChecker::suspects` found, once asked.
     suspects: Option<FxHashMap<Local, BitSet>>,
+    /// Per move path, whether a drop of its type may read a borrow, once asked.
+    drop_paths: std::cell::RefCell<FxHashMap<MovePathIndex, bool>>,
     sink: ErrorSink,
 }
 

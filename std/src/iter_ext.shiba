@@ -2338,7 +2338,8 @@ impl<T, I> Clone for Peekable<I> where I: Iterator<Item = T> + Clone, T: Clone {
     }
 }
 
-// Not `may_dangle`: the item it drops is not in the type.
+// It drops an item of `I` too, which its type does not show.
+#[may_dangle(Item)]
 impl<I> Drop for Peekable<I> {
     fn drop(&mut self) {
         if self.slot as usize == 0 {

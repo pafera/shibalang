@@ -96,6 +96,27 @@ pub(crate) fn solve(
             }
         }
     }
+    // And those of the parts whose drop may read them.
+    let mut droppers: FxHashMap<u32, Vec<Local>> = FxHashMap::default();
+    let mut drop_shown = vec![true; build.locals.len()];
+    let reading = |&(index, _): &(usize, &Ty)| live.drop_reads(Local(index as u32));
+    for (index, &ty) in build.locals.iter().enumerate().filter(reading) {
+        for part in crate::drops::drop_parts(ctxt, ty) {
+            drop_shown[index] &= match tcx.kind_ref(part) {
+                // It owns what it holds; its trait's arguments are named.
+                TyKind::Dyn(_, _, Region::Static) => {
+                    (super::free_parts(tcx, part).iter()).all(|&named| shows_borrows(ctxt, named))
+                }
+                _ => shows_borrows(ctxt, part),
+            };
+            for v in vars_of(tcx, part) {
+                let list = droppers.entry(v).or_default();
+                if list.last() != Some(&Local(index as u32)) {
+                    list.push(Local(index as u32));
+                }
+            }
+        }
+    }
     let mut placeholders: Vec<u32> = build.placeholders.iter().copied().collect();
     placeholders.sort_unstable();
     for p in placeholders {
@@ -125,6 +146,7 @@ pub(crate) fn solve(
         .collect();
     let mut out = Solved {
         holds: Vec::new(),
+        drop_holds: Vec::new(),
         live: body
             .blocks
             .iter()
@@ -137,6 +159,7 @@ pub(crate) fn solve(
     // The loans whose holders are known, and those holders.
     let mut judged = BitSet::new(loans.len());
     let mut held: Vec<(Local, u32)> = Vec::new();
+    let mut dropped: Vec<(Local, u32)> = Vec::new();
     let mut origins: Vec<(Location, u32)> = build.loans.iter().map(|(&l, &r)| (l, r)).collect();
     origins.sort_unstable();
     for (origin, region) in origins {
@@ -160,12 +183,18 @@ pub(crate) fn solve(
             out.escaping.insert(index);
         }
         let mut holding = FxHashSet::default();
+        let mut dropping = FxHashSet::default();
         for (to, _) in &reached {
             holding.extend(holders.get(to).into_iter().flatten().copied());
+            dropping.extend(droppers.get(to).into_iter().flatten().copied());
         }
+        let holds = |local: Local, loc: Location| {
+            live.is_read(local, loc) || (dropping.contains(&local) && live.is_live(local, loc))
+        };
         if !escapes {
             judged.insert(index);
             held.extend(holding.iter().map(|&local| (local, index)));
+            dropped.extend(dropping.iter().map(|&local| (local, index)));
         }
         let mut stack = vec![Location {
             block: origin.block,
@@ -175,16 +204,15 @@ pub(crate) fn solve(
             if out.live[loc.block.index()][loc.stmt].contains(index) {
                 continue;
             }
-            if !escapes && !holding.iter().any(|&local| live.is_live(local, loc)) {
+            if !escapes && !holding.iter().any(|&local| holds(local, loc)) {
                 continue;
             }
             out.live[loc.block.index()][loc.stmt].insert(index);
             if loans.killed(loc, index) {
                 continue;
             }
-            let ends = |old: Local| {
-                !(holding.iter()).any(|&local| local != old && live.is_live(local, loc))
-            };
+            let ends =
+                |old: Local| !(holding.iter()).any(|&local| local != old && holds(local, loc));
             if !escapes && live.renewed(loc).is_some_and(ends) {
                 continue;
             }
@@ -228,6 +256,8 @@ pub(crate) fn solve(
                 for to in std::iter::once(v).chain(reached.iter().map(|r| r.0)) {
                     let holding = holders.get(&to).into_iter().flatten();
                     held.extend(holding.map(|&local| (local, index)));
+                    let dropping = droppers.get(&to).into_iter().flatten();
+                    dropped.extend(dropping.map(|&local| (local, index)));
                 }
             }
         }
@@ -236,14 +266,19 @@ pub(crate) fn solve(
     for index in (0..loans.len() as u32).filter(|&index| !judged.contains(index)) {
         any.insert(index);
     }
-    out.holds = (shown.iter())
-        .map(|shown| shown.then(|| any.clone()))
-        .collect();
-    for (local, index) in held {
-        if let Some(holds) = &mut out.holds[local.index()] {
-            holds.insert(index);
+    let gather = |shown: &[bool], held: Vec<(Local, u32)>| {
+        let mut out: Vec<Option<BitSet>> = (shown.iter())
+            .map(|shown| shown.then(|| any.clone()))
+            .collect();
+        for (local, index) in held {
+            if let Some(holds) = &mut out[local.index()] {
+                holds.insert(index);
+            }
         }
-    }
+        out
+    };
+    out.holds = gather(&shown, held);
+    out.drop_holds = gather(&drop_shown, dropped);
     errors.sort_by_key(|e| e.0.lo);
     errors.dedup_by_key(|e| e.0.lo);
     out.errors = errors;

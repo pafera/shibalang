@@ -1261,9 +1261,7 @@ impl LoanChecker<'_, '_> {
         };
         let mut live = BitSet::new(self.loans.len());
         for (&path, held) in &self.after(loc) {
-            if self.live.is_live(self.paths.place(path).local, after) {
-                live.union(held);
-            }
+            self.add_live(path, held, after, &mut live);
         }
         // And what the region check finds in scope there (a loan an
         // impl ties to the result, which the dataflow leaves to it).
@@ -1990,11 +1988,16 @@ impl LoanChecker<'_, '_> {
                 }
                 after
             });
-            let known = path_loans(self.paths, self.loans, after, self.paths.root(*holder));
+            let mut known = BitSet::new(self.loans.len());
+            for (&path, held) in after.iter() {
+                if self.paths.place(path).local == *holder {
+                    self.add_dropped(path, held, &mut known);
+                }
+            }
             let mut held = known.clone();
             if let Some(nll) = &self.nll {
                 let live = nll.live.get(at.0).and_then(|block| block.get(at.1));
-                let shows = matches!(nll.holds.get(holder.index()), Some(Some(_)));
+                let shows = matches!(nll.drop_holds.get(holder.index()), Some(Some(_)));
                 if let Some(live) = live.filter(|_| shows) {
                     held.union(live);
                 }
@@ -2036,7 +2039,7 @@ impl LoanChecker<'_, '_> {
             let holds = self
                 .nll
                 .as_ref()
-                .and_then(|nll| nll.holds.get(holder.index()));
+                .and_then(|nll| nll.drop_holds.get(holder.index()));
             let holds = holds.and_then(Option::as_ref);
             let mut early = BitSet::new(self.loans.len());
             for &(index, _) in lent.iter().filter(|&&(index, dies)| {
@@ -2198,6 +2201,42 @@ impl LoanChecker<'_, '_> {
         out
     }
 
+    /// Add to `out` what `path` holds, `held`, if its local is live at `loc`; if only for
+    /// its drop, then what that may read.
+    fn add_live(&self, path: crate::MovePathIndex, held: &BitSet, loc: Location, out: &mut BitSet) {
+        let local = self.paths.place(path).local;
+        if self.live.is_read(local, loc) {
+            out.union(held);
+        } else if self.live.is_live(local, loc) {
+            self.add_dropped(path, held, out);
+        }
+    }
+
+    /// Add to `out` those of the loans `held` by `path` that a drop of it may read.
+    fn add_dropped(&self, path: crate::MovePathIndex, held: &BitSet, out: &mut BitSet) {
+        let place = self.paths.place(path);
+        let reads = *(self.drop_paths.borrow_mut())
+            .entry(path)
+            .or_insert_with(|| {
+                let parts = crate::drops::drop_parts(self.ctxt, place.ty(self.body, self.ctxt));
+                parts.iter().any(|&part| may_borrow(self.ctxt.tcx(), part))
+            });
+        if !reads {
+            return;
+        }
+        let holds = self.nll.as_ref();
+        match holds.and_then(|nll| nll.drop_holds.get(place.local.index())?.as_ref()) {
+            Some(holds) => {
+                let mut held = held.clone();
+                held.intersect(holds);
+                out.union(&held);
+            }
+            None => {
+                out.union(held);
+            }
+        }
+    }
+
     /// The loans live at `loc`: those held by a path whose local is live.
     pub(super) fn live_loans(&self, loc: Location) -> BitSet {
         let mut out = BitSet::new(self.loans.len());
@@ -2218,9 +2257,7 @@ impl LoanChecker<'_, '_> {
             return out;
         };
         for (&path, held) in state {
-            if self.live.is_live(self.paths.place(path).local, loc) {
-                out.union(held);
-            }
+            self.add_live(path, held, loc, &mut out);
         }
         // What an argument holds outlives the body (`Scope::spawn`).
         out.union(&self.escaping_loans(loc));

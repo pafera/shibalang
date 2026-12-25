@@ -1,0 +1,184 @@
+// The refused neighbours of tests/run/drop_reads_parts.shiba: the borrow is in a part whose
+// destructor may read it.
+trait Show {
+    fn show(&self) -> usize
+}
+
+impl Show for &String {
+    fn show(&self) -> usize {
+        self.len()
+    }
+}
+
+struct Reads<'a> {
+    text: &'a String
+}
+
+impl Drop for Reads<'_> {
+    fn drop(&mut self) {
+        println("{}", self.text)
+    }
+}
+
+struct Row<'a> {
+    n: i32
+    reads: Option<Reads<'a>>
+}
+
+fn direct() {
+    let mut text = "abc".to_string()
+    let reads = Reads { text: &text }
+    text = "changed".to_string()
+}
+
+fn in_a_field() {
+    let mut text = "abc".to_string()
+    let row = (1, Row { n: 1, reads: Some(Reads { text: &text }) })
+    text = "changed".to_string()
+}
+
+fn in_a_vec() {
+    let mut text = "abc".to_string()
+    let mut all = Vec::new()
+    all.push(Reads { text: &text })
+    text = "changed".to_string()
+}
+
+fn object() {
+    let mut text = "abc".to_string()
+    let shown: Box<dyn Show + '_> = Box::new(&text)
+    println("{}", shown.show())
+    text = "changed".to_string()
+}
+
+fn unknown<'a, T>(text: &'a mut String, make: fn(&'a String) -> T) {
+    let held = make(text)
+    text.push('x')
+}
+
+fn replaced() {
+    let mut text = "abc".to_string()
+    let mut row = (Row { n: 1, reads: Some(Reads { text: &text }) }, 1)
+    text = "changed".to_string()
+    row = (Row { n: 2, reads: None }, 2)
+}
+
+fn peeked() {
+    let mut text = "abc".to_string()
+    let mut all = (0..3).map(fn(i) { Reads { text: &text } }).peekable()
+    println("{}", all.peek().is_some())
+    text = "changed".to_string()
+}
+
+fn captured() {
+    let mut text = "abc".to_string()
+    let reads = Reads { text: &text }
+    let run = move fn() { reads.text.len() }
+    println("{}", run())
+    text = "changed".to_string()
+}
+
+// The destructor is in a field whose type is an associated type.
+trait Make {
+    type Made
+    fn make(self) -> Self::Made
+}
+
+impl<'a> Make for &'a String {
+    type Made = Reads<'a>
+    fn make(self) -> Reads<'a> {
+        Reads { text: self }
+    }
+}
+
+struct Holds<A> where A: Make {
+    made: A::Made
+}
+
+fn hold<A>(from: A) -> Holds<A> where A: Make {
+    Holds { made: from.make() }
+}
+
+fn associated() {
+    let mut text = "abc".to_string()
+    let held = Some(hold(&text))
+    let moved = held
+    text = "changed".to_string()
+}
+
+fn associated_moved_out() {
+    let text = "abc".to_string()
+    let held = Some(hold(&text))
+    if let Some(inner) = held {
+        drop(text)
+    }
+}
+
+struct Ahead<I> where I: Iterator {
+    iter: I
+    next: Option<I::Item>
+}
+
+fn associated_item() {
+    let mut text = "abc".to_string()
+    let mut iter = (0..3).map(fn(i) { Reads { text: &text } })
+    let next = iter.next()
+    let ahead = Some(Ahead { iter, next })
+    let moved = ahead
+    text = "changed".to_string()
+}
+
+// Only a lifetime argument of the associated type says what it borrows for.
+trait For<'b> {
+    type Made
+}
+
+impl<'b> For<'b> for i32 {
+    type Made = Reads<'b>
+}
+
+struct HoldsFor<'b, A> where A: For<'b> {
+    made: A::Made
+    other: &'b String
+}
+
+fn lifetime_argument() {
+    let other = "other".to_string()
+    let mut text = "abc".to_string()
+    let held: HoldsFor<'_, i32> = HoldsFor { made: Reads { text: &text }, other: &other }
+    text = "changed".to_string()
+}
+
+trait Lends {
+    type Lent<'x>
+}
+
+impl Lends for i32 {
+    type Lent<'x> = Reads<'x>
+}
+
+struct HoldsLent<'x, A> where A: Lends {
+    lent: A::Lent<'x>
+    n: i32
+}
+
+fn generic_associated() {
+    let mut text = "abc".to_string()
+    let held: HoldsLent<'_, i32> = HoldsLent { lent: Reads { text: &text }, n: 1 }
+    text = "changed".to_string()
+}
+
+fn main() {}
+//~ E0804 31:5
+//~ E0804 37:5
+//~ E0804 44:5
+//~ E0804 51:5
+//~ E0802 56:5
+//~ E0804 62:5
+//~ E0804 70:5
+//~ E0804 78:5
+//~ E0804 106:5
+//~ E0804 113:9
+//~ E0804 128:5
+//~ E0804 149:5
+//~ E0804 168:5

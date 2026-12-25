@@ -1,0 +1,195 @@
+//! stdout:
+//! 4 2
+//! 3
+//! 2 false
+//! abc one
+//! drop one
+//! z two
+//! drop two
+//! 2 x
+//! drop x
+//! 3 y
+//! drop y
+//! true
+//! drop arc
+//! 3 true
+//! Some(1)
+//! 3
+//! Some(1)
+//! abc true
+//! short
+//! changed
+//! reads long
+//! 3
+//! abcd
+//! drop held
+//! Some("a")
+//! 2
+//! drop cell
+//! true
+//! 3
+//! drop 1
+//! exit: 0
+use std::cell::RefCell
+use std::error::Error
+use std::rc::Rc
+use std::str::Chars
+use std::sync::Arc
+
+// A drop reads only the borrows in the parts of a value whose destructor may read them. The
+// others may end before it, though the value has a destructor elsewhere: rustc accepts all
+// of these. tests/ui/drop_reads_parts.shiba has the refused neighbours.
+struct Own(String)
+
+impl Drop for Own {
+    fn drop(&mut self) {
+        println("drop {}", self.0)
+    }
+}
+
+struct C<'a> {
+    c: Chars<'a>
+    own: Rc<Own>
+}
+
+struct P<'a> {
+    s: &'a str
+    err: Option<Box<dyn Error>>
+}
+
+fn own(name: &str) -> Own {
+    Own(name.to_string())
+}
+
+fn lines() {
+    let mut line = "a b".to_string()
+    let mut it = line.chars().peekable()
+    let mut n = 0
+    for i in 0..3 {
+        while let Some(_) = it.next() {
+            n += 1
+        }
+        line = "x".repeat(i)
+        it = line.chars().peekable()
+    }
+    println("{n} {}", it.count())
+}
+
+fn errors() {
+    let mut text = "abc".to_string()
+    let mut p = P { s: &text, err: None }
+    println("{}", p.s.len())
+    text = "de".to_string()
+    p = P { s: &text, err: Some("no".into()) }
+    println("{} {}", p.s.len(), p.err.is_none())
+}
+
+fn tuple() {
+    let mut text = "abc".to_string()
+    let mut pair = (&text, own("one"))
+    println("{} {}", pair.0, pair.1.0)
+    text = "z".to_string()
+    pair = (&text, own("two"))
+    println("{} {}", pair.0, pair.1.0)
+}
+
+fn chars() {
+    let mut line = "ab".to_string()
+    let mut c = C { c: line.chars(), own: Rc::new(own("x")) }
+    println("{} {}", c.c.count(), c.own.0)
+    line = "abc".to_string()
+    c = C { c: line.chars(), own: Rc::new(own("y")) }
+    println("{} {}", c.c.count(), c.own.0)
+}
+
+fn option() {
+    let mut v = vec![1, 2]
+    let mut at = Some((&v[..], Arc::new(own("arc"))))
+    println("{}", at.is_some())
+    at = None
+    v.push(3)
+    println("{} {}", v.len(), at.is_none())
+}
+
+fn peek() {
+    let mut v = vec![1, 2]
+    let mut pk = v.iter().peekable()
+    println("{:?}", pk.peek())
+    v.push(3)
+    println("{}", v.len())
+}
+
+fn before() {
+    let mut pk
+    let v = vec![1, 2]
+    pk = v.iter().peekable()
+    println("{:?}", pk.next())
+}
+
+fn before_p() {
+    let p
+    let text = "abc".to_string()
+    p = P { s: &text, err: None }
+    println("{} {}", p.s, p.err.is_none())
+}
+
+struct Reads<'a>(&'a str)
+
+impl Drop for Reads<'_> {
+    fn drop(&mut self) {
+        println("reads {}", self.0)
+    }
+}
+
+// What its destructor reads lives on; the other borrow ends.
+fn two_borrows() {
+    let long = "long".to_string()
+    let mut short = "short".to_string()
+    let both = (Reads(&long), &short)
+    println("{}", both.1)
+    short = "changed".to_string()
+    println("{short}")
+}
+
+fn closure() {
+    let mut text = "abc".to_string()
+    let held = own("held")
+    let read = &text
+    let run = fn() { read.len() }
+    let pair = (run, held)
+    println("{}", (pair.0)())
+    text.push('d')
+    println("{text}")
+}
+
+fn cells() {
+    let mut names = vec!["a".to_string()]
+    let cell = (RefCell::new(names.iter()), own("cell"))
+    println("{:?}", cell.0.borrow_mut().next())
+    names.push("b".to_string())
+    println("{}", names.len())
+}
+
+// The items have a destructor, and hold no borrow.
+fn items_that_own() {
+    let mut names = vec!["1".to_string(), "x".to_string()]
+    let mut owns = names.iter().map(fn(name) { own(name) }).peekable()
+    println("{}", owns.peek().is_some())
+    names.push("3".to_string())
+    println("{}", names.len())
+}
+
+fn main() {
+    lines()
+    errors()
+    tuple()
+    chars()
+    option()
+    peek()
+    before()
+    before_p()
+    two_borrows()
+    closure()
+    cells()
+    items_that_own()
+}

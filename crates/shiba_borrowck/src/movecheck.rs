@@ -130,7 +130,7 @@ fn check_inner(
             uninit: false,
         },
     );
-    // Only a type that may hold a borrow has loans its drop could read.
+    // Only a type with a part that may hold a borrow has loans its drop could read.
     let mut seen: FxHashMap<_, bool> = FxHashMap::default();
     let drops: Vec<bool> = body
         .locals
@@ -138,7 +138,8 @@ fn check_inner(
         .map(|decl| {
             *seen.entry(decl.ty).or_insert_with(|| {
                 crate::loans::may_borrow(ctxt.tcx(), decl.ty)
-                    && crate::drops::drop_uses(ctxt, decl.ty)
+                    && (crate::drops::drop_parts(ctxt, decl.ty).iter())
+                        .any(|&part| crate::loans::may_borrow(ctxt.tcx(), part))
             })
         })
         .collect();
@@ -161,7 +162,7 @@ fn check_inner(
     };
     let live = {
         let moved = rustc_hash::FxHashSet::default();
-        crate::liveness::liveness_unmoved(body, drops.clone(), moved, &unwinding, held())
+        crate::liveness::liveness_unmoved(body, drops.clone(), moved, &unwinding, (held(), None))
     };
     let mut checker = Checker {
         ctxt,
@@ -199,7 +200,7 @@ fn check_inner(
                 }
             }
         }
-        crate::liveness::liveness_unmoved(body, drops, moved, &unwinding, held())
+        crate::liveness::liveness_unmoved(body, drops, moved, &unwinding, (held(), Some(&live)))
     };
     let (mut sink, regions, deferred) = crate::loans::check(
         body,

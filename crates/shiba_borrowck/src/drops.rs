@@ -9,9 +9,10 @@ use shiba_sir::{
 };
 use shiba_span::Span;
 use shiba_typeck::{type_size, AdtKind, GlobalCtxt};
-use shiba_types::{Ty, TyKind, UintTy};
+use shiba_types::{GenericArg, Region, Ty, TyCtxt, TyKind, UintTy};
 
 use crate::dataflow::Location;
+use crate::loans::may_borrow;
 use crate::movecheck::MoveData;
 use crate::places::{MovePathIndex, MovePaths};
 
@@ -236,31 +237,60 @@ pub fn drop_impl(ctxt: &GlobalCtxt<'_>, adt: shiba_hir::DefId) -> Option<shiba_h
     ctxt.drop_impl(adt)
 }
 
-/// Whether dropping a value of `ty` may read the borrows it holds: it
-/// holds a value whose `Drop` impl is not `#[may_dangle]` (std's containers
-/// and smart pointers drop their contents only, as Rust's `#[may_dangle]`),
-/// a trait object, or a type not known here.
+/// Whether dropping a value of `ty` may run code that reads what the value holds.
 pub fn drop_uses(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
+    !drop_parts(ctxt, ty).is_empty()
+}
+
+/// The types in `ty` whose drop may read every borrow they hold, as rustc's dropck finds
+/// them; a borrow in no such part may end before `ty` is dropped. A part has a `Drop` impl
+/// that is not `#[may_dangle]` (std's containers and smart pointers drop their contents
+/// only), or is a trait object or a type not known here.
+pub(crate) fn drop_parts(ctxt: &GlobalCtxt<'_>, ty: Ty) -> Vec<Ty> {
+    parts_in(ctxt, ty, 0)
+}
+
+/// Past these a type is taken as one part: a recursive one may grow without end.
+const MAX_PART_TYPES: usize = 512;
+const MAX_PART_DEPTH: usize = 8;
+
+fn parts_in(ctxt: &GlobalCtxt<'_>, whole: Ty, depth: usize) -> Vec<Ty> {
     let tcx = ctxt.tcx();
+    if depth > MAX_PART_DEPTH {
+        return vec![whole];
+    }
+    let mut parts = Vec::new();
     let mut seen = FxHashSet::default();
-    let mut stack = vec![ty];
+    let mut stack = vec![whole];
     while let Some(ty) = stack.pop() {
         if !seen.insert(ty) {
             continue;
         }
+        if seen.len() > MAX_PART_TYPES {
+            return vec![whole];
+        }
         match tcx.kind(ty) {
             TyKind::Adt(def, substs) => {
                 if let Some(impl_) = drop_impl(ctxt, def) {
-                    let dangles = ctxt
-                        .pkg()
-                        .def(impl_)
-                        .attrs
+                    let attrs = &ctxt.pkg().def(impl_).attrs;
+                    let dangles = attrs
                         .iter()
-                        .any(|attr| attr.name.name.as_str() == "may_dangle");
-                    if !dangles {
-                        return true;
-                    }
+                        .find(|attr| attr.name.name.as_str() == "may_dangle");
+                    let Some(dangles) = dangles else {
+                        parts.push(ty);
+                        continue;
+                    };
                     stack.extend(substs.tys());
+                    // `#[may_dangle(Item)]`: it drops an item of the iterator too.
+                    if !dangles.args.is_empty() {
+                        let iterator = ctxt.first_named("Iterator", DefKind::Trait);
+                        let (Some(iterator), Some(of)) = (iterator, substs.ty(0)) else {
+                            parts.push(ty);
+                            continue;
+                        };
+                        let of = vec![GenericArg::Ty(of)];
+                        stack.push(ctxt.projection(iterator, of, dangles.args[0].name.name));
+                    }
                     continue;
                 }
                 let Some(adt) = ctxt.adt_def(def) else {
@@ -268,25 +298,80 @@ pub fn drop_uses(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
                 };
                 for variant in &adt.variants {
                     for field in &variant.fields {
-                        stack.push(ctxt.field_ty(field, &substs));
+                        // As declared: what `A::T` is found to be here does not say
+                        // which regions of `A` it borrows for.
+                        stack.push(substs.subst(tcx, field.ty));
                     }
                 }
             }
             TyKind::Tuple(tys) => stack.extend(tys),
             TyKind::Array(ty, _) | TyKind::Slice(ty) => stack.push(ty),
+            // The types of its captures name no region of the body it is made in.
             TyKind::Closure(def, _) => {
                 if let Some(env) = ctxt.closure_env(def) {
-                    stack.push(env);
+                    let own = parts_in(ctxt, env, depth + 1);
+                    if own.iter().any(|&part| may_borrow(tcx, part)) {
+                        parts.push(ty);
+                    } else {
+                        parts.extend(own);
+                    }
                 }
             }
-            TyKind::Dyn(..)
-            | TyKind::Param(..)
-            | TyKind::Opaque(..)
-            | TyKind::Projection { .. } => return true,
+            // The regions it names are those that what it stands for may borrow for.
+            TyKind::Projection { .. } => {
+                let infcx = shiba_typeck::InferCtxt::new(tcx);
+                let closures = FxHashMap::default();
+                let solver = shiba_typeck::Solver::new(ctxt, &infcx, &closures);
+                let known = solver.normalize(ty, &[]);
+                let open = matches!(tcx.kind(known), TyKind::Projection { .. });
+                let own = parts_in(ctxt, known, depth + 1);
+                if open || own.iter().any(|&part| !owns_all(tcx, part)) {
+                    parts.push(ty);
+                } else {
+                    parts.extend(own);
+                }
+            }
+            TyKind::Dyn(..) | TyKind::Param(..) | TyKind::Opaque(..) => parts.push(ty),
             _ => {}
         }
     }
-    false
+    parts
+}
+
+/// Whether a value of `ty` can hold no borrow but a `'static` one.
+fn owns_all(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
+    let mut stack = vec![ty];
+    while let Some(ty) = stack.pop() {
+        match tcx.kind_ref(ty) {
+            TyKind::Param(..)
+            | TyKind::Opaque(..)
+            | TyKind::Closure(..)
+            | TyKind::Projection { .. }
+            | TyKind::Infer(..) => return false,
+            TyKind::Ref(region, ..) | TyKind::Dyn(_, _, region) if *region != Region::Static => {
+                return false;
+            }
+            TyKind::Dyn(refs, bindings, _) => {
+                let named = |arg: &GenericArg| matches!(arg, GenericArg::Region(region) if *region != Region::Static);
+                if refs.iter().any(|of| of.substs.0.iter().any(named)) {
+                    return false;
+                }
+                stack.extend(refs.iter().flat_map(|of| of.substs.tys()));
+                stack.extend(bindings.iter().map(|&(_, value)| value));
+                continue;
+            }
+            TyKind::Adt(_, substs)
+                if substs.0.iter().any(
+                    |arg| matches!(arg, GenericArg::Region(region) if *region != Region::Static),
+                ) =>
+            {
+                return false;
+            }
+            _ => {}
+        }
+        stack.extend(ty.walk(tcx));
+    }
+    true
 }
 
 /// The `drop` method of `adt`'s `Drop` impl, if it has one.

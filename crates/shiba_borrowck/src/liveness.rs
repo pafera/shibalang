@@ -11,6 +11,10 @@ use crate::dataflow::{analyze, Analysis, Direction, Location, Results};
 /// Where each local of a body is live.
 pub struct Liveness {
     live: Results,
+    /// As `live`, but for drops; none if no drop counts.
+    read: Option<Rc<Results>>,
+    /// The locals whose drop may read a borrow.
+    drops: Vec<bool>,
     renewed: FxHashMap<Location, Local>,
     held: Option<Held>,
 }
@@ -39,6 +43,20 @@ impl Liveness {
             })
     }
 
+    /// Whether something other than a drop reads `local` after `loc`. Where nothing does,
+    /// only the borrows in its `drop_parts` count.
+    pub(crate) fn is_read(&self, local: Local, loc: Location) -> bool {
+        self.read.as_ref().map_or_else(
+            || self.is_live(local, loc),
+            |read| (read.before(loc)).is_some_and(|set| set.contains(local.0)),
+        )
+    }
+
+    /// Whether a drop of `local` may read a borrow.
+    pub(crate) fn drop_reads(&self, local: Local) -> bool {
+        self.drops.get(local.index()) == Some(&true)
+    }
+
     /// The local that is live at `loc` only for the drop of the value it had, which
     /// `loc` replaces: what that value borrowed ends there.
     pub(crate) fn renewed(&self, loc: Location) -> Option<Local> {
@@ -61,7 +79,7 @@ pub fn liveness_dropping(body: &Body, drops: Vec<bool>) -> Liveness {
         drops,
         FxHashSet::default(),
         &Unwinding::default(),
-        None,
+        (None, None),
     )
 }
 
@@ -76,8 +94,22 @@ pub(crate) fn liveness_unmoved(
     drops: Vec<bool>,
     moved: FxHashSet<Location>,
     unwinding: &Unwinding,
-    held: Option<Held>,
+    // The last is another liveness of `body`, whose reads are the same.
+    (held, other): (Option<Held>, Option<&Liveness>),
 ) -> Liveness {
+    let read = other.map_or_else(
+        || {
+            (drops.contains(&true)).then(|| {
+                let read = Live {
+                    drops: Vec::new(),
+                    moved: FxHashSet::default(),
+                    unwinding: &Unwinding::default(),
+                };
+                Rc::new(analyze(body, &read))
+            })
+        },
+        |other| other.read.clone(),
+    );
     let live = Live {
         drops,
         moved,
@@ -100,6 +132,8 @@ pub(crate) fn liveness_unmoved(
     }
     Liveness {
         live: analyze(body, &live),
+        read,
+        drops: live.drops,
         renewed,
         held,
     }
