@@ -1629,7 +1629,7 @@ fn user_fn(
             None if regions.is_empty() => {
                 let imp = ctxt.pkg().def(def).parent?;
                 let generics = ctxt.generics_of(imp);
-                let base = ctxt.lifetimes_above(ctxt.pkg().def(imp).parent);
+                let base = ctxt.lifetimes_above(ctxt.pkg().scope_parent(imp));
                 let mut found = vec![Region::Erased; generics.lifetimes.len()];
                 let declared = ctxt.type_of(imp)?;
                 match_written(tcx, declared, written, base, &mut found, &mut tys);
@@ -2279,7 +2279,7 @@ impl LateBound {
         for (_, _, ty) in ctxt.bindings_of(id) {
             early.fold_ty(ctxt.tcx(), ty);
         }
-        let own = ctxt.lifetimes_above(ctxt.pkg().def(id).parent)..ctxt.lifetimes_above(Some(id));
+        let own = ctxt.lifetimes_above(ctxt.pkg().scope_parent(id))..ctxt.lifetimes_above(Some(id));
         let outlives = ctxt.declared_outlives(id);
         early.0.extend(ctxt.declared_static(id));
         named.0.retain(|index| {

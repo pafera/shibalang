@@ -250,7 +250,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                             .get((index - base) as usize)
                             .is_some_and(|param| self.ctxt.relaxes_sized(param.def_id));
                     }
-                    current = pkg.def(id).parent;
+                    current = pkg.scope_parent(id);
                 }
                 false
             }

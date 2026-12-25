@@ -59,7 +59,7 @@ fn calls<'a>(
         }
     }
     items.into_iter().flat_map(move |(loc, def, substs)| {
-        std::iter::successors(Some(def), |&id| ctxt.pkg().def(id).parent)
+        std::iter::successors(Some(def), |&id| ctxt.pkg().scope_parent(id))
             .flat_map(|id| ctxt.predicates_of(id))
             .map(move |bound| (loc, bound, substs))
     })

@@ -1,0 +1,18 @@
+// A function in a body may name its own lifetimes only (rustc E0401).
+fn outer<'a>(text: &'a str) -> &'a str {
+    fn inner(text: &'a str) -> &'a str {
+        text
+    }
+    inner(text)
+}
+
+fn own<'a>(text: &'a str) -> &'a str {
+    fn inner<'a>(text: &'a str) -> &'a str {
+        text
+    }
+    inner(text)
+}
+
+fn main() {}
+//~ E0701 3:20
+//~ E0701 3:32

@@ -43,8 +43,8 @@ impl LoanChecker<'_, '_> {
         // An impl method declares no lifetime bound its trait method
         // lacks: callers through the trait would not honour it. An impl's own
         // bounds count as extra too (conservative).
-        let own_base = ctxt.lifetimes_above(pkg.def(def).parent);
-        let trait_base = ctxt.lifetimes_above(pkg.def(method).parent);
+        let own_base = ctxt.lifetimes_above(pkg.scope_parent(def));
+        let trait_base = ctxt.lifetimes_above(pkg.scope_parent(method));
         let theirs = ctxt.declared_outlives(method);
         let to_trait = |index: u32| index.checked_sub(own_base).map(|i| i + trait_base);
         let stricter = ctxt

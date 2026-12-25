@@ -124,7 +124,7 @@ pub fn public_roots(ctxt: &GlobalCtxt<'_>, keep: impl Fn(DefId) -> bool) -> Vec<
                 })
         };
         let concrete = || {
-            std::iter::successors(Some(def), |&id| pkg.def(id).parent).all(|id| {
+            std::iter::successors(Some(def), |&id| pkg.scope_parent(id)).all(|id| {
                 pkg.def(id).kind != DefKind::Trait && ctxt.generics_of(id).params.is_empty()
             })
         };
@@ -2714,7 +2714,7 @@ fn const_fns(value: &shiba_typeck::ConstValue, found: &mut Vec<(DefId, Substs)>)
 /// arguments too (`mk(fn(x) { x + 7 })` in `tests/run/fn_ptr_cast.shiba`).
 fn no_generics(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
     matches!(ctxt.pkg().def(def).kind, DefKind::Fn | DefKind::AssocFn)
-        && std::iter::successors(Some(def), |&id| ctxt.pkg().def(id).parent).all(|id| {
+        && std::iter::successors(Some(def), |&id| ctxt.pkg().scope_parent(id)).all(|id| {
             let generics = ctxt.generics_of(id);
             generics.params.is_empty()
                 && generics.lifetimes.is_empty()

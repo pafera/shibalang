@@ -325,7 +325,7 @@ impl Checker<'_, '_> {
                 };
                 return self.ctxt.relaxes_sized(param.def_id);
             }
-            current = pkg.def(id).parent;
+            current = pkg.scope_parent(id);
         }
         false
     }

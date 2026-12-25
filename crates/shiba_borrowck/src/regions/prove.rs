@@ -122,7 +122,7 @@ impl Build<'_, '_> {
         }
         self.params_outlive(def, &substs);
         self.stores(def, &ins);
-        for id in std::iter::successors(Some(def), |&id| ctxt.pkg().def(id).parent) {
+        for id in std::iter::successors(Some(def), |&id| ctxt.pkg().scope_parent(id)) {
             for bound in ctxt.predicates_of(id) {
                 self.prove(bound, &substs, 0);
             }

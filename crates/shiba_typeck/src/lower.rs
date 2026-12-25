@@ -728,7 +728,7 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
                     found = Some(lower.trait_ref(id, reference, base));
                 }
             }
-            current = pkg.def(id).parent;
+            current = pkg.scope_parent(id);
         }
         found
     }
@@ -1061,7 +1061,7 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
     fn lifetime_index(&self, owner: DefId, name: Symbol) -> Option<u32> {
         let mut current = Some(owner);
         while let Some(id) = current {
-            let parent = self.ctxt.pkg().def(id).parent;
+            let parent = self.ctxt.pkg().scope_parent(id);
             if let Some(index) = self.ctxt.generics_of(id).lifetime_index(name) {
                 // After the enclosing items' lifetimes, so a method's
                 // `'b` is not its impl's `'a`.

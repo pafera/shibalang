@@ -1204,7 +1204,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
     /// How many lifetimes `def` and the items above it declare; the
     /// lifetimes of an item below them are numbered after these.
     pub fn lifetimes_above(&self, def: Option<DefId>) -> u32 {
-        std::iter::successors(def, |&id| self.pkg().def(id).parent)
+        std::iter::successors(def, |&id| self.pkg().scope_parent(id))
             .map(|id| self.generics_of(id).lifetimes.len() as u32)
             .sum()
     }
@@ -1216,7 +1216,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
         let index = |name: Symbol| {
             let mut current = Some(def);
             while let Some(id) = current {
-                let parent = self.pkg().def(id).parent;
+                let parent = self.pkg().scope_parent(id);
                 if let Some(own) = self.generics_of(id).lifetime_index(name) {
                     return Some(own + self.lifetimes_above(parent));
                 }
@@ -1224,7 +1224,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
             }
             None
         };
-        std::iter::successors(Some(def), |&id| self.pkg().def(id).parent)
+        std::iter::successors(Some(def), |&id| self.pkg().scope_parent(id))
             .flat_map(|id| self.generics_of(id).outlives.iter())
             .filter_map(|&(long, short)| Some((index(long)?, index(short)?)))
             .collect()
@@ -1274,9 +1274,9 @@ impl<'pkg> GlobalCtxt<'pkg> {
     /// The lifetimes `def` and its parents declare `'a: 'static`.
     #[must_use]
     pub fn declared_static(&self, def: DefId) -> Vec<u32> {
-        std::iter::successors(Some(def), |&id| self.pkg().def(id).parent)
+        std::iter::successors(Some(def), |&id| self.pkg().scope_parent(id))
             .flat_map(|id| {
-                let above = self.lifetimes_above(self.pkg().def(id).parent);
+                let above = self.lifetimes_above(self.pkg().scope_parent(id));
                 let own = self.generics_of(id);
                 own.outlives
                     .iter()
@@ -1291,7 +1291,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
     #[must_use]
     pub fn params_in_scope(&self, def: DefId) -> Vec<(u32, Symbol)> {
         let mut out = Vec::new();
-        for id in std::iter::successors(Some(def), |&id| self.pkg().def(id).parent) {
+        for id in std::iter::successors(Some(def), |&id| self.pkg().scope_parent(id)) {
             let own = self.generics_of(id);
             for (at, param) in own.params.iter().enumerate() {
                 if !param.is_const {
@@ -1307,14 +1307,14 @@ impl<'pkg> GlobalCtxt<'pkg> {
     /// `where T: 'x` bounds the impl's `T`, which the method's own generics do
     /// not hold.
     fn param_index_above(&self, def: DefId, param: DefId) -> Option<u32> {
-        std::iter::successors(Some(def), |&id| self.pkg().def(id).parent)
+        std::iter::successors(Some(def), |&id| self.pkg().scope_parent(id))
             .find_map(|id| self.generics_of(id).param_index(param))
     }
 
     /// The same for a lifetime's name.
     fn lifetime_index_above(&self, def: DefId, name: Symbol) -> Option<u32> {
-        std::iter::successors(Some(def), |&id| self.pkg().def(id).parent).find_map(|id| {
-            let above = self.lifetimes_above(self.pkg().def(id).parent);
+        std::iter::successors(Some(def), |&id| self.pkg().scope_parent(id)).find_map(|id| {
+            let above = self.lifetimes_above(self.pkg().scope_parent(id));
             self.generics_of(id)
                 .lifetime_index(name)
                 .map(|own| own + above)
@@ -1325,7 +1325,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
     /// type parameter's index.
     #[must_use]
     pub fn declared_param_static(&self, def: DefId) -> Vec<u32> {
-        std::iter::successors(Some(def), |&id| self.pkg().def(id).parent)
+        std::iter::successors(Some(def), |&id| self.pkg().scope_parent(id))
             .flat_map(|id| {
                 self.generics_of(id)
                     .type_outlives
@@ -1340,7 +1340,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
     /// parameter's index and the lifetime's.
     #[must_use]
     pub fn declared_param_outlives(&self, def: DefId) -> Vec<(u32, u32)> {
-        std::iter::successors(Some(def), |&id| self.pkg().def(id).parent)
+        std::iter::successors(Some(def), |&id| self.pkg().scope_parent(id))
             .flat_map(|id| {
                 self.generics_of(id)
                     .type_outlives
@@ -1360,7 +1360,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
     #[must_use]
     pub fn declared_proj_outlives(&self, def: DefId) -> Vec<(Ty, u32)> {
         let mut out = Vec::new();
-        for id in std::iter::successors(Some(def), |&id| self.pkg().def(id).parent) {
+        for id in std::iter::successors(Some(def), |&id| self.pkg().scope_parent(id)) {
             let where_ = match self.pkg().item(id) {
                 Some(ItemKind::Fn(sig) | ItemKind::ExternFn(sig)) => &sig.where_,
                 Some(ItemKind::Impl(def)) => &def.where_,
@@ -1400,7 +1400,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
     pub fn lifetime_name(&self, def: DefId, index: u32) -> Option<Symbol> {
         let mut current = Some(def);
         while let Some(id) = current {
-            let parent = self.pkg().def(id).parent;
+            let parent = self.pkg().scope_parent(id);
             let above = self.lifetimes_above(parent);
             if let Some(own) = index.checked_sub(above) {
                 return self.generics_of(id).lifetimes.get(own as usize).copied();
@@ -1665,7 +1665,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
             if let Some(bindings) = self.bindings.get(&id) {
                 out.extend_from_slice(bindings);
             }
-            current = self.pkg().def(id).parent;
+            current = self.pkg().scope_parent(id);
         }
         out
     }
@@ -1893,7 +1893,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
     fn add_generics(&mut self, defs: &[DefId]) {
         let pkg = self.tcx.pkg();
         for &id in defs {
-            let generics = Generics::new(pkg.def(id).parent, hir_generics(pkg, id));
+            let generics = Generics::new(pkg.scope_parent(id), hir_generics(pkg, id));
             self.generics.insert(id, generics);
         }
         // A nested item's parameters come after its parent's, so one flat
