@@ -159,7 +159,7 @@ Shibalang has ownership and borrowing with fewer rules than Rust.
 
 1. Every value has exactly one owner. Assignment and pass-by-value move unless the type is `Copy`, except that a `&mut` place is reborrowed where a `&mut` is expected (§5.8).
 2. At any time a value has either any number of `&T` or exactly one `&mut T`.
-3. A reference may not outlive its referent. Dropping a value reads the borrows it holds when its type, or a part of it, has a `Drop` impl, is a trait object or is unknown (a type parameter, `impl Trait`). Its referents must then outlive the value's scope, not only its last use, as in rustc's dropck. std's containers and smart pointers (`Vec`, `VecDeque`, `Map`, `Box`, `Rc`, `Arc`, `Mutex`, `RwLock`, ...) only drop their contents, as with Rust's `#[may_dangle]`.
+3. A reference may not outlive its referent. Dropping a value reads the borrows held by each part of it that has a `Drop` impl, is a trait object or is of an unknown type (a type parameter, `impl Trait`). Those referents must then outlive the value's scope, not only its last use, as in rustc's dropck; the other borrows in the value may end before (`&text` in `(&text, guard)`). std's containers and smart pointers (`Vec`, `VecDeque`, `Map`, `Box`, `Rc`, `Arc`, `Mutex`, `RwLock`, ...) only drop their contents, as with Rust's `#[may_dangle]`.
 4. A borrow ends at its last use, or when the reference it used is reassigned.
 
 ### 4.2 Lifetimes
@@ -183,7 +183,7 @@ Primitives, references `&T`, raw pointers, tuples and arrays of `Copy` types, an
 
 ### 4.4 Drop
 
-`impl Drop for T { fn drop(&mut self) }`. Values drop in reverse order of declaration within a scope, and fields in the order of declaration within a struct. Dropping a value runs its `Drop::drop`, if it has one, and then drops its fields in order (for an enum, the fields of its active variant), as in Rust. A type that releases its own storage keeps it behind raw pointers, which have no drop.
+`impl Drop for T { fn drop(&mut self) }`. Values drop in reverse order of declaration within a scope, and fields in the order of declaration within a struct. Dropping a value runs its `Drop::drop`, if it has one, and then drops its fields in order (for an enum, the fields of its active variant), as in Rust. A type that releases its own storage keeps it behind raw pointers, which have no drop. A panic drops a frame's values in the same order, so if anything can panic while a value whose drop may read a borrow holds one, it must be declared after what it borrows, unless that has no drop (`E0805`).
 
 An assignment drops the value its place held, after the new value is computed and before it is written. This holds for a local or its field, for a place behind a reference or a `Box` (`*slot = v`, `self.field = v`) and for an element (`items[0] = v`). The one exception is a place reached through a raw pointer: `*p = v` writes without dropping, because the memory may be uninitialized.
 

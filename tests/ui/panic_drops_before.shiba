@@ -1,0 +1,174 @@
+// A panic drops the locals of a frame in the order their scopes end. A value whose
+// drop may read a borrow must not outlive what it borrows there either, though the
+// code after the panic moves it away in time: rustc's E0597, E0506 and E0505.
+// tests/run/panic_drops_ok.shiba has the accepted neighbours.
+use std::mem::forget
+
+struct Text {
+    s: String
+}
+
+impl Drop for Text {
+    fn drop(&mut self) {}
+}
+
+struct Reads<'a> {
+    text: &'a Text
+}
+
+impl Drop for Reads<'_> {
+    fn drop(&mut self) {
+        println("{}", self.text.s)
+    }
+}
+
+struct Pair<'a> {
+    reads: Option<Reads<'a>>
+    n: i32
+}
+
+fn make() -> Text {
+    Text { s: String::new() }
+}
+
+fn work() -> i32 {
+    1
+}
+
+fn both(reads: Reads<'_>, n: i32) {}
+
+fn put<'a>(into: &mut Vec<Reads<'a>>, one: Reads<'a>) {
+    into.push(one)
+}
+
+fn assigned_late(stop: bool) {
+    let x
+    let text = make()
+    x = Reads { text: &text }
+    if stop {
+        panic("stop")
+    }
+    drop(x)
+}
+
+fn in_a_branch(first: bool) {
+    let x
+    let text = make()
+    if first {
+        x = Reads { text: &text }
+        work()
+        drop(x)
+    }
+}
+
+fn in_a_loop() {
+    let mut x = None
+    let text = make()
+    for _ in 0..3 {
+        x = Some(Reads { text: &text })
+        work()
+    }
+    drop(x)
+}
+
+fn in_an_argument() {
+    let x
+    let text = make()
+    x = Reads { text: &text }
+    both(x, work())
+}
+
+fn in_a_field() {
+    let mut pair = Pair { reads: None, n: 1 }
+    let text = make()
+    pair.reads = Some(Reads { text: &text })
+    work()
+    drop(pair)
+}
+
+fn by_a_call() {
+    let mut all = Vec::new()
+    let text = make()
+    put(&mut all, Reads { text: &text })
+    drop(all)
+}
+
+fn by_an_overflow(n: i32) -> i32 {
+    let x
+    let text = make()
+    x = Reads { text: &text }
+    let more = n + 1
+    drop(x)
+    more
+}
+
+fn changed_before(stop: bool) {
+    let mut text = make()
+    let x = Reads { text: &text }
+    if stop {
+        text.s = String::new()
+        panic("stop")
+    }
+    drop(x)
+}
+
+fn moved_before(stop: bool) {
+    let text = make()
+    let x = Reads { text: &text }
+    if stop {
+        let other = text
+        panic("stop")
+    }
+    drop(x)
+}
+
+// The old value's drop may panic, and then the new one is dropped too.
+fn replaced_in_a_panic() {
+    let first = make()
+    let mut x = Reads { text: &first }
+    let text = make()
+    x = Reads { text: &text }
+    forget(x)
+}
+
+fn changed_before_replaced() {
+    let mut text = make()
+    let mut x = Some(Reads { text: &text })
+    text.s = String::new()
+    x = None
+}
+
+// The new pair borrows `second`, and no longer `first`.
+fn changed_after_replaced() {
+    let mut first = make()
+    let mut second = make()
+    let mut pair = (Some(Reads { text: &first }), 1)
+    pair = (Some(Reads { text: &second }), 2)
+    first.s = String::new()
+    second.s = String::new()
+}
+
+// After the branch `x` may still hold its value.
+fn moved_in_one_branch(stop: bool) {
+    let mut text = make()
+    let x = Reads { text: &text }
+    if stop {
+        forget(x)
+    }
+    text.s = String::new()
+}
+
+fn main() {}
+//~ E0805 47:23
+//~ E0805 58:27
+//~ E0805 68:32
+//~ E0805 77:23
+//~ E0805 84:37
+//~ E0805 92:33
+//~ E0805 99:23
+//~ E0804 109:9
+//~ E0804 119:21
+//~ E0805 130:23
+//~ E0804 137:5
+//~ E0804 148:5
+//~ E0804 158:5

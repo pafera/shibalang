@@ -34,7 +34,7 @@ Closed set:
 #[export(name = "c_symbol")]      // see §8
 #[unsafe_no_mangle]
 #[track_caller]                   // the compiler's own; std's panic sites use it
-#[may_dangle]                     // the compiler's own; on std's `Drop` impls that only drop their contents
+#[may_dangle]                     // the compiler's own; on std's `Drop` impls that only drop their contents; `(Item)`: and an item of the iterator
 #[stores_args]                    // on a method that keeps its arguments in `self`, by `unsafe` means, after the call
 #[not_prelude]                    // the compiler's own; a std trait whose methods need a `use` of it (`Borrow`)
 ```

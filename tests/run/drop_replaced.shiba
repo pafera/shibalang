@@ -1,0 +1,263 @@
+//! panic: unwind
+//! wasm: skip no catch point on wasm32-wasip1 (a panic ends the process)
+//! stdout:
+//! mid
+//! drop local
+//! mid
+//! drop option
+//! mid
+//! drop box
+//! mid
+//! drop param
+//! drop first
+//! mid
+//! drop second
+//! mid
+//! drop first
+//! drop a
+//! mid
+//! end
+//! drop b
+//! drop c
+//! -- false
+//! drop taken
+//! panicked false
+//! -- true
+//! drop taken
+//! panicked true
+//! -- false
+//! drop put
+//! panicked false
+//! -- true
+//! drop put
+//! panicked true
+//! -- false
+//! drop one
+//! have two
+//! drop two
+//! drop three
+//! panicked false
+//! -- true
+//! drop one
+//! drop two
+//! drop three
+//! panicked true
+//! -- false
+//! have two
+//! drop two
+//! drop three
+//! panicked false
+//! -- true
+//! have two
+//! drop two
+//! drop three
+//! panicked true
+//! -- false
+//! have three
+//! drop three
+//! drop two
+//! drop again
+//! drop other
+//! panicked false
+//! -- true
+//! have three
+//! drop three
+//! drop two
+//! drop other
+//! panicked true
+//! -- false
+//! have one
+//! drop one
+//! turn 0
+//! drop new
+//! drop newer
+//! drop one
+//! drop two
+//! drop three
+//! turn 1
+//! drop new
+//! drop newer
+//! panicked false
+//! -- true
+//! have one
+//! drop one
+//! turn 0
+//! drop new
+//! drop newer
+//! drop one
+//! drop two
+//! drop three
+//! panicked true
+//! exit: 0
+
+// A value that goes back to where it came from is dropped once, and so is one that a
+// panic finds in an enum whose variant changed behind a `&mut`.
+use std::panic
+
+struct Own {
+    name: String
+}
+
+impl Drop for Own {
+    fn drop(&mut self) {
+        println("drop {}", self.name)
+    }
+}
+
+fn own(name: &str) -> Own {
+    Own { name: name.to_string() }
+}
+
+struct Pair {
+    a: Own
+    b: Own
+}
+
+enum Held {
+    One(Own)
+    Two(Own, Own)
+    Nothing
+}
+
+struct Slot {
+    held: Held
+    other: Own
+}
+
+fn local() {
+    let mut h = own("local")
+    h = h
+    println("mid")
+}
+
+fn option() {
+    let mut h = Some(own("option"))
+    h = h
+    println("mid")
+}
+
+fn boxed() {
+    let mut h = Box::new(own("box"))
+    h = h
+    *h = *h
+    println("mid")
+}
+
+fn param(mut h: Own) {
+    h = h
+    println("mid")
+}
+
+fn sometimes(c: bool) {
+    let mut h = own("first")
+    if c {
+        drop(h)
+        h = own("second")
+    }
+    h = h
+    println("mid")
+}
+
+fn fields() {
+    let mut p = Pair { a: own("a"), b: own("b") }
+    p.a = p.a
+    p.a = p.b
+    println("mid")
+    p = Pair { a: p.a, b: own("c") }
+    println("end")
+}
+
+fn check(stop: bool) {
+    if stop {
+        panic("stop")
+    }
+}
+
+fn taken(stop: bool) {
+    let mut h = Some(own("taken"))
+    drop(h.take())
+    check(stop)
+    if let Some(q) = h {
+        drop(q)
+    }
+}
+
+fn put(stop: bool) {
+    let mut h = None
+    h.insert(own("put"))
+    check(stop)
+    if let Some(q) = h {
+        drop(q)
+    }
+}
+
+fn changed(stop: bool) {
+    let mut h = Held::One(own("one"))
+    let r = &mut h
+    *r = Held::Two(own("two"), own("three"))
+    check(stop)
+    if let Held::Two(q, _) = h {
+        println("have {}", q.name)
+        check(stop)
+    }
+}
+
+fn changed_param(mut h: Held, stop: bool) {
+    let r = &mut h
+    *r = Held::Two(own("two"), own("three"))
+    if let Held::Two(q, _) = h {
+        println("have {}", q.name)
+        check(stop)
+    }
+}
+
+fn in_a_field(stop: bool) {
+    let mut s = Slot { held: Held::Nothing, other: own("other") }
+    let r = &mut s
+    r.held = Held::Two(own("two"), own("three"))
+    if let Held::Two(_, q) = s.held {
+        println("have {}", q.name)
+        check(stop)
+    }
+    s.held = Held::One(own("again"))
+    check(stop)
+}
+
+fn one_by_one(stop: bool) {
+    for turn in 0..2 {
+        let mut h = Held::One(own("one"))
+        if turn == 1 {
+            let r = &mut h
+            *r = Held::Two(own("two"), own("three"))
+        }
+        match h {
+            Held::Two(a, b) => {
+                drop(a)
+                check(stop)
+                drop(b)
+            }
+            Held::One(a) => println("have {}", a.name)
+            Held::Nothing => {}
+        }
+        h = Held::Two(own("new"), own("newer"))
+        println("turn {}", turn)
+    }
+}
+
+fn main() {
+    local()
+    option()
+    boxed()
+    param(own("param"))
+    sometimes(true)
+    sometimes(false)
+    fields()
+    let changed_param = fn(stop: bool) { changed_param(Held::Nothing, stop) }
+    for f in [taken, put, changed, changed_param, in_a_field, one_by_one] {
+        for stop in [false, true] {
+            println("-- {stop}")
+            let r = panic::catch(fn() { f(stop) })
+            println("panicked {}", r.is_err())
+        }
+    }
+}

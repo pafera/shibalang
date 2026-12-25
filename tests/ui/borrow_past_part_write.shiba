@@ -1,0 +1,62 @@
+// A write to one field leaves the borrow in another: rustc's E0506 and E0505.
+struct Pair<'a> {
+    text: &'a String
+    n: i32
+}
+
+fn field() {
+    let mut text = "abc".to_string()
+    let mut pair = Pair { text: &text, n: 0 }
+    text = "changed".to_string()
+    pair.n = 1
+    println("{} {}", pair.text, pair.n)
+}
+
+fn tuple() {
+    let text = "abc".to_string()
+    let mut pair = (&text, 0)
+    drop(text)
+    pair.1 = 1
+    println("{} {}", pair.0, pair.1)
+}
+
+fn in_a_loop() {
+    let mut text = "abc".to_string()
+    let mut pair = Pair { text: &text, n: 0 }
+    for i in 0..3 {
+        println("{}", pair.text)
+        text = "changed".to_string()
+        pair.n = i
+    }
+}
+
+// A borrow written over in part counts as there, as in rustc.
+fn written_over() {
+    let mut text = "abc".to_string()
+    let other = "other".to_string()
+    let mut pair = Pair { text: &text, n: 0 }
+    pair.text = &other
+    text = "changed".to_string()
+    println("{} {} {text}", pair.text, pair.n)
+}
+
+fn accepted() {
+    let mut text = "abc".to_string()
+    let other = "other".to_string()
+    let mut pair = Pair { text: &text, n: 0 }
+    pair.n = 1
+    println("{} {}", pair.text, pair.n)
+    text = "changed".to_string()
+    pair = Pair { text: &other, n: 2 }
+    text = "again".to_string()
+    pair.n = 3
+    println("{} {} {text}", pair.text, pair.n)
+}
+
+fn main() {
+    accepted()
+}
+//~ E0804 10:5
+//~ E0804 18:5
+//~ E0804 28:9
+//~ E0804 39:5

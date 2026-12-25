@@ -46,6 +46,8 @@ pub(crate) struct Solved {
     /// Per local whose type shows every borrow it can hold, the loans it may:
     /// the others' regions reach none its type names.
     pub holds: Vec<Option<BitSet>>,
+    /// The same of what its drop may read: the borrows in its `drop_parts`.
+    pub drop_holds: Vec<Option<BitSet>>,
     pub errors: Vec<(Span, String)>,
     /// Spans the checker could not relate, reported as E0805.
     pub gaps: Vec<Span>,
