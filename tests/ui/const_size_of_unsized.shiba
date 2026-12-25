@@ -1,0 +1,37 @@
+// A pointer to what may be unsized has one size or two: a constant does not guess.
+use std::mem::{align_of, size_of}
+
+pub struct Foo<'a, A> where A: ?Sized { a: &'a A }
+
+pub const fn of<T>() -> usize where T: ?Sized {
+    size_of::<&T>()
+}
+
+impl<'a, A> Foo<'a, A> where A: ?Sized {
+    const REF: usize = size_of::<&A>()
+    //~ E0729 11:24
+    const RAW: usize = size_of::<*const A>()
+    //~ E0729 13:24
+    const TWO: usize = size_of::<[&A; 2]>()
+    //~ E0729 15:24
+    const ALIGN: usize = align_of::<&A>()
+    const CALLED: usize = of::<A>()
+    //~ E0729 18:27
+    const NESTED: usize = size_of::<&&A>()
+}
+
+pub trait Named {
+    const REF: usize = size_of::<&Self>()
+    //~ E0729 24:24
+}
+
+pub trait Has {
+    type Out: ?Sized
+}
+
+pub struct Bar<A> where A: Has { a: A }
+
+impl<A> Bar<A> where A: Has {
+    const REF: usize = size_of::<&A::Out>()
+    //~ E0729 35:24
+}

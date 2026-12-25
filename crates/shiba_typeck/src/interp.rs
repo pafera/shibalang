@@ -71,7 +71,13 @@ pub(crate) fn is_panic(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
 /// The size and alignment of a type whose layout needs no definition:
 /// `shiba_mono`'s `compute_layout` for primitives, pointers and arrays. The
 /// size is `None` when it reaches the target's bound.
-pub(crate) fn scalar_layout(ctxt: &GlobalCtxt<'_>, ty: Ty) -> Option<(Option<u64>, u64)> {
+///
+/// `is_sized` says whether what a parameter or projection stands for always is.
+pub(crate) fn scalar_layout(
+    ctxt: &GlobalCtxt<'_>,
+    ty: Ty,
+    is_sized: &dyn Fn(Ty) -> bool,
+) -> Option<(Option<u64>, u64)> {
     let tcx = ctxt.tcx();
     let pointer = ctxt.pointer_size();
     let size = match tcx.kind(ty) {
@@ -84,12 +90,13 @@ pub(crate) fn scalar_layout(ctxt: &GlobalCtxt<'_>, ty: Ty) -> Option<(Option<u64
             TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(..) => {
                 return Some((Some(2 * pointer), pointer))
             }
-            TyKind::Param(..) | TyKind::Projection { .. } | TyKind::Error => return None,
+            TyKind::Error => return None,
+            TyKind::Param(..) | TyKind::Projection { .. } if !is_sized(inner) => return None,
             _ => pointer,
         },
         TyKind::FnPtr(..) => pointer,
         TyKind::Array(inner, len) => {
-            let (size, align) = scalar_layout(ctxt, inner)?;
+            let (size, align) = scalar_layout(ctxt, inner, is_sized)?;
             let len = tcx.const_value(len)?;
             let size = size
                 .and_then(|size| size.checked_mul(len))
@@ -1315,10 +1322,10 @@ impl<'pkg> Interp<'_, 'pkg> {
                 return Ok(Val::C(ConstValue::Adt(index as u32, fields)));
             }
         }
+        // `ty` put the frame's arguments in; a second time would put `&&A` for `&A`.
         let TyKind::FnDef(def, substs) = self.ctxt.tcx().kind(self.ty(callee)) else {
             return fail(span, "a constant cannot call a `fn` pointer or a closure");
         };
-        let substs = self.subst_substs(&substs);
         let mut values = Vec::with_capacity(args.len());
         for arg in args {
             values.push(self.expr(arg)?);
@@ -2035,6 +2042,16 @@ impl<'pkg> Interp<'_, 'pkg> {
         }
     }
 
+    /// Whether a parameter of the constant's impl or trait is always `Sized`.
+    fn is_sized(&self, ty: Ty) -> bool {
+        let owner = self.frames[0].def;
+        let infcx = InferCtxt::new(self.ctxt.tcx());
+        let closures = rustc_hash::FxHashMap::default();
+        !Solver::new(self.ctxt, &infcx, &closures)
+            .with_owner(owner)
+            .is_unsized(ty, &crate::check::param_env(self.ctxt, owner))
+    }
+
     fn intrinsic(&self, name: &str, ty: Ty, args: &[ConstValue], span: Span) -> Eval<ConstValue> {
         if !const_intrinsic(name) {
             return fail(
@@ -2043,7 +2060,9 @@ impl<'pkg> Interp<'_, 'pkg> {
             );
         }
         if matches!(name, "size_of" | "align_of") {
-            let Some((size, align)) = scalar_layout(self.ctxt, ty) else {
+            // A pointer has the same alignment whatever it points to.
+            let is_sized = |ty| name == "align_of" || self.is_sized(ty);
+            let Some((size, align)) = scalar_layout(self.ctxt, ty, &is_sized) else {
                 let ty = ty.display(self.ctxt.tcx()).to_string();
                 return fail(
                     span,
