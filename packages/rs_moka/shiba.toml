@@ -1,0 +1,14 @@
+[package]
+name = "rs_moka"
+version = "0.1.0"
+description = "caches with the API of the Rust crate moka, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies]
+rs_tokio = { path = "../rs_tokio" }
+
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"

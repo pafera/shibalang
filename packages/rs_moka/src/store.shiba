@@ -1,0 +1,698 @@
+//! The entries, and the rules for which of them stay.
+//!
+//! As in moka, a read or a write takes effect on the map at once, but on the order, the
+//! counts and the capacity only when [`Store::maintain`] works through the logs. That runs
+//! with a later call: after 64 reads or writes, or 300 ms.
+use std::sync::Arc
+use std::time::{Duration, Instant}
+
+use pkg::notification::RemovalCause
+use pkg::sketch::Sketch
+
+const NONE: usize = usize::MAX
+
+/// The reads or writes that wait before a call works through them.
+const FLUSH_POINT: usize = 64
+
+const INTERVAL: Duration = Duration::from_millis(300)
+
+/// What the builder set.
+#[derive(Clone)]
+pub(package) struct Limits {
+    pub max_capacity: Option<u64>
+    pub time_to_live: Option<Duration>
+    pub time_to_idle: Option<Duration>
+    pub lru: bool
+    pub weighed: bool
+}
+
+/// An entry that is gone, for the caller to drop or to tell the listener about once the
+/// store is unlocked.
+pub(package) struct Gone<K, V> {
+    pub key: Arc<K>
+    pub hash: u64
+    pub value: Arc<V>
+    pub cause: RemovalCause
+}
+
+struct Entry<K, V> {
+    /// Unique, so that a log line about an entry that is gone means nothing.
+    serial: u64
+    key: Arc<K>
+    hash: u64
+    /// `None` once invalidated, until the log says so.
+    value: Option<Arc<V>>
+    accessed: Instant
+    modified: Instant
+    /// How often [`Store::invalidate_all`] had run when it was written.
+    era: u64
+    weight: u32
+    /// The part of `weighted_size` that is its own; `None` before it is admitted.
+    counted: Option<u32>
+    /// The writes to it, and how many of them the log was worked through for.
+    writes: u32
+    settled: u32
+    /// The next entry with the same bucket.
+    chain: usize
+    by_access: Link
+    by_write: Link
+}
+
+impl<K, V> Entry<K, V> {
+    fn is_dirty(&self) -> bool {
+        self.writes != self.settled
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Link {
+    before: usize
+    after: usize
+}
+
+const UNLINKED: Link = Link { before: NONE, after: NONE }
+
+/// The two orders entries are in.
+#[derive(Clone, Copy, PartialEq)]
+enum Order {
+    Access
+    Write
+}
+
+/// A list through the links of one order, the oldest first.
+#[derive(Clone, Copy)]
+struct Queue {
+    first: usize
+    last: usize
+}
+
+enum Read {
+    Hit {
+        at: usize
+        serial: u64
+        hash: u64
+    }
+    Miss(u64)
+}
+
+enum Write {
+    Upsert {
+        at: usize
+        serial: u64
+        old: u32
+        new: u32
+    }
+    Remove {
+        at: usize
+        serial: u64
+    }
+}
+
+pub(package) struct Store<K, V> {
+    limits: Limits
+    entries: Vec<Option<Entry<K, V>>>
+    free: Vec<usize>
+    /// The first entry of each bucket; as many as a power of two.
+    buckets: Vec<usize>
+    mapped: usize
+    serial: u64
+    by_access: Queue
+    by_write: Queue
+    reads: Vec<Read>
+    writes: Vec<Write>
+    sketch: Sketch
+    sketched: bool
+    era: u64
+    run_after: Instant
+    entry_count: u64
+    weighted_size: u64
+    gone: Vec<Gone<K, V>>
+    /// Keys to drop once the store is unlocked, since that may run code that uses it.
+    old_keys: Vec<Arc<K>>
+}
+
+impl<K, V> Store<K, V> where K: Eq {
+    pub fn new(limits: Limits, now: Instant) -> Store<K, V> {
+        let empty = Queue { first: NONE, last: NONE }
+        Store {
+            limits,
+            entries: Vec::new(),
+            free: Vec::new(),
+            buckets: vec![NONE; 16],
+            mapped: 0,
+            serial: 0,
+            by_access: empty,
+            by_write: empty,
+            reads: Vec::new(),
+            writes: Vec::new(),
+            sketch: Sketch::new(),
+            sketched: false,
+            era: 0,
+            run_after: later(now, INTERVAL),
+            entry_count: 0,
+            weighted_size: 0,
+            gone: Vec::new(),
+            old_keys: Vec::new(),
+        }
+    }
+    /// The number of entries as of the last [`Store::maintain`].
+    pub fn entry_count(&self) -> u64 {
+        self.entry_count
+    }
+    pub fn weighted_size(&self) -> u64 {
+        self.weighted_size
+    }
+    /// What went since the last call.
+    pub fn take_gone(&mut self) -> Vec<Gone<K, V>> {
+        std::mem::take(&mut self.gone)
+    }
+    /// What is only to be dropped.
+    pub fn take_old_keys(&mut self) -> Vec<Arc<K>> {
+        std::mem::take(&mut self.old_keys)
+    }
+    /// The entry without a trace of the read in the log.
+    pub fn peek<Q>(&self, key: &Q, hash: u64, now: Instant) -> Option<(
+        Arc<K>,
+        Arc<V>,
+    )> where Q: ?Sized, K: PartialEq<Q> {
+        let entry = self.entry(self.find(key, hash)?)
+        if self.is_over(entry, now) {
+            return None
+        }
+        Some((entry.key.clone(), entry.value.as_ref()?.clone()))
+    }
+    /// [`Store::peek`] that counts as a read.
+    pub fn get<Q>(&mut self, key: &Q, hash: u64, now: Instant) -> Option<(
+        Arc<K>,
+        Arc<V>,
+    )> where Q: ?Sized, K: PartialEq<Q> {
+        let found = self.find(key, hash).filter(fn(at) { !self.is_over(self.entry(*at), now) })
+        let Some(at) = found else {
+            self.log_read(Read::Miss(hash), now)
+            return None
+        }
+        let entry = self.entry_mut(at)
+        entry.accessed = now
+        let read = Read::Hit { at, serial: entry.serial, hash }
+        let given = entry.value.as_ref().map(fn(value) { (entry.key.clone(), value.clone()) })
+        self.log_read(read, now)
+        given
+    }
+    pub fn miss(&mut self, hash: u64, now: Instant) {
+        self.log_read(Read::Miss(hash), now)
+    }
+    fn log_read(&mut self, read: Read, now: Instant) {
+        if self.reads.len() >= FLUSH_POINT || now >= self.run_after {
+            self.maintain(now)
+        }
+        self.reads.push(read)
+        self.shrink()
+    }
+    fn log_write(&mut self, write: Write, now: Instant) {
+        if self.writes.len() >= FLUSH_POINT || now >= self.run_after {
+            self.maintain(now)
+        }
+        self.writes.push(write)
+        self.shrink()
+    }
+    pub fn insert(&mut self, key: Arc<K>, hash: u64, value: Arc<V>, weight: u32, now: Instant) {
+        let era = self.era
+        let write = match self.find(&*key, hash) {
+            Some(at) => {
+                self.old_keys.push(key)
+                let cause = self.cause_of_update(self.entry(at), now)
+                let entry = self.entry_mut(at)
+                let old = std::mem::replace(&mut entry.weight, weight)
+                let old_value = entry.value.replace(value)
+                entry.accessed = now
+                entry.modified = now
+                entry.era = era
+                entry.writes = entry.writes.wrapping_add(1)
+                let serial = entry.serial
+                let key = entry.key.clone()
+                if let Some(value) = old_value {
+                    self.gone.push(Gone { key, hash, value, cause })
+                }
+                Write::Upsert { at, serial, old, new: weight }
+            }
+            None => {
+                self.serial += 1
+                let serial = self.serial
+                let entry = Entry {
+                    serial,
+                    key,
+                    hash,
+                    value: Some(value),
+                    accessed: now,
+                    modified: now,
+                    era,
+                    weight,
+                    counted: None,
+                    writes: 1,
+                    settled: 0,
+                    chain: NONE,
+                    by_access: UNLINKED,
+                    by_write: UNLINKED,
+                }
+                let at = self.place(entry)
+                Write::Upsert { at, serial, old: 0, new: weight }
+            }
+        }
+        self.log_write(write, now)
+    }
+    /// The value that `key` had, also one past its time.
+    pub fn remove<Q>(
+        &mut self,
+        key: &Q,
+        hash: u64,
+        now: Instant,
+    ) -> Option<Arc<V>> where Q: ?Sized, K: PartialEq<Q> {
+        let at = self.find(key, hash)?
+        let cause = if self.is_late(self.entry(at), now) {
+            RemovalCause::Expired
+        } else {
+            RemovalCause::Explicit
+        }
+        self.unmap(at)
+        let entry = self.entry_mut(at)
+        entry.writes = entry.writes.wrapping_add(1)
+        let value = entry.value.take()?
+        let key = entry.key.clone()
+        let serial = entry.serial
+        self.gone.push(Gone { key, hash, value: value.clone(), cause })
+        self.log_write(Write::Remove { at, serial }, now)
+        Some(value)
+    }
+    /// No entry written until now is found any more. They go with the next work.
+    pub fn invalidate_all(&mut self) {
+        self.era += 1
+    }
+    pub fn keys(&self) -> Vec<Arc<K>> {
+        self.entries.iter().flatten().filter(fn(entry) { entry.value.is_some() }).map(
+            fn(entry) { entry.key.clone() },
+        ).collect()
+    }
+    // ---- The rules -------------------------------------------------------
+    fn is_late(&self, entry: &Entry<K, V>, now: Instant) -> bool {
+        is_past(self.limits.time_to_live, entry.modified, now) ||
+            is_past(self.limits.time_to_idle, entry.accessed, now)
+    }
+    fn is_over(&self, entry: &Entry<K, V>, now: Instant) -> bool {
+        entry.era != self.era || self.is_late(entry, now)
+    }
+    fn cause_of_update(&self, entry: &Entry<K, V>, now: Instant) -> RemovalCause {
+        if is_past(self.limits.time_to_live, entry.modified, now) {
+            RemovalCause::Expired
+        } else if entry.era != self.era {
+            RemovalCause::Explicit
+        } else if is_past(self.limits.time_to_idle, entry.accessed, now) {
+            RemovalCause::Expired
+        } else {
+            RemovalCause::Replaced
+        }
+    }
+    /// Works through the logs, then drops what is over or too much.
+    pub fn maintain(&mut self, now: Instant) {
+        self.run_after = later(now, INTERVAL)
+        for read in std::mem::take(&mut self.reads) {
+            match read {
+                Read::Miss(hash) => self.sketch.increment(hash)
+                Read::Hit { at, serial, hash } => {
+                    self.sketch.increment(hash)
+                    if self.is_live(at, serial) {
+                        self.to_back(Order::Access, at)
+                    }
+                }
+            }
+        }
+        for write in std::mem::take(&mut self.writes) {
+            match write {
+                Write::Upsert { at, serial, old, new } => self.settle(at, serial, old, new)
+                Write::Remove { at, serial } => {
+                    if self.has(at, serial) {
+                        self.forget(at)
+                    }
+                }
+            }
+        }
+        if let Some(max) = self.limits.max_capacity {
+            if !self.limits.lru && !self.sketched && self.weighted_size >= max / 2 {
+                let entries = if self.limits.weighed {
+                    let part = self.weighted_size as f64 / max as f64
+                    (self.entry_count as f64 * part) as u64
+                } else {
+                    max
+                }
+                self.sketch.ensure_capacity(entries)
+                self.sketched = true
+            }
+        }
+        if self.limits.time_to_live.is_some() {
+            self.drop_over(Order::Write, now)
+        }
+        if self.limits.time_to_idle.is_some() || self.era > 0 {
+            self.drop_over(Order::Access, now)
+        }
+        self.drop_excess()
+    }
+    /// A write to the entry, which may be the one that lets it in.
+    fn settle(&mut self, at: usize, serial: u64, old: u32, new: u32) {
+        if !self.is_live(at, serial) {
+            return
+        }
+        let entry = self.entry_mut(at)
+        entry.settled = entry.settled.wrapping_add(1)
+        let current = !entry.is_dirty()
+        let hash = entry.hash
+        if entry.counted.is_some() {
+            entry.counted = Some(new)
+            self.weighted_size = self.weighted_size.saturating_sub(old as u64).saturating_add(
+                new as u64,
+            )
+            self.to_back(Order::Access, at)
+            self.to_back(Order::Write, at)
+            return
+        }
+        let max = self.limits.max_capacity.unwrap_or(u64::MAX)
+        if self.weighted_size.saturating_add(new as u64) <= max {
+            self.admit(at, new)
+            return
+        }
+        // Later writes to it have their own turn.
+        if new as u64 > max {
+            if current {
+                self.evict(at, RemovalCause::Size)
+            }
+            return
+        }
+        if self.limits.lru {
+            self.admit(at, new)
+            return
+        }
+        match self.victims(new, hash) {
+            Some(victims) => {
+                for victim in victims {
+                    self.evict(victim, RemovalCause::Size)
+                }
+                self.admit(at, new)
+            }
+            None => {
+                if current {
+                    self.evict(at, RemovalCause::Size)
+                }
+            }
+        }
+    }
+    /// The oldest entries that make room for `weight`, if they were asked for less often,
+    /// together, than the new one.
+    fn victims(&mut self, weight: u32, hash: u64) -> Option<Vec<usize>> {
+        let wanted = self.sketch.frequency(hash)
+        let mut found = Vec::new()
+        let mut room = 0u64
+        let mut frequency = 0u32
+        let mut retries = 0
+        let mut next = self.by_access.first
+        while room < weight as u64 && frequency <= wanted && retries <= 5 && next != NONE {
+            let at = next
+            let entry = self.entry(at)
+            next = entry.by_access.after
+            if entry.is_dirty() || entry.value.is_none() {
+                self.to_back(Order::Access, at)
+                retries += 1
+                continue
+            }
+            room += entry.weight as u64
+            frequency += self.sketch.frequency(entry.hash)
+            found.push(at)
+            retries = 0
+        }
+        if room >= weight as u64 && wanted > frequency {
+            Some(found)
+        } else {
+            None
+        }
+    }
+    fn admit(&mut self, at: usize, weight: u32) {
+        self.entry_mut(at).counted = Some(weight)
+        self.entry_count += 1
+        self.weighted_size = self.weighted_size.saturating_add(weight as u64)
+        self.push(Order::Access, at)
+        if self.limits.time_to_live.is_some() {
+            self.push(Order::Write, at)
+        }
+    }
+    /// Drops from the front of the order what is over.
+    fn drop_over(&mut self, order: Order, now: Instant) {
+        // At most once around: one whose write waits in the log goes to the back.
+        for _ in 0..self.entry_count {
+            let at = self.queue(order).first
+            if at == NONE {
+                return
+            }
+            let entry = self.entry(at)
+            if entry.is_dirty() {
+                self.pass_over(at)
+                continue
+            }
+            let (limit, since) = match order {
+                Order::Write => (self.limits.time_to_live, entry.modified)
+                Order::Access => (self.limits.time_to_idle, entry.accessed)
+            }
+            if is_past(limit, since, now) {
+                self.evict(at, RemovalCause::Expired)
+            } else if entry.era != self.era {
+                self.evict(at, RemovalCause::Explicit)
+            } else {
+                return
+            }
+        }
+    }
+    fn drop_excess(&mut self) {
+        let max = self.limits.max_capacity.unwrap_or(u64::MAX)
+        let excess = self.weighted_size.saturating_sub(max)
+        let mut dropped = 0u64
+        for _ in 0..self.entry_count {
+            let at = self.by_access.first
+            if dropped >= excess || at == NONE {
+                return
+            }
+            if self.entry(at).is_dirty() {
+                self.pass_over(at)
+                continue
+            }
+            dropped = dropped.saturating_add(self.entry(at).weight as u64)
+            self.evict(at, RemovalCause::Size)
+        }
+    }
+    fn pass_over(&mut self, at: usize) {
+        self.to_back(Order::Access, at)
+        self.to_back(Order::Write, at)
+    }
+    fn evict(&mut self, at: usize, cause: RemovalCause) {
+        self.unmap(at)
+        let entry = self.entry_mut(at)
+        let (key, hash) = (entry.key.clone(), entry.hash)
+        if let Some(value) = entry.value.take() {
+            self.gone.push(Gone { key, hash, value, cause })
+        }
+        self.forget(at)
+    }
+    /// Frees an entry that is not in the map any more.
+    fn forget(&mut self, at: usize) {
+        if let Some(weight) = self.entry(at).counted {
+            self.entry_count -= 1
+            self.weighted_size = self.weighted_size.saturating_sub(weight as u64)
+            self.unlink(Order::Access, at)
+            if self.limits.time_to_live.is_some() {
+                self.unlink(Order::Write, at)
+            }
+        }
+        if let Some(entry) = self.entries[at].take() {
+            self.old_keys.push(entry.key)
+        }
+        self.free.push(at)
+    }
+    // ---- The map ---------------------------------------------------------
+    fn entry(&self, at: usize) -> &Entry<K, V> {
+        self.entries[at].as_ref().unwrap()
+    }
+    fn entry_mut(&mut self, at: usize) -> &mut Entry<K, V> {
+        self.entries[at].as_mut().unwrap()
+    }
+    fn has(&self, at: usize, serial: u64) -> bool {
+        self.entries.get(at).is_some_and(fn(entry) { entry.is_some() }) &&
+            self.entries[at].as_ref().is_some_and(fn(entry) { entry.serial == serial })
+    }
+    fn is_live(&self, at: usize, serial: u64) -> bool {
+        self.has(at, serial) && self.entry(at).value.is_some()
+    }
+    fn bucket(&self, hash: u64) -> usize {
+        ((hash ^ (hash >> 32)) & self.buckets.len() as u64 - 1) as usize
+    }
+    fn find<Q>(&self, key: &Q, hash: u64) -> Option<usize> where Q: ?Sized, K: PartialEq<Q> {
+        let mut at = self.buckets[self.bucket(hash)]
+        while at != NONE {
+            let entry = self.entry(at)
+            if entry.hash == hash && *entry.key == *key {
+                return Some(at)
+            }
+            at = entry.chain
+        }
+        None
+    }
+    fn place(&mut self, entry: Entry<K, V>) -> usize {
+        if self.mapped >= self.buckets.len() {
+            self.grow()
+        }
+        let bucket = self.bucket(entry.hash)
+        let mut entry = entry
+        entry.chain = self.buckets[bucket]
+        let at = match self.free.pop() {
+            Some(at) => {
+                self.entries[at] = Some(entry)
+                at
+            }
+            None => {
+                self.entries.push(Some(entry))
+                self.entries.len() - 1
+            }
+        }
+        self.buckets[bucket] = at
+        self.mapped += 1
+        at
+    }
+    fn grow(&mut self) {
+        self.map_again(self.buckets.len() * 2)
+    }
+    fn map_again(&mut self, buckets: usize) {
+        self.buckets = vec![NONE; buckets]
+        for at in 0..self.entries.len() {
+            // One that was invalidated is not in the map.
+            let hash = match &self.entries[at] {
+                Some(entry) if entry.value.is_some() => entry.hash
+                _ => continue
+            }
+            let bucket = self.bucket(hash)
+            let first = std::mem::replace(&mut self.buckets[bucket], at)
+            self.entry_mut(at).chain = first
+        }
+    }
+    #[cfg(test)]
+    pub fn room(&self) -> usize {
+        self.entries.len()
+    }
+    /// Gives memory back when most of the room is free.
+    pub fn shrink(&mut self) {
+        let live = self.entries.len() - self.free.len()
+        if self.entries.len() < 1024 || live > self.entries.len() / 4 {
+            return
+        }
+        let mut places = vec![NONE; self.entries.len()]
+        let mut entries = Vec::with_capacity(live * 2)
+        for (at, entry) in std::mem::take(&mut self.entries).into_iter().enumerate() {
+            if entry.is_some() {
+                places[at] = entries.len()
+                entries.push(entry)
+            }
+        }
+        let place = fn(at: usize) {
+            if at == NONE {
+                NONE
+            } else {
+                places[at]
+            }
+        }
+        for entry in entries.iter_mut().flatten() {
+            for link in [&mut entry.by_access, &mut entry.by_write] {
+                *link = Link { before: place(link.before), after: place(link.after) }
+            }
+        }
+        for queue in [&mut self.by_access, &mut self.by_write] {
+            *queue = Queue { first: place(queue.first), last: place(queue.last) }
+        }
+        for read in self.reads.iter_mut() {
+            if let Read::Hit { at, .. } = read {
+                *at = place(*at)
+            }
+        }
+        for write in self.writes.iter_mut() {
+            match write {
+                Write::Upsert { at, .. } => *at = place(*at)
+                Write::Remove { at, .. } => *at = place(*at)
+            }
+        }
+        self.entries = entries
+        self.free = Vec::new()
+        self.map_again((live * 2).next_power_of_two().max(16))
+    }
+    fn unmap(&mut self, at: usize) {
+        let bucket = self.bucket(self.entry(at).hash)
+        let after = self.entry(at).chain
+        let mut place = self.buckets[bucket]
+        if place == at {
+            self.buckets[bucket] = after
+        } else {
+            while self.entry(place).chain != at {
+                place = self.entry(place).chain
+            }
+            self.entry_mut(place).chain = after
+        }
+        self.mapped -= 1
+    }
+    // ---- The orders ------------------------------------------------------
+    fn queue(&mut self, order: Order) -> &mut Queue {
+        match order {
+            Order::Access => &mut self.by_access
+            Order::Write => &mut self.by_write
+        }
+    }
+    fn link(&mut self, order: Order, at: usize) -> &mut Link {
+        let entry = self.entry_mut(at)
+        match order {
+            Order::Access => &mut entry.by_access
+            Order::Write => &mut entry.by_write
+        }
+    }
+    fn push(&mut self, order: Order, at: usize) {
+        let last = self.queue(order).last
+        *self.link(order, at) = Link { before: last, after: NONE }
+        self.queue(order).last = at
+        if last == NONE {
+            self.queue(order).first = at
+        } else {
+            self.link(order, last).after = at
+        }
+    }
+    fn unlink(&mut self, order: Order, at: usize) {
+        let link = *self.link(order, at)
+        if link.before == NONE {
+            self.queue(order).first = link.after
+        } else {
+            self.link(order, link.before).after = link.after
+        }
+        if link.after == NONE {
+            self.queue(order).last = link.before
+        } else {
+            self.link(order, link.after).before = link.before
+        }
+    }
+    /// Nothing for one that is not admitted, or for an order that is not kept.
+    fn to_back(&mut self, order: Order, at: usize) {
+        if self.entry(at).counted.is_none() {
+            return
+        }
+        if order == Order::Write && self.limits.time_to_live.is_none() {
+            return
+        }
+        self.unlink(order, at)
+        self.push(order, at)
+    }
+}
+
+fn later(from: Instant, by: Duration) -> Instant {
+    from.checked_add(by).unwrap_or(from)
+}
+
+fn is_past(limit: Option<Duration>, since: Instant, now: Instant) -> bool {
+    limit.is_some_and(fn(limit) { since.checked_add(limit).is_some_and(fn(end) { end <= now }) })
+}

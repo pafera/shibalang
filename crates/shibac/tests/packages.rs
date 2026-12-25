@@ -80,8 +80,15 @@ fn canonical_and_green(name: &str) {
 fn works_as_a_dependency(name: &str, package: &Path) {
     let dir = tempfile::tempdir().expect("a folder");
     let path = package.canonicalize().expect("the package");
+    // As the README of `rs_tokio` asks, and of what uses it.
+    let own = std::fs::read_to_string(path.join("shiba.toml")).expect("shiba.toml");
+    let profile = if own.contains("panic = \"unwind\"") {
+        "[profile.dev]\npanic = \"unwind\"\n\n"
+    } else {
+        ""
+    };
     let manifest = format!(
-        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\n{name} = {{ path = {:?} }}\n",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n{profile}[dependencies]\n{name} = {{ path = {:?} }}\n",
         path.to_string_lossy()
     );
     std::fs::create_dir(dir.path().join("src")).expect("src");
@@ -148,6 +155,7 @@ every_package!(
     rs_keyring_core,
     rs_libc,
     rs_md_5,
+    rs_moka,
     rs_plist,
     rs_portable_pty,
     rs_rand,

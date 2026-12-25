@@ -1,0 +1,22 @@
+//! Why an entry went, for an eviction listener.
+/// What the listener of `async_eviction_listener` returns: work to run then.
+pub type ListenerFuture = Box<dyn FnOnce() + Send>
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemovalCause {
+    /// It was past `time_to_live` or `time_to_idle`.
+    Expired
+    /// `invalidate`, `remove` or `invalidate_all`.
+    Explicit
+    /// A new value came for the key.
+    Replaced
+    /// The cache was full.
+    Size
+}
+
+impl RemovalCause {
+    /// Whether the cache, not the program, dropped it.
+    pub fn was_evicted(&self) -> bool {
+        *self == RemovalCause::Expired || *self == RemovalCause::Size
+    }
+}

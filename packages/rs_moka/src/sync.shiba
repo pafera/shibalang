@@ -1,0 +1,13 @@
+//! A cache for threads.
+pub use pkg::Entry
+pub use pkg::cache::Iter
+use pkg::waiters::Threads
+
+/// Clones share the entries.
+pub type Cache<K, V> = pkg::cache::Cache<K, V, Threads>
+
+pub type CacheBuilder<K, V, C = Cache<K, V>> = pkg::builder::CacheBuilder<K, V, C>
+
+pub type OwnedKeyEntrySelector<'a, K, V> = pkg::selector::OwnedKeyEntrySelector<'a, K, V, Threads>
+
+pub type RefKeyEntrySelector<'a, K, Q, V> = pkg::selector::RefKeyEntrySelector<'a, K, Q, V, Threads>

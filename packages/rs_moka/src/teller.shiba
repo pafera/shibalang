@@ -1,0 +1,215 @@
+//! Tells the eviction listener what went: for each key in the order it went, one at a time.
+use std::collections::{HashMap, VecDeque}
+use std::marker::Static
+use std::panic::{AssertUnwindSafe, Panic, catch_unwind, resume_unwind}
+use std::sync::atomic::{AtomicBool, AtomicU64}
+use std::sync::{Arc, Condvar, Mutex}
+use std::thread
+
+use rs_tokio::sync::Semaphore
+
+use pkg::notification::RemovalCause
+use pkg::store::Gone
+
+pub(package) type Listener<K, V> = dyn Fn(Arc<K>, V, RemovalCause) + Send + Sync
+
+pub(package) struct Teller<K, V> {
+    listener: Arc<Listener<K, V>>
+    /// Whether the listener may wait as a task does. It then has a task of its own, which
+    /// goes on when the caller is stopped.
+    waits: bool
+    /// It panicked.
+    deaf: AtomicBool
+    next: AtomicU64
+    /// By the hash of the key.
+    lines: Mutex<HashMap<u64, Line<K, V>>>
+    moved: Condvar
+}
+
+/// What is to tell of one key, oldest first.
+struct Line<K, V> {
+    /// The thread that is telling the first.
+    teller: Option<u64>
+    news: VecDeque<News<K, V>>
+    /// Closed when `teller` goes, for tasks that wait.
+    free: Arc<Semaphore>
+}
+
+struct News<K, V> {
+    /// Grows along the line.
+    id: u64
+    gone: Option<Gone<K, V>>
+    /// The listener itself caused it, so whoever is done with the one before tells it.
+    left: bool
+}
+
+/// News in a line.
+#[derive(Clone, Copy)]
+pub(package) struct Ticket {
+    hash: u64
+    id: u64
+}
+
+/// What to do about a ticket now.
+enum Next<K, V> {
+    Done
+    Tell(Gone<K, V>)
+    Wait(Arc<Semaphore>)
+}
+
+impl<K, V> Teller<K, V> {
+    pub fn new(listener: Arc<Listener<K, V>>, waits: bool) -> Teller<K, V> {
+        Teller {
+            listener,
+            waits,
+            deaf: AtomicBool::new(false),
+            next: AtomicU64::new(0),
+            lines: Mutex::new(HashMap::new()),
+            moved: Condvar::new(),
+        }
+    }
+}
+
+impl<K, V> Teller<K, V> where K: Send + Sync + Static, V: Clone + Send + Sync + Static {
+    /// Puts `gone` in line, or gives it back if nobody listens any more. To be called while
+    /// the store is locked, for the order.
+    pub fn line_up(&self, gone: Vec<Gone<K, V>>) -> (Vec<Ticket>, Vec<Gone<K, V>>) {
+        if gone.is_empty() || self.deaf.load() {
+            return (Vec::new(), gone)
+        }
+        let mut lines = self.lines.lock_ignore_poison()
+        let mut tickets = Vec::with_capacity(gone.len())
+        for gone in gone {
+            let ticket = Ticket { hash: gone.hash, id: self.next.fetch_add(1) }
+            let line = lines.entry(ticket.hash).or_insert_with(
+                fn() {
+                    Line { teller: None, news: VecDeque::new(), free: Arc::new(Semaphore::new(0)) }
+                },
+            )
+            line.news.push_back(News { id: ticket.id, gone: Some(gone), left: false })
+            tickets.push(ticket)
+        }
+        (tickets, Vec::new())
+    }
+    /// Returns when all of `tickets` are told, or left to the call of the listener that
+    /// this one is in.
+    pub fn tell(self: &Arc<Teller<K, V>>, all: Vec<Ticket>) {
+        let mut tickets = Vec::new()
+        for ticket in all {
+            if !self.leave(ticket) {
+                tickets.push(ticket)
+            }
+        }
+        if tickets.is_empty() {
+            return
+        }
+        if !self.waits {
+            self.tell_all(tickets)
+            return
+        }
+        let teller = self.clone()
+        if let Err(error) = rs_tokio::spawn(move fn() { teller.tell_all(tickets) }).wait_task() {
+            if error.is_panic() {
+                resume_unwind(error.into_panic())
+            }
+        }
+    }
+    /// Whether this thread is telling the line now: it goes on with the news after that.
+    fn leave(&self, ticket: Ticket) -> bool {
+        let mut lines = self.lines.lock_ignore_poison()
+        let Some(line) = lines.get_mut(&ticket.hash) else {
+            return false
+        }
+        if line.teller != Some(thread::current().id()) {
+            return false
+        }
+        for news in line.news.iter_mut() {
+            news.left |= news.id == ticket.id
+        }
+        true
+    }
+    fn tell_all(&self, tickets: Vec<Ticket>) {
+        for ticket in tickets {
+            loop {
+                match self.next(ticket) {
+                    Next::Done => break
+                    Next::Tell(gone) => self.tell_first(ticket.hash, gone)
+                    Next::Wait(free) => {
+                        // Never has a permit: it ends when it closes.
+                        let _ = free.acquire()
+                    }
+                }
+            }
+        }
+    }
+    /// What is before the ticket is told here too if nobody does: whose it is may wait for
+    /// this thread.
+    fn next(&self, ticket: Ticket) -> Next<K, V> {
+        let mut lines = self.lines.lock_ignore_poison()
+        loop {
+            let Some(line) = lines.get_mut(&ticket.hash) else {
+                return Next::Done
+            }
+            if line.news[0].id > ticket.id {
+                return Next::Done
+            }
+            if line.teller.is_none() {
+                line.teller = Some(thread::current().id())
+                return Next::Tell(line.news[0].gone.take().unwrap())
+            }
+            if self.waits {
+                return Next::Wait(line.free.clone())
+            }
+            self.moved.wait(&mut lines)
+        }
+    }
+    /// Tells the first of a line, and what is left after it.
+    fn tell_first(&self, hash: u64, gone: Gone<K, V>) {
+        let mut next = Some(gone)
+        let mut failed = None
+        while let Some(gone) = next {
+            if let Err(panic) = self.tell_one(gone) {
+                failed = Some(panic)
+            }
+            next = self.pass_on(hash)
+        }
+        if let Some(panic) = failed {
+            resume_unwind(panic)
+        }
+    }
+    fn pass_on(&self, hash: u64) -> Option<Gone<K, V>> {
+        let mut lines = self.lines.lock_ignore_poison()
+        let line = lines.get_mut(&hash).unwrap()
+        line.news.pop_front()
+        if let Some(news) = line.news.front_mut() {
+            if news.left {
+                return news.gone.take()
+            }
+        }
+        line.teller = None
+        let free = std::mem::replace(&mut line.free, Arc::new(Semaphore::new(0)))
+        if line.news.is_empty() {
+            lines.remove(&hash)
+        }
+        free.close()
+        self.moved.notify_all()
+        None
+    }
+    /// The error is a panic of the value's `clone`. One of the listener ends its calls.
+    fn tell_one(&self, gone: Gone<K, V>) -> Result<(), Panic> {
+        if self.deaf.load() {
+            return Ok(())
+        }
+        let Gone { key, value, cause, .. } = gone
+        let value = catch_unwind(AssertUnwindSafe(fn() { (*value).clone() }))?
+        if let Err(panic) = catch_unwind(
+            AssertUnwindSafe(fn() { (self.listener)(key, value, cause) }),
+        ) {
+            // A task that is stopped stops again at its next wait.
+            if !panic.code().starts_with("RS_TOKIO_") {
+                self.deaf.store(true)
+            }
+        }
+        Ok(())
+    }
+}

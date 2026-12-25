@@ -1,0 +1,648 @@
+use std::cell::Cell
+use std::sync::atomic::AtomicUsize
+use std::sync::mpsc
+use std::sync::{Arc, Mutex}
+use std::thread
+use std::thread::LocalKey
+use std::time::{Duration, Instant}
+
+use pkg::Entry
+use pkg::future
+use pkg::future::FutureExt
+use pkg::notification::RemovalCause
+use pkg::ops::compute::{CompResult, Op}
+use pkg::policy::EvictionPolicy
+use pkg::sync::{Cache, CacheBuilder}
+
+static AHEAD: LocalKey<Cell<u64>> = LocalKey::new(start)
+
+fn start() -> Cell<u64> {
+    Cell::new(0)
+}
+
+pub(package) fn now() -> Instant {
+    Instant::now() + Duration::from_millis(AHEAD.with(fn(ahead) { ahead.get() }))
+}
+
+/// Moves the clock on for the caches of this thread.
+fn pass(millis: u64) {
+    AHEAD.with(fn(ahead) { ahead.set(ahead.get() + millis) })
+}
+
+type Log = Arc<Mutex<Vec<(u32, u32, RemovalCause)>>>
+
+fn logged(builder: CacheBuilder<u32, u32>) -> (Cache<u32, u32>, Log) {
+    let log = Arc::new(Mutex::new(Vec::new()))
+    let to = log.clone()
+    let cache = builder.eviction_listener(
+        move fn(key, value, cause) { to.lock().push((*key, value, cause)) },
+    ).build()
+    (cache, log)
+}
+
+fn take(log: &Log) -> Vec<(u32, u32, RemovalCause)> {
+    std::mem::take(&mut *log.lock())
+}
+
+#[test]
+fn counts_follow_the_pending_tasks() {
+    let cache: Cache<String, u32> = Cache::new(10)
+    cache.insert("a".to_string(), 1)
+    cache.insert("b".to_string(), 2)
+    assert_eq(cache.get("a"), Some(1))
+    assert(cache.contains_key("b") && !cache.contains_key("c"), "b is there and c is not")
+    assert_eq(cache.entry_count(), 0)
+    cache.run_pending_tasks()
+    assert_eq((cache.entry_count(), cache.weighted_size()), (2, 2))
+    let copy = cache.clone()
+    copy.invalidate("a")
+    assert_eq(cache.get("a"), None)
+    assert_eq(cache.remove("b"), Some(2))
+    assert_eq(cache.remove("b"), None)
+    cache.run_pending_tasks()
+    assert_eq(copy.entry_count(), 0)
+    // A read or write after 300 ms does the pending ones before it.
+    cache.insert("c".to_string(), 3)
+    pass(301)
+    let _ = cache.get("c")
+    assert_eq(cache.entry_count(), 1)
+    // So does the 65th write.
+    for i in 0..5 {
+        cache.insert(format("{i}"), i)
+    }
+    assert_eq(cache.entry_count(), 1)
+    for i in 0..60 {
+        cache.insert(format("{}", i % 2), i)
+    }
+    assert_eq(cache.entry_count(), 6)
+}
+
+#[test]
+fn a_new_entry_must_be_asked_for_more_often() {
+    let (cache, log) = logged(CacheBuilder::new(3))
+    for key in 0..3 {
+        cache.insert(key, key)
+    }
+    cache.run_pending_tasks()
+    // Nobody asked for it, as for the others.
+    cache.insert(3, 3)
+    assert(cache.contains_key(&3), "3 is in until then")
+    cache.run_pending_tasks()
+    assert_eq(take(&log), vec![(3, 3, RemovalCause::Size)])
+    let _ = cache.get(&3)
+    let _ = cache.get(&0)
+    cache.insert(3, 4)
+    cache.run_pending_tasks()
+    // 0 was used, so 1 is the oldest.
+    assert_eq(take(&log), vec![(1, 1, RemovalCause::Size)])
+    assert_eq(cache.get(&3), Some(4))
+    assert_eq(cache.entry_count(), 3)
+}
+
+#[test]
+fn least_recently_used() {
+    let (cache, log) = logged(CacheBuilder::new(3).eviction_policy(EvictionPolicy::lru()))
+    for key in 0..3 {
+        cache.insert(key, key)
+    }
+    cache.run_pending_tasks()
+    let _ = cache.get(&0)
+    cache.insert(3, 3)
+    cache.insert(4, 4)
+    assert_eq(cache.iter().count(), 5)
+    cache.run_pending_tasks()
+    let gone = take(&log)
+    assert_eq(gone, vec![(1, 1, RemovalCause::Size), (2, 2, RemovalCause::Size)])
+    assert(gone[0].2.was_evicted(), "Size is an eviction")
+}
+
+#[test]
+fn weights() {
+    let (cache, log) = logged(CacheBuilder::new(10).weigher(fn(_, value) { *value }))
+    cache.insert(1, 4)
+    cache.insert(2, 5)
+    cache.insert(3, 11)
+    cache.run_pending_tasks()
+    assert_eq((cache.entry_count(), cache.weighted_size()), (2, 9))
+    assert_eq(take(&log), vec![(3, 11, RemovalCause::Size)])
+    // An entry that is in may grow, and the oldest go for it.
+    cache.insert(2, 8)
+    cache.run_pending_tasks()
+    assert_eq((cache.entry_count(), cache.weighted_size()), (1, 8))
+    assert_eq(take(&log), vec![(2, 5, RemovalCause::Replaced), (1, 4, RemovalCause::Size)])
+    // Written and removed before the log is worked through.
+    cache.insert(2, 1)
+    cache.invalidate(&2)
+    cache.run_pending_tasks()
+    assert_eq((cache.entry_count(), cache.weighted_size()), (0, 0))
+    let nothing: Cache<u32, u32> = Cache::new(0)
+    nothing.insert(1, 1)
+    assert_eq(nothing.get(&1), None)
+    assert_eq(nothing.get_with(1, fn() { 2 }), 2)
+}
+
+#[test]
+fn time_to_live_and_to_idle() {
+    let builder = CacheBuilder::new(9).time_to_live(Duration::from_secs(60)).time_to_idle(
+        Duration::from_secs(20),
+    )
+    let (cache, log) = logged(builder)
+    cache.insert(1, 1)
+    cache.insert(2, 2)
+    pass(15_000)
+    assert_eq(cache.get(&1), Some(1))
+    // This does not count as a use.
+    assert(cache.contains_key(&2), "2 is there")
+    pass(6_000)
+    assert_eq((cache.get(&1), cache.get(&2)), (Some(1), None))
+    cache.run_pending_tasks()
+    assert_eq(take(&log), vec![(2, 2, RemovalCause::Expired)])
+    for _ in 0..3 {
+        pass(15_000)
+        let _ = cache.get(&1)
+    }
+    assert(!cache.contains_key(&1), "1 is 66 s old")
+    cache.insert(1, 5)
+    assert_eq(cache.get(&1), Some(5))
+    assert_eq(take(&log), vec![(1, 1, RemovalCause::Expired)])
+    let policy = cache.policy()
+    assert_eq(policy.max_capacity(), Some(9))
+    assert_eq(policy.time_to_idle(), Some(Duration::from_secs(20)))
+}
+
+#[test]
+fn invalidate_all_takes_what_is_there() {
+    let (cache, log) = logged(CacheBuilder::default().name("all"))
+    cache.insert(1, 1)
+    cache.insert(2, 2)
+    cache.run_pending_tasks()
+    cache.invalidate_all()
+    assert(!cache.contains_key(&1), "1 is out")
+    assert_eq(cache.entry_count(), 2)
+    cache.insert(1, 3)
+    cache.run_pending_tasks()
+    assert_eq(cache.get(&1), Some(3))
+    assert_eq(cache.entry_count(), 1)
+    assert_eq(take(&log), vec![(1, 1, RemovalCause::Explicit), (2, 2, RemovalCause::Explicit)])
+    assert_eq(cache.name(), Some("all"))
+    assert_eq(format("{cache:?}"), "{1: 3}")
+}
+
+/// Compared with a plain model: with room for all, nothing is lost or left.
+#[test]
+fn many_keys() {
+    let cache: Cache<u32, u32> = CacheBuilder::default().time_to_live(
+        Duration::from_secs(9),
+    ).build()
+    let mut model = std::collections::HashMap::new()
+    let mut state = 1u32
+    for step in 0..20000 {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223)
+        let key = (state >> 16) % 700
+        match (state >> 8) % 4 {
+            0 => {
+                cache.invalidate(&key)
+                model.remove(&key)
+            }
+            1 => assert_eq(cache.get(&key), model.get(&key).copied())
+            _ => {
+                cache.insert(key, step)
+                model.insert(key, step)
+            }
+        }
+    }
+    cache.run_pending_tasks()
+    assert_eq(cache.entry_count(), model.len() as u64)
+    assert_eq(cache.iter().count(), model.len())
+    assert(cache.iter().all(fn(entry) { model.get(&*entry.0) == Some(&entry.1) }), "the same")
+}
+
+#[test]
+fn a_value_is_made_once() {
+    let cache: Cache<u32, String> = Cache::new(9)
+    let made = AtomicUsize::new(0)
+    thread::scope(
+        fn(scope) {
+            for _ in 0..8 {
+                scope.spawn(
+                    fn() {
+                        let value = cache.get_with(
+                            1,
+                            fn() {
+                                made.fetch_add(1)
+                                thread::sleep(Duration::from_millis(30))
+                                "one".to_string()
+                            },
+                        )
+                        assert_eq(value, "one")
+                    },
+                )
+            }
+        },
+    )
+    assert_eq(made.load(), 1)
+    assert_eq(cache.optionally_get_with(2, fn() { None }), None)
+    assert_eq(
+        cache.optionally_get_with(2, fn() { Some("two".to_string()) }),
+        Some("two".to_string()),
+    )
+    let failed: Result<String, Arc<u8>> = cache.try_get_with(3, fn() { Err(7) })
+    assert_eq(failed, Err(Arc::new(7)))
+    let found: Result<String, Arc<u8>> = cache.try_get_with(2, fn() { Err(7) })
+    assert_eq(found, Ok("two".to_string()))
+}
+
+/// Who waits for an `init` that panics makes the value itself.
+#[test]
+fn an_init_that_panics() {
+    let cache: Cache<u32, u32> = Cache::new(9)
+    let (started, wait) = mpsc::channel()
+    thread::scope(
+        fn(scope) {
+            let first = scope.spawn(
+                fn() {
+                    cache.get_with(
+                        1,
+                        fn() {
+                            started.send(()).unwrap()
+                            thread::sleep(Duration::from_millis(30))
+                            panic("on purpose")
+                        },
+                    )
+                },
+            )
+            wait.recv().unwrap()
+            assert_eq(cache.get_with(1, fn() { 2 }), 2)
+            assert(first.join().is_err(), "the first caller panicked")
+        },
+    )
+}
+
+#[test]
+fn entries() {
+    let cache: Cache<String, u32> = Cache::new(9)
+    let entry = cache.entry("a".to_string()).or_insert(1)
+    assert_eq((entry.key().as_str(), *entry.value(), entry.is_fresh()), ("a", 1, true))
+    assert(!cache.entry_by_ref("a").or_insert(2).is_fresh(), "1 is there")
+    assert_eq(
+        cache.entry_by_ref("a").or_insert_with_if(fn() { 3 }, fn(old) { *old == 1 }).into_value(),
+        3,
+    )
+    assert_eq(cache.entry_by_ref("b").or_default().into_value(), 0)
+    let add = fn(old: Option<Entry<String, u32>>) {
+        old.map_or(10, fn(old) { old.into_value() + 1 })
+    }
+    let entry = cache.entry_by_ref("b").and_upsert_with(add)
+    assert_eq(
+        format("{entry:?}"),
+        "Entry { key: \"b\", value: 1, is_fresh: true, is_old_value_replaced: true }",
+    )
+    assert_eq(cache.entry_by_ref("c").and_upsert_with(add).into_value(), 10)
+    let removed = cache.entry_by_ref("c").and_compute_with(fn(_) { Op::Remove })
+    let was_there = match removed {
+        CompResult::Removed(_) => true
+        _ => false
+    }
+    assert(was_there, "c was there")
+    let none = cache.entry_by_ref("c").and_compute_with(fn(_) { Op::Nop })
+    assert(none.into_entry().is_none(), "c is gone")
+    let failed: Result<CompResult<String, u32>, u8> = cache.entry_by_ref("c").and_try_compute_with(
+        fn(_) { Err(4) },
+    )
+    assert_eq(failed.unwrap_err(), 4)
+}
+
+/// The listener may use the cache, and is not called again after a panic.
+#[test]
+fn listeners() {
+    let place: Arc<Mutex<Option<Cache<u32, u32>>>> = Arc::new(Mutex::new(None))
+    let inside = place.clone()
+    let cache: Cache<u32, u32> = CacheBuilder::new(9).eviction_listener(
+        move fn(key, value, _) {
+            let cache = inside.lock().clone().unwrap()
+            assert(*key != 5, "on purpose")
+            cache.insert(*key + 100, value)
+        },
+    ).build()
+    *place.lock() = Some(cache.clone())
+    cache.insert(1, 1)
+    cache.invalidate(&1)
+    assert_eq(cache.get(&101), Some(1))
+    cache.insert(5, 1)
+    cache.invalidate(&5)
+    cache.invalidate(&101)
+    assert_eq(cache.get(&201), None)
+    *place.lock() = None
+}
+
+/// For one key in order, each after the one before, from many threads.
+#[test]
+fn a_listener_is_told_in_order() {
+    let log: Arc<Mutex<Vec<(u32, u32)>>> = Arc::new(Mutex::new(Vec::new()))
+    let to = log.clone()
+    let inside = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)])
+    let cache: Cache<u32, (u32, u32)> = CacheBuilder::default().eviction_listener(
+        move fn(key: Arc<u32>, value: (u32, u32), _) {
+            assert_eq(inside[*key as usize].fetch_add(1), 0)
+            if value.1 % 50 == 0 {
+                thread::sleep(Duration::from_millis(1))
+            }
+            to.lock().push(value)
+            inside[*key as usize].fetch_sub(1)
+        },
+    ).build()
+    thread::scope(
+        fn(scope) {
+            for by in 0..4 {
+                let cache = cache.clone()
+                scope.spawn(
+                    move fn() {
+                        for i in 0..500 {
+                            cache.insert(i % 2, (by, i))
+                        }
+                    },
+                )
+            }
+        },
+    )
+    let log = log.lock()
+    assert_eq(log.len(), 1998)
+    let mut last = [[0; 2]; 4]
+    for (by, i) in log.iter() {
+        let before = &mut last[*by as usize][(*i % 2) as usize]
+        assert(*i >= *before, &format("{by}: {i} after {before}"))
+        *before = *i
+    }
+}
+
+/// The listener changes the key that it is told of.
+#[test]
+fn a_listener_on_its_own_key() {
+    let (cache, log) = logged(CacheBuilder::new(9))
+    let place: Arc<Mutex<Option<Cache<u32, u32>>>> = Arc::new(Mutex::new(None))
+    let (inside, told) = (place.clone(), log.clone())
+    let own: Cache<u32, u32> = CacheBuilder::new(9).eviction_listener(
+        move fn(key, value, cause) {
+            told.lock().push((*key, value, cause))
+            if value < 3 {
+                let cache = inside.lock().clone().unwrap()
+                cache.insert(*key, value + 1)
+                cache.invalidate(&*key)
+            }
+        },
+    ).build()
+    *place.lock() = Some(own.clone())
+    own.insert(1, 1)
+    own.invalidate(&1)
+    let causes = take(&log)
+    assert_eq(causes.iter().map(fn(told) { told.1 }).collect::<Vec<u32>>(), vec![1, 2, 3])
+    assert_eq(cache.entry_count(), 0)
+    *place.lock() = None
+}
+
+/// The listener changes a key whose news of the same call is still to tell.
+#[test]
+fn a_listener_ahead_of_its_own_call() {
+    let log = Arc::new(Mutex::new(Vec::new()))
+    let place: Arc<Mutex<Option<Cache<u32, u32>>>> = Arc::new(Mutex::new(None))
+    let (inside, to) = (place.clone(), log.clone())
+    let cache: Cache<u32, u32> = CacheBuilder::new(9).eviction_listener(
+        move fn(key: Arc<u32>, value: u32, _: RemovalCause) {
+            to.lock().push(value)
+            if value < 3 {
+                let cache = inside.lock().clone().unwrap()
+                cache.insert(3 - *key, value + 10)
+                cache.invalidate(&(3 - *key))
+            }
+        },
+    ).build()
+    *place.lock() = Some(cache.clone())
+    cache.insert(1, 1)
+    cache.insert(2, 2)
+    cache.invalidate_all()
+    cache.run_pending_tasks()
+    let mut told = log.lock().clone()
+    told.sort()
+    assert_eq(told, vec![1, 2, 11, 12])
+    *place.lock() = None
+}
+
+/// A value that uses the cache when it is dropped, after the listener panicked.
+#[test]
+fn drops_when_nobody_listens() {
+    let place = Arc::new(Mutex::new(None))
+    let cache: Cache<u32, Arc<Asking>> = CacheBuilder::new(9).eviction_listener(
+        fn(_: Arc<u32>, _: Arc<Asking>, _: RemovalCause) { panic("on purpose") },
+    ).build()
+    let asked: Cache<Asking, u32> = Cache::new(9)
+    *place.lock() = Some(asked)
+    let value = fn(id) { Arc::new(Asking { id, cache: place.clone() }) }
+    for id in 0..4 {
+        cache.insert(1, value(id))
+    }
+    assert_eq(cache.get(&1).map(fn(value) { value.id }), Some(3))
+    *place.lock() = None
+}
+
+/// `or_insert` does not wait for a value that is being made.
+#[test]
+fn or_insert_inside_init() {
+    let cache: Cache<u32, u32> = Cache::new(9)
+    let own = cache.clone()
+    assert_eq(cache.get_with(1, fn() { own.entry(1).or_insert(5).into_value() + 1 }), 6)
+}
+
+#[test]
+fn an_async_listener_on_its_own_key() {
+    let log = Arc::new(Mutex::new(Vec::new()))
+    let place: Arc<Mutex<Option<future::Cache<u32, u32>>>> = Arc::new(Mutex::new(None))
+    let (inside, to) = (place.clone(), log.clone())
+    let cache: future::Cache<u32, u32> = future::Cache::builder().async_eviction_listener(
+        move fn(key: Arc<u32>, value: u32, _) {
+            let (inside, to) = (inside.clone(), to.clone())
+            let tell = move fn() {
+                to.lock().push(value)
+                if value < 3 {
+                    let cache = inside.lock().clone().unwrap()
+                    cache.insert(*key, value + 1)
+                    cache.invalidate(&*key)
+                }
+            }
+            tell.boxed()
+        },
+    ).build()
+    *place.lock() = Some(cache.clone())
+    cache.insert(1, 1)
+    cache.invalidate(&1)
+    assert_eq(*log.lock(), vec![1, 2, 3])
+    *place.lock() = None
+}
+
+/// A stop ends the caller's wait, not the listener's work.
+#[test]
+fn a_stopped_task_tells_all() {
+    let log = Arc::new(Mutex::new(Vec::new()))
+    let to = log.clone()
+    let cache: future::Cache<u32, u32> = future::Cache::builder().async_eviction_listener(
+        move fn(key, _, _) {
+            let to = to.clone()
+            let tell = move fn() {
+                rs_tokio::time::sleep(Duration::from_millis(20))
+                to.lock().push(*key)
+            }
+            tell.boxed()
+        },
+    ).build()
+    for key in 0..4 {
+        cache.insert(key, 1)
+    }
+    cache.invalidate_all()
+    let limit = Duration::from_millis(5)
+    assert(rs_tokio::time::timeout(limit, fn() { cache.run_pending_tasks() }).is_err(), "it waits")
+    while log.lock().len() < 4 {
+        thread::sleep(Duration::from_millis(5))
+    }
+}
+
+struct Fussy(u32)
+
+impl Clone for Fussy {
+    fn clone(&self) -> Fussy {
+        assert(self.0 != 1, "on purpose")
+        Fussy(self.0)
+    }
+}
+
+/// Code of the program that panics fails its own call, and no other.
+#[test]
+fn panics_of_the_program() {
+    let cache: Cache<u32, Fussy> = Cache::new(9)
+    for _ in 0..2 {
+        assert(
+            thread::scope(
+                fn(scope) {
+                    scope.spawn(fn() { cache.get_with(1, fn() { Fussy(1) }).0 }).join().is_err()
+                },
+            ),
+            "the clone panicked",
+        )
+    }
+    assert_eq(cache.get_with(2, fn() { Fussy(2) }).0, 2)
+}
+
+struct Asking {
+    id: u32
+    cache: Arc<Mutex<Option<Cache<Asking, u32>>>>
+}
+
+impl PartialEq for Asking {
+    fn eq(&self, other: &Asking) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for Asking {}
+
+impl std::hash::Hash for Asking {
+    fn hash<H>(&self, state: &mut H) where H: std::hash::Hasher {
+        state.write_u32(self.id)
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        let cache = self.cache.lock().clone()
+        if let Some(cache) = cache {
+            cache.run_pending_tasks()
+        }
+    }
+}
+
+/// A key that uses the cache when it is dropped.
+#[test]
+fn a_key_that_uses_the_cache() {
+    let place = Arc::new(Mutex::new(None))
+    let cache: Cache<Asking, u32> = Cache::new(9)
+    *place.lock() = Some(cache.clone())
+    let key = fn(id) { Asking { id, cache: place.clone() } }
+    cache.insert(key(1), 1)
+    cache.insert(key(1), 2)
+    assert_eq(cache.get(&key(1)), Some(2))
+    cache.invalidate(&key(1))
+    cache.run_pending_tasks()
+    assert_eq(cache.get_with(key(2), fn() { 5 }), 5)
+    *place.lock() = None
+}
+
+/// An empty cache does not keep the room of a full one.
+#[test]
+fn room_is_given_back() {
+    let cache: Cache<u32, u32> = CacheBuilder::default().time_to_live(
+        Duration::from_secs(5),
+    ).build()
+    for key in 0..20000 {
+        cache.insert(key, key)
+        if key % 100 != 7 {
+            cache.invalidate(&key)
+        }
+    }
+    cache.run_pending_tasks()
+    assert_eq(cache.entry_count(), 200)
+    assert(cache.room() < 1024, "room for {cache.room()}")
+    assert_eq(cache.iter().map(fn(entry) { entry.1 as u64 }).sum::<u64>(), 1991400)
+    pass(3000)
+    cache.insert(7, 8)
+    pass(3000)
+    cache.run_pending_tasks()
+    assert_eq((cache.entry_count(), cache.get(&7)), (1, Some(8)))
+}
+
+/// A task that waits for another's `init` can be stopped, and if the one that runs `init` is
+/// stopped, the next does it.
+#[test]
+fn tasks() {
+    let cache: future::Cache<u32, u32> = future::Cache::builder().max_capacity(9).build()
+    let slow = fn() {
+        rs_tokio::time::sleep(Duration::from_secs(60))
+        1
+    }
+    let (one, two) = (cache.clone(), cache.clone())
+    let (started, wait) = mpsc::channel()
+    let first = rs_tokio::spawn(
+        move fn() {
+            one.get_with(
+                1,
+                fn() {
+                    started.send(()).unwrap()
+                    slow()
+                },
+            )
+        },
+    )
+    wait.recv().unwrap()
+    let limit = Duration::from_millis(20)
+    assert(rs_tokio::time::timeout(limit, fn() { cache.get_with(1, slow) }).is_err(), "it waited")
+    let second = rs_tokio::spawn(move fn() { two.get_with(1, fn() { 2 }) })
+    first.abort()
+    assert_eq(second.wait_task().unwrap(), 2)
+    assert_eq(cache.get(&1), Some(2))
+}
+
+#[test]
+fn an_async_listener() {
+    let sum = Arc::new(AtomicUsize::new(0))
+    let to = sum.clone()
+    let cache: future::Cache<usize, usize> = future::Cache::builder().async_eviction_listener(
+        move fn(_, value, _) {
+            let to = to.clone()
+            let add = move fn() {
+                let _ = to.fetch_add(value)
+            }
+            add.boxed()
+        },
+    ).build()
+    cache.insert(1, 5)
+    cache.insert(1, 6)
+    cache.invalidate(&1)
+    assert_eq(sum.load(), 11)
+}

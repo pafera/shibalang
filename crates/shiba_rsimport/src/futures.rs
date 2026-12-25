@@ -500,6 +500,27 @@ impl Futures<'_> {
         self.returns(call, &["Future", "BoxFuture"])
     }
 
+    /// Whether each declaration with the name of `expr` is a cache.
+    fn cache(&self, expr: &Expr) -> bool {
+        let name = match bare(expr) {
+            Expr::Path(path) => path.path.get_ident().map(ToString::to_string),
+            Expr::Field(field) => match &field.member {
+                syn::Member::Named(name) => Some(format!(".{name}")),
+                syn::Member::Unnamed(_) => None,
+            },
+            _ => None,
+        };
+        let Some(types) = name.and_then(|name| self.crates.typed.get(&name)) else {
+            return false;
+        };
+        let cache = |words: &BTreeSet<String>| words.contains("Cache");
+        !types.is_empty()
+            && types.iter().all(|words| {
+                cache(words)
+                    || (words.iter()).any(|word| self.crates.aliases.get(word).is_some_and(cache))
+            })
+    }
+
     /// Whether what `call` gives may be a task or a closure, for all the names tell.
     /// Waiting for it is a compile error if it is neither; to call it only would lose it.
     fn unsure(&self, call: &Expr) -> bool {
@@ -529,7 +550,17 @@ impl Futures<'_> {
             Expr::MethodCall(call) => {
                 let name = call.method.to_string();
                 let own = matches!(&*call.receiver, Expr::Path(path) if path.path.is_ident("self"));
-                !self.crates.asyncs.method(&name) && (own || TAKES.contains(&name.as_str()))
+                // `remove` of a `moka` cache: a list has an index there, and what a map gives
+                // is an `Option`, which no one awaits.
+                let cache = name == "remove"
+                    && (self.cache(&call.receiver)
+                        || call.args.first().is_some_and(|key| match key {
+                            Expr::Reference(_) => true,
+                            Expr::Lit(key) => matches!(key.lit, syn::Lit::Str(_)),
+                            _ => false,
+                        }));
+                !self.crates.asyncs.method(&name)
+                    && (own || TAKES.contains(&name.as_str()) && !cache)
             }
             _ => false,
         }
@@ -1256,6 +1287,11 @@ mod tests {
             ("for h in hooks {\n        h(2).await;\n    }", "for h in hooks {\n        h(2).wait_task();\n    }"),
             ("(s.run)(1).await;", "(s.run)(1).wait_task();"),
             ("let _ = all.remove(0).await;", "let _ = all.remove(0).wait_task();"),
+            ("let _ = cache.remove(&k).await;", "let _ = cache.remove(&k);"),
+            ("let _ = cache.remove(\"k\").await;", "let _ = cache.remove(\"k\");"),
+            ("let _ = all.remove(i).await;", "let _ = all.remove(i).wait_task();"),
+            ("let c: Cache<u8, u8> = made;\n    let _ = c.remove(k).await;",
+             "let c: Cache<u8, u8> = made;\n    let _ = c.remove(k);"),
             ("let h = all.remove(0);\n    h.await;", "let h = all.remove(0);\n    h.wait_task();"),
             ("let _ = rt::spawn(x).await;", "let _ = rt::spawn(x).wait_task();"),
             ("for h in hooks {\n        tokio::time::timeout(d, h(2)).await;\n    }",

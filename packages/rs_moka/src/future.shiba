@@ -1,0 +1,26 @@
+//! A cache for tasks of `rs_tokio`: what is a future in Rust is a closure that waits.
+use std::marker::Static
+
+pub use pkg::Entry
+pub use pkg::cache::Iter
+use pkg::waiters::Tasks
+
+/// Clones share the entries.
+pub type Cache<K, V> = pkg::cache::Cache<K, V, Tasks>
+
+pub type CacheBuilder<K, V, C = Cache<K, V>> = pkg::builder::CacheBuilder<K, V, C>
+
+pub type OwnedKeyEntrySelector<'a, K, V> = pkg::selector::OwnedKeyEntrySelector<'a, K, V, Tasks>
+
+pub type RefKeyEntrySelector<'a, K, Q, V> = pkg::selector::RefKeyEntrySelector<'a, K, Q, V, Tasks>
+
+/// `boxed`, for what an async eviction listener returns.
+pub trait FutureExt<T> {
+    fn boxed(self) -> Box<dyn FnOnce() -> T + Send>
+}
+
+impl<F, T> FutureExt<T> for F where F: FnOnce() -> T + Send + Static {
+    fn boxed(self) -> Box<dyn FnOnce() -> T + Send> {
+        Box::new(self)
+    }
+}
