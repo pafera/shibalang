@@ -1,0 +1,45 @@
+//! windows: skip its lock promises waiting reads no turn
+//! stdout:
+//! the reads got in
+//! exit: 0
+// Reads get in though a thread that writes takes the lock again at once.
+use std::sync::RwLock
+use std::sync::atomic::AtomicBool
+use std::thread
+use std::time::Duration
+
+fn main() {
+    let count = RwLock::new(0)
+    let done = AtomicBool::new(false)
+    let most = thread::scope(
+        fn(s) {
+            let writer = s.spawn(
+                fn() {
+                    // Without the limit a fault would hang the test.
+                    for _ in 0..2000 {
+                        if done.load() {
+                            break
+                        }
+                        let mut held = count.write()
+                        *held += 1
+                        thread::sleep(Duration::from_millis(2))
+                    }
+                },
+            )
+            while *count.read() == 0 {
+                thread::yield_now()
+            }
+            for _ in 0..5 {
+                let _ = *count.read()
+            }
+            done.store(true)
+            writer.join().unwrap()
+            *count.read()
+        },
+    )
+    if most < 1000 {
+        println("the reads got in")
+    } else {
+        println("{most} writes came first")
+    }
+}
