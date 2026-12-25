@@ -1379,7 +1379,7 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
                 .and_then(|parent| self.ctxt.type_of(parent))
                 .map(|ty| {
                     self.qualified.push((None, written));
-                    substs.subst(tcx, ty)
+                    self.normalize(substs.subst(tcx, ty))
                 }),
         };
         let fits = match of {

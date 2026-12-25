@@ -1,0 +1,136 @@
+//! stdout:
+//! 1 2 0
+//! own
+//! u16 trait
+//! 5 6
+//! default own
+// In a trait's impl, `Self::f` is the type's own `f` where it has one, as in Rust.
+trait Make {
+    fn new() -> Self
+    fn name() -> &'static str
+    fn len(&self) -> usize
+}
+
+struct P<T> {
+    a: i32
+    t: Vec<T>
+}
+
+impl<T> P<T> {
+    fn new() -> P<T> {
+        P { a: 1, t: Vec::new() }
+    }
+    fn name() -> &'static str {
+        "own"
+    }
+    fn len(&self) -> usize {
+        self.t.len() + 2
+    }
+}
+
+impl<T> Make for P<T> {
+    fn new() -> P<T> {
+        Self::new()
+    }
+    fn name() -> &'static str {
+        Self::name()
+    }
+    fn len(&self) -> usize {
+        Self::len(self)
+    }
+}
+
+struct Two<T> { t: T }
+
+impl Two<u16> {
+    fn name() -> &'static str {
+        "u16"
+    }
+}
+
+trait Name {
+    fn name() -> &'static str
+    fn shown() -> &'static str
+}
+
+impl Name for Two<u16> {
+    fn name() -> &'static str {
+        "trait"
+    }
+    fn shown() -> &'static str {
+        Self::name()
+    }
+}
+
+// No own impl covers `Two<u8>`: the trait's.
+impl Name for Two<u8> {
+    fn name() -> &'static str {
+        "trait"
+    }
+    fn shown() -> &'static str {
+        Self::name()
+    }
+}
+
+enum Count {
+    One
+}
+
+impl Count {
+    fn get() -> i32 {
+        5
+    }
+}
+
+trait Get {
+    fn get() -> i32
+    fn both() -> (i32, i32)
+}
+
+impl Get for Count {
+    fn get() -> i32 {
+        6
+    }
+    fn both() -> (i32, i32) {
+        (Self::get(), <Self as Get>::get())
+    }
+}
+
+trait Tell {
+    fn tell() -> &'static str {
+        "default"
+    }
+    fn told() -> &'static str
+}
+
+struct Plain
+
+struct Own
+
+impl Own {
+    fn tell() -> &'static str {
+        "own"
+    }
+}
+
+impl Tell for Plain {
+    fn told() -> &'static str {
+        Self::tell()
+    }
+}
+
+impl Tell for Own {
+    fn told() -> &'static str {
+        Self::tell()
+    }
+}
+
+fn main() {
+    let made = <P<u8> as Make>::new()
+    println("{} {} {}", made.a, <P<u8> as Make>::len(&made), Count::One as i32)
+    println("{}", <P<u8> as Make>::name())
+    println("{} {}", <Two<u16> as Name>::shown(), <Two<u8> as Name>::shown())
+    let (own, given) = Count::both()
+    println("{own} {given}")
+    println("{} {}", Plain::told(), Own::told())
+}

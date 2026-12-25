@@ -1,0 +1,18 @@
+// Two impls have a `new` and nothing says which (rustc E0034).
+pub struct Two<T> { t: T }
+
+impl Two<u8> {
+    pub fn new() -> i32 {
+        1
+    }
+}
+
+impl Two<u16> {
+    pub fn new() -> i32 {
+        2
+    }
+}
+
+pub fn open() -> i32 {
+    Two::new() //~ E0724 17:5
+}

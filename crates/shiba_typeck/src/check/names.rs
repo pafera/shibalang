@@ -235,11 +235,16 @@ impl Checker<'_, '_> {
         // An inherent const wins over any trait's (rustc), and the
         // inherent impl that applies at `through` is the one whose const
         // this reads -- the resolver took the first inherent impl.
-        let inherent = if pkg.def(id).kind == DefKind::AssocConst {
-            self.applicable_inherent(name, through, span)
-        } else {
-            Vec::new()
-        };
+        let kind = pkg.def(id).kind;
+        let mut inherent = self.applicable_inherent(name, kind, through);
+        if kind == DefKind::AssocFn {
+            inherent.retain(|&item| self.visible_from_here(item));
+            // [`Self::pick_fn`] takes it.
+            if !inherent.is_empty() {
+                self.settle_open(through);
+                return Pick::Keep;
+            }
+        }
         let picked = match inherent[..] {
             [item] if item != id => Some(Pick::Item(item)),
             // The resolver's own inherent const applies: it wins over any
@@ -262,16 +267,7 @@ impl Checker<'_, '_> {
         // are no "never constrained" of their own. A `Through` pick keeps it
         // live in `trait_consts`, so only bind-error the rest.
         if !matches!(picked, Some(Pick::Through(..))) {
-            let tcx = self.tcx();
-            let mut stack = vec![through];
-            while let Some(ty) = stack.pop() {
-                let ty = self.infcx.resolve(ty);
-                if let TyKind::Infer(_) = tcx.kind(ty) {
-                    self.infcx.bind_error(ty);
-                } else {
-                    stack.extend(ty.walk(tcx));
-                }
-            }
+            self.settle_open(through);
         }
         if let Some(pick) = picked {
             return pick;
@@ -315,32 +311,39 @@ impl Checker<'_, '_> {
         Pick::Ambiguous
     }
 
-    /// The inherent impls of `through`'s ADT that declare a const
+    /// The inherent impls of `through` that declare a `kind` item
     /// `name` and apply at `through` -- header matches and every predicate
-    /// holds -- as the const items themselves.
+    /// holds -- as the items themselves.
     pub(super) fn applicable_inherent(
         &mut self,
         name: Symbol,
+        kind: DefKind,
         through: Ty,
-        span: Span,
     ) -> Vec<DefId> {
         let tcx = self.tcx();
         let through = self.infcx.resolve(through);
-        let TyKind::Adt(adt, _) = tcx.kind(through) else {
-            return Vec::new();
-        };
         let pkg = self.ctxt.pkg();
+        let impls = match tcx.kind(through) {
+            TyKind::Adt(adt, _) => self.ctxt.inherent_impls_of(adt).to_vec(),
+            // `[T]`, `str`, a number: only a fn is looked for.
+            _ if kind == DefKind::AssocFn => (probe::impls(self.ctxt).iter().copied())
+                .filter(|&imp| self.ctxt.impl_trait_ref(imp).is_none())
+                .collect(),
+            _ => return Vec::new(),
+        };
         let mut found = Vec::new();
-        for imp in self.ctxt.inherent_impls_of(adt).to_vec() {
+        for imp in impls {
             let Some(item) = (pkg.children(imp).iter().copied()).find(|&child| {
                 let data = pkg.def(child);
-                data.kind == DefKind::AssocConst && data.name == name
+                data.kind == kind && data.name == name
             }) else {
                 continue;
             };
             let Some(self_ty) = self.ctxt.type_of(imp) else {
                 continue;
             };
+            // `impl P<<u8 as Tr>::Out>`.
+            let self_ty = self.normalize(self_ty);
             let params = self.ctxt.generics_of(imp).params.len();
             let mut bindings = vec![None; params];
             if !probe::match_ty(self.ctxt, self_ty, through, &mut bindings) {
@@ -370,8 +373,92 @@ impl Checker<'_, '_> {
                 found.push(item);
             }
         }
-        let _ = span;
         found
+    }
+
+    /// The fn the path to `id` calls, which the resolver found by its name
+    /// alone: of several inherent impls with that fn, the one that applies at the
+    /// path's type; and for `Self::f` in a trait's impl, the type's own `f`
+    /// before the trait's (rustc). `None` when more than one may apply, reported.
+    pub(super) fn pick_fn(
+        &mut self,
+        id: DefId,
+        args: &Option<Vec<HirType>>,
+        span: Span,
+    ) -> Option<DefId> {
+        let pkg = self.ctxt.pkg();
+        let (name, Some(parent)) = (pkg.def(id).name, pkg.def(id).parent) else {
+            return Some(id);
+        };
+        let own =
+            pkg.def(parent).kind == DefKind::Impl && self.ctxt.impl_trait_ref(parent).is_none();
+        let written = Self::split_turbofish(args).0;
+        if written.is_some_and(|ty| matches!(ty.kind, shiba_hir::TypeKind::QSelf(..))) {
+            return Some(id);
+        }
+        if own {
+            let several = match self.ctxt.type_of(parent).map(|ty| self.tcx().kind(ty)) {
+                Some(TyKind::Adt(adt, _)) => {
+                    let has = |&&imp: &&DefId| {
+                        (pkg.children(imp).iter()).any(|&child| {
+                            pkg.def(child).kind == DefKind::AssocFn && pkg.def(child).name == name
+                        })
+                    };
+                    self.ctxt.inherent_impls_of(adt).iter().filter(has).count() > 1
+                }
+                _ => false,
+            };
+            if !several {
+                return Some(id);
+            }
+        } else if !written
+            .is_some_and(|ty| matches!(ty.kind, shiba_hir::TypeKind::Res(Res::SelfTy, _)))
+        {
+            return Some(id);
+        }
+        let through = match (written, self.ctxt.type_of(parent)) {
+            (Some(written), _) => self.lower(written),
+            (None, Some(ty)) => match self.tcx().kind(ty) {
+                TyKind::Adt(adt, _) => self.fresh_adt_ty(adt, &None, span),
+                _ => return Some(id),
+            },
+            _ => return Some(id),
+        };
+        let through = self.infcx.resolve(through);
+        if matches!(self.tcx().kind(through), TyKind::Param(..)) {
+            return Some(id);
+        }
+        let mut found = self.applicable_inherent(name, DefKind::AssocFn, through);
+        found.retain(|&item| self.visible_from_here(item));
+        let open = through.has_infer(self.tcx());
+        let shown = self.show(through);
+        self.settle_open(through);
+        match found[..] {
+            [only] => Some(only),
+            [_, _, ..] if open => {
+                let message = format!(
+                    "`{name}` is ambiguous: {} impls of `{shown}` have one; write the type's arguments to pick one",
+                    found.len()
+                );
+                self.emit(codes::E0724, span, message);
+                None
+            }
+            _ => Some(id),
+        }
+    }
+
+    /// Settle the open variables of `ty`, which one question used alone.
+    fn settle_open(&mut self, ty: Ty) {
+        let tcx = self.tcx();
+        let mut stack = vec![ty];
+        while let Some(ty) = stack.pop() {
+            let ty = self.infcx.resolve(ty);
+            if let TyKind::Infer(_) = tcx.kind(ty) {
+                self.infcx.bind_error(ty);
+            } else {
+                stack.extend(ty.walk(tcx));
+            }
+        }
     }
 
     /// `item`, a trait's const, read at `Self` = `through`.
@@ -715,6 +802,14 @@ impl Checker<'_, '_> {
     }
 
     pub(super) fn def_ty(&mut self, id: DefId, args: &Option<Vec<HirType>>, span: Span) -> Ty {
+        let id = if self.ctxt.pkg().def(id).kind == DefKind::AssocFn {
+            match self.pick_fn(id, args, span) {
+                Some(id) => id,
+                None => return self.error_ty(),
+            }
+        } else {
+            id
+        };
         let data = self.ctxt.pkg().def(id);
         match data.kind {
             DefKind::AssocFn if self.overlapping_impl_item(id, span).is_some() => {

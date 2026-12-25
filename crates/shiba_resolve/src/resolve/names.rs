@@ -1081,13 +1081,31 @@ impl Resolver<'_> {
                 return self.unknown_qualified(ctx, current, segment.clone(), type_ns, fixes);
             };
             // One `E0407` per path, at the first hidden segment.
-            if !reported {
+            if !reported && !self.has_visible_rival(ctx.module, id) {
                 reported = !self.require_named(ctx.module, current, segment.name, id, segment.span);
             }
             before = std::mem::replace(&mut current, id);
         }
         self.qualified_variant(ctx, path, current);
         Res::Def(current)
+    }
+
+    /// Whether another inherent impl of the type has a fn of the name of `id`, one that
+    /// `module` may name: typeck picks one by the type, and reports a private one.
+    fn has_visible_rival(&self, module: DefId, id: DefId) -> bool {
+        let data = self.package.def(id);
+        let Some(own) = (data.parent).filter(|_| data.kind == DefKind::AssocFn) else {
+            return false;
+        };
+        let Some(head) = self.impl_heads.get(&own) else {
+            return false;
+        };
+        (self.impls.get(head).into_iter().flatten()).any(|&imp| {
+            imp != own
+                && matches!(self.package.item(imp), Some(hir::ItemKind::Impl(decl))
+                    if decl.trait_ref.is_none())
+                && (self.child(imp, data.name)).is_some_and(|item| self.visible(module, item))
+        })
     }
 
     /// `W0006`: `Option::Some` where the prelude's bare `Some` names the same
