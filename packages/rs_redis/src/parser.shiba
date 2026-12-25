@@ -1,0 +1,281 @@
+//! Answers from bytes, as they come.
+use std::io
+
+use error::ErrorKind
+use error::RedisError
+use error::RedisResult
+use value::PushKind
+use value::ServerError
+use value::Value
+use value::VerbatimFormat
+
+/// How deep lists can be in lists.
+const MAX_DEPTH: usize = 100
+
+fn wrong<T>(what: &str) -> RedisResult<T> {
+    Err(RedisError::from((ErrorKind::ParseError, "parse error", what.to_string())))
+}
+
+/// A list of which some items are still to come.
+struct Open {
+    kind: u8
+    left: usize
+    items: Vec<Value>
+}
+
+impl Open {
+    fn close(self) -> RedisResult<Value> {
+        let Open { kind, left: _, items } = self
+        match kind {
+            b'*' => Ok(Value::Array(items))
+            b'~' => Ok(Value::Set(items))
+            b'%' => Ok(Value::Map(in_pairs(items)))
+            b'|' => {
+                let mut items = items
+                let data = items.pop().unwrap_or(Value::Nil)
+                Ok(Value::Attribute { data: Box::new(data), attributes: in_pairs(items) })
+            }
+            _ => {
+                let mut items = items.into_iter()
+                let name = match items.next() {
+                    Some(Value::BulkString(name)) => match String::from_utf8(name) {
+                        Ok(name) => name
+                        Err(_) => return wrong("push kind is not UTF-8")
+                    }
+                    Some(Value::SimpleString(name)) => name
+                    None => String::new()
+                    _ => return wrong("parse error when decoding push")
+                }
+                Ok(Value::Push { kind: PushKind::named(name), data: items.collect() })
+            }
+        }
+    }
+}
+
+fn in_pairs(items: Vec<Value>) -> Vec<(Value, Value)> {
+    let mut out = Vec::new()
+    let mut items = items.into_iter()
+    while let (Some(key), Some(value)) = (items.next(), items.next()) {
+        out.push((key, value))
+    }
+    out
+}
+
+/// What the next bytes are.
+enum Part {
+    Whole(Value)
+    Begin(Open)
+    /// They have not all come.
+    More
+}
+
+/// Bytes that came, and the lists that are not complete.
+#[derive(Default)]
+pub struct Reader {
+    buffer: Vec<u8>
+    /// Where the next value begins.
+    at: usize
+    /// No line ends between `at` and here.
+    seen: usize
+    open: Vec<Open>
+}
+
+impl Reader {
+    pub fn new() -> Reader {
+        Reader::default()
+    }
+    pub fn push(&mut self, bytes: &[u8]) {
+        // What was read goes once it is most of the buffer.
+        if self.at > 0 && self.at * 2 >= self.buffer.len() {
+            let _ = self.buffer.drain(..self.at)
+            self.seen = self.seen.saturating_sub(self.at)
+            self.at = 0
+        }
+        self.buffer.extend_from_slice(bytes)
+    }
+    /// Whether nothing is left of a value.
+    pub fn is_empty(&self) -> bool {
+        self.at == self.buffer.len() && self.open.is_empty()
+    }
+    /// The next value, if it is complete.
+    pub fn next(&mut self) -> RedisResult<Option<Value>> {
+        loop {
+            let mut value = match self.part()? {
+                Part::More => return Ok(None)
+                Part::Whole(value) => value
+                Part::Begin(open) => {
+                    if open.left > 0 {
+                        self.open.push(open)
+                        continue
+                    }
+                    open.close()?
+                }
+            }
+            // It may be the last item of a list, that one of another, and so on.
+            loop {
+                let Some(mut open) = self.open.pop() else {
+                    return Ok(Some(value))
+                }
+                open.items.push(value)
+                open.left -= 1
+                if open.left > 0 {
+                    self.open.push(open)
+                    break
+                }
+                value = open.close()?
+            }
+        }
+    }
+    /// The next value of any kind from the server's bytes.
+    fn part(&mut self) -> RedisResult<Part> {
+        let Some(end) = self.line_end() else {
+            return Ok(Part::More)
+        }
+        if self.open.len() >= MAX_DEPTH {
+            return wrong("Maximum recursion depth exceeded")
+        }
+        if end == self.at {
+            return wrong("expected a value, got an empty line")
+        }
+        let kind = self.buffer[self.at]
+        let Ok(line) = std::str::from_utf8(&self.buffer[self.at + 1..end]) else {
+            return wrong("line is not UTF-8")
+        }
+        let after = end + 2
+        let value = match kind {
+            b'+' => if line == "OK" {
+                Value::Okay
+            } else {
+                Value::SimpleString(line.to_string())
+            }
+            b':' => Value::Int(integer(line)?)
+            b'-' => Value::ServerError(ServerError::parse(line))
+            b'_' => Value::Nil
+            b',' => match line.trim().parse::<f64>() {
+                Ok(n) => Value::Double(n)
+                Err(_) => return wrong("Expected double, got garbage")
+            }
+            b'#' => match line {
+                "t" => Value::Boolean(true)
+                "f" => Value::Boolean(false)
+                _ => return wrong("Expected boolean, got garbage")
+            }
+            b'(' => Value::BigNumber(big_number(line)?)
+            b'$' | b'!' | b'=' => {
+                let len = integer(line)?
+                if len < 0 && kind == b'$' {
+                    self.passed(after)
+                    return Ok(Part::Whole(Value::Nil))
+                }
+                let Some(stop) = usize::try_from(len).ok().and_then(
+                    fn(len) { after.checked_add(len) },
+                ).filter(fn(stop) { *stop < usize::MAX - 2 }) else {
+                    return wrong("impossible length")
+                }
+                if self.buffer.len() < stop + 2 {
+                    return Ok(Part::More)
+                }
+                if &self.buffer[stop..stop + 2] != b"\r\n" {
+                    return wrong("expected a line's end after a string")
+                }
+                let value = string(kind, self.buffer[after..stop].to_vec())?
+                self.passed(stop + 2)
+                return Ok(Part::Whole(value))
+            }
+            b'*' | b'~' | b'%' | b'|' | b'>' => {
+                let len = integer(line)?
+                let many = usize::try_from(len).ok()
+                let left = match kind {
+                    b'%' => many.and_then(fn(n) { n.checked_mul(2) })
+                    b'|' => many.and_then(fn(n) { n.checked_mul(2) }).and_then(
+                        fn(n) { n.checked_add(1) },
+                    )
+                    _ => many
+                }
+                self.passed(after)
+                return match left {
+                    Some(left) => Ok(Part::Begin(Open { kind, left, items: Vec::new() }))
+                    None if len < 0 && (kind == b'*' || kind == b'~') => {
+                        Ok(Part::Whole(Value::Nil))
+                    }
+                    None => wrong("impossible length")
+                }
+            }
+            _ => return wrong(&format("unexpected byte {:?}", kind as char))
+        }
+        self.passed(after)
+        Ok(Part::Whole(value))
+    }
+    fn passed(&mut self, to: usize) {
+        self.at = to
+        self.seen = to
+    }
+    /// Where the line at `at` ends, before its `\r\n`.
+    fn line_end(&mut self) -> Option<usize> {
+        let mut index = self.seen.max(self.at)
+        while index + 1 < self.buffer.len() {
+            if self.buffer[index] == b'\r' && self.buffer[index + 1] == b'\n' {
+                self.seen = index
+                return Some(index)
+            }
+            index += 1
+        }
+        self.seen = index
+        None
+    }
+}
+
+fn integer(line: &str) -> RedisResult<i64> {
+    match line.trim().parse::<i64>() {
+        Ok(n) => Ok(n)
+        Err(_) => wrong("Expected integer, got garbage")
+    }
+}
+
+/// The digits as a number is written: no `+` and no zeros before it.
+fn big_number(line: &str) -> RedisResult<String> {
+    let (sign, digits) = match line.strip_prefix("-") {
+        Some(digits) => ("-", digits)
+        None => ("", line.strip_prefix("+").unwrap_or(line))
+    }
+    if digits.is_empty() || !digits.bytes().all(fn(b) { b.is_ascii_digit() }) {
+        return wrong("Expected bigint, got garbage")
+    }
+    match digits.trim_start_matches('0') {
+        "" => Ok("0".to_string())
+        digits => Ok(format("{sign}{digits}"))
+    }
+}
+
+fn string(kind: u8, bytes: Vec<u8>) -> RedisResult<Value> {
+    if kind == b'$' {
+        return Ok(Value::BulkString(bytes))
+    }
+    let text = String::from_utf8_lossy(&bytes)
+    if kind == b'!' {
+        return Ok(Value::ServerError(ServerError::parse(&text)))
+    }
+    let Some((format, text)) = text.split_once(':') else {
+        return wrong("parse error when decoding verbatim string")
+    }
+    Ok(
+        Value::VerbatimString {
+            format: match format {
+                "txt" => VerbatimFormat::Text
+                "mkd" => VerbatimFormat::Markdown
+                other => VerbatimFormat::Unknown(other.to_string())
+            },
+            text: text.to_string(),
+        },
+    )
+}
+
+/// The one value that `bytes` begin with.
+pub fn parse_redis_value(bytes: &[u8]) -> RedisResult<Value> {
+    let mut reader = Reader::new()
+    reader.push(bytes)
+    match reader.next()? {
+        Some(value) => Ok(value)
+        None => Err(RedisError::from(io::Error::from(io::ErrorKind::UnexpectedEof)))
+    }
+}

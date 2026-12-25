@@ -1,0 +1,316 @@
+//! A connection that is made anew when it breaks.
+use std::fmt::Formatter
+use std::sync::Arc
+use std::sync::Mutex
+use std::time::Duration
+use std::time::SystemTime
+
+use aio::ConnectionLike
+use aio::multiplexed::MultiplexedConnection
+use aio::multiplexed::NEEDS_RESP3
+use args::ToRedisArgs
+use client::AsyncConnectionConfig
+use client::Client
+use client::check_resp3
+use cmd::Cmd
+use cmd::cmd
+use error::RedisError
+use error::RedisResult
+use pipeline::Pipeline
+use rs_tokio::sync::mpsc
+use rs_tokio::sync::watch
+use rs_tokio::time::sleep
+use value::PushInfo
+use value::Value
+
+/// How a [`ConnectionManager`] connects.
+#[derive(Clone)]
+pub struct ConnectionManagerConfig {
+    exponent_base: u64
+    factor: u64
+    number_of_retries: usize
+    max_delay: Option<u64>
+    response_timeout: Option<Duration>
+    connection_timeout: Option<Duration>
+    push_sender: Option<mpsc::UnboundedSender<PushInfo>>
+}
+
+impl ConnectionManagerConfig {
+    pub fn new() -> ConnectionManagerConfig {
+        ConnectionManagerConfig {
+            exponent_base: 2,
+            factor: 100,
+            number_of_retries: 6,
+            max_delay: None,
+            response_timeout: None,
+            connection_timeout: None,
+            push_sender: None,
+        }
+    }
+    /// How many times longer each wait is than the one before. The first is a second.
+    pub fn set_factor(mut self, factor: u64) -> ConnectionManagerConfig {
+        self.factor = factor
+        self
+    }
+    /// The longest wait in milliseconds, a minute by default.
+    pub fn set_max_delay(mut self, time: u64) -> ConnectionManagerConfig {
+        self.max_delay = Some(time)
+        self
+    }
+    /// Kept, but without effect, as in redis 0.27.
+    pub fn set_exponent_base(mut self, base: u64) -> ConnectionManagerConfig {
+        self.exponent_base = base
+        self
+    }
+    pub fn set_number_of_retries(mut self, amount: usize) -> ConnectionManagerConfig {
+        self.number_of_retries = amount
+        self
+    }
+    /// How long to wait for each answer.
+    pub fn set_response_timeout(mut self, duration: Duration) -> ConnectionManagerConfig {
+        self.response_timeout = Some(duration)
+        self
+    }
+    /// How long each try to connect may take.
+    pub fn set_connection_timeout(mut self, duration: Duration) -> ConnectionManagerConfig {
+        self.connection_timeout = Some(duration)
+        self
+    }
+    /// Where push messages go. RESP3 only.
+    pub fn set_push_sender(
+        mut self,
+        sender: mpsc::UnboundedSender<PushInfo>,
+    ) -> ConnectionManagerConfig {
+        self.push_sender = Some(sender)
+        self
+    }
+    /// The longest wait between two tries.
+    fn longest(&self) -> Duration {
+        self.max_delay.map(Duration::from_millis).unwrap_or(Duration::from_secs(60))
+    }
+    /// How long to wait after a wait of `last`.
+    fn next_delay(&self, last: Option<Duration>) -> Duration {
+        let next = match last {
+            None => 1000
+            Some(last) => u64::saturating_from(last.as_millis()).saturating_mul(self.factor)
+        }
+        Duration::from_millis(next).min(self.longest())
+    }
+}
+
+impl Default for ConnectionManagerConfig {
+    fn default() -> ConnectionManagerConfig {
+        ConnectionManagerConfig::new()
+    }
+}
+
+impl Debug for ConnectionManagerConfig {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(
+            &format(
+                "ConnectionManagerConfig {{ exponent_base: {}, factor: {}, number_of_retries: {}, max_delay: {:?}, response_timeout: {:?}, connection_timeout: {:?}, push_sender: {:?} }}",
+                self.exponent_base,
+                self.factor,
+                self.number_of_retries,
+                self.max_delay,
+                self.response_timeout,
+                self.connection_timeout,
+                if self.push_sender.is_some() {
+                    "set"
+                } else {
+                    "not set"
+                },
+            ),
+        )
+    }
+}
+
+/// A connection, or the work of making one.
+struct Attempt {
+    result: Mutex<Option<RedisResult<MultiplexedConnection>>>
+    done: watch::Receiver<bool>
+}
+
+impl Attempt {
+    /// Wait until there is a connection, or the last try has failed.
+    fn connection(&self) -> RedisResult<MultiplexedConnection> {
+        let mut done = self.done.clone()
+        // An error is a runtime that ended the task.
+        let _ = done.wait_for(fn(done) { *done }).map_err(fn(_) { RedisError::closed() })?
+        match &*self.result.lock() {
+            Some(Ok(connection)) => Ok(connection.clone())
+            Some(Err(error)) => Err(error.again("Reconnecting failed"))
+            None => Err(RedisError::closed())
+        }
+    }
+}
+
+/// A connection that its clones share. When it breaks, the command that finds out
+/// fails, and the next ones wait for a new connection.
+#[derive(Clone)]
+pub struct ConnectionManager {
+    client: Client
+    config: ConnectionManagerConfig
+    current: Arc<Mutex<Arc<Attempt>>>
+}
+
+impl ConnectionManager {
+    /// Connect, trying again if that fails.
+    pub fn new(client: Client) -> RedisResult<ConnectionManager> {
+        ConnectionManager::new_with_config(client, ConnectionManagerConfig::new())
+    }
+    pub fn new_with_config(
+        client: Client,
+        config: ConnectionManagerConfig,
+    ) -> RedisResult<ConnectionManager> {
+        if config.push_sender.is_some() {
+            let protocol = client.connection_info.redis.protocol
+            check_resp3(protocol, "Can only pass push sender to a connection using RESP3")?
+        }
+        let connection = connect(&client, &config)?
+        let (_, done) = watch::channel(true)
+        let attempt = Attempt { result: Mutex::new(Some(Ok(connection))), done }
+        Ok(
+            ConnectionManager {
+                client,
+                config,
+                current: Arc::new(Mutex::new(Arc::new(attempt))),
+            },
+        )
+    }
+    /// Begin to connect anew, unless that has begun since `broken`.
+    fn reconnect(&self, broken: &Arc<Attempt>) {
+        let (sender, done) = watch::channel(false)
+        let attempt = Arc::new(Attempt { result: Mutex::new(None), done })
+        {
+            let mut current = self.current.lock()
+            if !Arc::ptr_eq(&current, broken) {
+                return
+            }
+            *current = attempt.clone()
+        }
+        let client = self.client.clone()
+        let config = self.config.clone()
+        // It goes on without a handle.
+        let _ = rs_tokio::spawn(
+            move fn() {
+                let result = connect(&client, &config)
+                *attempt.result.lock() = Some(result)
+                let _ = sender.send(true)
+            },
+        )
+    }
+    /// Do `f` with the connection, and have a new one made if it is broken.
+    fn with<T, F>(
+        &self,
+        f: F,
+    ) -> RedisResult<T> where F: FnOnce(&mut MultiplexedConnection) -> RedisResult<T> {
+        let attempt = self.current.lock().clone()
+        let mut connection = match attempt.connection() {
+            Ok(connection) => connection
+            Err(error) => {
+                if error.is_io_error() {
+                    self.reconnect(&attempt)
+                }
+                return Err(error)
+            }
+        }
+        let result = f(&mut connection)
+        if let Err(error) = &result {
+            if error.is_unrecoverable_error() {
+                self.reconnect(&attempt)
+            }
+        }
+        result
+    }
+    pub fn send_packed_command(&mut self, cmd: &Cmd) -> RedisResult<Value> {
+        self.with(fn(connection) { connection.send_packed_command(cmd) })
+    }
+    pub fn send_packed_commands(
+        &mut self,
+        cmd: &Pipeline,
+        offset: usize,
+        count: usize,
+    ) -> RedisResult<Vec<Value>> {
+        self.with(fn(connection) { connection.send_packed_commands(cmd, offset, count) })
+    }
+    fn change_channels<T>(
+        &mut self,
+        name: &str,
+        channels: T,
+    ) -> RedisResult<()> where T: ToRedisArgs {
+        check_resp3(self.client.connection_info.redis.protocol, NEEDS_RESP3)?
+        cmd(name).arg(channels).exec_async(self)
+    }
+    /// RESP3 only. A new connection does not have the channels of the broken one.
+    pub fn subscribe<T>(&mut self, channel_name: T) -> RedisResult<()> where T: ToRedisArgs {
+        self.change_channels("SUBSCRIBE", channel_name)
+    }
+    pub fn unsubscribe<T>(&mut self, channel_name: T) -> RedisResult<()> where T: ToRedisArgs {
+        self.change_channels("UNSUBSCRIBE", channel_name)
+    }
+    pub fn psubscribe<T>(&mut self, channel_pattern: T) -> RedisResult<()> where T: ToRedisArgs {
+        self.change_channels("PSUBSCRIBE", channel_pattern)
+    }
+    pub fn punsubscribe<T>(&mut self, channel_pattern: T) -> RedisResult<()> where T: ToRedisArgs {
+        self.change_channels("PUNSUBSCRIBE", channel_pattern)
+    }
+}
+
+impl ConnectionLike for ConnectionManager {
+    fn req_packed_command(&mut self, cmd: &Cmd) -> RedisResult<Value> {
+        self.send_packed_command(cmd)
+    }
+    fn req_packed_commands(
+        &mut self,
+        cmd: &Pipeline,
+        offset: usize,
+        count: usize,
+    ) -> RedisResult<Vec<Value>> {
+        self.send_packed_commands(cmd, offset, count)
+    }
+    fn get_db(&self) -> i64 {
+        self.client.connection_info.redis.db
+    }
+}
+
+impl Debug for ConnectionManager {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(&format("ConnectionManager {{ client: {:?} }}", self.client))
+    }
+}
+
+/// Connect, and try again after longer and longer waits.
+fn connect(
+    client: &Client,
+    config: &ConnectionManagerConfig,
+) -> RedisResult<MultiplexedConnection> {
+    let mut inner = AsyncConnectionConfig::new()
+    inner.connection_timeout = config.connection_timeout
+    inner.response_timeout = config.response_timeout
+    inner.push_sender = config.push_sender.clone()
+    let mut delay: Option<Duration> = None
+    let mut left = config.number_of_retries
+    loop {
+        let error = match client.get_multiplexed_async_connection_with_config(&inner) {
+            Ok(connection) => return Ok(connection)
+            Err(error) => error
+        }
+        if left == 0 {
+            return Err(error)
+        }
+        left -= 1
+        let next = config.next_delay(delay)
+        delay = Some(next)
+        // Up to twice as long, so that not all clients of a server come back at once.
+        sleep(next + next * thousandths() / 1000)
+    }
+}
+
+/// From 0 to 999, by the clock.
+fn thousandths() -> u32 {
+    match SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) {
+        Some(time) => time.subsec_nanos() / 1000 % 1000
+        None => 0
+    }
+}

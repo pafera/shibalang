@@ -1,0 +1,163 @@
+//! A command: its name and arguments.
+use aio::ConnectionLike
+use args::RedisWrite
+use args::ToRedisArgs
+use error::RedisResult
+use pipeline::Pipeline
+use reply::FromRedisValue
+use reply::from_owned_redis_value
+use rs_futures::Stream
+
+/// An argument of a command, or the place of the cursor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Arg<D> {
+    Simple(D)
+    Cursor
+}
+
+/// A command to send.
+#[derive(Clone, Default)]
+pub struct Cmd {
+    args: Vec<Arg<Vec<u8>>>
+    cursor: Option<u64>
+}
+
+impl RedisWrite for Cmd {
+    fn write_arg(&mut self, arg: &[u8]) {
+        self.args.push(Arg::Simple(arg.to_vec()))
+    }
+}
+
+/// The command `name`.
+pub fn cmd(name: &str) -> Cmd {
+    let mut cmd = Cmd::new()
+    let _ = cmd.arg(name)
+    cmd
+}
+
+/// A pipeline without commands.
+pub fn pipe() -> Pipeline {
+    Pipeline::new()
+}
+
+/// A command as the bytes that go to the server.
+pub fn pack_command(args: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = format("*{}\r\n", args.len()).into_bytes()
+    for arg in args {
+        pack_arg(&mut out, arg)
+    }
+    out
+}
+
+fn pack_arg(out: &mut Vec<u8>, arg: &[u8]) {
+    out.extend_from_slice(format("${}\r\n", arg.len()).as_bytes())
+    out.extend_from_slice(arg)
+    out.extend_from_slice(b"\r\n")
+}
+
+impl Cmd {
+    pub fn new() -> Cmd {
+        Cmd::default()
+    }
+    /// Add an argument, or each of a list as one.
+    pub fn arg<T>(&mut self, arg: T) -> &mut Cmd where T: ToRedisArgs {
+        arg.write_redis_args(self)
+        self
+    }
+    /// The place where [`Cmd::iter_async`] puts the cursor.
+    pub fn cursor_arg(&mut self, cursor: u64) -> &mut Cmd {
+        self.cursor = Some(cursor)
+        self.args.push(Arg::Cursor)
+        self
+    }
+    pub fn in_scan_mode(&self) -> bool {
+        self.cursor.is_some()
+    }
+    pub fn args_iter(&self) -> impl Iterator<Item = Arg<&[u8]>> {
+        self.args.iter().map(
+            fn(arg) {
+                match arg {
+                    Arg::Simple(bytes) => Arg::Simple(bytes.as_slice())
+                    Arg::Cursor => Arg::Cursor
+                }
+            },
+        )
+    }
+    /// The bytes that go to the server.
+    pub fn get_packed_command(&self) -> Vec<u8> {
+        let mut out = Vec::new()
+        self.write_packed(&mut out)
+        out
+    }
+    pub(package) fn write_packed(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(format("*{}\r\n", self.args.len()).as_bytes())
+        for arg in &self.args {
+            match arg {
+                Arg::Simple(bytes) => pack_arg(out, bytes)
+                Arg::Cursor => pack_arg(out, self.cursor.unwrap_or(0).to_string().as_bytes())
+            }
+        }
+    }
+    /// Send it and wait for the answer.
+    pub fn query_async<T>(
+        &self,
+        con: &mut dyn ConnectionLike,
+    ) -> RedisResult<T> where T: FromRedisValue {
+        from_owned_redis_value(con.req_packed_command(self)?.extract_error()?)
+    }
+    /// Send it and wait until it is done.
+    pub fn exec_async(&self, con: &mut dyn ConnectionLike) -> RedisResult<()> {
+        self.query_async::<()>(con)
+    }
+    /// The items of the answer. With a cursor the next ones are asked for as needed.
+    pub fn iter_async<T>(self, con: &mut dyn ConnectionLike) -> RedisResult<AsyncIter<
+        '_,
+        T,
+    >> where T: FromRedisValue {
+        let mut cmd = self
+        let answer = con.req_packed_command(&cmd)?
+        let (cursor, batch): (u64, Vec<T>) = if answer.looks_like_cursor() {
+            from_owned_redis_value(answer)?
+        } else {
+            (0, from_owned_redis_value(answer)?)
+        }
+        cmd.cursor = if cursor == 0 {
+            None
+        } else {
+            Some(cursor)
+        }
+        Ok(AsyncIter { batch: batch.into_iter(), con, cmd })
+    }
+}
+
+/// The items of an answer that comes in parts.
+pub struct AsyncIter<'a, T> {
+    batch: std::vec::IntoIter<T>
+    con: &'a mut dyn ConnectionLike
+    cmd: Cmd
+}
+
+impl<T> AsyncIter<'_, T> where T: FromRedisValue {
+    /// Wait for the next item. `None` at the end, and also after an error.
+    pub fn next_item(&mut self) -> Option<T> {
+        loop {
+            if let Some(item) = self.batch.next() {
+                return Some(item)
+            }
+            if let None | Some(0) = self.cmd.cursor {
+                return None
+            }
+            let answer = self.con.req_packed_command(&self.cmd).ok()?
+            let (cursor, batch): (u64, Vec<T>) = from_owned_redis_value(answer).ok()?
+            self.cmd.cursor = Some(cursor)
+            self.batch = batch.into_iter()
+        }
+    }
+}
+
+impl<T> Stream for AsyncIter<'_, T> where T: FromRedisValue {
+    type Item = T
+    fn wait_next(&mut self) -> Option<T> {
+        self.next_item()
+    }
+}

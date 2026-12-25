@@ -277,6 +277,8 @@ const WAITING: [&str; 14] = [
     "reqwest",
     "hyper",
     "sqlx",
+    "redis",
+    "deadpool-redis",
 ];
 
 /// What waits in `axum` and `tower`, by name.

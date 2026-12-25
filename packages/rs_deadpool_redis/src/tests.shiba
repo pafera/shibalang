@@ -1,0 +1,386 @@
+//! Tests against a small server in this process.
+use std::sync::Arc
+use std::sync::atomic::AtomicUsize
+use std::time::Duration
+
+use rs_redis::cmd
+use rs_tokio::io::AsyncReadExt
+use rs_tokio::io::AsyncWriteExt
+use rs_tokio::net::TcpListener
+use rs_tokio::net::TcpStream
+use rs_tokio::spawn
+use rs_tokio::time::sleep
+use rs_tokio::time::timeout
+
+use pkg::BuildError
+use pkg::Config
+use pkg::ConfigError
+use pkg::Connection
+use pkg::ConnectionInfo
+use pkg::CreatePoolError
+use pkg::Pool
+use pkg::PoolConfig
+use pkg::PoolError
+use pkg::QueueMode
+use pkg::Runtime
+use pkg::TimeoutType
+use pkg::Timeouts
+
+/// A server that numbers its connections. `ID` gives the number, `END` ends the
+/// connection, `WAIT` is answered late.
+fn server() -> (Config, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let count = Arc::new(AtomicUsize::new(0))
+    let made = count.clone()
+    let _ = spawn(
+        move fn() {
+            while let Ok((stream, _)) = listener.accept() {
+                let number = made.fetch_add(1) + 1
+                let _ = spawn(move fn() { talk(stream, number) })
+            }
+        },
+    )
+    (Config::from_url(format("redis://127.0.0.1:{port}")), count)
+}
+
+fn talk(stream: TcpStream, number: usize) {
+    let mut stream = stream
+    stream.set_nodelay(true).unwrap()
+    let mut part = [0u8; 4096]
+    loop {
+        // The commands are small, and each write of the client comes whole.
+        let len = stream.read(&mut part).unwrap_or(0)
+        if len == 0 {
+            return
+        }
+        let text = String::from_utf8_lossy(&part[..len])
+        let mut lines = text.split("\r\n")
+        while let Some(line) = lines.next() {
+            let Some(words) = line.strip_prefix("*") else {
+                continue
+            }
+            let mut command = Vec::new()
+            for _ in 0..words.parse::<usize>().unwrap() {
+                let _ = lines.next()
+                command.push(lines.next().unwrap())
+            }
+            let answer = match command[0] {
+                "ID" => format(":{number}\r\n")
+                "PING" => format("+{}\r\n", command[1])
+                "END" => return
+                "WAIT" => {
+                    sleep(Duration::from_millis(30))
+                    "+OK\r\n".to_string()
+                }
+                _ => "+OK\r\n".to_string()
+            }
+            if stream.write_all(answer.as_bytes()).is_err() {
+                return
+            }
+        }
+    }
+}
+
+fn pool(config: &Config, max_size: usize) -> Pool {
+    let mut config = config.clone()
+    config.pool = Some(
+        PoolConfig {
+            max_size,
+            timeouts: Timeouts::wait_millis(30),
+            queue_mode: QueueMode::Fifo,
+        },
+    )
+    config.create_pool(Some(Runtime::Tokio1)).unwrap()
+}
+
+fn id(con: &mut Connection) -> usize {
+    cmd("ID").query_async(con).unwrap()
+}
+
+/// max, size, available, waiting
+fn status(pool: &Pool) -> (usize, usize, usize, usize) {
+    let status = pool.status()
+    (status.max_size, status.size, status.available, status.waiting)
+}
+
+fn is_wait_timeout(result: Result<Connection, PoolError>) -> bool {
+    match result {
+        Err(PoolError::Timeout(TimeoutType::Wait)) => true
+        _ => false
+    }
+}
+
+#[test]
+fn connections_are_used_again() {
+    let (config, made) = server()
+    let pool = pool(&config, 2)
+    assert_eq(status(&pool), (2, 0, 0, 0))
+    let mut one = pool.get().unwrap()
+    let mut two = pool.get().unwrap()
+    assert_eq((id(&mut one), id(&mut two)), (1, 2))
+    assert_eq(status(&pool), (2, 2, 0, 0))
+    assert(is_wait_timeout(pool.get()))
+    assert(is_wait_timeout(pool.timeout_get(&Timeouts::wait_millis(0))))
+    drop(one)
+    drop(two)
+    assert_eq(status(&pool), (2, 2, 2, 0))
+    // The one that has been free the longest comes first.
+    for n in 0..6 {
+        assert_eq(id(&mut pool.get().unwrap()), n % 2 + 1)
+    }
+    assert_eq(made.load(), 2)
+}
+
+#[test]
+fn one_that_waits_gets_what_is_given_back() {
+    let (config, _) = server()
+    let pool = pool(&config, 1)
+    let held = pool.get().unwrap()
+    let other = pool.clone()
+    let waits = spawn(
+        move fn() {
+            let mut con = other.timeout_get(&Timeouts::new()).unwrap()
+            id(&mut con)
+        },
+    )
+    while pool.status().waiting == 0 {
+        sleep(Duration::from_millis(1))
+    }
+    drop(held)
+    assert_eq(waits.wait_task().unwrap(), 1)
+    assert_eq(status(&pool), (1, 1, 1, 0))
+}
+
+#[test]
+fn a_broken_connection_is_replaced() {
+    let (config, _) = server()
+    let pool = pool(&config, 2)
+    let mut con = pool.get().unwrap()
+    let error = cmd("END").exec_async(&mut con).unwrap_err()
+    assert(error.is_connection_dropped(), &format("{error}"))
+    drop(con)
+    assert_eq(status(&pool), (2, 1, 1, 0))
+    assert_eq(id(&mut pool.get().unwrap()), 2)
+    assert_eq(status(&pool), (2, 1, 1, 0))
+}
+
+#[test]
+fn a_caller_that_is_stopped_gives_its_place_back() {
+    let (config, _) = server()
+    let pool = pool(&config, 1)
+    for _ in 0..5 {
+        let result = timeout(
+            Duration::from_millis(10),
+            fn() {
+                let mut con = pool.get().unwrap()
+                cmd("WAIT").exec_async(&mut con)
+            },
+        )
+        assert(result.is_err())
+        // Also one that is stopped while it waits for a place.
+        let _held = pool.get().unwrap()
+        let wait = Timeouts::new()
+        let stopped = timeout(Duration::from_millis(10), fn() { pool.timeout_get(&wait).is_ok() })
+        assert(stopped.is_err())
+    }
+    assert_eq(status(&pool), (1, 1, 1, 0))
+}
+
+#[test]
+fn a_pool_changes_its_size_and_closes() {
+    let (config, _) = server()
+    let pool = pool(&config, 4)
+    let held = vec![pool.get().unwrap(), pool.get().unwrap(), pool.get().unwrap()]
+    pool.resize(1)
+    assert_eq(status(&pool), (1, 3, 0, 0))
+    drop(held)
+    assert_eq(status(&pool), (1, 1, 1, 0))
+    let one = pool.get().unwrap()
+    assert(is_wait_timeout(pool.get()))
+    pool.resize(2)
+    let two = pool.get().unwrap()
+    assert(is_wait_timeout(pool.get()))
+    // One that is taken makes room for another.
+    let taken = Connection::take(two)
+    let mut two = pool.get().unwrap()
+    drop(taken)
+    drop(one)
+    assert_eq(pool.retain(fn(_, metrics) { metrics.recycle_count == 9 }).removed.len(), 1)
+    pool.close()
+    assert(pool.is_closed())
+    assert_eq(pool.get().err().unwrap().to_string(), "Pool has been closed")
+    // One in use goes on working.
+    assert(id(&mut two) > 0)
+    drop(two)
+    assert_eq(status(&pool), (0, 0, 0, 0))
+}
+
+#[test]
+fn a_pool_keeps_its_size_through_changes() {
+    let (config, _) = server()
+    let pool = pool(&config, 4)
+    let none = Timeouts::wait_millis(0)
+    let held: Vec<_> = (0..4).map(fn(_) { pool.get().unwrap() }).collect()
+    for _ in 0..3 {
+        pool.resize(1)
+        pool.resize(4)
+    }
+    assert(is_wait_timeout(pool.timeout_get(&none)))
+    drop(held)
+    let held: Vec<_> = (0..4).map(fn(_) { pool.get().unwrap() }).collect()
+    assert(is_wait_timeout(pool.timeout_get(&none)))
+    drop(held)
+    // Changes while other tasks get, give back, take and stop waiting.
+    let most = Arc::new(AtomicUsize::new(0))
+    let tasks: Vec<_> = (0..8).map(
+        fn(n) {
+            let (pool, most) = (pool.clone(), most.clone())
+            spawn(
+                move fn() {
+                    for round in 0..40 {
+                        let Ok(con) = pool.timeout_get(&Timeouts::wait_millis(n % 3)) else {
+                            continue
+                        }
+                        let _ = most.fetch_max(pool.status().size)
+                        if round % 5 == 0 {
+                            drop(Connection::take(con))
+                        }
+                    }
+                },
+            )
+        },
+    ).collect()
+    for round in 0..200 {
+        pool.resize(round % 5)
+    }
+    for task in tasks {
+        task.wait_task().unwrap()
+    }
+    for size in [0, 3, 1, 4] {
+        pool.resize(size)
+        let held: Vec<_> = (0..size).map(fn(_) { pool.get().unwrap() }).collect()
+        assert(is_wait_timeout(pool.timeout_get(&none)))
+        assert_eq(status(&pool), (size, size, 0, 0))
+        drop(held)
+        assert_eq(status(&pool), (size, size, size, 0))
+    }
+    assert(most.load() <= 8)
+}
+
+#[test]
+fn a_connection_made_during_a_change_leaves_its_place() {
+    // The second login is answered once the test says so.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let (go, wait) = std::sync::mpsc::channel::<()>()
+    let (came, seen) = std::sync::mpsc::channel::<()>()
+    let _ = spawn(
+        move fn() {
+            let (stream, _) = listener.accept().unwrap()
+            let _ = spawn(move fn() { talk(stream, 1) })
+            let (stream, _) = listener.accept().unwrap()
+            came.send(()).unwrap()
+            wait.recv().unwrap()
+            talk(stream, 2)
+        },
+    )
+    let pool = pool(&Config::from_url(format("redis://127.0.0.1:{port}")), 4)
+    let first = pool.get().unwrap()
+    let other = pool.clone()
+    let second = spawn(move fn() { drop(other.get().unwrap()) })
+    seen.recv().unwrap()
+    drop(first)
+    pool.resize(1)
+    go.send(()).unwrap()
+    second.wait_task().unwrap()
+    for _ in 0..3 {
+        assert(id(&mut pool.get().unwrap()) > 0)
+    }
+    assert_eq(status(&pool), (1, 1, 1, 0))
+}
+
+#[test]
+fn a_change_while_one_waits_counts_right() {
+    let (config, _) = server()
+    let pool = pool(&config, 2)
+    let held = (pool.get().unwrap(), pool.get().unwrap())
+    let other = pool.clone()
+    let waits = spawn(move fn() { is_wait_timeout(other.get()) })
+    while pool.status().waiting == 0 {
+        sleep(Duration::from_millis(1))
+    }
+    pool.resize(1)
+    assert(waits.wait_task().unwrap())
+    drop(held.0)
+    let none = Timeouts::wait_millis(0)
+    assert(is_wait_timeout(pool.timeout_get(&none)))
+    drop(held.1)
+    let _held = pool.get().unwrap()
+    assert(is_wait_timeout(pool.timeout_get(&none)))
+}
+
+#[test]
+fn a_predicate_that_panics_leaves_the_pool_whole() {
+    let (config, _) = server()
+    let pool = pool(&config, 2)
+    drop((pool.get().unwrap(), pool.get().unwrap()))
+    let other = pool.clone()
+    let panics = spawn(move fn() { other.retain(fn(_, _) { panic("no answer") }).retained })
+    assert(panics.wait_task().is_err())
+    assert_eq(status(&pool), (2, 2, 2, 0))
+    let both = (pool.get().unwrap(), pool.get().unwrap())
+    assert(is_wait_timeout(pool.get()))
+    drop(both)
+    assert_eq(status(&pool), (2, 2, 2, 0))
+}
+
+#[test]
+fn many_tasks_share_few_connections() {
+    let (config, made) = server()
+    let pool = pool(&config, 3)
+    let tasks: Vec<_> = (0..30).map(
+        fn(_) {
+            let pool = pool.clone()
+            spawn(
+                move fn() {
+                    for _ in 0..10 {
+                        let mut con = pool.timeout_get(&Timeouts::new()).unwrap()
+                        assert(id(&mut con) <= 3)
+                    }
+                },
+            )
+        },
+    ).collect()
+    for task in tasks {
+        task.wait_task().unwrap()
+    }
+    assert_eq(made.load(), 3)
+    assert_eq(status(&pool), (3, 3, 3, 0))
+}
+
+#[test]
+fn a_wrong_config_is_an_error() {
+    let mut config = Config::from_url("redis://127.0.0.1:1")
+    let pool = config.create_pool(None).unwrap()
+    let error = pool.get().err().unwrap()
+    let PoolError::Backend(error) = &error else {
+        panic(&format("{error}"))
+    }
+    assert(error.is_connection_refusal())
+    assert_eq(status(&pool).1, 0)
+    config.pool = Some(PoolConfig { timeouts: Timeouts::wait_millis(1), ..PoolConfig::new(1) })
+    match config.create_pool(None) {
+        Err(CreatePoolError::Build(BuildError::NoRuntimeSpecified)) => {}
+        _ => panic("a timeout needs a runtime")
+    }
+    config.connection = Some(ConnectionInfo::default())
+    match config.create_pool(None) {
+        Err(CreatePoolError::Config(ConfigError::UrlAndConnectionSpecified)) => {}
+        _ => panic("one of them must be chosen")
+    }
+    match Config::from_url("what").create_pool(None) {
+        Err(CreatePoolError::Config(ConfigError::Redis(_))) => {}
+        _ => panic("this is no address")
+    }
+}

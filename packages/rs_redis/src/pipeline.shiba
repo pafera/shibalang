@@ -1,0 +1,123 @@
+//! Commands that go to the server together.
+use std::collections::Set
+
+use aio::ConnectionLike
+use args::ToRedisArgs
+use cmd::Cmd
+use cmd::cmd
+use error::ErrorKind
+use error::RedisError
+use error::RedisResult
+use reply::FromRedisValue
+use reply::from_owned_redis_value
+use value::Value
+
+/// Commands to send together, whose answers come as one list.
+#[derive(Clone, Default)]
+pub struct Pipeline {
+    commands: Vec<Cmd>
+    transaction_mode: bool
+    ignored: Set<usize>
+}
+
+impl Pipeline {
+    pub fn new() -> Pipeline {
+        Pipeline::default()
+    }
+    pub fn with_capacity(capacity: usize) -> Pipeline {
+        Pipeline {
+            commands: Vec::with_capacity(capacity),
+            transaction_mode: false,
+            ignored: Set::new(),
+        }
+    }
+    /// Let the server do them with nothing in between: `MULTI` and `EXEC`.
+    pub fn atomic(&mut self) -> &mut Pipeline {
+        self.transaction_mode = true
+        self
+    }
+    /// Begin a command.
+    pub fn cmd(&mut self, name: &str) -> &mut Pipeline {
+        self.add_command(cmd(name))
+    }
+    pub fn add_command(&mut self, cmd: Cmd) -> &mut Pipeline {
+        self.commands.push(cmd)
+        self
+    }
+    /// Add an argument to the last command. Panics if there is none.
+    pub fn arg<T>(&mut self, arg: T) -> &mut Pipeline where T: ToRedisArgs {
+        let _ = self.last().arg(arg)
+        self
+    }
+    /// Leave the answer to the last command out. Panics if there is none.
+    pub fn ignore(&mut self) -> &mut Pipeline {
+        let _ = self.last()
+        let _ = self.ignored.insert(self.commands.len() - 1)
+        self
+    }
+    fn last(&mut self) -> &mut Cmd {
+        self.commands.last_mut().expect("No command on stack")
+    }
+    pub fn cmd_iter(&self) -> impl Iterator<Item = &Cmd> {
+        self.commands.iter()
+    }
+    /// Drop the commands, to begin anew.
+    pub fn clear(&mut self) {
+        self.commands.clear()
+        self.ignored.clear()
+    }
+    pub(package) fn is_transaction(&self) -> bool {
+        self.transaction_mode
+    }
+    /// The bytes that go to the server.
+    pub fn get_packed_pipeline(&self) -> Vec<u8> {
+        let mut out = Vec::new()
+        if self.transaction_mode {
+            cmd("MULTI").write_packed(&mut out)
+        }
+        for command in &self.commands {
+            command.write_packed(&mut out)
+        }
+        if self.transaction_mode {
+            cmd("EXEC").write_packed(&mut out)
+        }
+        out
+    }
+    /// Send them and wait for the answers.
+    pub fn query_async<T>(
+        &self,
+        con: &mut dyn ConnectionLike,
+    ) -> RedisResult<T> where T: FromRedisValue {
+        let count = self.commands.len()
+        if count == 0 {
+            return from_owned_redis_value(Value::Array(Vec::new()))
+        }
+        if !self.transaction_mode {
+            let answers = con.req_packed_commands(self, 0, count)?
+            return from_owned_redis_value(self.wanted(answers)?)
+        }
+        match con.req_packed_commands(self, count + 1, 1)?.pop() {
+            Some(Value::Nil) => from_owned_redis_value(Value::Nil)
+            Some(Value::Array(answers)) => from_owned_redis_value(self.wanted(answers)?)
+            _ => Err(
+                RedisError::from(
+                    (ErrorKind::ResponseError, "Invalid response when parsing multi response"),
+                ),
+            )
+        }
+    }
+    /// Send them and wait until they are done.
+    pub fn exec_async(&self, con: &mut dyn ConnectionLike) -> RedisResult<()> {
+        self.query_async::<()>(con)
+    }
+    /// The first error, else the answers that are not to be ignored.
+    fn wanted(&self, answers: Vec<Value>) -> RedisResult<Value> {
+        let mut out = Vec::new()
+        for (index, answer) in Value::extract_errors(answers)?.into_iter().enumerate() {
+            if !self.ignored.contains(&index) {
+                out.push(answer)
+            }
+        }
+        Ok(Value::Array(out))
+    }
+}

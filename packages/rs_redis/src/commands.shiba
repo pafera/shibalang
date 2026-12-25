@@ -1,0 +1,3371 @@
+//! The commands by name, each in three forms: a [`Cmd`], a call on a connection and a
+//! step of a [`Pipeline`].
+use std::num::NonZeroUsize
+
+use aio::ConnectionLike
+use args::NumericBehavior
+use args::ToRedisArgs
+use cmd::AsyncIter
+use cmd::Cmd
+use cmd::cmd
+use error::RedisResult
+use options::Direction
+use options::ExpireOption
+use options::Expiry
+use options::LposOptions
+use options::ScanOptions
+use options::SetOptions
+use pipeline::Pipeline
+use reply::FromRedisValue
+
+/// The keys, and what each is to be multiplied by.
+fn split_weights<K, W>(keys: &[(K, W)]) -> (Vec<&K>, Vec<&W>) {
+    let mut names = Vec::new()
+    let mut weights = Vec::new()
+    for (name, weight) in keys {
+        names.push(name)
+        weights.push(weight)
+    }
+    (names, weights)
+}
+
+impl Cmd {
+    pub fn get<K>(key: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd(
+            if key.num_of_args() <= 1 {
+                "GET"
+            } else {
+                "MGET"
+            },
+        )
+        let _ = out.arg(key)
+        out
+    }
+    pub fn mget<K>(key: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("MGET")
+        let _ = out.arg(key)
+        out
+    }
+    pub fn keys<K>(key: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("KEYS")
+        let _ = out.arg(key)
+        out
+    }
+    pub fn set<K, V>(key: K, value: V) -> Cmd where K: ToRedisArgs, V: ToRedisArgs {
+        let mut out = cmd("SET")
+        let _ = out.arg(key).arg(value)
+        out
+    }
+    pub fn set_options<K, V>(
+        key: K,
+        value: V,
+        options: SetOptions,
+    ) -> Cmd where K: ToRedisArgs, V: ToRedisArgs {
+        let mut out = cmd("SET")
+        let _ = out.arg(key).arg(value).arg(options)
+        out
+    }
+    pub fn mset<K, V>(items: &[(K, V)]) -> Cmd where K: ToRedisArgs, V: ToRedisArgs {
+        let mut out = cmd("MSET")
+        let _ = out.arg(items)
+        out
+    }
+    pub fn set_ex<K, V>(
+        key: K,
+        value: V,
+        seconds: u64,
+    ) -> Cmd where K: ToRedisArgs, V: ToRedisArgs {
+        let mut out = cmd("SETEX")
+        let _ = out.arg(key).arg(seconds).arg(value)
+        out
+    }
+    pub fn pset_ex<K, V>(
+        key: K,
+        value: V,
+        milliseconds: u64,
+    ) -> Cmd where K: ToRedisArgs, V: ToRedisArgs {
+        let mut out = cmd("PSETEX")
+        let _ = out.arg(key).arg(milliseconds).arg(value)
+        out
+    }
+    pub fn set_nx<K, V>(key: K, value: V) -> Cmd where K: ToRedisArgs, V: ToRedisArgs {
+        let mut out = cmd("SETNX")
+        let _ = out.arg(key).arg(value)
+        out
+    }
+    pub fn mset_nx<K, V>(items: &[(K, V)]) -> Cmd where K: ToRedisArgs, V: ToRedisArgs {
+        let mut out = cmd("MSETNX")
+        let _ = out.arg(items)
+        out
+    }
+    pub fn getset<K, V>(key: K, value: V) -> Cmd where K: ToRedisArgs, V: ToRedisArgs {
+        let mut out = cmd("GETSET")
+        let _ = out.arg(key).arg(value)
+        out
+    }
+    pub fn getrange<K>(key: K, from: isize, to: isize) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("GETRANGE")
+        let _ = out.arg(key).arg(from).arg(to)
+        out
+    }
+    pub fn setrange<K, V>(
+        key: K,
+        offset: isize,
+        value: V,
+    ) -> Cmd where K: ToRedisArgs, V: ToRedisArgs {
+        let mut out = cmd("SETRANGE")
+        let _ = out.arg(key).arg(offset).arg(value)
+        out
+    }
+    pub fn del<K>(key: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("DEL")
+        let _ = out.arg(key)
+        out
+    }
+    pub fn exists<K>(key: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("EXISTS")
+        let _ = out.arg(key)
+        out
+    }
+    pub fn key_type<K>(key: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("TYPE")
+        let _ = out.arg(key)
+        out
+    }
+    pub fn expire<K>(key: K, seconds: i64) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("EXPIRE")
+        let _ = out.arg(key).arg(seconds)
+        out
+    }
+    pub fn expire_at<K>(key: K, ts: i64) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("EXPIREAT")
+        let _ = out.arg(key).arg(ts)
+        out
+    }
+    pub fn pexpire<K>(key: K, ms: i64) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("PEXPIRE")
+        let _ = out.arg(key).arg(ms)
+        out
+    }
+    pub fn pexpire_at<K>(key: K, ts: i64) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("PEXPIREAT")
+        let _ = out.arg(key).arg(ts)
+        out
+    }
+    pub fn expire_time<K>(key: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("EXPIRETIME")
+        let _ = out.arg(key)
+        out
+    }
+    pub fn pexpire_time<K>(key: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("PEXPIRETIME")
+        let _ = out.arg(key)
+        out
+    }
+    pub fn persist<K>(key: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("PERSIST")
+        let _ = out.arg(key)
+        out
+    }
+    pub fn ttl<K>(key: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("TTL")
+        let _ = out.arg(key)
+        out
+    }
+    pub fn pttl<K>(key: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("PTTL")
+        let _ = out.arg(key)
+        out
+    }
+    pub fn get_ex<K>(key: K, expire_at: Expiry) -> Cmd where K: ToRedisArgs {
+        let (option, time) = match expire_at {
+            Expiry::EX(at) => ("EX", Some(at))
+            Expiry::PX(at) => ("PX", Some(at))
+            Expiry::EXAT(at) => ("EXAT", Some(at))
+            Expiry::PXAT(at) => ("PXAT", Some(at))
+            Expiry::PERSIST => ("PERSIST", None)
+        }
+        let mut out = cmd("GETEX")
+        let _ = out.arg(key).arg(option).arg(time)
+        out
+    }
+    pub fn get_del<K>(key: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("GETDEL")
+        let _ = out.arg(key)
+        out
+    }
+    pub fn rename<K, N>(key: K, new_key: N) -> Cmd where K: ToRedisArgs, N: ToRedisArgs {
+        let mut out = cmd("RENAME")
+        let _ = out.arg(key).arg(new_key)
+        out
+    }
+    pub fn rename_nx<K, N>(key: K, new_key: N) -> Cmd where K: ToRedisArgs, N: ToRedisArgs {
+        let mut out = cmd("RENAMENX")
+        let _ = out.arg(key).arg(new_key)
+        out
+    }
+    pub fn unlink<K>(key: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("UNLINK")
+        let _ = out.arg(key)
+        out
+    }
+    pub fn append<K, V>(key: K, value: V) -> Cmd where K: ToRedisArgs, V: ToRedisArgs {
+        let mut out = cmd("APPEND")
+        let _ = out.arg(key).arg(value)
+        out
+    }
+    pub fn incr<K, V>(key: K, delta: V) -> Cmd where K: ToRedisArgs, V: ToRedisArgs {
+        let mut out = cmd(
+            if delta.describe_numeric_behavior() == NumericBehavior::NumberIsFloat {
+                "INCRBYFLOAT"
+            } else {
+                "INCRBY"
+            },
+        )
+        let _ = out.arg(key).arg(delta)
+        out
+    }
+    pub fn decr<K, V>(key: K, delta: V) -> Cmd where K: ToRedisArgs, V: ToRedisArgs {
+        let mut out = cmd("DECRBY")
+        let _ = out.arg(key).arg(delta)
+        out
+    }
+    pub fn setbit<K>(key: K, offset: usize, value: bool) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("SETBIT")
+        let _ = out.arg(key).arg(offset).arg(i32::from(value))
+        out
+    }
+    pub fn getbit<K>(key: K, offset: usize) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("GETBIT")
+        let _ = out.arg(key).arg(offset)
+        out
+    }
+    pub fn bitcount<K>(key: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("BITCOUNT")
+        let _ = out.arg(key)
+        out
+    }
+    pub fn bitcount_range<K>(key: K, start: usize, end: usize) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("BITCOUNT")
+        let _ = out.arg(key).arg(start).arg(end)
+        out
+    }
+    pub fn bit_and<D, S>(dstkey: D, srckeys: S) -> Cmd where D: ToRedisArgs, S: ToRedisArgs {
+        let mut out = cmd("BITOP")
+        let _ = out.arg("AND").arg(dstkey).arg(srckeys)
+        out
+    }
+    pub fn bit_or<D, S>(dstkey: D, srckeys: S) -> Cmd where D: ToRedisArgs, S: ToRedisArgs {
+        let mut out = cmd("BITOP")
+        let _ = out.arg("OR").arg(dstkey).arg(srckeys)
+        out
+    }
+    pub fn bit_xor<D, S>(dstkey: D, srckeys: S) -> Cmd where D: ToRedisArgs, S: ToRedisArgs {
+        let mut out = cmd("BITOP")
+        let _ = out.arg("XOR").arg(dstkey).arg(srckeys)
+        out
+    }
+    pub fn bit_not<D, S>(dstkey: D, srckey: S) -> Cmd where D: ToRedisArgs, S: ToRedisArgs {
+        let mut out = cmd("BITOP")
+        let _ = out.arg("NOT").arg(dstkey).arg(srckey)
+        out
+    }
+    pub fn strlen<K>(key: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("STRLEN")
+        let _ = out.arg(key)
+        out
+    }
+    pub fn hget<K, F>(key: K, field: F) -> Cmd where K: ToRedisArgs, F: ToRedisArgs {
+        let mut out = cmd(
+            if field.num_of_args() <= 1 {
+                "HGET"
+            } else {
+                "HMGET"
+            },
+        )
+        let _ = out.arg(key).arg(field)
+        out
+    }
+    pub fn hdel<K, F>(key: K, field: F) -> Cmd where K: ToRedisArgs, F: ToRedisArgs {
+        let mut out = cmd("HDEL")
+        let _ = out.arg(key).arg(field)
+        out
+    }
+    pub fn hset<K, F, V>(
+        key: K,
+        field: F,
+        value: V,
+    ) -> Cmd where K: ToRedisArgs, F: ToRedisArgs, V: ToRedisArgs {
+        let mut out = cmd("HSET")
+        let _ = out.arg(key).arg(field).arg(value)
+        out
+    }
+    pub fn hset_nx<K, F, V>(
+        key: K,
+        field: F,
+        value: V,
+    ) -> Cmd where K: ToRedisArgs, F: ToRedisArgs, V: ToRedisArgs {
+        let mut out = cmd("HSETNX")
+        let _ = out.arg(key).arg(field).arg(value)
+        out
+    }
+    pub fn hset_multiple<K, F, V>(
+        key: K,
+        items: &[(F, V)],
+    ) -> Cmd where K: ToRedisArgs, F: ToRedisArgs, V: ToRedisArgs {
+        let mut out = cmd("HMSET")
+        let _ = out.arg(key).arg(items)
+        out
+    }
+    pub fn hincr<K, F, D>(
+        key: K,
+        field: F,
+        delta: D,
+    ) -> Cmd where K: ToRedisArgs, F: ToRedisArgs, D: ToRedisArgs {
+        let mut out = cmd(
+            if delta.describe_numeric_behavior() == NumericBehavior::NumberIsFloat {
+                "HINCRBYFLOAT"
+            } else {
+                "HINCRBY"
+            },
+        )
+        let _ = out.arg(key).arg(field).arg(delta)
+        out
+    }
+    pub fn hexists<K, F>(key: K, field: F) -> Cmd where K: ToRedisArgs, F: ToRedisArgs {
+        let mut out = cmd("HEXISTS")
+        let _ = out.arg(key).arg(field)
+        out
+    }
+    pub fn httl<K, F>(key: K, fields: F) -> Cmd where K: ToRedisArgs, F: ToRedisArgs {
+        let count = fields.num_of_args()
+        let mut out = cmd("HTTL")
+        let _ = out.arg(key).arg("FIELDS").arg(count).arg(fields)
+        out
+    }
+    pub fn hpttl<K, F>(key: K, fields: F) -> Cmd where K: ToRedisArgs, F: ToRedisArgs {
+        let count = fields.num_of_args()
+        let mut out = cmd("HPTTL")
+        let _ = out.arg(key).arg("FIELDS").arg(count).arg(fields)
+        out
+    }
+    pub fn hexpire<K, F>(
+        key: K,
+        seconds: i64,
+        opt: ExpireOption,
+        fields: F,
+    ) -> Cmd where K: ToRedisArgs, F: ToRedisArgs {
+        let count = fields.num_of_args()
+        let mut out = cmd("HEXPIRE")
+        let _ = out.arg(key).arg(seconds).arg(opt).arg("FIELDS").arg(count).arg(fields)
+        out
+    }
+    pub fn hexpire_at<K, F>(
+        key: K,
+        ts: i64,
+        opt: ExpireOption,
+        fields: F,
+    ) -> Cmd where K: ToRedisArgs, F: ToRedisArgs {
+        let count = fields.num_of_args()
+        let mut out = cmd("HEXPIREAT")
+        let _ = out.arg(key).arg(ts).arg(opt).arg("FIELDS").arg(count).arg(fields)
+        out
+    }
+    pub fn hexpire_time<K, F>(key: K, fields: F) -> Cmd where K: ToRedisArgs, F: ToRedisArgs {
+        let count = fields.num_of_args()
+        let mut out = cmd("HEXPIRETIME")
+        let _ = out.arg(key).arg("FIELDS").arg(count).arg(fields)
+        out
+    }
+    pub fn hpersist<K, F>(key: K, fields: F) -> Cmd where K: ToRedisArgs, F: ToRedisArgs {
+        let count = fields.num_of_args()
+        let mut out = cmd("HPERSIST")
+        let _ = out.arg(key).arg("FIELDS").arg(count).arg(fields)
+        out
+    }
+    pub fn hpexpire<K, F>(
+        key: K,
+        milliseconds: i64,
+        opt: ExpireOption,
+        fields: F,
+    ) -> Cmd where K: ToRedisArgs, F: ToRedisArgs {
+        let count = fields.num_of_args()
+        let mut out = cmd("HPEXPIRE")
+        let _ = out.arg(key).arg(milliseconds).arg(opt).arg("FIELDS").arg(count).arg(fields)
+        out
+    }
+    pub fn hpexpire_at<K, F>(
+        key: K,
+        ts: i64,
+        opt: ExpireOption,
+        fields: F,
+    ) -> Cmd where K: ToRedisArgs, F: ToRedisArgs {
+        let count = fields.num_of_args()
+        let mut out = cmd("HPEXPIREAT")
+        let _ = out.arg(key).arg(ts).arg(opt).arg("FIELDS").arg(count).arg(fields)
+        out
+    }
+    pub fn hpexpire_time<K, F>(key: K, fields: F) -> Cmd where K: ToRedisArgs, F: ToRedisArgs {
+        let count = fields.num_of_args()
+        let mut out = cmd("HPEXPIRETIME")
+        let _ = out.arg(key).arg("FIELDS").arg(count).arg(fields)
+        out
+    }
+    pub fn hkeys<K>(key: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("HKEYS")
+        let _ = out.arg(key)
+        out
+    }
+    pub fn hvals<K>(key: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("HVALS")
+        let _ = out.arg(key)
+        out
+    }
+    pub fn hgetall<K>(key: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("HGETALL")
+        let _ = out.arg(key)
+        out
+    }
+    pub fn hlen<K>(key: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("HLEN")
+        let _ = out.arg(key)
+        out
+    }
+    pub fn blmove<S, D>(
+        srckey: S,
+        dstkey: D,
+        src_dir: Direction,
+        dst_dir: Direction,
+        timeout: f64,
+    ) -> Cmd where S: ToRedisArgs, D: ToRedisArgs {
+        let mut out = cmd("BLMOVE")
+        let _ = out.arg(srckey).arg(dstkey).arg(src_dir).arg(dst_dir).arg(timeout)
+        out
+    }
+    pub fn blmpop<K>(
+        timeout: f64,
+        numkeys: usize,
+        key: K,
+        dir: Direction,
+        count: usize,
+    ) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("BLMPOP")
+        let _ = out.arg(timeout).arg(numkeys).arg(key).arg(dir).arg("COUNT").arg(count)
+        out
+    }
+    pub fn blpop<K>(key: K, timeout: f64) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("BLPOP")
+        let _ = out.arg(key).arg(timeout)
+        out
+    }
+    pub fn brpop<K>(key: K, timeout: f64) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("BRPOP")
+        let _ = out.arg(key).arg(timeout)
+        out
+    }
+    pub fn brpoplpush<S, D>(
+        srckey: S,
+        dstkey: D,
+        timeout: f64,
+    ) -> Cmd where S: ToRedisArgs, D: ToRedisArgs {
+        let mut out = cmd("BRPOPLPUSH")
+        let _ = out.arg(srckey).arg(dstkey).arg(timeout)
+        out
+    }
+    pub fn lindex<K>(key: K, index: isize) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("LINDEX")
+        let _ = out.arg(key).arg(index)
+        out
+    }
+    pub fn linsert_before<K, P, V>(
+        key: K,
+        pivot: P,
+        value: V,
+    ) -> Cmd where K: ToRedisArgs, P: ToRedisArgs, V: ToRedisArgs {
+        let mut out = cmd("LINSERT")
+        let _ = out.arg(key).arg("BEFORE").arg(pivot).arg(value)
+        out
+    }
+    pub fn linsert_after<K, P, V>(
+        key: K,
+        pivot: P,
+        value: V,
+    ) -> Cmd where K: ToRedisArgs, P: ToRedisArgs, V: ToRedisArgs {
+        let mut out = cmd("LINSERT")
+        let _ = out.arg(key).arg("AFTER").arg(pivot).arg(value)
+        out
+    }
+    pub fn llen<K>(key: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("LLEN")
+        let _ = out.arg(key)
+        out
+    }
+    pub fn lmove<S, D>(
+        srckey: S,
+        dstkey: D,
+        src_dir: Direction,
+        dst_dir: Direction,
+    ) -> Cmd where S: ToRedisArgs, D: ToRedisArgs {
+        let mut out = cmd("LMOVE")
+        let _ = out.arg(srckey).arg(dstkey).arg(src_dir).arg(dst_dir)
+        out
+    }
+    pub fn lmpop<K>(
+        numkeys: usize,
+        key: K,
+        dir: Direction,
+        count: usize,
+    ) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("LMPOP")
+        let _ = out.arg(numkeys).arg(key).arg(dir).arg("COUNT").arg(count)
+        out
+    }
+    pub fn lpop<K>(key: K, count: Option<NonZeroUsize>) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("LPOP")
+        let _ = out.arg(key).arg(count)
+        out
+    }
+    pub fn lpos<K, V>(
+        key: K,
+        value: V,
+        options: LposOptions,
+    ) -> Cmd where K: ToRedisArgs, V: ToRedisArgs {
+        let mut out = cmd("LPOS")
+        let _ = out.arg(key).arg(value).arg(options)
+        out
+    }
+    pub fn lpush<K, V>(key: K, value: V) -> Cmd where K: ToRedisArgs, V: ToRedisArgs {
+        let mut out = cmd("LPUSH")
+        let _ = out.arg(key).arg(value)
+        out
+    }
+    pub fn lpush_exists<K, V>(key: K, value: V) -> Cmd where K: ToRedisArgs, V: ToRedisArgs {
+        let mut out = cmd("LPUSHX")
+        let _ = out.arg(key).arg(value)
+        out
+    }
+    pub fn lrange<K>(key: K, start: isize, stop: isize) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("LRANGE")
+        let _ = out.arg(key).arg(start).arg(stop)
+        out
+    }
+    pub fn lrem<K, V>(key: K, count: isize, value: V) -> Cmd where K: ToRedisArgs, V: ToRedisArgs {
+        let mut out = cmd("LREM")
+        let _ = out.arg(key).arg(count).arg(value)
+        out
+    }
+    pub fn ltrim<K>(key: K, start: isize, stop: isize) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("LTRIM")
+        let _ = out.arg(key).arg(start).arg(stop)
+        out
+    }
+    pub fn lset<K, V>(key: K, index: isize, value: V) -> Cmd where K: ToRedisArgs, V: ToRedisArgs {
+        let mut out = cmd("LSET")
+        let _ = out.arg(key).arg(index).arg(value)
+        out
+    }
+    pub fn rpop<K>(key: K, count: Option<NonZeroUsize>) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("RPOP")
+        let _ = out.arg(key).arg(count)
+        out
+    }
+    pub fn rpoplpush<K, D>(key: K, dstkey: D) -> Cmd where K: ToRedisArgs, D: ToRedisArgs {
+        let mut out = cmd("RPOPLPUSH")
+        let _ = out.arg(key).arg(dstkey)
+        out
+    }
+    pub fn rpush<K, V>(key: K, value: V) -> Cmd where K: ToRedisArgs, V: ToRedisArgs {
+        let mut out = cmd("RPUSH")
+        let _ = out.arg(key).arg(value)
+        out
+    }
+    pub fn rpush_exists<K, V>(key: K, value: V) -> Cmd where K: ToRedisArgs, V: ToRedisArgs {
+        let mut out = cmd("RPUSHX")
+        let _ = out.arg(key).arg(value)
+        out
+    }
+    pub fn sadd<K, M>(key: K, member: M) -> Cmd where K: ToRedisArgs, M: ToRedisArgs {
+        let mut out = cmd("SADD")
+        let _ = out.arg(key).arg(member)
+        out
+    }
+    pub fn scard<K>(key: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("SCARD")
+        let _ = out.arg(key)
+        out
+    }
+    pub fn sdiff<K>(keys: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("SDIFF")
+        let _ = out.arg(keys)
+        out
+    }
+    pub fn sdiffstore<D, K>(dstkey: D, keys: K) -> Cmd where D: ToRedisArgs, K: ToRedisArgs {
+        let mut out = cmd("SDIFFSTORE")
+        let _ = out.arg(dstkey).arg(keys)
+        out
+    }
+    pub fn sinter<K>(keys: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("SINTER")
+        let _ = out.arg(keys)
+        out
+    }
+    pub fn sinterstore<D, K>(dstkey: D, keys: K) -> Cmd where D: ToRedisArgs, K: ToRedisArgs {
+        let mut out = cmd("SINTERSTORE")
+        let _ = out.arg(dstkey).arg(keys)
+        out
+    }
+    pub fn sismember<K, M>(key: K, member: M) -> Cmd where K: ToRedisArgs, M: ToRedisArgs {
+        let mut out = cmd("SISMEMBER")
+        let _ = out.arg(key).arg(member)
+        out
+    }
+    pub fn smismember<K, M>(key: K, members: M) -> Cmd where K: ToRedisArgs, M: ToRedisArgs {
+        let mut out = cmd("SMISMEMBER")
+        let _ = out.arg(key).arg(members)
+        out
+    }
+    pub fn smembers<K>(key: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("SMEMBERS")
+        let _ = out.arg(key)
+        out
+    }
+    pub fn smove<S, D, M>(
+        srckey: S,
+        dstkey: D,
+        member: M,
+    ) -> Cmd where S: ToRedisArgs, D: ToRedisArgs, M: ToRedisArgs {
+        let mut out = cmd("SMOVE")
+        let _ = out.arg(srckey).arg(dstkey).arg(member)
+        out
+    }
+    pub fn spop<K>(key: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("SPOP")
+        let _ = out.arg(key)
+        out
+    }
+    pub fn srandmember<K>(key: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("SRANDMEMBER")
+        let _ = out.arg(key)
+        out
+    }
+    pub fn srandmember_multiple<K>(key: K, count: usize) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("SRANDMEMBER")
+        let _ = out.arg(key).arg(count)
+        out
+    }
+    pub fn srem<K, M>(key: K, member: M) -> Cmd where K: ToRedisArgs, M: ToRedisArgs {
+        let mut out = cmd("SREM")
+        let _ = out.arg(key).arg(member)
+        out
+    }
+    pub fn sunion<K>(keys: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("SUNION")
+        let _ = out.arg(keys)
+        out
+    }
+    pub fn sunionstore<D, K>(dstkey: D, keys: K) -> Cmd where D: ToRedisArgs, K: ToRedisArgs {
+        let mut out = cmd("SUNIONSTORE")
+        let _ = out.arg(dstkey).arg(keys)
+        out
+    }
+    pub fn zadd<K, S, M>(
+        key: K,
+        member: M,
+        score: S,
+    ) -> Cmd where K: ToRedisArgs, S: ToRedisArgs, M: ToRedisArgs {
+        let mut out = cmd("ZADD")
+        let _ = out.arg(key).arg(score).arg(member)
+        out
+    }
+    pub fn zadd_multiple<K, S, M>(
+        key: K,
+        items: &[(S, M)],
+    ) -> Cmd where K: ToRedisArgs, S: ToRedisArgs, M: ToRedisArgs {
+        let mut out = cmd("ZADD")
+        let _ = out.arg(key).arg(items)
+        out
+    }
+    pub fn zcard<K>(key: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("ZCARD")
+        let _ = out.arg(key)
+        out
+    }
+    pub fn zcount<K, M, MM>(
+        key: K,
+        min: M,
+        max: MM,
+    ) -> Cmd where K: ToRedisArgs, M: ToRedisArgs, MM: ToRedisArgs {
+        let mut out = cmd("ZCOUNT")
+        let _ = out.arg(key).arg(min).arg(max)
+        out
+    }
+    pub fn zincr<K, M, D>(
+        key: K,
+        member: M,
+        delta: D,
+    ) -> Cmd where K: ToRedisArgs, M: ToRedisArgs, D: ToRedisArgs {
+        let mut out = cmd("ZINCRBY")
+        let _ = out.arg(key).arg(delta).arg(member)
+        out
+    }
+    pub fn zinterstore<D, K>(dstkey: D, keys: K) -> Cmd where D: ToRedisArgs, K: ToRedisArgs {
+        let count = keys.num_of_args()
+        let mut out = cmd("ZINTERSTORE")
+        let _ = out.arg(dstkey).arg(count).arg(keys)
+        out
+    }
+    pub fn zinterstore_min<D, K>(dstkey: D, keys: K) -> Cmd where D: ToRedisArgs, K: ToRedisArgs {
+        let count = keys.num_of_args()
+        let mut out = cmd("ZINTERSTORE")
+        let _ = out.arg(dstkey).arg(count).arg(keys).arg("AGGREGATE").arg("MIN")
+        out
+    }
+    pub fn zinterstore_max<D, K>(dstkey: D, keys: K) -> Cmd where D: ToRedisArgs, K: ToRedisArgs {
+        let count = keys.num_of_args()
+        let mut out = cmd("ZINTERSTORE")
+        let _ = out.arg(dstkey).arg(count).arg(keys).arg("AGGREGATE").arg("MAX")
+        out
+    }
+    pub fn zinterstore_weights<D, K, W>(
+        dstkey: D,
+        keys: &[(K, W)],
+    ) -> Cmd where D: ToRedisArgs, K: ToRedisArgs, W: ToRedisArgs {
+        let (keys, weights) = split_weights(keys)
+        let count = keys.num_of_args()
+        let mut out = cmd("ZINTERSTORE")
+        let _ = out.arg(dstkey).arg(count).arg(keys).arg("WEIGHTS").arg(weights)
+        out
+    }
+    pub fn zinterstore_min_weights<D, K, W>(
+        dstkey: D,
+        keys: &[(K, W)],
+    ) -> Cmd where D: ToRedisArgs, K: ToRedisArgs, W: ToRedisArgs {
+        let (keys, weights) = split_weights(keys)
+        let count = keys.num_of_args()
+        let mut out = cmd("ZINTERSTORE")
+        let _ = out.arg(dstkey).arg(count).arg(keys).arg("AGGREGATE").arg("MIN").arg("WEIGHTS").arg(
+            weights,
+        )
+        out
+    }
+    pub fn zinterstore_max_weights<D, K, W>(
+        dstkey: D,
+        keys: &[(K, W)],
+    ) -> Cmd where D: ToRedisArgs, K: ToRedisArgs, W: ToRedisArgs {
+        let (keys, weights) = split_weights(keys)
+        let count = keys.num_of_args()
+        let mut out = cmd("ZINTERSTORE")
+        let _ = out.arg(dstkey).arg(count).arg(keys).arg("AGGREGATE").arg("MAX").arg("WEIGHTS").arg(
+            weights,
+        )
+        out
+    }
+    pub fn zlexcount<K, M, MM>(
+        key: K,
+        min: M,
+        max: MM,
+    ) -> Cmd where K: ToRedisArgs, M: ToRedisArgs, MM: ToRedisArgs {
+        let mut out = cmd("ZLEXCOUNT")
+        let _ = out.arg(key).arg(min).arg(max)
+        out
+    }
+    pub fn bzpopmax<K>(key: K, timeout: f64) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("BZPOPMAX")
+        let _ = out.arg(key).arg(timeout)
+        out
+    }
+    pub fn zpopmax<K>(key: K, count: isize) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("ZPOPMAX")
+        let _ = out.arg(key).arg(count)
+        out
+    }
+    pub fn bzpopmin<K>(key: K, timeout: f64) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("BZPOPMIN")
+        let _ = out.arg(key).arg(timeout)
+        out
+    }
+    pub fn zpopmin<K>(key: K, count: isize) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("ZPOPMIN")
+        let _ = out.arg(key).arg(count)
+        out
+    }
+    pub fn bzmpop_max<K>(timeout: f64, keys: K, count: isize) -> Cmd where K: ToRedisArgs {
+        let many = keys.num_of_args()
+        let mut out = cmd("BZMPOP")
+        let _ = out.arg(timeout).arg(many).arg(keys).arg("MAX").arg("COUNT").arg(count)
+        out
+    }
+    pub fn zmpop_max<K>(keys: K, count: isize) -> Cmd where K: ToRedisArgs {
+        let many = keys.num_of_args()
+        let mut out = cmd("ZMPOP")
+        let _ = out.arg(many).arg(keys).arg("MAX").arg("COUNT").arg(count)
+        out
+    }
+    pub fn bzmpop_min<K>(timeout: f64, keys: K, count: isize) -> Cmd where K: ToRedisArgs {
+        let many = keys.num_of_args()
+        let mut out = cmd("BZMPOP")
+        let _ = out.arg(timeout).arg(many).arg(keys).arg("MIN").arg("COUNT").arg(count)
+        out
+    }
+    pub fn zmpop_min<K>(keys: K, count: isize) -> Cmd where K: ToRedisArgs {
+        let many = keys.num_of_args()
+        let mut out = cmd("ZMPOP")
+        let _ = out.arg(many).arg(keys).arg("MIN").arg("COUNT").arg(count)
+        out
+    }
+    pub fn zrandmember<K>(key: K, count: Option<isize>) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("ZRANDMEMBER")
+        let _ = out.arg(key).arg(count)
+        out
+    }
+    pub fn zrandmember_withscores<K>(key: K, count: isize) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("ZRANDMEMBER")
+        let _ = out.arg(key).arg(count).arg("WITHSCORES")
+        out
+    }
+    pub fn zrange<K>(key: K, start: isize, stop: isize) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("ZRANGE")
+        let _ = out.arg(key).arg(start).arg(stop)
+        out
+    }
+    pub fn zrange_withscores<K>(key: K, start: isize, stop: isize) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("ZRANGE")
+        let _ = out.arg(key).arg(start).arg(stop).arg("WITHSCORES")
+        out
+    }
+    pub fn zrangebylex<K, M, MM>(
+        key: K,
+        min: M,
+        max: MM,
+    ) -> Cmd where K: ToRedisArgs, M: ToRedisArgs, MM: ToRedisArgs {
+        let mut out = cmd("ZRANGEBYLEX")
+        let _ = out.arg(key).arg(min).arg(max)
+        out
+    }
+    pub fn zrangebylex_limit<K, M, MM>(
+        key: K,
+        min: M,
+        max: MM,
+        offset: isize,
+        count: isize,
+    ) -> Cmd where K: ToRedisArgs, M: ToRedisArgs, MM: ToRedisArgs {
+        let mut out = cmd("ZRANGEBYLEX")
+        let _ = out.arg(key).arg(min).arg(max).arg("LIMIT").arg(offset).arg(count)
+        out
+    }
+    pub fn zrevrangebylex<K, MM, M>(
+        key: K,
+        max: MM,
+        min: M,
+    ) -> Cmd where K: ToRedisArgs, MM: ToRedisArgs, M: ToRedisArgs {
+        let mut out = cmd("ZREVRANGEBYLEX")
+        let _ = out.arg(key).arg(max).arg(min)
+        out
+    }
+    pub fn zrevrangebylex_limit<K, MM, M>(
+        key: K,
+        max: MM,
+        min: M,
+        offset: isize,
+        count: isize,
+    ) -> Cmd where K: ToRedisArgs, MM: ToRedisArgs, M: ToRedisArgs {
+        let mut out = cmd("ZREVRANGEBYLEX")
+        let _ = out.arg(key).arg(max).arg(min).arg("LIMIT").arg(offset).arg(count)
+        out
+    }
+    pub fn zrangebyscore<K, M, MM>(
+        key: K,
+        min: M,
+        max: MM,
+    ) -> Cmd where K: ToRedisArgs, M: ToRedisArgs, MM: ToRedisArgs {
+        let mut out = cmd("ZRANGEBYSCORE")
+        let _ = out.arg(key).arg(min).arg(max)
+        out
+    }
+    pub fn zrangebyscore_withscores<K, M, MM>(
+        key: K,
+        min: M,
+        max: MM,
+    ) -> Cmd where K: ToRedisArgs, M: ToRedisArgs, MM: ToRedisArgs {
+        let mut out = cmd("ZRANGEBYSCORE")
+        let _ = out.arg(key).arg(min).arg(max).arg("WITHSCORES")
+        out
+    }
+    pub fn zrangebyscore_limit<K, M, MM>(
+        key: K,
+        min: M,
+        max: MM,
+        offset: isize,
+        count: isize,
+    ) -> Cmd where K: ToRedisArgs, M: ToRedisArgs, MM: ToRedisArgs {
+        let mut out = cmd("ZRANGEBYSCORE")
+        let _ = out.arg(key).arg(min).arg(max).arg("LIMIT").arg(offset).arg(count)
+        out
+    }
+    pub fn zrangebyscore_limit_withscores<K, M, MM>(
+        key: K,
+        min: M,
+        max: MM,
+        offset: isize,
+        count: isize,
+    ) -> Cmd where K: ToRedisArgs, M: ToRedisArgs, MM: ToRedisArgs {
+        let mut out = cmd("ZRANGEBYSCORE")
+        let _ = out.arg(key).arg(min).arg(max).arg("WITHSCORES").arg("LIMIT").arg(offset).arg(count)
+        out
+    }
+    pub fn zrank<K, M>(key: K, member: M) -> Cmd where K: ToRedisArgs, M: ToRedisArgs {
+        let mut out = cmd("ZRANK")
+        let _ = out.arg(key).arg(member)
+        out
+    }
+    pub fn zrem<K, M>(key: K, members: M) -> Cmd where K: ToRedisArgs, M: ToRedisArgs {
+        let mut out = cmd("ZREM")
+        let _ = out.arg(key).arg(members)
+        out
+    }
+    pub fn zrembylex<K, M, MM>(
+        key: K,
+        min: M,
+        max: MM,
+    ) -> Cmd where K: ToRedisArgs, M: ToRedisArgs, MM: ToRedisArgs {
+        let mut out = cmd("ZREMRANGEBYLEX")
+        let _ = out.arg(key).arg(min).arg(max)
+        out
+    }
+    pub fn zremrangebyrank<K>(key: K, start: isize, stop: isize) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("ZREMRANGEBYRANK")
+        let _ = out.arg(key).arg(start).arg(stop)
+        out
+    }
+    pub fn zrembyscore<K, M, MM>(
+        key: K,
+        min: M,
+        max: MM,
+    ) -> Cmd where K: ToRedisArgs, M: ToRedisArgs, MM: ToRedisArgs {
+        let mut out = cmd("ZREMRANGEBYSCORE")
+        let _ = out.arg(key).arg(min).arg(max)
+        out
+    }
+    pub fn zrevrange<K>(key: K, start: isize, stop: isize) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("ZREVRANGE")
+        let _ = out.arg(key).arg(start).arg(stop)
+        out
+    }
+    pub fn zrevrange_withscores<K>(key: K, start: isize, stop: isize) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("ZREVRANGE")
+        let _ = out.arg(key).arg(start).arg(stop).arg("WITHSCORES")
+        out
+    }
+    pub fn zrevrangebyscore<K, MM, M>(
+        key: K,
+        max: MM,
+        min: M,
+    ) -> Cmd where K: ToRedisArgs, MM: ToRedisArgs, M: ToRedisArgs {
+        let mut out = cmd("ZREVRANGEBYSCORE")
+        let _ = out.arg(key).arg(max).arg(min)
+        out
+    }
+    pub fn zrevrangebyscore_withscores<K, MM, M>(
+        key: K,
+        max: MM,
+        min: M,
+    ) -> Cmd where K: ToRedisArgs, MM: ToRedisArgs, M: ToRedisArgs {
+        let mut out = cmd("ZREVRANGEBYSCORE")
+        let _ = out.arg(key).arg(max).arg(min).arg("WITHSCORES")
+        out
+    }
+    pub fn zrevrangebyscore_limit<K, MM, M>(
+        key: K,
+        max: MM,
+        min: M,
+        offset: isize,
+        count: isize,
+    ) -> Cmd where K: ToRedisArgs, MM: ToRedisArgs, M: ToRedisArgs {
+        let mut out = cmd("ZREVRANGEBYSCORE")
+        let _ = out.arg(key).arg(max).arg(min).arg("LIMIT").arg(offset).arg(count)
+        out
+    }
+    pub fn zrevrangebyscore_limit_withscores<K, MM, M>(
+        key: K,
+        max: MM,
+        min: M,
+        offset: isize,
+        count: isize,
+    ) -> Cmd where K: ToRedisArgs, MM: ToRedisArgs, M: ToRedisArgs {
+        let mut out = cmd("ZREVRANGEBYSCORE")
+        let _ = out.arg(key).arg(max).arg(min).arg("WITHSCORES").arg("LIMIT").arg(offset).arg(count)
+        out
+    }
+    pub fn zrevrank<K, M>(key: K, member: M) -> Cmd where K: ToRedisArgs, M: ToRedisArgs {
+        let mut out = cmd("ZREVRANK")
+        let _ = out.arg(key).arg(member)
+        out
+    }
+    pub fn zscore<K, M>(key: K, member: M) -> Cmd where K: ToRedisArgs, M: ToRedisArgs {
+        let mut out = cmd("ZSCORE")
+        let _ = out.arg(key).arg(member)
+        out
+    }
+    pub fn zscore_multiple<K, M>(
+        key: K,
+        members: &[M],
+    ) -> Cmd where K: ToRedisArgs, M: ToRedisArgs {
+        let mut out = cmd("ZMSCORE")
+        let _ = out.arg(key).arg(members)
+        out
+    }
+    pub fn zunionstore<D, K>(dstkey: D, keys: K) -> Cmd where D: ToRedisArgs, K: ToRedisArgs {
+        let count = keys.num_of_args()
+        let mut out = cmd("ZUNIONSTORE")
+        let _ = out.arg(dstkey).arg(count).arg(keys)
+        out
+    }
+    pub fn zunionstore_min<D, K>(dstkey: D, keys: K) -> Cmd where D: ToRedisArgs, K: ToRedisArgs {
+        let count = keys.num_of_args()
+        let mut out = cmd("ZUNIONSTORE")
+        let _ = out.arg(dstkey).arg(count).arg(keys).arg("AGGREGATE").arg("MIN")
+        out
+    }
+    pub fn zunionstore_max<D, K>(dstkey: D, keys: K) -> Cmd where D: ToRedisArgs, K: ToRedisArgs {
+        let count = keys.num_of_args()
+        let mut out = cmd("ZUNIONSTORE")
+        let _ = out.arg(dstkey).arg(count).arg(keys).arg("AGGREGATE").arg("MAX")
+        out
+    }
+    pub fn zunionstore_weights<D, K, W>(
+        dstkey: D,
+        keys: &[(K, W)],
+    ) -> Cmd where D: ToRedisArgs, K: ToRedisArgs, W: ToRedisArgs {
+        let (keys, weights) = split_weights(keys)
+        let count = keys.num_of_args()
+        let mut out = cmd("ZUNIONSTORE")
+        let _ = out.arg(dstkey).arg(count).arg(keys).arg("WEIGHTS").arg(weights)
+        out
+    }
+    pub fn zunionstore_min_weights<D, K, W>(
+        dstkey: D,
+        keys: &[(K, W)],
+    ) -> Cmd where D: ToRedisArgs, K: ToRedisArgs, W: ToRedisArgs {
+        let (keys, weights) = split_weights(keys)
+        let count = keys.num_of_args()
+        let mut out = cmd("ZUNIONSTORE")
+        let _ = out.arg(dstkey).arg(count).arg(keys).arg("AGGREGATE").arg("MIN").arg("WEIGHTS").arg(
+            weights,
+        )
+        out
+    }
+    pub fn zunionstore_max_weights<D, K, W>(
+        dstkey: D,
+        keys: &[(K, W)],
+    ) -> Cmd where D: ToRedisArgs, K: ToRedisArgs, W: ToRedisArgs {
+        let (keys, weights) = split_weights(keys)
+        let count = keys.num_of_args()
+        let mut out = cmd("ZUNIONSTORE")
+        let _ = out.arg(dstkey).arg(count).arg(keys).arg("AGGREGATE").arg("MAX").arg("WEIGHTS").arg(
+            weights,
+        )
+        out
+    }
+    pub fn pfadd<K, E>(key: K, element: E) -> Cmd where K: ToRedisArgs, E: ToRedisArgs {
+        let mut out = cmd("PFADD")
+        let _ = out.arg(key).arg(element)
+        out
+    }
+    pub fn pfcount<K>(key: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("PFCOUNT")
+        let _ = out.arg(key)
+        out
+    }
+    pub fn pfmerge<D, S>(dstkey: D, srckeys: S) -> Cmd where D: ToRedisArgs, S: ToRedisArgs {
+        let mut out = cmd("PFMERGE")
+        let _ = out.arg(dstkey).arg(srckeys)
+        out
+    }
+    pub fn publish<K, E>(channel: K, message: E) -> Cmd where K: ToRedisArgs, E: ToRedisArgs {
+        let mut out = cmd("PUBLISH")
+        let _ = out.arg(channel).arg(message)
+        out
+    }
+    pub fn object_encoding<K>(key: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("OBJECT")
+        let _ = out.arg("ENCODING").arg(key)
+        out
+    }
+    pub fn object_idletime<K>(key: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("OBJECT")
+        let _ = out.arg("IDLETIME").arg(key)
+        out
+    }
+    pub fn object_freq<K>(key: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("OBJECT")
+        let _ = out.arg("FREQ").arg(key)
+        out
+    }
+    pub fn object_refcount<K>(key: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("OBJECT")
+        let _ = out.arg("REFCOUNT").arg(key)
+        out
+    }
+    pub fn client_getname() -> Cmd {
+        let mut out = cmd("CLIENT")
+        let _ = out.arg("GETNAME")
+        out
+    }
+    pub fn client_id() -> Cmd {
+        let mut out = cmd("CLIENT")
+        let _ = out.arg("ID")
+        out
+    }
+    pub fn client_setname<K>(connection_name: K) -> Cmd where K: ToRedisArgs {
+        let mut out = cmd("CLIENT")
+        let _ = out.arg("SETNAME").arg(connection_name)
+        out
+    }
+}
+
+/// The commands as calls on a connection, which wait for the answer.
+pub trait AsyncCommands: ConnectionLike + Sized {
+    fn scan<RV>(&mut self) -> RedisResult<AsyncIter<'_, RV>> where RV: FromRedisValue {
+        let mut command = cmd("SCAN")
+        let _ = command.cursor_arg(0)
+        command.iter_async(self)
+    }
+    fn scan_options<RV>(&mut self, options: ScanOptions) -> RedisResult<AsyncIter<
+        '_,
+        RV,
+    >> where RV: FromRedisValue {
+        let mut command = cmd("SCAN")
+        let _ = command.cursor_arg(0).arg(options)
+        command.iter_async(self)
+    }
+    fn scan_match<P, RV>(&mut self, pattern: P) -> RedisResult<AsyncIter<
+        '_,
+        RV,
+    >> where P: ToRedisArgs, RV: FromRedisValue {
+        let mut command = cmd("SCAN")
+        let _ = command.cursor_arg(0).arg("MATCH").arg(pattern)
+        command.iter_async(self)
+    }
+    fn hscan<K, RV>(&mut self, key: K) -> RedisResult<AsyncIter<'_, RV>> where K: ToRedisArgs,
+        RV: FromRedisValue {
+        let mut command = cmd("HSCAN")
+        let _ = command.arg(key).cursor_arg(0)
+        command.iter_async(self)
+    }
+    fn hscan_match<K, P, RV>(&mut self, key: K, pattern: P) -> RedisResult<AsyncIter<
+        '_,
+        RV,
+    >> where K: ToRedisArgs, P: ToRedisArgs, RV: FromRedisValue {
+        let mut command = cmd("HSCAN")
+        let _ = command.arg(key).cursor_arg(0).arg("MATCH").arg(pattern)
+        command.iter_async(self)
+    }
+    fn sscan<K, RV>(&mut self, key: K) -> RedisResult<AsyncIter<'_, RV>> where K: ToRedisArgs,
+        RV: FromRedisValue {
+        let mut command = cmd("SSCAN")
+        let _ = command.arg(key).cursor_arg(0)
+        command.iter_async(self)
+    }
+    fn sscan_match<K, P, RV>(&mut self, key: K, pattern: P) -> RedisResult<AsyncIter<
+        '_,
+        RV,
+    >> where K: ToRedisArgs, P: ToRedisArgs, RV: FromRedisValue {
+        let mut command = cmd("SSCAN")
+        let _ = command.arg(key).cursor_arg(0).arg("MATCH").arg(pattern)
+        command.iter_async(self)
+    }
+    fn zscan<K, RV>(&mut self, key: K) -> RedisResult<AsyncIter<'_, RV>> where K: ToRedisArgs,
+        RV: FromRedisValue {
+        let mut command = cmd("ZSCAN")
+        let _ = command.arg(key).cursor_arg(0)
+        command.iter_async(self)
+    }
+    fn zscan_match<K, P, RV>(&mut self, key: K, pattern: P) -> RedisResult<AsyncIter<
+        '_,
+        RV,
+    >> where K: ToRedisArgs, P: ToRedisArgs, RV: FromRedisValue {
+        let mut command = cmd("ZSCAN")
+        let _ = command.arg(key).cursor_arg(0).arg("MATCH").arg(pattern)
+        command.iter_async(self)
+    }
+    fn get<K, RV>(&mut self, key: K) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::get(key).query_async(self)
+    }
+    fn mget<K, RV>(&mut self, key: K) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::mget(key).query_async(self)
+    }
+    fn keys<K, RV>(&mut self, key: K) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::keys(key).query_async(self)
+    }
+    fn set<K, V, RV>(
+        &mut self,
+        key: K,
+        value: V,
+    ) -> RedisResult<RV> where K: ToRedisArgs, V: ToRedisArgs, RV: FromRedisValue {
+        Cmd::set(key, value).query_async(self)
+    }
+    fn set_options<K, V, RV>(
+        &mut self,
+        key: K,
+        value: V,
+        options: SetOptions,
+    ) -> RedisResult<RV> where K: ToRedisArgs, V: ToRedisArgs, RV: FromRedisValue {
+        Cmd::set_options(key, value, options).query_async(self)
+    }
+    fn mset<K, V, RV>(
+        &mut self,
+        items: &[(K, V)],
+    ) -> RedisResult<RV> where K: ToRedisArgs, V: ToRedisArgs, RV: FromRedisValue {
+        Cmd::mset(items).query_async(self)
+    }
+    fn set_ex<K, V, RV>(
+        &mut self,
+        key: K,
+        value: V,
+        seconds: u64,
+    ) -> RedisResult<RV> where K: ToRedisArgs, V: ToRedisArgs, RV: FromRedisValue {
+        Cmd::set_ex(key, value, seconds).query_async(self)
+    }
+    fn pset_ex<K, V, RV>(
+        &mut self,
+        key: K,
+        value: V,
+        milliseconds: u64,
+    ) -> RedisResult<RV> where K: ToRedisArgs, V: ToRedisArgs, RV: FromRedisValue {
+        Cmd::pset_ex(key, value, milliseconds).query_async(self)
+    }
+    fn set_nx<K, V, RV>(
+        &mut self,
+        key: K,
+        value: V,
+    ) -> RedisResult<RV> where K: ToRedisArgs, V: ToRedisArgs, RV: FromRedisValue {
+        Cmd::set_nx(key, value).query_async(self)
+    }
+    fn mset_nx<K, V, RV>(
+        &mut self,
+        items: &[(K, V)],
+    ) -> RedisResult<RV> where K: ToRedisArgs, V: ToRedisArgs, RV: FromRedisValue {
+        Cmd::mset_nx(items).query_async(self)
+    }
+    fn getset<K, V, RV>(
+        &mut self,
+        key: K,
+        value: V,
+    ) -> RedisResult<RV> where K: ToRedisArgs, V: ToRedisArgs, RV: FromRedisValue {
+        Cmd::getset(key, value).query_async(self)
+    }
+    fn getrange<K, RV>(
+        &mut self,
+        key: K,
+        from: isize,
+        to: isize,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::getrange(key, from, to).query_async(self)
+    }
+    fn setrange<K, V, RV>(
+        &mut self,
+        key: K,
+        offset: isize,
+        value: V,
+    ) -> RedisResult<RV> where K: ToRedisArgs, V: ToRedisArgs, RV: FromRedisValue {
+        Cmd::setrange(key, offset, value).query_async(self)
+    }
+    fn del<K, RV>(&mut self, key: K) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::del(key).query_async(self)
+    }
+    fn exists<K, RV>(
+        &mut self,
+        key: K,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::exists(key).query_async(self)
+    }
+    fn key_type<K, RV>(
+        &mut self,
+        key: K,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::key_type(key).query_async(self)
+    }
+    fn expire<K, RV>(
+        &mut self,
+        key: K,
+        seconds: i64,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::expire(key, seconds).query_async(self)
+    }
+    fn expire_at<K, RV>(
+        &mut self,
+        key: K,
+        ts: i64,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::expire_at(key, ts).query_async(self)
+    }
+    fn pexpire<K, RV>(
+        &mut self,
+        key: K,
+        ms: i64,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::pexpire(key, ms).query_async(self)
+    }
+    fn pexpire_at<K, RV>(
+        &mut self,
+        key: K,
+        ts: i64,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::pexpire_at(key, ts).query_async(self)
+    }
+    fn expire_time<K, RV>(
+        &mut self,
+        key: K,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::expire_time(key).query_async(self)
+    }
+    fn pexpire_time<K, RV>(
+        &mut self,
+        key: K,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::pexpire_time(key).query_async(self)
+    }
+    fn persist<K, RV>(
+        &mut self,
+        key: K,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::persist(key).query_async(self)
+    }
+    fn ttl<K, RV>(&mut self, key: K) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::ttl(key).query_async(self)
+    }
+    fn pttl<K, RV>(&mut self, key: K) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::pttl(key).query_async(self)
+    }
+    fn get_ex<K, RV>(
+        &mut self,
+        key: K,
+        expire_at: Expiry,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::get_ex(key, expire_at).query_async(self)
+    }
+    fn get_del<K, RV>(
+        &mut self,
+        key: K,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::get_del(key).query_async(self)
+    }
+    fn rename<K, N, RV>(
+        &mut self,
+        key: K,
+        new_key: N,
+    ) -> RedisResult<RV> where K: ToRedisArgs, N: ToRedisArgs, RV: FromRedisValue {
+        Cmd::rename(key, new_key).query_async(self)
+    }
+    fn rename_nx<K, N, RV>(
+        &mut self,
+        key: K,
+        new_key: N,
+    ) -> RedisResult<RV> where K: ToRedisArgs, N: ToRedisArgs, RV: FromRedisValue {
+        Cmd::rename_nx(key, new_key).query_async(self)
+    }
+    fn unlink<K, RV>(
+        &mut self,
+        key: K,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::unlink(key).query_async(self)
+    }
+    fn append<K, V, RV>(
+        &mut self,
+        key: K,
+        value: V,
+    ) -> RedisResult<RV> where K: ToRedisArgs, V: ToRedisArgs, RV: FromRedisValue {
+        Cmd::append(key, value).query_async(self)
+    }
+    fn incr<K, V, RV>(
+        &mut self,
+        key: K,
+        delta: V,
+    ) -> RedisResult<RV> where K: ToRedisArgs, V: ToRedisArgs, RV: FromRedisValue {
+        Cmd::incr(key, delta).query_async(self)
+    }
+    fn decr<K, V, RV>(
+        &mut self,
+        key: K,
+        delta: V,
+    ) -> RedisResult<RV> where K: ToRedisArgs, V: ToRedisArgs, RV: FromRedisValue {
+        Cmd::decr(key, delta).query_async(self)
+    }
+    fn setbit<K, RV>(
+        &mut self,
+        key: K,
+        offset: usize,
+        value: bool,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::setbit(key, offset, value).query_async(self)
+    }
+    fn getbit<K, RV>(
+        &mut self,
+        key: K,
+        offset: usize,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::getbit(key, offset).query_async(self)
+    }
+    fn bitcount<K, RV>(
+        &mut self,
+        key: K,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::bitcount(key).query_async(self)
+    }
+    fn bitcount_range<K, RV>(
+        &mut self,
+        key: K,
+        start: usize,
+        end: usize,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::bitcount_range(key, start, end).query_async(self)
+    }
+    fn bit_and<D, S, RV>(
+        &mut self,
+        dstkey: D,
+        srckeys: S,
+    ) -> RedisResult<RV> where D: ToRedisArgs, S: ToRedisArgs, RV: FromRedisValue {
+        Cmd::bit_and(dstkey, srckeys).query_async(self)
+    }
+    fn bit_or<D, S, RV>(
+        &mut self,
+        dstkey: D,
+        srckeys: S,
+    ) -> RedisResult<RV> where D: ToRedisArgs, S: ToRedisArgs, RV: FromRedisValue {
+        Cmd::bit_or(dstkey, srckeys).query_async(self)
+    }
+    fn bit_xor<D, S, RV>(
+        &mut self,
+        dstkey: D,
+        srckeys: S,
+    ) -> RedisResult<RV> where D: ToRedisArgs, S: ToRedisArgs, RV: FromRedisValue {
+        Cmd::bit_xor(dstkey, srckeys).query_async(self)
+    }
+    fn bit_not<D, S, RV>(
+        &mut self,
+        dstkey: D,
+        srckey: S,
+    ) -> RedisResult<RV> where D: ToRedisArgs, S: ToRedisArgs, RV: FromRedisValue {
+        Cmd::bit_not(dstkey, srckey).query_async(self)
+    }
+    fn strlen<K, RV>(
+        &mut self,
+        key: K,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::strlen(key).query_async(self)
+    }
+    fn hget<K, F, RV>(
+        &mut self,
+        key: K,
+        field: F,
+    ) -> RedisResult<RV> where K: ToRedisArgs, F: ToRedisArgs, RV: FromRedisValue {
+        Cmd::hget(key, field).query_async(self)
+    }
+    fn hdel<K, F, RV>(
+        &mut self,
+        key: K,
+        field: F,
+    ) -> RedisResult<RV> where K: ToRedisArgs, F: ToRedisArgs, RV: FromRedisValue {
+        Cmd::hdel(key, field).query_async(self)
+    }
+    fn hset<K, F, V, RV>(
+        &mut self,
+        key: K,
+        field: F,
+        value: V,
+    ) -> RedisResult<RV> where K: ToRedisArgs, F: ToRedisArgs, V: ToRedisArgs, RV: FromRedisValue {
+        Cmd::hset(key, field, value).query_async(self)
+    }
+    fn hset_nx<K, F, V, RV>(
+        &mut self,
+        key: K,
+        field: F,
+        value: V,
+    ) -> RedisResult<RV> where K: ToRedisArgs, F: ToRedisArgs, V: ToRedisArgs, RV: FromRedisValue {
+        Cmd::hset_nx(key, field, value).query_async(self)
+    }
+    fn hset_multiple<K, F, V, RV>(
+        &mut self,
+        key: K,
+        items: &[(F, V)],
+    ) -> RedisResult<RV> where K: ToRedisArgs, F: ToRedisArgs, V: ToRedisArgs, RV: FromRedisValue {
+        Cmd::hset_multiple(key, items).query_async(self)
+    }
+    fn hincr<K, F, D, RV>(
+        &mut self,
+        key: K,
+        field: F,
+        delta: D,
+    ) -> RedisResult<RV> where K: ToRedisArgs, F: ToRedisArgs, D: ToRedisArgs, RV: FromRedisValue {
+        Cmd::hincr(key, field, delta).query_async(self)
+    }
+    fn hexists<K, F, RV>(
+        &mut self,
+        key: K,
+        field: F,
+    ) -> RedisResult<RV> where K: ToRedisArgs, F: ToRedisArgs, RV: FromRedisValue {
+        Cmd::hexists(key, field).query_async(self)
+    }
+    fn httl<K, F, RV>(
+        &mut self,
+        key: K,
+        fields: F,
+    ) -> RedisResult<RV> where K: ToRedisArgs, F: ToRedisArgs, RV: FromRedisValue {
+        Cmd::httl(key, fields).query_async(self)
+    }
+    fn hpttl<K, F, RV>(
+        &mut self,
+        key: K,
+        fields: F,
+    ) -> RedisResult<RV> where K: ToRedisArgs, F: ToRedisArgs, RV: FromRedisValue {
+        Cmd::hpttl(key, fields).query_async(self)
+    }
+    fn hexpire<K, F, RV>(
+        &mut self,
+        key: K,
+        seconds: i64,
+        opt: ExpireOption,
+        fields: F,
+    ) -> RedisResult<RV> where K: ToRedisArgs, F: ToRedisArgs, RV: FromRedisValue {
+        Cmd::hexpire(key, seconds, opt, fields).query_async(self)
+    }
+    fn hexpire_at<K, F, RV>(
+        &mut self,
+        key: K,
+        ts: i64,
+        opt: ExpireOption,
+        fields: F,
+    ) -> RedisResult<RV> where K: ToRedisArgs, F: ToRedisArgs, RV: FromRedisValue {
+        Cmd::hexpire_at(key, ts, opt, fields).query_async(self)
+    }
+    fn hexpire_time<K, F, RV>(
+        &mut self,
+        key: K,
+        fields: F,
+    ) -> RedisResult<RV> where K: ToRedisArgs, F: ToRedisArgs, RV: FromRedisValue {
+        Cmd::hexpire_time(key, fields).query_async(self)
+    }
+    fn hpersist<K, F, RV>(
+        &mut self,
+        key: K,
+        fields: F,
+    ) -> RedisResult<RV> where K: ToRedisArgs, F: ToRedisArgs, RV: FromRedisValue {
+        Cmd::hpersist(key, fields).query_async(self)
+    }
+    fn hpexpire<K, F, RV>(
+        &mut self,
+        key: K,
+        milliseconds: i64,
+        opt: ExpireOption,
+        fields: F,
+    ) -> RedisResult<RV> where K: ToRedisArgs, F: ToRedisArgs, RV: FromRedisValue {
+        Cmd::hpexpire(key, milliseconds, opt, fields).query_async(self)
+    }
+    fn hpexpire_at<K, F, RV>(
+        &mut self,
+        key: K,
+        ts: i64,
+        opt: ExpireOption,
+        fields: F,
+    ) -> RedisResult<RV> where K: ToRedisArgs, F: ToRedisArgs, RV: FromRedisValue {
+        Cmd::hpexpire_at(key, ts, opt, fields).query_async(self)
+    }
+    fn hpexpire_time<K, F, RV>(
+        &mut self,
+        key: K,
+        fields: F,
+    ) -> RedisResult<RV> where K: ToRedisArgs, F: ToRedisArgs, RV: FromRedisValue {
+        Cmd::hpexpire_time(key, fields).query_async(self)
+    }
+    fn hkeys<K, RV>(&mut self, key: K) -> RedisResult<RV> where K: ToRedisArgs,
+        RV: FromRedisValue {
+        Cmd::hkeys(key).query_async(self)
+    }
+    fn hvals<K, RV>(&mut self, key: K) -> RedisResult<RV> where K: ToRedisArgs,
+        RV: FromRedisValue {
+        Cmd::hvals(key).query_async(self)
+    }
+    fn hgetall<K, RV>(
+        &mut self,
+        key: K,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::hgetall(key).query_async(self)
+    }
+    fn hlen<K, RV>(&mut self, key: K) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::hlen(key).query_async(self)
+    }
+    fn blmove<S, D, RV>(
+        &mut self,
+        srckey: S,
+        dstkey: D,
+        src_dir: Direction,
+        dst_dir: Direction,
+        timeout: f64,
+    ) -> RedisResult<RV> where S: ToRedisArgs, D: ToRedisArgs, RV: FromRedisValue {
+        Cmd::blmove(srckey, dstkey, src_dir, dst_dir, timeout).query_async(self)
+    }
+    fn blmpop<K, RV>(
+        &mut self,
+        timeout: f64,
+        numkeys: usize,
+        key: K,
+        dir: Direction,
+        count: usize,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::blmpop(timeout, numkeys, key, dir, count).query_async(self)
+    }
+    fn blpop<K, RV>(
+        &mut self,
+        key: K,
+        timeout: f64,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::blpop(key, timeout).query_async(self)
+    }
+    fn brpop<K, RV>(
+        &mut self,
+        key: K,
+        timeout: f64,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::brpop(key, timeout).query_async(self)
+    }
+    fn brpoplpush<S, D, RV>(
+        &mut self,
+        srckey: S,
+        dstkey: D,
+        timeout: f64,
+    ) -> RedisResult<RV> where S: ToRedisArgs, D: ToRedisArgs, RV: FromRedisValue {
+        Cmd::brpoplpush(srckey, dstkey, timeout).query_async(self)
+    }
+    fn lindex<K, RV>(
+        &mut self,
+        key: K,
+        index: isize,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::lindex(key, index).query_async(self)
+    }
+    fn linsert_before<K, P, V, RV>(
+        &mut self,
+        key: K,
+        pivot: P,
+        value: V,
+    ) -> RedisResult<RV> where K: ToRedisArgs, P: ToRedisArgs, V: ToRedisArgs, RV: FromRedisValue {
+        Cmd::linsert_before(key, pivot, value).query_async(self)
+    }
+    fn linsert_after<K, P, V, RV>(
+        &mut self,
+        key: K,
+        pivot: P,
+        value: V,
+    ) -> RedisResult<RV> where K: ToRedisArgs, P: ToRedisArgs, V: ToRedisArgs, RV: FromRedisValue {
+        Cmd::linsert_after(key, pivot, value).query_async(self)
+    }
+    fn llen<K, RV>(&mut self, key: K) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::llen(key).query_async(self)
+    }
+    fn lmove<S, D, RV>(
+        &mut self,
+        srckey: S,
+        dstkey: D,
+        src_dir: Direction,
+        dst_dir: Direction,
+    ) -> RedisResult<RV> where S: ToRedisArgs, D: ToRedisArgs, RV: FromRedisValue {
+        Cmd::lmove(srckey, dstkey, src_dir, dst_dir).query_async(self)
+    }
+    fn lmpop<K, RV>(
+        &mut self,
+        numkeys: usize,
+        key: K,
+        dir: Direction,
+        count: usize,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::lmpop(numkeys, key, dir, count).query_async(self)
+    }
+    fn lpop<K, RV>(
+        &mut self,
+        key: K,
+        count: Option<NonZeroUsize>,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::lpop(key, count).query_async(self)
+    }
+    fn lpos<K, V, RV>(
+        &mut self,
+        key: K,
+        value: V,
+        options: LposOptions,
+    ) -> RedisResult<RV> where K: ToRedisArgs, V: ToRedisArgs, RV: FromRedisValue {
+        Cmd::lpos(key, value, options).query_async(self)
+    }
+    fn lpush<K, V, RV>(
+        &mut self,
+        key: K,
+        value: V,
+    ) -> RedisResult<RV> where K: ToRedisArgs, V: ToRedisArgs, RV: FromRedisValue {
+        Cmd::lpush(key, value).query_async(self)
+    }
+    fn lpush_exists<K, V, RV>(
+        &mut self,
+        key: K,
+        value: V,
+    ) -> RedisResult<RV> where K: ToRedisArgs, V: ToRedisArgs, RV: FromRedisValue {
+        Cmd::lpush_exists(key, value).query_async(self)
+    }
+    fn lrange<K, RV>(
+        &mut self,
+        key: K,
+        start: isize,
+        stop: isize,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::lrange(key, start, stop).query_async(self)
+    }
+    fn lrem<K, V, RV>(
+        &mut self,
+        key: K,
+        count: isize,
+        value: V,
+    ) -> RedisResult<RV> where K: ToRedisArgs, V: ToRedisArgs, RV: FromRedisValue {
+        Cmd::lrem(key, count, value).query_async(self)
+    }
+    fn ltrim<K, RV>(
+        &mut self,
+        key: K,
+        start: isize,
+        stop: isize,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::ltrim(key, start, stop).query_async(self)
+    }
+    fn lset<K, V, RV>(
+        &mut self,
+        key: K,
+        index: isize,
+        value: V,
+    ) -> RedisResult<RV> where K: ToRedisArgs, V: ToRedisArgs, RV: FromRedisValue {
+        Cmd::lset(key, index, value).query_async(self)
+    }
+    fn rpop<K, RV>(
+        &mut self,
+        key: K,
+        count: Option<NonZeroUsize>,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::rpop(key, count).query_async(self)
+    }
+    fn rpoplpush<K, D, RV>(
+        &mut self,
+        key: K,
+        dstkey: D,
+    ) -> RedisResult<RV> where K: ToRedisArgs, D: ToRedisArgs, RV: FromRedisValue {
+        Cmd::rpoplpush(key, dstkey).query_async(self)
+    }
+    fn rpush<K, V, RV>(
+        &mut self,
+        key: K,
+        value: V,
+    ) -> RedisResult<RV> where K: ToRedisArgs, V: ToRedisArgs, RV: FromRedisValue {
+        Cmd::rpush(key, value).query_async(self)
+    }
+    fn rpush_exists<K, V, RV>(
+        &mut self,
+        key: K,
+        value: V,
+    ) -> RedisResult<RV> where K: ToRedisArgs, V: ToRedisArgs, RV: FromRedisValue {
+        Cmd::rpush_exists(key, value).query_async(self)
+    }
+    fn sadd<K, M, RV>(
+        &mut self,
+        key: K,
+        member: M,
+    ) -> RedisResult<RV> where K: ToRedisArgs, M: ToRedisArgs, RV: FromRedisValue {
+        Cmd::sadd(key, member).query_async(self)
+    }
+    fn scard<K, RV>(&mut self, key: K) -> RedisResult<RV> where K: ToRedisArgs,
+        RV: FromRedisValue {
+        Cmd::scard(key).query_async(self)
+    }
+    fn sdiff<K, RV>(
+        &mut self,
+        keys: K,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::sdiff(keys).query_async(self)
+    }
+    fn sdiffstore<D, K, RV>(
+        &mut self,
+        dstkey: D,
+        keys: K,
+    ) -> RedisResult<RV> where D: ToRedisArgs, K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::sdiffstore(dstkey, keys).query_async(self)
+    }
+    fn sinter<K, RV>(
+        &mut self,
+        keys: K,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::sinter(keys).query_async(self)
+    }
+    fn sinterstore<D, K, RV>(
+        &mut self,
+        dstkey: D,
+        keys: K,
+    ) -> RedisResult<RV> where D: ToRedisArgs, K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::sinterstore(dstkey, keys).query_async(self)
+    }
+    fn sismember<K, M, RV>(
+        &mut self,
+        key: K,
+        member: M,
+    ) -> RedisResult<RV> where K: ToRedisArgs, M: ToRedisArgs, RV: FromRedisValue {
+        Cmd::sismember(key, member).query_async(self)
+    }
+    fn smismember<K, M, RV>(
+        &mut self,
+        key: K,
+        members: M,
+    ) -> RedisResult<RV> where K: ToRedisArgs, M: ToRedisArgs, RV: FromRedisValue {
+        Cmd::smismember(key, members).query_async(self)
+    }
+    fn smembers<K, RV>(
+        &mut self,
+        key: K,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::smembers(key).query_async(self)
+    }
+    fn smove<S, D, M, RV>(
+        &mut self,
+        srckey: S,
+        dstkey: D,
+        member: M,
+    ) -> RedisResult<RV> where S: ToRedisArgs, D: ToRedisArgs, M: ToRedisArgs, RV: FromRedisValue {
+        Cmd::smove(srckey, dstkey, member).query_async(self)
+    }
+    fn spop<K, RV>(&mut self, key: K) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::spop(key).query_async(self)
+    }
+    fn srandmember<K, RV>(
+        &mut self,
+        key: K,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::srandmember(key).query_async(self)
+    }
+    fn srandmember_multiple<K, RV>(
+        &mut self,
+        key: K,
+        count: usize,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::srandmember_multiple(key, count).query_async(self)
+    }
+    fn srem<K, M, RV>(
+        &mut self,
+        key: K,
+        member: M,
+    ) -> RedisResult<RV> where K: ToRedisArgs, M: ToRedisArgs, RV: FromRedisValue {
+        Cmd::srem(key, member).query_async(self)
+    }
+    fn sunion<K, RV>(
+        &mut self,
+        keys: K,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::sunion(keys).query_async(self)
+    }
+    fn sunionstore<D, K, RV>(
+        &mut self,
+        dstkey: D,
+        keys: K,
+    ) -> RedisResult<RV> where D: ToRedisArgs, K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::sunionstore(dstkey, keys).query_async(self)
+    }
+    fn zadd<K, S, M, RV>(
+        &mut self,
+        key: K,
+        member: M,
+        score: S,
+    ) -> RedisResult<RV> where K: ToRedisArgs, S: ToRedisArgs, M: ToRedisArgs, RV: FromRedisValue {
+        Cmd::zadd(key, member, score).query_async(self)
+    }
+    fn zadd_multiple<K, S, M, RV>(
+        &mut self,
+        key: K,
+        items: &[(S, M)],
+    ) -> RedisResult<RV> where K: ToRedisArgs, S: ToRedisArgs, M: ToRedisArgs, RV: FromRedisValue {
+        Cmd::zadd_multiple(key, items).query_async(self)
+    }
+    fn zcard<K, RV>(&mut self, key: K) -> RedisResult<RV> where K: ToRedisArgs,
+        RV: FromRedisValue {
+        Cmd::zcard(key).query_async(self)
+    }
+    fn zcount<K, M, MM, RV>(
+        &mut self,
+        key: K,
+        min: M,
+        max: MM,
+    ) -> RedisResult<RV> where K: ToRedisArgs, M: ToRedisArgs, MM: ToRedisArgs,
+        RV: FromRedisValue {
+        Cmd::zcount(key, min, max).query_async(self)
+    }
+    fn zincr<K, M, D, RV>(
+        &mut self,
+        key: K,
+        member: M,
+        delta: D,
+    ) -> RedisResult<RV> where K: ToRedisArgs, M: ToRedisArgs, D: ToRedisArgs, RV: FromRedisValue {
+        Cmd::zincr(key, member, delta).query_async(self)
+    }
+    fn zinterstore<D, K, RV>(
+        &mut self,
+        dstkey: D,
+        keys: K,
+    ) -> RedisResult<RV> where D: ToRedisArgs, K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::zinterstore(dstkey, keys).query_async(self)
+    }
+    fn zinterstore_min<D, K, RV>(
+        &mut self,
+        dstkey: D,
+        keys: K,
+    ) -> RedisResult<RV> where D: ToRedisArgs, K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::zinterstore_min(dstkey, keys).query_async(self)
+    }
+    fn zinterstore_max<D, K, RV>(
+        &mut self,
+        dstkey: D,
+        keys: K,
+    ) -> RedisResult<RV> where D: ToRedisArgs, K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::zinterstore_max(dstkey, keys).query_async(self)
+    }
+    fn zinterstore_weights<D, K, W, RV>(
+        &mut self,
+        dstkey: D,
+        keys: &[(K, W)],
+    ) -> RedisResult<RV> where D: ToRedisArgs, K: ToRedisArgs, W: ToRedisArgs, RV: FromRedisValue {
+        Cmd::zinterstore_weights(dstkey, keys).query_async(self)
+    }
+    fn zinterstore_min_weights<D, K, W, RV>(
+        &mut self,
+        dstkey: D,
+        keys: &[(K, W)],
+    ) -> RedisResult<RV> where D: ToRedisArgs, K: ToRedisArgs, W: ToRedisArgs, RV: FromRedisValue {
+        Cmd::zinterstore_min_weights(dstkey, keys).query_async(self)
+    }
+    fn zinterstore_max_weights<D, K, W, RV>(
+        &mut self,
+        dstkey: D,
+        keys: &[(K, W)],
+    ) -> RedisResult<RV> where D: ToRedisArgs, K: ToRedisArgs, W: ToRedisArgs, RV: FromRedisValue {
+        Cmd::zinterstore_max_weights(dstkey, keys).query_async(self)
+    }
+    fn zlexcount<K, M, MM, RV>(
+        &mut self,
+        key: K,
+        min: M,
+        max: MM,
+    ) -> RedisResult<RV> where K: ToRedisArgs, M: ToRedisArgs, MM: ToRedisArgs,
+        RV: FromRedisValue {
+        Cmd::zlexcount(key, min, max).query_async(self)
+    }
+    fn bzpopmax<K, RV>(
+        &mut self,
+        key: K,
+        timeout: f64,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::bzpopmax(key, timeout).query_async(self)
+    }
+    fn zpopmax<K, RV>(
+        &mut self,
+        key: K,
+        count: isize,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::zpopmax(key, count).query_async(self)
+    }
+    fn bzpopmin<K, RV>(
+        &mut self,
+        key: K,
+        timeout: f64,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::bzpopmin(key, timeout).query_async(self)
+    }
+    fn zpopmin<K, RV>(
+        &mut self,
+        key: K,
+        count: isize,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::zpopmin(key, count).query_async(self)
+    }
+    fn bzmpop_max<K, RV>(
+        &mut self,
+        timeout: f64,
+        keys: K,
+        count: isize,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::bzmpop_max(timeout, keys, count).query_async(self)
+    }
+    fn zmpop_max<K, RV>(
+        &mut self,
+        keys: K,
+        count: isize,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::zmpop_max(keys, count).query_async(self)
+    }
+    fn bzmpop_min<K, RV>(
+        &mut self,
+        timeout: f64,
+        keys: K,
+        count: isize,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::bzmpop_min(timeout, keys, count).query_async(self)
+    }
+    fn zmpop_min<K, RV>(
+        &mut self,
+        keys: K,
+        count: isize,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::zmpop_min(keys, count).query_async(self)
+    }
+    fn zrandmember<K, RV>(
+        &mut self,
+        key: K,
+        count: Option<isize>,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::zrandmember(key, count).query_async(self)
+    }
+    fn zrandmember_withscores<K, RV>(
+        &mut self,
+        key: K,
+        count: isize,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::zrandmember_withscores(key, count).query_async(self)
+    }
+    fn zrange<K, RV>(
+        &mut self,
+        key: K,
+        start: isize,
+        stop: isize,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::zrange(key, start, stop).query_async(self)
+    }
+    fn zrange_withscores<K, RV>(
+        &mut self,
+        key: K,
+        start: isize,
+        stop: isize,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::zrange_withscores(key, start, stop).query_async(self)
+    }
+    fn zrangebylex<K, M, MM, RV>(
+        &mut self,
+        key: K,
+        min: M,
+        max: MM,
+    ) -> RedisResult<RV> where K: ToRedisArgs, M: ToRedisArgs, MM: ToRedisArgs,
+        RV: FromRedisValue {
+        Cmd::zrangebylex(key, min, max).query_async(self)
+    }
+    fn zrangebylex_limit<K, M, MM, RV>(
+        &mut self,
+        key: K,
+        min: M,
+        max: MM,
+        offset: isize,
+        count: isize,
+    ) -> RedisResult<RV> where K: ToRedisArgs, M: ToRedisArgs, MM: ToRedisArgs,
+        RV: FromRedisValue {
+        Cmd::zrangebylex_limit(key, min, max, offset, count).query_async(self)
+    }
+    fn zrevrangebylex<K, MM, M, RV>(
+        &mut self,
+        key: K,
+        max: MM,
+        min: M,
+    ) -> RedisResult<RV> where K: ToRedisArgs, MM: ToRedisArgs, M: ToRedisArgs,
+        RV: FromRedisValue {
+        Cmd::zrevrangebylex(key, max, min).query_async(self)
+    }
+    fn zrevrangebylex_limit<K, MM, M, RV>(
+        &mut self,
+        key: K,
+        max: MM,
+        min: M,
+        offset: isize,
+        count: isize,
+    ) -> RedisResult<RV> where K: ToRedisArgs, MM: ToRedisArgs, M: ToRedisArgs,
+        RV: FromRedisValue {
+        Cmd::zrevrangebylex_limit(key, max, min, offset, count).query_async(self)
+    }
+    fn zrangebyscore<K, M, MM, RV>(
+        &mut self,
+        key: K,
+        min: M,
+        max: MM,
+    ) -> RedisResult<RV> where K: ToRedisArgs, M: ToRedisArgs, MM: ToRedisArgs,
+        RV: FromRedisValue {
+        Cmd::zrangebyscore(key, min, max).query_async(self)
+    }
+    fn zrangebyscore_withscores<K, M, MM, RV>(
+        &mut self,
+        key: K,
+        min: M,
+        max: MM,
+    ) -> RedisResult<RV> where K: ToRedisArgs, M: ToRedisArgs, MM: ToRedisArgs,
+        RV: FromRedisValue {
+        Cmd::zrangebyscore_withscores(key, min, max).query_async(self)
+    }
+    fn zrangebyscore_limit<K, M, MM, RV>(
+        &mut self,
+        key: K,
+        min: M,
+        max: MM,
+        offset: isize,
+        count: isize,
+    ) -> RedisResult<RV> where K: ToRedisArgs, M: ToRedisArgs, MM: ToRedisArgs,
+        RV: FromRedisValue {
+        Cmd::zrangebyscore_limit(key, min, max, offset, count).query_async(self)
+    }
+    fn zrangebyscore_limit_withscores<K, M, MM, RV>(
+        &mut self,
+        key: K,
+        min: M,
+        max: MM,
+        offset: isize,
+        count: isize,
+    ) -> RedisResult<RV> where K: ToRedisArgs, M: ToRedisArgs, MM: ToRedisArgs,
+        RV: FromRedisValue {
+        Cmd::zrangebyscore_limit_withscores(key, min, max, offset, count).query_async(self)
+    }
+    fn zrank<K, M, RV>(
+        &mut self,
+        key: K,
+        member: M,
+    ) -> RedisResult<RV> where K: ToRedisArgs, M: ToRedisArgs, RV: FromRedisValue {
+        Cmd::zrank(key, member).query_async(self)
+    }
+    fn zrem<K, M, RV>(
+        &mut self,
+        key: K,
+        members: M,
+    ) -> RedisResult<RV> where K: ToRedisArgs, M: ToRedisArgs, RV: FromRedisValue {
+        Cmd::zrem(key, members).query_async(self)
+    }
+    fn zrembylex<K, M, MM, RV>(
+        &mut self,
+        key: K,
+        min: M,
+        max: MM,
+    ) -> RedisResult<RV> where K: ToRedisArgs, M: ToRedisArgs, MM: ToRedisArgs,
+        RV: FromRedisValue {
+        Cmd::zrembylex(key, min, max).query_async(self)
+    }
+    fn zremrangebyrank<K, RV>(
+        &mut self,
+        key: K,
+        start: isize,
+        stop: isize,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::zremrangebyrank(key, start, stop).query_async(self)
+    }
+    fn zrembyscore<K, M, MM, RV>(
+        &mut self,
+        key: K,
+        min: M,
+        max: MM,
+    ) -> RedisResult<RV> where K: ToRedisArgs, M: ToRedisArgs, MM: ToRedisArgs,
+        RV: FromRedisValue {
+        Cmd::zrembyscore(key, min, max).query_async(self)
+    }
+    fn zrevrange<K, RV>(
+        &mut self,
+        key: K,
+        start: isize,
+        stop: isize,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::zrevrange(key, start, stop).query_async(self)
+    }
+    fn zrevrange_withscores<K, RV>(
+        &mut self,
+        key: K,
+        start: isize,
+        stop: isize,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::zrevrange_withscores(key, start, stop).query_async(self)
+    }
+    fn zrevrangebyscore<K, MM, M, RV>(
+        &mut self,
+        key: K,
+        max: MM,
+        min: M,
+    ) -> RedisResult<RV> where K: ToRedisArgs, MM: ToRedisArgs, M: ToRedisArgs,
+        RV: FromRedisValue {
+        Cmd::zrevrangebyscore(key, max, min).query_async(self)
+    }
+    fn zrevrangebyscore_withscores<K, MM, M, RV>(
+        &mut self,
+        key: K,
+        max: MM,
+        min: M,
+    ) -> RedisResult<RV> where K: ToRedisArgs, MM: ToRedisArgs, M: ToRedisArgs,
+        RV: FromRedisValue {
+        Cmd::zrevrangebyscore_withscores(key, max, min).query_async(self)
+    }
+    fn zrevrangebyscore_limit<K, MM, M, RV>(
+        &mut self,
+        key: K,
+        max: MM,
+        min: M,
+        offset: isize,
+        count: isize,
+    ) -> RedisResult<RV> where K: ToRedisArgs, MM: ToRedisArgs, M: ToRedisArgs,
+        RV: FromRedisValue {
+        Cmd::zrevrangebyscore_limit(key, max, min, offset, count).query_async(self)
+    }
+    fn zrevrangebyscore_limit_withscores<K, MM, M, RV>(
+        &mut self,
+        key: K,
+        max: MM,
+        min: M,
+        offset: isize,
+        count: isize,
+    ) -> RedisResult<RV> where K: ToRedisArgs, MM: ToRedisArgs, M: ToRedisArgs,
+        RV: FromRedisValue {
+        Cmd::zrevrangebyscore_limit_withscores(key, max, min, offset, count).query_async(self)
+    }
+    fn zrevrank<K, M, RV>(
+        &mut self,
+        key: K,
+        member: M,
+    ) -> RedisResult<RV> where K: ToRedisArgs, M: ToRedisArgs, RV: FromRedisValue {
+        Cmd::zrevrank(key, member).query_async(self)
+    }
+    fn zscore<K, M, RV>(
+        &mut self,
+        key: K,
+        member: M,
+    ) -> RedisResult<RV> where K: ToRedisArgs, M: ToRedisArgs, RV: FromRedisValue {
+        Cmd::zscore(key, member).query_async(self)
+    }
+    fn zscore_multiple<K, M, RV>(
+        &mut self,
+        key: K,
+        members: &[M],
+    ) -> RedisResult<RV> where K: ToRedisArgs, M: ToRedisArgs, RV: FromRedisValue {
+        Cmd::zscore_multiple(key, members).query_async(self)
+    }
+    fn zunionstore<D, K, RV>(
+        &mut self,
+        dstkey: D,
+        keys: K,
+    ) -> RedisResult<RV> where D: ToRedisArgs, K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::zunionstore(dstkey, keys).query_async(self)
+    }
+    fn zunionstore_min<D, K, RV>(
+        &mut self,
+        dstkey: D,
+        keys: K,
+    ) -> RedisResult<RV> where D: ToRedisArgs, K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::zunionstore_min(dstkey, keys).query_async(self)
+    }
+    fn zunionstore_max<D, K, RV>(
+        &mut self,
+        dstkey: D,
+        keys: K,
+    ) -> RedisResult<RV> where D: ToRedisArgs, K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::zunionstore_max(dstkey, keys).query_async(self)
+    }
+    fn zunionstore_weights<D, K, W, RV>(
+        &mut self,
+        dstkey: D,
+        keys: &[(K, W)],
+    ) -> RedisResult<RV> where D: ToRedisArgs, K: ToRedisArgs, W: ToRedisArgs, RV: FromRedisValue {
+        Cmd::zunionstore_weights(dstkey, keys).query_async(self)
+    }
+    fn zunionstore_min_weights<D, K, W, RV>(
+        &mut self,
+        dstkey: D,
+        keys: &[(K, W)],
+    ) -> RedisResult<RV> where D: ToRedisArgs, K: ToRedisArgs, W: ToRedisArgs, RV: FromRedisValue {
+        Cmd::zunionstore_min_weights(dstkey, keys).query_async(self)
+    }
+    fn zunionstore_max_weights<D, K, W, RV>(
+        &mut self,
+        dstkey: D,
+        keys: &[(K, W)],
+    ) -> RedisResult<RV> where D: ToRedisArgs, K: ToRedisArgs, W: ToRedisArgs, RV: FromRedisValue {
+        Cmd::zunionstore_max_weights(dstkey, keys).query_async(self)
+    }
+    fn pfadd<K, E, RV>(
+        &mut self,
+        key: K,
+        element: E,
+    ) -> RedisResult<RV> where K: ToRedisArgs, E: ToRedisArgs, RV: FromRedisValue {
+        Cmd::pfadd(key, element).query_async(self)
+    }
+    fn pfcount<K, RV>(
+        &mut self,
+        key: K,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::pfcount(key).query_async(self)
+    }
+    fn pfmerge<D, S, RV>(
+        &mut self,
+        dstkey: D,
+        srckeys: S,
+    ) -> RedisResult<RV> where D: ToRedisArgs, S: ToRedisArgs, RV: FromRedisValue {
+        Cmd::pfmerge(dstkey, srckeys).query_async(self)
+    }
+    fn publish<K, E, RV>(
+        &mut self,
+        channel: K,
+        message: E,
+    ) -> RedisResult<RV> where K: ToRedisArgs, E: ToRedisArgs, RV: FromRedisValue {
+        Cmd::publish(channel, message).query_async(self)
+    }
+    fn object_encoding<K, RV>(
+        &mut self,
+        key: K,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::object_encoding(key).query_async(self)
+    }
+    fn object_idletime<K, RV>(
+        &mut self,
+        key: K,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::object_idletime(key).query_async(self)
+    }
+    fn object_freq<K, RV>(
+        &mut self,
+        key: K,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::object_freq(key).query_async(self)
+    }
+    fn object_refcount<K, RV>(
+        &mut self,
+        key: K,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::object_refcount(key).query_async(self)
+    }
+    fn client_getname<RV>(&mut self) -> RedisResult<RV> where RV: FromRedisValue {
+        Cmd::client_getname().query_async(self)
+    }
+    fn client_id<RV>(&mut self) -> RedisResult<RV> where RV: FromRedisValue {
+        Cmd::client_id().query_async(self)
+    }
+    fn client_setname<K, RV>(
+        &mut self,
+        connection_name: K,
+    ) -> RedisResult<RV> where K: ToRedisArgs, RV: FromRedisValue {
+        Cmd::client_setname(connection_name).query_async(self)
+    }
+}
+
+impl<C> AsyncCommands for C where C: ConnectionLike {}
+
+impl Pipeline {
+    pub fn get<K>(&mut self, key: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::get(key))
+    }
+    pub fn mget<K>(&mut self, key: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::mget(key))
+    }
+    pub fn keys<K>(&mut self, key: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::keys(key))
+    }
+    pub fn set<K, V>(
+        &mut self,
+        key: K,
+        value: V,
+    ) -> &mut Pipeline where K: ToRedisArgs, V: ToRedisArgs {
+        self.add_command(Cmd::set(key, value))
+    }
+    pub fn set_options<K, V>(
+        &mut self,
+        key: K,
+        value: V,
+        options: SetOptions,
+    ) -> &mut Pipeline where K: ToRedisArgs, V: ToRedisArgs {
+        self.add_command(Cmd::set_options(key, value, options))
+    }
+    pub fn mset<K, V>(
+        &mut self,
+        items: &[(K, V)],
+    ) -> &mut Pipeline where K: ToRedisArgs, V: ToRedisArgs {
+        self.add_command(Cmd::mset(items))
+    }
+    pub fn set_ex<K, V>(
+        &mut self,
+        key: K,
+        value: V,
+        seconds: u64,
+    ) -> &mut Pipeline where K: ToRedisArgs, V: ToRedisArgs {
+        self.add_command(Cmd::set_ex(key, value, seconds))
+    }
+    pub fn pset_ex<K, V>(
+        &mut self,
+        key: K,
+        value: V,
+        milliseconds: u64,
+    ) -> &mut Pipeline where K: ToRedisArgs, V: ToRedisArgs {
+        self.add_command(Cmd::pset_ex(key, value, milliseconds))
+    }
+    pub fn set_nx<K, V>(
+        &mut self,
+        key: K,
+        value: V,
+    ) -> &mut Pipeline where K: ToRedisArgs, V: ToRedisArgs {
+        self.add_command(Cmd::set_nx(key, value))
+    }
+    pub fn mset_nx<K, V>(
+        &mut self,
+        items: &[(K, V)],
+    ) -> &mut Pipeline where K: ToRedisArgs, V: ToRedisArgs {
+        self.add_command(Cmd::mset_nx(items))
+    }
+    pub fn getset<K, V>(
+        &mut self,
+        key: K,
+        value: V,
+    ) -> &mut Pipeline where K: ToRedisArgs, V: ToRedisArgs {
+        self.add_command(Cmd::getset(key, value))
+    }
+    pub fn getrange<K>(
+        &mut self,
+        key: K,
+        from: isize,
+        to: isize,
+    ) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::getrange(key, from, to))
+    }
+    pub fn setrange<K, V>(
+        &mut self,
+        key: K,
+        offset: isize,
+        value: V,
+    ) -> &mut Pipeline where K: ToRedisArgs, V: ToRedisArgs {
+        self.add_command(Cmd::setrange(key, offset, value))
+    }
+    pub fn del<K>(&mut self, key: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::del(key))
+    }
+    pub fn exists<K>(&mut self, key: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::exists(key))
+    }
+    pub fn key_type<K>(&mut self, key: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::key_type(key))
+    }
+    pub fn expire<K>(&mut self, key: K, seconds: i64) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::expire(key, seconds))
+    }
+    pub fn expire_at<K>(&mut self, key: K, ts: i64) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::expire_at(key, ts))
+    }
+    pub fn pexpire<K>(&mut self, key: K, ms: i64) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::pexpire(key, ms))
+    }
+    pub fn pexpire_at<K>(&mut self, key: K, ts: i64) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::pexpire_at(key, ts))
+    }
+    pub fn expire_time<K>(&mut self, key: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::expire_time(key))
+    }
+    pub fn pexpire_time<K>(&mut self, key: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::pexpire_time(key))
+    }
+    pub fn persist<K>(&mut self, key: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::persist(key))
+    }
+    pub fn ttl<K>(&mut self, key: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::ttl(key))
+    }
+    pub fn pttl<K>(&mut self, key: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::pttl(key))
+    }
+    pub fn get_ex<K>(&mut self, key: K, expire_at: Expiry) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::get_ex(key, expire_at))
+    }
+    pub fn get_del<K>(&mut self, key: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::get_del(key))
+    }
+    pub fn rename<K, N>(
+        &mut self,
+        key: K,
+        new_key: N,
+    ) -> &mut Pipeline where K: ToRedisArgs, N: ToRedisArgs {
+        self.add_command(Cmd::rename(key, new_key))
+    }
+    pub fn rename_nx<K, N>(
+        &mut self,
+        key: K,
+        new_key: N,
+    ) -> &mut Pipeline where K: ToRedisArgs, N: ToRedisArgs {
+        self.add_command(Cmd::rename_nx(key, new_key))
+    }
+    pub fn unlink<K>(&mut self, key: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::unlink(key))
+    }
+    pub fn append<K, V>(
+        &mut self,
+        key: K,
+        value: V,
+    ) -> &mut Pipeline where K: ToRedisArgs, V: ToRedisArgs {
+        self.add_command(Cmd::append(key, value))
+    }
+    pub fn incr<K, V>(
+        &mut self,
+        key: K,
+        delta: V,
+    ) -> &mut Pipeline where K: ToRedisArgs, V: ToRedisArgs {
+        self.add_command(Cmd::incr(key, delta))
+    }
+    pub fn decr<K, V>(
+        &mut self,
+        key: K,
+        delta: V,
+    ) -> &mut Pipeline where K: ToRedisArgs, V: ToRedisArgs {
+        self.add_command(Cmd::decr(key, delta))
+    }
+    pub fn setbit<K>(
+        &mut self,
+        key: K,
+        offset: usize,
+        value: bool,
+    ) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::setbit(key, offset, value))
+    }
+    pub fn getbit<K>(&mut self, key: K, offset: usize) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::getbit(key, offset))
+    }
+    pub fn bitcount<K>(&mut self, key: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::bitcount(key))
+    }
+    pub fn bitcount_range<K>(
+        &mut self,
+        key: K,
+        start: usize,
+        end: usize,
+    ) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::bitcount_range(key, start, end))
+    }
+    pub fn bit_and<D, S>(
+        &mut self,
+        dstkey: D,
+        srckeys: S,
+    ) -> &mut Pipeline where D: ToRedisArgs, S: ToRedisArgs {
+        self.add_command(Cmd::bit_and(dstkey, srckeys))
+    }
+    pub fn bit_or<D, S>(
+        &mut self,
+        dstkey: D,
+        srckeys: S,
+    ) -> &mut Pipeline where D: ToRedisArgs, S: ToRedisArgs {
+        self.add_command(Cmd::bit_or(dstkey, srckeys))
+    }
+    pub fn bit_xor<D, S>(
+        &mut self,
+        dstkey: D,
+        srckeys: S,
+    ) -> &mut Pipeline where D: ToRedisArgs, S: ToRedisArgs {
+        self.add_command(Cmd::bit_xor(dstkey, srckeys))
+    }
+    pub fn bit_not<D, S>(
+        &mut self,
+        dstkey: D,
+        srckey: S,
+    ) -> &mut Pipeline where D: ToRedisArgs, S: ToRedisArgs {
+        self.add_command(Cmd::bit_not(dstkey, srckey))
+    }
+    pub fn strlen<K>(&mut self, key: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::strlen(key))
+    }
+    pub fn hget<K, F>(
+        &mut self,
+        key: K,
+        field: F,
+    ) -> &mut Pipeline where K: ToRedisArgs, F: ToRedisArgs {
+        self.add_command(Cmd::hget(key, field))
+    }
+    pub fn hdel<K, F>(
+        &mut self,
+        key: K,
+        field: F,
+    ) -> &mut Pipeline where K: ToRedisArgs, F: ToRedisArgs {
+        self.add_command(Cmd::hdel(key, field))
+    }
+    pub fn hset<K, F, V>(
+        &mut self,
+        key: K,
+        field: F,
+        value: V,
+    ) -> &mut Pipeline where K: ToRedisArgs, F: ToRedisArgs, V: ToRedisArgs {
+        self.add_command(Cmd::hset(key, field, value))
+    }
+    pub fn hset_nx<K, F, V>(
+        &mut self,
+        key: K,
+        field: F,
+        value: V,
+    ) -> &mut Pipeline where K: ToRedisArgs, F: ToRedisArgs, V: ToRedisArgs {
+        self.add_command(Cmd::hset_nx(key, field, value))
+    }
+    pub fn hset_multiple<K, F, V>(
+        &mut self,
+        key: K,
+        items: &[(F, V)],
+    ) -> &mut Pipeline where K: ToRedisArgs, F: ToRedisArgs, V: ToRedisArgs {
+        self.add_command(Cmd::hset_multiple(key, items))
+    }
+    pub fn hincr<K, F, D>(
+        &mut self,
+        key: K,
+        field: F,
+        delta: D,
+    ) -> &mut Pipeline where K: ToRedisArgs, F: ToRedisArgs, D: ToRedisArgs {
+        self.add_command(Cmd::hincr(key, field, delta))
+    }
+    pub fn hexists<K, F>(
+        &mut self,
+        key: K,
+        field: F,
+    ) -> &mut Pipeline where K: ToRedisArgs, F: ToRedisArgs {
+        self.add_command(Cmd::hexists(key, field))
+    }
+    pub fn httl<K, F>(
+        &mut self,
+        key: K,
+        fields: F,
+    ) -> &mut Pipeline where K: ToRedisArgs, F: ToRedisArgs {
+        self.add_command(Cmd::httl(key, fields))
+    }
+    pub fn hpttl<K, F>(
+        &mut self,
+        key: K,
+        fields: F,
+    ) -> &mut Pipeline where K: ToRedisArgs, F: ToRedisArgs {
+        self.add_command(Cmd::hpttl(key, fields))
+    }
+    pub fn hexpire<K, F>(
+        &mut self,
+        key: K,
+        seconds: i64,
+        opt: ExpireOption,
+        fields: F,
+    ) -> &mut Pipeline where K: ToRedisArgs, F: ToRedisArgs {
+        self.add_command(Cmd::hexpire(key, seconds, opt, fields))
+    }
+    pub fn hexpire_at<K, F>(
+        &mut self,
+        key: K,
+        ts: i64,
+        opt: ExpireOption,
+        fields: F,
+    ) -> &mut Pipeline where K: ToRedisArgs, F: ToRedisArgs {
+        self.add_command(Cmd::hexpire_at(key, ts, opt, fields))
+    }
+    pub fn hexpire_time<K, F>(
+        &mut self,
+        key: K,
+        fields: F,
+    ) -> &mut Pipeline where K: ToRedisArgs, F: ToRedisArgs {
+        self.add_command(Cmd::hexpire_time(key, fields))
+    }
+    pub fn hpersist<K, F>(
+        &mut self,
+        key: K,
+        fields: F,
+    ) -> &mut Pipeline where K: ToRedisArgs, F: ToRedisArgs {
+        self.add_command(Cmd::hpersist(key, fields))
+    }
+    pub fn hpexpire<K, F>(
+        &mut self,
+        key: K,
+        milliseconds: i64,
+        opt: ExpireOption,
+        fields: F,
+    ) -> &mut Pipeline where K: ToRedisArgs, F: ToRedisArgs {
+        self.add_command(Cmd::hpexpire(key, milliseconds, opt, fields))
+    }
+    pub fn hpexpire_at<K, F>(
+        &mut self,
+        key: K,
+        ts: i64,
+        opt: ExpireOption,
+        fields: F,
+    ) -> &mut Pipeline where K: ToRedisArgs, F: ToRedisArgs {
+        self.add_command(Cmd::hpexpire_at(key, ts, opt, fields))
+    }
+    pub fn hpexpire_time<K, F>(
+        &mut self,
+        key: K,
+        fields: F,
+    ) -> &mut Pipeline where K: ToRedisArgs, F: ToRedisArgs {
+        self.add_command(Cmd::hpexpire_time(key, fields))
+    }
+    pub fn hkeys<K>(&mut self, key: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::hkeys(key))
+    }
+    pub fn hvals<K>(&mut self, key: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::hvals(key))
+    }
+    pub fn hgetall<K>(&mut self, key: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::hgetall(key))
+    }
+    pub fn hlen<K>(&mut self, key: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::hlen(key))
+    }
+    pub fn blmove<S, D>(
+        &mut self,
+        srckey: S,
+        dstkey: D,
+        src_dir: Direction,
+        dst_dir: Direction,
+        timeout: f64,
+    ) -> &mut Pipeline where S: ToRedisArgs, D: ToRedisArgs {
+        self.add_command(Cmd::blmove(srckey, dstkey, src_dir, dst_dir, timeout))
+    }
+    pub fn blmpop<K>(
+        &mut self,
+        timeout: f64,
+        numkeys: usize,
+        key: K,
+        dir: Direction,
+        count: usize,
+    ) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::blmpop(timeout, numkeys, key, dir, count))
+    }
+    pub fn blpop<K>(&mut self, key: K, timeout: f64) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::blpop(key, timeout))
+    }
+    pub fn brpop<K>(&mut self, key: K, timeout: f64) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::brpop(key, timeout))
+    }
+    pub fn brpoplpush<S, D>(
+        &mut self,
+        srckey: S,
+        dstkey: D,
+        timeout: f64,
+    ) -> &mut Pipeline where S: ToRedisArgs, D: ToRedisArgs {
+        self.add_command(Cmd::brpoplpush(srckey, dstkey, timeout))
+    }
+    pub fn lindex<K>(&mut self, key: K, index: isize) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::lindex(key, index))
+    }
+    pub fn linsert_before<K, P, V>(
+        &mut self,
+        key: K,
+        pivot: P,
+        value: V,
+    ) -> &mut Pipeline where K: ToRedisArgs, P: ToRedisArgs, V: ToRedisArgs {
+        self.add_command(Cmd::linsert_before(key, pivot, value))
+    }
+    pub fn linsert_after<K, P, V>(
+        &mut self,
+        key: K,
+        pivot: P,
+        value: V,
+    ) -> &mut Pipeline where K: ToRedisArgs, P: ToRedisArgs, V: ToRedisArgs {
+        self.add_command(Cmd::linsert_after(key, pivot, value))
+    }
+    pub fn llen<K>(&mut self, key: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::llen(key))
+    }
+    pub fn lmove<S, D>(
+        &mut self,
+        srckey: S,
+        dstkey: D,
+        src_dir: Direction,
+        dst_dir: Direction,
+    ) -> &mut Pipeline where S: ToRedisArgs, D: ToRedisArgs {
+        self.add_command(Cmd::lmove(srckey, dstkey, src_dir, dst_dir))
+    }
+    pub fn lmpop<K>(
+        &mut self,
+        numkeys: usize,
+        key: K,
+        dir: Direction,
+        count: usize,
+    ) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::lmpop(numkeys, key, dir, count))
+    }
+    pub fn lpop<K>(
+        &mut self,
+        key: K,
+        count: Option<NonZeroUsize>,
+    ) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::lpop(key, count))
+    }
+    pub fn lpos<K, V>(
+        &mut self,
+        key: K,
+        value: V,
+        options: LposOptions,
+    ) -> &mut Pipeline where K: ToRedisArgs, V: ToRedisArgs {
+        self.add_command(Cmd::lpos(key, value, options))
+    }
+    pub fn lpush<K, V>(
+        &mut self,
+        key: K,
+        value: V,
+    ) -> &mut Pipeline where K: ToRedisArgs, V: ToRedisArgs {
+        self.add_command(Cmd::lpush(key, value))
+    }
+    pub fn lpush_exists<K, V>(
+        &mut self,
+        key: K,
+        value: V,
+    ) -> &mut Pipeline where K: ToRedisArgs, V: ToRedisArgs {
+        self.add_command(Cmd::lpush_exists(key, value))
+    }
+    pub fn lrange<K>(
+        &mut self,
+        key: K,
+        start: isize,
+        stop: isize,
+    ) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::lrange(key, start, stop))
+    }
+    pub fn lrem<K, V>(
+        &mut self,
+        key: K,
+        count: isize,
+        value: V,
+    ) -> &mut Pipeline where K: ToRedisArgs, V: ToRedisArgs {
+        self.add_command(Cmd::lrem(key, count, value))
+    }
+    pub fn ltrim<K>(
+        &mut self,
+        key: K,
+        start: isize,
+        stop: isize,
+    ) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::ltrim(key, start, stop))
+    }
+    pub fn lset<K, V>(
+        &mut self,
+        key: K,
+        index: isize,
+        value: V,
+    ) -> &mut Pipeline where K: ToRedisArgs, V: ToRedisArgs {
+        self.add_command(Cmd::lset(key, index, value))
+    }
+    pub fn rpop<K>(
+        &mut self,
+        key: K,
+        count: Option<NonZeroUsize>,
+    ) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::rpop(key, count))
+    }
+    pub fn rpoplpush<K, D>(
+        &mut self,
+        key: K,
+        dstkey: D,
+    ) -> &mut Pipeline where K: ToRedisArgs, D: ToRedisArgs {
+        self.add_command(Cmd::rpoplpush(key, dstkey))
+    }
+    pub fn rpush<K, V>(
+        &mut self,
+        key: K,
+        value: V,
+    ) -> &mut Pipeline where K: ToRedisArgs, V: ToRedisArgs {
+        self.add_command(Cmd::rpush(key, value))
+    }
+    pub fn rpush_exists<K, V>(
+        &mut self,
+        key: K,
+        value: V,
+    ) -> &mut Pipeline where K: ToRedisArgs, V: ToRedisArgs {
+        self.add_command(Cmd::rpush_exists(key, value))
+    }
+    pub fn sadd<K, M>(
+        &mut self,
+        key: K,
+        member: M,
+    ) -> &mut Pipeline where K: ToRedisArgs, M: ToRedisArgs {
+        self.add_command(Cmd::sadd(key, member))
+    }
+    pub fn scard<K>(&mut self, key: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::scard(key))
+    }
+    pub fn sdiff<K>(&mut self, keys: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::sdiff(keys))
+    }
+    pub fn sdiffstore<D, K>(
+        &mut self,
+        dstkey: D,
+        keys: K,
+    ) -> &mut Pipeline where D: ToRedisArgs, K: ToRedisArgs {
+        self.add_command(Cmd::sdiffstore(dstkey, keys))
+    }
+    pub fn sinter<K>(&mut self, keys: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::sinter(keys))
+    }
+    pub fn sinterstore<D, K>(
+        &mut self,
+        dstkey: D,
+        keys: K,
+    ) -> &mut Pipeline where D: ToRedisArgs, K: ToRedisArgs {
+        self.add_command(Cmd::sinterstore(dstkey, keys))
+    }
+    pub fn sismember<K, M>(
+        &mut self,
+        key: K,
+        member: M,
+    ) -> &mut Pipeline where K: ToRedisArgs, M: ToRedisArgs {
+        self.add_command(Cmd::sismember(key, member))
+    }
+    pub fn smismember<K, M>(
+        &mut self,
+        key: K,
+        members: M,
+    ) -> &mut Pipeline where K: ToRedisArgs, M: ToRedisArgs {
+        self.add_command(Cmd::smismember(key, members))
+    }
+    pub fn smembers<K>(&mut self, key: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::smembers(key))
+    }
+    pub fn smove<S, D, M>(
+        &mut self,
+        srckey: S,
+        dstkey: D,
+        member: M,
+    ) -> &mut Pipeline where S: ToRedisArgs, D: ToRedisArgs, M: ToRedisArgs {
+        self.add_command(Cmd::smove(srckey, dstkey, member))
+    }
+    pub fn spop<K>(&mut self, key: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::spop(key))
+    }
+    pub fn srandmember<K>(&mut self, key: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::srandmember(key))
+    }
+    pub fn srandmember_multiple<K>(
+        &mut self,
+        key: K,
+        count: usize,
+    ) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::srandmember_multiple(key, count))
+    }
+    pub fn srem<K, M>(
+        &mut self,
+        key: K,
+        member: M,
+    ) -> &mut Pipeline where K: ToRedisArgs, M: ToRedisArgs {
+        self.add_command(Cmd::srem(key, member))
+    }
+    pub fn sunion<K>(&mut self, keys: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::sunion(keys))
+    }
+    pub fn sunionstore<D, K>(
+        &mut self,
+        dstkey: D,
+        keys: K,
+    ) -> &mut Pipeline where D: ToRedisArgs, K: ToRedisArgs {
+        self.add_command(Cmd::sunionstore(dstkey, keys))
+    }
+    pub fn zadd<K, S, M>(
+        &mut self,
+        key: K,
+        member: M,
+        score: S,
+    ) -> &mut Pipeline where K: ToRedisArgs, S: ToRedisArgs, M: ToRedisArgs {
+        self.add_command(Cmd::zadd(key, member, score))
+    }
+    pub fn zadd_multiple<K, S, M>(
+        &mut self,
+        key: K,
+        items: &[(S, M)],
+    ) -> &mut Pipeline where K: ToRedisArgs, S: ToRedisArgs, M: ToRedisArgs {
+        self.add_command(Cmd::zadd_multiple(key, items))
+    }
+    pub fn zcard<K>(&mut self, key: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::zcard(key))
+    }
+    pub fn zcount<K, M, MM>(
+        &mut self,
+        key: K,
+        min: M,
+        max: MM,
+    ) -> &mut Pipeline where K: ToRedisArgs, M: ToRedisArgs, MM: ToRedisArgs {
+        self.add_command(Cmd::zcount(key, min, max))
+    }
+    pub fn zincr<K, M, D>(
+        &mut self,
+        key: K,
+        member: M,
+        delta: D,
+    ) -> &mut Pipeline where K: ToRedisArgs, M: ToRedisArgs, D: ToRedisArgs {
+        self.add_command(Cmd::zincr(key, member, delta))
+    }
+    pub fn zinterstore<D, K>(
+        &mut self,
+        dstkey: D,
+        keys: K,
+    ) -> &mut Pipeline where D: ToRedisArgs, K: ToRedisArgs {
+        self.add_command(Cmd::zinterstore(dstkey, keys))
+    }
+    pub fn zinterstore_min<D, K>(
+        &mut self,
+        dstkey: D,
+        keys: K,
+    ) -> &mut Pipeline where D: ToRedisArgs, K: ToRedisArgs {
+        self.add_command(Cmd::zinterstore_min(dstkey, keys))
+    }
+    pub fn zinterstore_max<D, K>(
+        &mut self,
+        dstkey: D,
+        keys: K,
+    ) -> &mut Pipeline where D: ToRedisArgs, K: ToRedisArgs {
+        self.add_command(Cmd::zinterstore_max(dstkey, keys))
+    }
+    pub fn zinterstore_weights<D, K, W>(
+        &mut self,
+        dstkey: D,
+        keys: &[(K, W)],
+    ) -> &mut Pipeline where D: ToRedisArgs, K: ToRedisArgs, W: ToRedisArgs {
+        self.add_command(Cmd::zinterstore_weights(dstkey, keys))
+    }
+    pub fn zinterstore_min_weights<D, K, W>(
+        &mut self,
+        dstkey: D,
+        keys: &[(K, W)],
+    ) -> &mut Pipeline where D: ToRedisArgs, K: ToRedisArgs, W: ToRedisArgs {
+        self.add_command(Cmd::zinterstore_min_weights(dstkey, keys))
+    }
+    pub fn zinterstore_max_weights<D, K, W>(
+        &mut self,
+        dstkey: D,
+        keys: &[(K, W)],
+    ) -> &mut Pipeline where D: ToRedisArgs, K: ToRedisArgs, W: ToRedisArgs {
+        self.add_command(Cmd::zinterstore_max_weights(dstkey, keys))
+    }
+    pub fn zlexcount<K, M, MM>(
+        &mut self,
+        key: K,
+        min: M,
+        max: MM,
+    ) -> &mut Pipeline where K: ToRedisArgs, M: ToRedisArgs, MM: ToRedisArgs {
+        self.add_command(Cmd::zlexcount(key, min, max))
+    }
+    pub fn bzpopmax<K>(&mut self, key: K, timeout: f64) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::bzpopmax(key, timeout))
+    }
+    pub fn zpopmax<K>(&mut self, key: K, count: isize) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::zpopmax(key, count))
+    }
+    pub fn bzpopmin<K>(&mut self, key: K, timeout: f64) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::bzpopmin(key, timeout))
+    }
+    pub fn zpopmin<K>(&mut self, key: K, count: isize) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::zpopmin(key, count))
+    }
+    pub fn bzmpop_max<K>(
+        &mut self,
+        timeout: f64,
+        keys: K,
+        count: isize,
+    ) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::bzmpop_max(timeout, keys, count))
+    }
+    pub fn zmpop_max<K>(&mut self, keys: K, count: isize) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::zmpop_max(keys, count))
+    }
+    pub fn bzmpop_min<K>(
+        &mut self,
+        timeout: f64,
+        keys: K,
+        count: isize,
+    ) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::bzmpop_min(timeout, keys, count))
+    }
+    pub fn zmpop_min<K>(&mut self, keys: K, count: isize) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::zmpop_min(keys, count))
+    }
+    pub fn zrandmember<K>(
+        &mut self,
+        key: K,
+        count: Option<isize>,
+    ) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::zrandmember(key, count))
+    }
+    pub fn zrandmember_withscores<K>(
+        &mut self,
+        key: K,
+        count: isize,
+    ) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::zrandmember_withscores(key, count))
+    }
+    pub fn zrange<K>(
+        &mut self,
+        key: K,
+        start: isize,
+        stop: isize,
+    ) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::zrange(key, start, stop))
+    }
+    pub fn zrange_withscores<K>(
+        &mut self,
+        key: K,
+        start: isize,
+        stop: isize,
+    ) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::zrange_withscores(key, start, stop))
+    }
+    pub fn zrangebylex<K, M, MM>(
+        &mut self,
+        key: K,
+        min: M,
+        max: MM,
+    ) -> &mut Pipeline where K: ToRedisArgs, M: ToRedisArgs, MM: ToRedisArgs {
+        self.add_command(Cmd::zrangebylex(key, min, max))
+    }
+    pub fn zrangebylex_limit<K, M, MM>(
+        &mut self,
+        key: K,
+        min: M,
+        max: MM,
+        offset: isize,
+        count: isize,
+    ) -> &mut Pipeline where K: ToRedisArgs, M: ToRedisArgs, MM: ToRedisArgs {
+        self.add_command(Cmd::zrangebylex_limit(key, min, max, offset, count))
+    }
+    pub fn zrevrangebylex<K, MM, M>(
+        &mut self,
+        key: K,
+        max: MM,
+        min: M,
+    ) -> &mut Pipeline where K: ToRedisArgs, MM: ToRedisArgs, M: ToRedisArgs {
+        self.add_command(Cmd::zrevrangebylex(key, max, min))
+    }
+    pub fn zrevrangebylex_limit<K, MM, M>(
+        &mut self,
+        key: K,
+        max: MM,
+        min: M,
+        offset: isize,
+        count: isize,
+    ) -> &mut Pipeline where K: ToRedisArgs, MM: ToRedisArgs, M: ToRedisArgs {
+        self.add_command(Cmd::zrevrangebylex_limit(key, max, min, offset, count))
+    }
+    pub fn zrangebyscore<K, M, MM>(
+        &mut self,
+        key: K,
+        min: M,
+        max: MM,
+    ) -> &mut Pipeline where K: ToRedisArgs, M: ToRedisArgs, MM: ToRedisArgs {
+        self.add_command(Cmd::zrangebyscore(key, min, max))
+    }
+    pub fn zrangebyscore_withscores<K, M, MM>(
+        &mut self,
+        key: K,
+        min: M,
+        max: MM,
+    ) -> &mut Pipeline where K: ToRedisArgs, M: ToRedisArgs, MM: ToRedisArgs {
+        self.add_command(Cmd::zrangebyscore_withscores(key, min, max))
+    }
+    pub fn zrangebyscore_limit<K, M, MM>(
+        &mut self,
+        key: K,
+        min: M,
+        max: MM,
+        offset: isize,
+        count: isize,
+    ) -> &mut Pipeline where K: ToRedisArgs, M: ToRedisArgs, MM: ToRedisArgs {
+        self.add_command(Cmd::zrangebyscore_limit(key, min, max, offset, count))
+    }
+    pub fn zrangebyscore_limit_withscores<K, M, MM>(
+        &mut self,
+        key: K,
+        min: M,
+        max: MM,
+        offset: isize,
+        count: isize,
+    ) -> &mut Pipeline where K: ToRedisArgs, M: ToRedisArgs, MM: ToRedisArgs {
+        self.add_command(Cmd::zrangebyscore_limit_withscores(key, min, max, offset, count))
+    }
+    pub fn zrank<K, M>(
+        &mut self,
+        key: K,
+        member: M,
+    ) -> &mut Pipeline where K: ToRedisArgs, M: ToRedisArgs {
+        self.add_command(Cmd::zrank(key, member))
+    }
+    pub fn zrem<K, M>(
+        &mut self,
+        key: K,
+        members: M,
+    ) -> &mut Pipeline where K: ToRedisArgs, M: ToRedisArgs {
+        self.add_command(Cmd::zrem(key, members))
+    }
+    pub fn zrembylex<K, M, MM>(
+        &mut self,
+        key: K,
+        min: M,
+        max: MM,
+    ) -> &mut Pipeline where K: ToRedisArgs, M: ToRedisArgs, MM: ToRedisArgs {
+        self.add_command(Cmd::zrembylex(key, min, max))
+    }
+    pub fn zremrangebyrank<K>(
+        &mut self,
+        key: K,
+        start: isize,
+        stop: isize,
+    ) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::zremrangebyrank(key, start, stop))
+    }
+    pub fn zrembyscore<K, M, MM>(
+        &mut self,
+        key: K,
+        min: M,
+        max: MM,
+    ) -> &mut Pipeline where K: ToRedisArgs, M: ToRedisArgs, MM: ToRedisArgs {
+        self.add_command(Cmd::zrembyscore(key, min, max))
+    }
+    pub fn zrevrange<K>(
+        &mut self,
+        key: K,
+        start: isize,
+        stop: isize,
+    ) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::zrevrange(key, start, stop))
+    }
+    pub fn zrevrange_withscores<K>(
+        &mut self,
+        key: K,
+        start: isize,
+        stop: isize,
+    ) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::zrevrange_withscores(key, start, stop))
+    }
+    pub fn zrevrangebyscore<K, MM, M>(
+        &mut self,
+        key: K,
+        max: MM,
+        min: M,
+    ) -> &mut Pipeline where K: ToRedisArgs, MM: ToRedisArgs, M: ToRedisArgs {
+        self.add_command(Cmd::zrevrangebyscore(key, max, min))
+    }
+    pub fn zrevrangebyscore_withscores<K, MM, M>(
+        &mut self,
+        key: K,
+        max: MM,
+        min: M,
+    ) -> &mut Pipeline where K: ToRedisArgs, MM: ToRedisArgs, M: ToRedisArgs {
+        self.add_command(Cmd::zrevrangebyscore_withscores(key, max, min))
+    }
+    pub fn zrevrangebyscore_limit<K, MM, M>(
+        &mut self,
+        key: K,
+        max: MM,
+        min: M,
+        offset: isize,
+        count: isize,
+    ) -> &mut Pipeline where K: ToRedisArgs, MM: ToRedisArgs, M: ToRedisArgs {
+        self.add_command(Cmd::zrevrangebyscore_limit(key, max, min, offset, count))
+    }
+    pub fn zrevrangebyscore_limit_withscores<K, MM, M>(
+        &mut self,
+        key: K,
+        max: MM,
+        min: M,
+        offset: isize,
+        count: isize,
+    ) -> &mut Pipeline where K: ToRedisArgs, MM: ToRedisArgs, M: ToRedisArgs {
+        self.add_command(Cmd::zrevrangebyscore_limit_withscores(key, max, min, offset, count))
+    }
+    pub fn zrevrank<K, M>(
+        &mut self,
+        key: K,
+        member: M,
+    ) -> &mut Pipeline where K: ToRedisArgs, M: ToRedisArgs {
+        self.add_command(Cmd::zrevrank(key, member))
+    }
+    pub fn zscore<K, M>(
+        &mut self,
+        key: K,
+        member: M,
+    ) -> &mut Pipeline where K: ToRedisArgs, M: ToRedisArgs {
+        self.add_command(Cmd::zscore(key, member))
+    }
+    pub fn zscore_multiple<K, M>(
+        &mut self,
+        key: K,
+        members: &[M],
+    ) -> &mut Pipeline where K: ToRedisArgs, M: ToRedisArgs {
+        self.add_command(Cmd::zscore_multiple(key, members))
+    }
+    pub fn zunionstore<D, K>(
+        &mut self,
+        dstkey: D,
+        keys: K,
+    ) -> &mut Pipeline where D: ToRedisArgs, K: ToRedisArgs {
+        self.add_command(Cmd::zunionstore(dstkey, keys))
+    }
+    pub fn zunionstore_min<D, K>(
+        &mut self,
+        dstkey: D,
+        keys: K,
+    ) -> &mut Pipeline where D: ToRedisArgs, K: ToRedisArgs {
+        self.add_command(Cmd::zunionstore_min(dstkey, keys))
+    }
+    pub fn zunionstore_max<D, K>(
+        &mut self,
+        dstkey: D,
+        keys: K,
+    ) -> &mut Pipeline where D: ToRedisArgs, K: ToRedisArgs {
+        self.add_command(Cmd::zunionstore_max(dstkey, keys))
+    }
+    pub fn zunionstore_weights<D, K, W>(
+        &mut self,
+        dstkey: D,
+        keys: &[(K, W)],
+    ) -> &mut Pipeline where D: ToRedisArgs, K: ToRedisArgs, W: ToRedisArgs {
+        self.add_command(Cmd::zunionstore_weights(dstkey, keys))
+    }
+    pub fn zunionstore_min_weights<D, K, W>(
+        &mut self,
+        dstkey: D,
+        keys: &[(K, W)],
+    ) -> &mut Pipeline where D: ToRedisArgs, K: ToRedisArgs, W: ToRedisArgs {
+        self.add_command(Cmd::zunionstore_min_weights(dstkey, keys))
+    }
+    pub fn zunionstore_max_weights<D, K, W>(
+        &mut self,
+        dstkey: D,
+        keys: &[(K, W)],
+    ) -> &mut Pipeline where D: ToRedisArgs, K: ToRedisArgs, W: ToRedisArgs {
+        self.add_command(Cmd::zunionstore_max_weights(dstkey, keys))
+    }
+    pub fn pfadd<K, E>(
+        &mut self,
+        key: K,
+        element: E,
+    ) -> &mut Pipeline where K: ToRedisArgs, E: ToRedisArgs {
+        self.add_command(Cmd::pfadd(key, element))
+    }
+    pub fn pfcount<K>(&mut self, key: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::pfcount(key))
+    }
+    pub fn pfmerge<D, S>(
+        &mut self,
+        dstkey: D,
+        srckeys: S,
+    ) -> &mut Pipeline where D: ToRedisArgs, S: ToRedisArgs {
+        self.add_command(Cmd::pfmerge(dstkey, srckeys))
+    }
+    pub fn publish<K, E>(
+        &mut self,
+        channel: K,
+        message: E,
+    ) -> &mut Pipeline where K: ToRedisArgs, E: ToRedisArgs {
+        self.add_command(Cmd::publish(channel, message))
+    }
+    pub fn object_encoding<K>(&mut self, key: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::object_encoding(key))
+    }
+    pub fn object_idletime<K>(&mut self, key: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::object_idletime(key))
+    }
+    pub fn object_freq<K>(&mut self, key: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::object_freq(key))
+    }
+    pub fn object_refcount<K>(&mut self, key: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::object_refcount(key))
+    }
+    pub fn client_getname(&mut self) -> &mut Pipeline {
+        self.add_command(Cmd::client_getname())
+    }
+    pub fn client_id(&mut self) -> &mut Pipeline {
+        self.add_command(Cmd::client_id())
+    }
+    pub fn client_setname<K>(&mut self, connection_name: K) -> &mut Pipeline where K: ToRedisArgs {
+        self.add_command(Cmd::client_setname(connection_name))
+    }
+}

@@ -1,0 +1,639 @@
+//! What a command can be given.
+use std::borrow::Cow
+use std::collections::BTreeMap
+use std::collections::BTreeSet
+use std::collections::Map
+use std::collections::Set
+use std::hash::Hash
+use std::num::NonZeroU32
+use std::num::NonZeroU64
+use std::num::NonZeroUsize
+use std::rc::Rc
+use std::sync::Arc
+
+/// Where the arguments of a command go.
+pub trait RedisWrite {
+    fn write_arg(&mut self, arg: &[u8])
+    fn write_arg_fmt<T>(&mut self, arg: T) where Self: Sized, T: Display {
+        self.write_arg(arg.to_string().as_bytes())
+    }
+}
+
+impl RedisWrite for Vec<Vec<u8>> {
+    fn write_arg(&mut self, arg: &[u8]) {
+        self.push(arg.to_vec())
+    }
+}
+
+/// How a number is to be added to.
+#[derive(PartialEq, Eq, Clone, Debug, Copy)]
+pub enum NumericBehavior {
+    NonNumeric
+    NumberIsInteger
+    NumberIsFloat
+}
+
+/// What can be an argument, or several.
+pub trait ToRedisArgs {
+    fn to_redis_args(&self) -> Vec<Vec<u8>> {
+        let mut out: Vec<Vec<u8>> = Vec::new()
+        self.write_redis_args(&mut out)
+        out
+    }
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite
+    fn describe_numeric_behavior(&self) -> NumericBehavior {
+        NumericBehavior::NonNumeric
+    }
+    fn num_of_args(&self) -> usize {
+        1
+    }
+    /// One after the other, but bytes as one argument.
+    fn write_args_from_slice<W>(
+        items: &[Self],
+        out: &mut W,
+    ) where Self: Sized, W: ?Sized + RedisWrite {
+        for item in items {
+            item.write_redis_args(out)
+        }
+    }
+    /// Whether a list of these is one argument.
+    fn is_single_vec_arg(items: &[Self]) -> bool where Self: Sized {
+        items.len() == 1 && items[0].num_of_args() <= 1
+    }
+}
+
+/// How many arguments a list is.
+fn count_args<T>(items: &[T]) -> usize where T: ToRedisArgs {
+    if T::is_single_vec_arg(items) {
+        1
+    } else if items.len() == 1 {
+        items[0].num_of_args()
+    } else {
+        items.len()
+    }
+}
+
+impl ToRedisArgs for u8 {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        out.write_arg(self.to_string().as_bytes())
+    }
+    fn write_args_from_slice<W>(items: &[u8], out: &mut W) where W: ?Sized + RedisWrite {
+        out.write_arg(items)
+    }
+    fn is_single_vec_arg(_items: &[u8]) -> bool {
+        true
+    }
+}
+
+impl ToRedisArgs for NonZeroU32 {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        self.get().write_redis_args(out)
+    }
+    fn describe_numeric_behavior(&self) -> NumericBehavior {
+        NumericBehavior::NumberIsInteger
+    }
+}
+
+impl ToRedisArgs for NonZeroU64 {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        self.get().write_redis_args(out)
+    }
+    fn describe_numeric_behavior(&self) -> NumericBehavior {
+        NumericBehavior::NumberIsInteger
+    }
+}
+
+impl ToRedisArgs for NonZeroUsize {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        self.get().write_redis_args(out)
+    }
+    fn describe_numeric_behavior(&self) -> NumericBehavior {
+        NumericBehavior::NumberIsInteger
+    }
+}
+
+impl ToRedisArgs for i8 {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        out.write_arg(self.to_string().as_bytes())
+    }
+    fn describe_numeric_behavior(&self) -> NumericBehavior {
+        NumericBehavior::NumberIsInteger
+    }
+}
+
+impl ToRedisArgs for i16 {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        out.write_arg(self.to_string().as_bytes())
+    }
+    fn describe_numeric_behavior(&self) -> NumericBehavior {
+        NumericBehavior::NumberIsInteger
+    }
+}
+
+impl ToRedisArgs for u16 {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        out.write_arg(self.to_string().as_bytes())
+    }
+    fn describe_numeric_behavior(&self) -> NumericBehavior {
+        NumericBehavior::NumberIsInteger
+    }
+}
+
+impl ToRedisArgs for i32 {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        out.write_arg(self.to_string().as_bytes())
+    }
+    fn describe_numeric_behavior(&self) -> NumericBehavior {
+        NumericBehavior::NumberIsInteger
+    }
+}
+
+impl ToRedisArgs for u32 {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        out.write_arg(self.to_string().as_bytes())
+    }
+    fn describe_numeric_behavior(&self) -> NumericBehavior {
+        NumericBehavior::NumberIsInteger
+    }
+}
+
+impl ToRedisArgs for i64 {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        out.write_arg(self.to_string().as_bytes())
+    }
+    fn describe_numeric_behavior(&self) -> NumericBehavior {
+        NumericBehavior::NumberIsInteger
+    }
+}
+
+impl ToRedisArgs for u64 {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        out.write_arg(self.to_string().as_bytes())
+    }
+    fn describe_numeric_behavior(&self) -> NumericBehavior {
+        NumericBehavior::NumberIsInteger
+    }
+}
+
+impl ToRedisArgs for isize {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        out.write_arg(self.to_string().as_bytes())
+    }
+    fn describe_numeric_behavior(&self) -> NumericBehavior {
+        NumericBehavior::NumberIsInteger
+    }
+}
+
+impl ToRedisArgs for usize {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        out.write_arg(self.to_string().as_bytes())
+    }
+    fn describe_numeric_behavior(&self) -> NumericBehavior {
+        NumericBehavior::NumberIsInteger
+    }
+}
+
+impl ToRedisArgs for f32 {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        out.write_arg(format("{:?}", self).as_bytes())
+    }
+    fn describe_numeric_behavior(&self) -> NumericBehavior {
+        NumericBehavior::NumberIsFloat
+    }
+}
+
+impl ToRedisArgs for f64 {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        out.write_arg(format("{:?}", self).as_bytes())
+    }
+    fn describe_numeric_behavior(&self) -> NumericBehavior {
+        NumericBehavior::NumberIsFloat
+    }
+}
+
+impl ToRedisArgs for bool {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        out.write_arg(
+            if *self {
+                b"1"
+            } else {
+                b"0"
+            },
+        )
+    }
+}
+
+impl ToRedisArgs for String {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        out.write_arg(self.as_bytes())
+    }
+}
+
+impl ToRedisArgs for str {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        out.write_arg(self.as_bytes())
+    }
+}
+
+impl ToRedisArgs for Cow<'_, str> {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        out.write_arg(self.as_bytes())
+    }
+}
+
+impl<T> ToRedisArgs for Option<T> where T: ToRedisArgs {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        if let Some(value) = self {
+            value.write_redis_args(out)
+        }
+    }
+    fn describe_numeric_behavior(&self) -> NumericBehavior {
+        match self {
+            Some(value) => value.describe_numeric_behavior()
+            None => NumericBehavior::NonNumeric
+        }
+    }
+    fn num_of_args(&self) -> usize {
+        match self {
+            Some(value) => value.num_of_args()
+            None => 0
+        }
+    }
+}
+
+impl<T> ToRedisArgs for Vec<T> where T: ToRedisArgs {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        T::write_args_from_slice(&self[..], out)
+    }
+    fn num_of_args(&self) -> usize {
+        count_args(&self[..])
+    }
+}
+
+impl<T> ToRedisArgs for [T] where T: ToRedisArgs {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        T::write_args_from_slice(self, out)
+    }
+    fn num_of_args(&self) -> usize {
+        count_args(self)
+    }
+}
+
+impl<T, const N: usize> ToRedisArgs for [T; N] where T: ToRedisArgs {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        T::write_args_from_slice(&self[..], out)
+    }
+    fn num_of_args(&self) -> usize {
+        count_args(&self[..])
+    }
+}
+
+impl<T> ToRedisArgs for &T where T: ?Sized + ToRedisArgs {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        (**self).write_redis_args(out)
+    }
+    fn describe_numeric_behavior(&self) -> NumericBehavior {
+        (**self).describe_numeric_behavior()
+    }
+    fn num_of_args(&self) -> usize {
+        (**self).num_of_args()
+    }
+}
+
+impl<T> ToRedisArgs for &mut T where T: ?Sized + ToRedisArgs {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        (**self).write_redis_args(out)
+    }
+    fn describe_numeric_behavior(&self) -> NumericBehavior {
+        (**self).describe_numeric_behavior()
+    }
+    fn num_of_args(&self) -> usize {
+        (**self).num_of_args()
+    }
+}
+
+impl<T> ToRedisArgs for Box<T> where T: ?Sized + ToRedisArgs {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        (**self).write_redis_args(out)
+    }
+    fn describe_numeric_behavior(&self) -> NumericBehavior {
+        (**self).describe_numeric_behavior()
+    }
+    fn num_of_args(&self) -> usize {
+        (**self).num_of_args()
+    }
+}
+
+impl<T> ToRedisArgs for Arc<T> where T: ?Sized + ToRedisArgs {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        (**self).write_redis_args(out)
+    }
+    fn describe_numeric_behavior(&self) -> NumericBehavior {
+        (**self).describe_numeric_behavior()
+    }
+    fn num_of_args(&self) -> usize {
+        (**self).num_of_args()
+    }
+}
+
+impl<T> ToRedisArgs for Rc<T> where T: ?Sized + ToRedisArgs {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        (**self).write_redis_args(out)
+    }
+    fn describe_numeric_behavior(&self) -> NumericBehavior {
+        (**self).describe_numeric_behavior()
+    }
+    fn num_of_args(&self) -> usize {
+        (**self).num_of_args()
+    }
+}
+
+impl<T> ToRedisArgs for Set<T> where T: ToRedisArgs + Eq + Hash {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        for item in self.iter() {
+            item.write_redis_args(out)
+        }
+    }
+    fn num_of_args(&self) -> usize {
+        self.len()
+    }
+}
+
+impl<T> ToRedisArgs for BTreeSet<T> where T: ToRedisArgs + Ord {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        for item in self.iter() {
+            item.write_redis_args(out)
+        }
+    }
+    fn num_of_args(&self) -> usize {
+        self.len()
+    }
+}
+
+impl<K, V> ToRedisArgs for Map<K, V> where K: ToRedisArgs + Eq + Hash, V: ToRedisArgs {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        for (key, value) in self.iter() {
+            assert(key.num_of_args() <= 1 && value.num_of_args() <= 1)
+            key.write_redis_args(out)
+            value.write_redis_args(out)
+        }
+    }
+    fn num_of_args(&self) -> usize {
+        self.len()
+    }
+}
+
+impl<K, V> ToRedisArgs for BTreeMap<K, V> where K: ToRedisArgs + Ord, V: ToRedisArgs {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        for (key, value) in self.iter() {
+            assert(key.num_of_args() <= 1 && value.num_of_args() <= 1)
+            key.write_redis_args(out)
+            value.write_redis_args(out)
+        }
+    }
+    fn num_of_args(&self) -> usize {
+        self.len()
+    }
+}
+
+impl<T1> ToRedisArgs for (T1,) where T1: ToRedisArgs {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        self.0.write_redis_args(out)
+    }
+    fn num_of_args(&self) -> usize {
+        1
+    }
+}
+
+impl<T1, T2> ToRedisArgs for (T1, T2) where T1: ToRedisArgs, T2: ToRedisArgs {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        self.0.write_redis_args(out)
+        self.1.write_redis_args(out)
+    }
+    fn num_of_args(&self) -> usize {
+        2
+    }
+}
+
+impl<T1, T2, T3> ToRedisArgs for (T1, T2, T3) where T1: ToRedisArgs, T2: ToRedisArgs,
+    T3: ToRedisArgs {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        self.0.write_redis_args(out)
+        self.1.write_redis_args(out)
+        self.2.write_redis_args(out)
+    }
+    fn num_of_args(&self) -> usize {
+        3
+    }
+}
+
+impl<T1, T2, T3, T4> ToRedisArgs for (T1, T2, T3, T4) where T1: ToRedisArgs, T2: ToRedisArgs,
+    T3: ToRedisArgs, T4: ToRedisArgs {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        self.0.write_redis_args(out)
+        self.1.write_redis_args(out)
+        self.2.write_redis_args(out)
+        self.3.write_redis_args(out)
+    }
+    fn num_of_args(&self) -> usize {
+        4
+    }
+}
+
+impl<T1, T2, T3, T4, T5> ToRedisArgs for (T1, T2, T3, T4, T5) where T1: ToRedisArgs,
+    T2: ToRedisArgs, T3: ToRedisArgs, T4: ToRedisArgs, T5: ToRedisArgs {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        self.0.write_redis_args(out)
+        self.1.write_redis_args(out)
+        self.2.write_redis_args(out)
+        self.3.write_redis_args(out)
+        self.4.write_redis_args(out)
+    }
+    fn num_of_args(&self) -> usize {
+        5
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6> ToRedisArgs for (T1, T2, T3, T4, T5, T6) where T1: ToRedisArgs,
+    T2: ToRedisArgs, T3: ToRedisArgs, T4: ToRedisArgs, T5: ToRedisArgs, T6: ToRedisArgs {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        self.0.write_redis_args(out)
+        self.1.write_redis_args(out)
+        self.2.write_redis_args(out)
+        self.3.write_redis_args(out)
+        self.4.write_redis_args(out)
+        self.5.write_redis_args(out)
+    }
+    fn num_of_args(&self) -> usize {
+        6
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7> ToRedisArgs for (T1, T2, T3, T4, T5, T6, T7) where T1: ToRedisArgs,
+    T2: ToRedisArgs, T3: ToRedisArgs, T4: ToRedisArgs, T5: ToRedisArgs, T6: ToRedisArgs,
+    T7: ToRedisArgs {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        self.0.write_redis_args(out)
+        self.1.write_redis_args(out)
+        self.2.write_redis_args(out)
+        self.3.write_redis_args(out)
+        self.4.write_redis_args(out)
+        self.5.write_redis_args(out)
+        self.6.write_redis_args(out)
+    }
+    fn num_of_args(&self) -> usize {
+        7
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8> ToRedisArgs for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+) where T1: ToRedisArgs, T2: ToRedisArgs, T3: ToRedisArgs, T4: ToRedisArgs, T5: ToRedisArgs,
+    T6: ToRedisArgs, T7: ToRedisArgs, T8: ToRedisArgs {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        self.0.write_redis_args(out)
+        self.1.write_redis_args(out)
+        self.2.write_redis_args(out)
+        self.3.write_redis_args(out)
+        self.4.write_redis_args(out)
+        self.5.write_redis_args(out)
+        self.6.write_redis_args(out)
+        self.7.write_redis_args(out)
+    }
+    fn num_of_args(&self) -> usize {
+        8
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9> ToRedisArgs for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+) where T1: ToRedisArgs, T2: ToRedisArgs, T3: ToRedisArgs, T4: ToRedisArgs, T5: ToRedisArgs,
+    T6: ToRedisArgs, T7: ToRedisArgs, T8: ToRedisArgs, T9: ToRedisArgs {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        self.0.write_redis_args(out)
+        self.1.write_redis_args(out)
+        self.2.write_redis_args(out)
+        self.3.write_redis_args(out)
+        self.4.write_redis_args(out)
+        self.5.write_redis_args(out)
+        self.6.write_redis_args(out)
+        self.7.write_redis_args(out)
+        self.8.write_redis_args(out)
+    }
+    fn num_of_args(&self) -> usize {
+        9
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10> ToRedisArgs for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+) where T1: ToRedisArgs, T2: ToRedisArgs, T3: ToRedisArgs, T4: ToRedisArgs, T5: ToRedisArgs,
+    T6: ToRedisArgs, T7: ToRedisArgs, T8: ToRedisArgs, T9: ToRedisArgs, T10: ToRedisArgs {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        self.0.write_redis_args(out)
+        self.1.write_redis_args(out)
+        self.2.write_redis_args(out)
+        self.3.write_redis_args(out)
+        self.4.write_redis_args(out)
+        self.5.write_redis_args(out)
+        self.6.write_redis_args(out)
+        self.7.write_redis_args(out)
+        self.8.write_redis_args(out)
+        self.9.write_redis_args(out)
+    }
+    fn num_of_args(&self) -> usize {
+        10
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11> ToRedisArgs for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+) where T1: ToRedisArgs, T2: ToRedisArgs, T3: ToRedisArgs, T4: ToRedisArgs, T5: ToRedisArgs,
+    T6: ToRedisArgs, T7: ToRedisArgs, T8: ToRedisArgs, T9: ToRedisArgs, T10: ToRedisArgs,
+    T11: ToRedisArgs {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        self.0.write_redis_args(out)
+        self.1.write_redis_args(out)
+        self.2.write_redis_args(out)
+        self.3.write_redis_args(out)
+        self.4.write_redis_args(out)
+        self.5.write_redis_args(out)
+        self.6.write_redis_args(out)
+        self.7.write_redis_args(out)
+        self.8.write_redis_args(out)
+        self.9.write_redis_args(out)
+        self.10.write_redis_args(out)
+    }
+    fn num_of_args(&self) -> usize {
+        11
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12> ToRedisArgs for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+) where T1: ToRedisArgs, T2: ToRedisArgs, T3: ToRedisArgs, T4: ToRedisArgs, T5: ToRedisArgs,
+    T6: ToRedisArgs, T7: ToRedisArgs, T8: ToRedisArgs, T9: ToRedisArgs, T10: ToRedisArgs,
+    T11: ToRedisArgs, T12: ToRedisArgs {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        self.0.write_redis_args(out)
+        self.1.write_redis_args(out)
+        self.2.write_redis_args(out)
+        self.3.write_redis_args(out)
+        self.4.write_redis_args(out)
+        self.5.write_redis_args(out)
+        self.6.write_redis_args(out)
+        self.7.write_redis_args(out)
+        self.8.write_redis_args(out)
+        self.9.write_redis_args(out)
+        self.10.write_redis_args(out)
+        self.11.write_redis_args(out)
+    }
+    fn num_of_args(&self) -> usize {
+        12
+    }
+}

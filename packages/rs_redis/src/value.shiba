@@ -1,0 +1,278 @@
+//! What the server answers.
+use std::fmt::Formatter
+
+use error::ErrorKind
+use error::RedisError
+use error::RedisResult
+
+/// An error that the server put in its answer.
+#[derive(PartialEq, Debug, Clone)]
+pub struct ServerError {
+    pub(package) code: String
+    pub(package) detail: Option<String>
+}
+
+impl ServerError {
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+    pub fn details(&self) -> Option<&str> {
+        self.detail.as_deref()
+    }
+    /// From the line `CODE what happened`.
+    pub(package) fn parse(line: &str) -> ServerError {
+        match line.split_once(' ') {
+            Some((code, detail)) => ServerError {
+                code: code.to_string(),
+                detail: Some(detail.to_string()),
+            }
+            None => ServerError { code: line.to_string(), detail: None }
+        }
+    }
+}
+
+/// How a verbatim string is to be shown.
+#[derive(PartialEq, Clone, Debug)]
+pub enum VerbatimFormat {
+    Unknown(String)
+    Markdown
+    Text
+}
+
+impl Display for VerbatimFormat {
+    fn fmt(&self, f: &mut Formatter) {
+        match self {
+            VerbatimFormat::Unknown(name) => f.write_str(name)
+            VerbatimFormat::Markdown => f.write_str("mkd")
+            VerbatimFormat::Text => f.write_str("txt")
+        }
+    }
+}
+
+/// What the server sent without being asked.
+#[derive(PartialEq, Clone, Debug)]
+pub enum PushKind {
+    Disconnection
+    Other(String)
+    Invalidate
+    Message
+    PMessage
+    SMessage
+    Unsubscribe
+    PUnsubscribe
+    SUnsubscribe
+    Subscribe
+    PSubscribe
+    SSubscribe
+}
+
+impl PushKind {
+    /// Whether it answers a command.
+    pub(package) fn has_reply(&self) -> bool {
+        match self {
+            PushKind::Unsubscribe | PushKind::PUnsubscribe | PushKind::SUnsubscribe | PushKind::Subscribe | PushKind::PSubscribe | PushKind::SSubscribe => true
+            _ => false
+        }
+    }
+    pub(package) fn named(name: String) -> PushKind {
+        match name {
+            "invalidate" => PushKind::Invalidate
+            "message" => PushKind::Message
+            "pmessage" => PushKind::PMessage
+            "smessage" => PushKind::SMessage
+            "unsubscribe" => PushKind::Unsubscribe
+            "punsubscribe" => PushKind::PUnsubscribe
+            "sunsubscribe" => PushKind::SUnsubscribe
+            "subscribe" => PushKind::Subscribe
+            "psubscribe" => PushKind::PSubscribe
+            "ssubscribe" => PushKind::SSubscribe
+            _ => PushKind::Other(name)
+        }
+    }
+}
+
+impl Display for PushKind {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(
+            match self {
+                PushKind::Other(name) => name.as_str()
+                PushKind::Disconnection => "disconnection"
+                PushKind::Invalidate => "invalidate"
+                PushKind::Message => "message"
+                PushKind::PMessage => "pmessage"
+                PushKind::SMessage => "smessage"
+                PushKind::Unsubscribe => "unsubscribe"
+                PushKind::PUnsubscribe => "punsubscribe"
+                PushKind::SUnsubscribe => "sunsubscribe"
+                PushKind::Subscribe => "subscribe"
+                PushKind::PSubscribe => "psubscribe"
+                PushKind::SSubscribe => "ssubscribe"
+            },
+        )
+    }
+}
+
+/// A push message of a RESP3 connection.
+#[derive(PartialEq, Clone, Debug)]
+pub struct PushInfo {
+    pub kind: PushKind
+    pub data: Vec<Value>
+}
+
+/// An answer.
+#[derive(PartialEq, Clone)]
+pub enum Value {
+    Nil
+    Int(i64)
+    BulkString(Vec<u8>)
+    Array(Vec<Value>)
+    SimpleString(String)
+    Okay
+    Map(Vec<(Value, Value)>)
+    Attribute {
+        data: Box<Value>
+        attributes: Vec<(Value, Value)>
+    }
+    Set(Vec<Value>)
+    Double(f64)
+    Boolean(bool)
+    VerbatimString {
+        format: VerbatimFormat
+        text: String
+    }
+    /// Its digits.
+    BigNumber(String)
+    Push {
+        kind: PushKind
+        data: Vec<Value>
+    }
+    ServerError(ServerError)
+}
+
+impl Value {
+    /// Whether it is what `SCAN` and its like answer: a cursor and a list.
+    pub fn looks_like_cursor(&self) -> bool {
+        match self {
+            Value::Array(items) => match items.as_slice() {
+                [Value::BulkString(_), Value::Array(_)] => true
+                _ => false
+            }
+            _ => false
+        }
+    }
+    pub fn as_sequence(&self) -> Option<&[Value]> {
+        match self {
+            Value::Array(items) | Value::Set(items) => Some(items.as_slice())
+            Value::Nil => Some(&[])
+            _ => None
+        }
+    }
+    pub fn into_sequence(self) -> Result<Vec<Value>, Value> {
+        match self {
+            Value::Array(items) | Value::Set(items) => Ok(items)
+            Value::Nil => Ok(Vec::new())
+            other => Err(other)
+        }
+    }
+    /// The pairs of a map, or of a list that has them one after the other.
+    pub(package) fn pairs(&self) -> Option<Vec<(&Value, &Value)>> {
+        match self {
+            Value::Array(items) if items.len() % 2 == 0 => Some(
+                items.chunks(2).map(fn(pair) { (&pair[0], &pair[1]) }).collect(),
+            )
+            Value::Map(items) => Some(items.iter().map(fn(pair) { (&pair.0, &pair.1) }).collect())
+            _ => None
+        }
+    }
+    /// What an attribute is about, else the value itself.
+    pub(package) fn inner(&self) -> &Value {
+        match self {
+            Value::Attribute { data, attributes: _ } => data
+            _ => self
+        }
+    }
+    pub(package) fn into_inner(self) -> Value {
+        match self {
+            Value::Attribute { data, attributes: _ } => *data
+            other => other
+        }
+    }
+    /// The value, unless an error of the server is anywhere in it.
+    pub fn extract_error(self) -> RedisResult<Value> {
+        match self {
+            Value::Array(items) => Ok(Value::Array(Value::extract_errors(items)?))
+            Value::Set(items) => Ok(Value::Set(Value::extract_errors(items)?))
+            Value::Map(items) => Ok(Value::Map(Value::extract_pairs(items)?))
+            Value::Attribute { data, attributes } => {
+                let data = (*data).extract_error()?
+                Ok(
+                    Value::Attribute {
+                        data: Box::new(data),
+                        attributes: Value::extract_pairs(attributes)?,
+                    },
+                )
+            }
+            Value::Push { kind, data } => Ok(
+                Value::Push { kind, data: Value::extract_errors(data)? },
+            )
+            Value::ServerError(error) => Err(RedisError::from(error))
+            other => Ok(other)
+        }
+    }
+    pub(package) fn extract_errors(items: Vec<Value>) -> RedisResult<Vec<Value>> {
+        items.into_iter().map(fn(item) { item.extract_error() }).collect()
+    }
+    fn extract_pairs(items: Vec<(Value, Value)>) -> RedisResult<Vec<(Value, Value)>> {
+        items.into_iter().map(
+            fn(item) {
+                let (key, value) = item
+                Ok((key.extract_error()?, value.extract_error()?))
+            },
+        ).collect()
+    }
+    /// Why it cannot be read as what was asked for.
+    pub(package) fn mismatch<T>(&self, why: &str) -> RedisResult<T> {
+        Err(
+            RedisError::from(
+                (
+                    ErrorKind::TypeError,
+                    "Response was of incompatible type",
+                    format("{why:?} (response was {:?})", self),
+                ),
+            ),
+        )
+    }
+}
+
+impl Debug for Value {
+    fn fmt(&self, f: &mut Formatter) {
+        let text = match self {
+            Value::Nil => "nil".to_string()
+            Value::Int(n) => format("int({n})")
+            Value::BulkString(bytes) => match std::str::from_utf8(bytes) {
+                Ok(text) => format("bulk-string('{text:?}')")
+                Err(_) => format("binary-data({bytes:?})")
+            }
+            Value::Array(items) => format("array({items:?})")
+            Value::Push { kind, data } => format("push({kind:?}, {data:?})")
+            Value::Okay => "ok".to_string()
+            Value::SimpleString(text) => format("simple-string({text:?})")
+            Value::Map(items) => format("map({items:?})")
+            Value::Attribute { data, attributes: _ } => format("attribute({data:?})")
+            Value::Set(items) => format("set({items:?})")
+            Value::Double(n) => format("double({n:?})")
+            Value::Boolean(on) => format("boolean({on})")
+            Value::VerbatimString { format, text } => std::fmt::format(
+                "verbatim-string({:?},{:?})",
+                format,
+                text,
+            )
+            Value::BigNumber(digits) => format("big-number({digits})")
+            Value::ServerError(error) => match &error.detail {
+                Some(detail) => format("Server error: `{}: {detail}`", error.code)
+                None => format("Server error: `{}`", error.code)
+            }
+        }
+        f.write_str(&text)
+    }
+}

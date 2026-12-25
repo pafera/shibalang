@@ -1,0 +1,517 @@
+//! Connections that are used again.
+use std::collections::VecDeque
+use std::convert::AsMut
+use std::convert::AsRef
+use std::error::Error
+use std::fmt::Formatter
+use std::ops::Deref
+use std::ops::DerefMut
+use std::sync::Arc
+use std::sync::Mutex
+use std::sync::atomic::AtomicUsize
+use std::sync::atomic::Ordering
+use std::time::Duration
+use std::time::Instant
+
+use config::PoolBuilder
+use config::PoolConfig
+use config::QueueMode
+use config::Runtime
+use config::Timeouts
+use rs_redis::Client
+use rs_redis::Cmd
+use rs_redis::IntoConnectionInfo
+use rs_redis::Pipeline
+use rs_redis::RedisError
+use rs_redis::RedisResult
+use rs_redis::Value
+use rs_redis::aio::ConnectionLike
+use rs_redis::aio::MultiplexedConnection
+use rs_tokio::sync::Semaphore
+use rs_tokio::sync::TryAcquireError
+use rs_tokio::time::timeout
+
+/// Makes connections, and sees whether they still work.
+pub struct Manager {
+    client: Client
+    ping_number: AtomicUsize
+}
+
+impl Manager {
+    pub fn new<T>(params: T) -> RedisResult<Manager> where T: IntoConnectionInfo {
+        Ok(Manager { client: Client::open(params)?, ping_number: AtomicUsize::new(0) })
+    }
+    fn create(&self) -> RedisResult<MultiplexedConnection> {
+        self.client.get_multiplexed_async_connection()
+    }
+    /// Whether the server answers. Nothing is watched after this.
+    fn works(&self, connection: &mut MultiplexedConnection) -> bool {
+        let number = self.ping_number.fetch_add(1).to_string()
+        let mut pipeline = Pipeline::with_capacity(2)
+        let _ = pipeline.cmd("UNWATCH").ignore().cmd("PING").arg(&number)
+        match pipeline.query_async::<(String,)>(connection) {
+            Ok((answer,)) => answer == number
+            Err(_) => false
+        }
+    }
+}
+
+impl Debug for Manager {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(&format("Manager {{ client: {:?} }}", self.client))
+    }
+}
+
+/// How a connection has been used.
+#[derive(Clone, Copy, Debug)]
+pub struct Metrics {
+    pub created: Instant
+    /// When it was last given out, but for the first time.
+    pub recycled: Option<Instant>
+    pub recycle_count: usize
+}
+
+impl Metrics {
+    pub fn age(&self) -> Duration {
+        self.created.elapsed()
+    }
+    pub fn last_used(&self) -> Duration {
+        self.recycled.unwrap_or(self.created).elapsed()
+    }
+}
+
+struct Entry {
+    connection: MultiplexedConnection
+    metrics: Metrics
+}
+
+struct Slots {
+    free: VecDeque<Entry>
+    /// How many there are, free or in use.
+    size: usize
+    max_size: usize
+    /// How many permits a smaller `max_size` still has to take back.
+    owed: usize
+}
+
+struct Shared {
+    manager: Manager
+    slots: Mutex<Slots>
+    /// How many are in use or waited for.
+    users: AtomicUsize
+    /// A permit for each connection that can be given out: with those in use, and less
+    /// what is `owed`, there are `max_size`.
+    permits: Semaphore
+    config: PoolConfig
+    runtime: Option<Runtime>
+}
+
+impl Shared {
+    /// Give a permit back, or keep it when one is owed.
+    fn free_permit(&self, slots: &mut Slots) {
+        if slots.owed > 0 {
+            slots.owed -= 1
+        } else {
+            self.permits.add_permits(1)
+        }
+    }
+    /// Take back what is owed from the permits that nobody has.
+    fn settle(&self, slots: &mut Slots) {
+        while slots.owed > 0 {
+            let Ok(permit) = self.permits.try_acquire() else {
+                break
+            }
+            permit.forget()
+            slots.owed -= 1
+        }
+    }
+    fn put_back(&self, entry: Entry) {
+        let _ = self.users.fetch_sub(1)
+        let mut unwanted = None
+        let mut slots = self.slots.lock_ignore_poison()
+        if slots.size > slots.max_size {
+            slots.size -= 1
+            unwanted = Some(entry)
+        } else {
+            slots.free.push_back(entry)
+        }
+        self.free_permit(&mut slots)
+        // Closing it needs no lock.
+        drop(slots)
+        drop(unwanted)
+    }
+    fn let_go(&self) {
+        let _ = self.users.fetch_sub(1)
+        let mut slots = self.slots.lock_ignore_poison()
+        slots.size -= 1
+        self.free_permit(&mut slots)
+    }
+}
+
+/// Counts one that waits, until it has a connection.
+struct User<'a> {
+    shared: &'a Shared
+    served: bool
+    /// Whether it has a permit, which it gives back unless it is served.
+    permitted: bool
+}
+
+impl Drop for User<'_> {
+    fn drop(&mut self) {
+        if self.served {
+            return
+        }
+        let _ = self.shared.users.fetch_sub(1)
+        let mut slots = self.shared.slots.lock_ignore_poison()
+        if self.permitted {
+            self.shared.free_permit(&mut slots)
+        } else {
+            // While one waits, `resize` cannot take a free permit.
+            self.shared.settle(&mut slots)
+        }
+    }
+}
+
+/// A connection that is not known to work: gone, unless it is taken out.
+struct Unready<'a> {
+    shared: &'a Shared
+    entry: Option<Entry>
+}
+
+impl Drop for Unready<'_> {
+    fn drop(&mut self) {
+        if self.entry.is_some() {
+            self.shared.slots.lock_ignore_poison().size -= 1
+        }
+    }
+}
+
+/// Which wait of `get` took too long.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimeoutType {
+    /// For a free connection.
+    Wait
+    /// For a new one.
+    Create
+    /// For an old one's answer.
+    Recycle
+}
+
+/// Why there is no connection.
+#[derive(Debug)]
+pub enum PoolError {
+    Timeout(TimeoutType)
+    /// A new one could not be made.
+    Backend(RedisError)
+    Closed
+    /// There is a timeout, but no runtime.
+    NoRuntimeSpecified
+}
+
+impl From<RedisError> for PoolError {
+    fn from(error: RedisError) -> PoolError {
+        PoolError::Backend(error)
+    }
+}
+
+impl Display for PoolError {
+    fn fmt(&self, f: &mut Formatter) {
+        match self {
+            PoolError::Timeout(TimeoutType::Wait) => {
+                f.write_str("Timeout occurred while waiting for a slot to become available")
+            }
+            PoolError::Timeout(TimeoutType::Create) => {
+                f.write_str("Timeout occurred while creating a new object")
+            }
+            PoolError::Timeout(TimeoutType::Recycle) => {
+                f.write_str("Timeout occurred while recycling an object")
+            }
+            PoolError::Backend(error) => {
+                f.write_str(&format("Error occurred while creating a new object: {error}"))
+            }
+            PoolError::Closed => f.write_str("Pool has been closed")
+            PoolError::NoRuntimeSpecified => f.write_str("No runtime specified")
+        }
+    }
+}
+
+impl Error for PoolError {
+    fn source(&self) -> Option<&dyn Error + 'static> {
+        match self {
+            PoolError::Backend(error) => Some(error)
+            _ => None
+        }
+    }
+}
+
+/// How many connections a pool has.
+#[derive(Clone, Copy, Debug)]
+pub struct Status {
+    pub max_size: usize
+    pub size: usize
+    /// How many are free.
+    pub available: usize
+    /// How many callers wait.
+    pub waiting: usize
+}
+
+/// What [`Pool::retain`] did.
+#[derive(Debug)]
+pub struct RetainResult {
+    pub retained: usize
+    pub removed: Vec<MultiplexedConnection>
+}
+
+/// Connections to one server. Its clones share them.
+#[derive(Clone)]
+pub struct Pool { shared: Arc<Shared> }
+
+impl Pool {
+    pub fn builder(manager: Manager) -> PoolBuilder {
+        PoolBuilder { manager, config: PoolConfig::default(), runtime: None }
+    }
+    pub(package) fn from_builder(builder: PoolBuilder) -> Pool {
+        let PoolBuilder { manager, config, runtime } = builder
+        let slots = Slots { free: VecDeque::new(), size: 0, max_size: config.max_size, owed: 0 }
+        Pool { shared: Arc::new(
+            Shared {
+                manager,
+                slots: Mutex::new(slots),
+                users: AtomicUsize::new(0),
+                permits: Semaphore::new(config.max_size),
+                config,
+                runtime,
+            },
+        ) }
+    }
+    /// Wait for a connection that works.
+    pub fn get(&self) -> Result<Connection, PoolError> {
+        self.timeout_get(&self.timeouts())
+    }
+    /// [`Pool::get`] with other timeouts. A `wait` of zero does not wait.
+    pub fn timeout_get(&self, timeouts: &Timeouts) -> Result<Connection, PoolError> {
+        let shared = &*self.shared
+        let _ = shared.users.fetch_add(1)
+        let mut user = User { shared, served: false, permitted: false }
+        let permit = if timeouts.wait == Some(Duration::ZERO) {
+            shared.permits.try_acquire().map_err(
+                fn(error) {
+                    match error {
+                        TryAcquireError::Closed => PoolError::Closed
+                        TryAcquireError::NoPermits => PoolError::Timeout(TimeoutType::Wait)
+                    }
+                },
+            )?
+        } else {
+            self.limited(
+                TimeoutType::Wait,
+                timeouts.wait,
+                fn() { shared.permits.acquire() },
+            )?.map_err(fn(_) { PoolError::Closed })?
+        }
+        permit.forget()
+        user.permitted = true
+        // `resize` could not while this one waited.
+        shared.settle(&mut shared.slots.lock_ignore_poison())
+        let entry = loop {
+            let mut slots = shared.slots.lock_ignore_poison()
+            let free = match shared.config.queue_mode {
+                QueueMode::Fifo => slots.free.pop_front()
+                QueueMode::Lifo => slots.free.pop_back()
+            }
+            drop(slots)
+            let Some(entry) = free else {
+                break self.create(timeouts)?
+            }
+            // One that does not work any more is dropped for the next.
+            if let Some(entry) = self.recycle(timeouts, entry) {
+                break entry
+            }
+        }
+        user.served = true
+        Ok(Connection { shared: self.shared.clone(), entry: Some(entry) })
+    }
+    fn recycle(&self, timeouts: &Timeouts, entry: Entry) -> Option<Entry> {
+        let shared = &*self.shared
+        let mut unready = Unready { shared, entry: Some(entry) }
+        let entry = unready.entry.as_mut()?
+        let works = self.limited(
+            TimeoutType::Recycle,
+            timeouts.recycle,
+            fn() { shared.manager.works(&mut entry.connection) },
+        ).unwrap_or(false)
+        if !works {
+            return None
+        }
+        entry.metrics.recycle_count += 1
+        entry.metrics.recycled = Some(Instant::now())
+        unready.entry.take()
+    }
+    fn create(&self, timeouts: &Timeouts) -> Result<Entry, PoolError> {
+        let shared = &*self.shared
+        let connection = self.limited(
+            TimeoutType::Create,
+            timeouts.create,
+            fn() { shared.manager.create() },
+        )??
+        shared.slots.lock_ignore_poison().size += 1
+        let metrics = Metrics { created: Instant::now(), recycled: None, recycle_count: 0 }
+        Ok(Entry { connection, metrics })
+    }
+    fn limited<T, F>(&self, what: TimeoutType, limit: Option<Duration>, f: F) -> Result<
+        T,
+        PoolError,
+    > where F: FnOnce() -> T {
+        match (limit, self.shared.runtime) {
+            (None, _) => Ok(f())
+            (Some(limit), Some(_)) => timeout(limit, f).map_err(fn(_) { PoolError::Timeout(what) })
+            (Some(_), None) => Err(PoolError::NoRuntimeSpecified)
+        }
+    }
+    /// Change how many connections there can be. Free ones over that are closed now,
+    /// others when they are given back.
+    pub fn resize(&self, max_size: usize) {
+        let permits = &self.shared.permits
+        if permits.is_closed() {
+            return
+        }
+        let mut unwanted = Vec::new()
+        let mut slots = self.shared.slots.lock_ignore_poison()
+        let before = slots.max_size
+        slots.max_size = max_size
+        // A connection in use keeps its permit until it is given back.
+        slots.owed += before.saturating_sub(max_size)
+        self.shared.settle(&mut slots)
+        let more = max_size.saturating_sub(before)
+        let settled = more.min(slots.owed)
+        slots.owed -= settled
+        permits.add_permits(more - settled)
+        while slots.size > max_size {
+            let Some(entry) = slots.free.pop_front() else {
+                break
+            }
+            unwanted.push(entry)
+            slots.size -= 1
+        }
+        drop(slots)
+    }
+    /// Close the free connections that `predicate` refuses.
+    pub fn retain<F>(
+        &self,
+        predicate: F,
+    ) -> RetainResult where F: FnMut(&MultiplexedConnection, Metrics) -> bool {
+        let mut predicate = predicate
+        let mut removed = Vec::new()
+        let mut slots = self.shared.slots.lock_ignore_poison()
+        // Each stays in its place while it is judged: `predicate` may not come back.
+        let mut index = 0
+        while let Some(entry) = slots.free.get(index) {
+            if predicate(&entry.connection, entry.metrics) {
+                index += 1
+            } else if let Some(entry) = slots.free.remove(index) {
+                slots.size -= 1
+                removed.push(entry.connection)
+            }
+        }
+        let retained = index
+        RetainResult { retained, removed }
+    }
+    pub fn timeouts(&self) -> Timeouts {
+        self.shared.config.timeouts
+    }
+    /// Give out no more connections. Those in use go on working.
+    pub fn close(&self) {
+        self.resize(0)
+        self.shared.permits.close()
+    }
+    pub fn is_closed(&self) -> bool {
+        self.shared.permits.is_closed()
+    }
+    pub fn status(&self) -> Status {
+        let slots = self.shared.slots.lock_ignore_poison()
+        let users = self.shared.users.load()
+        Status {
+            max_size: slots.max_size,
+            size: slots.size,
+            available: slots.size.saturating_sub(users),
+            waiting: users.saturating_sub(slots.size),
+        }
+    }
+    pub fn manager(&self) -> &Manager {
+        &self.shared.manager
+    }
+}
+
+impl Debug for Pool {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(
+            &format("Pool {{ manager: {:?}, status: {:?} }}", self.manager(), self.status()),
+        )
+    }
+}
+
+/// A connection of a pool. Dropping it gives it back.
+pub struct Connection {
+    shared: Arc<Shared>
+    /// There until it is taken or dropped.
+    entry: Option<Entry>
+}
+
+impl Connection {
+    /// Take the connection out of the pool, which may make another one.
+    pub fn take(mut this: Connection) -> MultiplexedConnection {
+        let entry = this.entry.take().expect("a connection has its entry until it is taken")
+        this.shared.let_go()
+        entry.connection
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        if let Some(entry) = self.entry.take() {
+            self.shared.put_back(entry)
+        }
+    }
+}
+
+impl Deref for Connection {
+    type Target = MultiplexedConnection
+    fn deref(&self) -> &MultiplexedConnection {
+        &self.entry.as_ref().expect("a connection has its entry until it is taken").connection
+    }
+}
+
+impl DerefMut for Connection {
+    fn deref_mut(&mut self) -> &mut MultiplexedConnection {
+        &mut self.entry.as_mut().expect("a connection has its entry until it is taken").connection
+    }
+}
+
+impl AsRef<MultiplexedConnection> for Connection {
+    fn as_ref(&self) -> &MultiplexedConnection {
+        &**self
+    }
+}
+
+impl AsMut<MultiplexedConnection> for Connection {
+    fn as_mut(&mut self) -> &mut MultiplexedConnection {
+        &mut **self
+    }
+}
+
+impl ConnectionLike for Connection {
+    fn req_packed_command(&mut self, cmd: &Cmd) -> RedisResult<Value> {
+        (**self).req_packed_command(cmd)
+    }
+    fn req_packed_commands(
+        &mut self,
+        cmd: &Pipeline,
+        offset: usize,
+        count: usize,
+    ) -> RedisResult<Vec<Value>> {
+        (**self).req_packed_commands(cmd, offset, count)
+    }
+    fn get_db(&self) -> i64 {
+        (**self).get_db()
+    }
+}

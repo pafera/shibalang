@@ -87,8 +87,9 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_bytes`](rs_bytes/README.md) | buffers that are cheap to share and cut, as `bytes` 1 |
 | [`rs_calamine`](rs_calamine/README.md) | reading xlsx files, as `calamine` 0.40 |
 | [`rs_chacha20poly1305`](rs_chacha20poly1305/README.md) | ChaCha20-Poly1305, as `chacha20poly1305` |
-| [`rs_chrono`](rs_chrono/README.md) | dates, times and time zones, as `chrono` 0.4 |
 | [`rs_chrono_tz`](rs_chrono_tz/README.md) | the zones of the tz database, as `chrono-tz` 0.10 |
+| [`rs_chrono`](rs_chrono/README.md) | dates, times and time zones, as `chrono` 0.4 |
+| [`rs_deadpool_redis`](rs_deadpool_redis/README.md) | a pool of Redis connections, as `deadpool-redis` 0.18 |
 | [`rs_dirs`](rs_dirs/README.md) | the user's directories, as `dirs` 6 |
 | [`rs_fancy_regex`](rs_fancy_regex/README.md) | regular expressions with look-around, as `fancy-regex` |
 | [`rs_form_urlencoded`](rs_form_urlencoded/README.md) | form and query text, as `form_urlencoded` 1 |
@@ -107,6 +108,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_portable_pty`](rs_portable_pty/README.md) | programs in a terminal, as `portable-pty` |
 | [`rs_pulldown_cmark`](rs_pulldown_cmark/README.md) | Markdown to events and HTML, as `pulldown-cmark` 0.12 |
 | [`rs_rand`](rs_rand/README.md) | the common part of `rand` 0.9 |
+| [`rs_redis`](rs_redis/README.md) | Redis client, as `redis` 0.27 |
 | [`rs_regex`](rs_regex/README.md) | regular expressions, as `regex` |
 | [`rs_ring`](rs_ring/README.md) | ECDSA, ECDH, HKDF and AEAD through OpenSSL, as `ring` 0.17 |
 | [`rs_rusqlite`](rs_rusqlite/README.md) | SQLite, as `rusqlite` |

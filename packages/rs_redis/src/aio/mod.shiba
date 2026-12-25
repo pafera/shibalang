@@ -1,0 +1,43 @@
+//! Connections. A command on one waits for its answer.
+pub use aio::manager::ConnectionManager
+pub use aio::manager::ConnectionManagerConfig
+pub use aio::multiplexed::MultiplexedConnection
+pub use aio::pubsub::PubSub
+pub use aio::pubsub::PubSubSink
+pub use aio::pubsub::PubSubStream
+use cmd::Cmd
+use error::RedisResult
+use pipeline::Pipeline
+use value::Value
+
+/// What a command can be sent to.
+pub trait ConnectionLike: Send {
+    /// Send the command and wait for the answer. An error of the server is a value here.
+    fn req_packed_command(&mut self, cmd: &Cmd) -> RedisResult<Value>
+    /// Send the commands, and wait for `offset` answers to skip and `count` to return.
+    fn req_packed_commands(
+        &mut self,
+        cmd: &Pipeline,
+        offset: usize,
+        count: usize,
+    ) -> RedisResult<Vec<Value>>
+    /// The database that was asked for.
+    fn get_db(&self) -> i64
+}
+
+impl<C> ConnectionLike for &mut C where C: ?Sized + ConnectionLike {
+    fn req_packed_command(&mut self, cmd: &Cmd) -> RedisResult<Value> {
+        (**self).req_packed_command(cmd)
+    }
+    fn req_packed_commands(
+        &mut self,
+        cmd: &Pipeline,
+        offset: usize,
+        count: usize,
+    ) -> RedisResult<Vec<Value>> {
+        (**self).req_packed_commands(cmd, offset, count)
+    }
+    fn get_db(&self) -> i64 {
+        (**self).get_db()
+    }
+}
