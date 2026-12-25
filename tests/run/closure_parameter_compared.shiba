@@ -1,0 +1,24 @@
+//! stdout:
+//! 1 true
+//! 2 false
+//! ab false
+// The type of a closure's parameter may come from what it is compared with.
+#[derive(PartialEq, Clone, Copy)]
+enum Kind {
+    One
+    Two
+}
+
+fn main() {
+    let show = fn(kind, n: i32) {
+        let one = kind == Kind::One
+        println("{n} {one}")
+    }
+    show(Kind::One, 1)
+    show(Kind::Two, 2)
+    let other = fn(a, b: String) {
+        let differs = a != b
+        println("{b} {differs}")
+    }
+    other("ab".to_string(), "ab".to_string())
+}

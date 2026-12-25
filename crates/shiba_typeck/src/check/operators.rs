@@ -171,6 +171,10 @@ impl Checker<'_, '_> {
                 self.value_deref(rhs.span, inner.span, resolved);
             }
         }
+        // A closure's parameter may get its type here: `fn(kind) { kind == Kind::A }`.
+        if self.infcx.var_kind_of(resolved) == Some(VarKind::General) && self.overloadable(right) {
+            self.infcx.unify(resolved, right);
+        }
         let foreign = !comparison && self.primitive_takes(op, resolved, right);
         let resolved = self.infcx.resolve(resolved);
         if self.is_primitive(resolved) && !foreign {
