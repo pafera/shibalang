@@ -91,6 +91,22 @@ fn envelope(run: &Run) -> serde_json::Value {
     serde_json::from_str(run.stdout.trim()).expect("one JSON object on stdout")
 }
 
+/// A const that holds an environment variable is used from another file, whose text
+/// does not say that the variable changed.
+#[test]
+fn a_changed_variable_rebuilds_what_reads_its_const() {
+    let main =
+        "fn main() {\n    println(\"{} {} {:?} {}\", data::V, data::S, data::O, data::one(1))\n}\n";
+    let data = "pub const V: &str = env(\"SHIBA_TEST_VALUE\")\n\npub static S: &str = V\n\npub const O: Option<&str> = option_env(\"SHIBA_TEST_VALUE\")\n\npub fn one<T>(_t: T) -> usize {\n    V.len()\n}\n";
+    let dir = package(main);
+    fs::write(dir.path().join("src/data.shiba"), data).expect("data");
+    for value in ["one", "three", "three", "four4"] {
+        let run = shibac_env(dir.path(), &["run"], &[("SHIBA_TEST_VALUE", value)]);
+        let want = format!("{value} {value} Some(\"{value}\") {}\n", value.len());
+        assert_eq!(run.stdout, want, "{}", run.stderr);
+    }
+}
+
 #[test]
 fn an_assert_macro_panic_names_its_condition() {
     let dir = package("fn main() {\n    assert!(1 == 2)\n}\n");

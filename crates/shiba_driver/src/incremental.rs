@@ -743,6 +743,9 @@ pub struct FileInterface {
     items: Vec<ItemInterface>,
     /// The names the structure's text mentions.
     coarse: Vec<(u64, bool)>,
+    /// Those that its impls on types of other files mention, and its blocks and inline
+    /// modules with impls: a use of an impl may name nothing of these.
+    loose: Vec<(u64, bool)>,
 }
 
 impl FileInterface {
@@ -762,7 +765,7 @@ impl FileInterface {
         std::mem::size_of::<FileInterface>()
             + items
             + self.decls.len() * 4
-            + self.coarse.len() * 16
+            + (self.coarse.len() + self.loose.len()) * 16
             + self.uses.len() * (8 + std::mem::size_of::<Lanes>())
     }
 
@@ -772,6 +775,7 @@ impl FileInterface {
         self.std == other.std
             && self.structure == other.structure
             && self.coarse == other.coarse
+            && self.loose == other.loose
             && self.items.len() == other.items.len()
             && self.items.iter().zip(&other.items).all(|(a, b)| {
                 a.own == b.own
@@ -1115,6 +1119,7 @@ pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> F
     }
     let mut structure: Vec<Key> = Vec::new();
     let mut coarse: Vec<(u64, bool)> = Vec::new();
+    let mut loose: Vec<(u64, bool)> = Vec::new();
     let mut heads: Vec<(u32, (Symbol, bool))> = Vec::new();
     let mut declared: FxHashMap<(Symbol, bool), u32> = FxHashMap::default();
     for item in &file.items {
@@ -1122,7 +1127,11 @@ pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> F
         // And so is a block that declares types.
         if shiba_resolve::declares_types(item) {
             structure.push(builder.content("block", &[range]));
-            coarse.extend(builder.mentions(&[range]));
+            let names = builder.mentions(&[range]);
+            if shiba_resolve::declares_impl(item) {
+                loose.extend(&names);
+            }
+            coarse.extend(names);
         }
         match &item.kind {
             ast::ItemKind::Use(_) => {}
@@ -1135,7 +1144,11 @@ pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> F
                 // Its bodies have keys of their own; its items' users read
                 // what its other text mentions.
                 let segments = builder.text(item, range.0, range.1);
-                coarse.extend(builder.mentions(&segments));
+                let names = builder.mentions(&segments);
+                if shiba_resolve::declares_impl(item) {
+                    loose.extend(&names);
+                }
+                coarse.extend(names);
                 builder.push("mod", range, &segments, answers(item));
             }
             // An alias may file another file's impls.
@@ -1156,7 +1169,7 @@ pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> F
                 let Some(on) = on else {
                     let segments = builder.text(item, range.0, range.1);
                     structure.push(builder.content("impl", &segments));
-                    coarse.extend(builder.mentions(&segments));
+                    loose.extend(builder.mentions(&segments));
                     continue;
                 };
                 if decl.trait_.is_some() {
@@ -1195,9 +1208,12 @@ pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> F
             // Not hung on anything: structure, like any other coarse impl.
             let item = &builder.items[index as usize];
             structure.push(item.own);
-            coarse.extend(&item.mentions);
+            loose.extend(&item.mentions);
         }
     }
+    coarse.extend(&loose);
+    loose.sort_unstable();
+    loose.dedup();
     structure.sort_unstable();
     let mut hasher = KeyHash::new();
     for part in structure {
@@ -1214,6 +1230,7 @@ pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> F
         decls,
         items: builder.items,
         coarse,
+        loose,
     }
 }
 
@@ -1315,23 +1332,27 @@ impl Deps {
     /// header, and a struct, enum or trait on the trait impls hung on it.
     /// An item's deep key hashes its own and those of the components it
     /// reaches, so it changes when anything it depends on changes.
+    /// `includes` is what each file's includes read.
     #[must_use]
     pub fn new<'a>(
         files: impl IntoIterator<Item = (FileId, PathBuf, &'a FileInterface)>,
         scopes: Arc<Scopes>,
+        includes: FxHashMap<FileId, [u8; 32]>,
     ) -> Deps {
         let mut files: Vec<(FileId, PathBuf, &FileInterface)> = files.into_iter().collect();
         files.sort_by(|a, b| a.1.cmp(&b.1));
-        let mut hasher = KeyHash::new();
-        field(&mut hasher, &CACHE_FORMAT.to_le_bytes());
+        let mut structure = KeyHash::new();
+        field(&mut structure, &CACHE_FORMAT.to_le_bytes());
         for (id, path, file) in &files {
-            field(&mut hasher, path.as_os_str().as_encoded_bytes());
-            hasher.update([u8::from(file.std)]);
-            hasher.update(file.structure);
-            scopes.mentioned(*id, &file.coarse).feed(&mut hasher);
+            field(&mut structure, path.as_os_str().as_encoded_bytes());
+            structure.update([u8::from(file.std)]);
+            structure.update(file.structure);
+            scopes.mentioned(*id, &file.coarse).feed(&mut structure);
+            if let Some(read) = includes.get(id).filter(|_| !file.loose.is_empty()) {
+                structure.update(read);
+            }
         }
-        scopes.std().feed(&mut hasher);
-        let structure = finish(hasher);
+        scopes.std().feed(&mut structure);
         let mut base = Vec::with_capacity(files.len());
         let mut all: Vec<&ItemInterface> = Vec::new();
         // Each item's own key and what its names resolve to.
@@ -1344,8 +1365,18 @@ impl Deps {
                 continue;
             }
             field(&mut hasher, path.as_os_str().as_encoded_bytes());
+            let read = includes.get(id);
             for item in &file.items {
-                let key = (scopes.mentioned(*id, &item.mentions)).mixed_into(item.own);
+                let mut key = (scopes.mentioned(*id, &item.mentions)).mixed_into(item.own);
+                // The text of `const A: &str = include_str("a.txt")` does not say what
+                // it is, and other files read it. Every item of such a file: an include
+                // is seldom edited, and a macro may hold it.
+                if let Some(read) = read {
+                    let mut hasher = KeyHash::new();
+                    hasher.update(key.0);
+                    hasher.update(read);
+                    key = finish(hasher);
+                }
                 hasher.update(key.0);
                 own.push(key);
             }
@@ -1425,6 +1456,25 @@ impl Deps {
             }
             names.insert(*name, sum);
         }
+        // An impl without an item of its own changes with what it names: a body
+        // may use it and name neither.
+        let mut loose = Lanes::default();
+        for (id, _, file) in &files {
+            for &(name, tail) in &file.loose {
+                if let Some(sum) = names.get(&name) {
+                    loose.add_lanes(*sum);
+                }
+                for module in scopes.held.get(id).into_iter().flatten() {
+                    for binding in scopes.bindings(&scopes.chains[module], name, tail) {
+                        for sum in binding.renamed.iter().filter_map(|to| names.get(to)) {
+                            loose.add_lanes(*sum);
+                        }
+                    }
+                }
+            }
+        }
+        loose.feed(&mut structure);
+        let structure = finish(structure);
         let files = files
             .iter()
             .zip(&base)
@@ -1449,7 +1499,7 @@ impl Deps {
             surface,
             files,
             names: Arc::new(names),
-            includes: FxHashMap::default(),
+            includes,
             scopes,
         }
     }
@@ -1460,6 +1510,7 @@ impl Deps {
     pub fn cached<'a>(
         files: impl IntoIterator<Item = (FileId, PathBuf, &'a Arc<FileInterface>)>,
         scopes: Arc<Scopes>,
+        includes: FxHashMap<FileId, [u8; 32]>,
         cache: &mut KeyCache,
     ) -> Deps {
         let mut files: Vec<(FileId, PathBuf, &Arc<FileInterface>)> = files.into_iter().collect();
@@ -1469,16 +1520,16 @@ impl Deps {
         if let Some(old) = &cache.deps {
             scopes.changed(&old.scopes, &mut cache.changed);
         }
-        let old = cache.deps.take().filter(|_| {
+        let old = cache.deps.take().filter(|deps| {
             cache.changed.is_empty()
                 && cache.files.len() == files.len()
-                && cache
-                    .files
-                    .iter()
-                    .zip(&files)
-                    .all(|((path, _, old), (_, new_path, new))| {
-                        path == new_path && (Arc::ptr_eq(old, new) || old.same_graph(new))
-                    })
+                && cache.files.iter().zip(&files).all(
+                    |((path, old_id, old), (id, new_path, new))| {
+                        path == new_path
+                            && deps.includes.get(old_id) == includes.get(id)
+                            && (Arc::ptr_eq(old, new) || old.same_graph(new))
+                    },
+                )
         });
         let deps = match old {
             Some(old) => {
@@ -1506,7 +1557,7 @@ impl Deps {
                     .collect();
                 Deps {
                     files,
-                    includes: FxHashMap::default(),
+                    includes,
                     scopes,
                     ..old
                 }
@@ -1514,6 +1565,7 @@ impl Deps {
             None => Deps::new(
                 (files.iter()).map(|(id, path, file)| (*id, path.clone(), &***file)),
                 scopes,
+                includes,
             ),
         };
         if let Some(old) = &old_names {
@@ -1566,11 +1618,6 @@ impl Deps {
                 None => return,
             }
         }
-    }
-
-    /// Record what each file's includes read.
-    pub fn set_includes(&mut self, includes: FxHashMap<FileId, [u8; 32]>) {
-        self.includes = includes;
     }
 
     /// The deep key of the user item that declares `span` (a struct, enum,
@@ -2380,8 +2427,7 @@ pub(crate) fn fresh_digests<'a>(
         ]
         .join("\n")
     }
-    let mut fresh = Deps::new(files, Arc::clone(&deps.scopes));
-    fresh.set_includes(deps.includes.clone());
+    let fresh = Deps::new(files, Arc::clone(&deps.scopes), deps.includes.clone());
     let fresh_bodies = body_keys(package, sources, &fresh, 2, None);
     (
         digest(package, deps, bodies),
