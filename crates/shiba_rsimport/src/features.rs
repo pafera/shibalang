@@ -71,6 +71,43 @@ fn blocked(packages: &[CargoPackage], bundled: &[PathBuf]) -> BTreeMap<Feature, 
     }
 }
 
+/// What the feature `on`, listed by the package `at`, turns on, as `at` would list it.
+fn under(packages: &[CargoPackage], at: usize, on: &str) -> Vec<String> {
+    let Some((to, feature)) = leads(packages, at, on) else {
+        return Vec::new();
+    };
+    let list = packages[to].features.get(&feature).into_iter().flatten();
+    let Some((dep, _)) = on.split_once('/') else {
+        return list.cloned().collect();
+    };
+    list.filter_map(|on| {
+        let Some((far, feature)) = on.split_once('/') else {
+            return Some(format!("{dep}/{on}"));
+        };
+        // Another member, if `at` has it too.
+        let far = far.trim_end_matches('?');
+        let dir = |deps: &[Dep]| deps.iter().find(|it| it.key == far)?.path.clone();
+        let there = dir(&packages[to].deps)?;
+        let own = (packages[at].deps.iter()).find(|it| it.path.as_ref() == Some(&there))?;
+        Some(format!("{}/{feature}", own.key))
+    })
+    .collect()
+}
+
+/// The member with a dependency on the package `at` that names its `feature`.
+fn asks<'a>(packages: &'a [CargoPackage], at: usize, feature: &str) -> Option<&'a str> {
+    let dir = &packages[at].dir;
+    let names = |dep: &Dep| {
+        !dep.optional
+            && dep.path.as_ref() == Some(dir)
+            && dep.features.iter().any(|on| on == feature)
+    };
+    let by = packages
+        .iter()
+        .find(|package| package.deps.iter().any(names))?;
+    Some(&by.name)
+}
+
 /// Take from each `default` the features that need a missing crate. One that also turns on
 /// others leaves those.
 pub fn turn_off(packages: &mut [CargoPackage], bundled: &[PathBuf], findings: &mut Vec<Finding>) {
@@ -92,9 +129,7 @@ pub fn turn_off(packages: &mut [CargoPackage], bundled: &[PathBuf], findings: &m
                 kept.push(feature);
                 continue;
             };
-            if let Some(on) = package.features.get(&feature) {
-                left.extend(on.iter().rev().cloned());
-            }
+            left.extend(under(packages, at, &feature).into_iter().rev());
             // Its own feature, which turned it on, is said already.
             if feature.contains('/') && !package.features["default"].contains(&feature) {
                 continue;
@@ -104,11 +139,17 @@ pub fn turn_off(packages: &mut [CargoPackage], bundled: &[PathBuf], findings: &m
                 1 => ("the crate", "has"),
                 _ => ("the crates", "have"),
             };
-            let text = format!(
-                "the default feature `{feature}` is off: {these} {} {have} no shiba package; \
-                 once there is one, add `{feature}` to `default` in `shiba.toml` again",
-                names.join(", ")
-            );
+            let names = names.join(", ");
+            let text = match asks(packages, at, &feature) {
+                Some(by) => format!(
+                    "the feature `{feature}` is on, since `{by}` asks for it, but {these} {names} \
+                     {have} no shiba package"
+                ),
+                None => format!(
+                    "the default feature `{feature}` is off: {these} {names} {have} no shiba \
+                     package; once there is one, add `{feature}` to `default` in `shiba.toml` again"
+                ),
+            };
             let file = package.dir.join("Cargo.toml");
             findings.push(Finding::new(Kind::NotConverted, &file, 0, text));
         }

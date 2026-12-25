@@ -161,6 +161,11 @@ pub(super) fn define_fn_item<'ctx>(
     let ptr = cx.ptr_type(AddressSpace::default());
     let target_sig = target.get_type();
     let mut params = target_sig.get_param_types();
+    // The slot has the plain signature, without a caller's location.
+    let tracked = shiba_mono::has_attr(ctxt, def, "track_caller");
+    if tracked {
+        params.pop();
+    }
     params.insert(sret, ptr.into());
     let sig = match target_sig.get_return_type() {
         Some(result) => result.fn_type(&params, false),
@@ -176,6 +181,9 @@ pub(super) fn define_fn_item<'ctx>(
         let value: BasicMetadataValueEnum<'ctx> = value.into();
         value
     }));
+    if tracked {
+        args.push(ptr.const_null().into());
+    }
     let site = builder
         .build_call(target, &args, "call")
         .map_err(|error| error.to_string())?;

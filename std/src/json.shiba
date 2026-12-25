@@ -2335,9 +2335,11 @@ pub fn read_flat<T>(rest: &mut Value, name: &str) -> Result<T, JsonError> where 
         }
     }
     *rest = Value::Object(other)
-    read_as_written::<T>(&Value::Object(own)).map_err(
-        fn(error: JsonError) { JsonError::at(name, error) },
-    )
+    match read_as_written::<T>(&Value::Object(own)) {
+        Ok(read) => Ok(read)
+        // An `Option` is `None` where its members do not make one, as in serde.
+        Err(error) => T::__json_missing().ok_or_else(fn() { JsonError::at(name, error) })
+    }
 }
 
 /// The `__json_keys` of a newtype's field, named by its constructor.
@@ -4384,7 +4386,14 @@ fn fit(value: &Value, fits: bool, wanted: &Wanted) -> Option<Value> {
         return None
     }
     let fit = FIT.with(fn(now) { now.get() })?
-    fit(value, wanted)
+    // What it reads itself is read as written.
+    FIT.with(fn(now) { now.set(None) })
+    let read = panic::catch_unwind(AssertUnwindSafe(fn() { fit(value, wanted) }))
+    FIT.with(fn(now) { now.set(Some(fit)) })
+    match read {
+        Ok(read) => read
+        Err(panic) => panic::resume_unwind(panic)
+    }
 }
 
 /// For derived code: the enum that `value`, which has none of the names, is after
@@ -4590,6 +4599,11 @@ fn variant_tag<'a>(value: &'a Value, variants: &[&str]) -> Result<&'a str, JsonE
         Some(unit) if !unit.is_null() => Err(mismatch(unit, "unit"))
         _ => Ok(name)
     }
+}
+
+/// For derived code: what a variant holds whose member `name` is missing.
+pub fn missing_content<T>(name: &str) -> Result<T, JsonError> where T: Deserialize {
+    T::__json_missing().ok_or_else(fn() { JsonError::of(&format("missing field `{name}`")) })
 }
 
 /// Fail unless `value` is an array of `count` elements for `expected`.

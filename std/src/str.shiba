@@ -1939,26 +1939,33 @@ impl str {
             end: self.len(),
         }
     }
+    /// Where every match of `pattern` is; an empty one is at each boundary.
+    fn found<P>(&self, pattern: P, count: usize) -> Vec<(usize, usize)> where P: Pattern {
+        let mut out = Vec::new()
+        let mut at = 0
+        while out.len() < count {
+            let Some((start, end)) = pattern.find_from(self, at) else {
+                break
+            }
+            out.push((start, end))
+            at = end
+            if end == start {
+                if start >= self.len() {
+                    break
+                }
+                at += width_of(self.as_bytes()[start])
+            }
+        }
+        out
+    }
     /// The string with its first `count` matches of `from` replaced by `to`.
     pub fn replacen<P>(&self, from: P, to: &str, count: usize) -> String where P: Pattern {
         let mut out = String::new()
         let mut at = 0
-        let mut done = 0
-        while done < count {
-            match from.find_from(self, at) {
-                Some((start, end)) => {
-                    out.push_str(self.slice_range(at, start))
-                    out.push_str(to)
-                    if end == start {
-                        break
-                    }
-                    at = end
-                    done += 1
-                }
-                None => {
-                    break
-                }
-            }
+        for (start, end) in self.found(from, count) {
+            out.push_str(self.slice_range(at, start))
+            out.push_str(to)
+            at = end
         }
         out.push_str(self.slice_from(at))
         out
@@ -1966,20 +1973,8 @@ impl str {
     /// The byte offset and text of every match of `pattern`, in order.
     pub fn match_indices<P>(&self, pattern: P) -> IntoIter<(usize, &str)> where P: Pattern {
         let mut out: Vec<(usize, &str)> = Vec::new()
-        let mut at = 0
-        loop {
-            match pattern.find_from(self, at) {
-                Some((start, end)) => {
-                    if end == start {
-                        break
-                    }
-                    out.push((start, self.slice_range(start, end)))
-                    at = end
-                }
-                None => {
-                    break
-                }
-            }
+        for (start, end) in self.found(pattern, usize::MAX) {
+            out.push((start, self.slice_range(start, end)))
         }
         out.into_iter()
     }
@@ -2061,19 +2056,9 @@ impl str {
     pub fn split_inclusive<P>(&self, pattern: P) -> IntoIter<&str> where P: Pattern {
         let mut out: Vec<&str> = Vec::new()
         let mut at = 0
-        loop {
-            match pattern.find_from(self, at) {
-                Some((start, end)) => {
-                    if end == start {
-                        break
-                    }
-                    out.push(self.slice_range(at, end))
-                    at = end
-                }
-                None => {
-                    break
-                }
-            }
+        for (start, end) in self.found(pattern, usize::MAX) {
+            out.push(self.slice_range(at, end))
+            at = end
         }
         if at < self.len() {
             out.push(self.slice_from(at))
@@ -2084,19 +2069,9 @@ impl str {
     pub fn split_terminator<P>(&self, pattern: P) -> IntoIter<&str> where P: Pattern {
         let mut out: Vec<&str> = Vec::new()
         let mut at = 0
-        loop {
-            match pattern.find_from(self, at) {
-                Some((start, end)) => {
-                    if end == start {
-                        break
-                    }
-                    out.push(self.slice_range(at, start))
-                    at = end
-                }
-                None => {
-                    break
-                }
-            }
+        for (start, end) in self.found(pattern, usize::MAX) {
+            out.push(self.slice_range(at, start))
+            at = end
         }
         if at < self.len() {
             out.push(self.slice_from(at))

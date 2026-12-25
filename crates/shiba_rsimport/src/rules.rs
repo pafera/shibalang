@@ -312,6 +312,7 @@ fn names(text: &str, file: &syn::File, crates: &Crate, edits: &mut Edits, out: &
         given: BTreeMap::new(),
         made: BTreeMap::new(),
         near: BTreeMap::new(),
+        locks: BTreeSet::new(),
         of: None,
         crates,
         holders: comments::holders(file),
@@ -329,6 +330,8 @@ struct Names<'a> {
     made: BTreeMap<String, BTreeSet<String>>,
     /// The words of the types of this function's parameters.
     near: BTreeMap<String, BTreeSet<String>>,
+    /// The locals of this function that are a `Mutex` or an `RwLock` themselves.
+    locks: BTreeSet<String>,
     /// The type whose `impl` this is.
     of: Option<String>,
     crates: &'a Crate,
@@ -519,6 +522,7 @@ impl<'ast> Visit<'ast> for Names<'_> {
     fn visit_signature(&mut self, signature: &'ast syn::Signature) {
         self.given.clear();
         self.made.clear();
+        self.locks.clear();
         if let Some(word) = &signature.asyncness {
             self.keyword(range(word));
         }
@@ -645,6 +649,10 @@ impl<'ast> Visit<'ast> for Names<'_> {
             let place = range(call);
             self.edits.replace(place, "Ok::<(), ()>(())");
             self.count("R18 `std` forms");
+            self.out.differ.push((
+                call.span().start().line,
+                "a second `install_default` gives `Ok` here, and an error in Rust".to_string(),
+            ));
             return;
         }
         visit::visit_expr_method_call(self, call);
@@ -742,6 +750,9 @@ impl<'ast> Visit<'ast> for Names<'_> {
             let mut found = BTreeSet::new();
             crate::names::words(init.expr.to_token_stream(), &mut found);
             self.made.insert(name.to_string(), found);
+            if self.is_new_lock(&init.expr) {
+                self.locks.insert(name.to_string());
+            }
         }
     }
 
@@ -749,6 +760,7 @@ impl<'ast> Visit<'ast> for Names<'_> {
         self.given.remove(&name.ident.to_string());
         self.near.remove(&name.ident.to_string());
         self.made.remove(&name.ident.to_string());
+        self.locks.remove(&name.ident.to_string());
         visit::visit_pat_ident(self, name);
     }
 
@@ -804,12 +816,76 @@ impl Names<'_> {
         };
         let taken = inner.method == "into_inner" && inner.args.is_empty();
         let unwraps = call.method == "unwrap" || call.method == "expect";
-        let lock = |on: &Expr| self.holds(on, "Mutex") || self.holds(on, "RwLock");
-        if taken && unwraps && lock(&inner.receiver) {
+        if taken && unwraps && self.is_lock(&inner.receiver) {
             let gap = range(inner).end..range(call).end;
             comments::erase(self.text, gap, &self.holders, self.edits);
             self.count("R16 locks as a `Result`");
         }
+    }
+
+    /// Whether `words`, of a type, are of a lock and of nothing else with an `into_inner`.
+    fn only_lock(&self, words: &BTreeSet<String>) -> bool {
+        const OTHERS: [&str; 10] = [
+            "Cell",
+            "RefCell",
+            "UnsafeCell",
+            "OnceCell",
+            "OnceLock",
+            "BufReader",
+            "BufWriter",
+            "LineWriter",
+            "Cursor",
+            "Pin",
+        ];
+        let has = |word: &str| self.crates.in_words(words, word);
+        let own = self.crates.having.get("into_inner");
+        (has("Mutex") || has("RwLock"))
+            && !OTHERS.iter().any(|other| has(other))
+            && !own.is_some_and(|own| own.iter().any(|own| has(own)))
+    }
+
+    /// `Mutex::new(..)`, or a call of a function that gives a lock.
+    fn is_new_lock(&self, value: &Expr) -> bool {
+        let Expr::Call(call) = value else {
+            return false;
+        };
+        let Expr::Path(path) = &*call.func else {
+            return false;
+        };
+        let names: Vec<_> = path.path.segments.iter().rev().take(2).collect();
+        match names.as_slice() {
+            [_, on] if on.ident == "Mutex" || on.ident == "RwLock" => true,
+            [only] => (self.crates.returns.get(&only.ident.to_string()))
+                .is_some_and(|all| all.iter().all(|words| self.only_lock(words))),
+            _ => false,
+        }
+    }
+
+    /// Whether `value` is a lock itself, not something made with one.
+    fn is_lock(&self, value: &Expr) -> bool {
+        if let Expr::Path(path) = value {
+            let Some(name) = path.path.get_ident().map(ToString::to_string) else {
+                return false;
+            };
+            if let Some(words) = self.near.get(&name) {
+                return self.only_lock(words);
+            }
+            if self.made.contains_key(&name) {
+                return self.locks.contains(&name);
+            }
+        }
+        let name = match value {
+            Expr::Field(field) => match (&field.member, &*field.base) {
+                (syn::Member::Unnamed(at), Expr::Path(path)) if path.path.is_ident("self") => {
+                    self.of.as_ref().map(|of| format!("{of}.{}", at.index))
+                }
+                _ => owner(value),
+            },
+            Expr::Path(_) => owner(value),
+            _ => None,
+        };
+        name.and_then(|name| self.crates.typed.get(&name))
+            .is_some_and(|all| all.iter().all(|words| self.only_lock(words)))
     }
 
     /// `m.lock().unwrap().unwrap()`: the second one is of what is inside, but here a guard has
@@ -890,7 +966,7 @@ impl Names<'_> {
             "read" | "write" => "RwLock",
             _ => return,
         };
-        if !call.args.is_empty() || !self.holds(&call.receiver, kind) {
+        if !call.args.is_empty() || !self.holds(&call.receiver, kind) || self.is_own_lock(call) {
             return;
         }
         self.edits.after(range(&call.method).end, "_result");
@@ -948,9 +1024,27 @@ impl Names<'_> {
         (self.crates.typed.get(&name)).is_some_and(|all| all.iter().all(made))
     }
 
-    /// Whether `lock` is on a type of the project's own that has a method of that name.
+    /// Whether `lock` is, or may be, on a type of the project's own that has a method of that
+    /// name.
     fn is_own_lock(&self, lock: &syn::ExprMethodCall) -> bool {
         let name = lock.method.to_string();
+        // Another name would go past the method, to what the type derefs to.
+        let past = |on: &&String| self.crates.derefs.contains(*on);
+        let past: Vec<&String> = (self.crates.having.get(&name).into_iter().flatten())
+            .filter(past)
+            .collect();
+        if let (Some(on), false) = (owner(&lock.receiver), past.is_empty()) {
+            let own = |words: &BTreeSet<String>| {
+                past.iter().any(|on| self.crates.in_words(words, on))
+                    || !["Mutex", "RwLock", "Vec", "String", "str", "VecDeque"]
+                        .iter()
+                        .any(|kind| self.crates.in_words(words, kind))
+            };
+            return match self.near.get(&on).or_else(|| self.made.get(&on)) {
+                Some(words) => own(words),
+                None => (self.crates.typed.get(&on)).is_none_or(|all| all.iter().any(own)),
+            };
+        }
         let own = |words: &BTreeSet<String>| {
             !["Mutex", "RwLock"]
                 .iter()
@@ -2039,6 +2133,8 @@ mod tests {
             "a.two.lock().ok();",
             "io::stdin().lock().ok();",
             "let m = Cell::new(Some(1)); m.into_inner().unwrap();",
+            "let m = BufWriter::new(Shared(Mutex::new(1))); m.into_inner().unwrap();",
+            "let m = Cell::new(total(&Mutex::new(1))); m.into_inner().unwrap();",
             "if let Some(g) = a.m.lock() { g(); }",
         ] {
             assert_eq!(new(same), (same.to_string(), 0));

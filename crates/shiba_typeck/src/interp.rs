@@ -401,7 +401,7 @@ impl<'pkg> Interp<'_, 'pkg> {
                     TyKind::Adt(_, args)
                     | TyKind::FnDef(_, args)
                     | TyKind::Closure(_, args)
-                    | TyKind::Opaque(_, args)
+                    | TyKind::Opaque(_, _, args)
                     | TyKind::Projection { substs: args, .. } => self.substs(&args),
                     TyKind::Tuple(items) => any(&items),
                     TyKind::Array(inner, len) => self.ty(inner) || self.ty(len),

@@ -266,6 +266,10 @@ pub struct Crate {
     pub functions: BTreeSet<String>,
     /// Those that take `self`.
     pub methods: BTreeSet<String>,
+    /// The types with a `Deref`.
+    pub derefs: BTreeSet<String>,
+    /// The types with each method.
+    pub having: BTreeMap<String, BTreeSet<String>>,
     /// Every name a path of the crate starts with, or a `use` brings in.
     pub heads: BTreeSet<String>,
     /// The types, traits, modules and aliases it defines.
@@ -409,10 +413,23 @@ impl<'ast> Visit<'ast> for Typed<'_> {
                 .any(|item| matches!(item, syn::ImplItem::Fn(item) if is_serde(&item.sig)));
         if let (Some((of, _)), syn::Type::Path(ty)) = (&item.trait_, &*item.self_ty) {
             let source = of.segments.last().filter(|last| last.ident == "From");
+            if of.segments.last().is_some_and(|last| last.ident == "Deref") {
+                let on = ty.path.segments.last().map(|last| last.ident.to_string());
+                self.0.derefs.extend(on);
+            }
             if let (Some(last), Some(ty)) = (source, ty.path.segments.last()) {
                 if let syn::PathArguments::AngleBracketed(given) = &last.arguments {
                     let source = given.args.to_token_stream().to_string();
                     self.0.froms.insert((ty.ident.to_string(), source));
+                }
+            }
+        }
+        if let syn::Type::Path(ty) = &*item.self_ty {
+            let on = ty.path.segments.last().map(|last| last.ident.to_string());
+            for item in &item.items {
+                if let (syn::ImplItem::Fn(item), Some(on)) = (item, &on) {
+                    let all = self.0.having.entry(item.sig.ident.to_string());
+                    all.or_default().insert(on.clone());
                 }
             }
         }

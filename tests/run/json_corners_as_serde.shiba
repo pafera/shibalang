@@ -1,0 +1,132 @@
+//! stdout:
+//! {"id":1,"Plain":null}
+//! Row { id: 1, kind: Plain }
+//! Query { q: "x", page: None }
+//! Query { q: "x", page: Some(Page { limit: 1, at: 2 }) }
+//! Query { q: "x", page: None }
+//! {"t":"B","a\"b\\n":3}
+//! B(3)
+//! A(None)
+//! error missing field `a"b\n`
+//! O
+//! error invalid type: integer `5`, expected unit variant Ext::O
+//! error invalid type: unit variant, expected newtype variant
+//! error invalid type: unit variant, expected tuple variant
+//! error invalid type: unit variant, expected struct variant
+//! O
+//! error invalid length 3, expected 2 elements in sequence
+//! error invalid length 1, expected tuple variant Ext::T with 2 elements
+//! T(1, 2)
+//! asked true
+//! true
+//! [(0, ""), (1, "")] 3
+//! ["", "a", "b"] ["", "a", "b"]
+//! -a-b- -a-b abXc
+//! ["a", "b"] ["a,", "b,", "c"]
+//! exit: 0
+// Flattened, tagged and `other` variants, and empty patterns, as serde and Rust have them.
+use std::json
+use std::panic
+
+type Note = Option<i64>
+
+#[derive(Debug, Serialize, Deserialize)]
+enum Kind {
+    Plain
+    Size(i64)
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Row {
+    id: i64
+    #[json(flatten)]
+    kind: Kind
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Page {
+    limit: i64
+    at: i64
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Query {
+    q: String
+    #[json(flatten)]
+    page: Option<Page>
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[json(tag = "t", content = "a\"b\\n")]
+enum Odd {
+    A(Note)
+    B(i64)
+    C(i64, i64)
+}
+
+#[derive(Debug, Deserialize)]
+enum Ext {
+    N(i64)
+    T(i64, i64)
+    S { a: i64 }
+    U
+    #[json(other)]
+    O
+}
+
+fn show<T>(text: &str) where T: json::Deserialize + std::fmt::Debug {
+    match json::from_str::<T>(text) {
+        Ok(v) => println("{v:?}")
+        Err(e) => println("error {}", e.message())
+    }
+}
+
+fn misfit(value: &json::Value, wanted: &json::Wanted) -> Option<json::Value> {
+    println("asked {}", json::from_value::<i64>(value).is_err())
+    None
+}
+
+fn main() {
+    let row = Row { id: 1, kind: Kind::Plain }
+    let text = json::to_string(&row)
+    println("{text}")
+    show::<Row>(&text)
+    show::<Query>("{\"q\":\"x\"}")
+    show::<Query>("{\"q\":\"x\",\"limit\":1,\"at\":2}")
+    show::<Query>("{\"q\":\"x\",\"limit\":\"z\",\"at\":2}")
+    println("{}", json::to_string(&Odd::B(3)))
+    show::<Odd>(&json::to_string(&Odd::B(3)))
+    show::<Odd>("{\"t\":\"A\"}")
+    show::<Odd>("{\"t\":\"B\"}")
+    for text in [
+        "{\"zz\":null}",
+        "{\"zz\":5}",
+        "\"N\"",
+        "\"T\"",
+        "\"S\"",
+        "\"q\"",
+        "{\"T\":[1,2,3]}",
+        "{\"T\":[1]}",
+        "{\"T\":[1,2]}",
+    ] {
+        show::<Ext>(text)
+    }
+    println("{}", json::from_value_fitted::<i64>(&json::parse("\"x\"").unwrap(), misfit).is_err())
+    println("{:?} {:?}", "a".match_indices("").collect::<Vec<_>>(), "aé".matches("").count())
+    println(
+        "{:?} {:?}",
+        "ab".split_terminator("").collect::<Vec<_>>(),
+        "ab".split_inclusive("").collect::<Vec<_>>(),
+    )
+    println(
+        "{} {} {}",
+        "ab".replacen("", "-", 5),
+        "ab".replacen("", "-", 2),
+        "aXbXc".replacen("X", "", 1),
+    )
+    println(
+        "{:?} {:?}",
+        "a,b,".split_terminator(",").collect::<Vec<_>>(),
+        "a,b,c".split_inclusive(',').collect::<Vec<_>>(),
+    )
+}

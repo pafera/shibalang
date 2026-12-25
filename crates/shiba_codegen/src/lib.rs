@@ -774,6 +774,8 @@ pub(crate) struct ModuleCtx<'a, 'pkg> {
     /// How many nameless `&[T]` constants exist.
     next_cdata: usize,
     funcs: FxHashMap<String, FuncId>,
+    /// The `dyn Fn*` call slot of each vtable that has one: a `Box<F>` needs `F`'s too.
+    slots: FxHashMap<String, (FuncId, usize)>,
     data: FxHashMap<String, DataId>,
     /// The name a symbol is emitted under, when it is not the symbol itself.
     names: FxHashMap<String, String>,
@@ -853,6 +855,7 @@ impl<'a, 'pkg> ModuleCtx<'a, 'pkg> {
             next_cstr: 0,
             next_cdata: 0,
             funcs: FxHashMap::default(),
+            slots: FxHashMap::default(),
             data: FxHashMap::default(),
             names: FxHashMap::default(),
             glues: FxHashSet::default(),
@@ -1637,6 +1640,11 @@ impl<'a, 'pkg> ModuleCtx<'a, 'pkg> {
         };
         let sret = usize::from(matches!(self.layout(ret).abi, shiba_mono::Abi::Aggregate));
         let mut sig = target_sig.clone();
+        // The slot has the plain signature, without a caller's location.
+        let tracked = shiba_mono::has_attr(self.ctxt, def, "track_caller");
+        if tracked {
+            sig.params.pop();
+        }
         sig.params.insert(sret, AbiParam::new(self.ptr_ty));
         let symbol = format!("{vtable}::call");
         let id = self.func_id(&symbol, &sig, Linkage::Local);
@@ -1661,6 +1669,9 @@ impl<'a, 'pkg> ModuleCtx<'a, 'pkg> {
             let params = builder.block_params(block).to_vec();
             let mut args = params[..sret].to_vec();
             args.extend_from_slice(&params[sret + 1..]);
+            if tracked {
+                args.push(builder.ins().iconst(self.ptr_ty, 0));
+            }
             let fref = self.func_ref(target_id, &target_sig, builder.func);
             let call = builder.ins().call(fref, &args);
             let results = builder.inst_results(call).to_vec();
@@ -1746,7 +1757,10 @@ impl<'a, 'pkg> ModuleCtx<'a, 'pkg> {
         if !shiba_mono::is_fn_trait(self.ctxt, reference.trait_) {
             return None;
         }
-        match tcx.kind(ty) {
+        if let Some(&slot) = self.slots.get(vtable) {
+            return Some(slot);
+        }
+        let slot = match tcx.kind(ty) {
             shiba_types::TyKind::Closure(def, substs) => {
                 let once = tcx.def_name(reference.trait_).as_str() == "FnOnce";
                 Some(self.closure_shim(ty, def, &substs, vtable, once))
@@ -1762,7 +1776,9 @@ impl<'a, 'pkg> ModuleCtx<'a, 'pkg> {
                 Some(self.box_fn_shim(id, inner, reference, vtable))
             }
             _ => None,
-        }
+        }?;
+        self.slots.insert(vtable.to_string(), slot);
+        Some(slot)
     }
 
     /// A `Box<F>` behind `dyn Fn` is `F` behind it. The vtable's data

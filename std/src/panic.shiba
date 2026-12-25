@@ -663,7 +663,8 @@ fn is_string<T>() -> bool {
 }
 
 fn is_str<T>() -> bool {
-    intrinsics::type_key::<T>() == ref_key::<str>()
+    let key = intrinsics::type_key::<T>()
+    key == ref_key::<str>() || key == intrinsics::type_key::<&'static str>()
 }
 
 impl Display for Panic {

@@ -276,7 +276,7 @@ fn json_of(attrs: &[Attr], place: Place, is_enum: bool, sink: &mut ErrorSink) ->
                 }
                 "content" if place == Place::Container && is_enum => {
                     if let Some(text) = option_text(arg, sink) {
-                        json.content = Some(text);
+                        json.content = Some(escaped(&text));
                     }
                 }
                 "untagged" if place == Place::Container && is_enum => {
@@ -1807,7 +1807,14 @@ fn write_member(out: &mut Out, field: &FieldRef, place: &str, name: &str) {
         out.line("std::option::Option::Some(inner) => {");
         out.line("fields.merge(inner)");
         out.line("}");
-        out.line("std::option::Option::None => {}");
+        out.line("std::option::Option::None => {");
+        // A unit variant is its name with `null` here.
+        out.line(&format!(
+            "if let std::json::Value::String(name) = {place}.to_json() {{"
+        ));
+        out.line("fields.insert(name, std::json::Value::Null)");
+        out.line("}");
+        out.line("}");
         out.line("}");
         return;
     }
@@ -2235,6 +2242,22 @@ fn deserialize_external(out: &mut Out, target: &Target) {
             ));
             out.line("}");
         }
+        for variant in &target.variants {
+            let kind = match variant.shape {
+                Shape::Unit => continue,
+                Shape::Named => "struct",
+                Shape::Tuple if variant.fields.len() == 1 => "newtype",
+                Shape::Tuple => "tuple",
+            };
+            out.line(&format!(
+                "if name == \"{}\" {{",
+                target.variant_name(variant)
+            ));
+            out.line(&format!(
+                "return std::result::Result::Err(std::json::JsonError::of(\"invalid type: unit variant, expected {kind} variant\"))"
+            ));
+            out.line("}");
+        }
         match units.iter().find(|variant| variant.json.other) {
             Some(other) => {
                 out.line("if !std::json::is_fitted() {");
@@ -2274,11 +2297,29 @@ fn deserialize_external(out: &mut Out, target: &Target) {
             );
             Vec::new()
         } else {
+            if variant.shape == Shape::Tuple && variant.fields.len() > 1 {
+                out.line(&format!(
+                    "std::json::check_length(payload, \"tuple variant {}::{}\", {})?",
+                    target.name,
+                    variant.name,
+                    variant.fields.len()
+                ));
+            }
             field_values(out, target, variant, "payload")
         };
         out.line(&format!(
             "return std::result::Result::Ok({})",
             construct(target, variant, &values)
+        ));
+        out.line("}");
+    }
+    if let Some(other) = units.iter().find(|variant| variant.json.other) {
+        out.line("if !std::json::is_fitted() {");
+        let what = format!("unit variant {}::{}", target.name, other.name);
+        null_only(out, "payload", &what);
+        out.line(&format!(
+            "return std::result::Result::Ok({})",
+            path_of(target, other)
         ));
         out.line("}");
     }
@@ -2362,9 +2403,9 @@ fn deserialize_adjacent(out: &mut Out, target: &Target, tag: &str, content: &str
         let path = format!("{name}::{}", variant.name);
         let missing = match variant.shape {
             Shape::Unit => format!("return std::result::Result::Ok({})", path_of(target, variant)),
-            Shape::Tuple if variant.fields.len() == 1 && is_option(variant.fields[0].ty) => {
-                let none = vec!["std::option::Option::None".to_string()];
-                let made = construct(target, variant, &none);
+            Shape::Tuple if variant.fields.len() == 1 => {
+                let held = vec![format!("std::json::missing_content(\"{content}\")?")];
+                let made = construct(target, variant, &held);
                 format!("return std::result::Result::Ok({made})")
             }
             _ => format!(

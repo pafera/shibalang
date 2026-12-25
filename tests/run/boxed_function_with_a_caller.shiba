@@ -1,0 +1,28 @@
+//! panic: unwind
+//! stdout:
+//! 3 1 -2 7
+//! true true
+//! exit: 0
+//! wasm: skip no catch point on wasm32-wasip1 (a panic ends the process)
+// A `#[track_caller]` function behind `dyn Fn` is called without a location.
+use std::ops::Add
+use std::ops::Sub
+
+#[track_caller]
+fn small(a: i32) -> i32 {
+    if a > 1 {
+        panic("big")
+    }
+    a
+}
+
+fn main() {
+    let add: Box<dyn Fn(i32, i32) -> i32> = Box::new(i32::add)
+    let sub: &dyn Fn(i64, i64) -> i64 = &i64::sub
+    let own: Box<dyn Fn(i32) -> i32> = Box::new(small)
+    let twice: Box<dyn Fn(i32, i32) -> i32> = Box::new(Box::new(i32::add))
+    println("{} {} {} {}", add(1, 2), own(1), sub(3, 5), twice(3, 4))
+    let sum = std::panic::catch_unwind(fn() { add(i32::MAX, 1) })
+    let own = std::panic::catch_unwind(fn() { own(5) })
+    println("{} {}", sum.is_err(), own.is_err())
+}

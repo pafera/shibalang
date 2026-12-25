@@ -2420,3 +2420,92 @@ fn main() {
     let want = "a x\n{\"type\":\"a\",\"raw\":{\"a\":\"x\",\"b\":1}}\n{\"x\":1}\n";
     assert!(all.starts_with(want), "{all}");
 }
+
+/// What only holds or was made with a lock keeps its own `into_inner`, and a type with a
+/// `lock` of its own keeps that.
+#[test]
+fn what_is_near_a_lock_is_not_the_lock() {
+    same(
+        r#"
+use std::cell::Cell;
+use std::ops::Deref;
+use std::sync::{LockResult, Mutex, MutexGuard};
+struct Own(Mutex<i32>);
+impl Deref for Own { type Target = Mutex<i32>; fn deref(&self) -> &Mutex<i32> { &self.0 } }
+impl Own { fn lock(&self) -> LockResult<MutexGuard<'_, i32>> { println!("own"); self.0.lock() } }
+struct Row(Vec<i32>);
+impl Deref for Row { type Target = Vec<i32>; fn deref(&self) -> &Vec<i32> { &self.0 } }
+impl Row { fn get(&self, at: std::ops::Range<usize>) -> Option<usize> { Some(at.len() * 10) } }
+fn total(m: &Mutex<i32>) -> Option<i32> { Some(*m.lock().unwrap()) }
+fn main() {
+    let c = Cell::new(total(&Mutex::new(5)));
+    println!("{:?}", c.into_inner().unwrap());
+    let o = Own(Mutex::new(4));
+    println!("{}", o.lock().is_ok());
+    let r = Row(vec![1, 2, 3]);
+    println!("{:?}", r.get(0..2));
+    let m = Mutex::new(6);
+    println!("{}", m.into_inner().unwrap());
+}
+"#,
+    );
+}
+
+/// A struct with fields under a `cfg` in another, with other rewrites inside.
+#[test]
+fn a_struct_with_conditional_fields_holds_another() {
+    let source = r#"
+use std::path::PathBuf;
+struct Noisy(&'static str);
+impl Drop for Noisy { fn drop(&mut self) { println!("drop {}", self.0); } }
+impl Noisy { fn n(&self) -> i32 { 7 } }
+struct In { #[cfg(unix)] p: i32, #[cfg(windows)] p: i32, q: i32 }
+struct S<'a> { #[cfg(not(test))] x: i32, i: In, #[cfg(test)] z: i32, d: Option<&'a std::path::Path> }
+fn main() {
+    let dir: Option<PathBuf> = Some(PathBuf::from("a"));
+    let s = S { #[cfg(not(test))] x: 1, i: In { #[cfg(unix)] p: 2, #[cfg(windows)] p: 2, q: 3 }, #[cfg(test)] z: 4, d: dir.as_deref() };
+    println!("{} {} {} {:?}", s.x, s.i.p, s.i.q, s.d);
+}
+"#;
+    same(source);
+    let early = source.replace("x: 1,", "x: Noisy(\"t\").n(),");
+    let dir = tree(&[MANIFEST, ("rs/src/main.rs", &early)]);
+    let (data, _) = import(&dir);
+    has(&findings(&data), "may be dropped before it is used");
+}
+
+/// A feature of another member that needs a missing crate leaves its others on.
+#[test]
+fn the_rest_of_a_feature_of_another_member_stays_on() {
+    let head = "version = \"0.1.0\"\nedition = \"2021\"\n";
+    let a = format!(
+        "[package]\nname = \"a\"\n{head}[features]\ndefault = [\"b/full\"]\n[dependencies]\n\
+         b = {{ path = \"../b\", features = [\"asked\"] }}\n"
+    );
+    let b = format!(
+        "[package]\nname = \"b\"\n{head}[features]\ndefault = [\"asked\"]\nfull = [\"fast\", \"nice\"]\n\
+         fast = [\"dep:nobody-has-this\"]\nasked = [\"dep:nobody-has-this\"]\nnice = []\n\
+         [dependencies]\nnobody-has-this = {{ version = \"1\", optional = true }}\n"
+    );
+    let dir = tree(&[
+        ("rs/Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\n"),
+        ("rs/a/Cargo.toml", &a),
+        ("rs/a/src/main.rs", "fn main() { println!(\"{}\", b::say()); }\n"),
+        ("rs/b/Cargo.toml", &b),
+        (
+            "rs/b/src/lib.rs",
+            "pub fn say() -> String { format!(\"{} {}\", cfg!(feature = \"fast\"), cfg!(feature = \"nice\")) }\n",
+        ),
+    ]);
+    import(&dir);
+    let (code, _, all) = shibac(&dir.path().join("out/a"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    assert!(all.starts_with("false true\n"), "{all}");
+    let port = std::fs::read_to_string(dir.path().join("out/PORT.md")).expect("PORT.md");
+    for text in [
+        "the default feature `b/full` is off",
+        "the feature `asked` is on, since `a` asks for it",
+    ] {
+        assert!(port.contains(text), "{port}");
+    }
+}

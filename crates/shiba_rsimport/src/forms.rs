@@ -7,6 +7,7 @@ use crate::rules::is_ok_of;
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::ToTokens;
 use syn::punctuated::Punctuated;
+use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Token, Type};
 
@@ -16,6 +17,34 @@ use crate::names::{self, Crate};
 use crate::rules::{count, range, whole_line, Rewritten};
 
 const RULE: &str = "R19 syntax forms";
+
+/// Whether `value` makes nothing in passing that is dropped later.
+fn is_simple(value: &Expr) -> bool {
+    fn is_place(value: &Expr) -> bool {
+        match value {
+            Expr::Path(_) | Expr::Lit(_) => true,
+            Expr::Field(field) => is_place(&field.base),
+            Expr::Paren(inner) => is_place(&inner.expr),
+            _ => false,
+        }
+    }
+    match value {
+        Expr::Path(_) | Expr::Lit(_) | Expr::Closure(_) | Expr::Macro(_) => true,
+        Expr::Field(_) => is_place(value),
+        Expr::Reference(inner) => is_place(&inner.expr),
+        Expr::Paren(inner) => is_simple(&inner.expr),
+        Expr::Unary(inner) => is_simple(&inner.expr),
+        Expr::Cast(inner) => is_simple(&inner.expr),
+        Expr::Try(inner) => is_simple(&inner.expr),
+        Expr::Binary(both) => is_simple(&both.left) && is_simple(&both.right),
+        Expr::Tuple(all) => all.elems.iter().all(is_simple),
+        Expr::Array(all) => all.elems.iter().all(is_simple),
+        Expr::Struct(all) => all.fields.iter().all(|field| is_simple(&field.expr)),
+        Expr::Call(call) => call.args.iter().all(is_simple),
+        Expr::MethodCall(call) => is_place(&call.receiver) && call.args.iter().all(is_simple),
+        _ => false,
+    }
+}
 
 /// Parameters, types and `concat!`. The patterns come next, since one may be
 /// in a parameter.
@@ -527,21 +556,25 @@ impl Patterns<'_> {
             let end = pair
                 .punct()
                 .map_or(range(field).end, |comma| range(*comma).end);
-            let from = range(attribute).start - whole.start;
-            let start = range(&field.member).start - whole.start;
-            marked.push((from, start, end - whole.start, at, on));
+            let from = range(attribute).start;
+            marked.push((from, range(&field.member).start, end, at, on));
         }
         if conditions.is_empty() || conditions.len() > 4 {
             return None;
         }
-        let text = &self.text[whole.clone()];
+        // What else there is to change in it.
+        let outer = std::mem::take(&mut *self.edits);
+        visit::visit_expr_struct(self, value);
+        let inner = std::mem::replace(&mut *self.edits, outer);
         let mut out = "{\n".to_string();
         for way in 0..1_usize << conditions.len() {
             let is_on = |at: usize| way >> at & 1 == 0;
-            let mut edits = Edits::default();
-            for &(from, start, end, at, on) in &marked {
-                let until = if is_on(at) == on { start } else { end };
-                edits.replace(from..until, "");
+            let gone: Vec<Range<usize>> = (marked.iter())
+                .map(|&(from, start, end, at, on)| from..if is_on(at) == on { start } else { end })
+                .collect();
+            let mut edits = inner.outside(&gone);
+            for gone in gone {
+                edits.replace(gone, "");
             }
             let all: Vec<String> = (conditions.iter().enumerate())
                 .map(|(at, condition)| {
@@ -556,7 +589,18 @@ impl Patterns<'_> {
                 [one] => one.clone(),
                 _ => format!("all({})", all.join(", ")),
             };
-            out += &format!("#[cfg({all})]\nlet value = {};\n", edits.apply(text)?);
+            out += &format!(
+                "#[cfg({all})]\nlet value = {};\n",
+                edits.apply_in(self.text, &whole)?
+            );
+        }
+        // Rust drops them at the end of the statement.
+        if !value.fields.iter().all(|field| is_simple(&field.expr)) {
+            self.out.differ.push((
+                value.span().start().line,
+                "values made in passing inside this struct may be dropped before it is used"
+                    .to_string(),
+            ));
         }
         self.edits.replace(whole, out + "value\n}");
         count(&mut self.out.counts, RULE, 1);

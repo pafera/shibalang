@@ -204,3 +204,44 @@ fn main() {
         "{found:#?}"
     );
 }
+
+/// A closure that gives a `sleep` starts it when called; in shiba the `.await` does.
+#[test]
+fn a_sleep_from_a_closure_that_is_kept() {
+    let found = check(
+        "2021",
+        "tokio = \"1\"\n",
+        "async fn late(n: tokio::time::Sleep) { n.await }
+async fn main_loop(d: std::time::Duration) {
+    let gap = || tokio::time::sleep(d);
+    gap().await;
+    tokio::time::timeout(d, gap()).await;
+    tokio::join!(gap(), gap());
+    let kept = gap();
+    let kept = { gap() };
+    let other = gap;
+    let kept = tokio::time::timeout(d, gap());
+    late(gap()).await;
+}
+fn main() {}
+",
+    );
+    assert_eq!(
+        lines(&found, "runs from the `.await`"),
+        [7, 8, 9, 10, 11],
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn a_second_tls_provider() {
+    let found = check(
+        "2021",
+        "rustls = \"0.23\"\n",
+        "fn main() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+",
+    );
+    assert_eq!(lines(&found, "second `install_default`"), [2], "{found:#?}");
+}

@@ -79,6 +79,66 @@ pub fn rewrite(
 /// What `let nap = gap();` becomes, where `gap` is `|| sleep(second)`.
 const LATER: &str = "the time of this `sleep` or `timeout` runs from the `.await`, not from here";
 
+/// The lines where the closure `name` is used other than as `name().await`.
+struct Kept {
+    name: String,
+    lines: BTreeSet<usize>,
+}
+
+impl Kept {
+    /// `name(..)`, which is awaited as soon as it is made.
+    fn at_once(&mut self, value: &Expr) -> bool {
+        match bare(value) {
+            Expr::Call(call) if ident(&call.func).as_ref() == Some(&self.name) => {
+                call.args.iter().for_each(|given| self.visit_expr(given));
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for Kept {
+    fn visit_expr_await(&mut self, wait: &'ast syn::ExprAwait) {
+        if self.at_once(&wait.base) {
+            return;
+        }
+        match bare(&wait.base) {
+            // `timeout(limit, name()).await`
+            Expr::Call(call)
+                if ident_of(&call.func)
+                    .is_some_and(|name| name == "timeout" || name == "timeout_at") =>
+            {
+                for given in &call.args {
+                    if !self.at_once(given) {
+                        self.visit_expr(given);
+                    }
+                }
+            }
+            other => self.visit_expr(other),
+        }
+    }
+
+    fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
+        if path.path.is_ident(&self.name) {
+            self.lines.insert(path.span().start().line);
+        }
+    }
+
+    fn visit_macro(&mut self, call: &'ast syn::Macro) {
+        let waits = (call.path.segments.last()).is_some_and(|last| {
+            ["join", "try_join", "select"]
+                .iter()
+                .any(|it| last.ident == it)
+        });
+        for given in &arguments(call) {
+            if !(waits && self.at_once(given)) {
+                self.visit_expr(given);
+            }
+        }
+    }
+}
+
 /// What a name or a value is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -107,8 +167,6 @@ struct Name {
     owns: bool,
     /// The stream it gives, if it is a closure that gives one.
     stream: Option<Ty>,
-    /// Whether it is a closure that gives a `sleep` or `timeout`.
-    timed: bool,
 }
 
 /// The type parameters of a function that are futures, that give one, and that wait.
@@ -1152,7 +1210,6 @@ impl Futures<'_> {
                     typed: false,
                     owns: false,
                     stream: None,
-                    timed: false,
                 },
             );
         }
@@ -2467,6 +2524,20 @@ impl<'ast> Visit<'ast> for Futures<'_> {
             let Pat::Ident(name) = &local.pat else {
                 continue;
             };
+            let gives_clock = local.init.as_ref().is_some_and(|init| {
+                matches!(bare(&init.expr), Expr::Closure(closure)
+                    if self.clock(tail(&closure.body)).is_some())
+            });
+            if gives_clock {
+                let mut kept = Kept {
+                    name: name.ident.to_string(),
+                    lines: BTreeSet::new(),
+                };
+                let rest = block.stmts[at + 1..].iter();
+                rest.for_each(|stmt| kept.visit_stmt(stmt));
+                let lines = kept.lines.into_iter();
+                (self.out.differ).extend(lines.map(|line| (line, LATER.to_string())));
+            }
             let mut found = Waited {
                 futures: self,
                 names: BTreeSet::new(),
@@ -2487,7 +2558,6 @@ impl<'ast> Visit<'ast> for Futures<'_> {
         let mut kind = Kind::Other;
         let mut ty = Ty::Unknown;
         let mut gives = None;
-        let mut wakes = false;
         let picked = scopes::picked(&local.attrs);
         if let Some(init) = &local.init {
             let made = bare(&init.expr);
@@ -2496,14 +2566,6 @@ impl<'ast> Visit<'ast> for Futures<'_> {
                 gives = self.stream(tail(&closure.body));
                 if kind == Kind::Other && self.is_wait(&closure.body) {
                     kind = Kind::Work;
-                    wakes = self.clock(bare(&closure.body)).is_some();
-                }
-            }
-            if let Expr::Call(call) = made {
-                if (ident(&call.func).and_then(|name| self.find(&name))).is_some_and(|at| at.timed)
-                {
-                    let line = local.span().start().line;
-                    self.out.differ.push((line, LATER.to_string()));
                 }
             }
             ty = self.type_of(made);
@@ -2549,7 +2611,6 @@ impl<'ast> Visit<'ast> for Futures<'_> {
                         typed: false,
                         owns: false,
                         stream: None,
-                        timed: false,
                     };
                     let before = scope.insert(format!("#[cfg] {}", name.ident), mark);
                     before.is_some_and(|before| before.kind == Kind::Future) && kind == Kind::Future
@@ -2571,7 +2632,6 @@ impl<'ast> Visit<'ast> for Futures<'_> {
                 if let Some(bound) = bound {
                     bound.owns = owns;
                     bound.stream = gives.filter(|_| !picked);
-                    bound.timed = wakes;
                 }
             }
             other => {

@@ -207,6 +207,7 @@ pub const LEAN_OMIT: &[&str] = &[
     "fn read_flat",
     "fn keys_through",
     "fn read_adjacent",
+    "fn missing_content",
     "fn check_length",
     "fn is_fitted",
     "fn read_as_written",

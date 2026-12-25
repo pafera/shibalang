@@ -6,7 +6,7 @@ use std::ops::Range;
 #[derive(Debug, Default)]
 pub struct Edits(Vec<Edit>);
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Edit {
     start: usize,
     /// At one offset: what closes, what opens, what replaces.
@@ -46,6 +46,23 @@ impl Edits {
     /// Whether something else goes where `at` is.
     pub fn replaces(&self, at: usize) -> bool {
         self.0.iter().any(|edit| edit.start <= at && at < edit.end)
+    }
+
+    /// Those that are not in one of `gone`.
+    pub fn outside(&self, gone: &[Range<usize>]) -> Edits {
+        let is_in = |edit: &Edit| {
+            (gone.iter()).any(|gone| gone.start <= edit.start && edit.end <= gone.end)
+        };
+        Edits(self.0.iter().filter(|edit| !is_in(edit)).cloned().collect())
+    }
+
+    /// The part `place` of `text` with every edit made, all of which are in it.
+    pub fn apply_in(mut self, text: &str, place: &Range<usize>) -> Option<String> {
+        for edit in &mut self.0 {
+            edit.start = edit.start.checked_sub(place.start)?;
+            edit.end -= place.start;
+        }
+        self.apply(text.get(place.clone())?)
     }
 
     /// `text` with every edit made. `None` if two overlap.

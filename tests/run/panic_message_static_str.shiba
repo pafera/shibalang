@@ -1,0 +1,15 @@
+//! panic: unwind
+//! stdout:
+//! Some("boom") Some("boom") true false
+//! exit: 0
+//! wasm: skip no catch point
+// A panic's text is found as `&str` and as `&'static str`.
+use std::panic
+
+fn main() {
+    let Err(e) = panic::catch_unwind(fn() { panic("boom") }) else {
+        return
+    }
+    let text = (e.downcast_ref::<&'static str>(), e.downcast_ref::<&str>())
+    println("{:?} {:?} {} {}", text.0, text.1, e.is::<&'static str>(), e.is::<String>())
+}
