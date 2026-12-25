@@ -51,6 +51,7 @@
 //! reads other
 //! reads free
 //! none
+//! drop set
 //! drop none
 //! reads free
 //! drop free

@@ -1,0 +1,133 @@
+//! An element is written into an array that is all there: writing one drops the element
+//! it replaces.
+
+struct Own {
+    name: String
+}
+
+impl Drop for Own {
+    fn drop(&mut self) {
+        println("drop {}", self.name)
+    }
+}
+
+fn own() -> Own {
+    Own { name: String::new() }
+}
+
+fn at() -> usize {
+    0
+}
+
+fn moved() {
+    let mut all = [own(), own()]
+    drop(all)
+    all[at()] = own()
+}
+
+fn moved_on_a_path(stop: bool) {
+    let mut all = [own(), own()]
+    if stop {
+        drop(all)
+    }
+    all[1] = own()
+}
+
+fn part_moved() {
+    let mut all = [own(), own()]
+    let [first, _] = all
+    all[at()] = own()
+}
+
+fn other_part_moved() {
+    let mut all = [[own()], [own()]]
+    let [first, _] = all
+    all[1][at()] = own()
+}
+
+fn never_there() {
+    let mut all: [Own; 2]
+    all[0] = own()
+}
+
+fn field_moved() {
+    let mut both = ([own()], [own()])
+    drop(both.0)
+    both.1[at()] = own()
+    both.0[at()] = own()
+}
+
+fn boxed() {
+    let mut all = Box::new([own(), own()])
+    drop(all)
+    all[0] = own()
+}
+
+fn there_again() {
+    let mut all = [own(), own()]
+    drop(all)
+    all = [own(), own()]
+    all[at()] = own()
+}
+
+fn copied() {
+    let mut all = [1, 2]
+    let other = all
+    all[at()] = other[1]
+}
+
+struct Row {
+    cells: [Own; 1]
+    size: i32
+}
+
+fn row() -> Row {
+    Row { cells: [own()], size: 1 }
+}
+
+fn inside() {
+    let mut pair = (row(), 2)
+    drop(pair.0)
+    pair.0.cells[0] = own()
+}
+
+fn inside_never_there() {
+    let mut one: Row
+    one.cells[at()] = own()
+}
+
+fn inside_a_box() {
+    let mut one = Box::new(row())
+    let other = *one
+    one.cells[at()] = own()
+}
+
+fn inside_a_closure() {
+    let mut one = row()
+    let run = move fn() {
+        drop(one)
+        one.cells[at()] = own()
+    }
+}
+
+fn inside_and_there() {
+    let mut pair = (row(), row())
+    drop(pair.0)
+    pair.1.cells[at()] = own()
+    pair.0 = row()
+    pair.0.cells[at()] = own()
+}
+
+fn main() {}
+
+//~ E0801 25:5
+//~ E0801 33:5
+//~ E0801 39:5
+//~ E0801 45:5
+//~ E0807 50:5
+//~ E0801 57:5
+//~ E0801 63:5
+//~ E0801 91:5
+//~ E0807 96:5
+//~ E0801 102:5
+//~ E0801 109:9
