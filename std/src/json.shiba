@@ -4268,6 +4268,106 @@ pub fn require_field<T>(value: &Value, name: &str, aliases: &[&str]) -> Result<
     }
 }
 
+/// The variant name and the content of an adjacently tagged enum `name`, as an
+/// object or a `[tag, content]` array. `strict` refuses other members.
+pub fn read_adjacent<'a>(
+    value: &'a Value,
+    tag: &str,
+    content: &str,
+    name: &str,
+    variants: &[&str],
+    strict: bool,
+) -> Result<(&'a str, Option<&'a Value>), JsonError> {
+    let expected = format("adjacently tagged enum {name}")
+    match value {
+        Value::Object(members) => {
+            if strict {
+                for key in members.keys() {
+                    if key.as_str() != tag && key.as_str() != content {
+                        return Err(
+                            JsonError::of(
+                                &format(
+                                    "invalid value: string {key:?}, expected {tag:?} or {content:?}",
+                                ),
+                            ),
+                        )
+                    }
+                }
+            }
+            let Some(found) = members.get(tag) else {
+                return Err(JsonError::of(&format("missing field `{tag}`")))
+            }
+            Ok((variant_tag(found, variants)?, members.get(content)))
+        }
+        Value::Array(items) => {
+            let Some(found) = items.first() else {
+                return Err(JsonError::of(&format("invalid length 0, expected {expected}")))
+            }
+            let found = variant_tag(found, variants)?
+            match items.len() {
+                1 => Err(JsonError::of(&format("invalid length 1, expected {expected}")))
+                2 => Ok((found, items.get(1)))
+                more => Err(
+                    JsonError::of(
+                        &format("invalid length {more}, expected fewer elements in array"),
+                    ),
+                )
+            }
+        }
+        _ => Err(mismatch(value, &expected))
+    }
+}
+
+/// A variant's name, written as a string or as `{"name": null}`.
+fn variant_tag<'a>(value: &'a Value, variants: &[&str]) -> Result<&'a str, JsonError> {
+    let (name, unit) = match value {
+        Value::String(name) => (name.as_str(), None)
+        Value::Object(members) => {
+            match members.iter().next() {
+                Some((name, unit)) if members.len() == 1 => (name.as_str(), Some(unit))
+                _ => {
+                    return Err(
+                        JsonError::of("invalid value: map, expected map with a single key"),
+                    )
+                }
+            }
+        }
+        _ => {
+            return Err(mismatch(value, "string or map"))
+        }
+    }
+    if !variants.contains(&name) {
+        return Err(unknown_variant(name, variants))
+    }
+    match unit {
+        Some(unit) if !unit.is_null() => Err(mismatch(unit, "unit"))
+        _ => Ok(name)
+    }
+}
+
+/// Fail unless `value` is an array of `count` elements for `expected`.
+pub fn check_length(value: &Value, expected: &str, count: usize) -> Result<(), JsonError> {
+    let Some(items) = value.as_array() else {
+        return Err(mismatch(value, expected))
+    }
+    let found = items.len()
+    if found < count {
+        return Err(
+            JsonError::of(
+                &format("invalid length {found}, expected {expected} with {count} elements"),
+            ),
+        )
+    }
+    if found > count {
+        return Err(
+            JsonError::of(
+                &format("invalid length {found}, expected {count} elements in sequence"),
+            ),
+        )
+    }
+    Ok(())
+}
+
 /// Fail when `value` holds a member that no name in `known` names.
 pub fn check_unknown(value: &Value, known: &[&str]) -> Result<(), JsonError> {
     let members = match value.as_object() {

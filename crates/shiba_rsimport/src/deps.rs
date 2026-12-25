@@ -773,7 +773,9 @@ fn json(option: &syn::Meta, text: &str) -> Option<String> {
             };
             let written = &text[range(&pair.value)];
             match name.as_str() {
-                "rename" | "alias" | "default" | "tag" => Some(format!("{name} = {written}")),
+                "rename" | "alias" | "default" | "tag" | "content" => {
+                    Some(format!("{name} = {written}"))
+                }
                 serdes::WITH => Some(format!("with = {written}")),
                 serdes::SKIP => Some(format!("skip_if = {written}")),
                 "rename_all" if CASES.contains(&value.value().as_str()) => {
@@ -837,14 +839,11 @@ impl Externs<'_, '_> {
             return;
         };
         let text = self.0.text;
-        // Beside `content`, `tag` means another shape.
-        let content = list.iter().any(|option| option.path().is_ident("content"));
         let mut new = Vec::new();
         let mut kept = Vec::new();
         for option in &list {
             // `#[json(..)]` renames an enum's variants, not one's fields.
-            let lacks = content && option.path().is_ident("tag")
-                || self.1 && option.path().is_ident("rename_all");
+            let lacks = self.1 && option.path().is_ident("rename_all");
             let new_form = json(option, text).or_else(|| self.with(option, text));
             match new_form.filter(|_| !lacks) {
                 Some(option) => new.push(option),

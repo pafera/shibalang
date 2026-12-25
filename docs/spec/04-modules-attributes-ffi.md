@@ -63,7 +63,7 @@ An unknown attribute is `E0501`.
 |---|---|
 | a field | `rename`, `alias`, `default`, `skip`, `skip_if_none`, `skip_if`, `flatten`, `with`, `lenient`, `check`, `error` |
 | a variant | `rename`, `other` |
-| a struct or enum | `rename_all`, `deny_unknown_fields` with `allow`, `tag`, `untagged` |
+| a struct or enum | `rename_all`, `deny_unknown_fields` with `allow`, `tag`, `content`, `untagged` |
 | a struct | `view`, `lenient`, `default` |
 
 - `default` on a struct is serde's container default: every absent field without its own `default` (and not flattened) is `Default::default()`.
@@ -76,6 +76,7 @@ An unknown attribute is `E0501`.
 - `with = "std::json::via_i64"` reads an integer field through `Value::as_i64` and then `T::try_from`. A float, a non-number or a value past `i64::MAX` fails (with `lenient`: the default). It writes the value as its own number.
 - `other` on one unit variant of an externally tagged enum reads any unknown variant name as that variant, as in serde.
 - `flatten` reads as serde's. A flattened field sees only the members that no other field's name or `alias` reads (nor the `tag`). Flattened fields read in declaration order. A struct with no `flatten` of its own, or an externally tagged enum, sees and takes only its members or the first variant it finds. A map, and every other type, sees all that is left.
+- `tag = "t"` writes an enum's variant name as the member `t` among its fields; a tuple variant is `E0505`. With `content = "c"` too, the variant is `{"t": "Name", "c": payload}`, for every shape of variant, and a unit variant has no `c`. Both read as serde's.
 - `untagged` reads as serde's: each variant in declaration order, and the first whose read succeeds wins. A unit variant reads `null`, a newtype the payload type, a tuple an array of exactly its length, and a named variant an object. If none does, the error is `data did not match any variant of untagged enum <Name>`.
 - `view(name(a, b = "member", …))`, one per wire shape, makes `#[derive(Serialize)]` also emit `pub fn to_json_<name>(&self) -> json::Value`, which writes exactly the listed fields in the listed order. `b = "member"` renames for that view only; otherwise the field's `rename`/`rename_all` name is used. Field `with`, `skip_if_none`, `skip_if` and `flatten` apply, and `skip` does not. A view only serializes. `to_json` keeps declaration order.
 

@@ -61,5 +61,17 @@ pub struct NotAVariant {
     x: i64
 }
 
+#[derive(Serialize)] //~ E0505 64:10
+#[json(content = "c")]
+pub enum NoTag {
+    A
+}
+
+#[derive(Deserialize)] //~ E0505 70:10
+#[json(tag = "t", content = "t")]
+pub enum OneMember {
+    A
+}
+
 fn main() {
 }

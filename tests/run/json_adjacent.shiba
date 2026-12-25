@@ -1,0 +1,208 @@
+//! stdout:
+//! {"state":"waiting"}
+//! {"state":"done","data":[1,2]}
+//! {"state":"failed","data":"no"}
+//! {"state":"maybe","data":null}
+//! {"state":"maybe","data":3}
+//! {"state":"pair","data":[1,"a"]}
+//! {"state":"named","data":{"x":1,"note":null}}
+//! {"state":"waiting"}
+//!   Waiting
+//! {"state":"waiting","data":null}
+//!   Waiting
+//! {"state":"waiting","data":3}
+//!   invalid type: integer `3`, expected unit variant Job::Waiting
+//! {"state":"waiting","data":{}}
+//!   invalid type: map, expected unit variant Job::Waiting
+//! {"data":[1,2],"state":"done"}
+//!   Done([1, 2])
+//! {"state":"done","more":1,"data":[1]}
+//!   Done([1])
+//! {"state":"done"}
+//!   missing field `data`
+//! {"state":"done","data":null}
+//!   invalid type: null, expected a sequence
+//! {"state":"done","data":["a"]}
+//!   field `[0]`: invalid type: string "a", expected i64
+//! {"state":"failed","data":3}
+//!   invalid type: integer `3`, expected a string
+//! {"state":"maybe"}
+//!   Maybe(None)
+//! {"state":"maybe","data":null}
+//!   Maybe(None)
+//! {"state":"maybe","data":4}
+//!   Maybe(Some(4))
+//! {"state":"pair","data":[1,"b"]}
+//!   Pair(1, "b")
+//! {"state":"pair","data":[1]}
+//!   invalid length 1, expected tuple variant Job::Pair with 2 elements
+//! {"state":"pair","data":[]}
+//!   invalid length 0, expected tuple variant Job::Pair with 2 elements
+//! {"state":"pair","data":[1,"b",2]}
+//!   invalid length 3, expected 2 elements in sequence
+//! {"state":"pair","data":3}
+//!   invalid type: integer `3`, expected tuple variant Job::Pair
+//! {"state":"pair"}
+//!   missing field `data`
+//! {"state":"named","data":{"x":1}}
+//!   Named { x: 1, note: None }
+//! {"state":"named","data":{"x":1,"y":2}}
+//!   Named { x: 1, note: None }
+//! {"state":"named","data":{}}
+//!   missing field `x`
+//! {"state":"named","data":[1,"n"]}
+//!   invalid type: sequence, expected struct variant Job::Named
+//! {"state":"named","data":4}
+//!   invalid type: integer `4`, expected struct variant Job::Named
+//! {"state":"named"}
+//!   missing field `data`
+//! {}
+//!   missing field `state`
+//! {"data":1}
+//!   missing field `state`
+//! {"state":"gone"}
+//!   unknown variant `gone`, expected one of `waiting`, `done`, `failed`, `maybe`, `pair`, `named`
+//! {"state":4}
+//!   invalid type: integer `4`, expected string or map
+//! {"state":null}
+//!   invalid type: null, expected string or map
+//! {"state":{"waiting":null}}
+//!   Waiting
+//! {"state":["waiting"]}
+//!   invalid type: sequence, expected string or map
+//! 3
+//!   invalid type: integer `3`, expected adjacently tagged enum Job
+//! null
+//!   invalid type: null, expected adjacently tagged enum Job
+//! "waiting"
+//!   invalid type: string "waiting", expected adjacently tagged enum Job
+//! ["waiting"]
+//!   invalid length 1, expected adjacently tagged enum Job
+//! ["waiting",null]
+//!   Waiting
+//! ["done",[1]]
+//!   Done([1])
+//! []
+//!   invalid length 0, expected adjacently tagged enum Job
+//! ["done",[1],2]
+//!   invalid length 3, expected fewer elements in array
+//! --strict
+//! {"t":"Unit"}
+//!   Unit
+//! {"t":"Unit","c":null}
+//!   Unit
+//! {"t":"Unit","z":1}
+//!   invalid value: string "z", expected "t" or "c"
+//! {"t":"One","c":1,"z":1}
+//!   invalid value: string "z", expected "t" or "c"
+//! {"z":1,"t":"One","c":1}
+//!   invalid value: string "z", expected "t" or "c"
+//! {"t":"Named","c":{"x":1,"y":2}}
+//!   unknown field `y`
+//! {"t":"One"}
+//!   missing field `c`
+// `#[json(tag = "..", content = "..")]` writes and reads as serde's
+// adjacently tagged enum.
+use std::json
+use std::json::{Deserialize, Serialize}
+
+#[derive(Serialize, Deserialize, Debug)]
+#[json(tag = "state", content = "data", rename_all = "lowercase")]
+enum Job {
+    Waiting
+    Done(Vec<i64>)
+    Failed(String)
+    Maybe(Option<i64>)
+    Pair(i64, String)
+    Named {
+        x: i64
+        note: Option<String>
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+#[json(tag = "t", content = "c", deny_unknown_fields)]
+enum Strict {
+    Unit
+    One(i64)
+    Named { x: i64 }
+}
+
+fn read<T>(text: &str) where T: json::Deserialize + std::fmt::Debug {
+    let read: Result<T, json::JsonError> = json::from_str(text)
+    match read {
+        Ok(value) => println("{text}\n  {value:?}")
+        Err(error) => println("{text}\n  {error}")
+    }
+}
+
+fn main() {
+    let jobs = [
+        Job::Waiting,
+        Job::Done([1, 2].to_vec()),
+        Job::Failed("no".into()),
+        Job::Maybe(None),
+        Job::Maybe(Some(3)),
+        Job::Pair(1, "a".into()),
+        Job::Named { x: 1, note: None },
+    ]
+    for job in jobs {
+        println("{}", json::to_string(&job))
+    }
+    for text in [
+        r#"{"state":"waiting"}"#,
+        r#"{"state":"waiting","data":null}"#,
+        r#"{"state":"waiting","data":3}"#,
+        r#"{"state":"waiting","data":{}}"#,
+        r#"{"data":[1,2],"state":"done"}"#,
+        r#"{"state":"done","more":1,"data":[1]}"#,
+        r#"{"state":"done"}"#,
+        r#"{"state":"done","data":null}"#,
+        r#"{"state":"done","data":["a"]}"#,
+        r#"{"state":"failed","data":3}"#,
+        r#"{"state":"maybe"}"#,
+        r#"{"state":"maybe","data":null}"#,
+        r#"{"state":"maybe","data":4}"#,
+        r#"{"state":"pair","data":[1,"b"]}"#,
+        r#"{"state":"pair","data":[1]}"#,
+        r#"{"state":"pair","data":[]}"#,
+        r#"{"state":"pair","data":[1,"b",2]}"#,
+        r#"{"state":"pair","data":3}"#,
+        r#"{"state":"pair"}"#,
+        r#"{"state":"named","data":{"x":1}}"#,
+        r#"{"state":"named","data":{"x":1,"y":2}}"#,
+        r#"{"state":"named","data":{}}"#,
+        r#"{"state":"named","data":[1,"n"]}"#,
+        r#"{"state":"named","data":4}"#,
+        r#"{"state":"named"}"#,
+        r#"{}"#,
+        r#"{"data":1}"#,
+        r#"{"state":"gone"}"#,
+        r#"{"state":4}"#,
+        r#"{"state":null}"#,
+        r#"{"state":{"waiting":null}}"#,
+        r#"{"state":["waiting"]}"#,
+        "3",
+        "null",
+        r#""waiting""#,
+        r#"["waiting"]"#,
+        r#"["waiting",null]"#,
+        r#"["done",[1]]"#,
+        "[]",
+        r#"["done",[1],2]"#,
+    ] {
+        read::<Job>(text)
+    }
+    println("--strict")
+    for text in [
+        r#"{"t":"Unit"}"#,
+        r#"{"t":"Unit","c":null}"#,
+        r#"{"t":"Unit","z":1}"#,
+        r#"{"t":"One","c":1,"z":1}"#,
+        r#"{"z":1,"t":"One","c":1}"#,
+        r#"{"t":"Named","c":{"x":1,"y":2}}"#,
+        r#"{"t":"One"}"#,
+    ] {
+        read::<Strict>(text)
+    }
+}
