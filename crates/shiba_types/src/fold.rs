@@ -44,7 +44,9 @@ pub fn fold_ty<F: Folder + ?Sized>(folder: &mut F, tcx: &TyCtxt, ty: Ty) -> Ty {
         TyKind::Closure(id, substs) => {
             TyKind::Closure(*id, folder.fold_substs(tcx, substs.clone()))
         }
-        TyKind::Opaque(id, substs) => TyKind::Opaque(*id, folder.fold_substs(tcx, substs.clone())),
+        TyKind::Opaque(id, index, substs) => {
+            TyKind::Opaque(*id, *index, folder.fold_substs(tcx, substs.clone()))
+        }
         TyKind::Projection {
             trait_,
             substs,

@@ -705,10 +705,10 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
     /// The bounds of `ty` when it is the opaque type of a `-> impl Trait`,
     /// supertraits included.
     pub(crate) fn opaque_env(&self, ty: Ty) -> Vec<TraitRef> {
-        let TyKind::Opaque(def, substs) = self.tcx().kind(ty) else {
+        let TyKind::Opaque(def, index, substs) = self.tcx().kind(ty) else {
             return Vec::new();
         };
-        let mut bounds = self.ctxt.opaque_bounds(def, &substs).traits;
+        let mut bounds = self.ctxt.opaque_bounds(def, index, &substs).traits;
         for bound in &mut bounds {
             bound.self_ty = ty;
         }
@@ -982,11 +982,11 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             // a trait method's has no one hidden type, so only what it names.
             // A trait's default body is one, at a concrete `Self`
             // whose impl does not override it.
-            TyKind::Opaque(def, substs) => {
+            TyKind::Opaque(def, index, substs) => {
                 (!self.is_trait_method(def) || self.default_body_used(def, &substs, param_env))
                     && self
                         .ctxt
-                        .hidden_ty(def)
+                        .hidden_ty(def, index)
                         .is_some_and(|hidden| holds(substs.subst(tcx, hidden)))
             }
             // A trait method's `-> impl Trait` at an unknown `Self`
@@ -1491,8 +1491,8 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
     /// the parameter `param`, if one does.
     fn binding(&self, param: Ty, trait_: DefId, name: &str) -> Option<Ty> {
         let pkg = self.ctxt.pkg();
-        if let TyKind::Opaque(def, substs) = self.tcx().kind(param) {
-            let bounds = self.ctxt.opaque_bounds(def, &substs);
+        if let TyKind::Opaque(def, index, substs) = self.tcx().kind(param) {
+            let bounds = self.ctxt.opaque_bounds(def, index, &substs);
             let found = bounds.bindings.iter().find(|&&(_, assoc, _)| {
                 let data = pkg.def(assoc);
                 data.name.as_str() == name && data.parent == Some(trait_)
@@ -2254,7 +2254,7 @@ fn regions_of(ctxt: &GlobalCtxt<'_>, tys: Vec<Ty>, at: Pos) -> Vec<Region> {
                 if let TyKind::Adt(_, substs)
                 | TyKind::FnDef(_, substs)
                 | TyKind::Closure(_, substs)
-                | TyKind::Opaque(_, substs)
+                | TyKind::Opaque(_, _, substs)
                 | TyKind::Projection { substs, .. } = kind
                 {
                     regions.extend(substs.0.iter().filter_map(|arg| match arg {
@@ -2712,7 +2712,7 @@ fn all_regions(tcx: &TyCtxt<'_>, ty: Ty, out: &mut Vec<Region>) {
             TyKind::Adt(_, substs)
             | TyKind::FnDef(_, substs)
             | TyKind::Closure(_, substs)
-            | TyKind::Opaque(_, substs)
+            | TyKind::Opaque(_, _, substs)
             | TyKind::Projection { substs, .. } => {
                 for arg in &substs.0 {
                     match arg {

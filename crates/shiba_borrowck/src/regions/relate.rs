@@ -7,7 +7,7 @@ use shiba_types::{GenericArg, Region, Substs, Ty, TyKind};
 
 use super::project::rigid;
 use super::ty::{is_fn_trait, map, variances, vars_of, Site, Var};
-use super::{hides_fn, infer, opaque_args, split, var, Build, STATIC};
+use super::{hides_fn, infer, split, var, Build, STATIC};
 
 impl Build<'_, '_> {
     pub(super) fn relate(&mut self, a: Ty, b: Ty, at: Var) {
@@ -73,24 +73,44 @@ impl Build<'_, '_> {
                     self.relate(x, y, Var::Inv);
                 }
             }
-            (TyKind::Opaque(x, xs), TyKind::Opaque(y, ys)) if x == y => {
-                for (x, y) in xs.0.iter().zip(&ys.0) {
-                    match (x, y) {
-                        (GenericArg::Ty(x), GenericArg::Ty(y)) => self.relate(*x, *y, Var::Inv),
-                        (GenericArg::Region(x), GenericArg::Region(y)) => self.region(*x, *y, at),
-                        _ => {}
+            (TyKind::Opaque(x, i, xs), TyKind::Opaque(y, j, ys)) if (x, i) == (y, j) => {
+                for (x, y) in xs.tys().zip(ys.tys()) {
+                    self.relate(x, y, Var::Inv);
+                }
+                let (xs, ys) = (regions_in(&xs), regions_in(&ys));
+                let (Some((&x, xs)), Some((&y, ys))) = (xs.split_first(), ys.split_first()) else {
+                    return;
+                };
+                // The hidden type may name a captured region anywhere, so
+                // those are equal, as in Rust.
+                if xs.len() == ys.len() {
+                    self.region(x, y, at);
+                    for (&x, &y) in xs.iter().zip(ys) {
+                        self.region(x, y, Var::Inv);
+                    }
+                } else {
+                    self.region(x, y, Var::Inv);
+                    for &region in xs.iter().chain(ys) {
+                        self.region(region, x, Var::Inv);
                     }
                 }
             }
-            (_, TyKind::Opaque(def, _)) if self.opaque.is_some_and(|own| own.0 == def) => {
-                let bound = self.opaque.map_or(STATIC, |own| own.1);
-                for region in vars_of(tcx, a) {
+            (_, TyKind::Opaque(def, index, own)) if self.opaque == Some(def) => {
+                let bound = own.region(0).map_or(STATIC, var);
+                let known = self.hidden.get(&index).copied();
+                let hidden = known.unwrap_or_else(|| {
+                    let hidden = self.renumber(a);
+                    self.hidden.insert(index, hidden);
+                    let bounds = self.opaque_bounds(def, index, &own);
+                    let bindings: Vec<(DefId, Ty)> =
+                        bounds.bindings.iter().map(|b| (b.1, b.2)).collect();
+                    self.satisfies(hidden, &bounds.traits, &bindings, true);
+                    hidden
+                });
+                for region in vars_of(tcx, hidden) {
                     self.outlives(region, bound);
                 }
-                let bounds = self.ctxt.opaque_bounds(def, &opaque_args(tcx, b));
-                let bindings: Vec<(DefId, Ty)> =
-                    bounds.bindings.iter().map(|b| (b.1, b.2)).collect();
-                self.satisfies(a, &bounds.traits, &bindings, true);
+                self.relate(a, hidden, at);
             }
             // rustc's `Dynamic`: the object region varies with `at`, the
             // trait arguments are invariant. An `Fn*` bound's elided
@@ -141,9 +161,24 @@ impl Build<'_, '_> {
                     }
                 }
             }
-            (TyKind::Projection { substs: xs, .. }, TyKind::Projection { substs: ys, .. }) => {
+            (
+                TyKind::Projection {
+                    substs: xs, name, ..
+                },
+                TyKind::Projection { substs: ys, .. },
+            ) => {
                 for (x, y) in xs.tys().zip(ys.tys()) {
                     self.relate(x, y, Var::Inv);
+                }
+                // A trait method's `-> impl Trait`: what it captured is equal.
+                if shiba_hir::opaque_assoc_method(name).is_some() {
+                    let (xs, ys) = (regions_in(&xs), regions_in(&ys));
+                    if xs.len() != ys.len() {
+                        self.gap();
+                    }
+                    for (&x, &y) in xs.iter().zip(&ys) {
+                        self.region(x, y, Var::Inv);
+                    }
                 }
             }
             (TyKind::Projection { .. }, _) | (_, TyKind::Projection { .. }) => {
@@ -187,6 +222,19 @@ impl Build<'_, '_> {
         any: bool,
         lifetimes: &[u32],
     ) -> (Vec<Ty>, Ty) {
+        let (inputs, output, _) = self.instantiate_from(inputs, output, receiver, any, lifetimes);
+        (inputs, output)
+    }
+
+    /// `instantiate`, with the regions an elided one of the output comes from.
+    pub(super) fn instantiate_from(
+        &mut self,
+        inputs: &[Ty],
+        output: Ty,
+        receiver: bool,
+        any: bool,
+        lifetimes: &[u32],
+    ) -> (Vec<Ty>, Ty, Vec<u32>) {
         let mut elided = Vec::new();
         let mut first = None;
         let mut all = Vec::new();
@@ -263,7 +311,7 @@ impl Build<'_, '_> {
                 }
             }
         }
-        (out, ty)
+        (out, ty, sources)
     }
 
     /// The bounds a parameter's type `ty` gives the lifetimes its own `fn` type
@@ -564,7 +612,7 @@ impl Build<'_, '_> {
     }
 }
 
-fn regions_in(substs: &Substs) -> Vec<Region> {
+pub(super) fn regions_in(substs: &Substs) -> Vec<Region> {
     substs
         .0
         .iter()

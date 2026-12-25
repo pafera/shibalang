@@ -1,0 +1,86 @@
+// A trait method's `-> impl Trait` holds what its call lent, and two of them are
+// the same type only when those lifetimes are, whether or not the impl is known.
+use std::cell::RefCell
+use std::rc::Rc
+
+type Reg<T> = Rc<RefCell<Vec<T>>>
+
+trait Merge {
+    fn merge(&self, o: &Self)
+}
+
+impl<T> Merge for Reg<T> {
+    fn merge(&self, o: &Self) {
+        let v = o.borrow_mut().pop()
+        self.borrow_mut().extend(v)
+    }
+}
+
+trait Lend<'x> {
+    fn lend(&self, x: &'x String)
+}
+
+impl<'x> Lend<'x> for Reg<&'x String> {
+    fn lend(&self, x: &'x String) {
+        self.borrow_mut().push(x)
+    }
+}
+
+trait Make {
+    fn make(&self, r: Reg<&String>) -> impl Merge
+    fn lender(r: Reg<&String>) -> impl Lend<'_>
+    fn sizes(&self, s: &String) -> impl Iterator<Item = usize>
+}
+
+struct Plain
+
+impl Make for Plain {
+    fn make(&self, r: Reg<&String>) -> impl Merge {
+        r
+    }
+    fn lender(r: Reg<&String>) -> impl Lend<'_> {
+        r
+    }
+    fn sizes(&self, s: &String) -> impl Iterator<Item = usize> {
+        s.bytes().map(fn(b) { usize::from(b) })
+    }
+}
+
+fn param<M>(m: &M, a: Reg<&'static String>, b: Reg<&String>) where M: Make {
+    m.make(a).merge(&m.make(b)) //~ E0805 50:5
+}
+
+fn argument(m: &impl Make, a: Reg<&'static String>, b: Reg<&String>) {
+    m.make(a).merge(&m.make(b)) //~ E0805 54:5
+}
+
+fn path(a: Reg<&'static String>) {
+    let s = "s".to_string()
+    let b: Reg<&String> = Rc::new(RefCell::new(vec![&s]))
+    <Plain as Make>::make(&Plain, a).merge(&<Plain as Make>::make(&Plain, b)) //~ E0805 59:53
+}
+
+fn value(a: Reg<&'static String>) {
+    let s = "s".to_string()
+    let b: Reg<&String> = Rc::new(RefCell::new(vec![&s]))
+    let make = Make::make
+    make(&Plain, a).merge(&make(&Plain, b)) //~ E0805 65:53
+}
+
+fn bound<M>(a: Reg<&'static String>, s: &String) where M: Make {
+    M::lender(a).lend(s) //~ E0805 71:5
+}
+
+fn held<M>(m: &M) -> usize where M: Make {
+    let sizes = {
+        let s = "s".to_string()
+        m.sizes(&s) //~ E0805 77:17
+    }
+    sizes.sum()
+}
+
+fn anonymous<P>(p: P, s: &String) where P: Lend<'_> {
+    p.lend(s) //~ E0805 83:5
+}
+
+fn main() {}

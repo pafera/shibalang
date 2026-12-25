@@ -4,10 +4,11 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use shiba_hir::DefId;
 use shiba_sir::Body;
-use shiba_typeck::{GlobalCtxt, InferCtxt};
+use shiba_typeck::{GlobalCtxt, InferCtxt, OpaqueBounds};
 use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyCtxt, TyKind};
 
-use super::ty::{erase, map, vars_of, Site, Summaries, Var};
+use super::relate::regions_in;
+use super::ty::{erase, is_fn_trait, map, vars_of, with_captures, Site, Summaries, Var};
 use super::{infer, var, Build, STATIC};
 
 impl<'a, 'pkg> Build<'a, 'pkg> {
@@ -112,6 +113,7 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
             depth: 0,
             named,
             opaque: None,
+            hidden: FxHashMap::default(),
             gaps: Vec::new(),
             owner: parent,
             param_vars,
@@ -240,6 +242,7 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
 
     /// Every region of an inferred type a fresh variable.
     pub(super) fn renumber(&mut self, ty: Ty) -> Ty {
+        let ty = with_captures(self.ctxt, ty);
         let mut next = self.next;
         let out = map(self.ctxt, ty, Site::Inferred, false, &mut |_| {
             next += 1;
@@ -250,10 +253,72 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
         out
     }
 
+    /// The regions the `impl Trait`s of a function capture, in the order
+    /// `opaque_bounds` reads them, given its instantiated lifetimes and inputs
+    /// and the regions an elided one of its output comes from.
+    pub(super) fn captured(
+        &mut self,
+        lifetimes: &[u32],
+        inputs: &[Ty],
+        sources: &[u32],
+    ) -> Vec<Region> {
+        let mut sources = sources.to_vec();
+        sources.sort_unstable();
+        sources.dedup();
+        let elided = match sources[..] {
+            [one] => one,
+            // Any that every source outlives, which the caller of this says.
+            _ => self.fresh(),
+        };
+        let mut out = vec![infer(elided)];
+        out.extend(lifetimes.iter().copied().map(infer));
+        for &ty in inputs {
+            out.extend(vars_of(self.tcx(), ty).into_iter().map(infer));
+        }
+        out
+    }
+
+    /// The bounds of an opaque type with the regions it captured. Those left
+    /// erased are a `Fn` bound's own.
+    pub(super) fn opaque_bounds(&self, def: DefId, index: u32, substs: &Substs) -> OpaqueBounds {
+        let (ctxt, tcx) = (self.ctxt, self.tcx());
+        let regions = regions_in(substs);
+        let own = regions.first().copied().unwrap_or(infer(STATIC));
+        let elided = regions.get(1).copied().unwrap_or(own);
+        let region = |region: Region| match region {
+            Region::Static => infer(STATIC),
+            Region::Param(index) => regions.get(2 + index as usize).copied().unwrap_or(own),
+            Region::Erased => elided,
+            Region::Infer(_) => region,
+        };
+        let put = |ty: Ty, call: bool| {
+            map(ctxt, ty, Site::Plain, false, &mut |r| match r {
+                Region::Erased if call => r,
+                r => region(r),
+            })
+        };
+        let types = Substs(substs.tys().map(GenericArg::Ty).collect());
+        let mut bounds = ctxt.opaque_bounds(def, index, &Substs::empty());
+        for bound in &mut bounds.traits {
+            let call = is_fn_trait(ctxt, bound.trait_);
+            for arg in &mut bound.substs.0 {
+                *arg = match *arg {
+                    GenericArg::Ty(ty) => GenericArg::Ty(types.subst(tcx, put(ty, call))),
+                    GenericArg::Region(r) => GenericArg::Region(region(r)),
+                };
+            }
+        }
+        for binding in &mut bounds.bindings {
+            binding.2 = types.subst(tcx, put(binding.2, false));
+        }
+        bounds
+    }
+
     /// Named and `'static` regions are the body's, others fresh.
     pub(super) fn own(&mut self, ty: Ty) -> Ty {
         let mut next = self.next;
         let named = self.named;
+        let ty = with_captures(self.ctxt, ty);
         let out = map(
             self.ctxt,
             ty,

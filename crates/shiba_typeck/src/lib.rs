@@ -30,14 +30,15 @@ mod unused;
 mod variances;
 
 pub use check::{
-    body_bindings, capture_path, closure_info_checked, idiom_contract, late_bound, param_env,
-    typeck_body, upcast_refs, IdiomContract,
+    body_bindings, capture_path, closure_info_checked, elaborate, idiom_contract, late_bound,
+    param_env, typeck_body, upcast_refs, IdiomContract,
 };
 pub use consts::{eval_const, eval_expr, too_big_message, ConstError, ConstValue, LONG_STR};
 pub use export::{body_digest, in_std};
 pub use format::{parse_template, Align, Count, Format, Kind, Piece, Spec};
 pub use global::{
-    AdtDef, AdtKind, Detached, FieldDef, FnSig, Generics, GlobalCtxt, Repr, StdGlobal, VariantDef,
+    AdtDef, AdtKind, Detached, FieldDef, FnSig, Generics, GlobalCtxt, OpaqueBounds, Repr,
+    StdGlobal, VariantDef,
 };
 pub use infer::{
     CapturePlace, CaptureProj, ClosureKind, InferCtxt, MethodKind, MethodResolution, TypeckResults,

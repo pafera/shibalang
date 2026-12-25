@@ -7,7 +7,7 @@ use shiba_hir::{DefId, DefKind};
 use shiba_sir::{AggKind, CastKind, Operand, Place, Proj, Rvalue, Stmt, Terminator};
 use shiba_span::Span;
 use shiba_typeck::GlobalCtxt;
-use shiba_types::{GenericArg, Substs, TraitRef, Ty, TyCtxt, TyKind};
+use shiba_types::{GenericArg, TraitRef, Ty, TyCtxt, TyKind};
 
 use super::ty::Var;
 use super::{infer, var, Build, STATIC};
@@ -341,15 +341,8 @@ impl Graph {
     }
 }
 
-pub(crate) fn opaque_args(tcx: &TyCtxt<'_>, ty: Ty) -> Substs {
-    match tcx.kind(ty) {
-        TyKind::Opaque(_, substs) => Substs(substs.tys().map(GenericArg::Ty).collect()),
-        _ => Substs::empty(),
-    }
-}
-
 pub(crate) fn opaque_regions(tcx: &TyCtxt<'_>, ty: Ty, out: &mut Vec<u32>) {
-    if let TyKind::Opaque(_, substs) = tcx.kind(ty) {
+    if let TyKind::Opaque(_, _, substs) = tcx.kind(ty) {
         out.extend(substs.region(0).map(var));
     }
     for part in ty.walk(tcx) {

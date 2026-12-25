@@ -5,7 +5,11 @@ use shiba_hir::{DefId, DefKind};
 use shiba_typeck::{ImplSource, Solver, DEPTH_LIMIT};
 use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyKind};
 
-use super::ty::{erase, is_fn_trait, map, vars_of, Site};
+use super::project::rigid;
+use super::relate::regions_in;
+use super::ty::{
+    capture, erase, is_fn_trait, map, opaque_method, vars_of, with_captures, Site, Var,
+};
 use super::{hides_any, hides_fn, infer, opaque_regions, split, var, Build, STATIC};
 
 impl Build<'_, '_> {
@@ -52,8 +56,28 @@ impl Build<'_, '_> {
             substs.push(GenericArg::Ty(ty));
         }
         let substs = Substs(substs);
-        let (inputs, output) =
-            self.instantiate(&sig.inputs, sig.output, sig.has_self, false, &lifetimes);
+        let (inputs, mut output, sources) =
+            self.instantiate_from(&sig.inputs, sig.output, sig.has_self, false, &lifetimes);
+        if ctxt.returns_opaque(def) {
+            let captured = self.captured(&lifetimes, &inputs, &sources);
+            for source in sources {
+                self.outlives(source, var(captured[0]));
+            }
+            let mut own = Vec::new();
+            opaque_regions(tcx, output, &mut own);
+            for short in own {
+                self.outlives(var(captured[0]), short);
+            }
+            output = capture(ctxt, def, output, &captured);
+        } else if matches!(tcx.kind(output), TyKind::Projection { trait_, name, .. }
+            if opaque_method(ctxt, trait_, name).is_some_and(|(method, _)| method == def))
+        {
+            let captured = self.captured(&lifetimes, &inputs, &sources);
+            for source in sources {
+                self.outlives(source, var(captured[0]));
+            }
+            output = capture(ctxt, def, output, &captured);
+        }
         let mut ins = Vec::new();
         for ty in inputs {
             let ty = substs.subst(tcx, ty);
@@ -62,7 +86,10 @@ impl Build<'_, '_> {
             ins.push(ty);
         }
         let out = substs.subst(tcx, output);
-        let out = self.normalize(out);
+        let out = match self.impl_output(def, &substs, out, &ins) {
+            Some(out) => out,
+            None => self.normalize(out),
+        };
         self.well_formed(out, false);
         // An opaque result holds what the arguments do.
         let mut opaques = Vec::new();
@@ -122,6 +149,76 @@ impl Build<'_, '_> {
                 self.outlives(long, short);
             }
         }
+    }
+
+    /// The result `out` of the trait method `def` when it is an `impl Trait`
+    /// that a known impl decides: the one its method gives for `ins`.
+    fn impl_output(&mut self, def: DefId, substs: &Substs, out: Ty, ins: &[Ty]) -> Option<Ty> {
+        let TyKind::Projection {
+            trait_,
+            substs: own,
+            name,
+        } = self.tcx().kind(out)
+        else {
+            return None;
+        };
+        let (method, lifetimes) = opaque_method(self.ctxt, trait_, name)?;
+        let own = self.normalize_args(&own);
+        let self_ty = own.ty(0)?;
+        if method != def || rigid(self.tcx(), self_ty) {
+            return None;
+        }
+        let args: Vec<Ty> = own.tys().skip(1).collect();
+        let named = &regions_in(&own)[..lifetimes];
+        let (id, own) = self.holds(trait_, self_ty, &args, named, 0)?;
+        let pkg = self.ctxt.pkg();
+        let item = (pkg.children(id).iter().copied()).find(|&item| {
+            let data = pkg.def(item);
+            data.kind == DefKind::AssocFn && data.name == pkg.def(def).name
+        })?;
+        // The impl's arguments, then the method's.
+        let count = self.ctxt.generics_of(def).params.len();
+        let tys: Vec<Ty> = substs.tys().collect();
+        let mut args = own;
+        args.0.extend(
+            tys[tys.len() - count..]
+                .iter()
+                .map(|&ty| GenericArg::Ty(ty)),
+        );
+        let (wants, out) = self.item(item, &args, true)?;
+        for (&have, want) in ins.iter().zip(wants) {
+            self.sub(have, want);
+        }
+        Some(out)
+    }
+
+    /// The region an elided one in a bound on `self_ty` is, when that is a
+    /// trait method's `impl Trait`.
+    fn elided_in(&self, self_ty: Ty) -> Option<Region> {
+        let TyKind::Projection {
+            trait_,
+            substs,
+            name,
+        } = self.tcx().kind(self_ty)
+        else {
+            return None;
+        };
+        let (_, own) = opaque_method(self.ctxt, trait_, name)?;
+        regions_in(&substs).get(own).copied()
+    }
+
+    /// `ty`, of a bound on `self_ty`, with that region.
+    pub(super) fn elided_bound(&self, self_ty: Ty, ty: Ty) -> Ty {
+        let Some(elided) = self.elided_in(self_ty) else {
+            return ty;
+        };
+        map(self.ctxt, ty, Site::Plain, false, &mut |region| {
+            if region == Region::Erased {
+                elided
+            } else {
+                region
+            }
+        })
     }
 
     /// `#[stores_args]`: what the arguments borrow outlives the receiver's lifetime.
@@ -184,13 +281,14 @@ impl Build<'_, '_> {
     /// `ty` at `substs`, its elided regions fresh.
     pub(super) fn put(&mut self, ty: Ty, substs: &Substs) -> Ty {
         let mut next = self.next;
+        let ty = with_captures(self.ctxt, ty);
         let ty = map(
             self.ctxt,
             ty,
             Site::Plain,
             false,
             &mut |region| match region {
-                Region::Erased => {
+                Region::Erased | Region::UNNAMED => {
                     next += 1;
                     infer(next - 1)
                 }
@@ -447,12 +545,39 @@ impl Build<'_, '_> {
                 self.depth -= 1;
                 Some((id, substs))
             }
+            // What its `impl Trait` names.
+            ImplSource::Param(_) if matches!(tcx.kind(self_ty), TyKind::Opaque(..)) => {
+                let TyKind::Opaque(def, index, own) = tcx.kind(self_ty) else {
+                    return None;
+                };
+                let bounds = self.opaque_bounds(def, index, &own).traits;
+                let same = |bound: &TraitRef| {
+                    let (haves, wants) = (bound.substs.tys(), args.iter());
+                    bound.trait_ == trait_
+                        && (haves.map(|ty| erase(tcx, ty))).eq(wants.map(|&ty| erase(tcx, ty)))
+                };
+                let bounds = shiba_typeck::elaborate(self.ctxt, bounds);
+                let Some(bound) = bounds.into_iter().find(same) else {
+                    self.gap();
+                    return None;
+                };
+                for (have, &want) in bound.substs.tys().zip(args) {
+                    let have = self.own(have);
+                    self.eq(have, want);
+                }
+                for (have, &want) in regions_in(&bound.substs).into_iter().zip(regions) {
+                    let have = self.own_region(have);
+                    self.region(have, want, Var::Inv);
+                }
+                None
+            }
             ImplSource::Param(index) => {
                 let bound = self.env.get(index as usize)?.clone();
                 let own = self.own(bound.self_ty);
                 self.eq(self_ty, own);
                 for (pattern, &want) in bound.substs.tys().zip(args) {
-                    let have = self.own(pattern);
+                    let have = self.elided_bound(self_ty, pattern);
+                    let have = self.own(have);
                     self.eq(have, want);
                 }
                 // The where-clause's region arguments, invariant too. The
@@ -460,8 +585,12 @@ impl Build<'_, '_> {
                 // the body's own named regions — `own` gives them their variables;
                 // `var()` alone would read every one of them as `'static`.
                 for (index, &want) in regions.iter().enumerate() {
-                    let Some(have) = bound.substs.region(index) else {
-                        continue;
+                    let have = match bound.substs.region(index) {
+                        // `'static` is what `prove` asks of a caller for it.
+                        Some(Region::Erased) | None => {
+                            self.elided_in(self_ty).unwrap_or(infer(STATIC))
+                        }
+                        Some(have) => have,
                     };
                     let have = var(self.own_region(have));
                     self.outlives(have, var(want));

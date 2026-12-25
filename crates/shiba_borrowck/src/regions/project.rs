@@ -4,7 +4,7 @@
 use shiba_hir::DefId;
 use shiba_types::{GenericArg, Region, Substs, Ty, TyFlags, TyKind};
 
-use super::ty::{erase, is_fn_trait, map, Site};
+use super::ty::{erase, is_fn_trait};
 use super::{infer, split, Build, STATIC};
 
 impl Build<'_, '_> {
@@ -29,7 +29,9 @@ impl Build<'_, '_> {
             TyKind::Adt(id, substs) => TyKind::Adt(id, self.normalize_args(&substs)),
             TyKind::Closure(id, substs) => TyKind::Closure(id, self.normalize_args(&substs)),
             TyKind::FnDef(id, substs) => TyKind::FnDef(id, self.normalize_args(&substs)),
-            TyKind::Opaque(id, substs) => TyKind::Opaque(id, self.normalize_args(&substs)),
+            TyKind::Opaque(id, index, substs) => {
+                TyKind::Opaque(id, index, self.normalize_args(&substs))
+            }
             TyKind::FnPtr(inputs, output) => TyKind::FnPtr(
                 inputs.into_iter().map(|ty| self.normalize(ty)).collect(),
                 self.normalize(output),
@@ -88,25 +90,13 @@ impl Build<'_, '_> {
             data.name == name && data.parent == Some(trait_)
         };
         match tcx.kind(self_ty) {
-            TyKind::Opaque(def, own) => {
-                let bounds = self.ctxt.opaque_bounds(def, &own);
+            TyKind::Opaque(def, index, own) => {
+                let bounds = self.opaque_bounds(def, index, &own);
                 let Some(found) = bounds.bindings.iter().find(|b| is(b.1)).map(|b| b.2) else {
                     self.gap();
                     return None;
                 };
-                // Its regions are those of the opaque type's one.
-                let region = own.region(0).unwrap_or(infer(STATIC));
-                return Some(map(
-                    self.ctxt,
-                    found,
-                    Site::Plain,
-                    false,
-                    &mut |r| match r {
-                        Region::Static => infer(STATIC),
-                        Region::Infer(_) => r,
-                        _ => region,
-                    },
-                ));
+                return Some(found);
             }
             TyKind::Dyn(_, bindings, ..) => {
                 if let Some(found) = bindings.iter().find(|b| is(b.0)) {
@@ -121,6 +111,7 @@ impl Build<'_, '_> {
                     .find(|b| is(b.1) && erase(tcx, b.0) == erased)
                     .map(|b| b.2);
                 if let Some(found) = found {
+                    let found = self.elided_bound(self_ty, found);
                     return Some(self.own(found));
                 }
             }
@@ -139,6 +130,8 @@ impl Build<'_, '_> {
                 GenericArg::Ty(_) => {}
             }
         }
+        // What a trait method's `impl Trait` captured comes after them.
+        named.truncate(self.ctxt.lifetimes_above(Some(trait_)) as usize);
         let found = (|| {
             let (id, own) = self.holds(trait_, self_ty, &args, &named, 0)?;
             let ty = self.ctxt.impl_assoc_ty(id, name)?;
@@ -203,9 +196,8 @@ impl Build<'_, '_> {
             TyKind::Param(..) | TyKind::Opaque(..) | TyKind::Projection { .. } => {
                 let erased = erase(tcx, callee);
                 let bound = match tcx.kind(callee) {
-                    TyKind::Opaque(def, substs) => self
-                        .ctxt
-                        .opaque_bounds(def, &substs)
+                    TyKind::Opaque(def, index, substs) => self
+                        .opaque_bounds(def, index, &substs)
                         .traits
                         .into_iter()
                         .find(|b| is_fn_trait(self.ctxt, b.trait_)),

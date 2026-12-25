@@ -119,8 +119,8 @@ impl<'a, 'pkg> InferCtxt<'a, 'pkg> {
             TyKind::Closure(id, substs) => {
                 tcx.intern(TyKind::Closure(id, self.resolve_substs(&substs)))
             }
-            TyKind::Opaque(id, substs) => {
-                tcx.intern(TyKind::Opaque(id, self.resolve_substs(&substs)))
+            TyKind::Opaque(id, index, substs) => {
+                tcx.intern(TyKind::Opaque(id, index, self.resolve_substs(&substs)))
             }
             TyKind::Dyn(bounds, bindings, region) => {
                 // Resolve, never substitute a bound into itself: that
@@ -211,9 +211,11 @@ impl<'a, 'pkg> InferCtxt<'a, 'pkg> {
             (TyKind::FnDef(ida, sa), TyKind::FnDef(idb, sb)) => {
                 ida == idb && self.unify_substs(&sa, &sb)
             }
-            (TyKind::Closure(ida, sa), TyKind::Closure(idb, sb))
-            | (TyKind::Opaque(ida, sa), TyKind::Opaque(idb, sb)) => {
+            (TyKind::Closure(ida, sa), TyKind::Closure(idb, sb)) => {
                 ida == idb && self.unify_substs(&sa, &sb)
+            }
+            (TyKind::Opaque(ida, ia, sa), TyKind::Opaque(idb, ib, sb)) => {
+                (ida, ia) == (idb, ib) && self.unify_substs(&sa, &sb)
             }
             (TyKind::Dyn(xs, bx, ..), TyKind::Dyn(ys, by, ..)) => {
                 xs.len() == ys.len()
@@ -325,9 +327,9 @@ impl<'a, 'pkg> InferCtxt<'a, 'pkg> {
             TyKind::FnPtr(inputs, output) => {
                 inputs.iter().any(|&input| self.occurs(var, input)) || self.occurs(var, output)
             }
-            TyKind::FnDef(_, substs) | TyKind::Closure(_, substs) | TyKind::Opaque(_, substs) => {
-                substs.tys().any(|arg| self.occurs(var, arg))
-            }
+            TyKind::FnDef(_, substs)
+            | TyKind::Closure(_, substs)
+            | TyKind::Opaque(_, _, substs) => substs.tys().any(|arg| self.occurs(var, arg)),
             TyKind::Dyn(bounds, bindings, ..) => {
                 bounds.iter().any(|b| self.occurs(var, b.self_ty))
                     || bindings.iter().any(|&(_, value)| self.occurs(var, value))
@@ -453,8 +455,8 @@ pub struct TypeckResults {
     /// The type of each local, indexed by [`LocalId`].
     pub local_ty: Vec<Ty>,
     pub method_resolutions: FxHashMap<HirId, MethodResolution>,
-    /// The type a `-> impl Trait` body returns.
-    pub hidden: Option<Ty>,
+    /// The type the body returns for each `impl Trait` in its return type.
+    pub hidden: Vec<Ty>,
     pub closure_kinds: FxHashMap<DefId, ClosureKind>,
     /// The closures written where only `FnOnce` is asked for: they are
     /// `FnOnce` if they write a capture, as in Rust.
