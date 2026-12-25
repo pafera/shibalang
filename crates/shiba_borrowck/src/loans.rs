@@ -1192,6 +1192,10 @@ fn static_reads(
         }
     }
     from_call.retain(|local| !tainted.contains(local));
+    let is_static = |place: &Place| {
+        let ty = place.ty(body, ctxt);
+        matches!(tcx.kind(ty), TyKind::Ref(Region::Static, _, _)) || static_dyn_only(tcx, ty)
+    };
     // A projection of such a local is one too, so a match binding of the
     // `Err` arm is covered. Iterated to a fixpoint: the arms of a `match` are
     // laid out before the binding they read.
@@ -1203,10 +1207,11 @@ fn static_reads(
                     continue;
                 };
                 let source = match rvalue {
-                    Rvalue::Use(operand) | Rvalue::Cast(_, operand, _) => match operand {
-                        Operand::Copy(place) | Operand::Move(place) => Some(place.local),
-                        Operand::Const(_) => None,
-                    },
+                    Rvalue::Use(Operand::Copy(place) | Operand::Move(place)) => Some(place.local),
+                    // A cast to `dyn` hides what the value borrows.
+                    Rvalue::Cast(_, Operand::Copy(place) | Operand::Move(place), _) => {
+                        is_static(place).then_some(place.local)
+                    }
                     _ => None,
                 };
                 if source.is_some_and(|local| from_call.contains(&local))
@@ -1230,8 +1235,7 @@ fn static_reads(
         if !from_call.contains(&place.local) {
             return;
         }
-        let ty = place.ty(body, ctxt);
-        if matches!(tcx.kind(ty), TyKind::Ref(Region::Static, _, _)) || static_dyn_only(tcx, ty) {
+        if is_static(place) {
             out.insert(place.clone());
         }
     };

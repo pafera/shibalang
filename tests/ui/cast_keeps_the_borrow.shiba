@@ -1,0 +1,72 @@
+// `value as Box<dyn Trait>` borrows what the value does, and `f as fn(..)` what `f` gives.
+use std::fmt::Display
+use std::rc::Rc
+use std::thread
+
+trait Show { fn show(&self) -> String }
+
+trait More { fn more(&self) -> String }
+
+impl Show for &String { fn show(&self) -> String { self.to_string() } }
+
+impl More for dyn Show { fn more(&self) -> String { self.show() } }
+
+fn local() -> Box<dyn Display> {
+    let s = String::from("text")
+    Box::new(&s) as Box<dyn Display>
+//~ E0805 16:14
+}
+
+fn kept() -> Rc<dyn Display> {
+    let s = String::from("text")
+    let kept = Rc::new(&s) as Rc<dyn Display>
+//~ E0805 22:24
+    kept
+}
+
+fn argument(s: &str) -> Box<dyn Display> { Box::new(s) as Box<dyn Display> }
+//~ E0805 27:44
+
+fn changed() {
+    let mut s = String::from("text")
+    let shown = Box::new(&s) as Box<dyn Display + '_>
+    s.push('a')
+//~ E0802 33:5
+    println("{shown}")
+}
+
+fn pushed(out: &mut Vec<Box<dyn Display>>) {
+    let s = String::from("text")
+    out.push(Box::new(&s) as Box<dyn Display>)
+//~ E0805 40:23
+}
+
+fn in_a_thread() {
+    let s = String::from("text")
+    let f = Box::new(fn() { println("{s}") }) as Box<dyn Fn() + Send>
+//~ E0805 46:22
+    let _ = thread::spawn(move fn() { f() })
+}
+
+fn method() -> String {
+    let shown = {
+        let s = String::from("text")
+        Box::new(&s) as Box<dyn Show>
+//~ E0805 54:18
+    }
+    shown.more()
+}
+
+fn first<'a>(a: &'a String, _b: &'a String) -> &'a String { a }
+
+fn pointer<'a>(a: &'a String) -> &'static String {
+    let f = first as fn(&'a String, &'a String) -> &'static String
+//~ E0805 63:13
+    f(a, a)
+}
+
+fn owned() -> Box<dyn Display> { Box::new("text".to_string()) as Box<dyn Display> }
+
+fn named<'a>(s: &'a str) -> Box<dyn Display + 'a> { Box::new(s) as Box<dyn Display + 'a> }
+
+fn main() { println("{} {}", owned(), named("a")) }

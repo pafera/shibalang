@@ -60,17 +60,11 @@ impl Build<'_, '_> {
                     self.sub(have, want);
                 }
             }
+            // `IntToInt` is also a cast that changes nothing, and a `&` made a raw
+            // pointer: that one needs `unsafe` to read.
             Rvalue::Cast(kind, operand, _) => {
                 let have = self.operand_ty(operand);
-                if !matches!(
-                    kind,
-                    CastKind::IntToInt
-                        | CastKind::IntToFloat
-                        | CastKind::FloatToInt
-                        | CastKind::FloatToFloat
-                        | CastKind::PtrToInt
-                        | CastKind::IntToPtr
-                ) {
+                if *kind != CastKind::IntToInt || !matches!(tcx.kind(want), TyKind::Ptr(..)) {
                     self.coerce(have, want);
                 }
             }
