@@ -3100,8 +3100,12 @@ fn subst_operand(tcx: &TyCtxt<'_>, substituter: &mut Substituter<'_, '_>, operan
     if let Operand::Const(constant) = operand {
         constant.ty = substituter.fold_ty(tcx, constant.ty);
         match &mut constant.kind {
-            ConstKind::FnItem(_, substs) => {
+            ConstKind::FnItem(def, substs) => {
                 *substs = substituter.fold_substs(tcx, substs.clone());
+                // A closure used as a `fn` pointer has its type's arguments.
+                if substituter.ctxt.pkg().def(*def).kind == DefKind::Closure {
+                    *substs = closure_body_substs(substs);
+                }
             }
             // A const parameter's value is known here.
             ConstKind::Param(param) => {
