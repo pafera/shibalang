@@ -1,0 +1,289 @@
+use std::json::Number
+use std::json::Object
+use std::json::Value
+
+use crate::Error
+
+const DEPTH: usize = 128
+
+/// The value that is the whole of `text`.
+pub(package) fn document(text: &str) -> Result<Value, Error> {
+    let mut from = Parser { bytes: text.as_bytes(), at: 0 }
+    let mut value = from.value(0)?
+    if from.next_token().is_some() {
+        return Err(Error)
+    }
+    // The crate's objects are sorted by name.
+    value.sort_keys()
+    Ok(value)
+}
+
+struct Parser<'a> {
+    bytes: &'a [u8]
+    at: usize
+}
+
+impl<'a> Parser<'a> {
+    /// The byte here, `0` at the end.
+    fn peek(&self) -> u8 {
+        self.bytes.get(self.at).copied().unwrap_or(0)
+    }
+    /// The byte after white space, which stays unread.
+    fn next_token(&mut self) -> Option<u8> {
+        while let b' ' | b'\n' | b'\t' | b'\r' = self.peek() {
+            self.at += 1
+        }
+        self.bytes.get(self.at).copied()
+    }
+    fn eat(&mut self, byte: u8) -> Result<(), Error> {
+        if self.next_token() != Some(byte) {
+            return Err(Error)
+        }
+        self.at += 1
+        Ok(())
+    }
+    fn word(&mut self, word: &[u8], value: Value) -> Result<Value, Error> {
+        if !self.bytes[self.at..].starts_with(word) {
+            return Err(Error)
+        }
+        self.at += word.len()
+        Ok(value)
+    }
+    fn value(&mut self, depth: usize) -> Result<Value, Error> {
+        if depth > DEPTH {
+            return Err(Error)
+        }
+        match self.next_token() {
+            Some(b'"') => Ok(Value::String(self.string()?))
+            Some(b'{') => self.object(depth)
+            Some(b'[') => self.array(depth)
+            Some(b'n') => self.word(b"null", Value::Null)
+            Some(b't') => self.word(b"true", Value::Bool(true))
+            Some(b'f') => self.word(b"false", Value::Bool(false))
+            Some(b'-') => {
+                self.at += 1
+                self.number(true)
+            }
+            Some(b'0'..=b'9') => self.number(false)
+            _ => Err(Error)
+        }
+    }
+    fn array(&mut self, depth: usize) -> Result<Value, Error> {
+        self.at += 1
+        let mut items = Vec::new()
+        if self.next_token() == Some(b']') {
+            self.at += 1
+            return Ok(Value::Array(items))
+        }
+        loop {
+            items.push(self.value(depth + 1)?)
+            if self.next_token() == Some(b']') {
+                self.at += 1
+                return Ok(Value::Array(items))
+            }
+            self.eat(b',')?
+        }
+    }
+    fn object(&mut self, depth: usize) -> Result<Value, Error> {
+        self.at += 1
+        let mut members = Object::new()
+        if self.next_token() == Some(b'}') {
+            self.at += 1
+            return Ok(Value::Object(members))
+        }
+        loop {
+            if self.next_token() != Some(b'"') {
+                return Err(Error)
+            }
+            let name = self.string()?
+            self.eat(b':')?
+            let value = self.value(depth + 1)?
+            members.insert(name, value)
+            if self.next_token() == Some(b'}') {
+                self.at += 1
+                return Ok(Value::Object(members))
+            }
+            self.eat(b',')?
+        }
+    }
+    /// The string whose quote is here.
+    fn string(&mut self) -> Result<String, Error> {
+        self.at += 1
+        let mut text: Vec<u8> = Vec::new()
+        loop {
+            let start = self.at
+            while self.peek() >= b' ' && self.peek() != b'"' && self.peek() != b'\\' {
+                self.at += 1
+            }
+            text.extend_from_slice(&self.bytes[start..self.at])
+            let stop = self.peek()
+            self.at += 1
+            match stop {
+                b'"' => return String::from_utf8(text).map_err(fn(_) { Error })
+                b'\\' => self.escape(&mut text)?
+                _ => return Err(Error)
+            }
+        }
+    }
+    fn escape(&mut self, text: &mut Vec<u8>) -> Result<(), Error> {
+        let kind = self.peek()
+        self.at += 1
+        let byte = match kind {
+            b'"' | b'\\' | b'/' => kind
+            b'b' => 8
+            b'f' => 12
+            b'n' => b'\n'
+            b'r' => b'\r'
+            b't' => b'\t'
+            b'u' => {
+                let mut code = self.hex()?
+                if let 0xd800..=0xdbff = code {
+                    // The first half of a character above U+FFFF.
+                    if !self.bytes[self.at..].starts_with(b"\\u") {
+                        return Err(Error)
+                    }
+                    self.at += 2
+                    let low = self.hex()?
+                    if !(0xdc00..=0xdfff).contains(&low) {
+                        return Err(Error)
+                    }
+                    code = 0x1_0000 + (code - 0xd800 << 10) + (low - 0xdc00)
+                }
+                let char = char::from_u32(code).ok_or(Error)?
+                text.extend_from_slice(char.to_string().as_bytes())
+                return Ok(())
+            }
+            _ => return Err(Error)
+        }
+        text.push(byte)
+        Ok(())
+    }
+    fn hex(&mut self) -> Result<u32, Error> {
+        let mut code = 0
+        for _ in 0..4 {
+            let digit = (self.peek() as char).to_digit(16).ok_or(Error)?
+            code = code * 16 + digit
+            self.at += 1
+        }
+        Ok(code)
+    }
+    fn digit(&self) -> Option<u64> {
+        match self.peek() {
+            digit @ b'0'..=b'9' => Some((digit - b'0') as u64)
+            _ => None
+        }
+    }
+    /// The number here, whose sign is read. A float is its first 19 or 20 digits times a
+    /// power of ten, as the crate computes it, so the last digit may not be the nearest.
+    fn number(&mut self, negative: bool) -> Result<Value, Error> {
+        let mut digits = self.digit().ok_or(Error)?
+        self.at += 1
+        let mut exponent = 0_i64
+        let mut full = false
+        let mut float = false
+        while let Some(digit) = self.digit() {
+            if digits == 0 {
+                return Err(Error)
+            }
+            self.at += 1
+            match digits.checked_mul(10).and_then(fn(tens) { tens.checked_add(digit) }) {
+                Some(more) if !full => digits = more
+                _ => {
+                    full = true
+                    float = true
+                    exponent += 1
+                }
+            }
+        }
+        if self.peek() == b'.' {
+            float = true
+            self.at += 1
+            if self.digit().is_none() {
+                return Err(Error)
+            }
+            full = false
+            while let Some(digit) = self.digit() {
+                self.at += 1
+                match digits.checked_mul(10).and_then(fn(tens) { tens.checked_add(digit) }) {
+                    Some(more) if !full => {
+                        digits = more
+                        exponent -= 1
+                    }
+                    _ => full = true
+                }
+            }
+        }
+        if let b'e' | b'E' = self.peek() {
+            float = true
+            self.at += 1
+            let down = self.peek() == b'-'
+            if let b'+' | b'-' = self.peek() {
+                self.at += 1
+            }
+            let mut power = self.digit().ok_or(Error)? as i64
+            self.at += 1
+            while let Some(digit) = self.digit() {
+                self.at += 1
+                power = (power * 10 + digit as i64).min(1 << 40)
+            }
+            if power > i32::MAX as i64 {
+                if digits != 0 && !down {
+                    return Err(Error)
+                }
+                digits = 0
+            }
+            exponent += if down {
+                -power
+            } else {
+                power
+            }
+        }
+        if float {
+            let number = scaled(digits, exponent)?
+            return Ok(
+                Value::Number(
+                    Number::from_f64(
+                        if negative {
+                            -number
+                        } else {
+                            number
+                        },
+                    ),
+                ),
+            )
+        }
+        if !negative {
+            return Ok(Value::Number(Number::from_u64(digits)))
+        }
+        if digits > (1 << 63) {
+            return Ok(Value::Number(Number::from_f64(-(digits as f64))))
+        }
+        Ok(Value::Number(Number::from_i64((digits as i64).wrapping_neg())))
+    }
+}
+
+/// `digits` times ten to the `exponent`.
+fn scaled(digits: u64, exponent: i64) -> Result<f64, Error> {
+    let mut number = digits as f64
+    let mut exponent = exponent
+    while exponent < -308 && number != 0.0 {
+        number /= 1e308
+        exponent += 308
+    }
+    if number == 0.0 {
+        return Ok(0.0)
+    }
+    if exponent > 308 {
+        return Err(Error)
+    }
+    let power = format("1e{}", exponent.abs()).parse::<f64>().map_err(fn(_) { Error })?
+    number = if exponent >= 0 {
+        number * power
+    } else {
+        number / power
+    }
+    if number.is_infinite() {
+        return Err(Error)
+    }
+    Ok(number)
+}

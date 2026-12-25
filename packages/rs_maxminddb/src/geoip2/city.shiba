@@ -1,0 +1,146 @@
+//! The parts of a [`super::City`] record.
+use crate::MaxMindDbError
+use crate::decode::Decode
+use crate::decode::Decoder
+use super::Names
+pub use super::country::Continent
+pub use super::country::Country
+pub use super::country::RepresentedCountry
+pub use super::country::Traits
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct City<'a> {
+    #[json(skip_if = "Option::is_none")]
+    pub geoname_id: Option<u32>
+    #[json(skip_if = "Names::is_empty")]
+    pub names: Names<'a>
+}
+
+impl<'a> City<'a> {
+    /// Whether the record says nothing of it.
+    pub fn is_empty(&self) -> bool {
+        *self == City::default()
+    }
+}
+
+impl<'a> Decode<'a> for City<'a> {
+    fn decode(from: &mut Decoder<'a>) -> Result<City<'a>, MaxMindDbError> {
+        let mut made = City::default()
+        from.read_map(
+            fn(de, name, members) {
+                match name {
+                    "geoname_id" => made.geoname_id = Some(de.read_u32()?)
+                    "names" => made.names = Names::decode(de)?
+                    _ => return de.skip_value()
+                }
+                members.once()
+            },
+        )?
+        Ok(made)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Location<'a> {
+    #[json(skip_if = "Option::is_none")]
+    pub accuracy_radius: Option<u16>
+    #[json(skip_if = "Option::is_none")]
+    pub latitude: Option<f64>
+    #[json(skip_if = "Option::is_none")]
+    pub longitude: Option<f64>
+    #[json(skip_if = "Option::is_none")]
+    pub metro_code: Option<u16>
+    #[json(skip_if = "Option::is_none")]
+    pub time_zone: Option<&'a str>
+}
+
+impl<'a> Location<'a> {
+    /// Whether the record says nothing of it.
+    pub fn is_empty(&self) -> bool {
+        *self == Location::default()
+    }
+}
+
+impl<'a> Decode<'a> for Location<'a> {
+    fn decode(from: &mut Decoder<'a>) -> Result<Location<'a>, MaxMindDbError> {
+        let mut made = Location::default()
+        from.read_map(
+            fn(de, name, members) {
+                match name {
+                    "accuracy_radius" => made.accuracy_radius = Some(de.read_u16()?)
+                    "latitude" => made.latitude = Some(de.read_f64()?)
+                    "longitude" => made.longitude = Some(de.read_f64()?)
+                    "metro_code" => made.metro_code = Some(de.read_u16()?)
+                    "time_zone" => made.time_zone = Some(de.read_str()?)
+                    _ => return de.skip_value()
+                }
+                members.once()
+            },
+        )?
+        Ok(made)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Postal<'a> {
+    #[json(skip_if = "Option::is_none")]
+    pub code: Option<&'a str>
+}
+
+impl<'a> Postal<'a> {
+    /// Whether the record says nothing of it.
+    pub fn is_empty(&self) -> bool {
+        *self == Postal::default()
+    }
+}
+
+impl<'a> Decode<'a> for Postal<'a> {
+    fn decode(from: &mut Decoder<'a>) -> Result<Postal<'a>, MaxMindDbError> {
+        let mut made = Postal::default()
+        from.read_map(
+            fn(de, name, members) {
+                match name {
+                    "code" => made.code = Some(de.read_str()?)
+                    _ => return de.skip_value()
+                }
+                members.once()
+            },
+        )?
+        Ok(made)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Subdivision<'a> {
+    #[json(skip_if = "Option::is_none")]
+    pub geoname_id: Option<u32>
+    #[json(skip_if = "Option::is_none")]
+    pub iso_code: Option<&'a str>
+    #[json(skip_if = "Names::is_empty")]
+    pub names: Names<'a>
+}
+
+impl<'a> Subdivision<'a> {
+    /// Whether the record says nothing of it.
+    pub fn is_empty(&self) -> bool {
+        *self == Subdivision::default()
+    }
+}
+
+impl<'a> Decode<'a> for Subdivision<'a> {
+    fn decode(from: &mut Decoder<'a>) -> Result<Subdivision<'a>, MaxMindDbError> {
+        let mut made = Subdivision::default()
+        from.read_map(
+            fn(de, name, members) {
+                match name {
+                    "geoname_id" => made.geoname_id = Some(de.read_u32()?)
+                    "iso_code" => made.iso_code = Some(de.read_str()?)
+                    "names" => made.names = Names::decode(de)?
+                    _ => return de.skip_value()
+                }
+                members.once()
+            },
+        )?
+        Ok(made)
+    }
+}

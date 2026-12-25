@@ -223,6 +223,16 @@ pub fn is_pure(expr: &Expr) -> bool {
     }
 }
 
+/// `Duration::from_millis(20)`
+fn is_duration(expr: &Expr) -> bool {
+    let Expr::Call(call) = expr else {
+        return false;
+    };
+    matches!(&*call.func, Expr::Path(path)
+        if path.path.segments.iter().rev().nth(1).is_some_and(|of| of.ident == "Duration"))
+        && call.args.iter().all(is_pure)
+}
+
 fn is_plain(expr: &Expr) -> bool {
     matches!(expr, Expr::Path(_) | Expr::Lit(_))
 }
@@ -1596,7 +1606,7 @@ impl Futures<'_> {
         let Expr::Call(call) = bare(body) else {
             return false;
         };
-        call.args.iter().all(is_pure)
+        (call.args.iter()).all(|given| is_pure(given) || is_duration(given))
             && matches!(self.called(bare(body)), Called::Outside(_))
             && self.way(bare(body)) == Way::Runs
     }

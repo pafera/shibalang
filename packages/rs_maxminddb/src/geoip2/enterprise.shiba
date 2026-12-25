@@ -1,0 +1,272 @@
+//! The parts of a [`super::Enterprise`] record.
+use crate::MaxMindDbError
+use crate::decode::Decode
+use crate::decode::Decoder
+use super::Names
+pub use super::country::Continent
+pub use super::country::RepresentedCountry
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct City<'a> {
+    #[json(skip_if = "Option::is_none")]
+    pub confidence: Option<u8>
+    #[json(skip_if = "Option::is_none")]
+    pub geoname_id: Option<u32>
+    #[json(skip_if = "Names::is_empty")]
+    pub names: Names<'a>
+}
+
+impl<'a> City<'a> {
+    /// Whether the record says nothing of it.
+    pub fn is_empty(&self) -> bool {
+        *self == City::default()
+    }
+}
+
+impl<'a> Decode<'a> for City<'a> {
+    fn decode(from: &mut Decoder<'a>) -> Result<City<'a>, MaxMindDbError> {
+        let mut made = City::default()
+        from.read_map(
+            fn(de, name, members) {
+                match name {
+                    "confidence" => made.confidence = Some(de.read_u8()?)
+                    "geoname_id" => made.geoname_id = Some(de.read_u32()?)
+                    "names" => made.names = Names::decode(de)?
+                    _ => return de.skip_value()
+                }
+                members.once()
+            },
+        )?
+        Ok(made)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Country<'a> {
+    #[json(skip_if = "Option::is_none")]
+    pub confidence: Option<u8>
+    #[json(skip_if = "Option::is_none")]
+    pub geoname_id: Option<u32>
+    #[json(skip_if = "Option::is_none")]
+    pub is_in_european_union: Option<bool>
+    #[json(skip_if = "Option::is_none")]
+    pub iso_code: Option<&'a str>
+    #[json(skip_if = "Names::is_empty")]
+    pub names: Names<'a>
+}
+
+impl<'a> Country<'a> {
+    /// Whether the record says nothing of it.
+    pub fn is_empty(&self) -> bool {
+        *self == Country::default()
+    }
+}
+
+impl<'a> Decode<'a> for Country<'a> {
+    fn decode(from: &mut Decoder<'a>) -> Result<Country<'a>, MaxMindDbError> {
+        let mut made = Country::default()
+        from.read_map(
+            fn(de, name, members) {
+                match name {
+                    "confidence" => made.confidence = Some(de.read_u8()?)
+                    "geoname_id" => made.geoname_id = Some(de.read_u32()?)
+                    "is_in_european_union" => made.is_in_european_union = Some(de.read_bool()?)
+                    "iso_code" => made.iso_code = Some(de.read_str()?)
+                    "names" => made.names = Names::decode(de)?
+                    _ => return de.skip_value()
+                }
+                members.once()
+            },
+        )?
+        Ok(made)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Location<'a> {
+    #[json(skip_if = "Option::is_none")]
+    pub accuracy_radius: Option<u16>
+    #[json(skip_if = "Option::is_none")]
+    pub latitude: Option<f64>
+    #[json(skip_if = "Option::is_none")]
+    pub longitude: Option<f64>
+    #[json(skip_if = "Option::is_none")]
+    pub metro_code: Option<u16>
+    #[json(skip_if = "Option::is_none")]
+    pub time_zone: Option<&'a str>
+}
+
+impl<'a> Location<'a> {
+    /// Whether the record says nothing of it.
+    pub fn is_empty(&self) -> bool {
+        *self == Location::default()
+    }
+}
+
+impl<'a> Decode<'a> for Location<'a> {
+    fn decode(from: &mut Decoder<'a>) -> Result<Location<'a>, MaxMindDbError> {
+        let mut made = Location::default()
+        from.read_map(
+            fn(de, name, members) {
+                match name {
+                    "accuracy_radius" => made.accuracy_radius = Some(de.read_u16()?)
+                    "latitude" => made.latitude = Some(de.read_f64()?)
+                    "longitude" => made.longitude = Some(de.read_f64()?)
+                    "metro_code" => made.metro_code = Some(de.read_u16()?)
+                    "time_zone" => made.time_zone = Some(de.read_str()?)
+                    _ => return de.skip_value()
+                }
+                members.once()
+            },
+        )?
+        Ok(made)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Postal<'a> {
+    #[json(skip_if = "Option::is_none")]
+    pub code: Option<&'a str>
+    #[json(skip_if = "Option::is_none")]
+    pub confidence: Option<u8>
+}
+
+impl<'a> Postal<'a> {
+    /// Whether the record says nothing of it.
+    pub fn is_empty(&self) -> bool {
+        *self == Postal::default()
+    }
+}
+
+impl<'a> Decode<'a> for Postal<'a> {
+    fn decode(from: &mut Decoder<'a>) -> Result<Postal<'a>, MaxMindDbError> {
+        let mut made = Postal::default()
+        from.read_map(
+            fn(de, name, members) {
+                match name {
+                    "code" => made.code = Some(de.read_str()?)
+                    "confidence" => made.confidence = Some(de.read_u8()?)
+                    _ => return de.skip_value()
+                }
+                members.once()
+            },
+        )?
+        Ok(made)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Subdivision<'a> {
+    #[json(skip_if = "Option::is_none")]
+    pub confidence: Option<u8>
+    #[json(skip_if = "Option::is_none")]
+    pub geoname_id: Option<u32>
+    #[json(skip_if = "Option::is_none")]
+    pub iso_code: Option<&'a str>
+    #[json(skip_if = "Names::is_empty")]
+    pub names: Names<'a>
+}
+
+impl<'a> Subdivision<'a> {
+    /// Whether the record says nothing of it.
+    pub fn is_empty(&self) -> bool {
+        *self == Subdivision::default()
+    }
+}
+
+impl<'a> Decode<'a> for Subdivision<'a> {
+    fn decode(from: &mut Decoder<'a>) -> Result<Subdivision<'a>, MaxMindDbError> {
+        let mut made = Subdivision::default()
+        from.read_map(
+            fn(de, name, members) {
+                match name {
+                    "confidence" => made.confidence = Some(de.read_u8()?)
+                    "geoname_id" => made.geoname_id = Some(de.read_u32()?)
+                    "iso_code" => made.iso_code = Some(de.read_str()?)
+                    "names" => made.names = Names::decode(de)?
+                    _ => return de.skip_value()
+                }
+                members.once()
+            },
+        )?
+        Ok(made)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Traits<'a> {
+    #[json(skip_if = "Option::is_none")]
+    pub autonomous_system_number: Option<u32>
+    #[json(skip_if = "Option::is_none")]
+    pub autonomous_system_organization: Option<&'a str>
+    #[json(skip_if = "Option::is_none")]
+    pub connection_type: Option<&'a str>
+    #[json(skip_if = "Option::is_none")]
+    pub domain: Option<&'a str>
+    #[json(skip_if = "Option::is_none")]
+    pub is_anonymous: Option<bool>
+    #[json(skip_if = "Option::is_none")]
+    pub is_anonymous_vpn: Option<bool>
+    #[json(skip_if = "Option::is_none")]
+    pub is_anycast: Option<bool>
+    #[json(skip_if = "Option::is_none")]
+    pub is_hosting_provider: Option<bool>
+    #[json(skip_if = "Option::is_none")]
+    pub isp: Option<&'a str>
+    #[json(skip_if = "Option::is_none")]
+    pub is_public_proxy: Option<bool>
+    #[json(skip_if = "Option::is_none")]
+    pub is_residential_proxy: Option<bool>
+    #[json(skip_if = "Option::is_none")]
+    pub is_tor_exit_node: Option<bool>
+    #[json(skip_if = "Option::is_none")]
+    pub mobile_country_code: Option<&'a str>
+    #[json(skip_if = "Option::is_none")]
+    pub mobile_network_code: Option<&'a str>
+    #[json(skip_if = "Option::is_none")]
+    pub organization: Option<&'a str>
+    #[json(skip_if = "Option::is_none")]
+    pub user_type: Option<&'a str>
+}
+
+impl<'a> Traits<'a> {
+    /// Whether the record says nothing of it.
+    pub fn is_empty(&self) -> bool {
+        *self == Traits::default()
+    }
+}
+
+impl<'a> Decode<'a> for Traits<'a> {
+    fn decode(from: &mut Decoder<'a>) -> Result<Traits<'a>, MaxMindDbError> {
+        let mut made = Traits::default()
+        from.read_map(
+            fn(de, name, members) {
+                match name {
+                    "autonomous_system_number" => made.autonomous_system_number = Some(
+                        de.read_u32()?,
+                    )
+                    "autonomous_system_organization" => made.autonomous_system_organization = Some(
+                        de.read_str()?,
+                    )
+                    "connection_type" => made.connection_type = Some(de.read_str()?)
+                    "domain" => made.domain = Some(de.read_str()?)
+                    "is_anonymous" => made.is_anonymous = Some(de.read_bool()?)
+                    "is_anonymous_vpn" => made.is_anonymous_vpn = Some(de.read_bool()?)
+                    "is_anycast" => made.is_anycast = Some(de.read_bool()?)
+                    "is_hosting_provider" => made.is_hosting_provider = Some(de.read_bool()?)
+                    "isp" => made.isp = Some(de.read_str()?)
+                    "is_public_proxy" => made.is_public_proxy = Some(de.read_bool()?)
+                    "is_residential_proxy" => made.is_residential_proxy = Some(de.read_bool()?)
+                    "is_tor_exit_node" => made.is_tor_exit_node = Some(de.read_bool()?)
+                    "mobile_country_code" => made.mobile_country_code = Some(de.read_str()?)
+                    "mobile_network_code" => made.mobile_network_code = Some(de.read_str()?)
+                    "organization" => made.organization = Some(de.read_str()?)
+                    "user_type" => made.user_type = Some(de.read_str()?)
+                    _ => return de.skip_value()
+                }
+                members.once()
+            },
+        )?
+        Ok(made)
+    }
+}

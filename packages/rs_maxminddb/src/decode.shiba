@@ -1,0 +1,20 @@
+//! What a record is read as.
+use std::json
+
+use crate::MaxMindDbError
+pub use crate::decoder::Decoder
+
+/// A type a record is read as: each one that derives `Deserialize`, and those of
+/// [`crate::geoip2`], which borrow their text from the database.
+pub trait Decode<'a> {
+    fn decode(from: &mut Decoder<'a>) -> Result<Self, MaxMindDbError>
+}
+
+impl<'a, T> Decode<'a> for T where T: json::Deserialize {
+    fn decode(from: &mut Decoder<'a>) -> Result<T, MaxMindDbError> {
+        let value = from.value()?
+        json::from_value::<T>(&value).map_err(
+            fn(error) { MaxMindDbError::decoding(error.message()) },
+        )
+    }
+}

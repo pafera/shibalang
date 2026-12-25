@@ -1,0 +1,257 @@
+//! IP networks (`10.0.0.0/8`), with the API of the Rust crate `ipnetwork` 0.21.
+use std::convert::FromStr
+use std::fmt::Formatter
+use std::json
+use std::net::AddrParseError
+use std::net::IpAddr
+use std::net::Ipv4Addr
+use std::net::Ipv6Addr
+
+pub use size::NetworkSize
+pub use size::NetworkSizeError
+pub use v4::Ipv4Network
+pub use v4::Ipv4NetworkIterator
+pub use v4::ipv4_mask_to_prefix
+pub use v6::Ipv6Network
+pub use v6::Ipv6NetworkIterator
+pub use v6::ipv6_mask_to_prefix
+
+/// Why a text or a prefix is not a network.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IpNetworkError {
+    InvalidAddr(String)
+    InvalidPrefix
+    InvalidCidrFormat(String)
+    NetworkSizeError(NetworkSizeError)
+}
+
+impl Display for IpNetworkError {
+    fn fmt(&self, f: &mut Formatter) {
+        match self {
+            IpNetworkError::InvalidAddr(text) => f.write_str(&format("invalid address: {text}"))
+            IpNetworkError::InvalidPrefix => f.write_str("invalid prefix")
+            IpNetworkError::InvalidCidrFormat(text) => f.write_str(
+                &format("invalid cidr format: {text}"),
+            )
+            IpNetworkError::NetworkSizeError(error) => f.write_str(
+                &format("network size error: {error}"),
+            )
+        }
+    }
+}
+
+impl std::error::Error for IpNetworkError {}
+
+impl From<AddrParseError> for IpNetworkError {
+    fn from(error: AddrParseError) -> IpNetworkError {
+        IpNetworkError::InvalidAddr(error.to_string())
+    }
+}
+
+/// An address with the number of its first bits that name the network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum IpNetwork {
+    V4(Ipv4Network)
+    V6(Ipv6Network)
+}
+
+impl IpNetwork {
+    /// The network of `ip`, whose other bits are kept.
+    pub fn new(ip: IpAddr, prefix: u8) -> Result<IpNetwork, IpNetworkError> {
+        match ip {
+            IpAddr::V4(address) => Ok(IpNetwork::V4(Ipv4Network::new(address, prefix)?))
+            IpAddr::V6(address) => Ok(IpNetwork::V6(Ipv6Network::new(address, prefix)?))
+        }
+    }
+    pub fn with_netmask(netaddr: IpAddr, netmask: IpAddr) -> Result<IpNetwork, IpNetworkError> {
+        IpNetwork::new(netaddr, ip_mask_to_prefix(netmask)?)
+    }
+    /// The address as it was given.
+    pub fn ip(&self) -> IpAddr {
+        match self {
+            IpNetwork::V4(net) => IpAddr::V4(net.ip())
+            IpNetwork::V6(net) => IpAddr::V6(net.ip())
+        }
+    }
+    pub fn prefix(&self) -> u8 {
+        match self {
+            IpNetwork::V4(net) => net.prefix()
+            IpNetwork::V6(net) => net.prefix()
+        }
+    }
+    /// The first address.
+    pub fn network(&self) -> IpAddr {
+        match self {
+            IpNetwork::V4(net) => IpAddr::V4(net.network())
+            IpNetwork::V6(net) => IpAddr::V6(net.network())
+        }
+    }
+    /// The last address.
+    pub fn broadcast(&self) -> IpAddr {
+        match self {
+            IpNetwork::V4(net) => IpAddr::V4(net.broadcast())
+            IpNetwork::V6(net) => IpAddr::V6(net.broadcast())
+        }
+    }
+    pub fn mask(&self) -> IpAddr {
+        match self {
+            IpNetwork::V4(net) => IpAddr::V4(net.mask())
+            IpNetwork::V6(net) => IpAddr::V6(net.mask())
+        }
+    }
+    pub fn is_ipv4(&self) -> bool {
+        match self {
+            IpNetwork::V4(_) => true
+            IpNetwork::V6(_) => false
+        }
+    }
+    pub fn is_ipv6(&self) -> bool {
+        !self.is_ipv4()
+    }
+    /// Whether `ip` is in the network; `false` for the other version.
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        match (*self, ip) {
+            (IpNetwork::V4(net), IpAddr::V4(address)) => net.contains(address)
+            (IpNetwork::V6(net), IpAddr::V6(address)) => net.contains(address)
+            _ => false
+        }
+    }
+    /// How many addresses it has.
+    pub fn size(&self) -> NetworkSize {
+        match self {
+            IpNetwork::V4(net) => NetworkSize::V4(net.size())
+            IpNetwork::V6(net) => NetworkSize::V6(net.size())
+        }
+    }
+    /// Every address of the network, the first and the last included.
+    pub fn iter(&self) -> IpNetworkIterator {
+        match self {
+            IpNetwork::V4(net) => IpNetworkIterator { v4: Some(net.iter()), v6: None }
+            IpNetwork::V6(net) => IpNetworkIterator { v4: None, v6: Some(net.iter()) }
+        }
+    }
+}
+
+impl FromStr for IpNetwork {
+    type Err = IpNetworkError
+    fn from_str(text: &str) -> Result<IpNetwork, IpNetworkError> {
+        if let Ok(net) = text.parse::<Ipv4Network>() {
+            return Ok(IpNetwork::V4(net))
+        }
+        match text.parse::<Ipv6Network>() {
+            Ok(net) => Ok(IpNetwork::V6(net))
+            Err(_) => Err(IpNetworkError::InvalidAddr(text.to_string()))
+        }
+    }
+}
+
+impl TryFrom<&str> for IpNetwork {
+    type Error = IpNetworkError
+    fn try_from(text: &str) -> Result<IpNetwork, IpNetworkError> {
+        text.parse()
+    }
+}
+
+impl From<Ipv4Network> for IpNetwork {
+    fn from(net: Ipv4Network) -> IpNetwork {
+        IpNetwork::V4(net)
+    }
+}
+
+impl From<Ipv6Network> for IpNetwork {
+    fn from(net: Ipv6Network) -> IpNetwork {
+        IpNetwork::V6(net)
+    }
+}
+
+impl From<IpAddr> for IpNetwork {
+    fn from(address: IpAddr) -> IpNetwork {
+        match address {
+            IpAddr::V4(address) => IpNetwork::V4(Ipv4Network::from(address))
+            IpAddr::V6(address) => IpNetwork::V6(Ipv6Network::from(address))
+        }
+    }
+}
+
+impl Display for IpNetwork {
+    fn fmt(&self, f: &mut Formatter) {
+        match self {
+            IpNetwork::V4(net) => net.fmt(f)
+            IpNetwork::V6(net) => net.fmt(f)
+        }
+    }
+}
+
+impl json::Serialize for IpNetwork {
+    fn to_json(&self) -> json::Value {
+        json::Value::text(&self.to_string())
+    }
+}
+
+impl json::Deserialize for IpNetwork {
+    fn from_json(value: &json::Value) -> Result<IpNetwork, json::JsonError> {
+        read_text(value)
+    }
+}
+
+/// A network written as text in JSON.
+pub(package) fn read_text<T>(value: &json::Value) -> Result<
+    T,
+    json::JsonError,
+> where T: FromStr<Err = IpNetworkError> {
+    let text = <String as json::Deserialize>::from_json(value)?
+    text.parse::<T>().map_err(fn(error) { json::JsonError::custom(error) })
+}
+
+/// The addresses of an [`IpNetwork`].
+#[derive(Debug, Clone)]
+pub struct IpNetworkIterator {
+    v4: Option<Ipv4NetworkIterator>
+    v6: Option<Ipv6NetworkIterator>
+}
+
+impl Iterator for IpNetworkIterator {
+    type Item = IpAddr
+    fn next(&mut self) -> Option<IpAddr> {
+        if let Some(addresses) = &mut self.v4 {
+            return addresses.next().map(fn(address) { IpAddr::V4(address) })
+        }
+        self.v6.as_mut()?.next().map(fn(address) { IpAddr::V6(address) })
+    }
+}
+
+impl IntoIterator for &IpNetwork {
+    type Item = IpAddr
+    type IntoIter = IpNetworkIterator
+    fn into_iter(self) -> IpNetworkIterator {
+        self.iter()
+    }
+}
+
+/// The prefix of a mask, `24` for `255.255.255.0`.
+pub fn ip_mask_to_prefix(mask: IpAddr) -> Result<u8, IpNetworkError> {
+    match mask {
+        IpAddr::V4(mask) => ipv4_mask_to_prefix(mask)
+        IpAddr::V6(mask) => ipv6_mask_to_prefix(mask)
+    }
+}
+
+/// The address and what follows the `/`.
+pub(package) fn cidr_parts(cidr: &str) -> Result<(&str, Option<&str>), IpNetworkError> {
+    let Some((address, prefix)) = cidr.split_once('/') else {
+        return Ok((cidr, None))
+    }
+    if prefix.contains('/') {
+        return Err(
+            IpNetworkError::InvalidCidrFormat(format("CIDR must contain a single '/': {cidr}")),
+        )
+    }
+    Ok((address, Some(prefix)))
+}
+
+pub(package) fn parse_prefix(text: &str, max: u8) -> Result<u8, IpNetworkError> {
+    match text.parse::<u8>() {
+        Ok(prefix) if prefix <= max => Ok(prefix)
+        _ => Err(IpNetworkError::InvalidPrefix)
+    }
+}

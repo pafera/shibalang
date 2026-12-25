@@ -2329,3 +2329,44 @@ fn main() {
     assert_eq!(code, 0, "{all}");
     assert!(all.starts_with("fw32c\n"), "{all}");
 }
+
+/// R5: `miniserde`'s derives are `std::json`'s, and its `Value` is too.
+#[test]
+fn miniserde_reads_and_writes_as_std() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nminiserde = \"0.1\"\nserde = \"1\"\n",
+        ),
+        (
+            "rs/src/main.rs",
+            r###"use miniserde::{json, json::Value, Deserialize, Serialize};
+#[derive(serde::Serialize, miniserde::Serialize)]
+struct Both {
+    x: u32,
+}
+#[derive(Serialize, Deserialize)]
+struct Item {
+    #[serde(rename = "type")]
+    kind: String,
+    raw: Value,
+}
+fn main() {
+    let item: Item = json::from_str(r##"{"type":"a","raw":{"b":1,"a":"x"}}"##).unwrap();
+    if let Value::Object(members) = &item.raw {
+        if let Some(Value::String(text)) = members.get("a") {
+            println!("{} {}", item.kind, text);
+        }
+    }
+    println!("{}", json::to_string(&item));
+    println!("{}", json::to_string(&Both { x: 1 }));
+}
+"###,
+        ),
+    ]);
+    import(&dir);
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    let want = "a x\n{\"type\":\"a\",\"raw\":{\"a\":\"x\",\"b\":1}}\n{\"x\":1}\n";
+    assert!(all.starts_with(want), "{all}");
+}

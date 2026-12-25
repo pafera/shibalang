@@ -2289,6 +2289,10 @@ pub trait Serialize {
 pub trait Deserialize {
     /// This value from JSON, or why the document does not hold one.
     fn from_json(value: &Value) -> Result<Self, JsonError>
+    /// What a field of this type is when its member is missing; `None` is an error.
+    fn __json_missing() -> Option<Self> {
+        None
+    }
     /// The members a `flatten` of this type takes from the fields after it, and
     /// whether only the first found (an enum); `None` takes none.
     fn __json_keys() -> Option<(Vec<String>, bool)> {
@@ -2981,6 +2985,9 @@ impl<T> Deserialize for Option<T> where T: Deserialize {
             return Ok(None)
         }
         Ok(Some(Deserialize::from_json(value)?))
+    }
+    fn __json_missing() -> Option<Option<T>> {
+        Some(None)
     }
     fn __json_keys() -> Option<(Vec<String>, bool)> {
         T::__json_keys()
@@ -4387,7 +4394,8 @@ pub fn read_field_or_default<T>(value: &Value, name: &str, aliases: &[&str]) -> 
     }
 }
 
-/// [`read_field`], with a "missing field" error when the member is missing.
+/// [`read_field`], with a "missing field" error when the member is missing, unless `T` is an
+/// `Option` under another name.
 pub fn require_field<T>(value: &Value, name: &str, aliases: &[&str]) -> Result<
     T,
     JsonError,
@@ -4397,7 +4405,9 @@ pub fn require_field<T>(value: &Value, name: &str, aliases: &[&str]) -> Result<
             Ok(inner)
         }
         None => {
-            Err(JsonError::of(&format("missing field `{name}`")))
+            T::__json_missing().ok_or_else(
+                fn() { JsonError::of(&format("missing field `{name}`")) },
+            )
         }
     }
 }

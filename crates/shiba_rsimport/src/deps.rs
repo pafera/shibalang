@@ -205,6 +205,10 @@ pub fn rewrite(
             .filter(|path| !path.attribute)
             .filter_map(|path| path.parts.first().map(|(name, _)| name.clone()))
             .collect(),
+        called: (written.iter())
+            .filter(|path| path.call && path.parts.len() == 1)
+            .map(|path| path.parts[0].0.clone())
+            .collect(),
         single: (written.iter())
             .filter(|path| !path.attribute && path.parts.len() == 1)
             .map(|path| path.parts[0].0.clone())
@@ -287,6 +291,8 @@ struct Rule<'a> {
     plain: BTreeSet<String>,
     /// First names of the file's paths.
     used: BTreeSet<String>,
+    /// Names of one part that are called as macros.
+    called: BTreeSet<String>,
     /// The ones of a path of one name.
     single: BTreeSet<String>,
     /// `use serde_json as sj;`
@@ -418,7 +424,11 @@ impl Rule<'_> {
         // `use anyhow::anyhow;`, a macro of the crate's name.
         let same = leaf.path.len() == 2 && leaf.path[0] == leaf.path[1];
         let unused = unused || same && !leaf.glob && !self.single.contains(&local);
-        if unused && (DROPPED.contains(&whole.as_str()) || idle() == Some(true)) {
+        // A dropped macro, whose name a variable may have too.
+        let unused_macro = local.starts_with(char::is_lowercase) && !self.called.contains(&local);
+        if unused && DROPPED.contains(&whole.as_str())
+            || (unused || unused_macro) && idle() == Some(true)
+        {
             return Some(Vec::new());
         }
         let named = target(self.crates, &leaf.path).is_some();
@@ -766,7 +776,7 @@ impl<'ast> Visit<'ast> for Externs<'_, '_> {
             let serde = |path: &syn::Path| {
                 let parts: Vec<_> = path.segments.iter().collect();
                 matches!(parts.as_slice(), [head, name]
-                    if self.0.crates.package(&head.ident.to_string()) == Some("serde")
+                    if matches!(self.0.crates.package(&head.ident.to_string()), Some("serde" | "miniserde"))
                         && (name.ident == "Serialize" || name.ident == "Deserialize"))
             };
             if gone.is_empty() && !kept.iter().any(|path| serde(path)) {
@@ -779,16 +789,21 @@ impl<'ast> Visit<'ast> for Externs<'_, '_> {
                 let place = crate::rules::whole_line(text, range(attribute));
                 self.0.edits.replace(place, "");
             } else {
-                let kept: Vec<&str> = kept
+                let mut names: Vec<&str> = kept
                     .into_iter()
                     .map(|path| match path.segments.last() {
                         Some(name) if serde(path) => &text[range(&name.ident)],
                         _ => &text[range(path)],
                     })
                     .collect();
-                self.0.edits.replace(range(&list), kept.join(", "));
+                // `serde::Serialize, miniserde::Serialize` is one derive here.
+                let mut seen = std::collections::HashSet::new();
+                names.retain(|name| seen.insert(*name));
+                self.0.edits.replace(range(&list), names.join(", "));
             }
-        } else if path.is_ident("serde") && self.0.crates.package("serde") == Some("serde") {
+        } else if path.is_ident("serde")
+            && (["serde", "miniserde"].iter()).any(|name| self.0.crates.package(name) == Some(name))
+        {
             self.serde(attribute);
         } else if self.dropped(path).is_some() {
             self.lost(path);

@@ -29,6 +29,7 @@ mod layout;
 mod locals;
 mod manifest;
 mod maud;
+mod maxmind;
 mod names;
 mod oracle;
 mod paths;

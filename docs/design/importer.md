@@ -113,6 +113,7 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R3 | drop attributes that shiba refuses and that do not change behaviour; write a test with `#[cfg_attr(P, ignore)]` as one for `not(P)` and an empty, ignored one for `P` |
 | R4 | rename constants and statics to `UPPER_CASE` in the whole project |
 | R5 | turn `serde` derives and attributes into `std::json` ones, `tag` with `content` too |
+| R5 | turn the derives and attributes of `serde` and `miniserde` into `std::json` ones |
 | R6 | write a module with a `cfg` inline in its parent |
 | R7 | replace crate paths by the table of §6; drop a `#[global_allocator]` of mimalloc, jemalloc, snmalloc or `System`, with a finding |
 | R8 | turn `lock().unwrap_or_else(\|e\| e.into_inner())` into `lock_ignore_poison()`, and the same for `read` and `write` |
@@ -149,8 +150,9 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R40 | `{:x}` and `{:X}` of a hash (`..::digest(..)`, `.finalize()`, or a variable that holds one) print `std::encoding::hex` of it: a bundled hash crate gives a plain array |
 | R41 | with a bundled `rs_scopeguard`: write `defer!` and its like as a guard in a `let`; with a bundled `rs_zeroize`: write the impls that `#[derive(Zeroize, ZeroizeOnDrop)]` stand for; a type with a type or const parameter, a `bound` or a field with a `cfg` keeps the derive |
 | R42 | with a bundled `rs_axum_test`: a request is a value that waits, so its `.await` is `.wait_task()`, and so is one after `json`, `text` or `bytes` with an argument; the methods of a web socket wait when called |
+| R43 | with a bundled `rs_maxminddb`: write `path![..]` as the array it makes, and `decode::<&str>()` and `decode_path::<&str>(..)`, or a `let` of that type, as `decode_str` and `decode_path_str` |
 
-R22, R23, R24, R26, R27, R28, R37, R38, R39, R41 and R42 need the package. Without it that code stays, and `PORT.md` explains the shiba form.
+R22, R23, R24, R26, R27, R28, R37, R38, R39, R41, R42 and R43 need the package. Without it that code stays, and `PORT.md` explains the shiba form.
 
 R26 and R27 follow each call to where it is defined, through the modules, `use` lines, types and crates of the whole project (`scopes.rs`). `.await` goes away only on a call that is surely an `async` function of the project, or one that waits in a crate such as `tokio`; a method there counts only if the project has none of its name that gives a task, or if it is one of tokio's own that `INHERENT` lists and no trait of the project has the name. `tokios.rs` says what tokio's `new`, `open`, `read_dir` and the like give. Where `cfg` picks between definitions that differ, neither is trusted, and the call is one of the others. Any other is `.wait_task()`, a compile error if the call gives no task, and a line in `PORT.md` if it may be an `async` function whose result is a task or a closure, which is then waited for or called too. A call that nothing awaits and that may be an `async` function of the project is a line in `PORT.md`; one of a crate such as `tokio` (`let _ = tx.send(1);`, which does nothing in Rust) is not, and it runs.
 

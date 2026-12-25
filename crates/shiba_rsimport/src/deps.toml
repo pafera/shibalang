@@ -136,6 +136,10 @@ drop = ["defer", "defer_on_success", "defer_on_unwind"]
 [zeroize]
 differs = "`zeroize`: `ZeroizeOnDrop` is not implemented for tuples, and there is no `zeroize_stack`"
 
+[maxminddb]
+drop = ["path"]
+differs = "`maxminddb`: `decode` accepts a number of another width that fits; an own type cannot borrow its text; no `open_mmap`"
+
 [url]
 package = "url"
 

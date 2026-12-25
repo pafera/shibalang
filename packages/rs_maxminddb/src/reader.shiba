@@ -1,0 +1,279 @@
+use std::collections::HashSet
+use std::convert::AsBytes
+use std::fs
+use std::net::IpAddr
+use std::path::AsPath
+
+use crate::LookupResult
+use crate::MaxMindDbError
+use crate::Metadata
+use crate::Within
+use crate::WithinOptions
+use crate::decoder::Decoder
+use crate::decoder::Verified
+use crate::result::Kind
+use crate::within::Bits
+use crate::within::Node
+use rs_ipnetwork::IpNetwork
+
+/// The zero bytes between the search tree and the data.
+const SEPARATOR: usize = 16
+
+const MARKER: &[u8] = b"\xab\xcd\xefMaxMind.com"
+
+const NO_PLACE: &str = "the MaxMind DB file's data pointer resolves to an invalid location"
+
+/// A database held in memory: a binary tree with an address bit at each level, whose leaves
+/// lead to records.
+pub struct Reader<S> {
+    buf: S
+    metadata: Metadata
+    node_count: usize
+    /// Where the IPv4 addresses begin in a tree of IPv6 ones, and at which depth.
+    pub(package) ipv4_start: usize
+    pub(package) ipv4_depth: usize
+    data_start: usize
+    data_end: usize
+}
+
+impl<S> Debug for Reader<S> where S: AsBytes {
+    fn fmt(&self, f: &mut Formatter) {
+        f.debug_struct("Reader").field("buf_len", &self.buf.byte_slice().len()).field(
+            "metadata",
+            &self.metadata,
+        ).field("ipv4_start", &self.ipv4_start).field(
+            "ipv4_start_bit_depth",
+            &self.ipv4_depth,
+        ).field("pointer_base", &self.data_start).field(
+            "data_section_len",
+            &(self.data_end - self.data_start),
+        ).field("metadata_start", &(self.data_end + MARKER.len())).finish_non_exhaustive()
+    }
+}
+
+impl Reader<Vec<u8>> {
+    /// Read the whole file `database` into memory.
+    pub fn open_readfile<P>(database: P) -> Result<
+        Reader<Vec<u8>>,
+        MaxMindDbError,
+    > where P: AsPath {
+        Reader::from_source(fs::read(database)?)
+    }
+}
+
+impl<S> Reader<S> where S: AsBytes {
+    /// The database whose bytes are `buf`.
+    pub fn from_source(buf: S) -> Result<Reader<S>, MaxMindDbError> {
+        let bytes = buf.byte_slice()
+        let Some(data_end) = marker(bytes) else {
+            return Err(
+                MaxMindDbError::invalid_database("could not find MaxMind DB metadata in file"),
+            )
+        }
+        let metadata = Metadata::read(&mut Decoder::new(&bytes[data_end + MARKER.len()..], 0))?
+        metadata.check()?
+        let node_count = metadata.node_count as usize
+        let data_start = node_count * (metadata.record_size as usize / 4) + SEPARATOR
+        if data_start > data_end {
+            return Err(
+                MaxMindDbError::invalid_database(
+                    "the MaxMind DB file's search tree extends beyond the metadata section",
+                ),
+            )
+        }
+        let mut reader = Reader {
+            buf,
+            metadata,
+            node_count,
+            ipv4_start: 0,
+            ipv4_depth: 0,
+            data_start,
+            data_end,
+        }
+        if reader.metadata.ip_version == 6 {
+            // The IPv4 addresses are those with 96 zeros in front.
+            while reader.ipv4_depth < 96 && reader.ipv4_start < node_count {
+                reader.ipv4_start = reader.child(reader.ipv4_start, 0)
+                reader.ipv4_depth += 1
+            }
+        }
+        Ok(reader)
+    }
+    pub fn metadata(&self) -> &Metadata {
+        &self.metadata
+    }
+    /// The record of the network that holds `address`.
+    pub fn lookup(&self, address: IpAddr) -> Result<LookupResult<'_, S>, MaxMindDbError> {
+        let six = self.metadata.ip_version == 6
+        let (mut node, start, kind) = match address {
+            IpAddr::V4(_) if self.has_ipv4_subtree() => {
+                (self.ipv4_start, self.ipv4_depth, Kind::V4InV6Subtree)
+            }
+            IpAddr::V4(_) if six => (self.ipv4_start, self.ipv4_depth, Kind::V6)
+            IpAddr::V4(_) => (0, 0, Kind::V4)
+            IpAddr::V6(_) if six => (0, 0, Kind::V6)
+            IpAddr::V6(_) => {
+                return Err(
+                    MaxMindDbError::invalid_input(
+                        "cannot look up IPv6 address in IPv4-only database",
+                    ),
+                )
+            }
+        }
+        let bits = Bits::of(address)
+        let mut depth = 0
+        while depth < bits.count() && node < self.node_count {
+            node = self.child(node, bits.at(depth))
+            depth += 1
+        }
+        let data = if node <= self.node_count {
+            None
+        } else {
+            Some(self.data_offset(node)?)
+        }
+        Ok(LookupResult::new(self, data, (start + depth) as u8, address, kind))
+    }
+    /// Every network of the database.
+    pub fn networks(&self, options: WithinOptions) -> Result<Within<'_, S>, MaxMindDbError> {
+        let all = if self.metadata.ip_version == 6 {
+            "::/0"
+        } else {
+            "0.0.0.0/0"
+        }
+        self.within(all.parse::<IpNetwork>()?, options)
+    }
+    /// The networks of the database inside `cidr`, or the one around it.
+    pub fn within(&self, cidr: IpNetwork, options: WithinOptions) -> Result<
+        Within<'_, S>,
+        MaxMindDbError,
+    > {
+        if self.metadata.ip_version == 4 && cidr.is_ipv6() {
+            return Err(
+                MaxMindDbError::invalid_input("cannot iterate IPv6 network in IPv4-only database"),
+            )
+        }
+        let bits = Bits::of(cidr.network())
+        let mut node = if cidr.is_ipv4() {
+            self.ipv4_start
+        } else {
+            0
+        }
+        if cidr.is_ipv4() && self.metadata.ip_version == 6 && node >= self.node_count {
+            // An IPv6 network holds all of IPv4.
+            let around = Node { node, bits: Bits::V6(0), depth: self.ipv4_depth }
+            return Ok(Within::new(self, around, options))
+        }
+        let mut depth = 0
+        while depth < cidr.prefix() as usize && node < self.node_count {
+            node = self.child(node, bits.at(depth))
+            depth += 1
+        }
+        Ok(Within::new(self, Node { node, bits, depth }, options))
+    }
+    /// Check the whole file, more than reading it does.
+    pub fn verify(&self) -> Result<(), MaxMindDbError> {
+        self.metadata.check()?
+        if self.metadata.database_type.is_empty() {
+            return Err(
+                MaxMindDbError::invalid_database(
+                    "database_type - Expected: non-empty string Actual: \"\"",
+                ),
+            )
+        }
+        if self.metadata.description.is_empty() {
+            return Err(
+                MaxMindDbError::invalid_database("description - Expected: non-empty map Actual: {}"),
+            )
+        }
+        let records = self.verify_tree()?
+        let separator = &self.bytes()[self.data_start - SEPARATOR..self.data_start]
+        if separator.iter().any(fn(byte) { *byte != 0 }) {
+            return Err(
+                MaxMindDbError::invalid_database_at(
+                    format("unexpected byte in data separator: {separator:?}"),
+                    self.data_start - SEPARATOR,
+                ),
+            )
+        }
+        let mut state = Verified::default()
+        for at in records {
+            Decoder::new(self.data(), at).verify(&mut state).map_err(
+                fn(error) {
+                    MaxMindDbError::invalid_database_at(format("decoding error: {error}"), at)
+                },
+            )?
+        }
+        Ok(())
+    }
+    /// The offsets of the records the tree leads to.
+    fn verify_tree(&self) -> Result<HashSet<usize>, MaxMindDbError> {
+        let most = 3 * self.node_count
+        let mut records = HashSet::new()
+        let options = WithinOptions::default().include_networks_without_data()
+        for (at, found) in self.networks(options)?.enumerate() {
+            if let Some(offset) = found?.offset() {
+                records.insert(offset)
+            }
+            if at >= most {
+                return Err(
+                    MaxMindDbError::invalid_database(
+                        format(
+                            "search tree appears to have a cycle or invalid structure (exceeded {most} iterations)",
+                        ),
+                    ),
+                )
+            }
+        }
+        Ok(records)
+    }
+    fn bytes(&self) -> &[u8] {
+        self.buf.byte_slice()
+    }
+    /// The data section.
+    pub(package) fn data(&self) -> &[u8] {
+        &self.bytes()[self.data_start..self.data_end]
+    }
+    pub(package) fn node_count(&self) -> usize {
+        self.node_count
+    }
+    pub(package) fn has_ipv4_subtree(&self) -> bool {
+        self.metadata.ip_version == 6 && self.ipv4_start < self.node_count
+    }
+    /// The node or record on side `bit` of `node`, which must be below `node_count`.
+    pub(package) fn child(&self, node: usize, bit: usize) -> usize {
+        let bytes = self.bytes()
+        let three = fn(at: usize) {
+            ((bytes[at] as usize) << 16) | ((bytes[at + 1] as usize) << 8) | bytes[at + 2] as usize
+        }
+        match self.metadata.record_size {
+            24 => three(node * 6 + bit * 3)
+            28 => {
+                // The byte in the middle holds the top four bits of both sides.
+                let middle = bytes[node * 7 + 3] as usize
+                let top = if bit == 0 {
+                    middle >> 4
+                } else {
+                    middle & 15
+                }
+                (top << 24) | three(node * 7 + bit * 4)
+            }
+            _ => {
+                let at = node * 8 + bit * 4
+                ((bytes[at] as usize) << 24) | three(at + 1)
+            }
+        }
+    }
+    /// Where in the data section the record is that the tree names as `node`.
+    pub(package) fn data_offset(&self, node: usize) -> Result<usize, MaxMindDbError> {
+        match node.checked_sub(self.node_count + SEPARATOR) {
+            Some(at) if at < self.data_end - self.data_start => Ok(at)
+            _ => Err(MaxMindDbError::invalid_database(NO_PLACE))
+        }
+    }
+}
+
+/// Where the last marker before the metadata starts.
+fn marker(bytes: &[u8]) -> Option<usize> {
+    let last = bytes.len().checked_sub(MARKER.len())?
+    (0..=last).rev().find(fn(at) { bytes[*at] == MARKER[0] && bytes[*at..].starts_with(MARKER) })
+}

@@ -151,12 +151,12 @@ fn json_of(attrs: &[Attr], place: Place, is_enum: bool, sink: &mut ErrorSink) ->
             match name {
                 "rename" if place != Place::Container => {
                     if let Some(text) = option_text(arg, sink) {
-                        json.rename = Some(text);
+                        json.rename = Some(escaped(&text));
                     }
                 }
                 "alias" if place == Place::Field => {
                     if let Some(text) = option_text(arg, sink) {
-                        json.aliases.push(text);
+                        json.aliases.push(escaped(&text));
                     }
                 }
                 "default" if place == Place::Field || (place == Place::Container && !is_enum) => {
@@ -271,7 +271,7 @@ fn json_of(attrs: &[Attr], place: Place, is_enum: bool, sink: &mut ErrorSink) ->
                 }
                 "tag" if place == Place::Container && is_enum => {
                     if let Some(text) = option_text(arg, sink) {
-                        json.tag = Some(text);
+                        json.tag = Some(escaped(&text));
                     }
                 }
                 "content" if place == Place::Container && is_enum => {
@@ -426,6 +426,19 @@ fn option_text(arg: &AttrArg, sink: &mut ErrorSink) -> Option<String> {
         format!("`{name}` takes a string, as in `{name} = \"...\"`"),
     ));
     None
+}
+
+/// `text` as it is written inside a string literal of the generated code.
+fn escaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\\' | '"' => out.extend(['\\', c]),
+            c if c.is_control() => out.push_str(&format!("\\u{{{:x}}}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Whether a `name`-only argument carries no value.

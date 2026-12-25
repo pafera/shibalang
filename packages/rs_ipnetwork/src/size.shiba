@@ -1,0 +1,87 @@
+use std::fmt::Formatter
+use std::hash::Hash
+use std::hash::Hasher
+
+/// How many addresses a network has.
+#[derive(Debug, Clone, Copy)]
+pub enum NetworkSize {
+    V4(u32)
+    V6(u128)
+}
+
+impl From<u32> for NetworkSize {
+    fn from(value: u32) -> NetworkSize {
+        NetworkSize::V4(value)
+    }
+}
+
+impl From<u128> for NetworkSize {
+    fn from(value: u128) -> NetworkSize {
+        NetworkSize::V6(value)
+    }
+}
+
+impl From<NetworkSize> for u128 {
+    fn from(size: NetworkSize) -> u128 {
+        match size {
+            NetworkSize::V4(size) => size as u128
+            NetworkSize::V6(size) => size
+        }
+    }
+}
+
+impl TryFrom<NetworkSize> for u32 {
+    type Error = NetworkSizeError
+    fn try_from(size: NetworkSize) -> Result<u32, NetworkSizeError> {
+        match size {
+            NetworkSize::V4(size) => Ok(size)
+            NetworkSize::V6(_) => Err(NetworkSizeError::NetworkIsTooLarge)
+        }
+    }
+}
+
+impl PartialEq<NetworkSize> for NetworkSize {
+    fn eq(&self, other: &NetworkSize) -> bool {
+        u128::from(*self) == u128::from(*other)
+    }
+}
+
+impl Eq for NetworkSize {}
+
+impl PartialOrd<NetworkSize> for NetworkSize {
+    fn partial_cmp(&self, other: &NetworkSize) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for NetworkSize {
+    fn cmp(&self, other: &NetworkSize) -> Ordering {
+        u128::from(*self).cmp(&u128::from(*other))
+    }
+}
+
+impl Hash for NetworkSize {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        u128::from(*self).hash(state)
+    }
+}
+
+impl Display for NetworkSize {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(&format("{}", u128::from(*self)))
+    }
+}
+
+/// The size of an IPv6 network was asked for as a `u32`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetworkSizeError {
+    NetworkIsTooLarge
+}
+
+impl Display for NetworkSizeError {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str("Network is too large to fit into an unsigned 32-bit integer!")
+    }
+}
+
+impl std::error::Error for NetworkSizeError {}

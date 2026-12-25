@@ -1,0 +1,241 @@
+use std::convert::AsBytes
+use std::net::IpAddr
+use std::net::Ipv6Addr
+
+use crate::MaxMindDbError
+use crate::Reader
+use crate::decode::Decode
+use crate::decoder
+use crate::decoder::Decoder
+use rs_ipnetwork::IpNetwork
+
+/// How a network is written: an IPv4 network of an IPv6 tree loses the bits before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(package) enum Kind {
+    V4
+    V6
+    V4InV6Subtree
+}
+
+/// A network of a database and its record, which is read when it is asked for.
+pub struct LookupResult<'a, S> {
+    reader: &'a Reader<S>
+    data: Option<usize>
+    prefix: u8
+    ip: IpAddr
+    kind: Kind
+}
+
+impl<'a, S> Clone for LookupResult<'a, S> {
+    fn clone(&self) -> LookupResult<'a, S> {
+        *self
+    }
+}
+
+impl<'a, S> Copy for LookupResult<'a, S> {}
+
+impl<'a, S> Debug for LookupResult<'a, S> where S: AsBytes {
+    fn fmt(&self, f: &mut Formatter) {
+        f.debug_struct("LookupResult").field("reader", self.reader).field(
+            "data_offset",
+            &self.data,
+        ).field("prefix_len", &self.prefix).field("ip", &self.ip).field(
+            "network_kind",
+            &self.kind,
+        ).finish()
+    }
+}
+
+impl<'a, S> LookupResult<'a, S> where S: AsBytes {
+    pub(package) fn new(
+        reader: &'a Reader<S>,
+        data: Option<usize>,
+        prefix: u8,
+        ip: IpAddr,
+        kind: Kind,
+    ) -> LookupResult<'a, S> {
+        LookupResult { reader, data, prefix, ip, kind }
+    }
+    /// Whether the database has a record for the network.
+    pub fn has_data(&self) -> bool {
+        self.data.is_some()
+    }
+    /// The network the record is for, which is as wide as the database has it.
+    pub fn network(&self) -> Result<IpNetwork, MaxMindDbError> {
+        let (ip, prefix) = match (self.kind, self.ip) {
+            (Kind::V4InV6Subtree, ip) => (ip, self.prefix - self.reader.ipv4_depth as u8)
+            (Kind::V6, IpAddr::V4(_)) => (IpAddr::V6(Ipv6Addr::UNSPECIFIED), self.prefix)
+            (_, ip) => (ip, self.prefix)
+        }
+        Ok(IpNetwork::new(IpNetwork::new(ip, prefix)?.network(), prefix)?)
+    }
+    /// Where the record is in the data; two networks with one record have the same.
+    pub fn offset(&self) -> Option<usize> {
+        self.data
+    }
+    /// The record as a `T`; `None` when there is none.
+    pub fn decode<T>(&self) -> Result<Option<T>, MaxMindDbError> where T: Decode<'a> {
+        self.decode_path(&[])
+    }
+    /// [`LookupResult::decode`] for text borrowed from the database, which is
+    /// `decode::<&str>` in Rust.
+    pub fn decode_str(&self) -> Result<Option<&'a str>, MaxMindDbError> {
+        self.decode_path_str(&[])
+    }
+    /// The part of the record that `path` leads to; `None` when there is none.
+    pub fn decode_path<T>(&self, path: &[PathElement<'_>]) -> Result<
+        Option<T>,
+        MaxMindDbError,
+    > where T: Decode<'a> {
+        self.read_path(path, fn(from) { T::decode(from) })
+    }
+    /// [`LookupResult::decode_path`] for text borrowed from the database, which is
+    /// `decode_path::<&str>` in Rust.
+    pub fn decode_path_str(&self, path: &[PathElement<'_>]) -> Result<
+        Option<&'a str>,
+        MaxMindDbError,
+    > {
+        self.read_path(path, fn(from) { from.read_str() })
+    }
+    fn read_path<T, F>(&self, path: &[PathElement<'_>], read: F) -> Result<
+        Option<T>,
+        MaxMindDbError,
+    > where F: FnOnce(&mut Decoder<'a>) -> Result<T, MaxMindDbError> {
+        let Some(at) = self.data else {
+            return Ok(None)
+        }
+        let mut from = Decoder::new(self.reader.data(), at)
+        for (step, element) in path.iter().enumerate() {
+            let so_far = &path[..=step]
+            match follow(&mut from, element, so_far) {
+                Ok(true) => {}
+                Ok(false) => return Ok(None)
+                Err(error) => return Err(located(error, so_far))
+            }
+        }
+        match read(&mut from) {
+            Ok(value) => Ok(Some(value))
+            Err(error) if path.is_empty() => Err(error)
+            Err(error) => Err(located(error, path))
+        }
+    }
+}
+
+/// Go to `element` of the map or array here; `false` when there is none.
+fn follow(from: &mut Decoder, element: &PathElement<'_>, path: &[PathElement<'_>]) -> Result<
+    bool,
+    MaxMindDbError,
+> {
+    let at = from.offset()
+    let (size, kind) = from.container()?
+    let (wanted, label) = match element {
+        PathElement::Key(key) => (decoder::MAP, format("map for Key(\"{key}\")"))
+        PathElement::Index(index) => (decoder::ARRAY, format("array for Index({index})"))
+        PathElement::IndexFromEnd(index) => (
+            decoder::ARRAY,
+            format("array for IndexFromEnd({index})"),
+        )
+    }
+    if kind != wanted {
+        if kind > 255 {
+            return Err(MaxMindDbError::invalid_database_at(format("unknown data type: {kind}"), at))
+        }
+        return Err(
+            MaxMindDbError::decoding_at_path(
+                format("expected {label}, got type {kind}"),
+                at,
+                render(path),
+            ),
+        )
+    }
+    let index = match element {
+        PathElement::Key(key) => {
+            for _ in 0..size {
+                if from.key()? == key.as_bytes() {
+                    return Ok(true)
+                }
+                from.skip_value()?
+            }
+            return Ok(false)
+        }
+        PathElement::Index(index) if *index < size => *index
+        PathElement::IndexFromEnd(index) if *index < size => size - 1 - *index
+        _ => return Ok(false)
+    }
+    for _ in 0..index {
+        from.skip_value()?
+    }
+    Ok(true)
+}
+
+/// `error` with the path to the value, when it is about a value.
+fn located(error: MaxMindDbError, path: &[PathElement<'_>]) -> MaxMindDbError {
+    match error {
+        MaxMindDbError::Decoding { message, offset, path: None } => {
+            MaxMindDbError::Decoding { message, offset, path: Some(render(path)) }
+        }
+        error => error
+    }
+}
+
+fn render(path: &[PathElement<'_>]) -> String {
+    let mut text = String::new()
+    for element in path {
+        text.push_str(
+            &match element {
+                PathElement::Key(key) => format("/{key}")
+                PathElement::Index(index) => format("/{index}")
+                PathElement::IndexFromEnd(index) => format("/-{}", *index as u128 + 1)
+            },
+        )
+    }
+    text
+}
+
+/// A step into a record: `path!["subdivisions", 0]` in Rust is
+/// `[PathElement::from("subdivisions"), PathElement::from(0)]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PathElement<'a> {
+    /// A member of a map.
+    Key(&'a str)
+    /// An element of an array.
+    Index(usize)
+    /// An element counted from the last, which is `0`.
+    IndexFromEnd(usize)
+}
+
+impl<'a> From<&'a str> for PathElement<'a> {
+    fn from(key: &'a str) -> PathElement<'a> {
+        PathElement::Key(key)
+    }
+}
+
+impl<'a> From<i32> for PathElement<'a> {
+    fn from(index: i32) -> PathElement<'a> {
+        PathElement::from(index as isize)
+    }
+}
+
+/// Shiba's type of a number that nothing gives another.
+impl<'a> From<i64> for PathElement<'a> {
+    fn from(index: i64) -> PathElement<'a> {
+        PathElement::from(index as isize)
+    }
+}
+
+impl<'a> From<usize> for PathElement<'a> {
+    fn from(index: usize) -> PathElement<'a> {
+        PathElement::Index(index)
+    }
+}
+
+impl<'a> From<isize> for PathElement<'a> {
+    /// `-1` is the last element.
+    fn from(index: isize) -> PathElement<'a> {
+        if index >= 0 {
+            PathElement::Index(index as usize)
+        } else {
+            PathElement::IndexFromEnd(!index as usize)
+        }
+    }
+}

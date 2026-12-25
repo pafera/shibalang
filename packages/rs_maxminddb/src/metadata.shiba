@@ -1,0 +1,123 @@
+use std::collections::BTreeMap
+use std::time::Duration
+use std::time::SystemTime
+
+use crate::MaxMindDbError
+use crate::decoder::Decoder
+
+/// What a database says of itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Metadata {
+    pub binary_format_major_version: u16
+    pub binary_format_minor_version: u16
+    /// When the database was made, in seconds since 1970.
+    pub build_epoch: u64
+    pub database_type: String
+    /// A description for each language.
+    pub description: BTreeMap<String, String>
+    /// `4`, or `6` for a database with both versions.
+    pub ip_version: u16
+    pub languages: Vec<String>
+    pub node_count: u32
+    pub record_size: u16
+}
+
+impl Metadata {
+    /// When the database was made.
+    pub fn build_time(&self) -> Result<SystemTime, MaxMindDbError> {
+        SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(self.build_epoch)).ok_or_else(
+            fn() {
+                MaxMindDbError::invalid_database(
+                    format(
+                        "build_epoch - Unix timestamp is too large to represent as SystemTime: {}",
+                        self.build_epoch,
+                    ),
+                )
+            },
+        )
+    }
+    pub(package) fn read(from: &mut Decoder) -> Result<Metadata, MaxMindDbError> {
+        let mut major = None
+        let mut minor = None
+        let mut epoch = None
+        let mut kind = None
+        let mut description = None
+        let mut version = None
+        let mut languages = None
+        let mut nodes = None
+        let mut record = None
+        from.read_map(
+            fn(de, name, members) {
+                match name {
+                    "binary_format_major_version" => major = Some(de.read_u16()?)
+                    "binary_format_minor_version" => minor = Some(de.read_u16()?)
+                    "build_epoch" => epoch = Some(de.read_u64()?)
+                    "database_type" => kind = Some(de.read_str()?.to_string())
+                    "description" => {
+                        let mut texts = BTreeMap::new()
+                        de.read_map(
+                            fn(de, language, _) {
+                                texts.insert(language.to_string(), de.read_str()?.to_string())
+                                Ok(())
+                            },
+                        )?
+                        description = Some(texts)
+                    }
+                    "ip_version" => version = Some(de.read_u16()?)
+                    "languages" => {
+                        let mut names = Vec::new()
+                        de.read_array(
+                            fn(de) {
+                                names.push(de.read_str()?.to_string())
+                                Ok(())
+                            },
+                        )?
+                        languages = Some(names)
+                    }
+                    "node_count" => nodes = Some(de.read_u32()?)
+                    "record_size" => record = Some(de.read_u16()?)
+                    _ => return de.skip_value()
+                }
+                members.once()
+            },
+        )?
+        let missing = fn(name: &str) { MaxMindDbError::decoding(format("missing field `{name}`")) }
+        Ok(
+            Metadata {
+                binary_format_major_version: major.ok_or_else(
+                    fn() { missing("binary_format_major_version") },
+                )?,
+                binary_format_minor_version: minor.ok_or_else(
+                    fn() { missing("binary_format_minor_version") },
+                )?,
+                build_epoch: epoch.ok_or_else(fn() { missing("build_epoch") })?,
+                database_type: kind.ok_or_else(fn() { missing("database_type") })?,
+                description: description.ok_or_else(fn() { missing("description") })?,
+                ip_version: version.ok_or_else(fn() { missing("ip_version") })?,
+                languages: languages.ok_or_else(fn() { missing("languages") })?,
+                node_count: nodes.ok_or_else(fn() { missing("node_count") })?,
+                record_size: record.ok_or_else(fn() { missing("record_size") })?,
+            },
+        )
+    }
+    /// Refuse a database this package cannot read.
+    pub(package) fn check(&self) -> Result<(), MaxMindDbError> {
+        let problem = if self.binary_format_major_version != 2 {
+            format(
+                "binary_format_major_version - Expected: 2 Actual: {}",
+                self.binary_format_major_version,
+            )
+        } else if self.ip_version != 4 && self.ip_version != 6 {
+            format("ip_version - Expected: 4 or 6 Actual: {}", self.ip_version)
+        } else if self.node_count == 0 {
+            "node_count - Expected: positive integer Actual: 0".to_string()
+        } else {
+            self.build_time()?
+            if [24, 28, 32].contains(&self.record_size) {
+                return Ok(())
+            }
+            format("record_size - Expected: 24, 28, or 32 Actual: {}", self.record_size)
+        }
+        Err(MaxMindDbError::invalid_database(problem))
+    }
+}

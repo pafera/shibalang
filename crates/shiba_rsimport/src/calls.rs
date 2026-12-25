@@ -44,7 +44,7 @@ pub fn of_these(
         }
     }
     for head in names::starred(file, crates, package) {
-        for name in macros {
+        for name in macros.iter().filter(|name| !defines(file, name)) {
             (local.entry((*name).to_string())).or_insert((head.clone(), (*name).to_string()));
         }
     }
@@ -57,6 +57,19 @@ pub fn of_these(
     };
     calls.tokens(tokens);
     calls.found
+}
+
+/// Whether `file` has a `macro_rules!` of that name, which goes over a `use package::*`.
+fn defines(file: &syn::File, name: &str) -> bool {
+    struct Defined<'n>(&'n str, bool);
+    impl<'ast> syn::visit::Visit<'ast> for Defined<'_> {
+        fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
+            self.1 |= item.ident.as_ref().is_some_and(|name| name == self.0);
+        }
+    }
+    let mut defined = Defined(name, false);
+    syn::visit::Visit::visit_file(&mut defined, file);
+    defined.1
 }
 
 struct Calls<'a> {

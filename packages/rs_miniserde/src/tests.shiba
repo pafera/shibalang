@@ -1,0 +1,118 @@
+use crate::json
+use crate::json::Value
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+enum Tag {
+    A
+    #[json(rename = "renamedB")]
+    B
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Example {
+    x: String
+    tag: Tag
+    boxed: Box<Tag>
+    nested: Nested
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Nested {
+    y: Option<Vec<String>>
+    z: Option<String>
+}
+
+#[test]
+fn a_type_is_read_and_written() {
+    let text = r#"{"x":"X","tag":"A","boxed":"renamedB","nested":{"y":["Y","Y"],"z":null}}"#
+    let one: Example = json::from_str(text).unwrap()
+    assert_eq(one.tag, Tag::A)
+    assert_eq(*one.boxed, Tag::B)
+    assert_eq(one.nested.y.as_ref().map(fn(y) { y.join("+") }), Some("Y+Y".to_string()))
+    assert_eq(json::to_string(&one), text)
+    assert(json::from_str::<Nested>(r#" { "more" : [ 1 ] } "#).is_ok(), "options may be missing")
+    assert(json::from_str::<Example>("{}").is_err(), "a member is missing")
+    assert_eq(json::from_str::<Example>("{}").unwrap_err().to_string(), "miniserde error")
+}
+
+fn round(text: &str) -> String {
+    match json::from_str::<Value>(text) {
+        Ok(value) => json::to_string(&value)
+        Err(_) => "error".to_string()
+    }
+}
+
+#[test]
+fn numbers_are_the_crates() {
+    for (text, new) in [
+        ("0", "0"),
+        ("-0", "0"),
+        ("-0.0", "-0.0"),
+        ("1.0", "1.0"),
+        ("18446744073709551615", "18446744073709551615"),
+        ("18446744073709551616", "1.8446744073709552e19"),
+        ("-9223372036854775808", "-9223372036854775808"),
+        ("-9223372036854775809", "-9.223372036854775808e18"),
+        ("1e400", "error"),
+        ("1e-400", "0.0"),
+        ("0e99999999999", "0.0"),
+        ("1e99999999999", "error"),
+        ("01", "error"),
+        ("1.", "error"),
+        (".5", "error"),
+        ("-", "error"),
+        ("+1", "error"),
+        ("1e", "error"),
+    ] {
+        let got = round(text)
+        let near = got.parse::<f64>().ok() == new.parse::<f64>().ok()
+        assert(got == new || (near && new != "error"), &format("{text}: {got}"))
+    }
+    assert(json::from_str::<u8>("256").is_err(), "too large")
+    assert(json::from_str::<i32>("1.0").is_err(), "not whole")
+    assert_eq(json::from_str::<f64>("3").unwrap(), 3.0)
+    assert_eq(json::to_string(&f64::NAN), "null")
+}
+
+#[test]
+fn text_is_checked() {
+    assert_eq(round(r#""a\u00e9\ud83d\ude00\n\/""#), "\"aé😀\\n/\"")
+    for text in [
+        "\"a",
+        "\"\\ud83d\"",
+        "\"\\ude00\"",
+        "\"\\x\"",
+        "\"\t\"",
+        "[1,]",
+        "[,1]",
+        "[1 2]",
+        "{\"a\"}",
+        "{\"a\":1,}",
+        "{a:1}",
+        "[1}",
+        "nul",
+        "1 2",
+        "",
+        "\"\\u12\"",
+        "\"\\u+123\"",
+    ] {
+        assert_eq(round(text), "error")
+    }
+    assert_eq(round(&("[".repeat(120) + &"]".repeat(120))).len(), 240)
+    assert_eq(round(&"[".repeat(100_000)), "error")
+}
+
+#[test]
+fn a_value_is_that_of_std() {
+    let mut value: std::json::Value = json::from_str(r#"{"b":[true,"x"],"a":{}}"#).unwrap()
+    let Value::Object(members) = &mut value else {
+        panic("an object")
+    }
+    assert_eq(members.len(), 2)
+    assert(members.get("a").is_some() && members.get("c").is_none(), "get")
+    members.insert("n".to_string(), Value::from(-1))
+    if let Some(Value::Array(items)) = members.get("b") {
+        assert_eq(items.len(), 2)
+    }
+    assert_eq(json::to_string(&value), r#"{"a":{},"b":[true,"x"],"n":-1}"#)
+}

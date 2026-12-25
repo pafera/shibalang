@@ -89,8 +89,8 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_bytes`](rs_bytes/README.md) | buffers that are cheap to share and cut, as `bytes` 1 |
 | [`rs_calamine`](rs_calamine/README.md) | reading xlsx files, as `calamine` 0.40 |
 | [`rs_chacha20poly1305`](rs_chacha20poly1305/README.md) | ChaCha20-Poly1305, as `chacha20poly1305` |
-| [`rs_chrono_tz`](rs_chrono_tz/README.md) | the zones of the tz database, as `chrono-tz` 0.10 |
 | [`rs_chrono`](rs_chrono/README.md) | dates, times and time zones, as `chrono` 0.4 |
+| [`rs_chrono_tz`](rs_chrono_tz/README.md) | the zones of the tz database, as `chrono-tz` 0.10 |
 | [`rs_cookie`](rs_cookie/README.md) | cookies, as `cookie` 0.18 |
 | [`rs_deadpool_redis`](rs_deadpool_redis/README.md) | a pool of Redis connections, as `deadpool-redis` 0.18 |
 | [`rs_directories`](rs_directories/README.md) | the user's directories, as `directories` 5 |
@@ -102,11 +102,14 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_hex`](rs_hex/README.md) | hexadecimal text, as `hex` 0.4 |
 | [`rs_hmac`](rs_hmac/README.md) | HMAC over SHA-1 and SHA-2, as `hmac` |
 | [`rs_http`](rs_http/README.md) | the types of `http` 1 |
+| [`rs_ipnetwork`](rs_ipnetwork/README.md) | IP networks, as `ipnetwork` 0.21 |
 | [`rs_keyring_core`](rs_keyring_core/README.md) | passwords, as `keyring-core` 1 |
 | [`rs_libc`](rs_libc/README.md) | process, user and clock calls of `libc` |
 | [`rs_maud`](rs_maud/README.md) | HTML templates, as `maud` 0.27 |
+| [`rs_maxminddb`](rs_maxminddb/README.md) | MaxMind DB files (GeoIP2), as `maxminddb` 0.30 |
 | [`rs_md_5`](rs_md_5/README.md) | MD5, as `md-5` 0.10 |
 | [`rs_memchr`](rs_memchr/README.md) | byte and substring search, as `memchr` 2 |
+| [`rs_miniserde`](rs_miniserde/README.md) | JSON, as `miniserde` 0.1 |
 | [`rs_mockito`](rs_mockito/README.md) | an HTTP server for tests, as `mockito` 1.7 |
 | [`rs_moka`](rs_moka/README.md) | caches that evict and expire, as `moka` 0.12 |
 | [`rs_opentelemetry`](rs_opentelemetry/README.md) | traces and contexts, as `opentelemetry` 0.31 |
@@ -151,8 +154,8 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_tokio_util`](rs_tokio_util/README.md) | codecs and cancellation tokens, as `tokio-util` 0.7 |
 | [`rs_toml`](rs_toml/README.md) | TOML, as `toml` |
 | [`rs_totp_rs`](rs_totp_rs/README.md) | the codes of authenticator apps, as `totp-rs` |
-| [`rs_tower_http`](rs_tower_http/README.md) | layers for HTTP and files served, as `tower-http` 0.6 |
 | [`rs_tower`](rs_tower/README.md) | services and layers, as `tower` 0.5 |
+| [`rs_tower_http`](rs_tower_http/README.md) | layers for HTTP and files served, as `tower-http` 0.6 |
 | [`rs_tracing`](rs_tracing/README.md) | events and levels, as `tracing` 0.1 |
 | [`rs_tracing_log`](rs_tracing_log/README.md) | log records as events, as `tracing-log` 0.2 |
 | [`rs_tracing_opentelemetry`](rs_tracing_opentelemetry/README.md) | spans for OpenTelemetry, as `tracing-opentelemetry` 0.32 |

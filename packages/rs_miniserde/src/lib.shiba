@@ -1,0 +1,18 @@
+//! JSON with the API of the Rust crate `miniserde` 0.1. A type derives `std::json`'s
+//! `Serialize` and `Deserialize`.
+pub use std::json::Deserialize
+pub use std::json::Serialize
+
+/// Why a text could not be read; it does not say more.
+#[derive(Debug, Clone, Copy)]
+pub struct Error
+
+pub type Result<T> = std::result::Result<T, Error>
+
+impl Display for Error {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str("miniserde error")
+    }
+}
+
+impl std::error::Error for Error {}

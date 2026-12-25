@@ -1,0 +1,233 @@
+use std::collections::BTreeMap
+
+use crate::LookupResult
+use crate::MaxMindDbError
+use crate::PathElement
+use crate::Reader
+use crate::WithinOptions
+use crate::geoip2
+
+/// A tree of `size` bit records whose nodes are pairs of numbers, then data and metadata.
+fn database(size: usize, version: u8, nodes: &[(u32, u32)], data: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new()
+    for (left, right) in nodes {
+        let (left, right) = (left.to_be_bytes(), right.to_be_bytes())
+        if size == 32 {
+            out.push(left[0])
+        }
+        out.extend_from_slice(&left[1..])
+        match size {
+            28 => out.push((left[0] << 4) | right[0])
+            32 => out.push(right[0])
+            _ => {}
+        }
+        out.extend_from_slice(&right[1..])
+    }
+    out.extend_from_slice(&[0; 16])
+    out.extend_from_slice(data)
+    out.extend_from_slice(b"\xab\xcd\xefMaxMind.com\xe9")
+    text(&mut out, "binary_format_major_version")
+    out.extend_from_slice(&[0xa1, 2])
+    text(&mut out, "binary_format_minor_version")
+    out.push(0xa0)
+    text(&mut out, "build_epoch")
+    out.extend_from_slice(&[4, 2, 0x65, 0, 0, 0])
+    text(&mut out, "database_type")
+    text(&mut out, "Test")
+    text(&mut out, "description")
+    out.push(0xe1)
+    text(&mut out, "en")
+    text(&mut out, "A test")
+    text(&mut out, "ip_version")
+    out.extend_from_slice(&[0xa1, version])
+    text(&mut out, "languages")
+    out.extend_from_slice(&[0, 4])
+    text(&mut out, "node_count")
+    out.extend_from_slice(&[0xc1, nodes.len() as u8])
+    text(&mut out, "record_size")
+    out.extend_from_slice(&[0xa1, size as u8])
+    out
+}
+
+fn text(out: &mut Vec<u8>, text: &str) {
+    out.push(0x40 | text.len() as u8)
+    out.extend_from_slice(text.as_bytes())
+}
+
+/// `{"country": {"iso_code": "FR", "names": {"en": "France"}, "geoname_id": 3017382},
+/// "list": [1, 2, 3], "back": the country again}`.
+fn france() -> Vec<u8> {
+    let mut data = vec![0xe3_u8]
+    text(&mut data, "country")
+    let country = data.len() as u8
+    data.push(0xe3)
+    text(&mut data, "iso_code")
+    text(&mut data, "FR")
+    text(&mut data, "names")
+    data.push(0xe1)
+    text(&mut data, "en")
+    text(&mut data, "France")
+    text(&mut data, "geoname_id")
+    data.extend_from_slice(&[0xc3, 0x2e, 0x0a, 0xa6])
+    text(&mut data, "list")
+    data.extend_from_slice(&[3, 4, 0xa1, 1, 0xa1, 2, 0xa1, 3])
+    text(&mut data, "back")
+    data.extend_from_slice(&[0x20, country])
+    data
+}
+
+/// `128.0.0.0/2` has the record; there are 2 nodes.
+fn reader(size: usize) -> Reader<Vec<u8>> {
+    Reader::from_source(database(size, 4, &[(2, 1), (18, 2)], &france())).unwrap()
+}
+
+fn find<'a>(reader: &'a Reader<Vec<u8>>, ip: &str) -> LookupResult<'a, Vec<u8>> {
+    reader.lookup(ip.parse().unwrap()).unwrap()
+}
+
+#[test]
+fn a_record_is_found_in_each_size() {
+    for size in [24, 28, 32] {
+        let reader = reader(size)
+        assert_eq(reader.metadata().record_size as usize, size)
+        let found = find(&reader, "129.1.1.1")
+        assert_eq(found.network().unwrap().to_string(), "128.0.0.0/2")
+        let country = found.decode::<geoip2::Country>().unwrap().unwrap().country
+        assert_eq(country.iso_code, Some("FR"))
+        assert_eq(country.names.english, Some("France"))
+        assert_eq(country.geoname_id, Some(3_017_382))
+        let none = find(&reader, "1.1.1.1")
+        assert(!none.has_data(), "no record")
+        assert_eq(none.network().unwrap().to_string(), "0.0.0.0/1")
+        assert(none.decode::<geoip2::City>().unwrap().is_none(), "nothing to decode")
+        assert(reader.verify().is_ok(), "sound")
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct Mine {
+    country: Country
+    list: Vec<u8>
+    more: Option<String>
+}
+
+#[derive(Debug, Deserialize)]
+struct Country {
+    iso_code: String
+    names: BTreeMap<String, String>
+}
+
+#[test]
+fn an_own_type_is_read() {
+    let reader = reader(24)
+    let mine = find(&reader, "128.0.0.0").decode::<Mine>().unwrap().unwrap()
+    assert_eq(mine.country.iso_code, "FR")
+    assert_eq(mine.country.names["en"], "France")
+    assert_eq(mine.list, [1, 2, 3])
+    assert_eq(mine.more, None)
+}
+
+#[test]
+fn a_path_leads_into_a_record() {
+    let reader = reader(28)
+    let found = find(&reader, "191.255.255.255")
+    let at = fn(name: &str, index: i32) {
+        found.decode_path::<u32>(&[PathElement::from(name), PathElement::from(index)])
+    }
+    assert_eq(at("list", 0).unwrap(), Some(1))
+    assert_eq(at("list", -1).unwrap(), Some(3))
+    assert_eq(at("list", 3).unwrap(), None)
+    assert_eq(at("list", -4).unwrap(), None)
+    assert_eq(at("none", 0).unwrap(), None)
+    let iso = found.decode_path_str(&[PathElement::Key("back"), PathElement::Key("iso_code")])
+    assert_eq(iso.unwrap(), Some("FR"))
+    assert_eq(
+        at("country", 0).unwrap_err().to_string(),
+        "decoding error at offset 9 (path: /country/0): expected array for Index(0), got type 7",
+    )
+    assert_eq(
+        found.decode_path_str(&[PathElement::Key("list")]).unwrap_err().to_string(),
+        "decoding error at offset 61 (path: /list): expected string, got type 11",
+    )
+}
+
+#[test]
+fn networks_come_in_order() {
+    let reader = reader(32)
+    let all = fn(net: &str, options: WithinOptions) -> Vec<String> {
+        let mut found = Vec::new()
+        for one in reader.within(net.parse().unwrap(), options).unwrap() {
+            found.push(one.unwrap().network().unwrap().to_string())
+        }
+        found
+    }
+    let options = WithinOptions::default()
+    assert_eq(all("0.0.0.0/0", options), ["128.0.0.0/2"])
+    assert_eq(
+        all("0.0.0.0/0", options.include_networks_without_data()),
+        ["0.0.0.0/1", "128.0.0.0/2", "192.0.0.0/2"],
+    )
+    assert_eq(all("130.0.0.0/8", options), ["128.0.0.0/2"])
+    assert_eq(all("10.0.0.0/8", options).len(), 0)
+}
+
+#[test]
+fn ipv4_is_inside_ipv6() {
+    // 96 zeros, then the first bit of an IPv4 address.
+    let mut nodes: Vec<(u32, u32)> = (1..=96).map(fn(next) { (next, 97) }).collect()
+    nodes.push((97, 113))
+    let reader = Reader::from_source(database(24, 6, &nodes, &france())).unwrap()
+    let found = find(&reader, "200.0.0.1")
+    assert(found.has_data(), "found")
+    assert_eq(found.network().unwrap().to_string(), "128.0.0.0/1")
+    assert_eq(find(&reader, "::200.0.0.1").network().unwrap().to_string(), "::8000:0/97")
+    assert_eq(find(&reader, "ff::").network().unwrap().to_string(), "80::/9")
+    let small = self::reader(24)
+    assert_eq(
+        small.lookup("::1".parse().unwrap()).unwrap_err().to_string(),
+        "invalid input: cannot look up IPv6 address in IPv4-only database",
+    )
+}
+
+#[test]
+fn a_damaged_file_is_an_error() {
+    assert_eq(
+        Reader::from_source(vec![0_u8; 40]).unwrap_err().to_string(),
+        "invalid database: could not find MaxMind DB metadata in file",
+    )
+    assert(Reader::from_source(Vec::<u8>::new()).is_err(), "nothing")
+    let good = database(24, 4, &[(2, 1), (18, 2)], &france())
+    for end in 0..good.len() {
+        assert(Reader::from_source(good[..end].to_vec()).is_err(), "cut off")
+    }
+    // A record that is a pointer to itself.
+    let reader = Reader::from_source(database(24, 4, &[(17, 17)], &[0x20, 0])).unwrap()
+    let found = find(&reader, "1.1.1.1")
+    assert(
+        found.decode::<Vec<u32>>().unwrap_err().to_string().contains(
+            "maximum data structure depth",
+        ),
+        "deep",
+    )
+    assert(found.decode_path_str(&[PathElement::Key("a")]).is_err(), "two pointers")
+    assert(reader.verify().is_err(), "a cycle")
+}
+
+/// Forty arrays, each twice the next: 2^40 values in 200 bytes.
+#[test]
+fn a_record_does_not_fill_the_memory() {
+    let mut data = Vec::new()
+    for level in 0..40_u8 {
+        let next = 6 * (level + 1)
+        data.extend_from_slice(&[2, 4, 0x20, next, 0x20, next])
+    }
+    data.push(0xa0)
+    let reader = Reader::from_source(database(24, 4, &[(17, 17)], &data)).unwrap()
+    let error = find(&reader, "1.1.1.1").decode::<std::json::Value>().unwrap_err()
+    assert(matches_memory(&error), &format("{error}"))
+    assert(reader.verify().is_ok(), "each value once")
+}
+
+fn matches_memory(error: &MaxMindDbError) -> bool {
+    error.to_string().contains("too much memory")
+}

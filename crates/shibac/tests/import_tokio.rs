@@ -53,3 +53,24 @@ fn caught_panics_kept_commands_and_boxed_streams() {
     let wanted = include_str!("import_fixtures/futures/main.txt");
     assert!(all.starts_with(wanted), "{all}");
 }
+
+/// A closure that gives a `sleep` sleeps when called, and its `.await` goes.
+#[test]
+fn a_closure_that_gives_a_sleep() {
+    let source = r#"use std::time::{Duration, Instant};
+#[tokio::main]
+async fn main() {
+    let start = Instant::now();
+    let gap = || tokio::time::sleep(Duration::from_millis(20));
+    gap().await;
+    let early = start.elapsed() < Duration::from_millis(20);
+    gap().await;
+    println!("{} {}", early, start.elapsed() < Duration::from_millis(40));
+}
+"#;
+    let dir = tree(&[("rs/Cargo.toml", MANIFEST), ("rs/src/main.rs", source)]);
+    let _ = import(&dir);
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    assert!(all.starts_with("false false\n"), "{all}");
+}

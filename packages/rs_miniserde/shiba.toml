@@ -1,0 +1,5 @@
+[package]
+name = "rs_miniserde"
+version = "0.1.0"
+description = "JSON with the API of the Rust crate miniserde, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md

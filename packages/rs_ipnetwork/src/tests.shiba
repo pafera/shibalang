@@ -1,0 +1,89 @@
+use std::json
+use std::net::IpAddr
+
+use pkg::IpNetwork
+use pkg::IpNetworkError
+use pkg::Ipv4Network
+use pkg::Ipv6Network
+
+fn net(text: &str) -> IpNetwork {
+    text.parse().unwrap()
+}
+
+fn ip(text: &str) -> IpAddr {
+    text.parse().unwrap()
+}
+
+#[test]
+fn a_network_is_read_and_written() {
+    for text in ["10.1.2.3/8", "0.0.0.0/0", "::/0", "2001:db8::1/33", "::1/128"] {
+        assert_eq(net(text).to_string(), text)
+    }
+    assert_eq(net("127.0.0.1").prefix(), 32)
+    assert_eq(net("::1").prefix(), 128)
+    assert_eq(net("10.0.0.0/255.255.0.0").prefix(), 16)
+    for text in ["", "10.0.0.0/33", "::/129", "10.0.0/8", "::/ffff::", "1.1.1.1/8/8", "::1/"] {
+        assert_eq(text.parse::<IpNetwork>(), Err(IpNetworkError::InvalidAddr(text.to_string())))
+    }
+    let error = "1.1.1.1/8/8".parse::<Ipv4Network>().unwrap_err()
+    assert_eq(error.to_string(), "invalid cidr format: CIDR must contain a single '/': 1.1.1.1/8/8")
+    assert_eq("::1/200".parse::<Ipv6Network>(), Err(IpNetworkError::InvalidPrefix))
+}
+
+#[test]
+fn a_network_has_ends() {
+    let four = net("10.1.2.3/20")
+    assert_eq(four.ip(), ip("10.1.2.3"))
+    assert_eq(four.network(), ip("10.1.0.0"))
+    assert_eq(four.broadcast(), ip("10.1.15.255"))
+    assert_eq(four.mask(), ip("255.255.240.0"))
+    assert_eq(four.size().to_string(), "4096")
+    assert(four.contains(ip("10.1.15.9")), "inside")
+    assert(!four.contains(ip("10.1.16.0")), "outside")
+    assert(!four.contains(ip("::10.1.2.3")), "the other version")
+    let six = net("2001:db8:ffff::1/34")
+    assert_eq(six.network(), ip("2001:db8:c000::"))
+    assert_eq(six.broadcast(), ip("2001:db8:ffff:ffff:ffff:ffff:ffff:ffff"))
+    assert_eq(net("::/0").size().to_string(), u128::MAX.to_string())
+    assert(net("::/0").contains(ip("ffff::")), "everything")
+    assert(net("0.0.0.0/0").contains(ip("255.0.0.1")), "everything")
+}
+
+#[test]
+fn the_addresses_end_at_the_last() {
+    let all: Vec<String> = net("255.255.255.253/30").iter().map(
+        fn(one) { one.to_string() },
+    ).collect()
+    assert_eq(all, ["255.255.255.252", "255.255.255.253", "255.255.255.254", "255.255.255.255"])
+    assert_eq(net("::1").iter().count(), 1)
+    let small: Ipv4Network = "10.0.0.5/30".parse().unwrap()
+    assert_eq(small.nth(3).map(fn(one) { one.to_string() }), Some("10.0.0.7".to_string()))
+    assert_eq(small.nth(4), None)
+}
+
+#[test]
+fn masks_become_prefixes() {
+    let mask = fn(text: &str) { pkg::ip_mask_to_prefix(ip(text)) }
+    assert_eq(mask("0.0.0.0"), Ok(0))
+    assert_eq(mask("255.255.255.255"), Ok(32))
+    assert_eq(mask("255.0.255.0"), Err(IpNetworkError::InvalidPrefix))
+    assert_eq(mask("ffff:8000::"), Ok(17))
+    assert_eq(mask("::"), Ok(0))
+    assert_eq(mask("ffff::1"), Err(IpNetworkError::InvalidPrefix))
+}
+
+#[test]
+fn networks_hold_each_other() {
+    let wide: Ipv4Network = "10.0.0.0/8".parse().unwrap()
+    let small: Ipv4Network = "10.9.0.0/16".parse().unwrap()
+    assert(small.is_subnet_of(wide) && wide.is_supernet_of(small), "one in the other")
+    assert(!wide.is_subnet_of(small), "not the other way")
+    assert(wide.overlaps(small) && !small.overlaps("10.8.0.0/16".parse().unwrap()), "overlap")
+}
+
+#[test]
+fn json_holds_the_text() {
+    assert_eq(json::to_string(&net("10.0.0.0/8")), "\"10.0.0.0/8\"")
+    assert_eq(json::from_str::<IpNetwork>("\"::/3\"").unwrap(), net("::/3"))
+    assert(json::from_str::<IpNetwork>("\"x\"").is_err(), "not a network")
+}

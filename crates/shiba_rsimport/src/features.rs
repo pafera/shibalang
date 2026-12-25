@@ -95,6 +95,10 @@ pub fn turn_off(packages: &mut [CargoPackage], bundled: &[PathBuf], findings: &m
             if let Some(on) = package.features.get(&feature) {
                 left.extend(on.iter().rev().cloned());
             }
+            // Its own feature, which turned it on, is said already.
+            if feature.contains('/') && !package.features["default"].contains(&feature) {
+                continue;
+            }
             let names: Vec<String> = crates.iter().map(|name| format!("`{name}`")).collect();
             let (these, have) = match names.len() {
                 1 => ("the crate", "has"),
