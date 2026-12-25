@@ -1667,6 +1667,7 @@ mod tests {
     }
 
     /// A `default` registry bound to `https://registry.invalid`, for `login`.
+    #[cfg(unix)]
     fn registry_for_login() -> Registry {
         Registry {
             name: String::from("default"),
