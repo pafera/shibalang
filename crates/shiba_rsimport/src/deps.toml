@@ -51,10 +51,6 @@ advice = "`#[derive(Serialize, Deserialize)]` needs no import; `#[serde(..)]` is
 "Deserialize" = "Deserialize"
 "de::DeserializeOwned" = "Deserialize"
 
-[tempfile]
-advice = "`std::fs::TempDir` and `std::fs::NamedTempFile`"
-api = ["std::fs::TempDir", "std::fs::NamedTempFile"]
-
 [tungstenite]
 differs = "`tungstenite`: a `Message` holds a `String` or a `Vec<u8>`; a handshake on a non-blocking stream fails instead of giving `Interrupted`"
 package = "http"

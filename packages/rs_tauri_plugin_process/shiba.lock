@@ -4,17 +4,17 @@
 name = "rs_tauri"
 version = "0.1.0"
 source = "path+../rs_tauri"
-checksum = "sha256:b9222797a707fd69fb9b97d52b55bbf41a89db7d9027193423c356ff03ce1815"
+checksum = "sha256:86bf39cd391f4e365ccb227c12f742ab07184bf894fd2f9b5eb8d98bf82518a5"
 dependencies = ["rs_tokio", "webview"]
 
 [[package]]
 name = "rs_tokio"
 version = "0.1.0"
 source = "path+../rs_tokio"
-checksum = "sha256:46138f3e59d182600667d41c1e697d896ea586bedf219cfbd54800dcbfb1e375"
+checksum = "sha256:087b56995f5e723322446a8af70f7943907695cdd6d6e555e41c552046ec2ff6"
 
 [[package]]
 name = "webview"
 version = "0.1.0"
 source = "path+../webview"
-checksum = "sha256:4a468a9703fa1fa292318eb31275fb1a36f4b6c74b994a148c3a02918b0968b7"
+checksum = "sha256:dd677e4715840709956a22b2d08265f8b23e02fafc82ac280e90e73d8969d865"

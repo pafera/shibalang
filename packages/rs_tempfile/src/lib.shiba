@@ -1,0 +1,521 @@
+//! Temporary files and directories, as the Rust crate `tempfile` 3.
+use std::fmt
+use std::fs
+use std::fs::File
+use std::io
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write}
+use std::path::{AsPath, Path, PathBuf}
+
+const TRIES: usize = 65536
+
+const LETTERS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+
+/// A directory that is removed with all it holds when it is dropped.
+pub struct TempDir {
+    path: PathBuf
+    kept: bool
+}
+
+/// The path of a file that is removed when this is dropped.
+pub struct TempPath {
+    path: PathBuf
+    kept: bool
+}
+
+/// A file that has a name and is removed when it is dropped.
+pub struct NamedTempFile {
+    file: File
+    path: TempPath
+}
+
+/// Why a file could not be moved to its last place, and the file.
+pub struct PersistError {
+    pub error: io::Error
+    pub file: NamedTempFile
+}
+
+/// Why a file could not be moved to its last place, and its path.
+pub struct PathPersistError {
+    pub error: io::Error
+    pub path: TempPath
+}
+
+/// How the name and the file of a temporary are made.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct Builder {
+    random_len: usize
+    prefix: String
+    suffix: String
+    append: bool
+    mode: Option<u32>
+    keep: bool
+}
+
+/// A directory in the system's temporary directory.
+pub fn tempdir() -> Result<TempDir, io::Error> {
+    TempDir::new()
+}
+
+/// A directory in `dir`.
+pub fn tempdir_in<P>(dir: P) -> Result<TempDir, io::Error> where P: AsPath {
+    TempDir::new_in(dir)
+}
+
+/// A file with no name, which is gone when it is closed.
+#[cfg(unix)]
+pub fn tempfile() -> Result<File, io::Error> {
+    tempfile_in(std::env::temp_dir())
+}
+
+/// A file with no name in the file system of `dir`.
+#[cfg(unix)]
+pub fn tempfile_in<P>(dir: P) -> Result<File, io::Error> where P: AsPath {
+    let (file, path) = NamedTempFile::new_in(dir)?.into_parts()
+    path.close()?
+    Ok(file)
+}
+
+fn temp_name(prefix: &str, suffix: &str, random_len: usize) -> String {
+    let letters = LETTERS.as_bytes()
+    let mut name = prefix.to_string()
+    for _ in 0..random_len {
+        name.push(letters[std::random::range(0, letters.len() as u64) as usize] as char)
+    }
+    name.push_str(suffix)
+    name
+}
+
+impl Builder {
+    pub fn new() -> Builder {
+        Builder {
+            random_len: 6,
+            prefix: ".tmp".to_string(),
+            suffix: String::new(),
+            append: false,
+            mode: None,
+            keep: false,
+        }
+    }
+    /// The start of the name, `.tmp` if this is not called.
+    pub fn prefix<S>(&mut self, prefix: S) -> &mut Builder where S: AsRef<str> {
+        self.prefix = prefix.as_ref().to_string()
+        self
+    }
+    /// The end of the name.
+    pub fn suffix<S>(&mut self, suffix: S) -> &mut Builder where S: AsRef<str> {
+        self.suffix = suffix.as_ref().to_string()
+        self
+    }
+    /// How many random letters the name has: 6 if this is not called.
+    pub fn rand_bytes(&mut self, rand: usize) -> &mut Builder {
+        self.random_len = rand
+        self
+    }
+    /// Whether what is written always goes to the end of the file.
+    pub fn append(&mut self, append: bool) -> &mut Builder {
+        self.append = append
+        self
+    }
+    /// What the file or directory is made with: 0600 for a file and 0777 for a
+    /// directory, less the umask, if this is not called.
+    pub fn permissions(&mut self, permissions: fs::Permissions) -> &mut Builder {
+        self.mode = Some(permissions.mode())
+        self
+    }
+    /// Whether it stays when it is dropped.
+    pub fn disable_cleanup(&mut self, disable_cleanup: bool) -> &mut Builder {
+        self.keep = disable_cleanup
+        self
+    }
+    /// As `disable_cleanup`.
+    pub fn keep(&mut self, keep: bool) -> &mut Builder {
+        self.disable_cleanup(keep)
+    }
+    pub fn tempfile(&self) -> Result<NamedTempFile, io::Error> {
+        self.tempfile_in(std::env::temp_dir())
+    }
+    pub fn tempfile_in<P>(&self, dir: P) -> Result<NamedTempFile, io::Error> where P: AsPath {
+        let mut options = File::options()
+        options.read(true).write(true).create_new(true).append(self.append)
+        options.mode(self.mode.unwrap_or(0o600))
+        self.create(
+            dir,
+            fn(path) {
+                let file = options.open(&path)?
+                Ok(NamedTempFile { file, path: TempPath { path, kept: self.keep } })
+            },
+        )
+    }
+    pub fn tempdir(&self) -> Result<TempDir, io::Error> {
+        self.tempdir_in(std::env::temp_dir())
+    }
+    pub fn tempdir_in<P>(&self, dir: P) -> Result<TempDir, io::Error> where P: AsPath {
+        let mode = self.mode.unwrap_or(0o777)
+        self.create(
+            dir,
+            fn(path) {
+                fs::create_dir_with_mode(&path, mode)?
+                Ok(TempDir { path, kept: self.keep })
+            },
+        )
+    }
+    /// Call `make` with new names in `dir` until one is free.
+    fn create<P, T, F>(&self, dir: P, make: F) -> Result<T, io::Error> where P: AsPath,
+        F: Fn(PathBuf) -> Result<T, io::Error> {
+        // A later change of the current directory must not move the path.
+        let base = std::env::current_dir()?.join(dir.as_path())
+        let tries = if self.random_len == 0 {
+            1
+        } else {
+            TRIES
+        }
+        for _ in 0..tries {
+            let name = temp_name(&self.prefix, &self.suffix, self.random_len)
+            match make(base.join(&name)) {
+                Err(error) if tries > 1 && error.kind() == ErrorKind::AlreadyExists => {}
+                result => return result
+            }
+        }
+        Err(io::Error::new(ErrorKind::AlreadyExists, "too many temporary files exist"))
+    }
+}
+
+impl Default for Builder {
+    fn default() -> Builder {
+        Builder::new()
+    }
+}
+
+impl TempDir {
+    pub fn new() -> Result<TempDir, io::Error> {
+        Builder::new().tempdir()
+    }
+    pub fn new_in<P>(dir: P) -> Result<TempDir, io::Error> where P: AsPath {
+        Builder::new().tempdir_in(dir)
+    }
+    pub fn with_prefix<S>(prefix: S) -> Result<TempDir, io::Error> where S: AsRef<str> {
+        Builder::new().prefix(prefix).tempdir()
+    }
+    pub fn with_suffix<S>(suffix: S) -> Result<TempDir, io::Error> where S: AsRef<str> {
+        Builder::new().suffix(suffix).tempdir()
+    }
+    pub fn with_prefix_in<S, P>(prefix: S, dir: P) -> Result<
+        TempDir,
+        io::Error,
+    > where S: AsRef<str>, P: AsPath {
+        Builder::new().prefix(prefix).tempdir_in(dir)
+    }
+    pub fn with_suffix_in<S, P>(suffix: S, dir: P) -> Result<
+        TempDir,
+        io::Error,
+    > where S: AsRef<str>, P: AsPath {
+        Builder::new().suffix(suffix).tempdir_in(dir)
+    }
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+    /// The path of the directory, which now stays.
+    pub fn keep(mut self) -> PathBuf {
+        self.kept = true
+        self.path.clone()
+    }
+    /// As `keep`.
+    pub fn into_path(self) -> PathBuf {
+        self.keep()
+    }
+    pub fn disable_cleanup(&mut self, disable_cleanup: bool) {
+        self.kept = disable_cleanup
+    }
+    /// Remove the directory now, and say whether it worked.
+    pub fn close(mut self) -> Result<(), io::Error> {
+        self.kept = true
+        fs::remove_dir_all(&self.path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        if !self.kept {
+            let _ = fs::remove_dir_all(&self.path)
+        }
+    }
+}
+
+impl TempPath {
+    /// Remove the file `path` when the result is dropped.
+    pub fn from_path<P>(path: P) -> TempPath where P: Into<PathBuf> {
+        TempPath { path: path.into(), kept: false }
+    }
+    pub fn close(mut self) -> Result<(), io::Error> {
+        self.kept = true
+        fs::remove_file(&self.path)
+    }
+    /// Move the file to `to`, over what is there. It stays.
+    pub fn persist<P>(mut self, to: P) -> Result<(), PathPersistError> where P: AsPath {
+        match fs::rename(&self.path, to) {
+            Ok(()) => {
+                self.kept = true
+                Ok(())
+            }
+            Err(error) => Err(PathPersistError { error, path: self })
+        }
+    }
+    /// Move the file to `to` if nothing is there. It stays.
+    pub fn persist_noclobber<P>(mut self, to: P) -> Result<(), PathPersistError> where P: AsPath {
+        match fs::hard_link(&self.path, to) {
+            Ok(()) => {
+                self.kept = true
+                let _ = fs::remove_file(&self.path)
+                Ok(())
+            }
+            Err(error) => Err(PathPersistError { error, path: self })
+        }
+    }
+    /// The path of the file, which now stays.
+    pub fn keep(mut self) -> Result<PathBuf, PathPersistError> {
+        self.kept = true
+        Ok(self.path.clone())
+    }
+    pub fn disable_cleanup(&mut self, disable_cleanup: bool) {
+        self.kept = disable_cleanup
+    }
+}
+
+impl Drop for TempPath {
+    fn drop(&mut self) {
+        if !self.kept {
+            let _ = fs::remove_file(&self.path)
+        }
+    }
+}
+
+impl std::ops::Deref for TempPath {
+    type Target = PathBuf
+    fn deref(&self) -> &PathBuf {
+        &self.path
+    }
+}
+
+impl NamedTempFile {
+    pub fn new() -> Result<NamedTempFile, io::Error> {
+        Builder::new().tempfile()
+    }
+    pub fn new_in<P>(dir: P) -> Result<NamedTempFile, io::Error> where P: AsPath {
+        Builder::new().tempfile_in(dir)
+    }
+    pub fn with_prefix<S>(prefix: S) -> Result<NamedTempFile, io::Error> where S: AsRef<str> {
+        Builder::new().prefix(prefix).tempfile()
+    }
+    pub fn with_suffix<S>(suffix: S) -> Result<NamedTempFile, io::Error> where S: AsRef<str> {
+        Builder::new().suffix(suffix).tempfile()
+    }
+    pub fn with_prefix_in<S, P>(prefix: S, dir: P) -> Result<
+        NamedTempFile,
+        io::Error,
+    > where S: AsRef<str>, P: AsPath {
+        Builder::new().prefix(prefix).tempfile_in(dir)
+    }
+    pub fn with_suffix_in<S, P>(suffix: S, dir: P) -> Result<
+        NamedTempFile,
+        io::Error,
+    > where S: AsRef<str>, P: AsPath {
+        Builder::new().suffix(suffix).tempfile_in(dir)
+    }
+    pub fn path(&self) -> &Path {
+        &self.path.path
+    }
+    pub fn close(self) -> Result<(), io::Error> {
+        let (file, path) = self.into_parts()
+        drop(file)
+        path.close()
+    }
+    /// Move the file to `to`, over what is there. It stays.
+    pub fn persist<P>(self, to: P) -> Result<File, PersistError> where P: AsPath {
+        let (file, path) = self.into_parts()
+        match path.persist(to) {
+            Ok(()) => Ok(file)
+            Err(PathPersistError { error, path }) => Err(
+                PersistError { error, file: NamedTempFile { file, path } },
+            )
+        }
+    }
+    /// Move the file to `to` if nothing is there. It stays.
+    pub fn persist_noclobber<P>(self, to: P) -> Result<File, PersistError> where P: AsPath {
+        let (file, path) = self.into_parts()
+        match path.persist_noclobber(to) {
+            Ok(()) => Ok(file)
+            Err(PathPersistError { error, path }) => Err(
+                PersistError { error, file: NamedTempFile { file, path } },
+            )
+        }
+    }
+    /// The file and its path, and the file now stays.
+    pub fn keep(self) -> Result<(File, PathBuf), PersistError> {
+        let (file, path) = self.into_parts()
+        match path.keep() {
+            Ok(path) => Ok((file, path))
+            Err(PathPersistError { error, path }) => Err(
+                PersistError { error, file: NamedTempFile { file, path } },
+            )
+        }
+    }
+    pub fn disable_cleanup(&mut self, disable_cleanup: bool) {
+        self.path.disable_cleanup(disable_cleanup)
+    }
+    pub fn as_file(&self) -> &File {
+        &self.file
+    }
+    pub fn as_file_mut(&mut self) -> &mut File {
+        &mut self.file
+    }
+    /// The file, whose name is gone.
+    pub fn into_file(self) -> File {
+        self.into_parts().0
+    }
+    pub fn into_temp_path(self) -> TempPath {
+        self.into_parts().1
+    }
+    pub fn into_parts(self) -> (File, TempPath) {
+        (self.file, self.path)
+    }
+    pub fn from_parts(file: File, path: TempPath) -> NamedTempFile {
+        NamedTempFile { file, path }
+    }
+    /// The file opened again, at its start.
+    pub fn reopen(&self) -> Result<File, io::Error> {
+        File::options().read(true).write(true).open(&self.path.path)
+    }
+}
+
+impl Read for NamedTempFile {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        self.file.read(buffer)
+    }
+}
+
+impl Write for NamedTempFile {
+    fn write(&mut self, bytes: &[u8]) -> Result<usize, io::Error> {
+        self.file.write(bytes)
+    }
+    fn flush(&mut self) -> Result<(), io::Error> {
+        self.file.flush()
+    }
+}
+
+impl Seek for NamedTempFile {
+    fn seek(&mut self, position: SeekFrom) -> Result<u64, io::Error> {
+        self.file.seek(position)
+    }
+}
+
+impl AsPath for TempDir {
+    fn as_path(&self) -> Path {
+        self.path.as_path()
+    }
+    fn path_bytes(&self) -> &[u8] {
+        self.path.path_bytes()
+    }
+}
+
+impl AsPath for &TempDir {
+    fn as_path(&self) -> Path {
+        self.path.as_path()
+    }
+    fn path_bytes(&self) -> &[u8] {
+        self.path.path_bytes()
+    }
+}
+
+impl AsPath for NamedTempFile {
+    fn as_path(&self) -> Path {
+        self.path.path.as_path()
+    }
+    fn path_bytes(&self) -> &[u8] {
+        self.path.path.path_bytes()
+    }
+}
+
+impl AsPath for &NamedTempFile {
+    fn as_path(&self) -> Path {
+        self.path.path.as_path()
+    }
+    fn path_bytes(&self) -> &[u8] {
+        self.path.path.path_bytes()
+    }
+}
+
+impl AsPath for TempPath {
+    fn as_path(&self) -> Path {
+        self.path.as_path()
+    }
+    fn path_bytes(&self) -> &[u8] {
+        self.path.path_bytes()
+    }
+}
+
+impl AsPath for &TempPath {
+    fn as_path(&self) -> Path {
+        self.path.as_path()
+    }
+    fn path_bytes(&self) -> &[u8] {
+        self.path.path_bytes()
+    }
+}
+
+impl fmt::Debug for TempDir {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.debug_struct("TempDir").field("path", &self.path).finish()
+    }
+}
+
+impl fmt::Debug for TempPath {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        fmt::Debug::fmt(&self.path, f)
+    }
+}
+
+impl fmt::Debug for NamedTempFile {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("NamedTempFile({:?})", self.path))
+    }
+}
+
+impl fmt::Debug for PersistError {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("PersistError({:?})", self.error))
+    }
+}
+
+impl fmt::Display for PersistError {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("failed to persist temporary file: {}", self.error))
+    }
+}
+
+impl std::error::Error for PersistError {}
+
+impl fmt::Debug for PathPersistError {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("PathPersistError({:?})", self.error))
+    }
+}
+
+impl fmt::Display for PathPersistError {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("failed to persist temporary file path: {}", self.error))
+    }
+}
+
+impl std::error::Error for PathPersistError {}
+
+impl From<PersistError> for io::Error {
+    fn from(error: PersistError) -> io::Error {
+        error.error
+    }
+}
+
+impl From<PathPersistError> for io::Error {
+    fn from(error: PathPersistError) -> io::Error {
+        error.error
+    }
+}

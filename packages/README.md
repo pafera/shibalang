@@ -107,6 +107,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_tauri_plugin_process`](rs_tauri_plugin_process/README.md) | the page ends or restarts its program, as `tauri-plugin-process` 2 |
 | [`rs_tauri_plugin_single_instance`](rs_tauri_plugin_single_instance/README.md) | one running copy of a program, as `tauri-plugin-single-instance` 2 |
 | [`rs_tauri_specta`](rs_tauri_specta/README.md) | the commands of a program, as `tauri-specta` 2 |
+| [`rs_tempfile`](rs_tempfile/README.md) | temporary files and directories, as `tempfile` 3 |
 | [`rs_tokio`](rs_tokio/README.md) | tasks, time, sync and TCP on threads, as `tokio` 1 |
 | [`rs_tokio_postgres`](rs_tokio_postgres/README.md) | PostgreSQL client, as `tokio-postgres` 0.7 |
 | [`rs_tokio_util`](rs_tokio_util/README.md) | the codecs of `tokio-util` 0.7 |

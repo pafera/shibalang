@@ -150,6 +150,7 @@ every_package!(
     rs_tauri_plugin_process,
     rs_tauri_plugin_single_instance,
     rs_tauri_specta,
+    rs_tempfile,
     rs_tokio,
     rs_tokio_postgres,
     rs_tokio_util,

@@ -1,0 +1,66 @@
+use std::fs
+use std::io::{Read, Seek, SeekFrom, Write}
+
+use pkg::{Builder, NamedTempFile, TempDir}
+
+#[test]
+fn a_directory_goes_with_what_it_holds() {
+    let dir = pkg::tempdir().unwrap()
+    let path = dir.path().to_path_buf()
+    assert(path.is_absolute() && path.is_dir())
+    fs::create_dir(path.join("a")).unwrap()
+    fs::write(path.join("a/b"), "x").unwrap()
+    drop(dir)
+    assert(!path.exists())
+    let path = TempDir::new().unwrap().keep()
+    assert(path.is_dir())
+    fs::remove_dir(&path).unwrap()
+}
+
+#[test]
+fn a_named_file_is_read_written_and_moved() {
+    let dir = pkg::tempdir().unwrap()
+    let mut file = NamedTempFile::new_in(dir.path()).unwrap()
+    file.write_all(b"hello").unwrap()
+    file.seek(SeekFrom::Start(0)).unwrap()
+    let mut text = String::new()
+    file.read_to_string(&mut text).unwrap()
+    assert_eq(text, "hello")
+    let old = file.path().to_path_buf()
+    let to = dir.path().join("kept")
+    file.persist(&to).unwrap()
+    assert(!old.exists())
+    assert_eq(fs::read_to_string(&to).unwrap(), "hello")
+    // Not over what is there, and the file comes back.
+    let other = NamedTempFile::new_in(dir.path()).unwrap()
+    let error = other.persist_noclobber(&to).unwrap_err()
+    assert_eq(error.error.kind(), std::io::ErrorKind::AlreadyExists)
+    let path = error.file.path().to_path_buf()
+    assert(path.exists())
+    drop(error)
+    assert(!path.exists())
+}
+
+#[test]
+fn a_builder_says_how_the_name_is_made() {
+    let dir = Builder::new().prefix("a-").suffix(".d").rand_bytes(3).tempdir().unwrap()
+    let name = dir.path().file_name().unwrap().to_string_lossy().to_string()
+    assert(name.starts_with("a-") && name.ends_with(".d") && name.len() == 7, &name)
+    let file = Builder::new().rand_bytes(0).prefix("one").tempfile_in(&dir).unwrap()
+    assert(file.path().ends_with("one"))
+    let again = Builder::new().rand_bytes(0).prefix("one").tempfile_in(&dir)
+    assert_eq(again.unwrap_err().kind(), std::io::ErrorKind::AlreadyExists)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_without_a_name_works_and_a_named_one_is_private() {
+    let mut file = pkg::tempfile().unwrap()
+    file.write_all(b"abc").unwrap()
+    file.seek(SeekFrom::Start(1)).unwrap()
+    let mut text = String::new()
+    file.read_to_string(&mut text).unwrap()
+    assert_eq(text, "bc")
+    let named = NamedTempFile::new().unwrap()
+    assert_eq(fs::metadata(named.path()).unwrap().mode() & 0o777, 0o600)
+}
