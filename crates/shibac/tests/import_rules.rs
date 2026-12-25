@@ -2787,3 +2787,87 @@ fn a_renamed_crate_takes_no_name() {
     let (_, _, all) = shibac(&dir.path().join("out"), &["run"]);
     assert!(all.starts_with("7 2 2\n"), "{all}");
 }
+
+#[test]
+fn a_lock_imported_by_another_name_is_a_lock() {
+    let dir = tree(&[
+        MANIFEST,
+        (
+            "rs/src/main.rs",
+            "use std::sync::{Mutex as StdMutex, MutexGuard};\nstruct Door(u8);\nimpl Door { fn lock(&self) -> u8 { self.0 } }\nfn lock<T>(m: &StdMutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }\nfn main() { println!(\"{} {}\", lock(&StdMutex::new(3)), Door(4).lock()); }\n",
+        ),
+    ]);
+    import(&dir);
+    let (_, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert!(all.starts_with("3 4\n"), "{all}");
+}
+
+#[test]
+fn a_glob_brings_in_only_what_its_file_sees() {
+    const CONFIG: &str = "pub fn len() -> usize { 9 }\n";
+    const ASKS: &str =
+        "use crate::a::*;\npub fn go() -> bool { config::Config::builder().build().is_ok() }\n";
+    let manifest = format!("{}[dependencies]\nconfig = \"0.15\"\n", MANIFEST.1);
+    let main = "mod config;\nmod a;\nmod z;\nfn main() { println!(\"{}\", z::go()); }\n";
+    let crates = [
+        "mod i { pub(super) use crate::config; }\npub use i::*;\npub struct K;\n",
+        "pub(in crate::a) use crate::config;\npub struct K;\n",
+        "use crate::config;\npub fn k() -> usize { config::len() }\n",
+    ];
+    for a in crates {
+        let dir = tree(&[
+            (MANIFEST.0, &manifest),
+            ("rs/src/main.rs", main),
+            ("rs/src/config.rs", CONFIG),
+            ("rs/src/a.rs", a),
+            ("rs/src/z.rs", ASKS),
+        ]);
+        let (data, _) = import(&dir);
+        let found = findings(&data);
+        assert!(
+            !found.iter().any(|text| text.contains("is taken for")),
+            "{a}: {found:?}"
+        );
+        let (_, _, all) = shibac(&dir.path().join("out"), &["run"]);
+        assert!(all.starts_with("true\n"), "{a}: {all}");
+    }
+    // Private to `b`, and asked for in `b`, by way of `a` too.
+    let dir = tree(&[
+        (MANIFEST.0, &manifest),
+        (
+            "rs/src/main.rs",
+            "mod config;\nmod a;\nmod b { use crate::config; pub fn k() -> usize { config::len() } pub mod y; }\nfn main() { println!(\"{} {}\", b::y::go(), b::k()); }\n",
+        ),
+        ("rs/src/config.rs", CONFIG),
+        ("rs/src/a.rs", "pub use crate::b::*;\n"),
+        (
+            "rs/src/b/y.rs",
+            "use crate::a::*;\nuse super::*;\npub fn go() -> usize { config::len() }\n",
+        ),
+    ]);
+    import(&dir);
+    let (_, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert!(all.starts_with("9 9\n"), "{all}");
+    // Under a `cfg` it is not decided here.
+    for (a, z) in [
+        (
+            "#[cfg(any())]\npub use crate::config;\npub struct K;\n",
+            "use crate::a::*;\n",
+        ),
+        ("pub struct K;\n", "#[cfg(test)]\nuse crate::config;\n"),
+    ] {
+        let z = format!("{z}pub fn go() -> usize {{ config::len() }}\n");
+        let dir = tree(&[
+            (MANIFEST.0, &manifest),
+            ("rs/src/main.rs", main),
+            ("rs/src/config.rs", CONFIG),
+            ("rs/src/a.rs", a),
+            ("rs/src/z.rs", &z),
+        ]);
+        let (data, _) = import(&dir);
+        has(
+            &findings(&data),
+            "`config::` is taken for the module `config` of the project",
+        );
+    }
+}

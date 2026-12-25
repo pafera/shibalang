@@ -351,9 +351,12 @@ impl Crate {
             .is_some_and(|all| all.iter().all(|words| self.in_words(words, word)))
     }
 
-    /// Whether `word` is in `words`, or in what an alias there stands for.
+    /// Whether `word` is in `words`, or in what an alias or a renamed import there stands for.
     pub fn in_words(&self, words: &BTreeSet<String>, word: &str) -> bool {
+        let is_word = |path: &Vec<String>| path.last().is_some_and(|last| last == word);
         words.contains(word)
+            || (words.iter().filter_map(|other| self.imported.get(other)))
+                .any(|paths| paths.iter().any(is_word))
             || (words.iter().filter_map(|other| self.aliases.get(other)))
                 .any(|words| words.contains(word))
     }
@@ -366,24 +369,25 @@ impl Crate {
     fn level(&mut self, place: &Place, items: &[syn::Item]) {
         let mut level = Level::default();
         for item in items {
-            if let Some((name, vis)) = defined(item) {
-                let open = !matches!(vis, syn::Visibility::Inherited);
-                *level.names.entry(name.to_string()).or_default() |= open;
+            let sure = |attrs: &[syn::Attribute]| !attrs.iter().any(|a| a.path().is_ident("cfg"));
+            if let Some((name, vis, attrs)) = defined(item) {
+                let seen = Seen::new(vis, &place.1, sure(attrs));
+                level.names.entry(name.to_string()).or_default().push(seen);
             }
             match item {
                 syn::Item::Enum(item) => {
                     level.enums.insert(item.ident.to_string());
                 }
                 syn::Item::Use(item) => {
-                    let open = !matches!(item.vis, syn::Visibility::Inherited);
+                    let seen = Seen::new(&item.vis, &place.1, sure(&item.attrs));
                     let mut leaves = Vec::new();
                     flatten(&item.tree, &mut Vec::new(), &mut leaves);
                     for leaf in leaves {
                         if leaf.glob {
-                            level.globs.push((leaf.path, open));
+                            level.globs.push((leaf.path, seen.clone()));
                         } else {
-                            let name = leaf.local().to_string();
-                            *level.names.entry(name).or_default() |= open;
+                            let names = level.names.entry(leaf.local().to_string());
+                            names.or_default().push(seen.clone());
                         }
                     }
                 }
@@ -400,44 +404,41 @@ impl Crate {
         self.levels.insert(place.clone(), level);
     }
 
-    /// Whether the module `at` has `name`, by its own items or a `use`; `None` when a glob
-    /// may bring it in. `from` is the module that asks.
-    fn holds(
-        &self,
-        at: &Place,
-        from: &[String],
-        name: &str,
-        seen: &mut Vec<Vec<String>>,
-    ) -> Option<bool> {
-        if seen.contains(&at.1) {
+    /// Whether the module `at` has `name`, by its own items or a `use`; `None` when it cannot
+    /// tell. `askers` are the modules that must all see it: the one that asks, and those whose
+    /// globs lead here.
+    fn holds(&self, at: &Place, askers: &Askers, name: &str, been: &mut Been) -> Option<bool> {
+        if !been.insert((at.1.clone(), askers.clone())) {
             return Some(false);
         }
-        seen.push(at.1.clone());
         let level = self.levels.get(at)?;
-        // What is private is seen by the module and those in it.
-        let within = from.starts_with(&at.1);
-        if level.names.get(name).is_some_and(|open| *open || within) {
-            return Some(true);
-        }
-        let globs = level.globs.iter().filter(|(_, open)| *open || within);
-        let mut sure = true;
-        for (path, _) in globs {
-            match self.glob(at, path, name, seen) {
-                Some(true) => return Some(true),
-                Some(false) => {}
-                None => sure = false,
+        let mut found = Some(false);
+        for seen in level.names.get(name).into_iter().flatten() {
+            if seen.by(askers) {
+                if seen.sure {
+                    return Some(true);
+                }
+                found = None;
             }
         }
-        sure.then_some(false)
+        for (path, seen) in level.globs.iter().filter(|(_, seen)| seen.by(askers)) {
+            match self.glob(at, askers, path, name, been) {
+                Some(true) if seen.sure => return Some(true),
+                Some(false) => {}
+                _ => found = None,
+            }
+        }
+        found
     }
 
-    /// Whether `use path::*` in the module `at` brings in `name`.
+    /// Whether `use path::*` in the module `at` brings in `name` for `askers`.
     fn glob(
         &self,
         at: &Place,
+        askers: &Askers,
         path: &[String],
         name: &str,
-        seen: &mut Vec<Vec<String>>,
+        been: &mut Been,
     ) -> Option<bool> {
         let mut to = at.clone();
         for (index, part) in path.iter().enumerate() {
@@ -450,16 +451,29 @@ impl Crate {
                 }
                 _ => {
                     // The variants of an enum are no modules.
-                    let level = self.levels.get(&to)?;
-                    if index + 1 == path.len() && level.enums.contains(part) {
+                    if index + 1 == path.len() && self.is_enum(part) {
                         return Some(false);
                     }
                     to.1.push(part.clone());
                 }
             }
         }
-        self.levels.contains_key(&to).then_some(())?;
-        self.holds(&to, &at.1, name, seen)
+        let mut askers = askers.clone();
+        askers.insert(at.1.clone());
+        self.holds(&to, &askers, name, been)
+    }
+
+    /// Whether `name` is an enum wherever the crate names it.
+    fn is_enum(&self, name: &str) -> bool {
+        let mut levels = self.levels.iter();
+        !self.crates.contains_key(name)
+            && self.levels.values().any(|level| level.enums.contains(name))
+            && !levels.any(|(place, _)| place.1.last().is_some_and(|last| last == name))
+            && (self.imported.get(name)).is_none_or(|paths| {
+                paths
+                    .iter()
+                    .all(|path| path.last().is_some_and(|p| p == name))
+            })
     }
 
     /// The crate as `file`, the module `path` of the crate root `walk`, sees it, when that
@@ -492,15 +506,17 @@ impl Crate {
         let mut own = self.clone();
         let mut unsure = Vec::new();
         for head in hidden {
-            let holds = |at: &Place| self.holds(at, &at.1, head, &mut Vec::new());
+            let holds =
+                |at: &Place| self.holds(at, &Askers::from([at.1.clone()]), head, &mut Been::new());
             let whole = holds(&(walk, path.to_vec()));
             if whole == Some(true) {
                 continue;
             }
             let part = parts.names.contains(head)
                 || parts.modules.iter().any(|at| holds(at) != Some(false))
-                || (parts.globs.iter())
-                    .any(|(at, path)| self.glob(at, path, head, &mut Vec::new()) != Some(false));
+                || (parts.globs.iter()).any(|(at, path)| {
+                    self.glob(at, &Askers::new(), path, head, &mut Been::new()) != Some(false)
+                });
             if whole.is_none() || part {
                 unsure.push(head.clone());
                 continue;
@@ -748,11 +764,50 @@ pub fn defined_in(file: &syn::File) -> BTreeSet<String> {
 /// What a module holds.
 #[derive(Debug, Clone, Default)]
 pub struct Level {
-    /// The types, modules and imports, and whether others see them.
-    names: BTreeMap<String, bool>,
+    /// The types, modules and imports, and who sees each.
+    names: BTreeMap<String, Vec<Seen>>,
     enums: BTreeSet<String>,
-    /// The path of each `use ..::*`, and whether others see what it brings in.
-    globs: Vec<(Vec<String>, bool)>,
+    /// The path of each `use ..::*`, and who sees what it brings in.
+    globs: Vec<(Vec<String>, Seen)>,
+}
+
+type Askers = BTreeSet<Vec<String>>;
+type Been = BTreeSet<(Vec<String>, Askers)>;
+
+/// The module that, with those in it, sees a name.
+#[derive(Debug, Clone)]
+struct Seen {
+    within: Vec<String>,
+    /// Not under a `#[cfg]`.
+    sure: bool,
+}
+
+impl Seen {
+    fn new(vis: &syn::Visibility, at: &[String], sure: bool) -> Self {
+        let within = match vis {
+            syn::Visibility::Public(_) => Vec::new(),
+            syn::Visibility::Inherited => at.to_vec(),
+            syn::Visibility::Restricted(vis) => {
+                let mut within = at.to_vec();
+                for part in &vis.path.segments {
+                    match part.ident.to_string().as_str() {
+                        "crate" => within.clear(),
+                        "self" => {}
+                        "super" => {
+                            within.pop();
+                        }
+                        name => within.push(name.to_string()),
+                    }
+                }
+                within
+            }
+        };
+        Self { within, sure }
+    }
+
+    fn by(&self, askers: &Askers) -> bool {
+        askers.iter().all(|asker| asker.starts_with(&self.within))
+    }
 }
 
 /// What only a part of a file sees: a `mod name { .. }` or a block.
@@ -799,16 +854,16 @@ impl<'ast> Visit<'ast> for Parts {
     }
 }
 
-/// The name of the type or module `item` defines, and who sees it.
-fn defined(item: &syn::Item) -> Option<(&syn::Ident, &syn::Visibility)> {
+/// The name of the type or module `item` defines, who sees it, and its attributes.
+fn defined(item: &syn::Item) -> Option<(&syn::Ident, &syn::Visibility, &[syn::Attribute])> {
     Some(match item {
-        syn::Item::Struct(item) => (&item.ident, &item.vis),
-        syn::Item::Enum(item) => (&item.ident, &item.vis),
-        syn::Item::Union(item) => (&item.ident, &item.vis),
-        syn::Item::Trait(item) => (&item.ident, &item.vis),
-        syn::Item::TraitAlias(item) => (&item.ident, &item.vis),
-        syn::Item::Type(item) => (&item.ident, &item.vis),
-        syn::Item::Mod(item) => (&item.ident, &item.vis),
+        syn::Item::Struct(item) => (&item.ident, &item.vis, &item.attrs),
+        syn::Item::Enum(item) => (&item.ident, &item.vis, &item.attrs),
+        syn::Item::Union(item) => (&item.ident, &item.vis, &item.attrs),
+        syn::Item::Trait(item) => (&item.ident, &item.vis, &item.attrs),
+        syn::Item::TraitAlias(item) => (&item.ident, &item.vis, &item.attrs),
+        syn::Item::Type(item) => (&item.ident, &item.vis, &item.attrs),
+        syn::Item::Mod(item) => (&item.ident, &item.vis, &item.attrs),
         _ => return None,
     })
 }
@@ -821,7 +876,7 @@ struct Defined<'a> {
 
 impl<'ast> Visit<'ast> for Defined<'_> {
     fn visit_item(&mut self, item: &'ast syn::Item) {
-        if let Some((name, _)) = defined(item) {
+        if let Some((name, ..)) = defined(item) {
             self.names.insert(name.to_string());
         }
         visit::visit_item(self, item);
