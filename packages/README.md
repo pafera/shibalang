@@ -85,6 +85,8 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_bytes`](rs_bytes/README.md) | buffers that are cheap to share and cut, as `bytes` 1 |
 | [`rs_calamine`](rs_calamine/README.md) | reading xlsx files, as `calamine` 0.40 |
 | [`rs_chacha20poly1305`](rs_chacha20poly1305/README.md) | ChaCha20-Poly1305, as `chacha20poly1305` |
+| [`rs_chrono`](rs_chrono/README.md) | dates, times and time zones, as `chrono` 0.4 |
+| [`rs_chrono_tz`](rs_chrono_tz/README.md) | the zones of the tz database, as `chrono-tz` 0.10 |
 | [`rs_dirs`](rs_dirs/README.md) | the user's directories, as `dirs` 6 |
 | [`rs_fancy_regex`](rs_fancy_regex/README.md) | regular expressions with look-around, as `fancy-regex` |
 | [`rs_futures`](rs_futures/README.md) | streams, sinks and `join_all` on threads, as `futures` 0.3 |
@@ -97,6 +99,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_rand`](rs_rand/README.md) | the common part of `rand` 0.9 |
 | [`rs_regex`](rs_regex/README.md) | regular expressions, as `regex` |
 | [`rs_rusqlite`](rs_rusqlite/README.md) | SQLite, as `rusqlite` |
+| [`rs_rust_decimal`](rs_rust_decimal/README.md) | decimal numbers, as `rust_decimal` 1.43 |
 | [`rs_sha2`](rs_sha2/README.md) | SHA-256 and SHA-512, as `sha2` |
 | [`rs_sqlparser`](rs_sqlparser/README.md) | SQL to a syntax tree, as `sqlparser` 0.63 |
 | [`rs_sysinfo`](rs_sysinfo/README.md) | processes and the system, as `sysinfo` |

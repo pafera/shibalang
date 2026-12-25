@@ -158,12 +158,13 @@ fn patterns_at(ctxt: &GlobalCtxt, pat: &HirPat, ty: Ty) -> Option<Vec<Pat>> {
             };
             match (edge(low, |all| all.0), edge(high, |all| all.1)) {
                 (Some(low), Some(high)) => {
-                    let high = if *inclusive || open(end) {
-                        high
+                    // Below the least value there is nothing: an empty range.
+                    let last = if *inclusive || open(end) {
+                        Some(high)
                     } else {
-                        high.saturating_sub(1)
+                        high.checked_sub(1)
                     };
-                    leaf(Ctor::Int(low, high))
+                    leaf(last.map_or(Ctor::Int(1, 0), |last| Ctor::Int(low, last)))
                 }
                 _ if is_float(ctxt, ty) => {
                     let dots = if *inclusive { "..=" } else { ".." };

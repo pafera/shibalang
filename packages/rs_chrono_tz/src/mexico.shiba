@@ -1,0 +1,8 @@
+//! The zones of `Mexico`; made by tools/generate.py.
+use pkg::Tz
+
+pub const BAJA_NORTE: Tz = Tz::MexicoBajaNorte
+
+pub const BAJA_SUR: Tz = Tz::MexicoBajaSur
+
+pub const GENERAL: Tz = Tz::MexicoGeneral

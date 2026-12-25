@@ -1,0 +1,191 @@
+use std::collections::HashSet
+
+use pkg::prelude::*
+
+fn d(text: &str) -> Decimal {
+    text.parse().unwrap()
+}
+
+fn shows(value: Decimal, text: &str) {
+    assert_eq(value.to_string().as_str(), text)
+}
+
+#[test]
+fn texts_keep_their_scale() {
+    shows(d("1.500"), "1.500")
+    shows(d("-0.0"), "0.0")
+    shows(d("1_000.5"), "1000.5")
+    shows(d("1.5e3"), "1500")
+    shows(d("79228162514264337593543950335"), "79228162514264337593543950335")
+    assert("79228162514264337593543950336".parse::<Decimal>().is_err())
+    assert_eq(
+        "1.2.3".parse::<Decimal>().unwrap_err().to_string().as_str(),
+        "Invalid decimal: two decimal points",
+    )
+    // too many digits are rounded, or refused by the exact form
+    shows(d("0.00000000000000000000000000005"), "0.0000000000000000000000000001")
+    assert(Decimal::from_str_exact("0.00000000000000000000000000005").is_err())
+}
+
+#[test]
+fn arithmetic_follows_the_scale_rules() {
+    shows(d("1.10") + d("2.2"), "3.30")
+    shows(d("1.10") - d("1.1"), "0.00")
+    shows(d("1.10") * d("2.0"), "2.200")
+    shows(d("1") / d("3"), "0.3333333333333333333333333333")
+    shows(d("6.00") / d("2"), "3.00")
+    shows(d("-7.5") % d("2"), "-1.5")
+    assert(Decimal::MAX.checked_add(Decimal::ONE).is_none())
+    assert(Decimal::ONE.checked_div(Decimal::ZERO).is_none())
+    assert_eq(Decimal::MAX.saturating_mul(d("-2")), Decimal::MIN)
+    let all = [d("1.5"), d("2"), d("0.25")]
+    shows(all.iter().sum(), "3.75")
+    shows(all.iter().copied().product(), "0.750")
+}
+
+#[test]
+#[should_panic]
+fn dividing_by_zero_panics() {
+    let _ = Decimal::ONE / Decimal::ZERO
+}
+
+#[test]
+fn every_strategy_rounds_its_way() {
+    let cases = [
+        (RoundingStrategy::MidpointNearestEven, "2", "4", "-2"),
+        (RoundingStrategy::MidpointAwayFromZero, "3", "4", "-3"),
+        (RoundingStrategy::MidpointTowardZero, "2", "3", "-2"),
+        (RoundingStrategy::ToZero, "2", "3", "-2"),
+        (RoundingStrategy::AwayFromZero, "3", "4", "-3"),
+        (RoundingStrategy::ToNegativeInfinity, "2", "3", "-3"),
+        (RoundingStrategy::ToPositiveInfinity, "3", "4", "-2"),
+    ]
+    for (strategy, low, high, negative) in cases {
+        shows(d("2.5").round_dp_with_strategy(0, strategy), low)
+        shows(d("3.5").round_dp_with_strategy(0, strategy), high)
+        shows(d("-2.5").round_dp_with_strategy(0, strategy), negative)
+    }
+    shows(d("1.005").round_dp(2), "1.00")
+    shows(d("1.5").round_dp(5), "1.5")
+}
+
+#[test]
+fn equal_numbers_have_equal_hashes() {
+    assert_eq(d("1.0"), d("1.000"))
+    assert(d("-0.5") < d("0.01") && d("10") > d("9.99"))
+    let set: HashSet<Decimal> = [d("1"), d("1.0"), d("2")].into_iter().collect()
+    assert_eq(set.len(), 2)
+}
+
+#[test]
+fn numbers_convert() {
+    shows(Decimal::from(i64::MIN), "-9223372036854775808")
+    shows(Decimal::new(-12345, 3), "-12.345")
+    assert_eq(d("-12.9").to_i64(), Some(-12))
+    assert_eq(d("-1").to_u64(), None)
+    assert_eq(Decimal::MAX.to_i64(), None)
+    assert_eq(d("0.1").to_f64(), Some(0.1))
+    shows(Decimal::from_f64(0.1).unwrap(), "0.1")
+    shows(Decimal::from_f64_retain(0.1).unwrap(), "0.1000000000000000055511151231")
+    assert(Decimal::from_f64(f64::NAN).is_none())
+}
+
+#[test]
+fn holes_pad_and_cut() {
+    let x = d("-12.345")
+    assert_eq(
+        format("[{x:.1}] [{x:.5}] [{x:>9}] [{x:09}]").as_str(),
+        "[-12.3] [-12.34500] [  -12.345] [-0012.345]",
+    )
+    assert_eq(format("{:+}", d("1.5")).as_str(), "+1.5")
+    // longer than the crate can print
+    assert_eq(format("{:.3}", Decimal::MAX).as_str(), "79228162514264337593543950335.000")
+}
+
+#[test]
+fn json_is_a_string() {
+    assert_eq(std::json::to_string(&d("1.50")).as_str(), "\"1.50\"")
+    let read = std::json::from_str::<Vec<Option<Decimal>>>("[\"1.50\", 2.5, 7, null]").unwrap()
+    assert_eq(read, vec![Some(d("1.5")), Some(d("2.5")), Some(d("7")), None])
+    let error = std::json::from_str::<Decimal>("\"x\"").unwrap_err()
+    assert(error.to_string().contains("invalid value: string \"x\", expected a Decimal type"))
+}
+
+fn total<T>(items: &[T]) -> T where T: Zero + Copy {
+    let mut sum = T::zero()
+    for item in items {
+        sum = sum + *item
+    }
+    sum
+}
+
+fn small<T>(value: T) -> Option<u8> where T: ToPrimitive {
+    value.to_u8()
+}
+
+#[test]
+fn the_number_traits_hold_for_every_number() {
+    shows(total(&[d("1.5"), d("2")]), "3.5")
+    assert_eq(total(&[1, 2, 3]), 6)
+    assert_eq(
+        (small(7i64), small(300), small(-0.9), small(-1.0), small(f32::NAN)),
+        (Some(7), None, Some(0), None, None),
+    )
+    assert_eq(
+        (255.9.to_u8(), 1e19.to_i64(), 1e19.to_u64()),
+        (Some(255), None, Some(10_000_000_000_000_000_000)),
+    )
+    assert_eq(f64::MAX.to_i128(), None)
+    assert_eq(
+        (<i32 as FromPrimitive>::from_f64(2.5), <u8 as FromPrimitive>::from_i64(-1)),
+        (Some(2), None),
+    )
+    assert_eq((Signed::abs_sub(&5, &7), Signed::signum(&-2.5), One::one()), (0, -1.0, 1u8))
+    let mut x = 5
+    x.set_zero()
+    assert(x.is_zero() && Signed::is_negative(&-0.0))
+}
+
+#[test]
+fn the_string_module_reads_no_numbers() {
+    use std::json::Value
+    assert_eq(pkg::serde::str::from_json(&Value::from("2")).unwrap(), d("2"))
+    let error = pkg::serde::str::from_json(&Value::from(2)).unwrap_err().to_string()
+    assert_eq(
+        error.as_str(),
+        "invalid type: integer `2`, expected a Decimal type representing a fixed-point number",
+    )
+    assert(pkg::serde::str_option::from_json(&Value::from(3.5)).is_err())
+    assert(pkg::serde::str_option::from_json(&Value::Null).unwrap().is_none())
+}
+
+struct Count(i64)
+
+impl ToPrimitive for Count {
+    fn to_i64(&self) -> Option<i64> {
+        Some(self.0)
+    }
+    fn to_u64(&self) -> Option<u64> {
+        self.0.to_u64()
+    }
+}
+
+impl FromPrimitive for Count {
+    fn from_i64(n: i64) -> Option<Count> {
+        Some(Count(n))
+    }
+    fn from_u64(n: u64) -> Option<Count> {
+        n.to_i64().map(Count)
+    }
+}
+
+#[test]
+fn two_methods_make_a_number() {
+    let n = Count(-3)
+    assert_eq(
+        (n.to_f64(), n.to_f32(), n.to_i128(), n.to_u128(), n.to_i8()),
+        (Some(-3.0), Some(-3.0), Some(-3), None, Some(-3)),
+    )
+    assert_eq((Count::from_f64(-2.7).unwrap().0, Count::from_u128(9).unwrap().0), (-2, 9))
+    assert(Count::from_i128(1 << 70).is_none() && Count::from_f64(1e19).is_none())
+}

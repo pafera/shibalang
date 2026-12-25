@@ -1,0 +1,149 @@
+//! The changes of each zone, read from zones.txt when a zone is first used.
+use std::include::include_str
+use std::sync::{LazyLock, OnceLock}
+
+use rs_chrono::{FixedOffset, Offset}
+
+use pkg::tz::{NAMES, Tz}
+
+/// One offset of a zone.
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub(package) struct Timespan {
+    pub(package) utc_offset: i32
+    pub(package) dst_offset: i32
+    pub(package) name: Option<&'static str>
+}
+
+impl Timespan {
+    pub(package) fn total(&self) -> i32 {
+        self.utc_offset + self.dst_offset
+    }
+    pub(package) fn fix(&self) -> FixedOffset {
+        FixedOffset::east_opt(self.total()).unwrap()
+    }
+}
+
+/// The offsets of a zone in turn: what comes first, then each change and its Unix time.
+pub(package) struct Timespans {
+    first: Timespan
+    rest: Vec<(i64, Timespan)>
+}
+
+/// A stretch of time; open where it has no end.
+pub(package) struct Span {
+    pub(package) begin: Option<i64>
+    pub(package) end: Option<i64>
+}
+
+impl Span {
+    pub(package) fn contains(&self, x: i64) -> bool {
+        self.begin.is_none_or(fn(begin) { begin <= x }) && self.end.is_none_or(fn(end) { x < end })
+    }
+}
+
+impl Timespans {
+    pub(package) fn len(&self) -> usize {
+        1 + self.rest.len()
+    }
+    pub(package) fn get(&self, index: usize) -> Timespan {
+        if index == 0 {
+            self.first
+        } else {
+            self.rest[index - 1].1
+        }
+    }
+    /// When span `index` is, in the local time of the zone.
+    pub(package) fn local_span(&self, index: usize) -> Span {
+        let local = fn(change: usize, offset: Timespan) {
+            self.rest[change].0 + offset.total() as i64
+        }
+        Span {
+            begin: if index == 0 {
+                None
+            } else {
+                Some(local(index - 1, self.get(index)))
+            },
+            end: if index == self.rest.len() {
+                None
+            } else {
+                Some(local(index, self.get(index)))
+            },
+        }
+    }
+    /// The offset at a Unix time.
+    pub(package) fn at(&self, unix: i64) -> Timespan {
+        self.get(self.rest.partition_point(fn(change) { change.0 <= unix }))
+    }
+    /// The span with a local time, or the one after the gap it is in.
+    pub(package) fn find_local(&self, local: i64) -> Result<usize, usize> {
+        let mut start = 0
+        let mut end = self.len()
+        while start < end {
+            let mid = start + (end - start) / 2
+            let span = self.local_span(mid)
+            if span.contains(local) {
+                return Ok(mid)
+            }
+            // As the crate: where two spans overlap, this is not a plain order.
+            if span.begin.is_none_or(fn(begin) { begin <= local }) {
+                start = mid + 1
+            } else {
+                end = mid
+            }
+        }
+        Err(start)
+    }
+}
+
+static LINES: LazyLock<Vec<&'static str>> = LazyLock::new(lines)
+
+static READ: LazyLock<Vec<OnceLock<Timespans>>> = LazyLock::new(cells)
+
+fn lines() -> Vec<&'static str> {
+    include_str("zones.txt").lines().collect()
+}
+
+fn cells() -> Vec<OnceLock<Timespans>> {
+    LINES.iter().map(fn(_) { OnceLock::new() }).collect()
+}
+
+impl Tz {
+    pub(package) fn timespans(self) -> &'static Timespans {
+        let line = NAMES[self as usize].1 as usize
+        READ[line].get_or_init(fn() { read(LINES[line]) })
+    }
+}
+
+/// One line of the table; tools/generate.py says what is in it.
+fn read(line: &'static str) -> Timespans {
+    let (kinds, changes) = line.split_once("|").unwrap()
+    let kinds: Vec<Timespan> = kinds.split(" ").map(kind).collect()
+    let mut rest: Vec<(i64, Timespan)> = Vec::new()
+    let mut time: i64 = 0
+    let bytes = changes.as_bytes()
+    let mut at = 0
+    while at < bytes.len() {
+        let which = (bytes[at] - b'a') as usize
+        let start = at + 1
+        at = start
+        while at < bytes.len() && !bytes[at].is_ascii_lowercase() {
+            at += 1
+        }
+        let step = &changes[start..at]
+        time += match step.strip_prefix("=") {
+            Some(seconds) => seconds.parse::<i64>().unwrap()
+            None => step.parse::<i64>().unwrap() * 900
+        }
+        rest.push((time, kinds[which]))
+    }
+    Timespans { first: kinds[0], rest }
+}
+
+fn kind(text: &'static str) -> Timespan {
+    let parts: Vec<&'static str> = text.split(":").collect()
+    Timespan {
+        utc_offset: parts[0].parse().unwrap(),
+        dst_offset: parts[1].parse().unwrap(),
+        name: Some(parts[2]).filter(fn(name) { !name.is_empty() }),
+    }
+}

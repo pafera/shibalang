@@ -250,6 +250,8 @@ pub struct Crate {
     pub heads: BTreeSet<String>,
     /// The types, traits, modules and aliases it defines.
     pub defined: BTreeSet<String>,
+    /// The variants of its enums.
+    pub variants: BTreeSet<String>,
     /// Where each name brought in by `use` comes from.
     pub imported: BTreeMap<String, BTreeSet<Vec<String>>>,
     /// The words of the type or first value of each static, function, parameter
@@ -279,7 +281,12 @@ impl Crate {
                 self.imported.entry(local).or_default().insert(leaf.path);
             }
         }
-        Defined(&mut self.defined).visit_file(file);
+        Defined {
+            names: &mut self.defined,
+            parameters: true,
+        }
+        .visit_file(file);
+        Variants(&mut self.variants).visit_file(file);
         Typed(self).visit_file(file);
     }
 
@@ -389,7 +396,31 @@ impl<'ast> Visit<'ast> for Typed<'_> {
     }
 }
 
-struct Defined<'a>(&'a mut BTreeSet<String>);
+struct Variants<'a>(&'a mut BTreeSet<String>);
+
+impl<'ast> Visit<'ast> for Variants<'_> {
+    fn visit_variant(&mut self, variant: &'ast syn::Variant) {
+        self.0.insert(variant.ident.to_string());
+        visit::visit_variant(self, variant);
+    }
+}
+
+/// The types, traits, modules and aliases that one file defines.
+pub fn defined_in(file: &syn::File) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    Defined {
+        names: &mut names,
+        parameters: false,
+    }
+    .visit_file(file);
+    names
+}
+
+struct Defined<'a> {
+    names: &'a mut BTreeSet<String>,
+    /// Whether the `T` of `fn f<T>` counts.
+    parameters: bool,
+}
 
 impl<'ast> Visit<'ast> for Defined<'_> {
     fn visit_item(&mut self, item: &'ast syn::Item) {
@@ -403,11 +434,13 @@ impl<'ast> Visit<'ast> for Defined<'_> {
             syn::Item::Mod(item) => &item.ident,
             _ => return visit::visit_item(self, item),
         };
-        self.0.insert(name.to_string());
+        self.names.insert(name.to_string());
         visit::visit_item(self, item);
     }
 
     fn visit_type_param(&mut self, param: &'ast syn::TypeParam) {
-        self.0.insert(param.ident.to_string());
+        if self.parameters {
+            self.names.insert(param.ident.to_string());
+        }
     }
 }

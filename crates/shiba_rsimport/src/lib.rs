@@ -35,6 +35,7 @@ mod tauri;
 mod threads;
 mod tracing;
 mod tree;
+mod zones;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

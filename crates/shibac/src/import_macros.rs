@@ -36,10 +36,15 @@ pub fn run(given: &MacroCrate<'_>, asked: &[(String, String)]) -> Result<Vec<Wri
     }
     absolute(&mut table, &own);
     put(&manifest, &table.to_string())?;
-    let lock = fs::read_to_string(given.source.join("Cargo.lock")).ok();
-    if let Some(lock) = &lock {
-        put(&at.join("Cargo.lock"), lock)?;
-    }
+    let lock = given.source.join("Cargo.lock");
+    let lock = match fs::read_to_string(&lock) {
+        Ok(text) => {
+            put(&at.join("Cargo.lock"), &text)?;
+            Some(text)
+        }
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => None,
+        Err(why) => return Err(show(&lock, why)),
+    };
 
     // A crate can call its own macros as functions, and only there.
     let lib = given.lib.strip_prefix(given.dir).unwrap_or(given.lib);
@@ -114,15 +119,19 @@ pub fn run(given: &MacroCrate<'_>, asked: &[(String, String)]) -> Result<Vec<Wri
     };
     // This resolves and downloads, and runs nothing yet.
     cargo(&["tree", "--offline"]).or_else(|_| cargo(&["tree"]))?;
-    if let Some(lock) = &lock {
-        let made = at.join("Cargo.lock");
-        let made = fs::read_to_string(&made).map_err(|why| show(&made, why))?;
-        let known = locked(lock)?;
-        if let Some((name, ..)) = locked(&made)?.difference(&known).next() {
-            return Err(format!(
-                "`{name}` would not be the one that the project's `Cargo.lock` names"
-            ));
-        }
+    let made = at.join("Cargo.lock");
+    let made = fs::read_to_string(&made).map_err(|why| show(&made, why))?;
+    let known = lock.as_deref().map_or(Ok(BTreeSet::new()), locked)?;
+    if let Some((name, ..)) = locked(&made)?.difference(&known).next() {
+        return Err(match lock {
+            Some(_) => {
+                format!("`{name}` would not be the one that the project's `Cargo.lock` names")
+            }
+            None => format!(
+                "it needs `{name}`, and `{}` has no `Cargo.lock` to say which",
+                given.source.display()
+            ),
+        });
     }
     cargo(&["check", "--offline", "--locked"])?;
     let read = |number: usize| {

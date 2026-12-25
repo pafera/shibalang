@@ -1,0 +1,48 @@
+//! The zones of `Australia`; made by tools/generate.py.
+use pkg::Tz
+
+pub const ACT: Tz = Tz::AustraliaACT
+
+pub const ADELAIDE: Tz = Tz::AustraliaAdelaide
+
+pub const BRISBANE: Tz = Tz::AustraliaBrisbane
+
+pub const BROKEN_HILL: Tz = Tz::AustraliaBrokenHill
+
+pub const CANBERRA: Tz = Tz::AustraliaCanberra
+
+pub const CURRIE: Tz = Tz::AustraliaCurrie
+
+pub const DARWIN: Tz = Tz::AustraliaDarwin
+
+pub const EUCLA: Tz = Tz::AustraliaEucla
+
+pub const HOBART: Tz = Tz::AustraliaHobart
+
+pub const LHI: Tz = Tz::AustraliaLHI
+
+pub const LINDEMAN: Tz = Tz::AustraliaLindeman
+
+pub const LORD_HOWE: Tz = Tz::AustraliaLordHowe
+
+pub const MELBOURNE: Tz = Tz::AustraliaMelbourne
+
+pub const NSW: Tz = Tz::AustraliaNSW
+
+pub const NORTH: Tz = Tz::AustraliaNorth
+
+pub const PERTH: Tz = Tz::AustraliaPerth
+
+pub const QUEENSLAND: Tz = Tz::AustraliaQueensland
+
+pub const SOUTH: Tz = Tz::AustraliaSouth
+
+pub const SYDNEY: Tz = Tz::AustraliaSydney
+
+pub const TASMANIA: Tz = Tz::AustraliaTasmania
+
+pub const VICTORIA: Tz = Tz::AustraliaVictoria
+
+pub const WEST: Tz = Tz::AustraliaWest
+
+pub const YANCOWINNA: Tz = Tz::AustraliaYancowinna

@@ -1,0 +1,153 @@
+//! `Tz` as a time zone of `rs_chrono`.
+use std::fmt
+
+use rs_chrono::{DateTime, Duration, FixedOffset, LocalResult, NaiveDate, NaiveDateTime, NaiveTime}
+use rs_chrono::{Offset, TimeZone}
+
+use pkg::spans::Timespan
+use pkg::tz::Tz
+
+/// An offset of a zone, and the zone.
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub struct TzOffset {
+    tz: Tz
+    offset: Timespan
+}
+
+/// The parts of an offset.
+pub trait OffsetComponents {
+    /// The offset from UTC without daylight saving time.
+    fn base_utc_offset(&self) -> Duration
+    /// What daylight saving time adds.
+    fn dst_offset(&self) -> Duration
+}
+
+/// The names of an offset.
+pub trait OffsetName {
+    /// The name of the zone, as `Europe/Berlin`.
+    fn tz_id(&self) -> &str
+    /// The short name, as `CEST`, if it has one.
+    fn abbreviation(&self) -> Option<&str>
+}
+
+impl OffsetComponents for TzOffset {
+    fn base_utc_offset(&self) -> Duration {
+        Duration::seconds(self.offset.utc_offset as i64)
+    }
+    fn dst_offset(&self) -> Duration {
+        Duration::seconds(self.offset.dst_offset as i64)
+    }
+}
+
+impl OffsetName for TzOffset {
+    fn tz_id(&self) -> &str {
+        self.tz.name()
+    }
+    fn abbreviation(&self) -> Option<&str> {
+        self.offset.name
+    }
+}
+
+impl Offset for TzOffset {
+    fn fix(&self) -> FixedOffset {
+        self.offset.fix()
+    }
+}
+
+impl fmt::Display for TzOffset {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        if let Some(name) = self.offset.name {
+            f.write_str(name)
+            return
+        }
+        let total = self.offset.total()
+        let sign = if total < 0 {
+            "-"
+        } else {
+            "+"
+        }
+        let minutes = total.abs() / 60
+        f.write_str(&format("{sign}{:02}", minutes / 60))
+        if minutes % 60 != 0 {
+            f.write_str(&format("{:02}", minutes % 60))
+        }
+    }
+}
+
+impl fmt::Debug for TzOffset {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        fmt::Display::fmt(self, f)
+    }
+}
+
+impl TimeZone for Tz {
+    type Offset = TzOffset
+    fn from_offset(offset: &TzOffset) -> Tz {
+        offset.tz
+    }
+    fn offset_from_local_date(&self, local: &NaiveDate) -> LocalResult<TzOffset> {
+        let earliest = self.offset_from_local_datetime(&local.and_time(NaiveTime::MIN))
+        let latest = self.offset_from_local_datetime(&local.and_hms_opt(23, 59, 59).unwrap())
+        // One offset wherever there is one, also on a day when the clock changes.
+        match (earliest, latest) {
+            (LocalResult::Single(offset), _) => LocalResult::Single(offset)
+            (_, LocalResult::Single(offset)) => LocalResult::Single(offset)
+            (LocalResult::Ambiguous(offset, _), _) => LocalResult::Single(offset)
+            (_, LocalResult::Ambiguous(offset, _)) => LocalResult::Single(offset)
+            (LocalResult::None, LocalResult::None) => LocalResult::None
+        }
+    }
+    fn offset_from_local_datetime(&self, local: &NaiveDateTime) -> LocalResult<TzOffset> {
+        let time = local.and_utc().timestamp()
+        let spans = self.timespans()
+        let Ok(at) = spans.find_local(time) else {
+            return LocalResult::None
+        }
+        let offset = fn(index: usize) { TzOffset { tz: *self, offset: spans.get(index) } }
+        if at > 0 && spans.local_span(at - 1).contains(time) {
+            return LocalResult::Ambiguous(offset(at - 1), offset(at))
+        }
+        if at + 1 < spans.len() && spans.local_span(at + 1).contains(time) {
+            return LocalResult::Ambiguous(offset(at), offset(at + 1))
+        }
+        LocalResult::Single(offset(at))
+    }
+    fn offset_from_utc_date(&self, utc: &NaiveDate) -> TzOffset {
+        self.offset_from_utc_datetime(&utc.and_time(NaiveTime::MIN))
+    }
+    fn offset_from_utc_datetime(&self, utc: &NaiveDateTime) -> TzOffset {
+        TzOffset { tz: *self, offset: self.timespans().at(utc.and_utc().timestamp()) }
+    }
+}
+
+/// The gap a local time is in, when the clock is put forward.
+pub struct GapInfo {
+    /// The local time at which the gap begins, and the offset before it.
+    pub begin: Option<(NaiveDateTime, TzOffset)>
+    /// The first time after the gap.
+    pub end: Option<DateTime<Tz>>
+}
+
+impl GapInfo {
+    /// The gap `local` is in, or `None` when the zone has this time.
+    pub fn new(local: &NaiveDateTime, tz: &Tz) -> Option<GapInfo> {
+        let spans = tz.timespans()
+        let Err(after) = spans.find_local(local.and_utc().timestamp()) else {
+            return None
+        }
+        let begin = if after == 0 {
+            None
+        } else {
+            let start = spans.local_span(after - 1).end?
+            let offset = TzOffset { tz: *tz, offset: spans.get(after - 1) }
+            DateTime::from_timestamp(start, 0).map(fn(time) { (time.naive_utc(), offset) })
+        }
+        let end = if after >= spans.len() {
+            None
+        } else {
+            let first = DateTime::from_timestamp(spans.local_span(after).begin?, 0)
+            first.and_then(fn(time) { tz.from_local_datetime(&time.naive_utc()).single() })
+        }
+        Some(GapInfo { begin, end })
+    }
+}

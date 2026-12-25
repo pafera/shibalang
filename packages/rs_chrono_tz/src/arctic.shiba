@@ -1,0 +1,4 @@
+//! The zones of `Arctic`; made by tools/generate.py.
+use pkg::Tz
+
+pub const LONGYEARBYEN: Tz = Tz::ArcticLongyearbyen
