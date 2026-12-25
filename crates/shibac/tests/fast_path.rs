@@ -13,17 +13,24 @@ fn run(dir: &Path) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-/// Set every file under `dir` to 10 s old, without sleeping.
-///
-/// This is safe with a stamp: setting the mtime moves the change time to now,
-/// and `Stamp::settled` only refuses a change time *newer than the build's
-/// start*, which this is not.
+/// Set every file under `dir` to 10 s old, and wait until its change time, which
+/// that moves to now, is old enough for `Stamp::settled`.
 fn age_tree(dir: &Path) {
+    age_files(dir);
+    age_change_times();
+}
+
+/// A change time ages only by itself: past the racy window of what was written.
+fn age_change_times() {
+    std::thread::sleep(Duration::from_millis(2100));
+}
+
+fn age_files(dir: &Path) {
     let when = SystemTime::now() - Duration::from_secs(10);
     for entry in fs::read_dir(dir).expect("read dir").flatten() {
         let path = entry.path();
         if path.is_dir() {
-            age_tree(&path);
+            age_files(&path);
         } else {
             fs::File::options()
                 .write(true)
@@ -59,6 +66,213 @@ fn a_c_source_edit_is_not_fast_pathed() {
     assert_eq!(run(dir).trim(), "1");
     fs::write(dir.join("c/v.c"), "long cval(void) { return 2; }\n").expect("edit");
     assert_eq!(run(dir).trim(), "2");
+    #[cfg(unix)]
+    {
+        edit_unseen(&dir.join("c/v.c"), "return 2", "return 3");
+        assert_eq!(run(dir).trim(), "3");
+    }
+}
+
+/// A C source or header saved while a build runs, after the compiler read it, is
+/// compiled by the next build: neither the object, the cache of objects nor the
+/// replay record hides it.
+#[cfg(unix)]
+#[test]
+fn a_c_file_saved_during_the_build_is_compiled_by_the_next() {
+    saved_during_the_build("c/v.c", Some("long cval(void) { return N; }"));
+    saved_during_the_build("c/n.h", Some("#define N 2"));
+}
+
+/// A header deleted while a build runs, after the compiler read it, fails the next.
+#[cfg(unix)]
+#[test]
+fn a_header_deleted_during_the_build_fails_the_next() {
+    saved_during_the_build("c/n.h", None);
+}
+
+/// Builds, runs and builds again a program whose C answers 1, where `saved` gets
+/// `text` as soon as it was compiled, which makes it answer 2. Without a text it is
+/// moved away, and the next build must fail.
+#[cfg(unix)]
+fn saved_during_the_build(saved: &str, text: Option<&str>) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let text = text.unwrap_or_default().replace("return N", "return 2");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = tmp.path();
+    fs::create_dir_all(dir.join("src")).expect("src");
+    fs::create_dir_all(dir.join("c")).expect("c");
+    fs::write(dir.join("c/v.h"), "long cval(void);\n").expect("header");
+    fs::write(
+        dir.join("c/v.c"),
+        "#include \"n.h\"\nlong cval(void) { return N; }\n",
+    )
+    .expect("source");
+    fs::write(dir.join("c/n.h"), "#define N 1\n").expect("other header");
+    fs::write(
+        dir.join("shiba.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies.c]\nv = { header = \"c/v.h\", sources = [\"c/v.c\"] }\n",
+    )
+    .expect("manifest");
+    fs::write(
+        dir.join("src/main.shiba"),
+        "import c \"v.h\" as v\n\nfn main() {\n    println(\"{}\", unsafe { v::cval() })\n}\n",
+    )
+    .expect("main");
+    // Compiles, then saves the source once, as an editor might.
+    let cc = dir.join("cc.sh");
+    fs::write(
+        &cc,
+        "#!/bin/sh\ncc \"$@\" || exit\ncase \" $* \" in *v.c*)\n  if [ ! -e \"$SAVED\" ]; then\n    if [ \"$TEXT\" ]; then echo \"$TEXT\" > \"$SOURCE\"; else mv \"$SOURCE\" \"$SOURCE.gone\"; fi\n    : > \"$SAVED\"\n  fi\nesac\n",
+    )
+    .expect("wrapper");
+    fs::set_permissions(&cc, fs::Permissions::from_mode(0o755)).expect("chmod");
+    age_tree(dir);
+    let run = || {
+        let output = crate::shibac_cmd()
+            .current_dir(dir)
+            .args(["run", "--no-daemon"])
+            .env("SHIBA_CC", &cc)
+            .env("SHIBA_HOME", dir.join("home"))
+            .env("SAVED", dir.join("saved"))
+            .env("SOURCE", dir.join(saved))
+            .env("TEXT", &text)
+            .output()
+            .expect("run shibac");
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        (
+            String::from_utf8_lossy(&output.stdout).trim().to_string(),
+            stderr,
+        )
+    };
+    let first = run();
+    assert_eq!(first.0, "1", "{}", first.1);
+    assert!(dir.join("saved").exists(), "the wrapper saved nothing");
+    let second = run();
+    if text.is_empty() {
+        assert_eq!(second.0, "", "a program ran without its header");
+        assert!(second.1.contains("n.h"), "{}", second.1);
+        return;
+    }
+    assert_eq!(second.0, "2", "{}", second.1);
+    let third = run();
+    assert_eq!(third.0, "2", "{}", third.1);
+}
+
+/// An edit to a header that only another C file includes is compiled.
+#[test]
+fn an_edit_to_a_nested_c_header_rebuilds() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = tmp.path();
+    for (file, text) in [
+        (
+            "shiba.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies.c]\nv = { header = \"c/v.h\", sources = [\"c/v.c\"] }\n",
+        ),
+        ("c/v.h", "#include \"size.h\"\nenum { SIZE = SIZE_OF_IT };\nlong cval(void);\n"),
+        ("c/size.h", "#define SIZE_OF_IT 1\n"),
+        ("c/n.h", "#define N 1\n"),
+        ("c/v.c", "#include \"n.h\"\nlong cval(void) { return N; }\n"),
+        (
+            "src/main.shiba",
+            "import c \"v.h\" as v\n\nfn main() {\n    println(\"{} {}\", unsafe { v::cval() }, v::SIZE)\n}\n",
+        ),
+    ] {
+        let path = dir.join(file);
+        fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        fs::write(path, text).expect("write");
+    }
+    assert_eq!(run(dir).trim(), "1 1");
+    assert_eq!(run(dir).trim(), "1 1");
+    fs::write(dir.join("c/n.h"), "#define N 2\n").expect("edit");
+    assert_eq!(run(dir).trim(), "2 1");
+    fs::write(dir.join("c/size.h"), "#define SIZE_OF_IT 2\n").expect("edit");
+    assert_eq!(run(dir).trim(), "2 2");
+    // `check` compiles no C, so a header only an older object read does not count.
+    fs::write(dir.join("c/v.c"), "long cval(void) { return 3; }\n").expect("edit");
+    fs::remove_file(dir.join("c/n.h")).expect("remove");
+    let check = || {
+        let output = crate::shibac_cmd()
+            .current_dir(dir)
+            .args(["check", "--no-daemon"])
+            .env("SHIBA_TIMINGS", "1")
+            .output()
+            .expect("run shibac");
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    check();
+    let again = check();
+    assert!(
+        again.contains("replay:") || again.contains("fast-path"),
+        "{again}"
+    );
+}
+
+/// A build script that names a file it writes itself runs once.
+#[test]
+fn a_build_script_that_names_what_it_writes_runs_once() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = tmp.path();
+    fs::create_dir_all(dir.join("src")).expect("src");
+    for (file, text) in [
+        ("shiba.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n"),
+        ("src/main.shiba", "fn main() {\n    println(\"hi\")\n}\n"),
+        ("seed.txt", "a"),
+        (
+            "build.shiba",
+            "fn main() {\n    let out = std::env::var(\"OUT_DIR\").unwrap()\n    let path = format(\"{out}/made.txt\")\n    let old = std::fs::read_to_string(path.as_str()).unwrap_or(String::new())\n    std::fs::write(path.as_str(), format(\"{old}x\")).unwrap()\n    println(\"shiba:rerun-if-changed={path}\")\n    println(\"shiba:rerun-if-changed=seed.txt\")\n}\n",
+        ),
+    ] {
+        fs::write(dir.join(file), text).expect("write");
+    }
+    let runs = || {
+        let output = crate::shibac_build_cmd()
+            .current_dir(dir)
+            .args(["build", "--no-daemon"])
+            .output()
+            .expect("run shibac");
+        assert!(output.status.success(), "{output:?}");
+        let made = dir.join("target/shiba/debug/build/out/made.txt");
+        fs::read_to_string(made).expect("made").len()
+    };
+    assert_eq!(runs(), 1);
+    assert_eq!(runs(), 1, "nothing changed");
+    assert_eq!(runs(), 1, "nothing changed again");
+    fs::write(dir.join("seed.txt"), "b").expect("edit");
+    assert_eq!(runs(), 2, "after an edit");
+}
+
+/// Replace `from` by `to`, of the same length, in `path` and put its mtime back.
+fn edit_unseen(path: &Path, from: &str, to: &str) {
+    assert_eq!(from.len(), to.len());
+    let when = (fs::metadata(path).and_then(|meta| meta.modified())).expect("mtime");
+    let text = fs::read_to_string(path).expect("read");
+    assert!(text.contains(from));
+    fs::write(path, text.replace(from, to)).expect("edit");
+    (fs::File::options().write(true).open(path))
+        .and_then(|file| file.set_modified(when))
+        .expect("put the mtime back");
+}
+
+/// An edit that keeps the length and the mtime still moves the change time.
+#[test]
+fn an_edit_that_puts_the_mtime_back_rebuilds() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = tmp.path();
+    let main = dir.join("src/main.shiba");
+    fs::create_dir_all(dir.join("src")).expect("src");
+    fs::write(
+        dir.join("shiba.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("manifest");
+    fs::write(&main, "fn main() {\n    println(\"AAAA\")\n}\n").expect("main");
+    age_tree(dir);
+    assert_eq!(run(dir).trim(), "AAAA");
+    assert_eq!(run(dir).trim(), "AAAA");
+    edit_unseen(&main, "AAAA", "BBBB");
+    assert_eq!(run(dir).trim(), "BBBB");
 }
 
 /// A library `app` using the library `dep`; `body` is `app`'s `src/lib.shiba`.
@@ -117,8 +331,10 @@ fn build_lib(dir: &Path) -> (i32, &'static str) {
 /// warning, the replay), and an edit to a dependency or the manifest misses it.
 #[test]
 fn a_no_change_lib_build_skips_the_front_end_until_an_input_changes() {
+    // Off Unix no stamp is trusted, so the contents are compared.
+    let quiet = if cfg!(unix) { "fast-path" } else { "replay" };
     for (body, expect) in [
-        ("pub fn f() -> i32 {\n    dep::one() + 1\n}\n", "fast-path"),
+        ("pub fn f() -> i32 {\n    dep::one() + 1\n}\n", quiet),
         // A truncating cast warns, which rules the fast path out but not the replay.
         (
             "pub fn f(n: i64) -> i32 {\n    n as i32 + dep::one()\n}\n",
@@ -639,6 +855,7 @@ fn copied_over_is_not_trusted(forge_equal_change_times: bool) {
         }
     };
     copy(&good_file);
+    age_change_times();
     assert_eq!(check_full(dir).0, 0, "cold");
     assert_replay_reads(check_full(dir).3, false, "no change");
     copy(&evil_file);

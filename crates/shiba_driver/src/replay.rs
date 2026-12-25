@@ -1,9 +1,9 @@
 //! Repeating the last result when no input has changed.
 
 use super::{
-    fs, incremental, mark, package_has_test_code, parallel_map, resident, timing_on, Aborted,
-    Artifacts, DiagFormat, Diagnostic, Emit, FileId, FxHashMap, FxHashSet, PackageSource, Path,
-    PathBuf, Resident, Session,
+    c_object_path, depfile_inputs, fs, incremental, mark, package_has_test_code, parallel_map,
+    resident, timing_on, Aborted, Artifacts, DiagFormat, Diagnostic, Emit, FileId, FxHashMap,
+    FxHashSet, PackageSource, Path, PathBuf, Resident, Session,
 };
 
 impl Session {
@@ -43,7 +43,9 @@ impl Session {
         let mut files: Vec<&Path> = pkg.files.iter().map(|item| item.path.as_path()).collect();
         // The last build's tree stamp covered the files its includes read.
         files.extend(manifest.included.iter().map(PathBuf::as_path));
-        if manifest.tree != incremental::tree_stamp(&self.options, self.options.emit, &files) {
+        let started = self.build_started;
+        let tree = incremental::tree_stamp(&self.options, self.options.emit, &files, started);
+        if tree.is_none() || manifest.tree != tree {
             return None;
         }
         let artifacts = match self.options.emit {
@@ -371,12 +373,33 @@ impl Session {
         Some(artifacts)
     }
 
-    /// What a build reads that is no shiba source or include: the manifest,
-    /// the lockfile, the headers `import c` read and each C dependency's
-    /// header, sources, static libraries and the files beside its headers.
+    /// The files clang and the C compiler read for this build, and the sources and
+    /// static libraries it links.
+    fn c_reads(&self) -> Vec<PathBuf> {
+        let options = &self.options;
+        let mut read = self.import_headers.clone();
+        if !self.links() {
+            return read;
+        }
+        for dep in &options.c_deps {
+            read.extend(dep.static_libs.iter().map(|path| options.root.join(path)));
+            for source in &dep.sources {
+                read.push(options.root.join(source));
+                let object = c_object_path(&options.out_dir.join(".c"), &dep.name, source);
+                if let Ok(text) = fs::read_to_string(object.with_extension("d")) {
+                    read.extend(depfile_inputs(&text));
+                }
+            }
+        }
+        read
+    }
+
+    /// What a build may read that is no shiba source or include: [`Self::c_reads`],
+    /// the manifest, the lockfile, and each C dependency's header, sources, static
+    /// libraries and the files beside its headers.
     pub(super) fn c_inputs(&self) -> Vec<PathBuf> {
         let options = &self.options;
-        let mut read: Vec<PathBuf> = self.import_headers.clone();
+        let mut read = self.c_reads();
         for name in ["shiba.toml", "shiba.lock"] {
             read.push(options.root.join(name));
         }
@@ -428,14 +451,16 @@ impl Session {
                 return;
             }
         };
-        let mut read: Vec<PathBuf> = self.included.clone();
-        read.extend(self.c_inputs());
         // Each script's own text and every file it named are inputs
         // like a header or a manifest: the replay hashes and compares them.
+        let mut certain: FxHashSet<PathBuf> = self.included.iter().cloned().collect();
         for script in &self.scripts_run {
-            read.push(script.script.clone());
-            read.extend(script.named.iter().cloned());
+            certain.insert(script.script.clone());
+            certain.extend(script.named.iter().cloned());
         }
+        certain.extend(self.c_reads());
+        let mut read = self.c_inputs();
+        read.extend(certain.iter().cloned());
         read.sort();
         read.dedup();
         // Every input is hashed with `content_key`, never with the
@@ -456,7 +481,18 @@ impl Session {
         for (&at, found) in missing.iter().zip(hashed) {
             inputs[at] = found;
         }
+        // One that this build read and is gone now went since. The others need not
+        // be there: a manifest, a lockfile, a header found elsewhere.
+        let gone = (read.iter().zip(&inputs))
+            .any(|(path, found)| found.is_none() && certain.contains(path));
         let inputs: Vec<(PathBuf, incremental::Key)> = inputs.into_iter().flatten().collect();
+        // They were hashed just now, after the build read them: one that changed
+        // since the build began may hold what it did not see.
+        let start = self.build_started;
+        if gone || (inputs.iter()).any(|(path, _)| resident::changed_since(path, start)) {
+            incremental::Replay::forget(&dir, &emit);
+            return;
+        }
         // A text `load` took from the replay check keeps the hash made there,
         // and one the resident already read keeps the hash its probe made:
         // only a file neither has read is hashed here.

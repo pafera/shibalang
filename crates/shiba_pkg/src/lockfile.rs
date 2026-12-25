@@ -467,8 +467,8 @@ struct StampEntry {
 /// checksum it had, without reading a byte.
 ///
 /// The key covers each entry's relative path, length, mtime, inode and ctime.
-/// A file whose mtime is within [`RACY`] of now is never trusted from the
-/// cache: a write in the same tick would leave the stamp unchanged.
+/// A file whose mtime or ctime is within [`RACY`] of now is never trusted from
+/// the cache: a write in the same tick would leave the stamp unchanged.
 pub(crate) struct StampCache {
     /// By package root, as the path it was asked about.
     entries: std::collections::BTreeMap<String, StampEntry>,
@@ -477,8 +477,9 @@ pub(crate) struct StampCache {
     hashed: usize,
 }
 
-/// A file whose mtime is this close to now may hide a later write in the same
-/// tick, so it is hashed rather than trusted.
+/// A file whose mtime or ctime is this close to now may hide a later write in
+/// the same tick, so it is hashed rather than trusted. A writer can put the
+/// mtime back, never the ctime.
 const RACY: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl StampCache {
@@ -581,7 +582,7 @@ fn stamp_key(base: &Path, files: &[Entry], outside: &[Outside]) -> Option<String
 }
 
 /// Feed `file`'s length, mtime, inode and ctime to `hasher`; `None` when they
-/// cannot be read or the mtime is too close to `now` to trust.
+/// cannot be read or one of the times is too close to `now` to trust.
 fn stamp_into(hasher: &mut Sha256, file: &Path, now: std::time::SystemTime) -> Option<()> {
     let meta = std::fs::metadata(file).ok()?;
     let mtime = meta.modified().ok()?;
@@ -608,6 +609,13 @@ fn stamp_into(hasher: &mut Sha256, file: &Path, now: std::time::SystemTime) -> O
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
+        // A ctime ahead of `now` is no older than a racy one.
+        let since = now.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+        let ctime = u128::try_from(meta.ctime()).ok()? * 1_000_000_000
+            + u128::try_from(meta.ctime_nsec()).ok()?;
+        if since.saturating_sub(ctime) < RACY.as_nanos() {
+            return None;
+        }
         hasher.update(meta.ino().to_le_bytes());
         hasher.update(meta.ctime().to_le_bytes());
         hasher.update(meta.ctime_nsec().to_le_bytes());

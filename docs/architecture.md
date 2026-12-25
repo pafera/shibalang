@@ -118,7 +118,7 @@ The code is in `crates/shibac/src/daemon.rs` (the server) and `crates/shiba_driv
 - It exits after 10 idle minutes (`SHIBA_DAEMON_IDLE`, in seconds). Above 4096 MiB (`SHIBA_DAEMON_MAX_MB`) it drops the packages used least recently.
 - Its socket is in a directory only the user can open, and it checks the user id of each client.
 
-It trusts a file's size and time only if the file is at least two seconds old. A newer file is read again, because a second edit might not change its time.
+It trusts a file's size, modification time and change time only if both times were at least two seconds old when the build began. A newer file is read again, because a second edit might not change its times.
 
 If only function bodies changed, it also keeps the resolved package and `GlobalCtxt`, and resolves the changed bodies again. Definition ids must then stay the same.
 

@@ -680,6 +680,8 @@ fn age(dir: &Path) {
                 .set_modified(std::time::SystemTime::now() - std::time::Duration::from_hours(1));
         }
     }
+    // The ctime ages only by itself.
+    std::thread::sleep(std::time::Duration::from_millis(2100));
 }
 
 /// A checksum taken through the cache is the one the tree gives.
@@ -2391,4 +2393,28 @@ fn branches_differing_in_case_are_distinct_in_the_db() {
     };
     assert_eq!(low.commit, rev("refs/heads/a_b"));
     assert_eq!(up.commit, rev("refs/heads/A_B"));
+}
+
+/// A rewrite in the tick the stamp was taken in, the mtime put back, leaves
+/// the stamp as it was: such a stamp is never kept.
+#[test]
+fn a_rewrite_in_the_same_tick_is_seen() {
+    let dir = tree(&[("shiba.toml", LEFT), ("src/lib.shiba", LEFT_LIB)]);
+    let lib = dir.path().join("src/lib.shiba");
+    let old = std::time::SystemTime::now() - std::time::Duration::from_hours(1);
+    let write = |text: &str| {
+        std::fs::write(&lib, text).expect("write");
+        let file = std::fs::File::options().write(true).open(&lib);
+        file.and_then(|file| file.set_modified(old)).expect("mtime");
+    };
+    age(dir.path());
+    let mut cache = crate::lockfile::StampCache::load(&dir.path().join("absent.json"));
+    for round in 0..50 {
+        write(&LEFT_LIB.replace('1', if round % 2 == 0 { "2" } else { "3" }));
+        assert_eq!(
+            cache.checksum(dir.path(), true),
+            crate::lockfile::checksum_local(dir.path()),
+            "round {round}"
+        );
+    }
 }

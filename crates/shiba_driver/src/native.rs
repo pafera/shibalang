@@ -359,10 +359,10 @@ impl Session {
                     .map(str::to_string)
                     .collect();
                 let _ = fs::write(&record, format!("{given}\n{}", directives.join("\n")));
-                // The mtime is set, not left to the write: truncating an empty
-                // file does not touch it on Windows (POSIX's O_TRUNC does).
-                let _ = fs::File::create(&stamp)
-                    .and_then(|file| file.set_modified(std::time::SystemTime::now()));
+                // The time the build began: a file the script named that was
+                // saved while it ran is newer.
+                let _ =
+                    fs::File::create(&stamp).and_then(|file| file.set_modified(self.build_started));
                 self.note_build_script(package_root, &script, &directives);
                 self.apply_build_directives(package_root, &directives);
             }
@@ -398,6 +398,7 @@ impl Session {
     ) -> Option<Vec<String>> {
         let text = fs::read_to_string(record).ok()?;
         let stamp_time = fs::metadata(stamp).and_then(|meta| meta.modified()).ok()?;
+        let done = fs::metadata(record).and_then(|meta| meta.modified()).ok()?;
         let mut lines = text.lines();
         if lines.next() != Some(given) {
             return None;
@@ -412,9 +413,15 @@ impl Session {
         }
         // The script itself always counts: editing it re-runs it.
         let stale = std::iter::once(BUILD_SCRIPT).chain(named).any(|path| {
-            fs::metadata(package_root.join(path))
-                .and_then(|meta| meta.modified())
-                .map_or(true, |time| time > stamp_time)
+            let path = package_root.join(path);
+            // What the script wrote in its own directory is older than the record,
+            // which is written once it is done.
+            let own = record.with_file_name("out");
+            if path.starts_with(own) {
+                let made = fs::metadata(&path).and_then(|meta| meta.modified());
+                return made.map_or(true, |made| made > done);
+            }
+            crate::resident::changed_since(&path, stamp_time)
         });
         (!stale).then_some(directives)
     }

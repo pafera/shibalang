@@ -67,24 +67,78 @@ impl Stamp {
     /// The stamp, unless it may describe bytes other than the ones a build
     /// read.
     ///
-    /// Two conditions, both needed: the mtime is at least `RACY` older than
-    /// `at` (a file written just before the build could be written again in
-    /// the same tick), and the change time is no newer than `at` (on Unix a
-    /// writer that puts the mtime back still moves the kernel-set ctime, so a
-    /// stamp taken after such a write is refused; off Unix there is no
-    /// identity, so nothing is settled). `at` is when the build began, before
-    /// it read anything.
+    /// The mtime and the change time are both at least `RACY` older than `at`:
+    /// a file written just before the build could be written again in the same
+    /// tick. On Unix a writer that puts the mtime back still moves the
+    /// kernel-set ctime; off Unix there is no identity, so nothing is settled.
+    /// `at` is when the build began, before it read anything.
     pub(crate) fn settled(self, at: SystemTime) -> Option<Stamp> {
         let now = at.duration_since(UNIX_EPOCH).ok()?.as_nanos();
         let (_, _, (ctime, ctime_nsec)) = self.identity?;
         let ctime = u128::try_from(ctime).ok()? * 1_000_000_000 + ctime_nsec as u128;
-        (now.saturating_sub(self.mtime) >= RACY.as_nanos() && ctime <= now).then_some(self)
+        let old = |time: u128| now.saturating_sub(time) >= RACY.as_nanos();
+        (old(self.mtime) && old(ctime)).then_some(self)
     }
 
     /// The file's length, as the stamp saw it.
     pub(crate) fn len(self) -> u64 {
         self.len
     }
+}
+
+/// The time a file written now is given; none written later is older. Linux gives
+/// that of its last clock tick, some milliseconds ago.
+pub(crate) fn write_time() -> SystemTime {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: an all-zero `timespec` is a valid out-buffer.
+        let mut now: libc::timespec = unsafe { std::mem::zeroed() };
+        // SAFETY: `now` is a writable `timespec`.
+        let status = unsafe { libc::clock_gettime(libc::CLOCK_REALTIME_COARSE, &raw mut now) };
+        let secs = u64::try_from(now.tv_sec).ok().filter(|_| status == 0);
+        let time = secs.map(|secs| Duration::new(secs, now.tv_nsec as u32));
+        if let Some(time) = time.and_then(|time| UNIX_EPOCH.checked_add(time)) {
+            return time;
+        }
+    }
+    SystemTime::now()
+}
+
+/// Wait, some milliseconds at most, until a file written now is newer than `start`.
+/// What is read after that holds every write that does not look newer.
+pub(crate) fn pass_tick(start: SystemTime) {
+    // The bound is for a clock that was set back.
+    for _ in 0..200 {
+        if write_time() > start {
+            return;
+        }
+        std::thread::sleep(Duration::from_micros(500));
+    }
+}
+
+/// Whether `path` was written after `start`, so that a build which began then, and
+/// read it after [`pass_tick`], may have read something else. A file that cannot be
+/// read may have been.
+pub(crate) fn changed_since(path: &Path, start: SystemTime) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return true;
+    };
+    // The change time alone, where there is one: an mtime can be in the future.
+    #[cfg(unix)]
+    let changed = {
+        use std::os::unix::fs::MetadataExt;
+        let secs = u64::try_from(meta.ctime()).unwrap_or(0);
+        UNIX_EPOCH.checked_add(Duration::new(secs, meta.ctime_nsec() as u32))
+    };
+    #[cfg(not(unix))]
+    let changed = meta.modified().ok();
+    let Some(changed) = changed else {
+        return true;
+    };
+    // Some file systems count whole seconds, or two.
+    let whole = nanos(changed).is_multiple_of(1_000_000_000);
+    let margin = if whole { RACY } else { Duration::ZERO };
+    changed.checked_add(margin).is_none_or(|end| end > start)
 }
 
 /// `time` as nanoseconds since the epoch, `0` before it.
@@ -719,12 +773,13 @@ impl Resident {
     }
 
     /// Remember the files `path`'s includes read, and what each held. The
-    /// stamps are taken after the reads, so a write since shows as unsettled.
+    /// stamps are taken after the reads, so a write since the build began shows
+    /// as unsettled.
     pub(crate) fn set_includes(&mut self, path: &Path, includes: Vec<(PathBuf, [u8; 32])>) {
+        let started = self.started();
         if let Some(entry) = self.files.get_mut(path) {
-            let now = SystemTime::now();
             entry.include_stamps = (includes.iter())
-                .map(|(path, _)| Stamp::of(path).and_then(|stamp| stamp.settled(now)))
+                .map(|(path, _)| Stamp::of(path).and_then(|stamp| stamp.settled(started)))
                 .collect();
             entry.includes = includes;
         }

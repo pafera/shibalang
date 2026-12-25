@@ -2021,15 +2021,18 @@ fn a_record_rejects_another_builds_diagnostics() {
     assert_eq!(again, quiet);
 }
 
-/// A depfile's inputs, with a continued line and a space in a name.
+/// A depfile's inputs, with a continued line and a space, `#` and `$` in a name.
 #[test]
 fn a_depfile_lists_what_the_compile_read() {
-    let text = "out/a.o: \\\n  src/a.c \\\n  inc/my\\ dir/a.h /usr/include/x.h\n";
+    let text = "out/a.o: \\\n  src/a.c \\\n  inc/my\\ dir/a.h c\\#/$$a.h /usr/include/x.h\n";
     let inputs: Vec<String> = crate::depfile_inputs(text)
         .iter()
         .map(|path| path.display().to_string())
         .collect();
-    assert_eq!(inputs, ["src/a.c", "inc/my dir/a.h", "/usr/include/x.h"]);
+    assert_eq!(
+        inputs,
+        ["src/a.c", "inc/my dir/a.h", "c#/$a.h", "/usr/include/x.h"]
+    );
     assert!(crate::depfile_inputs("no target here").is_empty());
 }
 
@@ -2104,6 +2107,8 @@ fn write_settled(path: &Path, text: &str) {
     let past = std::time::SystemTime::now() - std::time::Duration::from_hours(1);
     let file = fs::File::options().write(true).open(path).expect("open");
     file.set_modified(past).expect("set the mtime");
+    // The change time ages only by itself.
+    std::thread::sleep(std::time::Duration::from_millis(2100));
 }
 
 /// A resident build trusts an included file's settled stamp instead of
@@ -2138,6 +2143,7 @@ fn a_resident_trusts_an_unchanged_includes_stamp_and_sees_an_edit() {
     fs::write(&data, "two\n").expect("write");
     let file = fs::File::options().write(true).open(&data).expect("open");
     file.set_modified(mtime).expect("set the mtime");
+    std::thread::sleep(std::time::Duration::from_millis(2100));
     let (run, resident) = include_build(dir.path(), "3", resident);
     let stats = resident.as_ref().expect("the resident").stats();
     assert_eq!(run, clean("3", "two\n"));
@@ -3260,4 +3266,43 @@ fn the_link_directives_in_use_are_accepted() {
     assert!(super::is_link_search("csrc/win/x64"));
     assert!(super::is_link_search("my libs -x"));
     assert!(!super::is_link_search(" -Wl,-x"));
+}
+
+/// A file saved while a build runs is not stamped with what the build made of
+/// its old text, however long the build runs on.
+#[cfg(unix)]
+#[test]
+fn a_file_saved_during_a_build_leaves_no_tree_stamp() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("main.shiba");
+    let started = std::time::SystemTime::now();
+    std::fs::write(&path, "fn main() {}\n").expect("save");
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    let stamp = |started| {
+        crate::incremental::tree_stamp(&Options::default(), Emit::Check, &[path.as_path()], started)
+    };
+    assert!(stamp(started).is_none());
+    assert!(stamp(std::time::SystemTime::now()).is_some());
+}
+
+/// A file saved since a build began may not hold what the build read of it.
+#[cfg(unix)]
+#[test]
+fn a_file_saved_since_a_build_began_counts_as_changed() {
+    use crate::resident::{changed_since, pass_tick};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("data.txt");
+    for _ in 0..100 {
+        std::fs::write(&path, "one").expect("save");
+        let started = std::time::SystemTime::now();
+        assert!(!changed_since(&path, started), "saved before the build");
+        pass_tick(started);
+        std::fs::write(&path, "two").expect("save");
+        assert!(changed_since(&path, started), "saved after its first tick");
+    }
+    assert!(changed_since(
+        &dir.path().join("absent"),
+        std::time::SystemTime::now()
+    ));
 }

@@ -13,6 +13,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::SystemTime;
+
+use crate::resident::{changed_since, pass_tick};
 
 /// Hits and misses this process, for `SHIBA_TIMINGS`.
 pub(crate) static HITS: AtomicUsize = AtomicUsize::new(0);
@@ -65,6 +68,9 @@ pub(crate) fn compile(job: &Job<'_>) -> Result<(), Failed> {
             return Ok(());
         }
     }
+    // What is saved from here on is newer than `started`.
+    let started = SystemTime::now();
+    pass_tick(started);
     let mut command = Command::new(job.program);
     command.args(job.args).arg("-MD").arg("-MF").arg(job.deps);
     match command.output() {
@@ -78,7 +84,7 @@ pub(crate) fn compile(job: &Job<'_>) -> Result<(), Failed> {
     }
     MISSES.fetch_add(1, Ordering::Relaxed);
     if let (Some(cache), Some(base)) = (&cache, &base) {
-        publish(cache, base, job);
+        publish(cache, base, job, started);
     }
     Ok(())
 }
@@ -90,7 +96,7 @@ fn base_key(job: &Job<'_>) -> Option<String> {
         hasher.update((bytes.len() as u64).to_le_bytes());
         hasher.update(bytes);
     };
-    put(b"shiba-c-cache 1");
+    put(b"shiba-c-cache 2");
     put(job.target.as_bytes());
     put(&identity(job.program)?);
     let object = job.object.display().to_string();
@@ -199,7 +205,7 @@ fn hit(cache: &Path, base: &str, job: &Job<'_>) -> bool {
     let _ = fs::File::options()
         .append(true)
         .open(&entry)
-        .and_then(|file| file.set_modified(std::time::SystemTime::now()));
+        .and_then(|file| file.set_modified(SystemTime::now()));
     true
 }
 
@@ -218,9 +224,11 @@ fn write_new(path: &Path, bytes: &[u8]) -> bool {
     done
 }
 
-/// Copy what `job` compiled into the cache: object and sum first, the
-/// header list last, each through a temp file and a rename.
-fn publish(cache: &Path, base: &str, job: &Job<'_>) {
+/// Copy what `job` compiled since `started` into the cache: object and sum first,
+/// the header list last, each through a temp file and a rename. Nothing when the
+/// source or a header may have changed under the compiler: other projects would
+/// take the old object for the new text.
+fn publish(cache: &Path, base: &str, job: &Job<'_>, started: SystemTime) {
     let Ok(text) = fs::read_to_string(job.deps) else {
         return;
     };
@@ -231,6 +239,13 @@ fn publish(cache: &Path, base: &str, job: &Job<'_>) {
     let Some(key) = full_key(base, &headers) else {
         return;
     };
+    // Asked after the bytes were read for the key.
+    if base_key(job).as_deref() != Some(base)
+        || changed_since(job.source, started)
+        || (headers.iter()).any(|header| changed_since(header, started))
+    {
+        return;
+    }
     let Ok(bytes) = fs::read(job.object) else {
         return;
     };
@@ -254,7 +269,7 @@ fn evict(cache: &Path, cap: u64) {
     let Ok(entries) = fs::read_dir(cache) else {
         return;
     };
-    let mut objects: Vec<(std::time::SystemTime, u64, PathBuf)> = entries
+    let mut objects: Vec<(SystemTime, u64, PathBuf)> = entries
         .flatten()
         .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "o"))
         .filter_map(|entry| {
@@ -293,9 +308,12 @@ fn checksum(bytes: &[u8]) -> String {
     format!("{} {}", bytes.len(), hex(&Sha256::digest(bytes)))
 }
 
-/// A path in a depfile: a space written `\ `.
+/// A path in a depfile, as `depfile_inputs` reads it.
 fn escape(path: &Path) -> String {
-    path.display().to_string().replace(' ', "\\ ")
+    (path.display().to_string())
+        .replace(' ', "\\ ")
+        .replace('#', "\\#")
+        .replace('$', "$$")
 }
 
 #[cfg(test)]

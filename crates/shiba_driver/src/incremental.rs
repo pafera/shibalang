@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use std::hash::Hasher;
 
@@ -20,6 +20,7 @@ use shiba_hir::{DefId, DefKind, Package};
 use shiba_span::{FileId, SourceMap, Span};
 use siphasher::sip128::{Hasher128, SipHasher13};
 
+use crate::resident::{changed_since, Stamp};
 use crate::Options;
 
 /// Bumped whenever a key's inputs or the manifest's shape change.
@@ -205,14 +206,25 @@ impl Bindings {
         same.then_some(kept)
     }
 
-    /// Keeps the bindings clang made from `inputs`, or nothing when one of
-    /// them cannot be read back.
-    pub fn store(path: &Path, key: Key, inputs: &[PathBuf], source: &str, skipped: Vec<String>) {
+    /// Keeps the bindings clang made from `inputs` since `started`, or nothing when
+    /// one of them cannot be read back or may have changed under it.
+    pub fn store(
+        path: &Path,
+        key: Key,
+        inputs: &[PathBuf],
+        started: SystemTime,
+        source: &str,
+        skipped: Vec<String>,
+    ) {
         let inputs: Option<Vec<(PathBuf, Key)>> = inputs
             .iter()
             .map(|input| Some((input.clone(), content_key(&fs::read(input).ok()?))))
             .collect();
-        let Some(inputs) = inputs else {
+        // Asked after the hashes were made.
+        let same = |inputs: &Vec<(PathBuf, Key)>| {
+            !(inputs.iter()).any(|(input, _)| changed_since(input, started))
+        };
+        let Some(inputs) = inputs.filter(same) else {
             let _ = fs::remove_file(path);
             return;
         };
@@ -2844,11 +2856,15 @@ pub struct Keys {
 /// record one.
 ///
 /// It covers the global key (the options, the compiler's identity and the
-/// file paths), the emit mode and each file's length and mtime. A file
-/// modified within two seconds of now is "racy" — a later edit in the same
-/// second would keep its mtime — so no stamp is recorded then.
-#[must_use]
-pub fn tree_stamp(options: &Options, emit: crate::Emit, files: &[&Path]) -> Option<Key> {
+/// file paths), the emit mode and each file's stamp. One that is not
+/// [`Stamp::settled`] at `started`, when the build began, may have changed
+/// since the build read it, so there is no stamp then. Off Unix there never is.
+pub(crate) fn tree_stamp(
+    options: &Options,
+    emit: crate::Emit,
+    files: &[&Path],
+    started: SystemTime,
+) -> Option<Key> {
     let mut hasher = KeyHash::new();
     field(&mut hasher, &CACHE_FORMAT.to_le_bytes());
     let global = GlobalKey {
@@ -2859,18 +2875,12 @@ pub fn tree_stamp(options: &Options, emit: crate::Emit, files: &[&Path]) -> Opti
     .key();
     field(&mut hasher, global.0.as_slice());
     field(&mut hasher, format!("{emit:?}").as_bytes());
-    let now = SystemTime::now();
-    let mut racy = false;
     for path in files {
-        let meta = fs::metadata(path).ok()?;
-        let mtime = meta.modified().ok()?;
-        let age = now.duration_since(mtime).unwrap_or_default();
-        racy |= age < Duration::from_secs(2);
+        let stamp = Stamp::of(path)?.settled(started)?;
         field(&mut hasher, path.to_string_lossy().as_bytes());
-        field(&mut hasher, &meta.len().to_le_bytes());
-        field(&mut hasher, &mtime_nanos(mtime).to_le_bytes());
+        field(&mut hasher, format!("{stamp:?}").as_bytes());
     }
-    (!racy).then(|| finish(hasher))
+    Some(finish(hasher))
 }
 
 fn mtime_nanos(time: SystemTime) -> u128 {
@@ -3691,7 +3701,7 @@ fn main() {
 
     #[test]
     fn kept_bindings_miss_when_an_input_or_the_key_changes() {
-        use super::Bindings;
+        use super::{Bindings, SystemTime};
         let dir = tempfile::tempdir().expect("tempdir");
         let header = dir.path().join("v.h");
         let record = dir.path().join("v.json");
@@ -3701,6 +3711,7 @@ fn main() {
             &record,
             key,
             std::slice::from_ref(&header),
+            SystemTime::now(),
             "source",
             vec![],
         );
@@ -3711,6 +3722,13 @@ fn main() {
         let other = Bindings::key(&header, &[dir.path().to_path_buf()]);
         assert!(Bindings::load(&record, other, &hash).is_none());
         fs::write(&header, "long w(void);\n").expect("edit");
+        assert!(Bindings::load(&record, key, &hash).is_none());
+        // Saved while clang read it: the bindings may be of the old text.
+        let started = SystemTime::now();
+        crate::resident::pass_tick(started);
+        fs::write(&header, "long x(void);\n").expect("edit");
+        let inputs = std::slice::from_ref(&header);
+        Bindings::store(&record, key, inputs, started, "source", vec![]);
         assert!(Bindings::load(&record, key, &hash).is_none());
         fs::remove_file(&header).expect("remove");
         assert!(Bindings::load(&record, key, &hash).is_none());
