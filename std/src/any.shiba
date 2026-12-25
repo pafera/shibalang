@@ -66,12 +66,12 @@ impl Debug for TypeId {
 
 /// The name of `T` as the source has it. For messages only: two types can have
 /// one name.
-pub fn type_name<T>() -> &'static str {
+pub fn type_name<T>() -> &'static str where T: ?Sized {
     intrinsics::type_name::<T>()
 }
 
 /// The name of the type of `value`.
-pub fn type_name_of_val<T>(_value: &T) -> &'static str {
+pub fn type_name_of_val<T>(_value: &T) -> &'static str where T: ?Sized {
     intrinsics::type_name::<T>()
 }
 
