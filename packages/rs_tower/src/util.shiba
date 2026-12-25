@@ -1,0 +1,122 @@
+//! `tower::util`.
+use pkg::layer::Identity
+pub use pkg::service::MapErr
+pub use pkg::service::MapRequest
+pub use pkg::service::MapResponse
+use pkg::service::Service
+pub use pkg::service::ServiceExt
+pub use pkg::service::ServiceFn
+pub use pkg::service::service_fn
+
+/// One of two services, or of two layers.
+#[derive(Clone, Copy, Debug)]
+pub enum Either<A, B> {
+    Left(A)
+    Right(B)
+}
+
+impl<A, B, Request> Service<Request> for Either<A, B> where A: Service<Request>,
+    B: Service<Request, Response = A::Response, Error = A::Error> {
+    type Response = A::Response
+    type Error = A::Error
+    fn wait_ready(&mut self) -> Result<(), A::Error> {
+        match self {
+            Either::Left(service) => service.wait_ready()
+            Either::Right(service) => service.wait_ready()
+        }
+    }
+    fn call(&mut self, request: Request) -> Result<A::Response, A::Error> {
+        match self {
+            Either::Left(service) => service.call(request)
+            Either::Right(service) => service.call(request)
+        }
+    }
+}
+
+impl<S, A, B> pkg::Layer<S> for Either<A, B> where A: pkg::Layer<S>, B: pkg::Layer<S> {
+    type Service = Either<A::Service, B::Service>
+    fn layer(&self, inner: S) -> Either<A::Service, B::Service> {
+        match self {
+            Either::Left(layer) => Either::Left(layer.layer(inner))
+            Either::Right(layer) => Either::Right(layer.layer(inner))
+        }
+    }
+}
+
+/// `layer`, or one that does nothing.
+pub fn option_layer<L>(layer: Option<L>) -> Either<L, Identity> {
+    match layer {
+        Some(layer) => Either::Left(layer)
+        None => Either::Right(Identity::new())
+    }
+}
+
+/// A service on the heap.
+pub struct BoxService<T, R, E> { inner: Box<dyn Service<T, Response = R, Error = E> + Send> }
+
+impl<T, R, E> BoxService<T, R, E> {
+    pub fn new<S>(inner: S) -> BoxService<T, R, E> where S: Service<T, Response = R, Error = E> +
+        Send + 'static {
+        BoxService { inner: Box::new(inner) }
+    }
+}
+
+impl<T, R, E> Service<T> for BoxService<T, R, E> {
+    type Response = R
+    type Error = E
+    fn wait_ready(&mut self) -> Result<(), E> {
+        self.inner.wait_ready()
+    }
+    fn call(&mut self, request: T) -> Result<R, E> {
+        self.inner.call(request)
+    }
+}
+
+trait CloneService<T, R, E>: Send {
+    fn copy(&self) -> Box<dyn CloneService<T, R, E>>
+    fn ready_now(&mut self) -> Result<(), E>
+    fn call_now(&mut self, request: T) -> Result<R, E>
+}
+
+impl<S, T, R, E> CloneService<T, R, E> for S where S: Service<T, Response = R, Error = E> + Clone +
+    Send + 'static {
+    fn copy(&self) -> Box<dyn CloneService<T, R, E>> {
+        Box::new(self.clone())
+    }
+    fn ready_now(&mut self) -> Result<(), E> {
+        self.wait_ready()
+    }
+    fn call_now(&mut self, request: T) -> Result<R, E> {
+        self.call(request)
+    }
+}
+
+/// A service on the heap that can be cloned.
+pub struct BoxCloneService<T, R, E> { inner: Box<dyn CloneService<T, R, E>> }
+
+impl<T, R, E> BoxCloneService<T, R, E> {
+    pub fn new<S>(inner: S) -> BoxCloneService<
+        T,
+        R,
+        E,
+    > where S: Service<T, Response = R, Error = E> + Clone + Send + 'static {
+        BoxCloneService { inner: Box::new(inner) }
+    }
+}
+
+impl<T, R, E> Clone for BoxCloneService<T, R, E> {
+    fn clone(&self) -> BoxCloneService<T, R, E> {
+        BoxCloneService { inner: (*self.inner).copy() }
+    }
+}
+
+impl<T, R, E> Service<T> for BoxCloneService<T, R, E> {
+    type Response = R
+    type Error = E
+    fn wait_ready(&mut self) -> Result<(), E> {
+        self.inner.ready_now()
+    }
+    fn call(&mut self, request: T) -> Result<R, E> {
+        self.inner.call_now(request)
+    }
+}

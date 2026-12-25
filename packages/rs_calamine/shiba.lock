@@ -4,4 +4,4 @@
 name = "flate"
 version = "0.1.1"
 source = "path+../flate"
-checksum = "sha256:a593752b20ec0f0f48b749a885df6cdf84c3f006a6847d0cbb39be5fda04527e"
+checksum = "sha256:931dbf385b2f99740c3882e272a745166e8a266bcb48967a8ecdd8cf05411d79"

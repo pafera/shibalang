@@ -1,109 +1,583 @@
 //! The parts of a URI.
+use std::convert::AsRef
+
 use pkg::Error
+
+pub type InvalidUri = Error
+
+pub type InvalidUriParts = Error
 
 /// `scheme://authority/path?query`, or a path alone.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Uri {
-    scheme: Option<String>
-    authority: Option<String>
-    path: String
-    query: Option<String>
+    scheme: Option<Scheme>
+    authority: Option<Authority>
+    /// Empty only in a `Uri` that is an authority alone.
+    target: PathAndQuery
+}
+
+/// The parts of a [`Uri`], to make another of them.
+#[derive(Clone, Debug, Default)]
+pub struct Parts {
+    pub scheme: Option<Scheme>
+    pub authority: Option<Authority>
+    pub path_and_query: Option<PathAndQuery>
 }
 
 impl Uri {
+    pub fn builder() -> Builder {
+        Builder { parts: Parts::default(), error: None }
+    }
+    /// Panics if `text` is no URI.
+    pub fn from_static(text: &'static str) -> Uri {
+        match text.parse::<Uri>() {
+            Ok(uri) => uri
+            Err(e) => panic(&format("static str is not valid URI: {e}"))
+        }
+    }
+    pub fn from_parts(parts: Parts) -> Result<Uri, Error> {
+        if parts.scheme.is_some() {
+            if parts.authority.is_none() {
+                return Err(Error::of("authority missing"))
+            }
+            if parts.path_and_query.is_none() {
+                return Err(Error::of("path missing"))
+            }
+        } else if parts.authority.is_some() && parts.path_and_query.is_some() {
+            return Err(Error::of("scheme missing"))
+        }
+        Ok(
+            Uri {
+                scheme: parts.scheme,
+                authority: parts.authority,
+                target: parts.path_and_query.unwrap_or_default(),
+            },
+        )
+    }
+    pub fn into_parts(self) -> Parts {
+        let has_path = self.has_path()
+        Parts {
+            scheme: self.scheme,
+            authority: self.authority,
+            path_and_query: if has_path {
+                Some(self.target)
+            } else {
+                None
+            },
+        }
+    }
+    pub fn from_bytes(text: &[u8]) -> Result<Uri, Error> {
+        std::str::from_utf8(text).map_err(
+            fn(_) { Error::of("invalid uri character") },
+        )?.parse::<Uri>()
+    }
+    fn has_path(&self) -> bool {
+        self.scheme.is_some() || !self.target.text.is_empty()
+    }
+    pub fn scheme(&self) -> Option<&Scheme> {
+        self.scheme.as_ref()
+    }
     pub fn scheme_str(&self) -> Option<&str> {
-        self.scheme.as_deref()
+        self.scheme.as_ref().map(fn(s) { s.as_str() })
+    }
+    pub fn authority(&self) -> Option<&Authority> {
+        self.authority.as_ref()
     }
     /// The host without the port; an IPv6 one keeps its brackets.
     pub fn host(&self) -> Option<&str> {
-        self.authority.as_deref().map(fn(a) { split_port(a).0 })
+        self.authority.as_ref().map(fn(a) { a.host() })
     }
     pub fn port_u16(&self) -> Option<u16> {
-        let authority = self.authority.as_deref()?
-        split_port(authority).1.and_then(fn(p) { p.parse::<u16>().ok() })
+        self.authority.as_ref().and_then(fn(a) { a.port_u16() })
+    }
+    pub fn path_and_query(&self) -> Option<&PathAndQuery> {
+        if self.scheme.is_some() || self.authority.is_none() {
+            return Some(&self.target)
+        }
+        None
     }
     pub fn path(&self) -> &str {
-        &self.path
+        if self.has_path() {
+            return self.target.path()
+        }
+        ""
     }
     pub fn query(&self) -> Option<&str> {
-        self.query.as_deref()
+        self.target.query()
     }
     /// The host and port as written, without any `user@`.
     pub fn host_and_port(&self) -> Option<&str> {
-        self.authority.as_deref().map(fn(a) { a.rsplit_once('@').map(fn(s) { s.1 }).unwrap_or(a) })
+        self.authority.as_ref().map(
+            fn(a) { a.text.rsplit_once('@').map(fn(s) { s.1 }).unwrap_or(&a.text) },
+        )
     }
     /// The path with its query, as a request line has it.
     pub fn target(&self) -> String {
-        match &self.query {
-            Some(query) => format("{}?{query}", self.path)
-            None => self.path.clone()
-        }
+        self.target.to_string()
     }
 }
 
-fn split_port(authority: &str) -> (&str, Option<&str>) {
-    let rest = authority.rsplit_once('@').map(fn(s) { s.1 }).unwrap_or(authority)
-    // The colons inside `[::1]` are not a port's.
-    let after = rest.rfind(']').unwrap_or(0)
-    match rest.rfind(':') {
-        Some(at) if at >= after => (&rest[..at], Some(&rest[at + 1..]))
-        _ => (rest, None)
-    }
-}
+const TOO_LONG: usize = 65534
 
 impl std::str::FromStr for Uri {
     type Err = Error
     fn from_str(text: &str) -> Result<Uri, Error> {
-        if text.is_empty() || text.bytes().any(fn(b) { b <= b' ' || b == 127 }) {
-            return Err(Error::of("invalid uri character"))
+        if text.len() > TOO_LONG {
+            return Err(Error::of("uri too long"))
         }
-        let whole = text.split_once('#').map(fn(s) { s.0 }).unwrap_or(text)
-        let mut scheme = None
-        let mut authority = None
-        let mut rest = whole
-        if let Some((name, after)) = whole.split_once("://") {
-            let end = after.find(['/', '?']).unwrap_or(after.len())
-            if name.is_empty() || end == 0 {
+        if text.is_empty() {
+            return Err(Error::of("empty string"))
+        }
+        if text.starts_with('/') || text == "*" {
+            return Ok(Uri { scheme: None, authority: None, target: PathAndQuery::read(text)? })
+        }
+        let (scheme, rest) = Scheme::split(text)?
+        let end = authority_end(rest)?
+        if scheme.is_none() {
+            if end != rest.len() {
                 return Err(Error::of("invalid format"))
             }
-            if let Some(port) = split_port(&after[..end]).1 {
-                if port.parse::<u16>().is_err() {
-                    return Err(Error::of("invalid port"))
-                }
-            }
-            scheme = Some(name.to_ascii_lowercase())
-            authority = Some(String::from(&after[..end]))
-            rest = &after[end..]
+            return Ok(
+                Uri {
+                    scheme,
+                    authority: Some(Authority { text: rest.to_string() }),
+                    target: PathAndQuery::default(),
+                },
+            )
         }
-        let (path, query) = match rest.split_once('?') {
-            Some((path, query)) => (path, Some(String::from(query)))
-            None => (rest, None)
+        if end == 0 {
+            return Err(Error::of("invalid format"))
         }
-        let path = if path.is_empty() {
-            "/"
+        let target = if end == rest.len() {
+            PathAndQuery { text: "/", query: None }
         } else {
-            path
+            PathAndQuery::read(&rest[end..])?
         }
-        Ok(Uri { scheme, authority, path: String::from(path), query })
+        Ok(Uri { scheme, authority: Some(Authority { text: rest[..end].to_string() }), target })
+    }
+}
+
+impl TryFrom<&str> for Uri {
+    type Error = Error
+    fn try_from(text: &str) -> Result<Uri, Error> {
+        text.parse::<Uri>()
+    }
+}
+
+impl TryFrom<String> for Uri {
+    type Error = Error
+    fn try_from(text: String) -> Result<Uri, Error> {
+        text.parse::<Uri>()
+    }
+}
+
+impl TryFrom<&String> for Uri {
+    type Error = Error
+    fn try_from(text: &String) -> Result<Uri, Error> {
+        text.parse::<Uri>()
+    }
+}
+
+impl TryFrom<&[u8]> for Uri {
+    type Error = Error
+    fn try_from(text: &[u8]) -> Result<Uri, Error> {
+        Uri::from_bytes(text)
+    }
+}
+
+impl From<PathAndQuery> for Uri {
+    fn from(target: PathAndQuery) -> Uri {
+        Uri { scheme: None, authority: None, target }
+    }
+}
+
+impl From<Uri> for Parts {
+    fn from(uri: Uri) -> Parts {
+        uri.into_parts()
+    }
+}
+
+impl PartialEq<str> for Uri {
+    fn eq(&self, other: &str) -> bool {
+        other.parse::<Uri>().is_ok_and(fn(other) { *self == other })
+    }
+}
+
+impl PartialEq<&str> for Uri {
+    fn eq(&self, other: &&str) -> bool {
+        *self == **other
     }
 }
 
 impl Default for Uri {
     fn default() -> Uri {
-        Uri { scheme: None, authority: None, path: "/", query: None }
+        Uri { scheme: None, authority: None, target: PathAndQuery { text: "/", query: None } }
     }
 }
 
 impl std::fmt::Display for Uri {
     fn fmt(&self, formatter: &mut std::fmt::Formatter) {
-        if let (Some(scheme), Some(authority)) = (&self.scheme, &self.authority) {
-            formatter.write_str(&format("{scheme}://{authority}"))
+        if let Some(scheme) = &self.scheme {
+            formatter.write_str(scheme.as_str())
+            formatter.write_str("://")
         }
-        formatter.write_str(&self.target())
+        if let Some(authority) = &self.authority {
+            formatter.write_str(authority.as_str())
+        }
+        if self.authority.is_none() || self.path() != "*" {
+            formatter.write_str(self.path())
+        }
+        if let Some(query) = self.query() {
+            formatter.write_str("?")
+            formatter.write_str(query)
+        }
     }
 }
 
 impl std::fmt::Debug for Uri {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str(&self.to_string())
+    }
+}
+
+/// Makes a [`Uri`]; the first bad part is what `build` returns.
+#[derive(Debug)]
+pub struct Builder {
+    parts: Parts
+    error: Option<Error>
+}
+
+impl Builder {
+    pub fn scheme(self, scheme: &str) -> Builder {
+        let mut this = self
+        match scheme.parse::<Scheme>() {
+            Ok(scheme) => this.parts.scheme = Some(scheme)
+            Err(e) => this.fail(e)
+        }
+        this
+    }
+    pub fn authority(self, authority: &str) -> Builder {
+        let mut this = self
+        match authority.parse::<Authority>() {
+            Ok(authority) => this.parts.authority = Some(authority)
+            Err(e) => this.fail(e)
+        }
+        this
+    }
+    pub fn path_and_query(self, target: &str) -> Builder {
+        let mut this = self
+        match target.parse::<PathAndQuery>() {
+            Ok(target) => this.parts.path_and_query = Some(target)
+            Err(e) => this.fail(e)
+        }
+        this
+    }
+    fn fail(&mut self, error: Error) {
+        if self.error.is_none() {
+            self.error = Some(error)
+        }
+    }
+    pub fn build(self) -> Result<Uri, Error> {
+        if let Some(error) = self.error {
+            return Err(error)
+        }
+        Uri::from_parts(self.parts)
+    }
+}
+
+/// `http`, `https` or another scheme, compared whatever the case.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct Scheme { text: String }
+
+impl Scheme {
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+    fn split(text: &str) -> Result<(Option<Scheme>, &str), Error> {
+        let Some((name, rest)) = text.split_once("://") else {
+            return Ok((None, text))
+        }
+        let is_name = name.bytes().all(
+            fn(b) { b.is_ascii_alphanumeric() || b == b'+' || b == b'-' || b == b'.' },
+        )
+        if name.is_empty() || !is_name {
+            return Ok((None, text))
+        }
+        if name.len() > 64 {
+            return Err(Error::of("scheme too long"))
+        }
+        Ok((Some(Scheme { text: name.to_ascii_lowercase() }), rest))
+    }
+}
+
+impl std::str::FromStr for Scheme {
+    type Err = Error
+    fn from_str(text: &str) -> Result<Scheme, Error> {
+        match Scheme::split(&format("{text}://"))? {
+            (Some(scheme), "") => Ok(scheme)
+            _ => Err(Error::of("invalid scheme"))
+        }
+    }
+}
+
+impl std::fmt::Display for Scheme {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str(&self.text)
+    }
+}
+
+impl std::fmt::Debug for Scheme {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_debug(&self.text)
+    }
+}
+
+impl PartialEq<str> for Scheme {
+    fn eq(&self, other: &str) -> bool {
+        self.text.eq_ignore_ascii_case(other)
+    }
+}
+
+impl PartialEq<&str> for Scheme {
+    fn eq(&self, other: &&str) -> bool {
+        self.text.eq_ignore_ascii_case(other)
+    }
+}
+
+/// A host with a user and a port, if there are any. Compared whatever the case.
+#[derive(Clone)]
+pub struct Authority { text: String }
+
+/// Where the authority at the front of `text` ends.
+fn authority_end(text: &str) -> Result<usize, Error> {
+    let bad = Err(Error::of("invalid authority"))
+    if text.is_empty() {
+        return Err(Error::of("empty string"))
+    }
+    let mut colons = 0
+    let mut open = false
+    let mut closed = false
+    let mut percent = false
+    let mut end = text.len()
+    let mut user_end = None
+    for (at, b) in text.bytes().enumerate() {
+        match b {
+            b'/' | b'?' | b'#' => {
+                end = at
+                break
+            }
+            b'%' => percent = true
+            b':' => {
+                if colons >= 8 {
+                    return bad
+                }
+                colons += 1
+            }
+            b'[' => {
+                if percent || open {
+                    return bad
+                }
+                open = true
+            }
+            b']' => {
+                if !open || closed {
+                    return bad
+                }
+                closed = true
+                colons = 0
+                percent = false
+            }
+            b'@' => {
+                user_end = Some(at)
+                colons = 0
+                percent = false
+            }
+            _ => if !b.is_ascii_alphanumeric() && !b"!$&'()*+,-.;=_~".contains(&b) {
+                return Err(Error::of("invalid uri character"))
+            }
+        }
+    }
+    if open != closed || colons > 1 || percent || (end > 0 && user_end == Some(end - 1)) {
+        return bad
+    }
+    Ok(end)
+}
+
+impl Authority {
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+    pub fn host(&self) -> &str {
+        let rest = self.text.rsplit_once('@').map(fn(s) { s.1 }).unwrap_or(&self.text)
+        if rest.starts_with('[') {
+            return &rest[..rest.find(']').unwrap_or(0) + 1]
+        }
+        rest.split(':').next().unwrap_or(rest)
+    }
+    pub fn port_u16(&self) -> Option<u16> {
+        let (_, port) = self.text.rsplit_once(':')?
+        port.parse::<u16>().ok()
+    }
+}
+
+impl std::str::FromStr for Authority {
+    type Err = Error
+    fn from_str(text: &str) -> Result<Authority, Error> {
+        if authority_end(text)? != text.len() {
+            return Err(Error::of("invalid uri character"))
+        }
+        Ok(Authority { text: text.to_string() })
+    }
+}
+
+impl PartialEq for Authority {
+    fn eq(&self, other: &Authority) -> bool {
+        self.text.eq_ignore_ascii_case(&other.text)
+    }
+}
+
+impl Eq for Authority {}
+
+impl std::hash::Hash for Authority {
+    fn hash<H>(&self, state: &mut H) where H: std::hash::Hasher {
+        self.text.to_ascii_lowercase().hash(state)
+    }
+}
+
+impl PartialEq<str> for Authority {
+    fn eq(&self, other: &str) -> bool {
+        self.text.eq_ignore_ascii_case(other)
+    }
+}
+
+impl PartialEq<&str> for Authority {
+    fn eq(&self, other: &&str) -> bool {
+        self.text.eq_ignore_ascii_case(other)
+    }
+}
+
+impl AsRef<str> for Authority {
+    fn as_ref(&self) -> &str {
+        &self.text
+    }
+}
+
+impl std::fmt::Display for Authority {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str(&self.text)
+    }
+}
+
+impl std::fmt::Debug for Authority {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str(&self.text)
+    }
+}
+
+/// `/path?query`.
+#[derive(Clone, PartialEq, Eq, Hash, Default)]
+pub struct PathAndQuery {
+    text: String
+    /// Where the `?` is.
+    query: Option<usize>
+}
+
+impl PathAndQuery {
+    /// Up to a `#`.
+    fn read(text: &str) -> Result<PathAndQuery, Error> {
+        if text.is_empty() {
+            return Err(Error::of("empty string"))
+        }
+        if !text.starts_with(['/', '?', '#']) && text != "*" {
+            return Err(Error::of("path does not start with slash"))
+        }
+        let mut query = None
+        let mut end = text.len()
+        for (at, b) in text.bytes().enumerate() {
+            let bad = match b {
+                b'#' => {
+                    end = at
+                    break
+                }
+                b'?' => {
+                    query = query.or(Some(at))
+                    false
+                }
+                b'"' => query.is_some()
+                b'`' => query.is_none()
+                _ => b <= b' ' || b == b'<' || b == b'>' || b == 127
+            }
+            if bad {
+                return Err(Error::of("invalid uri character"))
+            }
+        }
+        Ok(PathAndQuery { text: text[..end].to_string(), query })
+    }
+    /// Panics if `text` is no path.
+    pub fn from_static(text: &'static str) -> PathAndQuery {
+        PathAndQuery::read(text).unwrap_or_else(fn(_) { panic("static str is not valid path") })
+    }
+    pub fn path(&self) -> &str {
+        let path = &self.text[..self.query.unwrap_or(self.text.len())]
+        if path.is_empty() {
+            return "/"
+        }
+        path
+    }
+    pub fn query(&self) -> Option<&str> {
+        self.query.map(fn(at) { &self.text[at + 1..] })
+    }
+    pub fn as_str(&self) -> &str {
+        if self.text.is_empty() {
+            return "/"
+        }
+        &self.text
+    }
+}
+
+impl std::str::FromStr for PathAndQuery {
+    type Err = Error
+    fn from_str(text: &str) -> Result<PathAndQuery, Error> {
+        PathAndQuery::read(text)
+    }
+}
+
+impl TryFrom<&str> for PathAndQuery {
+    type Error = Error
+    fn try_from(text: &str) -> Result<PathAndQuery, Error> {
+        PathAndQuery::read(text)
+    }
+}
+
+impl TryFrom<String> for PathAndQuery {
+    type Error = Error
+    fn try_from(text: String) -> Result<PathAndQuery, Error> {
+        PathAndQuery::read(&text)
+    }
+}
+
+impl PartialEq<str> for PathAndQuery {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for PathAndQuery {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl std::fmt::Display for PathAndQuery {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        if !self.text.starts_with('/') && !self.text.starts_with('*') {
+            formatter.write_str("/")
+        }
+        formatter.write_str(&self.text)
+    }
+}
+
+impl std::fmt::Debug for PathAndQuery {
     fn fmt(&self, formatter: &mut std::fmt::Formatter) {
         formatter.write_str(&self.to_string())
     }
@@ -117,6 +591,12 @@ pub trait IntoUri {
 impl IntoUri for Uri {
     fn into_uri(self) -> Result<Uri, Error> {
         Ok(self)
+    }
+}
+
+impl IntoUri for &Uri {
+    fn into_uri(self) -> Result<Uri, Error> {
+        Ok(self.clone())
     }
 }
 

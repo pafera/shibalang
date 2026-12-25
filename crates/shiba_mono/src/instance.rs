@@ -1831,6 +1831,15 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
             Ok(ImplSource::Builtin(BuiltinImpl::Clone | BuiltinImpl::Copy))
                 if name.as_str() == "clone" =>
             {
+                if let TyKind::Closure(_, captured) = tcx.kind(receiver) {
+                    if let Some(env) = captured
+                        .ty(0)
+                        .filter(|&env| !shiba_typeck::is_copy(ctxt, env))
+                    {
+                        let args = [receiver, env].map(GenericArg::Ty).to_vec();
+                        return Some(Target::Impl(closure_clone(ctxt)?, Substs::new(args)));
+                    }
+                }
                 Some(Target::Builtin(Builtin::Copy))
             }
             Err(SelectionError::NotImplemented) => {
@@ -2355,6 +2364,14 @@ fn operand_ty(operand: &Operand, body: &Body, ctxt: &GlobalCtxt<'_>) -> Ty {
         Operand::Copy(place) | Operand::Move(place) => place.ty(body, ctxt),
         Operand::Const(constant) => constant.ty,
     }
+}
+
+/// `std::clone::closure`.
+fn closure_clone(ctxt: &GlobalCtxt<'_>) -> Option<DefId> {
+    let pkg = ctxt.pkg();
+    let module = pkg.def(ctxt.lang_item("Clone")?).parent?;
+    let mut items = pkg.children(module).iter().copied();
+    items.find(|&item| pkg.def(item).name.as_str() == "closure")
 }
 
 fn strip_refs(tcx: &TyCtxt<'_>, ty: Ty) -> Ty {

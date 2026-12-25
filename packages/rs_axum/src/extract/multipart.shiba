@@ -1,0 +1,589 @@
+//! `multipart/form-data`: forms with files, one field at a time.
+use rs_bytes::Bytes
+use rs_futures::stream::Stream
+use rs_http::HeaderMap
+use rs_http::HeaderName
+use rs_http::HeaderValue
+use rs_http::StatusCode
+use rs_http::header
+
+use pkg::BoxError
+use pkg::Error
+use pkg::body::Body
+use pkg::body::HttpBody
+use pkg::body::LengthLimitError
+use pkg::extract::FromRequest
+use pkg::extract::OptionalFromRequest
+use pkg::extract::Request
+use pkg::extract::RequestExt
+use pkg::extract::content_type
+use pkg::extract::rejection::InvalidBoundary
+pub use pkg::extract::rejection::MultipartRejection
+use pkg::response::IntoResponse
+use pkg::response::Response
+use pkg::util::Mime
+
+/// A field may have this many headers.
+const MAX_HEADERS: usize = 32
+
+/// The fields of a request's body. A last argument.
+pub struct Multipart {
+    body: Body
+    /// Whether the body has given all.
+    eof: bool
+    buffer: Vec<u8>
+    boundary: String
+    stage: Stage
+    /// The name of the current field.
+    name: Option<String>
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    First
+    Boundary
+    Data
+    End
+}
+
+impl std::fmt::Debug for Multipart {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str("Multipart")
+    }
+}
+
+enum Boundary {
+    /// Not a multipart form.
+    NoMultipart
+    Bad
+    Is(String)
+}
+
+fn boundary(text: &str) -> Boundary {
+    let Some(mime) = Mime::parse(text) else {
+        return Boundary::Bad
+    }
+    if mime.main != "multipart" || mime.sub != "form-data" {
+        return Boundary::NoMultipart
+    }
+    match mime.param("boundary") {
+        Some(boundary) => Boundary::Is(boundary.to_string())
+        None => Boundary::Bad
+    }
+}
+
+impl<S> FromRequest<S> for Multipart {
+    type Rejection = MultipartRejection
+    fn from_request(req: Request, _state: &S) -> Result<Multipart, MultipartRejection> {
+        match content_type(req.headers()).map(boundary) {
+            Some(Boundary::Is(boundary)) => Ok(Multipart::new(req, boundary))
+            _ => Err(MultipartRejection::InvalidBoundary(InvalidBoundary))
+        }
+    }
+}
+
+impl<S> OptionalFromRequest<S> for Multipart {
+    type Rejection = MultipartRejection
+    fn from_request(req: Request, _state: &S) -> Result<Option<Multipart>, MultipartRejection> {
+        match content_type(req.headers()).map(boundary) {
+            None | Some(Boundary::NoMultipart) => Ok(None)
+            Some(Boundary::Is(boundary)) => Ok(Some(Multipart::new(req, boundary)))
+            Some(Boundary::Bad) => Err(MultipartRejection::InvalidBoundary(InvalidBoundary))
+        }
+    }
+}
+
+fn find(bytes: &[u8], wanted: &[u8]) -> Option<usize> {
+    let first = *wanted.first()?
+    let mut from = 0
+    while bytes.len() - from >= wanted.len() {
+        let at = from + bytes[from..].iter().position(fn(b) { *b == first })?
+        if bytes[at..].starts_with(wanted) {
+            return Some(at)
+        }
+        from = at + 1
+    }
+    None
+}
+
+impl Multipart {
+    fn new(req: Request, boundary: String) -> Multipart {
+        Multipart {
+            body: req.into_limited_body(),
+            eof: false,
+            buffer: Vec::new(),
+            boundary,
+            stage: Stage::First,
+            name: None,
+        }
+    }
+    /// The next field; what is left of the one before is passed over.
+    pub fn next_field(&mut self) -> Result<Option<Field<'_>>, MultipartError> {
+        if self.stage == Stage::End {
+            return Ok(None)
+        }
+        if self.stage == Stage::First {
+            let mark = format("--{}", self.boundary)
+            loop {
+                if let Some(at) = find(&self.buffer, mark.as_bytes()) {
+                    self.buffer.drain(..at)
+                    self.stage = Stage::Boundary
+                    break
+                }
+                // The start of one may be there.
+                let passed = self.buffer.len().saturating_sub(mark.len())
+                self.buffer.drain(..passed)
+                self.more()?
+            }
+        }
+        while self.stage == Stage::Data {
+            let _ = self.data()?
+        }
+        let mark = format("--{}", self.boundary)
+        if self.take(mark.len())? != mark.as_bytes() {
+            return Err(MultipartError::of(Kind::IncompleteStream))
+        }
+        self.need(2)?
+        if self.buffer.starts_with(b"--") {
+            self.stage = Stage::End
+            return Ok(None)
+        }
+        loop {
+            match self.buffer.iter().position(fn(b) { *b != b' ' && *b != b'\t' }) {
+                Some(at) => {
+                    self.buffer.drain(..at)
+                    break
+                }
+                None => {
+                    self.buffer.clear()
+                    self.more()?
+                }
+            }
+        }
+        if self.take(2)? != b"\r\n" {
+            return Err(MultipartError::of(Kind::IncompleteStream))
+        }
+        let end = loop {
+            if let Some(at) = find(&self.buffer, b"\r\n\r\n") {
+                break at + 4
+            }
+            self.more()?
+        }
+        let head = self.take(end)?
+        let headers = headers(&head)?
+        self.stage = Stage::Data
+        let disposition = headers.get(header::CONTENT_DISPOSITION).map(
+            fn(v) { v.as_bytes().to_vec() },
+        )
+        let attribute = fn(name: &[u8]) {
+            disposition.as_ref().and_then(fn(value) { attribute(value, name) })
+        }
+        let name = attribute(b"name")
+        let file_name = attribute(b"filename")
+        let mime = headers.get(header::CONTENT_TYPE).and_then(fn(v) { v.to_str().ok() }).and_then(
+            fn(text) {
+                let mime = Mime::parse(text)?
+                Some(
+                    (in_lower_case(text), mime.param("charset").map(fn(name) { name.to_string() })),
+                )
+            },
+        )
+        let (content_type, charset) = match mime {
+            Some((text, charset)) => (Some(text), charset)
+            None => (None, None)
+        }
+        self.name = name.clone()
+        Ok(Some(Field { multipart: self, name, file_name, content_type, charset, headers }))
+    }
+    /// Read a further part of the body, which has to have one.
+    fn more(&mut self) -> Result<(), MultipartError> {
+        if !self.eof {
+            match self.body.wait_data() {
+                Some(Ok(part)) => {
+                    self.buffer.extend_from_slice(&part)
+                    return Ok(())
+                }
+                Some(Err(e)) => return Err(MultipartError::of(Kind::StreamReadFailed(e)))
+                None => self.eof = true
+            }
+        }
+        Err(MultipartError::of(Kind::IncompleteStream))
+    }
+    fn need(&mut self, count: usize) -> Result<(), MultipartError> {
+        while self.buffer.len() < count {
+            self.more()?
+        }
+        Ok(())
+    }
+    fn take(&mut self, count: usize) -> Result<Vec<u8>, MultipartError> {
+        self.need(count)?
+        Ok(self.buffer.drain(..count).collect())
+    }
+    /// Some more of the current field, which it may end.
+    fn data(&mut self) -> Result<Vec<u8>, MultipartError> {
+        let mark = format("\r\n--{}", self.boundary)
+        loop {
+            if let Some(at) = find(&self.buffer, mark.as_bytes()) {
+                let part = self.buffer.drain(..at).collect()
+                self.buffer.drain(..2)
+                self.stage = Stage::Boundary
+                return Ok(part)
+            }
+            // What may be the start of the boundary stays.
+            let from = self.buffer.len().saturating_sub(mark.len() - 1)
+            let tail = &self.buffer[from..]
+            let kept = match tail.iter().rposition(fn(b) { *b == b'\r' }) {
+                Some(at) if mark.as_bytes().starts_with(&tail[at..]) => tail.len() - at
+                _ => 0
+            }
+            let there = self.buffer.len() - kept
+            if there > 0 {
+                return Ok(self.buffer.drain(..there).collect())
+            }
+            if let Err(e) = self.more() {
+                return Err(
+                    match e.source {
+                        Kind::IncompleteStream => {
+                            MultipartError::of(Kind::IncompleteFieldData(self.name.clone()))
+                        }
+                        source => MultipartError::of(source)
+                    },
+                )
+            }
+        }
+    }
+}
+
+/// The headers of a field, with the empty line after them.
+fn headers(head: &[u8]) -> Result<HeaderMap, MultipartError> {
+    let failed = fn() { MultipartError::of(Kind::ReadHeaderFailed) }
+    let mut map = HeaderMap::new()
+    let mut rest = head
+    let mut count = 0
+    loop {
+        let Some(at) = rest.iter().position(fn(b) { *b == b'\n' }) else {
+            return Err(failed())
+        }
+        let line = rest[..at].strip_suffix(b"\r").unwrap_or(&rest[..at])
+        rest = &rest[at + 1..]
+        if line.is_empty() {
+            return Ok(map)
+        }
+        count += 1
+        if count > MAX_HEADERS {
+            return Err(failed())
+        }
+        let colon = line.iter().position(fn(b) { *b == b':' }).ok_or_else(failed)?
+        let blank = fn(b: &u8) { *b == b' ' || *b == b'\t' }
+        let value = &line[colon + 1..]
+        let from = value.iter().position(fn(b) { !blank(b) }).unwrap_or(value.len())
+        let to = value.iter().rposition(fn(b) { !blank(b) }).map_or(from, fn(at) { at + 1 })
+        map.insert(
+            HeaderName::from_bytes(&line[..colon]).map_err(fn(_) { failed() })?,
+            HeaderValue::from_bytes(&value[from..to]).map_err(fn(_) { failed() })?,
+        )
+    }
+}
+
+fn after_blanks(bytes: &[u8]) -> &[u8] {
+    let at = bytes.iter().position(fn(b) { !b.is_ascii_whitespace() }).unwrap_or(bytes.len())
+    &bytes[at..]
+}
+
+/// What `bytes` have after blanks and `wanted`.
+fn after(bytes: &[u8], wanted: u8) -> Option<&[u8]> {
+    let rest = after_blanks(bytes)
+    if rest.first() == Some(&wanted) {
+        return Some(&rest[1..])
+    }
+    None
+}
+
+/// `name` of a `content-disposition`, with or without quotes.
+fn attribute(value: &[u8], name: &[u8]) -> Option<String> {
+    let mut value = value
+    while let Some(at) = find(value, name) {
+        let suffix = &value[at + name.len()..]
+        if at > 0 && !(value[at - 1].is_ascii_whitespace() || value[at - 1] == b';') {
+            value = suffix
+            continue
+        }
+        let rest = after(suffix, b'=')?
+        let quote = fn(b: &u8) { *b == b'"' }
+        if let Some(rest) = after(rest, b'"') {
+            let mut end = rest.iter().position(quote)?
+            let mut escaped = false
+            while end > 0 && rest[end - 1] == b'\\' {
+                escaped = true
+                end = end + 1 + rest[end + 1..].iter().position(quote)?
+            }
+            let text = std::str::from_utf8(&rest[..end]).ok()?
+            return Some(
+                if escaped {
+                    text.replace("\\\"", "\"")
+                } else {
+                    text.to_string()
+                },
+            )
+        }
+        let rest = after_blanks(rest)
+        let end = rest.iter().position(fn(b) { *b == b';' || *b == b' ' }).unwrap_or(rest.len())
+        return std::str::from_utf8(&rest[..end]).ok().map(fn(text) { text.to_string() })
+    }
+    None
+}
+
+/// A content type as the crate `mime` writes it: only parameters keep their case.
+fn in_lower_case(text: &str) -> String {
+    let Some(at) = text.find(';') else {
+        return text.to_ascii_lowercase()
+    }
+    let mut out = text[..at].to_ascii_lowercase()
+    for (i, param) in text[at..].split(';').enumerate() {
+        if i > 0 {
+            out.push(';')
+        }
+        match param.split_once('=') {
+            Some((name, value)) => {
+                out.push_str(&name.to_ascii_lowercase())
+                out.push('=')
+                let charset = name.trim().eq_ignore_ascii_case("charset")
+                out.push_str(
+                    &if charset {
+                        value.to_ascii_lowercase()
+                    } else {
+                        value.to_string()
+                    },
+                )
+            }
+            None => out.push_str(param)
+        }
+    }
+    out
+}
+
+/// One field, whose data has yet to be read.
+pub struct Field<'a> {
+    multipart: &'a mut Multipart
+    name: Option<String>
+    file_name: Option<String>
+    content_type: Option<String>
+    charset: Option<String>
+    headers: HeaderMap
+}
+
+impl std::fmt::Debug for Field<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.debug_struct("Field").field("name", &self.name).finish()
+    }
+}
+
+impl Field<'_> {
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+    /// The file's name, as the client says it: no path to open.
+    pub fn file_name(&self) -> Option<&str> {
+        self.file_name.as_deref()
+    }
+    pub fn content_type(&self) -> Option<&str> {
+        self.content_type.as_deref()
+    }
+    pub fn headers(&self) -> &HeaderMap {
+        &self.headers
+    }
+    /// All of its data.
+    pub fn bytes(self) -> Result<Bytes, MultipartError> {
+        let mut field = self
+        let mut all = Vec::new()
+        while let Some(part) = field.chunk()? {
+            all.extend_from_slice(&part)
+        }
+        Ok(Bytes::from(all))
+    }
+    /// All of its data as text, of the charset its content type says.
+    pub fn text(self) -> Result<String, MultipartError> {
+        let charset = self.charset.clone()
+        decode(&self.bytes()?, charset.as_deref().unwrap_or("utf-8"))
+    }
+    /// Some more of its data; `None` at the end.
+    pub fn chunk(&mut self) -> Result<Option<Bytes>, MultipartError> {
+        if self.multipart.stage != Stage::Data {
+            return Ok(None)
+        }
+        Ok(Some(Bytes::from(self.multipart.data()?)))
+    }
+}
+
+impl Stream for Field<'_> {
+    type Item = Result<Bytes, MultipartError>
+    fn wait_next(&mut self) -> Option<Result<Bytes, MultipartError>> {
+        self.chunk().transpose()
+    }
+}
+
+/// What the bytes 0x80 to 0x9f are in windows-1252.
+const HIGH: [char; 32] = [
+    '\u{20ac}', '\u{81}', '\u{201a}', '\u{192}', '\u{201e}', '\u{2026}', '\u{2020}', '\u{2021}',
+    '\u{2c6}', '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '\u{8d}', '\u{17d}', '\u{8f}',
+    '\u{90}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '\u{2022}', '\u{2013}', '\u{2014}',
+    '\u{2dc}', '\u{2122}', '\u{161}', '\u{203a}', '\u{153}', '\u{9d}', '\u{17e}', '\u{178}',
+]
+
+/// The other charsets browsers know, by the start of their names.
+const UNKNOWN: [&str; 20] = [
+    "ibm866",
+    "cp866",
+    "866",
+    "iso-8859-",
+    "iso8859-",
+    "iso_8859-",
+    "latin",
+    "l2",
+    "koi8",
+    "koi",
+    "macintosh",
+    "windows-",
+    "cp125",
+    "x-",
+    "gb",
+    "big5",
+    "euc-",
+    "shift",
+    "sjis",
+    "iso-2022-",
+]
+
+fn decode(bytes: &[u8], charset: &str) -> Result<String, MultipartError> {
+    // A mark at the start says more than the charset.
+    if let Some(rest) = bytes.strip_prefix(b"\xef\xbb\xbf") {
+        return Ok(String::from_utf8_lossy(rest))
+    }
+    if let Some(rest) = bytes.strip_prefix(b"\xff\xfe") {
+        return Ok(utf16(rest, u16::from_le_bytes))
+    }
+    if let Some(rest) = bytes.strip_prefix(b"\xfe\xff") {
+        return Ok(utf16(rest, u16::from_be_bytes))
+    }
+    let charset = charset.trim().to_ascii_lowercase()
+    match charset.as_str() {
+        "iso-8859-1" | "iso8859-1" | "iso_8859-1" | "latin1" | "l1" | "windows-1252" | "cp1252" | "x-cp1252" | "us-ascii" | "ascii" => {
+            Ok(
+                bytes.iter().map(
+                    fn(b) {
+                        if *b >= 128 && *b < 160 {
+                            HIGH[*b as usize - 128]
+                        } else {
+                            *b as char
+                        }
+                    },
+                ).collect(),
+            )
+        }
+        "utf-16" | "utf-16le" | "unicode" | "ucs-2" => Ok(utf16(bytes, u16::from_le_bytes))
+        "utf-16be" => Ok(utf16(bytes, u16::from_be_bytes))
+        "x-unicode20utf8" => Ok(String::from_utf8_lossy(bytes))
+        other if UNKNOWN.iter().any(fn(start) { other.starts_with(*start) }) => {
+            Err(MultipartError::of(Kind::UnknownCharset(charset)))
+        }
+        _ => Ok(String::from_utf8_lossy(bytes))
+    }
+}
+
+fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> String {
+    let units: Vec<u16> = bytes.chunks_exact(2).map(fn(pair) { unit([pair[0], pair[1]]) }).collect()
+    let mut text = String::from_utf16_lossy(&units)
+    if bytes.len() % 2 == 1 {
+        text.push('\u{fffd}')
+    }
+    text
+}
+
+#[derive(Debug)]
+enum Kind {
+    IncompleteFieldData(Option<String>)
+    ReadHeaderFailed
+    IncompleteStream
+    StreamReadFailed(Error)
+    UnknownCharset(String)
+}
+
+/// A field could not be read.
+#[derive(Debug)]
+pub struct MultipartError { source: Kind }
+
+impl MultipartError {
+    fn of(source: Kind) -> MultipartError {
+        MultipartError { source }
+    }
+    fn is_too_long(&self) -> bool {
+        match &self.source {
+            Kind::StreamReadFailed(e) => e.inner().is::<LengthLimitError>()
+            _ => false
+        }
+    }
+    pub fn body_text(&self) -> String {
+        if self.is_too_long() {
+            return "Request payload is too large"
+        }
+        self.source.to_string()
+    }
+    pub fn status(&self) -> StatusCode {
+        match &self.source {
+            Kind::StreamReadFailed(_) => {
+                if self.is_too_long() {
+                    StatusCode::PAYLOAD_TOO_LARGE
+                } else {
+                    StatusCode::INTERNAL_SERVER_ERROR
+                }
+            }
+            Kind::UnknownCharset(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE
+            _ => StatusCode::BAD_REQUEST
+        }
+    }
+}
+
+impl std::fmt::Display for Kind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        let text = match self {
+            Kind::IncompleteFieldData(name) => {
+                format(
+                    "field {:?} received with incomplete data",
+                    name.as_deref().unwrap_or("<unknown>"),
+                )
+            }
+            Kind::ReadHeaderFailed => "failed to read headers"
+            Kind::IncompleteStream => "incomplete multipart stream"
+            Kind::StreamReadFailed(_) => "failed to read stream"
+            Kind::UnknownCharset(name) => format("the charset {name:?} cannot be read here")
+        }
+        formatter.write_str(&text)
+    }
+}
+
+impl std::error::Error for Kind {
+    fn source(&self) -> Option<&dyn std::error::Error> {
+        match self {
+            Kind::StreamReadFailed(e) => Some(e)
+            _ => None
+        }
+    }
+}
+
+impl std::fmt::Display for MultipartError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str("Error parsing `multipart/form-data` request")
+    }
+}
+
+impl std::error::Error for MultipartError {
+    fn source(&self) -> Option<&dyn std::error::Error> {
+        Some(&self.source)
+    }
+}
+
+impl IntoResponse for MultipartError {
+    fn into_response(self) -> Response {
+        (self.status(), self.body_text()).into_response()
+    }
+}

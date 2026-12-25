@@ -1,3 +1,4 @@
+use std::intrinsics
 use std::marker::Sized
 use std::string::String
 
@@ -8,6 +9,18 @@ pub trait Clone: Sized {
     /// Replace `self` with a copy of `source`.
     fn clone_from(&mut self, source: &Self) {
         *self = source.clone()
+    }
+}
+
+/// The `clone` of a closure `C`. Only the compiler calls it.
+///
+/// # Safety
+///
+/// `E` is exactly what `C` captured, as a tuple: a closure is laid out as that.
+unsafe fn closure<C, E>(this: &C) -> C where E: Clone {
+    unsafe {
+        let captured = intrinsics::transmute::<&C, &E>(this)
+        intrinsics::transmute::<E, C>(captured.clone())
     }
 }
 

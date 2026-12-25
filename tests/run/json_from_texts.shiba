@@ -1,0 +1,45 @@
+//! stdout:
+//! Some(Asked { page: 7, wide: true, ratio: 0.5, name: "8", kind: Big, more: None })
+//! field `page`: [x|u8|invalid digit found in string]
+//! field `page`: [300|u8|number too large to fit in target type]
+//! field `wide`: [1|bool|provided string was not `true` or `false`]
+//! field `ratio`: [|f64|cannot parse float from empty string]
+//! field `page`: invalid type: string "7", expected u8
+//! invalid value: integer `300`, expected u8
+// `json::from_texts` reads numbers and `bool`s from strings; everything else does not.
+use std::json
+use std::json::Value
+
+#[derive(Debug, Deserialize)]
+struct Asked {
+    page: u8
+    wide: bool
+    ratio: f64
+    name: String
+    kind: Kind
+    more: Option<i32>
+}
+
+#[derive(Debug, Deserialize)]
+enum Kind {
+    Big
+}
+
+fn explain(text: &str, type_name: &str, why: &str) -> String {
+    format("[{text}|{type_name}|{why}]")
+}
+
+fn read(page: &str, wide: &str, ratio: &str) -> Result<Asked, String> {
+    let value = json!({"page": page, "wide": wide, "ratio": ratio, "name": "8", "kind": "Big"})
+    json::from_texts::<Asked>(&value, explain).map_err(fn(e) { e.to_string() })
+}
+
+fn main() {
+    println("{:?}", read("7", "true", "0.5").ok())
+    for (page, wide, ratio) in [("x", "true", "1"), ("300", "true", "1"), ("7", "1", "1"), ("7", "true", "")] {
+        println("{}", read(page, wide, ratio).unwrap_err())
+    }
+    let value = json!({"page": "7"})
+    println("{}", json::from_value::<Asked>(&value).unwrap_err())
+    println("{}", json::from_value::<u8>(&Value::from(300)).unwrap_err())
+}

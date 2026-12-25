@@ -1,0 +1,377 @@
+//! Decompresses the bodies of requests.
+use rs_axum::body::Body
+use rs_axum::body::HttpBody
+use rs_bytes::Bytes
+use rs_http::HeaderValue
+use rs_http::Request
+use rs_http::Response
+use rs_http::StatusCode
+use rs_tower::Layer
+use rs_tower::Service
+
+/// Requests with `content-encoding: gzip` reach the service decompressed; those with an
+/// encoding it does not take are answered with 415.
+#[derive(Clone, Copy, Debug)]
+pub struct RequestDecompressionLayer {
+    gzip: bool
+    pass_through_unaccepted: bool
+}
+
+impl RequestDecompressionLayer {
+    pub fn new() -> RequestDecompressionLayer {
+        RequestDecompressionLayer { gzip: true, pass_through_unaccepted: false }
+    }
+    pub fn gzip(mut self, enable: bool) -> RequestDecompressionLayer {
+        self.gzip = enable
+        self
+    }
+    pub fn no_gzip(self) -> RequestDecompressionLayer {
+        self.gzip(false)
+    }
+    /// It never is taken.
+    pub fn no_deflate(self) -> RequestDecompressionLayer {
+        self
+    }
+    /// It never is taken.
+    pub fn no_br(self) -> RequestDecompressionLayer {
+        self
+    }
+    /// It never is taken.
+    pub fn no_zstd(self) -> RequestDecompressionLayer {
+        self
+    }
+    /// Whether the service gets the requests with another encoding as they are.
+    pub fn pass_through_unaccepted(mut self, enable: bool) -> RequestDecompressionLayer {
+        self.pass_through_unaccepted = enable
+        self
+    }
+}
+
+impl Default for RequestDecompressionLayer {
+    fn default() -> RequestDecompressionLayer {
+        RequestDecompressionLayer::new()
+    }
+}
+
+impl<S> Layer<S> for RequestDecompressionLayer {
+    type Service = RequestDecompression<S>
+    fn layer(&self, inner: S) -> RequestDecompression<S> {
+        RequestDecompression { inner, layer: *self }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RequestDecompression<S> {
+    inner: S
+    layer: RequestDecompressionLayer
+}
+
+impl<
+    S,
+    A,
+    B,
+> Service<Request<A>> for RequestDecompression<S> where S: Service<Request<Body>, Response = Response<B>>,
+    A: HttpBody + 'static, B: HttpBody + 'static {
+    type Response = Response<Body>
+    type Error = S::Error
+    fn wait_ready(&mut self) -> Result<(), S::Error> {
+        self.inner.wait_ready()
+    }
+    fn call(&mut self, req: Request<A>) -> Result<Response<Body>, S::Error> {
+        let (mut parts, body) = req.into_parts()
+        let mut body = Body::new(body)
+        if let Some(encoding) = parts.headers.get("content-encoding") {
+            let encoding = encoding.as_bytes().to_vec()
+            if encoding == b"gzip" && self.layer.gzip {
+                parts.headers.remove("content-encoding")
+                parts.headers.remove("content-length")
+                body = Body::new(GunzipBody::new(body))
+            } else if encoding != b"identity" && !self.layer.pass_through_unaccepted {
+                let accepted = if self.layer.gzip {
+                    "gzip"
+                } else {
+                    "identity"
+                }
+                let mut res = Response::new(Body::empty())
+                *res.status_mut() = StatusCode::UNSUPPORTED_MEDIA_TYPE
+                res.headers_mut().insert("accept-encoding", HeaderValue::from_static(accepted))
+                return Ok(res)
+            }
+        }
+        let res = self.inner.call(Request::from_parts(parts, body))?
+        Ok(res.map(fn(body) { Body::new(body) }))
+    }
+}
+
+/// The window a match reaches back in.
+const WINDOW: usize = 32768
+
+/// How much compressed input is decompressed at a time: at most a thousandfold comes out.
+const STEP: usize = 1024
+
+/// How much output is gathered before it is given on.
+const ENOUGH: usize = 8192
+
+enum State {
+    Header
+    Data
+    /// The CRC-32 and length, in `held`.
+    Trailer
+    Done
+}
+
+struct GunzipBody {
+    body: Body
+    state: State
+    header: Header
+    started: bool
+    /// Compressed bytes not used yet.
+    input: Bytes
+    held: Vec<u8>
+    inflater: flate::inflate::Inflater
+    /// How many bytes the inflater got.
+    fed: usize
+    /// The window, then the output not given on yet, from `given`.
+    out: Vec<u8>
+    given: usize
+    crc: flate::crc32::Crc32
+    length: u32
+}
+
+impl GunzipBody {
+    fn new(body: Body) -> GunzipBody {
+        GunzipBody {
+            body,
+            state: State::Header,
+            header: Header::new(),
+            started: false,
+            input: Bytes::new(),
+            held: Vec::new(),
+            inflater: flate::inflate::Inflater::new(usize::MAX),
+            fed: 0,
+            out: Vec::new(),
+            given: 0,
+            crc: flate::crc32::Crc32::new(),
+            length: 0,
+        }
+    }
+    /// The output so far, and the window kept.
+    fn take(&mut self) -> Bytes {
+        let part = Bytes::copy_from_slice(&self.out[self.given..])
+        self.crc.update(&part)
+        self.length = self.length.wrapping_add(part.len() as u32)
+        if self.out.len() > WINDOW {
+            self.out = self.out.split_off(self.out.len() - WINDOW)
+        }
+        self.given = self.out.len()
+        part
+    }
+    /// Use some of `input`.
+    fn step(&mut self) -> Result<(), &'static str> {
+        match self.state {
+            State::Header => {
+                let mut used = 0
+                let mut whole = false
+                for &byte in self.input.iter() {
+                    used += 1
+                    whole = self.header.push(byte)?
+                    if whole {
+                        break
+                    }
+                }
+                self.input = self.input.slice(used..)
+                self.started = true
+                if whole {
+                    self.state = State::Data
+                }
+            }
+            State::Data => {
+                let piece = self.input.split_to(self.input.len().min(STEP))
+                self.fed += piece.len()
+                let status = self.inflater.push(&piece, &mut self.out).map_err(
+                    fn(e) { "deflate decompression error" },
+                )?
+                if match status {
+                    flate::Status::Done => {
+                        true
+                    }
+                    _ => {
+                        false
+                    }
+                } {
+                    let unused = self.fed - self.inflater.consumed()
+                    let mut rest = piece[piece.len() - unused..].to_vec()
+                    rest.extend_from_slice(&self.input)
+                    self.input = Bytes::from(rest)
+                    self.state = State::Trailer
+                }
+            }
+            State::Trailer => {
+                let count = (8 - self.held.len()).min(self.input.len())
+                self.held.extend_from_slice(&self.input.split_to(count))
+                if self.held.len() == 8 {
+                    let crc = std::mem::replace(&mut self.crc, flate::crc32::Crc32::new())
+                    if self.held[..4] != crc.finish().to_le_bytes() {
+                        return Err("CRC computed does not match")
+                    }
+                    if self.held[4..] != self.length.to_le_bytes() {
+                        return Err("amount of bytes read does not match")
+                    }
+                    self.held.clear()
+                    self.state = State::Done
+                }
+            }
+            State::Done => {}
+        }
+        Ok(())
+    }
+    fn fail(&mut self, why: &'static str) -> Option<Result<Bytes, rs_axum::Error>> {
+        self.state = State::Done
+        self.input = Bytes::new()
+        self.body = Body::empty()
+        Some(Err(rs_axum::Error::new(std::io::Error::other(why))))
+    }
+}
+
+/// A gzip member's header, read a byte at a time.
+struct Header {
+    part: Part
+    /// How many bytes of the part are read, and its number.
+    count: usize
+    value: usize
+    flags: u8
+    crc: flate::crc32::Crc32
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    Fixed
+    ExtraLength
+    Extra
+    Name
+    Comment
+    Crc
+    End
+}
+
+impl Header {
+    fn new() -> Header {
+        Header {
+            part: Part::Fixed,
+            count: 0,
+            value: 0,
+            flags: 0,
+            crc: flate::crc32::Crc32::new(),
+        }
+    }
+    /// Take the next byte; whether it was the last.
+    fn push(&mut self, byte: u8) -> Result<bool, &'static str> {
+        if self.part == Part::Crc {
+            self.value += (byte as usize) << 8 * self.count
+            self.count += 1
+            if self.count < 2 {
+                return Ok(false)
+            }
+            let crc = std::mem::replace(&mut self.crc, flate::crc32::Crc32::new())
+            if self.value != (crc.finish() % 65536) as usize {
+                return Err("CRC computed for header does not match")
+            }
+            return Ok(true)
+        }
+        self.crc.update(&[byte])
+        let at = self.count
+        self.count += 1
+        let ended = match self.part {
+            Part::Fixed => {
+                if at < 3 && byte != [0x1f, 0x8b, 8][at] {
+                    return Err("Invalid gzip header")
+                }
+                if at == 3 {
+                    self.flags = byte
+                }
+                at == 9
+            }
+            Part::ExtraLength => {
+                self.value += (byte as usize) << 8 * at
+                at == 1
+            }
+            Part::Extra => at + 1 == self.value
+            _ => byte == 0
+        }
+        if ended {
+            self.next()
+        }
+        Ok(self.part == Part::End)
+    }
+    /// Go on to the next part there is.
+    fn next(&mut self) {
+        self.count = 0
+        loop {
+            let (next, is_there) = match self.part {
+                Part::Fixed => (Part::ExtraLength, (self.flags & 4) != 0)
+                Part::ExtraLength => (Part::Extra, self.value > 0)
+                Part::Extra => (Part::Name, (self.flags & 8) != 0)
+                Part::Name => (Part::Comment, (self.flags & 16) != 0)
+                Part::Comment => (Part::Crc, (self.flags & 2) != 0)
+                _ => (Part::End, true)
+            }
+            self.part = next
+            if is_there {
+                if next == Part::Crc {
+                    self.value = 0
+                }
+                return
+            }
+        }
+    }
+}
+
+impl HttpBody for GunzipBody {
+    fn wait_data(&mut self) -> Option<Result<Bytes, rs_axum::Error>> {
+        loop {
+            let ready = self.out.len() - self.given
+            let ended = match self.state {
+                State::Trailer => {
+                    true
+                }
+                _ => {
+                    false
+                }
+            }
+            if ready >= ENOUGH || (ready > 0 && (self.input.is_empty() || ended)) {
+                return Some(Ok(self.take()))
+            }
+            if match self.state {
+                State::Done => {
+                    true
+                }
+                _ => {
+                    false
+                }
+            } {
+                return None
+            }
+            if self.input.is_empty() {
+                match self.body.wait_data() {
+                    Some(Ok(data)) => self.input = data
+                    Some(Err(error)) => {
+                        self.state = State::Done
+                        return Some(Err(error))
+                    }
+                    None => {
+                        // An empty body is one with nothing in it.
+                        if !self.started {
+                            self.state = State::Done
+                            return None
+                        }
+                        return self.fail("unexpected end of file")
+                    }
+                }
+                continue
+            }
+            if let Err(why) = self.step() {
+                return self.fail(why)
+            }
+        }
+    }
+}

@@ -1,0 +1,411 @@
+//! The parameters of a route's path.
+use std::json::Deserialize
+use std::json::Object
+use std::json::Value
+use std::sync::Arc
+
+use rs_http::Extensions
+use rs_http::StatusCode
+use rs_http::request::Parts
+
+use pkg::extract::FromRequestParts
+use pkg::extract::OptionalFromRequestParts
+use pkg::extract::rejection::MissingPathParams
+use pkg::extract::rejection::PathRejection
+use pkg::extract::rejection::RawPathParamsRejection
+use pkg::response::IntoResponse
+use pkg::response::Response
+use pkg::texts
+use pkg::texts::Misread
+use pkg::util
+
+/// What the routes so far took from the path.
+#[derive(Clone)]
+enum UrlParams {
+    Params(Vec<(Arc<str>, Arc<str>)>)
+    /// This one is not UTF-8.
+    Invalid(Arc<str>)
+}
+
+/// Add what a route took, not yet decoded.
+pub(package) fn add_params(extensions: &mut Extensions, params: Vec<(Arc<str>, &str)>) {
+    let mut all = match extensions.get_mut::<UrlParams>() {
+        Some(UrlParams::Invalid(_)) => return
+        Some(UrlParams::Params(all)) => std::mem::take(all)
+        None => Vec::new()
+    }
+    for (name, value) in params {
+        let Ok(value) = String::from_utf8(util::percent_decode(value.as_bytes())) else {
+            extensions.insert(UrlParams::Invalid(name))
+            return
+        }
+        all.push((name, Arc::from(value)))
+    }
+    let _ = extensions.insert(UrlParams::Params(all))
+}
+
+/// The parameters as a `T`: one value, a tuple of all in order, a struct or a map.
+#[derive(Clone, Copy, Debug)]
+pub struct Path<T>(pub T)
+
+impl<T> std::ops::Deref for Path<T> {
+    type Target = T
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for Path<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.0
+    }
+}
+
+impl<T, S> FromRequestParts<S> for Path<T> where T: Deserialize {
+    type Rejection = PathRejection
+    fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Path<T>, PathRejection> {
+        match parts.extensions.get::<UrlParams>() {
+            Some(UrlParams::Params(params)) => match read::<T>(params) {
+                Ok(value) => Ok(Path(value))
+                Err(kind) => Err(FailedToDeserializePathParams { kind }.into())
+            }
+            Some(UrlParams::Invalid(key)) => {
+                let kind = ErrorKind::InvalidUtf8InPathParam { key: key.to_string() }
+                Err(FailedToDeserializePathParams { kind }.into())
+            }
+            None => Err(MissingPathParams.into())
+        }
+    }
+}
+
+impl<T, S> OptionalFromRequestParts<S> for Path<T> where T: Deserialize {
+    type Rejection = PathRejection
+    fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Option<Path<T>>, PathRejection> {
+        let read: Result<Path<T>, PathRejection> = FromRequestParts::from_request_parts(parts, &())
+        match read {
+            Ok(value) => Ok(Some(value))
+            Err(PathRejection::FailedToDeserializePathParams(e)) => match e.kind {
+                ErrorKind::WrongNumberOfParameters { got: 0, .. } => Ok(None)
+                _ => Err(e.into())
+            }
+            Err(e) => Err(e)
+        }
+    }
+}
+
+/// How a type takes the parameters.
+enum Shape {
+    /// One each; how many, and their types' names.
+    Tuple(Vec<String>)
+    /// By name.
+    Map
+    /// Any number of pairs.
+    Pairs
+    One
+}
+
+fn shape_of<T>() -> Shape where T: Deserialize {
+    if T::__json_keys().is_some() {
+        return Shape::Map
+    }
+    let name = std::any::type_name::<T>()
+    if name == "()" {
+        return Shape::Tuple(Vec::new())
+    }
+    if name.starts_with('(') {
+        return Shape::Tuple(split_types(&name[1..name.len() - 1]))
+    }
+    let head = name.split('<').next().unwrap_or(name)
+    match head.rsplit("::").next().unwrap_or(head) {
+        "Map" | "HashMap" | "BTreeMap" if head.len() < name.len() => Shape::Map
+        "Vec" if head.len() < name.len() => Shape::Pairs
+        _ => Shape::One
+    }
+}
+
+/// The types of `A, B<C, D>, E`.
+fn split_types(list: &str) -> Vec<String> {
+    let mut out = Vec::new()
+    let (mut depth, mut from) = (0, 0)
+    for (at, c) in list.char_indices() {
+        match c {
+            '<' | '(' | '[' => {
+                depth += 1
+            }
+            '>' | ')' | ']' => {
+                depth -= 1
+            }
+            ',' if depth == 0 => {
+                out.push(list[from..at].trim().to_string())
+                from = at + 1
+            }
+            _ => {}
+        }
+    }
+    let last = list[from..].trim()
+    if !last.is_empty() {
+        out.push(last.to_string())
+    }
+    out
+}
+
+fn read<T>(params: &[(Arc<str>, Arc<str>)]) -> Result<T, ErrorKind> where T: Deserialize {
+    let text = fn(value: &Arc<str>) { Value::String(value.to_string()) }
+    let got = params.len()
+    match shape_of::<T>() {
+        Shape::Tuple(types) => {
+            if types.len() != got {
+                return Err(ErrorKind::WrongNumberOfParameters { got, expected: types.len() })
+            }
+            if got == 0 {
+                return texts::read::<T>(&Value::Null).map_err(
+                    fn(e) { ErrorKind::Message(e.message) },
+                )
+            }
+            let items = params.iter().map(fn(param) { text(&param.1) }).collect()
+            texts::read::<T>(&Value::Array(items)).map_err(fn(e) { tuple_error(e, params) })
+        }
+        Shape::Pairs => {
+            let items = params.iter().map(
+                fn(param) { Value::Array(vec![text(&param.0), text(&param.1)]) },
+            ).collect()
+            texts::read::<T>(&Value::Array(items)).map_err(fn(e) { value_error(e, params) })
+        }
+        Shape::Map => {
+            let mut members = Object::new()
+            for (name, value) in params {
+                members.insert(name.to_string(), text(value))
+            }
+            texts::read::<T>(&Value::Object(members)).map_err(fn(e) { value_error(e, params) })
+        }
+        Shape::One => {
+            if got != 1 {
+                // A tuple struct takes more.
+                let items = params.iter().map(fn(param) { text(&param.1) }).collect()
+                return texts::read::<T>(&Value::Array(items)).map_err(
+                    fn(_) { ErrorKind::WrongNumberOfParameters { got, expected: 1 } },
+                )
+            }
+            texts::read::<T>(&text(&params[0].1)).map_err(
+                fn(e) {
+                    match e.parse {
+                        Some((value, expected_type)) => ErrorKind::ParseError {
+                            value,
+                            expected_type,
+                        }
+                        None => ErrorKind::DeserializeError {
+                            key: params[0].0.to_string(),
+                            value: params[0].1.to_string(),
+                            message: e.message,
+                        }
+                    }
+                },
+            )
+        }
+    }
+}
+
+/// `[2]` is the error's place in a tuple.
+fn tuple_error(e: Misread, params: &[(Arc<str>, Arc<str>)]) -> ErrorKind {
+    let index = e.path.strip_prefix('[').and_then(fn(rest) { rest.split(']').next() }).and_then(
+        fn(index) { index.parse::<usize>().ok() },
+    )
+    let Some(index) = index else {
+        return ErrorKind::Message(e.message)
+    }
+    match e.parse {
+        Some((value, expected_type)) => ErrorKind::ParseErrorAtIndex { index, value, expected_type }
+        None => ErrorKind::DeserializeError {
+            key: params[index].0.to_string(),
+            value: params[index].1.to_string(),
+            message: e.message,
+        }
+    }
+}
+
+fn value_error(e: Misread, params: &[(Arc<str>, Arc<str>)]) -> ErrorKind {
+    let Some((key, value)) = params.iter().find(fn(param) { *param.0 == *e.path }) else {
+        return ErrorKind::Message(e.message)
+    }
+    let key = key.to_string()
+    match e.parse {
+        Some((value, expected_type)) => ErrorKind::ParseErrorAtKey { key, value, expected_type }
+        None => ErrorKind::DeserializeError { key, value: value.to_string(), message: e.message }
+    }
+}
+
+/// Why the parameters are no `T`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ErrorKind {
+    WrongNumberOfParameters {
+        got: usize
+        expected: usize
+    }
+    ParseErrorAtKey {
+        key: String
+        value: String
+        expected_type: String
+    }
+    ParseErrorAtIndex {
+        index: usize
+        value: String
+        expected_type: String
+    }
+    ParseError {
+        value: String
+        expected_type: String
+    }
+    InvalidUtf8InPathParam { key: String }
+    UnsupportedType { name: String }
+    DeserializeError {
+        key: String
+        value: String
+        message: String
+    }
+    Message(String)
+}
+
+impl std::fmt::Display for ErrorKind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        let text = match self {
+            ErrorKind::Message(message) => message.clone()
+            ErrorKind::InvalidUtf8InPathParam { key } => format("Invalid UTF-8 in `{key}`")
+            ErrorKind::WrongNumberOfParameters { got, expected } => {
+                let mut text = format(
+                    "Wrong number of path arguments for `Path`. Expected {expected} but got {got}",
+                )
+                if *expected == 1 {
+                    text.push_str(
+                        ". Note that multiple parameters must be extracted with a tuple `Path<(_, _)>` or a struct `Path<YourParams>`",
+                    )
+                }
+                text
+            }
+            ErrorKind::UnsupportedType { name } => format("Unsupported type `{name}`")
+            ErrorKind::ParseErrorAtKey { key, value, expected_type } => {
+                format("Cannot parse `{key}` with value `{value}` to a `{expected_type}`")
+            }
+            ErrorKind::ParseError { value, expected_type } => {
+                format("Cannot parse `{value}` to a `{expected_type}`")
+            }
+            ErrorKind::ParseErrorAtIndex { index, value, expected_type } => {
+                format(
+                    "Cannot parse value at index {index} with value `{value}` to a `{expected_type}`",
+                )
+            }
+            ErrorKind::DeserializeError { key, value, message } => {
+                format("Cannot parse `{key}` with value `{value}`: {message}")
+            }
+        }
+        formatter.write_str(&text)
+    }
+}
+
+/// The parameters are no `T`: a 400, or a 500 if no path could be.
+#[derive(Debug)]
+pub struct FailedToDeserializePathParams { kind: ErrorKind }
+
+impl FailedToDeserializePathParams {
+    pub fn kind(&self) -> &ErrorKind {
+        &self.kind
+    }
+    pub fn into_kind(self) -> ErrorKind {
+        self.kind
+    }
+    fn is_ours(&self) -> bool {
+        match &self.kind {
+            ErrorKind::WrongNumberOfParameters { .. } | ErrorKind::UnsupportedType { .. } => true
+            _ => false
+        }
+    }
+    pub fn body_text(&self) -> String {
+        if self.is_ours() {
+            self.kind.to_string()
+        } else {
+            format("Invalid URL: {}", self.kind)
+        }
+    }
+    pub fn status(&self) -> StatusCode {
+        if self.is_ours() {
+            StatusCode::INTERNAL_SERVER_ERROR
+        } else {
+            StatusCode::BAD_REQUEST
+        }
+    }
+}
+
+impl std::fmt::Display for FailedToDeserializePathParams {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        self.kind.fmt(formatter)
+    }
+}
+
+impl std::error::Error for FailedToDeserializePathParams {}
+
+impl IntoResponse for FailedToDeserializePathParams {
+    fn into_response(self) -> Response {
+        (self.status(), self.body_text()).into_response()
+    }
+}
+
+/// The parameters by name, as texts.
+#[derive(Clone, Debug)]
+pub struct RawPathParams(Vec<(Arc<str>, Arc<str>)>)
+
+impl RawPathParams {
+    pub fn iter(&self) -> std::vec::IntoIter<(&str, &str)> {
+        let all: Vec<(&str, &str)> = self.0.iter().map(
+            fn(param) { (&*param.0, &*param.1) },
+        ).collect()
+        all.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a RawPathParams {
+    type Item = (&'a str, &'a str)
+    type IntoIter = std::vec::IntoIter<(&'a str, &'a str)>
+    fn into_iter(self) -> std::vec::IntoIter<(&'a str, &'a str)> {
+        self.iter()
+    }
+}
+
+impl<S> FromRequestParts<S> for RawPathParams {
+    type Rejection = RawPathParamsRejection
+    fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<
+        RawPathParams,
+        RawPathParamsRejection,
+    > {
+        match parts.extensions.get::<UrlParams>() {
+            Some(UrlParams::Params(params)) => Ok(RawPathParams(params.clone()))
+            Some(UrlParams::Invalid(key)) => Err(InvalidUtf8InPathParam { key: key.clone() }.into())
+            None => Err(MissingPathParams.into())
+        }
+    }
+}
+
+/// A parameter is not UTF-8.
+#[derive(Clone, Debug)]
+pub struct InvalidUtf8InPathParam { key: Arc<str> }
+
+impl InvalidUtf8InPathParam {
+    pub fn body_text(&self) -> String {
+        self.to_string()
+    }
+    pub fn status(&self) -> StatusCode {
+        StatusCode::BAD_REQUEST
+    }
+}
+
+impl std::fmt::Display for InvalidUtf8InPathParam {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str(&format("Invalid UTF-8 in `{}`", self.key))
+    }
+}
+
+impl std::error::Error for InvalidUtf8InPathParam {}
+
+impl IntoResponse for InvalidUtf8InPathParam {
+    fn into_response(self) -> Response {
+        (self.status(), self.body_text()).into_response()
+    }
+}

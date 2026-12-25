@@ -1,0 +1,26 @@
+//! stdout:
+//! x-a 3
+// `str::as_bytes` in a `const fn`.
+struct Name { text: &'static str }
+
+impl Name {
+    const fn of(text: &'static str) -> Name {
+        let bytes = text.as_bytes()
+        let mut at = 0
+        while at < bytes.len() {
+            if bytes[at] < b'!' {
+                panic("bad name")
+            }
+            at += 1
+        }
+        Name { text }
+    }
+}
+
+const NAME: Name = Name::of("x-a")
+
+const COUNT: usize = "x-a".as_bytes().len()
+
+fn main() {
+    println("{} {COUNT}", NAME.text)
+}

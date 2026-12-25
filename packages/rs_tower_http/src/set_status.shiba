@@ -1,0 +1,51 @@
+//! Sets the status of every response.
+use rs_http::Request
+use rs_http::Response
+use rs_http::StatusCode
+use rs_tower::Layer
+use rs_tower::Service
+
+#[derive(Clone, Copy, Debug)]
+pub struct SetStatusLayer { status: StatusCode }
+
+impl SetStatusLayer {
+    pub fn new(status: StatusCode) -> SetStatusLayer {
+        SetStatusLayer { status }
+    }
+}
+
+impl<S> Layer<S> for SetStatusLayer {
+    type Service = SetStatus<S>
+    fn layer(&self, inner: S) -> SetStatus<S> {
+        SetStatus { inner, status: self.status }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SetStatus<S> {
+    inner: S
+    status: StatusCode
+}
+
+impl<S> SetStatus<S> {
+    pub fn new(inner: S, status: StatusCode) -> SetStatus<S> {
+        SetStatus { inner, status }
+    }
+}
+
+impl<
+    S,
+    A,
+    B,
+> Service<Request<A>> for SetStatus<S> where S: Service<Request<A>, Response = Response<B>> {
+    type Response = Response<B>
+    type Error = S::Error
+    fn wait_ready(&mut self) -> Result<(), S::Error> {
+        self.inner.wait_ready()
+    }
+    fn call(&mut self, req: Request<A>) -> Result<Response<B>, S::Error> {
+        let mut res = self.inner.call(req)?
+        *res.status_mut() = self.status
+        Ok(res)
+    }
+}

@@ -1,0 +1,13 @@
+//! The API of the Rust crate `tower-http`, on threads: layers and services of HTTP
+//! requests, for `rs_axum` and `rs_tower`.
+/// Any error.
+pub type BoxError = Box<dyn std::error::Error + Send + Sync>
+
+/// The unit a latency is written in.
+#[derive(Clone, Copy, Debug)]
+pub enum LatencyUnit {
+    Seconds
+    Millis
+    Micros
+    Nanos
+}

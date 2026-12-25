@@ -1,0 +1,151 @@
+//! `tower::Service` and what is made of one.
+use std::fmt::Debug
+
+/// Turns a request into a response.
+pub trait Service<Request> {
+    type Response
+    type Error
+    /// Wait until it can take a request.
+    fn wait_ready(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    /// The response, waited for.
+    fn call(&mut self, request: Request) -> Result<Self::Response, Self::Error>
+}
+
+impl<S, Request> Service<Request> for &mut S where S: Service<Request> {
+    type Response = S::Response
+    type Error = S::Error
+    fn wait_ready(&mut self) -> Result<(), S::Error> {
+        (**self).wait_ready()
+    }
+    fn call(&mut self, request: Request) -> Result<S::Response, S::Error> {
+        (**self).call(request)
+    }
+}
+
+impl<S, Request> Service<Request> for Box<S> where S: ?Sized + Service<Request> {
+    type Response = S::Response
+    type Error = S::Error
+    fn wait_ready(&mut self) -> Result<(), S::Error> {
+        (**self).wait_ready()
+    }
+    fn call(&mut self, request: Request) -> Result<S::Response, S::Error> {
+        (**self).call(request)
+    }
+}
+
+/// What every service has.
+pub trait ServiceExt<Request>: Service<Request> {
+    /// Wait until it can take a request.
+    fn ready(&mut self) -> Result<&mut Self, Self::Error> where Self: Sized {
+        self.wait_ready()?
+        Ok(self)
+    }
+    fn ready_oneshot(self) -> Result<Self, Self::Error> where Self: Sized {
+        let mut service = self
+        service.wait_ready()?
+        Ok(service)
+    }
+    /// Wait until it is ready, and for the response.
+    fn oneshot(self, request: Request) -> Result<Self::Response, Self::Error> where Self: Sized {
+        let mut service = self
+        service.wait_ready()?
+        service.call(request)
+    }
+    fn map_response<F, T>(self, f: F) -> MapResponse<Self, F> where Self: Sized,
+        F: FnOnce(Self::Response) -> T + Clone {
+        MapResponse { inner: self, f }
+    }
+    fn map_err<F, T>(self, f: F) -> MapErr<Self, F> where Self: Sized,
+        F: FnOnce(Self::Error) -> T + Clone {
+        MapErr { inner: self, f }
+    }
+    fn map_request<F, T>(self, f: F) -> MapRequest<Self, F> where Self: Sized,
+        F: FnMut(T) -> Request {
+        MapRequest { inner: self, f }
+    }
+    fn boxed(self) -> util::BoxService<Request, Self::Response, Self::Error> where Self: Sized +
+        Send + 'static {
+        util::BoxService::new(self)
+    }
+    fn boxed_clone(self) -> util::BoxCloneService<
+        Request,
+        Self::Response,
+        Self::Error,
+    > where Self: Sized + Clone + Send + 'static, Request: 'static {
+        util::BoxCloneService::new(self)
+    }
+}
+
+impl<S, Request> ServiceExt<Request> for S where S: ?Sized + Service<Request> {}
+
+/// `f` as a service.
+pub fn service_fn<F>(f: F) -> ServiceFn<F> {
+    ServiceFn { f }
+}
+
+#[derive(Clone, Copy)]
+pub struct ServiceFn<F> { f: F }
+
+impl<F, Request, R, E> Service<Request> for ServiceFn<F> where F: FnMut(Request) -> Result<R, E> {
+    type Response = R
+    type Error = E
+    fn call(&mut self, request: Request) -> Result<R, E> {
+        (self.f)(request)
+    }
+}
+
+#[derive(Clone)]
+pub struct MapResponse<S, F> {
+    pub(package) inner: S
+    pub(package) f: F
+}
+
+impl<S, F, Request, T> Service<Request> for MapResponse<S, F> where S: Service<Request>,
+    F: FnOnce(S::Response) -> T + Clone {
+    type Response = T
+    type Error = S::Error
+    fn wait_ready(&mut self) -> Result<(), S::Error> {
+        self.inner.wait_ready()
+    }
+    fn call(&mut self, request: Request) -> Result<T, S::Error> {
+        self.inner.call(request).map(self.f.clone())
+    }
+}
+
+#[derive(Clone)]
+pub struct MapErr<S, F> {
+    pub(package) inner: S
+    pub(package) f: F
+}
+
+impl<S, F, Request, T> Service<Request> for MapErr<S, F> where S: Service<Request>,
+    F: FnOnce(S::Error) -> T + Clone {
+    type Response = S::Response
+    type Error = T
+    fn wait_ready(&mut self) -> Result<(), T> {
+        self.inner.wait_ready().map_err(self.f.clone())
+    }
+    fn call(&mut self, request: Request) -> Result<S::Response, T> {
+        self.inner.call(request).map_err(self.f.clone())
+    }
+}
+
+#[derive(Clone)]
+pub struct MapRequest<S, F> {
+    pub(package) inner: S
+    pub(package) f: F
+}
+
+impl<S, F, Request, T> Service<T> for MapRequest<S, F> where S: Service<Request>,
+    F: FnMut(T) -> Request {
+    type Response = S::Response
+    type Error = S::Error
+    fn wait_ready(&mut self) -> Result<(), S::Error> {
+        self.inner.wait_ready()
+    }
+    fn call(&mut self, request: T) -> Result<S::Response, S::Error> {
+        self.inner.call((self.f)(request))
+    }
+}

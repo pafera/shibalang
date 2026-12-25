@@ -1,0 +1,226 @@
+//! stdout:
+//! /a a
+//! /b b1
+//! /c cdb B
+//! /e closure
+//! /f T B
+//! /d d1 T
+// Which impl of `Handler` a function has is told by its number of arguments, and the
+// parameters of that impl by its types: the marker `M` and `T` are named nowhere.
+use std::sync::Arc
+
+struct Parts { text: String }
+
+struct Req {
+    parts: Parts
+    body: String
+}
+
+trait IntoResponse {
+    fn into_response(self) -> String
+}
+
+impl IntoResponse for String {
+    fn into_response(self) -> String {
+        self
+    }
+}
+
+impl IntoResponse for &'static str {
+    fn into_response(self) -> String {
+        self.to_string()
+    }
+}
+
+impl IntoResponse for () {
+    fn into_response(self) -> String {
+        ""
+    }
+}
+
+impl<T, E> IntoResponse for Result<T, E> where T: IntoResponse, E: IntoResponse {
+    fn into_response(self) -> String {
+        match self {
+            Ok(v) => v.into_response()
+            Err(e) => e.into_response()
+        }
+    }
+}
+
+trait FromRequestParts<S>: Sized {
+    type Rejection: IntoResponse
+    fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection>
+}
+
+mod private {
+    pub enum ViaParts {}
+
+    pub enum ViaRequest {}
+}
+
+trait FromRequest<S, M = private::ViaRequest>: Sized {
+    type Rejection: IntoResponse
+    fn from_request(req: Req, state: &S) -> Result<Self, Self::Rejection>
+}
+
+impl<S, T> FromRequest<S, private::ViaParts> for T where T: FromRequestParts<S> {
+    type Rejection = T::Rejection
+    fn from_request(req: Req, state: &S) -> Result<Self, Self::Rejection> {
+        let mut req = req
+        T::from_request_parts(&mut req.parts, state)
+    }
+}
+
+trait FromRef<T> {
+    fn from_ref(input: &T) -> Self
+}
+
+impl<T> FromRef<T> for T where T: Clone {
+    fn from_ref(input: &T) -> T {
+        input.clone()
+    }
+}
+
+struct State<S>(S)
+
+impl<O, I> FromRequestParts<O> for State<I> where I: FromRef<O> {
+    type Rejection = String
+    fn from_request_parts(_parts: &mut Parts, state: &O) -> Result<State<I>, String> {
+        Ok(State(I::from_ref(state)))
+    }
+}
+
+struct Text(String)
+
+impl<O> FromRequestParts<O> for Text {
+    type Rejection = String
+    fn from_request_parts(parts: &mut Parts, _state: &O) -> Result<Text, String> {
+        Ok(Text(parts.text.clone()))
+    }
+}
+
+impl<O> FromRequest<O> for String {
+    type Rejection = String
+    fn from_request(req: Req, _state: &O) -> Result<String, String> {
+        Ok(req.body)
+    }
+}
+
+trait Handler<T, S>: Clone + Send + Sync + Sized + 'static {
+    fn call(self, req: Req, state: S) -> String
+}
+
+impl<F, R, S> Handler<((),), S> for F where F: FnOnce() -> R + Clone + Send + Sync + 'static,
+    R: IntoResponse {
+    fn call(self, _req: Req, _state: S) -> String {
+        self().into_response()
+    }
+}
+
+impl<F, R, S, M, T1> Handler<(M, T1), S> for F where F: FnOnce(T1) -> R + Clone + Send + Sync +
+    'static, R: IntoResponse, T1: FromRequest<S, M> {
+    fn call(self, req: Req, state: S) -> String {
+        let a = match T1::from_request(req, &state) {
+            Ok(v) => v
+            Err(e) => return e.into_response()
+        }
+        self(a).into_response()
+    }
+}
+
+impl<F, R, S, M, T1, T2> Handler<(M, T1, T2), S> for F where F: FnOnce(T1, T2) -> R + Clone + Send +
+    Sync + 'static, R: IntoResponse, T1: FromRequestParts<S>, T2: FromRequest<S, M> {
+    fn call(self, req: Req, state: S) -> String {
+        let mut req = req
+        let a = match T1::from_request_parts(&mut req.parts, &state) {
+            Ok(v) => v
+            Err(e) => return e.into_response()
+        }
+        let b = match T2::from_request(req, &state) {
+            Ok(v) => v
+            Err(e) => return e.into_response()
+        }
+        self(a, b).into_response()
+    }
+}
+
+type Boxed<S> = Arc<dyn Fn(Req, S) -> String + Send + Sync>
+
+struct Router<S> { routes: Vec<(String, Boxed<S>)> }
+
+struct Method<S> { f: Boxed<S> }
+
+fn get<H, T, S>(
+    h: H,
+) -> Method<S> where H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static {
+    Method { f: Arc::new(move fn(r: Req, s: S) -> String { h.clone().call(r, s) }) }
+}
+
+impl<S> Router<S> where S: Clone + Send + Sync + 'static {
+    fn new() -> Router<S> {
+        Router { routes: Vec::new() }
+    }
+    fn route(self, p: &str, m: Method<S>) -> Router<S> {
+        let mut t = self
+        t.routes.push((p.to_string(), m.f))
+        t
+    }
+    fn with_state<S2>(self, s: S) -> Router<S2> where S2: Clone + Send + Sync + 'static {
+        let mut out = Vec::new()
+        for (p, f) in self.routes {
+            let s = s.clone()
+            let g: Boxed<S2> = Arc::new(move fn(r: Req, _s: S2) -> String { f(r, s.clone()) })
+            out.push((p, g))
+        }
+        Router { routes: out }
+    }
+}
+
+#[derive(Clone)]
+struct App {
+    n: i32
+    inner: Db
+}
+
+#[derive(Clone)]
+struct Db(String)
+
+impl FromRef<App> for Db {
+    fn from_ref(a: &App) -> Db {
+        a.inner.clone()
+    }
+}
+
+fn a() -> &'static str {
+    "a"
+}
+
+fn b(s: State<App>) -> String {
+    let State(s) = s
+    format("b{}", s.n)
+}
+
+fn c(s: State<Db>, body: String) -> Result<String, String> {
+    let State(s) = s
+    Ok(format("c{} {body}", s.0))
+}
+
+fn d(t: Text, s: State<Arc<App>>) -> impl IntoResponse {
+    let State(s) = s
+    format("d{} {}", s.n, t.0)
+}
+
+fn main() {
+    let app = App { n: 1, inner: Db("db") }
+    let r: Router<()> = Router::new().route("/a", get(a)).route("/b", get(b)).route(
+        "/c",
+        get(c),
+    ).route("/e", get(fn() { "closure" })).route(
+        "/f",
+        get(fn(t: Text, body: String) { format("{} {body}", t.0) }),
+    ).with_state(app.clone())
+    let r2: Router<()> = Router::new().route("/d", get(d)).with_state(Arc::new(app))
+    for (p, f) in r.routes.iter().chain(r2.routes.iter()) {
+        println("{p} {}", f(Req { parts: Parts { text: "T" }, body: "B" }, ()))
+    }
+}

@@ -4677,7 +4677,7 @@ fn a_cross_build_runs_under_rosetta() {
             .arg(&probe)
             .spawn()
             .is_ok_and(|mut child| {
-                let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                let end = std::time::Instant::now() + std::time::Duration::from_mins(1);
                 loop {
                     match child.try_wait() {
                         Ok(Some(status)) => return status.success(),

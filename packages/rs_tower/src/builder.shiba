@@ -1,0 +1,105 @@
+//! `tower::ServiceBuilder`.
+use std::time::Duration
+
+use pkg::layer::Identity
+use pkg::layer::Layer
+use pkg::layer::LayerFn
+use pkg::layer::Stack
+use pkg::layer::layer_fn
+use pkg::limit::ConcurrencyLimitLayer
+use pkg::service::MapErr
+use pkg::service::MapRequest
+use pkg::service::MapResponse
+use pkg::service::ServiceFn
+use pkg::service::service_fn
+use pkg::timeout::TimeoutLayer
+use pkg::util::Either
+use pkg::util::option_layer
+
+/// Layers, the one added first outermost.
+#[derive(Clone, Debug, Default)]
+pub struct ServiceBuilder<L> { layer: L }
+
+impl ServiceBuilder<Identity> {
+    pub fn new() -> ServiceBuilder<Identity> {
+        ServiceBuilder { layer: Identity::new() }
+    }
+}
+
+impl<L> ServiceBuilder<L> {
+    /// Put `layer` inside those there are.
+    pub fn layer<T>(self, layer: T) -> ServiceBuilder<Stack<T, L>> {
+        ServiceBuilder { layer: Stack::new(layer, self.layer) }
+    }
+    pub fn option_layer<T>(self, layer: Option<T>) -> ServiceBuilder<Stack<
+        Either<T, Identity>,
+        L,
+    >> {
+        self.layer(option_layer(layer))
+    }
+    pub fn layer_fn<F>(self, f: F) -> ServiceBuilder<Stack<LayerFn<F>, L>> {
+        self.layer(layer_fn(f))
+    }
+    pub fn concurrency_limit(self, max: usize) -> ServiceBuilder<Stack<ConcurrencyLimitLayer, L>> {
+        self.layer(ConcurrencyLimitLayer::new(max))
+    }
+    pub fn timeout(self, limit: Duration) -> ServiceBuilder<Stack<TimeoutLayer, L>> {
+        self.layer(TimeoutLayer::new(limit))
+    }
+    pub fn map_request<F>(self, f: F) -> ServiceBuilder<Stack<MapRequestLayer<F>, L>> {
+        self.layer(MapRequestLayer { f })
+    }
+    pub fn map_response<F>(self, f: F) -> ServiceBuilder<Stack<MapResponseLayer<F>, L>> {
+        self.layer(MapResponseLayer { f })
+    }
+    pub fn map_err<F>(self, f: F) -> ServiceBuilder<Stack<MapErrLayer<F>, L>> {
+        self.layer(MapErrLayer { f })
+    }
+    pub fn into_inner(self) -> L {
+        self.layer
+    }
+    /// `service` inside them all.
+    pub fn service<S>(&self, service: S) -> L::Service where L: Layer<S> {
+        self.layer.layer(service)
+    }
+    pub fn service_fn<F>(&self, f: F) -> L::Service where L: Layer<ServiceFn<F>> {
+        self.layer.layer(service_fn(f))
+    }
+}
+
+impl<S, L> Layer<S> for ServiceBuilder<L> where L: Layer<S> {
+    type Service = L::Service
+    fn layer(&self, inner: S) -> L::Service {
+        self.layer.layer(inner)
+    }
+}
+
+#[derive(Clone)]
+pub struct MapRequestLayer<F> { f: F }
+
+impl<S, F> Layer<S> for MapRequestLayer<F> where F: Clone {
+    type Service = MapRequest<S, F>
+    fn layer(&self, inner: S) -> MapRequest<S, F> {
+        MapRequest { inner, f: self.f.clone() }
+    }
+}
+
+#[derive(Clone)]
+pub struct MapResponseLayer<F> { f: F }
+
+impl<S, F> Layer<S> for MapResponseLayer<F> where F: Clone {
+    type Service = MapResponse<S, F>
+    fn layer(&self, inner: S) -> MapResponse<S, F> {
+        MapResponse { inner, f: self.f.clone() }
+    }
+}
+
+#[derive(Clone)]
+pub struct MapErrLayer<F> { f: F }
+
+impl<S, F> Layer<S> for MapErrLayer<F> where F: Clone {
+    type Service = MapErr<S, F>
+    fn layer(&self, inner: S) -> MapErr<S, F> {
+        MapErr { inner, f: self.f.clone() }
+    }
+}

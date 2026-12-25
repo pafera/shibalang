@@ -11,6 +11,9 @@ use pkg::TryStreamExt
 use pkg::future::BoxFuture
 use pkg::future::LocalBoxFuture
 use pkg::future::join_all
+use pkg::stream
+use pkg::stream::BoxStream
+use pkg::stream::Halves
 
 /// A queue that is both.
 struct Queue {
@@ -80,4 +83,57 @@ fn boxed_futures() {
     let local: LocalBoxFuture<'static, i32> = Box::new(fn() { 2 })
     assert_eq(local.wait_task(), 2)
     assert_eq(join_all(["a", "bcd"].iter().map(fn(text) { boxed(text) })), [1, 3])
+}
+
+#[test]
+fn one_stream_of_another() {
+    let counting = stream::unfold(
+        0,
+        fn(n) {
+            if n < 6 {
+                Some((n, n + 1))
+            } else {
+                None
+            }
+        },
+    )
+    let odd: Vec<i64> = counting.filter(fn(n) { *n % 2 == 1 }).map(fn(n) { n * 10 }).collect()
+    assert_eq(odd, [10, 30, 50])
+    let all = stream::iter([1, 2]).chain(stream::once(fn() { 3 })).chain(stream::empty())
+    let all: BoxStream<'static, i64> = all.skip(1).fuse().boxed()
+    assert_eq(all.enumerate().collect::<Vec<(usize, i64)>>(), [(0, 2), (1, 3)])
+    let few = stream::iter(0..9).take_while(fn(n) { *n < 5 }).take(3).filter_map(
+        fn(n) { (n > 0).then_some(n) },
+    )
+    assert_eq(few.fold(0, fn(a, n) { a + n }), 3)
+    let failing = stream::try_unfold(
+        2,
+        fn(n: i32) {
+            if n == 0 {
+                Err("zero".to_string())
+            } else {
+                Ok(Some((n, n - 1)))
+            }
+        },
+    )
+    let ends: Vec<Result<i32, usize>> = failing.map_ok(fn(n) { n + 1 }).map_err(
+        fn(e) { e.len() },
+    ).collect()
+    assert_eq(ends, [Ok(3), Ok(2), Err(4)])
+}
+
+impl Halves<i32> for Queue {
+    fn halves(self) -> (
+        Box<dyn Stream<Item = Result<i32, String>> + Send>,
+        Box<dyn Sink<i32, Error = String> + Send>,
+    ) {
+        (Box::new(self), Box::new(queue(&[])))
+    }
+}
+
+#[test]
+fn halves() {
+    let (mut tx, mut rx) = queue(&[1]).split()
+    tx.send(2).unwrap()
+    assert_eq(rx.next(), Some(Ok(1)))
 }

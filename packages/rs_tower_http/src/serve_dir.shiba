@@ -1,0 +1,528 @@
+//! `ServeDir` and `ServeFile`.
+use std::convert::Infallible
+use std::fs
+use std::fs::File
+use std::io
+use std::io::Read
+use std::io::SeekFrom
+use std::path::AsPath
+use std::path::Component
+use std::path::Path
+use std::path::PathBuf
+use std::time::DateTime
+
+use rs_axum::body::Body
+use rs_axum::body::HttpBody
+use rs_bytes::Bytes
+use rs_http::HeaderMap
+use rs_http::HeaderValue
+use rs_http::Method
+use rs_http::Request
+use rs_http::Response
+use rs_http::StatusCode
+use rs_http::Uri
+use rs_tower::Service
+
+use pkg::encoding
+use pkg::encoding::Encoding
+use pkg::encoding::Supported
+use pkg::mime_table
+use pkg::ranges
+use pkg::set_status::SetStatus
+
+/// Serves the files of a directory. `..` and an absolute path are not found; a symbolic
+/// link in the directory is followed.
+#[derive(Clone, Debug)]
+pub struct ServeDir<F = DefaultServeDirFallback> {
+    base: PathBuf
+    chunk: usize
+    precompressed: Supported
+    kind: Kind
+    fallback: Option<F>
+    fallback_for_methods: bool
+}
+
+#[derive(Clone, Debug)]
+enum Kind {
+    Directory { index: bool }
+    File { mime: HeaderValue }
+}
+
+impl ServeDir {
+    pub fn new<P>(path: P) -> ServeDir where P: AsPath {
+        let mut base = PathBuf::from(".")
+        base.push(path)
+        ServeDir::of(base, Kind::Directory { index: true })
+    }
+    fn of(base: PathBuf, kind: Kind) -> ServeDir {
+        ServeDir {
+            base,
+            chunk: 65536,
+            precompressed: Supported::default(),
+            kind,
+            fallback: None,
+            fallback_for_methods: false,
+        }
+    }
+}
+
+impl<F> ServeDir<F> {
+    /// Whether `dir/` is answered with `dir/index.html`, and `dir` with a redirect to
+    /// `dir/`.
+    pub fn append_index_html_on_directories(mut self, append: bool) -> ServeDir<F> {
+        if let Kind::Directory { index } = &mut self.kind {
+            *index = append
+        }
+        self
+    }
+    /// How much of a file is read at a time.
+    pub fn with_buf_chunk_size(mut self, size: usize) -> ServeDir<F> {
+        self.chunk = size
+        self
+    }
+    /// Use `file.gz`, if there is one, for clients that take gzip.
+    pub fn precompressed_gzip(mut self) -> ServeDir<F> {
+        self.precompressed.gzip = true
+        self
+    }
+    /// The same with `file.br`.
+    pub fn precompressed_br(mut self) -> ServeDir<F> {
+        self.precompressed.br = true
+        self
+    }
+    /// The same with `file.zz`.
+    pub fn precompressed_deflate(mut self) -> ServeDir<F> {
+        self.precompressed.deflate = true
+        self
+    }
+    /// The same with `file.zst`.
+    pub fn precompressed_zstd(mut self) -> ServeDir<F> {
+        self.precompressed.zstd = true
+        self
+    }
+    /// The service for what is not found.
+    pub fn fallback<G>(self, fallback: G) -> ServeDir<G> {
+        ServeDir {
+            base: self.base,
+            chunk: self.chunk,
+            precompressed: self.precompressed,
+            kind: self.kind,
+            fallback: Some(fallback),
+            fallback_for_methods: self.fallback_for_methods,
+        }
+    }
+    /// The same, with 404 as the status of its response.
+    pub fn not_found_service<G>(self, fallback: G) -> ServeDir<SetStatus<G>> {
+        self.fallback(SetStatus::new(fallback, StatusCode::NOT_FOUND))
+    }
+    /// Whether the fallback gets requests that are not GET or HEAD too.
+    pub fn call_fallback_on_method_not_allowed(mut self, call: bool) -> ServeDir<F> {
+        self.fallback_for_methods = call
+        self
+    }
+    /// The response, or why the file could not be read.
+    pub fn try_call<A, B>(&mut self, req: Request<A>) -> Result<
+        Response<Body>,
+        io::Error,
+    > where F: Service<Request<A>, Response = Response<B>, Error = Infallible> + Clone,
+        B: HttpBody + 'static {
+        let head = *req.method() == Method::HEAD
+        if !head && *req.method() != Method::GET {
+            if self.fallback_for_methods && self.fallback.is_some() {
+                return Ok(self.fall_back(req))
+            }
+            let mut res = empty(StatusCode::METHOD_NOT_ALLOWED)
+            res.headers_mut().insert("allow", HeaderValue::from_static("GET,HEAD"))
+            return Ok(res)
+        }
+        let Some(path) = self.locate(req.uri().path()) else {
+            return Ok(self.fall_back(req))
+        }
+        match self.open(path, head, req.uri(), req.headers()) {
+            Ok(Some(mut res)) => {
+                self.vary(&mut res)
+                Ok(res)
+            }
+            Ok(None) => Ok(self.fall_back(req))
+            Err(error) => {
+                let missing = match error.kind() {
+                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied | io::ErrorKind::NotADirectory => {
+                        true
+                    }
+                    _ => {
+                        false
+                    }
+                }
+                if missing {
+                    Ok(self.fall_back(req))
+                } else {
+                    Err(error)
+                }
+            }
+        }
+    }
+    fn fall_back<A, B>(
+        &mut self,
+        req: Request<A>,
+    ) -> Response<Body> where F: Service<Request<A>, Response = Response<B>, Error = Infallible> +
+        Clone, B: HttpBody + 'static {
+        match &mut self.fallback {
+            Some(fallback) => {
+                match fallback.call(req) {
+                    Ok(res) => res.map(fn(body) { Body::new(body) })
+                    Err(never) => match never {}
+                }
+            }
+            None => {
+                let mut res = empty(StatusCode::NOT_FOUND)
+                self.vary(&mut res)
+                res
+            }
+        }
+    }
+    /// Tells caches that the answer depends on `accept-encoding`, where it does.
+    fn vary(&self, res: &mut Response<Body>) {
+        let on = self.precompressed
+        if on.gzip || on.br || on.deflate || on.zstd {
+            res.headers_mut().append("vary", HeaderValue::from_static("accept-encoding"))
+        }
+    }
+    /// The file `requested` names, unless that is outside the directory.
+    fn locate(&self, requested: &str) -> Option<PathBuf> {
+        let mut path = self.base.clone()
+        if let Kind::File { .. } = self.kind {
+            return Some(path)
+        }
+        let decoded = percent_decoded(requested.trim_start_matches("/"))?
+        for component in Path::new(&decoded).components() {
+            match component {
+                Component::Normal(name) => {
+                    let plain = Path::new(name).components().all(
+                        fn(part) {
+                            match part {
+                                Component::Normal(_) => {
+                                    true
+                                }
+                                _ => {
+                                    false
+                                }
+                            }
+                        },
+                    )
+                    if !plain || (cfg(windows) && is_reserved_dos_name(name)) {
+                        return None
+                    }
+                    path.push(name)
+                }
+                Component::CurDir => {}
+                _ => return None
+            }
+        }
+        Some(path)
+    }
+    /// The response with the file at `path`; `None` is not found.
+    fn open(&self, mut path: PathBuf, head: bool, uri: &Uri, headers: &HeaderMap) -> Result<
+        Option<Response<Body>>,
+        io::Error,
+    > {
+        let mime = match &self.kind {
+            Kind::File { mime } => mime.clone()
+            Kind::Directory { index } => {
+                if fs::metadata(&path).is_ok_and(fn(found) { found.is_dir() }) {
+                    if !*index {
+                        return Ok(None)
+                    }
+                    if !uri.path().ends_with("/") {
+                        return Ok(Some(with_slash(uri)))
+                    }
+                    path.push("index.html")
+                }
+                HeaderValue::from_static(mime_of(&path))
+            }
+        }
+        let mut accepted = encoding::accepted(headers, self.precompressed)
+        let (file, found, encoding) = loop {
+            let encoding = encoding::preferred(&accepted)
+            let mut name = path.clone()
+            if let Some(encoding) = encoding {
+                name = suffixed(&path, encoding.suffix())
+            }
+            match look(&name, head) {
+                Ok((file, found)) => break (file, found, encoding)
+                Err(error) => {
+                    match encoding {
+                        Some(missing) if error.kind() == io::ErrorKind::NotFound => {
+                            accepted.retain(fn(one) { one.0 != missing })
+                        }
+                        // Such as a name with a zero byte.
+                        _ if !head && error.kind() == io::ErrorKind::InvalidInput => return Ok(None)
+                        _ => return Err(error)
+                    }
+                }
+            }
+        }
+        let modified = DateTime::from_system_time_utc(found.modified())
+        if let Some(since) = date(headers, "if-unmodified-since") {
+            if since < modified.unix_seconds() {
+                return Ok(Some(empty(StatusCode::PRECONDITION_FAILED)))
+            }
+        }
+        if let Some(since) = date(headers, "if-modified-since") {
+            if since >= modified.unix_seconds() {
+                return Ok(Some(empty(StatusCode::NOT_MODIFIED)))
+            }
+        }
+        let size = found.len()
+        let mut res = Response::new(Body::empty())
+        let out = res.headers_mut()
+        out.insert("content-type", mime)
+        out.insert("accept-ranges", HeaderValue::from_static("bytes"))
+        if let Some(encoding) = encoding {
+            if encoding != Encoding::Identity {
+                out.insert("content-encoding", HeaderValue::from_static(encoding.name()))
+            }
+        }
+        out.insert("last-modified", text(modified.to_http_date()))
+        let range = headers.get("range").and_then(fn(value) { value.to_str().ok() })
+        let Some(range) = range else {
+            out.insert("content-length", HeaderValue::from(size))
+            if let Some(file) = file {
+                *res.body_mut() = Body::new(FileBody { file, chunk: self.chunk, left: u64::MAX })
+            }
+            return Ok(Some(res))
+        }
+        let ranges = ranges::parse(range, size).unwrap_or_default()
+        if ranges.len() != 1 {
+            out.insert("content-range", text(format("bytes */{size}")))
+            *res.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE
+            if ranges.len() > 1 {
+                *res.body_mut() = Body::from("Cannot serve multipart range requests")
+            }
+            return Ok(Some(res))
+        }
+        let (first, last) = ranges[0]
+        let count = last - first + 1
+        out.insert("content-range", text(format("bytes {first}-{last}/{size}")))
+        out.insert(
+            "content-length",
+            HeaderValue::from(
+                if size == 0 {
+                    0
+                } else {
+                    count
+                },
+            ),
+        )
+        *res.status_mut() = StatusCode::PARTIAL_CONTENT
+        if let Some(mut file) = file {
+            file.seek(SeekFrom::Start(first))?
+            *res.body_mut() = Body::new(FileBody { file, chunk: self.chunk, left: count })
+        }
+        Ok(Some(res))
+    }
+}
+
+/// The file at `path`, unless only `head` is wanted, and what is known of it.
+fn look(path: &PathBuf, head: bool) -> Result<(Option<File>, fs::Metadata), io::Error> {
+    if head {
+        return Ok((None, fs::metadata(path)?))
+    }
+    let file = File::open(path)?
+    let found = file.metadata()?
+    Ok((Some(file), found))
+}
+
+fn suffixed(path: &PathBuf, suffix: &str) -> PathBuf {
+    let name = path.file_name().unwrap_or("")
+    path.with_file_name(&format("{name}{suffix}"))
+}
+
+fn mime_of(path: &PathBuf) -> &'static str {
+    path.extension().and_then(mime_table::of).unwrap_or("application/octet-stream")
+}
+
+fn text(value: String) -> HeaderValue {
+    HeaderValue::from_bytes(value.as_bytes()).unwrap()
+}
+
+/// The seconds since 1970 of a date header, if it is one: a wrong weekday, a leap second or
+/// a date before 1970 is none.
+fn date(headers: &HeaderMap, name: &str) -> Option<i64> {
+    let value = headers.get(name)?.to_str().ok()?
+    let date = DateTime::parse_http_date(value).ok()?
+    let day = date.to_http_date()
+    let right = value.get(..3)?.eq_ignore_ascii_case(&day[..3]) && !value.contains(":60")
+    (right && date.unix_seconds() >= 0).then_some(date.unix_seconds())
+}
+
+fn empty(status: StatusCode) -> Response<Body> {
+    let mut res = Response::new(Body::empty())
+    *res.status_mut() = status
+    res
+}
+
+/// A redirect to `uri` with a slash after its path.
+fn with_slash(uri: &Uri) -> Response<Body> {
+    let mut parts = uri.clone().into_parts()
+    let target = match uri.query() {
+        Some(query) => format("{}/?{query}", uri.path())
+        None => format("{}/", uri.path())
+    }
+    let built = target.parse().and_then(
+        fn(target) {
+            parts.path_and_query = Some(target)
+            Uri::from_parts(parts)
+        },
+    )
+    match built {
+        Ok(uri) => {
+            let mut res = empty(StatusCode::TEMPORARY_REDIRECT)
+            res.headers_mut().insert("location", text(uri.to_string()))
+            res
+        }
+        Err(_) => empty(StatusCode::INTERNAL_SERVER_ERROR)
+    }
+}
+
+/// `text` with each `%41` as its byte; `None` if that isn't UTF-8.
+fn percent_decoded(text: &str) -> Option<String> {
+    let bytes = text.as_bytes()
+    let mut out = Vec::with_capacity(bytes.len())
+    let mut at = 0
+    while at < bytes.len() {
+        if bytes[at] == b'%' && at + 2 < bytes.len() {
+            if let (Some(high), Some(low)) = (digit(bytes[at + 1]), digit(bytes[at + 2])) {
+                out.push(high * 16 + low)
+                at += 3
+                continue
+            }
+        }
+        out.push(bytes[at])
+        at += 1
+    }
+    String::from_utf8(out).ok()
+}
+
+fn digit(byte: u8) -> Option<u8> {
+    (byte as char).to_digit(16).map(fn(digit) { digit as u8 })
+}
+
+/// Whether Windows takes `name` for a device, such as `con`, `nul.txt` or `COM¹`.
+fn is_reserved_dos_name(name: &str) -> bool {
+    let mut stem: String = name.chars().take_while(fn(c) { *c != '.' && *c != ':' }).collect()
+    while stem.ends_with(fn(c: char) { c.is_ascii_whitespace() || c == '\u{b}' }) {
+        stem.pop()
+    }
+    let stem = stem.to_ascii_uppercase().replace("¹", "1").replace("²", "2").replace("³", "3")
+    if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str()) {
+        return true
+    }
+    let digits = stem.strip_prefix("COM").or_else(fn() { stem.strip_prefix("LPT") })
+    digits.is_some_and(fn(digit) { digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() })
+}
+
+/// A file, read a chunk at a time.
+struct FileBody {
+    file: File
+    chunk: usize
+    left: u64
+}
+
+impl HttpBody for FileBody {
+    fn wait_data(&mut self) -> Option<Result<Bytes, rs_axum::Error>> {
+        let want = self.left.min(self.chunk as u64) as usize
+        if want == 0 {
+            return None
+        }
+        let mut buffer = vec![0u8; want]
+        match self.file.read(&mut buffer) {
+            Ok(0) => {
+                self.left = 0
+                None
+            }
+            Ok(count) => {
+                self.left -= count as u64
+                buffer.truncate(count)
+                Some(Ok(Bytes::from(buffer)))
+            }
+            Err(error) => {
+                self.left = 0
+                Some(Err(rs_axum::Error::new(error)))
+            }
+        }
+    }
+}
+
+impl<
+    A,
+    B,
+    F,
+> Service<Request<A>> for ServeDir<F> where F: Service<Request<A>, Response = Response<B>, Error = Infallible> +
+    Clone, B: HttpBody + 'static {
+    type Response = Response<Body>
+    type Error = Infallible
+    fn call(&mut self, req: Request<A>) -> Result<Response<Body>, Infallible> {
+        match self.try_call(req) {
+            Ok(res) => Ok(res)
+            Err(error) => {
+                rs_tracing::event(
+                    rs_tracing::Level::ERROR,
+                    "tower_http::services::fs::serve_dir",
+                    "Failed to read file",
+                    &[("error", error.to_string())],
+                )
+                Ok(empty(StatusCode::INTERNAL_SERVER_ERROR))
+            }
+        }
+    }
+}
+
+/// No fallback: what is not found is answered with 404.
+#[derive(Clone, Copy, Debug)]
+pub enum DefaultServeDirFallback {}
+
+impl<A> Service<Request<A>> for DefaultServeDirFallback {
+    type Response = Response<Body>
+    type Error = Infallible
+    fn call(&mut self, req: Request<A>) -> Result<Response<Body>, Infallible> {
+        match *self {}
+    }
+}
+
+/// Serves one file, whatever the request's path.
+#[derive(Clone, Debug)]
+pub struct ServeFile { inner: ServeDir }
+
+impl ServeFile {
+    pub fn new<P>(path: P) -> ServeFile where P: AsPath {
+        let path = PathBuf::from(path.as_path().as_str())
+        let mime = HeaderValue::from_static(mime_of(&path))
+        ServeFile { inner: ServeDir::of(path, Kind::File { mime }) }
+    }
+    pub fn precompressed_gzip(self) -> ServeFile {
+        ServeFile { inner: self.inner.precompressed_gzip() }
+    }
+    pub fn precompressed_br(self) -> ServeFile {
+        ServeFile { inner: self.inner.precompressed_br() }
+    }
+    pub fn precompressed_deflate(self) -> ServeFile {
+        ServeFile { inner: self.inner.precompressed_deflate() }
+    }
+    pub fn precompressed_zstd(self) -> ServeFile {
+        ServeFile { inner: self.inner.precompressed_zstd() }
+    }
+    pub fn with_buf_chunk_size(self, size: usize) -> ServeFile {
+        ServeFile { inner: self.inner.with_buf_chunk_size(size) }
+    }
+    pub fn try_call<A>(&mut self, req: Request<A>) -> Result<Response<Body>, io::Error> {
+        self.inner.try_call(req)
+    }
+}
+
+impl<A> Service<Request<A>> for ServeFile {
+    type Response = Response<Body>
+    type Error = Infallible
+    fn call(&mut self, req: Request<A>) -> Result<Response<Body>, Infallible> {
+        self.inner.call(req)
+    }
+}

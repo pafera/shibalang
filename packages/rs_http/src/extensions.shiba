@@ -1,0 +1,101 @@
+//! Values of any type that travel with a request or a response, one of each type.
+use std::any::Any
+use std::any::TypeId
+
+/// What an [`Extensions`] can hold.
+trait Kept: Send + Sync {
+    fn copy(&self) -> Box<dyn Kept>
+    /// The [`Slot`].
+    fn slot(&self) -> &dyn Any + 'static
+    fn slot_mut(&mut self) -> &mut dyn Any + 'static
+}
+
+/// Holds a value until it is taken out.
+struct Slot<T>(Option<T>)
+
+impl<T> Kept for Slot<T> where T: Clone + Send + Sync + 'static {
+    fn copy(&self) -> Box<dyn Kept> {
+        Box::new(Slot(self.0.clone()))
+    }
+    fn slot(&self) -> &dyn Any + 'static {
+        self
+    }
+    fn slot_mut(&mut self) -> &mut dyn Any + 'static {
+        self
+    }
+}
+
+/// A map from a type to a value of it.
+#[derive(Default)]
+pub struct Extensions { items: Vec<(TypeId, Box<dyn Kept>)> }
+
+impl Extensions {
+    pub fn new() -> Extensions {
+        Extensions { items: Vec::new() }
+    }
+    fn find<T>(&self) -> Option<usize> where T: 'static {
+        let id = TypeId::of::<T>()
+        self.items.iter().position(fn(item) { item.0 == id })
+    }
+    /// Put `value` in; the old one of its type.
+    pub fn insert<T>(&mut self, value: T) -> Option<T> where T: Clone + Send + Sync + 'static {
+        let old = self.remove::<T>()
+        self.items.push((TypeId::of::<T>(), Box::new(Slot(Some(value)))))
+        old
+    }
+    pub fn get<T>(&self) -> Option<&T> where T: Send + Sync + 'static {
+        let at = self.find::<T>()?
+        self.items[at].1.slot().downcast_ref::<Slot<T>>()?.0.as_ref()
+    }
+    pub fn get_mut<T>(&mut self) -> Option<&mut T> where T: Send + Sync + 'static {
+        let at = self.find::<T>()?
+        self.items[at].1.slot_mut().downcast_mut::<Slot<T>>()?.0.as_mut()
+    }
+    pub fn get_or_insert_with<T, F>(
+        &mut self,
+        make: F,
+    ) -> &mut T where T: Clone + Send + Sync + 'static, F: FnOnce() -> T {
+        if self.find::<T>().is_none() {
+            self.insert(make())
+        }
+        self.get_mut::<T>().unwrap()
+    }
+    pub fn get_or_insert<T>(&mut self, value: T) -> &mut T where T: Clone + Send + Sync + 'static {
+        self.get_or_insert_with(fn() { value })
+    }
+    pub fn remove<T>(&mut self) -> Option<T> where T: Send + Sync + 'static {
+        let at = self.find::<T>()?
+        let mut kept = self.items.remove(at).1
+        kept.slot_mut().downcast_mut::<Slot<T>>()?.0.take()
+    }
+    pub fn clear(&mut self) {
+        self.items.clear()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+    /// Take those of `other`, also in the place of ones here.
+    pub fn extend(&mut self, other: Extensions) {
+        for (id, value) in other.items {
+            self.items.retain(fn(item) { item.0 != id })
+            self.items.push((id, value))
+        }
+    }
+}
+
+impl Clone for Extensions {
+    fn clone(&self) -> Extensions {
+        Extensions { items: self.items.iter().map(
+            fn(item) { (item.0, (*item.1).copy()) },
+        ).collect() }
+    }
+}
+
+impl std::fmt::Debug for Extensions {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str("Extensions")
+    }
+}

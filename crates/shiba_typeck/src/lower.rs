@@ -3,8 +3,9 @@
 use shiba_ast::Symbol;
 use shiba_diag::{codes, Code, Diagnostic, ErrorSink, Fix};
 use shiba_hir::{
-    DefId, DefKind, ExprKind, FieldDef as HirField, FloatTy, FnSig as HirSig, HirExpr, HirTraitRef,
-    HirType, IntTy, ItemKind, PrimTy, Res, TypeKind, UintTy, VariantKind, WhereBound,
+    DefId, DefKind, EnumDef, ExprKind, FieldDef as HirField, FloatTy, FnSig as HirSig, HirExpr,
+    HirTraitRef, HirType, IntTy, ItemKind, PrimTy, Res, StructDef, TypeKind, UintTy, VariantKind,
+    WhereBound,
 };
 use shiba_span::Span;
 use shiba_types::{
@@ -208,6 +209,8 @@ pub(crate) struct Lowerer<'a, 'pkg> {
     /// The `impl Trait`s met so far in the return type of the function being
     /// lowered; `None` where one may not stand.
     slots: Option<Slots>,
+    /// Inside `declared_bound`, whose own lookup would not end.
+    declaring: bool,
 }
 
 /// The opaque types of one return type, in the order they are written.
@@ -247,6 +250,7 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
             elide_static: false,
             in_fn: false,
             slots: None,
+            declaring: false,
         }
     }
 
@@ -606,7 +610,9 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
                     name,
                 });
             }
-            if let Some(bound) = self.param_bound(owner, trait_, base) {
+            let bound = (self.param_bound(owner, trait_, base))
+                .or_else(|| self.declared_bound(owner, trait_, base?));
+            if let Some(bound) = bound {
                 let mut args = vec![GenericArg::Ty(bound.self_ty)];
                 args.extend(bound.substs.0.iter().copied());
                 return self.ctxt.tcx().intern(TyKind::Projection {
@@ -643,6 +649,45 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
         self.ctxt
             .tcx()
             .intern(TyKind::Param(ASSOC_PARAM_BASE + position, name))
+    }
+
+    /// [`Self::param_bound`] read from the where-clauses as written, for one of them that is
+    /// lowered before all are: `F: FnOnce(S::Response) -> T` beside `S: Service<R>`.
+    fn declared_bound(&mut self, owner: DefId, trait_: DefId, base: Ty) -> Option<TraitRef> {
+        if self.declaring {
+            return None;
+        }
+        let pkg = self.ctxt.pkg();
+        let mut found = None;
+        let mut current = Some(owner);
+        while let Some(id) = current {
+            let where_: &[WhereBound] = match pkg.item(id) {
+                Some(ItemKind::Fn(sig)) => &sig.where_,
+                Some(ItemKind::Impl(def)) => &def.where_,
+                Some(
+                    ItemKind::Struct(StructDef { where_, .. })
+                    | ItemKind::Enum(EnumDef { where_, .. }),
+                ) => where_,
+                _ => &[],
+            };
+            for bound in where_.iter().filter(|bound| bound.proj.is_none()) {
+                for reference in bound.traits.iter().filter(|r| r.trait_ == trait_) {
+                    // What is wrong in it is reported where it is lowered itself.
+                    let mut unheard = ErrorSink::new();
+                    let mut lower = Lowerer::new(self.ctxt, &mut unheard);
+                    lower.declaring = true;
+                    if lower.bound_self_ty(id, bound) != Some(base) {
+                        continue;
+                    }
+                    if found.is_some() {
+                        return None;
+                    }
+                    found = Some(lower.trait_ref(id, reference, base));
+                }
+            }
+            current = pkg.def(id).parent;
+        }
+        found
     }
 
     /// The one bound on `owner`'s parameters that names `trait_`, if exactly

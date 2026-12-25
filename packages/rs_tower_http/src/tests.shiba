@@ -1,0 +1,327 @@
+use std::any::Any
+use std::fs
+use std::io::Read
+use std::path::PathBuf
+use std::sync::Arc
+use std::sync::Mutex
+use std::time::Duration
+
+use rs_axum::Router
+use rs_axum::body::Body
+use rs_axum::body::to_bytes
+use rs_axum::extract::Request
+use rs_axum::response::IntoResponse
+use rs_axum::response::Response
+use rs_axum::routing::get
+use rs_axum::routing::post
+use rs_http::HeaderValue
+use rs_http::Method
+use rs_http::StatusCode
+use rs_tokio::time
+use rs_tower::ServiceExt
+use rs_tracing::Span
+
+use pkg::catch_panic::CatchPanicLayer
+use pkg::classify::ServerErrorsFailureClass
+use pkg::compression::CompressionLayer
+use pkg::compression::DefaultPredicate
+use pkg::compression::Predicate
+use pkg::compression::predicate::NotForContentType
+use pkg::cors::Any as Anything
+use pkg::cors::CorsLayer
+use pkg::decompression::RequestDecompressionLayer
+use pkg::ranges
+use pkg::services::ServeDir
+use pkg::services::ServeFile
+use pkg::timeout::TimeoutLayer
+use pkg::trace::TraceLayer
+
+/// The response to `method path` with `headers` and a body.
+fn ask(
+    app: &Router,
+    method: Method,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Vec<u8>,
+) -> Response {
+    let mut req = Request::builder().method(method).uri(path)
+    for (name, value) in headers {
+        req = req.header(*name, *value)
+    }
+    app.clone().oneshot(req.body(Body::from(body)).unwrap()).unwrap()
+}
+
+fn fetch(app: &Router, path: &str, headers: &[(&str, &str)]) -> Response {
+    ask(app, Method::GET, path, headers, Vec::new())
+}
+
+fn header(res: &Response, name: &str) -> String {
+    res.headers().get(name).map_or("", fn(value) { value.to_str().unwrap() }).to_string()
+}
+
+fn bytes(res: Response) -> Vec<u8> {
+    to_bytes(res.into_body(), 100000000).unwrap().to_vec()
+}
+
+fn text(res: Response) -> String {
+    String::from_utf8(bytes(res)).unwrap()
+}
+
+fn boom() -> &'static str {
+    panic("no luck")
+}
+
+fn sleepy() -> &'static str {
+    time::sleep(Duration::from_secs(5))
+    "awake"
+}
+
+#[test]
+fn a_panic_is_a_response_and_a_timeout_is_not_a_panic() {
+    let custom = fn(why: Box<dyn Any + Send>) {
+        let text = why.downcast_ref::<String>().cloned().unwrap_or_default()
+        (StatusCode::BAD_GATEWAY, text).into_response()
+    }
+    let app: Router = Router::new().route("/boom", get(boom)).route("/sleepy", get(sleepy)).layer(
+        CatchPanicLayer::custom(custom),
+    ).layer(TimeoutLayer::with_status_code(StatusCode::GATEWAY_TIMEOUT, Duration::from_millis(30)))
+    let res = fetch(&app, "/boom", &[])
+    assert_eq(res.status(), StatusCode::BAD_GATEWAY)
+    assert_eq(text(res), "no luck")
+    let res = fetch(&app, "/sleepy", &[])
+    assert_eq(res.status(), StatusCode::GATEWAY_TIMEOUT)
+    assert_eq(text(res), "")
+    let app: Router = Router::new().route("/", get(boom)).layer(CatchPanicLayer::new())
+    let res = fetch(&app, "/", &[])
+    assert_eq(res.status(), StatusCode::INTERNAL_SERVER_ERROR)
+    assert_eq(text(res), "Service panicked")
+}
+
+#[test]
+fn a_trace_layer_calls_its_functions() {
+    let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()))
+    let (a, b, c) = (seen.clone(), seen.clone(), seen.clone())
+    let app: Router = Router::new().route("/", get(fn() { (StatusCode::BAD_GATEWAY, "x") })).layer(
+        TraceLayer::new_for_http().make_span_with(fn(req: &Request) { Span::none() }).on_request(
+            move fn(req: &Request, span: &Span) { a.lock().push(req.uri().to_string()) },
+        ).on_response(
+            move fn(res: &Response, latency: Duration, span: &Span) {
+                b.lock().push(res.status().to_string())
+            },
+        ).on_failure(
+            move fn(class: ServerErrorsFailureClass, latency: Duration, span: &Span) {
+                c.lock().push(class.to_string())
+            },
+        ),
+    )
+    let _ = fetch(&app, "/?q", &[])
+    let seen = seen.lock().join("|")
+    assert_eq(seen, "/?q|502 Bad Gateway|Status code: 502 Bad Gateway")
+}
+
+#[test]
+fn cors() {
+    let layer = CorsLayer::new().allow_origin([
+        HeaderValue::from_static("http://a"),
+    ]).allow_methods([Method::GET, Method::PUT]).allow_credentials(true)
+    let app: Router = Router::new().route("/", get(fn() { "x" })).layer(layer)
+    let res = fetch(&app, "/", &[("origin", "http://a")])
+    assert_eq(header(&res, "access-control-allow-origin"), "http://a")
+    assert_eq(header(&res, "access-control-allow-credentials"), "true")
+    let res = fetch(&app, "/", &[("origin", "http://b")])
+    assert_eq(header(&res, "access-control-allow-origin"), "")
+    assert_eq(text(res), "x")
+    let res = ask(&app, Method::OPTIONS, "/", &[("origin", "http://a")], Vec::new())
+    assert_eq(header(&res, "access-control-allow-methods"), "GET,PUT")
+    assert_eq(
+        header(&res, "vary"),
+        "origin, access-control-request-method, access-control-request-headers",
+    )
+}
+
+#[test]
+#[should_panic]
+fn cors_refuses_credentials_for_anyone() {
+    let layer = CorsLayer::new().allow_origin(Anything).allow_credentials(true)
+    let _: Router = Router::new().route("/", get(fn() { "x" })).layer(layer)
+}
+
+#[test]
+fn compression_and_what_is_left_alone() {
+    let when = DefaultPredicate::new().and(NotForContentType::const_new("application/zip"))
+    let long = "some text ".repeat(5000)
+    let sent = long.clone()
+    let app: Router = Router::new().route("/", get(move fn() { sent.clone() })).route(
+        "/short",
+        get(fn() { "short" }),
+    ).route("/zip", get(fn() { ([("content-type", "application/zip")], "x".repeat(99)) })).layer(
+        CompressionLayer::new().compress_when(when),
+    )
+    let res = fetch(&app, "/", &[("accept-encoding", "gzip")])
+    assert_eq(header(&res, "content-encoding"), "gzip")
+    assert_eq(header(&res, "vary"), "accept-encoding")
+    assert_eq(header(&res, "content-length"), "")
+    let packed = bytes(res)
+    assert(packed.len() < 2000, "{packed.len()}")
+    assert(flate::gzip::decompress(&packed, 100000).unwrap() == long.as_bytes(), "another text")
+    let res = fetch(&app, "/", &[("accept-encoding", "gzip, br")])
+    assert_eq(header(&res, "content-encoding"), "br")
+    for (path, accepted) in [
+        ("/", "gzip;q=0"),
+        ("/short", "gzip"),
+        ("/zip", "gzip"),
+        ("/", "zstd"),
+    ] {
+        let res = fetch(&app, path, &[("accept-encoding", accepted)])
+        assert_eq(header(&res, "content-encoding"), "")
+    }
+}
+
+#[test]
+fn request_bodies_are_decompressed_within_the_limit() {
+    let app: Router = Router::new().route(
+        "/",
+        post(fn(body: String) { body.len().to_string() }),
+    ).layer(RequestDecompressionLayer::new())
+    let send = fn(encoding: &str, body: Vec<u8>) {
+        let headers = [("content-encoding", encoding), ("content-type", "text/plain")]
+        let res = ask(&app, Method::POST, "/", &headers, body)
+        (res.status().as_u16(), text(res))
+    }
+    let text = "0123456789".repeat(1000)
+    let packed = flate::gzip::compress(text.as_bytes(), 6)
+    assert_eq(send("gzip", packed.clone()), (200, "10000".to_string()))
+    assert_eq(send("br", packed.clone()).0, 415)
+    assert_eq(send("gzip", packed[..packed.len() - 9].to_vec()).0, 400)
+    let mut wrong = packed.clone()
+    let at = packed.len() - 8
+    wrong[at] ^= 1
+    assert_eq(
+        send("gzip", wrong),
+        (400, "Failed to buffer the request body: CRC computed does not match".to_string()),
+    )
+    // 100 MB of zeros in 100 KB: over the 2 MB a handler takes.
+    assert_eq(send("gzip", flate::gzip::compress(&vec![0u8; 100000000], 6)).0, 413)
+}
+
+/// A directory with files, and what is beside it.
+fn site(name: &str) -> PathBuf {
+    let base = std::env::temp_dir().join(format("rs_tower_http_{name}_{}", std::process::id()))
+    let _ = fs::remove_dir_all(&base)
+    fs::create_dir_all(base.join("www/sub")).unwrap()
+    fs::write(base.join("secret.txt"), "secret").unwrap()
+    fs::write(base.join("www/a.txt"), "0123456789").unwrap()
+    fs::write(base.join("www/a.txt.gz"), flate::gzip::compress(b"0123456789", 6)).unwrap()
+    fs::write(base.join("www/sub/index.html"), "<p>").unwrap()
+    base
+}
+
+#[test]
+fn files() {
+    let base = site("files")
+    let www = base.join("www")
+    let app: Router = Router::new().nest_service("/s", ServeDir::new(&www)).nest_service(
+        "/z",
+        ServeDir::new(&www).precompressed_gzip(),
+    ).nest_service("/n", ServeDir::new(&www).not_found_service(ServeFile::new(www.join("a.txt"))))
+    let res = fetch(&app, "/s/a.txt", &[])
+    assert_eq(header(&res, "content-type"), "text/plain")
+    assert_eq(header(&res, "content-length"), "10")
+    let modified = header(&res, "last-modified")
+    assert_eq(text(res), "0123456789")
+    let res = fetch(&app, "/s/a.txt", &[("if-modified-since", &modified)])
+    assert_eq(res.status(), StatusCode::NOT_MODIFIED)
+    let res = fetch(&app, "/s/a.txt", &[("range", "bytes=2-4")])
+    assert_eq(res.status(), StatusCode::PARTIAL_CONTENT)
+    assert_eq(header(&res, "content-range"), "bytes 2-4/10")
+    assert_eq(text(res), "234")
+    let res = fetch(&app, "/s/a.txt", &[("range", "bytes=10-")])
+    assert_eq(res.status(), StatusCode::RANGE_NOT_SATISFIABLE)
+    assert_eq(header(&fetch(&app, "/s/sub?q", &[]), "location"), "/sub/?q")
+    assert_eq(text(fetch(&app, "/s/sub/", &[])), "<p>")
+    let res = fetch(&app, "/z/a.txt", &[("accept-encoding", "gzip")])
+    assert_eq(header(&res, "content-encoding"), "gzip")
+    assert_eq(flate::gzip::decompress(&bytes(res), 100).unwrap(), b"0123456789")
+    let res = fetch(&app, "/n/none", &[])
+    assert_eq(res.status(), StatusCode::NOT_FOUND)
+    assert_eq(text(res), "0123456789")
+    let res = ask(&app, Method::POST, "/s/a.txt", &[], Vec::new())
+    assert_eq(res.status(), StatusCode::METHOD_NOT_ALLOWED)
+    for path in [
+        "/s/../secret.txt",
+        "/s/%2e%2e/secret.txt",
+        "/s/%2e%2e%2fsecret.txt",
+        "/s/sub/..%2f..%2fsecret.txt",
+        "/s/sub/../../secret.txt",
+        "/s//etc/passwd",
+        "/s/%2fetc%2fpasswd",
+        "/s/a.txt%00",
+        "/s/%ff",
+    ] {
+        assert_eq(fetch(&app, path, &[]).status(), StatusCode::NOT_FOUND)
+    }
+    fs::remove_dir_all(&base).unwrap()
+}
+
+#[test]
+fn compressed_files_vary_and_keep_their_names() {
+    let base = site("vary")
+    let www = base.join("www")
+    fs::write(www.join("a"), "other").unwrap()
+    fs::write(www.join("b"), "other").unwrap()
+    fs::write(www.join("b.js.gz"), flate::gzip::compress(b"let b", 6)).unwrap()
+    let app: Router = Router::new().nest_service("/s", ServeDir::new(&www)).nest_service(
+        "/z",
+        ServeDir::new(&www).precompressed_gzip(),
+    )
+    for accepted in ["identity", "gzip, identity", "gzip;q=0.5, identity", "gzip", "br", ""] {
+        for path in ["/s/a.js", "/z/a.js"] {
+            let res = fetch(&app, path, &[("accept-encoding", accepted)])
+            assert_eq(res.status(), StatusCode::NOT_FOUND)
+        }
+    }
+    let res = fetch(&app, "/z/b.js", &[("accept-encoding", "gzip;q=0.5, identity")])
+    assert_eq(header(&res, "content-type"), "text/javascript")
+    assert_eq(flate::gzip::decompress(&bytes(res), 100).unwrap(), b"let b")
+    let past = "Thu, 01 Jan 1970 00:00:01 GMT"
+    let future = "Fri, 31 Dec 2100 00:00:00 GMT"
+    for (path, name, value, status) in [
+        ("a.txt", "accept-encoding", "gzip", 200),
+        ("a.txt", "accept-encoding", "identity", 200),
+        ("a.txt", "x-none", "", 200),
+        ("a.txt", "range", "bytes=2-4", 206),
+        ("a.txt", "if-modified-since", future, 304),
+        ("a.txt", "if-unmodified-since", past, 412),
+        ("a.txt", "range", "bytes=99-", 416),
+        ("sub", "x-none", "", 307),
+        ("none", "x-none", "", 404),
+    ] {
+        for (at, vary) in [("s", ""), ("z", "accept-encoding")] {
+            let res = fetch(&app, &format("/{at}/{path}"), &[(name, value)])
+            assert_eq((path, res.status().as_u16()), (path, status))
+            assert_eq(header(&res, "vary"), vary)
+        }
+    }
+    fs::remove_dir_all(&base).unwrap()
+}
+
+#[test]
+fn ranges_as_the_crate_reads_them() {
+    for (text, wanted) in [
+        ("bytes=0-0", Some(vec![(0, 0)])),
+        ("bytes=5-", Some(vec![(5, 9)])),
+        ("bytes=-3", Some(vec![(7, 9)])),
+        ("bytes=0-1,4-99", Some(vec![(0, 1), (4, 9)])),
+        ("bytes=-0", None),
+        ("bytes=-11", None),
+        ("bytes=10-", None),
+        ("bytes=3-2", None),
+        ("bytes=0-5,3-8", None),
+        ("bytes=01-2", None),
+        ("bytes=+1-2", None),
+        ("bytes= 0-1", None),
+        ("items=0-1", None),
+    ] {
+        assert_eq(ranges::parse(text, 10), wanted)
+    }
+}

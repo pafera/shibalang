@@ -1,0 +1,80 @@
+//! What makes the service of each connection.
+use std::convert::Infallible
+use std::marker::PhantomData
+
+use rs_tower::Layer
+use rs_tower::Service
+
+use pkg::Extension
+use pkg::extract::ConnectInfo
+use pkg::extract::Request
+use pkg::extract::connect_info::Connected
+use pkg::response::IntoResponse
+use pkg::routing::MethodRouter
+use pkg::routing::Route
+use pkg::routing::Router
+use pkg::serve::IncomingStream
+
+/// What `serve` takes.
+pub trait MakeRoute: Send + Sync + 'static {
+    /// The service of one connection.
+    fn make_route(&self, stream: IncomingStream<'_>) -> Route
+}
+
+impl MakeRoute for Router<()> {
+    fn make_route(&self, _stream: IncomingStream<'_>) -> Route {
+        Route::of(self.clone())
+    }
+}
+
+impl MakeRoute for MethodRouter<()> {
+    fn make_route(&self, _stream: IncomingStream<'_>) -> Route {
+        Route::of(self.clone())
+    }
+}
+
+/// Gives each connection a clone.
+#[derive(Clone, Copy, Debug)]
+pub struct IntoMakeService<S> { service: S }
+
+impl<S> IntoMakeService<S> {
+    pub(package) fn new(service: S) -> IntoMakeService<S> {
+        IntoMakeService { service }
+    }
+}
+
+impl<S> MakeRoute for IntoMakeService<S> where S: Service<Request, Error = Infallible> + Clone +
+    Send + Sync + 'static, S::Response: IntoResponse {
+    fn make_route(&self, _stream: IncomingStream<'_>) -> Route {
+        Route::of(self.service.clone())
+    }
+}
+
+/// Gives each connection a clone whose requests have a `ConnectInfo<C>`.
+pub struct IntoMakeServiceWithConnectInfo<S, C> {
+    service: S
+    marker: PhantomData<fn() -> C>
+}
+
+impl<S, C> IntoMakeServiceWithConnectInfo<S, C> {
+    pub(package) fn new(service: S) -> IntoMakeServiceWithConnectInfo<S, C> {
+        IntoMakeServiceWithConnectInfo { service, marker: PhantomData }
+    }
+}
+
+impl<S, C> Clone for IntoMakeServiceWithConnectInfo<S, C> where S: Clone {
+    fn clone(&self) -> IntoMakeServiceWithConnectInfo<S, C> {
+        IntoMakeServiceWithConnectInfo::new(self.service.clone())
+    }
+}
+
+impl<S, C> MakeRoute for IntoMakeServiceWithConnectInfo<
+    S,
+    C,
+> where S: Service<Request, Error = Infallible> + Clone + Send + Sync + 'static,
+    S::Response: IntoResponse, C: Connected<IncomingStream<'_>> {
+    fn make_route(&self, stream: IncomingStream<'_>) -> Route {
+        let info = ConnectInfo(C::connect_info(stream))
+        Route::of(Layer::layer(&Extension(info), self.service.clone()))
+    }
+}

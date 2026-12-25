@@ -11,7 +11,7 @@ dependencies = ["rs_tokio", "webview"]
 name = "rs_tokio"
 version = "0.1.0"
 source = "path+../rs_tokio"
-checksum = "sha256:5f9f99d153a79022015c9f913aa3e8ca37205db9afe0b2207df505dfb9a5900a"
+checksum = "sha256:d5d8d8c45e61b659e1075b07e9dfe5c2713fd34f036f4dee061898cdfe124050"
 
 [[package]]
 name = "webview"

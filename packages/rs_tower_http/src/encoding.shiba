@@ -1,0 +1,120 @@
+//! `accept-encoding`: what a client takes, and how much it likes it.
+use rs_http::HeaderMap
+
+/// Later is better, when a client likes two the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Encoding {
+    Identity
+    Deflate
+    Gzip
+    Brotli
+    Zstd
+}
+
+impl Encoding {
+    pub fn name(self) -> &'static str {
+        match self {
+            Encoding::Identity => "identity"
+            Encoding::Deflate => "deflate"
+            Encoding::Gzip => "gzip"
+            Encoding::Brotli => "br"
+            Encoding::Zstd => "zstd"
+        }
+    }
+    /// What the name of a file compressed with it ends in.
+    pub fn suffix(self) -> &'static str {
+        match self {
+            Encoding::Identity => ""
+            Encoding::Deflate => ".zz"
+            Encoding::Gzip => ".gz"
+            Encoding::Brotli => ".br"
+            Encoding::Zstd => ".zst"
+        }
+    }
+}
+
+/// The encodings a server has.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Supported {
+    pub gzip: bool
+    pub deflate: bool
+    pub br: bool
+    pub zstd: bool
+}
+
+impl Supported {
+    fn parse(self, name: &str) -> Option<Encoding> {
+        if self.gzip && (name.eq_ignore_ascii_case("gzip") || name.eq_ignore_ascii_case("x-gzip")) {
+            Some(Encoding::Gzip)
+        } else if self.deflate && name.eq_ignore_ascii_case("deflate") {
+            Some(Encoding::Deflate)
+        } else if self.br && name.eq_ignore_ascii_case("br") {
+            Some(Encoding::Brotli)
+        } else if self.zstd && name.eq_ignore_ascii_case("zstd") {
+            Some(Encoding::Zstd)
+        } else if name.eq_ignore_ascii_case("identity") {
+            Some(Encoding::Identity)
+        } else {
+            None
+        }
+    }
+}
+
+/// Every encoding the client names that the server has, with its weight in thousandths.
+pub fn accepted(headers: &HeaderMap, supported: Supported) -> Vec<(Encoding, u32)> {
+    let mut found = Vec::new()
+    for value in headers.get_all("accept-encoding") {
+        let Ok(text) = value.to_str() else {
+            continue
+        }
+        for item in text.split(",") {
+            let (name, weight) = match item.split_once(";") {
+                Some((name, weight)) => (name, quality(weight.trim()))
+                None => (item, Some(1000))
+            }
+            if let (Some(encoding), Some(weight)) = (supported.parse(name.trim()), weight) {
+                found.push((encoding, weight))
+            }
+        }
+    }
+    found
+}
+
+/// The one the client likes most, unless it takes none.
+pub fn preferred(accepted: &[(Encoding, u32)]) -> Option<Encoding> {
+    let mut best: Option<(u32, Encoding)> = None
+    for &(encoding, weight) in accepted {
+        if weight > 0 && best.is_none_or(fn(best) { (weight, encoding) >= best }) {
+            best = Some((weight, encoding))
+        }
+    }
+    best.map(fn(best) { best.1 })
+}
+
+/// `q=0.5` as 500.
+fn quality(text: &str) -> Option<u32> {
+    let bytes = text.as_bytes()
+    if bytes.len() < 3 || (bytes[0] != b'q' && bytes[0] != b'Q') || bytes[1] != b'=' {
+        return None
+    }
+    let mut value = match bytes[2] {
+        b'0' => 0
+        b'1' => 1000
+        _ => return None
+    }
+    if bytes.len() == 3 {
+        return Some(value)
+    }
+    if bytes[3] != b'.' || bytes.len() > 7 {
+        return None
+    }
+    let mut factor: u32 = 100
+    for &digit in &bytes[4..] {
+        if !digit.is_ascii_digit() {
+            return None
+        }
+        value += factor * (digit - b'0') as u32
+        factor /= 10
+    }
+    (value <= 1000).then_some(value)
+}

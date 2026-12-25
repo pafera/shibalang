@@ -1,0 +1,117 @@
+//! `Form`: URL-encoded forms.
+use std::json::Deserialize
+use std::json::Serialize
+use std::json::Value
+
+use rs_http::Method
+use rs_http::StatusCode
+use rs_http::header
+
+use pkg::extract::FromRequest
+use pkg::extract::RawForm
+use pkg::extract::Request
+use pkg::extract::rejection::FailedToDeserializeForm
+use pkg::extract::rejection::FailedToDeserializeFormBody
+use pkg::extract::rejection::FormRejection
+use pkg::extract::rejection::RawFormRejection
+use pkg::response::IntoResponse
+use pkg::response::Response
+use pkg::texts
+use pkg::util
+
+/// A form as a `T`: of a `GET` or `HEAD` its query, else its body.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Form<T>(pub T)
+
+impl<T, S> FromRequest<S> for Form<T> where T: Deserialize {
+    type Rejection = FormRejection
+    fn from_request(req: Request, state: &S) -> Result<Form<T>, FormRejection> {
+        let in_query = *req.method() == Method::GET || *req.method() == Method::HEAD
+        let bytes = match RawForm::from_request(req, state) {
+            Ok(RawForm(bytes)) => bytes
+            Err(RawFormRejection::BytesRejection(e)) => return Err(e.into())
+            Err(RawFormRejection::InvalidFormContentType(e)) => return Err(e.into())
+        }
+        match texts::of_pairs::<T>(util::form_pairs(&bytes)) {
+            Ok(value) => Ok(Form(value))
+            Err(e) if in_query => Err(FailedToDeserializeForm::from_err(e).into())
+            Err(e) => Err(FailedToDeserializeFormBody::from_err(e).into())
+        }
+    }
+}
+
+impl<T> std::ops::Deref for Form<T> {
+    type Target = T
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for Form<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.0
+    }
+}
+
+impl<T> IntoResponse for Form<T> where T: Serialize {
+    fn into_response(self) -> Response {
+        match encode(&self.0.to_json()) {
+            Ok(body) => {
+                (
+                    [(header::CONTENT_TYPE, "application/x-www-form-urlencoded")],
+                    body,
+                ).into_response()
+            }
+            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response()
+        }
+    }
+}
+
+/// `value` as a form, or what `serde_urlencoded` says of one that is none.
+fn encode(value: &Value) -> Result<String, String> {
+    let mut out = String::new()
+    let mut add = fn(name: &str, value: &Value) -> Result<(), String> {
+        let text = match value {
+            Value::Null => return Ok(())
+            Value::String(text) => text.clone()
+            Value::Bool(_) | Value::Number(_) => value.to_string()
+            _ => return Err("unsupported value")
+        }
+        if !out.is_empty() {
+            out.push('&')
+        }
+        escape(name, &mut out)
+        out.push('=')
+        escape(&text, &mut out)
+        Ok(())
+    }
+    match value {
+        Value::Object(members) => {
+            for (name, value) in members.iter() {
+                add(name, value)?
+            }
+        }
+        Value::Array(pairs) => {
+            for pair in pairs {
+                match pair.as_array().map(fn(pair) { pair.as_slice() }) {
+                    Some([Value::String(name), value]) => add(name, value)?
+                    _ => return Err("unsupported pair")
+                }
+            }
+        }
+        _ => return Err("top-level serializer supports only maps and structs")
+    }
+    Ok(out)
+}
+
+fn escape(text: &str, out: &mut String) {
+    for b in text.bytes() {
+        if b == b' ' {
+            out.push('+')
+        } else if b.is_ascii_alphanumeric() || b"*-._".contains(&b) {
+            out.push(b as char)
+        } else {
+            out.push_str(&format("%{b:02X}"))
+        }
+    }
+}

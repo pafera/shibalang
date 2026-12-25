@@ -1,0 +1,70 @@
+//! `tower::layer`: what wraps a service in another.
+pub trait Layer<S> {
+    type Service
+    fn layer(&self, inner: S) -> Self::Service
+}
+
+impl<L, S> Layer<S> for &L where L: ?Sized + Layer<S> {
+    type Service = L::Service
+    fn layer(&self, inner: S) -> L::Service {
+        (**self).layer(inner)
+    }
+}
+
+/// Gives the service itself.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Identity {}
+
+impl Identity {
+    pub fn new() -> Identity {
+        Identity {}
+    }
+}
+
+impl<S> Layer<S> for Identity {
+    type Service = S
+    fn layer(&self, inner: S) -> S {
+        inner
+    }
+}
+
+/// Two layers, one around the other.
+#[derive(Clone, Copy, Debug)]
+pub struct Stack<Inner, Outer> {
+    inner: Inner
+    outer: Outer
+}
+
+impl<Inner, Outer> Stack<Inner, Outer> {
+    pub fn new(inner: Inner, outer: Outer) -> Stack<Inner, Outer> {
+        Stack { inner, outer }
+    }
+}
+
+impl<S, Inner, Outer> Layer<S> for Stack<Inner, Outer> where Inner: Layer<S>,
+    Outer: Layer<Inner::Service> {
+    type Service = Outer::Service
+    fn layer(&self, service: S) -> Outer::Service {
+        self.outer.layer(self.inner.layer(service))
+    }
+}
+
+/// `f` as a layer.
+pub fn layer_fn<F>(f: F) -> LayerFn<F> {
+    LayerFn { f }
+}
+
+#[derive(Clone, Copy)]
+pub struct LayerFn<F> { f: F }
+
+impl<F, S, T> Layer<S> for LayerFn<F> where F: Fn(S) -> T {
+    type Service = T
+    fn layer(&self, inner: S) -> T {
+        (self.f)(inner)
+    }
+}
+
+pub mod util {
+    pub use pkg::layer::Identity
+    pub use pkg::layer::Stack
+}

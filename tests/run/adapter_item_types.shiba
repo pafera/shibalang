@@ -1,0 +1,84 @@
+//! stdout:
+//! [10, 30, 50]
+//! 8
+// `T` of `Map<S, F>`'s impl is only in `F: FnMut(S::Item) -> T`, where `S::Item` is itself
+// such a type of the adapter inside.
+trait Stream {
+    type Item
+    fn wait_next(&mut self) -> Option<Self::Item>
+    fn map<F, T>(self, f: F) -> Map<Self, F> where Self: Sized, F: FnMut(Self::Item) -> T {
+        Map { stream: self, f }
+    }
+    fn filter<F>(self, f: F) -> Filter<Self, F> where Self: Sized, F: FnMut(&Self::Item) -> bool {
+        Filter { stream: self, f }
+    }
+}
+
+struct Map<S, F> {
+    stream: S
+    f: F
+}
+
+impl<S, F, T> Stream for Map<S, F> where S: Stream, F: FnMut(S::Item) -> T {
+    type Item = T
+    fn wait_next(&mut self) -> Option<T> {
+        self.stream.wait_next().map(fn(item) { (self.f)(item) })
+    }
+}
+
+struct Filter<S, F> {
+    stream: S
+    f: F
+}
+
+impl<S, F> Stream for Filter<S, F> where S: Stream, F: FnMut(&S::Item) -> bool {
+    type Item = S::Item
+    fn wait_next(&mut self) -> Option<S::Item> {
+        loop {
+            let item = self.stream.wait_next()?
+            if (self.f)(&item) {
+                return Some(item)
+            }
+        }
+    }
+}
+
+struct Unfold<S, F> {
+    state: Option<S>
+    f: F
+}
+
+impl<S, F, T> Stream for Unfold<S, F> where F: FnMut(S) -> Option<(T, S)> {
+    type Item = T
+    fn wait_next(&mut self) -> Option<T> {
+        let (item, state) = (self.f)(self.state.take()?)?
+        self.state = Some(state)
+        Some(item)
+    }
+}
+
+fn unfold<S, F, T>(state: S, f: F) -> Unfold<S, F> where F: FnMut(S) -> Option<(T, S)> {
+    Unfold { state: Some(state), f }
+}
+
+fn collect<S>(s: S) -> Vec<S::Item> where S: Stream {
+    let mut s = s
+    let mut v = Vec::new()
+    while let Some(x) = s.wait_next() {
+        v.push(x)
+    }
+    v
+}
+
+fn item_size<S>(_stream: &S) -> usize where S: Stream {
+    std::mem::size_of::<S::Item>()
+}
+
+fn main() {
+    let counting = unfold(0, fn(n) { (n < 6).then(fn() { (n, n + 1) }) })
+    let odd = counting.filter(fn(n) { n % 2 == 1 }).map(fn(n) { n * 10 })
+    let size = item_size(&odd)
+    let odd: Vec<i64> = collect(odd)
+    println("{odd:?}")
+    println("{size}")
+}

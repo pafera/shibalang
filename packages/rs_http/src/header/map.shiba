@@ -1,0 +1,374 @@
+//! `HeaderMap`.
+use std::convert::AsRef
+use std::iter_ext::FromIterator
+use std::ops::Index
+
+use pkg::Error
+use pkg::header::HeaderName
+use pkg::header::HeaderValue
+
+/// Headers by name, whatever its case. A name may have several values, which stay
+/// together where its first one was added.
+#[derive(Clone, Default)]
+pub struct HeaderMap { entries: Vec<Slot> }
+
+#[derive(Clone)]
+struct Slot {
+    name: HeaderName
+    /// Never empty.
+    values: Vec<HeaderValue>
+}
+
+fn name_of(name: &str) -> HeaderName {
+    HeaderName::from_bytes(name.as_bytes()).unwrap_or_else(
+        fn(_) { panic("invalid HTTP header name") },
+    )
+}
+
+impl HeaderMap {
+    pub fn new() -> HeaderMap {
+        HeaderMap { entries: Vec::new() }
+    }
+    pub fn with_capacity(count: usize) -> HeaderMap {
+        HeaderMap { entries: Vec::with_capacity(count) }
+    }
+    pub fn reserve(&mut self, more: usize) {
+        self.entries.reserve(more)
+    }
+    /// How many values it holds.
+    pub fn len(&self) -> usize {
+        self.entries.iter().map(fn(e) { e.values.len() }).sum()
+    }
+    /// How many names it holds.
+    pub fn keys_len(&self) -> usize {
+        self.entries.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+    fn find(&self, name: &str) -> Option<usize> {
+        self.entries.iter().position(fn(e) { e.name.as_str().eq_ignore_ascii_case(name) })
+    }
+    /// The first value of `name`.
+    pub fn get<K>(&self, name: K) -> Option<&HeaderValue> where K: AsRef<str> {
+        let at = self.find(name.as_ref())?
+        Some(&self.entries[at].values[0])
+    }
+    pub fn get_mut<K>(&mut self, name: K) -> Option<&mut HeaderValue> where K: AsRef<str> {
+        let at = self.find(name.as_ref())?
+        Some(&mut self.entries[at].values[0])
+    }
+    /// Every value of `name`, in order.
+    pub fn get_all<K>(&self, name: K) -> GetAll<'_> where K: AsRef<str> {
+        match self.find(name.as_ref()) {
+            Some(at) => GetAll { values: &self.entries[at].values }
+            None => GetAll { values: &[] }
+        }
+    }
+    pub fn contains_key<K>(&self, name: K) -> bool where K: AsRef<str> {
+        self.find(name.as_ref()).is_some()
+    }
+    /// Replace every value of `name`; the first old one. Panics if `name` is
+    /// not a valid header name.
+    pub fn insert<K>(
+        &mut self,
+        name: K,
+        value: HeaderValue,
+    ) -> Option<HeaderValue> where K: AsRef<str> {
+        let name = name.as_ref()
+        if let Some(at) = self.find(name) {
+            let old = std::mem::replace(&mut self.entries[at].values, vec_of(value))
+            return old.into_iter().next()
+        }
+        self.entries.push(Slot { name: name_of(name), values: vec_of(value) })
+        None
+    }
+    /// Add a value; true if `name` already had one.
+    pub fn append<K>(&mut self, name: K, value: HeaderValue) -> bool where K: AsRef<str> {
+        let name = name.as_ref()
+        if let Some(at) = self.find(name) {
+            self.entries[at].values.push(value)
+            return true
+        }
+        self.entries.push(Slot { name: name_of(name), values: vec_of(value) })
+        false
+    }
+    pub fn try_insert<K>(&mut self, name: K, value: HeaderValue) -> Result<
+        Option<HeaderValue>,
+        Error,
+    > where K: AsRef<str> {
+        Ok(self.insert(name, value))
+    }
+    pub fn try_append<K>(&mut self, name: K, value: HeaderValue) -> Result<
+        bool,
+        Error,
+    > where K: AsRef<str> {
+        Ok(self.append(name, value))
+    }
+    /// Take every value of `name` out; the first one. The last name takes its place.
+    pub fn remove<K>(&mut self, name: K) -> Option<HeaderValue> where K: AsRef<str> {
+        let at = self.find(name.as_ref())?
+        self.entries.swap_remove(at).values.into_iter().next()
+    }
+    /// The place of `name`, which may be empty. Panics if it is not a valid name.
+    pub fn entry<K>(&mut self, name: K) -> Entry<'_> where K: AsRef<str> {
+        match self.find(name.as_ref()) {
+            Some(at) => Entry::Occupied(OccupiedEntry { map: self, at })
+            None => Entry::Vacant(VacantEntry { name: name_of(name.as_ref()), map: self })
+        }
+    }
+    pub fn clear(&mut self) {
+        self.entries.clear()
+    }
+    /// Each name with a value, a name once for each.
+    pub fn iter(&self) -> std::vec::IntoIter<(&HeaderName, &HeaderValue)> {
+        let mut pairs = Vec::new()
+        for entry in &self.entries {
+            for value in &entry.values {
+                pairs.push((&entry.name, value))
+            }
+        }
+        pairs.into_iter()
+    }
+    pub fn iter_mut(&mut self) -> std::vec::IntoIter<(&HeaderName, &mut HeaderValue)> {
+        let mut pairs = Vec::new()
+        for entry in &mut self.entries {
+            let name = &entry.name
+            for value in &mut entry.values {
+                pairs.push((name, value))
+            }
+        }
+        pairs.into_iter()
+    }
+    pub fn keys(&self) -> std::vec::IntoIter<&HeaderName> {
+        self.entries.iter().map(fn(e) { &e.name }).collect::<Vec<&HeaderName>>().into_iter()
+    }
+    pub fn values(&self) -> std::vec::IntoIter<&HeaderValue> {
+        let mut values = Vec::new()
+        for entry in &self.entries {
+            for value in &entry.values {
+                values.push(value)
+            }
+        }
+        values.into_iter()
+    }
+    pub fn values_mut(&mut self) -> std::vec::IntoIter<&mut HeaderValue> {
+        let mut values = Vec::new()
+        for entry in &mut self.entries {
+            for value in &mut entry.values {
+                values.push(value)
+            }
+        }
+        values.into_iter()
+    }
+    /// Take everything out; a name comes with its first value only.
+    pub fn drain(&mut self) -> Drain {
+        std::mem::take(self).into_iter()
+    }
+    /// Put each header of `items` in, in the place of what its name had.
+    pub fn extend<I>(&mut self, items: I) where I: IntoIterator, I::Item: IntoHeader {
+        let mut at = 0
+        for item in items {
+            let (name, value) = item.into_header()
+            match name {
+                Some(name) => {
+                    self.insert(&name, value)
+                    at = self.find(name.as_str()).unwrap_or(0)
+                }
+                None => self.entries[at].values.push(value)
+            }
+        }
+    }
+}
+
+fn vec_of(value: HeaderValue) -> Vec<HeaderValue> {
+    let mut values = Vec::with_capacity(1)
+    values.push(value)
+    values
+}
+
+/// What [`HeaderMap::extend`] takes: a header, or a further value of the one before.
+pub trait IntoHeader {
+    fn into_header(self) -> (Option<HeaderName>, HeaderValue)
+}
+
+impl IntoHeader for (HeaderName, HeaderValue) {
+    fn into_header(self) -> (Option<HeaderName>, HeaderValue) {
+        (Some(self.0), self.1)
+    }
+}
+
+impl IntoHeader for (Option<HeaderName>, HeaderValue) {
+    fn into_header(self) -> (Option<HeaderName>, HeaderValue) {
+        self
+    }
+}
+
+/// The values of one name.
+#[derive(Clone, Copy, Debug)]
+pub struct GetAll<'a> { values: &'a [HeaderValue] }
+
+impl<'a> GetAll<'a> {
+    pub fn iter(&self) -> std::slice::Iter<'a, HeaderValue> {
+        self.values.iter()
+    }
+}
+
+impl<'a> IntoIterator for GetAll<'a> {
+    type Item = &'a HeaderValue
+    type IntoIter = std::slice::Iter<'a, HeaderValue>
+    fn into_iter(self) -> std::slice::Iter<'a, HeaderValue> {
+        self.values.iter()
+    }
+}
+
+/// The place of a name in a [`HeaderMap`].
+pub enum Entry<'a> {
+    Occupied(OccupiedEntry<'a>)
+    Vacant(VacantEntry<'a>)
+}
+
+pub struct OccupiedEntry<'a> {
+    map: &'a mut HeaderMap
+    at: usize
+}
+
+pub struct VacantEntry<'a> {
+    name: HeaderName
+    map: &'a mut HeaderMap
+}
+
+impl<'a> Entry<'a> {
+    pub fn or_insert(self, value: HeaderValue) -> &'a mut HeaderValue {
+        self.or_insert_with(fn() { value })
+    }
+    pub fn or_insert_with<F>(
+        self,
+        make: F,
+    ) -> &'a mut HeaderValue where F: FnOnce() -> HeaderValue {
+        match self {
+            Entry::Occupied(entry) => entry.into_mut()
+            Entry::Vacant(entry) => entry.insert(make())
+        }
+    }
+    pub fn key(&self) -> &HeaderName {
+        match self {
+            Entry::Occupied(entry) => entry.key()
+            Entry::Vacant(entry) => &entry.name
+        }
+    }
+}
+
+impl<'a> OccupiedEntry<'a> {
+    pub fn key(&self) -> &HeaderName {
+        &self.map.entries[self.at].name
+    }
+    pub fn get(&self) -> &HeaderValue {
+        &self.map.entries[self.at].values[0]
+    }
+    pub fn get_mut(&mut self) -> &mut HeaderValue {
+        &mut self.map.entries[self.at].values[0]
+    }
+    pub fn into_mut(self) -> &'a mut HeaderValue {
+        &mut self.map.entries[self.at].values[0]
+    }
+    /// Replace every value; the first old one.
+    pub fn insert(&mut self, value: HeaderValue) -> HeaderValue {
+        std::mem::replace(&mut self.map.entries[self.at].values, vec_of(value)).swap_remove(0)
+    }
+    pub fn append(&mut self, value: HeaderValue) {
+        self.map.entries[self.at].values.push(value)
+    }
+    pub fn remove(self) -> HeaderValue {
+        self.map.entries.swap_remove(self.at).values.swap_remove(0)
+    }
+    pub fn iter(&self) -> std::slice::Iter<'_, HeaderValue> {
+        self.map.entries[self.at].values.iter()
+    }
+}
+
+impl<'a> VacantEntry<'a> {
+    pub fn key(&self) -> &HeaderName {
+        &self.name
+    }
+    pub fn insert(self, value: HeaderValue) -> &'a mut HeaderValue {
+        let at = self.map.entries.len()
+        self.map.entries.push(Slot { name: self.name, values: vec_of(value) })
+        &mut self.map.entries[at].values[0]
+    }
+}
+
+/// The headers by value; a name comes with its first value only.
+pub struct IntoIter { items: std::vec::IntoIter<(Option<HeaderName>, HeaderValue)> }
+
+pub type Drain = IntoIter
+
+impl Iterator for IntoIter {
+    type Item = (Option<HeaderName>, HeaderValue)
+    fn next(&mut self) -> Option<(Option<HeaderName>, HeaderValue)> {
+        self.items.next()
+    }
+}
+
+impl IntoIterator for HeaderMap {
+    type Item = (Option<HeaderName>, HeaderValue)
+    type IntoIter = IntoIter
+    fn into_iter(self) -> IntoIter {
+        let mut items = Vec::new()
+        for slot in self.entries {
+            let mut name = Some(slot.name)
+            for value in slot.values {
+                items.push((name.take(), value))
+            }
+        }
+        IntoIter { items: items.into_iter() }
+    }
+}
+
+impl<'a> IntoIterator for &'a HeaderMap {
+    type Item = (&'a HeaderName, &'a HeaderValue)
+    type IntoIter = std::vec::IntoIter<(&'a HeaderName, &'a HeaderValue)>
+    fn into_iter(self) -> std::vec::IntoIter<(&'a HeaderName, &'a HeaderValue)> {
+        self.iter()
+    }
+}
+
+impl FromIterator<(HeaderName, HeaderValue)> for HeaderMap {
+    fn from_items(items: Vec<(HeaderName, HeaderValue)>) -> HeaderMap {
+        let mut map = HeaderMap::new()
+        map.extend(items)
+        map
+    }
+}
+
+impl<K> Index<K> for HeaderMap where K: AsRef<str> {
+    type Output = HeaderValue
+    fn index(&self, name: K) -> &HeaderValue {
+        self.get(name).expect("no entry found for key")
+    }
+}
+
+impl PartialEq for HeaderMap {
+    fn eq(&self, other: &HeaderMap) -> bool {
+        self.entries.len() == other.entries.len() &&
+            self.entries.iter().all(
+                fn(e) {
+                    other.find(e.name.as_str()).is_some_and(
+                        fn(at) { other.entries[at].values == e.values },
+                    )
+                },
+            )
+    }
+}
+
+impl Eq for HeaderMap {}
+
+impl std::fmt::Debug for HeaderMap {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        let mut map = formatter.debug_map()
+        for (name, value) in self.iter() {
+            map.entry(name, value)
+        }
+        map.finish()
+    }
+}

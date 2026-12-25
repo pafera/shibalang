@@ -1,9 +1,10 @@
 //! The commonly used types of the Rust crate `http` 1: requests, responses,
 //! headers, status codes and URIs. They hold data; nothing here does I/O.
+pub use extensions::Extensions
 pub use header::HeaderMap
 pub use header::HeaderName
 pub use header::HeaderValue
-pub use request::Method
+pub use method::Method
 pub use request::Request
 pub use response::Response
 pub use status::StatusCode
@@ -29,10 +30,41 @@ impl std::error::Error for Error {}
 
 pub type Result<T> = std::result::Result<T, Error>
 
+impl From<std::convert::Infallible> for Error {
+    fn from(never: std::convert::Infallible) -> Error {
+        match never {}
+    }
+}
+
 /// An HTTP version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Version {
-    Http10
-    Http11
-    Http2
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Version { number: u8 }
+
+impl Version {
+    pub const HTTP_09: Version = Version { number: 9 }
+    pub const HTTP_10: Version = Version { number: 10 }
+    pub const HTTP_11: Version = Version { number: 11 }
+    pub const HTTP_2: Version = Version { number: 20 }
+    pub const HTTP_3: Version = Version { number: 30 }
+}
+
+impl Default for Version {
+    fn default() -> Version {
+        Version::HTTP_11
+    }
+}
+
+impl std::fmt::Debug for Version {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str("HTTP/")
+        formatter.write_str(
+            match self.number {
+                9 => "0.9"
+                10 => "1.0"
+                11 => "1.1"
+                20 => "2.0"
+                _ => "3.0"
+            },
+        )
+    }
 }

@@ -172,6 +172,9 @@ impl<W> Encoder<W> where W: io::Write {
     pub fn get_ref(&self) -> &W {
         &self.inner
     }
+    pub fn get_mut(&mut self) -> &mut W {
+        &mut self.inner
+    }
     /// End the stream and give back the writer.
     pub fn finish(mut self) -> Result<W, io::Error> {
         self.state.finish()

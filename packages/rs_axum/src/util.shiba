@@ -1,0 +1,152 @@
+//! Reading URLs and content types.
+/// `text` without its percent escapes; one that is malformed stays.
+pub(package) fn percent_decode(text: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len())
+    let mut at = 0
+    while at < text.len() {
+        if text[at] == b'%' && at + 2 < text.len() {
+            if let (Some(high), Some(low)) = (hex(text[at + 1]), hex(text[at + 2])) {
+                out.push((high << 4) | low)
+                at += 3
+                continue
+            }
+        }
+        out.push(text[at])
+        at += 1
+    }
+    out
+}
+
+fn hex(digit: u8) -> Option<u8> {
+    (digit as char).to_digit(16).map(fn(value) { value as u8 })
+}
+
+/// The pairs of a query or form.
+pub(package) fn form_pairs(text: &[u8]) -> Vec<(String, String)> {
+    let mut out = Vec::new()
+    for pair in text.split(fn(b) { *b == b'&' }) {
+        if pair.is_empty() {
+            continue
+        }
+        let at = pair.iter().position(fn(b) { *b == b'=' }).unwrap_or(pair.len())
+        let value = if at < pair.len() {
+            &pair[at + 1..]
+        } else {
+            &pair[at..]
+        }
+        out.push((form_text(&pair[..at]), form_text(value)))
+    }
+    out
+}
+
+fn form_text(text: &[u8]) -> String {
+    let spaced: Vec<u8> = text.iter().map(
+        fn(b) {
+            if *b == b'+' {
+                b' '
+            } else {
+                *b
+            }
+        },
+    ).collect()
+    String::from_utf8_lossy(&percent_decode(&spaced))
+}
+
+/// A content type.
+pub(package) struct Mime {
+    /// Such as `text`, in lower case, as `sub`.
+    pub(package) main: String
+    pub(package) sub: String
+    /// The names in lower case.
+    params: Vec<(String, String)>
+}
+
+fn is_token(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+}
+
+impl Mime {
+    /// As the crate `mime` reads it; `None` where it fails.
+    pub(package) fn parse(text: &str) -> Option<Mime> {
+        let (kind, rest) = match text.find(';') {
+            Some(at) => (&text[..at], &text[at + 1..])
+            None => (text, "")
+        }
+        let (main, sub) = kind.split_once('/')?
+        if main.is_empty() || sub.is_empty() ||
+            !kind.bytes().all(fn(b) { is_token(b) || b == b'/' }) ||
+            sub.contains('/') {
+            return None
+        }
+        Some(
+            Mime {
+                main: main.to_ascii_lowercase(),
+                sub: sub.to_ascii_lowercase(),
+                params: params(rest.as_bytes())?,
+            },
+        )
+    }
+    /// The part of the subtype after its last `+`.
+    pub(package) fn suffix(&self) -> Option<&str> {
+        self.sub.rsplit_once('+').map(fn(parts) { parts.1 })
+    }
+    pub(package) fn param(&self, name: &str) -> Option<&str> {
+        self.params.iter().find(fn(param) { param.0 == name }).map(fn(param) { param.1.as_str() })
+    }
+}
+
+fn params(text: &[u8]) -> Option<Vec<(String, String)>> {
+    let mut out = Vec::new()
+    let mut at = 0
+    while at < text.len() {
+        if text[at] == b' ' {
+            at += 1
+            continue
+        }
+        let start = at
+        while at < text.len() && is_token(text[at]) {
+            at += 1
+        }
+        if at == start || at == text.len() || text[at] != b'=' {
+            return None
+        }
+        let name = String::from_utf8_lossy(&text[start..at]).to_ascii_lowercase()
+        at += 1
+        let value = if at < text.len() && text[at] == b'"' {
+            let from = at + 1
+            at = from
+            while at < text.len() && !(text[at] == b'"' && at > from) {
+                if text[at] < b' ' || text[at] == 127 {
+                    return None
+                }
+                at += 1
+            }
+            if at == text.len() {
+                return None
+            }
+            let value = &text[from..at]
+            at += 1
+            while at < text.len() && text[at] == b' ' {
+                at += 1
+            }
+            value
+        } else {
+            let from = at
+            while at < text.len() && is_token(text[at]) {
+                at += 1
+            }
+            if at == from && at < text.len() {
+                return None
+            }
+            &text[from..at]
+        }
+        if at < text.len() {
+            if text[at] != b';' {
+                return None
+            }
+            at += 1
+        }
+        out.push((name, String::from_utf8_lossy(value)))
+    }
+    Some(out)
+}

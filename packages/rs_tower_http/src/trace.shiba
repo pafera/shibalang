@@ -1,0 +1,517 @@
+//! Events for each request and response, sent by `rs_tracing`. A span is made and handed
+//! to the callbacks, but no subscriber sees one.
+use std::fmt::Display
+use std::time::Duration
+use std::time::Instant
+
+use rs_axum::body::Body
+use rs_axum::body::HttpBody
+use rs_axum::body::SizeHint
+use rs_bytes::Bytes
+use rs_http::HeaderMap
+use rs_http::Request
+use rs_http::Response
+use rs_tower::Layer
+use rs_tower::Service
+use rs_tracing::Level
+use rs_tracing::Span
+
+use pkg::LatencyUnit
+use pkg::classify::MakeClassifier
+use pkg::classify::ServerErrorsAsFailures
+use pkg::classify::SharedClassifier
+
+pub type HttpMakeClassifier = SharedClassifier<ServerErrorsAsFailures>
+
+fn latency_text(latency: Duration, unit: LatencyUnit) -> String {
+    match unit {
+        LatencyUnit::Seconds => format("{} s", latency.as_secs_f64())
+        LatencyUnit::Millis => format("{} ms", latency.as_millis())
+        LatencyUnit::Micros => format("{} μs", latency.as_micros())
+        LatencyUnit::Nanos => format("{} ns", latency.as_nanos())
+    }
+}
+
+/// Makes the span of a request.
+pub trait MakeSpan<B> {
+    fn make_span(&mut self, request: &Request<B>) -> Span
+}
+
+impl<B> MakeSpan<B> for Span {
+    fn make_span(&mut self, request: &Request<B>) -> Span {
+        self.clone()
+    }
+}
+
+impl<F, B> MakeSpan<B> for F where F: FnMut(&Request<B>) -> Span {
+    fn make_span(&mut self, request: &Request<B>) -> Span {
+        self(request)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DefaultMakeSpan {
+    level: Level
+    include_headers: bool
+}
+
+impl DefaultMakeSpan {
+    pub fn new() -> DefaultMakeSpan {
+        DefaultMakeSpan { level: Level::DEBUG, include_headers: false }
+    }
+    pub fn level(mut self, level: Level) -> DefaultMakeSpan {
+        self.level = level
+        self
+    }
+    pub fn include_headers(mut self, include: bool) -> DefaultMakeSpan {
+        self.include_headers = include
+        self
+    }
+}
+
+impl Default for DefaultMakeSpan {
+    fn default() -> DefaultMakeSpan {
+        DefaultMakeSpan::new()
+    }
+}
+
+impl<B> MakeSpan<B> for DefaultMakeSpan {
+    fn make_span(&mut self, request: &Request<B>) -> Span {
+        Span::none()
+    }
+}
+
+/// Called with each request.
+pub trait OnRequest<B> {
+    fn on_request(&mut self, request: &Request<B>, span: &Span)
+}
+
+impl<B> OnRequest<B> for () {
+    fn on_request(&mut self, request: &Request<B>, span: &Span) {}
+}
+
+impl<F, B> OnRequest<B> for F where F: FnMut(&Request<B>, &Span) {
+    fn on_request(&mut self, request: &Request<B>, span: &Span) {
+        self(request, span)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DefaultOnRequest { level: Level }
+
+impl DefaultOnRequest {
+    pub fn new() -> DefaultOnRequest {
+        DefaultOnRequest { level: Level::DEBUG }
+    }
+    pub fn level(mut self, level: Level) -> DefaultOnRequest {
+        self.level = level
+        self
+    }
+}
+
+impl Default for DefaultOnRequest {
+    fn default() -> DefaultOnRequest {
+        DefaultOnRequest::new()
+    }
+}
+
+impl<B> OnRequest<B> for DefaultOnRequest {
+    fn on_request(&mut self, request: &Request<B>, span: &Span) {
+        rs_tracing::event(
+            self.level,
+            "tower_http::trace::on_request",
+            "started processing request",
+            &[],
+        )
+    }
+}
+
+/// Called with each response, before its body is sent.
+pub trait OnResponse<B> {
+    fn on_response(self, response: &Response<B>, latency: Duration, span: &Span)
+}
+
+impl<B> OnResponse<B> for () {
+    fn on_response(self, response: &Response<B>, latency: Duration, span: &Span) {}
+}
+
+impl<F, B> OnResponse<B> for F where F: FnOnce(&Response<B>, Duration, &Span) {
+    fn on_response(self, response: &Response<B>, latency: Duration, span: &Span) {
+        self(response, latency, span)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DefaultOnResponse {
+    level: Level
+    latency_unit: LatencyUnit
+    include_headers: bool
+}
+
+impl DefaultOnResponse {
+    pub fn new() -> DefaultOnResponse {
+        DefaultOnResponse {
+            level: Level::DEBUG,
+            latency_unit: LatencyUnit::Millis,
+            include_headers: false,
+        }
+    }
+    pub fn level(mut self, level: Level) -> DefaultOnResponse {
+        self.level = level
+        self
+    }
+    pub fn latency_unit(mut self, unit: LatencyUnit) -> DefaultOnResponse {
+        self.latency_unit = unit
+        self
+    }
+    pub fn include_headers(mut self, include: bool) -> DefaultOnResponse {
+        self.include_headers = include
+        self
+    }
+}
+
+impl Default for DefaultOnResponse {
+    fn default() -> DefaultOnResponse {
+        DefaultOnResponse::new()
+    }
+}
+
+impl<B> OnResponse<B> for DefaultOnResponse {
+    fn on_response(self, response: &Response<B>, latency: Duration, span: &Span) {
+        let target = "tower_http::trace::on_response"
+        if !rs_tracing::enabled(self.level, target) {
+            return
+        }
+        let mut fields = vec![
+            ("latency", latency_text(latency, self.latency_unit)),
+            ("status", response.status().as_u16().to_string()),
+        ]
+        if self.include_headers {
+            fields.push(("response_headers", format("{:?}", response.headers())))
+        }
+        rs_tracing::event(self.level, target, "finished processing request", &fields)
+    }
+}
+
+/// Called with each part of a response's body.
+pub trait OnBodyChunk<B> {
+    fn on_body_chunk(&mut self, chunk: &B, latency: Duration, span: &Span)
+    /// Whether it does anything.
+    fn listens(&self) -> bool {
+        true
+    }
+}
+
+impl<B> OnBodyChunk<B> for () {
+    fn on_body_chunk(&mut self, chunk: &B, latency: Duration, span: &Span) {}
+    fn listens(&self) -> bool {
+        false
+    }
+}
+
+impl<F, B> OnBodyChunk<B> for F where F: FnMut(&B, Duration, &Span) {
+    fn on_body_chunk(&mut self, chunk: &B, latency: Duration, span: &Span) {
+        self(chunk, latency, span)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DefaultOnBodyChunk
+
+impl DefaultOnBodyChunk {
+    pub fn new() -> DefaultOnBodyChunk {
+        DefaultOnBodyChunk
+    }
+}
+
+impl<B> OnBodyChunk<B> for DefaultOnBodyChunk {
+    fn on_body_chunk(&mut self, chunk: &B, latency: Duration, span: &Span) {}
+    fn listens(&self) -> bool {
+        false
+    }
+}
+
+/// Never called: the crate calls it only for gRPC.
+#[derive(Clone, Debug)]
+pub struct DefaultOnEos {
+    level: Level
+    latency_unit: LatencyUnit
+}
+
+impl DefaultOnEos {
+    pub fn new() -> DefaultOnEos {
+        DefaultOnEos { level: Level::DEBUG, latency_unit: LatencyUnit::Millis }
+    }
+    pub fn level(mut self, level: Level) -> DefaultOnEos {
+        self.level = level
+        self
+    }
+    pub fn latency_unit(mut self, unit: LatencyUnit) -> DefaultOnEos {
+        self.latency_unit = unit
+        self
+    }
+}
+
+impl Default for DefaultOnEos {
+    fn default() -> DefaultOnEos {
+        DefaultOnEos::new()
+    }
+}
+
+/// Called with each failure.
+pub trait OnFailure<C> {
+    fn on_failure(&mut self, failure: C, latency: Duration, span: &Span)
+}
+
+impl<C> OnFailure<C> for () {
+    fn on_failure(&mut self, failure: C, latency: Duration, span: &Span) {}
+}
+
+impl<F, C> OnFailure<C> for F where F: FnMut(C, Duration, &Span) {
+    fn on_failure(&mut self, failure: C, latency: Duration, span: &Span) {
+        self(failure, latency, span)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DefaultOnFailure {
+    level: Level
+    latency_unit: LatencyUnit
+}
+
+impl DefaultOnFailure {
+    pub fn new() -> DefaultOnFailure {
+        DefaultOnFailure { level: Level::ERROR, latency_unit: LatencyUnit::Millis }
+    }
+    pub fn level(mut self, level: Level) -> DefaultOnFailure {
+        self.level = level
+        self
+    }
+    pub fn latency_unit(mut self, unit: LatencyUnit) -> DefaultOnFailure {
+        self.latency_unit = unit
+        self
+    }
+}
+
+impl Default for DefaultOnFailure {
+    fn default() -> DefaultOnFailure {
+        DefaultOnFailure::new()
+    }
+}
+
+impl<C> OnFailure<C> for DefaultOnFailure where C: Display {
+    fn on_failure(&mut self, failure: C, latency: Duration, span: &Span) {
+        let fields = [
+            ("classification", failure.to_string()),
+            ("latency", latency_text(latency, self.latency_unit)),
+        ]
+        rs_tracing::event(self.level, "tower_http::trace::on_failure", "response failed", &fields)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct TraceLayer<
+    M,
+    MakeSpan = DefaultMakeSpan,
+    OnRequest = DefaultOnRequest,
+    OnResponse = DefaultOnResponse,
+    OnBodyChunk = DefaultOnBodyChunk,
+    OnEos = DefaultOnEos,
+    OnFailure = DefaultOnFailure,
+> {
+    make_classifier: M
+    make_span: MakeSpan
+    on_request: OnRequest
+    on_response: OnResponse
+    on_body_chunk: OnBodyChunk
+    on_eos: OnEos
+    on_failure: OnFailure
+}
+
+impl TraceLayer<HttpMakeClassifier> {
+    /// 5xx responses are failures.
+    pub fn new_for_http() -> TraceLayer<HttpMakeClassifier> {
+        TraceLayer::new(ServerErrorsAsFailures::make_classifier())
+    }
+}
+
+impl<M> TraceLayer<M> {
+    pub fn new(make_classifier: M) -> TraceLayer<M> where M: MakeClassifier {
+        TraceLayer {
+            make_classifier,
+            make_span: DefaultMakeSpan::new(),
+            on_request: DefaultOnRequest::new(),
+            on_response: DefaultOnResponse::new(),
+            on_body_chunk: DefaultOnBodyChunk,
+            on_eos: DefaultOnEos::new(),
+            on_failure: DefaultOnFailure::new(),
+        }
+    }
+}
+
+impl<M, P, Q, R, C, E, F> TraceLayer<M, P, Q, R, C, E, F> {
+    pub fn make_span_with<T>(self, make_span: T) -> TraceLayer<M, T, Q, R, C, E, F> {
+        TraceLayer {
+            make_classifier: self.make_classifier,
+            make_span,
+            on_request: self.on_request,
+            on_response: self.on_response,
+            on_body_chunk: self.on_body_chunk,
+            on_eos: self.on_eos,
+            on_failure: self.on_failure,
+        }
+    }
+    pub fn on_request<T>(self, on_request: T) -> TraceLayer<M, P, T, R, C, E, F> {
+        TraceLayer {
+            make_classifier: self.make_classifier,
+            make_span: self.make_span,
+            on_request,
+            on_response: self.on_response,
+            on_body_chunk: self.on_body_chunk,
+            on_eos: self.on_eos,
+            on_failure: self.on_failure,
+        }
+    }
+    pub fn on_response<T>(self, on_response: T) -> TraceLayer<M, P, Q, T, C, E, F> {
+        TraceLayer {
+            make_classifier: self.make_classifier,
+            make_span: self.make_span,
+            on_request: self.on_request,
+            on_response,
+            on_body_chunk: self.on_body_chunk,
+            on_eos: self.on_eos,
+            on_failure: self.on_failure,
+        }
+    }
+    pub fn on_body_chunk<T>(self, on_body_chunk: T) -> TraceLayer<M, P, Q, R, T, E, F> {
+        TraceLayer {
+            make_classifier: self.make_classifier,
+            make_span: self.make_span,
+            on_request: self.on_request,
+            on_response: self.on_response,
+            on_body_chunk,
+            on_eos: self.on_eos,
+            on_failure: self.on_failure,
+        }
+    }
+    /// Never called, as in the crate: only gRPC has it.
+    pub fn on_eos<T>(self, on_eos: T) -> TraceLayer<M, P, Q, R, C, T, F> {
+        TraceLayer {
+            make_classifier: self.make_classifier,
+            make_span: self.make_span,
+            on_request: self.on_request,
+            on_response: self.on_response,
+            on_body_chunk: self.on_body_chunk,
+            on_eos,
+            on_failure: self.on_failure,
+        }
+    }
+    pub fn on_failure<T>(self, on_failure: T) -> TraceLayer<M, P, Q, R, C, E, T> {
+        TraceLayer {
+            make_classifier: self.make_classifier,
+            make_span: self.make_span,
+            on_request: self.on_request,
+            on_response: self.on_response,
+            on_body_chunk: self.on_body_chunk,
+            on_eos: self.on_eos,
+            on_failure,
+        }
+    }
+}
+
+impl<S, M, P, Q, R, C, E, F> Layer<S> for TraceLayer<M, P, Q, R, C, E, F> where M: Clone, P: Clone,
+    Q: Clone, R: Clone, C: Clone, E: Clone, F: Clone {
+    type Service = Trace<S, M, P, Q, R, C, E, F>
+    fn layer(&self, inner: S) -> Trace<S, M, P, Q, R, C, E, F> {
+        Trace { inner, layer: self.clone() }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Trace<
+    S,
+    M,
+    MakeSpan = DefaultMakeSpan,
+    OnRequest = DefaultOnRequest,
+    OnResponse = DefaultOnResponse,
+    OnBodyChunk = DefaultOnBodyChunk,
+    OnEos = DefaultOnEos,
+    OnFailure = DefaultOnFailure,
+> {
+    inner: S
+    layer: TraceLayer<M, MakeSpan, OnRequest, OnResponse, OnBodyChunk, OnEos, OnFailure>
+}
+
+impl<S, A, B, M, K, P, Q, R, C, E, F> Service<Request<A>> for Trace<
+    S,
+    M,
+    P,
+    Q,
+    R,
+    C,
+    E,
+    F,
+> where S: Service<Request<A>, Response = Response<B>>, S::Error: Display, B: HttpBody + 'static,
+    M: MakeClassifier<FailureClass = K>, P: MakeSpan<A>, Q: OnRequest<A>, R: OnResponse<B> + Clone,
+    C: OnBodyChunk<Bytes> + Clone + Send + 'static, F: OnFailure<K> + Clone {
+    type Response = Response<Body>
+    type Error = S::Error
+    fn wait_ready(&mut self) -> Result<(), S::Error> {
+        self.inner.wait_ready()
+    }
+    fn call(&mut self, req: Request<A>) -> Result<Response<Body>, S::Error> {
+        let start = Instant::now()
+        let span = self.layer.make_span.make_span(&req)
+        self.layer.on_request.on_request(&req, &span)
+        let result = self.inner.call(req)
+        let latency = start.elapsed()
+        let res = match result {
+            Ok(res) => res
+            Err(error) => {
+                let failure = self.layer.make_classifier.classify_error(error.to_string())
+                self.layer.on_failure.on_failure(failure, latency, &span)
+                return Err(error)
+            }
+        }
+        self.layer.on_response.clone().on_response(&res, latency, &span)
+        if let Some(failure) = self.layer.make_classifier.classify_status(res.status()) {
+            self.layer.on_failure.on_failure(failure, latency, &span)
+        }
+        let on_body_chunk = self.layer.on_body_chunk.clone()
+        Ok(
+            res.map(
+                move fn(body) {
+                    if !on_body_chunk.listens() {
+                        return Body::new(body)
+                    }
+                    Body::new(TracedBody { body, on_body_chunk, span, start: Instant::now() })
+                },
+            ),
+        )
+    }
+}
+
+struct TracedBody<B, C> {
+    body: B
+    on_body_chunk: C
+    span: Span
+    start: Instant
+}
+
+impl<B, C> HttpBody for TracedBody<B, C> where B: HttpBody, C: OnBodyChunk<Bytes> + Send {
+    fn wait_data(&mut self) -> Option<Result<Bytes, rs_axum::Error>> {
+        let part = self.body.wait_data()
+        let latency = self.start.elapsed()
+        self.start = Instant::now()
+        if let Some(Ok(chunk)) = &part {
+            self.on_body_chunk.on_body_chunk(chunk, latency, &self.span)
+        }
+        part
+    }
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+}

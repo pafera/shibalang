@@ -1,3 +1,4 @@
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
 //! windows: skip its lock promises waiting reads no turn
 //! stdout:
 //! the reads got in

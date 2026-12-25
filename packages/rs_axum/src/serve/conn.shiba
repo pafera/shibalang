@@ -1,0 +1,491 @@
+//! One connection: requests come and responses go, as with hyper's HTTP/1 server.
+use std::sync::Arc
+use std::time::DateTime
+use std::time::SystemTime
+
+use rs_http::HeaderMap
+use rs_http::HeaderName
+use rs_http::HeaderValue
+use rs_http::Method
+use rs_http::StatusCode
+use rs_http::Version
+use rs_http::header
+use rs_tokio::net::TcpStream
+use rs_tokio::raw
+
+use pkg::Error
+use pkg::body::Body
+use pkg::body::HttpBody
+use pkg::extract::Request
+use pkg::response::Response
+use pkg::routing::Route
+use pkg::serve::head
+use pkg::serve::head::Head
+use pkg::serve::incoming
+use pkg::serve::incoming::Input
+use pkg::serve::incoming::Next
+use pkg::serve::shutdown::Shutdown
+use pkg::serve::upgrade
+use pkg::serve::upgrade::Upgraded
+
+/// Answer the requests of `stream` until one side ends the connection.
+pub(package) fn run(stream: TcpStream, service: &Route, shutdown: &Shutdown) {
+    // A response's parts go out as they are written.
+    let _ = stream.set_nodelay(true)
+    let mut end = End { stream: Some(Arc::new(stream)) }
+    let input = Input::new(end.stream.clone().unwrap())
+    let mut first = true
+    while let Some(head) = next_head(&input, first, shutdown) {
+        first = false
+        match answer(&input, head, service, shutdown) {
+            After::Open if shutdown.has_begun() => return
+            After::Open => {}
+            After::Close => return
+            After::Taken => {
+                end.stream = None
+                return
+            }
+        }
+    }
+}
+
+/// Ends the connection also when a handler panicked or a task still has the request's body.
+struct End { stream: Option<Arc<TcpStream>> }
+
+impl Drop for End {
+    fn drop(&mut self) {
+        if let Some(stream) = &self.stream {
+            stream.end()
+        }
+    }
+}
+
+/// Wait for the next request; `None` if there is none.
+fn next_head(input: &Arc<Input>, first: bool, shutdown: &Shutdown) -> Option<Head> {
+    let mut before = 0
+    loop {
+        let (parsed, length) = input.look(
+            fn(bytes) {
+                // Bytes of a slow client are not all read again each time.
+                if bytes.is_empty() || (before > 0 && !head::may_end(bytes, before)) {
+                    return ((Ok(None), bytes.len()), 0)
+                }
+                match head::parse(bytes) {
+                    Ok(Some((head, used))) => ((Ok(Some(head)), 0), used)
+                    Ok(None) => ((Ok(None), bytes.len()), 0)
+                    Err(status) => ((Err(status), 0), 0)
+                }
+            },
+        )
+        let refused = match parsed {
+            Ok(Some(head)) => return Some(head)
+            Ok(None) if length >= incoming::MAX_HEAD => StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE
+            Ok(None) => {
+                before = length
+                // A first request that has begun is still answered.
+                let next = input.more(fn(me) { shutdown.is_on(me) && (!first || length == 0) })
+                let Next::Bytes = next else {
+                    return None
+                }
+                continue
+            }
+            Err(status) => status
+        }
+        refuse(input, refused)
+        return None
+    }
+}
+
+/// Answer what is no request, unless it is HTTP/2's.
+fn refuse(input: &Arc<Input>, status: StatusCode) {
+    if input.look(fn(bytes) { (bytes.starts_with(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"), 0) }) {
+        return
+    }
+    let mut out = Vec::new()
+    let mut head = Outgoing {
+        status,
+        version: Version::HTTP_11,
+        headers: HeaderMap::new(),
+        method: None,
+        body: Size::None,
+        keep_alive: false,
+    }
+    head.fix_connection(Version::HTTP_11)
+    head.write(&mut out)
+    let _ = incoming::write_all(&input.stream, &out)
+}
+
+/// Answer one request.
+fn answer(input: &Arc<Input>, head: Head, service: &Route, shutdown: &Shutdown) -> After {
+    let method = head.method.clone()
+    let (version, keep_alive) = (head.version, head.keep_alive)
+    let body = input.body(head.length, head.expect_continue && version == Version::HTTP_11)
+    let mut req = Request::new(Body::new(body))
+    *req.method_mut() = head.method
+    *req.uri_mut() = head.uri
+    *req.version_mut() = version
+    *req.headers_mut() = head.headers
+    let upgrade = head.wants_upgrade.then(
+        fn() {
+            let (on, giver) = upgrade::pair()
+            req.extensions_mut().insert(on)
+            giver
+        },
+    )
+    let watched = input.clone()
+    let service = service.clone()
+    let answered = raw::unless_gone(
+        input.stream.fd(),
+        move fn() { watched.watch() },
+        fn() { respond(input, method, version, keep_alive, service.run(req), shutdown) },
+    )
+    match answered {
+        Some(After::Open) if input.after_response() => After::Open
+        Some(After::Taken) => match upgrade {
+            Some(giver) => {
+                giver.give(Upgraded::new(input.stream.clone(), input.take_rest()))
+                After::Taken
+            }
+            None => After::Close
+        }
+        _ => After::Close
+    }
+}
+
+/// What becomes of the connection after a response.
+enum After {
+    Open
+    Close
+    /// Another protocol takes it over.
+    Taken
+}
+
+/// How long a response's body is.
+#[derive(Clone, Copy)]
+enum Size {
+    None
+    Known(u64)
+    Unknown
+}
+
+/// How a body is written.
+enum Coding {
+    /// This many bytes are left.
+    Length(u64)
+    Chunked
+    ToTheEnd
+}
+
+fn respond(
+    input: &Arc<Input>,
+    method: Method,
+    version: Version,
+    keep_alive: bool,
+    res: Response,
+    shutdown: &Shutdown,
+) -> After {
+    let open = input.before_response()
+    let (parts, body) = res.into_parts()
+    let status = parts.status
+    let mut keep_alive = keep_alive && open && !shutdown.has_begun()
+    let takes = status == StatusCode::SWITCHING_PROTOCOLS ||
+        (method == Method::CONNECT && status.is_success())
+    let unusable = status.is_informational() && !takes
+    let mut head = Outgoing {
+        status,
+        version: parts.version,
+        headers: parts.headers,
+        method: Some(method),
+        body: if body.is_end_stream() {
+            Size::None
+        } else {
+            match body.size_hint().exact() {
+                Some(size) => Size::Known(size)
+                None => Size::Unknown
+            }
+        },
+        keep_alive,
+    }
+    if unusable {
+        head.status = StatusCode::INTERNAL_SERVER_ERROR
+        head.version = Version::HTTP_11
+        head.headers = HeaderMap::new()
+        head.body = Size::None
+        head.keep_alive = false
+    } else {
+        head.fix_connection(version)
+        keep_alive = head.keep_alive
+    }
+    let mut out = Vec::new()
+    let Some((coding, last)) = head.write(&mut out) else {
+        return After::Close
+    }
+    let sent = if unusable {
+        incoming::write_all(&input.stream, &out).is_ok()
+    } else {
+        write_body(&input.stream, body, coding, out)
+    }
+    if !sent || unusable {
+        After::Close
+    } else if takes {
+        After::Taken
+    } else if last || !keep_alive {
+        After::Close
+    } else {
+        After::Open
+    }
+}
+
+/// Write `out`, then `body`; whether both went out whole and the connection can go on.
+fn write_body(stream: &TcpStream, body: Body, coding: Coding, out: Vec<u8>) -> bool {
+    let (mut body, mut out, mut coding) = (body, out, coding)
+    let written = fn(out: &mut Vec<u8>) {
+        let done = incoming::write_all(stream, out).is_ok()
+        out.clear()
+        done
+    }
+    loop {
+        if let Coding::Length(0) = coding {
+            return written(&mut out)
+        }
+        // What has to be waited for is not to hold back what is there.
+        if !body.is_ready() && !out.is_empty() && !written(&mut out) {
+            return false
+        }
+        let part = match body.wait_data() {
+            Some(Ok(part)) => part
+            Some(Err(_)) => {
+                let _ = written(&mut out)
+                return false
+            }
+            None => {
+                return match coding {
+                    Coding::Chunked => {
+                        out.extend_from_slice(b"0\r\n\r\n")
+                        written(&mut out)
+                    }
+                    // The rest of the promised length is missing.
+                    Coding::Length(_) | Coding::ToTheEnd => {
+                        let _ = written(&mut out)
+                        false
+                    }
+                }
+            }
+        }
+        if part.is_empty() {
+            continue
+        }
+        match &mut coding {
+            Coding::Length(left) => {
+                let count = (*left).min(part.len() as u64)
+                *left -= count
+                if out.is_empty() {
+                    if incoming::write_all(stream, &part[..count as usize]).is_err() {
+                        return false
+                    }
+                    continue
+                }
+                out.extend_from_slice(&part[..count as usize])
+            }
+            Coding::Chunked => {
+                out.extend_from_slice(format("{:X}\r\n", part.len()).as_bytes())
+                out.extend_from_slice(&part)
+                out.extend_from_slice(b"\r\n")
+                if body.is_end_stream() {
+                    out.extend_from_slice(b"0\r\n\r\n")
+                    return written(&mut out)
+                }
+            }
+            Coding::ToTheEnd => out.extend_from_slice(&part)
+        }
+        if !written(&mut out) {
+            return false
+        }
+    }
+}
+
+/// The head of a response.
+struct Outgoing {
+    status: StatusCode
+    version: Version
+    headers: HeaderMap
+    /// The request's.
+    method: Option<Method>
+    body: Size
+    keep_alive: bool
+}
+
+impl Outgoing {
+    /// Say in the headers what becomes of the connection, for a client of `version`.
+    fn fix_connection(&mut self, version: Version) {
+        let says = fn(headers: &HeaderMap, wanted: &str) {
+            headers.get_all(header::CONNECTION).iter().any(fn(v) { head::has(v, wanted) })
+        }
+        if version == Version::HTTP_10 {
+            if !says(&self.headers, "keep-alive") {
+                if self.version == Version::HTTP_10 {
+                    self.keep_alive = false
+                } else if self.keep_alive {
+                    self.headers.append(header::CONNECTION, HeaderValue::from_static("keep-alive"))
+                }
+            }
+            self.version = Version::HTTP_10
+        } else if self.status != StatusCode::SWITCHING_PROTOCOLS && !self.keep_alive &&
+            !says(&self.headers, "close") {
+            self.headers.append(header::CONNECTION, HeaderValue::from_static("close"))
+        }
+    }
+    fn to_head(&self) -> bool {
+        self.method == Some(Method::HEAD)
+    }
+    fn to_connect(&self) -> bool {
+        self.method == Some(Method::CONNECT) && self.status.is_success()
+    }
+    fn may_have_length(&self) -> bool {
+        !self.status.is_informational() && !self.to_connect() &&
+            self.status != StatusCode::NO_CONTENT &&
+            self.status != StatusCode::NOT_MODIFIED
+    }
+    fn may_be_chunked(&self) -> bool {
+        self.version != Version::HTTP_10 && self.may_have_length() && !self.to_head()
+    }
+    /// How the body follows, and whether the connection ends after it; `None` if the headers
+    /// contradict each other.
+    fn write(&self, out: &mut Vec<u8>) -> Option<(Coding, bool)> {
+        let mut last = !self.keep_alive || self.to_connect() ||
+            self.status == StatusCode::SWITCHING_PROTOCOLS
+        out.extend_from_slice(
+            if self.version == Version::HTTP_10 {
+                b"HTTP/1.0 "
+            } else {
+                b"HTTP/1.1 "
+            },
+        )
+        out.extend_from_slice(self.status.as_str().as_bytes())
+        out.push(b' ')
+        out.extend_from_slice(self.status.canonical_reason().unwrap_or("<none>").as_bytes())
+        out.extend_from_slice(b"\r\n")
+        let mut coding = Coding::Length(0)
+        let mut sized = self.to_connect()
+        let mut dated = false
+        for name in self.headers.keys() {
+            let values = self.headers.get_all(name)
+            if name == &header::CONTENT_LENGTH {
+                if let Some(found) = self.length_line(name, out)? {
+                    if sized {
+                        return None
+                    }
+                    sized = true
+                    coding = found
+                }
+            } else if name == &header::TRANSFER_ENCODING {
+                if sized {
+                    return None
+                }
+                if !self.may_be_chunked() {
+                    continue
+                }
+                sized = true
+                coding = Coding::Chunked
+                joined(name, values.iter(), out)
+                if !values.iter().next_back().is_some_and(head::is_chunked) {
+                    out.extend_from_slice(b", chunked")
+                }
+                out.extend_from_slice(b"\r\n")
+            } else if name == &header::CONNECTION {
+                last = last || values.iter().any(fn(v) { head::has(v, "close") })
+                joined(name, values.iter(), out)
+                out.extend_from_slice(b"\r\n")
+            } else if name == &header::TRAILER {
+                if self.may_be_chunked() {
+                    joined(name, values.iter(), out)
+                    out.extend_from_slice(b"\r\n")
+                }
+            } else {
+                dated = dated || name == &header::DATE
+                for value in values.iter() {
+                    line(name, value.as_bytes(), out)
+                }
+            }
+        }
+        if !sized {
+            coding = match self.body {
+                Size::Unknown if self.may_be_chunked() => {
+                    line(&header::TRANSFER_ENCODING, b"chunked", out)
+                    Coding::Chunked
+                }
+                Size::Unknown => Coding::ToTheEnd
+                Size::None | Size::Known(0) => {
+                    if self.may_have_length() && !self.to_head() {
+                        line(&header::CONTENT_LENGTH, b"0", out)
+                    }
+                    Coding::Length(0)
+                }
+                Size::Known(length) if self.may_have_length() => {
+                    line(&header::CONTENT_LENGTH, length.to_string().as_bytes(), out)
+                    Coding::Length(length)
+                }
+                Size::Known(_) => Coding::Length(0)
+            }
+        }
+        if !self.may_have_length() || self.to_head() {
+            coding = Coding::Length(0)
+        }
+        if !dated {
+            line(
+                &header::DATE,
+                DateTime::from_system_time_utc(SystemTime::now()).to_http_date().as_bytes(),
+                out,
+            )
+        }
+        out.extend_from_slice(b"\r\n")
+        Some((coding, last))
+    }
+    /// Write the `content-length` it was given, if it can stand; `None` if it cannot at all.
+    fn length_line(&self, name: &HeaderName, out: &mut Vec<u8>) -> Option<Option<Coding>> {
+        let values = self.headers.get_all(name)
+        let first = values.iter().next()?
+        let coding = match self.body {
+            Size::Known(length) => Coding::Length(length)
+            Size::Unknown => {
+                let length = head::digits(first)?
+                if !values.iter().all(fn(v) { head::digits(v) == Some(length) }) {
+                    return None
+                }
+                Coding::Length(length)
+            }
+            Size::None if self.to_head() => {
+                for value in values.iter() {
+                    line(name, value.as_bytes(), out)
+                }
+                return Some(Some(Coding::Length(0)))
+            }
+            // There is no such body.
+            Size::None => return Some(None)
+        }
+        line(name, first.as_bytes(), out)
+        Some(Some(coding))
+    }
+}
+
+fn line(name: &HeaderName, value: &[u8], out: &mut Vec<u8>) {
+    out.extend_from_slice(name.as_str().as_bytes())
+    out.extend_from_slice(b": ")
+    out.extend_from_slice(value)
+    out.extend_from_slice(b"\r\n")
+}
+
+/// A line of all `values`, without its end.
+fn joined(name: &HeaderName, values: std::slice::Iter<'_, HeaderValue>, out: &mut Vec<u8>) {
+    out.extend_from_slice(name.as_str().as_bytes())
+    for (at, value) in values.enumerate() {
+        out.extend_from_slice(
+            if at == 0 {
+                b": "
+            } else {
+                b", "
+            },
+        )
+        out.extend_from_slice(value.as_bytes())
+    }
+}

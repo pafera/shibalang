@@ -1,0 +1,52 @@
+//! `range`: the parts of a file a client asks for.
+/// The ranges `text` asks for in a file of `size` bytes, each with its first and last byte.
+/// `None` when it can't have them.
+pub fn parse(text: &str, size: u64) -> Option<Vec<(u64, u64)>> {
+    let (before, list) = text.split_once("bytes=")?
+    if !before.is_empty() || list.starts_with(char::is_whitespace) {
+        return None
+    }
+    let mut ranges = Vec::new()
+    for item in list.split(",") {
+        if item.ends_with(char::is_whitespace) ||
+            item.chars().filter(fn(c) { c.is_whitespace() }).count() > 1 {
+            return None
+        }
+        let (start, end) = item.trim().split_once("-")?
+        let last = size.saturating_sub(1)
+        if start.is_empty() {
+            let count = number(end)?
+            if count == 0 || count > size {
+                return None
+            }
+            ranges.push((size - count, last))
+        } else {
+            let start = number(start)?
+            let end = if end.is_empty() {
+                last
+            } else {
+                number(end)?.min(last)
+            }
+            ranges.push((start, end))
+        }
+    }
+    if ranges.iter().any(fn(range) { range.0 > range.1 }) {
+        return None
+    }
+    for i in 0..ranges.len() {
+        for j in i + 1..ranges.len() {
+            if ranges[i].0 <= ranges[j].1 && ranges[j].0 <= ranges[i].1 {
+                return None
+            }
+        }
+    }
+    Some(ranges)
+}
+
+/// Digits without a sign or a leading zero.
+fn number(text: &str) -> Option<u64> {
+    if text.starts_with("+") || (text.len() != 1 && text.starts_with("0")) {
+        return None
+    }
+    text.parse::<u64>().ok()
+}

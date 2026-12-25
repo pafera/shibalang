@@ -186,8 +186,9 @@ const MIN_FIXTURES: usize = 349;
 /// `sync_rwlock_writer_gets_in`, `std_rust_spellings` (threads),
 /// `std_rust_values` (networking) and `let_extends_branches` (no catch point)
 /// the 128th-133rd. `commands_take_paths` (spawns processes) the 134th.
+/// `sync_rwlock_reader_gets_in` (threads) the 135th.
 #[cfg(feature = "llvm")]
-const MAX_WASM_SKIP: usize = 134;
+const MAX_WASM_SKIP: usize = 135;
 
 /// Fixtures whose spawned thread panics under the default `panic = "abort"`,
 /// which drops nothing in its frames (SPEC §5): what they held is not a leak

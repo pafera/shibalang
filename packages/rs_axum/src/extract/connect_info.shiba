@@ -1,0 +1,72 @@
+//! Who sent the request.
+use std::net::SocketAddr
+
+use rs_http::request::Parts
+use rs_tower::Layer
+
+use pkg::Extension
+use pkg::extension::AddExtension
+use pkg::extract::FromRequestParts
+use pkg::extract::rejection::ExtensionRejection
+use pkg::serve::IncomingStream
+
+/// What is known of a connection as a `Self`.
+pub trait Connected<T>: Clone + Send + Sync + 'static {
+    fn connect_info(stream: T) -> Self
+}
+
+impl<'a> Connected<IncomingStream<'a>> for SocketAddr {
+    fn connect_info(stream: IncomingStream<'a>) -> SocketAddr {
+        *stream.remote_addr()
+    }
+}
+
+impl Connected<SocketAddr> for SocketAddr {
+    fn connect_info(stream: SocketAddr) -> SocketAddr {
+        stream
+    }
+}
+
+/// What `into_make_service_with_connect_info` says of the connection.
+#[derive(Clone, Copy, Debug)]
+pub struct ConnectInfo<T>(pub T)
+
+impl<S, T> FromRequestParts<S> for ConnectInfo<T> where T: Clone + Send + Sync + 'static {
+    type Rejection = ExtensionRejection
+    fn from_request_parts(parts: &mut Parts, state: &S) -> Result<
+        ConnectInfo<T>,
+        ExtensionRejection,
+    > {
+        if let Some(MockConnectInfo(info)) = parts.extensions.get::<MockConnectInfo<T>>() {
+            if parts.extensions.get::<ConnectInfo<T>>().is_none() {
+                return Ok(ConnectInfo(info.clone()))
+            }
+        }
+        let found: Extension<ConnectInfo<T>> = FromRequestParts::from_request_parts(parts, state)?
+        Ok(found.0)
+    }
+}
+
+impl<T> std::ops::Deref for ConnectInfo<T> {
+    type Target = T
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for ConnectInfo<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.0
+    }
+}
+
+/// A layer that says so where there is no connection, in tests.
+#[derive(Clone, Copy, Debug)]
+pub struct MockConnectInfo<T>(pub T)
+
+impl<S, T> Layer<S> for MockConnectInfo<T> where T: Clone + Send + Sync + 'static {
+    type Service = AddExtension<S, MockConnectInfo<T>>
+    fn layer(&self, inner: S) -> AddExtension<S, MockConnectInfo<T>> {
+        Layer::layer(&Extension(self.clone()), inner)
+    }
+}

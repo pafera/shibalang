@@ -1,0 +1,609 @@
+//! CORS: says which pages of other origins a browser lets read the responses.
+use std::sync::Arc
+use std::time::Duration
+
+use rs_http::HeaderMap
+use rs_http::HeaderName
+use rs_http::HeaderValue
+use rs_http::Method
+use rs_http::Request
+use rs_http::Response
+use rs_http::request::Parts
+use rs_tower::Layer
+use rs_tower::Service
+
+/// Allows anything: the header's value is `*`.
+#[derive(Clone, Copy, Debug)]
+pub struct Any
+
+type Field = Option<(HeaderName, HeaderValue)>
+
+type Check = Arc<dyn Fn(&HeaderValue, &Parts) -> bool + Send + Sync>
+
+const MIXED: &str = "Invalid CORS configuration: Cannot combine `Access-Control-Allow-Credentials: true` with `Access-Control-"
+
+fn field(name: &'static str, value: HeaderValue) -> Field {
+    Some((HeaderName::from_static(name), value))
+}
+
+fn joined<I>(values: I) -> Option<HeaderValue> where I: Iterator<Item = String> {
+    let values: Vec<String> = values.collect()
+    if values.is_empty() {
+        return None
+    }
+    Some(HeaderValue::from_bytes(values.join(",").as_bytes()).unwrap())
+}
+
+fn is_star(value: &Option<HeaderValue>) -> bool {
+    value.as_ref().is_some_and(fn(value) { value.as_bytes() == b"*" })
+}
+
+/// `access-control-allow-headers`.
+#[derive(Clone, Debug, Default)]
+pub struct AllowHeaders {
+    value: Option<HeaderValue>
+    mirror: bool
+}
+
+impl AllowHeaders {
+    pub fn any() -> AllowHeaders {
+        AllowHeaders { value: Some(HeaderValue::from_static("*")), mirror: false }
+    }
+    pub fn list<I>(headers: I) -> AllowHeaders where I: IntoIterator<Item = HeaderName> {
+        let value = joined(headers.into_iter().map(fn(name) { name.as_str().to_string() }))
+        AllowHeaders { value, mirror: false }
+    }
+    /// What the request asks for.
+    pub fn mirror_request() -> AllowHeaders {
+        AllowHeaders { value: None, mirror: true }
+    }
+    fn field(&self, parts: &Parts) -> Field {
+        let value = if self.mirror {
+            parts.headers.get("access-control-request-headers")?.clone()
+        } else {
+            self.value.clone()?
+        }
+        field("access-control-allow-headers", value)
+    }
+}
+
+impl From<Any> for AllowHeaders {
+    fn from(any: Any) -> AllowHeaders {
+        AllowHeaders::any()
+    }
+}
+
+impl<const N: usize> From<[HeaderName; N]> for AllowHeaders {
+    fn from(names: [HeaderName; N]) -> AllowHeaders {
+        AllowHeaders::list(names)
+    }
+}
+
+impl From<Vec<HeaderName>> for AllowHeaders {
+    fn from(names: Vec<HeaderName>) -> AllowHeaders {
+        AllowHeaders::list(names)
+    }
+}
+
+/// `access-control-allow-methods`.
+#[derive(Clone, Debug, Default)]
+pub struct AllowMethods {
+    value: Option<HeaderValue>
+    mirror: bool
+}
+
+impl AllowMethods {
+    pub fn any() -> AllowMethods {
+        AllowMethods { value: Some(HeaderValue::from_static("*")), mirror: false }
+    }
+    pub fn exact(method: Method) -> AllowMethods {
+        AllowMethods::list([method])
+    }
+    pub fn list<I>(methods: I) -> AllowMethods where I: IntoIterator<Item = Method> {
+        let value = joined(methods.into_iter().map(fn(method) { method.as_str().to_string() }))
+        AllowMethods { value, mirror: false }
+    }
+    /// The one the request asks for.
+    pub fn mirror_request() -> AllowMethods {
+        AllowMethods { value: None, mirror: true }
+    }
+    fn field(&self, parts: &Parts) -> Field {
+        let value = if self.mirror {
+            parts.headers.get("access-control-request-method")?.clone()
+        } else {
+            self.value.clone()?
+        }
+        field("access-control-allow-methods", value)
+    }
+}
+
+impl From<Any> for AllowMethods {
+    fn from(any: Any) -> AllowMethods {
+        AllowMethods::any()
+    }
+}
+
+impl From<Method> for AllowMethods {
+    fn from(method: Method) -> AllowMethods {
+        AllowMethods::exact(method)
+    }
+}
+
+impl<const N: usize> From<[Method; N]> for AllowMethods {
+    fn from(methods: [Method; N]) -> AllowMethods {
+        AllowMethods::list(methods)
+    }
+}
+
+impl From<Vec<Method>> for AllowMethods {
+    fn from(methods: Vec<Method>) -> AllowMethods {
+        AllowMethods::list(methods)
+    }
+}
+
+/// `access-control-expose-headers`.
+#[derive(Clone, Debug, Default)]
+pub struct ExposeHeaders { value: Option<HeaderValue> }
+
+impl ExposeHeaders {
+    pub fn any() -> ExposeHeaders {
+        ExposeHeaders { value: Some(HeaderValue::from_static("*")) }
+    }
+    pub fn list<I>(headers: I) -> ExposeHeaders where I: IntoIterator<Item = HeaderName> {
+        ExposeHeaders { value: joined(
+            headers.into_iter().map(fn(name) { name.as_str().to_string() }),
+        ) }
+    }
+    fn field(&self) -> Field {
+        field("access-control-expose-headers", self.value.clone()?)
+    }
+}
+
+impl From<Any> for ExposeHeaders {
+    fn from(any: Any) -> ExposeHeaders {
+        ExposeHeaders::any()
+    }
+}
+
+impl<const N: usize> From<[HeaderName; N]> for ExposeHeaders {
+    fn from(names: [HeaderName; N]) -> ExposeHeaders {
+        ExposeHeaders::list(names)
+    }
+}
+
+impl From<Vec<HeaderName>> for ExposeHeaders {
+    fn from(names: Vec<HeaderName>) -> ExposeHeaders {
+        ExposeHeaders::list(names)
+    }
+}
+
+/// `access-control-allow-origin`.
+#[derive(Clone)]
+pub struct AllowOrigin { kind: Origin }
+
+#[derive(Clone)]
+enum Origin {
+    Const(HeaderValue)
+    List(Vec<HeaderValue>)
+    Predicate(Check)
+}
+
+impl AllowOrigin {
+    pub fn any() -> AllowOrigin {
+        AllowOrigin::exact(HeaderValue::from_static("*"))
+    }
+    /// Always this one, whatever the request's is.
+    pub fn exact(origin: HeaderValue) -> AllowOrigin {
+        AllowOrigin { kind: Origin::Const(origin) }
+    }
+    /// The request's, if it is one of these.
+    pub fn list<I>(origins: I) -> AllowOrigin where I: IntoIterator<Item = HeaderValue> {
+        let origins: Vec<HeaderValue> = origins.into_iter().collect()
+        if origins.iter().any(fn(origin) { origin.as_bytes() == b"*" }) {
+            panic(
+                "Wildcard origin (`*`) cannot be passed to `AllowOrigin::list`. Use `AllowOrigin::any()` instead",
+            )
+        }
+        AllowOrigin { kind: Origin::List(origins) }
+    }
+    /// The request's, if `f` says so.
+    pub fn predicate<F>(
+        f: F,
+    ) -> AllowOrigin where F: Fn(&HeaderValue, &Parts) -> bool + Send + Sync + 'static {
+        AllowOrigin { kind: Origin::Predicate(Arc::new(f)) }
+    }
+    /// The same, with an `f` that may wait.
+    pub fn async_predicate<F>(
+        f: F,
+    ) -> AllowOrigin where F: Fn(HeaderValue, &Parts) -> bool + Send + Sync + 'static {
+        AllowOrigin::predicate(move fn(origin, parts) { f(origin.clone(), parts) })
+    }
+    /// The request's.
+    pub fn mirror_request() -> AllowOrigin {
+        AllowOrigin::predicate(fn(origin, parts) { true })
+    }
+    fn is_wildcard(&self) -> bool {
+        match &self.kind {
+            Origin::Const(value) => value.as_bytes() == b"*"
+            _ => false
+        }
+    }
+    fn field(&self, origin: Option<&HeaderValue>, parts: &Parts) -> Field {
+        let allowed = match &self.kind {
+            Origin::Const(value) => value.clone()
+            Origin::List(list) => {
+                let origin = origin?
+                if !list.contains(origin) {
+                    return None
+                }
+                origin.clone()
+            }
+            Origin::Predicate(check) => {
+                let origin = origin?
+                if !check(origin, parts) {
+                    return None
+                }
+                origin.clone()
+            }
+        }
+        field("access-control-allow-origin", allowed)
+    }
+}
+
+impl Default for AllowOrigin {
+    fn default() -> AllowOrigin {
+        AllowOrigin { kind: Origin::List(Vec::new()) }
+    }
+}
+
+impl std::fmt::Debug for AllowOrigin {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        match &self.kind {
+            Origin::Const(value) => f.debug_tuple("Const").field(value).finish()
+            Origin::List(list) => f.debug_tuple("List").field(list).finish()
+            Origin::Predicate(_) => f.write_str("Predicate")
+        }
+    }
+}
+
+impl From<Any> for AllowOrigin {
+    fn from(any: Any) -> AllowOrigin {
+        AllowOrigin::any()
+    }
+}
+
+impl From<HeaderValue> for AllowOrigin {
+    fn from(origin: HeaderValue) -> AllowOrigin {
+        AllowOrigin::exact(origin)
+    }
+}
+
+impl<const N: usize> From<[HeaderValue; N]> for AllowOrigin {
+    fn from(origins: [HeaderValue; N]) -> AllowOrigin {
+        AllowOrigin::list(origins)
+    }
+}
+
+impl From<Vec<HeaderValue>> for AllowOrigin {
+    fn from(origins: Vec<HeaderValue>) -> AllowOrigin {
+        AllowOrigin::list(origins)
+    }
+}
+
+/// Yes, no, or what a function says of the request.
+#[derive(Clone, Default)]
+enum Answer {
+    #[default]
+    No
+    Yes
+    Predicate(Check)
+}
+
+impl Answer {
+    fn of(&self, origin: Option<&HeaderValue>, parts: &Parts) -> bool {
+        match self {
+            Answer::No => false
+            Answer::Yes => true
+            Answer::Predicate(check) => origin.is_some_and(fn(origin) { check(origin, parts) })
+        }
+    }
+}
+
+impl std::fmt::Debug for Answer {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.write_str(
+            match self {
+                Answer::No => "No"
+                Answer::Yes => "Yes"
+                Answer::Predicate(_) => "Predicate"
+            },
+        )
+    }
+}
+
+/// `access-control-allow-credentials`.
+#[derive(Clone, Debug, Default)]
+pub struct AllowCredentials { answer: Answer }
+
+impl AllowCredentials {
+    pub fn yes() -> AllowCredentials {
+        AllowCredentials { answer: Answer::Yes }
+    }
+    pub fn predicate<F>(
+        f: F,
+    ) -> AllowCredentials where F: Fn(&HeaderValue, &Parts) -> bool + Send + Sync + 'static {
+        AllowCredentials { answer: Answer::Predicate(Arc::new(f)) }
+    }
+    fn is_true(&self) -> bool {
+        match self.answer {
+            Answer::Yes => {
+                true
+            }
+            _ => {
+                false
+            }
+        }
+    }
+    fn field(&self, origin: Option<&HeaderValue>, parts: &Parts) -> Field {
+        if !self.answer.of(origin, parts) {
+            return None
+        }
+        field("access-control-allow-credentials", HeaderValue::from_static("true"))
+    }
+}
+
+impl From<bool> for AllowCredentials {
+    fn from(allowed: bool) -> AllowCredentials {
+        AllowCredentials { answer: if allowed {
+            Answer::Yes
+        } else {
+            Answer::No
+        } }
+    }
+}
+
+/// `access-control-allow-private-network`.
+#[derive(Clone, Debug, Default)]
+pub struct AllowPrivateNetwork { answer: Answer }
+
+impl AllowPrivateNetwork {
+    pub fn yes() -> AllowPrivateNetwork {
+        AllowPrivateNetwork { answer: Answer::Yes }
+    }
+    pub fn predicate<F>(
+        f: F,
+    ) -> AllowPrivateNetwork where F: Fn(&HeaderValue, &Parts) -> bool + Send + Sync + 'static {
+        AllowPrivateNetwork { answer: Answer::Predicate(Arc::new(f)) }
+    }
+    fn field(&self, origin: Option<&HeaderValue>, parts: &Parts) -> Field {
+        let asked = parts.headers.get("access-control-request-private-network")?
+        if asked.as_bytes() != b"true" || !self.answer.of(origin, parts) {
+            return None
+        }
+        field("access-control-allow-private-network", HeaderValue::from_static("true"))
+    }
+}
+
+impl From<bool> for AllowPrivateNetwork {
+    fn from(allowed: bool) -> AllowPrivateNetwork {
+        AllowPrivateNetwork { answer: if allowed {
+            Answer::Yes
+        } else {
+            Answer::No
+        } }
+    }
+}
+
+/// `access-control-max-age`.
+#[derive(Clone, Default)]
+pub struct MaxAge { kind: Age }
+
+#[derive(Clone, Default)]
+enum Age {
+    #[default]
+    Unset
+    Exact(u64)
+    Of(Arc<dyn Fn(&HeaderValue, &Parts) -> Duration + Send + Sync>)
+}
+
+impl MaxAge {
+    pub fn exact(max_age: Duration) -> MaxAge {
+        MaxAge { kind: Age::Exact(max_age.as_secs()) }
+    }
+    pub fn dynamic<F>(
+        f: F,
+    ) -> MaxAge where F: Fn(&HeaderValue, &Parts) -> Duration + Send + Sync + 'static {
+        MaxAge { kind: Age::Of(Arc::new(f)) }
+    }
+    fn field(&self, origin: Option<&HeaderValue>, parts: &Parts) -> Field {
+        let seconds = match &self.kind {
+            Age::Unset => return None
+            Age::Exact(seconds) => *seconds
+            Age::Of(f) => f(origin?, parts).as_secs()
+        }
+        field("access-control-max-age", HeaderValue::from(seconds))
+    }
+}
+
+impl std::fmt::Debug for MaxAge {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        match &self.kind {
+            Age::Unset => f.write_str("Exact(None)")
+            Age::Exact(seconds) => f.write_str(&format("Exact({seconds})"))
+            Age::Of(_) => f.write_str("Fn")
+        }
+    }
+}
+
+impl From<Duration> for MaxAge {
+    fn from(max_age: Duration) -> MaxAge {
+        MaxAge::exact(max_age)
+    }
+}
+
+/// `vary`: what the response depends on.
+#[derive(Clone, Debug)]
+pub struct Vary { names: Vec<HeaderName> }
+
+impl Vary {
+    pub fn list<I>(headers: I) -> Vary where I: IntoIterator<Item = HeaderName> {
+        Vary { names: headers.into_iter().collect() }
+    }
+    fn field(&self) -> Field {
+        if self.names.is_empty() {
+            return None
+        }
+        let names: Vec<&str> = self.names.iter().map(fn(name) { name.as_str() }).collect()
+        field("vary", HeaderValue::from_bytes(names.join(", ").as_bytes()).unwrap())
+    }
+}
+
+impl Default for Vary {
+    fn default() -> Vary {
+        Vary::list(preflight_request_headers())
+    }
+}
+
+impl<const N: usize> From<[HeaderName; N]> for Vary {
+    fn from(names: [HeaderName; N]) -> Vary {
+        Vary::list(names)
+    }
+}
+
+impl From<Vec<HeaderName>> for Vary {
+    fn from(names: Vec<HeaderName>) -> Vary {
+        Vary::list(names)
+    }
+}
+
+/// The headers a browser asks a preflight question with.
+pub fn preflight_request_headers() -> std::vec::IntoIter<HeaderName> {
+    vec![
+        HeaderName::from_static("origin"),
+        HeaderName::from_static("access-control-request-method"),
+        HeaderName::from_static("access-control-request-headers"),
+    ].into_iter()
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CorsLayer {
+    allow_credentials: AllowCredentials
+    allow_headers: AllowHeaders
+    allow_methods: AllowMethods
+    allow_origin: AllowOrigin
+    allow_private_network: AllowPrivateNetwork
+    expose_headers: ExposeHeaders
+    max_age: MaxAge
+    vary: Vary
+}
+
+impl CorsLayer {
+    /// Allows nothing yet.
+    pub fn new() -> CorsLayer {
+        CorsLayer::default()
+    }
+    pub fn permissive() -> CorsLayer {
+        CorsLayer::new().allow_headers(Any).allow_methods(Any).allow_origin(Any).expose_headers(Any)
+    }
+    /// Allows credentials too, and mirrors what the request asks for.
+    pub fn very_permissive() -> CorsLayer {
+        CorsLayer::new().allow_credentials(true).allow_headers(
+            AllowHeaders::mirror_request(),
+        ).allow_methods(AllowMethods::mirror_request()).allow_origin(AllowOrigin::mirror_request())
+    }
+    pub fn allow_credentials<T>(mut self, allowed: T) -> CorsLayer where T: Into<AllowCredentials> {
+        self.allow_credentials = allowed.into()
+        self
+    }
+    pub fn allow_headers<T>(mut self, headers: T) -> CorsLayer where T: Into<AllowHeaders> {
+        self.allow_headers = headers.into()
+        self
+    }
+    pub fn max_age<T>(mut self, max_age: T) -> CorsLayer where T: Into<MaxAge> {
+        self.max_age = max_age.into()
+        self
+    }
+    pub fn allow_methods<T>(mut self, methods: T) -> CorsLayer where T: Into<AllowMethods> {
+        self.allow_methods = methods.into()
+        self
+    }
+    pub fn allow_origin<T>(mut self, origin: T) -> CorsLayer where T: Into<AllowOrigin> {
+        self.allow_origin = origin.into()
+        self
+    }
+    pub fn expose_headers<T>(mut self, headers: T) -> CorsLayer where T: Into<ExposeHeaders> {
+        self.expose_headers = headers.into()
+        self
+    }
+    pub fn allow_private_network<T>(
+        mut self,
+        allowed: T,
+    ) -> CorsLayer where T: Into<AllowPrivateNetwork> {
+        self.allow_private_network = allowed.into()
+        self
+    }
+    pub fn vary<T>(mut self, headers: T) -> CorsLayer where T: Into<Vary> {
+        self.vary = headers.into()
+        self
+    }
+    /// Browsers refuse `*` together with credentials.
+    fn check(&self) {
+        if !self.allow_credentials.is_true() {
+            return
+        }
+        assert(!is_star(&self.allow_headers.value), format("{MIXED}Allow-Headers: *`"))
+        assert(!is_star(&self.allow_methods.value), format("{MIXED}Allow-Methods: *`"))
+        assert(!self.allow_origin.is_wildcard(), format("{MIXED}Allow-Origin: *`"))
+        assert(!is_star(&self.expose_headers.value), format("{MIXED}Expose-Headers: *`"))
+    }
+}
+
+impl<S> Layer<S> for CorsLayer {
+    type Service = Cors<S>
+    fn layer(&self, inner: S) -> Cors<S> {
+        self.check()
+        Cors { inner, layer: self.clone() }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Cors<S> {
+    inner: S
+    layer: CorsLayer
+}
+
+impl<S, A, B> Service<Request<A>> for Cors<S> where S: Service<Request<A>, Response = Response<B>>,
+    B: Default {
+    type Response = Response<B>
+    type Error = S::Error
+    fn wait_ready(&mut self) -> Result<(), S::Error> {
+        self.inner.wait_ready()
+    }
+    fn call(&mut self, req: Request<A>) -> Result<Response<B>, S::Error> {
+        let (parts, body) = req.into_parts()
+        let origin = parts.headers.get("origin")
+        let layer = &self.layer
+        let mut headers = HeaderMap::new()
+        headers.extend(layer.allow_credentials.field(origin, &parts))
+        headers.extend(layer.allow_private_network.field(origin, &parts))
+        headers.extend(layer.vary.field())
+        // Every OPTIONS request is taken for a preflight question.
+        if parts.method == Method::OPTIONS {
+            headers.extend(layer.allow_methods.field(&parts))
+            headers.extend(layer.allow_headers.field(&parts))
+            headers.extend(layer.max_age.field(origin, &parts))
+            headers.extend(layer.allow_origin.field(origin, &parts))
+            let mut res = Response::new(B::default())
+            *res.headers_mut() = headers
+            return Ok(res)
+        }
+        headers.extend(layer.expose_headers.field())
+        headers.extend(layer.allow_origin.field(origin, &parts))
+        let mut res = self.inner.call(Request::from_parts(parts, body))?
+        if let Some(vary) = headers.remove("vary") {
+            res.headers_mut().append("vary", vary)
+        }
+        res.headers_mut().extend(headers.drain())
+        Ok(res)
+    }
+}

@@ -102,6 +102,50 @@ pub fn event(level: Level, target: &str, message: &str, fields: &[(&'static str,
     }
 }
 
+/// A span that nothing records: subscribers see events only.
+#[derive(Clone, Debug, Default)]
+pub struct Span
+
+impl Span {
+    pub fn none() -> Span {
+        Span
+    }
+    pub fn current() -> Span {
+        Span
+    }
+    pub fn is_none(&self) -> bool {
+        true
+    }
+    pub fn is_disabled(&self) -> bool {
+        true
+    }
+    /// Does nothing.
+    pub fn record<V>(&self, field: &str, value: V) -> &Span {
+        self
+    }
+    /// Does nothing.
+    pub fn enter(&self) -> Entered {
+        Entered
+    }
+    /// Does nothing.
+    pub fn entered(self) -> Entered {
+        Entered
+    }
+    /// Runs `f`.
+    pub fn in_scope<F, T>(&self, f: F) -> T where F: FnOnce() -> T {
+        f()
+    }
+}
+
+/// What `Span::enter` gives.
+pub struct Entered
+
+pub mod field {
+    /// A field's value that is recorded later.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Empty
+}
+
 /// A field written without `%` or `?`: text is quoted, a number is not.
 pub fn value<T>(value: &T) -> String where T: ?Sized + Debug {
     format("{value:?}")

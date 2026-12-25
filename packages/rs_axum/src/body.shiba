@@ -1,0 +1,291 @@
+//! The body of a request or response: bytes, or what gives them one part at a time.
+use std::borrow::Cow
+
+pub use rs_bytes::Bytes
+use rs_bytes::BytesMut
+use rs_futures::stream::Stream
+
+use pkg::BoxError
+use pkg::Error
+
+/// How many bytes are left in a body: at least `lower`, at most `upper` if that is known.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SizeHint {
+    lower: u64
+    upper: Option<u64>
+}
+
+impl SizeHint {
+    pub fn new() -> SizeHint {
+        SizeHint::default()
+    }
+    pub fn with_exact(size: u64) -> SizeHint {
+        SizeHint { lower: size, upper: Some(size) }
+    }
+    pub fn lower(&self) -> u64 {
+        self.lower
+    }
+    pub fn upper(&self) -> Option<u64> {
+        self.upper
+    }
+    pub fn exact(&self) -> Option<u64> {
+        self.upper.filter(fn(upper) { *upper == self.lower })
+    }
+    pub fn set_lower(&mut self, lower: u64) {
+        self.lower = lower
+    }
+    pub fn set_upper(&mut self, upper: u64) {
+        self.upper = Some(upper)
+    }
+}
+
+/// What gives a body's bytes, waiting for them.
+pub trait HttpBody: Send {
+    /// The next part, or `None` at the end.
+    fn wait_data(&mut self) -> Option<Result<Bytes, Error>>
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::new()
+    }
+    /// Whether there is certainly nothing left.
+    fn is_end_stream(&self) -> bool {
+        false
+    }
+    /// It as a `Body`.
+    fn into_body(self) -> Body where Self: Sized + 'static {
+        Body { inner: Inner::Boxed(Box::new(self)) }
+    }
+}
+
+enum Inner {
+    Full(Bytes)
+    Boxed(Box<dyn HttpBody>)
+}
+
+/// A body of any kind.
+pub struct Body { inner: Inner }
+
+impl Body {
+    pub fn new<B>(body: B) -> Body where B: HttpBody + 'static {
+        body.into_body()
+    }
+    pub fn empty() -> Body {
+        Body { inner: Inner::Full(Bytes::new()) }
+    }
+    /// A body of what `stream` gives, sent as it comes.
+    pub fn from_stream<S, T, E>(
+        stream: S,
+    ) -> Body where S: Stream<Item = Result<T, E>> + Send + 'static, T: Into<Bytes>,
+        E: Into<BoxError> {
+        Body::new(StreamBody { stream })
+    }
+    /// Whether its next part is there already.
+    pub(package) fn is_ready(&self) -> bool {
+        match &self.inner {
+            Inner::Full(_) => true
+            Inner::Boxed(_) => false
+        }
+    }
+    pub fn into_data_stream(self) -> BodyDataStream {
+        BodyDataStream { inner: self }
+    }
+}
+
+impl HttpBody for Body {
+    fn wait_data(&mut self) -> Option<Result<Bytes, Error>> {
+        match &mut self.inner {
+            Inner::Full(bytes) => {
+                (!bytes.is_empty()).then(fn() { Ok(std::mem::take(bytes)) })
+            }
+            Inner::Boxed(body) => body.wait_data()
+        }
+    }
+    fn size_hint(&self) -> SizeHint {
+        match &self.inner {
+            Inner::Full(bytes) => SizeHint::with_exact(bytes.len() as u64)
+            Inner::Boxed(body) => body.size_hint()
+        }
+    }
+    fn is_end_stream(&self) -> bool {
+        match &self.inner {
+            Inner::Full(bytes) => bytes.is_empty()
+            Inner::Boxed(body) => body.is_end_stream()
+        }
+    }
+    fn into_body(self) -> Body {
+        self
+    }
+}
+
+impl HttpBody for String {
+    fn wait_data(&mut self) -> Option<Result<Bytes, Error>> {
+        (!self.is_empty()).then(fn() { Ok(Bytes::from(std::mem::take(self))) })
+    }
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::with_exact(self.len() as u64)
+    }
+    fn is_end_stream(&self) -> bool {
+        self.is_empty()
+    }
+}
+
+impl Default for Body {
+    fn default() -> Body {
+        Body::empty()
+    }
+}
+
+impl std::fmt::Debug for Body {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str("Body(UnsyncBoxBody)")
+    }
+}
+
+impl From<Bytes> for Body {
+    fn from(bytes: Bytes) -> Body {
+        Body { inner: Inner::Full(bytes) }
+    }
+}
+
+impl From<BytesMut> for Body {
+    fn from(bytes: BytesMut) -> Body {
+        Body::from(bytes.freeze())
+    }
+}
+
+impl From<String> for Body {
+    fn from(text: String) -> Body {
+        Body::from(Bytes::from(text))
+    }
+}
+
+impl From<&'static str> for Body {
+    fn from(text: &'static str) -> Body {
+        Body::from(Bytes::from(text))
+    }
+}
+
+impl From<Vec<u8>> for Body {
+    fn from(bytes: Vec<u8>) -> Body {
+        Body::from(Bytes::from(bytes))
+    }
+}
+
+impl From<&'static [u8]> for Body {
+    fn from(bytes: &'static [u8]) -> Body {
+        Body::from(Bytes::from(bytes))
+    }
+}
+
+impl From<Cow<'static, str>> for Body {
+    fn from(text: Cow<'static, str>) -> Body {
+        Body::from(text.into_owned())
+    }
+}
+
+impl From<()> for Body {
+    fn from(_: ()) -> Body {
+        Body::empty()
+    }
+}
+
+/// A body as a stream of its parts.
+pub struct BodyDataStream { inner: Body }
+
+impl Stream for BodyDataStream {
+    type Item = Result<Bytes, Error>
+    fn wait_next(&mut self) -> Option<Result<Bytes, Error>> {
+        self.inner.wait_data()
+    }
+}
+
+impl HttpBody for BodyDataStream {
+    fn wait_data(&mut self) -> Option<Result<Bytes, Error>> {
+        self.inner.wait_data()
+    }
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
+    }
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+}
+
+struct StreamBody<S> { stream: S }
+
+impl<S, T, E> HttpBody for StreamBody<S> where S: Stream<Item = Result<T, E>> + Send,
+    T: Into<Bytes>, E: Into<BoxError> {
+    fn wait_data(&mut self) -> Option<Result<Bytes, Error>> {
+        match self.stream.wait_next()? {
+            Ok(part) => Some(Ok(part.into()))
+            Err(e) => Some(Err(Error::new(e)))
+        }
+    }
+}
+
+/// A body was longer than it may be.
+#[derive(Debug)]
+pub struct LengthLimitError { unused: () }
+
+impl std::fmt::Display for LengthLimitError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str("length limit exceeded")
+    }
+}
+
+impl std::error::Error for LengthLimitError {}
+
+/// A body that fails once it gives more than a number of bytes.
+pub struct Limited {
+    inner: Body
+    left: usize
+}
+
+impl Limited {
+    pub fn new(inner: Body, limit: usize) -> Limited {
+        Limited { inner, left: limit }
+    }
+}
+
+impl HttpBody for Limited {
+    fn wait_data(&mut self) -> Option<Result<Bytes, Error>> {
+        let part = match self.inner.wait_data()? {
+            Ok(part) => part
+            Err(e) => return Some(Err(e))
+        }
+        if part.len() > self.left {
+            self.left = 0
+            return Some(Err(Error::new(LengthLimitError { unused: () })))
+        }
+        self.left -= part.len()
+        Some(Ok(part))
+    }
+    fn size_hint(&self) -> SizeHint {
+        let left = self.left as u64
+        let inner = self.inner.size_hint()
+        if inner.lower >= left {
+            return SizeHint::with_exact(left)
+        }
+        SizeHint { lower: inner.lower, upper: Some(inner.upper.unwrap_or(left).min(left)) }
+    }
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+}
+
+/// All the bytes of `body`, or an error if they are more than `limit`.
+pub fn to_bytes(body: Body, limit: usize) -> Result<Bytes, Error> {
+    let mut body = Limited::new(body, limit)
+    let Some(first) = body.wait_data() else {
+        return Ok(Bytes::new())
+    }
+    let first = first?
+    let Some(second) = body.wait_data() else {
+        return Ok(first)
+    }
+    let mut all = first.to_vec()
+    all.extend_from_slice(&second?)
+    while let Some(part) = body.wait_data() {
+        all.extend_from_slice(&part?)
+    }
+    Ok(Bytes::from(all))
+}

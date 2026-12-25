@@ -1,0 +1,31 @@
+// A closure that captured what is not `Clone`, or by `&mut`, is not `Clone` (rustc's E0277).
+struct Not(i64)
+
+fn dup<F>(f: F) -> (F, F) where F: Clone {
+    (f.clone(), f)
+}
+
+fn main() {
+    let mut n = 0
+    let _ = dup(fn() { n += 1 })
+//~ E0744 10:13
+    let m = &mut n
+    let _ = dup(move fn() { *m += 1 })
+//~ E0744 13:13
+    let _ = dup(fn() { *m += 1 })
+//~ E0744 15:13
+    let mut items = Vec::new()
+    let _ = dup(fn(x: i64) { items.push(x) })
+//~ E0744 18:13
+    let not = Not(1)
+    let _ = dup(move fn() { drop(not) })
+//~ E0744 21:13
+    let not = Not(2)
+    let inner = move fn() { drop(not) }
+    let _ = dup(move fn() { inner() })
+//~ E0744 25:13
+    let not = Not(3)
+    // Borrowed, or a field that is `Copy`.
+    let _ = dup(fn() { not.0 })
+    let _ = dup(move fn() { not.0 })
+}

@@ -1,0 +1,74 @@
+//! Ends a server's connections without cutting off a response.
+use std::sync::Arc
+use std::sync::Mutex
+
+use rs_tokio::raw
+use rs_tokio::raw::Interest
+use rs_tokio::raw::Waiter
+use rs_tokio::raw::Waiters
+
+/// Whether a server is to end, and how many connections it still has.
+pub(package) struct Shutdown { state: Mutex<State> }
+
+struct State {
+    begun: bool
+    connections: usize
+    waiters: Waiters
+}
+
+impl Shutdown {
+    pub(package) fn new() -> Arc<Shutdown> {
+        Arc::new(
+            Shutdown { state: Mutex::new(
+                State { begun: false, connections: 0, waiters: Waiters::new() },
+            ) },
+        )
+    }
+    pub(package) fn begin(&self) {
+        let mut state = self.state.lock()
+        state.begun = true
+        state.waiters.wake()
+    }
+    pub(package) fn has_begun(&self) -> bool {
+        self.state.lock().begun
+    }
+    /// Whether it has begun; if not, `me` is woken when it does.
+    pub(package) fn is_on(&self, me: &Arc<Waiter>) -> bool {
+        let mut state = self.state.lock()
+        if !state.begun {
+            state.waiters.add(me)
+        }
+        state.begun
+    }
+    /// Count a connection until the value is dropped.
+    pub(package) fn count(self: &Arc<Shutdown>) -> Counted {
+        self.state.lock().connections += 1
+        Counted { shutdown: self.clone() }
+    }
+    /// Wait until no connection is left.
+    pub(package) fn wait_empty(&self) {
+        raw::until(
+            Interest::Wake,
+            fn(me) {
+                let mut state = self.state.lock()
+                if state.connections == 0 {
+                    return Some(())
+                }
+                state.waiters.add(me)
+                None
+            },
+        )
+    }
+}
+
+pub(package) struct Counted { pub(package) shutdown: Arc<Shutdown> }
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        let mut state = self.shutdown.state.lock()
+        state.connections -= 1
+        if state.connections == 0 {
+            state.waiters.wake()
+        }
+    }
+}

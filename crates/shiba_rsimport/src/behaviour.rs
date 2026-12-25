@@ -702,6 +702,15 @@ impl<'ast> Visit<'ast> for Finder<'_> {
     }
 
     fn visit_expr(&mut self, value: &'ast syn::Expr) {
+        if let syn::Expr::Call(syn::ExprCall { args, .. })
+        | syn::Expr::MethodCall(syn::ExprMethodCall { args, .. }) = value
+        {
+            let called = (self.here).call(value, &|name| self.locals.get(name).cloned());
+            // A handler is awaited as soon as it is called.
+            if futures::is_flat(&called, value, self.crates) {
+                (self.callees).extend(args.iter().map(|given| given.span().byte_range().start));
+            }
+        }
         let block = match value {
             syn::Expr::Block(value) => Some(&value.block),
             syn::Expr::Unsafe(value) => Some(&value.block),

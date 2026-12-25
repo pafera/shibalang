@@ -44,6 +44,30 @@ fn noise(length: usize) -> Vec<u8> {
 }
 
 #[test]
+fn a_flush_lets_out_what_was_pushed() {
+    for level in [0u8, 1, 6] {
+        let mut deflater = Deflater::new(level)
+        let mut inflater = pkg::inflate::Inflater::new(10000000)
+        let mut sent = Vec::new()
+        let mut got = Vec::new()
+        for i in 0..40 {
+            let piece = format("piece {i} of a stream, ").repeat(1 + i % 7 * 900)
+            sent.extend_from_slice(piece.as_bytes())
+            let mut out = Vec::new()
+            deflater.push(piece.as_bytes(), &mut out).unwrap()
+            deflater.flush(&mut out).unwrap()
+            inflater.push(&out, &mut got).unwrap()
+            assert(got == sent, &format("level {level}, piece {i}"))
+        }
+        let mut out = Vec::new()
+        deflater.finish(&mut out).unwrap()
+        assert(deflater.flush(&mut out).is_err(), "flushed after the end")
+        inflater.push(&out, &mut got).unwrap()
+        assert(got == sent, &format("level {level}, the end"))
+    }
+}
+
+#[test]
 fn deflate_round_trips_every_level() {
     let text = corpus()
     let mut level = 0

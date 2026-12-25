@@ -21,4 +21,7 @@ A macro is a call of `event`, under `enabled` so its text is made only when it i
 wanted. A field `%x` is `format("{x}")`, `?x` is `format("{x:?}")` and a bare one
 is `value(&x)`. The target is the module's path unless the macro names one.
 
-Left out: spans, `#[instrument]` and subscribers for one scope.
+A `Span` is there for the signatures that name one, but nothing records it: `shibac import`
+writes `info_span!(..)` as `Span::none()`.
+
+Left out: `#[instrument]` and subscribers for one scope.

@@ -1,0 +1,256 @@
+//! Server-sent events.
+use std::convert::AsRef
+use std::time::Duration
+
+use rs_bytes::Bytes
+use rs_futures::stream::Stream
+use rs_http::header
+use rs_tokio::KeptTask
+use rs_tokio::raw::keep
+use rs_tokio::time
+
+use pkg::BoxError
+use pkg::Error
+use pkg::body::Body
+use pkg::body::HttpBody
+use pkg::response::IntoResponse
+use pkg::response::Response
+
+/// A response of events as `stream` gives them.
+pub struct Sse<S> { stream: S }
+
+impl<S> Sse<S> {
+    pub fn new<E>(
+        stream: S,
+    ) -> Sse<S> where S: Stream<Item = Result<Event, E>> + Send + 'static, E: Into<BoxError> {
+        Sse { stream }
+    }
+    /// Send something while `stream` gives nothing, so that nobody takes the connection for
+    /// dead.
+    pub fn keep_alive<E>(
+        self,
+        keep_alive: KeepAlive,
+    ) -> Sse<KeepAliveStream<S>> where S: Stream<Item = Result<Event, E>> + Send + 'static {
+        Sse { stream: KeepAliveStream { keep_alive, state: State::Idle(self.stream) } }
+    }
+}
+
+impl<S> std::fmt::Debug for Sse<S> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str("Sse")
+    }
+}
+
+impl<S, E> IntoResponse for Sse<S> where S: Stream<Item = Result<Event, E>> + Send + 'static,
+    E: Into<BoxError> {
+    fn into_response(self) -> Response {
+        (
+            [(header::CONTENT_TYPE, "text/event-stream"), (header::CACHE_CONTROL, "no-cache")],
+            Body::new(SseBody { stream: self.stream }),
+        ).into_response()
+    }
+}
+
+struct SseBody<S> { stream: S }
+
+impl<S, E> HttpBody for SseBody<S> where S: Stream<Item = Result<Event, E>> + Send,
+    E: Into<BoxError> {
+    fn wait_data(&mut self) -> Option<Result<Bytes, Error>> {
+        match self.stream.wait_next()? {
+            Ok(event) => Some(Ok(event.finalize()))
+            Err(e) => Some(Err(Error::new(e)))
+        }
+    }
+}
+
+/// One event.
+#[derive(Clone, Debug, Default)]
+pub struct Event {
+    text: String
+    /// The empty line at its end is there.
+    whole: bool
+    has_data: bool
+    has_event: bool
+    has_retry: bool
+    has_id: bool
+}
+
+impl Event {
+    /// Add a `data` field for each line. Panics if there is one already.
+    pub fn data<T>(self, data: T) -> Event where T: AsRef<str> {
+        let mut writer = self.into_data_writer()
+        writer.write_str(data.as_ref())
+        writer.into_event()
+    }
+    /// What is written to it becomes `data`.
+    pub fn into_data_writer(self) -> EventDataWriter {
+        EventDataWriter { event: self, written: false }
+    }
+    /// Add `data` as JSON.
+    pub fn json_data<T>(self, data: T) -> Result<Event, Error> where T: std::json::Serialize {
+        Ok(self.data(std::json::to_string(&data)))
+    }
+    pub fn comment<T>(self, comment: T) -> Event where T: AsRef<str> {
+        let mut event = self
+        event.field("", comment.as_ref())
+        event
+    }
+    /// Name the event. Panics if it has a name.
+    pub fn event<T>(self, event: T) -> Event where T: AsRef<str> {
+        let mut this = self
+        assert(!this.has_event, "Called `Event::event` multiple times")
+        this.has_event = true
+        this.field("event", event.as_ref())
+        this
+    }
+    /// After how long the client is to connect again.
+    pub fn retry(self, duration: Duration) -> Event {
+        let mut event = self
+        assert(!event.has_retry, "Called `Event::retry` multiple times")
+        event.has_retry = true
+        event.field("retry", &duration.as_millis().to_string())
+        event
+    }
+    pub fn id<T>(self, id: T) -> Event where T: AsRef<str> {
+        let mut event = self
+        assert(!event.has_id, "Called `Event::id` multiple times")
+        event.has_id = true
+        assert(!id.as_ref().contains('\0'), "Event ID cannot contain null characters")
+        event.field("id", id.as_ref())
+        event
+    }
+    fn field(&mut self, name: &str, value: &str) {
+        assert(
+            !value.contains('\r') && !value.contains('\n'),
+            "SSE field value cannot contain newlines or carriage returns",
+        )
+        self.open()
+        self.text.push_str(name)
+        self.text.push_str(": ")
+        self.text.push_str(value)
+        self.text.push('\n')
+    }
+    /// As axum does, whatever is added to a whole event follows its empty line.
+    fn open(&mut self) {
+        self.whole = false
+    }
+    fn finalize(self) -> Bytes {
+        let mut text = self.text
+        if !self.whole {
+            text.push('\n')
+        }
+        Bytes::from(text)
+    }
+}
+
+/// Writes an event's `data`.
+#[derive(Debug)]
+pub struct EventDataWriter {
+    event: Event
+    written: bool
+}
+
+impl EventDataWriter {
+    pub fn write_str(&mut self, text: &str) {
+        if text.is_empty() {
+            return
+        }
+        self.event.open()
+        if !std::mem::replace(&mut self.written, true) {
+            assert(!self.event.has_data, "Called `Event::data*` multiple times")
+            self.event.text.push_str("data: ")
+            self.event.has_data = true
+        }
+        for c in text.chars() {
+            self.event.text.push(c)
+            if c == '\n' || c == '\r' {
+                self.event.text.push_str("data: ")
+            }
+        }
+    }
+    pub fn into_event(self) -> Event {
+        let mut event = self.event
+        if self.written {
+            event.text.push('\n')
+        }
+        event
+    }
+}
+
+/// What to send while there are no events, and how often.
+#[derive(Clone, Debug)]
+pub struct KeepAlive {
+    event: Event
+    interval: Duration
+}
+
+impl KeepAlive {
+    /// An empty comment every 15 seconds.
+    pub fn new() -> KeepAlive {
+        KeepAlive {
+            event: Event { text: ":\n\n", whole: true, ..Event::default() },
+            interval: Duration::from_secs(15),
+        }
+    }
+    pub fn interval(self, time: Duration) -> KeepAlive {
+        KeepAlive { interval: time, ..self }
+    }
+    /// Send `text` as a comment.
+    pub fn text<I>(self, text: I) -> KeepAlive where I: AsRef<str> {
+        self.event(Event::default().comment(text))
+    }
+    pub fn event(self, event: Event) -> KeepAlive {
+        let mut text = event.text
+        if !event.whole {
+            text.push('\n')
+        }
+        KeepAlive { event: Event { text, whole: true, ..Event::default() }, ..self }
+    }
+}
+
+impl Default for KeepAlive {
+    fn default() -> KeepAlive {
+        KeepAlive::new()
+    }
+}
+
+enum State<S, I> {
+    Idle(S)
+    /// The stream is at work on its next event.
+    Busy(KeptTask<(S, Option<I>)>)
+    Over
+}
+
+/// A stream of events with others while it gives none.
+pub struct KeepAliveStream<S> where S: Stream {
+    keep_alive: KeepAlive
+    state: State<S, S::Item>
+}
+
+impl<S, E> Stream for KeepAliveStream<S> where S: Stream<Item = Result<Event, E>> + Send + 'static,
+    E: Send + 'static {
+    type Item = Result<Event, E>
+    fn wait_next(&mut self) -> Option<Result<Event, E>> {
+        let mut task = match std::mem::replace(&mut self.state, State::Over) {
+            State::Idle(stream) => keep(
+                move fn() {
+                    let mut stream = stream
+                    let event = stream.wait_next()
+                    (stream, event)
+                },
+            )
+            State::Busy(task) => task
+            State::Over => return None
+        }
+        match time::timeout(self.keep_alive.interval, fn() { task.wait_task() }) {
+            Ok((stream, event)) => {
+                self.state = State::Idle(stream)
+                event
+            }
+            Err(_) => {
+                self.state = State::Busy(task)
+                Some(Ok(self.keep_alive.event.clone()))
+            }
+        }
+    }
+}

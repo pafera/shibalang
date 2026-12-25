@@ -1,0 +1,334 @@
+//! The head of an HTTP/1 request, read as hyper does.
+use rs_http::HeaderMap
+use rs_http::HeaderName
+use rs_http::HeaderValue
+use rs_http::Method
+use rs_http::StatusCode
+use rs_http::Uri
+use rs_http::Version
+use rs_http::header
+
+/// A head may have this many headers.
+pub(package) const MAX_HEADERS: usize = 100
+
+const MAX_URI: usize = 65534
+
+pub(package) struct Head {
+    pub(package) method: Method
+    pub(package) uri: Uri
+    pub(package) version: Version
+    pub(package) headers: HeaderMap
+    pub(package) length: Length
+    /// Whether the client lets the connection stay open.
+    pub(package) keep_alive: bool
+    pub(package) expect_continue: bool
+    pub(package) wants_upgrade: bool
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(package) enum Length {
+    Known(u64)
+    Chunked
+}
+
+/// `None` while more has to come; else the head and how many bytes it took, or the status that
+/// refuses it.
+type Parsed<T> = Result<Option<T>, StatusCode>
+
+/// A place in the bytes that came.
+struct Reader<'a> {
+    bytes: &'a [u8]
+    at: usize
+}
+
+impl Reader<'_> {
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.at).copied()
+    }
+    /// The end of a line: CRLF or LF.
+    fn line_end(&mut self) -> Parsed<()> {
+        match self.peek() {
+            Some(b'\n') => {
+                self.at += 1
+                Ok(Some(()))
+            }
+            Some(b'\r') => {
+                match self.bytes.get(self.at + 1) {
+                    Some(b'\n') => {
+                        self.at += 2
+                        Ok(Some(()))
+                    }
+                    Some(_) => Err(StatusCode::BAD_REQUEST)
+                    None => Ok(None)
+                }
+            }
+            Some(_) => Err(StatusCode::BAD_REQUEST)
+            None => Ok(None)
+        }
+    }
+    /// What comes before a space, of bytes that `ok` allows; at least one.
+    fn word<F>(&mut self, ok: F) -> Parsed<&[u8]> where F: Fn(u8) -> bool {
+        let start = self.at
+        while let Some(b) = self.peek() {
+            if b == b' ' && self.at > start {
+                self.at += 1
+                return Ok(Some(&self.bytes[start..self.at - 1]))
+            }
+            if !ok(b) {
+                return Err(StatusCode::BAD_REQUEST)
+            }
+            self.at += 1
+        }
+        Ok(None)
+    }
+}
+
+fn is_token(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+}
+
+fn is_value(b: u8) -> bool {
+    b == b'\t' || (b >= b' ' && b != 127)
+}
+
+/// Skip the empty lines before a head.
+pub(package) fn leading_lines(bytes: &[u8]) -> usize {
+    let mut at = 0
+    loop {
+        match bytes.get(at) {
+            Some(b'\n') => at += 1
+            Some(b'\r') if bytes.get(at + 1) == Some(&b'\n') => at += 2
+            _ => return at
+        }
+    }
+}
+
+/// Whether what came after the first `before` bytes may end a head.
+pub(package) fn may_end(bytes: &[u8], before: usize) -> bool {
+    let start = before.saturating_sub(3)
+    for at in start..bytes.len() {
+        if bytes[at] == b'\n' {
+            let rest = &bytes[at + 1..]
+            if rest.starts_with(b"\n") || rest.starts_with(b"\r\n") {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// The head at the start of `bytes`.
+pub(package) fn parse(bytes: &[u8]) -> Parsed<(Head, usize)> {
+    let mut reader = Reader { bytes, at: leading_lines(bytes) }
+    if reader.peek() == Some(b'\r') {
+        return if bytes.len() > reader.at + 1 {
+            Err(StatusCode::BAD_REQUEST)
+        } else {
+            Ok(None)
+        }
+    }
+    let Some(method) = reader.word(is_token)? else {
+        return Ok(None)
+    }
+    let method = Method::from_bytes(method).map_err(fn(_) { StatusCode::BAD_REQUEST })?
+    let Some(uri) = reader.word(fn(b) { b > b' ' && b != 127 })? else {
+        return Ok(None)
+    }
+    let uri = uri.to_vec()
+    let Some(version) = version(&mut reader)? else {
+        return Ok(None)
+    }
+    let Some(headers) = headers(&mut reader)? else {
+        return Ok(None)
+    }
+    if uri.len() > MAX_URI {
+        return Err(StatusCode::URI_TOO_LONG)
+    }
+    let uri = Uri::from_bytes(&uri).map_err(fn(_) { StatusCode::BAD_REQUEST })?
+    Ok(Some((framing(method, uri, version, headers)?, reader.at)))
+}
+
+fn version(reader: &mut Reader<'_>) -> Parsed<Version> {
+    let rest = &reader.bytes[reader.at..]
+    let wanted = b"HTTP/1."
+    for (at, b) in wanted.iter().enumerate() {
+        match rest.get(at) {
+            Some(found) if *found == *b => {}
+            Some(_) => return Err(StatusCode::BAD_REQUEST)
+            None => return Ok(None)
+        }
+    }
+    let version = match rest.get(7) {
+        Some(b'1') => Version::HTTP_11
+        Some(b'0') => Version::HTTP_10
+        Some(_) => return Err(StatusCode::BAD_REQUEST)
+        None => return Ok(None)
+    }
+    reader.at += 8
+    Ok(reader.line_end()?.map(fn(_) { version }))
+}
+
+/// The headers up to the empty line.
+fn headers(reader: &mut Reader<'_>) -> Parsed<Vec<(HeaderName, HeaderValue)>> {
+    let mut headers = Vec::new()
+    loop {
+        match reader.peek() {
+            None => return Ok(None)
+            Some(b'\r') | Some(b'\n') => {
+                return Ok(reader.line_end()?.map(fn(_) { headers }))
+            }
+            Some(_) => {}
+        }
+        if headers.len() == MAX_HEADERS {
+            return Err(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE)
+        }
+        let start = reader.at
+        let name = loop {
+            match reader.peek() {
+                Some(b':') if reader.at > start => break &reader.bytes[start..reader.at]
+                Some(b) if is_token(b) => reader.at += 1
+                Some(_) => return Err(StatusCode::BAD_REQUEST)
+                None => return Ok(None)
+            }
+        }
+        reader.at += 1
+        while reader.peek().is_some_and(fn(b) { b == b' ' || b == b'\t' }) {
+            reader.at += 1
+        }
+        let start = reader.at
+        while reader.peek().is_some_and(is_value) {
+            reader.at += 1
+        }
+        let mut end = reader.at
+        if reader.line_end()?.is_none() {
+            return Ok(None)
+        }
+        while end > start && (reader.bytes[end - 1] == b' ' || reader.bytes[end - 1] == b'\t') {
+            end -= 1
+        }
+        let bad = fn(_: rs_http::Error) { StatusCode::BAD_REQUEST }
+        headers.push(
+            (
+                HeaderName::from_bytes(name).map_err(bad)?,
+                HeaderValue::from_bytes(&reader.bytes[start..end]).map_err(bad)?,
+            ),
+        )
+    }
+}
+
+/// Whether `bytes` are headers and the empty line after them.
+pub(package) fn check_headers(bytes: &[u8]) -> Result<(), StatusCode> {
+    match headers(&mut Reader { bytes, at: 0 })? {
+        Some(_) => Ok(())
+        None => Err(StatusCode::BAD_REQUEST)
+    }
+}
+
+/// Whether one of the comma-separated parts of `value` is `wanted`.
+pub(package) fn has(value: &HeaderValue, wanted: &str) -> bool {
+    value.to_str().is_ok_and(
+        fn(text) { text.split(',').any(fn(part) { part.trim().eq_ignore_ascii_case(wanted) }) },
+    )
+}
+
+pub(package) fn is_chunked(value: &HeaderValue) -> bool {
+    value.to_str().is_ok_and(
+        fn(text) {
+            text.rsplit(',').next().is_some_and(
+                fn(last) { last.trim().eq_ignore_ascii_case("chunked") },
+            )
+        },
+    )
+}
+
+/// A number of digits alone: no sign, no spaces.
+pub(package) fn digits(value: &HeaderValue) -> Option<u64> {
+    let bytes = value.as_bytes()
+    if bytes.is_empty() {
+        return None
+    }
+    let mut number = 0u64
+    for b in bytes {
+        if !b.is_ascii_digit() {
+            return None
+        }
+        number = number.checked_mul(10)?.checked_add((*b - b'0') as u64)?
+    }
+    Some(number)
+}
+
+/// What the headers say of the body and the connection.
+fn framing(
+    method: Method,
+    uri: Uri,
+    version: Version,
+    found: Vec<(HeaderName, HeaderValue)>,
+) -> Result<Head, StatusCode> {
+    let is_11 = version == Version::HTTP_11
+    let mut head = Head {
+        wants_upgrade: method == Method::CONNECT,
+        method,
+        uri,
+        version,
+        headers: HeaderMap::with_capacity(found.len()),
+        length: Length::Known(0),
+        keep_alive: is_11,
+        expect_continue: false,
+    }
+    let (mut coded, mut chunked, mut sized, mut close) = (false, false, false, false)
+    let mut length: Option<u64> = None
+    for (name, value) in found {
+        if name == header::TRANSFER_ENCODING {
+            if !is_11 {
+                return Err(StatusCode::BAD_REQUEST)
+            }
+            coded = true
+            if sized && length.take().is_some() {
+                head.headers.remove(header::CONTENT_LENGTH)
+            }
+            chunked = is_chunked(&value)
+            if chunked {
+                head.length = Length::Chunked
+            }
+        } else if name == header::CONTENT_LENGTH {
+            sized = true
+            if coded {
+                continue
+            }
+            let Some(count) = digits(&value) else {
+                return Err(StatusCode::BAD_REQUEST)
+            }
+            if let Some(before) = length {
+                if before != count {
+                    return Err(StatusCode::BAD_REQUEST)
+                }
+                continue
+            }
+            // The largest two mean something else to hyper.
+            if count >= u64::MAX - 1 {
+                return Err(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE)
+            }
+            head.length = Length::Known(count)
+            length = Some(count)
+        } else if name == header::CONNECTION {
+            if close || has(&value, "close") {
+                close = true
+                head.keep_alive = false
+            } else if !head.keep_alive {
+                head.keep_alive = has(&value, "keep-alive")
+            }
+        } else if name == header::EXPECT {
+            head.expect_continue = value.as_bytes().eq_ignore_ascii_case(b"100-continue")
+        } else if name == header::UPGRADE {
+            head.wants_upgrade = is_11
+        }
+        head.headers.append(name, value)
+    }
+    if coded && !chunked {
+        return Err(StatusCode::BAD_REQUEST)
+    }
+    if coded && sized {
+        head.keep_alive = false
+    }
+    Ok(head)
+}

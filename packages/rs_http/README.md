@@ -14,6 +14,5 @@ fn main() {
 }
 ```
 
-Differences from Rust: `HeaderMap::iter` goes in the order of insertion,
-`get_all` gives a `Vec`, and `Uri` has no `Authority` or `Scheme` types.
-Left out: extensions, and the constants for header names and methods.
+Differences from Rust: a name in a `HeaderMap` is anything that is an `AsRef<str>`, and a
+`HeaderValue` holds its own bytes.

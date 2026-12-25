@@ -1,0 +1,73 @@
+//! Connections that go on with another protocol.
+use std::sync::Arc
+use std::sync::Mutex
+
+use rs_tokio::net::TcpStream
+use rs_tokio::raw
+use rs_tokio::raw::Interest
+use rs_tokio::raw::Waiters
+
+/// The connection after a `101 Switching Protocols`, and what already came.
+pub(package) struct Upgraded {
+    pub(package) stream: Arc<TcpStream>
+    pub(package) read: Vec<u8>
+}
+
+impl Upgraded {
+    pub(package) fn new(stream: Arc<TcpStream>, read: Vec<u8>) -> Upgraded {
+        Upgraded { stream, read }
+    }
+}
+
+/// In a request's extensions: gives the connection once the response has gone out.
+#[derive(Clone)]
+pub(package) struct OnUpgrade { shared: Arc<Mutex<State>> }
+
+pub(package) struct Giver { shared: Arc<Mutex<State>> }
+
+struct State {
+    /// `None` until the response has gone out; then nothing in it if it was no upgrade.
+    found: Option<Option<Upgraded>>
+    waiters: Waiters
+}
+
+pub(package) fn pair() -> (OnUpgrade, Giver) {
+    let shared = Arc::new(Mutex::new(State { found: None, waiters: Waiters::new() }))
+    (OnUpgrade { shared: shared.clone() }, Giver { shared })
+}
+
+impl OnUpgrade {
+    /// Wait for it; `None` if the response was no upgrade.
+    pub(package) fn wait(self) -> Option<Upgraded> {
+        raw::until(
+            Interest::Wake,
+            fn(me) {
+                let mut state = self.shared.lock()
+                if state.found.is_none() {
+                    state.waiters.add(me)
+                }
+                state.found.take()
+            },
+        )
+    }
+}
+
+impl Giver {
+    pub(package) fn give(&self, upgraded: Upgraded) {
+        self.end(Some(upgraded))
+    }
+    fn end(&self, found: Option<Upgraded>) {
+        let mut state = self.shared.lock()
+        if state.found.is_none() {
+            state.found = Some(found)
+            state.waiters.wake()
+        }
+    }
+}
+
+impl Drop for Giver {
+    fn drop(&mut self) {
+        // After a `give` this is too late for whoever waited, and nobody else asks.
+        self.end(None)
+    }
+}

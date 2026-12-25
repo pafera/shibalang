@@ -51,6 +51,17 @@ const BLOCK_SYMBOLS: usize = 16384
 /// Slots in the hash table of three-byte prefixes.
 const HASH_SIZE: usize = 32768
 
+/// How much of the pending input to compress.
+#[derive(Clone, Copy, PartialEq)]
+enum End {
+    /// What needs no more input.
+    None
+    /// All of it.
+    Flush
+    /// All of it, as the stream's end.
+    Stream
+}
+
 /// A streaming deflater: `push` matches each 64 KiB of input as it arrives
 /// and appends every finished block to `out`, so at most 64 KiB of input and
 /// the 32 KiB window are held.
@@ -153,7 +164,7 @@ impl Deflater {
             self.window.extend_from_slice(input.slice(at, at + take))
             at += take
             if pending + take >= CHUNK {
-                self.compress(false)
+                self.compress(End::None)
             }
         }
         self.drain(out)
@@ -165,8 +176,19 @@ impl Deflater {
             return Err(FlateError::new("the deflater was already finished"))
         }
         self.finished = true
-        self.compress(true)
+        self.compress(End::Stream)
         self.writer.align()
+        self.drain(out)
+        Ok(())
+    }
+    /// Compress what is left and append it, with an empty stored block after it (zlib's
+    /// `Z_SYNC_FLUSH`): an inflater can then give everything pushed so far.
+    pub fn flush(&mut self, out: &mut Vec<u8>) -> Result<(), FlateError> {
+        if self.finished {
+            return Err(FlateError::new("the deflater was already finished"))
+        }
+        self.compress(End::Flush)
+        stored(&mut self.writer, &[], false)
         self.drain(out)
         Ok(())
     }
@@ -175,13 +197,12 @@ impl Deflater {
         out.extend_from_slice(self.writer.out.as_slice())
         self.writer.out.clear()
     }
-    /// Compress the pending input; all of it when `last`, else up to the
-    /// lookahead a longest match needs.
-    fn compress(&mut self, last: bool) {
+    /// Compress the pending input: up to the lookahead a longest match needs, or all.
+    fn compress(&mut self, end: End) {
         if self.level == 0 {
-            self.store(last)
+            self.store(end)
         } else {
-            self.lz77(last)
+            self.lz77(end)
         }
         // Keep what a match can reach, and the byte a lazy match holds.
         if self.cursor > self.base + WINDOW + 1 + CHUNK {
@@ -191,11 +212,12 @@ impl Deflater {
         }
     }
     /// Level 0: stored blocks of up to 65535 bytes.
-    fn store(&mut self, last: bool) {
+    fn store(&mut self, how: End) {
+        let last = how == End::Stream
         let end = self.base + self.window.len()
         loop {
             let left = end - self.cursor
-            if !last && left < 65535 {
+            if (left == 0 && !last) || (how == End::None && left < 65535) {
                 return
             }
             let take = if left > 65535 {
@@ -214,7 +236,7 @@ impl Deflater {
     }
     /// Levels 1-9: find matches, greedily below level 4 and lazily from it,
     /// and write a block every `BLOCK_SYMBOLS` symbols.
-    fn lz77(&mut self, last: bool) {
+    fn lz77(&mut self, how: End) {
         let (good, lazy, nice, max_chain) = config(self.level)
         let lazy_mode = self.level >= 4
         // Locals, so the hot loop keeps their lengths in registers.
@@ -229,7 +251,7 @@ impl Deflater {
         let bytes = window.as_slice()
         let base = self.base
         let end = base + bytes.len()
-        let stop = if last {
+        let stop = if how != End::None {
             end
         } else {
             end - MAX_MATCH
@@ -359,12 +381,13 @@ impl Deflater {
                 )
             }
         }
-        if last {
+        if how != End::None {
             if available {
                 let byte = bytes[cursor - 1 - base]
                 symbols.push(byte as u32)
                 literal_counts[byte as usize] = literal_counts[byte as usize] + 1
                 available = false
+                previous_length = 0
             }
             self.block(
                 &mut symbols,
@@ -374,7 +397,7 @@ impl Deflater {
                 distance_codes.as_slice(),
                 bytes,
                 cursor,
-                true,
+                how == End::Stream,
             )
         }
         self.cursor = cursor

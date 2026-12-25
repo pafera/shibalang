@@ -1,0 +1,188 @@
+//! Limits on the time of a response, or between parts of a body.
+use std::time::Duration
+
+use rs_axum::body::Body
+use rs_axum::body::HttpBody
+use rs_axum::body::SizeHint
+use rs_bytes::Bytes
+use rs_http::Request
+use rs_http::Response
+use rs_http::StatusCode
+use rs_tokio::time
+use rs_tower::Layer
+use rs_tower::Service
+
+#[derive(Clone, Copy, Debug)]
+pub struct TimeoutLayer {
+    timeout: Duration
+    status_code: StatusCode
+}
+
+impl TimeoutLayer {
+    pub fn new(timeout: Duration) -> TimeoutLayer {
+        TimeoutLayer { timeout, status_code: StatusCode::REQUEST_TIMEOUT }
+    }
+    pub fn with_status_code(status_code: StatusCode, timeout: Duration) -> TimeoutLayer {
+        TimeoutLayer { timeout, status_code }
+    }
+}
+
+impl<S> Layer<S> for TimeoutLayer {
+    type Service = Timeout<S>
+    fn layer(&self, inner: S) -> Timeout<S> {
+        Timeout { inner, timeout: self.timeout, status_code: self.status_code }
+    }
+}
+
+/// Stops the service and answers with a status and no body when the time is over.
+#[derive(Clone, Copy, Debug)]
+pub struct Timeout<S> {
+    inner: S
+    timeout: Duration
+    status_code: StatusCode
+}
+
+impl<S> Timeout<S> {
+    pub fn new(inner: S, timeout: Duration) -> Timeout<S> {
+        Timeout { inner, timeout, status_code: StatusCode::REQUEST_TIMEOUT }
+    }
+    pub fn with_status_code(inner: S, status_code: StatusCode, timeout: Duration) -> Timeout<S> {
+        Timeout { inner, timeout, status_code }
+    }
+}
+
+impl<
+    S,
+    A,
+    B,
+> Service<Request<A>> for Timeout<S> where S: Service<Request<A>, Response = Response<B>>,
+    B: Default {
+    type Response = Response<B>
+    type Error = S::Error
+    fn wait_ready(&mut self) -> Result<(), S::Error> {
+        self.inner.wait_ready()
+    }
+    fn call(&mut self, req: Request<A>) -> Result<Response<B>, S::Error> {
+        match time::timeout(self.timeout, fn() { self.inner.call(req) }) {
+            Ok(result) => result
+            Err(_) => {
+                let mut res = Response::new(B::default())
+                *res.status_mut() = self.status_code
+                Ok(res)
+            }
+        }
+    }
+}
+
+/// The next part of a body took longer than the limit.
+#[derive(Debug)]
+pub struct TimeoutError(())
+
+impl std::fmt::Display for TimeoutError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.write_str("data was not received within the designated timeout")
+    }
+}
+
+impl std::error::Error for TimeoutError {}
+
+/// A body whose every part has to come in time.
+pub struct TimeoutBody<B> {
+    body: B
+    timeout: Duration
+}
+
+impl<B> TimeoutBody<B> {
+    pub fn new(timeout: Duration, body: B) -> TimeoutBody<B> {
+        TimeoutBody { body, timeout }
+    }
+}
+
+impl<B> HttpBody for TimeoutBody<B> where B: HttpBody {
+    fn wait_data(&mut self) -> Option<Result<Bytes, rs_axum::Error>> {
+        time::timeout(self.timeout, fn() { self.body.wait_data() }).unwrap_or_else(
+            fn(_) { Some(Err(rs_axum::Error::new(TimeoutError(())))) },
+        )
+    }
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RequestBodyTimeoutLayer { timeout: Duration }
+
+impl RequestBodyTimeoutLayer {
+    pub fn new(timeout: Duration) -> RequestBodyTimeoutLayer {
+        RequestBodyTimeoutLayer { timeout }
+    }
+}
+
+impl<S> Layer<S> for RequestBodyTimeoutLayer {
+    type Service = RequestBodyTimeout<S>
+    fn layer(&self, inner: S) -> RequestBodyTimeout<S> {
+        RequestBodyTimeout { inner, timeout: self.timeout }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RequestBodyTimeout<S> {
+    inner: S
+    timeout: Duration
+}
+
+impl<S, A> Service<Request<A>> for RequestBodyTimeout<S> where S: Service<Request<Body>>,
+    A: HttpBody + 'static {
+    type Response = S::Response
+    type Error = S::Error
+    fn wait_ready(&mut self) -> Result<(), S::Error> {
+        self.inner.wait_ready()
+    }
+    fn call(&mut self, req: Request<A>) -> Result<S::Response, S::Error> {
+        let timeout = self.timeout
+        self.inner.call(req.map(fn(body) { Body::new(TimeoutBody::new(timeout, body)) }))
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ResponseBodyTimeoutLayer { timeout: Duration }
+
+impl ResponseBodyTimeoutLayer {
+    pub fn new(timeout: Duration) -> ResponseBodyTimeoutLayer {
+        ResponseBodyTimeoutLayer { timeout }
+    }
+}
+
+impl<S> Layer<S> for ResponseBodyTimeoutLayer {
+    type Service = ResponseBodyTimeout<S>
+    fn layer(&self, inner: S) -> ResponseBodyTimeout<S> {
+        ResponseBodyTimeout { inner, timeout: self.timeout }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ResponseBodyTimeout<S> {
+    inner: S
+    timeout: Duration
+}
+
+impl<
+    S,
+    A,
+    B,
+> Service<Request<A>> for ResponseBodyTimeout<S> where S: Service<Request<A>, Response = Response<B>>,
+    B: HttpBody + 'static {
+    type Response = Response<Body>
+    type Error = S::Error
+    fn wait_ready(&mut self) -> Result<(), S::Error> {
+        self.inner.wait_ready()
+    }
+    fn call(&mut self, req: Request<A>) -> Result<Response<Body>, S::Error> {
+        let timeout = self.timeout
+        let res = self.inner.call(req)?
+        Ok(res.map(fn(body) { Body::new(TimeoutBody::new(timeout, body)) }))
+    }
+}

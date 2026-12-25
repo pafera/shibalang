@@ -1,7 +1,9 @@
 //! `futures::stream`.
-/// Values that come one after another, waited for.
 use std::iter_ext::FromIterator
 
+use pkg::sink::Sink
+
+/// Values that come one after another, waited for.
 pub trait Stream {
     type Item
     /// Wait for the next; `None` at the end.
@@ -27,6 +29,82 @@ pub trait StreamExt: Stream {
     fn next(&mut self) -> Option<Self::Item> {
         self.wait_next()
     }
+    /// Each value through `f`.
+    fn map<F, T>(self, f: F) -> Map<Self, F> where Self: Sized, F: FnMut(Self::Item) -> T {
+        Map { stream: self, f }
+    }
+    /// Each value through `f`, which may wait.
+    fn then<F, T>(self, f: F) -> Map<Self, F> where Self: Sized, F: FnMut(Self::Item) -> T {
+        Map { stream: self, f }
+    }
+    /// Those `f` says `true` to.
+    fn filter<F>(self, f: F) -> Filter<Self, F> where Self: Sized, F: FnMut(&Self::Item) -> bool {
+        Filter { stream: self, f }
+    }
+    /// What `f` makes of them, without the `None`s.
+    fn filter_map<F, T>(self, f: F) -> FilterMap<Self, F> where Self: Sized,
+        F: FnMut(Self::Item) -> Option<T> {
+        FilterMap { stream: self, f }
+    }
+    /// The first `count`.
+    fn take(self, count: usize) -> Take<Self> where Self: Sized {
+        Take { stream: self, left: count }
+    }
+    /// Those before `f` says `false`.
+    fn take_while<F>(self, f: F) -> TakeWhile<Self, F> where Self: Sized,
+        F: FnMut(&Self::Item) -> bool {
+        TakeWhile { stream: self, f, done: false }
+    }
+    /// Without the first `count`.
+    fn skip(self, count: usize) -> Skip<Self> where Self: Sized {
+        Skip { stream: self, left: count }
+    }
+    /// Each with its number.
+    fn enumerate(self) -> Enumerate<Self> where Self: Sized {
+        Enumerate { stream: self, at: 0 }
+    }
+    /// Let `f` see each.
+    fn inspect<F>(self, f: F) -> Inspect<Self, F> where Self: Sized, F: FnMut(&Self::Item) {
+        Inspect { stream: self, f }
+    }
+    /// These, then those of `next`.
+    fn chain<S>(self, next: S) -> Chain<Self, S> where Self: Sized, S: Stream<Item = Self::Item> {
+        Chain { first: Some(self), next }
+    }
+    /// It is not asked again once it ended.
+    fn fuse(self) -> Fuse<Self> where Self: Sized {
+        Fuse { stream: Some(self) }
+    }
+    fn boxed<'a>(self) -> BoxStream<'a, Self::Item> where Self: Sized + Send + 'a {
+        Box::new(self)
+    }
+    /// Wait for all, and give each to `f`.
+    fn for_each<F>(self, f: F) where Self: Sized, F: FnMut(Self::Item) {
+        let mut stream = self
+        let mut f = f
+        while let Some(item) = stream.wait_next() {
+            f(item)
+        }
+    }
+    fn fold<A, F>(self, start: A, f: F) -> A where Self: Sized, F: FnMut(A, Self::Item) -> A {
+        let mut stream = self
+        let mut f = f
+        let mut so_far = start
+        while let Some(item) = stream.wait_next() {
+            so_far = f(so_far, item)
+        }
+        so_far
+    }
+    /// How many there are.
+    fn count(self) -> usize where Self: Sized {
+        self.fold(0, fn(count: usize, _) { count + 1 })
+    }
+    /// A half to receive with and one to send with, for two tasks.
+    fn split<Item>(self) -> (SplitSink<Self, Item>, SplitStream<Self>) where Self: Sized +
+        Halves<Item> {
+        let (stream, sink) = self.halves()
+        (SplitSink { sink }, SplitStream { stream })
+    }
     /// Wait for them all.
     fn collect<C>(self) -> C where Self: Sized, C: FromIterator<Self::Item> {
         let mut stream = self
@@ -41,6 +119,22 @@ pub trait TryStreamExt<T, E>: Stream<Item = Result<T, E>> {
     /// The next value; `Ok(None)` at the end.
     fn try_next(&mut self) -> Result<Option<T>, E> {
         self.wait_next().transpose()
+    }
+    fn map_err<F, U>(self, f: F) -> MapErr<Self, F> where Self: Sized, F: FnMut(E) -> U {
+        MapErr { stream: self, f }
+    }
+    fn map_ok<F, U>(self, f: F) -> MapOk<Self, F> where Self: Sized, F: FnMut(T) -> U {
+        MapOk { stream: self, f }
+    }
+    /// Give each value to `f`, up to the first error.
+    fn try_for_each<F>(self, f: F) -> Result<(), E> where Self: Sized,
+        F: FnMut(T) -> Result<(), E> {
+        let mut stream = self
+        let mut f = f
+        while let Some(item) = stream.wait_next() {
+            f(item?)?
+        }
+        Ok(())
     }
     /// All the values, or the first error.
     fn try_collect<C>(self) -> Result<C, E> where Self: Sized, C: FromIterator<T> {
@@ -65,3 +159,333 @@ pub trait TryStreamExt<T, E>: Stream<Item = Result<T, E>> {
 }
 
 impl<S, T, E> TryStreamExt<T, E> for S where S: ?Sized + Stream<Item = Result<T, E>> {}
+
+/// A stream on the heap.
+pub type BoxStream<'a, T> = Box<dyn Stream<Item = T> + Send + 'a>
+
+/// One that stays on its thread.
+pub type LocalBoxStream<'a, T> = Box<dyn Stream<Item = T> + 'a>
+
+pub struct Map<S, F> {
+    stream: S
+    f: F
+}
+
+impl<S, F, T> Stream for Map<S, F> where S: Stream, F: FnMut(S::Item) -> T {
+    type Item = T
+    fn wait_next(&mut self) -> Option<T> {
+        self.stream.wait_next().map(fn(item) { (self.f)(item) })
+    }
+}
+
+pub struct Filter<S, F> {
+    stream: S
+    f: F
+}
+
+impl<S, F> Stream for Filter<S, F> where S: Stream, F: FnMut(&S::Item) -> bool {
+    type Item = S::Item
+    fn wait_next(&mut self) -> Option<S::Item> {
+        loop {
+            let item = self.stream.wait_next()?
+            if (self.f)(&item) {
+                return Some(item)
+            }
+        }
+    }
+}
+
+pub struct FilterMap<S, F> {
+    stream: S
+    f: F
+}
+
+impl<S, F, T> Stream for FilterMap<S, F> where S: Stream, F: FnMut(S::Item) -> Option<T> {
+    type Item = T
+    fn wait_next(&mut self) -> Option<T> {
+        loop {
+            if let Some(item) = (self.f)(self.stream.wait_next()?) {
+                return Some(item)
+            }
+        }
+    }
+}
+
+pub struct Take<S> {
+    stream: S
+    left: usize
+}
+
+impl<S> Stream for Take<S> where S: Stream {
+    type Item = S::Item
+    fn wait_next(&mut self) -> Option<S::Item> {
+        if self.left == 0 {
+            return None
+        }
+        self.left -= 1
+        self.stream.wait_next()
+    }
+}
+
+pub struct TakeWhile<S, F> {
+    stream: S
+    f: F
+    done: bool
+}
+
+impl<S, F> Stream for TakeWhile<S, F> where S: Stream, F: FnMut(&S::Item) -> bool {
+    type Item = S::Item
+    fn wait_next(&mut self) -> Option<S::Item> {
+        if self.done {
+            return None
+        }
+        let item = self.stream.wait_next()?
+        if !(self.f)(&item) {
+            self.done = true
+            return None
+        }
+        Some(item)
+    }
+}
+
+pub struct Skip<S> {
+    stream: S
+    left: usize
+}
+
+impl<S> Stream for Skip<S> where S: Stream {
+    type Item = S::Item
+    fn wait_next(&mut self) -> Option<S::Item> {
+        while self.left > 0 {
+            self.left -= 1
+            self.stream.wait_next()?
+        }
+        self.stream.wait_next()
+    }
+}
+
+pub struct Enumerate<S> {
+    stream: S
+    at: usize
+}
+
+impl<S> Stream for Enumerate<S> where S: Stream {
+    type Item = (usize, S::Item)
+    fn wait_next(&mut self) -> Option<(usize, S::Item)> {
+        let item = self.stream.wait_next()?
+        self.at += 1
+        Some((self.at - 1, item))
+    }
+}
+
+pub struct Inspect<S, F> {
+    stream: S
+    f: F
+}
+
+impl<S, F> Stream for Inspect<S, F> where S: Stream, F: FnMut(&S::Item) {
+    type Item = S::Item
+    fn wait_next(&mut self) -> Option<S::Item> {
+        let item = self.stream.wait_next()?
+        (self.f)(&item)
+        Some(item)
+    }
+}
+
+pub struct Chain<A, B> {
+    first: Option<A>
+    next: B
+}
+
+impl<A, B> Stream for Chain<A, B> where A: Stream, B: Stream<Item = A::Item> {
+    type Item = A::Item
+    fn wait_next(&mut self) -> Option<A::Item> {
+        if let Some(first) = &mut self.first {
+            if let Some(item) = first.wait_next() {
+                return Some(item)
+            }
+            self.first = None
+        }
+        self.next.wait_next()
+    }
+}
+
+pub struct Fuse<S> { stream: Option<S> }
+
+impl<S> Stream for Fuse<S> where S: Stream {
+    type Item = S::Item
+    fn wait_next(&mut self) -> Option<S::Item> {
+        let item = self.stream.as_mut()?.wait_next()
+        if item.is_none() {
+            self.stream = None
+        }
+        item
+    }
+}
+
+pub struct MapErr<S, F> {
+    stream: S
+    f: F
+}
+
+impl<S, F, T, E, U> Stream for MapErr<S, F> where S: Stream<Item = Result<T, E>>,
+    F: FnMut(E) -> U {
+    type Item = Result<T, U>
+    fn wait_next(&mut self) -> Option<Result<T, U>> {
+        self.stream.wait_next().map(fn(item) { item.map_err(fn(e) { (self.f)(e) }) })
+    }
+}
+
+pub struct MapOk<S, F> {
+    stream: S
+    f: F
+}
+
+impl<S, F, T, E, U> Stream for MapOk<S, F> where S: Stream<Item = Result<T, E>>, F: FnMut(T) -> U {
+    type Item = Result<U, E>
+    fn wait_next(&mut self) -> Option<Result<U, E>> {
+        self.stream.wait_next().map(fn(item) { item.map(fn(value) { (self.f)(value) }) })
+    }
+}
+
+/// The items of `items`.
+pub fn iter<I>(items: I) -> Iter<I::IntoIter> where I: IntoIterator {
+    Iter { items: items.into_iter() }
+}
+
+pub struct Iter<I> { items: I }
+
+impl<I> Stream for Iter<I> where I: Iterator {
+    type Item = I::Item
+    fn wait_next(&mut self) -> Option<I::Item> {
+        self.items.next()
+    }
+}
+
+/// Nothing.
+pub fn empty<T>() -> Empty<T> {
+    Empty { items: None }
+}
+
+pub struct Empty<T> { items: Option<T> }
+
+impl<T> Stream for Empty<T> {
+    type Item = T
+    fn wait_next(&mut self) -> Option<T> {
+        self.items.take()
+    }
+}
+
+/// Never anything, nor an end.
+pub fn pending<T>() -> Pending<T> {
+    Pending { items: None }
+}
+
+pub struct Pending<T> { items: Option<T> }
+
+impl<T> Stream for Pending<T> {
+    type Item = T
+    fn wait_next(&mut self) -> Option<T> {
+        rs_tokio::pending()
+    }
+}
+
+/// What `f` gives, once it is asked for.
+pub fn once<F, T>(f: F) -> Once<F> where F: FnOnce() -> T {
+    Once { f: Some(f) }
+}
+
+pub struct Once<F> { f: Option<F> }
+
+impl<F, T> Stream for Once<F> where F: FnOnce() -> T {
+    type Item = T
+    fn wait_next(&mut self) -> Option<T> {
+        let f = self.f.take()?
+        Some(f())
+    }
+}
+
+/// `f` of the state gives a value and the next state, or `None` at the end.
+pub fn unfold<S, F, T>(state: S, f: F) -> Unfold<S, F> where F: FnMut(S) -> Option<(T, S)> {
+    Unfold { state: Some(state), f }
+}
+
+pub struct Unfold<S, F> {
+    state: Option<S>
+    f: F
+}
+
+impl<S, F, T> Stream for Unfold<S, F> where F: FnMut(S) -> Option<(T, S)> {
+    type Item = T
+    fn wait_next(&mut self) -> Option<T> {
+        let (item, state) = (self.f)(self.state.take()?)?
+        self.state = Some(state)
+        Some(item)
+    }
+}
+
+/// [`unfold`], whose `f` may fail; the error is the last item.
+pub fn try_unfold<S, F, T, E>(state: S, f: F) -> TryUnfold<
+    S,
+    F,
+> where F: FnMut(S) -> Result<Option<(T, S)>, E> {
+    TryUnfold { state: Some(state), f }
+}
+
+pub struct TryUnfold<S, F> {
+    state: Option<S>
+    f: F
+}
+
+impl<S, F, T, E> Stream for TryUnfold<S, F> where F: FnMut(S) -> Result<Option<(T, S)>, E> {
+    type Item = Result<T, E>
+    fn wait_next(&mut self) -> Option<Result<T, E>> {
+        match (self.f)(self.state.take()?) {
+            Ok(None) => None
+            Ok(Some((item, state))) => {
+                self.state = Some(state)
+                Some(Ok(item))
+            }
+            Err(e) => Some(Err(e))
+        }
+    }
+}
+
+/// A stream and sink whose directions do not wait for each other.
+pub trait Halves<Item>: Stream + Sink<Item> {
+    fn halves(self) -> (
+        Box<dyn Stream<Item = <Self as Stream>::Item> + Send>,
+        Box<dyn Sink<Item, Error = <Self as Sink<Item>>::Error> + Send>,
+    )
+}
+
+/// The half of `S` to receive with.
+pub struct SplitStream<S> where S: Stream { stream: Box<dyn Stream<Item = S::Item> + Send> }
+
+impl<S> Stream for SplitStream<S> where S: Stream {
+    type Item = S::Item
+    fn wait_next(&mut self) -> Option<S::Item> {
+        self.stream.wait_next()
+    }
+}
+
+/// The half of `S` to send with.
+pub struct SplitSink<S, Item> where S: Sink<Item> {
+    sink: Box<dyn Sink<Item, Error = S::Error> + Send>
+}
+
+impl<S, Item> Sink<Item> for SplitSink<S, Item> where S: Sink<Item> {
+    type Error = S::Error
+    fn wait_ready(&mut self) -> Result<(), S::Error> {
+        self.sink.wait_ready()
+    }
+    fn start_send(&mut self, item: Item) -> Result<(), S::Error> {
+        self.sink.start_send(item)
+    }
+    fn wait_flush(&mut self) -> Result<(), S::Error> {
+        self.sink.wait_flush()
+    }
+    fn wait_close(&mut self) -> Result<(), S::Error> {
+        self.sink.wait_close()
+    }
+}

@@ -1,0 +1,30 @@
+//! stdout:
+//! Some(Ok(0)) Some(Ok(4)) None
+// `&mut self.state` of a field whose type names an associated type that a bound decides.
+enum State<S, I> {
+    Idle(S)
+    Busy(I)
+    Over
+}
+
+struct Keep<S> where S: Iterator { state: State<S, S::Item> }
+
+impl<S, E> Keep<S> where S: Iterator<Item = Result<i64, E>> {
+    fn step(&mut self) -> Option<Result<i64, E>> {
+        match std::mem::replace(&mut self.state, State::Over) {
+            State::Idle(s) => {
+                let mut s = s
+                let n = s.next()?
+                self.state = State::Busy(n)
+                Some(Ok(0))
+            }
+            State::Busy(n) => Some(n)
+            State::Over => None
+        }
+    }
+}
+
+fn main() {
+    let mut k = Keep { state: State::Idle([Ok::<i64, String>(4), Err("x")].into_iter()) }
+    println("{:?} {:?} {:?}", k.step(), k.step(), k.step())
+}

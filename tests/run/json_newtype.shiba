@@ -11,7 +11,7 @@
 //! {"B":{"id":5}}
 //! {"a":1,"x":2}
 //! Id(7)
-//! invalid type: sequence, expected an integer
+//! invalid type: sequence, expected u64
 //! Nest(W(Id(2)))
 //! M(None)
 //! M(Some(3))

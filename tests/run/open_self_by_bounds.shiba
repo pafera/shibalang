@@ -1,0 +1,127 @@
+//! stdout:
+//! 3 4
+//! one 1
+//! two 1 2
+//! two 1 2
+//! two 1 2
+//! two 1 2
+//! one 1
+// A type parameter that only a trait bound decides: through an impl for any type, and
+// through the impl whose closure bound has as many arguments as the closure.
+use std::marker::PhantomData
+
+trait Service<R> {
+    type Out
+    fn call(&self, r: R) -> Self::Out
+}
+
+trait ServiceExt<R>: Service<R> {
+    fn once(self, r: R) -> Self::Out where Self: Sized {
+        self.call(r)
+    }
+}
+
+impl<R, T> ServiceExt<R> for T where T: ?Sized + Service<R> {}
+
+struct Router<S = ()> { state: Option<S> }
+
+impl<S> Router<S> {
+    fn new() -> Router<S> {
+        Router { state: None }
+    }
+    fn with<L>(self, layer: L) -> Router<S> where L: Layer<Router<()>>, L::Service: Service<i64> {
+        let _ = layer.layer(Router::new()).call(1)
+        self
+    }
+}
+
+impl<S> Clone for Router<S> {
+    fn clone(&self) -> Router<S> {
+        Router::new()
+    }
+}
+
+impl Service<i64> for Router<()> {
+    type Out = i64
+    fn call(&self, r: i64) -> i64 {
+        r
+    }
+}
+
+trait Layer<S> {
+    type Service
+    fn layer(&self, inner: S) -> Self::Service
+}
+
+struct Stack<A, B>(A, B)
+
+impl<S, A, B> Layer<S> for Stack<A, B> where A: Layer<S>, B: Layer<A::Service> {
+    type Service = B::Service
+    fn layer(&self, inner: S) -> B::Service {
+        self.1.layer(self.0.layer(inner))
+    }
+}
+
+/// `T` is the arguments of `F`.
+struct FromFn<F, T> {
+    f: F
+    marker: PhantomData<fn() -> T>
+}
+
+fn from_fn<F, T>(f: F) -> FromFn<F, T> {
+    FromFn { f, marker: PhantomData }
+}
+
+struct Made<F, T, I> {
+    f: F
+    inner: I
+    marker: PhantomData<fn() -> T>
+}
+
+impl<F, T, I> Layer<I> for FromFn<F, T> where F: Clone {
+    type Service = Made<F, T, I>
+    fn layer(&self, inner: I) -> Made<F, T, I> {
+        Made { f: self.f.clone(), inner, marker: PhantomData }
+    }
+}
+
+impl<F, A, I> Service<i64> for Made<F, (A,), I> where F: Fn(A), A: From<i64>, I: Service<i64> {
+    type Out = I::Out
+    fn call(&self, r: i64) -> I::Out {
+        (self.f)(A::from(r))
+        self.inner.call(r)
+    }
+}
+
+impl<F, A, B, I> Service<i64> for Made<F, (A, B), I> where F: Fn(A, B), A: From<i64>, B: From<i64>,
+    I: Service<i64> {
+    type Out = I::Out
+    fn call(&self, r: i64) -> I::Out {
+        (self.f)(A::from(r), B::from(r + 1))
+        self.inner.call(r)
+    }
+}
+
+fn one(a: i64) {
+    println("one {a}")
+}
+
+fn two() -> impl Fn(i64, i64) + Clone {
+    fn(a: i64, b: i64) { println("two {a} {b}") }
+}
+
+fn given<F>(f: F) -> Router where F: Fn(i64, i64) + Clone {
+    Router::new().with(from_fn(f))
+}
+
+fn main() {
+    let router = Router::new()
+    let ask = fn(n: i64) { router.clone().once(n) }
+    println("{} {}", Router::new().once(3), ask(4))
+    let _: Router = Router::new().with(from_fn(one)).with(from_fn(two())).with(
+        from_fn(fn(a: i64, b: i64) { println("two {a} {b}") }),
+    )
+    let _ = given(two())
+    // The outer one's impl asks for the inner one.
+    let _: Router = Router::new().with(Stack(from_fn(one), from_fn(fn(a: i64, b: i64) { println("two {a} {b}") })))
+}

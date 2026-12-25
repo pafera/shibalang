@@ -1,0 +1,56 @@
+//! stdout:
+//! 7 7 3
+//! a1 b1
+//! hi hi! 2
+//! dropped 3
+// A closure can be cloned if all it captured can.
+use std::sync::Arc
+use std::sync::atomic::AtomicUsize
+
+static DROPS: AtomicUsize = AtomicUsize::new(0)
+
+struct Loud(String)
+
+impl Clone for Loud {
+    fn clone(&self) -> Loud {
+        Loud(format("{}!", self.0))
+    }
+}
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        let _ = DROPS.fetch_add(1)
+    }
+}
+
+fn both<F, T>(f: F) -> (T, T) where F: FnOnce() -> T + Clone {
+    let g = f.clone()
+    (f(), g())
+}
+
+fn labels<T>(label: T) -> impl Fn(i64) -> (T, i64) + Clone where T: Clone {
+    let more = vec(1)
+    move fn(n) { (label.clone(), n + more.len() as i64 - 1) }
+}
+
+fn vec(n: i64) -> Vec<i64> {
+    let mut items = Vec::new()
+    items.push(n)
+    items
+}
+
+fn main() {
+    let count = Arc::new(7)
+    let shared = count.clone()
+    let (a, b) = both(move fn() { *shared })
+    let kept = move fn() { count.clone() }
+    let held = (kept.clone(), kept)
+    println("{a} {b} {}", Arc::strong_count(&held.0()))
+    let (one, two) = (labels("a"), labels("b".to_string()))
+    println("{}{} {}{}", one.clone()(1).0, one(1).1, two(1).0, two.clone()(1).1)
+    let loud = Loud("hi")
+    let (a, b) = both(move fn() { loud })
+    println("{} {} {}", a.0, b.0, DROPS.load() + 2)
+    drop((a, b.clone(), b))
+    println("dropped {}", DROPS.load())
+}

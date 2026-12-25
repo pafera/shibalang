@@ -1,0 +1,39 @@
+//! An impl that wants `F: Fn(Q) -> Result<R, E>` is none for a callable that gives something
+//! else, though nothing says what `R` and `E` are.
+trait Service<Q> {
+    type Response
+    fn call(&self, q: Q) -> Self::Response
+}
+
+struct Of<F> { f: F }
+
+impl<F, Q, R, E> Service<Q> for Of<F> where F: Fn(Q) -> Result<R, E> {
+    type Response = Result<R, E>
+    fn call(&self, q: Q) -> Result<R, E> {
+        (self.f)(q)
+    }
+}
+
+struct Around<S> { inner: S }
+
+impl<Q, S> Service<Q> for Around<S> where S: Service<Q> {
+    type Response = S::Response
+    fn call(&self, q: Q) -> S::Response {
+        self.inner.call(q)
+    }
+}
+
+fn ask<S>(service: S) where S: Service<String> {
+    let _ = service.call("x")
+}
+
+fn length(text: String) -> usize {
+    text.len()
+}
+
+fn main() {
+    ask(Of { f: fn(q: String) { Ok::<usize, i32>(q.len()) } })
+    ask(Of { f: fn(q: String) { q.len() } }) //~ E0744 36:5
+    ask(Of { f: length }) //~ E0744 37:5
+    ask(Around { inner: Of { f: fn(q: String) { move fn() { q } } } }) //~ E0744 38:5
+}

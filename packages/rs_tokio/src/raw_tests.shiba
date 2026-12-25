@@ -1,0 +1,100 @@
+//! Tests of `raw`.
+use std::io::Write
+use std::sync::Arc
+use std::sync::atomic::AtomicBool
+use std::time::Duration
+
+use pkg::net::TcpListener
+use pkg::net::TcpStream
+use pkg::raw::Look
+use pkg::raw::keep
+use pkg::raw::unless_gone
+use pkg::select2
+use pkg::time
+
+/// A connection and the other side of it.
+fn pair() -> (Arc<TcpStream>, std::net::TcpStream) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let there = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap()
+    (Arc::new(listener.accept().unwrap().0), there)
+}
+
+/// Says that the other side of `stream` is gone once it is, and counts bytes as `then`.
+fn look(stream: Arc<TcpStream>, then: Look) -> impl Fn() -> Look {
+    move fn() {
+        let mut buffer = [0u8; 8]
+        match stream.try_read(&mut buffer) {
+            Ok(0) => Look::Gone
+            _ => then
+        }
+    }
+}
+
+struct Told(Arc<AtomicBool>)
+
+impl Drop for Told {
+    fn drop(&mut self) {
+        self.0.store(true)
+    }
+}
+
+#[test]
+fn work_ends_when_the_other_side_goes() {
+    let (here, there) = pair()
+    let dropped = Arc::new(AtomicBool::new(false))
+    let told = Told(dropped.clone())
+    let closer = std::thread::spawn(
+        move fn() {
+            std::thread::sleep(Duration::from_millis(30))
+            drop(there)
+        },
+    )
+    let done = unless_gone(
+        here.fd(),
+        look(here.clone(), Look::Again),
+        fn() {
+            let _told = told
+            select2(
+                fn() { Some(time::sleep(Duration::from_secs(60))) },
+                fn() { Some(time::sleep(Duration::from_secs(60))) },
+            )
+        },
+    )
+    assert(done.is_none() && dropped.load())
+    let _ = closer.join()
+}
+
+#[test]
+fn bytes_do_not_end_it() {
+    for then in [Look::Again, Look::Enough] {
+        let (here, mut there) = pair()
+        there.write_all(b"abc").unwrap()
+        let closed = then == Look::Enough
+        if closed {
+            drop(there)
+        }
+        let done = unless_gone(
+            here.fd(),
+            look(here.clone(), then),
+            fn() {
+                time::sleep(Duration::from_millis(30))
+                7
+            },
+        )
+        assert_eq(done, Some(7))
+        // The watch is over.
+        time::sleep(Duration::from_millis(5))
+    }
+}
+
+#[test]
+fn a_kept_task_goes_on_after_a_timeout() {
+    let mut task = keep(
+        fn() {
+            time::sleep(Duration::from_millis(40))
+            7
+        },
+    )
+    assert(time::timeout(Duration::from_millis(5), fn() { task.wait_task() }).is_err())
+    assert_eq(task.wait_task(), 7)
+}

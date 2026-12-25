@@ -1,0 +1,11 @@
+//! Waits of one's own, for packages on top of this one. tokio has none of it.
+pub use pkg::kept::keep
+pub use pkg::wait::Interest
+pub use pkg::wait::Look
+pub use pkg::wait::Waiter
+pub use pkg::wait::Waiters
+pub use pkg::wait::is_stop
+pub use pkg::wait::rests
+pub use pkg::wait::unless_gone
+pub use pkg::wait::until
+pub use pkg::wait::until_at

@@ -35,6 +35,15 @@ const EXPIRED: &str = "RS_TOKIO_EXPIRED"
 
 static NEXT: AtomicU64 = AtomicU64::new(1)
 
+/// The code of one that ends an `unless_gone`; its message is which.
+const GONE: &str = "RS_TOKIO_GONE"
+
+/// Whether `why` stops work rather than reports a fault. What catches one raises it again
+/// with `panic::resume_unwind`.
+pub fn is_stop(why: &Panic) -> bool {
+    [STOPPED, EXPIRED, GONE].contains(&why.code())
+}
+
 /// A number no other task, branch or timeout has.
 pub(package) fn fresh_id() -> u64 {
     NEXT.fetch_add(1)
@@ -270,8 +279,12 @@ struct Context {
     /// and the limits before this one have done their work.
     shield: Option<usize>
     poller: Option<(Arc<Poller>, Arc<Waker>)>
+    /// Set in an `unless_gone`.
+    watch: Option<Watch>
     /// Whether the package runs this thread, or it called `enter`.
     inside: bool
+    /// How often it had to wait.
+    rests: u64
 }
 
 fn fresh_context() -> RefCell<Context> {
@@ -282,7 +295,9 @@ fn fresh_context() -> RefCell<Context> {
             limits: Vec::new(),
             shield: None,
             poller: None,
+            watch: None,
             inside: thread::current().id() == 1,
+            rests: 0,
         },
     )
 }
@@ -539,6 +554,92 @@ pub(package) fn limited<F, T>(until: Instant, f: F) -> Option<T> where F: FnOnce
     }
 }
 
+/// A descriptor whose other side may go.
+#[derive(Clone)]
+struct Watch {
+    id: u64
+    fd: i32
+    look: Arc<dyn Fn() -> Look>
+    /// Whether it was found readable since `look` was last asked.
+    readable: bool
+}
+
+/// What an `unless_gone` learns when its descriptor can be read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    /// The other side is gone.
+    Gone
+    /// There was something else, which is taken; go on watching.
+    Again
+    /// Watch no longer.
+    Enough
+}
+
+/// Puts back the watch of the code around.
+struct Unwatch(Option<Watch>)
+
+impl Drop for Unwatch {
+    fn drop(&mut self) {
+        let before = self.0.take()
+        CONTEXT.with_borrow_mut(fn(c) { c.watch = before })
+    }
+}
+
+/// Run `f`; `None` if `look` said that the other side of `fd` is gone, which ends `f` at
+/// its wait. `look` is asked when `fd` can be read while `f` waits for something else.
+pub fn unless_gone<F, L, T>(
+    fd: i32,
+    look: L,
+    f: F,
+) -> Option<T> where F: FnOnce() -> T, L: Fn() -> Look + 'static {
+    let id = fresh_id()
+    let _shield = shield()
+    let watch = Watch {
+        id,
+        fd,
+        look: Arc::new(look),
+        readable: false,
+    }
+    let before = CONTEXT.with_borrow_mut(fn(c) { std::mem::replace(&mut c.watch, Some(watch)) })
+    let unwatch = Unwatch(before)
+    let result = panic::catch(f)
+    drop(unwatch)
+    match result {
+        Ok(value) => Some(value)
+        Err(why) => {
+            if why.code() == GONE && why.message() == id.to_string() {
+                return None
+            }
+            panic::resume_unwind(why)
+        }
+    }
+}
+
+/// Leave the `unless_gone` around if its other side is gone.
+fn leave_if_gone() {
+    let watch = CONTEXT.with_borrow_mut(
+        fn(c) {
+            let watch = c.watch.as_mut()?
+            std::mem::replace(&mut watch.readable, false).then_some(watch.clone())
+        },
+    )
+    let Some(watch) = watch else {
+        return
+    }
+    match (watch.look)() {
+        Look::Gone => {
+            let shielded = CONTEXT.with_borrow(fn(c) { c.shield.is_some() })
+            if !shielded && may_leave() {
+                panic::cancel(Panic::new(GONE, &watch.id.to_string()))
+            }
+            // Not again: this wait has to go on.
+            CONTEXT.with_borrow_mut(fn(c) { c.watch = None })
+        }
+        Look::Again => {}
+        Look::Enough => CONTEXT.with_borrow_mut(fn(c) { c.watch = None })
+    }
+}
+
 /// What a wait waits for besides `Waiter::wake`.
 #[derive(Clone, Copy)]
 pub enum Interest {
@@ -548,6 +649,11 @@ pub enum Interest {
     Read(i32)
     /// That a write to it will not.
     Write(i32)
+}
+
+/// How often this thread had to wait so far.
+pub fn rests() -> u64 {
+    CONTEXT.with_borrow(fn(c) { c.rests })
 }
 
 /// Wait until `ready` gives a value. It is asked at once, then each time the
@@ -587,6 +693,7 @@ pub fn until_at<F, T>(
         }
         leave_if_expired()
         rest(&me, interest, limit)
+        leave_if_gone()
     }
 }
 
@@ -604,7 +711,12 @@ fn spend() -> bool {
 /// Wait until `me` is woken, `interest` is met, or `limit` or a `timeout` passes. A
 /// thread that is polled gives control back for that, and goes on when polled again.
 fn rest(me: &Arc<Waiter>, interest: Interest, limit: Option<Instant>) {
-    CONTEXT.with_borrow_mut(fn(c) { c.budget = BUDGET })
+    CONTEXT.with_borrow_mut(
+        fn(c) {
+            c.budget = BUDGET
+            c.rests += 1
+        },
+    )
     let first = open_limits().iter().map(fn(limit) { limit.1 }).min()
     let first = match (first, limit) {
         (Some(a), Some(b)) => Some(a.min(b))
@@ -617,6 +729,7 @@ fn rest(me: &Arc<Waiter>, interest: Interest, limit: Option<Instant>) {
     }
     let clock = clock.as_deref()
     match interest {
+        Interest::Wake if watched(-1).is_some() => poll_socket(me, None, first, clock)
         Interest::Wake => {
             if me.polled {
                 me.give_back(false)
@@ -717,7 +830,7 @@ fn poll(me: &Waiter, fd: i32, write: bool, until: Option<Instant>, clock: Option
     if me.polled {
         me.give_back(false)
     }
-    poll_socket(me, fd, write, until, clock)
+    poll_socket(me, Some((fd, write)), until, clock)
     if let Some(clock) = clock {
         // The one that polls this has to run before the clock forgets the socket.
         if me.polled {
@@ -727,7 +840,22 @@ fn poll(me: &Waiter, fd: i32, write: bool, until: Option<Instant>, clock: Option
     }
 }
 
-fn poll_socket(me: &Waiter, fd: i32, write: bool, until: Option<Instant>, clock: Option<&Clock>) {
+/// The token of the descriptor of an `unless_gone`.
+const WATCHED: usize = 2
+
+/// The descriptor an `unless_gone` watches, if a wait for `fd` does not look at it anyway.
+fn watched(fd: i32) -> Option<i32> {
+    CONTEXT.with_borrow(fn(c) { c.watch.as_ref().map(fn(w) { w.fd }).filter(fn(w) { *w != fd }) })
+}
+
+/// Wait until `me` is woken, the socket can be read or, if it says so, written, or what is
+/// watched can be read.
+fn poll_socket(
+    me: &Waiter,
+    socket: Option<(i32, bool)>,
+    until: Option<Instant>,
+    clock: Option<&Clock>,
+) {
     let Ok((poller, waker)) = this_poller() else {
         // No descriptor left for a poller: look again soon instead.
         thread::sleep(Duration::from_millis(10))
@@ -740,9 +868,27 @@ fn poll_socket(me: &Waiter, fd: i32, write: bool, until: Option<Instant>, clock:
         }
         state.polling = Some(waker.clone())
     }
-    if poller.add(fd, 0, !write, write).is_ok() {
+    let watch = watched(socket.map(fn(s) { s.0 }).unwrap_or(-1))
+    if let Some(fd) = watch {
+        let _ = poller.add(fd, WATCHED, true, false)
+    }
+    if socket.is_none_or(fn(s) { poller.add(s.0, 0, !s.1, s.1).is_ok() }) {
         go_idle(me, clock)
-        let _ = poller.wait_one(left(until, clock))
+        let found = poller.wait_one(left(until, clock))
+        if found.is_ok_and(fn(found) { found.is_some_and(fn(r) { r.token == WATCHED }) }) {
+            CONTEXT.with_borrow_mut(
+                fn(c) {
+                    if let Some(watch) = &mut c.watch {
+                        watch.readable = true
+                    }
+                },
+            )
+        }
+        if let Some((fd, _)) = socket {
+            let _ = poller.remove(fd)
+        }
+    }
+    if let Some(fd) = watch {
         let _ = poller.remove(fd)
     }
     {

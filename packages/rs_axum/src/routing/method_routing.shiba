@@ -1,0 +1,669 @@
+//! What answers each method at a path.
+use std::convert::Infallible
+
+use rs_http::Method
+use rs_tower::Layer
+use rs_tower::Service
+
+use pkg::extract::Request
+use pkg::handler::Handler
+use pkg::handler::Pending
+use pkg::response::IntoResponse
+use pkg::response::Response
+use pkg::routing::IntoMakeService
+use pkg::routing::Route
+
+/// A set of methods.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MethodFilter(u16)
+
+impl MethodFilter {
+    pub const CONNECT: MethodFilter = MethodFilter(1)
+    pub const DELETE: MethodFilter = MethodFilter(2)
+    pub const GET: MethodFilter = MethodFilter(4)
+    pub const HEAD: MethodFilter = MethodFilter(8)
+    pub const OPTIONS: MethodFilter = MethodFilter(16)
+    pub const PATCH: MethodFilter = MethodFilter(32)
+    pub const POST: MethodFilter = MethodFilter(64)
+    pub const PUT: MethodFilter = MethodFilter(128)
+    pub const TRACE: MethodFilter = MethodFilter(256)
+    fn contains(self, other: MethodFilter) -> bool {
+        (self.0 & other.0) == other.0
+    }
+    pub const fn or(self, other: MethodFilter) -> MethodFilter {
+        MethodFilter(self.0 | other.0)
+    }
+}
+
+/// A method that has no `MethodFilter`.
+#[derive(Debug)]
+pub struct NoMatchingMethodFilter { method: Method }
+
+impl NoMatchingMethodFilter {
+    pub fn method(&self) -> &Method {
+        &self.method
+    }
+}
+
+impl std::fmt::Display for NoMatchingMethodFilter {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str(&format("no `MethodFilter` for `{}`", self.method))
+    }
+}
+
+impl std::error::Error for NoMatchingMethodFilter {}
+
+impl TryFrom<Method> for MethodFilter {
+    type Error = NoMatchingMethodFilter
+    fn try_from(method: Method) -> Result<MethodFilter, NoMatchingMethodFilter> {
+        let at = METHODS.iter().position(fn(known) { known.0 == method.as_str() })
+        match at {
+            Some(at) => Ok(METHODS[at].1)
+            None => Err(NoMatchingMethodFilter { method })
+        }
+    }
+}
+
+/// In the order axum names them in `allow`.
+const METHODS: [(&str, MethodFilter); 9] = [
+    ("GET", MethodFilter::GET),
+    ("HEAD", MethodFilter::HEAD),
+    ("TRACE", MethodFilter::TRACE),
+    ("PUT", MethodFilter::PUT),
+    ("POST", MethodFilter::POST),
+    ("PATCH", MethodFilter::PATCH),
+    ("OPTIONS", MethodFilter::OPTIONS),
+    ("DELETE", MethodFilter::DELETE),
+    ("CONNECT", MethodFilter::CONNECT),
+]
+
+const GET: usize = 0
+
+const HEAD: usize = 1
+
+/// What answers one method, or none of them.
+pub(package) enum Endpoint<S> {
+    None
+    Route(Route)
+    Handler(Pending<S>)
+}
+
+impl<S> Clone for Endpoint<S> {
+    fn clone(&self) -> Endpoint<S> {
+        match self {
+            Endpoint::None => Endpoint::None
+            Endpoint::Route(route) => Endpoint::Route(route.clone())
+            Endpoint::Handler(handler) => Endpoint::Handler(handler.clone())
+        }
+    }
+}
+
+impl<S> Endpoint<S> where S: Clone + Send + Sync + 'static {
+    pub(package) fn is_none(&self) -> bool {
+        match self {
+            Endpoint::None => true
+            _ => false
+        }
+    }
+    pub(package) fn layer<L>(
+        self,
+        layer: &L,
+    ) -> Endpoint<S> where L: Layer<Route> + Clone + Send + Sync + 'static,
+        L::Service: Service<Request> + Clone + Send + Sync + 'static,
+        <L::Service as Service<Request>>::Response: IntoResponse,
+        <L::Service as Service<Request>>::Error: Into<Infallible> {
+        match self {
+            Endpoint::None => Endpoint::None
+            Endpoint::Route(route) => Endpoint::Route(route.layer(layer))
+            Endpoint::Handler(handler) => {
+                let layer = layer.clone()
+                Endpoint::Handler(handler.map(move fn(route) { route.layer(&layer) }))
+            }
+        }
+    }
+    pub(package) fn with_state<S2>(self, state: &S) -> Endpoint<S2> {
+        match self {
+            Endpoint::None => Endpoint::None
+            Endpoint::Route(route) => Endpoint::Route(route)
+            Endpoint::Handler(handler) => Endpoint::Route(handler.into_route(state.clone()))
+        }
+    }
+    /// Its service, or `None` if it has none.
+    pub(package) fn route(&self, state: &S) -> Option<Route> {
+        match self {
+            Endpoint::None => None
+            Endpoint::Route(route) => Some(route.clone())
+            Endpoint::Handler(handler) => Some(handler.into_route(state.clone()))
+        }
+    }
+}
+
+/// What answers where nothing else does.
+pub(package) struct Fallback<S> {
+    /// Whether it is axum's own, which another replaces when routers are merged.
+    default: bool
+    endpoint: Endpoint<S>
+}
+
+impl<S> Clone for Fallback<S> {
+    fn clone(&self) -> Fallback<S> {
+        Fallback { default: self.default, endpoint: self.endpoint.clone() }
+    }
+}
+
+impl<S> Fallback<S> where S: Clone + Send + Sync + 'static {
+    pub(package) fn default_to(route: Route) -> Fallback<S> {
+        Fallback { default: true, endpoint: Endpoint::Route(route) }
+    }
+    pub(package) fn new(endpoint: Endpoint<S>) -> Fallback<S> {
+        Fallback { default: false, endpoint }
+    }
+    /// `None` if both are the program's.
+    pub(package) fn merge(self, other: Fallback<S>) -> Option<Fallback<S>> {
+        if self.default {
+            Some(other)
+        } else if other.default {
+            Some(self)
+        } else {
+            None
+        }
+    }
+    pub(package) fn layer<L>(
+        self,
+        layer: &L,
+    ) -> Fallback<S> where L: Layer<Route> + Clone + Send + Sync + 'static,
+        L::Service: Service<Request> + Clone + Send + Sync + 'static,
+        <L::Service as Service<Request>>::Response: IntoResponse,
+        <L::Service as Service<Request>>::Error: Into<Infallible> {
+        Fallback { default: self.default, endpoint: self.endpoint.layer(layer) }
+    }
+    pub(package) fn with_state<S2>(self, state: &S) -> Fallback<S2> {
+        Fallback { default: self.default, endpoint: self.endpoint.with_state(state) }
+    }
+    pub(package) fn answer(&self, req: Request, state: &S, allow: Option<&str>) -> Response {
+        self.endpoint.route(state).unwrap_or_else(Route::not_found).answer(req, allow)
+    }
+}
+
+/// What answers each method; a method it has nothing for is a 405.
+pub struct MethodRouter<S = ()> {
+    /// In the order of `METHODS`.
+    methods: Vec<Endpoint<S>>
+    fallback: Fallback<S>
+    /// What to say in `allow`; `None` says nothing.
+    allow: Option<String>
+}
+
+impl<S> Clone for MethodRouter<S> {
+    fn clone(&self) -> MethodRouter<S> {
+        MethodRouter {
+            methods: self.methods.clone(),
+            fallback: self.fallback.clone(),
+            allow: self.allow.clone(),
+        }
+    }
+}
+
+impl<S> std::fmt::Debug for MethodRouter<S> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.debug_struct("MethodRouter").field("allow_header", &self.allow).finish()
+    }
+}
+
+impl<S> Default for MethodRouter<S> where S: Clone + Send + Sync + 'static {
+    fn default() -> MethodRouter<S> {
+        MethodRouter::new()
+    }
+}
+
+impl<S> MethodRouter<S> where S: Clone + Send + Sync + 'static {
+    /// One that answers 405 to all.
+    pub fn new() -> MethodRouter<S> {
+        MethodRouter {
+            methods: METHODS.iter().map(fn(_) { Endpoint::None }).collect(),
+            fallback: Fallback::default_to(method_not_allowed()),
+            allow: Some(String::new()),
+        }
+    }
+    fn set(self, filter: MethodFilter, endpoint: Endpoint<S>) -> MethodRouter<S> {
+        let mut this = self
+        for (at, (name, one)) in METHODS.iter().enumerate() {
+            if !filter.contains(*one) {
+                continue
+            }
+            assert(
+                this.methods[at].is_none(),
+                &format(
+                    "Overlapping method route. Cannot add two method routes that both handle `{name}`",
+                ),
+            )
+            this.methods[at] = endpoint.clone()
+            this.allow(name)
+            if at == GET {
+                this.allow("HEAD")
+            }
+        }
+        this
+    }
+    fn allow(&mut self, name: &str) {
+        if let Some(allow) = &mut self.allow {
+            if allow.is_empty() {
+                allow.push_str(name)
+            } else if !allow.contains(name) {
+                allow.push(',')
+                allow.push_str(name)
+            }
+        }
+    }
+    /// Let `handler` answer the methods of `filter`.
+    pub fn on<H, T>(
+        self,
+        filter: MethodFilter,
+        handler: H,
+    ) -> MethodRouter<S> where H: Handler<T, S>, T: 'static {
+        self.set(filter, Endpoint::Handler(Pending::new(handler)))
+    }
+    pub fn on_service<T>(
+        self,
+        filter: MethodFilter,
+        service: T,
+    ) -> MethodRouter<S> where T: Service<Request, Error = Infallible> + Clone + Send + Sync +
+        'static, T::Response: IntoResponse {
+        self.set(filter, Endpoint::Route(Route::of(service)))
+    }
+    pub fn connect<H, T>(self, handler: H) -> MethodRouter<S> where H: Handler<T, S>, T: 'static {
+        self.on(MethodFilter::CONNECT, handler)
+    }
+    pub fn connect_service<T>(
+        self,
+        service: T,
+    ) -> MethodRouter<S> where T: Service<Request, Error = Infallible> + Clone + Send + Sync +
+        'static, T::Response: IntoResponse {
+        self.on_service(MethodFilter::CONNECT, service)
+    }
+    pub fn delete<H, T>(self, handler: H) -> MethodRouter<S> where H: Handler<T, S>, T: 'static {
+        self.on(MethodFilter::DELETE, handler)
+    }
+    pub fn delete_service<T>(
+        self,
+        service: T,
+    ) -> MethodRouter<S> where T: Service<Request, Error = Infallible> + Clone + Send + Sync +
+        'static, T::Response: IntoResponse {
+        self.on_service(MethodFilter::DELETE, service)
+    }
+    pub fn get<H, T>(self, handler: H) -> MethodRouter<S> where H: Handler<T, S>, T: 'static {
+        self.on(MethodFilter::GET, handler)
+    }
+    pub fn get_service<T>(
+        self,
+        service: T,
+    ) -> MethodRouter<S> where T: Service<Request, Error = Infallible> + Clone + Send + Sync +
+        'static, T::Response: IntoResponse {
+        self.on_service(MethodFilter::GET, service)
+    }
+    pub fn head<H, T>(self, handler: H) -> MethodRouter<S> where H: Handler<T, S>, T: 'static {
+        self.on(MethodFilter::HEAD, handler)
+    }
+    pub fn head_service<T>(
+        self,
+        service: T,
+    ) -> MethodRouter<S> where T: Service<Request, Error = Infallible> + Clone + Send + Sync +
+        'static, T::Response: IntoResponse {
+        self.on_service(MethodFilter::HEAD, service)
+    }
+    pub fn options<H, T>(self, handler: H) -> MethodRouter<S> where H: Handler<T, S>, T: 'static {
+        self.on(MethodFilter::OPTIONS, handler)
+    }
+    pub fn options_service<T>(
+        self,
+        service: T,
+    ) -> MethodRouter<S> where T: Service<Request, Error = Infallible> + Clone + Send + Sync +
+        'static, T::Response: IntoResponse {
+        self.on_service(MethodFilter::OPTIONS, service)
+    }
+    pub fn patch<H, T>(self, handler: H) -> MethodRouter<S> where H: Handler<T, S>, T: 'static {
+        self.on(MethodFilter::PATCH, handler)
+    }
+    pub fn patch_service<T>(
+        self,
+        service: T,
+    ) -> MethodRouter<S> where T: Service<Request, Error = Infallible> + Clone + Send + Sync +
+        'static, T::Response: IntoResponse {
+        self.on_service(MethodFilter::PATCH, service)
+    }
+    pub fn post<H, T>(self, handler: H) -> MethodRouter<S> where H: Handler<T, S>, T: 'static {
+        self.on(MethodFilter::POST, handler)
+    }
+    pub fn post_service<T>(
+        self,
+        service: T,
+    ) -> MethodRouter<S> where T: Service<Request, Error = Infallible> + Clone + Send + Sync +
+        'static, T::Response: IntoResponse {
+        self.on_service(MethodFilter::POST, service)
+    }
+    pub fn put<H, T>(self, handler: H) -> MethodRouter<S> where H: Handler<T, S>, T: 'static {
+        self.on(MethodFilter::PUT, handler)
+    }
+    pub fn put_service<T>(
+        self,
+        service: T,
+    ) -> MethodRouter<S> where T: Service<Request, Error = Infallible> + Clone + Send + Sync +
+        'static, T::Response: IntoResponse {
+        self.on_service(MethodFilter::PUT, service)
+    }
+    pub fn trace<H, T>(self, handler: H) -> MethodRouter<S> where H: Handler<T, S>, T: 'static {
+        self.on(MethodFilter::TRACE, handler)
+    }
+    pub fn trace_service<T>(
+        self,
+        service: T,
+    ) -> MethodRouter<S> where T: Service<Request, Error = Infallible> + Clone + Send + Sync +
+        'static, T::Response: IntoResponse {
+        self.on_service(MethodFilter::TRACE, service)
+    }
+    /// Let `handler` answer what no method of this does.
+    pub fn fallback<H, T>(self, handler: H) -> MethodRouter<S> where H: Handler<T, S>, T: 'static {
+        MethodRouter { fallback: Fallback::new(Endpoint::Handler(Pending::new(handler))), ..self }
+    }
+    pub fn fallback_service<T>(
+        self,
+        service: T,
+    ) -> MethodRouter<S> where T: Service<Request, Error = Infallible> + Clone + Send + Sync +
+        'static, T::Response: IntoResponse {
+        MethodRouter { fallback: Fallback::new(Endpoint::Route(Route::of(service))), ..self }
+    }
+    pub(package) fn default_fallback(self, handler: Pending<S>) -> MethodRouter<S> {
+        if self.fallback.default {
+            return MethodRouter { fallback: Fallback::new(Endpoint::Handler(handler)), ..self }
+        }
+        self
+    }
+    /// Put `layer` around each method, and the 405.
+    pub fn layer<L>(
+        self,
+        layer: L,
+    ) -> MethodRouter<S> where L: Layer<Route> + Clone + Send + Sync + 'static,
+        L::Service: Service<Request> + Clone + Send + Sync + 'static,
+        <L::Service as Service<Request>>::Response: IntoResponse,
+        <L::Service as Service<Request>>::Error: Into<Infallible> {
+        MethodRouter {
+            methods: self.methods.into_iter().map(fn(method) { method.layer(&layer) }).collect(),
+            fallback: self.fallback.layer(&layer),
+            allow: self.allow,
+        }
+    }
+    /// Put `layer` around each method there is.
+    pub fn route_layer<L>(
+        self,
+        layer: L,
+    ) -> MethodRouter<S> where L: Layer<Route> + Clone + Send + Sync + 'static,
+        L::Service: Service<Request> + Clone + Send + Sync + 'static,
+        <L::Service as Service<Request>>::Response: IntoResponse,
+        <L::Service as Service<Request>>::Error: Into<Infallible> {
+        assert(
+            !self.methods.iter().all(fn(method) { method.is_none() }),
+            "Adding a route_layer before any routes is a no-op. Add the routes you want the layer to apply to first.",
+        )
+        MethodRouter {
+            methods: self.methods.into_iter().map(fn(method) { method.layer(&layer) }).collect(),
+            fallback: self.fallback,
+            allow: self.allow,
+        }
+    }
+    pub(package) fn merge_for_path(self, path: Option<&str>, other: MethodRouter<S>) -> Result<
+        MethodRouter<S>,
+        String,
+    > {
+        let mut methods = Vec::new()
+        let pairs = self.methods.into_iter().zip(other.methods)
+        for ((first, second), (name, _)) in pairs.zip(METHODS.iter()) {
+            methods.push(
+                match (first, second) {
+                    (pick, Endpoint::None) => pick
+                    (Endpoint::None, pick) => pick
+                    _ => return Err(
+                        match path {
+                            Some(path) => format(
+                                "Overlapping method route. Handler for `{name} {path}` already exists",
+                            )
+                            None => format(
+                                "Overlapping method route. Cannot merge two method routes that both define `{name}`",
+                            )
+                        },
+                    )
+                },
+            )
+        }
+        let fallback = self.fallback.merge(other.fallback).ok_or_else(
+            fn() { "Cannot merge two `MethodRouter`s that both have a fallback".to_string() },
+        )?
+        let allow = match (self.allow, other.allow) {
+            (Some(a), Some(b)) => Some(
+                if a.is_empty() || b.is_empty() {
+                    a + &b
+                } else {
+                    format("{a},{b}")
+                },
+            )
+            _ => None
+        }
+        Ok(MethodRouter { methods, fallback, allow })
+    }
+    /// The methods of both.
+    pub fn merge(self, other: MethodRouter<S>) -> MethodRouter<S> {
+        self.merge_for_path(None, other).unwrap_or_else(fn(e) { panic(&e) })
+    }
+    pub fn with_state<S2>(self, state: S) -> MethodRouter<S2> {
+        MethodRouter {
+            methods: self.methods.into_iter().map(
+                fn(method) { method.with_state(&state) },
+            ).collect(),
+            fallback: self.fallback.with_state(&state),
+            allow: self.allow,
+        }
+    }
+    pub(package) fn answer(&self, req: Request, state: &S) -> Response {
+        let method = req.method().as_str()
+        let at = METHODS.iter().position(fn(known) { known.0 == method })
+        let mut route = at.and_then(fn(at) { self.methods[at].route(state) })
+        if route.is_none() && at == Some(HEAD) {
+            route = self.methods[GET].route(state)
+        }
+        if let Some(route) = route {
+            return route.answer(req, None)
+        }
+        self.fallback.answer(req, state, self.allow.as_deref())
+    }
+}
+
+fn method_not_allowed() -> Route {
+    Route::of(
+        rs_tower::service_fn(
+            fn(_: Request) -> Result<Response, Infallible> {
+                Ok(rs_http::StatusCode::METHOD_NOT_ALLOWED.into_response())
+            },
+        ),
+    )
+}
+
+impl MethodRouter<()> {
+    pub fn into_make_service(self) -> IntoMakeService<MethodRouter<()>> {
+        IntoMakeService::new(self.with_state(()))
+    }
+}
+
+impl Service<Request> for MethodRouter<()> {
+    type Response = Response
+    type Error = Infallible
+    fn call(&mut self, req: Request) -> Result<Response, Infallible> {
+        Ok(self.answer(req, &()))
+    }
+}
+
+/// Marks a `MethodRouter` as the handler.
+pub enum MethodRouterHandler {}
+
+impl<S> Handler<MethodRouterHandler, S> for MethodRouter<S> where S: Clone + Send + Sync +
+    'static {
+    fn call(self, req: Request, state: S) -> Response {
+        self.answer(req, &state)
+    }
+}
+
+/// Route the methods of `filter` to `handler`.
+pub fn on<H, T, S>(
+    filter: MethodFilter,
+    handler: H,
+) -> MethodRouter<S> where H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static {
+    MethodRouter::new().on(filter, handler)
+}
+
+pub fn on_service<T, S>(
+    filter: MethodFilter,
+    service: T,
+) -> MethodRouter<S> where T: Service<Request, Error = Infallible> + Clone + Send + Sync + 'static,
+    T::Response: IntoResponse, S: Clone + Send + Sync + 'static {
+    MethodRouter::new().on_service(filter, service)
+}
+
+/// Route every method to `handler`.
+pub fn any<H, T, S>(
+    handler: H,
+) -> MethodRouter<S> where H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static {
+    let router = MethodRouter::new().fallback(handler)
+    MethodRouter { allow: None, ..router }
+}
+
+pub fn any_service<T, S>(
+    service: T,
+) -> MethodRouter<S> where T: Service<Request, Error = Infallible> + Clone + Send + Sync + 'static,
+    T::Response: IntoResponse, S: Clone + Send + Sync + 'static {
+    let router = MethodRouter::new().fallback_service(service)
+    MethodRouter { allow: None, ..router }
+}
+
+/// Route `CONNECT` to `handler`.
+pub fn connect<H, T, S>(
+    handler: H,
+) -> MethodRouter<S> where H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static {
+    MethodRouter::new().on(MethodFilter::CONNECT, handler)
+}
+
+pub fn connect_service<T, S>(
+    service: T,
+) -> MethodRouter<S> where T: Service<Request, Error = Infallible> + Clone + Send + Sync + 'static,
+    T::Response: IntoResponse, S: Clone + Send + Sync + 'static {
+    MethodRouter::new().on_service(MethodFilter::CONNECT, service)
+}
+
+/// Route `DELETE` to `handler`.
+pub fn delete<H, T, S>(
+    handler: H,
+) -> MethodRouter<S> where H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static {
+    MethodRouter::new().on(MethodFilter::DELETE, handler)
+}
+
+pub fn delete_service<T, S>(
+    service: T,
+) -> MethodRouter<S> where T: Service<Request, Error = Infallible> + Clone + Send + Sync + 'static,
+    T::Response: IntoResponse, S: Clone + Send + Sync + 'static {
+    MethodRouter::new().on_service(MethodFilter::DELETE, service)
+}
+
+/// Route `GET` to `handler`.
+pub fn get<H, T, S>(
+    handler: H,
+) -> MethodRouter<S> where H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static {
+    MethodRouter::new().on(MethodFilter::GET, handler)
+}
+
+pub fn get_service<T, S>(
+    service: T,
+) -> MethodRouter<S> where T: Service<Request, Error = Infallible> + Clone + Send + Sync + 'static,
+    T::Response: IntoResponse, S: Clone + Send + Sync + 'static {
+    MethodRouter::new().on_service(MethodFilter::GET, service)
+}
+
+/// Route `HEAD` to `handler`.
+pub fn head<H, T, S>(
+    handler: H,
+) -> MethodRouter<S> where H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static {
+    MethodRouter::new().on(MethodFilter::HEAD, handler)
+}
+
+pub fn head_service<T, S>(
+    service: T,
+) -> MethodRouter<S> where T: Service<Request, Error = Infallible> + Clone + Send + Sync + 'static,
+    T::Response: IntoResponse, S: Clone + Send + Sync + 'static {
+    MethodRouter::new().on_service(MethodFilter::HEAD, service)
+}
+
+/// Route `OPTIONS` to `handler`.
+pub fn options<H, T, S>(
+    handler: H,
+) -> MethodRouter<S> where H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static {
+    MethodRouter::new().on(MethodFilter::OPTIONS, handler)
+}
+
+pub fn options_service<T, S>(
+    service: T,
+) -> MethodRouter<S> where T: Service<Request, Error = Infallible> + Clone + Send + Sync + 'static,
+    T::Response: IntoResponse, S: Clone + Send + Sync + 'static {
+    MethodRouter::new().on_service(MethodFilter::OPTIONS, service)
+}
+
+/// Route `PATCH` to `handler`.
+pub fn patch<H, T, S>(
+    handler: H,
+) -> MethodRouter<S> where H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static {
+    MethodRouter::new().on(MethodFilter::PATCH, handler)
+}
+
+pub fn patch_service<T, S>(
+    service: T,
+) -> MethodRouter<S> where T: Service<Request, Error = Infallible> + Clone + Send + Sync + 'static,
+    T::Response: IntoResponse, S: Clone + Send + Sync + 'static {
+    MethodRouter::new().on_service(MethodFilter::PATCH, service)
+}
+
+/// Route `POST` to `handler`.
+pub fn post<H, T, S>(
+    handler: H,
+) -> MethodRouter<S> where H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static {
+    MethodRouter::new().on(MethodFilter::POST, handler)
+}
+
+pub fn post_service<T, S>(
+    service: T,
+) -> MethodRouter<S> where T: Service<Request, Error = Infallible> + Clone + Send + Sync + 'static,
+    T::Response: IntoResponse, S: Clone + Send + Sync + 'static {
+    MethodRouter::new().on_service(MethodFilter::POST, service)
+}
+
+/// Route `PUT` to `handler`.
+pub fn put<H, T, S>(
+    handler: H,
+) -> MethodRouter<S> where H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static {
+    MethodRouter::new().on(MethodFilter::PUT, handler)
+}
+
+pub fn put_service<T, S>(
+    service: T,
+) -> MethodRouter<S> where T: Service<Request, Error = Infallible> + Clone + Send + Sync + 'static,
+    T::Response: IntoResponse, S: Clone + Send + Sync + 'static {
+    MethodRouter::new().on_service(MethodFilter::PUT, service)
+}
+
+/// Route `TRACE` to `handler`.
+pub fn trace<H, T, S>(
+    handler: H,
+) -> MethodRouter<S> where H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static {
+    MethodRouter::new().on(MethodFilter::TRACE, handler)
+}
+
+pub fn trace_service<T, S>(
+    service: T,
+) -> MethodRouter<S> where T: Service<Request, Error = Infallible> + Clone + Send + Sync + 'static,
+    T::Response: IntoResponse, S: Clone + Send + Sync + 'static {
+    MethodRouter::new().on_service(MethodFilter::TRACE, service)
+}

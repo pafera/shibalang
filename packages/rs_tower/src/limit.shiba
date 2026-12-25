@@ -1,0 +1,73 @@
+//! `tower::limit`.
+use std::sync::Arc
+
+use rs_tokio::sync::Semaphore
+
+use pkg::layer::Layer
+use pkg::service::Service
+
+/// A service that answers so many requests at a time; the others wait.
+#[derive(Clone, Debug)]
+pub struct ConcurrencyLimit<S> {
+    inner: S
+    places: Arc<Semaphore>
+}
+
+impl<S> ConcurrencyLimit<S> {
+    pub fn new(inner: S, max: usize) -> ConcurrencyLimit<S> {
+        ConcurrencyLimit { inner, places: Arc::new(Semaphore::new(max)) }
+    }
+}
+
+impl<S, Request> Service<Request> for ConcurrencyLimit<S> where S: Service<Request> {
+    type Response = S::Response
+    type Error = S::Error
+    fn call(&mut self, request: Request) -> Result<S::Response, S::Error> {
+        let _place = self.places.acquire()
+        self.inner.wait_ready()?
+        self.inner.call(request)
+    }
+}
+
+/// Each service it makes has a limit of its own.
+#[derive(Clone, Debug)]
+pub struct ConcurrencyLimitLayer { max: usize }
+
+impl ConcurrencyLimitLayer {
+    pub fn new(max: usize) -> ConcurrencyLimitLayer {
+        ConcurrencyLimitLayer { max }
+    }
+}
+
+impl<S> Layer<S> for ConcurrencyLimitLayer {
+    type Service = ConcurrencyLimit<S>
+    fn layer(&self, inner: S) -> ConcurrencyLimit<S> {
+        ConcurrencyLimit::new(inner, self.max)
+    }
+}
+
+/// The services it makes share one limit.
+#[derive(Clone, Debug)]
+pub struct GlobalConcurrencyLimitLayer { places: Arc<Semaphore> }
+
+impl GlobalConcurrencyLimitLayer {
+    pub fn new(max: usize) -> GlobalConcurrencyLimitLayer {
+        GlobalConcurrencyLimitLayer { places: Arc::new(Semaphore::new(max)) }
+    }
+    pub fn with_semaphore(places: Arc<Semaphore>) -> GlobalConcurrencyLimitLayer {
+        GlobalConcurrencyLimitLayer { places }
+    }
+}
+
+impl<S> Layer<S> for GlobalConcurrencyLimitLayer {
+    type Service = ConcurrencyLimit<S>
+    fn layer(&self, inner: S) -> ConcurrencyLimit<S> {
+        ConcurrencyLimit { inner, places: self.places.clone() }
+    }
+}
+
+pub mod concurrency {
+    pub use pkg::limit::ConcurrencyLimit
+    pub use pkg::limit::ConcurrencyLimitLayer
+    pub use pkg::limit::GlobalConcurrencyLimitLayer
+}

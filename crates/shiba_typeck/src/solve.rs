@@ -357,8 +357,24 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
 
     /// The self type the one impl gives whose trait arguments are this
     /// obligation's and whose self type fits the partly known `self_ty`:
-    /// `Vec<_>: FromIterator<i64>` is `Vec<i64>`.
-    pub(crate) fn self_ty_of(&self, obligation: &TraitRef, self_ty: Ty) -> Option<Ty> {
+    /// `Vec<_>: FromIterator<i64>` is `Vec<i64>`. An impl for any type is asked what it wants
+    /// of that type: `impl<T, R> Ext<R> for T where T: Service<R>`.
+    pub(crate) fn self_ty_of(
+        &self,
+        obligation: &TraitRef,
+        self_ty: Ty,
+        param_env: &[TraitRef],
+    ) -> Option<Ty> {
+        self.self_ty_within(obligation, self_ty, param_env, 4)
+    }
+
+    fn self_ty_within(
+        &self,
+        obligation: &TraitRef,
+        self_ty: Ty,
+        param_env: &[TraitRef],
+        depth: usize,
+    ) -> Option<Ty> {
         let tcx = self.tcx();
         let wanted: Vec<Ty> = obligation
             .substs
@@ -384,13 +400,45 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             if !fits {
                 continue;
             }
+            // Its where-clauses may say more: `impl<F: Fn(A), A> T for Of<F, (A,)>`.
+            self.infer_from_predicates(id, &mut bindings, param_env);
+            let substs = self.substs_of(id, &bindings);
+            if (self.ctxt.predicates_of(id).iter())
+                .any(|bound| self.call_differs(&self.substitute(bound, &substs), param_env))
+            {
+                continue;
+            }
             if found.is_some() {
                 return None;
             }
-            let ty = self.substs_of(id, &bindings).subst(tcx, reference.self_ty);
-            found = Some(ty);
+            found = Some((id, substs, reference.self_ty));
         }
-        found.filter(|ty| !ty.has_error(tcx))
+        let (id, substs, declared) = found?;
+        if depth > 0 && matches!(tcx.kind(declared), TyKind::Param(..)) {
+            let mut wants = (self.ctxt.predicates_of(id).iter())
+                .filter(|predicate| predicate.self_ty == declared)
+                .map(|predicate| self.substitute(predicate, &substs))
+                .filter(|goal| !goal.substs.tys().any(|ty| ty.has_error(tcx)));
+            return wants
+                .find_map(|goal| self.self_ty_within(&goal, self_ty, param_env, depth - 1));
+        }
+        let found = Some(substs.subst(tcx, declared)).filter(|ty| !ty.has_error(tcx))?;
+        // What the impl wants of a type inside may decide that: `impl<I: T> T for Of<I>`.
+        for predicate in self.ctxt.predicates_of(id).iter().filter(|_| depth > 0) {
+            let goal = self.substitute(predicate, &substs);
+            let inner = self.infcx.resolve(goal.self_ty);
+            let open = inner.has_infer(tcx) && !matches!(tcx.kind(inner), TyKind::Infer(_));
+            let known = !goal.substs.tys().any(|ty| {
+                let ty = self.infcx.resolve(ty);
+                ty.has_error(tcx) || ty.has_infer(tcx)
+            });
+            if open && known && !inner.has_error(tcx) {
+                if let Some(ty) = self.self_ty_within(&goal, inner, param_env, depth - 1) {
+                    self.infcx.unify(inner, ty);
+                }
+            }
+        }
+        Some(found)
     }
 
     /// The trait arguments with which `self_ty` implements `trait_`, when one
@@ -427,23 +475,36 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         if matches!(self.ctxt.lang_name(trait_), Some("Fn" | "FnMut" | "FnOnce")) {
             return self.callable_args(self_ty);
         }
-        // Any arguments: an error type matches whatever an impl declares.
-        let open = TraitRef {
+        // An error type matches whatever an impl declares.
+        let any = |keep: bool| TraitRef {
             trait_,
             self_ty,
             substs: Substs::new(
-                predicate
-                    .substs
-                    .0
-                    .iter()
+                (predicate.substs.0.iter())
                     .map(|arg| match arg {
-                        GenericArg::Ty(_) => GenericArg::Ty(tcx.error()),
+                        GenericArg::Ty(ty) => {
+                            let ty = self.infcx.resolve(*ty);
+                            GenericArg::Ty(if keep && !ty.has_infer(tcx) {
+                                ty
+                            } else {
+                                tcx.error()
+                            })
+                        }
                         GenericArg::Region(region) => GenericArg::Region(*region),
                     })
                     .collect(),
             ),
         };
-        match self.select(&open, param_env).ok()? {
+        let open = any(false);
+        // Where several impls may do, the arguments that are known can decide.
+        let found = self.select(&open, param_env).or_else(|_| {
+            let known = any(true);
+            if known == open {
+                return Err(SelectionError::Ambiguous);
+            }
+            self.select(&known, param_env)
+        });
+        match found.ok()? {
             ImplSource::Impl(id, substs) => {
                 let reference = self.ctxt.impl_trait_ref(id)?;
                 Some(
@@ -486,6 +547,19 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         bindings: &mut [Option<Ty>],
         param_env: &[TraitRef],
     ) {
+        /// Puts what `to` says in the place of each projection of `known` types.
+        struct Settle<'a> {
+            known: &'a dyn Fn(Ty) -> bool,
+            to: &'a dyn Fn(Ty) -> Ty,
+        }
+        impl Folder for Settle<'_> {
+            fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+                if matches!(tcx.kind(ty), TyKind::Projection { .. }) && (self.known)(ty) {
+                    return (self.to)(ty);
+                }
+                shiba_types::fold_ty(self, tcx, ty)
+            }
+        }
         let tcx = self.tcx();
         let open = |ty: Ty, bindings: &[Option<Ty>]| {
             let mut stack = vec![ty];
@@ -510,19 +584,30 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 {
                     continue;
                 }
-                let self_ty = self.substs_of(id, bindings).subst(tcx, predicate.self_ty);
-                let Some(actual) = self.trait_args_of(predicate, self_ty, param_env) else {
+                let substs = self.substs_of(id, bindings);
+                let goal = self.substitute(predicate, &substs);
+                let Some(actual) = self.trait_args_of(&goal, goal.self_ty, param_env) else {
                     continue;
                 };
-                let pattern: Vec<Ty> = predicate.substs.tys().collect();
-                // An impl for any argument (`impl<N> Shl<N> for i64`) decides none.
-                if pattern.len() != actual.len() || actual.iter().any(|ty| ty.has_error(tcx)) {
+                // `S::Item` in `F: FnMut(S::Item) -> T` is what the known `S` makes it.
+                let mut settle = Settle {
+                    known: &|ty| !open(ty, bindings),
+                    to: &|ty| self.normalize(substs.subst(tcx, ty), param_env),
+                };
+                let pattern: Vec<Ty> = (predicate.substs.tys())
+                    .map(|ty| settle.fold_ty(tcx, ty))
+                    .collect();
+                if pattern.len() != actual.len() {
                     continue;
                 }
                 let mut trial = bindings.to_vec();
-                if pattern.into_iter().zip(actual).all(|(pattern, actual)| {
-                    probe::match_ty(self.ctxt, pattern, actual, &mut trial)
-                }) {
+                // An impl for any argument (`impl<N> Shl<N> for i64`) does not decide that.
+                if (pattern.into_iter().zip(actual))
+                    .filter(|(_, actual)| !actual.has_error(tcx))
+                    .all(|(pattern, actual)| {
+                        probe::match_ty(self.ctxt, pattern, actual, &mut trial)
+                    })
+                {
                     progress |= trial.iter().flatten().count() > bindings.iter().flatten().count();
                     bindings.copy_from_slice(&trial);
                 }
@@ -549,7 +634,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 else {
                     continue;
                 };
-                let actual = self.infcx.resolve(actual);
+                let actual = self.normalize(self.infcx.resolve(actual), param_env);
                 if actual.has_error(tcx) {
                     continue;
                 }
@@ -755,7 +840,18 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             "Copy" => Some(builtin_if(self.is_copy(self_ty), BuiltinImpl::Copy)),
             // Every built-in `Copy` type is a built-in `Clone` type, and no
             // other type is: an ADT needs an impl either way.
-            "Clone" => Some(builtin_if(self.is_copy(self_ty), BuiltinImpl::Clone)),
+            "Clone" => {
+                // A closure is what it captured.
+                let captured = match kind {
+                    TyKind::Closure(_, substs) if !self.is_copy(self_ty) => substs.ty(0),
+                    _ => None,
+                };
+                let holds = match captured {
+                    Some(env) => self.holds(obligation.trait_, env, param_env),
+                    None => self.is_copy(self_ty),
+                };
+                Some(builtin_if(holds, BuiltinImpl::Clone))
+            }
             "Send" | "Sync" | "Static" => {
                 let kind = match name {
                     "Send" => BuiltinImpl::Send,
@@ -1078,6 +1174,10 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             let mut satisfied = true;
             for predicate in self.ctxt.predicates_of(id) {
                 let predicate = self.substitute(predicate, &substs);
+                if self.call_differs(&predicate, param_env) {
+                    satisfied = false;
+                    break;
+                }
                 match self.select(&predicate, param_env) {
                     Ok(_) => {}
                     Err(SelectionError::Overflow) => return Err(SelectionError::Overflow),
@@ -1113,6 +1213,47 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             found = Some(ImplSource::Impl(id, substs));
         }
         found.ok_or(SelectionError::NotImplemented)
+    }
+
+    /// Whether `bound` is an `Fn`-family one with another number of arguments than its
+    /// callable takes, or another kind of result than it gives. The first parts
+    /// `impl<F: Fn(A)> T<(A,)> for F` from the one of `Fn(A, B)`; selection itself lets a
+    /// result with an unknown part pass, as in `F: Fn(A) -> Result<T, E>`.
+    fn call_differs(&self, bound: &TraitRef, param_env: &[TraitRef]) -> bool {
+        let is_fn = |trait_| {
+            let name = self.ctxt.lang_name(trait_);
+            matches!(name, Some("Fn" | "FnMut" | "FnOnce"))
+        };
+        if !is_fn(bound.trait_) {
+            return false;
+        }
+        let count = |args: Option<&Ty>| {
+            args.and_then(|&args| match self.tcx().kind(self.infcx.resolve(args)) {
+                TyKind::Tuple(items) => Some(items.len()),
+                TyKind::Unit => Some(0),
+                _ => None,
+            })
+        };
+        let wanted = count(bound.substs.tys().next().as_ref());
+        let callable = self.infcx.resolve(bound.self_ty);
+        let taken = match self.callable_sig(callable) {
+            Some(sig) => {
+                if let (Some(wanted), Some(&given)) = (bound.substs.tys().nth(1), sig.get(1)) {
+                    if self.heads_differ(self.infcx.resolve(wanted), given) {
+                        return true;
+                    }
+                }
+                count(sig.first())
+            }
+            // A parameter or an `impl Fn(..)` has a bound instead.
+            None => (self.opaque_env(callable).iter())
+                .chain(
+                    (param_env.iter()).filter(|have| self.infcx.resolve(have.self_ty) == callable),
+                )
+                .find(|have| is_fn(have.trait_))
+                .and_then(|have| count(have.substs.tys().next().as_ref())),
+        };
+        matches!((wanted, taken), (Some(wanted), Some(taken)) if wanted != taken)
     }
 
     /// Whether the associated types that impl `id`'s where-clauses bind are
@@ -1157,6 +1298,35 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                         erased(found) == erased(value)
                     })
             })
+    }
+
+    /// Whether `a` and `b`, not known in full, are of two kinds or two named types whatever
+    /// the rest is: an `i32` or a closure is no `Result<_, _>`.
+    fn heads_differ(&self, a: Ty, b: Ty) -> bool {
+        let known = |kind: &TyKind| {
+            matches!(
+                kind,
+                TyKind::Adt(..)
+                    | TyKind::Closure(..)
+                    | TyKind::Int(_)
+                    | TyKind::Uint(_)
+                    | TyKind::Float(_)
+                    | TyKind::Bool
+                    | TyKind::Char
+                    | TyKind::Str
+                    | TyKind::Unit
+                    | TyKind::Tuple(_)
+                    | TyKind::Ref(..)
+                    | TyKind::Slice(_)
+                    | TyKind::Array(..)
+            )
+        };
+        match (self.tcx().kind(a), self.tcx().kind(b)) {
+            (TyKind::Adt(a, _), TyKind::Adt(b, _)) => a != b,
+            (a, b) => {
+                known(&a) && known(&b) && std::mem::discriminant(&a) != std::mem::discriminant(&b)
+            }
+        }
     }
 
     /// Whether `predicate` holds with its unbound literal variables at their

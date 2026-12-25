@@ -1,0 +1,629 @@
+//! `Router`: which handler answers a request.
+use std::convert::Infallible
+use std::sync::Arc
+
+pub use make_service::IntoMakeService
+pub use make_service::IntoMakeServiceWithConnectInfo
+pub use make_service::MakeRoute
+use matching::Matcher
+pub use method_routing::*
+use method_routing::Endpoint
+use method_routing::Fallback
+pub use route::Route
+use rs_http::Uri
+use rs_tower::Layer
+use rs_tower::Service
+
+use pkg::extract::Request
+use pkg::extract::connect_info::Connected
+use pkg::extract::matched_path
+use pkg::extract::matched_path::NestedPath
+use pkg::extract::matched_path::OriginalUri
+use pkg::extract::path
+use pkg::handler::Handler
+use pkg::handler::Pending
+use pkg::response::IntoResponse
+use pkg::response::Response
+
+/// What the path of a nested service ends with.
+pub(package) const NEST_TAIL: &str = "/{*__private__axum_nest_tail_param}"
+
+const FALLBACK: &str = "/{*__private__axum_fallback}"
+
+/// The beginning of the names of parameters that are not the program's.
+const PRIVATE: &str = "__private__axum_"
+
+/// What answers at one path.
+enum Target<S> {
+    Methods(MethodRouter<S>)
+    Service(Route)
+}
+
+impl<S> Clone for Target<S> {
+    fn clone(&self) -> Target<S> {
+        match self {
+            Target::Methods(methods) => Target::Methods(methods.clone())
+            Target::Service(route) => Target::Service(route.clone())
+        }
+    }
+}
+
+impl<S> Target<S> where S: Clone + Send + Sync + 'static {
+    fn layer<L>(
+        self,
+        layer: &L,
+    ) -> Target<S> where L: Layer<Route> + Clone + Send + Sync + 'static,
+        L::Service: Service<Request> + Clone + Send + Sync + 'static,
+        <L::Service as Service<Request>>::Response: IntoResponse,
+        <L::Service as Service<Request>>::Error: Into<Infallible> {
+        match self {
+            Target::Methods(methods) => Target::Methods(methods.layer(layer.clone()))
+            Target::Service(route) => Target::Service(route.layer(layer))
+        }
+    }
+    fn with_state<S2>(self, state: &S) -> Target<S2> {
+        match self {
+            Target::Methods(methods) => Target::Methods(methods.with_state(state.clone()))
+            Target::Service(route) => Target::Service(route)
+        }
+    }
+}
+
+/// Paths and what answers them.
+struct Paths<S> {
+    routes: Vec<(Arc<str>, Target<S>)>
+    matcher: Arc<Matcher>
+    /// Whether the paths are those of a fallback, which are no match.
+    fallback: bool
+    v7_checks: bool
+}
+
+impl<S> Clone for Paths<S> {
+    fn clone(&self) -> Paths<S> {
+        Paths {
+            routes: self.routes.clone(),
+            matcher: self.matcher.clone(),
+            fallback: self.fallback,
+            v7_checks: self.v7_checks,
+        }
+    }
+}
+
+impl<S> Paths<S> where S: Clone + Send + Sync + 'static {
+    fn new() -> Paths<S> {
+        Paths {
+            routes: Vec::new(),
+            matcher: Arc::new(Matcher::default()),
+            fallback: false,
+            v7_checks: true,
+        }
+    }
+    fn new_fallback() -> Paths<S> {
+        let mut paths = Paths { fallback: true, ..Paths::new() }
+        paths.set_fallback(Target::Service(Route::not_found()))
+        paths
+    }
+    fn set_fallback(&mut self, target: Target<S>) {
+        self.replace("/", target.clone())
+        self.replace(FALLBACK, target)
+    }
+    fn replace(&mut self, path: &str, target: Target<S>) {
+        match self.matcher.at(path) {
+            Some((id, _)) => {
+                self.routes[id].1 = target
+            }
+            None => self.insert(path, target).unwrap_or_else(fn(e) { panic(&e) })
+        }
+    }
+    fn insert(&mut self, path: &str, target: Target<S>) -> Result<(), String> {
+        check_path(path, self.v7_checks)?
+        let id = self.routes.len()
+        Arc::make_mut(&mut self.matcher).insert(path, id).map_err(
+            fn(e) { format("Invalid route {path:?}: {e}") },
+        )?
+        self.routes.push((Arc::from(path), target))
+        Ok(())
+    }
+    fn route(&mut self, path: &str, methods: MethodRouter<S>) -> Result<(), String> {
+        check_path(path, self.v7_checks)?
+        if let Some(at) = self.routes.iter().position(fn(route) { &*route.0 == path }) {
+            if let Target::Methods(before) = &self.routes[at].1 {
+                let both = before.clone().merge_for_path(Some(path), methods)?
+                self.routes[at].1 = Target::Methods(both)
+                return Ok(())
+            }
+        }
+        self.insert(path, Target::Methods(methods))
+    }
+    fn add(&mut self, path: &str, target: Target<S>) -> Result<(), String> {
+        match target {
+            Target::Methods(methods) => self.route(path, methods)
+            other => self.insert(path, other)
+        }
+    }
+    fn merge(&mut self, other: Paths<S>) -> Result<(), String> {
+        self.v7_checks |= other.v7_checks
+        for (path, target) in other.routes {
+            if self.fallback && (&*path == "/" || &*path == FALLBACK) {
+                self.replace(&path, target)
+            } else {
+                self.add(&path, target)?
+            }
+        }
+        Ok(())
+    }
+    fn nest(&mut self, at: &str, other: Paths<S>) -> Result<(), String> {
+        check_nest_path(at, self.v7_checks)
+        let layer = NestLayer { prefix: Arc::from(at) }
+        for (path, target) in other.routes {
+            let path = if at.ends_with('/') {
+                format("{at}{}", path.trim_start_matches('/'))
+            } else if &*path == "/" {
+                at.to_string()
+            } else {
+                format("{at}{path}")
+            }
+            self.add(&path, target.layer(&layer))?
+        }
+        Ok(())
+    }
+    fn nest_service(&mut self, at: &str, route: Route) -> Result<(), String> {
+        check_nest_path(at, self.v7_checks)
+        let route = route.layer(&NestLayer { prefix: Arc::from(at) })
+        self.insert(
+            &format("{}{NEST_TAIL}", at.trim_end_matches('/')),
+            Target::Service(route.clone()),
+        )?
+        self.insert(at, Target::Service(route.clone()))?
+        if !at.ends_with('/') {
+            self.insert(&format("{at}/"), Target::Service(route))?
+        }
+        Ok(())
+    }
+    fn map<S2, F>(self, f: F) -> Paths<S2> where F: Fn(Target<S>) -> Target<S2> {
+        Paths {
+            routes: self.routes.into_iter().map(fn(route) { (route.0, f(route.1)) }).collect(),
+            matcher: self.matcher,
+            fallback: self.fallback,
+            v7_checks: self.v7_checks,
+        }
+    }
+    /// The response, or the request again if no path matches.
+    fn answer(&self, req: Request, state: &S) -> Result<Response, Request> {
+        let (mut parts, body) = req.into_parts()
+        if parts.extensions.get::<OriginalUri>().is_none() {
+            parts.extensions.insert(OriginalUri(parts.uri.clone()))
+        }
+        let uri = parts.uri.clone()
+        let Some((id, params)) = self.matcher.at(uri.path()) else {
+            return Err(Request::from_parts(parts, body))
+        }
+        let (route_path, target) = &self.routes[id]
+        if !self.fallback {
+            matched_path::matched(route_path, &mut parts.extensions)
+        }
+        let params = params.into_iter().filter(fn(param) { !param.0.starts_with(PRIVATE) })
+        path::add_params(&mut parts.extensions, params.collect())
+        let req = Request::from_parts(parts, body)
+        Ok(
+            match target {
+                Target::Methods(methods) => methods.answer(req, state)
+                Target::Service(route) => route.run(req)
+            },
+        )
+    }
+}
+
+fn check_path(path: &str, v7_checks: bool) -> Result<(), String> {
+    if path.is_empty() {
+        return Err("Paths must start with a `/`. Use \"/\" for root routes")
+    }
+    if !path.starts_with('/') {
+        return Err("Paths must start with a `/`")
+    }
+    if v7_checks {
+        check_v7(path)?
+    }
+    Ok(())
+}
+
+/// Refuse what was a parameter in axum 0.7.
+fn check_v7(path: &str) -> Result<(), String> {
+    for segment in path.split('/') {
+        if segment.starts_with(':') {
+            return Err(
+                "Path segments must not start with `:`. For capture groups, use `{capture}`. If you meant to literally match a segment starting with a colon, call `without_v07_checks` on the router.",
+            )
+        }
+        if segment.starts_with('*') {
+            return Err(
+                "Path segments must not start with `*`. For wildcard capture, use `{*wildcard}`. If you meant to literally match a segment starting with an asterisk, call `without_v07_checks` on the router.",
+            )
+        }
+    }
+    Ok(())
+}
+
+fn check_nest_path(path: &str, v7_checks: bool) {
+    assert(path.starts_with('/') && path.len() > 1, "assertion failed: path.starts_with('/')")
+    let wild = path.split('/').any(
+        fn(segment) {
+            segment.starts_with("{*") && segment.ends_with('}') && !segment.ends_with("}}")
+        },
+    )
+    assert(!wild, "Invalid route: nested routes cannot contain wildcards (*)")
+    if v7_checks {
+        check_v7(path).unwrap_or_else(fn(e) { panic(&e) })
+    }
+}
+
+/// Takes the path of a nested router off that of a request.
+#[derive(Clone)]
+struct NestLayer { prefix: Arc<str> }
+
+impl<S> Layer<S> for NestLayer {
+    type Service = Nested<S>
+    fn layer(&self, inner: S) -> Nested<S> {
+        Nested { inner, prefix: self.prefix.clone() }
+    }
+}
+
+#[derive(Clone)]
+struct Nested<S> {
+    inner: S
+    prefix: Arc<str>
+}
+
+impl<S> Service<Request> for Nested<S> where S: Service<Request> {
+    type Response = S::Response
+    type Error = S::Error
+    fn wait_ready(&mut self) -> Result<(), S::Error> {
+        self.inner.wait_ready()
+    }
+    fn call(&mut self, req: Request) -> Result<S::Response, S::Error> {
+        let mut req = req
+        if let Some(uri) = strip_prefix(req.uri(), &self.prefix) {
+            *req.uri_mut() = uri
+        }
+        NestedPath::enter(&self.prefix, req.extensions_mut())
+        self.inner.call(req)
+    }
+}
+
+/// `uri` without `prefix`, where a parameter stands for any segment.
+fn strip_prefix(uri: &Uri, prefix: &str) -> Option<Uri> {
+    let target = uri.path_and_query()?
+    let path = target.path()
+    let mut rest = path.strip_prefix('/')?.split('/')
+    let mut len = 0
+    // The slash after the prefix is counted too: `//x` in `/a` is `/x`.
+    let mut slash_next = true
+    for part in prefix[1..].split('/') {
+        let segment = rest.next()?
+        len += 1
+        let capture = part.starts_with('{') && part.ends_with('}') && !part.starts_with("{{") &&
+            !part.ends_with("}}") &&
+            !part.starts_with("{*")
+        if capture || segment == part {
+            len += segment.len()
+        } else if part.is_empty() {
+            slash_next = false
+            break
+        } else {
+            return None
+        }
+    }
+    if slash_next && rest.next().is_some() {
+        len += 1
+    }
+    let after = &path[len..]
+    let slash = if after.starts_with('/') {
+        ""
+    } else {
+        "/"
+    }
+    let target = match target.query() {
+        Some(query) => format("{slash}{after}?{query}")
+        None => format("{slash}{after}")
+    }
+    let mut parts = uri.clone().into_parts()
+    parts.path_and_query = Some(target.parse().ok()?)
+    Uri::from_parts(parts).ok()
+}
+
+/// Routes, what goes around them, and what answers where there is none. `S` is the state its
+/// handlers still wait for.
+pub struct Router<S = ()> { inner: Arc<Inner<S>> }
+
+struct Inner<S> {
+    paths: Paths<S>
+    fallbacks: Paths<S>
+    /// Whether `fallbacks` has only the 404.
+    default_fallback: bool
+    /// For what even `fallbacks` does not match, such as a target of `*`.
+    catch_all: Fallback<S>
+}
+
+impl<S> Clone for Inner<S> {
+    fn clone(&self) -> Inner<S> {
+        Inner {
+            paths: self.paths.clone(),
+            fallbacks: self.fallbacks.clone(),
+            default_fallback: self.default_fallback,
+            catch_all: self.catch_all.clone(),
+        }
+    }
+}
+
+impl<S> Clone for Router<S> {
+    fn clone(&self) -> Router<S> {
+        Router { inner: self.inner.clone() }
+    }
+}
+
+impl<S> std::fmt::Debug for Router<S> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        let paths: Vec<&str> = self.inner.paths.routes.iter().map(fn(route) { &*route.0 }).collect()
+        formatter.debug_struct("Router").field("paths", &paths).finish()
+    }
+}
+
+impl<S> Default for Router<S> where S: Clone + Send + Sync + 'static {
+    fn default() -> Router<S> {
+        Router::new()
+    }
+}
+
+impl<S> Router<S> where S: Clone + Send + Sync + 'static {
+    /// One that answers 404 to all.
+    pub fn new() -> Router<S> {
+        Router::of(
+            Inner {
+                paths: Paths::new(),
+                fallbacks: Paths::new_fallback(),
+                default_fallback: true,
+                catch_all: Fallback::default_to(Route::not_found()),
+            },
+        )
+    }
+    fn of(inner: Inner<S>) -> Router<S> {
+        Router { inner: Arc::new(inner) }
+    }
+    fn into_inner(self) -> Inner<S> {
+        Arc::try_unwrap(self.inner).unwrap_or_else(fn(shared) { (*shared).clone() })
+    }
+    fn change<F>(self, f: F) -> Router<S> where F: FnOnce(&mut Inner<S>) -> Result<(), String> {
+        let mut inner = self.into_inner()
+        f(&mut inner).unwrap_or_else(fn(e) { panic(&e) })
+        Router::of(inner)
+    }
+    /// Let paths have segments that begin with `:` or `*`.
+    pub fn without_v07_checks(self) -> Router<S> {
+        self.change(
+            fn(inner) {
+                inner.paths.v7_checks = false
+                Ok(())
+            },
+        )
+    }
+    /// Let `methods` answer at `path`, where `{name}` is any segment and `{*name}` any rest.
+    /// Panics if another route has the same.
+    pub fn route(self, path: &str, methods: MethodRouter<S>) -> Router<S> {
+        self.change(fn(inner) { inner.paths.route(path, methods) })
+    }
+    pub fn route_service<T>(
+        self,
+        path: &str,
+        service: T,
+    ) -> Router<S> where T: Service<Request, Error = Infallible> + Clone + Send + Sync + 'static,
+        T::Response: IntoResponse {
+        let route = Route::of(service)
+        self.change(fn(inner) { inner.paths.insert(path, Target::Service(route)) })
+    }
+    /// The routes of `router` under `path`, which its handlers do not see.
+    pub fn nest(self, path: &str, router: Router<S>) -> Router<S> {
+        assert(
+            !path.is_empty() && path != "/",
+            "Nesting at the root is no longer supported. Use merge instead.",
+        )
+        let other = router.into_inner()
+        self.change(
+            fn(inner) {
+                inner.paths.nest(path, other.paths)?
+                if !other.default_fallback {
+                    inner.fallbacks.nest(path, other.fallbacks)?
+                }
+                Ok(())
+            },
+        )
+    }
+    pub fn nest_service<T>(
+        self,
+        path: &str,
+        service: T,
+    ) -> Router<S> where T: Service<Request, Error = Infallible> + Clone + Send + Sync + 'static,
+        T::Response: IntoResponse {
+        assert(
+            !path.is_empty() && path != "/",
+            "Nesting at the root is no longer supported. Use fallback_service instead.",
+        )
+        let route = Route::of(service)
+        self.change(fn(inner) { inner.paths.nest_service(path, route) })
+    }
+    /// The routes of both.
+    pub fn merge(self, other: Router<S>) -> Router<S> {
+        let other = other.into_inner()
+        self.change(
+            fn(inner) {
+                let both = "Cannot merge two `Router`s that both have a fallback"
+                inner.paths.merge(other.paths)?
+                if other.default_fallback && !inner.default_fallback {
+                    let mut fallbacks = other.fallbacks
+                    fallbacks.merge(inner.fallbacks.clone())?
+                    inner.fallbacks = fallbacks
+                } else if !other.default_fallback && !inner.default_fallback {
+                    return Err(both.to_string())
+                } else {
+                    inner.fallbacks.merge(other.fallbacks)?
+                    inner.default_fallback = other.default_fallback
+                }
+                inner.catch_all = inner.catch_all.clone().merge(other.catch_all).ok_or_else(
+                    fn() { both.to_string() },
+                )?
+                Ok(())
+            },
+        )
+    }
+    /// Put `layer` around all there is so far, the fallback too.
+    pub fn layer<L>(
+        self,
+        layer: L,
+    ) -> Router<S> where L: Layer<Route> + Clone + Send + Sync + 'static,
+        L::Service: Service<Request> + Clone + Send + Sync + 'static,
+        <L::Service as Service<Request>>::Response: IntoResponse,
+        <L::Service as Service<Request>>::Error: Into<Infallible> {
+        let inner = self.into_inner()
+        Router::of(
+            Inner {
+                paths: inner.paths.map(fn(target) -> Target<S> { target.layer(&layer) }),
+                fallbacks: inner.fallbacks.map(fn(target) -> Target<S> { target.layer(&layer) }),
+                default_fallback: inner.default_fallback,
+                catch_all: inner.catch_all.layer(&layer),
+            },
+        )
+    }
+    /// Put `layer` around the routes there are so far.
+    pub fn route_layer<L>(
+        self,
+        layer: L,
+    ) -> Router<S> where L: Layer<Route> + Clone + Send + Sync + 'static,
+        L::Service: Service<Request> + Clone + Send + Sync + 'static,
+        <L::Service as Service<Request>>::Response: IntoResponse,
+        <L::Service as Service<Request>>::Error: Into<Infallible> {
+        let inner = self.into_inner()
+        assert(
+            !inner.paths.routes.is_empty(),
+            "Adding a route_layer before any routes is a no-op. Add the routes you want the layer to apply to first.",
+        )
+        Router::of(
+            Inner {
+                paths: inner.paths.map(fn(target) -> Target<S> { target.layer(&layer) }),
+                ..inner
+            },
+        )
+    }
+    pub fn has_routes(&self) -> bool {
+        !self.inner.paths.routes.is_empty()
+    }
+    /// Let `handler` answer where no route matches.
+    pub fn fallback<H, T>(self, handler: H) -> Router<S> where H: Handler<T, S>, T: 'static {
+        self.change(
+            fn(inner) {
+                inner.catch_all = Fallback::new(Endpoint::Handler(Pending::new(handler.clone())))
+                inner.fallbacks.set_fallback(Target::Methods(any(handler)))
+                inner.default_fallback = false
+                Ok(())
+            },
+        )
+    }
+    pub fn fallback_service<T>(
+        self,
+        service: T,
+    ) -> Router<S> where T: Service<Request, Error = Infallible> + Clone + Send + Sync + 'static,
+        T::Response: IntoResponse {
+        let route = Route::of(service)
+        self.change(
+            fn(inner) {
+                inner.catch_all = Fallback::new(Endpoint::Route(route.clone()))
+                inner.fallbacks.set_fallback(Target::Service(route))
+                inner.default_fallback = false
+                Ok(())
+            },
+        )
+    }
+    /// Let `handler` answer the methods that the routes there are so far do not.
+    pub fn method_not_allowed_fallback<H, T>(
+        self,
+        handler: H,
+    ) -> Router<S> where H: Handler<T, S>, T: 'static {
+        let handler = Pending::new(handler)
+        let inner = self.into_inner()
+        Router::of(
+            Inner {
+                paths: inner.paths.map(
+                    fn(target) -> Target<S> {
+                        match target {
+                            Target::Methods(methods) => {
+                                Target::Methods(methods.default_fallback(handler.clone()))
+                            }
+                            other => other
+                        }
+                    },
+                ),
+                ..inner
+            },
+        )
+    }
+    /// Answer 404 again where no route matches.
+    pub fn reset_fallback(self) -> Router<S> {
+        self.change(
+            fn(inner) {
+                inner.fallbacks = Paths::new_fallback()
+                inner.default_fallback = true
+                inner.catch_all = Fallback::default_to(Route::not_found())
+                Ok(())
+            },
+        )
+    }
+    /// Give the handlers `state`; those added later may want another.
+    pub fn with_state<S2>(self, state: S) -> Router<S2> {
+        let inner = self.into_inner()
+        Router { inner: Arc::new(
+            Inner {
+                paths: inner.paths.map(fn(target) -> Target<S2> { target.with_state(&state) }),
+                fallbacks: inner.fallbacks.map(
+                    fn(target) -> Target<S2> { target.with_state(&state) },
+                ),
+                default_fallback: inner.default_fallback,
+                catch_all: inner.catch_all.with_state(&state),
+            },
+        ) }
+    }
+    fn answer(&self, req: Request, state: &S) -> Response {
+        let req = match self.inner.paths.answer(req, state) {
+            Ok(res) => return res
+            Err(req) => req
+        }
+        match self.inner.fallbacks.answer(req, state) {
+            Ok(res) => res
+            Err(req) => self.inner.catch_all.answer(req, state, None)
+        }
+    }
+}
+
+impl Router<()> {
+    pub fn into_make_service(self) -> IntoMakeService<Router<()>> {
+        IntoMakeService::new(self.with_state(()))
+    }
+    /// The same; `ConnectInfo<C>` tells handlers who asks.
+    pub fn into_make_service_with_connect_info<C>(self) -> IntoMakeServiceWithConnectInfo<
+        Router<()>,
+        C,
+    > {
+        IntoMakeServiceWithConnectInfo::new(self.with_state(()))
+    }
+    pub fn into_service(self) -> Router<()> {
+        self
+    }
+    pub fn as_service(&mut self) -> &mut Router<()> {
+        self
+    }
+}
+
+impl Service<Request> for Router<()> {
+    type Response = Response
+    type Error = Infallible
+    fn call(&mut self, req: Request) -> Result<Response, Infallible> {
+        Ok(self.answer(req, &()))
+    }
+}

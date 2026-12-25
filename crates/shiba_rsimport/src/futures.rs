@@ -56,6 +56,7 @@ pub fn rewrite(
         waited: BTreeSet::new(),
         handed: BTreeSet::new(),
         settled: BTreeSet::new(),
+        flat: BTreeSet::new(),
         detached: BTreeSet::new(),
         owned: false,
         awaited: false,
@@ -138,6 +139,8 @@ struct Futures<'a> {
     handed: BTreeSet<usize>,
     /// The calls that need nothing more.
     settled: BTreeSet<(usize, usize)>,
+    /// What a closure given to one of `FLAT` ends with.
+    flat: BTreeSet<(usize, usize)>,
     /// The calls given to what surely, or by its name, starts a task: it can borrow no local.
     detached: BTreeSet<(usize, usize)>,
     /// Whether the function at hand owns its `self`.
@@ -257,7 +260,11 @@ const TAKES: [&str; 39] = [
 
 /// Crates whose own functions wait, apart from `SPAWNS` and `TAKES`. A method that the project
 /// may have put on their types is not one.
-const WAITING: [&str; 10] = [
+const WAITING: [&str; 14] = [
+    "axum",
+    "axum-core",
+    "tower",
+    "tower-http",
     "tokio",
     "tokio-util",
     "tokio-stream",
@@ -268,6 +275,78 @@ const WAITING: [&str; 10] = [
     "reqwest",
     "hyper",
     "sqlx",
+];
+
+/// What waits in `axum` and `tower`, by name.
+const SERVES: [&str; 8] = [
+    "call",
+    "from_request",
+    "from_request_parts",
+    "next_field",
+    "oneshot",
+    "ready",
+    "ready_oneshot",
+    "run",
+];
+
+/// Functions of `axum`, `tower` and `futures` that call a closure and wait for its future at once: it
+/// does its work when called. Methods of the names in `FLAT_METHODS` too.
+const FLAT: [(&str, &[&str]); 4] = [
+    (
+        "axum",
+        &[
+            "any",
+            "connect",
+            "delete",
+            "fallback",
+            "from_fn",
+            "from_fn_with_state",
+            "get",
+            "head",
+            "map_request",
+            "map_request_with_state",
+            "map_response",
+            "map_response_with_state",
+            "on",
+            "options",
+            "patch",
+            "post",
+            "put",
+            "trace",
+        ],
+    ),
+    ("tower", &["service_fn"]),
+    ("futures", &["try_unfold", "unfold"]),
+    ("futures-util", &["try_unfold", "unfold"]),
+];
+
+/// Those of `axum`'s routers and web sockets.
+const FLAT_METHODS: [&str; 16] = [
+    "any",
+    "async_predicate",
+    "connect",
+    "delete",
+    "fallback",
+    "get",
+    "head",
+    "method_not_allowed_fallback",
+    "on",
+    "on_failed_upgrade",
+    "on_upgrade",
+    "options",
+    "patch",
+    "post",
+    "put",
+    "trace",
+];
+
+/// Those of the streams of `futures`.
+const FLAT_STREAMS: [&str; 5] = [
+    "filter_map",
+    "for_each",
+    "take_while",
+    "then",
+    "try_for_each",
 ];
 
 /// Methods that types of `tokio` have themselves. Only a trait's method of the name can come
@@ -392,6 +471,27 @@ fn starts_early(call: &Expr) -> bool {
             .iter()
             .any(|early| name.starts_with(early))
     })
+}
+
+/// Whether `call`, of `called`, calls what it is given and waits for its future at once.
+pub fn is_flat(called: &Called, call: &Expr, crates: &Crate) -> bool {
+    let standing = |name: &str| crates.standing.contains(name);
+    match (called, call) {
+        (Called::Outside(path), Expr::Call(_)) => {
+            let from = path.first().and_then(|head| crates.package(head));
+            let name = path.last().map_or("", String::as_str);
+            FLAT.iter().any(|(package, names)| {
+                from == Some(package) && standing(package) && names.contains(&name)
+            })
+        }
+        (Called::Own(_), _) => false,
+        (_, Expr::MethodCall(call)) => {
+            let is_one = |names: &[&str]| names.iter().any(|name| call.method == name);
+            standing("axum") && is_one(&FLAT_METHODS)
+                || (standing("futures") || standing("futures-util")) && is_one(&FLAT_STREAMS)
+        }
+        _ => false,
+    }
 }
 
 /// A name, or a field of one.
@@ -735,8 +835,11 @@ impl Futures<'_> {
             (Called::Outside(path), _) => {
                 let name = path.last().map_or("", String::as_str);
                 let from = path.first().and_then(|head| self.crates.package(head));
+                // It gives a server.
+                let gives = from == Some("axum") && name == "serve";
                 name == "pending" && path.iter().any(|part| part == "future")
                     || from.is_some_and(|from| WAITING.contains(&from))
+                        && !gives
                         && !SPAWNS.contains(&name)
                         && !TAKES.contains(&name)
                         // A guard has the methods of its value, and a trait adds some.
@@ -758,7 +861,8 @@ impl Futures<'_> {
                         || parts
                             .next()
                             .is_some_and(|of| of.starts_with(char::is_uppercase));
-                    of_type && own.waits(&name) && !self.may_give(&name)
+                    let known = own.waits(&name) || self.serves(&name);
+                    of_type && known && !self.may_give(&name)
                 }
                 _ => false,
             },
@@ -767,7 +871,7 @@ impl Futures<'_> {
                 !SPAWNS.contains(&name.as_str())
                     && !TAKES.contains(&name.as_str())
                     && !self.may_give(&name)
-                    && (own.waits(&name) || WAITS.contains(&name.as_str()))
+                    && (own.waits(&name) || WAITS.contains(&name.as_str()) || self.serves(&name))
             }
             _ => false,
         };
@@ -775,6 +879,27 @@ impl Futures<'_> {
             Way::Runs
         } else {
             Way::Task
+        }
+    }
+
+    /// Whether a method `name` that is not the project's is one of `axum` or `tower` that waits.
+    fn serves(&self, name: &str) -> bool {
+        let standing = &self.crates.standing;
+        SERVES.contains(&name) && (standing.contains("axum") || standing.contains("tower"))
+    }
+
+    /// The closures of `call` do the work of their futures when called, where those are blocks
+    /// or calls that wait.
+    fn flatten(&mut self, call: &Expr) {
+        let (Expr::Call(syn::ExprCall { args, .. })
+        | Expr::MethodCall(syn::ExprMethodCall { args, .. })) = call
+        else {
+            return;
+        };
+        for given in args {
+            if let Expr::Closure(closure) = bare(given) {
+                self.flat.insert(key(tail(&closure.body)));
+            }
         }
     }
 
@@ -1784,6 +1909,19 @@ impl<'ast> Visit<'ast> for Futures<'_> {
             if futures.is_late(&closure.body) && !futures.handed.contains(&range(closure).start) {
                 futures.settled.insert(key(bare(&closure.body)));
             }
+            let last = tail(&closure.body);
+            if futures.flat.contains(&key(last)) {
+                match last {
+                    // What the block moves, the closure must have.
+                    Expr::Async(block) if block.capture.is_some() && closure.capture.is_none() => {
+                        futures.edits.before(range(closure).start, "move ");
+                    }
+                    Expr::Call(_) | Expr::MethodCall(_) if futures.is_work(last) => {
+                        futures.settled.insert(key(last));
+                    }
+                    _ => {}
+                }
+            }
             // shiba does not see through an `Arc` what the closure is to give.
             if let Expr::Call(call) = tail(&closure.body) {
                 let boxed = call.func.to_token_stream().to_string() == "Box :: pin";
@@ -1805,12 +1943,13 @@ impl<'ast> Visit<'ast> for Futures<'_> {
     fn visit_expr_async(&mut self, block: &'ast syn::ExprAsync) {
         let body = range(&block.block).start;
         let word = range(&block.async_token);
-        let next = block
-            .capture
-            .as_ref()
-            .map_or(body, |word| range(word).start);
-        self.edits.replace(word.start..next, "");
-        self.edits.before(body, "|| ");
+        if self.flat.contains(&(range(block).start, range(block).end)) {
+            self.edits.replace(word.start..body, "");
+        } else {
+            let next = (block.capture.as_ref()).map_or(body, |word| range(word).start);
+            self.edits.replace(word.start..next, "");
+            self.edits.before(body, "|| ");
+        }
         self.count();
         self.awaiting(false, |futures| visit::visit_expr_async(futures, block));
     }
@@ -1940,6 +2079,9 @@ impl<'ast> Visit<'ast> for Futures<'_> {
 
     fn visit_expr(&mut self, expr: &'ast Expr) {
         let call = matches!(expr, Expr::Call(_) | Expr::MethodCall(_));
+        if call && is_flat(&self.called(expr), expr, self.crates) {
+            self.flatten(expr);
+        }
         if let (true, Called::Own(function)) = (call, self.called(expr)) {
             let given = match expr {
                 Expr::Call(call) => &call.args,

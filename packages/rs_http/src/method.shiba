@@ -1,0 +1,177 @@
+//! `Method`.
+use std::convert::AsRef
+
+use pkg::Error
+use pkg::header::is_token
+
+pub type InvalidMethod = Error
+
+/// A request method.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct Method { name: Name }
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Name {
+    Options
+    Get
+    Post
+    Put
+    Delete
+    Head
+    Trace
+    Connect
+    Patch
+    Other(String)
+}
+
+impl Method {
+    pub const OPTIONS: Method = Method { name: Name::Options }
+    pub const GET: Method = Method { name: Name::Get }
+    pub const POST: Method = Method { name: Name::Post }
+    pub const PUT: Method = Method { name: Name::Put }
+    pub const DELETE: Method = Method { name: Name::Delete }
+    pub const HEAD: Method = Method { name: Name::Head }
+    pub const TRACE: Method = Method { name: Name::Trace }
+    pub const CONNECT: Method = Method { name: Name::Connect }
+    pub const PATCH: Method = Method { name: Name::Patch }
+    pub fn from_bytes(name: &[u8]) -> Result<Method, Error> {
+        if name.is_empty() || !name.iter().all(fn(b) { is_token(*b) }) {
+            return Err(Error::of("invalid HTTP method"))
+        }
+        let text = String::from_utf8_lossy(name)
+        let known = match text.as_ref() {
+            "OPTIONS" => Name::Options
+            "GET" => Name::Get
+            "POST" => Name::Post
+            "PUT" => Name::Put
+            "DELETE" => Name::Delete
+            "HEAD" => Name::Head
+            "TRACE" => Name::Trace
+            "CONNECT" => Name::Connect
+            "PATCH" => Name::Patch
+            _ => Name::Other(text.to_string())
+        }
+        Ok(Method { name: known })
+    }
+    pub fn as_str(&self) -> &str {
+        match &self.name {
+            Name::Options => "OPTIONS"
+            Name::Get => "GET"
+            Name::Post => "POST"
+            Name::Put => "PUT"
+            Name::Delete => "DELETE"
+            Name::Head => "HEAD"
+            Name::Trace => "TRACE"
+            Name::Connect => "CONNECT"
+            Name::Patch => "PATCH"
+            Name::Other(name) => name
+        }
+    }
+    /// Whether it only reads.
+    pub fn is_safe(&self) -> bool {
+        match self.name {
+            Name::Get | Name::Head | Name::Options | Name::Trace => true
+            _ => false
+        }
+    }
+    /// Whether to do it again changes nothing more.
+    pub fn is_idempotent(&self) -> bool {
+        self.is_safe() ||
+            match self.name {
+                Name::Put | Name::Delete => true
+                _ => false
+            }
+    }
+}
+
+impl Default for Method {
+    fn default() -> Method {
+        Method::GET
+    }
+}
+
+impl std::fmt::Display for Method {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl std::fmt::Debug for Method {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl AsRef<str> for Method {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl std::str::FromStr for Method {
+    type Err = Error
+    fn from_str(name: &str) -> Result<Method, Error> {
+        Method::from_bytes(name.as_bytes())
+    }
+}
+
+impl TryFrom<&str> for Method {
+    type Error = Error
+    fn try_from(name: &str) -> Result<Method, Error> {
+        Method::from_bytes(name.as_bytes())
+    }
+}
+
+impl TryFrom<&[u8]> for Method {
+    type Error = Error
+    fn try_from(name: &[u8]) -> Result<Method, Error> {
+        Method::from_bytes(name)
+    }
+}
+
+impl PartialEq<str> for Method {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for Method {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+/// What a request builder's `method` takes.
+pub trait IntoMethod {
+    fn into_method(self) -> Result<Method, Error>
+}
+
+impl IntoMethod for Method {
+    fn into_method(self) -> Result<Method, Error> {
+        Ok(self)
+    }
+}
+
+impl IntoMethod for &Method {
+    fn into_method(self) -> Result<Method, Error> {
+        Ok(self.clone())
+    }
+}
+
+impl IntoMethod for &str {
+    fn into_method(self) -> Result<Method, Error> {
+        Method::from_bytes(self.as_bytes())
+    }
+}
+
+impl IntoMethod for String {
+    fn into_method(self) -> Result<Method, Error> {
+        Method::from_bytes(self.as_bytes())
+    }
+}
+
+impl IntoMethod for &String {
+    fn into_method(self) -> Result<Method, Error> {
+        Method::from_bytes(self.as_bytes())
+    }
+}

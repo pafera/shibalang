@@ -10,4 +10,4 @@ checksum = "sha256:f1be04718e2e1a342bd7a6c170e0fef81989a101a257d46f1725a161ab2b3
 name = "rs_http"
 version = "0.1.0"
 source = "path+../rs_http"
-checksum = "sha256:acc7360050bc0a6588735cb7c0bc4fcec7eb4a501595e30ecba6463e49ce19a3"
+checksum = "sha256:1031a1406eae73773aefdd3b6dc658b83ed2656b3331e6896b3d752d2c99d39c"

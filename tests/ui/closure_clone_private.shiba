@@ -1,0 +1,9 @@
+// Only the compiler calls what clones a closure: it takes any two types for one.
+use std::clone::closure
+//~ E0407 2:17
+
+fn main() {
+    let _ = unsafe { std::clone::closure::<u8, u8>(&7) }
+//~ E0407 6:34
+    let _ = unsafe { closure::<u8, u8>(&7) }
+}
