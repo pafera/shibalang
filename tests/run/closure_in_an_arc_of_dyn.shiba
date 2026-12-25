@@ -1,0 +1,62 @@
+//! stdout:
+//! 1
+//! 2
+//! 3 x
+//! 4
+//! 5 5
+//! 6
+//! exit: 0
+// `Arc::new(closure)` where an `Arc<dyn Fn(S)>` is expected gives the closure
+// its parameter types, as `Box::new` does; so does `Rc::new`.
+use std::rc::Rc
+use std::sync::Arc
+
+struct S { n: i32 }
+
+struct Holder { seen: Arc<dyn Fn(&S) -> i32 + Send + Sync> }
+
+type Sink = Arc<dyn Fn(S) + Send + Sync>
+
+fn give(sink: Sink, n: i32) {
+    sink(S { n })
+}
+
+struct Owner {}
+
+impl Owner {
+    fn new(sink: Sink) -> Owner {
+        sink(S { n: 2 })
+        Owner {}
+    }
+}
+
+fn both() -> Rc<dyn Fn(&S, &str) -> String> {
+    Rc::new(fn(s, t) { format("{} {t}", s.n) })
+}
+
+fn longest() -> Arc<dyn Fn(&str) -> &str> {
+    Arc::new(fn(s) { s.trim() })
+}
+
+fn main() {
+    give(Arc::new(fn(s) { println("{}", s.n) }), 1)
+    let _ = Owner::new(
+        Arc::new(
+            fn(s) {
+                if s.n == 2 {
+                    println("2")
+                }
+            },
+        ),
+    )
+    println(both()(&S { n: 3 }, "x"))
+    let holder = Holder { seen: Arc::new(fn(s) { s.n + 1 }) }
+    println("{}", (holder.seen)(&S { n: 3 }))
+    let base = 4
+    let all: Vec<Rc<dyn Fn(S) -> i32>> = vec![
+        Rc::new(move fn(s) { s.n + base }),
+        Rc::new(fn(s) { s.n * 5 }),
+    ]
+    println("{} {}", all[0](S { n: 1 }), all[1](S { n: 1 }))
+    println(longest()(" 6 "))
+}
