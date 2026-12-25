@@ -1102,9 +1102,17 @@ impl<'a> Files<'a> {
                 .any(|placed| *placed.module.path == [head.clone()]);
             if stands && (own || module || !mounts(&head)) {
                 let new = format!("{}_crate", head.to_lowercase());
-                let used = (package.deps.iter()).any(|dep| self::head(dep) == new);
-                if mounts(&new) && !used {
-                    crates.renamed.insert(head.clone(), new);
+                let taken = |new: &String| {
+                    (package.deps.iter()).any(|dep| self::head(dep) == *new)
+                        || (plan.modules.iter()).any(|placed| *placed.module.path == [new.clone()])
+                };
+                let (mut free, mut count) = (new.clone(), 1);
+                while taken(&free) {
+                    count += 1;
+                    free = format!("{new}{count}");
+                }
+                if mounts(&free) {
+                    crates.renamed.insert(head.clone(), free);
                 }
             }
             crates.crates.insert(head, dep.package.clone());
@@ -1249,9 +1257,17 @@ impl<'a> Files<'a> {
         summary.lines += text.lines().count();
         let html = expand::overlaid(&self.source.join(rust)).map_or(0, |file| file.html);
         rules::count(&mut summary.rules, maud::RULE, html);
-        let seen = (tree::parse(&text, syn::parse_file).ok())
+        let (seen, unsure) = (tree::parse(&text, syn::parse_file).ok())
             .filter(|_| package.edition >= 2018)
-            .and_then(|file| known.crates.seen_from(&file));
+            .map_or((None, Vec::new()), |file| known.crates.seen_from(&file));
+        for written in crate::names::paths(text.parse().unwrap_or_default(), &[]) {
+            let head = &written.parts[0].0;
+            if unsure.contains(head) && written.parts.len() > 1 {
+                let what = format!("`{head}::` is taken for the module `{head}` of the project: if it is the crate, give the module another name in the Rust code");
+                self.findings
+                    .push(Finding::new(Kind::Check, rust, written.line, what));
+            }
+        }
         let crates = seen.as_ref().unwrap_or(&known.crates);
         let replaced = errors::replaced(&text, crates);
         if replaced {

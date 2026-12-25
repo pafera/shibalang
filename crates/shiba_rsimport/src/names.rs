@@ -357,12 +357,14 @@ impl Crate {
 
     /// The crate as `file` sees it, when that differs: `mod config` of the project hides the
     /// crate `config` only where it is declared or imported.
-    pub fn seen_from(&self, file: &syn::File) -> Option<Crate> {
+    ///
+    /// With it are the crates that stay hidden though the file may mean them.
+    pub fn seen_from(&self, file: &syn::File) -> (Option<Crate>, Vec<String>) {
         let hidden: Vec<&String> = (self.crates.keys())
             .filter(|head| self.defined.contains(*head) && self.package(head).is_none())
             .collect();
         if hidden.is_empty() {
-            return None;
+            return (None, Vec::new());
         }
         let mut brought = Brought::default();
         Defined {
@@ -370,10 +372,21 @@ impl Crate {
             parameters: true,
         }
         .visit_file(file);
-        brought.visit_file(file);
-        if brought.others {
-            return None;
+        for item in &file.items {
+            if let syn::Item::Enum(item) = item {
+                brought.enums.insert(item.ident.to_string());
+            }
         }
+        brought.visit_file(file);
+        let unsure = |head: &&&String| brought.others || brought.inner.contains(**head);
+        let unsure = (hidden.iter().filter(|head| !brought.names.contains(**head)))
+            .filter(unsure)
+            .map(ToString::to_string)
+            .collect();
+        if brought.others {
+            return (None, unsure);
+        }
+        brought.names.append(&mut brought.inner);
         let mut own = self.clone();
         for head in hidden
             .into_iter()
@@ -382,7 +395,7 @@ impl Crate {
             own.defined.remove(head);
             own.imported.remove(head);
         }
-        Some(own)
+        (Some(own), unsure)
     }
 
     /// The Cargo package a path's first name stands for.
@@ -623,6 +636,9 @@ pub fn defined_in(file: &syn::File) -> BTreeSet<String> {
 #[derive(Default)]
 struct Brought {
     names: BTreeSet<String>,
+    /// Those of a `mod name { .. }` in it.
+    inner: BTreeSet<String>,
+    enums: BTreeSet<String>,
     /// Whether a `use ..::*` may bring in others, of another file.
     others: bool,
     /// How many `mod name { .. }` are around.
@@ -636,7 +652,13 @@ impl<'ast> Visit<'ast> for Brought {
         for leaf in leaves {
             let up = leaf.path.iter().take_while(|part| *part == "super").count();
             if !leaf.glob {
-                self.names.insert(leaf.local().to_string());
+                let names = match self.depth {
+                    0 => &mut self.names,
+                    _ => &mut self.inner,
+                };
+                names.insert(leaf.local().to_string());
+            } else if matches!(leaf.path.as_slice(), [name] if self.enums.contains(name)) {
+                // Its variants.
             } else if up == 0 || up > self.depth || up < leaf.path.len() {
                 self.others = true;
             }

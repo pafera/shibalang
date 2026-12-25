@@ -2748,3 +2748,35 @@ fn log_enabled_is_a_call() {
     let (_, _, all) = shibac(&dir.path().join("out"), &["run"]);
     assert!(all.starts_with("false false\n"), "{all}");
 }
+
+/// The new name of a crate is no module's; a name that may be the crate is reported.
+#[test]
+fn a_renamed_crate_takes_no_name() {
+    let manifest = format!("{}[dependencies]\nconfig = \"0.15\"\n", MANIFEST.1);
+    let dir = tree(&[
+        (MANIFEST.0, &manifest),
+        (
+            "rs/src/main.rs",
+            "mod config;\nmod config_crate;\nmod other;\nfn main() { println!(\"{} {}\", config_crate::Config::builder(), other::two()); }\n",
+        ),
+        (
+            "rs/src/config.rs",
+            "use Kind::*;\nenum Kind { A }\npub fn len() -> usize { let _ = A; config::Config::builder().build().map_or(9, |_| 1) }\n",
+        ),
+        (
+            "rs/src/config_crate.rs",
+            "pub struct Config;\nimpl Config { pub fn builder() -> i32 { 7 } }\n",
+        ),
+        (
+            "rs/src/other.rs",
+            "use super::*;\npub fn two() -> usize { config::len() + 1 }\n",
+        ),
+    ]);
+    let (data, _) = import(&dir);
+    has(
+        &findings(&data),
+        "src/other.rs:2 `config::` is taken for the module `config` of the project",
+    );
+    let (_, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert!(all.starts_with("7 2\n"), "{all}");
+}
