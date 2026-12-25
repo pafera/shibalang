@@ -84,6 +84,8 @@ One mistake should give one error. After an error, the compiler uses an error ty
 
 The cache is in `incremental/` in the build's output directory. `manifest.json` lists what the last build made. `cgu/` holds object files and `mono.bin` the instances. The code is in `shiba_driver/src/incremental.rs` and `partial.rs`.
 
+One process at a time builds in an output directory: it holds `target/shiba/<profile>.lock`, and others wait. The lock ends before a program or a test runs. `check` takes it only if the package or a dependency has a `build.shiba`. `test` runs its programs under names of their own (`<name>.run-<process>-<n>`), so that a build in the meantime does not replace them. The code is in `shibac/src/target_lock.rs`.
+
 A build tries these in order:
 
 1. **Same files.** Every file has the same size and time, and the last build reported nothing. No work.

@@ -1832,6 +1832,15 @@ impl Server {
             }
         };
         tick("SHIBA_TIMINGS", "load_at", &mut start);
+        // The client waits by itself, and says so.
+        let emit = if matches!(command, Command::Check { .. }) {
+            shiba_driver::Emit::Check
+        } else {
+            shiba_driver::Emit::Exe
+        };
+        if ctx.builds_alone(emit) && crate::target_lock::busy(&ctx.out_dir) {
+            return Err("another build in the same directory".into());
+        }
         let test = matches!(command, Command::Test { .. });
         let client_cwd = cwd.clone();
         let mut ctx = ctx;

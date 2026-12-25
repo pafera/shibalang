@@ -29,6 +29,7 @@ mod port;
 mod primer;
 mod report;
 mod sizes;
+mod target_lock;
 mod targets;
 mod tools;
 mod watchdog;
