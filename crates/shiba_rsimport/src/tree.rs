@@ -462,6 +462,8 @@ pub struct Names {
     pub whole: Vec<(String, usize)>,
     /// `#[test]` and `#[…::test]` attributes.
     pub tests: usize,
+    /// The strings that may be paths, by line; not those of `includes`.
+    pub paths: Vec<(String, usize)>,
 }
 
 /// An `include_str!`, `include_bytes!` or `include!`.
@@ -490,7 +492,13 @@ fn scan(tokens: TokenStream, names: &mut Names) {
                 if at > 0 && punct(at - 1, '#') && is_test(&group.stream()) {
                     names.tests += 1;
                 }
-                scan(group.stream(), names);
+                let includes = at >= 2
+                    && punct(at - 1, '!')
+                    && matches!(&tokens[at - 2], TokenTree::Ident(word)
+                        if word.to_string().starts_with("include"));
+                if !includes {
+                    scan(group.stream(), names);
+                }
             }
             TokenTree::Ident(word) => {
                 let text = word.to_string();
@@ -533,7 +541,14 @@ fn scan(tokens: TokenStream, names: &mut Names) {
                     });
                 }
             }
-            _ => {}
+            TokenTree::Literal(literal) => {
+                let text = syn::parse_str::<syn::LitStr>(&literal.to_string());
+                let text = text.map(|text| text.value()).unwrap_or_default();
+                if text.contains(['/', '.']) && text.len() < 300 && !text.contains('\n') {
+                    names.paths.push((text, literal.span().start().line));
+                }
+            }
+            TokenTree::Punct(_) => {}
         }
     }
 }

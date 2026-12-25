@@ -344,6 +344,47 @@ fn import_copies_only_reachable_files() {
     has(&found, "examples/ex.rs:0 example");
 }
 
+/// What a test reads at run time goes where the new package looks for it.
+#[test]
+fn import_copies_what_a_string_names() {
+    let dir = tree(&[
+        ("rs/Cargo.toml", "[workspace]\nmembers = [\"app\"]\n"),
+        ("rs/app/Cargo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n"),
+        ("rs/app/src/main.rs", "fn main() {\n    println!(\"{}\", app::A);\n}\n"),
+        (
+            "rs/app/src/lib.rs",
+            "pub const A: &str = include_str!(\"../data/a.txt\");\n\
+             #[test]\nfn reads() {\n    let read = |name: &str| std::fs::read_to_string(name).unwrap();\n    \
+             assert_eq!(read(\"data/a.txt\"), A);\n    \
+             assert_eq!(read(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/tests/b/c.json\")), \"{}\");\n    \
+             assert_eq!(read(&(\"../web/x\".to_string() + \"/y.css\")), \"y\");\n    \
+             let all = [\"src/lib.rs\", \".env\", \"../..\", \"../../secret.txt\", \"/etc/hosts\", \"../big/\"];\n    \
+             assert_eq!(all.len(), 6);\n}\n",
+        ),
+        ("rs/app/data/a.txt", "asset\n"),
+        ("rs/app/tests/b/c.json", "{}"),
+        ("rs/app/.env", "KEY=1"),
+        ("rs/web/x/y.css", "y"),
+        ("rs/web/x/.key", "no"),
+        ("rs/web/x/m.rs", ""),
+        ("rs/big/a", &"a".repeat((32 << 20) + 1)),
+        ("secret.txt", "no"),
+    ]);
+    let (data, files) = import(&dir);
+    for name in ["app/data/a.txt", "app/tests/b/c.json", "web/x/y.css"] {
+        assert!(files.contains_key(name), "{name}: {:?}", files.keys());
+    }
+    let extra = |name: &&String| {
+        [".env", ".key", "m.rs", "secret.txt", "big/a", "hosts"]
+            .iter()
+            .any(|end| name.ends_with(end))
+    };
+    assert_eq!(files.keys().find(extra), None);
+    has(&findings(&data), "`../big/` is too much to copy");
+    let tested = shibac(&dir.path().join("out/app"), &["test"]);
+    assert_eq!(tested.0, 0, "{tested:?}");
+}
+
 #[cfg(unix)]
 #[test]
 fn import_follows_no_link_out_of_the_project() {

@@ -51,7 +51,7 @@ shibac import <SRC> <DST> [--member <name>]... [--fix | --no-check] [--run-macro
 - A Rust file that `syn` cannot parse is copied unchanged and listed in `PORT.md`.
 - Output is written beside `DST` and renamed at the end, so an interrupted run leaves nothing half done.
 
-The importer copies the files a crate root reaches and the assets named by a literal `include_str!` or `include_bytes!`. It copies nothing else, and nothing outside `SRC`, so keys and `.env` files stay out of the result.
+The importer copies the files a crate root reaches and the assets named by a literal `include_str!` or `include_bytes!`. It also copies what another string names below or beside the package's directory, where its tests run, such as `"tests/fixtures/a.json"` or `"../public"`: a file, or a directory without its Rust files, up to 32 MB and 4000 files. More than that is a line in `PORT.md`. It copies nothing else, no file or directory whose name starts with a dot, and nothing outside `SRC`, so `.env` files stay out of the result.
 
 ## 4. Code layout
 

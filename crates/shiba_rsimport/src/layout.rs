@@ -2,7 +2,7 @@
 //! (docs/design/importer.md §5.2, §5.3).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
@@ -821,6 +821,10 @@ fn features(
     out
 }
 
+/// The most that a string's directory may hold to be copied.
+const MOST_BYTES: u64 = 32 << 20;
+const MOST_FILES: usize = 4000;
+
 const TABLES: [&str; 4] = ["c", "go", "zig", "rust"];
 
 /// What `module_path!()` gives in Rust.
@@ -982,6 +986,8 @@ struct Files<'a> {
     moved: Vec<(PathBuf, PathBuf)>,
     /// Where each asset went.
     assets: HashMap<PathBuf, PathBuf>,
+    /// What strings name, by the package they are in: it is copied.
+    named: BTreeSet<(PathBuf, PathBuf)>,
     /// Lower-case paths in use, since some file systems ignore case.
     taken: BTreeSet<String>,
     /// A parser thread is stuck: parse nothing more, or each would hold a core.
@@ -1040,6 +1046,7 @@ impl<'a> Files<'a> {
             converted,
             moved,
             assets: HashMap::new(),
+            named: BTreeSet::new(),
             taken,
             stuck: false,
         }
@@ -1364,6 +1371,9 @@ impl<'a> Files<'a> {
             return Some(text);
         };
         summary.tests += names.tests;
+        for (value, line) in &names.paths {
+            self.named(plan, package, rust, *line, value);
+        }
         let mut edits = Edits::default();
         for include in names.includes {
             let what = format!("`{}!`", include.name);
@@ -1520,6 +1530,92 @@ impl<'a> Files<'a> {
         self.assets.insert(file, place.clone());
         self.add(place.clone(), contents);
         Some(place)
+    }
+
+    /// Copy what the string `value` names below or beside the package's directory, where
+    /// its tests run, or else in the project's: a file, or a directory without its Rust files.
+    fn named(
+        &mut self,
+        plan: &Plan,
+        package: &CargoPackage,
+        rust: &Path,
+        line: usize,
+        value: &str,
+    ) {
+        // `concat!(env!("CARGO_MANIFEST_DIR"), "/tests/a.json")`
+        let below = Path::new(value.trim_start_matches('/'));
+        let hidden = |path: &Path| {
+            path.components().any(|part| {
+                matches!(part, Component::Normal(name) if name.to_string_lossy().starts_with('.'))
+            })
+        };
+        let find = |dir: &Path| {
+            paths::normalize(&dir.join(below)).filter(|path| {
+                !package.dir.starts_with(path) && !hidden(path) && paths::inside(self.source, path)
+            })
+        };
+        let Some(path) = find(&package.dir).or_else(|| find(Path::new(""))) else {
+            return;
+        };
+        if !self.named.insert((plan.dir.clone(), path.clone())) {
+            return;
+        }
+        // The program is started in the new package's directory.
+        let place = |file: &Path| {
+            let from = paths::relative(&package.dir, file);
+            paths::normalize(&plan.dir.join(from))
+        };
+        let whole = self.source.join(&path);
+        let mut files = Vec::new();
+        let mut size = 0;
+        let mut pending = vec![whole.clone()];
+        while let Some(at) = pending.pop() {
+            let Ok(kind) = std::fs::symlink_metadata(&at) else {
+                continue;
+            };
+            let name = at.file_name().unwrap_or_default().to_string_lossy();
+            if kind.is_dir() {
+                if at.join("Cargo.toml").exists() || name == "target" || name == "node_modules" {
+                    continue;
+                }
+                let entries = std::fs::read_dir(&at).into_iter().flatten().flatten();
+                pending.extend(entries.map(|entry| entry.path()));
+            } else if kind.is_file()
+                && !name.starts_with('.')
+                && !name.ends_with(".rs")
+                && !name.starts_with("Cargo.")
+            {
+                size += kind.len();
+                files.push(at);
+            }
+            if size > MOST_BYTES || files.len() + pending.len() > MOST_FILES {
+                let text = format!(
+                    "`{value}` is too much to copy: copy or link `{}` to `{}` if the program reads it there",
+                    path.display(),
+                    place(&path).unwrap_or_default().display()
+                );
+                let found = Finding::new(Kind::Check, rust, line, text);
+                self.findings.push(found);
+                return;
+            }
+        }
+        files.sort();
+        for file in files {
+            let Ok(file) = file.strip_prefix(self.source).map(Path::to_path_buf) else {
+                continue;
+            };
+            let Some(place) = place(&file).filter(|place| !hidden(place)) else {
+                continue;
+            };
+            // An `include_str!` may have put it there.
+            if !self.taken.insert(lower(&place)) {
+                continue;
+            }
+            if let Ok(contents) = std::fs::read(self.source.join(&file)) {
+                self.assets.entry(file).or_insert_with(|| place.clone());
+                self.add(place, contents);
+            }
+        }
     }
 
     fn finding(&mut self, file: &Path, line: usize, text: String) {
