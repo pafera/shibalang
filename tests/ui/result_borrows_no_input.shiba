@@ -1,0 +1,41 @@
+// The result of a `fn` type that borrows from no input is `'static`, for the caller and the closure.
+fn boxed<'a>(v: &'a String) -> Box<dyn Fn() -> &String + 'a> { Box::new(move fn() { v }) }
+//~ E0805 2:64
+
+fn opaque(v: &String) -> impl Fn() -> &String { move fn() { v } }
+//~ E0805 5:49
+
+fn through<F>(f: F) -> &'static String where F: Fn() -> &String { f() }
+
+fn generic(v: &String) -> &'static String { through(fn() { v }) }
+//~ E0805 10:45
+
+fn call(f: &dyn Fn() -> &String) -> &'static String { f() }
+
+fn object(v: &String) -> &'static String { call(&fn() { v }) }
+//~ E0805 15:49
+
+fn takes_static<'a>(v: &'a str) -> Box<dyn Fn(&'static str) -> &str + 'a> { Box::new(move fn(_) { v }) }
+//~ E0805 18:77
+
+trait Views {
+    type View<'x>
+    fn view(&self) -> Self::View<'_>
+}
+
+fn projected<V>(v: &V) -> usize where V: Views + 'static {
+    let f: Box<dyn Fn() -> V::View<'_>> = Box::new(fn() { v.view() })
+//~ E0805 27:43
+    let _ = f()
+    0
+}
+
+fn word() -> &'static str { "word" }
+
+fn fits() -> &'static str {
+    let f: fn() -> &str = word
+    let g: Box<dyn Fn() -> &str> = Box::new(fn() { f() })
+    g()
+}
+
+fn main() { println("{}", fits()) }

@@ -57,8 +57,14 @@ impl Build<'_, '_> {
             substs.push(GenericArg::Ty(ty));
         }
         let substs = Substs(substs);
-        let (inputs, mut output, sources) =
-            self.instantiate_from(&sig.inputs, sig.output, sig.has_self, false, &lifetimes);
+        let (inputs, mut output, sources) = self.instantiate_from(
+            &sig.inputs,
+            sig.output,
+            sig.has_self,
+            false,
+            &lifetimes,
+            true,
+        );
         if ctxt.returns_opaque(def) {
             let captured = self.captured(&lifetimes, &inputs, &sources);
             for source in sources {
@@ -311,8 +317,14 @@ impl Build<'_, '_> {
         substs.0.extend(params(item));
         self.assume_bounds(id, method, &substs);
         let first = self.next;
-        let (inputs, _, sources) =
-            self.instantiate_from(&sig.inputs, tcx.unit(), sig.has_self, false, &lifetimes);
+        let (inputs, _, sources) = self.instantiate_from(
+            &sig.inputs,
+            tcx.unit(),
+            sig.has_self,
+            false,
+            &lifetimes,
+            true,
+        );
         self.universals = self.next;
         for any in first..self.next {
             let what = format!("an elided lifetime of the trait's `{name}`");
@@ -354,7 +366,8 @@ impl Build<'_, '_> {
             self.sub(have, want);
         }
         let Some(wanted) = hidden else {
-            let (_, promised, _) = self.instantiate_from(&[], sig.output, false, false, &lifetimes);
+            let (_, promised, _) =
+                self.instantiate_from(&[], sig.output, false, false, &lifetimes, true);
             let promised = capture(ctxt, method, promised, &captured);
             let promised = substs.subst(tcx, promised);
             self.promised(method, promised, ty, 0);

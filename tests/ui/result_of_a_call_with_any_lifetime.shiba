@@ -1,0 +1,57 @@
+// A closure may give a borrow of its own only where the `fn` type says how long it lives.
+fn object(f: &dyn Fn(&str) -> &String) -> &'static String { f("a") }
+
+fn in_an_object(v: &String) -> &'static String { object(&fn(_n) { v }) }
+//~ E0805 4:57
+
+fn kept(v: &String) -> &'static String {
+    let f: &dyn Fn(&str) -> &String = &fn(_n) { v }
+//~ E0805 8:39
+    object(f)
+}
+
+fn generic<F>(f: F) -> &'static String where F: Fn(&str) -> &String { f("a") }
+
+fn in_a_generic(v: &String) -> &'static String { generic(fn(_n) { v }) }
+//~ E0805 15:50
+
+fn two(f: &dyn Fn(&str, &str) -> &String) -> &'static String { f("a", "b") }
+
+fn of_two(v: &String) -> &'static String { two(&fn(_n, _m) { v }) }
+//~ E0805 20:48
+
+fn mixed<'a>(f: &dyn Fn(&'a String, &str) -> &String, v: &'a String) -> &'static String { f(v, "b") }
+
+fn of_the_named(v: &String) -> &'static String { mixed(&fn(n, _m) { n }, v) }
+//~ E0805 25:56
+
+fn first<'a>(n: &'a String, _m: &str) -> &'a String { n }
+
+fn pointer<'a>(f: fn(&'a String, &str) -> &String, v: &'a String) -> &'static String { f(v, "b") }
+
+fn of_a_pointer(v: &String) -> &'static String { pointer(first, v) }
+//~ E0805 32:58
+
+fn in_a_closure(v: &String) -> &'static String {
+    let go = fn() { object(&fn(_n) { v }) }
+    go()
+//~ E0805 37:5
+}
+
+fn in_a_nested_closure(v: &String) -> &'static String {
+    let go = fn() {
+        let inner = fn() { generic(fn(_n) { v }) }
+        inner()
+    }
+    go()
+//~ E0805 46:5
+}
+
+fn from_the_input(f: &dyn Fn(&String) -> &String, v: &String) -> usize { f(v).len() }
+
+fn from_a_static(f: &dyn Fn(&str) -> &str) -> usize { f("a").len() }
+
+fn main() {
+    println("{}", from_the_input(&fn(s) { s }, &"word".to_string()))
+    println("{}", from_a_static(&fn(_n) { "word" }))
+}

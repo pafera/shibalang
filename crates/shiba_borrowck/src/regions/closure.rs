@@ -181,6 +181,10 @@ pub(crate) fn summaries(ctxt: &GlobalCtxt<'_>, closures: &[(DefId, Body)]) -> Su
                         if to < summary.count && to != from && !build.known.contains(&(from, to)) {
                             summary.needs.push((from, to));
                         }
+                        // Only `'static` outlives whatever a call picks.
+                        if build.placeholders.contains(&to) && !build.known.contains(&(from, to)) {
+                            summary.needs.push((from, STATIC));
+                        }
                     }
                 }
                 summary

@@ -233,11 +233,13 @@ impl Build<'_, '_> {
         any: bool,
         lifetimes: &[u32],
     ) -> (Vec<Ty>, Ty) {
-        let (inputs, output, _) = self.instantiate_from(inputs, output, receiver, any, lifetimes);
+        let (inputs, output, _) =
+            self.instantiate_from(inputs, output, receiver, any, lifetimes, false);
         (inputs, output)
     }
 
     /// `instantiate`, with the regions an elided one of the output comes from.
+    /// An `item`'s opaque result may hold one that comes from no input.
     pub(super) fn instantiate_from(
         &mut self,
         inputs: &[Ty],
@@ -245,6 +247,7 @@ impl Build<'_, '_> {
         receiver: bool,
         any: bool,
         lifetimes: &[u32],
+        item: bool,
     ) -> (Vec<Ty>, Ty, Vec<u32>) {
         let mut elided = Vec::new();
         let mut first = None;
@@ -277,6 +280,17 @@ impl Build<'_, '_> {
             all.extend(own);
             out.push(ty);
         }
+        let sources = match first {
+            Some(region) => vec![region],
+            None if lifetimes.is_empty() && !elided.is_empty() => elided.clone(),
+            None => all,
+        };
+        // What borrows from no elided input is what its one named input is, or
+        // lives for the whole program.
+        let lone = (!item && !sources.iter().any(|v| elided.contains(v))).then(|| {
+            let one = sources.first().filter(|v| sources.iter().all(|o| o == *v));
+            infer(one.copied().unwrap_or(STATIC))
+        });
         let mut result = Vec::new();
         let mut next = self.next;
         let ty = map(
@@ -285,6 +299,7 @@ impl Build<'_, '_> {
             Site::Plain,
             false,
             &mut |region| match region {
+                Region::Erased if lone.is_some() => lone.unwrap_or(region),
                 Region::Erased => {
                     result.push(next);
                     next += 1;
@@ -305,11 +320,6 @@ impl Build<'_, '_> {
                 self.assume_own(input);
             }
         }
-        let sources = match first {
-            Some(region) => vec![region],
-            None if lifetimes.is_empty() && !elided.is_empty() => elided,
-            None => all,
-        };
         for &r in &result {
             for &source in &sources {
                 if any {

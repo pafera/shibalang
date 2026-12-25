@@ -51,13 +51,18 @@ pub(crate) fn solve(
     if closure.is_none() {
         for from in 1..build.universals {
             for (to, span) in graph.reach(from, &|_| false) {
-                if universal(to) && to != from && !build.known.contains(&(from, to)) {
+                let asked = universal(to) || build.placeholders.contains(&to);
+                if asked && to != from && !build.known.contains(&(from, to)) {
                     errors.push((
                         span,
                         format!(
                             "lifetime may not live long enough: {} must outlive {}",
                             build.describe(from),
-                            build.describe(to)
+                            if universal(to) {
+                                build.describe(to)
+                            } else {
+                                "any lifetime a call may pick".to_string()
+                            }
                         ),
                     ));
                     break;
@@ -360,7 +365,8 @@ fn fn_locals(build: &mut Build<'_, '_>, owner: DefId) {
         .collect();
     let output = body.local(Local::RETURN).ty;
     let receiver = ctxt.fn_sig(owner).is_some_and(|sig| sig.has_self);
-    let (ins, mut out, sources) = build.instantiate_from(&inputs, output, receiver, true, &names);
+    let (ins, mut out, sources) =
+        build.instantiate_from(&inputs, output, receiver, true, &names, true);
     let mut opaques = Vec::new();
     opaque_regions(tcx, out, &mut opaques);
     if !opaques.is_empty() {
