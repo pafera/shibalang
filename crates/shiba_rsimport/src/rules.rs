@@ -674,9 +674,8 @@ impl Names<'_> {
             return;
         };
         let name = lock.method.to_string();
-        if !(unwraps(call) && unwraps(first) && lock.args.is_empty())
-            || !matches!(name.as_str(), "lock" | "read" | "write")
-        {
+        let locks = matches!(name.as_str(), "lock" | "read" | "write");
+        if !(locks && unwraps(call) && unwraps(first) && lock.args.is_empty()) {
             return;
         }
         // One of the project's own that gives a `Result<Option<_>, _>`.

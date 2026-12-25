@@ -1,0 +1,30 @@
+//! stdout:
+//! 1 2
+// `&[u8; N]` is no `Text<str>` for any `N`, so the two impls of `Named` never meet.
+trait Text<A> where A: ?Sized {}
+
+impl Text<str> for String {}
+
+impl<T> Text<str> for &T where T: ?Sized + Text<str> {}
+
+impl<T, const N: usize> Text<[T]> for [T; N] {}
+
+trait Named {
+    fn id(&self) -> i32
+}
+
+impl<T> Named for T where T: Text<str> {
+    fn id(&self) -> i32 {
+        1
+    }
+}
+
+impl<const N: usize> Named for &[u8; N] {
+    fn id(&self) -> i32 {
+        2
+    }
+}
+
+fn main() {
+    println("{} {}", (&String::new()).id(), (&[1u8, 2]).id())
+}

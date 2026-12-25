@@ -262,6 +262,12 @@ impl AsOsStr for &[u8] {
     }
 }
 
+impl<const N: usize> AsOsStr for &[u8; N] {
+    fn as_os_str(&self) -> OsStr {
+        OsStr::from_bytes(*self)
+    }
+}
+
 // Shown as Rust shows it. Rust's `Debug` quotes the bytes and escapes
 // them *as bytes*: a well-formed character is printed as itself, and a byte
 // that is not part of one as `\xFF` (uppercase hex), which is what makes it

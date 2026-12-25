@@ -1,0 +1,13 @@
+//! stdout:
+//! 10 10 None 1
+// An `i32` also compares with a JSON value; a map's key still decides a literal index.
+use std::json
+
+fn main() {
+    let mut m: Map<i32, i32> = Map::new()
+    m.insert(1, 10)
+    let k = 1
+    let a: i32 = m[&k]
+    let missing = m.get(&2)
+    println("{a} {} {missing:?} {}", m[&1], json!({"a": 1})["a"])
+}

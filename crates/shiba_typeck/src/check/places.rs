@@ -273,7 +273,7 @@ impl Checker<'_, '_> {
                 let slice = self.tcx().intern(TyKind::Slice(inner));
                 receivers = [Some(slice), None];
                 if let Some(ty) = self.index_output(slice, index_ty) {
-                    self.unify_index(slice, index_ty);
+                    self.unify_index(slice, index_ty, index.span);
                     self.record_index(expr, slice, index_ty);
                     return ty;
                 }
@@ -297,7 +297,7 @@ impl Checker<'_, '_> {
             if let Some(ty) = self.index_output(receiver, index_ty) {
                 let raw = step > 0 && matches!(self.tcx().kind(base_ty), TyKind::Ptr(..));
                 self.check_raw_place(raw, expr.span);
-                self.unify_index(receiver, index_ty);
+                self.unify_index(receiver, index_ty, index.span);
                 self.record_index(expr, receiver, index_ty);
                 return ty;
             }
@@ -324,7 +324,7 @@ impl Checker<'_, '_> {
             }
             if let Some(ty) = self.index_output(current, index_ty) {
                 self.check_raw_place(raw, expr.span);
-                self.unify_index(current, index_ty);
+                self.unify_index(current, index_ty, index.span);
                 self.record_index(expr, current, index_ty);
                 return ty;
             }
@@ -395,7 +395,7 @@ impl Checker<'_, '_> {
 
     /// Unify `index` with the index type of the `Index` impl that applies, so
     /// `m[&1]` makes the literal the map's key type.
-    pub(super) fn unify_index(&mut self, receiver: Ty, index: Ty) {
+    pub(super) fn unify_index(&mut self, receiver: Ty, index: Ty, span: Span) {
         let Some(obligation) = self.obligation("Index", receiver, &[index]) else {
             return;
         };
@@ -411,6 +411,11 @@ impl Checker<'_, '_> {
         if let Some(declared) = declared {
             let declared = substs.subst(self.tcx(), declared);
             self.infcx.unify(declared, index);
+        }
+        // `i32: PartialEq<{integer}>` decides the literal, whatever else an
+        // `i32` compares with.
+        if index.has_infer(self.tcx()) {
+            self.register_predicates(id, &substs, span);
         }
     }
 

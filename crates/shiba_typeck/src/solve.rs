@@ -3755,6 +3755,61 @@ fn may_impl(ctxt: &GlobalCtxt<'_>, trait_: DefId, ty: Ty, depth: u32) -> bool {
     })
 }
 
+/// Whether `goal`, which still names parameters, may hold for some choice of
+/// them: an impl's header unifies, trait arguments included, and so on for
+/// its bounds, `depth` levels down. Anything not decided here may hold.
+fn may_hold(ctxt: &GlobalCtxt<'_>, goal: &TraitRef, depth: u32) -> bool {
+    let tcx = ctxt.tcx();
+    // `unify_pattern` reads these as types of their own.
+    struct Open(bool);
+    impl Folder for Open {
+        fn fold_ty(&mut self, tcx: &TyCtxt<'_>, ty: Ty) -> Ty {
+            self.0 |= matches!(
+                tcx.kind_ref(ty),
+                TyKind::Projection { .. } | TyKind::Opaque(..) | TyKind::Error | TyKind::Infer(_)
+            );
+            shiba_types::fold_ty(self, tcx, ty)
+        }
+    }
+    let open = |reference: &TraitRef| {
+        let mut found = Open(false);
+        for ty in reference.substs.tys().chain([reference.self_ty]) {
+            found.fold_ty(tcx, ty);
+        }
+        found.0
+    };
+    if depth == 0
+        || BUILTIN_TRAITS.contains(&ctxt.lang_name(goal.trait_).unwrap_or(""))
+        || matches!(
+            tcx.kind(goal.self_ty),
+            TyKind::Param(..) | TyKind::Dyn(..) | TyKind::Closure(..) | TyKind::FnDef(..)
+        )
+        || open(goal)
+    {
+        return true;
+    }
+    let (self_ty, args) = shifted_header(ctxt, goal);
+    probe::impls(ctxt).iter().any(|&candidate| {
+        let Some(reference) = ctxt.impl_trait_ref(candidate) else {
+            return false;
+        };
+        if reference.trait_ != goal.trait_ {
+            return false;
+        }
+        if open(&reference) {
+            return true;
+        }
+        let mut bindings = FxHashMap::default();
+        let declared: Vec<Ty> = reference.substs.tys().collect();
+        unify_pattern(ctxt, reference.self_ty, self_ty, &mut bindings)
+            && declared.len() == args.len()
+            && (declared.into_iter().zip(&args))
+                .all(|(a, &b)| unify_pattern(ctxt, a, b, &mut bindings))
+            && (ctxt.predicates_of(candidate).iter())
+                .all(|bound| may_hold(ctxt, &subst_predicate(ctxt, bound, 0, &bindings), depth - 1))
+    })
+}
+
 /// The offset that keeps the right impl's parameters apart from the left's.
 const RIGHT: u32 = 1 << 20;
 
@@ -3923,11 +3978,15 @@ fn settled_where_excludes(
             return false;
         }
         let substituted = subst_predicate(ctxt, bound, offset, bindings);
+        if substituted.self_ty.has_error(tcx) {
+            return false;
+        }
         if substituted.self_ty.has_params(tcx)
             || substituted.substs.tys().any(|ty| ty.has_params(tcx))
-            || substituted.self_ty.has_error(tcx)
         {
-            return false;
+            return !may_hold(ctxt, &substituted, 4)
+                && may_separate(ctxt, id, bound.trait_, substituted.self_ty)
+                && fundamental_local(ctxt, other_self);
         }
         matches!(
             solver.select(

@@ -1068,10 +1068,7 @@ impl Checker<'_, '_> {
             return obligation;
         }
         let tcx = self.tcx();
-        loop {
-            let Some(other) = obligation.substs.ty(0) else {
-                break;
-            };
+        while let Some(other) = obligation.substs.ty(0) {
             let mut sides = (
                 self.infcx.resolve(obligation.self_ty),
                 self.infcx.resolve(other),
