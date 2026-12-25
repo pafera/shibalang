@@ -551,6 +551,57 @@ fn a_value_of_rs_sqlx_does_not_borrow_its_row() {
     }
 }
 
+/// What is `pub(package)` or in a private module of a dependency is refused, however it is
+/// reached: a method, a field, a pattern, a re-export or a `use` through a module.
+#[test]
+fn a_dependency_keeps_its_package_items() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        std::fs::write(path, text).expect("write");
+    };
+    write(
+        "dep/shiba.toml",
+        "[package]\nname = \"dep\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        "dep/src/lib.shiba",
+        "mod inner {\n    pub fn shown() -> i32 {\n        1\n    }\n}\n\n\
+         pub(package) use pkg::inner::shown\npub use pkg::inner::shown as given\n\n\
+         pub struct P {\n    pub(package) x: i32\n}\n\n\
+         impl P {\n    pub fn new() -> P {\n        P { x: shown() }\n    }\n    \
+         pub(package) fn hidden(&self) -> i32 {\n        self.x\n    }\n}\n",
+    );
+    write(
+        "shiba.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\ndep = { path = \"dep\" }\n",
+    );
+    let refused = |head: &str, body: &str| {
+        write(
+            "src/main.shiba",
+            &format!("{head}\nfn main() {{\n    {body}\n}}\n"),
+        );
+        let (ok, text) = shibac(root, &["check"]);
+        assert!(!ok && text.contains("E0407"), "{head} {body}: {text}");
+    };
+    refused("", "println(\"{}\", dep::P::new().hidden())");
+    refused("", "println(\"{}\", dep::P::new().x)");
+    refused("", "let dep::P { x } = dep::P::new()\n    println(\"{x}\")");
+    refused("", "println(\"{}\", dep::shown())");
+    refused("", "println(\"{}\", dep::inner::shown())");
+    refused("use dep::shown\n", "println(\"{}\", shown())");
+    refused("use dep::{shown}\n", "println(\"{}\", shown())");
+    refused("use dep::inner::shown\n", "println(\"{}\", shown())");
+    write(
+        "src/main.shiba",
+        "use dep::given\n\nfn main() {\n    println(\"{}\", given())\n}\n",
+    );
+    let (ok, text) = shibac(root, &["run"]);
+    assert!(ok && text.contains('1'), "{text}");
+}
+
 /// `mod parse` beside `pub use parse::parse`: a value names the
 /// function, a path prefix the module, in the package and across it.
 #[test]

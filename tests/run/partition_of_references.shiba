@@ -1,0 +1,32 @@
+//! stdout:
+//! 1 10 100
+//! x y
+//! exit: 0
+// Lists of references whose item type is left open, split again: `D` is not `Copy`.
+#[derive(Clone)]
+struct D {
+    a: Option<i32>
+    b: String
+}
+
+struct Plain {
+    b: String
+}
+
+fn split(items: &[D]) {
+    let (x, items): (Vec<_>, Vec<_>) = items.iter().partition(fn(i) { i.a.is_some() })
+    let (y, items): (Vec<_>, Vec<_>) = items.into_iter().partition(fn(i) { i.b.is_empty() })
+    println("{} {} {}", x.len(), y.len() * 10, items.len() * 100)
+}
+
+fn main() {
+    split(&[
+        D { a: None, b: "x".to_string() },
+        D { a: Some(1), b: "".to_string() },
+        D { a: None, b: "".to_string() },
+    ])
+    let all = [Plain { b: "x".to_string() }, Plain { b: "y".to_string() }]
+    let mut v: Vec<_> = Vec::new()
+    v.extend(all.iter())
+    println("{} {}", v[0].b, v[1].b)
+}

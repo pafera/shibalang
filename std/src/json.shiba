@@ -1215,6 +1215,13 @@ impl Index<&str> for Object {
     }
 }
 
+impl Index<&String> for Object {
+    type Output = Value
+    fn index(&self, key: &String) -> &Value {
+        &self[key.as_str()]
+    }
+}
+
 /// Panics on a missing member, as serde_json's `Map`.
 impl IndexMut<&str> for Object {
     fn index_mut(&mut self, key: &str) -> &mut Value {

@@ -625,6 +625,13 @@ impl<'ast> Visit<'ast> for Names<'_> {
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        // `tls` has one provider, always there.
+        if call.method == "install_default" && is_rustls_provider(&call.receiver) {
+            let place = range(call);
+            self.edits.replace(place, "Ok::<(), ()>(())");
+            self.count("R18 `std` forms");
+            return;
+        }
         visit::visit_expr_method_call(self, call);
         if matches!(
             call.method.to_string().as_str(),
@@ -862,12 +869,12 @@ impl Names<'_> {
                     Expr::Path(path) if path.path.is_ident("self") => {
                         self.of.as_ref().is_some_and(has)
                     }
-                    base => owner(base).is_some_and(|name| match (self.near.get(&name))
-                        .or_else(|| self.made.get(&name))
-                    {
-                        Some(words) => words.iter().any(has),
-                        None => (self.crates.typed.get(&name))
-                            .is_some_and(|all| all.iter().all(|words| words.iter().any(has))),
+                    base => owner(base).is_some_and(|name| {
+                        match (self.near.get(&name)).or_else(|| self.made.get(&name)) {
+                            Some(words) => words.iter().any(has),
+                            None => (self.crates.typed.get(&name))
+                                .is_some_and(|all| all.iter().all(|words| words.iter().any(has))),
+                        }
                     }),
                 };
             }
@@ -1625,6 +1632,18 @@ impl<'ast> Visit<'ast> for Values<'_> {
         }
         visit::visit_expr(self, expr);
     }
+}
+
+/// `rustls::crypto::ring::default_provider()`.
+fn is_rustls_provider(expr: &Expr) -> bool {
+    let Expr::Call(call) = expr else { return false };
+    let Expr::Path(path) = &*call.func else {
+        return false;
+    };
+    let names: Vec<String> = (path.path.segments.iter())
+        .map(|segment| segment.ident.to_string())
+        .collect();
+    names.len() == 4 && names[..2] == ["rustls", "crypto"] && names[3] == "default_provider"
 }
 
 #[cfg(test)]

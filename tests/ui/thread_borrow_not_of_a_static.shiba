@@ -1,0 +1,85 @@
+use std::sync::Mutex
+use std::thread
+
+struct Gate {
+    free: Mutex<i64>
+}
+
+struct Permit<'a> {
+    of: &'a Gate
+}
+
+trait Same {
+    fn same(&self) -> &Self
+}
+
+impl Same for &Gate {
+    fn same(&self) -> &Self {
+        self
+    }
+}
+
+impl Gate {
+    fn acquire(&self) -> Permit<'_> {
+        Permit { of: self }
+    }
+    fn either<'a>(&'a self, other: &'a Gate) -> Permit<'a> {
+        if *self.free.lock() > 0 {
+            self.acquire()
+        } else {
+            other.acquire()
+        }
+    }
+}
+
+static GATE: Gate = Gate { free: Mutex::new(1) }
+
+fn local() {
+    let gate = Gate { free: Mutex::new(1) }
+    let permit = gate.acquire()
+    thread::spawn(move fn() { println("{}", permit.of.free.lock()) }) //~ E0748 40:5
+}
+
+fn second() {
+    let gate = Gate { free: Mutex::new(1) }
+    let permit = GATE.either(&gate)
+    thread::spawn(move fn() { println("{}", permit.of.free.lock()) }) //~ E0748 46:5
+}
+
+fn changed() {
+    let gate = Gate { free: Mutex::new(1) }
+    let mut permit = GATE.acquire()
+    permit = gate.acquire()
+    thread::spawn(move fn() { println("{}", permit.of.free.lock()) }) //~ E0748 53:5
+}
+
+fn itself() {
+    let gate = &GATE
+    let twice = gate.same()
+    thread::spawn(move fn() { println("{}", twice.free.lock()) }) //~ E0748 59:5
+}
+
+fn by_name<'a>(gate: &'a Gate) {
+    let permit = gate.acquire()
+    thread::spawn(move fn() { println("{}", permit.of.free.lock()) }) //~ E0748 64:5
+}
+
+fn borrowed() {
+    let permit = GATE.acquire()
+    thread::spawn(fn() { println("{}", permit.of.free.lock()) }) //~ E0748 69:5
+}
+
+fn made<T>() where T: Default + Send {
+    let one = T::default()
+    thread::spawn(move fn() { drop(one) }) //~ E0748 74:5
+}
+
+fn main() {
+    local()
+    second()
+    changed()
+    itself()
+    by_name(&GATE)
+    borrowed()
+    made::<i32>()
+}

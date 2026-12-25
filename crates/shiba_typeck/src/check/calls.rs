@@ -2111,7 +2111,7 @@ impl Checker<'_, '_> {
     /// Report a use of a private item or method from outside its module.
     pub(super) fn check_item_visible(&mut self, item: DefId, span: Span) {
         let data = self.ctxt.pkg().def(item);
-        if data.vis != shiba_ast::Vis::Private || self.visible_from_here(item) {
+        if self.visible_from_here(item) {
             return;
         }
         // A trait's items are as visible as the trait.
@@ -2122,13 +2122,25 @@ impl Checker<'_, '_> {
                 return;
             }
         }
-        let message = format!("`{}` is private to its module", data.name);
+        let whose = match data.vis {
+            shiba_ast::Vis::Package => "package",
+            _ => "module",
+        };
+        let message = format!("`{}` is private to its {whose}", data.name);
         self.emit(codes::E0407, span, message);
     }
 
-    /// Whether a private item is visible from the body being checked: the
-    /// body sits in the item's module or one nested in it.
+    /// Whether `item` is visible from the body being checked: a private one where the
+    /// body sits in the item's module or one nested in it, a `pub(package)` one in its package.
     pub(super) fn visible_from_here(&self, item: DefId) -> bool {
+        match self.ctxt.pkg().def(item).vis {
+            shiba_ast::Vis::Public => return true,
+            shiba_ast::Vis::Package => {
+                let pkg = self.ctxt.pkg();
+                return pkg.package_of(item) == pkg.package_of(self.owner);
+            }
+            shiba_ast::Vis::Private => {}
+        }
         let Some(parent) = self.ctxt.pkg().def(item).parent else {
             return true;
         };

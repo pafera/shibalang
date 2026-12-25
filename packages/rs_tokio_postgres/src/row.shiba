@@ -50,13 +50,14 @@ impl SimpleColumn {
     }
 }
 
-/// What names a column: its number, or its name.
+/// What names a column: its number, or its name. Its method has the crate's hidden name,
+/// so that `find` of a `&&str` stays `str::find`.
 pub trait RowIndex: Display {
-    fn find(&self, names: &[&str]) -> Option<usize>
+    fn __idx(&self, names: &[&str]) -> Option<usize>
 }
 
 impl RowIndex for usize {
-    fn find(&self, names: &[&str]) -> Option<usize> {
+    fn __idx(&self, names: &[&str]) -> Option<usize> {
         if *self < names.len() {
             Some(*self)
         } else {
@@ -67,14 +68,14 @@ impl RowIndex for usize {
 
 /// A number written without a type is an `i64`.
 impl RowIndex for i64 {
-    fn find(&self, names: &[&str]) -> Option<usize> {
-        usize::try_from(*self).ok()?.find(names)
+    fn __idx(&self, names: &[&str]) -> Option<usize> {
+        usize::try_from(*self).ok()?.__idx(names)
     }
 }
 
 impl RowIndex for str {
     /// The exact name, or else one that differs in ASCII case.
-    fn find(&self, names: &[&str]) -> Option<usize> {
+    fn __idx(&self, names: &[&str]) -> Option<usize> {
         names.iter().position(fn(name) { *name == self }).or_else(
             fn() { names.iter().position(fn(name) { name.eq_ignore_ascii_case(self) }) },
         )
@@ -82,14 +83,14 @@ impl RowIndex for str {
 }
 
 impl RowIndex for String {
-    fn find(&self, names: &[&str]) -> Option<usize> {
-        <str as RowIndex>::find(self.as_str(), names)
+    fn __idx(&self, names: &[&str]) -> Option<usize> {
+        <str as RowIndex>::__idx(self.as_str(), names)
     }
 }
 
 impl<T> RowIndex for &T where T: ?Sized + RowIndex {
-    fn find(&self, names: &[&str]) -> Option<usize> {
-        (**self).find(names)
+    fn __idx(&self, names: &[&str]) -> Option<usize> {
+        (**self).__idx(names)
     }
 }
 
@@ -129,7 +130,7 @@ impl Row {
     }
     fn read<'a, I, T>(&'a self, column: &I) -> Result<T, Error> where I: RowIndex, T: FromSql<'a> {
         let names: Vec<&str> = self.columns().iter().map(fn(c) { c.name() }).collect()
-        let at = column.find(&names).ok_or_else(fn() { Error::column(column.to_string()) })?
+        let at = column.__idx(&names).ok_or_else(fn() { Error::column(column.to_string()) })?
         let kind = self.columns()[at].type_()
         if !T::accepts(kind) {
             return Err(Error::from_sql(Box::new(WrongType::new(kind.clone(), T::rust_name())), at))
@@ -187,7 +188,7 @@ impl SimpleQueryRow {
     fn read<I>(&self, column: &I) -> Result<Option<&str>, Error> where I: RowIndex {
         let at = {
             let names: Vec<&str> = self.columns.iter().map(fn(c) { c.name() }).collect()
-            column.find(&names).ok_or_else(fn() { Error::column(column.to_string()) })?
+            column.__idx(&names).ok_or_else(fn() { Error::column(column.to_string()) })?
         }
         match self.values[at] {
             Some((from, to)) => match std::str::from_utf8(&self.body[from..to]) {

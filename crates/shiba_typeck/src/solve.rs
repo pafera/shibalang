@@ -108,6 +108,10 @@ pub struct Solver<'a, 'pkg> {
     /// Auto-trait obligations being proved, assumed to hold when met again
     /// (a recursive type is `Send` when its fields are).
     auto_stack: RefCell<Vec<(DefId, Ty)>>,
+    /// The pairs shown to hold under `auto_stack`'s assumptions, in order: each part of a
+    /// type is looked at once, however many fields lead to it.
+    auto_held: RefCell<Vec<(DefId, Ty)>>,
+    auto_known: RefCell<FxHashSet<(DefId, Ty)>>,
     /// The goals the outermost `select` running has answered, all under
     /// the environment at `memo_env` (address and length); nothing binds a
     /// variable meanwhile. A nested `Chain` asks for each level's impl twice.
@@ -155,6 +159,8 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             any_scope: false,
             depth: Cell::new(0),
             auto_stack: RefCell::new(Vec::new()),
+            auto_held: RefCell::default(),
+            auto_known: RefCell::default(),
             memo: RefCell::default(),
             memo_env: Cell::new((std::ptr::null(), 0)),
             named: RefCell::default(),
@@ -381,7 +387,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             .tys()
             .map(|ty| self.infcx.resolve(ty))
             .collect();
-        let mut found = None;
+        let mut found = Vec::new();
         for &id in self.ctxt.impls_of_trait(obligation.trait_) {
             let Some(reference) = self.ctxt.impl_trait_ref(id) else {
                 continue;
@@ -408,12 +414,28 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             {
                 continue;
             }
-            if found.is_some() {
-                return None;
-            }
-            found = Some((id, substs, reference.self_ty));
+            found.push((id, substs, reference.self_ty));
         }
-        let (id, substs, declared) = found?;
+        // Of several, one whose bounds fail is none: `Vec<_>: Extend<&D>` where `D` is not
+        // `Copy` is `Vec<&D>`.
+        if found.len() > 1 {
+            found.retain(|(id, substs, _)| {
+                (self.ctxt.predicates_of(*id).iter()).all(|bound| {
+                    let bound = self.resolved(&self.substitute(bound, substs));
+                    let known = |ty: Ty| !ty.has_error(tcx) && !ty.has_infer(tcx);
+                    !known(bound.self_ty)
+                        || !bound.substs.tys().all(known)
+                        || self.select(&bound, param_env).is_ok()
+                            // Rust's `Extend<&T>` wants `Copy`: guess no copies made by `clone`.
+                            && (self.ctxt.lang_name(bound.trait_) != Some("Clone")
+                                || self.is_copy(bound.self_ty))
+                })
+            });
+        }
+        if found.len() > 1 {
+            return None;
+        }
+        let (id, substs, declared) = found.pop()?;
         if depth > 0 && matches!(tcx.kind(declared), TyKind::Param(..)) {
             let mut wants = (self.ctxt.predicates_of(id).iter())
                 .filter(|predicate| predicate.self_ty == declared)
@@ -979,12 +1001,29 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 return None;
             }
         }
-        if self.auto_stack.borrow().contains(&(trait_, ty)) {
+        let pair = (trait_, ty);
+        if self.auto_stack.borrow().is_empty() {
+            self.auto_held.borrow_mut().clear();
+            self.auto_known.borrow_mut().clear();
+        }
+        if self.auto_stack.borrow().contains(&pair) || self.auto_known.borrow().contains(&pair) {
             return Some(true);
         }
-        self.auto_stack.borrow_mut().push((trait_, ty));
+        let before = self.auto_held.borrow().len();
+        self.auto_stack.borrow_mut().push(pair);
         let holds = self.auto_structural(trait_, name, ty, param_env);
         self.auto_stack.borrow_mut().pop();
+        let mut held = self.auto_held.borrow_mut();
+        let mut known = self.auto_known.borrow_mut();
+        if holds {
+            held.push(pair);
+            known.insert(pair);
+        } else {
+            // What held under it may rest on it.
+            for pair in held.drain(before..) {
+                known.remove(&pair);
+            }
+        }
         Some(holds)
     }
 

@@ -62,7 +62,9 @@ fn from_vec<T, const N: usize>(items: Vec<T>) -> [T; N] {
         intrinsics::ptr_read(items.as_ptr() as *const [T; N])
     }
     // The elements moved out: the vector frees only its buffer.
-    items.set_len(0)
+    unsafe {
+        items.set_len(0)
+    }
     out
 }
 

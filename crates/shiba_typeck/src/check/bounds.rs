@@ -1548,6 +1548,13 @@ impl Checker<'_, '_> {
                     };
                     let lang = self.ctxt.lang_name(obligation.trait_);
                     if let Some(name @ ("Send" | "Sync" | "Static")) = lang {
+                        if let ("Static", TyKind::Closure(id, _)) =
+                            (name, tcx.kind(obligation.self_ty))
+                        {
+                            if self.captures_statics(id, obligation.trait_) {
+                                continue;
+                            }
+                        }
                         self.report_auto_trait(&obligation, name, span);
                         continue;
                     }
@@ -1727,7 +1734,24 @@ impl Checker<'_, '_> {
 
     /// The `?` conversions whose error was an open projection when seen.
     pub(super) fn check_try_converts(&mut self) {
-        for (target, source, span) in std::mem::take(&mut self.try_converts) {
+        let seen = std::mem::take(&mut self.try_converts);
+        self.settle_tries(seen);
+    }
+
+    /// Those after the first `before`, at the end of a closure's body.
+    pub(super) fn check_closure_tries(&mut self, before: usize) {
+        let seen = self
+            .try_converts
+            .split_off(before.min(self.try_converts.len()));
+        let (later, now): (Vec<_>, _) = seen.into_iter().partition(|(_, source, _)| {
+            matches!(self.tcx().kind(*source), TyKind::Projection { .. })
+        });
+        self.settle_tries(now);
+        self.try_converts.extend(later);
+    }
+
+    fn settle_tries(&mut self, tries: Vec<(Ty, Ty, Span)>) {
+        for (target, source, span) in tries {
             let source = self.normalize(source);
             // Still open: the unmet `FromStr` bound is the error to report.
             let open = matches!(self.tcx().kind(source), TyKind::Projection { .. });

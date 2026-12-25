@@ -2876,6 +2876,7 @@ impl Session {
             relowered = None;
             (from_std, verify) = (None, None);
         }
+        package.deps = resolve_roots.deps.iter().map(|&(_, dep)| dep).collect();
         self.stats.std_front_reused = from_std.as_ref().is_some_and(|fixed| !fixed.is_empty());
         // Past resolve only `--emit ast` and a resident read the ASTs.
         let files = if self.resident.is_none() && self.options.emit != Emit::Ast {

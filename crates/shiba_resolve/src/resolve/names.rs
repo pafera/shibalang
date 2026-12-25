@@ -771,9 +771,8 @@ impl Resolver<'_> {
                 return self.unknown_qualified(ctx, current, segment.clone(), type_ns, fixes);
             };
             // One `E0407` per path, at the first hidden segment.
-            if !reported && !self.visible(ctx.module, id) {
-                reported = true;
-                self.require_visible(ctx.module, id, segment.span);
+            if !reported {
+                reported = !self.require_named(ctx.module, current, segment.name, id, segment.span);
             }
             current = id;
         }

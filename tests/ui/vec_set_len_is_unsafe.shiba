@@ -1,0 +1,4 @@
+fn main() {
+    let mut v = ["a".to_string()].to_vec()
+    v.set_len(0) //~ E0719 3:7
+}

@@ -157,9 +157,6 @@ impl Checker<'_, '_> {
 
     pub(super) fn check_visible(&mut self, field: DefId, span: Span) {
         let data = self.ctxt.pkg().def(field);
-        if data.vis != shiba_ast::Vis::Private {
-            return;
-        }
         if self.visible_from_here(field) {
             return;
         }
@@ -564,8 +561,12 @@ impl Checker<'_, '_> {
                     return ok;
                 }
                 let target_err = target_substs.ty(1).unwrap_or_else(|| self.error_ty());
-                if matches!(self.tcx().kind(err), TyKind::Projection { .. })
-                    && err.has_infer(self.tcx())
+                // A closure's error type may be known only at its end (`Ok::<_, E>(x)`).
+                let unknown =
+                    open(self.infcx.resolve(target_err)) && !open(self.infcx.resolve(err));
+                if unknown
+                    || matches!(self.tcx().kind(err), TyKind::Projection { .. })
+                        && err.has_infer(self.tcx())
                 {
                     self.try_converts.push((target_err, err, span));
                 } else if !self.converts(target_err, err) {

@@ -885,6 +885,9 @@ impl<'a> Len<'a, '_> {
         };
         let home = data.parent.and_then(module_of);
         let mut at = self.frame.owner.and_then(module_of);
+        if data.vis == Vis::Package {
+            return (self.frame.owner).is_none_or(|at| pkg.package_of(at) == pkg.package_of(item));
+        }
         if data.vis != Vis::Private || home.is_none() {
             return true;
         }

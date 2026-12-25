@@ -472,6 +472,13 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
         let region = match bound {
             _ if written => Region::Static,
             Some(name) => self.region(owner, span, Some(name)),
+            // A trait that is `'static` itself decides: `&dyn Any` is `&(dyn Any + 'static)`.
+            None if static_.is_some_and(|id| {
+                (lowered.iter()).any(|r| has_supertrait(self.ctxt.pkg(), r.trait_, id, 0))
+            }) =>
+            {
+                Region::Static
+            }
             // In a body an unwritten one is inferred, as in Rust.
             None if self.hole.is_some() => behind.unwrap_or(if self.in_fn {
                 Region::UNNAMED
@@ -1296,4 +1303,15 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
         self.sink.emit(diag);
         self.ctxt.tcx().error()
     }
+}
+
+/// Whether `trait_` has the supertrait `wanted`, its own or through another.
+fn has_supertrait(pkg: &shiba_hir::Package, trait_: DefId, wanted: DefId, depth: usize) -> bool {
+    let Some(ItemKind::Trait(def)) = pkg.item(trait_) else {
+        return false;
+    };
+    // A cycle is an error of its own.
+    depth < 64
+        && (def.supertraits.iter())
+            .any(|of| of.trait_ == wanted || has_supertrait(pkg, of.trait_, wanted, depth + 1))
 }

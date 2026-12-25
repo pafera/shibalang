@@ -3,9 +3,9 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
+use crate::rules::is_ok_of;
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::ToTokens;
-use crate::rules::is_ok_of;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Token, Type};
@@ -310,8 +310,7 @@ fn part(value: &Expr) -> Option<&Expr> {
     (matches!(
         unwrap.method.to_string().as_str(),
         "unwrap" | "expect" | "unwrap_or"
-    )
-        && call.method == "strip_prefix"
+    ) && call.method == "strip_prefix"
         && call.args.len() == 1)
         .then_some(&*unwrap.receiver)
 }
@@ -460,7 +459,6 @@ impl Patterns<'_> {
         Some(())
     }
 }
-
 
 impl<'ast> Visit<'ast> for Patterns<'_> {
     fn visit_field_pat(&mut self, field: &'ast syn::FieldPat) {

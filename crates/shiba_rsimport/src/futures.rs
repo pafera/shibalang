@@ -903,7 +903,9 @@ fn waits(bound: &syn::TypeParamBound) -> Option<&syn::Ident> {
     };
     let last = bound.path.segments.last()?;
     let is = matches!(last.arguments, syn::PathArguments::Parenthesized(_))
-        && ["AsyncFn", "AsyncFnMut", "AsyncFnOnce"].iter().any(|name| last.ident == name);
+        && ["AsyncFn", "AsyncFnMut", "AsyncFnOnce"]
+            .iter()
+            .any(|name| last.ident == name);
     is.then_some(&last.ident)
 }
 
@@ -956,8 +958,9 @@ impl Generics {
             Type::Reference(ty) => self.works(&ty.elem),
             Type::Paren(ty) => self.works(&ty.elem),
             Type::ImplTrait(ty) => ty.bounds.iter().any(|bound| waits(bound).is_some()),
-            Type::Path(path) => (path.path.get_ident())
-                .is_some_and(|name| self.works.contains(&name.to_string())),
+            Type::Path(path) => {
+                (path.path.get_ident()).is_some_and(|name| self.works.contains(&name.to_string()))
+            }
             _ => false,
         }
     }
@@ -1819,9 +1822,9 @@ impl Futures<'_> {
             return false;
         };
         matches!(bare(&call.func), Expr::Path(path)
-            if self.outside(&path.path).is_some_and(|(from, name)| {
-                from == "sqlx" && name.starts_with("query")
-            }))
+        if self.outside(&path.path).is_some_and(|(from, name)| {
+            from == "sqlx" && name.starts_with("query")
+        }))
     }
 
     /// Whether a method `name` that is not surely the project's takes `self` by value, as far

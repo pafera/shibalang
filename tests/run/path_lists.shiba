@@ -1,0 +1,27 @@
+//! stdout:
+//! ["/a", "", "/b c"]
+//! /a::/b c
+//! path segment contains separator `:`
+//! [[1, 2], [3]]
+//! 7
+//! exit: 0
+//! windows: skip `;` parts the paths there
+use std::env
+use std::json
+use std::slice::Chunks
+
+fn twos(items: &[i32]) -> Chunks<'_, i32> {
+    items.chunks(2)
+}
+
+fn main() {
+    let paths: Vec<_> = env::split_paths("/a::/b c").collect()
+    println("{paths:?}")
+    println("{}", env::join_paths(&paths).unwrap().to_string_lossy())
+    println("{}", env::join_paths(["a:b"]).unwrap_err())
+    println("{:?}", twos(&[1, 2, 3]).collect::<Vec<_>>())
+    let mut object = json::Object::new()
+    let key = "k".to_string()
+    object.insert(key.clone(), json::Value::from(7))
+    println("{}", object[&key])
+}

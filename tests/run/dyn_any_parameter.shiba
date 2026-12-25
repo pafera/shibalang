@@ -1,0 +1,41 @@
+//! stdout:
+//! i32 5
+//! string
+//! 6
+//! exit: 0
+// `&dyn Any` is `&(dyn Any + 'static)`, as the trait itself is `'static`.
+use std::any::Any
+
+fn show(x: &dyn Any) -> String {
+    if let Some(i) = x.downcast_ref::<i32>() {
+        format("i32 {i}")
+    } else if x.is::<String>() {
+        "string".to_string()
+    } else {
+        "?".to_string()
+    }
+}
+
+fn add(x: &mut dyn Any) {
+    if let Some(i) = x.downcast_mut::<i32>() {
+        *i += 1
+    }
+}
+
+trait Part {
+    fn as_any(&self) -> &dyn Any
+}
+
+impl Part for i32 {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+fn main() {
+    let mut n = 5
+    println("{}", show(&n))
+    println("{}", show(&String::from("x")))
+    add(&mut n)
+    println("{}", n.as_any().downcast_ref::<i32>().unwrap())
+}

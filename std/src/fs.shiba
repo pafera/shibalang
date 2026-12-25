@@ -845,7 +845,9 @@ fn read_all(file: &File, out: &mut Vec<u8>) -> Result<(), io::Error> {
         if count == 0 {
             return Ok(())
         }
-        out.set_len(length + count as usize)
+        unsafe {
+            out.set_len(length + count as usize)
+        }
     }
 }
 

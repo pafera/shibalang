@@ -55,9 +55,11 @@ impl<T> Vec<T> {
     }
     /// Set the length, without dropping or constructing anything.
     ///
-    /// Only for a caller that has already written every slot up to `len` and
-    /// dropped none of the ones it is hiding: it decides what gets dropped.
-    pub(package) fn set_len(&mut self, len: usize) {
+    /// # Safety
+    ///
+    /// `len` is at most the capacity, and every slot up to it holds a value. It decides
+    /// what gets dropped.
+    pub unsafe fn set_len(&mut self, len: usize) {
         self.len = len
     }
     /// Whether there are no elements.

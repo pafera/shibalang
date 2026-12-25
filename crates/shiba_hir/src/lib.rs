@@ -397,6 +397,8 @@ pub struct Package {
     /// The holes `alloc` fills, while seeking.
     seek: Option<Range<u32>>,
     overflowed: bool,
+    /// The top module of each dependency.
+    pub deps: Vec<DefId>,
 }
 
 impl Package {
@@ -411,7 +413,23 @@ impl Package {
             children: FxHashMap::default(),
             seek: None,
             overflowed: false,
+            deps: Vec::new(),
         }
+    }
+
+    /// The top module of the package `id` belongs to: `std`'s, a dependency's or the root.
+    #[must_use]
+    pub fn package_of(&self, id: DefId) -> DefId {
+        let mut current = id;
+        while let Some(parent) = self.def(current).parent {
+            let top = self.def(parent).parent.is_none();
+            let is_std = || top && self.def(current).name.as_str() == "std";
+            if self.deps.contains(&current) || is_std() {
+                return current;
+            }
+            current = parent;
+        }
+        current
     }
 
     /// Register a definition and link it to its parent. Returns its id.

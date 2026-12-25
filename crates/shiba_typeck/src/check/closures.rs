@@ -99,9 +99,11 @@ impl Checker<'_, '_> {
             self.infcx.unify(ret_ty, want);
         }
         let saved = std::mem::replace(&mut self.ret_ty, ret_ty);
+        let tries = self.try_converts.len();
         let body_ty = self.check_block(block, Some(ret_ty), false, false);
         self.ret_ty = saved;
         self.unify_expect(ret_ty, body_ty, block.span);
+        self.check_closure_tries(tries);
         if matches!(self.tcx().kind(self.infcx.resolve(body_ty)), TyKind::Never) {
             self.open_units.push(ret_ty);
         }
@@ -1211,7 +1213,7 @@ impl Checker<'_, '_> {
         )
     }
 
-    /// Whether the method `call` takes by `&self` what the `&` place
+    /// Whether the method `call` takes by `&self`, or as a copy, what the `&` place
     /// `receiver` points to, not that reference itself: `self.shared.get()`
     /// reads through `self.shared`, which the closure need not borrow.
     fn received_through(&self, call: &HirExpr, receiver: &HirExpr) -> bool {
@@ -1229,7 +1231,8 @@ impl Checker<'_, '_> {
         let Some(held) = self.results.expr(self.hir(receiver.id)) else {
             return false;
         };
-        let taken = shared(resolution.substs.subst(self.tcx(), *first));
+        let first = resolution.substs.subst(self.tcx(), *first);
+        let taken = shared(first).or(Some(first));
         let sees_through = |taken: Ty| {
             taken != self.infcx.resolve(held)
                 && !matches!(self.tcx().kind(taken), TyKind::Ref(..) | TyKind::Infer(_))
@@ -1245,6 +1248,13 @@ impl Checker<'_, '_> {
                 CondPart::Let(pat, value) => self.matched_uses(value, &[pat], cx),
             }
         }
+    }
+
+    fn is_shared_ref(&self, ty: Ty) -> bool {
+        matches!(
+            self.tcx().kind(self.infcx.resolve(ty)),
+            TyKind::Ref(_, Mutability::Not, _)
+        )
     }
 
     /// Record a use of what the reference `expr` points to.
@@ -1346,8 +1356,21 @@ impl Checker<'_, '_> {
                 if !(self.results.builtin_callees).contains_key(&self.hir(callee.id)) {
                     self.expr_uses(callee, ctx, cx);
                 }
-                for arg in args {
-                    self.expr_uses(arg, if holes { Ctx::Read } else { Ctx::Value }, cx);
+                let sig = match callee.kind {
+                    ExprKind::Res(Res::Def(def), _) => self.ctxt.fn_sig(def),
+                    _ => None,
+                };
+                for (at, arg) in args.iter().enumerate() {
+                    // A `&T` given for a `&T` is reborrowed.
+                    let takes = sig.and_then(|sig| sig.inputs.get(at).copied());
+                    if takes.is_some_and(|ty| self.is_shared_ref(ty))
+                        && (self.results.expr(self.hir(arg.id)))
+                            .is_some_and(|ty| self.is_shared_ref(ty))
+                    {
+                        self.referent_uses(arg, Ctx::Read, cx);
+                    } else {
+                        self.expr_uses(arg, if holes { Ctx::Read } else { Ctx::Value }, cx);
+                    }
                 }
             }
             ExprKind::MethodCall(receiver, _, _, args) => {
@@ -1362,8 +1385,8 @@ impl Checker<'_, '_> {
                     Some(TyKind::Ref(..)) | None => Ctx::Read,
                     Some(_) => Ctx::Value,
                 };
-                if ctx == Ctx::Read && self.received_through(expr, receiver) {
-                    self.referent_uses(receiver, ctx, cx);
+                if ctx != Ctx::Write && self.received_through(expr, receiver) {
+                    self.referent_uses(receiver, Ctx::Read, cx);
                 } else {
                     self.expr_uses(receiver, ctx, cx);
                 }

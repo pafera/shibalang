@@ -10,6 +10,7 @@ mod names;
 mod operators;
 mod patterns;
 mod places;
+mod static_values;
 
 use shiba_ast::{AssignOp, BinOp, ByRef, Label, Lit, Mutability, Symbol, UnOp};
 use shiba_diag::{codes, similar_name, Confidence, Diagnostic, ErrorSink, Fix};

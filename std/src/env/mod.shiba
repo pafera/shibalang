@@ -2,7 +2,9 @@ use std::cmp::Eq
 use std::cmp::PartialEq
 use std::convert::AsRef
 use std::env::consts
+use std::ffi::AsOsStr
 use std::ffi::CString
+use std::ffi::OsStr
 use std::ffi::OsString
 use std::fmt::Debug
 use std::fmt::Display
@@ -378,6 +380,94 @@ pub fn args_os() -> Vec<OsString> {
 /// UTF-8.
 pub fn var_os(name: &str) -> Option<OsString> {
     Some(OsString::from_vec(env_bytes(name)?))
+}
+
+/// The paths a `PATH`-like value holds, in order. An empty part is an empty path.
+/// On Windows, a quoted part may hold a `;`.
+pub struct SplitPaths<'a> {
+    parts: OsStr<'a>
+    at: usize
+    done: bool
+}
+
+impl<'a> Iterator for SplitPaths<'a> {
+    type Item = PathBuf
+    fn next(&mut self) -> Option<PathBuf> {
+        if self.done {
+            return None
+        }
+        let bytes = self.parts.as_bytes()
+        let mut part = Vec::new()
+        let mut quoted = false
+        while self.at < bytes.len() {
+            let byte = bytes[self.at]
+            self.at += 1
+            if QUOTES && byte == b'"' {
+                quoted = !quoted
+            } else if byte == PATH_SEPARATOR && !quoted {
+                return Some(PathBuf::from(OsString::from_vec(part)))
+            } else {
+                part.push(byte)
+            }
+        }
+        self.done = true
+        Some(PathBuf::from(OsString::from_vec(part)))
+    }
+}
+
+#[cfg(target_os = "windows")]
+const PATH_SEPARATOR: u8 = b';'
+#[cfg(target_os = "windows")]
+const QUOTES: bool = true
+#[cfg(not(target_os = "windows"))]
+const PATH_SEPARATOR: u8 = b':'
+#[cfg(not(target_os = "windows"))]
+const QUOTES: bool = false
+
+/// The paths in `unparsed`, the value of a variable such as `PATH`.
+pub fn split_paths<T>(unparsed: &T) -> SplitPaths<'_> where T: AsOsStr + ?Sized {
+    SplitPaths { parts: unparsed.as_os_str(), at: 0, done: false }
+}
+
+/// A path given to `join_paths` holds the character that parts them.
+#[derive(Debug)]
+pub struct JoinPathsError {}
+
+impl Display for JoinPathsError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(if QUOTES {
+            "path segment contains `\"`"
+        } else {
+            "path segment contains separator `:`"
+        })
+    }
+}
+
+impl std::error::Error for JoinPathsError {}
+
+/// `paths` as one value for a variable such as `PATH`; `split_paths` undoes it.
+pub fn join_paths<I, T>(paths: I) -> Result<OsString, JoinPathsError>
+    where I: IntoIterator<Item = T>, T: AsOsStr {
+    let mut joined = Vec::new()
+    for (i, path) in paths.into_iter().enumerate() {
+        let name = path.as_os_str()
+        let path = name.as_bytes()
+        if i > 0 {
+            joined.push(PATH_SEPARATOR)
+        }
+        if path.contains(&(if QUOTES { b'"' } else { PATH_SEPARATOR })) {
+            return Err(JoinPathsError {})
+        }
+        let quoted = path.contains(&PATH_SEPARATOR)
+        if quoted {
+            joined.push(b'"')
+        }
+        joined.extend_from_slice(path)
+        if quoted {
+            joined.push(b'"')
+        }
+    }
+    Ok(OsString::from_vec(joined))
 }
 
 /// Every environment variable as `(name, value)`, as Rust's; one

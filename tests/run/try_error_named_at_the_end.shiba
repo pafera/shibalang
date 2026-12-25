@@ -1,0 +1,66 @@
+//! stdout:
+//! my invalid digit found in string
+//! plain invalid digit found in string
+//! exit: 0
+// The error type of a closure is what its last expression says, not the first `?`'s.
+trait Show {
+    fn show(&self) -> String
+}
+
+struct Run<F> {
+    f: F
+}
+
+impl<F, E> Show for Run<F> where F: Fn() -> Result<i32, E>, E: Text {
+    fn show(&self) -> String {
+        match (self.f)() {
+            Ok(n) => n.to_string()
+            Err(e) => e.text()
+        }
+    }
+}
+
+trait Text {
+    fn text(&self) -> String
+}
+
+struct My(String)
+
+impl Text for My {
+    fn text(&self) -> String {
+        format("my {}", self.0)
+    }
+}
+
+impl Text for std::num::ParseIntError {
+    fn text(&self) -> String {
+        format("plain {self}")
+    }
+}
+
+impl From<std::num::ParseIntError> for My {
+    fn from(e: std::num::ParseIntError) -> My {
+        My(e.to_string())
+    }
+}
+
+fn run<F, E>(f: F) -> Run<F> where F: Fn() -> Result<i32, E> {
+    Run { f }
+}
+
+fn main() {
+    let mine = run(
+        fn() {
+            let n = "x".parse::<i32>()?
+            Ok::<_, My>(n)
+        },
+    )
+    let plain = run(
+        fn() {
+            let n = "x".parse::<i32>()?
+            Ok(n)
+        },
+    )
+    println("{}", mine.show())
+    println("{}", plain.show())
+}

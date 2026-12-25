@@ -804,6 +804,7 @@ impl Resolver<'_> {
         let mut found = Vec::new();
         if let Some(names) = &import.list {
             let base = self.walk(module, &import.path, pending)?;
+            self.require_path(module, &import.path, &import.name_spans);
             // Each listed name has its own span in `name_spans` (the
             // path's, then the list's), which is the only identity that tells
             // `{hidden, hidden}`'s two entries apart — `also_use` gives every
@@ -814,7 +815,7 @@ impl Resolver<'_> {
                 let span = (import.name_spans.get(listed + index))
                     .copied()
                     .unwrap_or(import.span);
-                self.require_visible(module, id, span);
+                self.require_named(module, base, *name, id, span);
                 found.push((*name, id));
             }
         } else {
@@ -837,7 +838,8 @@ impl Resolver<'_> {
             let bound = import.alias.unwrap_or(*last);
             // The written name's own span: the last path segment's.
             let span = (import.name_spans.last()).copied().unwrap_or(import.span);
-            self.require_visible(module, id, span);
+            self.require_path(module, init, &import.name_spans);
+            self.require_named(module, base, *last, id, span);
             found.push((bound, id));
         }
         Ok(found)
@@ -972,6 +974,49 @@ impl Resolver<'_> {
             Some(names) if names.contains(&name) => Reason::Waiting,
             _ => Reason::Missing,
         }
+    }
+
+    /// [`Self::require_visible`] for each module on the way of a `use`; one report.
+    fn require_path(&mut self, module: DefId, segments: &[Symbol], spans: &[Span]) {
+        let none: FxHashMap<DefId, Vec<Symbol>> = FxHashMap::default();
+        for end in 2..=segments.len() {
+            let (Ok(parent), Ok(id), Some(&span)) = (
+                self.walk(module, &segments[..end - 1], &none),
+                self.walk(module, &segments[..end], &none),
+                spans.get(end - 1),
+            ) else {
+                return;
+            };
+            if !self.require_named(module, parent, segments[end - 1], id, span) {
+                return;
+            }
+        }
+    }
+
+    /// Whether `module` may name `id` as `parent::name`; `E0407` where it may not.
+    pub(super) fn require_named(
+        &mut self,
+        module: DefId,
+        parent: DefId,
+        name: Symbol,
+        id: DefId,
+        span: Span,
+    ) -> bool {
+        if !self.visible(module, id) {
+            self.require_visible(module, id, span);
+            return false;
+        }
+        // `pub(package) use` of a public item: another package has no such name.
+        let hidden = self.packaged.contains(&(parent, name))
+            && self.child_named(parent, name, true) != Some(id)
+            && self.child_named(parent, name, false) != Some(id)
+            && self.package_of(parent) != self.package_of(module);
+        if hidden && self.reported_private.insert((span.file.0, span.lo, id)) {
+            let message = format!("`{name}` is exported only inside its package");
+            self.sink
+                .emit(Diagnostic::error(codes::E0407, span, message));
+        }
+        !hidden
     }
 
     pub(super) fn require_visible(&mut self, module: DefId, id: DefId, span: Span) {

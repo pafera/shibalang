@@ -1,0 +1,73 @@
+//! stdout:
+//! 1
+//! 1
+//! 1
+//! 1
+//! 1
+//! 1
+//! exit: 0
+// A thread may take what borrows only from a static.
+use std::sync::Mutex
+use std::thread
+
+struct Gate { free: Mutex<i64> }
+
+struct Permit<'a> { of: &'a Gate }
+
+impl Gate {
+    fn acquire(&self) -> Permit<'_> {
+        Permit { of: self }
+    }
+    fn get(&self) -> &Gate {
+        self
+    }
+    fn try_it(&self) -> Result<Permit<'_>, String> {
+        Ok(Permit { of: self })
+    }
+}
+
+static GATE: Gate = Gate { free: Mutex::new(1) }
+
+fn a(g: &'static Gate) {
+    let r = g.get()
+    thread::spawn(move fn() { println("{}", r.free.lock()) }).join().unwrap()
+}
+
+fn b() {
+    let r = GATE.get()
+    thread::spawn(move fn() { println("{}", r.free.lock()) }).join().unwrap()
+}
+
+fn c() {
+    let r = &GATE
+    thread::spawn(move fn() { println("{}", r.free.lock()) }).join().unwrap()
+}
+
+fn d(g: &'static Gate) {
+    let r = g.acquire()
+    thread::spawn(move fn() { println("{}", r.of.free.lock()) }).join().unwrap()
+}
+
+fn e() {
+    let Ok(r) = GATE.try_it() else {
+        return
+    }
+    thread::spawn(move fn() { println("{}", r.of.free.lock()) }).join().unwrap()
+}
+
+fn f() {
+    let r = match GATE.try_it() {
+        Ok(r) => r
+        Err(_) => return
+    }
+    thread::spawn(move fn() { println("{}", r.of.free.lock()) }).join().unwrap()
+}
+
+fn main() {
+    a(&GATE)
+    b()
+    c()
+    d(&GATE)
+    e()
+    f()
+}

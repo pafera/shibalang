@@ -1,0 +1,24 @@
+// A part seen first under a type that turns out not to be `Sync` is looked at again.
+use std::cell::Cell
+
+struct A {
+    b: Option<Box<B>>
+    cell: Cell<i32>
+}
+
+struct B {
+    a: Option<Box<A>>
+}
+
+struct Both {
+    a: Option<Box<A>>
+    b: Option<Box<B>>
+}
+
+fn sync<T>(_x: &T) where T: Sync {}
+
+fn main() {
+    sync(&B { a: None }) //~ E0747 21:5
+    sync(&A { b: None, cell: Cell::new(1) }) //~ E0747 22:5
+    sync(&Both { a: None, b: None }) //~ E0747 23:5
+}
