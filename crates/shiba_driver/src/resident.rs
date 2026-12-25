@@ -67,18 +67,17 @@ impl Stamp {
     /// The stamp, unless it may describe bytes other than the ones a build
     /// read.
     ///
-    /// Two conditions, both needed: the mtime is at least `RACY` older than
-    /// `at` (a file written just before the build could be written again in
-    /// the same tick), and the change time is no newer than `at` (on Unix a
-    /// writer that puts the mtime back still moves the kernel-set ctime, so a
-    /// stamp taken after such a write is refused; off Unix there is no
-    /// identity, so nothing is settled). `at` is when the build began, before
-    /// it read anything.
+    /// The mtime and the change time are both at least `RACY` older than `at`:
+    /// a file written just before the build could be written again in the same
+    /// tick. On Unix a writer that puts the mtime back still moves the
+    /// kernel-set ctime; off Unix there is no identity, so nothing is settled.
+    /// `at` is when the build began, before it read anything.
     pub(crate) fn settled(self, at: SystemTime) -> Option<Stamp> {
         let now = at.duration_since(UNIX_EPOCH).ok()?.as_nanos();
         let (_, _, (ctime, ctime_nsec)) = self.identity?;
         let ctime = u128::try_from(ctime).ok()? * 1_000_000_000 + ctime_nsec as u128;
-        (now.saturating_sub(self.mtime) >= RACY.as_nanos() && ctime <= now).then_some(self)
+        let old = |time: u128| now.saturating_sub(time) >= RACY.as_nanos();
+        (old(self.mtime) && old(ctime)).then_some(self)
     }
 
     /// The file's length, as the stamp saw it.

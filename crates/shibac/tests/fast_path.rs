@@ -19,11 +19,21 @@ fn run(dir: &Path) -> String {
 /// and `Stamp::settled` only refuses a change time *newer than the build's
 /// start*, which this is not.
 fn age_tree(dir: &Path) {
+    age_files(dir);
+    age_change_times();
+}
+
+/// A change time ages only by itself: past the racy window of what was written.
+fn age_change_times() {
+    std::thread::sleep(Duration::from_millis(2100));
+}
+
+fn age_files(dir: &Path) {
     let when = SystemTime::now() - Duration::from_secs(10);
     for entry in fs::read_dir(dir).expect("read dir").flatten() {
         let path = entry.path();
         if path.is_dir() {
-            age_tree(&path);
+            age_files(&path);
         } else {
             fs::File::options()
                 .write(true)
@@ -639,6 +649,7 @@ fn copied_over_is_not_trusted(forge_equal_change_times: bool) {
         }
     };
     copy(&good_file);
+    age_change_times();
     assert_eq!(check_full(dir).0, 0, "cold");
     assert_replay_reads(check_full(dir).3, false, "no change");
     copy(&evil_file);

@@ -2104,6 +2104,8 @@ fn write_settled(path: &Path, text: &str) {
     let past = std::time::SystemTime::now() - std::time::Duration::from_hours(1);
     let file = fs::File::options().write(true).open(path).expect("open");
     file.set_modified(past).expect("set the mtime");
+    // The change time ages only by itself.
+    std::thread::sleep(std::time::Duration::from_millis(2100));
 }
 
 /// A resident build trusts an included file's settled stamp instead of
@@ -2138,6 +2140,7 @@ fn a_resident_trusts_an_unchanged_includes_stamp_and_sees_an_edit() {
     fs::write(&data, "two\n").expect("write");
     let file = fs::File::options().write(true).open(&data).expect("open");
     file.set_modified(mtime).expect("set the mtime");
+    std::thread::sleep(std::time::Duration::from_millis(2100));
     let (run, resident) = include_build(dir.path(), "3", resident);
     let stats = resident.as_ref().expect("the resident").stats();
     assert_eq!(run, clean("3", "two\n"));
