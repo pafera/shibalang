@@ -1834,6 +1834,100 @@ fn an_edit_to_an_included_file_rebuilds_with_a_resident() {
     assert_eq!(printed(&second), "two\n", "{}", second.diagnostics);
 }
 
+/// A const or static that holds what an include read is used from another file, or is
+/// an object of its own: neither text says that the file changed.
+#[test]
+fn an_edit_to_an_included_file_rebuilds_what_reads_its_const() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let read = "include_str(\"data.txt\")";
+    let shapes = [
+        ("a const", format!("pub const A: &str = {read}"), "data::A"),
+        ("a static", format!("pub static A: &str = {read}"), "data::A"),
+        ("a const of a const", format!("const B: &str = {read}\n\npub const A: &str = B"), "data::A"),
+        ("a const fn", format!("pub const fn a() -> &'static str {{\n    {read}\n}}"), "data::a()"),
+        ("an associated const", format!("pub struct S\n\nimpl S {{\n    pub const A: &str = {read}\n}}"), "data::S::A"),
+        ("a trait's const", format!("pub trait T {{\n    const A: &str = {read}\n}}\n\nimpl T for u8 {{}}\n\npub fn a<X>(_x: X) -> &'static str where X: T {{\n    X::A\n}}"), "data::a(1u8)"),
+        ("a length", format!("const N: usize = {read}.len()\n\npub fn a() -> [u8; N] {{\n    [0; N]\n}}"), "data::a().len()"),
+        ("an impl of another file's trait", format!("use tr::T\n\nimpl T for u8 {{\n    const A: &str = {read}\n}}"), "<u8 as tr::T>::A"),
+        ("an impl on another file's type", format!("use tr::S\n\nimpl S {{\n    pub const A: &str = {read}\n}}"), "tr::S::A"),
+        ("two consts", format!("pub const A: &str = {read}\n\npub const Z: i64 = 1"), "format(\"{}{}\", data::A, data::Z)"),
+    ];
+    for (shape, data, value) in &shapes {
+        let main = format!("fn main() {{\n    println(\"{{}}\", {value})\n}}\n");
+        let tr = "pub trait T {\n    const A: &str\n}\n\npub struct S\n";
+        let files = [("main", main.as_str()), ("data", data.as_str()), ("tr", tr)];
+        let put = |dir: &Path, text: &str| {
+            fs::create_dir_all(dir.join("src")).expect("create src");
+            fs::write(dir.join("src/data.txt"), text).expect("write the data");
+        };
+        let texts = ["one", "three"];
+        let clean = texts.map(|text| {
+            let dir = tempfile::tempdir().expect("tempdir");
+            put(dir.path(), text);
+            let clean = build_with(dir.path(), &files, true).0;
+            assert_ne!(printed(&clean), "", "{shape}: {}", clean.diagnostics);
+            clean
+        });
+        for resident in [false, true] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let mut kept = resident.then(Resident::new);
+            for (text, clean) in texts.iter().zip(&clean) {
+                put(dir.path(), text);
+                let outcome = if resident {
+                    build_kept(dir.path(), &files, &mut kept).0
+                } else {
+                    build_with(dir.path(), &files, true).0
+                };
+                assert_eq!(outcome, *clean, "{shape}, resident {resident}, {text}");
+            }
+        }
+    }
+}
+
+/// An impl on a type of another file is no item of its own: what uses it follows what
+/// the impl names.
+#[test]
+fn an_impl_on_another_files_type_follows_what_it_names() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let shapes = [
+        ("a const", "use tr::T\n\nimpl T for u8 {\n    type Out = i64\n    const A: i64 = z::Z\n    fn o(&self) -> i64 {\n        1\n    }\n}\n", "<u8 as tr::T>::A"),
+        ("an impl in a module", "pub mod m {\n    use tr::T\n\n    impl T for u8 {\n        type Out = z::X\n        const A: i64 = 1\n        fn o(&self) -> z::X {\n            z::mk()\n        }\n    }\n}\n", "size(&1u8.o())"),
+        ("a result's layout", "use tr::T\n\nimpl T for u8 {\n    type Out = z::X\n    const A: i64 = 1\n    fn o(&self) -> z::X {\n        z::mk()\n    }\n}\n", "size(&tr::T::o(&1u8))"),
+    ];
+    let zs = [
+        "pub const Z: i64 = 1\n\npub struct X {\n    pub a: u8\n}\n\npub fn mk() -> X {\n    X { a: 1 }\n}\n",
+        "pub const Z: i64 = 2\n\npub struct X {\n    pub a: [u8; 9]\n}\n\npub fn mk() -> X {\n    X { a: [1; 9] }\n}\n",
+    ];
+    let tr = "pub trait T {\n    type Out\n    const A: i64\n    fn o(&self) -> Self::Out\n}\n";
+    for (shape, data, value) in shapes {
+        let main = format!("use tr::T\n\nfn size<X>(_t: &X) -> usize {{\n    std::mem::size_of::<X>()\n}}\n\nfn main() {{\n    println(\"{{}} {{}}\", {value}, size(&1))\n}}\n");
+        for resident in [false, true] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let mut kept = resident.then(Resident::new);
+            for z in zs {
+                let files = [
+                    ("main", main.as_str()),
+                    ("data", data),
+                    ("tr", tr),
+                    ("z", z),
+                ];
+                let outcome = if resident {
+                    build_kept(dir.path(), &files, &mut kept).0
+                } else {
+                    build_with(dir.path(), &files, true).0
+                };
+                let clean = clean_with(&files, true);
+                assert_ne!(printed(&clean), "", "{shape}: {}", clean.diagnostics);
+                assert_eq!(outcome, clean, "{shape}, resident {resident}");
+            }
+        }
+    }
+}
+
 /// The tree stamp covers the files the includes read, so
 /// an edit to one of them is never answered from the cache.
 #[test]

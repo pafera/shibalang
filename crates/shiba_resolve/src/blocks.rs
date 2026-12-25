@@ -139,7 +139,21 @@ fn hoisted(item: &Item) -> bool {
 /// of the package's interface, like an inline module's.
 #[must_use]
 pub fn declares_types(item: &Item) -> bool {
-    let mut found = Declares(false);
+    let mut found = Declares(false, hoisted);
+    found.walk_item(item);
+    found.0
+}
+
+/// Whether a block or an inline module in `item` holds an impl.
+#[must_use]
+pub fn declares_impl(item: &Item) -> bool {
+    fn of(item: &Item) -> bool {
+        matches!(item.kind, ItemKind::Impl(_)) || declares_impl(item)
+    }
+    if let ItemKind::Mod(decl) = &item.kind {
+        return decl.items.iter().any(of);
+    }
+    let mut found = Declares(false, of);
     found.walk_item(item);
     found.0
 }
@@ -147,17 +161,18 @@ pub fn declares_types(item: &Item) -> bool {
 /// [`declares_types`] for a function's body.
 #[must_use]
 pub fn body_declares_types(body: &Block) -> bool {
-    let mut found = Declares(false);
+    let mut found = Declares(false, hoisted);
     found.walk_block(body);
     found.0
 }
 
-struct Declares(bool);
+/// Whether some block holds an item that the function takes.
+struct Declares(bool, fn(&Item) -> bool);
 
 impl<'ast> Visitor<'ast> for Declares {
     fn walk_block(&mut self, block: &'ast Block) {
         for stmt in &block.stmts {
-            self.0 |= matches!(&stmt.kind, StmtKind::Item(item) if hoisted(item));
+            self.0 |= matches!(&stmt.kind, StmtKind::Item(item) if self.1(item));
             self.walk_stmt(stmt);
         }
         if let Some(tail) = &block.tail {

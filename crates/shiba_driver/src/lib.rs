@@ -1151,6 +1151,9 @@ pub struct Session {
     /// Per file, whether only its bodies changed since the last build;
     /// `None` when another change rules reusing `front` out.
     edited: Option<Vec<bool>>,
+    /// Whether an include read something else since the last build: a length in a
+    /// signature may come from it.
+    includes_edited: bool,
     /// The line bases codegen reads locations past.
     line_bases: Vec<(FileId, shiba_span::LineBase)>,
     /// std's parse and expansion shared with other sessions.
@@ -1679,6 +1682,7 @@ impl Session {
             manifest_stamp: None,
             front: None,
             edited: None,
+            includes_edited: false,
             line_bases: Vec::new(),
             shared_std: None,
             shared_parses: None,
@@ -2894,6 +2898,7 @@ impl Session {
                 && (interfaces.iter().zip(loaded.iter()))
                     .all(|(old, item)| incremental::same_interface(old, &item.interface));
             if same
+                && !self.includes_edited
                 && relowered.as_ref().is_some_and(|again| again.locals_only)
                 && ctxt.types_interned() <= 2 * base
             {
@@ -2951,14 +2956,16 @@ impl Session {
                             .filter_map(|(item, module)| Some((item.id, (*module)?)));
                         let scopes = incremental::Scopes::new(package_ref, &bound, users);
                         let scopes = Arc::new(scopes);
-                        let mut deps = match &mut cache {
-                            Some(cache) => incremental::Deps::cached(files, scopes, cache),
+                        let deps = match &mut cache {
+                            Some(cache) => {
+                                incremental::Deps::cached(files, scopes, includes, cache)
+                            }
                             None => incremental::Deps::new(
                                 files.map(|(id, path, file)| (id, path, &**file)),
                                 scopes,
+                                includes,
                             ),
                         };
-                        deps.set_includes(includes);
                         let bodies = incremental::body_keys(
                             package_ref,
                             sources,
@@ -4311,6 +4318,7 @@ impl Session {
                             )
                         });
                         if before.is_some_and(|before| before != key) {
+                            self.includes_edited = true;
                             if let Some(edited) = &mut self.edited {
                                 edited[index] = true;
                             }

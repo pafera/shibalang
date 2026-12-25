@@ -10,7 +10,7 @@ mod layout;
 mod resolve;
 mod rust_names;
 
-pub use blocks::{body_declares_types, declares_types};
+pub use blocks::{body_declares_types, declares_impl, declares_types};
 pub use collect::{collect, collect_borrowed, collect_laid_out, ModulePath};
 pub use derive::expand;
 pub use layout::StdLayout;
