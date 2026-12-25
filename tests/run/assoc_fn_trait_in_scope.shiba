@@ -1,0 +1,106 @@
+//! stdout:
+//! [1, 2]
+//! 1
+//! 3
+//! 8
+//! exit: 0
+// Traits in scope with no `use`: Rust's prelude has `FromIterator`, an impl has its own
+// trait, and a module its traits, though a block's item hides the name.
+mod m {
+    pub trait Hidden {
+        fn f() -> i64
+        fn g() -> i64
+    }
+}
+
+trait Make {
+    fn from_iter(x: i64) -> i64
+}
+
+impl Make for Vec<String> {
+    fn from_iter(x: i64) -> i64 {
+        x
+    }
+}
+
+trait Mark {}
+
+trait Blanket {
+    fn g() -> i64
+}
+
+impl<T> Blanket for T where T: Mark {
+    fn g() -> i64 {
+        2
+    }
+}
+
+struct S
+
+impl m::Hidden for S {
+    fn f() -> i64 {
+        S::g()
+    }
+    fn g() -> i64 {
+        1
+    }
+}
+
+// An impl for any type has its own trait in scope too, before a hidden one.
+mod far {
+    pub trait Far {
+        fn h() -> i64
+    }
+
+    impl Far for pkg::S {
+        fn h() -> i64 {
+            5
+        }
+    }
+}
+
+mod near {
+    pub trait Near {
+        fn start() -> i64
+        fn h() -> i64
+    }
+}
+
+impl<T> near::Near for T {
+    fn start() -> i64 {
+        S::h()
+    }
+    fn h() -> i64 {
+        8
+    }
+}
+
+struct G<T>(T)
+
+trait Tr {
+    fn f() -> i64
+}
+
+trait Other {
+    fn f() -> i64
+}
+
+impl Tr for G<u8> {
+    fn f() -> i64 {
+        3
+    }
+}
+
+impl Other for G<u16> {
+    fn f() -> i64 {
+        4
+    }
+}
+
+fn main() {
+    struct Tr
+    println("{:?}", Vec::<i64>::from_iter([1, 2].into_iter()))
+    println("{}", <S as m::Hidden>::f())
+    println("{}", G::<u8>::f())
+    println("{}", <u8 as near::Near>::start())
+}

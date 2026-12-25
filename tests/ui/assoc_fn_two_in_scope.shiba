@@ -1,0 +1,66 @@
+struct S
+
+trait Tr {
+    fn f() -> i64
+}
+
+trait Vis {
+    fn f() -> i64
+}
+
+impl Tr for S {
+    fn f() -> i64 {
+        1
+    }
+}
+
+impl Vis for S {
+    fn f() -> i64 {
+        2
+    }
+}
+
+mod hidden {
+    pub trait Hidden {
+        fn g() -> i64
+    }
+
+    impl Hidden for pkg::S {
+        fn g() -> i64 {
+            3
+        }
+    }
+}
+
+mod own {
+    pub trait Own {
+        fn g() -> i64
+    }
+}
+
+trait No {}
+
+trait Blanket {
+    fn g() -> i64
+}
+
+impl<T> Blanket for T where T: No {
+    fn g() -> i64 {
+        4
+    }
+}
+
+impl own::Own for S {
+    // Not `Hidden`'s `g`, which is first.
+    fn g() -> i64 {
+        S::g()
+//~ E0724 56:9
+    }
+}
+
+fn main() {
+    // Hides the name of the trait, which stays in scope.
+    struct Tr
+    println("{}", S::f())
+//~ E0724 64:19
+}
