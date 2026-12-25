@@ -8,6 +8,8 @@
 //! ["u8", "u8"] 1
 //! 1 1
 //! 2 1
+//! 2 1
+//! 4
 //! exit: 0
 // The result of a call whose impl waits for a literal is used as what it turns out to be.
 trait P<T> {
@@ -110,4 +112,12 @@ fn main() {
     let b = Box::new(i64::o(j))
     let k: i64 = j
     println("{} {k}", b.len())
+    // Two bounds in a row, one call each.
+    let e = 1
+    let v: Vec<_> = vec![e].into_iter().map(fn(x) { i32::o(x) }).collect()
+    let w: Vec<_> = v.into_iter().map(fn(x) { i64::o(x) }).collect()
+    let k: i64 = e
+    println("{} {k}", w[0].len())
+    let v: Vec<_> = vec![1, 2].into_iter().map(fn(x) { i32::o(x) }).collect()
+    println("{}", i32::o(v[0]))
 }

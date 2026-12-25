@@ -826,9 +826,9 @@ impl Checker<'_, '_> {
         self.settle_impl(callee, output)
     }
 
-    /// Settle the calls that waited for the type of an argument; `all` once literals have
-    /// their defaults, else those that wait no more. Whether there was one.
-    pub(super) fn settle_waiting_calls(&mut self, all: bool) -> bool {
+    /// Settle the calls that waited for the type of an argument and wait no more. Whether
+    /// there was one.
+    pub(super) fn settle_waiting_calls(&mut self) -> bool {
         let count = self.waiting_calls.len();
         loop {
             // One call's result may be another's argument, in any order.
@@ -842,16 +842,20 @@ impl Checker<'_, '_> {
                     found = true;
                 }
             }
-            if found {
-                continue;
-            }
-            // Nothing decides these: the first takes the first impl.
-            if !all || self.waiting_calls.is_empty() {
+            if !found {
                 return self.waiting_calls.len() < count;
             }
-            let call = self.waiting_calls.remove(0);
-            self.settle_waiting_call(call);
         }
+    }
+
+    /// Nothing decides the calls that still wait: the first takes the first impl.
+    pub(super) fn settle_first_waiting(&mut self) -> bool {
+        if self.waiting_calls.is_empty() {
+            return false;
+        }
+        let call = self.waiting_calls.remove(0);
+        self.settle_waiting_call(call);
+        true
     }
 
     /// Settle the calls whose result is in `ty` and that wait no more.

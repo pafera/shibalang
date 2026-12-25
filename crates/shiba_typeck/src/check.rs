@@ -935,14 +935,22 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
         self.open_ref_casts();
         self.solve_literal_bounds();
         self.solve_literal_copies();
-        let settled = self.settle_waiting_calls(false);
+        let mut settled = self.settle_waiting_calls();
         // A literal's default may decide what was waiting on it
         // (`let v: Vec<_> = (0..4).map(|i| i * 2).collect()`).
-        let defaulted = self.infcx.default_literals();
-        if self.settle_waiting_calls(true) || defaulted || settled {
-            self.solve_open_bounds();
-            self.solve_open_selves();
-            self.bind_associated_obligations();
+        settled |= self.infcx.default_literals();
+        settled |= self.settle_waiting_calls();
+        loop {
+            if settled {
+                self.solve_open_bounds();
+                self.solve_open_selves();
+                self.bind_associated_obligations();
+            }
+            // Only once the bounds say no more does a call take the first impl.
+            settled = self.settle_waiting_calls() || self.settle_first_waiting();
+            if !settled {
+                break;
+            }
         }
         if self.extend_by_value() {
             self.solve_open_bounds();

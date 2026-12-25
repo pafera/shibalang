@@ -2138,23 +2138,27 @@ impl Checker<'_, '_> {
 
     /// The same by what the bounds say alone: no literal takes its default.
     pub(super) fn settle_open_bounds(&mut self, resolved: Ty) -> bool {
-        let peeled = self.peel_refs(resolved);
-        // `Box<_>` too: its method may be that of what it holds.
-        self.settle_ready_result(peeled);
-        if !matches!(
-            self.infcx.var_kind_of(self.infcx.resolve(peeled)),
-            Some(VarKind::General)
-        ) {
-            return self.peel_refs(resolved) != peeled;
-        }
-        self.solve_open_receiver(resolved);
-        // A bound (`collect`) may lead from a waiting call to this type.
-        if matches!(self.tcx().kind(self.peel_refs(resolved)), TyKind::Infer(_))
-            && self.settle_waiting_calls(false)
-        {
+        let before = self.infcx.resolve(resolved);
+        self.settle_ready_result(before);
+        // `Box<_>` only for a waiting call: its method may be that of what it holds.
+        let open = |this: &Self| {
+            let mut inner = this.peel_refs(resolved);
+            while let Some(next) = probe::deref_once(this.ctxt, inner) {
+                if this.waiting_calls.is_empty() {
+                    break;
+                }
+                inner = this.infcx.resolve(next);
+            }
+            matches!(this.infcx.var_kind_of(inner), Some(VarKind::General))
+        };
+        if open(self) {
             self.solve_open_receiver(resolved);
+            // A bound (`collect`) may lead from a waiting call to this type.
+            while open(self) && self.settle_waiting_calls() {
+                self.solve_open_receiver(resolved);
+            }
         }
-        self.peel_refs(resolved) != peeled
+        self.infcx.resolve(resolved) != before
     }
 
     fn solve_open_receiver(&mut self, resolved: Ty) {
