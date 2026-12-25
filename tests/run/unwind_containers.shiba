@@ -32,6 +32,10 @@
 //! drop 1
 //! drop 1
 //! dedup caught true
+//! drop 1
+//! drop 2
+//! drop 9
+//! drop 3
 //! drop 4
 //! exit: 0
 //! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
@@ -200,7 +204,7 @@ impl PartialEq for Key {
     }
 }
 
-/// `eq` panics halfway through `dedup`: nothing is dropped twice.
+/// `eq` panics halfway through `dedup`: nothing is dropped twice or lost.
 fn dedup_panics() {
     let mut keys = vec![]
     for n in [1, 1, 2, 9, 3] {

@@ -1,0 +1,244 @@
+//! panic: unwind
+//! exit: 0
+//! wasm: skip no catch point on wasm32-wasip1 (a panic ends the process)
+//! windows-llvm: skip LLVM code on Windows drops nothing when a panic unwinds
+//! stdout:
+//! retain false left [] dropped [] then []
+//! retain false left [] dropped [] then []
+//! retain false left [] dropped [] then []
+//! retain false left [] dropped [] then []
+//! retain false left [] dropped [] then []
+//! retain false left [] dropped [1] then []
+//! retain true left [1] dropped [] then [1]
+//! retain false left [] dropped [1] then []
+//! retain false left [] dropped [1] then []
+//! retain false left [] dropped [1] then []
+//! retain false left [2, 4, 6, 8] dropped [1, 3, 5, 7] then [2, 4, 6, 8]
+//! retain true left [1, 2, 3, 4, 5, 6, 7, 8] dropped [] then [1, 2, 3, 4, 5, 6, 7, 8]
+//! retain true left [2, 3, 4, 5, 6, 7, 8] dropped [1] then [2, 3, 4, 5, 6, 7, 8]
+//! retain true left [2, 4, 5, 6, 7, 8] dropped [1, 3] then [2, 4, 5, 6, 7, 8]
+//! retain false left [2, 4, 6, 8] dropped [1, 3, 5, 7] then [2, 4, 6, 8]
+//! retain false left [2, 2, 2] dropped [] then [2, 2, 2]
+//! retain false left [2, 2, 2] dropped [] then [2, 2, 2]
+//! retain true left [2, 2, 2] dropped [] then [2, 2, 2]
+//! retain false left [2, 2, 2] dropped [] then [2, 2, 2]
+//! retain false left [2, 2, 2] dropped [] then [2, 2, 2]
+//! retain false left [] dropped [1, 1, 1, 9] then []
+//! retain true left [1, 1, 1, 9] dropped [] then [1, 1, 1, 9]
+//! retain false left [] dropped [1, 1, 1, 9] then []
+//! retain false left [] dropped [1, 1, 1, 9] then []
+//! retain true left [9] dropped [1, 1, 1] then [9]
+//! retain_mut false left [] dropped [] then []
+//! retain_mut false left [] dropped [] then []
+//! retain_mut false left [] dropped [] then []
+//! retain_mut false left [] dropped [] then []
+//! retain_mut false left [] dropped [] then []
+//! retain_mut false left [11] dropped [] then [11]
+//! retain_mut true left [1] dropped [] then [1]
+//! retain_mut false left [11] dropped [] then [11]
+//! retain_mut false left [11] dropped [] then [11]
+//! retain_mut false left [11] dropped [] then [11]
+//! retain_mut false left [11, 13, 14, 16, 17] dropped [12, 15, 18] then [11, 13, 14, 16, 17]
+//! retain_mut true left [1, 2, 3, 4, 5, 6, 7, 8] dropped [] then [1, 2, 3, 4, 5, 6, 7, 8]
+//! retain_mut true left [11, 2, 3, 4, 5, 6, 7, 8] dropped [] then [11, 2, 3, 4, 5, 6, 7, 8]
+//! retain_mut true left [11, 13, 14, 5, 6, 7, 8] dropped [12] then [11, 13, 14, 5, 6, 7, 8]
+//! retain_mut false left [11, 13, 14, 16, 17] dropped [12, 15, 18] then [11, 13, 14, 16, 17]
+//! retain_mut false left [] dropped [12, 12, 12] then []
+//! retain_mut false left [] dropped [12, 12, 12] then []
+//! retain_mut true left [2, 2, 2] dropped [] then [2, 2, 2]
+//! retain_mut false left [] dropped [12, 12, 12] then []
+//! retain_mut false left [] dropped [12, 12, 12] then []
+//! retain_mut false left [11, 11, 11, 19] dropped [] then [11, 11, 11, 19]
+//! retain_mut true left [1, 1, 1, 9] dropped [] then [1, 1, 1, 9]
+//! retain_mut false left [11, 11, 11, 19] dropped [] then [11, 11, 11, 19]
+//! retain_mut false left [11, 11, 11, 19] dropped [] then [11, 11, 11, 19]
+//! retain_mut true left [11, 11, 11, 9] dropped [] then [11, 11, 11, 9]
+//! dedup_by false left [] dropped [] then []
+//! dedup_by false left [] dropped [] then []
+//! dedup_by false left [] dropped [] then []
+//! dedup_by false left [] dropped [] then []
+//! dedup_by false left [] dropped [] then []
+//! dedup_by false left [1] dropped [] then [1]
+//! dedup_by false left [1] dropped [] then [1]
+//! dedup_by false left [1] dropped [] then [1]
+//! dedup_by false left [1] dropped [] then [1]
+//! dedup_by false left [1] dropped [] then [1]
+//! dedup_by false left [1, 2, 4, 6, 8] dropped [3, 5, 7] then [1, 2, 4, 6, 8]
+//! dedup_by false left [1, 2, 4, 6, 8] dropped [3, 5, 7] then [1, 2, 4, 6, 8]
+//! dedup_by true left [1, 2, 3, 4, 5, 6, 7, 8] dropped [] then [1, 2, 3, 4, 5, 6, 7, 8]
+//! dedup_by true left [1, 2, 4, 5, 6, 7, 8] dropped [3] then [1, 2, 4, 5, 6, 7, 8]
+//! dedup_by false left [1, 2, 4, 6, 8] dropped [3, 5, 7] then [1, 2, 4, 6, 8]
+//! dedup_by false left [2] dropped [2, 2] then [2]
+//! dedup_by false left [2] dropped [2, 2] then [2]
+//! dedup_by true left [2, 2, 2] dropped [] then [2, 2, 2]
+//! dedup_by false left [2] dropped [2, 2] then [2]
+//! dedup_by false left [2] dropped [2, 2] then [2]
+//! dedup_by false left [1, 9] dropped [1, 1] then [1, 9]
+//! dedup_by true left [1, 1, 1, 9] dropped [] then [1, 1, 1, 9]
+//! dedup_by false left [1, 9] dropped [1, 1] then [1, 9]
+//! dedup_by false left [1, 9] dropped [1, 1] then [1, 9]
+//! dedup_by true left [1, 9] dropped [1, 1] then [1, 9]
+//! dedup_by_key false left [] dropped [] then []
+//! dedup_by_key false left [] dropped [] then []
+//! dedup_by_key false left [] dropped [] then []
+//! dedup_by_key false left [] dropped [] then []
+//! dedup_by_key false left [] dropped [] then []
+//! dedup_by_key false left [1] dropped [] then [1]
+//! dedup_by_key false left [1] dropped [] then [1]
+//! dedup_by_key false left [1] dropped [] then [1]
+//! dedup_by_key false left [1] dropped [] then [1]
+//! dedup_by_key false left [1] dropped [] then [1]
+//! dedup_by_key false left [1, 3, 6] dropped [2, 4, 5, 7, 8] then [1, 3, 6]
+//! dedup_by_key true left [1, 2, 3, 4, 5, 6, 7, 8] dropped [] then [1, 2, 3, 4, 5, 6, 7, 8]
+//! dedup_by_key true left [1, 2, 3, 4, 5, 6, 7, 8] dropped [] then [1, 2, 3, 4, 5, 6, 7, 8]
+//! dedup_by_key true left [1, 3, 5, 6, 7, 8] dropped [2, 4] then [1, 3, 5, 6, 7, 8]
+//! dedup_by_key false left [1, 3, 6] dropped [2, 4, 5, 7, 8] then [1, 3, 6]
+//! dedup_by_key false left [2] dropped [2, 2] then [2]
+//! dedup_by_key false left [2] dropped [2, 2] then [2]
+//! dedup_by_key true left [2, 2, 2] dropped [] then [2, 2, 2]
+//! dedup_by_key false left [2] dropped [2, 2] then [2]
+//! dedup_by_key false left [2] dropped [2, 2] then [2]
+//! dedup_by_key false left [1, 9] dropped [1, 1] then [1, 9]
+//! dedup_by_key true left [1, 1, 1, 9] dropped [] then [1, 1, 1, 9]
+//! dedup_by_key false left [1, 9] dropped [1, 1] then [1, 9]
+//! dedup_by_key false left [1, 9] dropped [1, 1] then [1, 9]
+//! dedup_by_key true left [1, 9] dropped [1, 1] then [1, 9]
+//! drop in retain true left [4, 3, 5, 6] dropped [1, 100] then [4, 3, 5, 6]
+//! append false left [1, 2, 3, 4, 5] dropped [] then [1, 2, 3, 4, 5]
+//! append's other false left [] dropped [] then []
+//! 3
+//! Some(3) Some(5) Some(10) Some(1)
+//! Some(1) Some(0)
+//! Some(("aaXaaéa", "a")) Some(("aaX", "éaXa"))
+//! Some(5) Some(8)
+//! ["c", "a,b,"]
+//! [(2, "aa")]
+//! ["", "", ""]
+// What Rust prints for the same program: nothing leaks or is dropped twice when a closure or a
+// `Drop` panics.
+use std::cell::RefCell
+use std::panic::{catch_unwind, AssertUnwindSafe}
+
+struct Noted<'a> {
+    number: i32
+    log: &'a RefCell<Vec<i32>>
+}
+
+impl<'a> Drop for Noted<'a> {
+    fn drop(&mut self) {
+        self.log.borrow_mut().push(self.number)
+        if self.number == 100 {
+            panic("a drop")
+        }
+    }
+}
+
+fn made<'a>(numbers: &[i32], log: &'a RefCell<Vec<i32>>) -> Vec<Noted<'a>> {
+    numbers.iter().map(fn(number) { Noted { number: *number, log } }).collect()
+}
+
+fn show(what: &str, stopped: bool, vec: Vec<Noted>, log: &RefCell<Vec<i32>>) {
+    let left: Vec<i32> = vec.iter().map(fn(one) { one.number }).collect()
+    let dropped = log.take()
+    drop(vec)
+    println("{what} {stopped} left {left:?} dropped {dropped:?} then {:?}", log.take())
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(fn(_) {}))
+    let log = RefCell::new(Vec::new())
+    let ways: Vec<(&str, fn(&mut Vec<Noted>, i32))> = vec![
+        (
+            "retain",
+            fn(vec, stop) {
+                vec.retain(
+                    fn(one) {
+                        if one.number == stop {
+                            panic("stop")
+                        }
+                        one.number % 2 == 0
+                    },
+                )
+            },
+        ),
+        (
+            "retain_mut",
+            fn(vec, stop) {
+                vec.retain_mut(
+                    fn(one) {
+                        if one.number == stop {
+                            panic("stop")
+                        }
+                        one.number += 10
+                        one.number % 3 != 0
+                    },
+                )
+            },
+        ),
+        (
+            "dedup_by",
+            fn(vec, stop) {
+                vec.dedup_by(
+                    fn(a, b) {
+                        if a.number == stop {
+                            panic("stop")
+                        }
+                        a.number / 2 == b.number / 2
+                    },
+                )
+            },
+        ),
+        (
+            "dedup_by_key",
+            fn(vec, stop) {
+                vec.dedup_by_key(
+                    fn(one) {
+                        if one.number == stop {
+                            panic("stop")
+                        }
+                        one.number / 3
+                    },
+                )
+            },
+        ),
+    ]
+    for (name, way) in &ways {
+        for numbers in [&[][..], &[1], &[1, 2, 3, 4, 5, 6, 7, 8], &[2, 2, 2], &[1, 1, 1, 9]] {
+            for stop in [-1, 1, 2, 5, 9] {
+                let mut vec = made(numbers, &log)
+                let stopped = catch_unwind(AssertUnwindSafe(fn() { way(&mut vec, stop) })).is_err()
+                show(name, stopped, vec, &log)
+            }
+        }
+    }
+    // The drop of an element that goes panics.
+    let mut vec = made(&[1, 4, 3, 100, 5, 6], &log)
+    let stopped = catch_unwind(
+        AssertUnwindSafe(fn() { vec.retain(fn(one) { one.number < 5 && one.number != 1 }) }),
+    ).is_err()
+    show("drop in retain", stopped, vec, &log)
+    let mut vec = made(&[1, 2], &log)
+    let mut other = made(&[3, 4, 5], &log)
+    vec.append(&mut other)
+    show("append", false, vec, &log)
+    show("append's other", false, other, &log)
+    let mut units = vec![(), (), ()]
+    units.retain(fn(_) { true })
+    units.dedup()
+    units.append(&mut vec![(), ()])
+    println("{}", units.len())
+    let text = "aaXaaéaXa"
+    println(
+        "{:?} {:?} {:?} {:?}",
+        text.rfind("aa"),
+        text.rfind('é'),
+        text.rfind(""),
+        text.rfind("aXaa"),
+    )
+    println("{:?} {:?}", "aaa".rfind("aa"), "".rfind(""))
+    println("{:?} {:?}", text.rsplit_once('X'), text.rsplit_once("aa"))
+    println("{:?} {:?}", text.rfind(fn(c: char) { !c.is_ascii() }), text.rfind(['X', 'é']))
+    println("{:?}", "a,b,,c".rsplitn(2, ",").collect::<Vec<_>>())
+    println("{:?}", "xaaax".rmatch_indices("aa").collect::<Vec<_>>())
+    println("{:?}", "aaaa".rsplit("aa").collect::<Vec<_>>())
+}

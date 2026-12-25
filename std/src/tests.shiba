@@ -2751,6 +2751,60 @@ fn vec_resize_retain_mut_and_dedup_by() {
     assert(tens == vec![10, 20], "dedup_by_key")
 }
 
+/// A number that is noted in `gone` when it is dropped.
+struct Noted<'a> {
+    number: i32
+    gone: &'a std::cell::RefCell<Vec<i32>>
+}
+
+impl<'a> Drop for Noted<'a> {
+    fn drop(&mut self) {
+        self.gone.borrow_mut().push(self.number)
+    }
+}
+
+#[test]
+fn vec_retain_drops_each_element_once() {
+    let gone = std::cell::RefCell::new(Vec::new())
+    let numbers = fn(vec: &Vec<Noted>) -> Vec<i32> {
+        vec.iter().map(fn(one) { one.number }).collect()
+    }
+    let mut vec: Vec<Noted> = (0..8).map(fn(number) { Noted { number, gone: &gone } }).collect()
+    vec.retain(fn(one) { one.number % 3 != 0 })
+    assert_eq(numbers(&vec), vec![1, 2, 4, 5, 7])
+    assert_eq(gone.take(), vec![0, 3, 6])
+    vec.dedup_by_key(fn(one) { one.number / 2 })
+    assert_eq(numbers(&vec), vec![1, 2, 4, 7])
+    assert_eq(gone.take(), vec![5])
+    // A panic keeps what was not looked at.
+    let stopped = std::panic::catch_unwind(
+        std::panic::AssertUnwindSafe(
+            fn() {
+                vec.retain(
+                    fn(one) {
+                        assert(one.number < 4, "stop")
+                        one.number != 1
+                    },
+                )
+            },
+        ),
+    )
+    assert(stopped.is_err())
+    assert_eq(numbers(&vec), vec![2, 4, 7])
+    let mut other = Vec::new()
+    other.append(&mut vec)
+    assert(vec.is_empty() && other.len() == 3)
+    drop(other)
+    assert_eq(gone.take(), vec![1, 2, 4, 7])
+}
+
+#[test]
+fn an_empty_text_matches_at_each_boundary_from_the_back() {
+    let found: Vec<(usize, &str)> = "aé".rmatch_indices("").collect()
+    assert_eq(found, vec![(3, ""), (1, ""), (0, "")])
+    assert_eq("ab".rmatches("").count(), 3)
+}
+
 #[test]
 fn string_editing_by_range() {
     let mut text = String::from("hello world")

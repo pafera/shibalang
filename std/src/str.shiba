@@ -974,6 +974,27 @@ fn str_find_from(needle: &str, text: &str, start: usize) -> Option<(usize, usize
     None
 }
 
+/// [`Pattern::rfind_from`] of a pattern whose matches all have one length or are one
+/// character: the last place where the text before it ends with `pattern`.
+fn rfind_by_suffix<P>(pattern: &P, text: &str, back: usize) -> Option<(
+    usize,
+    usize,
+)> where P: Pattern {
+    let mut end = back
+    loop {
+        if let Some(length) = pattern.suffix_len(text.slice_range(0, end)) {
+            return Some((end - length, end))
+        }
+        if end == 0 {
+            return None
+        }
+        end -= 1
+        while text.is_continuation(end) {
+            end -= 1
+        }
+    }
+}
+
 fn str_prefix_len(needle: &str, text: &str) -> Option<usize> {
     if needle.len() <= text.len() && bytes_match(text.as_bytes(), needle.as_bytes(), 0) {
         return Some(needle.len())
@@ -1000,6 +1021,9 @@ impl Pattern for &str {
     fn suffix_len(&self, text: &str) -> Option<usize> {
         str_suffix_len(*self, text)
     }
+    fn rfind_from(&self, text: &str, back: usize) -> Option<(usize, usize)> {
+        rfind_by_suffix(self, text, back)
+    }
 }
 
 impl Pattern for &&str {
@@ -1012,6 +1036,9 @@ impl Pattern for &&str {
     fn suffix_len(&self, text: &str) -> Option<usize> {
         str_suffix_len(**self, text)
     }
+    fn rfind_from(&self, text: &str, back: usize) -> Option<(usize, usize)> {
+        rfind_by_suffix(self, text, back)
+    }
 }
 
 impl Pattern for &String {
@@ -1023,6 +1050,9 @@ impl Pattern for &String {
     }
     fn suffix_len(&self, text: &str) -> Option<usize> {
         str_suffix_len((*self).as_str(), text)
+    }
+    fn rfind_from(&self, text: &str, back: usize) -> Option<(usize, usize)> {
+        rfind_by_suffix(self, text, back)
     }
 }
 
@@ -1100,23 +1130,14 @@ impl str {
     }
     /// The byte index of the last match of `pattern`.
     pub fn rfind<P>(&self, pattern: P) -> Option<usize> where P: Pattern {
-        let mut found = None
-        let mut from = 0
-        loop {
-            match pattern.find_from(self, from) {
-                Some((start, _)) => {
-                    found = Some(start)
-                    if start >= self.len() {
-                        break
-                    }
-                    from = start + width_of(self.as_bytes()[start])
-                }
-                None => {
-                    break
-                }
+        match pattern.rfind_from(self, self.len()) {
+            Some((start, _)) => {
+                Some(start)
+            }
+            None => {
+                None
             }
         }
-        found
     }
     /// The pieces of the string between matches of `pattern`.
     pub fn split<P>(&self, pattern: P) -> Split<P> where P: Pattern {
@@ -1165,23 +1186,7 @@ impl str {
     }
     /// The text before and after the last match of `pattern`.
     pub fn rsplit_once<P>(&self, pattern: P) -> Option<(&str, &str)> where P: Pattern {
-        let mut found = None
-        let mut from = 0
-        loop {
-            match pattern.find_from(self, from) {
-                Some((start, end)) => {
-                    found = Some((start, end))
-                    if start >= self.len() {
-                        break
-                    }
-                    from = start + width_of(self.as_bytes()[start])
-                }
-                None => {
-                    break
-                }
-            }
-        }
-        match found {
+        match pattern.rfind_from(self, self.len()) {
             Some((start, end)) => {
                 Some((self.slice_range(0, start), self.slice_range(end, self.len())))
             }
@@ -1663,6 +1668,9 @@ impl<F> Pattern for F where F: Fn(char) -> bool {
             }
         }
     }
+    fn rfind_from(&self, text: &str, back: usize) -> Option<(usize, usize)> {
+        rfind_by_suffix(self, text, back)
+    }
 }
 
 /// Whether `c` is one of `set`.
@@ -1718,6 +1726,9 @@ impl Pattern for &[char] {
             }
         }
     }
+    fn rfind_from(&self, text: &str, back: usize) -> Option<(usize, usize)> {
+        rfind_by_suffix(self, text, back)
+    }
 }
 
 impl<const N: usize> Pattern for [char; N] {
@@ -1763,6 +1774,9 @@ impl<const N: usize> Pattern for [char; N] {
             }
         }
     }
+    fn rfind_from(&self, text: &str, back: usize) -> Option<(usize, usize)> {
+        rfind_by_suffix(self, text, back)
+    }
 }
 
 impl<const N: usize> Pattern for &[char; N] {
@@ -1807,6 +1821,9 @@ impl<const N: usize> Pattern for &[char; N] {
                 None
             }
         }
+    }
+    fn rfind_from(&self, text: &str, back: usize) -> Option<(usize, usize)> {
+        rfind_by_suffix(self, text, back)
     }
 }
 
@@ -1895,11 +1912,18 @@ impl str {
         let mut out: Vec<(usize, &str)> = Vec::new()
         let mut back = self.len()
         while let Some((start, end)) = pattern.rfind_from(self, back) {
-            if end == start {
-                break
-            }
             out.push((start, self.slice_range(start, end)))
             back = start
+            if end == start {
+                // An empty match at each boundary.
+                if start == 0 {
+                    break
+                }
+                back -= 1
+                while self.is_continuation(back) {
+                    back -= 1
+                }
+            }
         }
         out.into_iter()
     }
