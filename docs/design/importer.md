@@ -38,14 +38,15 @@ The importer does not run procedural macros, port front ends (TypeScript, HTML),
 ## 3. The command
 
 ```
-shibac import <SRC> <DST> [--member <name>]... [--fix | --no-check] [--json]
+shibac import <SRC> <DST> [--member <name>]... [--fix | --no-check] [--run-macros] [--json]
 ```
 
-- `SRC` holds a `Cargo.toml`. The importer only reads it. It never runs `cargo`, `build.rs` or a procedural macro, and never uses the network.
+- `SRC` holds a `Cargo.toml`. The importer only reads it. Without `--run-macros` it never runs `cargo`, `build.rs` or a procedural macro, and never uses the network.
 - `DST` must be missing or empty. Neither directory may be inside the other.
 - `--member` imports one workspace member and the path dependencies it needs.
 - `--fix` also runs `shibac fix` on each package. This can take minutes.
 - `--no-check` skips the check, so `PORT.md` lists no errors.
+- `--run-macros` runs the project's own derive macros (R34). This runs code of the project and of what its macro crate depends on, and cargo may download that. Use it only on a project you would also build.
 - Exit codes: 0 when the import finished, even if errors remain in the new code; 2 for wrong usage; 3 for an internal error.
 - A Rust file that `syn` cannot parse is copied unchanged and listed in `PORT.md`.
 - Output is written beside `DST` and renamed at the end, so an interrupted run leaves nothing half done.
@@ -64,13 +65,14 @@ The importer copies the files a crate root reaches and the assets named by a lit
 | `manifest.rs` | writes `shiba.toml` |
 | `names.rs` | resolves names to the paths they were imported from |
 | `expand.rs` | expands the project's macros (R32) |
-| `rules.rs`, `blocks.rs`, `comments.rs`, `consts.rs`, `json.rs`, `forms.rs` | the rewrites of §5.4 |
+| `derives.rs` | puts in what the project's derives write (R34) |
+| `rules.rs`, `blocks.rs`, `bounds.rs`, `comments.rs`, `consts.rs`, `json.rs`, `forms.rs` | the rewrites of §5.4 |
 | `deps.rs`, `deps.toml` | the crate table of §6 |
 | `behaviour.rs` | finds the changes of §7 |
 | `oracle.rs` | checks that Rust and shiba read the same statements |
 | `edits.rs` | applies edits by byte offset |
 
-In `shibac`, `import.rs` runs the import and `port.rs` writes `PORT.md`.
+In `shibac`, `import.rs` runs the import, `import_macros.rs` runs derive macros and `port.rs` writes `PORT.md`.
 
 The importer parses Rust with `syn` and edits byte ranges of the original text, so comments and layout survive. `syn` sees macro arguments as plain tokens. For well-known macros the importer parses the arguments as expressions; other arguments are left alone.
 
@@ -136,6 +138,8 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R31 | make a function that only tests use, and that needs a crate with no form here, panic with the name of that crate, so that the other tests run |
 | R32 | write out each call of the project's own `macro_rules!`, and drop the definitions; the macro's locals keep apart from the caller's names. This runs before every other rule. A call that cannot be written out stays, and `PORT.md` names it (R10) |
 | R33 | `const _: () = check` is a test, or a statement in a function; `const { x }` is `x`; `pub(in path)` is `pub(crate)`; a raw byte string gets escapes; `LazyLock::new(Default::default)` gets a closure |
+| R34 | with `--run-macros`, a derive of the project's own macro crate is run on each type that has it, and what it writes goes after the type; a derive that panics, writes `compile_error!` or is on a type with a `cfg` is reported. Without the flag a finding names the derives |
+| R35 | `for<'a>` goes from bounds and function types, with its lifetimes; `Unpin` goes; `Deserialize<'a>` in a bound is `Deserialize` |
 
 R22, R23, R24, R26, R27 and R28 need the package. Without it that code stays, and `PORT.md` explains the shiba form.
 

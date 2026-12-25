@@ -1519,3 +1519,120 @@ true
 "#;
     assert_eq!(all.get(..wanted.len()), Some(wanted), "{all}");
 }
+
+/// R34: a derive of the project's own is run only when asked for.
+#[test]
+fn derives_of_the_project_are_run_when_asked() {
+    let package = |name: &str, rest: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{rest}")
+    };
+    let app = package(
+        "app",
+        "[dependencies]\nnamed-derive = { path = \"../named\" }\n",
+    );
+    let named = package("named-derive", "[lib]\nproc-macro = true\n");
+    let main = r#"
+use named_derive::Named;
+
+/// A row.
+#[derive(Debug, Named)]
+#[named(table = "rows")]
+struct Row {
+    #[named(skip)]
+    id: i64,
+    title: String,
+}
+
+#[derive(Named)]
+struct Tag { word: String }
+
+mod old {
+    #[derive(Default, named_derive::Named)]
+    pub struct Broken { pub fails: i64 }
+}
+
+fn main() {
+    let row = Row { id: 1, title: "a".to_string() };
+    println!("{row:?} {} {} {}", row.id, Row::NAME, Tag::NAME);
+    println!("{}", Tag { word: "w".to_string() }.word);
+    println!("{}", old::Broken::default().fails);
+}
+"#;
+    let lib = r#"
+use proc_macro::{TokenStream, TokenTree};
+
+#[proc_macro_derive(Named, attributes(named))]
+pub fn named(input: TokenStream) -> TokenStream {
+    let text = input.to_string();
+    if text.contains("fails") { panic!("no name for this"); }
+    let mut trees = input.into_iter();
+    while let Some(tree) = trees.next() {
+        if matches!(&tree, TokenTree::Ident(word) if word.to_string() == "struct") { break; }
+    }
+    let name = trees.next().unwrap().to_string();
+    let helped = text.matches("named").count();
+    format!("impl {name} {{ pub const NAME: &'static str = \"{name} {helped}\"; }}").parse().unwrap()
+}
+"#;
+    let build = |main: &str| {
+        tree(&[
+            (
+                "rs/Cargo.toml",
+                "[workspace]\nmembers = [\"app\", \"named\"]\n",
+            ),
+            ("rs/app/Cargo.toml", &app),
+            ("rs/app/src/main.rs", main),
+            ("rs/named/Cargo.toml", &named),
+            ("rs/named/src/lib.rs", lib),
+        ])
+    };
+    let dir = build(main);
+    let port = |args: &[&str], out: &str| {
+        let args = [&["import", "--no-check"], args, &["rs", out]].concat();
+        let (code, _, all) = shibac(dir.path(), &args);
+        assert_eq!(code, 0, "{all}");
+        std::fs::read_to_string(dir.path().join(out).join("PORT.md")).expect("read PORT.md")
+    };
+    let text = port(&[], "plain");
+    assert!(text.contains("derive `Named` was not run"), "{text}");
+    let text = port(&["--run-macros"], "partly");
+    assert!(text.contains("it panicked: no name for this"), "{text}");
+    assert!(!dir.path().join("rs/target").exists());
+
+    let dir = build(&main.replace(", named_derive::Named)", ")"));
+    let (code, _, all) = shibac(dir.path(), &["import", "--run-macros", "rs", "out"]);
+    assert_eq!(code, 0, "{all}");
+    let text = std::fs::read_to_string(dir.path().join("out/PORT.md")).expect("read PORT.md");
+    assert!(!text.contains("macro"), "{text}");
+    let at = ["out", "out/app"].map(|at| dir.path().join(at));
+    let at = at
+        .iter()
+        .find(|at| at.join("shiba.toml").exists())
+        .expect("a package");
+    let (code, _, all) = shibac(at, &["run"]);
+    assert_eq!(code, 0, "{all}");
+    let rust = "Row { id: 1, title: \"a\" } 1 Row 2 Tag 0\nw\n0\n";
+    assert_eq!(all.get(..rust.len()), Some(rust), "{all}");
+}
+
+/// R35.
+#[test]
+fn bounds_without_for_and_unpin_mean_the_same() {
+    same(
+        r#"
+struct Holder<'a> { text: &'a str }
+fn call<F>(f: F) -> usize where F: for<'a> Fn(&'a str) -> &'a str { f("abc").len() }
+fn boxed(f: Box<dyn for<'a> Fn(&'a str) -> &'a str + Unpin>) -> usize { f("abc").len() }
+fn given(f: impl for<'a> Fn(&'a str) -> &'a str) -> usize { f("abc").len() }
+fn before<F>(f: F) -> usize where for<'a> F: Fn(Holder<'a>) -> usize + Unpin { f(Holder { text: "abcd" }) }
+fn pointer(f: for<'a> fn(&'a str, &str) -> &'a str) -> usize { f("abc", "").len() }
+fn own<T: Unpin>(t: T) -> T { t }
+fn first<'a>(s: &'a str, _: &str) -> &'a str { &s[1..] }
+fn main() {
+    println!("{} {}", call(|s| &s[1..]), boxed(Box::new(|s| &s[1..])));
+    println!("{} {}", given(|s| &s[2..]), before(|h| h.text.len()));
+    println!("{} {}", pointer(first), own(3));
+}
+"#,
+    );
+}

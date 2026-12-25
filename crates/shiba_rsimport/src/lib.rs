@@ -5,11 +5,13 @@ mod absent;
 mod anyhow;
 mod behaviour;
 mod blocks;
+mod bounds;
 mod calls;
 mod cargo;
 mod comments;
 mod consts;
 mod deps;
+mod derives;
 mod edits;
 mod elses;
 mod errors;
@@ -39,6 +41,7 @@ use std::path::{Path, PathBuf};
 
 pub use cargo::Unmapped;
 pub use deps::{table, Changed, Entry};
+pub use derives::{MacroCrate, Runner, Written};
 pub use layout::words;
 
 /// What the caller asks for.
@@ -50,6 +53,8 @@ pub struct Options {
     pub shibac: String,
     /// Directories of bundled packages, the first to look in first.
     pub bundled: Vec<PathBuf>,
+    /// Runs the project's own derive macros; `None` leaves them.
+    pub macros: Option<Runner>,
 }
 
 /// Everything an import produces. Paths are relative to the destination.
@@ -192,8 +197,16 @@ pub enum Error {
 /// Read the Cargo project at `source`, a canonical directory.
 pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     let mut findings = Vec::new();
-    let project = cargo::read(source, &options.members, &mut findings).map_err(Error::Project)?;
-    let expanded = expand::expand(source, &project.packages, &mut findings);
+    let mut project =
+        cargo::read(source, &options.members, &mut findings).map_err(Error::Project)?;
+    let mut expanded = expand::expand(source, &project.packages, &mut findings);
+    derives::run(
+        source,
+        &mut project,
+        options.macros,
+        &mut expanded,
+        &mut findings,
+    );
     let _overlay = expand::Overlay::new(expanded);
     let mut imported = layout::build(source, &project, options, findings)?;
     // Lines are those of the files as they are, not as expanded.

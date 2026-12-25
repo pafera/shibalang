@@ -8,6 +8,7 @@ use toml::{Table, Value};
 use crate::{paths, Finding, Kind};
 
 const CARGO: &str = "Cargo.toml";
+pub const MACRO_CRATE: &str = "a proc-macro crate: shiba has no macros";
 
 /// The packages to import and the profiles, which Cargo reads from the root only.
 #[derive(Debug)]
@@ -26,6 +27,8 @@ pub struct CargoPackage {
     pub edition: u16,
     pub license: Option<String>,
     pub lib: Option<Target>,
+    /// Whether that is a library of procedural macros.
+    pub macros: bool,
     pub bins: Vec<Target>,
     /// Integration tests: each a crate of its own.
     pub tests: Vec<Target>,
@@ -310,9 +313,11 @@ impl Reader<'_> {
                 findings.push(note(dir, format!("`{key}` has no counterpart")));
             }
         }
+        let mut macros = false;
         if let Some(lib) = table.get("lib").and_then(Value::as_table) {
-            if lib.get("proc-macro").and_then(Value::as_bool) == Some(true) {
-                findings.push(note(dir, "a proc-macro crate: shiba has no macros"));
+            macros = lib.get("proc-macro").and_then(Value::as_bool) == Some(true);
+            if macros {
+                findings.push(note(dir, MACRO_CRATE));
             }
             let kinds = strings(lib.get("crate-type"));
             if kinds.iter().any(|kind| kind != "lib" && kind != "rlib") {
@@ -332,6 +337,7 @@ impl Reader<'_> {
                 .unwrap_or(2015),
             license: text("license")?,
             lib,
+            macros,
             bins,
             tests: self.found(dir, &table, "test", "tests"),
             deps,

@@ -20,7 +20,8 @@ use crate::{tree, Finding, Kind};
 /// Passes over one file; a macro that calls itself without end stops here.
 const PASSES: usize = 64;
 /// The longest text a file may grow to.
-const LONGEST: usize = 16 << 20;
+const LONGEST: usize = if cfg!(test) { 1 << 14 } else { 16 << 20 };
+const TOO_LONG: &str = "the file would be longer than 16 MiB";
 /// Ends an identifier a macro's body wrote, until it is known to be a local.
 const MARK: &str = "__shiba_mark";
 
@@ -63,10 +64,7 @@ pub fn expand(
 ) -> HashMap<PathBuf, Rc<Expanded>> {
     let mut crates = Vec::new();
     for package in packages {
-        let mut files = Vec::new();
-        files_in(source, &package.dir, true, &mut files);
-        files.sort();
-        let texts: Vec<(PathBuf, String)> = files
+        let texts: Vec<(PathBuf, String)> = files_of(source, &package.dir)
             .into_iter()
             .filter_map(|file| tree::read(source, &file).ok().map(|text| (file, text)))
             .collect();
@@ -91,6 +89,14 @@ pub fn expand(
         }
     }
     changed
+}
+
+/// The Rust files of the package in `dir`, sorted.
+pub fn files_of(source: &Path, dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    files_in(source, dir, true, &mut files);
+    files.sort();
+    files
 }
 
 /// The Rust files under `dir`, not those of a package inside it.
@@ -377,15 +383,18 @@ impl Macros {
         for _ in 0..PASSES {
             let calls = self.calls(&text, package, file, &origins);
             let mut edits = Edits::default();
-            let mut spans: Vec<(Range<usize>, String)> = Vec::new();
+            let mut spans: Spans = Vec::new();
+            let mut room = LONGEST.saturating_sub(text.len());
+            let mut full = false;
             for call in calls {
                 let line = lines[text[..call.at.start].matches('\n').count()];
                 let result = match call.found {
-                    Ok(found) => expansion(found, package, &text, &call),
+                    Ok(found) => expansion(found, package, &text, &call, room),
                     Err(why) => Err(why),
                 };
                 match result {
                     Ok(new) => {
+                        room = room.saturating_sub(new.len());
                         // Items want no semicolon, and one is enough.
                         let own = new.is_empty()
                             || matches!(call.place, Place::Item | Place::ImplItem)
@@ -394,11 +403,15 @@ impl Macros {
                         spans.push((call.at.start..end, new));
                     }
                     Err(why) => {
+                        full = why == TOO_LONG;
                         refused.insert((line, format!("`{}!` was not expanded: {why}", call.name)));
+                        if full {
+                            break;
+                        }
                     }
                 }
             }
-            if spans.is_empty() {
+            if full || spans.is_empty() {
                 break;
             }
             grown = true;
@@ -406,7 +419,7 @@ impl Macros {
                 edits.replace(at.clone(), new.clone());
             }
             let Some(new) = edits.apply(&text) else { break };
-            if new.len() > LONGEST || tree::parse(&new, syn::parse_file).is_err() {
+            if tree::parse(&new, syn::parse_file).is_err() {
                 let (at, _) = &spans[0];
                 let line = lines[text[..at.start].matches('\n').count()];
                 refused.insert((
@@ -430,9 +443,8 @@ impl Macros {
                 spans.push((found.1, String::new()));
             }
         }
-        for range in imports(&text, &self.names()) {
-            spans.push((range, String::new()));
-        }
+        let names = self.names();
+        spans.extend(imports(&text, &|_, name| names.contains(name)));
         for (at, new) in &spans {
             edits.replace(at.clone(), new.clone());
         }
@@ -732,8 +744,11 @@ impl Origins {
     }
 }
 
+/// Places in a text and what goes there.
+pub type Spans = Vec<(Range<usize>, String)>;
+
 /// The old line of each line, once `spans` are replaced.
-fn moved(text: &str, lines: &[usize], spans: &[(Range<usize>, String)]) -> Vec<usize> {
+pub fn moved(text: &str, lines: &[usize], spans: &[(Range<usize>, String)]) -> Vec<usize> {
     let mut spans: Vec<&(Range<usize>, String)> = spans.iter().collect();
     spans.sort_by_key(|(at, _)| at.start);
     let mut out = vec![lines[0]];
@@ -1167,7 +1182,14 @@ fn loose(expr: &syn::Expr) -> bool {
 // ---- writing what a call stands for ----------------------------------------
 
 /// The text that replaces `call`.
-fn expansion(found: &Macro, package: usize, text: &str, call: &Call<'_>) -> Result<String, String> {
+/// It is an error for that to be longer than `room`.
+fn expansion(
+    found: &Macro,
+    package: usize,
+    text: &str,
+    call: &Call<'_>,
+    room: usize,
+) -> Result<String, String> {
     let rules = found.rules.as_ref().map_err(Clone::clone)?;
     let (rule, bindings) = rules
         .iter()
@@ -1180,6 +1202,7 @@ fn expansion(found: &Macro, package: usize, text: &str, call: &Call<'_>) -> Resu
     };
     let mut writer = Writer {
         out: String::new(),
+        room,
         krate,
         strings: Vec::new(),
     };
@@ -1220,19 +1243,29 @@ fn alone(text: &str, at: &Range<usize>) -> bool {
 
 struct Writer {
     out: String,
+    /// How long `out` may get.
+    room: usize,
     krate: String,
     /// The string literals of the body, which may name its locals.
     strings: Vec<String>,
 }
 
 impl Writer {
+    fn put(&mut self, text: &str) -> Result<(), String> {
+        if self.out.len() + text.len() > self.room {
+            return Err(TOO_LONG.to_string());
+        }
+        self.out.push_str(text);
+        Ok(())
+    }
+
     fn parts(&mut self, parts: &[Part], bindings: &Bindings) -> Result<(), String> {
         for (at, part) in parts.iter().enumerate() {
             if part.spaced {
-                self.out.push(' ');
+                self.put(" ")?;
             }
             match &part.body {
-                Body::Crate => self.out.push_str(&self.krate.clone()),
+                Body::Crate => self.put(&self.krate.clone())?,
                 Body::Name(name) => match bindings.get(name) {
                     Some(Bound::One(fragment)) => {
                         let next = parts.get(at + 1);
@@ -1248,12 +1281,12 @@ impl Writer {
                         let equals = at >= 2
                             && matches!(&parts[at - 2].body, Body::Other(text) if text == "=");
                         if fragment.loose && !(ended && begun && !equals) {
-                            self.out.push_str(&format!("({})", fragment.text));
+                            self.put(&format!("({})", fragment.text))?;
                         } else {
-                            self.out.push_str(&fragment.text);
+                            self.put(&fragment.text)?;
                         }
                         // The next token is one of its own.
-                        self.out.push(' ');
+                        self.put(" ")?;
                     }
                     Some(Bound::Many(_)) => {
                         return Err(format!("`${name}` repeats, and its body does not"));
@@ -1275,9 +1308,9 @@ impl Writer {
                     let count = count.ok_or("a repetition in its body has no name")?;
                     for round in 0..count {
                         if round > 0 {
-                            self.out.push_str(separator);
+                            self.put(separator)?;
                         }
-                        self.out.push(' ');
+                        self.put(" ")?;
                         let mut own = bindings.clone();
                         for name in &used {
                             if let Some(Bound::Many(all)) = bindings.get(name) {
@@ -1289,24 +1322,24 @@ impl Writer {
                 }
                 Body::Group(delimiter, inner) => {
                     let (open, close) = delimiters(*delimiter);
-                    self.out.push_str(open);
+                    self.put(open)?;
                     self.parts(inner, bindings)?;
-                    self.out.push_str(close);
+                    self.put(close)?;
                 }
                 Body::Word(word) => {
-                    self.out.push_str(word);
+                    self.put(word)?;
                     let local = word.starts_with(|c: char| c.is_lowercase() || c == '_')
                         && word != "_"
                         && syn::parse_str::<syn::Ident>(word).is_ok();
                     if local {
-                        self.out.push_str(MARK);
+                        self.put(MARK)?;
                     }
                 }
                 Body::Other(text) => {
                     if text.contains('"') {
                         self.strings.push(text.clone());
                     }
-                    self.out.push_str(text);
+                    self.put(text)?;
                 }
             }
         }
@@ -1429,29 +1462,75 @@ fn word_in(text: &str, word: &str) -> bool {
 
 // ---- after the calls -------------------------------------------------------
 
-/// The `use` items that name only macros of the project.
-fn imports(text: &str, macros: &HashSet<&str>) -> Vec<Range<usize>> {
-    struct Uses<'a>(&'a HashSet<&'a str>, Vec<Range<usize>>);
+/// The `use` items of `text` without what `gone` says of the first and the last
+/// part of a path; the last is `*` for a glob.
+pub fn imports(text: &str, gone: &dyn Fn(&str, &str) -> bool) -> Spans {
+    struct Uses<'a> {
+        text: &'a str,
+        gone: &'a dyn Fn(&str, &str) -> bool,
+        spans: Spans,
+    }
+    impl Uses<'_> {
+        /// What stays of `tree`, and whether that is all of it.
+        fn kept(&self, root: Option<&str>, tree: &syn::UseTree) -> (Option<String>, bool) {
+            let whole = self.text[crate::rules::range(tree)].to_string();
+            match tree {
+                syn::UseTree::Name(name)
+                    if (self.gone)(root.unwrap_or_default(), &name.ident.to_string()) =>
+                {
+                    (None, false)
+                }
+                syn::UseTree::Glob(_) if (self.gone)(root.unwrap_or_default(), "*") => {
+                    (None, false)
+                }
+                syn::UseTree::Path(path) => {
+                    let first = path.ident.to_string();
+                    let (kept, all) = self.kept(root.or(Some(&first)), &path.tree);
+                    let start = crate::rules::range(tree).start;
+                    let head = &self.text[start..crate::rules::range(&*path.tree).start];
+                    (kept.map(|kept| format!("{head}{kept}")), all)
+                }
+                syn::UseTree::Group(group) => {
+                    let parts: Vec<_> = group
+                        .items
+                        .iter()
+                        .map(|item| self.kept(root, item))
+                        .collect();
+                    if parts.iter().all(|(_, all)| *all) {
+                        return (Some(whole), true);
+                    }
+                    let parts: Vec<String> =
+                        parts.into_iter().filter_map(|(kept, _)| kept).collect();
+                    let kept = (!parts.is_empty()).then(|| format!("{{{}}}", parts.join(", ")));
+                    (kept, false)
+                }
+                _ => (Some(whole), true),
+            }
+        }
+    }
     impl<'ast> Visit<'ast> for Uses<'_> {
         fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
-            fn leaf(tree: &syn::UseTree) -> Option<String> {
-                match tree {
-                    syn::UseTree::Path(path) => leaf(&path.tree),
-                    syn::UseTree::Name(name) => Some(name.ident.to_string()),
-                    _ => None,
+            match self.kept(None, &item.tree) {
+                (_, true) => {}
+                (Some(kept), false) => {
+                    self.spans.push((crate::rules::range(&item.tree), kept));
                 }
-            }
-            if leaf(&item.tree).is_some_and(|name| self.0.contains(name.as_str())) {
-                self.1.push(syn::spanned::Spanned::span(item).byte_range());
+                (None, false) => {
+                    self.spans.push((crate::rules::range(item), String::new()));
+                }
             }
         }
     }
     let Ok(file) = tree::parse(text, syn::parse_file) else {
         return Vec::new();
     };
-    let mut uses = Uses(macros, Vec::new());
+    let mut uses = Uses {
+        text,
+        gone,
+        spans: Vec::new(),
+    };
     uses.visit_file(&file);
-    uses.1
+    uses.spans
 }
 
 /// Rewrites of what only makes sense in a macro's body: `concat!` and
@@ -1673,6 +1752,19 @@ mod tests {
             "fn f() { macro_rules! n { () => { 1 }; } println!(\"{}\", n!()); }
              fn g() { macro_rules! n { () => { 2 }; } println!(\"{}\", n!()); }",
             "fn f() { println!(\"{}\", 1); } fn g() { println!(\"{}\", 2); }",
+        );
+    }
+
+    #[test]
+    fn a_macro_that_doubles_stops_at_the_limit() {
+        let (made, found) = expand(
+            "macro_rules! d { ($($t:tt)*) => { d!($($t)* $($t)* $($t)* $($t)*); }; }
+             fn f() { d!(1 2 3 4 5 6 7 8 9); }",
+        );
+        assert!(made.text.len() < super::LONGEST);
+        assert!(
+            found.iter().any(|why| why.contains(super::TOO_LONG)),
+            "{found:?}"
         );
     }
 

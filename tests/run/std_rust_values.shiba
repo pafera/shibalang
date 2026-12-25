@@ -1,3 +1,4 @@
+//! wasm: skip networking (std::net is a P0007 stub on wasm32-wasip1)
 //! stdout:
 //! true true false
 //! ab AB [120, 32, 121] []
