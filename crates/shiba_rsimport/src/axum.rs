@@ -141,7 +141,7 @@ impl Macros<'_> {
     }
 
     /// `#[derive(FromRef)]`: `item` gives a clone of each field.
-    fn from_ref(&mut self, item: &syn::ItemStruct) {
+    fn derive_from_ref(&mut self, item: &syn::ItemStruct) {
         let found = (item.attrs.iter())
             .filter(|one| one.path().is_ident("derive"))
             .find_map(|one| {
@@ -240,7 +240,7 @@ impl<'ast> Visit<'ast> for Macros<'_> {
     }
 
     fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
-        self.from_ref(item);
+        self.derive_from_ref(item);
     }
 }
 

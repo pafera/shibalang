@@ -2176,20 +2176,19 @@ fn deserialize_external(out: &mut Out, target: &Target) {
             ));
             out.line("}");
         }
-        match units.iter().find(|variant| variant.json.other) {
-            Some(other) => out.line(&format!(
+        if let Some(other) = units.iter().find(|variant| variant.json.other) {
+            out.line(&format!(
                 "return std::result::Result::Ok({})",
                 path_of(target, other)
-            )),
-            None => {
-                let names: Vec<String> = (target.variants.iter())
-                    .map(|variant| format!("\"{}\"", target.variant_name(variant)))
-                    .collect();
-                out.line(&format!(
-                    "return std::result::Result::Err(std::json::unknown_variant(name, &[{}]))",
-                    names.join(", ")
-                ));
-            }
+            ));
+        } else {
+            let names: Vec<String> = (target.variants.iter())
+                .map(|variant| format!("\"{}\"", target.variant_name(variant)))
+                .collect();
+            out.line(&format!(
+                "return std::result::Result::Err(std::json::unknown_variant(name, &[{}]))",
+                names.join(", ")
+            ));
         }
         out.line("}");
         out.line("std::option::Option::None => {}");

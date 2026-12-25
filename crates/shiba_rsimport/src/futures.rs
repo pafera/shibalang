@@ -320,7 +320,7 @@ const FLAT: [(&str, &[&str]); 4] = [
     ("futures-util", &["try_unfold", "unfold"]),
 ];
 
-/// Those of `axum`'s routers and WebSockets.
+/// Those of `axum`'s routers and web sockets.
 const FLAT_METHODS: [&str; 16] = [
     "any",
     "async_predicate",
@@ -828,10 +828,11 @@ impl Futures<'_> {
             (Called::Outside(path), _) => {
                 let name = path.last().map_or("", String::as_str);
                 let from = path.first().and_then(|head| self.crates.package(head));
+                // It gives a server.
+                let gives = from == Some("axum") && name == "serve";
                 name == "pending" && path.iter().any(|part| part == "future")
                     || from.is_some_and(|from| WAITING.contains(&from))
-                        // It gives a server.
-                        && !(from == Some("axum") && name == "serve")
+                        && !gives
                         && !SPAWNS.contains(&name)
                         && !TAKES.contains(&name)
                         // A guard has the methods of its value, and a trait adds some.
