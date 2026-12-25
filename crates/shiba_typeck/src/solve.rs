@@ -1812,11 +1812,11 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             if let Some(def) = self.trait_method(reference.trait_, name) {
                 out.push(probe::Candidate {
                     def,
-                    substs: self.trait_substs(&reference),
+                    substs: self.bound_substs(&reference),
                     trait_: Some(reference.trait_),
                 });
             }
-            let substs = self.trait_substs(&reference);
+            let substs = self.bound_substs(&reference);
             for supertrait in self.ctxt.predicates_of(reference.trait_) {
                 pending.push(self.substitute(supertrait, &substs));
             }
@@ -2149,6 +2149,24 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 let data = self.ctxt.pkg().def(*child);
                 data.kind == DefKind::AssocFn && data.name == name
             })
+    }
+
+    /// `trait_substs` for a method of a bound. The region checker ties a
+    /// `dyn`'s lifetimes to the ones it was given, so there all but `'static`
+    /// are `UNNAMED`: `Erased` would make a `fn(&'a str)` in them a `fn(&str)`.
+    fn bound_substs(&self, bound: &TraitRef) -> Substs {
+        let mut substs = self.trait_substs(bound);
+        if !matches!(self.tcx().kind(bound.self_ty), TyKind::Dyn(..)) {
+            return substs;
+        }
+        let lifetimes = self.ctxt.generics_of(bound.trait_).lifetimes.len();
+        for (index, arg) in substs.0.iter_mut().take(lifetimes).enumerate() {
+            *arg = GenericArg::Region(match bound.substs.region(index) {
+                Some(Region::Static) => Region::Static,
+                _ => Region::UNNAMED,
+            });
+        }
+        substs
     }
 
     /// The trait's own arguments with `Self` appended, as its items see them.

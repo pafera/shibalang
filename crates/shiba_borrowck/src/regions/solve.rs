@@ -309,8 +309,8 @@ fn plain_object(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
 }
 
 /// Whether nothing in the type `def`, at any depth, hides a borrow its type
-/// does not name: a closure behind a `dyn`, or what a `#[stores_args]` method
-/// keeps in it (`Scope`).
+/// does not name: a closure behind a `dyn` that is not `'static`, or what a
+/// `#[stores_args]` method keeps in it (`Scope`).
 fn fields_show(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
     let tcx = ctxt.tcx();
     ctxt.names_borrows(def, || {
@@ -327,6 +327,11 @@ fn fields_show(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
             while let Some(ty) = stack.pop() {
                 match tcx.kind_ref(ty) {
                     TyKind::Ref(_, _, inner) if plain_object(tcx, *inner) => continue,
+                    // It owns what it holds; its trait's arguments are named.
+                    TyKind::Dyn(_, _, Region::Static) => {
+                        stack.extend(super::free_parts(tcx, ty));
+                        continue;
+                    }
                     TyKind::Dyn(..) | TyKind::Opaque(..) | TyKind::Closure(..) => {
                         return false;
                     }

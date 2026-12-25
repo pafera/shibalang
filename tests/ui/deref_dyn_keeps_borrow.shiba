@@ -1,0 +1,80 @@
+// A `dyn` in a cell behind a `Deref` still takes no borrow that ends before it.
+use std::cell::RefCell
+use std::fmt::Debug
+use std::ops::Deref
+use std::sync::Mutex
+
+struct State<'a, T> {
+    value: &'a T
+}
+
+impl<'a, T> Deref for State<'a, T> {
+    type Target = T
+    fn deref(&self) -> &T {
+        self.value
+    }
+}
+
+struct Named<'a> {
+    hook: Mutex<Box<dyn Fn() -> usize + 'a>>
+}
+
+struct Shown {
+    last: RefCell<Box<dyn Debug>>
+}
+
+struct App {
+    hook: Mutex<Box<dyn Fn() -> usize>>
+}
+
+fn named() {
+    let n = Named { hook: Mutex::new(Box::new(fn() { 1 })) }
+    let s = State { value: &n }
+    {
+        let text = "abc".to_string()
+        *s.hook.lock() = Box::new(fn() { text.len() })
+    }
+    drop(s.hook.lock())
+}
+
+fn shown() {
+    let n = Shown { last: RefCell::new(Box::new(1)) }
+    let s = State { value: &n }
+    {
+        let text = "abc".to_string()
+        *s.last.borrow_mut() = Box::new(&text)
+    }
+    println("{:?}", s.last.borrow())
+}
+
+fn owned() {
+    let n = App { hook: Mutex::new(Box::new(fn() { 1 })) }
+    let s = State { value: &n }
+    {
+        let text = "abc".to_string()
+        *s.hook.lock() = Box::new(fn() { text.len() })
+    }
+    drop(s.hook.lock())
+}
+
+// Unlike a closure that only reads, one that stores what it is given.
+fn stores() {
+    let n = Shown { last: RefCell::new(Box::new(1)) }
+    let s = State { value: &n }
+    {
+        let texts = vec!["abc".to_string()]
+        texts.iter().for_each(fn(text) { *s.last.borrow_mut() = Box::new(text) })
+    }
+    println("{:?}", s.last.borrow())
+}
+
+fn main() {
+    named()
+    stores()
+    shown()
+    owned()
+}
+//~ E0805 35:35
+//~ E0805 45:41
+//~ E0748 55:26
+//~ E0805 66:9

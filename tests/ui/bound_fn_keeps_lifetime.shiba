@@ -1,0 +1,59 @@
+// A `fn(&'a str)` that a trait's method returns takes only what lives for
+// `'a`, however the trait's implementor is reached.
+trait Calls<'a> {
+    fn call(&self) -> fn(&'a str)
+}
+
+trait Has {
+    type Item: Calls<'static>
+
+    fn item(&self) -> &Self::Item
+}
+
+struct Keep
+
+fn keep(_text: &'static str) {}
+
+impl Calls<'static> for Keep {
+    fn call(&self) -> fn(&'static str) {
+        keep
+    }
+}
+
+fn opaque() -> impl Calls<'static> {
+    Keep
+}
+
+fn of_opaque() {
+    let call = opaque().call()
+    let text = "freed".to_string()
+    call(text.as_str())
+}
+
+fn of_item<T>(has: &T) where T: Has {
+    let call = has.item().call()
+    let text = "freed".to_string()
+    call(text.as_str())
+}
+
+fn of_dyn(calls: &dyn Calls<'static>) {
+    let call = calls.call()
+    let text = "freed".to_string()
+    call(text.as_str())
+}
+
+trait Names<'a> {
+    fn maker(&self) -> fn() -> &'a str
+}
+
+fn needs_static<T>(_value: T) where T: 'static {}
+
+fn not_static<'a>(names: &dyn Names<'a>) {
+    needs_static(names.maker())
+}
+
+fn main() {}
+//~ E0805 28:16
+//~ E0805 34:16
+//~ E0805 42:5
+//~ E0748 52:5

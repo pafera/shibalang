@@ -421,6 +421,36 @@ impl Build<'_, '_> {
         self.holds(bound.trait_, self_ty, &wants, &region_args, depth);
     }
 
+    /// The `trait_` that a `dyn` of `refs` implements at `args`: one it names,
+    /// else a supertrait of one, at the arguments the `dyn` gives it.
+    fn object_ref(&mut self, refs: &[TraitRef], trait_: DefId, args: &[Ty]) -> Option<TraitRef> {
+        if let Some(own) = refs.iter().find(|r| r.trait_ == trait_) {
+            return Some(own.clone());
+        }
+        let tcx = self.tcx();
+        let supers: Vec<TraitRef> = shiba_typeck::elaborate(self.ctxt, refs.to_vec())
+            .into_iter()
+            .filter(|r| r.trait_ == trait_)
+            .collect();
+        // `trait Two: Put<i32> + Put<&'static str>` has it twice.
+        let same = |r: &&TraitRef| {
+            (r.substs.tys().zip(args)).all(|(have, &want)| erase(tcx, have) == erase(tcx, want))
+        };
+        let own = supers.iter().find(same).or(supers.first())?;
+        // What the trait's declaration wrote, as regions of this body.
+        let substs = (own.substs.0.iter())
+            .map(|arg| match *arg {
+                GenericArg::Ty(ty) => GenericArg::Ty(self.put(ty, &Substs::empty())),
+                GenericArg::Region(Region::Erased) => GenericArg::Region(infer(self.fresh())),
+                region @ GenericArg::Region(_) => region,
+            })
+            .collect();
+        Some(TraitRef {
+            substs: Substs(substs),
+            ..own.clone()
+        })
+    }
+
     pub(super) fn select(&mut self, trait_: DefId, self_ty: Ty, args: &[Ty]) -> Option<ImplSource> {
         let tcx = self.tcx();
         let self_ty = erase(tcx, self_ty);
@@ -600,7 +630,7 @@ impl Build<'_, '_> {
             }
             ImplSource::Object(_) => {
                 if let TyKind::Dyn(refs, _, region) = tcx.kind(self_ty) {
-                    if let Some(own) = refs.iter().find(|r| r.trait_ == trait_) {
+                    if let Some(own) = self.object_ref(&refs, trait_, args) {
                         for (have, &want) in own.substs.tys().zip(args) {
                             self.eq(have, want);
                         }

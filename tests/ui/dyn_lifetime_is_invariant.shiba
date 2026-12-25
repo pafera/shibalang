@@ -1,0 +1,75 @@
+// A struct with a `dyn Tr<'a>` in it neither shortens nor lengthens `'a`: the
+// trait may store what it is given.
+use std::sync::{Arc, Mutex}
+
+trait Keep<'a> {
+    fn keep(&self, text: &'a str)
+    fn show(&self)
+}
+
+struct Holder<'a> {
+    inner: Box<dyn Keep<'a>>
+}
+
+struct Shared<'a> {
+    inner: Arc<Mutex<Box<dyn Keep<'a>>>>
+}
+
+fn by_value<'a>(holder: Holder<'a>, text: &'a str) -> Holder<'a> {
+    holder.inner.keep(text)
+    holder
+}
+
+fn by_ref<'a>(holder: &Holder<'a>, text: &'a str) {
+    holder.inner.keep(text)
+}
+
+fn by_mut<'a>(holder: &mut Holder<'a>, text: &'a str) {
+    holder.inner.keep(text)
+}
+
+fn moved(holder: Holder<'static>) {
+    let kept = {
+        let text = "freed".to_string()
+        by_value(holder, text.as_str())
+    }
+    kept.inner.show()
+}
+
+fn shared(holder: Holder<'static>) {
+    {
+        let text = "freed".to_string()
+        by_ref(&holder, text.as_str())
+    }
+    holder.inner.show()
+}
+
+fn unique(holder: Holder<'static>) {
+    let mut holder = holder
+    {
+        let text = "freed".to_string()
+        by_mut(&mut holder, text.as_str())
+    }
+    holder.inner.show()
+}
+
+fn longer<'a>(holder: Holder<'a>) -> Holder<'static> {
+    holder
+}
+
+fn longer_shared<'a>(holder: Shared<'a>) -> Shared<'static> {
+    holder
+}
+
+// The same lifetime all through is fine.
+fn same<'a>(holder: Holder<'a>, text: &'a str) -> Holder<'a> {
+    by_ref(&holder, text)
+    by_value(holder, text)
+}
+
+fn main() {}
+//~ E0805 34:26
+//~ E0805 42:25
+//~ E0805 51:29
+//~ E0805 57:5
+//~ E0805 61:5

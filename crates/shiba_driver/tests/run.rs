@@ -177,11 +177,15 @@ const MIN_FIXTURES: usize = 349;
 /// (spawns processes) the 112th, and five more `net_*` fixtures (networking)
 /// the 113th-117th. `size_bound_unwind` (no catch point) the
 /// 118th. `io_sys_port_rust` (sockets, processes, threads) the 119th.
-/// `impl_trait_static_bound` (threads) the 120th. `cancel_is_not_a_panic`,
-/// `catch_in_a_drop_keeps_the_panic` and `resume_unwind_is_quiet` (threads, no
-/// catch point) the 121st-123rd. `println_lines_of_threads`,
-/// `scope_given_to_a_helper` and `threads_reuse_small_blocks` (threads) the
-/// 124th-126th.
+/// `impl_trait_static_bound` (threads) the 120th.
+/// `cancel_is_not_a_panic` and `resume_unwind_is_quiet` (threads, no catch
+/// point), `catch_in_a_drop_keeps_the_panic` (no catch point),
+/// `println_lines_of_threads` (threads, processes), `scope_given_to_a_helper`,
+/// `threads_reuse_small_blocks` and `closure_shares_its_captures` (threads)
+/// the 121st-127th. `condvar_result_waits`, `shared_slices`,
+/// `sync_rwlock_writer_gets_in`, `std_rust_spellings` (threads),
+/// `std_rust_values` (networking) and `let_extends_branches` (no catch point)
+/// the 128th-133rd. `sync_rwlock_reader_gets_in` (threads) the 134th.
 #[cfg(feature = "llvm")]
 const MAX_WASM_SKIP: usize = 134;
 
