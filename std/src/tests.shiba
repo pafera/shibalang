@@ -8588,3 +8588,22 @@ fn json_goes_through_readers_and_writers() {
     assert_eq(raw["a"].get(), "[1,{\"b\":2}]")
     assert_eq(json::to_string(&raw).as_str(), "{\"a\":[1,{\"b\":2}]}")
 }
+
+#[test]
+fn arrays_and_slices_convert_to_slices() {
+    fn first<T>(from: &T) -> u8 where T: ?Sized + AsRef<[u8]> {
+        from.as_ref()[0]
+    }
+    fn clear<T>(to: &mut T) where T: ?Sized + AsMut<[u8]> {
+        to.as_mut()[0] = 0
+    }
+    let mut bytes = [7u8, 8]
+    assert_eq(first(&bytes[1..]), 8)
+    clear(&mut bytes[1..])
+    assert_eq(bytes, [7, 0])
+    clear(&mut bytes)
+    assert_eq(bytes, [0, 0])
+    let text: &[u8] = b"ab"
+    let same: &[u8] = text.as_ref()
+    assert_eq(same.len(), 2)
+}
