@@ -1,9 +1,9 @@
 //! panic: unwind
 //! stdout:
-//! Some("boom") Some("boom") true false
+//! Some("boom") Some("boom") true true
 //! exit: 0
 //! wasm: skip no catch point
-// A panic's text is found as `&str` and as `&'static str`.
+// A panic keeps only its text, which is found as `&str`, `&'static str` and `String`.
 use std::panic
 
 fn main() {
