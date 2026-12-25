@@ -1,0 +1,275 @@
+//! The API of the Rust crate `maud`. `shibac import` writes each `html!` as code that adds
+//! to a `String`, with `splice` for a value in parentheses.
+use std::borrow::Cow
+use std::convert::AsRef
+use std::fmt
+use std::fmt::Display
+
+pub use macro_private::splice
+
+/// Adds text to a `String` with `&`, `<`, `>` and `"` escaped.
+pub struct Escaper<'a>(&'a mut String)
+
+impl<'a> Escaper<'a> {
+    pub fn new(buffer: &'a mut String) -> Escaper<'a> {
+        Escaper(buffer)
+    }
+}
+
+impl fmt::Write for Escaper<'_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        escape(text, self.0)
+        Ok(())
+    }
+}
+
+fn escape(text: &str, out: &mut String) {
+    let bytes = text.as_bytes()
+    let mut start = 0
+    for (at, &byte) in bytes.iter().enumerate() {
+        let new = match byte {
+            b'&' => "&amp;"
+            b'<' => "&lt;"
+            b'>' => "&gt;"
+            b'"' => "&quot;"
+            _ => continue
+        }
+        out.push_str(&text[start..at])
+        out.push_str(new)
+        start = at + 1
+    }
+    out.push_str(&text[start..])
+}
+
+fn show<T>(value: &T, out: &mut String) where T: ?Sized + Display {
+    escape(&format("{value}"), out)
+}
+
+/// What can be written as HTML. An impl has `render` or `render_to`: each calls the other.
+pub trait Render {
+    fn render(&self) -> Markup {
+        let mut buffer = String::new()
+        self.render_to(&mut buffer)
+        PreEscaped(buffer)
+    }
+    /// Adds it to `buffer`, which escapes nothing more.
+    fn render_to(&self, buffer: &mut String) {
+        buffer.push_str(&self.render().0)
+    }
+}
+
+impl Render for str {
+    fn render_to(&self, w: &mut String) {
+        escape(self, w)
+    }
+}
+
+impl Render for String {
+    fn render_to(&self, w: &mut String) {
+        escape(self, w)
+    }
+}
+
+impl Render for Cow<'_, str> {
+    fn render_to(&self, w: &mut String) {
+        escape(self, w)
+    }
+}
+
+impl<T> Render for &T where T: ?Sized + Render {
+    fn render_to(&self, w: &mut String) {
+        T::render_to(*self, w)
+    }
+}
+
+impl<T> Render for &mut T where T: ?Sized + Render {
+    fn render_to(&self, w: &mut String) {
+        T::render_to(&**self, w)
+    }
+}
+
+impl<T> Render for Box<T> where T: ?Sized + Render {
+    fn render_to(&self, w: &mut String) {
+        T::render_to(&**self, w)
+    }
+}
+
+impl<T> Render for Arc<T> where T: ?Sized + Render {
+    fn render_to(&self, w: &mut String) {
+        T::render_to(&**self, w)
+    }
+}
+
+impl Render for char {
+    fn render_to(&self, w: &mut String) {
+        show(self, w)
+    }
+}
+
+impl Render for f32 {
+    fn render_to(&self, w: &mut String) {
+        show(self, w)
+    }
+}
+
+impl Render for f64 {
+    fn render_to(&self, w: &mut String) {
+        show(self, w)
+    }
+}
+
+impl Render for i8 {
+    fn render_to(&self, w: &mut String) {
+        w.push_str(&self.to_string())
+    }
+}
+
+impl Render for i16 {
+    fn render_to(&self, w: &mut String) {
+        w.push_str(&self.to_string())
+    }
+}
+
+impl Render for i32 {
+    fn render_to(&self, w: &mut String) {
+        w.push_str(&self.to_string())
+    }
+}
+
+impl Render for i64 {
+    fn render_to(&self, w: &mut String) {
+        w.push_str(&self.to_string())
+    }
+}
+
+impl Render for i128 {
+    fn render_to(&self, w: &mut String) {
+        w.push_str(&self.to_string())
+    }
+}
+
+impl Render for isize {
+    fn render_to(&self, w: &mut String) {
+        w.push_str(&self.to_string())
+    }
+}
+
+impl Render for u8 {
+    fn render_to(&self, w: &mut String) {
+        w.push_str(&self.to_string())
+    }
+}
+
+impl Render for u16 {
+    fn render_to(&self, w: &mut String) {
+        w.push_str(&self.to_string())
+    }
+}
+
+impl Render for u32 {
+    fn render_to(&self, w: &mut String) {
+        w.push_str(&self.to_string())
+    }
+}
+
+impl Render for u64 {
+    fn render_to(&self, w: &mut String) {
+        w.push_str(&self.to_string())
+    }
+}
+
+impl Render for u128 {
+    fn render_to(&self, w: &mut String) {
+        w.push_str(&self.to_string())
+    }
+}
+
+impl Render for usize {
+    fn render_to(&self, w: &mut String) {
+        w.push_str(&self.to_string())
+    }
+}
+
+struct Displayed<T>(T)
+
+impl<T> Render for Displayed<T> where T: Display {
+    fn render_to(&self, w: &mut String) {
+        show(&self.0, w)
+    }
+}
+
+/// `value` as its `Display` writes it, escaped.
+pub fn display(value: impl Display) -> impl Render {
+    Displayed(value)
+}
+
+/// Text that is not escaped.
+#[derive(Debug, Clone, Copy)]
+pub struct PreEscaped<T>(pub T)
+
+/// What `html!` gives.
+pub type Markup = PreEscaped<String>
+
+impl<T> Render for PreEscaped<T> where T: AsRef<str> {
+    fn render_to(&self, w: &mut String) {
+        w.push_str(self.0.as_ref())
+    }
+}
+
+impl<T> PreEscaped<T> where T: Into<String> {
+    pub fn into_string(self) -> String {
+        self.0.into()
+    }
+}
+
+impl<T> From<PreEscaped<T>> for String where T: Into<String> {
+    fn from(value: PreEscaped<T>) -> String {
+        value.into_string()
+    }
+}
+
+impl<T> Default for PreEscaped<T> where T: Default {
+    fn default() -> PreEscaped<T> {
+        PreEscaped(T::default())
+    }
+}
+
+/// `<!DOCTYPE html>`
+pub const DOCTYPE: PreEscaped<&'static str> = PreEscaped("<!DOCTYPE html>")
+
+/// For the code that `html!` becomes.
+pub mod macro_private {
+    use std::fmt::Display
+
+    use pkg::Render
+    use pkg::show
+
+    /// A value in parentheses in `html!`.
+    pub struct Splice<T>(T)
+
+    /// `splice(&value).put(&mut out)` adds it by its `Render`, or else by its `Display`.
+    pub fn splice<T>(value: &T) -> Splice<&T> where T: ?Sized {
+        Splice(value)
+    }
+
+    pub trait PutRendered {
+        fn put(self, out: &mut String)
+    }
+
+    impl<T> PutRendered for Splice<&T> where T: ?Sized + Render {
+        fn put(self, out: &mut String) {
+            self.0.render_to(out)
+        }
+    }
+
+    pub trait PutDisplayed {
+        fn put(self, out: &mut String)
+    }
+
+    // One `&` more, so a call finds it last.
+    impl<T> PutDisplayed for &Splice<&T> where T: ?Sized + Display {
+        fn put(self, out: &mut String) {
+            show(self.0, out)
+        }
+    }
+}

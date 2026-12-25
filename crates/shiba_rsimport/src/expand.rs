@@ -19,7 +19,7 @@ use crate::cargo::CargoPackage;
 use crate::edits::Edits;
 use crate::reach::{Scopes, Texts};
 use crate::rules::range;
-use crate::{tree, Finding, Kind};
+use crate::{maud, tree, Finding, Kind};
 
 /// Passes over one file; a macro that calls itself without end stops here.
 const PASSES: usize = 130;
@@ -71,6 +71,8 @@ const RUSTS: [&str; 32] = [
 pub struct Expanded {
     pub text: String,
     pub lines: Vec<usize>,
+    /// How many `html!` were written out (R37).
+    pub html: usize,
 }
 
 thread_local! {
@@ -682,7 +684,11 @@ impl Macros {
                 .map_or(0, |at| at + 1);
             findings.push(Finding::new(Kind::NotConverted, file, line, why));
         }
-        Some(Expanded { text, lines })
+        Some(Expanded {
+            text,
+            lines,
+            html: 0,
+        })
     }
 
     /// How `file` names the crate of `found`.
@@ -1401,7 +1407,7 @@ fn loose_text(kind: &str, text: &str) -> bool {
     kind == "literal" && text.starts_with('-') || parsed(kind, text).is_some_and(|(_, loose)| loose)
 }
 
-fn loose(expr: &syn::Expr) -> bool {
+pub fn loose(expr: &syn::Expr) -> bool {
     !matches!(
         expr,
         syn::Expr::Lit(_)
@@ -1663,6 +1669,8 @@ struct Locals {
     short: HashSet<usize>,
     /// Such fields with a `ref` or `mut`.
     fixed: BTreeSet<String>,
+    /// Whether it has an `html!` whose names were not understood.
+    unread: bool,
 }
 
 fn unmarked(name: &syn::Ident) -> Option<String> {
@@ -1752,13 +1760,27 @@ impl<'ast> Visit<'ast> for Locals {
 
     fn visit_macro(&mut self, call: &'ast syn::Macro) {
         self.visit_path(&call.path);
-        in_macro(call, self);
+        if !is_html(call) {
+            return in_macro(call, self);
+        }
+        match maud::visit_html(call, self) {
+            Some(words) => words.iter().for_each(|word| self.keep(word)),
+            None => self.unread = true,
+        }
     }
+}
+
+fn is_html(call: &syn::Macro) -> bool {
+    (call.path.segments.last())
+        .is_some_and(|last| last.ident.to_string().trim_end_matches(MARK) == maud::HTML)
 }
 
 /// Visit what is in the call of a macro, as far as it is expressions,
 /// a pattern or statements.
 fn in_macro(call: &syn::Macro, visitor: &mut impl for<'a> Visit<'a>) {
+    if is_html(call) && maud::visit_html(call, visitor).is_some() {
+        return;
+    }
     let parse = |input: ParseStream<'_>| {
         let list = Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated(input)?;
         Ok(list.into_iter().collect::<Vec<_>>())
@@ -1898,6 +1920,9 @@ fn hygiene(
         }
         new.insert(name.as_str(), fresh(name));
     }
+    if locals.unread && !new.is_empty() {
+        return Err("a name in its `html!` is text or a local".to_string());
+    }
     let labels: HashMap<&str, String> = (locals.labels.iter())
         .filter(|name| given.contains(&format!("'{name}")))
         .map(|name| (name.as_str(), fresh(name)))
@@ -1936,7 +1961,7 @@ fn hygiene(
 }
 
 /// Whether `word` is in `text`, not as a part of a longer one.
-fn word_in(text: &str, word: &str) -> bool {
+pub fn word_in(text: &str, word: &str) -> bool {
     let part = |c: char| c.is_alphanumeric() || c == '_';
     text.match_indices(word)
         .any(|(at, _)| !text[..at].ends_with(part) && !text[at + word.len()..].starts_with(part))
@@ -1945,7 +1970,7 @@ fn word_in(text: &str, word: &str) -> bool {
 // ---- after the calls -------------------------------------------------------
 
 /// The `use` items of `text` without what `gone` says of the first and the last
-/// part of a path; the last is `*` for a glob.
+/// part of a path; the last is `*` for a glob, and `a as b` for a new name.
 pub fn imports(text: &str, gone: &dyn Fn(&str, &str) -> bool) -> Spans {
     struct Uses<'a> {
         text: &'a str,
@@ -1959,6 +1984,14 @@ pub fn imports(text: &str, gone: &dyn Fn(&str, &str) -> bool) -> Spans {
             match tree {
                 syn::UseTree::Name(name)
                     if (self.gone)(root.unwrap_or_default(), &name.ident.to_string()) =>
+                {
+                    (None, false)
+                }
+                syn::UseTree::Rename(name)
+                    if (self.gone)(
+                        root.unwrap_or_default(),
+                        &format!("{} as {}", name.ident, name.rename),
+                    ) =>
                 {
                     (None, false)
                 }
@@ -2263,6 +2296,7 @@ mod tests {
         let expanded = (macros.file(0, file, text, &mut findings)).unwrap_or_else(|| Expanded {
             text: text.to_string(),
             lines: (1..=text.lines().count()).collect(),
+            html: 0,
         });
         syn::parse_file(&expanded.text).expect("Rust");
         (

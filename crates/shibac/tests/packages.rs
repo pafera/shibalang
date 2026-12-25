@@ -139,6 +139,7 @@ every_package!(
     rs_http,
     rs_keyring_core,
     rs_libc,
+    rs_maud,
     rs_memchr,
     rs_percent_encoding,
     rs_plist,

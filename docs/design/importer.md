@@ -67,6 +67,7 @@ The importer copies the files a crate root reaches and the assets named by a lit
 | `expand.rs` | expands the project's macros (R32) |
 | `reach.rs` | where each of those macros is known, as Rust reads the crate |
 | `derives.rs` | puts in what the project's derives write (R34) |
+| `maud.rs` | writes out the templates of `maud` (R37) |
 | `rules.rs`, `blocks.rs`, `bounds.rs`, `comments.rs`, `consts.rs`, `json.rs`, `forms.rs`, `serdes.rs` | the rewrites of §5.4 |
 | `deps.rs`, `deps.toml` | the crate table of §6 |
 | `behaviour.rs` | finds the changes of §7 |
@@ -142,11 +143,12 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R34 | with `--run-macros`, a derive of the project's own macro crate is run on each type that has it, and what it writes goes after the type; a derive that panics, writes `compile_error!` or is on a type with a `cfg` is reported. Without the flag a finding names the derives |
 | R35 | `for<'a>` goes from bounds and function types, with its lifetimes; `Unpin` goes; `Deserialize<'a>` in a bound is `Deserialize` |
 | R36 | hand-written `serde` code, with a bundled `rs_serde`: an `impl Deserialize` or `Serialize` gets `from_json` or `to_json` with the body it had; `'de` goes; `T::deserialize(d)` names its trait; a module for `with` gets `to_json` and `from_json`, and a function for `serialize_with` or `deserialize_with` gets a module `f__json` beside it (`g__f__json` beside the type for both); an `Option` with one of these is written `std::option::Option`, so a missing member stays an error; `format_args!` for `custom` and `collect_str` is `format!`; `forward_to_deserialize_any!` goes. What has another form stays, with a finding |
+| R37 | with a bundled `rs_maud`: write each `html!` as the code it stands for: text goes to a `String` by `push_str`, joined where nothing is between, and `(value)` is `maud::splice(&value).put(&mut out)`; the order is the macro's, with classes first, then the id, then the other attributes; `@if`, `@for`, `@while`, `@match` and `@let` are the statements; a name for the `String` is picked that the template does not use; `(format_args!(..))` is `format!`; the comments stay, and `html` goes from `use`. This runs after R32 and R34 and before every other rule, so those see the expressions. One that `maud` refuses too stays, with a finding |
 | R38 | with a bundled `rs_sqlx`: write `#[derive(FromRow)]`, `sqlx::Type`, `Encode` and `Decode` as the impls they stand for, with what `#[sqlx(..)]` says; add `FromRowOwned` and `DecodeOwned`, which stand for `for<'r> FromRow<'r, PgRow>` and `for<'r> Decode<'r, Postgres>`, to each type that borrows nothing, also where its impl is written by hand; a type with type parameters, a `#[cfg]` on a field, an attribute this does not know, or a row type of several fields keeps its derive, which does not compile; give a whole number without a type in `.bind(..)` and `.push_bind(..)` the suffix `i32`; write `Box::pin(async move { .. })` in a pool's hook as its block |
 | R39 | with a bundled `rs_axum`: write the impls of `#[derive(FromRef)]`, and drop `#[debug_handler]`; a closure given to a route, a middleware or `on_upgrade` does its work when called; what a panic handler looks for in its payload is a `String`, never a `&str` |
 | R40 | `{:x}` and `{:X}` of a hash (`..::digest(..)`, `.finalize()`, or a variable that holds one) print `std::encoding::hex` of it: a bundled hash crate gives a plain array |
 
-R22, R23, R24, R26, R27, R28, R38 and R39 need the package. Without it that code stays, and `PORT.md` explains the shiba form.
+R22, R23, R24, R26, R27, R28, R37, R38 and R39 need the package. Without it that code stays, and `PORT.md` explains the shiba form.
 
 R26 and R27 follow each call to where it is defined, through the modules, `use` lines, types and crates of the whole project (`scopes.rs`). `.await` goes away only on a call that is surely an `async` function of the project, or one that waits in a crate such as `tokio`; a method there counts only if the project has none of its name that gives a task, or if it is one of tokio's own that `INHERENT` lists and no trait of the project has the name. Where `cfg` picks between definitions that differ, neither is trusted, and the call is one of the others. Any other is `.wait_task()`, a compile error if the call gives no task, and a line in `PORT.md` if it may be an `async` function whose result is a task or a closure, which is then waited for or called too. A call that nothing awaits and that may be an `async` function of the project is a line in `PORT.md`; one of a crate such as `tokio` (`let _ = tx.send(1);`, which does nothing in Rust) is not, and it runs.
 
@@ -199,6 +201,7 @@ It sees inside a macro only if the arguments are expressions, as in `join!` or `
 | `crates/shiba_rsimport/src/rules.rs` | each rule: a case it rewrites, a case it must leave alone |
 | `crates/shibac/tests/import_rules.rs` | the same program under `rustc` and after import must print the same |
 | `crates/shibac/tests/import_serde.rs` | hand-written `serde` code must print what it printed in Rust, kept in `import_fixtures/serde` |
+| `crates/shibac/tests/import_maud.rs` | templates must print what they printed with `maud`, kept in `import_fixtures/maud` |
 | `crates/shibac/tests/import_behaviour.rs` | each row of §7 |
 | `crates/shibac/tests/import_port.rs` | the content of `PORT.md` |
 | `crates/shibac/tests/import.rs` | the command line, layout and refusals |

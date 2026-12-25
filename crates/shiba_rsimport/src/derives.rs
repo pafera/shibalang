@@ -225,7 +225,14 @@ fn unimport(
         }
         if let Some(new) = edits.apply(&text).filter(|_| !spans.is_empty()) {
             let lines = moved(&text, &lines, &spans);
-            files.insert(source.join(&file), Rc::new(Expanded { text: new, lines }));
+            files.insert(
+                source.join(&file),
+                Rc::new(Expanded {
+                    text: new,
+                    lines,
+                    html: 0,
+                }),
+            );
         }
     }
 }
@@ -613,7 +620,14 @@ impl FileUses {
                 .map_or(0, |at| at + 1);
             findings.push(Finding::new(Kind::NotConverted, &self.file, line, why));
         }
-        files.insert(source.join(&self.file), Rc::new(Expanded { text, lines }));
+        files.insert(
+            source.join(&self.file),
+            Rc::new(Expanded {
+                text,
+                lines,
+                html: 0,
+            }),
+        );
         whole
     }
 }

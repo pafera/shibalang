@@ -26,6 +26,7 @@ mod kinds;
 mod layout;
 mod locals;
 mod manifest;
+mod maud;
 mod names;
 mod oracle;
 mod paths;
@@ -210,6 +211,13 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
         source,
         &mut project,
         options.macros,
+        &mut expanded,
+        &mut findings,
+    );
+    maud::run(
+        source,
+        &project.packages,
+        &options.bundled,
         &mut expanded,
         &mut findings,
     );

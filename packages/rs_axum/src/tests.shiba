@@ -184,6 +184,13 @@ fn app() -> Router {
 }
 
 #[test]
+fn markup_is_html() {
+    let res = rs_maud::PreEscaped("<p>".to_string()).into_response()
+    assert_eq(res.headers().get("content-type").unwrap(), "text/html; charset=utf-8")
+    assert_eq(res.status(), StatusCode::OK)
+}
+
+#[test]
 fn a_handler_gets_what_its_arguments_say() {
     let app = app()
     assert_eq(ask(&app, "GET", "/a%20b/7?size=3", ""), says(200, "app a b 7 None 3"))

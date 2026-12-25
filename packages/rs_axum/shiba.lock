@@ -26,6 +26,12 @@ source = "path+../rs_http"
 checksum = "sha256:1031a1406eae73773aefdd3b6dc658b83ed2656b3331e6896b3d752d2c99d39c"
 
 [[package]]
+name = "rs_maud"
+version = "0.1.0"
+source = "path+../rs_maud"
+checksum = "sha256:14af489259429b411d3512ffcf978a5827799c51ca4651ccc8200ab659648364"
+
+[[package]]
 name = "rs_tokio"
 version = "0.1.0"
 source = "path+../rs_tokio"
