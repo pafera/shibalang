@@ -66,7 +66,12 @@ impl<'r, 'a> Lowering<'r, 'a> {
         // declared among; inner blocks push their own.
         if self.scopes.len() == 1 {
             for &(name, id) in &self.seeds {
-                self.scopes[0].insert(name, Binding::Item(id));
+                // The fn's own `const N` parameter hides an outer `N`; a
+                // type parameter is no value.
+                let hides = |&(own, id): &(Symbol, DefId)| own == name && self.r.is_const_param(id);
+                if !self.ctx.generics.iter().any(hides) {
+                    self.scopes[0].insert(name, Binding::Item(id));
+                }
             }
         }
         let marks = (self.r.block_uses.len(), self.r.block_consts.len());
@@ -360,32 +365,19 @@ impl<'r, 'a> Lowering<'r, 'a> {
         // them on the Resolver for that lowering, then take them back. The
         // item itself is among them (this block pre-allocated it), which is
         // what makes recursion resolve.
-        // Seed from the block items pre-allocated for
-        // this body, not from the mutable scope maps: a `let` that shadows
-        // an item name after (or before) the item must not leak the item
-        // into a nested fn's body (rustc rejects the capture), and a
-        // shadowed item's own body keeps its name via its own seed below.
-        let shadowed: FxHashSet<Symbol> = self
-            .scopes
-            .iter()
-            .flat_map(|scope| scope.iter())
-            .filter_map(|(&name, binding)| match binding {
-                Binding::Local(_) => Some(name),
-                Binding::Item(_) => None,
-            })
-            .collect();
-        let mut seeds: Vec<(Symbol, DefId)> = self
-            .local_items
-            .values()
-            .copied()
-            .filter_map(|item_id| {
-                let item_name = self.r.package.def(item_id).name;
-                (!shadowed.contains(&item_name)).then_some((item_name, item_id))
-            })
-            .collect();
-        if !seeds.iter().any(|&(_, seed)| seed == id) && !shadowed.contains(&name) {
-            seeds.push((name, id));
+        // Of a name bound more than once the innermost counts, and a `let`
+        // is not one a nested fn may read (rustc refuses the capture). A
+        // block that is closed has left `scopes` with its items.
+        let mut seeds: FxHashMap<Symbol, Binding> = FxHashMap::default();
+        for scope in &self.scopes {
+            seeds.extend(scope.iter().map(|(&name, &binding)| (name, binding)));
         }
+        let seeds = (seeds.into_iter())
+            .filter_map(|(name, binding)| match binding {
+                Binding::Item(id) => Some((name, id)),
+                Binding::Local(_) => None,
+            })
+            .collect();
         let saved = std::mem::take(&mut self.r.body_seeds);
         self.r.body_seeds = seeds;
         self.r.lower_known(&nested, item, id);
