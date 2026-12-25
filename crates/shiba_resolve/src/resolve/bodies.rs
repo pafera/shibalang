@@ -464,8 +464,14 @@ impl<'r, 'a> Lowering<'r, 'a> {
                 }
                 // `Self::S` reads an impl's const through `Self`, as `H::<'a>::S`.
                 let args = match (args, res) {
-                    (None, Res::Def(id)) if self.self_assoc_const(path, id) => {
+                    (None, Res::Def(id)) if self.self_impl_item(path, id, DefKind::AssocConst) => {
                         Some(vec![self.self_qualifier(expr, path)])
+                    }
+                    // `Self::f::<A>` keeps the impl's own arguments too.
+                    (args, Res::Def(id)) if self.self_impl_item(path, id, DefKind::AssocFn) => {
+                        let mut through = vec![self.self_qualifier(expr, path)];
+                        through.extend(args.into_iter().flatten());
+                        Some(through)
                     }
                     (args, _) => args,
                 };
@@ -1245,13 +1251,13 @@ impl<'r, 'a> Lowering<'r, 'a> {
         Some(args)
     }
 
-    /// `Self::C` where `C` is a const of an impl.
-    pub(super) fn self_assoc_const(&self, path: &ast::Path, id: DefId) -> bool {
+    /// `Self::C` where `C` is a `kind` of an impl.
+    pub(super) fn self_impl_item(&self, path: &ast::Path, id: DefId, kind: DefKind) -> bool {
         let pkg = &self.r.package;
         let data = pkg.def(id);
         path.segments.len() == 2
             && path.segments[0].name.as_str() == "Self"
-            && data.kind == DefKind::AssocConst
+            && data.kind == kind
             && data
                 .parent
                 .is_some_and(|p| pkg.def(p).kind == DefKind::Impl)

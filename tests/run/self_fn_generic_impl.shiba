@@ -1,0 +1,82 @@
+//! stdout:
+//! 1 42 8
+//! 3 x
+//! (2, 7) 2
+// `Self::f()` calls `f` at the impl's own arguments, whatever `f`'s signature says.
+use std::mem::size_of
+
+struct Pt<T> { t: T }
+
+impl<T> Pt<T> {
+    fn size() -> usize {
+        size_of::<T>()
+    }
+    fn both<U>() -> usize {
+        size_of::<T>() * 10 + size_of::<U>()
+    }
+    fn call(&self) -> usize {
+        Self::size()
+    }
+    fn more(&self) -> usize {
+        Self::both::<u16>()
+    }
+    fn get() -> fn() -> usize {
+        Self::size
+    }
+    fn two() -> i32 {
+        2
+    }
+    fn swap<U>(self, u: U) -> U {
+        Pt::<U>::pass(u)
+    }
+    fn pass(t: T) -> T {
+        t
+    }
+}
+
+trait Sum {
+    fn one() -> i32 {
+        1
+    }
+    fn sum(&self) -> i32
+}
+
+impl<T> Sum for Pt<T> {
+    fn sum(&self) -> i32 {
+        Self::one() + Self::two()
+    }
+}
+
+struct Items<'a, T, const N: usize> { items: &'a [T; N] }
+
+impl<'a, T, const N: usize> Items<'a, T, N> {
+    fn count() -> usize {
+        N
+    }
+    fn first(items: &'a [T; N]) -> &'a T {
+        &items[0]
+    }
+    fn show(&self) -> (usize, &'a T) {
+        (Self::count(), Self::first(self.items))
+    }
+}
+
+enum Maybe<T> {
+    Some(T)
+    None
+}
+
+impl<T> Maybe<T> {
+    fn none() -> Self {
+        Self::None
+    }
+    fn all() -> Vec<Self> {
+        vec![Self::none(), Self::none()]
+    }
+}
+
+fn main() {
+    println("{} {} {}", Pt { t: 1_u8 }.call(), Pt { t: 1_u32 }.more(), Pt::<u64>::get()())
+    println("{} {}", Pt { t: 1 }.sum(), Pt { t: 1 }.swap("x"))
+    println("{:?} {}", Items { items: &[7, 8] }.show(), Maybe::<u8>::all().len())
+}
