@@ -86,8 +86,8 @@ impl Stamp {
     }
 }
 
-/// The time a file written now is given; none written later is older. Linux gives
-/// that of its last clock tick, some milliseconds ago.
+/// The time a file written now is given; none written later is older. Linux and
+/// Windows give that of their last clock tick, some milliseconds ago.
 pub(crate) fn write_time() -> SystemTime {
     #[cfg(target_os = "linux")]
     {
@@ -97,6 +97,29 @@ pub(crate) fn write_time() -> SystemTime {
         let status = unsafe { libc::clock_gettime(libc::CLOCK_REALTIME_COARSE, &raw mut now) };
         let secs = u64::try_from(now.tv_sec).ok().filter(|_| status == 0);
         let time = secs.map(|secs| Duration::new(secs, now.tv_nsec as u32));
+        if let Some(time) = time.and_then(|time| UNIX_EPOCH.checked_add(time)) {
+            return time;
+        }
+    }
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct FileTime {
+            low: u32,
+            high: u32,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetSystemTimeAsFileTime(time: *mut FileTime);
+        }
+        /// 1601 to 1970, in units of 100 ns.
+        const TO_UNIX: u64 = 116_444_736_000_000_000;
+        let mut now = FileTime { low: 0, high: 0 };
+        // SAFETY: `now` is a writable `FILETIME`; the call cannot fail.
+        unsafe { GetSystemTimeAsFileTime(&raw mut now) };
+        let ticks = (u64::from(now.high) << 32 | u64::from(now.low)).checked_sub(TO_UNIX);
+        let time =
+            ticks.map(|ticks| Duration::new(ticks / 10_000_000, (ticks % 10_000_000) as u32 * 100));
         if let Some(time) = time.and_then(|time| UNIX_EPOCH.checked_add(time)) {
             return time;
         }

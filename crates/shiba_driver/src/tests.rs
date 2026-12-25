@@ -3286,7 +3286,6 @@ fn a_file_saved_during_a_build_leaves_no_tree_stamp() {
 }
 
 /// A file saved since a build began may not hold what the build read of it.
-#[cfg(unix)]
 #[test]
 fn a_file_saved_since_a_build_began_counts_as_changed() {
     use crate::resident::{changed_since, pass_tick};
