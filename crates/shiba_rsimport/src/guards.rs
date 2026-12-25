@@ -40,7 +40,7 @@ fn defers(text: &str, file: &syn::File, crates: &Crate, edits: &mut Edits, out: 
     }
     // A `drop(_guard)` of the file's own must not find ours.
     let name = std::iter::once("_guard".to_string())
-        .chain((2..).map(|at| format!("_guard_{at}")))
+        .chain((2..=words.len() + 2).map(|at| format!("_guard_{at}")))
         .find(|name| !words.contains(name))
         .unwrap_or_default();
     let macros = ["defer", "defer_on_success", "defer_on_unwind"];

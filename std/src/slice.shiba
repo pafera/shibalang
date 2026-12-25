@@ -449,7 +449,9 @@ impl<'a, T, F> Iterator for ChunkBy<'a, T, F> where F: FnMut(&T, &T) -> bool {
 
 /// What `chunks`, `chunks_exact` and `windows` give, by Rust's names.
 pub type Chunks<'a, T> = IntoIter<&'a [T]>
+
 pub type ChunksExact<'a, T> = IntoIter<&'a [T]>
+
 pub type Windows<'a, T> = IntoIter<&'a [T]>
 
 /// Runs of `size` elements of a slice, by mutable reference; the last may be

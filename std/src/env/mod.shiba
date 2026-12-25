@@ -417,15 +417,18 @@ impl<'a> Iterator for SplitPaths<'a> {
 
 #[cfg(target_os = "windows")]
 const PATH_SEPARATOR: u8 = b';'
+
 #[cfg(target_os = "windows")]
 const QUOTES: bool = true
+
 #[cfg(not(target_os = "windows"))]
 const PATH_SEPARATOR: u8 = b':'
+
 #[cfg(not(target_os = "windows"))]
 const QUOTES: bool = false
 
 /// The paths in `unparsed`, the value of a variable such as `PATH`.
-pub fn split_paths<T>(unparsed: &T) -> SplitPaths<'_> where T: AsOsStr + ?Sized {
+pub fn split_paths<T>(unparsed: &T) -> SplitPaths<'_> where T: ?Sized + AsOsStr {
     SplitPaths { parts: unparsed.as_os_str(), at: 0, done: false }
 }
 
@@ -435,19 +438,23 @@ pub struct JoinPathsError {}
 
 impl Display for JoinPathsError {
     fn fmt(&self, formatter: &mut Formatter) {
-        formatter.write_str(if QUOTES {
-            "path segment contains `\"`"
-        } else {
-            "path segment contains separator `:`"
-        })
+        formatter.write_str(
+            if QUOTES {
+                "path segment contains `\"`"
+            } else {
+                "path segment contains separator `:`"
+            },
+        )
     }
 }
 
 impl std::error::Error for JoinPathsError {}
 
 /// `paths` as one value for a variable such as `PATH`; `split_paths` undoes it.
-pub fn join_paths<I, T>(paths: I) -> Result<OsString, JoinPathsError>
-    where I: IntoIterator<Item = T>, T: AsOsStr {
+pub fn join_paths<I, T>(paths: I) -> Result<
+    OsString,
+    JoinPathsError,
+> where I: IntoIterator<Item = T>, T: AsOsStr {
     let mut joined = Vec::new()
     for (i, path) in paths.into_iter().enumerate() {
         let name = path.as_os_str()
@@ -455,7 +462,13 @@ pub fn join_paths<I, T>(paths: I) -> Result<OsString, JoinPathsError>
         if i > 0 {
             joined.push(PATH_SEPARATOR)
         }
-        if path.contains(&(if QUOTES { b'"' } else { PATH_SEPARATOR })) {
+        if path.contains(
+            &if QUOTES {
+                b'"'
+            } else {
+                PATH_SEPARATOR
+            },
+        ) {
             return Err(JoinPathsError {})
         }
         let quoted = path.contains(&PATH_SEPARATOR)

@@ -525,7 +525,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         let source = self.select(&open, param_env).ok().or_else(|| {
             let known = any(true);
             (known != open)
-                .then(|| self.source_fitting(&known, self_ty, param_env))
+                .then(|| self.select(&known, param_env).ok())
                 .flatten()
         })?;
         self.args_of_source(&source, trait_, self_ty)

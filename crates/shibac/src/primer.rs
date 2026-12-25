@@ -206,6 +206,18 @@ pub const LEAN_OMIT: &[&str] = &[
     "fn unread",
     "fn read_flat",
     "fn keys_through",
+    "fn read_adjacent",
+    "fn check_length",
+    // `Deserializer::into_iter` steps by it.
+    "fn Deserializer<'a>::next_value",
+    // The types of a lock's `_result` calls.
+    "type LockResult",
+    // `str::get` takes a range itself.
+    "fn str::get_range",
+    "fn str::get_mut_range",
+    // As `get_range`, mutably.
+    "fn [T]::get_mut_range",
+    "type TryLockResult",
     // serde_json's mutable accessors, by name; `shibac api std::json` lists them.
     "fn Value::as_array_mut",
     "fn Value::as_object_mut",

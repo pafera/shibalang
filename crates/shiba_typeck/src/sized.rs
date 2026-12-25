@@ -22,6 +22,7 @@ pub fn type_size(tcx: &shiba_types::TyCtxt<'_>, ty: Ty) -> usize {
 /// (`W<T>` in `W<Vec<T>>`, or in `W<&T>`, whose size is the same). `path` holds the ADTs
 /// around it. A few of one ADT are plain nesting: `Option<S>`, where `S` has an
 /// `Option<Box<T>>`.
+#[must_use]
 pub fn grows(path: &[(DefId, usize)], def: DefId, size: usize, seen: usize) -> bool {
     // Two growing fields double the types at each step.
     size > 100_000

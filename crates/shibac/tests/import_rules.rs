@@ -1965,7 +1965,7 @@ last
 /// and a field that only wipes itself.
 #[test]
 fn small_crates_in_less_usual_forms() {
-    let source = r##"
+    let source = r#"
 #[macro_use]
 extern crate scopeguard;
 use zeroize::*;
@@ -2019,7 +2019,7 @@ fn main() {
     let outer = Outer { inner: Inner { key: vec![1].into() }, n: 1 };
     println!("{} {}", outer.inner.key.len(), outer.n);
 }
-"##;
+"#;
     let cargo = manifest_with(
         "hex = { version = \"0.4\", features = [\"serde\"] }\n\
          md-5 = { version = \"0.10\", optional = true }\nscopeguard = \"1\"\n\

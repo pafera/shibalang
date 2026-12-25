@@ -192,15 +192,14 @@ fn span(input: ParseStream, text: &str, level: Option<String>, named: bool) -> s
         *to = Some(text[range(&input.parse::<Expr>()?)].to_string());
         input.parse::<Token![,]>()?;
     }
-    let level = match level {
-        Some(level) => level,
-        None => {
-            let level = text[range(&input.parse::<Expr>()?)].to_string();
-            if !input.is_empty() {
-                input.parse::<Token![,]>()?;
-            }
-            level
+    let level = if let Some(level) = level {
+        level
+    } else {
+        let level = text[range(&input.parse::<Expr>()?)].to_string();
+        if !input.is_empty() {
+            input.parse::<Token![,]>()?;
         }
+        level
     };
     let mut name = None;
     if named {

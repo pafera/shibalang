@@ -183,6 +183,8 @@ fn str::matches
 fn str::split_inclusive
 fn str::split_terminator
 fn Chars<'a>::as_str
+fn str::make_ascii_uppercase
+fn str::make_ascii_lowercase
 [string]
 struct FromUtf16Error
 fn String::into_boxed_str
@@ -241,6 +243,7 @@ fn Vec<T>::shrink_to_fit
 fn Vec<T>::retain_mut
 fn Vec<T>::dedup_by
 fn Vec<T>::dedup_by_key
+unsafe fn Vec<T>::set_len
 [slice]
 fn [u8]::is_ascii
 fn [u8]::eq_ignore_ascii_case
@@ -309,6 +312,11 @@ fn [T]::sort_unstable_by_key
 fn [T]::strip_prefix
 fn [T]::strip_suffix
 fn from_ref
+type Chunks
+type ChunksExact
+type Windows
+fn [u8]::make_ascii_uppercase
+fn [u8]::make_ascii_lowercase
 [option]
 fn Result<Option<T>, E>::transpose
 fn Option<T>::as_deref
@@ -978,6 +986,10 @@ fn vars
 fn current_dir
 fn temp_dir
 fn home_dir
+struct SplitPaths
+fn split_paths
+struct JoinPathsError
+fn join_paths
 [fs]
 fn File::set_permissions
 struct DirBuilder
@@ -1047,3 +1059,10 @@ fn ObjectEntry<'a>::or_insert
 fn ObjectEntry<'a>::or_insert_with
 fn ObjectEntry<'a>::and_modify
 struct ObjectIterMut
+struct Deserializer
+fn Deserializer<'a>::from_str
+fn Deserializer<'a>::from_slice
+fn Deserializer<'a>::end
+fn Deserializer<'a>::into_iter
+struct StreamDeserializer
+fn StreamDeserializer<'a, T>::byte_offset

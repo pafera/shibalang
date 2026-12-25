@@ -1245,20 +1245,28 @@ impl Index<&str> for Value {
 
 impl Index<String> for Value {
     type Output = Value
-    fn index(&self, key: String) -> &Value { &self[key.as_str()] }
+    fn index(&self, key: String) -> &Value {
+        &self[key.as_str()]
+    }
 }
 
 impl Index<&String> for Value {
     type Output = Value
-    fn index(&self, key: &String) -> &Value { &self[key.as_str()] }
+    fn index(&self, key: &String) -> &Value {
+        &self[key.as_str()]
+    }
 }
 
 impl IndexMut<String> for Value {
-    fn index_mut(&mut self, key: String) -> &mut Value { &mut self[key.as_str()] }
+    fn index_mut(&mut self, key: String) -> &mut Value {
+        &mut self[key.as_str()]
+    }
 }
 
 impl IndexMut<&String> for Value {
-    fn index_mut(&mut self, key: &String) -> &mut Value { &mut self[key.as_str()] }
+    fn index_mut(&mut self, key: &String) -> &mut Value {
+        &mut self[key.as_str()]
+    }
 }
 
 /// `value["key"] = v`: a `null` becomes an object, and a missing member is
@@ -5198,14 +5206,12 @@ pub struct Deserializer<'a> { parser: Parser<'a> }
 
 impl<'a> Deserializer<'a> {
     pub fn from_str(text: &'a str) -> Deserializer<'a> {
-        Deserializer {
-            parser: Parser {
-                bytes: text.as_bytes(),
-                pos: 0,
-                check: false,
-                skip: false,
-            },
-        }
+        Deserializer { parser: Parser {
+            bytes: text.as_bytes(),
+            pos: 0,
+            check: false,
+            skip: false,
+        } }
     }
     pub fn from_slice(bytes: &'a [u8]) -> Deserializer<'a> {
         Deserializer { parser: Parser::new(bytes) }
@@ -5244,7 +5250,9 @@ pub struct StreamDeserializer<'a, T> {
 
 impl<'a, T> StreamDeserializer<'a, T> {
     /// The bytes up to the end of the last value read.
-    pub fn byte_offset(&self) -> usize { self.offset }
+    pub fn byte_offset(&self) -> usize {
+        self.offset
+    }
 }
 
 impl<'a, T> Iterator for StreamDeserializer<'a, T> where T: Deserialize {

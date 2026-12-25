@@ -151,7 +151,7 @@ impl Checker<'_, '_> {
             false
         };
         (self.results.expr(self.hir(value.id))).is_some_and(|ty| !lends(ty))
-            && self.from_static(value, static_, sources, depth)
+            && self.is_from_static(value, static_, sources, depth)
     }
 
     fn unwritten(&self, ty: Ty) -> Ty {
@@ -169,7 +169,7 @@ impl Checker<'_, '_> {
 
     /// Whether the value of `expr` borrows only from statics. A call gives
     /// only what it is given, so its arguments decide.
-    fn from_static(
+    fn is_from_static(
         &self,
         expr: &HirExpr,
         static_: DefId,
@@ -179,7 +179,7 @@ impl Checker<'_, '_> {
         if depth > 32 {
             return false;
         }
-        let from = |expr: &HirExpr| self.from_static(expr, static_, sources, depth + 1);
+        let from = |expr: &HirExpr| self.is_from_static(expr, static_, sources, depth + 1);
         let place = |expr: &HirExpr| self.static_place(expr, static_, sources, depth + 1);
         let Some(ty) = self.results.expr(self.hir(expr.id)) else {
             return false;
@@ -257,7 +257,7 @@ impl Checker<'_, '_> {
             | ExprKind::Index(inner, _)
             | ExprKind::Deref(inner) => {
                 self.static_place(inner, static_, sources, depth)
-                    || self.is_shared(inner) && self.from_static(inner, static_, sources, depth)
+                    || self.is_shared(inner) && self.is_from_static(inner, static_, sources, depth)
             }
             _ => false,
         }

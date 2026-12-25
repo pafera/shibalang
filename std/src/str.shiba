@@ -1419,12 +1419,16 @@ impl str {
     /// Make the ASCII letters upper case in place.
     pub fn make_ascii_uppercase(&mut self) {
         // Such a change keeps the text UTF-8.
-        let bytes = unsafe { intrinsics::transmute::<&mut str, &mut [u8]>(self) }
+        let bytes = unsafe {
+            intrinsics::transmute::<&mut str, &mut [u8]>(self)
+        }
         bytes.make_ascii_uppercase()
     }
     /// Make the ASCII letters lower case in place.
     pub fn make_ascii_lowercase(&mut self) {
-        let bytes = unsafe { intrinsics::transmute::<&mut str, &mut [u8]>(self) }
+        let bytes = unsafe {
+            intrinsics::transmute::<&mut str, &mut [u8]>(self)
+        }
         bytes.make_ascii_lowercase()
     }
     /// The string with ASCII letters in upper case.

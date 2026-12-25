@@ -9,7 +9,7 @@ static KEPT: Mutex<Vec<Vec<&'static str>>> = Mutex::new(Vec::new())
 
 fn give(s: &str) -> Vec<&'static str> {
     let mut m = M { v: Vec::new(), target: "x" }
-    m.v.push(s)
+    m.v.push(s) //~ E0805 12:5
     let n = M { target: "y", ..m }
     n.v
 }
@@ -17,7 +17,7 @@ fn give(s: &str) -> Vec<&'static str> {
 fn keep() {
     let s = "k".to_string()
     let mut m = M { v: Vec::new(), target: "x" }
-    m.v.push(&s)
+    m.v.push(&s) //~ E0805 20:14
     let n = M { target: "y", ..m }
     KEPT.lock().push(n.v)
 }

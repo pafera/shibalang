@@ -159,3 +159,9 @@ deref_borrows E0805 let r = &*outer.lock()
 sc_impl_trait_return E0701 fn nested() -> Option<impl Shape> {
 # The error is on the `match` now, where the branches join.
 range_bound_types E0330 1.. => 1
+# The fixture is written in shiba's own form now, without the `;`.
+parent_imports_outside E0405 use pkg::page::Place;
+parent_imports_outside E0405 use pkg::page::place::{two, three};
+parent_imports_outside E0409 let _p: pkg::page::Place = page::make();
+# A merge had moved the fixture by a line; the marker is on `drop(s)` again.
+stores_args_in_a_boxed_object E0804 let d: Box<dyn Show> = Box::new(b)

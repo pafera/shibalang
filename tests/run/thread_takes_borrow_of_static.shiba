@@ -6,6 +6,7 @@
 //! 1
 //! 1
 //! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
 // A thread may take what borrows only from a static.
 use std::sync::Mutex
 use std::thread
