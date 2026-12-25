@@ -828,7 +828,7 @@ dependencies = [
 
 [[package]]
 name = "shiba_ast"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "rustc-hash",
  "serde",
@@ -838,7 +838,7 @@ dependencies = [
 
 [[package]]
 name = "shiba_borrowck"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "insta",
  "rustc-hash",
@@ -856,14 +856,14 @@ dependencies = [
 
 [[package]]
 name = "shiba_cimport"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "clang-sys",
 ]
 
 [[package]]
 name = "shiba_codegen"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -888,7 +888,7 @@ dependencies = [
 
 [[package]]
 name = "shiba_codegen_llvm"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "inkwell",
  "object",
@@ -911,7 +911,7 @@ dependencies = [
 
 [[package]]
 name = "shiba_diag"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "insta",
  "serde",
@@ -921,7 +921,7 @@ dependencies = [
 
 [[package]]
 name = "shiba_driver"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "postcard",
  "rustc-hash",
@@ -954,7 +954,7 @@ dependencies = [
 
 [[package]]
 name = "shiba_eval"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "clap",
  "insta",
@@ -965,7 +965,7 @@ dependencies = [
 
 [[package]]
 name = "shiba_fmt"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "shiba_ast",
  "shiba_diag",
@@ -977,7 +977,7 @@ dependencies = [
 
 [[package]]
 name = "shiba_hir"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "rustc-hash",
  "shiba_ast",
@@ -986,7 +986,7 @@ dependencies = [
 
 [[package]]
 name = "shiba_lexer"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "shiba_diag",
  "shiba_span",
@@ -994,7 +994,7 @@ dependencies = [
 
 [[package]]
 name = "shiba_link"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "cc",
  "shiba_diag",
@@ -1005,7 +1005,7 @@ dependencies = [
 
 [[package]]
 name = "shiba_mono"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "rustc-hash",
  "shiba_ast",
@@ -1023,7 +1023,7 @@ dependencies = [
 
 [[package]]
 name = "shiba_parser"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "insta",
  "serde_json",
@@ -1035,7 +1035,7 @@ dependencies = [
 
 [[package]]
 name = "shiba_pkg"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "libc",
  "rustc-hash",
@@ -1051,7 +1051,7 @@ dependencies = [
 
 [[package]]
 name = "shiba_resolve"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "rustc-hash",
  "sha2",
@@ -1065,7 +1065,7 @@ dependencies = [
 
 [[package]]
 name = "shiba_rsimport"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1085,7 +1085,7 @@ dependencies = [
 
 [[package]]
 name = "shiba_sir"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "insta",
  "rustc-hash",
@@ -1102,14 +1102,14 @@ dependencies = [
 
 [[package]]
 name = "shiba_span"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "shiba_typeck"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "rustc-hash",
  "serde_json",
@@ -1125,7 +1125,7 @@ dependencies = [
 
 [[package]]
 name = "shiba_types"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "rustc-hash",
  "shiba_ast",
@@ -1136,7 +1136,7 @@ dependencies = [
 
 [[package]]
 name = "shibac"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "clap",
  "libc",
