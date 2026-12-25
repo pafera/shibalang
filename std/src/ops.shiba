@@ -157,6 +157,10 @@ impl<T> RangeBounds<T> for RangeInclusive<T> {
         Bound::Included(&self.start)
     }
     fn end_bound(&self) -> Bound<&T> {
+        // One used up holds nothing.
+        if self.exhausted {
+            return Bound::Excluded(&self.end)
+        }
         Bound::Included(&self.end)
     }
 }

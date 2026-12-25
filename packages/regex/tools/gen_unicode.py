@@ -490,6 +490,9 @@ def emit_class_tables():
         emit_class_table(name, doc, ranges_of(lambda cp, prop=prop: cp in property_code_points(prop)))
     doc = "`char::is_numeric` beyond ASCII, in the same form."
     emit_class_table("NUMERIC", doc, ranges_of(is_numeric))
+    for name, prop in (("CASED", "Cased"), ("CASE_IGNORABLE", "Case_Ignorable")):
+        doc = f"`{prop}` beyond ASCII, which decides where a sigma ends a word, in the same form."
+        emit_class_table(name, doc, ranges_of(lambda cp, prop=prop: cp in property_code_points(prop)))
 
 
 def emit_case_tables():

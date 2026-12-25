@@ -431,11 +431,8 @@ impl<'a> Iterator for Lines<'a> {
             index += 1
         }
         self.begin = self.end
-        let mut end = self.end
-        if end > begin && bytes[end - 1] == 13 {
-            end -= 1
-        }
-        Some(self.text.slice_range(begin, end))
+        // A `\r` that no `\n` follows is text.
+        Some(self.text.slice_range(begin, self.end))
     }
 }
 
@@ -448,7 +445,8 @@ impl<'a> DoubleEndedIterator for Lines<'a> {
         let mut end = self.end
         // A trailing newline ends the last line instead of starting an empty
         // one, so it is not part of the text the line covers.
-        if bytes[end - 1] == 10 {
+        let ended = bytes[end - 1] == 10
+        if ended {
             end -= 1
         }
         let mut start = end
@@ -466,7 +464,7 @@ impl<'a> DoubleEndedIterator for Lines<'a> {
             self.begin
         }
         let mut covered = end
-        if covered > start && bytes[covered - 1] == 13 {
+        if ended && covered > start && bytes[covered - 1] == 13 {
             covered -= 1
         }
         Some(self.text.slice_range(start, covered))
@@ -1396,7 +1394,12 @@ impl str {
     /// The string in lower case, character by character.
     pub fn to_lowercase(&self) -> String {
         let mut out = String::new()
-        for c in self.chars() {
+        for (at, c) in self.char_indices() {
+            // The only one whose lower case depends on what is around it.
+            if c == 'Σ' && std::char::sigma_is_final(&self[..at], &self[at + 2..]) {
+                out.push('ς')
+                continue
+            }
             for mapped in c.to_lowercase() {
                 out.push(mapped)
             }

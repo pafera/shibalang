@@ -12,6 +12,8 @@ use std::panic::panic_with
 use std::result::Result
 use std::string::String
 use std::unicode::ALPHABETIC
+use std::unicode::CASED
+use std::unicode::CASE_IGNORABLE
 use std::unicode::LOWER
 use std::unicode::LOWERCASE
 use std::unicode::LOWER_FULL
@@ -73,6 +75,28 @@ fn wide_uppercase(code: u32) -> bool {
 /// Whether `code` is a lower-case letter outside ASCII.
 fn wide_lowercase(code: u32) -> bool {
     in_runs(&LOWERCASE, code)
+}
+
+/// Whether a word that ends in the capital sigma between `before` and `after` ends there:
+/// a letter with a case comes before it, and none after, marks aside.
+pub(package) fn sigma_is_final(before: &str, after: &str) -> bool {
+    before.chars().rev().find(is_seen_by_sigma).map_or(false, has_case) &&
+        !after.chars().find(is_seen_by_sigma).map_or(false, has_case)
+}
+
+fn is_seen_by_sigma(c: &char) -> bool {
+    let code = *c as u32
+    if code < 128 {
+        return !match *c {
+            '\'' | '.' | ':' | '^' | '`' => true
+            _ => false
+        }
+    }
+    !in_runs(&CASE_IGNORABLE, code)
+}
+
+fn has_case(c: char) -> bool {
+    c.is_ascii_alphabetic() || (c as u32 > 127 && in_runs(&CASED, c as u32))
 }
 
 /// The lower-case form of `code`, outside ASCII.

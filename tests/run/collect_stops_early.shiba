@@ -1,0 +1,65 @@
+//! stdout:
+//! [1, 2, 3]
+//! Err("three") 3
+//! Ok({1: 'a', 2: 'b'})
+//! Some("ab")
+//! Err(4)
+//! true
+//! Some({1: 2})
+//! "οδος σας. σ" ["b\r", "a"]
+//! ["a", "b\r"] ["", "\r"]
+//! true false
+//! "ας' βσ'γ σ ας"
+//! exit: 0
+// `collect` stops at the first `Err` or `None`; what Rust's std says of a last `\r`, of the
+// last sigma of a word and of a range that is used up.
+use std::collections::{BTreeMap, HashMap}
+
+struct Bag(Vec<i32>)
+
+impl FromIterator<i32> for Bag {
+    fn from_iter<I>(iter: I) -> Bag where I: IntoIterator<Item = i32> {
+        let mut bag = Bag(Vec::new())
+        for n in iter {
+            bag.0.push(n)
+        }
+        bag
+    }
+}
+
+fn main() {
+    let bag: Bag = (1..4).collect()
+    println("{:?}", bag.0)
+    let mut seen = 0
+    let r: Result<Vec<i32>, String> = (1..).map(
+        fn(n) {
+            seen += 1
+            if n == 3 {
+                Err("three".to_string())
+            } else {
+                Ok(n)
+            }
+        },
+    ).collect()
+    println("{r:?} {seen}")
+    let m: Result<BTreeMap<i32, char>, String> = vec![
+        Ok((2, 'b')),
+        Ok((1, 'a')),
+    ].into_iter().collect()
+    println("{m:?}")
+    let s: Option<String> = ["a", "b"].iter().map(fn(s) { s.chars().next() }).collect()
+    println("{s:?}")
+    let u: Result<(), i32> = vec![Ok(()), Err(4), Err(5)].into_iter().collect()
+    println("{u:?}")
+    let n = "1 2 x".split(' ').map(fn(s) { s.parse::<i32>() }).collect::<Result<Vec<_>, _>>()
+    println("{}", n.is_err())
+    let h = vec![Some((1, 2))].into_iter().collect::<Option<HashMap<_, _>>>()
+    println("{h:?}")
+    println("{:?} {:?}", "ΟΔΟΣ ΣΑΣ. Σ".to_lowercase(), "a\r\nb\r".lines().rev().collect::<Vec<_>>())
+    println("{:?} {:?}", "a\r\nb\r".lines().collect::<Vec<_>>(), "\n\r".lines().collect::<Vec<_>>())
+    let mut range = 1..=2
+    let before = range.contains(&2)
+    for _ in range.by_ref() {}
+    println("{before} {}", range.contains(&2))
+    println("{:?}", "ΑΣ' ΒΣ'Γ Σ ΑΣ".to_lowercase())
+}

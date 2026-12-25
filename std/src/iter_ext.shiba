@@ -123,8 +123,10 @@ impl IntoVec<usize> for Range<usize> {
 
 /// A collection that values can be gathered into by `collect`.
 pub trait FromIterator<A> {
-    /// The collection holding `items`.
-    fn from_items(items: Vec<A>) -> Self
+    /// The collection holding `items`. An impl has this function or `from_iter`.
+    fn from_items(items: Vec<A>) -> Self {
+        Self::from_iter(items)
+    }
     /// The collection holding what `iter` yields (Rust's `FromIterator::from_iter`).
     fn from_iter<I>(iter: I) -> Self where I: IntoIterator<Item = A> {
         let mut items: Vec<A> = Vec::new()
@@ -132,6 +134,10 @@ pub trait FromIterator<A> {
             items.push(item)
         }
         Self::from_items(items)
+    }
+    /// The collection holding what is left in `source`: what `collect` calls.
+    fn from_source<S>(source: &mut S) -> Self where S: ?Sized + IterExt<A> {
+        Self::from_items(source.drain_all())
     }
 }
 
@@ -216,17 +222,11 @@ impl FromIterator<String> for String {
     }
 }
 
-impl<T, E> FromIterator<Result<T, E>> for Result<Vec<T>, E> {
-    fn from_iter<I>(iter: I) -> Self where I: IntoIterator<Item = Result<T, E>> {
-        let mut items: Vec<Result<T, E>> = Vec::new()
+/// Stops at the first `Err`, which it gives.
+impl<A, E, C> FromIterator<Result<A, E>> for Result<C, E> where C: FromIterator<A> {
+    fn from_iter<I>(iter: I) -> Self where I: IntoIterator<Item = Result<A, E>> {
+        let mut out: Vec<A> = Vec::new()
         for item in iter {
-            items.push(item)
-        }
-        Self::from_items(items)
-    }
-    fn from_items(items: Vec<Result<T, E>>) -> Result<Vec<T>, E> {
-        let mut out: Vec<T> = Vec::new()
-        for item in items {
             match item {
                 Ok(value) => {
                     out.push(value)
@@ -236,32 +236,59 @@ impl<T, E> FromIterator<Result<T, E>> for Result<Vec<T>, E> {
                 }
             }
         }
-        Ok(out)
+        Ok(C::from_items(out))
     }
-}
-
-impl<T> FromIterator<Option<T>> for Option<Vec<T>> {
-    fn from_iter<I>(iter: I) -> Self where I: IntoIterator<Item = Option<T>> {
-        let mut items: Vec<Option<T>> = Vec::new()
-        for item in iter {
-            items.push(item)
-        }
-        Self::from_items(items)
+    fn from_items(items: Vec<Result<A, E>>) -> Result<C, E> {
+        Self::from_iter(items)
     }
-    fn from_items(items: Vec<Option<T>>) -> Option<Vec<T>> {
-        let mut out: Vec<T> = Vec::new()
-        for item in items {
-            match item {
-                Some(value) => {
+    fn from_source<S>(source: &mut S) -> Self where S: ?Sized + IterExt<Result<A, E>> {
+        let mut out: Vec<A> = Vec::new()
+        loop {
+            match source.next_item() {
+                Some(Ok(value)) => {
                     out.push(value)
                 }
+                Some(Err(error)) => {
+                    return Err(error)
+                }
                 None => {
-                    return None
+                    return Ok(C::from_items(out))
                 }
             }
         }
-        Some(out)
     }
+}
+
+/// Stops at the first `None`, which it gives.
+impl<A, C> FromIterator<Option<A>> for Option<C> where C: FromIterator<A> {
+    fn from_iter<I>(iter: I) -> Self where I: IntoIterator<Item = Option<A>> {
+        let mut out: Vec<A> = Vec::new()
+        for item in iter {
+            out.push(item?)
+        }
+        Some(C::from_items(out))
+    }
+    fn from_items(items: Vec<Option<A>>) -> Option<C> {
+        Self::from_iter(items)
+    }
+    fn from_source<S>(source: &mut S) -> Self where S: ?Sized + IterExt<Option<A>> {
+        let mut out: Vec<A> = Vec::new()
+        loop {
+            match source.next_item() {
+                Some(item) => {
+                    out.push(item?)
+                }
+                None => {
+                    return Some(C::from_items(out))
+                }
+            }
+        }
+    }
+}
+
+/// `collect::<Result<(), E>>()` runs until the first `Err`.
+impl FromIterator<()> for () {
+    fn from_items(items: Vec<()>) {}
 }
 
 /// A type that `sum` can add up values of type `A` into.
@@ -633,7 +660,7 @@ pub trait IterExt<T> {
     /// Gather the values into a `Vec`, a `String`, a `Map`, a `Set`...
     fn collect<C>(self) -> C where C: FromIterator<T> {
         let mut iter = self
-        C::from_items(iter.drain_all())
+        C::from_source(&mut iter)
     }
     /// The sum of the values.
     #[track_caller]
