@@ -1,0 +1,162 @@
+//! The `srcset` attribute, by https://html.spec.whatwg.org/#parse-a-srcset-attribute
+fn next(position: &mut &str) -> Option<char> {
+    let c = position.chars().next()?
+    *position = &position[c.len_utf8()..]
+    Some(c)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum State {
+    InDescriptor
+    AfterDescriptor
+    InParens
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImageSource {
+    pub url: String
+    pub width: Option<u64>
+    pub density: Option<f64>
+}
+
+pub fn parse(input: &str) -> Vec<ImageSource> {
+    let mut position = input
+    let mut candidates = Vec::new()
+    loop {
+        position = position.trim_start_matches(fn(c: char) { c.is_ascii_whitespace() || c == ',' })
+        if position.is_empty() {
+            break
+        }
+        let mut url: String = position.chars().take_while(
+            fn(c) { !c.is_ascii_whitespace() },
+        ).collect()
+        position = &position[url.len()..]
+        let mut descriptors = Vec::new()
+        if url.ends_with(',') {
+            while url.ends_with(',') {
+                let _ = url.pop()
+            }
+        } else {
+            position = position.trim_start_matches(fn(c: char) { c.is_ascii_whitespace() })
+            let mut current_descriptor = String::new()
+            let mut state = State::InDescriptor
+            loop {
+                match state {
+                    State::InDescriptor => {
+                        match next(&mut position) {
+                            Some(c) if c.is_ascii_whitespace() => {
+                                if !current_descriptor.is_empty() {
+                                    descriptors.push(current_descriptor)
+                                    current_descriptor = String::new()
+                                }
+                                state = State::AfterDescriptor
+                            }
+                            Some(',') => {
+                                if !current_descriptor.is_empty() {
+                                    descriptors.push(current_descriptor)
+                                }
+                                break
+                            }
+                            Some(c @ '(') => {
+                                current_descriptor.push(c)
+                                state = State::InParens
+                            }
+                            None => {
+                                if !current_descriptor.is_empty() {
+                                    descriptors.push(current_descriptor)
+                                }
+                                break
+                            }
+                            Some(c) => {
+                                current_descriptor.push(c)
+                            }
+                        }
+                    }
+                    State::InParens => {
+                        match next(&mut position) {
+                            Some(c @ ')') => {
+                                current_descriptor.push(c)
+                                state = State::InDescriptor
+                            }
+                            None => {
+                                descriptors.push(current_descriptor)
+                                break
+                            }
+                            Some(c) => {
+                                current_descriptor.push(c)
+                            }
+                        }
+                    }
+                    State::AfterDescriptor => {
+                        let position_cloned = position
+                        match next(&mut position) {
+                            Some(c) if c.is_ascii_whitespace() => {}
+                            None => {
+                                break
+                            }
+                            Some(_) => {
+                                state = State::InDescriptor
+                                position = position_cloned
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut error = false
+        let mut width = None
+        let mut density = None
+        let mut future_compat_h = None
+        for descriptor in descriptors {
+            if descriptor.ends_with('w') &&
+                descriptor[..descriptor.len() - 1].parse::<u64>().is_ok() {
+                if width.is_some() || density.is_some() {
+                    error = true
+                }
+                let new_width = descriptor[..descriptor.len() - 1].parse::<u64>().unwrap_or(0)
+                if new_width == 0 {
+                    error = true
+                } else {
+                    width = Some(new_width)
+                }
+            } else if descriptor.ends_with('x') &&
+                descriptor[..descriptor.len() - 1].parse::<f64>().is_ok() {
+                if width.is_some() || density.is_some() || future_compat_h.is_some() {
+                    error = true
+                }
+                let new_density = descriptor[..descriptor.len() - 1].parse::<f64>().unwrap_or(-1.0)
+                if new_density < 0.0 {
+                    error = true
+                } else {
+                    density = Some(new_density)
+                }
+            } else if descriptor.ends_with('h') &&
+                descriptor[..descriptor.len() - 1].parse::<u64>().is_ok() {
+                if future_compat_h.is_some() || density.is_some() {
+                    error = true
+                }
+                let new_height = descriptor[..descriptor.len() - 1].parse::<u64>().unwrap_or(0)
+                if new_height == 0 {
+                    error = true
+                } else {
+                    future_compat_h = Some(new_height)
+                }
+            } else {
+                error = true
+            }
+        }
+        if future_compat_h.is_some() && width.is_none() {
+            error = true
+        }
+        if !error {
+            candidates.push(
+                ImageSource {
+                    url,
+                    width,
+                    density,
+                },
+            )
+        }
+    }
+    candidates
+}

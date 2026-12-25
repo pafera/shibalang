@@ -1,0 +1,2012 @@
+did you really believe me? <g>
+did you really believe me? 
+did you really believe me? 
+did you really believe me? 
+<a href="{url}">test</a>
+<a href="{url}" rel="noopener noreferrer">test</a>
+<a href="{url}" rel="noopener noreferrer">test</a>
+<a href="https://base.org/a/%7Burl%7D">test</a>
+<a href="{result}" rel="noopener noreferrer">test</a>
+<a href="{result}" rel="noopener noreferrer">test</a>
+<a href="{result}" rel="noopener noreferrer">test</a>
+<a href="https://base.org/a/%7Bresult%7D">test</a>
+<script>alert(1)</script>
+
+
+
+<img src=x onerror=alert(1)>
+<img src="x">
+<img src="x">
+<img src="https://base.org/a/x">
+<a href="javascript:alert(1)">x</a>
+<a rel="noopener noreferrer">x</a>
+<a rel="noopener noreferrer">x</a>
+<a>x</a>
+<a href="java\tscript:alert(1)">x</a>
+<a rel="noopener noreferrer">x</a>
+<a rel="noopener noreferrer">x</a>
+<a>x</a>
+<a href="java
+
+
+
+script:alert(1)">x</a>
+script:alert(1)"&gt;x
+script:alert(1)"&gt;x
+script:alert(1)"&gt;x
+<a href=" javascript:alert(1)">x</a>
+<a rel="noopener noreferrer">x</a>
+<a rel="noopener noreferrer">x</a>
+<a>x</a>
+<a href="JaVaScRiPt:alert(1)">x</a>
+<a rel="noopener noreferrer">x</a>
+<a rel="noopener noreferrer">x</a>
+<a>x</a>
+<a href="&#106;avascript:alert(1)">x</a>
+<a rel="noopener noreferrer">x</a>
+<a rel="noopener noreferrer">x</a>
+<a>x</a>
+<a href="&#x6A&#x61&#x76&#x61&#x73&#x63&#x72&#x69&#x70&#x74&#x3A&#x61&#x6C&#x65&#x72&#x74&#x28&#x31&#x29">x</a>
+<a rel="noopener noreferrer">x</a>
+<a rel="noopener noreferrer">x</a>
+<a>x</a>
+<a href="data:text/html;base64,PHNjcmlwdD4=">x</a>
+<a rel="noopener noreferrer">x</a>
+<a rel="noopener noreferrer">x</a>
+<a>x</a>
+<a href="//evil.com/x">x</a>
+<a href="//evil.com/x" rel="noopener noreferrer">x</a>
+<a href="//evil.com/x" rel="noopener noreferrer">x</a>
+<a href="https://evil.com/x">x</a>
+<a href="\\\\evil.com\\x">x</a>
+<a href="\\\\evil.com\\x" rel="noopener noreferrer">x</a>
+<a href="\\\\evil.com\\x" rel="noopener noreferrer">x</a>
+<a href="https://evil.com/x">x</a>
+<a href="http:evil">x</a>
+<a href="http:evil" rel="noopener noreferrer">x</a>
+<a href="http:evil" rel="noopener noreferrer">x</a>
+<a>x</a>
+<a href="https:/\\evil">x</a>
+<a href="https:/\\evil" rel="noopener noreferrer">x</a>
+<a href="https:/\\evil" rel="noopener noreferrer">x</a>
+<a href="https:/\\evil">x</a>
+<a href="http://a b/">x</a>
+<a rel="noopener noreferrer">x</a>
+<a rel="noopener noreferrer">x</a>
+<a>x</a>
+<a href="http://[::1">x</a>
+<a rel="noopener noreferrer">x</a>
+<a rel="noopener noreferrer">x</a>
+<a>x</a>
+<a href="http://℀.com/">x</a>
+<a rel="noopener noreferrer">x</a>
+<a rel="noopener noreferrer">x</a>
+<a>x</a>
+<a href="mailto:a@b">x</a>
+<a href="mailto:a@b" rel="noopener noreferrer">x</a>
+<a href="mailto:a@b" rel="noopener noreferrer">x</a>
+<a>x</a>
+<a href=":x">x</a>
+<a href=":x" rel="noopener noreferrer">x</a>
+<a href=":x" rel="noopener noreferrer">x</a>
+<a href="https://base.org/a/:x">x</a>
+<a href="1http:x">x</a>
+<a href="1http:x" rel="noopener noreferrer">x</a>
+<a href="1http:x" rel="noopener noreferrer">x</a>
+<a href="https://base.org/a/1http:x">x</a>
+<a href="">x</a>
+<a href="" rel="noopener noreferrer">x</a>
+<a href="" rel="noopener noreferrer">x</a>
+<a href="https://base.org/a/b">x</a>
+<svg><animate attributeName=href values="javascript:alert(1);#x" /><a><text>x
+
+<svg><a rel="noopener noreferrer">x</a></svg>
+<svg><a>x</a></svg>
+<svg><a id=q><animate attributeName=href to="javascript:alert(1)"/></a><set href=#q attributeName=href from=x to="//e"/></svg>
+
+<svg><a id="q" rel="noopener noreferrer"></a><set href="#q" attributeName="href" from="x" to="//e"></set></svg>
+<svg><a id="my-q"></a></svg>
+<svg><use href="data:x,y"/></svg><math href="javascript:x">
+
+<svg></svg><math></math>
+<svg></svg>
+<math><annotation-xml encoding="text/html"><p title="</math><img src onerror=alert(1)>">
+
+<math><annotation-xml encoding="text/html"><p title="&lt;/math&gt;&lt;img src onerror=alert(1)&gt;"></p></annotation-xml></math>
+
+<math><annotation-xml encoding="TEXT/html"><b>x</b><svg><b>
+<b></b>
+<math><annotation-xml encoding="TEXT/html"><svg></svg></annotation-xml></math><b></b>
+<b></b>
+<math><mtext><table><mglyph><style><!--</style><img title="--&gt;&lt;img src=1 onerror=alert(1)&gt;">
+
+<math><mtext><table></table></mtext></math>
+
+<svg></p><style><a id="</style><img src=1 onerror=alert(1)>">
+<p></p><img src="1">"&gt;
+<svg></svg><p></p><style><a id="</style><img src="1">"&gt;
+<svg></svg><p></p><img src="https://base.org/a/1">"&gt;
+<svg><foreignObject><math><mi><b></b></mi><mtext><svg><title><a title="</title><img src onerror=x>">
+
+<svg><foreignObject><math><mi><b></b></mi><mtext><svg><title></title></svg></mtext></math></foreignObject></svg>
+<svg></svg>
+<form><math><mtext></form><form><mglyph><style></math><img src onerror=alert(1)>
+
+<form><math><mtext><form></form></mtext></math></form>
+
+<noscript><p title="</noscript><img src=x onerror=alert(1)>">
+&lt;p title="<img src="x">"&gt;
+<noscript><p title="</noscript><img src="x">"&gt;
+&lt;p title="<img src="https://base.org/a/x">"&gt;
+<textarea><img src=x></textarea><title><b></title><xmp><i></xmp><iframe><u></iframe><plaintext><b>
+&lt;img src=x&gt;&lt;b&gt;&lt;i&gt;&lt;u&gt;&lt;b&gt;
+<textarea>&lt;img src=x&gt;</textarea><title>&lt;b&gt;</title><xmp><i></xmp><iframe><u></iframe><plaintext><b></plaintext>
+&lt;img src=x&gt;&lt;b&gt;&lt;i&gt;&lt;u&gt;&lt;b&gt;
+<template><img src=x onerror=1></template><table><b>x<tr><i>y<td>z</table>
+<b>x</b><b><i>y</i></b><table><tbody><tr><td>z</td></tr></tbody></table>
+<template></template><b>x</b><b><i>y</i></b><table><tbody><tr><td>z</td></tr></tbody></table>
+<b>x</b><b><i>y</i></b><table><tbody><tr><td>z</td></tr></tbody></table>
+<select><button><selectedcontent>a</selectedcontent></button><option>one<option selected>two</select>
+aonetwo
+<select><selectedcontent></selectedcontent><option>one</option><option>two</option></select>
+aonetwo
+<select><selectedcontent><b>x</b></selectedcontent></select><selectedcontent>y</selectedcontent>
+<b>x</b>y
+<select><selectedcontent></selectedcontent></select><selectedcontent>y</selectedcontent>
+<b>x</b>y
+<img srcset="a 1x, javascript:x 2x, b 100w" src=//x><source srcset="a,b 2x">
+<img src="//x">
+<img src="//x"><source srcset="a,b 2x">
+<img src="https://x/">
+<img srcset="https://x/a 1.50x, /b 3x (x), c nanx, d infx, e +5w, f 1e3x, g .5x, h 0x">
+<img>
+<img srcset="https://x/a 1.5x, c NaNx, d infx, e 5w, f 1000x, g 0.5x, h 0x">
+<img srcset="https://x/a 1.5x, https://base.org/a/c NaNx, https://base.org/a/d infx, https://base.org/a/e 5w, https://base.org/a/f 1000x, https://base.org/a/g 0.5x, https://base.org/a/h 0x">
+<div class="a b c" id=x style="color:red">1</div><p class=" b  d ">2</p><p id=pre-x>
+<div>1</div><p>2</p><p></p>
+<div class="a b c" id="x">1</div><p class=" b  d ">2</p><p id="pre-x"></p>
+<div id="my-x">1</div><p class="">2</p><p id="my-pre-x"></p>
+<!-- c --><!DOCTYPE html><?php x ?><![CDATA[ y ]]><svg><![CDATA[<b>z]]></svg>
+&lt;b&gt;z
+<!-- c --><!--?php x ?--><!--[CDATA[ y ]]--><svg>&lt;b&gt;z</svg>
+<svg>&lt;b&gt;z</svg>
+<a href=a href=b rel=c target=d>x</a><A HREF="HTTP://X/">y</a>
+<a href="a" rel="noopener noreferrer">x</a><a href="HTTP://X/" rel="noopener noreferrer">y</a>
+<a href="a" rel="noopener noreferrer">x</a><a href="HTTP://X/" rel="noopener noreferrer">y</a>
+<a href="https://base.org/a/a">x</a><a>y</a>
+<b><i><b><i>x</b>y</i><p>z</b>w
+<b><i><b><i>x</i></b><i>y</i></i></b><i><p><b>z</b>w</p></i>
+<b><i><b><i>x</i></b><i>y</i></i></b><i><p><b>z</b>w</p></i>
+<b><i><b><i>x</i></b><i>y</i></i></b><i><p><b>z</b>w</p></i>
+&lt;b&gt;&amp;&nbsp;&copy; "' &notit; &#0; &#x110000; \0
+&lt;b&gt;&amp;&nbsp;©&nbsp;"' ¬it; � � 
+&lt;b&gt;&amp;&nbsp;©&nbsp;"' ¬it; � � 
+&lt;b&gt;&amp;&nbsp;©&nbsp;"' ¬it; � � 
+<iframe src="https://x" srcdoc="<script>x"></iframe><object data="javascript:1"></object><embed src=x>
+
+<iframe src="https://x"></iframe>
+
+<button formaction="javascript:1">x</button><form action="//x"><input formaction=y><video poster=z>
+x
+x<form action="//x"><input></form>
+x
+<blockquote cite="javascript:1"><q cite=a><ins cite=b><del cite="x:y">
+<blockquote><q cite="a"><ins cite="b"><del></del></ins></q></blockquote>
+<blockquote><q cite="a"><ins cite="b"><del></del></ins></q></blockquote>
+<blockquote><q cite="https://base.org/a/a"><ins cite="https://base.org/a/b"><del></del></ins></q></blockquote>
+<a ping="javascript:1" href="x">y</a><svg xlink:href=a xml:lang=b xmlns:xlink=c><a xlink:href="javascript:1">
+<a href="x" rel="noopener noreferrer">y</a>
+<a href="x" rel="noopener noreferrer">y</a><svg xlink:href="a" xml:lang="b"><a rel="noopener noreferrer"></a></svg>
+<a href="https://base.org/a/x">y</a><svg xml:lang="b"><a></a></svg>
+<ANIMATE attributeName=href><set attributeName=class to="a z"><svg><set attributeName=class to="a z"/><animate attributeName=style values="a;b"></svg>
+
+
+
+<!-- a -->
+
+<!-- a -->
+
+<!DOCTYPE html>
+
+
+
+<!doctype HTML>x
+x
+x
+x
+<!DOCTYPE foo>x
+x
+x
+x
+<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">x
+x
+x
+x
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "x">x
+x
+x
+x
+<!DOCTYPE html PUBLIC "-//W3O//DTD W3 HTML Strict 3.0//EN//">x
+x
+x
+x
+<!DOCTYPE html SYSTEM "http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd">x
+x
+x
+x
+<!DOCTYPE html PUBLIC "-//Netscape Comm. Corp.//DTD HTML//EN">x
+x
+x
+x
+<!DOCTYPE html SYSTEM "about:legacy-compat">x
+x
+x
+x
+<p><table>
+<p></p><table></table>
+<p></p><table></table>
+<p></p><table></table>
+<!DOCTYPE html PUBLIC>x
+x
+x
+x
+<!DOCTYPE html><!DOCTYPE html>x
+x
+x
+x
+<html><!DOCTYPE html>
+
+
+
+<html>
+
+
+
+<html><html c=d>
+
+
+
+</head>x
+x
+x
+x
+</br>x
+<br>x
+<br>x
+<br>x
+</div>x
+x
+x
+x
+  <html>  <head>  
+      
+      
+      
+<head a=b>
+
+
+
+<html><!--x--><head>
+
+<!--x-->
+
+<head><head>
+
+
+
+<html></br>
+<br>
+<br>
+<br>
+<head><title>t</title></head>
+t
+<title>t</title>
+t
+<head><style>a<b></style>
+
+<style>a<b></style>
+
+<head><script>a
+
+
+
+<head><style>
+
+<style></style>
+
+<head><meta charset=utf-8>x
+x
+x
+x
+<head><meta http-equiv=content-type content=x>y
+y
+y
+y
+<head><noscript><link></noscript>x
+&lt;link&gt;x
+<noscript><link></noscript>x
+&lt;link&gt;x
+<head><noscript><p>a</noscript>
+&lt;p&gt;a
+<noscript><p>a</noscript>
+&lt;p&gt;a
+<head><noscript></br></noscript>
+&lt;/br&gt;
+<noscript></br></noscript>
+&lt;/br&gt;
+<head><noscript><noscript>
+&lt;noscript&gt;
+<noscript><noscript></noscript>
+&lt;noscript&gt;
+<head><noscript><html a=1>
+&lt;html a=1&gt;
+<noscript><html a=1></noscript>
+&lt;html a=1&gt;
+<head></head><title>t</title>
+t
+<title>t</title>
+t
+<head></head><script>x</script>
+
+
+
+<head></head><template>t</template>
+
+<template></template>
+
+<head></head></template>
+
+
+
+<head></head></x>
+
+
+
+<head></head><!--c-->
+
+<!--c-->
+
+<head></head><frameset>
+
+
+
+<head></head></body>
+
+
+
+<head></body>
+
+
+
+<head></x>
+
+
+
+<head><template>a</template>
+
+<template></template>
+
+<head><template><template></template></template>
+
+<template></template>
+
+<head>\n<link>\n</head>\n<body>\nx
+\n\n\n\nx
+\n\n\n\nx
+\n\n\n\nx
+<body>x</body>
+x
+x
+x
+<body a=1><body a=2 b=3>
+
+
+
+<body><html x=y>
+
+
+
+<template><html a=b>
+
+<template></template>
+
+<p>a<p>b
+<p>a</p><p>b</p>
+<p>a</p><p>b</p>
+<p>a</p><p>b</p>
+<p><h1>x</h1>
+<p></p><h1>x</h1>
+<p></p><h1>x</h1>
+<p></p><h1>x</h1>
+<h1>x</h2>y
+<h1>x</h1>y
+<h1>x</h1>y
+<h1>x</h1>y
+<h3></h1>
+<h3></h3>
+<h3></h3>
+<h3></h3>
+<p><pre>\nx</pre>
+<p></p><pre>x</pre>
+<p></p><pre>x</pre>
+<p></p><pre>x</pre>
+<pre>x</pre>
+<pre>x</pre>
+<pre>x</pre>
+<pre>x</pre>
+<pre>\r\nx</pre>
+<pre>x</pre>
+<pre>x</pre>
+<pre>x</pre>
+<textarea>\nx</textarea>
+x
+<textarea>x</textarea>
+x
+<textarea></textarea>
+
+<textarea></textarea>
+
+<plaintext>
+
+<plaintext></plaintext>
+
+<ul><li><ul><li>a</ul><li>b
+<ul><li><ul><li>a</li></ul></li><li>b</li></ul>
+<ul><li><ul><li>a</li></ul></li><li>b</li></ul>
+<ul><li><ul><li>a</li></ul></li><li>b</li></ul>
+<li><address><li>
+<li></li><li></li>
+<li></li><li></li>
+<li></li><li></li>
+<dl><dt>a<dd>b<dt>c</dl>
+<dl><dt>a</dt><dd>b</dd><dt>c</dt></dl>
+<dl><dt>a</dt><dd>b</dd><dt>c</dt></dl>
+<dl><dt>a</dt><dd>b</dd><dt>c</dt></dl>
+<li></li></li>
+<li></li>
+<li></li>
+<li></li>
+<ol><li></ol></li>
+<ol><li></li></ol>
+<ol><li></li></ol>
+<ol><li></li></ol>
+<li><span><li>
+<li><span></span></li><li></li>
+<li><span></span></li><li></li>
+<li><span></span></li><li></li>
+<div><li>a</div><li>b
+<div><li>a</li></div><li>b</li>
+<div><li>a</li></div><li>b</li>
+<div><li>a</li></div><li>b</li>
+<dl><dd></dt>x
+<dl><dd>x</dd></dl>
+<dl><dd>x</dd></dl>
+<dl><dd>x</dd></dl>
+<button><p>x</button>y
+<p>x</p>y
+<p>x</p>y
+<p>x</p>y
+</button>
+
+
+
+<div><button></div>x
+<div></div>x
+<div></div>x
+<div></div>x
+<form></form>x
+x
+<form></form>x
+x
+<form><div></form>x
+<div>x</div>
+<form><div>x</div></form>
+<div>x</div>
+<form><input></form>
+
+<form><input></form>
+
+<template><form><form></template>
+
+<template></template>
+
+<template><form></form></template>
+
+<template></template>
+
+<form><p></form>x
+<p></p>x
+<form><p></p></form>x
+<p></p>x
+<a><p><a>
+<a rel="noopener noreferrer"></a><p><a rel="noopener noreferrer"></a><a rel="noopener noreferrer"></a></p>
+<a rel="noopener noreferrer"></a><p><a rel="noopener noreferrer"></a><a rel="noopener noreferrer"></a></p>
+<a></a><p><a></a><a></a></p>
+<a><div><a>
+<a rel="noopener noreferrer"></a><div><a rel="noopener noreferrer"></a><a rel="noopener noreferrer"></a></div>
+<a rel="noopener noreferrer"></a><div><a rel="noopener noreferrer"></a><a rel="noopener noreferrer"></a></div>
+<a></a><div><a></a><a></a></div>
+<a><table><a>
+<a rel="noopener noreferrer"><a rel="noopener noreferrer"></a><table></table></a>
+<a rel="noopener noreferrer"><a rel="noopener noreferrer"></a><table></table></a>
+<a><a></a><table></table></a>
+<a><table><td><a>
+<a rel="noopener noreferrer"><table><tbody><tr><td><a rel="noopener noreferrer"></a></td></tr></tbody></table></a>
+<a rel="noopener noreferrer"><table><tbody><tr><td><a rel="noopener noreferrer"></a></td></tr></tbody></table></a>
+<a><table><tbody><tr><td><a></a></td></tr></tbody></table></a>
+<a></a></a>
+<a rel="noopener noreferrer"></a>
+<a rel="noopener noreferrer"></a>
+<a></a>
+<b><i></b></i>
+<b><i></i></b>
+<b><i></i></b>
+<b><i></i></b>
+<b><div>x</b>y</div>
+<b></b><div><b>x</b>y</div>
+<b></b><div><b>x</b>y</div>
+<b></b><div><b>x</b>y</div>
+<b><table><td></b><i>
+<b><table><tbody><tr><td><i></i></td></tr></tbody></table></b>
+<b><table><tbody><tr><td><i></i></td></tr></tbody></table></b>
+<b><table><tbody><tr><td><i></i></td></tr></tbody></table></b>
+<a><b></a></b>
+<a rel="noopener noreferrer"><b></b></a>
+<a rel="noopener noreferrer"><b></b></a>
+<a><b></b></a>
+<b><b><b><b></b></b>y
+<b><b><b><b></b></b>y</b></b>
+<b><b><b><b></b></b>y</b></b>
+<b><b><b><b></b></b>y</b></b>
+<b id=1><b id=2><b id=3><b id=4><p>y
+<b><b><b><b><p>y</p></b></b></b></b>
+<b id="1"><b id="2"><b id="3"><b id="4"><p>y</p></b></b></b></b>
+<b id="my-1"><b id="my-2"><b id="my-3"><b id="my-4"><p>y</p></b></b></b></b>
+<b><i><u><s><em><strong><div>x</b>y
+<b><i><u><s><em><strong></strong></em></s></u></i></b><s><em><strong><div><b>x</b>y</div></strong></em></s>
+<b><i><u><s><em><strong></strong></em></s></u></i></b><s><em><strong><div><b>x</b>y</div></strong></em></s>
+<b><i><u><s><em><strong></strong></em></s></u></i></b><s><em><strong><div><b>x</b>y</div></strong></em></s>
+<b><div><div><div><div><div>x</b>y
+<b></b><div><b></b><div><b></b><div><b></b><div><b></b><div><b>x</b>y</div></div></div></div></div>
+<b></b><div><b></b><div><b></b><div><b></b><div><b></b><div><b>x</b>y</div></div></div></div></div>
+<b></b><div><b></b><div><b></b><div><b></b><div><b></b><div><b>x</b>y</div></div></div></div></div>
+<b><em><p><i><s><u>x</em>y
+<b><em></em><p><em><i><s><u>x</u></s></i></em><i><s><u>y</u></s></i></p></b>
+<b><em></em><p><em><i><s><u>x</u></s></i></em><i><s><u>y</u></s></i></p></b>
+<b><em></em><p><em><i><s><u>x</u></s></i></em><i><s><u>y</u></s></i></p></b>
+<table><b><tr><td>x</b>y
+<b></b><table><tbody><tr><td>xy</td></tr></tbody></table>
+<b></b><table><tbody><tr><td>xy</td></tr></tbody></table>
+<b></b><table><tbody><tr><td>xy</td></tr></tbody></table>
+<em><em><em><em><em>
+<em><em><em><em><em></em></em></em></em></em>
+<em><em><em><em><em></em></em></em></em></em>
+<em><em><em><em><em></em></em></em></em></em>
+<nobr>a<nobr>b
+ab
+ab
+ab
+<nobr></nobr></nobr>
+
+
+
+<marquee><p></marquee>x
+<p></p>x
+<p></p>x
+<p></p>x
+<b><object><b></b></object>x
+<b><b></b>x</b>
+<b><b></b>x</b>
+<b><b></b>x</b>
+<object></x></object>
+
+
+
+<b><td>x
+<b>x</b>
+<b>x</b>
+<b>x</b>
+<b><template><i></template>x
+<b>x</b>
+<b><template></template>x</b>
+<b>x</b>
+</br>
+<br>
+<br>
+<br>
+<br/>x
+<br>x
+<br>x
+<br>x
+<img/>x
+<img>x
+<img>x
+<img>x
+<isindex>
+
+
+
+<input>x
+x
+<input>x
+x
+<input type=HIDDEN>x
+x
+<input>x
+x
+<hr>
+<hr>
+<hr>
+<hr>
+<select><hr>
+<hr>
+<select><hr></select>
+<hr>
+<frameset><hr>
+<hr>
+<hr>
+<hr>
+<p><xmp>x</xmp>
+<p></p>x
+<p></p><xmp>x</xmp>
+<p></p>x
+<noembed><b></noembed>
+&lt;b&gt;
+&lt;b&gt;
+&lt;b&gt;
+<noscript><b></noscript>
+&lt;b&gt;
+<noscript><b></noscript>
+&lt;b&gt;
+<noframes><p>
+&lt;p&gt;
+&lt;p&gt;
+&lt;p&gt;
+<select><option>a<option>b</select>
+ab
+<select><option>a</option><option>b</option></select>
+ab
+<select><select>
+
+<select></select>
+
+<select><b>x</select>
+<b>x</b>
+<select><b>x</b></select>
+<b>x</b>
+<option>a<option>b
+ab
+<option>a</option><option>b</option>
+ab
+<select><option></option></select>
+
+<select><option></option></select>
+
+<select><option><p>x</option>
+<p>x</p>
+<select><option><p>x</p></option></select>
+<p>x</p>
+<select><keygen>
+
+<select></select>
+
+<select><svg>
+
+<select><svg></svg></select>
+<svg></svg>
+<p><select>
+<p></p>
+<p><select></select></p>
+<p></p>
+<option><b></option>
+<b></b>
+<option><b></b></option>
+<b></b>
+<ruby>a<rb>b<rt>c<rp>d<rtc>e</ruby>
+<ruby>ab<rt>c</rt><rp>d</rp><rtc>e</rtc></ruby>
+<ruby>ab<rt>c</rt><rp>d</rp><rtc>e</rtc></ruby>
+<ruby>ab<rt>c</rt><rp>d</rp><rtc>e</rtc></ruby>
+<rb>x
+x
+x
+x
+<ruby><div><rt>
+<ruby><div><rt></rt></div></ruby>
+<ruby><div><rt></rt></div></ruby>
+<ruby><div><rt></rt></div></ruby>
+<span>x</span>
+<span>x</span>
+<span>x</span>
+<span>x</span>
+<x>a</x>
+a
+a
+a
+<div><x></div>
+<div></div>
+<div></div>
+<div></div>
+<a-b><c-d>
+
+
+
+<div></x>
+<div></div>
+<div></div>
+<div></div>
+<menu><li>
+<li></li>
+<li></li>
+<li></li>
+<details><summary>s</summary>x
+<details><summary>s</summary>x</details>
+<details><summary>s</summary>x</details>
+<details><summary>s</summary>x</details>
+<search>x</search>
+x
+x
+x
+<center><p></center>
+<center><p></p></center>
+<center><p></p></center>
+<center><p></p></center>
+<address><p></address>
+<p></p>
+<p></p>
+<p></p>
+<body><frameset>
+
+
+
+<div><frameset>
+<div></div>
+<div></div>
+<div></div>
+<frameset><frame><frameset><frame></frameset></frameset>
+
+
+
+<frameset> x <frame>
+ x 
+ x 
+ x 
+<frameset></frameset></html> <!--e-->
+ 
+ <!--e-->
+ 
+<frameset></frameset></html><noframes>m
+m
+m
+m
+</frameset>
+
+
+
+<frameset><body>
+
+
+
+<frameset></frameset></html><p>
+<p></p>
+<p></p>
+<p></p>
+<body></body>x
+x
+x
+x
+<body></body></html>x
+x
+x
+x
+<body></body></html><!--c-->
+
+<!--c-->
+
+<body></body><html a=b>
+
+
+
+x</html>y
+xy
+xy
+xy
+<html></html> <!--a--> x
+  x
+ <!--a--> x
+  x
+<table> </table>
+<table> </table>
+<table> </table>
+<table> </table>
+<table><tr>x<td>y
+x<table><tbody><tr><td>y</td></tr></tbody></table>
+x<table><tbody><tr><td>y</td></tr></tbody></table>
+x<table><tbody><tr><td>y</td></tr></tbody></table>
+<table><td>a</td></tr></tbody></table>
+<table><tbody><tr><td>a</td></tr></tbody></table>
+<table><tbody><tr><td>a</td></tr></tbody></table>
+<table><tbody><tr><td>a</td></tr></tbody></table>
+<table><caption>c</caption><tr><td>x
+<table><caption>c</caption><tbody><tr><td>x</td></tr></tbody></table>
+<table><caption>c</caption><tbody><tr><td>x</td></tr></tbody></table>
+<table><caption>c</caption><tbody><tr><td>x</td></tr></tbody></table>
+<table><caption></caption></caption>
+<table><caption></caption></table>
+<table><caption></caption></table>
+<table><caption></caption></table>
+<table><caption></table>x
+<table><caption></caption></table>x
+<table><caption></caption></table>x
+<table><caption></caption></table>x
+<table><colgroup><col></colgroup><tr>
+<table><colgroup><col></colgroup><tbody><tr></tr></tbody></table>
+<table><colgroup><col></colgroup><tbody><tr></tr></tbody></table>
+<table><colgroup><col></colgroup><tbody><tr></tr></tbody></table>
+<table><colgroup>x
+x<table><colgroup></colgroup></table>
+x<table><colgroup></colgroup></table>
+x<table><colgroup></colgroup></table>
+<table><colgroup></col>
+<table><colgroup></colgroup></table>
+<table><colgroup></colgroup></table>
+<table><colgroup></colgroup></table>
+<table><colgroup></colgroup></colgroup>
+<table><colgroup></colgroup></table>
+<table><colgroup></colgroup></table>
+<table><colgroup></colgroup></table>
+<table><thead><tr><td>a<tbody><tr><td>b<tfoot><tr><td>c
+<table><thead><tr><td>a</td></tr></thead><tbody><tr><td>b</td></tr></tbody><tr><td>c</td></tr></table>
+<table><thead><tr><td>a</td></tr></thead><tbody><tr><td>b</td></tr></tbody><tr><td>c</td></tr></table>
+<table><thead><tr><td>a</td></tr></thead><tbody><tr><td>b</td></tr></tbody><tr><td>c</td></tr></table>
+<table><tbody></tfoot>
+<table><tbody></tbody></table>
+<table><tbody></tbody></table>
+<table><tbody></tbody></table>
+<table><tr></tbody>x
+x<table><tbody><tr></tr></tbody></table>
+x<table><tbody><tr></tr></tbody></table>
+x<table><tbody><tr></tr></tbody></table>
+<table><tr></td>
+<table><tbody><tr></tr></tbody></table>
+<table><tbody><tr></tr></tbody></table>
+<table><tbody><tr></tr></tbody></table>
+<table><td></tr>x
+x<table><tbody><tr><td></td></tr></tbody></table>
+x<table><tbody><tr><td></td></tr></tbody></table>
+x<table><tbody><tr><td></td></tr></tbody></table>
+<table><td></body>
+<table><tbody><tr><td></td></tr></tbody></table>
+<table><tbody><tr><td></td></tr></tbody></table>
+<table><tbody><tr><td></td></tr></tbody></table>
+<table><th></td>x
+<table><tbody><tr><th>x</th></tr></tbody></table>
+<table><tbody><tr><th>x</th></tr></tbody></table>
+<table><tbody><tr><th>x</th></tr></tbody></table>
+<table><td><caption>
+<table><tbody><tr><td></td></tr></tbody><caption></caption></table>
+<table><tbody><tr><td></td></tr></tbody><caption></caption></table>
+<table><tbody><tr><td></td></tr></tbody><caption></caption></table>
+<table></table></table>
+<table></table>
+<table></table>
+<table></table>
+<table><div>x
+<div>x</div><table></table>
+<div>x</div><table></table>
+<div>x</div><table></table>
+<table><a>x<tr>y
+<a rel="noopener noreferrer">x</a><a rel="noopener noreferrer">y</a><table><tbody><tr></tr></tbody></table>
+<a rel="noopener noreferrer">x</a><a rel="noopener noreferrer">y</a><table><tbody><tr></tr></tbody></table>
+<a>x</a><a>y</a><table><tbody><tr></tr></tbody></table>
+<table><tbody><div>
+<div></div><table><tbody></tbody></table>
+<div></div><table><tbody></tbody></table>
+<div></div><table><tbody></tbody></table>
+<table><input type=text>
+<table></table>
+<input><table></table>
+<table></table>
+<template><table><form>
+
+<template></template>
+
+<table><form><tr><td>
+<table><tbody><tr><td></td></tr></tbody></table>
+<table><form></form><tbody><tr><td></td></tr></tbody></table>
+<table><tbody><tr><td></td></tr></tbody></table>
+<table><template>t</template>
+<table></table>
+<table><template></template></table>
+<table></table>
+<table><!--c--><tr>
+<table><tbody><tr></tr></tbody></table>
+<table><!--c--><tbody><tr></tr></tbody></table>
+<table><tbody><tr></tr></tbody></table>
+<table><tr><td><select><td>
+<table><tbody><tr><td></td><td></td></tr></tbody></table>
+<table><tbody><tr><td><select></select></td><td></td></tr></tbody></table>
+<table><tbody><tr><td></td><td></td></tr></tbody></table>
+<table><math>
+<table></table>
+<math></math><table></table>
+<table></table>
+<table><tr>\0
+<table><tbody><tr></tr></tbody></table>
+<table><tbody><tr></tr></tbody></table>
+<table><tbody><tr></tr></tbody></table>
+<table><td>\0
+<table><tbody><tr><td></td></tr></tbody></table>
+<table><tbody><tr><td></td></tr></tbody></table>
+<table><tbody><tr><td></td></tr></tbody></table>
+<table>\n<tr>\n<td>x</td>\n</tr>\n</table>
+<table>\n<tbody><tr>\n<td>x</td>\n</tr>\n</tbody></table>
+<table>\n<tbody><tr>\n<td>x</td>\n</tr>\n</tbody></table>
+<table>\n<tbody><tr>\n<td>x</td>\n</tr>\n</tbody></table>
+<table></body></caption></col></colgroup></html></tbody></td></tfoot></th></thead></tr>
+<table></table>
+<table></table>
+<table></table>
+<table><head>
+<table></table>
+<table></table>
+<table></table>
+<table><html a=b>
+<table></table>
+<table></table>
+<table></table>
+<p><table>x</table>
+<p></p>x<table></table>
+<p></p>x<table></table>
+<p></p>x<table></table>
+<table><b><i>x<tr><td>y
+<b><i>x</i></b><table><tbody><tr><td>y</td></tr></tbody></table>
+<b><i>x</i></b><table><tbody><tr><td>y</td></tr></tbody></table>
+<b><i>x</i></b><table><tbody><tr><td>y</td></tr></tbody></table>
+<a><table>x</table>
+<a rel="noopener noreferrer">x<table></table></a>
+<a rel="noopener noreferrer">x<table></table></a>
+<a>x<table></table></a>
+<table>x<td>
+x<table><tbody><tr><td></td></tr></tbody></table>
+x<table><tbody><tr><td></td></tr></tbody></table>
+x<table><tbody><tr><td></td></tr></tbody></table>
+<table><thead>x
+x<table><thead></thead></table>
+x<table><thead></thead></table>
+x<table><thead></thead></table>
+<table><tbody><td>
+<table><tbody><tr><td></td></tr></tbody></table>
+<table><tbody><tr><td></td></tr></tbody></table>
+<table><tbody><tr><td></td></tr></tbody></table>
+<table><tbody><col>
+<table><tbody></tbody><colgroup><col></colgroup></table>
+<table><tbody></tbody><colgroup><col></colgroup></table>
+<table><tbody></tbody><colgroup><col></colgroup></table>
+<table><tr><tbody>
+<table><tbody><tr></tr></tbody><tbody></tbody></table>
+<table><tbody><tr></tr></tbody><tbody></tbody></table>
+<table><tbody><tr></tr></tbody><tbody></tbody></table>
+<table><td></tbody>
+<table><tbody><tr><td></td></tr></tbody></table>
+<table><tbody><tr><td></td></tr></tbody></table>
+<table><tbody><tr><td></td></tr></tbody></table>
+<table></tbody><tr>
+<table><tbody><tr></tr></tbody></table>
+<table><tbody><tr></tr></tbody></table>
+<table><tbody><tr></tr></tbody></table>
+</td>
+
+
+
+</caption>
+
+
+
+<table><tr><td>a</td><tr>b
+b<table><tbody><tr><td>a</td></tr><tr></tr></tbody></table>
+b<table><tbody><tr><td>a</td></tr><tr></tr></tbody></table>
+b<table><tbody><tr><td>a</td></tr><tr></tr></tbody></table>
+<table><thead></tr>
+<table><thead></thead></table>
+<table><thead></thead></table>
+<table><thead></thead></table>
+<tr>x
+x
+x
+x
+<col>x
+x
+x
+x
+<tbody>x
+x
+x
+x
+<template>
+
+<template></template>
+
+<template><div>x</template>
+
+<template></template>
+
+<template><td>x
+
+<template></template>
+
+<template><caption>
+
+<template></template>
+
+<template><template>x</template>y</template>
+
+<template></template>
+
+<template><frameset>
+
+<template></template>
+
+<template><body>
+
+<template></template>
+
+<template><title>t</title>
+
+<template></template>
+
+<template><style>s</style>
+
+<template></template>
+
+<template><!--c-->
+
+<template></template>
+
+<template>\0</template>
+
+<template></template>
+
+<template><a><template><a>
+
+<template></template>
+
+<template><li></template>
+
+<template></template>
+
+<template><svg><path>
+
+<template></template>
+
+<template></div>x
+
+<template></template>
+
+<template><td></template>
+
+<template></template>
+
+<template><col></template>
+
+<template></template>
+
+<table><template><tr></template>
+<table></table>
+<table><template></template></table>
+<table></table>
+<template></x></template>
+
+<template></template>
+
+<head><template></head>x
+
+<template></template>
+
+</template>x
+x
+x
+x
+<template><input>
+
+<template></template>
+
+<template><td></td><tr>
+
+<template></template>
+
+<template><div></div><td>
+
+<template></template>
+
+<body><template>a</template>
+
+<template></template>
+
+<frameset><template>
+
+<template></template>
+
+<div><template shadowrootmode=open><p>x</template></div>
+<div></div>
+<div><template></template></div>
+<div></div>
+<table><tr><template><td>
+<table><tbody><tr></tr></tbody></table>
+<table><tbody><tr><template></template></tr></tbody></table>
+<table><tbody><tr></tr></tbody></table>
+<svg>
+
+<svg></svg>
+<svg></svg>
+<svg><foreignObject><p>x</p></foreignObject></svg>
+
+<svg><foreignObject><p>x</p></foreignObject></svg>
+<svg></svg>
+<svg><desc><b>x
+
+<svg><desc></desc></svg>
+<svg></svg>
+<svg><g><p>x
+<p>x</p>
+<svg></svg><p>x</p>
+<svg></svg><p>x</p>
+<svg><clippath><lineargradient><textpath>
+
+<svg></svg>
+<svg></svg>
+<svg viewbox="0 0 1 1" preserveaspectratio=x>
+
+<svg></svg>
+<svg></svg>
+<svg xlink:href=a xml:lang=en xmlns=b xmlns:xlink=c>
+
+<svg xlink:href="a" xml:lang="en"></svg>
+<svg xml:lang="en"></svg>
+<svg XLINK:HREF=a>
+
+<svg xlink:href="a"></svg>
+<svg></svg>
+<math xlink:href=a xml:lang=b>
+
+<math xlink:href="a" xml:lang="b"></math>
+
+<math viewbox=x>
+
+<math></math>
+
+<math><mi><b>x
+
+<math><mi><b>x</b></mi></math>
+
+<math><mi><malignmark>
+
+<math><mi></mi></math>
+
+<math><mn>1<mtext>t
+
+<math>1</math>
+
+<math><mi><svg><foreignObject><p>
+
+<math><mi><svg><foreignObject><p></p></foreignObject></svg></mi></math>
+
+<math><annotation-xml><p>x
+<p>x</p>
+<math><annotation-xml></annotation-xml></math><p>x</p>
+<p>x</p>
+<math><annotation-xml encoding=TEXT/HTML><div>
+
+<math><annotation-xml encoding="TEXT/HTML"></annotation-xml></math>
+
+<math><annotation-xml encoding=x><b>
+<b></b>
+<math><annotation-xml encoding="x"></annotation-xml></math><b></b>
+<b></b>
+<math><annotation-xml><svg><b>
+<b></b>
+<math><annotation-xml><svg></svg></annotation-xml></math><b></b>
+<b></b>
+<svg><b>x
+<b>x</b>
+<svg></svg><b>x</b>
+<svg></svg><b>x</b>
+<svg><div>
+<div></div>
+<svg></svg><div></div>
+<svg></svg><div></div>
+<svg></br>
+<br>
+<svg></svg><br>
+<svg></svg><br>
+<svg><font>x
+
+<svg></svg>
+<svg></svg>
+<svg><font face=a>
+
+<svg></svg>
+<svg></svg>
+<svg><font id=x>
+
+<svg></svg>
+<svg></svg>
+<svg><span>
+<span></span>
+<svg></svg><span></span>
+<svg></svg><span></span>
+<svg><h1>
+<h1></h1>
+<svg></svg><h1></h1>
+<svg></svg><h1></h1>
+<svg><pre>
+<pre></pre>
+<svg></svg><pre></pre>
+<svg></svg><pre></pre>
+<svg><body><head>
+
+<svg></svg>
+<svg></svg>
+<svg><g></g></svg>x
+x
+<svg></svg>x
+<svg></svg>x
+<svg></g>x
+x
+<svg>x</svg>
+<svg>x</svg>
+<svg><clipPath></CLIPPATH>
+
+<svg></svg>
+<svg></svg>
+<div><svg></div>x
+<div></div>x
+<div><svg></svg></div>x
+<div><svg></svg></div>x
+<svg><foreignObject></svg>x
+x
+<svg><foreignObject></foreignObject></svg>x
+<svg></svg>x
+<svg><desc></svg>
+
+<svg><desc></desc></svg>
+<svg></svg>
+<svg><![CDATA[a]]>b
+ab
+<svg>ab</svg>
+<svg>ab</svg>
+<svg><foreignObject><![CDATA[x]]>
+
+<svg><foreignObject>x</foreignObject></svg>
+<svg>x</svg>
+<svg>\0
+�
+<svg>�</svg>
+<svg>�</svg>
+<math><mi>\0
+
+<math><mi></mi></math>
+
+<svg><script>a<b</script>
+
+<svg></svg>
+<svg></svg>
+<svg><title>a<b</title>
+
+<svg><title>a</title></svg>
+<svg>a</svg>
+<svg/>x
+x
+<svg></svg>x
+<svg></svg>x
+<svg><path/><path></path>
+
+<svg></svg>
+<svg></svg>
+<math><mi/>x
+x
+<math><mi></mi>x</math>
+x
+<table><svg><foreignObject><p>
+<table></table>
+<svg><foreignObject><p></p></foreignObject></svg><table></table>
+<svg></svg><table></table>
+<svg><tr>
+
+<svg></svg>
+<svg></svg>
+<math><tr>
+
+<math></math>
+
+<svg><template>
+
+<svg></svg>
+<svg></svg>
+<svg><a><b>
+<b></b>
+<svg><a rel="noopener noreferrer"></a></svg><b></b>
+<svg><a></a></svg><b></b>
+<b><svg></b>x
+<b></b>x
+<b><svg></svg></b>x
+<b><svg></svg></b>x
+<svg><html>
+
+<svg></svg>
+<svg></svg>
+<svg><input>
+
+<svg></svg>
+<svg></svg>
+<svg><image>
+
+<svg></svg>
+<svg></svg>
+<svg><mi>
+
+<svg></svg>
+<svg></svg>
+<math><desc><p>
+<p></p>
+<math></math><p></p>
+<p></p>
+<math><svg><foreignObject><math><mi><svg><desc><p>x
+
+<math></math>
+
+<p>\0</p>
+<p></p>
+<p></p>
+<p></p>
+<html>\0
+
+
+
+<title>\0</title>
+�
+<title>�</title>
+�
+<pre>\0</pre>
+<pre></pre>
+<pre></pre>
+<pre></pre>
+<frameset>\0
+
+
+
+<p>\r</p>
+<p>\n</p>
+<p>\n</p>
+<p>\n</p>
+<pre>\r\r\nx</pre>
+<pre>\nx</pre>
+<pre>\nx</pre>
+<pre>\nx</pre>
+<p>
+<p></p>
+<p></p>
+<p></p>
+<table>\t\n </table>
+<table>\t\n </table>
+<table>\t\n </table>
+<table>\t\n </table>
+<head><meta charset=x>﻿y
+y
+y
+y
+<head><script></script>﻿<p>
+<p></p>
+<p></p>
+<p></p>
+<a href="&amp;">
+<a href="&amp;" rel="noopener noreferrer"></a>
+<a href="&amp;" rel="noopener noreferrer"></a>
+<a href="https://base.org/a/&amp;"></a>
+<textarea>&lt;</textarea>
+&lt;
+<textarea>&lt;</textarea>
+&lt;
+<p id=a id=b>
+<p></p>
+<p id="a"></p>
+<p id="my-a"></p>
+<p a b c>
+<p></p>
+<p></p>
+<p></p>
+<html a b>
+
+
+
+<DIV><SPAN>
+<div><span></span></div>
+<div><span></span></div>
+<div><span></span></div>
+<MATH><MI>x
+
+<math><mi>x</mi></math>
+
+<!-->
+
+<!---->
+
+<?php x ?>y
+y
+<!--?php x ?-->y
+y
+</ x>y
+y
+<!-- x-->y
+y
+<>
+&lt;&gt;
+&lt;&gt;
+&lt;&gt;
+</x y=z>
+
+
+
+<div/>x
+<div>x</div>
+<div>x</div>
+<div>x</div>
+<br/><hr/>
+<br><hr>
+<br><hr>
+<br><hr>
+<html/>
+
+
+
+<head></head>
+
+
+
+<table>
+<table></table>
+<table></table>
+<table></table>
+<table><caption>
+<table><caption></caption></table>
+<table><caption></caption></table>
+<table><caption></caption></table>
+<table><tbody>
+<table><tbody></tbody></table>
+<table><tbody></tbody></table>
+<table><tbody></tbody></table>
+<table><td>
+<table><tbody><tr><td></td></tr></tbody></table>
+<table><tbody><tr><td></td></tr></tbody></table>
+<table><tbody><tr><td></td></tr></tbody></table>
+<body></body>
+
+
+
+<body></body></html>
+
+
+
+<math>
+
+<math></math>
+
+<math><mi>
+
+<math><mi></mi></math>
+
+<math><annotation-xml>
+
+<math><annotation-xml></annotation-xml></math>
+
+<a>
+<a rel="noopener noreferrer"></a>
+<a rel="noopener noreferrer"></a>
+<a></a>
+<select>
+
+<select></select>
+
+<ul><li>
+<ul><li></li></ul>
+<ul><li></li></ul>
+<ul><li></li></ul>
+<ruby>
+<ruby></ruby>
+<ruby></ruby>
+<ruby></ruby>
+<form>
+
+<form></form>
+
+<title>
+
+<title></title>
+
+<b><p>
+<b><p></p></b>
+<b><p></p></b>
+<b><p></p></b>
+<object>
+
+
+
+<html a=1>
+
+
+
+<body b=2>
+
+
+
+</html>
+
+
+
+<div>
+<div></div>
+<div></div>
+<div></div>
+</b>
+
+
+
+<tr>
+
+
+
+<th>
+
+
+
+</tbody>
+
+
+
+<col>
+
+
+
+</template>
+
+
+
+<noframes>
+
+
+
+<style>
+
+<style></style>
+
+<link>
+
+
+
+<input>
+
+<input>
+
+<option>
+
+<option></option>
+
+</option>
+
+
+
+<dd>
+<dd></dd>
+<dd></dd>
+<dd></dd>
+</h2>
+
+
+
+<noscript>
+
+<noscript></noscript>
+
+<xmp>
+
+<xmp></xmp>
+
+<nobr>
+
+
+
+<font>
+
+
+
+<foreignObject>
+
+
+
+<desc>
+
+
+
+<rt>
+<rt></rt>
+<rt></rt>
+<rt></rt>
+<marquee>
+
+
+
+<x>
+
+
+
+</dd>
+
+
+
+<em>
+<em></em>
+<em></em>
+<em></em>
+<b-b>
+
+
+
+head content<div>test</div>
+head content<div>test</div>
+head content<div>test</div>
+head content<div>test</div>
+an <script>evil()</script> example
+an  example
+an  example
+an  example
+a <a href="http://www.google.com" rel="noopener noreferrer">good</a> example
+a <a href="http://www.google.com" rel="noopener noreferrer">good</a> example
+a <a href="http://www.google.com" rel="noopener noreferrer">good</a> example
+a <a>good</a> example
+an <a href="http://www.google.com" rel="noopener noreferrer">evil</a> example
+an <a href="http://www.google.com" rel="noopener noreferrer">evil</a> example
+an <a href="http://www.google.com" rel="noopener noreferrer">evil</a> example
+an <a>evil</a> example
+an <a rel="noopener noreferrer">evil</a> example
+an <a rel="noopener noreferrer">evil</a> example
+an <a rel="noopener noreferrer">evil</a> example
+an <a>evil</a> example
+an <q cite="javascript:evil()">evil</q> example
+an <q>evil</q> example
+an <q>evil</q> example
+an <q>evil</q> example
+an <blockquote cite="javascript:evil()">evil</blockquote> example
+an <blockquote>evil</blockquote> example
+an <blockquote>evil</blockquote> example
+an <blockquote>evil</blockquote> example
+an <ins cite="javascript:evil()">evil</ins> example
+an <ins>evil</ins> example
+an <ins>evil</ins> example
+an <ins>evil</ins> example
+an <del cite="javascript:evil()">evil</del> example
+an <del>evil</del> example
+an <del>evil</del> example
+an <del>evil</del> example
+an <img srcset="javascript:evil 1x,https://good 2x">evil example
+an <img>evil example
+an <img>evil example
+an <img>evil example
+an <img srcset="javascript:evil,https://good 2x">evil example
+an <img>evil example
+an <img>evil example
+an <img>evil example
+an <img srcset=" https://good, https://good2  2x ">good example
+an <img>good example
+an <img srcset="https://good, https://good2 2x">good example
+an <img srcset="https://good, https://good2 2x">good example
+an <img srcset=" https://good 1x, https://good2  2x ">good example
+an <img>good example
+an <img srcset="https://good 1x, https://good2 2x">good example
+an <img srcset="https://good 1x, https://good2 2x">good example
+<b>AWESOME!
+<b>AWESOME!</b>
+<b>AWESOME!</b>
+<b>AWESOME!</b>
+<a href=test>Test</a>
+<a href="test" rel="noopener noreferrer">Test</a>
+<a href="test" rel="noopener noreferrer">Test</a>
+<a href="https://base.org/a/test">Test</a>
+<a href="http://example.com/test" rel="noopener noreferrer">Test</a>
+<a href="http://example.com/test" rel="noopener noreferrer">Test</a>
+<a href="http://example.com/test" rel="noopener noreferrer">Test</a>
+<a>Test</a>
+<img srcset="http://example.com/one, http://example.com/two 1x, https://notriddle.com 3x">
+<img>
+<img srcset="http://example.com/one, http://example.com/two 1x, https://notriddle.com 3x">
+<img>
+>test</a>
+&gt;test
+&gt;test
+&gt;test
+Test<img alt=test src=imgtest>
+Test<img alt="test" src="imgtest">
+Test<img alt="test" src="imgtest">
+Test<img alt="test" src="https://base.org/a/imgtest">
+Test<img src="https://example.com/images/imgtest">
+Test<img src="https://example.com/images/imgtest">
+Test<img src="https://example.com/images/imgtest">
+Test<img src="https://example.com/images/imgtest">
+<a href="http://example.com/test">Test</a>
+<a href="http://example.com/test" rel="noopener noreferrer">Test</a>
+<a href="http://example.com/test" rel="noopener noreferrer">Test</a>
+<a>Test</a>
+<a href=test rel="garbage">Test</a>
+<a href="test" rel="noopener noreferrer">Test</a>
+<a href="test" rel="noopener noreferrer">Test</a>
+<a href="https://base.org/a/test">Test</a>
+<span data="javascript:evil()">Test</span><object data="javascript:evil()"></object>M
+<span>Test</span>M
+<span>Test</span>M
+<span>Test</span>M
+<table border="1"><tr></tr></table>
+<table><tbody><tr></tr></tbody></table>
+<table><tbody><tr></tr></tbody></table>
+<table><tbody><tr></tr></tbody></table>
+<b title='"'>contents</b>
+<b title="&quot;">contents</b>
+<b title="&quot;">contents</b>
+<b title="&quot;">contents</b>
+<span rel="what">s</span>
+<span>s</span>
+<span>s</span>
+<span>s</span>
+<p class="foo bar"><a class="baz bleh">Hey</a></p>
+<p><a rel="noopener noreferrer">Hey</a></p>
+<p class="foo bar"><a class="baz bleh" rel="noopener noreferrer">Hey</a></p>
+<p class=""><a>Hey</a></p>
+<p class="a\tb\nc\\x0Cd\\re f\\x0B g ">
+<p></p>
+<p class="a\tb\nc\\x0Cd\\re f\\x0B g "></p>
+<p class="a"></p>
+<p data-label="baz" name="foo"></p>
+<p></p>
+<p></p>
+<p></p>
+<p data-label="bar" name="foo"></p>
+<p></p>
+<p></p>
+<p></p>
+<a href="https://example.com/">Link</a>
+<a href="https://example.com/" rel="noopener noreferrer">Link</a>
+<a href="https://example.com/" rel="noopener noreferrer">Link</a>
+<a href="https://example.com/">Link</a>
+<a target="bad" href="https://example.com/">Link</a>
+<a href="https://example.com/" rel="noopener noreferrer">Link</a>
+<a href="https://example.com/" rel="noopener noreferrer">Link</a>
+<a href="https://example.com/">Link</a>
+<span>hi</span><my-elem>
+<span>hi</span>
+<span>hi</span>
+<span>hi</span>
+<a href="&#x6A&#x61&#x76&#x61&#x73&#x63&#x72&#x69&#x70&#x74&#x3A&#x61&#x6C&#x65&#x72&#x74&#x28&#x27&#x58&#x53&#x53&#x27&#x29">Click me!</a>
+<a rel="noopener noreferrer">Click me!</a>
+<a rel="noopener noreferrer">Click me!</a>
+<a>Click me!</a>
+<a href=banned>banned</a><a href=/test/path>fixed</a><a href=path>passed</a><a href=http://google.com/>skipped</a>
+<a href="banned" rel="noopener noreferrer">banned</a><a href="/test/path" rel="noopener noreferrer">fixed</a><a href="path" rel="noopener noreferrer">passed</a><a href="http://google.com/" rel="noopener noreferrer">skipped</a>
+<a href="banned" rel="noopener noreferrer">banned</a><a href="/test/path" rel="noopener noreferrer">fixed</a><a href="path" rel="noopener noreferrer">passed</a><a href="http://google.com/" rel="noopener noreferrer">skipped</a>
+<a href="https://base.org/a/banned">banned</a><a href="https://base.org/test/path">fixed</a><a href="https://base.org/a/path">passed</a><a>skipped</a>
+<a href=banned>banned</a><a href=banned title=test>banned</a><a title=test href=banned>banned</a>
+<a href="banned" rel="noopener noreferrer">banned</a><a href="banned" title="test" rel="noopener noreferrer">banned</a><a title="test" href="banned" rel="noopener noreferrer">banned</a>
+<a href="banned" rel="noopener noreferrer">banned</a><a href="banned" title="test" rel="noopener noreferrer">banned</a><a title="test" href="banned" rel="noopener noreferrer">banned</a>
+<a href="https://base.org/a/banned">banned</a><a href="https://base.org/a/banned" title="test">banned</a><a title="test" href="https://base.org/a/banned">banned</a>
+<a href="https://www.google.com/">google</a>
+<a href="https://www.google.com/" rel="noopener noreferrer">google</a>
+<a href="https://www.google.com/" rel="noopener noreferrer">google</a>
+<a href="https://www.google.com/">google</a>
+<bad><evil>a</evil>b</bad>
+ab
+ab
+ab
+Document(a <a>link</a>)
+Document(a <a rel="noopener noreferrer">link</a>)
+Document(a <a rel="noopener noreferrer">link</a>)
+Document(a <a>link</a>)
+<a id="hello"></a><b id="hello"></a>
+<a rel="noopener noreferrer"></a><b></b>
+<a id="hello" rel="noopener noreferrer"></a><b id="hello"></b>
+<a id="my-hello"></a><b id="my-hello"></b>
+<a id="prefix-hello"></a>
+<a rel="noopener noreferrer"></a>
+<a id="prefix-hello" rel="noopener noreferrer"></a>
+<a id="my-prefix-hello"></a>
+<script type="text/javascript"><a>Hello!</a></script>
+
+
+
+<em>This is</em><p>still here!</p>
+<em>This is</em><p>still here!</p>
+<em>This is</em><p>still here!</p>
+<em>This is</em><p>still here!</p>
+<svg><iframe><a title=
+
+<svg></svg>
+<svg></svg>
+<iframe>keep me</iframe>
+keep me
+<iframe>keep me</iframe>
+keep me
+<svg><a>keep me</a></svg><iframe>keep me</iframe>
+keep me
+<svg><a rel="noopener noreferrer">keep me</a></svg><iframe>keep me</iframe>
+<svg><a>keep me</a></svg>keep me
+<svg><foreignObject><table><path><xmp><!--</xmp><img title'--&gt;&lt;img src=1 onerror=alert(1)&gt;'>
+
+<svg><foreignObject><table></table></foreignObject></svg>
+<svg></svg>
+<svg><foreignObject><math><iframe><!--</iframe><img src onerror=alert(1)>-->
+
+<svg><foreignObject><math></math></foreignObject></svg>
+<svg></svg>
+<mglyph></mglyph>
+
+
+
+<math><mtext><div></div></mtext></math>
+
+<math><mtext><div></div></mtext></math>
+
+<math><mtext><mglyph></mglyph></mtext></math>
+
+<math><mtext><mglyph></mglyph></mtext></math>
+
+<math><mtext><table></table></mtext></math>
+
+<math><mtext><table></table></mtext></math>
+
+<math><annotation-xml></annotation-xml></math>
+
+<math><annotation-xml></annotation-xml></math>
+
+<math><annotation-xml encoding='image/svg+xml'><xmp><!--</xmp><img title='--&gt;&lt;img src=1 onerror=alert(1)&gt;'>
+
+<math><annotation-xml encoding="image/svg+xml"></annotation-xml></math>
+
+<math><annotation-xml encoding='image/svg+xml'><svg>
+
+<math><annotation-xml encoding="image/svg+xml"><svg></svg></annotation-xml></math>
+
+<math><mi><svg><iframe><!--</iframe><img src onerror=alert(1)>-->
+
+<math><mi><svg></svg></mi></math>
+
+\n            <svg>\n                <a>\n                    <animate attributeName=
+\n            \n                
+\n            <svg>\n                <a rel="noopener noreferrer">\n                    </a></svg>
+\n            <svg>\n                <a>\n                    </a></svg>
+></animate>\n                </a>\n            </svg>\n        
+&gt;\n                \n            \n        
+&gt;\n                \n            \n        
+&gt;\n                \n            \n        
+>\n                    \n                    <animate attributeName=
+&gt;\n                    \n                    
+&gt;\n                    \n                    
+&gt;\n                    \n                    
+></animate>\n                    \n                    \n                    <animate attributeName=
+&gt;\n                    \n                    \n                    
+&gt;\n                    \n                    \n                    
+&gt;\n                    \n                    \n                    
+></animateTransform>\n                    <animateMotion attributeName=
+&gt;\n                    
+&gt;\n                    
+&gt;\n                    
+></animateColor>\n                    <animateTransform attributeName=
+&gt;\n                    
+&gt;\n                    
+&gt;\n                    
+>\n                    <animateTransform attributeName=
+&gt;\n                    
+&gt;\n                    
+&gt;\n                    
+\n            <svg>\n                <a>\n                    <set attributeName=
+\n            \n                
+\n            <svg>\n                <a rel="noopener noreferrer">\n                    </a></svg>
+\n            <svg>\n                <a>\n                    </a></svg>
+></set>\n                </a>\n            </svg>\n        
+&gt;\n                \n            \n        
+&gt;\n                \n            \n        
+&gt;\n                \n            \n        
+></set>\n                    \n                </a>\n            </svg>\n        
+&gt;\n                    \n                \n            \n        
+&gt;\n                    \n                \n            \n        
+&gt;\n                    \n                \n            \n        
+>\n                    \n                    \n                    \n                    \n                    <animate attributeName=
+&gt;\n                    \n                    \n                    \n                    \n                    
+&gt;\n                    \n                    \n                    \n                    \n                    
+&gt;\n                    \n                    \n                    \n                    \n                    
+\n            <svg>\n                <a id=
+\n            \n                
+\n            <svg>\n                </svg>
+\n            <svg>\n                </svg>
+></animate>\n                <animate href=
+&gt;\n                
+&gt;\n                
+&gt;\n                
+>\n                </a>\n                \n                <animate href=
+&gt;\n                \n                \n                
+&gt;\n                \n                \n                
+&gt;\n                \n                \n                
+\n            <object id=
+\n            
+\n            
+\n            
+>\n                </g>\n                <animate href=
+&gt;\n                \n                
+&gt;\n                \n                
+&gt;\n                \n                
+>\n                </a>\n                \n                \n                \n                \n                <animate href=
+&gt;\n                \n                \n                \n                \n                \n                
+&gt;\n                \n                \n                \n                \n                \n                
+&gt;\n                \n                \n                \n                \n                \n                
+>\n                </a>\n                <a id=
+&gt;\n                \n                
+&gt;\n                \n                
+&gt;\n                \n                
+></set>\n                <set href=
+&gt;\n                
+&gt;\n                
+&gt;\n                
+><mi>x</mi></set>\n                <set href=
+&gt;\n                
+&gt;\n                
+&gt;\n                
+></set>\n                \n            </svg>\n            <math>\n                <set><mi>x</mi></set>\n                <set href=
+&gt;\n                \n            \n            \n                \n                
+&gt;\n                \n            \n            <math>\n                <set><mi>x</mi></set>\n                </math>
+&gt;\n                \n            \n            \n                \n                
+<svg></svg>
+
+<svg></svg>
+<svg></svg>
+> ?></svg>
+&gt; ?&gt;
+&gt; ?&gt;
+&gt; ?&gt;
+\n<p style='background-image:url("cid:\\"")'>fix quotes as required by cid weirdness</p>\n<p style='background-image:url("http://example.com/\\"")'>percent encoding is used in http</p>\n        
+\n<p>fix quotes as required by cid weirdness</p>\n<p>percent encoding is used in http</p>\n        
+\n<p>fix quotes as required by cid weirdness</p>\n<p>percent encoding is used in http</p>\n        
+\n<p>fix quotes as required by cid weirdness</p>\n<p>percent encoding is used in http</p>\n        
+\n<p style="background-image:url(example.com)">ok</p>\n<p style='background-image:url("example.com")'>ok</p>\n        
+\n<p>ok</p>\n<p>ok</p>\n        
+\n<p>ok</p>\n<p>ok</p>\n        
+\n<p>ok</p>\n<p>ok</p>\n        
+\n<p style="background-image:url(example.com)">not ok</p>\n<p style='background-image:url("example.com")'>not ok</p>\n        
+\n<p>not ok</p>\n<p>not ok</p>\n        
+\n<p>not ok</p>\n<p>not ok</p>\n        
+\n<p>not ok</p>\n<p>not ok</p>\n        
+\n<p style="background-image:Url(example.com)">not ok</p>\n<p style='background-image:uRl("example.com")'>not ok</p>\n<p style='background-image:urL("example.com")'>not ok</p>\n<p style="background-image:Url(https://example.com/)">ok</p>\n        
+\n<p>not ok</p>\n<p>not ok</p>\n<p>not ok</p>\n<p>ok</p>\n        
+\n<p>not ok</p>\n<p>not ok</p>\n<p>not ok</p>\n<p>ok</p>\n        
+\n<p>not ok</p>\n<p>not ok</p>\n<p>not ok</p>\n<p>ok</p>\n        
+<select><selectedcontent></selectedcontent><option>X
+X
+<select><selectedcontent></selectedcontent><option>X</option></select>
+X
+\n<select><style></select><img src onerror=xss()></style></select>\n        
+\n\n        
+\n<select><style></select><img src onerror=xss()></style></select>\n        
+\n\n        
+\n<selectedcontent>first</selectedcontent>\n<div><selectedcontent>second</selectedcontent></div>\n<select><selectedcontent>third</selectedcontent></select>\n        
+\nfirst\n<div>second</div>\nthird\n        
+\n<selectedcontent>first</selectedcontent>\n<div><selectedcontent>second</selectedcontent></div>\n<select><selectedcontent></selectedcontent></select>\n        
+\nfirst\n<div>second</div>\nthird\n        
+<a data-1 data-2 code-1 code-2><a>Hello!</a></a>
+<a rel="noopener noreferrer"></a><a rel="noopener noreferrer">Hello!</a>
+<a rel="noopener noreferrer"></a><a rel="noopener noreferrer">Hello!</a>
+<a></a><a>Hello!</a>
+<a data-1="" data-2="" rel="noopener noreferrer"></a><a rel="noopener noreferrer">Hello!</a>
+<a rel="noopener noreferrer"></a><a rel="noopener noreferrer">Hello!</a>
+<a rel="noopener noreferrer"></a><a rel="noopener noreferrer">Hello!</a>
+<a></a><a>Hello!</a>
+1<2
+1&lt;2
+1&lt;2
+1&lt;2
+Vec::<u8>::new()
+Vec::::new()
+Vec::::new()
+Vec::::new()

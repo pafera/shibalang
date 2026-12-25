@@ -174,13 +174,35 @@ pub fn parse_document(input: &str) -> Dom {
     parse_bytes_to_builder(input.as_bytes()).into_dom()
 }
 
+/// Parse what goes into a `<div>`, as `parse_fragment(.., div, ..).one(input)` of
+/// html5ever 0.40 with scripting on. The nodes are the children of the document's only child.
+pub fn parse_fragment(input: &str) -> Dom {
+    let mut tokenizer = Tokenizer::new(TreeBuilder::new_for_fragment(), TokenizerOpts::default())
+    let mut queue = BufferQueue::new()
+    if !input.is_empty() {
+        queue.push_back(input.to_string())
+    }
+    while tokenizer.feed(&mut queue) != TokenizerResult::Done {}
+    tokenizer.end()
+    tokenizer.into_sink().into_dom()
+}
+
+/// [`parse_fragment`] of bytes; those that are not UTF-8 are replaced.
+pub fn parse_fragment_bytes(input: &[u8]) -> Dom {
+    parse_bytes_with(TreeBuilder::new_for_fragment(), input).into_dom()
+}
+
 pub(package) fn parse_to_builder(input: &str) -> TreeBuilder {
     parse_bytes_to_builder(input.as_bytes())
 }
 
 fn parse_bytes_to_builder(input: &[u8]) -> TreeBuilder {
+    parse_bytes_with(TreeBuilder::new(), input)
+}
+
+fn parse_bytes_with(builder: TreeBuilder, input: &[u8]) -> TreeBuilder {
     let mut f = Feeder {
-        tk: Tokenizer::new(TreeBuilder::new(), TokenizerOpts::default()),
+        tk: Tokenizer::new(builder, TokenizerOpts::default()),
         q: BufferQueue::new(),
         incomplete: Vec::new(),
     }

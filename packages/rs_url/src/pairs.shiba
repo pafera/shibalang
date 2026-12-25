@@ -1,0 +1,175 @@
+//! Changing the pairs of a query and the segments of a path in place.
+use std::convert::AsRef
+
+use pkg::Url
+use pkg::encode::Set
+use pkg::encode::encode
+use pkg::encode::encode_form
+use pkg::parser::without_breaks
+
+/// A name with its value, or a reference to them.
+pub trait IntoPair {
+    fn into_pair(self) -> (String, String)
+}
+
+impl<K, V> IntoPair for (K, V) where K: AsRef<str>, V: AsRef<str> {
+    fn into_pair(self) -> (String, String) {
+        (self.0.as_ref().to_string(), self.1.as_ref().to_string())
+    }
+}
+
+impl<K, V> IntoPair for &(K, V) where K: AsRef<str>, V: AsRef<str> {
+    fn into_pair(self) -> (String, String) {
+        (self.0.as_ref().to_string(), self.1.as_ref().to_string())
+    }
+}
+
+fn append(out: &mut String, name: &str, value: Option<&str>) {
+    if !out.is_empty() {
+        out.push('&')
+    }
+    encode_form(out, name.as_bytes())
+    if let Some(value) = value {
+        out.push('=')
+        encode_form(out, value.as_bytes())
+    }
+}
+
+/// `input` encoded as a name or value of a form.
+pub fn byte_serialize(input: &[u8]) -> std::vec::IntoIter<String> {
+    let mut text = String::new()
+    encode_form(&mut text, input)
+    vec![text].into_iter()
+}
+
+/// Writes a form.
+pub struct Serializer { text: String }
+
+impl Serializer {
+    pub fn new(text: String) -> Serializer {
+        Serializer { text }
+    }
+    pub fn append_pair(&mut self, name: &str, value: &str) -> &mut Serializer {
+        append(&mut self.text, name, Some(value))
+        self
+    }
+    pub fn append_key_only(&mut self, name: &str) -> &mut Serializer {
+        append(&mut self.text, name, None)
+        self
+    }
+    pub fn extend_pairs<I>(
+        &mut self,
+        pairs: I,
+    ) -> &mut Serializer where I: IntoIterator, <I as IntoIterator>::Item: IntoPair {
+        for pair in pairs {
+            let (name, value) = pair.into_pair()
+            append(&mut self.text, &name, Some(&value))
+        }
+        self
+    }
+    pub fn clear(&mut self) -> &mut Serializer {
+        self.text.clear()
+        self
+    }
+    /// The text; a second call panics in Rust, and gives an empty one here.
+    pub fn finish(&mut self) -> String {
+        std::mem::take(&mut self.text)
+    }
+}
+
+/// The query of a URL, to add pairs to. Each change is in the URL at once.
+pub struct QueryPairsMut<'a> { pub(package) url: &'a mut Url }
+
+impl<'a> QueryPairsMut<'a> {
+    fn query(&mut self) -> &mut String {
+        self.url.parts.query.get_or_insert_with(fn() { String::new() })
+    }
+    pub fn append_pair(&mut self, name: &str, value: &str) -> &mut QueryPairsMut<'a> {
+        append(self.query(), name, Some(value))
+        self.url.changed()
+        self
+    }
+    pub fn append_key_only(&mut self, name: &str) -> &mut QueryPairsMut<'a> {
+        append(self.query(), name, None)
+        self.url.changed()
+        self
+    }
+    pub fn extend_pairs<I>(
+        &mut self,
+        pairs: I,
+    ) -> &mut QueryPairsMut<'a> where I: IntoIterator, <I as IntoIterator>::Item: IntoPair {
+        for pair in pairs {
+            let (name, value) = pair.into_pair()
+            append(self.query(), &name, Some(&value))
+        }
+        self.url.changed()
+        self
+    }
+    pub fn clear(&mut self) -> &mut QueryPairsMut<'a> {
+        self.query().clear()
+        self.url.changed()
+        self
+    }
+    pub fn finish(&mut self) -> &Url {
+        self.url
+    }
+}
+
+/// The path of a URL, to change by segments. Each change is in the URL at once.
+pub struct PathSegmentsMut<'a> { pub(package) url: &'a mut Url }
+
+impl<'a> PathSegmentsMut<'a> {
+    pub fn clear(&mut self) -> &mut PathSegmentsMut<'a> {
+        self.url.parts.path.truncate(1)
+        self.url.changed()
+        self
+    }
+    /// Remove the last segment if it is empty.
+    pub fn pop_if_empty(&mut self) -> &mut PathSegmentsMut<'a> {
+        let path = &mut self.url.parts.path
+        if path.len() > 1 && path.ends_with("/") {
+            path.truncate(path.len() - 1)
+        }
+        self.url.changed()
+        self
+    }
+    /// Remove the last segment.
+    pub fn pop(&mut self) -> &mut PathSegmentsMut<'a> {
+        let path = &mut self.url.parts.path
+        if path.len() > 1 {
+            let at = path.rfind('/').unwrap_or(0)
+            path.truncate(at.max(1))
+        }
+        self.url.changed()
+        self
+    }
+    pub fn push(&mut self, segment: &str) -> &mut PathSegmentsMut<'a> {
+        self.extend([segment])
+    }
+    /// Add segments; `.` and `..` are left out, a `/` in one is encoded.
+    pub fn extend<I>(
+        &mut self,
+        segments: I,
+    ) -> &mut PathSegmentsMut<'a> where I: IntoIterator, <I as IntoIterator>::Item: AsRef<str> {
+        let set = if self.url.is_special() {
+            Set::SpecialSegment
+        } else {
+            Set::Segment
+        }
+        for segment in segments {
+            let segment = segment.as_ref()
+            if segment == "." || segment == ".." {
+                continue
+            }
+            let path = &mut self.url.parts.path
+            if path.len() != 1 {
+                path.push('/')
+            }
+            let start = path.len()
+            encode(path, &without_breaks(segment), set)
+            self.url.parts.end_segment(start, false)
+        }
+        self.url.changed()
+        self
+    }
+}

@@ -1,0 +1,461 @@
+//! Leaves out of a tree what the settings do not allow. The steps and their order are those
+//! of the crate.
+use std::collections::HashMap
+
+use html::{Attr, Dom, NodeData, NodeId, Ns, QualName}
+use rs_url::{ParseError, Url}
+
+use pkg::builder::Builder
+use pkg::document::{Document, serialize}
+use pkg::rewrite::UrlRelative
+use pkg::srcset
+use pkg::tags::{is_html_tag, is_mathml_tag, is_svg_animation_tag_name, is_svg_tag, is_url_attr}
+
+struct Cleaning<'a> {
+    builder: &'a Builder<'a>
+    dom: &'a Dom
+    /// The parent of each node in what is kept.
+    parents: Vec<Option<NodeId>>
+    children: Vec<Vec<NodeId>>
+    attrs: Vec<Vec<Attr>>
+    /// The element with each `id`; `None` if there are more.
+    ids: HashMap<&'a str, Option<&'a str>>
+}
+
+pub(package) fn clean_dom(builder: &Builder, dom: Dom) -> Document {
+    check(builder)
+    let root = dom.children(dom.document())[0]
+    let mut parents = Vec::with_capacity(dom.len())
+    parents.resize(dom.len(), None)
+    parents[root.index()] = Some(dom.document())
+    let mut cleaning = Cleaning {
+        builder,
+        dom: &dom,
+        parents,
+        children: vec![Vec::new(); dom.len()],
+        attrs: vec![Vec::new(); dom.len()],
+        ids: ids(&dom),
+    }
+    cleaning.run(root)
+    let Cleaning { children, attrs, .. } = &cleaning
+    Document::new(
+        serialize(
+            &dom,
+            root,
+            fn(at) { children[at.index()].as_slice() },
+            fn(at) { attrs[at.index()].as_slice() },
+        ),
+    )
+}
+
+/// Settings that contradict each other are a mistake in the program.
+fn check(builder: &Builder) {
+    let has = fn(tag: &str, attribute: &str) {
+        builder.tag_attributes.get(tag).is_some_and(fn(all) { all.contains(attribute) })
+    }
+    if builder.link_rel.is_some() {
+        assert(
+            !builder.generic_attributes.contains("rel"),
+            "`rel` is allowed, and `link_rel` is set",
+        )
+        assert(!has("a", "rel"), "`rel` of `a` is allowed, and `link_rel` is set")
+    }
+    assert(
+        builder.allowed_classes.is_empty() || !builder.generic_attributes.contains("class"),
+        "`class` is allowed, and `allowed_classes` is set",
+    )
+    for tag in builder.allowed_classes.keys() {
+        assert(
+            !has(tag, "class"),
+            &format("`class` of `{tag}` is allowed, and `allowed_classes` is set"),
+        )
+    }
+    for tag in &builder.clean_content_tags {
+        assert(
+            !builder.tags.contains(tag),
+            &format("`{tag}` appears in `clean_content_tags` and in `tags` at the same time"),
+        )
+        assert(
+            !builder.tag_attributes.contains_key(tag),
+            &format(
+                "`{tag}` appears in `clean_content_tags` and in `tag_attributes` at the same time",
+            ),
+        )
+    }
+}
+
+fn ids(dom: &Dom) -> HashMap<&str, Option<&str>> {
+    let mut ids = HashMap::new()
+    let mut left = dom.children(dom.document()).to_vec()
+    while let Some(at) = left.pop() {
+        if let NodeData::Element { name, attrs, .. } = &dom.node(at).data {
+            for attr in attrs.iter().filter(fn(attr) { attr.name.local == "id" }) {
+                let key = attr.value.as_str()
+                let tag = if ids.contains_key(key) {
+                    None
+                } else {
+                    Some(name.local.as_str())
+                }
+                ids.insert(key, tag)
+            }
+        }
+        left.extend(dom.children(at))
+    }
+    ids
+}
+
+fn is_url_relative(url: &str) -> bool {
+    Url::parse(url).err() == Some(ParseError::RelativeUrlWithoutBase)
+}
+
+fn value_of<'v>(attrs: &'v [Attr], name: &str) -> Option<&'v str> {
+    attrs.iter().find(fn(attr) { attr.name.local == name }).map(fn(attr) { attr.value.as_str() })
+}
+
+/// The last attribute takes the place of the removed one, as in the crate.
+fn drop_all(attrs: &mut Vec<Attr>, places: Vec<usize>) {
+    for at in places.into_iter().rev() {
+        attrs.swap_remove(at)
+    }
+}
+
+/// Changes the values an animation goes through; without one that it has, the attribute goes.
+fn change_steps<F>(attrs: &mut Vec<Attr>, mut change: F) where F: FnMut(&str) -> Option<String> {
+    if let Some(at) = attrs.iter().position(fn(attr) { attr.name.local == "values" }) {
+        let steps: Vec<Option<String>> = attrs[at].value.split(';').map(
+            fn(step) { change(step) },
+        ).collect()
+        match steps.into_iter().collect::<Option<Vec<String>>>() {
+            Some(steps) => attrs[at].value = steps.join(";")
+            None => {
+                attrs.swap_remove(at)
+            }
+        }
+    }
+    let mut dropped = Vec::new()
+    for (i, attr) in attrs.iter_mut().enumerate() {
+        if attr.name.local == "from" || attr.name.local == "to" {
+            match change(&attr.value) {
+                Some(value) => attr.value = value
+                None => dropped.push(i)
+            }
+        }
+    }
+    drop_all(attrs, dropped)
+}
+
+fn only_allowed(classes: &str, allowed: &std::collections::HashSet<&str>) -> String {
+    let kept: Vec<&str> = classes.split_ascii_whitespace().filter(
+        fn(class) { allowed.contains(class) },
+    ).collect()
+    kept.join(" ")
+}
+
+impl<'a> Cleaning<'a> {
+    fn run(&mut self, root: NodeId) {
+        let dom = self.dom
+        let mut stack: Vec<NodeId> = dom.children(root).iter().rev().copied().collect()
+        for child in &stack {
+            self.parents[child.index()] = Some(root)
+        }
+        while let Some(at) = stack.pop() {
+            let parent = self.parents[at.index()].unwrap()
+            let mut pass = false
+            let mut left_out = false
+            let mut inner = dom.children(at)
+            match &dom.node(at).data {
+                NodeData::Element { name, attrs, .. } => {
+                    if name.ns == Ns::Html && name.local == "selectedcontent" &&
+                        self.is_within(at, "select") {
+                        inner = &[]
+                    }
+                    let mut attrs = attrs.clone()
+                    pass = self.allows(name, &mut attrs, parent)
+                    self.adjust(name, &mut attrs, parent)
+                    self.attrs[at.index()] = attrs
+                    left_out = self.builder.clean_content_tags.contains(name.local.as_str()) ||
+                        !self.expects(parent, name)
+                }
+                NodeData::Text { .. } => pass = true
+                NodeData::Comment { .. } => pass = !self.builder.strip_comments
+                _ => {}
+            }
+            if left_out {
+                continue
+            }
+            if pass {
+                self.children[parent.index()].push(at)
+            }
+            for child in inner.iter().rev() {
+                self.parents[child.index()] = Some(
+                    if pass {
+                        at
+                    } else {
+                        parent
+                    },
+                )
+                stack.push(*child)
+            }
+        }
+    }
+    fn name(&self, at: NodeId) -> Option<&'a QualName> {
+        match &self.dom.node(at).data {
+            NodeData::Element { name, .. } => Some(name)
+            _ => None
+        }
+    }
+    fn is_within(&self, at: NodeId, tag: &str) -> bool {
+        let mut at = at
+        while let Some(parent) = self.parents[at.index()] {
+            if self.name(at).is_some_and(fn(name) { name.ns == Ns::Html && name.local == tag }) {
+                return true
+            }
+            at = parent
+        }
+        false
+    }
+    // ---- What is allowed -------------------------------------------------
+    fn is_listed(&self, tag: &str, attribute: &str, value: &str) -> bool {
+        let builder = self.builder
+        builder.generic_attributes.contains(attribute) ||
+            builder.generic_attribute_prefixes.as_ref().is_some_and(
+                fn(all) { all.iter().any(fn(prefix) { attribute.starts_with(*prefix) }) },
+            ) ||
+            builder.tag_attributes.get(tag).is_some_and(fn(all) { all.contains(attribute) }) ||
+            builder.tag_attribute_values.get(tag).and_then(
+                fn(all) { all.get(attribute) },
+            ).is_some_and(
+                fn(values) {
+                    values.iter().any(fn(one) { one.to_lowercase() == value.to_lowercase() })
+                },
+            )
+    }
+    fn allows_url(&self, url: &str) -> bool {
+        match Url::parse(url) {
+            Ok(url) => self.builder.url_schemes.contains(url.scheme())
+            Err(ParseError::RelativeUrlWithoutBase) => match self.builder.url_relative {
+                UrlRelative::Deny => false
+                _ => true
+            }
+            Err(_) => false
+        }
+    }
+    fn allows_attribute(&self, ns: Ns, tag: &str, attribute: &str, value: &str) -> bool {
+        if !self.is_listed(tag, attribute, value) {
+            // Classes that are not allowed go later.
+            attribute == "class" && self.builder.allowed_classes.contains_key(tag)
+        } else if attribute == "srcset" {
+            srcset::parse(value).iter().all(fn(source) { self.allows_url(&source.url) })
+        } else if is_url_attr(ns, tag, attribute) {
+            self.allows_url(value)
+        } else {
+            true
+        }
+    }
+    /// The element whose attribute an animation changes.
+    fn animated(&self, attrs: &[Attr], parent: NodeId) -> Option<&'a str> {
+        match value_of(attrs, "href") {
+            Some(href) if href.starts_with('#') => self.ids.get(&href[1..]).copied().flatten()
+            Some(_) => None
+            None => self.name(parent).map(fn(name) { name.local.as_str() })
+        }
+    }
+    /// Whether the element stays. Takes the attributes that are not allowed.
+    fn allows(&self, name: &QualName, attrs: &mut Vec<Attr>, parent: NodeId) -> bool {
+        let tag = name.local.as_str()
+        if !self.builder.tags.contains(tag) {
+            return false
+        }
+        attrs.retain(
+            fn(attr) { self.allows_attribute(name.ns, tag, &attr.name.local, &attr.value) },
+        )
+        if !is_svg_animation_tag_name(name.ns, tag) {
+            return true
+        }
+        let (Some(changed), Some(target)) = (
+            value_of(attrs, "attributeName"),
+            self.animated(attrs, parent),
+        ) else {
+            return false
+        }
+        if self.builder.set_tag_attribute_values.get(target).is_some_and(
+            fn(all) { all.contains_key(changed) },
+        ) {
+            return false
+        }
+        let may = fn(value: &str) { self.allows_attribute(Ns::Html, target, changed, value) }
+        match (value_of(attrs, "values"), value_of(attrs, "from"), value_of(attrs, "to")) {
+            (Some(values), None, None) => values.split(';').all(may)
+            (None, Some(from), Some(to)) => may(from) && may(to)
+            (None, Some(one), None) | (None, None, Some(one)) => may(one)
+            _ => false
+        }
+    }
+    /// An element that a browser would read as another kind than this parser did is left out:
+    /// text of the one is markup of the other.
+    fn expects(&self, parent: NodeId, child: &QualName) -> bool {
+        let Some(outer) = self.name(parent) else {
+            return true
+        }
+        let tag = child.local.as_str()
+        match (outer.ns, child.ns) {
+            (Ns::Html, Ns::Svg) => tag == "svg"
+            (Ns::Html, Ns::MathMl) => tag == "math"
+            (Ns::MathMl, Ns::Html | Ns::Svg) if outer.local == "annotation-xml" => {
+                let kinds: Vec<&Attr> = self.attrs[parent.index()].iter().filter(
+                    fn(attr) { attr.name.local == "encoding" },
+                ).collect()
+                let is_html = kinds.iter().all(
+                    fn(kind) { kind.value == "text/html" || kind.value == "application/xhtml+xml" },
+                )
+                if child.ns == Ns::Html && is_html {
+                    is_html_tag(tag) && kinds.len() == 1
+                } else {
+                    child.ns == Ns::Svg && tag == "svg"
+                }
+            }
+            (Ns::MathMl, Ns::Html | Ns::Svg) => {
+                let holds_text = match outer.local {
+                    "mi" | "mo" | "mn" | "ms" | "mtext" => true
+                    _ => false
+                }
+                holds_text &&
+                    if child.ns == Ns::Html {
+                        is_html_tag(tag)
+                    } else {
+                        tag == "svg"
+                    }
+            }
+            (Ns::Svg, Ns::Html) => outer.local == "foreignObject" && is_html_tag(tag)
+            (Ns::Svg, Ns::MathMl) => outer.local == "foreignObject" && tag == "math"
+            (_, Ns::Svg) => is_svg_tag(tag)
+            (_, Ns::MathMl) => is_mathml_tag(tag)
+            (_, Ns::Html) => is_html_tag(tag)
+            _ => outer.ns == child.ns
+        }
+    }
+    // ---- What is changed -------------------------------------------------
+    fn adjust(&self, name: &QualName, attrs: &mut Vec<Attr>, parent: NodeId) {
+        let builder = self.builder
+        let tag = name.local.as_str()
+        if let Some(all) = builder.set_tag_attribute_values.get(tag) {
+            for (name, value) in all {
+                match attrs.iter_mut().find(fn(attr) { attr.name.local == *name }) {
+                    Some(attr) => attr.value = value.to_string()
+                    None => attrs.push(
+                        Attr { name: QualName::plain(name.to_string()), value: value.to_string() },
+                    )
+                }
+            }
+        }
+        if tag == "a" {
+            if let Some(rel) = builder.link_rel {
+                attrs.push(
+                    Attr { name: QualName::plain("rel".to_string()), value: rel.to_string() },
+                )
+            }
+        }
+        if let Some(prefix) = builder.id_prefix {
+            for attr in attrs.iter_mut() {
+                if attr.name.local == "id" && !attr.value.starts_with(prefix) {
+                    attr.value.insert_str(0, prefix)
+                }
+            }
+        }
+        if let Some(filter) = &builder.attribute_filter {
+            let mut dropped = Vec::new()
+            for (i, attr) in attrs.iter_mut().enumerate() {
+                let new = filter.filter(tag, &attr.name.local, &attr.value).map(
+                    fn(new) { new.into_owned() },
+                )
+                match new {
+                    Some(new) => attr.value = new
+                    None => dropped.push(i)
+                }
+            }
+            drop_all(attrs, dropped)
+        }
+        self.rewrite_urls(name, attrs)
+        if let Some(allowed) = builder.allowed_classes.get(tag) {
+            for attr in attrs.iter_mut().filter(fn(attr) { attr.name.local == "class" }) {
+                attr.value = only_allowed(&attr.value, allowed)
+            }
+        }
+        if is_svg_animation_tag_name(name.ns, tag) {
+            self.adjust_animation(attrs, parent)
+        }
+    }
+    fn rewrite_urls(&self, name: &QualName, attrs: &mut Vec<Attr>) {
+        let mut dropped = Vec::new()
+        for (i, attr) in attrs.iter_mut().enumerate() {
+            let new = if attr.name.local == "srcset" {
+                self.rewrite_sources(&attr.value)
+            } else if is_url_attr(name.ns, &name.local, &attr.name.local) &&
+                is_url_relative(&attr.value) {
+                self.builder.url_relative.evaluate(&attr.value)
+            } else {
+                continue
+            }
+            match new {
+                Some(new) => attr.value = new
+                None => dropped.push(i)
+            }
+        }
+        drop_all(attrs, dropped)
+    }
+    fn rewrite_sources(&self, value: &str) -> Option<String> {
+        let mut out = String::new()
+        for source in srcset::parse(value) {
+            let url = if is_url_relative(&source.url) {
+                self.builder.url_relative.evaluate(&source.url)?
+            } else {
+                source.url
+            }
+            if !out.is_empty() {
+                out.push_str(", ")
+            }
+            out.push_str(&url)
+            if let Some(width) = source.width {
+                out.push_str(&format(" {width}w"))
+            }
+            if let Some(density) = source.density {
+                out.push_str(&format(" {density}x"))
+            }
+        }
+        Some(out)
+    }
+    fn adjust_animation(&self, attrs: &mut Vec<Attr>, parent: NodeId) {
+        let Some(changed) = value_of(attrs, "attributeName").map(
+            fn(name) { name.to_string() },
+        ) else {
+            return
+        }
+        let Some(target) = self.animated(attrs, parent) else {
+            return
+        }
+        let builder = self.builder
+        if let Some(filter) = &builder.attribute_filter {
+            change_steps(
+                attrs,
+                fn(step) { filter.filter(target, &changed, step).map(fn(new) { new.into_owned() }) },
+            )
+        }
+        if is_url_attr(Ns::Html, target, &changed) {
+            change_steps(
+                attrs,
+                fn(step) {
+                    if is_url_relative(step) {
+                        builder.url_relative.evaluate(step)
+                    } else {
+                        Some(step.to_string())
+                    }
+                },
+            )
+        }
+        if changed == "class" {
+            if let Some(allowed) = builder.allowed_classes.get(target) {
+                change_steps(attrs, fn(step) { Some(only_allowed(step, allowed)) })
+            }
+        }
+    }
+}

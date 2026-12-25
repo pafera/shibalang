@@ -1,0 +1,151 @@
+use std::borrow::Cow
+use std::collections::HashSet
+use std::panic::catch_unwind
+
+use pkg::{Builder, Url, UrlRelative, clean, clean_text, is_html}
+
+fn unescape(text: &str) -> String {
+    let mut out = String::new()
+    let mut chars = text.chars()
+    while let Some(c) = chars.next() {
+        out.push(
+            if c != '\\' {
+                c
+            } else {
+                match chars.next().unwrap() {
+                    'n' => '\n'
+                    'r' => '\r'
+                    '0' => '\0'
+                    't' => '\t'
+                    c => c
+                }
+            },
+        )
+    }
+    out
+}
+
+/// The same settings as in `tools/gen_cases.rs`.
+fn builders() -> [Builder<'static>; 3] {
+    let mut wide = Builder::default()
+    wide.rm_clean_content_tags(&["style"]).add_tags(
+        &[
+            "svg",
+            "math",
+            "mi",
+            "mtext",
+            "annotation-xml",
+            "foreignObject",
+            "title",
+            "animate",
+            "set",
+            "style",
+            "iframe",
+            "noscript",
+            "textarea",
+            "xmp",
+            "select",
+            "option",
+            "selectedcontent",
+            "template",
+            "form",
+            "input",
+            "source",
+            "mglyph",
+            "desc",
+            "plaintext",
+        ],
+    ).add_generic_attributes(
+        &[
+            "href",
+            "src",
+            "srcset",
+            "id",
+            "class",
+            "attributeName",
+            "values",
+            "from",
+            "to",
+            "encoding",
+            "title",
+            "action",
+        ],
+    ).strip_comments(false)
+    let mut strict = Builder::default()
+    strict.add_tags(&["svg", "animate", "set"]).add_generic_attributes(
+        &["attributeName", "values", "from", "to", "id", "srcset"],
+    ).url_schemes(HashSet::from(["https"])).url_relative(
+        UrlRelative::RewriteWithBase(Url::parse("https://base.org/a/b").unwrap()),
+    ).link_rel(None).id_prefix(Some("my-")).add_allowed_classes("p", &["a"])
+    [Builder::default(), wide, strict]
+}
+
+/// Hostile and broken HTML gives what the crate gives.
+#[test]
+fn as_the_crate() {
+    let builders = builders()
+    let lines: Vec<&str> = include_str("../fixtures/cases.txt").lines().collect()
+    assert(lines.len() > 1000, "the cases")
+    for case in lines.chunks(4) {
+        let html = unescape(case[0])
+        for (builder, wanted) in builders.iter().zip(&case[1..]) {
+            let input = case[0]
+            assert_eq(builder.clean(&html).to_string(), unescape(wanted), "{input}")
+        }
+    }
+}
+
+#[test]
+fn callbacks() {
+    let mut builder = Builder::default()
+    builder.add_generic_attributes(["class"]).attribute_filter(
+        fn(element, attribute, value) {
+            match (element, attribute) {
+                ("img", _) => None
+                (_, "class") => Some(format("{element}-{value}").into())
+                _ => Some(value.into())
+            }
+        },
+    ).url_relative(
+        UrlRelative::Custom(
+            Box::new(
+                fn(url: &str) -> Option<Cow<str>> {
+                    if url.starts_with('#') {
+                        None
+                    } else {
+                        Some(format("/to?{url}").into())
+                    }
+                },
+            ),
+        ),
+    )
+    let html = "<a href=x class=y>1</a><a href='#z'>2</a><img src=x>"
+    let wanted = "<a href=\"/to?x\" class=\"a-y\" rel=\"noopener noreferrer\">1</a><a rel=\"noopener noreferrer\">2</a><img>"
+    assert_eq(builder.clean(html).to_string(), wanted)
+}
+
+#[test]
+fn text_and_bytes() {
+    assert_eq(
+        clean_text("<a b='\"`/&=\n"),
+        "&lt;a&#32;b&#61;&apos;&quot;&grave;&#47;&amp;&#61;&#10;",
+    )
+    assert(is_html("a<!-- -->") && !is_html("a < b &lt;i&gt;"), "is_html")
+    let cleaned = Builder::default().clean_from_reader(&b"<b>\xff\xc3\xa9"[..]).unwrap()
+    assert_eq(String::from(cleaned.clone()), "<b>\u{fffd}é</b>")
+    assert_eq(clean(&"<b>".repeat(20000)).len(), 140000)
+}
+
+#[test]
+fn settings_that_contradict() {
+    let fails = fn(builder: Builder<'static>) {
+        catch_unwind(move fn() { builder.clean("") }).is_err()
+    }
+    let mut rel = Builder::default()
+    rel.add_generic_attributes(["rel"])
+    let mut class = Builder::default()
+    class.add_generic_attributes(["class"]).add_allowed_classes("p", ["a"])
+    let mut both = Builder::default()
+    both.add_tags(["script"])
+    assert(fails(rel) && fails(class) && fails(both), "each is a mistake")
+}

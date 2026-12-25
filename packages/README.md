@@ -79,6 +79,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | package | what it does |
 |---|---|
 | [`rs_aho_corasick`](rs_aho_corasick/README.md) | many strings found at once, as `aho-corasick` 1 |
+| [`rs_ammonia`](rs_ammonia/README.md) | an HTML filter against cross-site scripting, as `ammonia` 4 |
 | [`rs_anyhow`](rs_anyhow/README.md) | one error type with context, as `anyhow` 1 |
 | [`rs_apple_native_keyring_store`](rs_apple_native_keyring_store/README.md) | the macOS keychain, as `apple-native-keyring-store` 1 |
 | [`rs_argon2`](rs_argon2/README.md) | password hashing, as `argon2` 0.5 |
@@ -120,6 +121,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_tracing`](rs_tracing/README.md) | events and levels, as `tracing` 0.1 |
 | [`rs_tracing_subscriber`](rs_tracing_subscriber/README.md) | events as text, as `tracing-subscriber` 0.3 |
 | [`rs_tungstenite`](rs_tungstenite/README.md) | WebSockets, as `tungstenite` 0.27 |
+| [`rs_url`](rs_url/README.md) | URLs, as `url` 2 |
 | [`rs_uuid`](rs_uuid/README.md) | UUIDs, as `uuid` 1 |
 | [`rs_zeroize`](rs_zeroize/README.md) | wiping secrets from memory, as `zeroize` 1 |
 | [`rs_zip`](rs_zip/README.md) | ZIP archives, as `zip` |

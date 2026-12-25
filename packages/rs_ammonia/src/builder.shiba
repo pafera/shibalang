@@ -1,0 +1,620 @@
+//! The settings.
+use std::borrow::{Borrow, Cow}
+use std::collections::{HashMap, HashSet}
+use std::io
+use std::iter::IntoIterator as IntoIter
+
+use rs_url::Url
+
+use pkg::clean::clean_dom
+use pkg::document::Document
+use pkg::rewrite::{AttributeFilter, UrlRelative}
+
+/// An HTML sanitizer.
+#[derive(Debug)]
+pub struct Builder<'a> {
+    pub(package) tags: HashSet<&'a str>
+    pub(package) clean_content_tags: HashSet<&'a str>
+    pub(package) tag_attributes: HashMap<&'a str, HashSet<&'a str>>
+    pub(package) tag_attribute_values: HashMap<&'a str, HashMap<&'a str, HashSet<&'a str>>>
+    pub(package) set_tag_attribute_values: HashMap<&'a str, HashMap<&'a str, &'a str>>
+    pub(package) generic_attributes: HashSet<&'a str>
+    pub(package) url_schemes: HashSet<&'a str>
+    pub(package) url_relative: UrlRelative<'a>
+    pub(package) attribute_filter: Option<Box<dyn AttributeFilter>>
+    pub(package) link_rel: Option<&'a str>
+    pub(package) allowed_classes: HashMap<&'a str, HashSet<&'a str>>
+    pub(package) strip_comments: bool
+    pub(package) id_prefix: Option<&'a str>
+    pub(package) generic_attribute_prefixes: Option<HashSet<&'a str>>
+}
+
+impl<'a> Default for Builder<'a> {
+    fn default() -> Self {
+        let tags = HashSet::from([
+            "a",
+            "abbr",
+            "acronym",
+            "area",
+            "article",
+            "aside",
+            "b",
+            "bdi",
+            "bdo",
+            "blockquote",
+            "br",
+            "caption",
+            "center",
+            "cite",
+            "code",
+            "col",
+            "colgroup",
+            "data",
+            "dd",
+            "del",
+            "details",
+            "dfn",
+            "div",
+            "dl",
+            "dt",
+            "em",
+            "figcaption",
+            "figure",
+            "footer",
+            "h1",
+            "h2",
+            "h3",
+            "h4",
+            "h5",
+            "h6",
+            "header",
+            "hgroup",
+            "hr",
+            "i",
+            "img",
+            "ins",
+            "kbd",
+            "li",
+            "map",
+            "mark",
+            "nav",
+            "ol",
+            "p",
+            "pre",
+            "q",
+            "rp",
+            "rt",
+            "rtc",
+            "ruby",
+            "s",
+            "samp",
+            "small",
+            "span",
+            "strike",
+            "strong",
+            "sub",
+            "summary",
+            "sup",
+            "table",
+            "tbody",
+            "td",
+            "th",
+            "thead",
+            "time",
+            "tr",
+            "tt",
+            "u",
+            "ul",
+            "var",
+            "wbr",
+        ])
+        let clean_content_tags = HashSet::from(["script", "style"])
+        let generic_attributes = HashSet::from(["lang", "title"])
+        let tag_attributes = HashMap::from([
+            ("a", HashSet::from(["href", "hreflang"])),
+            ("bdo", HashSet::from(["dir"])),
+            ("blockquote", HashSet::from(["cite"])),
+            ("col", HashSet::from(["align", "char", "charoff", "span"])),
+            ("colgroup", HashSet::from(["align", "char", "charoff", "span"])),
+            ("del", HashSet::from(["cite", "datetime"])),
+            ("hr", HashSet::from(["align", "size", "width"])),
+            ("img", HashSet::from(["align", "alt", "height", "src", "width"])),
+            ("ins", HashSet::from(["cite", "datetime"])),
+            ("ol", HashSet::from(["start"])),
+            ("q", HashSet::from(["cite"])),
+            ("table", HashSet::from(["align", "char", "charoff", "summary"])),
+            ("tbody", HashSet::from(["align", "char", "charoff"])),
+            ("td", HashSet::from(["align", "char", "charoff", "colspan", "headers", "rowspan"])),
+            ("tfoot", HashSet::from(["align", "char", "charoff"])),
+            (
+                "th",
+                HashSet::from([
+                    "align", "char", "charoff", "colspan", "headers", "rowspan", "scope",
+                ]),
+            ),
+            ("thead", HashSet::from(["align", "char", "charoff"])),
+            ("tr", HashSet::from(["align", "char", "charoff"])),
+        ])
+        let tag_attribute_values = HashMap::new()
+        let set_tag_attribute_values = HashMap::new()
+        let url_schemes = HashSet::from([
+            "bitcoin",
+            "ftp",
+            "ftps",
+            "geo",
+            "http",
+            "https",
+            "im",
+            "irc",
+            "ircs",
+            "magnet",
+            "mailto",
+            "mms",
+            "mx",
+            "news",
+            "nntp",
+            "openpgp4fpr",
+            "sip",
+            "sms",
+            "smsto",
+            "ssh",
+            "tel",
+            "url",
+            "webcal",
+            "wtai",
+            "xmpp",
+        ])
+        let allowed_classes = HashMap::new()
+        Builder {
+            tags,
+            clean_content_tags,
+            tag_attributes,
+            tag_attribute_values,
+            set_tag_attribute_values,
+            generic_attributes,
+            url_schemes,
+            url_relative: UrlRelative::PassThrough,
+            attribute_filter: None,
+            link_rel: Some("noopener noreferrer"),
+            allowed_classes,
+            strip_comments: true,
+            id_prefix: None,
+            generic_attribute_prefixes: None,
+        }
+    }
+}
+
+impl<'a> Builder<'a> {
+    /// Sets the tags that are allowed.
+    pub fn tags(&mut self, value: HashSet<&'a str>) -> &mut Self {
+        self.tags = value
+        self
+    }
+    /// Add additonal whitelisted tags without overwriting old ones.
+    pub fn add_tags<T, I>(
+        &mut self,
+        it: I,
+    ) -> &mut Self where T: ?Sized + Borrow<str> + 'a, I: IntoIter<Item = &'a T> {
+        self.tags.extend(it.into_iter().map(Borrow::borrow))
+        self
+    }
+    /// Remove already-whitelisted tags.
+    pub fn rm_tags<'b, T, I>(
+        &mut self,
+        it: I,
+    ) -> &mut Self where T: ?Sized + Borrow<str> + 'b, I: IntoIter<Item = &'b T> {
+        for i in it {
+            self.tags.remove(i.borrow())
+        }
+        self
+    }
+    /// Returns a copy of the set of whitelisted tags.
+    pub fn clone_tags(&self) -> HashSet<&'a str> {
+        self.tags.clone()
+    }
+    /// Sets the tags whose contents will be completely removed from the output.
+    pub fn clean_content_tags(&mut self, value: HashSet<&'a str>) -> &mut Self {
+        self.clean_content_tags = value
+        self
+    }
+    /// Add additonal blacklisted clean-content tags without overwriting old ones.
+    pub fn add_clean_content_tags<T, I>(
+        &mut self,
+        it: I,
+    ) -> &mut Self where T: ?Sized + Borrow<str> + 'a, I: IntoIter<Item = &'a T> {
+        self.clean_content_tags.extend(it.into_iter().map(Borrow::borrow))
+        self
+    }
+    /// Remove already-blacklisted clean-content tags.
+    pub fn rm_clean_content_tags<'b, T, I>(
+        &mut self,
+        it: I,
+    ) -> &mut Self where T: ?Sized + Borrow<str> + 'b, I: IntoIter<Item = &'b T> {
+        for i in it {
+            self.clean_content_tags.remove(i.borrow())
+        }
+        self
+    }
+    /// Returns a copy of the set of blacklisted clean-content tags.
+    pub fn clone_clean_content_tags(&self) -> HashSet<&'a str> {
+        self.clean_content_tags.clone()
+    }
+    /// Sets the HTML attributes that are allowed on specific tags.
+    pub fn tag_attributes(&mut self, value: HashMap<&'a str, HashSet<&'a str>>) -> &mut Self {
+        self.tag_attributes = value
+        self
+    }
+    /// Add additonal whitelisted tag-specific attributes without overwriting old ones.
+    pub fn add_tag_attributes<T, U, I>(
+        &mut self,
+        tag: &'a U,
+        it: I,
+    ) -> &mut Self where T: ?Sized + Borrow<str> + 'a, U: ?Sized + Borrow<str> + 'a,
+        I: IntoIter<Item = &'a T> {
+        self.tag_attributes.entry(tag.borrow()).or_default().extend(
+            it.into_iter().map(Borrow::borrow),
+        )
+        self
+    }
+    /// Remove already-whitelisted tag-specific attributes.
+    pub fn rm_tag_attributes<'b, 'c, T, U, I>(
+        &mut self,
+        tag: &'c U,
+        it: I,
+    ) -> &mut Self where T: ?Sized + Borrow<str> + 'b, U: ?Sized + Borrow<str> + 'c,
+        I: IntoIter<Item = &'b T> {
+        if let Some(tag) = self.tag_attributes.get_mut(tag.borrow()) {
+            for i in it {
+                tag.remove(i.borrow())
+            }
+        }
+        self
+    }
+    /// Returns a copy of the set of whitelisted tag-specific attributes.
+    pub fn clone_tag_attributes(&self) -> HashMap<&'a str, HashSet<&'a str>> {
+        self.tag_attributes.clone()
+    }
+    /// Sets the values of HTML attributes that are allowed on specific tags.
+    pub fn tag_attribute_values(
+        &mut self,
+        value: HashMap<&'a str, HashMap<&'a str, HashSet<&'a str>>>,
+    ) -> &mut Self {
+        self.tag_attribute_values = value
+        self
+    }
+    /// Add additonal whitelisted tag-specific attribute values without overwriting old ones.
+    pub fn add_tag_attribute_values<T, U, V, I>(
+        &mut self,
+        tag: &'a U,
+        attribute: &'a V,
+        it: I,
+    ) -> &mut Self where T: ?Sized + Borrow<str> + 'a, U: ?Sized + Borrow<str> + 'a,
+        V: ?Sized + Borrow<str> + 'a, I: IntoIter<Item = &'a T> {
+        self.tag_attribute_values.entry(tag.borrow()).or_default().entry(
+            attribute.borrow(),
+        ).or_default().extend(it.into_iter().map(Borrow::borrow))
+        self
+    }
+    /// Remove already-whitelisted tag-specific attribute values.
+    pub fn rm_tag_attribute_values<'b, 'c, T, U, V, I>(
+        &mut self,
+        tag: &'c U,
+        attribute: &'c V,
+        it: I,
+    ) -> &mut Self where T: ?Sized + Borrow<str> + 'b, U: ?Sized + Borrow<str> + 'c,
+        V: ?Sized + Borrow<str> + 'c, I: IntoIter<Item = &'b T> {
+        if let Some(attrs) = self.tag_attribute_values.get_mut(tag.borrow()).and_then(
+            fn(map) { map.get_mut(attribute.borrow()) },
+        ) {
+            for i in it {
+                attrs.remove(i.borrow())
+            }
+        }
+        self
+    }
+    /// Returns a copy of the set of whitelisted tag-specific attribute values.
+    pub fn clone_tag_attribute_values(&self) -> HashMap<
+        &'a str,
+        HashMap<&'a str, HashSet<&'a str>>,
+    > {
+        self.tag_attribute_values.clone()
+    }
+    /// Sets the values of HTML attributes that are to be set on specific tags.
+    pub fn set_tag_attribute_values(
+        &mut self,
+        value: HashMap<&'a str, HashMap<&'a str, &'a str>>,
+    ) -> &mut Self {
+        self.set_tag_attribute_values = value
+        self
+    }
+    /// Add an attribute value to set on a specific element.
+    pub fn set_tag_attribute_value<T, A, V>(
+        &mut self,
+        tag: &'a T,
+        attribute: &'a A,
+        value: &'a V,
+    ) -> &mut Self where T: ?Sized + Borrow<str> + 'a, A: ?Sized + Borrow<str> + 'a,
+        V: ?Sized + Borrow<str> + 'a {
+        self.set_tag_attribute_values.entry(tag.borrow()).or_default().insert(
+            attribute.borrow(),
+            value.borrow(),
+        )
+        self
+    }
+    /// Remove existing tag-specific attribute values to be set.
+    pub fn rm_set_tag_attribute_value<T, A>(
+        &mut self,
+        tag: &'a T,
+        attribute: &'a A,
+    ) -> &mut Self where T: ?Sized + Borrow<str> + 'a, A: ?Sized + Borrow<str> + 'a {
+        if let Some(attributes) = self.set_tag_attribute_values.get_mut(tag.borrow()) {
+            attributes.remove(attribute.borrow())
+        }
+        self
+    }
+    /// Returns the value that will be set for the attribute on the element, if any.
+    pub fn get_set_tag_attribute_value<T, A>(
+        &self,
+        tag: &'a T,
+        attribute: &'a A,
+    ) -> Option<&'a str> where T: ?Sized + Borrow<str> + 'a, A: ?Sized + Borrow<str> + 'a {
+        self.set_tag_attribute_values.get(tag.borrow()).and_then(
+            fn(map) { map.get(attribute.borrow()) },
+        ).copied()
+    }
+    /// Returns a copy of the set of tag-specific attribute values to be set.
+    pub fn clone_set_tag_attribute_values(&self) -> HashMap<&'a str, HashMap<&'a str, &'a str>> {
+        self.set_tag_attribute_values.clone()
+    }
+    /// Sets the prefix of attributes that are allowed on any tag.
+    pub fn generic_attribute_prefixes(&mut self, value: HashSet<&'a str>) -> &mut Self {
+        self.generic_attribute_prefixes = Some(value)
+        self
+    }
+    /// Add additional whitelisted attribute prefix without overwriting old ones.
+    pub fn add_generic_attribute_prefixes<T, I>(
+        &mut self,
+        it: I,
+    ) -> &mut Self where T: ?Sized + Borrow<str> + 'a, I: IntoIter<Item = &'a T> {
+        self.generic_attribute_prefixes.get_or_insert_with(HashSet::new).extend(
+            it.into_iter().map(Borrow::borrow),
+        )
+        self
+    }
+    /// Remove already-whitelisted attribute prefixes.
+    pub fn rm_generic_attribute_prefixes<'b, T, I>(
+        &mut self,
+        it: I,
+    ) -> &mut Self where T: ?Sized + Borrow<str> + 'b, I: IntoIter<Item = &'b T> {
+        if let Some(true) = self.generic_attribute_prefixes.as_mut().map(
+            fn(prefixes) {
+                for i in it {
+                    let _ = prefixes.remove(i.borrow())
+                }
+                prefixes.is_empty()
+            },
+        ) {
+            self.generic_attribute_prefixes = None
+        }
+        self
+    }
+    /// Returns a copy of the set of whitelisted attribute prefixes.
+    pub fn clone_generic_attribute_prefixes(&self) -> Option<HashSet<&'a str>> {
+        self.generic_attribute_prefixes.clone()
+    }
+    /// Sets the attributes that are allowed on any tag.
+    pub fn generic_attributes(&mut self, value: HashSet<&'a str>) -> &mut Self {
+        self.generic_attributes = value
+        self
+    }
+    /// Add additonal whitelisted attributes without overwriting old ones.
+    pub fn add_generic_attributes<T, I>(
+        &mut self,
+        it: I,
+    ) -> &mut Self where T: ?Sized + Borrow<str> + 'a, I: IntoIter<Item = &'a T> {
+        self.generic_attributes.extend(it.into_iter().map(Borrow::borrow))
+        self
+    }
+    /// Remove already-whitelisted attributes.
+    pub fn rm_generic_attributes<'b, T, I>(
+        &mut self,
+        it: I,
+    ) -> &mut Self where T: ?Sized + Borrow<str> + 'b, I: IntoIter<Item = &'b T> {
+        for i in it {
+            self.generic_attributes.remove(i.borrow())
+        }
+        self
+    }
+    /// Returns a copy of the set of whitelisted attributes.
+    pub fn clone_generic_attributes(&self) -> HashSet<&'a str> {
+        self.generic_attributes.clone()
+    }
+    /// Sets the URL schemes permitted on `href` and `src` attributes.
+    pub fn url_schemes(&mut self, value: HashSet<&'a str>) -> &mut Self {
+        self.url_schemes = value
+        self
+    }
+    /// Add additonal whitelisted URL schemes without overwriting old ones.
+    pub fn add_url_schemes<T, I>(
+        &mut self,
+        it: I,
+    ) -> &mut Self where T: ?Sized + Borrow<str> + 'a, I: IntoIter<Item = &'a T> {
+        self.url_schemes.extend(it.into_iter().map(Borrow::borrow))
+        self
+    }
+    /// Remove already-whitelisted attributes.
+    pub fn rm_url_schemes<'b, T, I>(
+        &mut self,
+        it: I,
+    ) -> &mut Self where T: ?Sized + Borrow<str> + 'b, I: IntoIter<Item = &'b T> {
+        for i in it {
+            self.url_schemes.remove(i.borrow())
+        }
+        self
+    }
+    /// Returns a copy of the set of whitelisted URL schemes.
+    pub fn clone_url_schemes(&self) -> HashSet<&'a str> {
+        self.url_schemes.clone()
+    }
+    /// Configures the behavior for relative URLs: pass-through, resolve-with-base, or deny.
+    pub fn url_relative(&mut self, value: UrlRelative<'a>) -> &mut Self {
+        self.url_relative = value
+        self
+    }
+    /// Allows rewriting of all attributes using a callback.
+    pub fn attribute_filter<CallbackFn>(
+        &mut self,
+        callback: CallbackFn,
+    ) -> &mut Self where CallbackFn: Fn(&str, &str, &str) -> Option<Cow<'_, str>> + Send + Sync +
+        'static {
+        assert(self.attribute_filter.is_none(), &format("attribute_filter can be set only once"))
+        self.attribute_filter = Some(Box::new(callback))
+        self
+    }
+    /// Returns `true` if the relative URL resolver is set to `Deny`.
+    pub fn is_url_relative_deny(&self) -> bool {
+        match self.url_relative {
+            UrlRelative::Deny => {
+                true
+            }
+            _ => {
+                false
+            }
+        }
+    }
+    /// Returns `true` if the relative URL resolver is set to `PassThrough`.
+    pub fn is_url_relative_pass_through(&self) -> bool {
+        match self.url_relative {
+            UrlRelative::PassThrough => {
+                true
+            }
+            _ => {
+                false
+            }
+        }
+    }
+    /// Returns `true` if the relative URL resolver is set to `Custom`.
+    pub fn is_url_relative_custom(&self) -> bool {
+        match self.url_relative {
+            UrlRelative::Custom(_) => {
+                true
+            }
+            _ => {
+                false
+            }
+        }
+    }
+    /// Returns `true` if the relative URL resolver is set to `RewriteWithBase`.
+    pub fn is_url_relative_rewrite_with_base(&self) -> bool {
+        match self.url_relative {
+            UrlRelative::RewriteWithBase(_) => {
+                true
+            }
+            _ => {
+                false
+            }
+        }
+    }
+    /// Returns `true` if the relative URL resolver is set to `RewriteWithRoot`.
+    pub fn is_url_relative_rewrite_with_root(&self) -> bool {
+        match self.url_relative {
+            UrlRelative::RewriteWithRoot { .. } => {
+                true
+            }
+            _ => {
+                false
+            }
+        }
+    }
+    /// Returns the base [`Url`] when the relative URL resolver is set to
+    /// [`UrlRelative::RewriteWithBase`], or `None` otherwise.
+    pub fn url_relative_base(&self) -> Option<&Url> {
+        match self.url_relative {
+            UrlRelative::RewriteWithBase(ref base) => Some(base)
+            _ => None
+        }
+    }
+    /// Configures a `rel` attribute that will be added on links.
+    pub fn link_rel(&mut self, value: Option<&'a str>) -> &mut Self {
+        self.link_rel = value
+        self
+    }
+    /// Returns the settings for links' `rel` attribute, if one is set.
+    pub fn get_link_rel(&self) -> Option<&str> {
+        self.link_rel
+    }
+    /// Sets the CSS classes that are allowed on specific tags.
+    pub fn allowed_classes(&mut self, value: HashMap<&'a str, HashSet<&'a str>>) -> &mut Self {
+        self.allowed_classes = value
+        self
+    }
+    /// Add additonal whitelisted classes without overwriting old ones.
+    pub fn add_allowed_classes<T, U, I>(
+        &mut self,
+        tag: &'a U,
+        it: I,
+    ) -> &mut Self where T: ?Sized + Borrow<str> + 'a, U: ?Sized + Borrow<str> + 'a,
+        I: IntoIter<Item = &'a T> {
+        self.allowed_classes.entry(tag.borrow()).or_default().extend(
+            it.into_iter().map(Borrow::borrow),
+        )
+        self
+    }
+    /// Remove already-whitelisted attributes.
+    pub fn rm_allowed_classes<'b, 'c, T, U, I>(
+        &mut self,
+        tag: &'c U,
+        it: I,
+    ) -> &mut Self where T: ?Sized + Borrow<str> + 'b, U: ?Sized + Borrow<str> + 'c,
+        I: IntoIter<Item = &'b T> {
+        if let Some(tag) = self.allowed_classes.get_mut(tag.borrow()) {
+            for i in it {
+                tag.remove(i.borrow())
+            }
+        }
+        self
+    }
+    /// Returns a copy of the set of whitelisted class attributes.
+    pub fn clone_allowed_classes(&self) -> HashMap<&'a str, HashSet<&'a str>> {
+        self.allowed_classes.clone()
+    }
+    /// Configures the handling of HTML comments.
+    pub fn strip_comments(&mut self, value: bool) -> &mut Self {
+        self.strip_comments = value
+        self
+    }
+    /// Returns `true` if comment stripping is turned on.
+    pub fn will_strip_comments(&self) -> bool {
+        self.strip_comments
+    }
+    /// Prefixes all "id" attribute values with a given string.  Note that the tag and
+    /// attribute themselves must still be whitelisted.
+    pub fn id_prefix(&mut self, value: Option<&'a str>) -> &mut Self {
+        self.id_prefix = value
+        self
+    }
+    /// Constructs a `Builder` instance configured with the default options.
+    pub fn new() -> Self {
+        Self::default()
+    }
+    /// Constructs a `Builder` instance configured with no allowed tags.
+    pub fn empty() -> Self {
+        Self {
+            tags: HashSet::new(),
+            ..Self::default()
+        }
+    }
+    /// Sanitizes an HTML fragment in a string according to the configured options.
+    pub fn clean(&self, src: &str) -> Document {
+        clean_dom(self, html::parse_fragment(src))
+    }
+    /// Sanitizes an HTML fragment from a reader according to the configured options.
+    pub fn clean_from_reader<R>(&self, mut src: R) -> Result<
+        Document,
+        io::Error,
+    > where R: io::Read {
+        let mut bytes = Vec::new()
+        src.read_to_end(&mut bytes)?
+        Ok(clean_dom(self, html::parse_fragment_bytes(&bytes)))
+    }
+}

@@ -1,0 +1,154 @@
+//! The cleaned HTML, and how a tree is written.
+use std::fmt::{Debug, Display, Formatter}
+use std::io
+
+use html::{Attr, Dom, NodeData, NodeId, Ns}
+
+/// Clean HTML: print it, or make it a string.
+pub struct Document { text: String }
+
+impl Document {
+    pub(package) fn new(text: String) -> Document {
+        Document { text }
+    }
+    pub fn write_to<W>(&self, mut writer: W) -> Result<(), io::Error> where W: io::Write {
+        writer.write_all(self.text.as_bytes())
+    }
+}
+
+impl Clone for Document {
+    /// As in Rust, this parses it again.
+    fn clone(&self) -> Document {
+        let dom = html::parse_fragment(&self.text)
+        let attrs = fn(at: NodeId) {
+            match &dom.node(at).data {
+                NodeData::Element { attrs, .. } => attrs.as_slice()
+                _ => &[]
+            }
+        }
+        let root = dom.children(dom.document())[0]
+        Document::new(serialize(&dom, root, fn(at) { dom.children(at) }, attrs))
+    }
+}
+
+impl Display for Document {
+    fn fmt(&self, f: &mut Formatter) {
+        Display::fmt(&self.text, f)
+    }
+}
+
+impl Debug for Document {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str("Document(")
+        Display::fmt(self, f)
+        f.write_str(")")
+    }
+}
+
+impl From<Document> for String {
+    fn from(document: Document) -> String {
+        document.text
+    }
+}
+
+enum Step {
+    Open(NodeId)
+    Close(NodeId)
+}
+
+/// The elements whose text is written as it is.
+fn is_raw(tag: &str) -> bool {
+    match tag {
+        "style" | "script" | "xmp" | "iframe" | "noembed" | "noframes" | "plaintext" | "noscript" => true
+        _ => false
+    }
+}
+
+fn is_void(tag: &str) -> bool {
+    match tag {
+        "area" | "base" | "basefont" | "bgsound" | "br" | "col" | "embed" | "frame" | "hr" | "img" | "input" | "keygen" | "link" | "meta" | "param" | "source" | "track" | "wbr" => true
+        _ => false
+    }
+}
+
+fn escape(out: &mut String, text: &str, in_attribute: bool) {
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;")
+            '\u{a0}' => out.push_str("&nbsp;")
+            '<' => out.push_str("&lt;")
+            '>' => out.push_str("&gt;")
+            '"' if in_attribute => out.push_str("&quot;")
+            _ => out.push(c)
+        }
+    }
+}
+
+/// What is in `root`, as html5ever 0.40 writes it. The tree is as `children` and `attrs`
+/// say, not as in `dom`.
+pub(package) fn serialize<'a, C, A>(
+    dom: &'a Dom,
+    root: NodeId,
+    children: C,
+    attrs: A,
+) -> String where C: Fn(NodeId) -> &'a [NodeId], A: Fn(NodeId) -> &'a [Attr] {
+    let mut out = String::new()
+    let mut steps: Vec<Step> = children(root).iter().rev().map(fn(at) { Step::Open(*at) }).collect()
+    // For each open element, whether its text is raw.
+    let mut raw = vec![false]
+    while let Some(step) = steps.pop() {
+        match step {
+            Step::Close(at) => {
+                raw.pop()
+                if let NodeData::Element { name, .. } = &dom.node(at).data {
+                    out.push_str("</")
+                    out.push_str(&name.local)
+                    out.push('>')
+                }
+            }
+            Step::Open(at) => match &dom.node(at).data {
+                NodeData::Element { name, .. } => {
+                    out.push('<')
+                    out.push_str(&name.local)
+                    for attr in attrs(at) {
+                        out.push(' ')
+                        match attr.name.ns {
+                            Ns::Xml => out.push_str("xml:")
+                            Ns::Xmlns if attr.name.local != "xmlns" => out.push_str("xmlns:")
+                            Ns::XLink => out.push_str("xlink:")
+                            _ => {}
+                        }
+                        out.push_str(&attr.name.local)
+                        out.push_str("=\"")
+                        escape(&mut out, &attr.value, true)
+                        out.push('"')
+                    }
+                    out.push('>')
+                    if name.ns == Ns::Html && is_void(&name.local) {
+                        continue
+                    }
+                    raw.push(name.ns == Ns::Html && is_raw(&name.local))
+                    steps.push(Step::Close(at))
+                    steps.extend(children(at).iter().rev().map(fn(at) { Step::Open(*at) }))
+                }
+                NodeData::Text { contents } => if *raw.last().unwrap() {
+                    out.push_str(contents)
+                } else {
+                    escape(&mut out, contents, false)
+                }
+                NodeData::Comment { contents } => {
+                    out.push_str("<!--")
+                    out.push_str(contents)
+                    out.push_str("-->")
+                }
+                NodeData::Doctype { name, .. } => {
+                    out.push_str("<!DOCTYPE ")
+                    out.push_str(name)
+                    out.push('>')
+                }
+                NodeData::ProcessingInstruction { .. } | NodeData::Document => {}
+            }
+        }
+    }
+    out
+}

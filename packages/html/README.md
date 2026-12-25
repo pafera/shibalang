@@ -29,6 +29,7 @@ fn main() {
 |---|---|
 | `parse_document(&str) -> Dom` | parses a whole page |
 | `parse_document_bytes(&[u8]) -> Dom` | the same; bytes that are not UTF-8 are replaced |
+| `parse_fragment(&str) -> Dom`, `parse_fragment_bytes(&[u8])` | parses what goes into a `<div>`, by the rules of html5ever 0.40 with scripting on |
 | `document()`, `node(id)`, `children(id)`, `parent(id)`, `len()` | walk the `Dom` by `NodeId` |
 | `template_contents(id)` | what is inside a `<template>` |
 | `Dom::quirks_mode` | the quirks mode of the page |
@@ -55,8 +56,8 @@ Text may arrive in more than one `Characters` token.
 ## Limits
 
 - Input is UTF-8 only. The parser does not detect other encodings.
-- It parses whole documents, not fragments.
-- Scripting is off, so the content of `<noscript>` is parsed as markup.
+- A fragment is always parsed as inside a `<div>`.
+- In a document scripting is off, so the content of `<noscript>` is parsed as markup.
 - Bad input never fails or panics.
 
 ## Development

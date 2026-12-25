@@ -1,0 +1,164 @@
+//! Percent-encoding with the sets of the URL Standard, and form encoding.
+use std::borrow::Cow
+
+/// The bytes one part of a URL may not hold as they are.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(package) enum Set {
+    Controls
+    Fragment
+    Query
+    SpecialQuery
+    Path
+    Userinfo
+    Segment
+    SpecialSegment
+}
+
+impl Set {
+    fn has(self, b: u8) -> bool {
+        if b < 0x20 || b >= 0x7f {
+            return true
+        }
+        let extra: &[u8] = match self {
+            Set::Controls => b""
+            Set::Fragment => b" \"<>`"
+            Set::Query => b" \"#<>"
+            Set::SpecialQuery => b" \"#<>'"
+            Set::Path => b" \"#<>?^`{}"
+            Set::Userinfo => b" \"#<>?^`{}/:;=@[\\]|"
+            Set::Segment => b" \"#<>?^`{}/%"
+            Set::SpecialSegment => b" \"#<>?^`{}/%\\"
+        }
+        extra.contains(&b)
+    }
+}
+
+const HEX: &[u8] = b"0123456789ABCDEF"
+
+fn push_encoded(out: &mut String, b: u8) {
+    out.push('%')
+    out.push(HEX[(b >> 4) as usize] as char)
+    out.push(HEX[(b & 15) as usize] as char)
+}
+
+pub(package) fn encode(out: &mut String, text: &str, set: Set) {
+    for b in text.bytes() {
+        if set.has(b) {
+            push_encoded(out, b)
+        } else {
+            out.push(b as char)
+        }
+    }
+}
+
+fn digit(b: Option<&u8>) -> Option<u8> {
+    match b {
+        Some(&b) => (b as char).to_digit(16).map(fn(d) { d as u8 })
+        None => None
+    }
+}
+
+/// The bytes `%XX` stand for; a `%` without two digits stays.
+pub(package) fn decode(text: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::with_capacity(text.len())
+    let mut i = 0
+    while i < text.len() {
+        let b = text[i]
+        if b == b'%' {
+            if let (Some(high), Some(low)) = (digit(text.get(i + 1)), digit(text.get(i + 2))) {
+                out.push(high * 16 + low)
+                i += 3
+                continue
+            }
+        }
+        out.push(b)
+        i += 1
+    }
+    out
+}
+
+/// One name or value as `application/x-www-form-urlencoded` has it.
+pub(package) fn encode_form(out: &mut String, text: &[u8]) {
+    for &b in text {
+        if b.is_ascii_alphanumeric() || b"*-._".contains(&b) {
+            out.push(b as char)
+        } else if b == b' ' {
+            out.push('+')
+        } else {
+            push_encoded(out, b)
+        }
+    }
+}
+
+/// The pairs of a form or a query, in order.
+#[derive(Clone, Copy)]
+pub struct Parse<'a> { pub(package) rest: &'a [u8] }
+
+/// The same as `String`s.
+pub struct ParseIntoOwned<'a> { pairs: Parse<'a> }
+
+impl<'a> Parse<'a> {
+    pub fn into_owned(self) -> ParseIntoOwned<'a> {
+        ParseIntoOwned { pairs: self }
+    }
+}
+
+impl<'a> Iterator for Parse<'a> {
+    type Item = (Cow<'a, str>, Cow<'a, str>)
+    fn next(&mut self) -> Option<(Cow<'a, str>, Cow<'a, str>)> {
+        while !self.rest.is_empty() {
+            let (part, rest) = cut(self.rest, b'&')
+            self.rest = rest
+            if !part.is_empty() {
+                let (name, value) = cut(part, b'=')
+                return Some((decode_form(name), decode_form(value)))
+            }
+        }
+        None
+    }
+}
+
+impl<'a> Iterator for ParseIntoOwned<'a> {
+    type Item = (String, String)
+    fn next(&mut self) -> Option<(String, String)> {
+        self.pairs.next().map(
+            fn(item) {
+                let (name, value) = item
+                (name.into_owned(), value.into_owned())
+            },
+        )
+    }
+}
+
+/// What is before the first `mark`, and what is after it.
+fn cut(text: &[u8], mark: u8) -> (&[u8], &[u8]) {
+    match text.iter().position(fn(b) { *b == mark }) {
+        Some(at) => (&text[..at], &text[at + 1..])
+        None => (text, &text[text.len()..])
+    }
+}
+
+fn decode_form(text: &[u8]) -> Cow<'_, str> {
+    if !text.iter().any(
+        fn(b) {
+            match b {
+                b'+' | b'%' => true
+                _ => false
+            }
+        },
+    ) {
+        if let Ok(same) = std::str::from_utf8(text) {
+            return Cow::Borrowed(same)
+        }
+    }
+    let spaced: Vec<u8> = text.iter().map(
+        fn(b) {
+            if *b == b'+' {
+                b' '
+            } else {
+                *b
+            }
+        },
+    ).collect()
+    Cow::Owned(String::from_utf8_lossy(&decode(&spaced)))
+}

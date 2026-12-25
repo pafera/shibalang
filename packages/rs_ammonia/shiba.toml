@@ -1,0 +1,9 @@
+[package]
+name = "rs_ammonia"
+version = "0.1.0"
+description = "an HTML filter with the API of the Rust crate ammonia 4, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies]
+html = { path = "../html" }
+rs_url = { path = "../rs_url" }

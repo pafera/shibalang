@@ -9,7 +9,7 @@ another language are translated to shiba and changed.
 html5ever
 ==============================================================================
 
-Version: 0.38.0
+Version: 0.38.0; two rules for fragments from 0.40.1
 URL:     https://github.com/servo/html5ever
 Licence: MIT OR Apache-2.0 (used here under MIT)
 Files:
@@ -48,7 +48,7 @@ DEALINGS IN THE SOFTWARE.
 markup5ever
 ==============================================================================
 
-Version: 0.38.0
+Version: 0.38.0; two rules for fragments from 0.40.1
 URL:     https://github.com/servo/html5ever
 Licence: MIT OR Apache-2.0 (used here under MIT)
 Files:

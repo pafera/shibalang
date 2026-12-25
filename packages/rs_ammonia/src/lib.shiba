@@ -1,0 +1,82 @@
+//! An HTML filter with the API of the Rust crate `ammonia` 4.
+use std::cmp::max
+use std::sync::LazyLock
+
+pub use builder::Builder
+pub use document::Document
+use html::{BufferQueue, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts}
+pub use rewrite::{AttributeFilter, UrlRelative, UrlRelativeEvaluate}
+pub use rs_url as url
+pub use rs_url::Url
+
+static AMMONIA: LazyLock<Builder<'static>> = LazyLock::new(fn() { Builder::default() })
+
+/// Clean HTML with a conservative set of defaults.
+pub fn clean(src: &str) -> String {
+    AMMONIA.clean(src).to_string()
+}
+
+/// Turn an arbitrary string into unformatted HTML.
+pub fn clean_text(src: &str) -> String {
+    let mut ret_val = String::with_capacity(max(4, src.len()))
+    for c in src.chars() {
+        let replacement = match c {
+            // this character, when confronted, will start a tag
+            '<' => "&lt;"
+            // in an unquoted attribute, will end the attribute value
+            '>' => "&gt;"
+            // in an attribute surrounded by double quotes, this character will end the attribute value
+            '\"' => "&quot;"
+            // in an attribute surrounded by single quotes, this character will end the attribute value
+            '\'' => "&apos;"
+            // in HTML5, returns a bogus parse error in an unquoted attribute, while in SGML/HTML, it will end an attribute value surrounded by backquotes
+            '`' => "&grave;"
+            // in an unquoted attribute, this character will end the attribute
+            '/' => "&#47;"
+            // starts an entity reference
+            '&' => "&amp;"
+            // if at the beginning of an unquoted attribute, will get ignored
+            '=' => "&#61;"
+            // will end an unquoted attribute
+            ' ' => "&#32;"
+            '\t' => "&#9;"
+            '\n' => "&#10;"
+            '\x0c' => "&#12;"
+            '\r' => "&#13;"
+            // a spec-compliant browser will perform this replacement anyway, but the middleware might not
+            '\0' => "&#65533;"
+            // ALL OTHER CHARACTERS ARE PASSED THROUGH VERBATIM
+            _ => {
+                ret_val.push(c)
+                continue
+            }
+        }
+        ret_val.push_str(replacement)
+    }
+    ret_val
+}
+
+struct Finder { found: bool }
+
+impl TokenSink for Finder {
+    fn process_token(&mut self, token: Token, _: u64) -> TokenSinkResult {
+        match token {
+            Token::Characters(_) | Token::EOF | Token::ParseError(_) => {}
+            _ => self.found = true
+        }
+        TokenSinkResult::Continue
+    }
+}
+
+/// Whether the text has a tag, a comment or another thing that is not text. That it has
+/// none does not make it safe in every place: use [`clean_text`] or [`clean`].
+pub fn is_html(input: &str) -> bool {
+    let mut tokenizer = Tokenizer::new(Finder { found: false }, TokenizerOpts::default())
+    let mut queue = BufferQueue::new()
+    if !input.is_empty() {
+        queue.push_back(input.to_string())
+    }
+    let _ = tokenizer.feed(&mut queue)
+    tokenizer.end()
+    tokenizer.sink().found
+}
