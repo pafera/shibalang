@@ -1,0 +1,29 @@
+//! stdout:
+//! /tmp x y=1 z
+//! [2] [] [1]
+//! windows: skip spawns a process (docs/windows.md)
+// A `Command` takes paths and OS strings where it takes text; the last word on a
+// variable decides, and `env_clear` drops the ones set before it.
+use std::path::Path
+use std::process::Command
+
+fn main() {
+    let shell = Path::new("/bin/sh")
+    let script = "echo \"$1\" \"$2\" y=$Y $Z$GONE"
+    let out = Command::new(shell).arg("-c").arg(script).arg("sh").arg(Path::new("/tmp")).args([
+        "x",
+    ]).env("Y", "1").envs([("Z", Path::new("z"))]).env("GONE", "gone").env_remove(
+        "GONE",
+    ).output().unwrap()
+    print("{}", String::from_utf8_lossy(&out.stdout))
+    let show = "echo \"[$A]\""
+    let sh = fn(c: &mut Command) {
+        print("{}", String::from_utf8_lossy(&c.arg("-c").arg(show).output().unwrap().stdout).trim())
+    }
+    sh(Command::new("/bin/sh").env("A", "1").env("A", "2"))
+    print(" ")
+    sh(Command::new("/bin/sh").env("A", "1").env_clear())
+    print(" ")
+    sh(Command::new("/bin/sh").env_remove("A").env("A", "1"))
+    println("")
+}

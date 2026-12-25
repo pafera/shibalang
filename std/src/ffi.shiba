@@ -4,6 +4,7 @@ use std::cmp::Ord
 use std::cmp::Ordering
 use std::cmp::PartialEq
 use std::cmp::PartialOrd
+use std::convert::AsRef
 use std::fmt::Debug
 use std::fmt::Formatter
 use std::hash::Hash
@@ -224,33 +225,9 @@ pub trait AsOsStr {
     fn as_os_str(&self) -> OsStr
 }
 
-impl AsOsStr for str {
+impl<T> AsOsStr for T where T: ?Sized + AsRef<str> {
     fn as_os_str(&self) -> OsStr {
-        OsStr::new(self)
-    }
-}
-
-impl AsOsStr for &str {
-    fn as_os_str(&self) -> OsStr {
-        OsStr::new(*self)
-    }
-}
-
-impl AsOsStr for &&str {
-    fn as_os_str(&self) -> OsStr {
-        OsStr::new(**self)
-    }
-}
-
-impl AsOsStr for String {
-    fn as_os_str(&self) -> OsStr {
-        OsStr::new(self)
-    }
-}
-
-impl AsOsStr for &String {
-    fn as_os_str(&self) -> OsStr {
-        OsStr::new(*self)
+        OsStr::new(self.as_ref())
     }
 }
 
@@ -282,12 +259,6 @@ impl AsOsStr for &OsString {
 impl AsOsStr for &[u8] {
     fn as_os_str(&self) -> OsStr {
         OsStr::from_bytes(self)
-    }
-}
-
-impl<const N: usize> AsOsStr for &[u8; N] {
-    fn as_os_str(&self) -> OsStr {
-        OsStr::from_bytes(*self)
     }
 }
 

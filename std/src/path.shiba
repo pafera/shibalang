@@ -1072,6 +1072,18 @@ impl PartialEq<PathBuf> for PathBuf {
 
 impl Eq for PathBuf {}
 
+impl<'a> PartialEq<Path<'a>> for PathBuf {
+    fn eq(&self, other: &Path<'a>) -> bool {
+        compare_paths(&self.text, other.text) == Ordering::Equal
+    }
+}
+
+impl<'a> PartialEq<PathBuf> for Path<'a> {
+    fn eq(&self, other: &PathBuf) -> bool {
+        compare_paths(self.text, &other.text) == Ordering::Equal
+    }
+}
+
 impl<'a> PartialOrd<Path<'a>> for Path<'a> {
     fn partial_cmp(&self, other: &Path<'a>) -> Option<Ordering> {
         Some(compare_paths(self.text, other.text))

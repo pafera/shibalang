@@ -1,5 +1,6 @@
 use std::convert::AsRef
 use std::env
+use std::ffi::AsOsStr
 use std::ffi::CString
 use std::ffi::OsStr
 use std::fmt::Debug
@@ -431,9 +432,9 @@ pub struct Command {
     program: Vec<u8>
     /// Each argument's bytes, which an `arg_os` may leave un-UTF-8.
     arguments: Vec<Vec<u8>>
-    keys: Vec<String>
-    values: Vec<String>
-    removed: Vec<String>
+    keys: Vec<Vec<u8>>
+    values: Vec<Vec<u8>>
+    removed: Vec<Vec<u8>>
     clear: bool
     cwd: Option<String>
     stdin: Stdio
@@ -705,8 +706,8 @@ struct SpawnArgs {
 
 impl Command {
     /// A command that runs `program`.
-    pub fn new(program: &str) -> Command {
-        Command::new_os(OsStr::from_bytes(program.as_bytes()))
+    pub fn new<S>(program: S) -> Command where S: AsOsStr {
+        Command::new_os(program.as_os_str())
     }
     /// A command that runs `program`, whose own name need not be UTF-8.
     pub fn new_os(program: OsStr) -> Command {
@@ -732,15 +733,14 @@ impl Command {
         }
     }
     /// Pass `argument` to the program.
-    pub fn arg(&mut self, argument: &str) -> &mut Command {
-        self.arguments.push(argument.as_bytes().to_vec())
-        self
+    pub fn arg<S>(&mut self, argument: S) -> &mut Command where S: AsOsStr {
+        self.arg_os(argument.as_os_str())
     }
     /// Pass every argument of `list`: an array, a slice, a `Vec` or an iterator of
-    /// `&str` or `String`.
-    pub fn args<I>(&mut self, list: I) -> &mut Command where I: IntoIterator, I::Item: AsRef<str> {
+    /// text or paths.
+    pub fn args<I>(&mut self, list: I) -> &mut Command where I: IntoIterator, I::Item: AsOsStr {
         for argument in list {
-            self.arguments.push(argument.as_ref().as_bytes().to_vec())
+            self.arg_os(argument.as_os_str())
         }
         self
     }
@@ -750,34 +750,44 @@ impl Command {
         self
     }
     /// Set environment variable `key` to `value` in the child.
-    pub fn env<K, V>(
-        &mut self,
-        key: K,
-        value: V,
-    ) -> &mut Command where K: AsRef<str>, V: AsRef<str> {
-        self.keys.push(String::from(key.as_ref()))
-        self.values.push(String::from(value.as_ref()))
+    pub fn env<K, V>(&mut self, key: K, value: V) -> &mut Command where K: AsOsStr, V: AsOsStr {
+        let key = key.as_os_str().as_bytes().to_vec()
+        self.forget(key.as_slice())
+        self.keys.push(key)
+        self.values.push(value.as_os_str().as_bytes().to_vec())
         self
     }
     /// Leave environment variable `key` out of the child's environment.
-    pub fn env_remove<K>(&mut self, key: K) -> &mut Command where K: AsRef<str> {
-        self.removed.push(String::from(key.as_ref()))
+    pub fn env_remove<K>(&mut self, key: K) -> &mut Command where K: AsOsStr {
+        let key = key.as_os_str().as_bytes().to_vec()
+        self.forget(key.as_slice())
+        self.removed.push(key)
         self
+    }
+    /// Drop what was said about `key`: the last call decides.
+    fn forget(&mut self, key: &[u8]) {
+        if let Some(at) = self.keys.iter().position(fn(k) { k.as_slice() == key }) {
+            self.keys.remove(at)
+            self.values.remove(at)
+        }
+        self.removed.retain(fn(k) { k.as_slice() != key })
     }
     /// Set each variable of `vars`.
     pub fn envs<I, K, V>(
         &mut self,
         vars: I,
-    ) -> &mut Command where I: std::iter::IntoIterator<Item = (K, V)>, K: AsRef<str>,
-        V: AsRef<str> {
+    ) -> &mut Command where I: std::iter::IntoIterator<Item = (K, V)>, K: AsOsStr, V: AsOsStr {
         for (key, value) in vars {
             self.env(key, value)
         }
         self
     }
-    /// Start the child with an empty environment.
+    /// Start the child with an empty environment, without what was set before.
     pub fn env_clear(&mut self) -> &mut Command {
         self.clear = true
+        self.keys.clear()
+        self.values.clear()
+        self.removed.clear()
         self
     }
     /// Run the child in `dir`.
@@ -798,10 +808,10 @@ impl Command {
     pub fn get_envs(&self) -> impl Iterator<Item = (OsStr, Option<OsStr>)> {
         let set = self.keys.iter().zip(self.values.iter()).map(
             fn(pair) {
-                (OsStr::from_bytes(pair.0.as_bytes()), Some(OsStr::from_bytes(pair.1.as_bytes())))
+                (OsStr::from_bytes(pair.0.as_slice()), Some(OsStr::from_bytes(pair.1.as_slice())))
             },
         )
-        let removed = self.removed.iter().map(fn(key) { (OsStr::from_bytes(key.as_bytes()), None) })
+        let removed = self.removed.iter().map(fn(key) { (OsStr::from_bytes(key.as_slice()), None) })
         set.chain(removed)
     }
     /// The directory it runs in, as Rust's `get_current_dir`.
@@ -1094,17 +1104,15 @@ impl Command {
         let mut entries: Vec<CString> = Vec::new()
         let mut index = 0
         while index < self.keys.len() {
-            let line = format(
-                "{}={}",
-                self.keys.as_slice()[index].as_str(),
-                self.values.as_slice()[index].as_str(),
-            )
-            entries.push(CString::new(&line)?)
+            let mut line = self.keys[index].clone()
+            line.push(61)
+            line.extend_from_copy(self.values[index].as_slice())
+            entries.push(CString::from_bytes(line.as_slice())?)
             index += 1
         }
         index = 0
         while index < self.removed.len() {
-            entries.push(CString::new(&self.removed.as_slice()[index])?)
+            entries.push(CString::from_bytes(self.removed[index].as_slice())?)
             index += 1
         }
         Ok(entries)
