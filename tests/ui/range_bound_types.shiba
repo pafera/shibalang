@@ -2,7 +2,7 @@
 // Only numbers and characters have an order in a pattern, as in Rust.
 fn f(x: bool) -> i32 {
     match x {
-        false..=true => 1 //~ E0710
+        false..=true => 1 //~ E0710 //~ E0710
     }
 }
 
