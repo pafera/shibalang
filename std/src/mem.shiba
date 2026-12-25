@@ -2,6 +2,8 @@ use std::default::Default
 use std::intrinsics
 use std::libc
 use std::ptr
+use std::result::Result
+use std::vec::Vec
 
 /// The size of `T` in bytes.
 pub const fn size_of<T>() -> usize {
@@ -83,7 +85,9 @@ pub fn find_byte(hay: &[u8], byte: u8, at: usize) -> usize {
 ///
 /// `memchr` on the needle's rarest byte, then a byte compare at each hit:
 /// libc's `memmem` runs at 1.4 GB/s on macOS where `memchr` runs at 15 GB/s,
-/// so the two-step search is ten times faster there.
+/// so the two-step search is ten times faster there. When the compares get
+/// long, [`find_linear`] takes over for a while, so the time is linear in both
+/// lengths.
 pub fn find_bytes(hay: &[u8], needle: &[u8], at: usize) -> usize {
     let width = needle.len()
     if width == 0 {
@@ -113,7 +117,16 @@ pub fn find_bytes(hay: &[u8], needle: &[u8], at: usize) -> usize {
         index += 1
     }
     let anchor_byte = needle[anchor]
+    // A second byte turns most hits away without a compare.
+    let other = if anchor == 0 {
+        1
+    } else {
+        0
+    }
+    let other_byte = needle[other]
     let last = hay.len() - width
+    let mut spent = 0
+    let mut shorter: Vec<usize> = Vec::new()
     let mut pos = at
     while pos <= last {
         let hit = find_byte(hay, anchor_byte, pos + anchor)
@@ -121,27 +134,95 @@ pub fn find_bytes(hay: &[u8], needle: &[u8], at: usize) -> usize {
             return hay.len()
         }
         let start = hit - anchor
-        if equal(hay.slice(start, start + width), needle) {
+        if hay[start + other] != other_byte {
+            pos = start + 1
+            continue
+        }
+        let same = same_bytes(hay.slice(start, start + width), needle)
+        if same == width {
             return start
         }
         pos = start + 1
+        // Short compares cost no more than the `memchr` calls.
+        if same <= 8 {
+            continue
+        }
+        spent += same
+        if spent / 4 > pos - at + width {
+            if shorter.is_empty() {
+                shorter = shorter_matches(needle)
+            }
+            // Until the bytes passed have paid for the compares.
+            match find_linear(hay, needle, &shorter, pos, at + spent / 4 - width) {
+                Ok(found) => return found
+                Err(next) => pos = next
+            }
+        }
     }
     hay.len()
 }
 
-/// Whether two slices of the same length hold the same bytes.
-fn equal(left: &[u8], right: &[u8]) -> bool {
+/// How many bytes two slices of the same length share at the start.
+#[inline]
+fn same_bytes(left: &[u8], right: &[u8]) -> usize {
     if left.len() != right.len() {
-        return false
+        return 0
     }
     let mut at = 0
     while at < left.len() {
         if left[at] != right[at] {
-            return false
+            return at
         }
         at += 1
     }
-    true
+    at
+}
+
+/// For each length of a match so far, the next shorter one that also ends there.
+#[cold]
+fn shorter_matches(needle: &[u8]) -> Vec<usize> {
+    let mut shorter: Vec<usize> = vec![0; needle.len()]
+    let mut same = 0
+    let mut index = 1
+    while index < needle.len() {
+        while same > 0 && needle[index] != needle[same] {
+            same = shorter[same - 1]
+        }
+        if needle[index] == needle[same] {
+            same += 1
+        }
+        shorter[index] = same
+        index += 1
+    }
+    shorter
+}
+
+/// [`find_bytes`] by Knuth, Morris and Pratt, which reads each byte of `hay`
+/// once. `Err` is where to go on: a place at or after `until` that no match
+/// begins before.
+#[cold]
+fn find_linear(hay: &[u8], needle: &[u8], shorter: &[usize], at: usize, until: usize) -> Result<
+    usize,
+    usize,
+> {
+    let mut same = 0
+    let mut index = at
+    while index < hay.len() {
+        while same > 0 && hay[index] != needle[same] {
+            same = shorter[same - 1]
+        }
+        if hay[index] == needle[same] {
+            same += 1
+        }
+        index += 1
+        if same == needle.len() {
+            return Ok(index - same)
+        }
+        if same == 0 && index >= until {
+            return Err(index)
+        }
+    }
+    Ok(hay.len())
 }
 
 /// How common `byte` is in text; lower is rarer, so a better anchor.
