@@ -40,19 +40,15 @@ impl std::error::Error for ParseError {}
 
 const PREFIXES: [&str; 4] = ["__Host-", "__Secure-", "__Http-", "__Host-Http-"]
 
-fn has_prefix(name: &str) -> bool {
-    PREFIXES.iter().any(
-        fn(prefix) {
-            name.get(..prefix.len()).is_some_and(fn(start) { start.eq_ignore_ascii_case(prefix) })
-        },
-    )
+fn has_prefix(name: &str, prefix: &str) -> bool {
+    name.get(..prefix.len()).is_some_and(fn(start) { start.eq_ignore_ascii_case(prefix) })
 }
 
 /// `text` without what is around it. Space that hides a prefix stays.
 pub(package) fn trim_name(text: &str) -> Result<&str, ParseError> {
     let text = text.trim_end().trim_start_matches([' ', '\t'])
     let name = text.trim_start()
-    if text.len() == name.len() || !has_prefix(name) {
+    if text.len() == name.len() || !PREFIXES.iter().any(fn(p) { has_prefix(name, p) }) {
         return Ok(name)
     }
     let leading = &text.as_bytes()[..text.len() - name.len()]
@@ -70,7 +66,8 @@ fn decoded(name: &str, value: &str) -> Result<(String, String), ParseError> {
         ).map_err(fn(_) { ParseError::Utf8Error })
     }
     let (plain, value) = (decode(name)?, decode(value)?)
-    if has_prefix(&plain) && !has_prefix(name) {
+    // Each on its own: `__Host-%48ttp-a` has one prefix and gains another.
+    if PREFIXES.iter().any(fn(p) { has_prefix(&plain, p) && !has_prefix(name, p) }) {
         return Err(ParseError::EncodedPrefix)
     }
     Ok((plain, value))

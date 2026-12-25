@@ -144,3 +144,35 @@ fn encoded_cookies() {
     assert_eq(Cookie::parse_encoded("a=%FF").unwrap_err(), ParseError::Utf8Error)
     assert_eq(Cookie::parse_encoded("__%48ost-a=1").unwrap_err(), ParseError::EncodedPrefix)
 }
+
+#[cfg(feature = "percent-encode")]
+#[test]
+fn decoding_gives_a_name_no_prefix() {
+    for name in [
+        "%5F%5FHost-a",
+        "__Host%2Da",
+        "%5f%5fhost-a",
+        "__Secur%65-a",
+        "%5F_SECURE%2Da",
+        "__%68TTP-a",
+        "%5F%5FHost-Http-a",
+        "__Host-%48ttp-sid",
+        "__Host-Http%2Da",
+        "__host-%68TTP-a",
+    ] {
+        let text = format("{name}=x")
+        assert_eq(Cookie::parse_encoded(text.as_str()).unwrap_err(), ParseError::EncodedPrefix)
+        assert_eq(Cookie::parse(text.as_str()).unwrap().name(), name)
+    }
+    for (name, plain) in [
+        ("__Host-f%6Fo", "__Host-foo"),
+        ("__Host-Http-f%6Fo", "__Host-Http-foo"),
+        ("__HOST-HTTP-%66oo", "__HOST-HTTP-foo"),
+        ("__Host-Httpx%2Dfoo", "__Host-Httpx-foo"),
+        ("x%5F%5FHost-foo", "x__Host-foo"),
+        ("%20__Host-foo", " __Host-foo"),
+    ] {
+        let text = format("{name}=x")
+        assert_eq(Cookie::parse_encoded(text.as_str()).unwrap().name(), plain)
+    }
+}
