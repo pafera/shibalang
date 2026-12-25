@@ -18,6 +18,7 @@ mod kinds;
 mod layout;
 mod locals;
 mod manifest;
+mod maud;
 mod names;
 mod oracle;
 mod paths;

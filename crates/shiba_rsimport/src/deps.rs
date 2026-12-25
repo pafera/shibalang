@@ -221,6 +221,64 @@ fn maps(crates: &Crate, head: &str) -> bool {
     .is_some_and(|entry| entry.to.is_some() && !entry.items.is_empty())
 }
 
+/// `item` with `leaves` in place of its own, and what that replaces.
+pub fn import_of(text: &str, item: &Use, leaves: &[Leaf]) -> (Range<usize>, String) {
+    let global = text[item.before.end..item.place.end]
+        .trim_start_matches("use")
+        .trim_start()
+        .starts_with("::");
+    // One `use` for each module, in the order first seen.
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    for leaf in leaves {
+        let mut path = leaf.path.clone();
+        let mut name = if leaf.glob {
+            "*".to_string()
+        } else {
+            path.pop().unwrap_or_default()
+        };
+        if let Some(alias) = &leaf.alias {
+            name = format!("{name} as {alias}");
+        }
+        let module = path.join("::");
+        match groups.iter_mut().find(|(other, _)| *other == module) {
+            Some((_, names)) if !names.contains(&name) => names.push(name),
+            Some(_) => {}
+            None => groups.push((module, vec![name])),
+        }
+    }
+    let before = &text[item.before.clone()];
+    let line = text[..item.place.start].rfind('\n').map_or(0, |at| at + 1);
+    let indent = &text[line..item.place.start];
+    let indent = &indent[..indent.len() - indent.trim_start().len()];
+    let lines: Vec<String> = groups
+        .iter()
+        .map(|(module, names)| {
+            let lead = if global && !module.starts_with("std") {
+                "::"
+            } else {
+                ""
+            };
+            match (module.is_empty(), names.as_slice()) {
+                (true, [name]) => format!("{before}use {lead}{name};"),
+                (true, _) => format!("{before}use {{{}}};", names.join(", ")),
+                (false, [name]) => format!("{before}use {lead}{module}::{name};"),
+                (false, _) => format!("{before}use {lead}{module}::{{{}}};", names.join(", ")),
+            }
+        })
+        .collect();
+    let comments = comments::kept(&text[item.before.end..item.place.end]);
+    let new = comments.into_iter().chain(lines).collect::<Vec<_>>();
+    let mut place = item.place.clone();
+    if new.is_empty() {
+        // The whole line goes with it.
+        let rest = &text[place.end..];
+        if indent.len() + line == place.start && rest.starts_with('\n') {
+            place = line..place.end + 1;
+        }
+    }
+    (place, new.join(&format!("\n{indent}")))
+}
+
 struct Rule<'a> {
     text: &'a str,
     crates: &'a Crate,
@@ -293,62 +351,8 @@ impl Rule<'_> {
             return;
         }
         self.count("R7 paths");
-        let global = self.text[item.before.end..item.place.end]
-            .trim_start_matches("use")
-            .trim_start()
-            .starts_with("::");
-        // One `use` for each module, in the order first seen.
-        let mut groups: Vec<(String, Vec<String>)> = Vec::new();
-        for leaf in &leaves {
-            let mut path = leaf.path.clone();
-            let mut name = if leaf.glob {
-                "*".to_string()
-            } else {
-                path.pop().unwrap_or_default()
-            };
-            if let Some(alias) = &leaf.alias {
-                name = format!("{name} as {alias}");
-            }
-            let module = path.join("::");
-            match groups.iter_mut().find(|(other, _)| *other == module) {
-                Some((_, names)) if !names.contains(&name) => names.push(name),
-                Some(_) => {}
-                None => groups.push((module, vec![name])),
-            }
-        }
-        let before = &self.text[item.before.clone()];
-        let line = self.text[..item.place.start]
-            .rfind('\n')
-            .map_or(0, |at| at + 1);
-        let indent = &self.text[line..item.place.start];
-        let indent = &indent[..indent.len() - indent.trim_start().len()];
-        let lines: Vec<String> = groups
-            .iter()
-            .map(|(module, names)| {
-                let lead = if global && !module.starts_with("std") {
-                    "::"
-                } else {
-                    ""
-                };
-                match (module.is_empty(), names.as_slice()) {
-                    (true, [name]) => format!("{before}use {lead}{name};"),
-                    (true, _) => format!("{before}use {{{}}};", names.join(", ")),
-                    (false, [name]) => format!("{before}use {lead}{module}::{name};"),
-                    (false, _) => format!("{before}use {lead}{module}::{{{}}};", names.join(", ")),
-                }
-            })
-            .collect();
-        let comments = comments::kept(&self.text[item.before.end..item.place.end]);
-        let new = comments.into_iter().chain(lines).collect::<Vec<_>>();
-        let mut place = item.place.clone();
-        if new.is_empty() {
-            // The whole line goes with it.
-            let rest = &self.text[place.end..];
-            if indent.len() + line == place.start && rest.starts_with('\n') {
-                place = line..place.end + 1;
-            }
-        }
-        self.edits.replace(place, new.join(&format!("\n{indent}")));
+        let (place, new) = import_of(self.text, item, &leaves);
+        self.edits.replace(place, new);
     }
 
     /// What one name of a `use` becomes; `None` when it stays.

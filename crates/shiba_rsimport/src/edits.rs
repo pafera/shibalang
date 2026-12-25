@@ -49,23 +49,65 @@ impl Edits {
     }
 
     /// `text` with every edit made. `None` if two overlap.
-    pub fn apply(mut self, text: &str) -> Option<String> {
+    pub fn apply(self, text: &str) -> Option<String> {
+        Some(self.apply_lines(text)?.0)
+    }
+
+    /// The same, and the line of `text` each line of the result comes from.
+    pub fn apply_lines(mut self, text: &str) -> Option<(String, Lines)> {
         self.0.sort_by_key(|edit| (edit.start, edit.order));
         let mut out = String::with_capacity(text.len());
+        let mut lines = vec![1];
+        let mut line = 1;
+        let mut keep = |out: &mut String, lines: &mut Vec<usize>, kept: &str| {
+            out.push_str(kept);
+            for _ in kept.matches('\n') {
+                line += 1;
+                lines.push(line);
+            }
+            line
+        };
         let mut at = 0;
         for edit in self.0 {
-            out.push_str(text.get(at..edit.start)?);
+            let line = keep(&mut out, &mut lines, text.get(at..edit.start)?);
             out.push_str(&edit.text);
+            lines.extend(edit.text.matches('\n').map(|_| line));
+            // The lines it takes away count, but none of the result comes from them.
+            let gone = text.get(edit.start..edit.end)?;
+            keep(&mut String::new(), &mut Vec::new(), gone);
             at = edit.end;
         }
-        out.push_str(text.get(at..)?);
-        Some(out)
+        keep(&mut out, &mut lines, text.get(at..)?);
+        Some((out, Lines(lines)))
+    }
+}
+
+/// The line each line comes from.
+#[derive(Debug, Default)]
+pub struct Lines(Vec<usize>);
+
+impl Lines {
+    /// Where `line`, counted from 1, was; the same one if nothing changed.
+    pub fn before(&self, line: usize) -> usize {
+        let at = line.checked_sub(1).and_then(|at| self.0.get(at));
+        at.copied().unwrap_or(line)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::Edits;
+
+    #[test]
+    fn a_line_is_known_by_where_it_was() {
+        let mut edits = Edits::default();
+        edits.replace(2..3, "x\ny\nz");
+        edits.replace(6..9, "");
+        let (text, lines) = edits.apply_lines("a\nb\nc\nd\ne\nf").unwrap();
+        assert_eq!(text, "a\nx\ny\nz\nc\n\nf");
+        let before: Vec<usize> = (0..=8).map(|line| lines.before(line)).collect();
+        assert_eq!(before, [0, 1, 2, 2, 2, 3, 4, 6, 8]);
+    }
 
     #[test]
     fn edits_apply_in_order_whatever_order_they_came_in() {

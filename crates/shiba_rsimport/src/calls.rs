@@ -21,6 +21,21 @@ pub struct Found {
 
 /// Each `head::name`, and each macro a `use` brings in.
 pub fn of(text: &str, file: &syn::File, crates: &Crate, package: &str) -> Vec<Found> {
+    led(text, file, crates, package, None)
+}
+
+/// The crate's name of the macro that a path leads to, by way of the project's own imports.
+/// The path comes with the `mod`s of the file around it.
+pub type Lead<'a> = dyn Fn(&[String], &[String]) -> Option<String> + 'a;
+
+/// The same, with the macros `lead` knows.
+pub fn led(
+    text: &str,
+    file: &syn::File,
+    crates: &Crate,
+    package: &str,
+    lead: Option<&Lead<'_>>,
+) -> Vec<Found> {
     let Ok(tokens) = text.parse::<TokenStream>() else {
         return Vec::new();
     };
@@ -32,10 +47,14 @@ pub fn of(text: &str, file: &syn::File, crates: &Crate, package: &str) -> Vec<Fo
             }
         }
     }
+    // Also where a module of the project has the crate's name.
+    let head = (crates.crates.iter()).find(|(_, of)| *of == package);
+    let head = head.map(|(head, _)| head);
     let mut calls = Calls {
         crates,
         package,
         local,
+        lead: head.zip(lead),
         within: Vec::new(),
         found: Vec::new(),
     };
@@ -47,6 +66,8 @@ struct Calls<'a> {
     crates: &'a Crate,
     package: &'a str,
     local: BTreeMap<String, (String, String)>,
+    /// With the name of the crate.
+    lead: Option<(&'a String, &'a Lead<'a>)>,
     within: Vec<String>,
     found: Vec<Found>,
 }
@@ -86,15 +107,46 @@ impl Calls<'_> {
             let before = at.checked_sub(1);
             let called = mark(Some(at + 1), '!');
             let place = token.span().byte_range();
-            let (start, head, name) = if mark(before, ':') {
-                let from = at.checked_sub(3);
-                let Some(head) = word(from).filter(|_| !mark(at.checked_sub(4), ':')) else {
+            // Not the `:` of `field: name!(..)`.
+            let path = |at: usize| {
+                let second = at.checked_sub(1);
+                mark(second, ':') && mark(at.checked_sub(2), ':')
+            };
+            let led = || {
+                let (head, lead) = self.lead.filter(|_| called && !mark(before, '.'))?;
+                let mut first = at;
+                let mut names = vec![name.clone()];
+                while path(first) {
+                    names.push(word(first.checked_sub(3))?);
+                    first -= 3;
+                }
+                names.reverse();
+                let start = tokens[first].span().byte_range().start;
+                Some((start, head.clone(), lead(&names, &self.within)?))
+            };
+            let (start, head, name) = if let Some(led) = led() {
+                led
+            } else if path(at) {
+                let Some(head) = word(at.checked_sub(3)) else {
                     continue;
                 };
                 if self.crates.package(&head) != Some(self.package) {
                     continue;
                 }
-                (tokens[at - 3].span().byte_range().start, head, name)
+                let mut start = tokens[at - 3].span().byte_range().start;
+                if path(at - 3) {
+                    // `::head::name`, but not `other::head::name`.
+                    let global = tokens[at - 5].span().byte_range().start;
+                    let joined = (at.checked_sub(6)).is_some_and(|at| {
+                        matches!(tokens[at], TokenTree::Ident(_))
+                            && tokens[at].span().byte_range().end == global
+                    });
+                    if joined {
+                        continue;
+                    }
+                    start = global;
+                }
+                (start, head, name)
             } else {
                 match self.local.get(&name) {
                     Some((head, name)) if called && !mark(before, '.') => {

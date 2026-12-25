@@ -184,7 +184,7 @@ impl<'ast> Visit<'ast> for Starts {
 }
 
 /// The comments of a text that is valid Rust.
-fn comments(text: &str) -> Vec<Range<usize>> {
+pub fn comments(text: &str) -> Vec<Range<usize>> {
     let bytes = text.as_bytes();
     let mut found = Vec::new();
     let mut at = 0;

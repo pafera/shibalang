@@ -168,6 +168,9 @@ advice = "`Result<T, Error>` with `std::error::Error`; `bail!(..)` is `return Er
 [thiserror]
 advice = "write `impl Display` and `impl Error` for the enum, and `From` for each `#[from]`"
 
+[maud]
+advice = "add the HTML to a `String` with `push_str`, and escape `&`, `<`, `>` and `\"` in what is not HTML yet"
+
 [tauri]
 package = "webview"
 drop = ["command"]

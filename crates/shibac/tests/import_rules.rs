@@ -1424,3 +1424,67 @@ berlin Asia/Tokyo UTC
 "#;
     assert_eq!(all.get(..wanted.len()), Some(wanted), "{all}");
 }
+
+/// Each value has characters to escape; `Row` has a `Display` that `html!` passes over.
+#[test]
+fn templates_make_what_maud_makes() {
+    let source = r#"
+use maud::{html, Markup, PreEscaped, Render, DOCTYPE};
+use std::fmt;
+
+struct Shown;
+impl fmt::Display for Shown {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("<shown>") }
+}
+struct Row { id: u8, name: Option<String> }
+impl Render for Row {
+    fn render(&self) -> Markup { html! { li #{"row-" (self.id)} { (self.name.as_deref().unwrap_or("-")) } } }
+}
+impl fmt::Display for Row {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("wrong") }
+}
+enum Kind { One, Many(usize) }
+
+fn page(title: &str, rows: &[Row], markup: bool) -> Markup {
+    let kind = if rows.len() == 1 { Kind::One } else { Kind::Many(rows.len()) };
+    let name = rows.first().and_then(|row| row.name.as_ref());
+    html! {
+        (DOCTYPE)
+        // The head.
+        head { meta charset="utf-8"; title { (title) " & more" } }
+        h1.big."a b".hot[markup].(title)[!markup] #top title={ "<" (title) ">" } data-n=[name] hidden[markup] { /* empty */ }
+        svg:rect x-on:click="a('b')" "@k"=(1 + 1) checked;
+        ul {
+            @for row in rows { (row) }
+            @if rows.is_empty() { "none" } @else if let Some(name) = name { em { (name) } } @else { br; }
+        }
+        @let n = rows.len() * 2;
+        @match kind { Kind::One => "one", Kind::Many(m) if m > 1 => { (m) "<" (n) } Kind::Many(_) => {} }
+        .note { (Shown) ('"') (PreEscaped("<i>")) (html! { b { (title) } }) }
+        (html! { "x" }.into_string().repeat(2))
+    }
+}
+
+fn main() {
+    let rows = [Row { id: 1, name: Some("\"A\"".into()) }, Row { id: 2, name: None }];
+    println!("{}", page("T<", &rows, true).into_string());
+    println!("{}", page("&", &rows[1..], false).into_string());
+    let all: Vec<String> = vec![html!(), html! { p; }].into_iter().map(|m: Markup| m.0).collect();
+    println!("{:?}", all);
+}
+"#;
+    let dir = tree(&[
+        ("rs/Cargo.toml", &manifest_with("maud = \"0.27\"\n")),
+        ("rs/src/main.rs", source),
+    ]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}\n{}", files["src/main.shiba"]);
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    // What the crate prints.
+    let wanted = r#"<!DOCTYPE html><head><meta charset="utf-8"><title>T&lt; &amp; more</title></head><h1 class="big a b hot" id="top" title="&lt;T&lt;&gt;" data-n="&quot;A&quot;" hidden></h1><svg:rect x-on:click="a('b')" @k="2" checked><ul><li id="row-1">&quot;A&quot;</li><li id="row-2">-</li><em>&quot;A&quot;</em></ul>2&lt;4<div class="note">&lt;shown&gt;&quot;<i><b>T&lt;</b></div>xx
+<!DOCTYPE html><head><meta charset="utf-8"><title>&amp; &amp; more</title></head><h1 class="big a b &amp;" id="top" title="&lt;&amp;&gt;"></h1><svg:rect x-on:click="a('b')" @k="2" checked><ul><li id="row-2">-</li><br></ul>one<div class="note">&lt;shown&gt;&quot;<i><b>&amp;</b></div>xx
+["", "<p>"]
+"#;
+    assert_eq!(all.get(..wanted.len()), Some(wanted), "{all}");
+}

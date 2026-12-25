@@ -9,14 +9,14 @@ use syn::visit::{self, Visit};
 
 use crate::cargo::{CargoPackage, Dep, Project, Target, Unmapped};
 use crate::consts::{Items, Outcome};
-use crate::edits::Edits;
+use crate::edits::{Edits, Lines};
 use crate::manifest::{self, DepOut, ManifestOut};
 use crate::names::Crate;
 use crate::oracle::{self, Unformatted};
 use crate::tree::{self, Module, Root};
 use crate::{
-    behaviour, deps, errors, paths, rules, Error, Extension, Finding, Imported, Kind, Options,
-    OutFile, Package, Source, Within,
+    behaviour, deps, errors, maud, paths, rules, Error, Extension, Finding, Imported, Kind,
+    Options, OutFile, Package, Source, Within,
 };
 
 /// One shiba package being laid out.
@@ -1122,7 +1122,11 @@ impl<'a> Files<'a> {
         if replaced {
             self.derived.insert(package.name.clone());
         }
-        for (package, item, _) in deps::sites(&text, crates) {
+        let sites = deps::sites(&text, crates);
+        let html =
+            |(package, item, _): &&(String, String, usize)| package == "maud" && item == "html";
+        let templates = sites.iter().filter(html).count();
+        for (package, item, _) in sites {
             if replaced && package == errors::CRATE {
                 continue;
             }
@@ -1168,6 +1172,16 @@ impl<'a> Files<'a> {
             text
         };
         let mut done = Outcome::default();
+        let new = maud::expand(&text, crates, known.items, &place, &mut done.counts);
+        // Those it calls by a name of the project's own.
+        let more = (done.counts.get(maud::RULE).copied().unwrap_or(0)).saturating_sub(templates);
+        if more > 0 {
+            let used = summary.crates.entry("maud".to_string()).or_default();
+            *used.items.entry("html".to_string()).or_default() += more;
+            used.files.insert(rust.clone());
+        }
+        // The lines below are of the text with its templates written.
+        let (text, was) = new.unwrap_or_else(|| (text, Lines::default()));
         let text = known
             .items
             .rewrite(&text, &place, &mut done)
@@ -1176,7 +1190,7 @@ impl<'a> Files<'a> {
             *summary.rules.entry(rule).or_default() += times;
         }
         for (line, what) in done.findings {
-            self.finding(rust, line, what);
+            self.finding(rust, was.before(line), what);
         }
         let Some(names) = tree::names(&text) else {
             return Some(text);
@@ -1184,11 +1198,12 @@ impl<'a> Files<'a> {
         summary.tests += names.tests;
         let mut edits = Edits::default();
         for include in names.includes {
+            let line = was.before(include.line);
             let what = format!("`{}!`", include.name);
             if include.name == "include" {
                 self.finding(
                     rust,
-                    include.line,
+                    line,
                     format!("{what} pastes code, which shiba cannot"),
                 );
                 continue;
@@ -1196,14 +1211,14 @@ impl<'a> Files<'a> {
             let Some((value, range)) = include.literal else {
                 self.finding(
                     rust,
-                    include.line,
+                    line,
                     format!(
                         "{what} does not name its file with one literal; the file was not copied"
                     ),
                 );
                 continue;
             };
-            let Some(target) = self.included(plan, rust, include.line, &what, &value) else {
+            let Some(target) = self.included(plan, rust, line, &what, &value) else {
                 continue;
             };
             let from = out.parent().unwrap_or(Path::new(""));
@@ -1218,7 +1233,7 @@ impl<'a> Files<'a> {
                 if Some(name.as_str()) == lib {
                     self.finding(
                         rust,
-                        line,
+                        was.before(line),
                         format!("`{name}` is this package now: drop the line and write its paths from `crate`"),
                     );
                 }
@@ -1253,9 +1268,10 @@ impl<'a> Files<'a> {
                     used.files.insert(rust.clone());
                 }
                 for (line, what) in new.findings {
-                    self.finding(rust, line, what);
+                    self.finding(rust, was.before(line), what);
                 }
                 for (line, what) in new.differ {
+                    let line = was.before(line);
                     self.findings
                         .push(Finding::new(Kind::Check, rust, line, what));
                 }

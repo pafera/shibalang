@@ -41,7 +41,11 @@ type Pass<'a> = dyn Fn(&str, &syn::File, &mut Edits, &mut Rewritten) + 'a;
 
 #[cfg(test)]
 pub fn rewrite(text: &str, crates: &Crate) -> Option<Result<Rewritten, &'static str>> {
-    rewrite_in(text, crates, "app")
+    let mut items = crate::consts::Items::default();
+    let place = (0, Vec::new());
+    items.add(std::path::Path::new("main.rs"), text, &place);
+    let new = crate::maud::expand(text, crates, &items, &place, &mut Counts::default());
+    rewrite_in(new.as_ref().map_or(text, |new| &new.0), crates, "app")
 }
 
 /// Rewrite `text`, of that module. `None` when it is not Rust; an error names the rule whose
@@ -54,7 +58,6 @@ pub fn rewrite_in(
     let mut out = Rewritten::default();
     let mut text = text.to_string();
     let passes: [&Pass<'_>; 17] = [
-        // What it makes is for the others to see.
         &locals::rewrite,
         // A second time for one inside another.
         &|text, file, edits, out| selects::rewrite(text, file, crates, edits, out),

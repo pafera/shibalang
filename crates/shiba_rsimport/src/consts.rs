@@ -186,6 +186,44 @@ impl Items {
         }
     }
 
+    /// Whether `path` from the module `at` leads, by way of the project's imports, to a path
+    /// that is `wanted`.
+    pub fn leads(&self, at: &Place, path: &[String], wanted: &dyn Fn(&[String]) -> bool) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut open = vec![(at.clone(), path.to_vec())];
+        while let Some((at, path)) = open.pop() {
+            if wanted(&path) {
+                return true;
+            }
+            let Some((name, module)) = path.split_last() else {
+                continue;
+            };
+            let module = match module {
+                [] => Some(at),
+                _ => self.find(&at, module, 0),
+            };
+            let Some(module) = module.filter(|at| seen.insert((at.clone(), name.clone()))) else {
+                continue;
+            };
+            let Some(scope) = self.scopes.get(&module) else {
+                continue;
+            };
+            let mut found: Vec<_> = (scope.uses.iter())
+                .filter(|leaf| !leaf.glob && leaf.local() == name)
+                .map(|leaf| leaf.path.clone())
+                .collect();
+            // A name of its own hides those of the globs.
+            if found.is_empty() {
+                let globs = scope.uses.iter().filter(|leaf| leaf.glob);
+                found.extend(
+                    globs.map(|leaf| [&leaf.path[..], std::slice::from_ref(name)].concat()),
+                );
+            }
+            open.extend(found.into_iter().map(|path| (module.clone(), path)));
+        }
+        false
+    }
+
     /// The module `path` names from `from`.
     fn find(&self, from: &Place, path: &[String], depth: usize) -> Option<Place> {
         let (head, rest) = path.split_first()?;

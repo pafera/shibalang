@@ -248,6 +248,8 @@ pub struct Crate {
     pub heads: BTreeSet<String>,
     /// The types, traits, modules and aliases it defines.
     pub defined: BTreeSet<String>,
+    /// The macros it defines.
+    pub macros: BTreeSet<String>,
     /// The variants of its enums.
     pub variants: BTreeSet<String>,
     /// Where each name brought in by `use` comes from.
@@ -285,6 +287,7 @@ impl Crate {
         }
         .visit_file(file);
         Variants(&mut self.variants).visit_file(file);
+        Macros(&mut self.macros).visit_file(file);
         Typed(self).visit_file(file);
     }
 
@@ -409,6 +412,14 @@ pub fn defined_in(file: &syn::File) -> BTreeSet<String> {
     }
     .visit_file(file);
     names
+}
+
+struct Macros<'a>(&'a mut BTreeSet<String>);
+
+impl<'ast> Visit<'ast> for Macros<'_> {
+    fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
+        self.0.extend(item.ident.as_ref().map(ToString::to_string));
+    }
 }
 
 struct Defined<'a> {
