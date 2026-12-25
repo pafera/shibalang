@@ -1,0 +1,67 @@
+//! stdout:
+//! 3 own both
+//! exit: 0
+// Two globs may give one name if nothing uses it; std's modules share many.
+mod a {
+    pub struct T
+
+    pub fn f() -> i32 {
+        3
+    }
+}
+
+mod b {
+    pub struct T
+
+    pub fn g() -> &'static str {
+        "both"
+    }
+}
+
+mod maps {
+    use std::collections::*
+    use std::path::*
+
+    pub fn len() -> usize {
+        let map: BTreeMap<i32, PathBuf> = BTreeMap::new()
+        map.len()
+    }
+}
+
+mod texts {
+    use std::fmt::*
+    use std::iter::*
+}
+
+mod lists {
+    use std::collections::*
+    use std::vec::*
+}
+
+mod places {
+    use std::mem::*
+    use std::ptr::*
+}
+
+mod own {
+    use pkg::a::*
+    use pkg::b::*
+
+    // The module's own item is the one meant.
+    struct T
+
+    impl T {
+        fn name(&self) -> &'static str {
+            "own"
+        }
+    }
+
+    pub fn all() -> String {
+        let _ = pkg::maps::len()
+        format("{} {} {}", f(), T.name(), g())
+    }
+}
+
+fn main() {
+    println("{}", own::all())
+}

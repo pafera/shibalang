@@ -448,7 +448,8 @@ impl Resolver<'_> {
     ///
     /// A name an explicit `use` already brought in wins, because the explicit
     /// line is the one that says what it meant. Two globs bringing the same
-    /// name from two different items is `E0404`: no rule picks one. A glob
+    /// name from two different items is `E0404`, where the name is used or
+    /// exported: no rule picks one. A glob
     /// does not re-export the target's own imports.
     pub(super) fn resolve_globs(
         &mut self,
@@ -604,7 +605,11 @@ impl Resolver<'_> {
                                                 || (!type_ns && k.in_value_ns())
                                         }
                                 });
-                            if !named {
+                            // What a private glob brings in twice is an error where it
+                            // is used; one that is exported is one here.
+                            if !named && import.vis == Vis::Private {
+                                (self.ambiguous.to_mut()).insert((*module, name, type_ns));
+                            } else if !named {
                                 conflicted = true;
                             }
                         }

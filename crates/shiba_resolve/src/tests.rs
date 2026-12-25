@@ -423,13 +423,20 @@ fn an_explicit_import_wins_over_a_glob() {
 }
 
 #[test]
-fn two_globs_with_the_same_name_are_e0404() {
-    let (_, sink) = resolve_sources(&[
-        (&[], "use pkg::a::*\nuse pkg::b::*\n"),
-        (&["a"], "pub struct Foo {\n    x: i32\n}\n"),
-        (&["b"], "pub struct Foo {\n    y: i32\n}\n"),
-    ]);
-    assert!(has_code(&sink, "E0404"), "{:#?}", sink.diagnostics());
+fn a_name_of_two_globs_is_e0404_where_it_is_used() {
+    for (user, wrong) in [
+        ("use pkg::a::*\nuse pkg::b::*\n", false),
+        ("use pkg::a::*\nuse pkg::b::*\n\nfn f(x: Foo) {}\n", true),
+        ("pub use pkg::a::*\npub use pkg::b::*\n", true),
+    ] {
+        let (_, sink) = resolve_sources(&[
+            (&[], user),
+            (&["a"], "pub struct Foo {\n    x: i32\n}\n"),
+            (&["b"], "pub struct Foo {\n    y: i32\n}\n"),
+        ]);
+        let found = has_code(&sink, "E0404");
+        assert_eq!(found, wrong, "{user}{:#?}", sink.diagnostics());
+    }
 }
 
 #[test]
