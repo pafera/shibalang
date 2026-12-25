@@ -80,7 +80,7 @@ trait Calls {
 
 impl Calls for Keep {
     fn call(&self) -> impl Fn(&'static str) -> i64 {
-        fn(_text: &'static str) { 1 }
+        fn(_text) { 1 }
     }
 }
 

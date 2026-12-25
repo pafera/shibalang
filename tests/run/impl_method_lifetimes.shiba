@@ -1,0 +1,315 @@
+//! stdout: name
+//! stdout: x
+//! stdout: default
+//! stdout: two
+//! stdout: name
+//! stdout: a
+//! stdout: static
+//! stdout: static
+//! stdout: (7, 8)
+//! stdout: deep
+//! exit: 0
+//! The bounds that `tests/ui/impl_method_lifetimes.shiba` breaks, met.
+trait Get<T> {
+    fn get(&self) -> T
+}
+
+struct Text<'a>(&'a str)
+
+impl<'a> Get<&'a str> for Text<'a> {
+    fn get(&self) -> &'a str {
+        self.0
+    }
+}
+
+struct Name(String)
+
+trait Generic {
+    fn make<T>(&self, item: T) -> impl Get<&str>
+    fn fixed(&self, item: impl Clone) -> impl Get<&'static str>
+}
+
+impl Generic for Name {
+    fn make<T>(&self, _item: T) -> impl Get<&str> {
+        Text(self.0.as_str())
+    }
+    fn fixed(&self, _item: impl Clone) -> impl Get<&'static str> {
+        Text("x")
+    }
+}
+
+trait WithDefault {
+    fn make(&self) -> impl Get<&'static str> {
+        Text("default")
+    }
+}
+
+impl<'a> WithDefault for Text<'a> {}
+
+trait Second {
+    fn pick<'b, 'c, T>(&self, one: &'b str, two: &'c str, item: T) -> impl Get<&'c str>
+}
+
+// The names of its lifetimes and parameters are the impl's own.
+impl Second for Name {
+    fn pick<'one, 'two, U>(
+        &self,
+        _one: &'one str,
+        two: &'two str,
+        _item: U,
+    ) -> impl Get<&'two str> {
+        Text(two)
+    }
+}
+
+trait Own<'t> {
+    fn own<T>(&self, item: T) -> impl Get<&'t str>
+}
+
+impl<'a> Own<'a> for Text<'a> {
+    fn own<T>(&self, _item: T) -> impl Get<&'a str> {
+        Text(self.0)
+    }
+}
+
+trait Words {
+    fn words<T>(&self, item: T) -> impl Iterator<Item = &str>
+}
+
+impl Words for Name {
+    fn words<T>(&self, _item: T) -> impl Iterator<Item = &str> {
+        self.0.split('n')
+    }
+}
+
+trait Of<T> where T: Get<&'static str> {
+    fn of(&self, item: &T) -> &'static str {
+        item.get()
+    }
+}
+
+impl Of<Text<'static>> for Name {}
+
+/// Hands on what the inner one makes.
+struct Outer<T>(T)
+
+impl<G> Generic for Outer<G> where G: Generic {
+    fn make<T>(&self, item: T) -> impl Get<&str> {
+        self.0.make(item)
+    }
+    fn fixed(&self, item: impl Clone) -> impl Get<&'static str> {
+        self.0.fixed(item)
+    }
+}
+
+trait Twice: Copy {
+    fn twice(self) -> (Self, Self) {
+        (self, self)
+    }
+}
+
+impl<T> Twice for Pair<T> where T: Copy {}
+
+#[derive(Clone, Copy)]
+struct Pair<T>(T, T)
+
+// Each trait has two supertraits with the same two below: the paths double at each
+// of the levels, the work does not.
+trait A0<X>: Get<X> {}
+
+trait B0<X>: Get<X> {}
+
+impl<X, T> A0<X> for T where T: Get<X> {}
+
+impl<X, T> B0<X> for T where T: Get<X> {}
+
+trait A1<X>: A0<X> + B0<X> {}
+
+impl<X, T> A1<X> for T where T: A0<X> + B0<X> {}
+
+trait B1<X>: A0<X> + B0<X> {}
+
+impl<X, T> B1<X> for T where T: A0<X> + B0<X> {}
+
+trait A2<X>: A1<X> + B1<X> {}
+
+impl<X, T> A2<X> for T where T: A1<X> + B1<X> {}
+
+trait B2<X>: A1<X> + B1<X> {}
+
+impl<X, T> B2<X> for T where T: A1<X> + B1<X> {}
+
+trait A3<X>: A2<X> + B2<X> {}
+
+impl<X, T> A3<X> for T where T: A2<X> + B2<X> {}
+
+trait B3<X>: A2<X> + B2<X> {}
+
+impl<X, T> B3<X> for T where T: A2<X> + B2<X> {}
+
+trait A4<X>: A3<X> + B3<X> {}
+
+impl<X, T> A4<X> for T where T: A3<X> + B3<X> {}
+
+trait B4<X>: A3<X> + B3<X> {}
+
+impl<X, T> B4<X> for T where T: A3<X> + B3<X> {}
+
+trait A5<X>: A4<X> + B4<X> {}
+
+impl<X, T> A5<X> for T where T: A4<X> + B4<X> {}
+
+trait B5<X>: A4<X> + B4<X> {}
+
+impl<X, T> B5<X> for T where T: A4<X> + B4<X> {}
+
+trait A6<X>: A5<X> + B5<X> {}
+
+impl<X, T> A6<X> for T where T: A5<X> + B5<X> {}
+
+trait B6<X>: A5<X> + B5<X> {}
+
+impl<X, T> B6<X> for T where T: A5<X> + B5<X> {}
+
+trait A7<X>: A6<X> + B6<X> {}
+
+impl<X, T> A7<X> for T where T: A6<X> + B6<X> {}
+
+trait B7<X>: A6<X> + B6<X> {}
+
+impl<X, T> B7<X> for T where T: A6<X> + B6<X> {}
+
+trait A8<X>: A7<X> + B7<X> {}
+
+impl<X, T> A8<X> for T where T: A7<X> + B7<X> {}
+
+trait B8<X>: A7<X> + B7<X> {}
+
+impl<X, T> B8<X> for T where T: A7<X> + B7<X> {}
+
+trait A9<X>: A8<X> + B8<X> {}
+
+impl<X, T> A9<X> for T where T: A8<X> + B8<X> {}
+
+trait B9<X>: A8<X> + B8<X> {}
+
+impl<X, T> B9<X> for T where T: A8<X> + B8<X> {}
+
+trait A10<X>: A9<X> + B9<X> {}
+
+impl<X, T> A10<X> for T where T: A9<X> + B9<X> {}
+
+trait B10<X>: A9<X> + B9<X> {}
+
+impl<X, T> B10<X> for T where T: A9<X> + B9<X> {}
+
+trait A11<X>: A10<X> + B10<X> {}
+
+impl<X, T> A11<X> for T where T: A10<X> + B10<X> {}
+
+trait B11<X>: A10<X> + B10<X> {}
+
+impl<X, T> B11<X> for T where T: A10<X> + B10<X> {}
+
+trait A12<X>: A11<X> + B11<X> {}
+
+impl<X, T> A12<X> for T where T: A11<X> + B11<X> {}
+
+trait B12<X>: A11<X> + B11<X> {}
+
+impl<X, T> B12<X> for T where T: A11<X> + B11<X> {}
+
+trait A13<X>: A12<X> + B12<X> {}
+
+impl<X, T> A13<X> for T where T: A12<X> + B12<X> {}
+
+trait B13<X>: A12<X> + B12<X> {}
+
+impl<X, T> B13<X> for T where T: A12<X> + B12<X> {}
+
+trait A14<X>: A13<X> + B13<X> {}
+
+impl<X, T> A14<X> for T where T: A13<X> + B13<X> {}
+
+trait B14<X>: A13<X> + B13<X> {}
+
+impl<X, T> B14<X> for T where T: A13<X> + B13<X> {}
+
+trait A15<X>: A14<X> + B14<X> {}
+
+impl<X, T> A15<X> for T where T: A14<X> + B14<X> {}
+
+trait B15<X>: A14<X> + B14<X> {}
+
+impl<X, T> B15<X> for T where T: A14<X> + B14<X> {}
+
+trait A16<X>: A15<X> + B15<X> {}
+
+impl<X, T> A16<X> for T where T: A15<X> + B15<X> {}
+
+trait B16<X>: A15<X> + B15<X> {}
+
+impl<X, T> B16<X> for T where T: A15<X> + B15<X> {}
+
+trait A17<X>: A16<X> + B16<X> {}
+
+impl<X, T> A17<X> for T where T: A16<X> + B16<X> {}
+
+trait B17<X>: A16<X> + B16<X> {}
+
+impl<X, T> B17<X> for T where T: A16<X> + B16<X> {}
+
+trait A18<X>: A17<X> + B17<X> {}
+
+impl<X, T> A18<X> for T where T: A17<X> + B17<X> {}
+
+trait B18<X>: A17<X> + B17<X> {}
+
+impl<X, T> B18<X> for T where T: A17<X> + B17<X> {}
+
+trait A19<X>: A18<X> + B18<X> {}
+
+impl<X, T> A19<X> for T where T: A18<X> + B18<X> {}
+
+trait B19<X>: A18<X> + B18<X> {}
+
+impl<X, T> B19<X> for T where T: A18<X> + B18<X> {}
+
+trait A20<X>: A19<X> + B19<X> {}
+
+impl<X, T> A20<X> for T where T: A19<X> + B19<X> {}
+
+trait B20<X>: A19<X> + B19<X> {}
+
+impl<X, T> B20<X> for T where T: A19<X> + B19<X> {}
+
+trait A21<X>: A20<X> + B20<X> {}
+
+impl<X, T> A21<X> for T where T: A20<X> + B20<X> {}
+
+trait B21<X>: A20<X> + B20<X> {}
+
+impl<X, T> B21<X> for T where T: A20<X> + B20<X> {}
+
+trait Top: A21<&'static str> {}
+
+impl Top for Text<'static> {}
+
+fn deep<T>(item: &T) -> &'static str where T: Top {
+    item.get()
+}
+
+fn main() {
+    let name = Name("name".to_string())
+    println("{}", name.make(1).get())
+    println("{}", name.fixed(1).get())
+    println("{}", WithDefault::make(&Text("own")).get())
+    println("{}", name.pick("one", "two", 1).get())
+    println("{}", Outer(Name("name".to_string())).make(1).get())
+    println("{}", name.words(1).nth(1).unwrap_or("none").chars().next().unwrap())
+    println("{}", Own::own(&Text("static"), 1).get())
+    println("{}", name.of(&Text("static")))
+    let (one, two) = Pair(7, 8).twice()
+    println("{:?}", (one.0, two.1))
+    println("{}", deep(&Text("deep")))
+}

@@ -1,0 +1,104 @@
+// What a method of an impl returns for its trait's `impl Trait` meets the bound at
+// the lifetimes the trait writes, also of a method with type parameters or a
+// default. So do a trait's parameters and `type Item<'x>`.
+trait Get<T> {
+    fn get(&self) -> T
+}
+
+struct Text<'a>(&'a str)
+
+impl<'a> Get<&'a str> for Text<'a> {
+    fn get(&self) -> &'a str {
+        self.0
+    }
+}
+
+struct Name(String)
+
+trait Generic {
+    fn make<T>(&self, item: T) -> impl Get<&'static str>
+}
+
+impl<'a> Generic for Text<'a> {
+    fn make<T>(&self, _item: T) -> impl Get<&'a str> {
+        Text(self.0)
+    }
+}
+
+trait Unnamed {
+    fn make(&self, item: impl Clone) -> impl Get<&'static str>
+}
+
+impl<'a> Unnamed for Text<'a> {
+    fn make(&self, _item: impl Clone) -> impl Get<&'a str> {
+        Text(self.0)
+    }
+}
+
+trait Default {
+    fn make(&self) -> impl Get<&'static str> {
+        Text("default")
+    }
+}
+
+impl<'a> Default for Text<'a> {
+    fn make(&self) -> impl Get<&'a str> {
+        Text(self.0)
+    }
+}
+
+trait Second {
+    fn pick<'b, 'c, T>(&self, one: &'b str, two: &'c str, item: T) -> impl Get<&'c str>
+}
+
+impl Second for Name {
+    fn pick<'b, 'c, T>(&self, one: &'b str, _two: &'c str, _item: T) -> impl Get<&'b str> {
+        Text(one)
+    }
+}
+
+trait Own<'t> {
+    fn make<T>(&self, item: T) -> impl Get<&'t str>
+}
+
+impl<'a, 't> Own<'t> for Text<'a> {
+    fn make<T>(&self, _item: T) -> impl Get<&'a str> {
+        Text(self.0)
+    }
+}
+
+trait Words {
+    fn words<T>(&self, item: T) -> impl Iterator<Item = &'static str>
+}
+
+impl<'a> Words for Text<'a> {
+    fn words<T>(&self, _item: T) -> impl Iterator<Item = &'a str> {
+        self.0.split(' ')
+    }
+}
+
+trait Of<T> where T: Get<&'static str> {
+    fn of(&self, item: &T) -> &'static str {
+        item.get()
+    }
+}
+
+impl<'b> Of<Text<'b>> for Name {}
+
+trait Lends {
+    type Item<'x>: Get<&'static str>
+}
+
+impl Lends for Name {
+    type Item<'x> = Text<'x>
+}
+
+fn main() {}
+//~ E0805 22:22
+//~ E0805 32:22
+//~ E0805 44:22
+//~ E0805 54:17
+//~ E0805 64:26
+//~ E0805 74:20
+//~ E0805 86:27
+//~ E0805 92:16

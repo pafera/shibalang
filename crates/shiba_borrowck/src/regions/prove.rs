@@ -1,16 +1,17 @@
 //! Proving the bounds a call needs: selecting an impl, and relating the
 //! regions it names.
 
+use rustc_hash::FxHashMap;
 use shiba_hir::{DefId, DefKind};
 use shiba_typeck::{ImplSource, Solver, DEPTH_LIMIT};
-use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyKind};
+use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyCtxt, TyKind};
 
 use super::project::rigid;
 use super::relate::regions_in;
 use super::ty::{
     capture, erase, is_fn_trait, map, opaque_method, vars_of, with_captures, Site, Var,
 };
-use super::{hides_any, hides_fn, infer, opaque_regions, split, var, Build, STATIC};
+use super::{hides_any, hides_fn, infer, opaque_regions, split, var, Build, Given, STATIC};
 
 impl Build<'_, '_> {
     /// The signature of `def` at `args` (typeck's), its bounds proved.
@@ -192,6 +193,203 @@ impl Build<'_, '_> {
         Some(out)
     }
 
+    /// What the impl `id` of `own` gives for the trait's `type Item<'x>`, with a
+    /// region of its own for each such lifetime. `None` for one without any.
+    pub(super) fn lifetimes_given(
+        &mut self,
+        id: DefId,
+        own: &TraitRef,
+        wanted: DefId,
+    ) -> Option<Given> {
+        let ctxt = self.ctxt;
+        if ctxt.generics_of(wanted).lifetimes.is_empty() {
+            return None;
+        }
+        let name = ctxt.pkg().def(wanted).name;
+        let ty = ctxt.impl_assoc_ty(id, name)?;
+        let mut regions: Vec<GenericArg> = (0..self.named)
+            .map(|index| GenericArg::Region(infer(1 + index)))
+            .collect();
+        for &lifetime in &ctxt.generics_of(wanted).lifetimes {
+            let any = self.fresh();
+            self.region_names.insert(any, lifetime_of(lifetime, name));
+            regions.push(GenericArg::Region(infer(any)));
+        }
+        Some(Given {
+            trait_: own.trait_,
+            name,
+            self_ty: erase(self.tcx(), own.self_ty),
+            ty: self.put(ty, &Substs(regions)),
+            elided: None,
+        })
+    }
+
+    /// The bounds of the `impl Trait`s that the trait's `method` returns, on what
+    /// `item`, the method of the impl `id` of `own`, returns to a caller that knows
+    /// only the trait. `hidden` is the associated type that stands for one alone; a
+    /// method with type parameters or a default has none.
+    pub(super) fn method_result(
+        &mut self,
+        id: DefId,
+        own: &TraitRef,
+        hidden: Option<DefId>,
+        method: DefId,
+        item: DefId,
+    ) {
+        let (ctxt, tcx) = (self.ctxt, self.tcx());
+        let Some(sig) = ctxt.fn_sig(method) else {
+            return;
+        };
+        let params = |def: DefId| {
+            let generics = ctxt.generics_of(def);
+            let at = move |(at, param): (usize, &shiba_typeck::GenericParam)| {
+                let ty = tcx.intern(TyKind::Param(generics.offset + at as u32, param.name));
+                GenericArg::Ty(ty)
+            };
+            generics.params.iter().enumerate().map(at)
+        };
+        // Typeck reports another number of them.
+        if params(method).count() != params(item).count() {
+            return;
+        }
+        // The trait's arguments and the method's, any the caller picks.
+        let mut substs = shiba_typeck::bound_substs(ctxt, own);
+        let mut lifetimes: Vec<u32> = regions_in(&substs).into_iter().map(var).collect();
+        let name = ctxt.pkg().def(method).name;
+        for &lifetime in &ctxt.generics_of(method).lifetimes {
+            let any = self.fresh();
+            self.region_names.insert(any, lifetime_of(lifetime, name));
+            lifetimes.push(any);
+            substs.0.push(GenericArg::Region(infer(any)));
+        }
+        substs.0.extend(params(item));
+        let first = self.next;
+        let (inputs, _, sources) =
+            self.instantiate_from(&sig.inputs, tcx.unit(), sig.has_self, false, &lifetimes);
+        self.universals = self.next;
+        for any in first..self.next {
+            let what = format!("an elided lifetime of the trait's `{name}`");
+            self.region_names.insert(any, what);
+        }
+        let captured = self.captured(&lifetimes, &inputs, &sources);
+        let mut ins = Vec::new();
+        for ty in inputs {
+            let ty = substs.subst(tcx, ty);
+            let ty = self.normalize(ty);
+            self.implied(ty);
+            ins.push(ty);
+        }
+        let at = |index: u32| lifetimes.get(index as usize).copied();
+        for (long, short) in ctxt.declared_outlives(method) {
+            if let (Some(long), Some(short)) = (at(long), at(short)) {
+                self.known.insert((long, short));
+            }
+        }
+        for long in ctxt.declared_static(method) {
+            if let Some(long) = at(long) {
+                self.known.insert((long, STATIC));
+            }
+        }
+        let elided = captured[0];
+        for source in sources {
+            self.outlives(source, var(elided));
+        }
+        // The method as such a caller calls it.
+        let mut args: Vec<GenericArg> = (0..ctxt.lifetimes_above(Some(id)))
+            .map(|index| GenericArg::Region(infer(1 + index)))
+            .collect();
+        args.extend(params(id).chain(params(item)));
+        let Some((wants, ty)) = self.item(item, &Substs(args), true) else {
+            self.gap();
+            return;
+        };
+        for (&have, want) in ins.iter().zip(wants) {
+            self.sub(have, want);
+        }
+        let Some(wanted) = hidden else {
+            let (_, promised, _) = self.instantiate_from(&[], sig.output, false, false, &lifetimes);
+            let promised = capture(ctxt, method, promised, &captured);
+            let promised = substs.subst(tcx, promised);
+            self.promised(method, promised, ty, 0);
+            return;
+        };
+        self.given = Some(Given {
+            trait_: own.trait_,
+            name: ctxt.pkg().def(wanted).name,
+            self_ty: erase(tcx, own.self_ty),
+            ty,
+            elided: Some(elided),
+        });
+        for bound in ctxt.predicates_of(wanted) {
+            if is_fn_trait(ctxt, bound.trait_) {
+                self.prove(bound, &substs, 0);
+                continue;
+            }
+            let mut bound = bound.clone();
+            for arg in &mut bound.substs.0 {
+                *arg = match *arg {
+                    GenericArg::Ty(ty) => GenericArg::Ty(self.elided_bound(bound.self_ty, ty)),
+                    GenericArg::Region(Region::Erased) => GenericArg::Region(elided),
+                    region @ GenericArg::Region(_) => region,
+                };
+            }
+            self.prove(&bound, &substs, 0);
+        }
+        self.bound_items(wanted, &substs);
+    }
+
+    /// The bounds of each `impl Trait` of `method` in `want`, on what `have` has there.
+    fn promised(&mut self, method: DefId, want: Ty, have: Ty, depth: u32) {
+        let tcx = self.tcx();
+        if depth > DEPTH_LIMIT {
+            self.gap();
+            return;
+        }
+        let TyKind::Opaque(def, index, own) = tcx.kind(want) else {
+            for (want, have) in want.walk(tcx).zip(have.walk(tcx)) {
+                self.promised(method, want, have, depth + 1);
+            }
+            return;
+        };
+        if def != method {
+            return;
+        }
+        let bounds = self.opaque_bounds(def, index, &own);
+        for bound in &bounds.traits {
+            let bound = TraitRef {
+                self_ty: have,
+                ..bound.clone()
+            };
+            self.prove(&bound, &Substs::empty(), 0);
+        }
+        for (_, assoc, value) in bounds.bindings {
+            let data = self.ctxt.pkg().def(assoc);
+            let Some(trait_) = data.parent else { continue };
+            let args = (bounds.traits.iter())
+                .find(|bound| bound.trait_ == trait_)
+                .map_or(Vec::new(), |bound| bound.substs.tys().collect());
+            let own = std::iter::once(have).chain(args).map(GenericArg::Ty);
+            let item = self.normalize(tcx.intern(TyKind::Projection {
+                trait_,
+                substs: Substs(own.collect()),
+                name: data.name,
+            }));
+            // `Iterator<Item = impl Get<..>>` has one more in the value.
+            let mut inner = vec![value];
+            let mut nested = false;
+            while let Some(ty) = inner.pop() {
+                nested |= matches!(tcx.kind(ty), TyKind::Opaque(def, ..) if def == method);
+                inner.extend(ty.walk(tcx).filter(|&part| part != ty));
+            }
+            if nested {
+                self.promised(method, value, item, depth + 1);
+            } else {
+                let value = self.normalize(value);
+                self.eq(item, value);
+            }
+        }
+    }
+
     /// The region an elided one in a bound on `self_ty` is, when that is a
     /// trait method's `impl Trait`.
     fn elided_in(&self, self_ty: Ty) -> Option<Region> {
@@ -203,6 +401,11 @@ impl Build<'_, '_> {
         else {
             return None;
         };
+        if let Some(own) = &self.given {
+            if (own.trait_, own.name) == (trait_, name) {
+                return own.elided;
+            }
+        }
         let (_, own) = opaque_method(self.ctxt, trait_, name)?;
         regions_in(&substs).get(own).copied()
     }
@@ -250,6 +453,12 @@ impl Build<'_, '_> {
             let data = self.ctxt.pkg().def(assoc);
             let Some(trait_) = data.parent else { continue };
             let self_ty = substs.subst(tcx, param);
+            let value = match self.given {
+                Some(Given {
+                    elided: Some(_), ..
+                }) => self.elided_bound(param, value),
+                _ => value,
+            };
             let value = self.put(value, substs);
             if !self.regions(self_ty) && !self.regions(value) {
                 continue;
@@ -519,12 +728,29 @@ impl Build<'_, '_> {
             ImplSource::Impl(id, found) => {
                 let header = self.ctxt.impl_trait_ref(id)?;
                 let lifetimes = self.ctxt.lifetimes_above(Some(id));
-                let mut substs = Vec::new();
-                for _ in 0..lifetimes {
-                    substs.push(GenericArg::Region(infer(self.fresh())));
+                // The goal's own types and regions where the header names a
+                // parameter: fresh ones would be equal to them, and make each
+                // goal below a new one, 2^n of them for `n` traits with two
+                // supertraits each.
+                let mut own = Named::default();
+                own.read(tcx, header.self_ty, self_ty);
+                for (pattern, &want) in header.substs.tys().zip(args) {
+                    own.read(tcx, pattern, want);
                 }
-                for ty in found.tys() {
-                    substs.push(GenericArg::Ty(self.renumber(ty)));
+                let mut substs = Vec::new();
+                for index in 0..lifetimes {
+                    let region = match own.regions.get(&index) {
+                        Some(&region) => region,
+                        None => infer(self.fresh()),
+                    };
+                    substs.push(GenericArg::Region(region));
+                }
+                for (index, ty) in found.tys().enumerate() {
+                    let ty = match own.types.get(&(index as u32)) {
+                        Some(&own) if erase(tcx, own) == erase(tcx, ty) => own,
+                        _ => self.renumber(ty),
+                    };
+                    substs.push(GenericArg::Ty(ty));
                 }
                 let substs = Substs(substs);
                 let own = self.put(header.self_ty, &substs);
@@ -658,6 +884,59 @@ impl Build<'_, '_> {
                 None
             }
             _ => None,
+        }
+    }
+}
+
+fn lifetime_of(lifetime: shiba_ast::Symbol, item: shiba_ast::Symbol) -> String {
+    let name = lifetime.as_str().trim_start_matches('\'');
+    format!("'{name} of the trait's `{item}`")
+}
+
+/// What an impl header's parameters are in the types it was matched to, each at
+/// its first place there.
+#[derive(Default)]
+struct Named {
+    types: FxHashMap<u32, Ty>,
+    regions: FxHashMap<u32, Region>,
+}
+
+impl Named {
+    fn read(&mut self, tcx: &TyCtxt<'_>, pattern: Ty, ty: Ty) {
+        match (tcx.kind(pattern), tcx.kind(ty)) {
+            (TyKind::Param(index, _), _) => {
+                self.types.entry(index).or_insert(ty);
+            }
+            (TyKind::Ref(have, _, pattern), TyKind::Ref(region, _, ty)) => {
+                self.region(have, region);
+                self.read(tcx, pattern, ty);
+            }
+            (TyKind::Ptr(_, pattern), TyKind::Ptr(_, ty))
+            | (TyKind::Slice(pattern), TyKind::Slice(ty))
+            | (TyKind::Array(pattern, _), TyKind::Array(ty, _)) => self.read(tcx, pattern, ty),
+            (TyKind::Tuple(patterns), TyKind::Tuple(tys)) => {
+                for (pattern, ty) in patterns.into_iter().zip(tys) {
+                    self.read(tcx, pattern, ty);
+                }
+            }
+            (TyKind::Adt(have, patterns), TyKind::Adt(id, substs)) if have == id => {
+                for (pattern, ty) in patterns.tys().zip(substs.tys()) {
+                    self.read(tcx, pattern, ty);
+                }
+                let regions = regions_in(&patterns).into_iter().zip(regions_in(&substs));
+                for (pattern, region) in regions {
+                    self.region(pattern, region);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn region(&mut self, pattern: Region, region: Region) {
+        if let (Region::Param(index), Region::Infer(_)) = (pattern, region) {
+            if region != Region::UNNAMED {
+                self.regions.entry(index).or_insert(region);
+            }
         }
     }
 }

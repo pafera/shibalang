@@ -737,7 +737,7 @@ fn std_fn(ctxt: &GlobalCtxt<'_>, id: DefId, module: &str, names: &[&str]) -> boo
 
 /// A trait's where-predicates not on `Self` (those are supertraits):
 /// its items assume them and each impl must meet them.
-pub(crate) fn trait_where(ctxt: &GlobalCtxt<'_>, trait_: DefId) -> Vec<TraitRef> {
+pub fn trait_where(ctxt: &GlobalCtxt<'_>, trait_: DefId) -> Vec<TraitRef> {
     let Some(ItemKind::Trait(def)) = ctxt.pkg().item(trait_) else {
         return Vec::new();
     };

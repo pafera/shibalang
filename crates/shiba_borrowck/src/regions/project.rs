@@ -85,6 +85,11 @@ impl Build<'_, '_> {
         let tcx = self.tcx();
         let pkg = self.ctxt.pkg();
         let self_ty = substs.ty(0)?;
+        if let Some(own) = &self.given {
+            if (own.trait_, own.name) == (trait_, name) && own.self_ty == erase(tcx, self_ty) {
+                return Some(own.ty);
+            }
+        }
         let args: Vec<Ty> = substs.tys().skip(1).collect();
         let is = |assoc: DefId| {
             let data = pkg.def(assoc);
