@@ -1,0 +1,128 @@
+//! The difference between a mock and a request, as a failed `assert` shows it.
+use std::collections::HashMap
+
+use diff::ChangeTag
+use diff::myers
+
+#[derive(Clone, Copy)]
+enum Color {
+    Green
+    OnGreen
+    BrightGreen
+    Red
+}
+
+pub(package) fn compare(expected: &str, actual: &str) -> String {
+    let expected = expected.replace("\r\n", "\n")
+    let actual = actual.replace("\r\n", "\n")
+    let old = diff::split_lines(&expected)
+    let new = diff::split_lines(&actual)
+    let colors = has_colors()
+    let paint = fn(text: &str, color: Color) {
+        if colors {
+            format("\x1b[{}m{text}\x1b[0m", code(color))
+        } else {
+            text.to_string()
+        }
+    }
+    let mut out = String::new()
+    let mut deleted: Option<&str> = None
+    for change in diff::changes(&diff::lines_with(&expected, &actual, None)) {
+        let mut last = None
+        match change.tag {
+            ChangeTag::Equal => {
+                if let Some(at) = change.new_index {
+                    out.push_str(new[at])
+                }
+            }
+            ChangeTag::Delete => {
+                if let Some(at) = change.old_index {
+                    out.push_str(&paint(old[at], Color::Red))
+                    last = Some(old[at])
+                }
+            }
+            ChangeTag::Insert => {
+                let line = new[change.new_index.unwrap_or(0)]
+                match deleted {
+                    None => out.push_str(&paint(line, Color::BrightGreen))
+                    Some(before) => {
+                        for (word, is_new) in new_words(before, line) {
+                            let color = if is_new {
+                                Color::OnGreen
+                            } else {
+                                Color::Green
+                            }
+                            out.push_str(&paint(word, color))
+                        }
+                    }
+                }
+            }
+        }
+        deleted = last
+    }
+    out.push('\n')
+    out
+}
+
+fn code(color: Color) -> &'static str {
+    match color {
+        Color::Green => "32"
+        Color::OnGreen => "42;30"
+        Color::BrightGreen => "92"
+        Color::Red => "31"
+    }
+}
+
+/// The words of `new` and the spaces between them, each with whether `old` lacks it.
+fn new_words<'a>(old: &'a str, new: &'a str) -> Vec<(&'a str, bool)> {
+    let (before, after) = (words(old), words(new))
+    let mut ids: HashMap<&str, u32> = HashMap::new()
+    let mut number = fn(words: &Vec<&'a str>) -> Vec<u32> {
+        words.iter().map(
+            fn(word) {
+                let next = u32::saturating_from(ids.len())
+                *ids.entry(*word).or_insert(next)
+            },
+        ).collect()
+    }
+    let (a, b) = (number(&before), number(&after))
+    diff::changes(&myers::diff_ids(&a, &b, None)).into_iter().filter_map(
+        fn(change) {
+            let at = change.new_index?
+            Some((after[at], change.tag == ChangeTag::Insert))
+        },
+    ).collect()
+}
+
+/// `text` cut where spaces begin and end.
+fn words(text: &str) -> Vec<&str> {
+    let mut out = Vec::new()
+    let mut start = 0usize
+    let mut before: Option<bool> = None
+    for (at, c) in text.char_indices() {
+        let space = c.is_whitespace()
+        if before.is_some_and(fn(before) { before != space }) {
+            out.push(&text[start..at])
+            start = at
+        }
+        before = Some(space)
+    }
+    if start < text.len() {
+        out.push(&text[start..])
+    }
+    out
+}
+
+/// As the crate `colored` decides it.
+fn has_colors() -> bool {
+    let is_on = fn(name: &str) { std::env::var(name).ok().map(fn(value) { value != "0" }) }
+    if !cfg(feature = "color") {
+        false
+    } else if is_on("CLICOLOR_FORCE") == Some(true) {
+        true
+    } else if is_on("NO_COLOR").is_some() {
+        false
+    } else {
+        is_on("CLICOLOR").unwrap_or(true) && std::io::stdout_is_terminal()
+    }
+}

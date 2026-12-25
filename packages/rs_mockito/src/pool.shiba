@@ -1,0 +1,67 @@
+//! Servers that are used again.
+use std::collections::VecDeque
+use std::ops::Deref
+use std::ops::DerefMut
+use std::sync::LazyLock
+use std::sync::Mutex
+
+use rs_tokio::sync::Semaphore
+use rs_tokio::sync::SemaphorePermit
+
+use pkg::Error
+use pkg::ErrorKind
+use pkg::Server
+use pkg::ServerOpts
+
+/// macOS lets a program open fewer files.
+const SIZE: usize = if cfg(target_os = "macos") {
+    20
+} else {
+    50
+}
+
+static PERMITS: LazyLock<Semaphore> = LazyLock::new(fn() { Semaphore::new(SIZE) })
+
+static FREE: Mutex<VecDeque<Server>> = Mutex::new(VecDeque::new())
+
+/// A [`Server`] of the pool, which gets it back when this is dropped.
+pub struct ServerGuard {
+    server: Option<Server>
+    // Dropped after `server` went back.
+    permit: SemaphorePermit<'static>
+}
+
+impl Deref for ServerGuard {
+    type Target = Server
+    fn deref(&self) -> &Server {
+        self.server.as_ref().unwrap()
+    }
+}
+
+impl DerefMut for ServerGuard {
+    fn deref_mut(&mut self) -> &mut Server {
+        self.server.as_mut().unwrap()
+    }
+}
+
+impl Drop for ServerGuard {
+    fn drop(&mut self) {
+        if let Some(mut server) = self.server.take() {
+            server.reset()
+            FREE.lock().push_back(server)
+        }
+    }
+}
+
+/// Waits until one is free.
+pub(package) fn take() -> Result<ServerGuard, Error> {
+    let permit = PERMITS.acquire().map_err(
+        fn(e) { Error::with(ErrorKind::Deadlock, &e.to_string()) },
+    )?
+    let free = FREE.lock().pop_front()
+    let server = match free {
+        Some(server) => server
+        None => Server::start(ServerOpts::default())?
+    }
+    Ok(ServerGuard { server: Some(server), permit })
+}

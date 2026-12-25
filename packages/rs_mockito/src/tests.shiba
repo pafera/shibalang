@@ -1,0 +1,316 @@
+//! Tests over sockets.
+use std::io::Read
+use std::io::Write
+use std::json
+use std::json::Value
+use std::net::TcpStream
+use std::panic
+
+use pkg::Matcher
+use pkg::Mock
+use pkg::Server
+use pkg::ServerGuard
+use pkg::ServerOpts
+
+/// The answer to `request` without its date, after which the connection must end.
+fn raw(server: &Server, request: &str) -> String {
+    let mut stream = TcpStream::connect(server.socket_address()).unwrap()
+    stream.write_all(request.as_bytes()).unwrap()
+    let mut all = String::new()
+    let _ = stream.read_to_string(&mut all)
+    all.split("\r\n").filter(fn(line) { !line.starts_with("date: ") }).collect::<Vec<&str>>().join(
+        "|",
+    )
+}
+
+fn send(server: &Server, start: &str, headers: &str, body: &str) -> String {
+    raw(
+        server,
+        &format(
+            "{start} HTTP/1.1\r\nhost: h\r\nconnection: close\r\n{headers}content-length: {}\r\n\r\n{body}",
+            body.len(),
+        ),
+    )
+}
+
+fn status(server: &Server, start: &str, headers: &str, body: &str) -> String {
+    send(server, start, headers, body).split(' ').nth(1).unwrap_or("none").to_string()
+}
+
+/// What the failed `assert` of `mock` says.
+fn failure(mock: &Mock) -> String {
+    panic::catch(fn() { mock.assert() }).unwrap_err().message().to_string()
+}
+
+#[test]
+fn a_mock_answers_and_counts() {
+    let mut s = Server::new()
+    let mock = s.mock("get", "/hello").with_status(201).with_header("X-A", "1").with_header(
+        "x-a",
+        "2",
+    ).with_body("world").create()
+    assert(!mock.matched())
+    assert_eq(
+        raw(&s, "GET /hello HTTP/1.1\r\nhost: h\r\n\r\n"),
+        "HTTP/1.1 201 Created|connection: close|x-a: 1|x-a: 2|content-length: 5||world",
+    )
+    assert(mock.matched())
+    mock.assert()
+    assert_eq(
+        send(&s, "GET /other", "", ""),
+        "HTTP/1.1 501 Not Implemented|connection: close|content-length: 0||",
+    )
+    mock.assert()
+    assert_eq(status(&s, "GET /hello", "", ""), "201")
+    assert(!mock.matched())
+}
+
+#[test]
+fn the_first_that_waits_for_more_answers_else_the_last() {
+    let mut s = Server::new()
+    let ask = fn(s: &ServerGuard) {
+        send(s, "GET /", "", "").rsplit('|').next().unwrap().to_string()
+    }
+    let a = s.mock("GET", "/").with_body("a").create()
+    let b = s.mock("GET", "/").with_body("b").expect(2).create()
+    let c = s.mock("GET", "/").with_body("c").create()
+    let got: Vec<String> = (0..6).map(fn(_) { ask(&s) }).collect()
+    assert_eq(got.concat(), "abbccc")
+    assert(a.matched() && b.matched() && !c.matched())
+    c.remove()
+    assert_eq(ask(&s), "b")
+    assert(!c.matched())
+    assert_eq(failure(&c), "could not retrieve enough information about the remote mock")
+    // A dropped mock goes on.
+    drop(b)
+    assert_eq(ask(&s), "b")
+    s.reset()
+    assert(!a.matched())
+    assert_eq(status(&s, "GET /", "", ""), "501")
+}
+
+#[test]
+fn an_expectation_can_be_a_range() {
+    let counts = fn(change: fn(Mock) -> Mock) -> String {
+        let mut s = Server::new()
+        let mock = change(s.mock("GET", "/")).create()
+        let mut out = String::new()
+        for _ in 0..4 {
+            out.push(
+                if mock.matched() {
+                    'y'
+                } else {
+                    'n'
+                },
+            )
+            let _ = send(&s, "GET /", "", "")
+        }
+        out
+    }
+    assert_eq(counts(fn(m) { m }), "nynn")
+    assert_eq(counts(fn(m) { m.expect(0) }), "ynnn")
+    assert_eq(counts(fn(m) { m.expect_at_least(2) }), "nnyy")
+    assert_eq(counts(fn(m) { m.expect_at_most(1) }), "yynn")
+    assert_eq(counts(fn(m) { m.expect_at_least(1).expect_at_most(2) }), "nyyn")
+    assert_eq(counts(fn(m) { m.expect_at_least(3).expect_at_most(1) }), "yynn")
+}
+
+#[test]
+fn a_failed_assert_shows_the_last_request_and_the_difference() {
+    let mut s = Server::new()
+    let host = s.host_with_port()
+    let mock = s.mock("POST", "/users").match_header("x-a", "one two").match_body("{}").create()
+    assert_eq(
+        failure(&mock),
+        "\n> Expected 1 request(s) to:\n\r\nPOST /users\r\nx-a: one two\r\n{}\r\n\n...but received 0\n\n",
+    )
+    let _ = raw(
+        &s,
+        "POST /user HTTP/1.1\r\nx-a: one 2\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+    )
+    let text = failure(&mock)
+    let rest = text.split_once("...but received 0\n\n").unwrap().1
+    let start = "> The last unmatched request was:\n\r\nPOST /user\r\nx-a: one 2\r\ncontent-length: 2\r\nconnection: close\r\n{}\r\n\n> Difference:\n"
+    assert(rest.starts_with(start), &format("{rest}"))
+    if !std::io::stdout_is_terminal() {
+        assert_eq(
+            &rest[start.len()..],
+            "\nPOST /users\nx-a: one two\nPOST /user\nx-a: one 2\ncontent-length: 2\nconnection: close\n{}\n\n\n",
+        )
+    }
+    assert(!text.contains(&host))
+}
+
+fn encoded() -> Matcher {
+    Matcher::UrlEncoded("b", "1")
+}
+
+#[test]
+fn paths_and_queries_match() {
+    let matches = fn(change: fn(&mut Server) -> Mock) -> String {
+        let mut s = Server::new()
+        let _mock = change(&mut s).create()
+        ["/a", "/a?b=1", "/a?c&b=1", "/ab"].map(
+            fn(path) {
+                if status(&s, &format("GET {path}"), "", "") == "200" {
+                    "y"
+                } else {
+                    "n"
+                }
+            },
+        ).concat()
+    }
+    assert_eq(matches(fn(s) { s.mock("GET", "/a") }), "ynnn")
+    assert_eq(matches(fn(s) { s.mock("GET", "/a?b=1") }), "nynn")
+    assert_eq(matches(fn(s) { s.mock("GET", Matcher::Any) }), "yyyy")
+    assert_eq(matches(fn(s) { s.mock("GET", Matcher::Regex("^/ab?$")) }), "ynny")
+    assert_eq(matches(fn(s) { s.mock("GET", "/a").match_query(Matcher::Any) }), "yyyn")
+    assert_eq(matches(fn(s) { s.mock("GET", "/a").match_query(Matcher::Missing) }), "ynnn")
+    assert_eq(matches(fn(s) { s.mock("GET", "/a").match_query("b=1") }), "nynn")
+    assert_eq(matches(fn(s) { s.mock("GET", "/a").match_query(encoded()) }), "nyyn")
+    assert_eq(
+        matches(
+            fn(s) {
+                s.mock("GET", "/a").match_query(
+                    Matcher::AllOf(vec![encoded(), Matcher::Regex("^c")]),
+                )
+            },
+        ),
+        "nnyn",
+    )
+}
+
+#[test]
+fn headers_match_by_all_their_values() {
+    let matches = fn(matcher: Matcher) -> String {
+        let mut s = Server::new()
+        let _mock = s.mock("GET", "/").match_header("X-A", matcher).create()
+        ["", "x-a: 1\r\n", "x-a: 1\r\nx-a: 2\r\n", "x-a:\r\n"].map(
+            fn(headers) {
+                if status(&s, "GET /", headers, "") == "200" {
+                    "y"
+                } else {
+                    "n"
+                }
+            },
+        ).concat()
+    }
+    assert_eq(matches("1".into()), "nynn")
+    assert_eq(matches(Matcher::Any), "nyyy")
+    assert_eq(matches(Matcher::Missing), "ynnn")
+    assert_eq(matches(Matcher::Regex("^[12]$")), "nyyn")
+    assert_eq(matches(Matcher::AnyOf(vec!["1".into(), Matcher::Missing])), "yyny")
+    assert_eq(matches(Matcher::AllOf(vec![Matcher::Missing])), "ynny")
+}
+
+#[test]
+fn bodies_match() {
+    let is_match = fn(matcher: Matcher, body: &str) -> bool {
+        let mut s = Server::new()
+        let _mock = s.mock("POST", "/").match_body(matcher).create()
+        status(&s, "POST /", "", body) == "200"
+    }
+    let document = "{\"a\":1,\"b\":[1,{\"c\":2,\"d\":3},4]}"
+    let value: Value = json::from_str(document).unwrap()
+    assert(is_match(Matcher::Json(value.clone()), "{ \"b\":[1,{\"d\":3,\"c\":2},4], \"a\":1 }"))
+    assert(!is_match(Matcher::Json(value), "{\"a\":1}"))
+    assert(!is_match(Matcher::JsonString("{\"a\":1}"), "{\"a\":1.0}"))
+    assert(is_match(Matcher::PartialJsonString("{\"b\":[1,{\"c\":2}]}"), document))
+    assert(!is_match(Matcher::PartialJsonString("{\"b\":[{\"c\":2}]}"), document))
+    assert(!is_match(Matcher::PartialJsonString("{\"e\":null}"), document))
+    assert(is_match(Matcher::UrlEncoded("a b", "c&d"), "x=1&a+b=c%26d"))
+    assert(!is_match(Matcher::UrlEncoded("a", "1"), "a=1&a=2"))
+    assert(is_match(b"ab".to_vec().into(), "ab"))
+    assert(is_match(Matcher::Missing, ""))
+    assert(!is_match("ab".into(), "abc"))
+}
+
+#[test]
+fn an_answer_is_made_from_the_request() {
+    let mut s = Server::new()
+    s.mock("POST", Matcher::Any).match_request(
+        fn(r) { r.has_header("x-a") && r.header("x-a").len() == 2 },
+    ).with_status_code_from_request(
+        fn(r) { 200 + r.body().unwrap().len() },
+    ).with_header_from_request("x-path", fn(r) { r.path().to_string() }).with_body_from_request(
+        fn(r) { format("{} {}", r.path_and_query(), r.utf8_lossy_body().unwrap()).into_bytes() },
+    ).create()
+    assert_eq(status(&s, "POST /", "x-a: 1\r\n", ""), "501")
+    let got = send(&s, "POST /p?q", "x-a: 1\r\nx-a: 2\r\n", "ab")
+    assert_eq(got, "HTTP/1.1 202 Accepted|connection: close|x-path: /p|content-length: 7||/p?q ab")
+}
+
+#[test]
+fn a_chunked_body_goes_out_as_it_is_written() {
+    let mut s = Server::new()
+    s.mock("GET", "/").with_chunked_body(
+        fn(w) {
+            w.write_all(b"hello")?
+            w.write_all(b" world")
+        },
+    ).create()
+    assert_eq(
+        send(&s, "GET /", "", ""),
+        "HTTP/1.1 200 OK|connection: close|transfer-encoding: chunked||5|hello|6| world|0||",
+    )
+}
+
+#[test]
+fn a_server_can_have_options() {
+    let mut s = Server::new_with_opts(ServerOpts { assert_on_drop: true, ..ServerOpts::default() })
+    let mock = s.mock("GET", "/").create()
+    assert(panic::catch(move fn() { drop(mock) }).is_err())
+    s.reset()
+    assert_eq(s.url(), format("http://{}", s.host_with_port()))
+    let port = s.socket_address().port()
+    let taken = panic::catch(move fn() { Server::new_with_port(port) }).err().unwrap()
+    assert(taken.message().contains("ServerFailure"))
+}
+
+#[test]
+fn servers_are_used_again_and_clean() {
+    let mut s = Server::new()
+    let mock = s.mock("GET", "/").create()
+    let address = s.host_with_port()
+    drop(s)
+    let mut all = Vec::new()
+    // Others may have servers, too, so only some of the pool.
+    for _ in 0..5 {
+        all.push(Server::new())
+    }
+    assert(!mock.matched())
+    for s in &all {
+        if s.host_with_port() == address {
+            assert_eq(status(s, "GET /", "", ""), "501")
+        }
+    }
+}
+
+#[test]
+fn what_is_wrong_in_a_mock_panics() {
+    let says = fn(f: fn(&mut Server)) {
+        let mut s = Server::new()
+        panic::catch(fn() { f(&mut s) }).unwrap_err().message().to_string()
+    }
+    assert(
+        says(
+            fn(s) {
+                let _ = s.mock("GET", "/").with_status(1000)
+            },
+        ).contains("InvalidStatusCode"),
+    )
+    assert(
+        says(
+            fn(s) {
+                let _ = s.mock("GET", "/").with_header("a b", "")
+            },
+        ).contains("InvalidHeaderName"),
+    )
+    assert(
+        says(
+            fn(s) {
+                let _ = s.mock("GET", "/").with_body_from_file("/no/file")
+            },
+        ).contains("FileNotFound"),
+    )
+}

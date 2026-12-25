@@ -260,7 +260,7 @@ const TAKES: [&str; 39] = [
 
 /// Crates whose own functions wait, apart from `SPAWNS` and `TAKES`. A method that the project
 /// may have put on their types is not one.
-const WAITING: [&str; 14] = [
+const WAITING: [&str; 15] = [
     "axum",
     "axum-core",
     "tower",
@@ -274,6 +274,7 @@ const WAITING: [&str; 14] = [
     "futures-util",
     "reqwest",
     "hyper",
+    "mockito",
     "sqlx",
 ];
 
@@ -287,6 +288,15 @@ const SERVES: [&str; 8] = [
     "ready",
     "ready_oneshot",
     "run",
+];
+
+/// What waits in `mockito`, by name.
+const MOCKS: [&str; 5] = [
+    "assert_async",
+    "create_async",
+    "matched_async",
+    "remove_async",
+    "reset_async",
 ];
 
 /// Functions of `axum`, `tower` and `futures` that call a closure and wait for its future at once: it
@@ -885,10 +895,12 @@ impl Futures<'_> {
         }
     }
 
-    /// Whether a method `name` that is not the project's is one of `axum` or `tower` that waits.
+    /// Whether a method `name` that is not the project's is one of `axum`, `tower` or `mockito`
+    /// that waits.
     fn serves(&self, name: &str) -> bool {
         let standing = &self.crates.standing;
         SERVES.contains(&name) && (standing.contains("axum") || standing.contains("tower"))
+            || MOCKS.contains(&name) && standing.contains("mockito")
     }
 
     /// The closures of `call` do the work of their futures when called, where those are blocks
@@ -2233,6 +2245,22 @@ mod tests {
         let text = new("struct S;\nimpl S {\n    async fn send(&self) {}\n}\n\
                         async fn f(p: P) {\n    tokio::time::timeout(D, p.s().send()).await;\n}\n");
         assert!(!text.contains("move || a0.send()"), "{text}");
+    }
+
+    #[test]
+    fn what_waits_in_mockito_is_known() {
+        let text = "async fn f() {\n    let mut s = mockito::Server::new_async().await;\n    let m = s.mock(\"GET\", \"/\").create_async().await;\n    m.assert_async().await;\n}\n";
+        let mut crates = Crate::default();
+        crates.crates.insert("mockito".into(), "mockito".into());
+        let plain = |crates: &Crate| {
+            let out = rewrite(text, crates).expect("Rust").map(|new| new.text);
+            out.is_ok_and(|out| !out.contains("wait_task") && !out.contains(".await"))
+        };
+        assert!(!plain(&crates));
+        for name in ["mockito", "tokio"] {
+            crates.standing.insert(name.into());
+        }
+        assert!(plain(&crates));
     }
 
     #[test]

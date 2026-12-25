@@ -214,5 +214,8 @@ differs = "`axum`: HTTP/1 only, a thread for each connection; a request that no 
 [reqwest]
 differs = "`reqwest`: HTTP/1.1 only; the addresses of a host are tried in turn; the texts of TLS and JSON errors differ; a charset it does not know is an error"
 
+[mockito]
+differs = "`mockito`: HTTP/1 only; a panic while a request is matched does not make later calls panic; a mock without `create` is not logged"
+
 [tower-http]
 differs = "`tower-http`: no `deflate` or `zstd` compression, and only `gzip` request bodies are decompressed; what `CatchPanicLayer` gives a handler is always a `String`; no span is recorded"

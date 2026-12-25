@@ -1,0 +1,301 @@
+//! The server the mocks are on.
+use std::fmt
+use std::io
+use std::net::IpAddr
+use std::net::SocketAddr
+use std::sync::Arc
+use std::sync::RwLock
+use std::thread
+
+use rs_axum::Router
+use rs_bytes::Bytes
+use rs_futures::stream::Stream
+use rs_http::HeaderValue
+use rs_http::StatusCode
+use rs_http::header
+use rs_tokio::WaitTask
+use rs_tokio::net::TcpListener
+use rs_tokio::sync::mpsc
+
+use pkg::Error
+use pkg::ErrorKind
+use pkg::Matcher
+use pkg::Mock
+use pkg::Request
+use pkg::ServerGuard
+use pkg::mock
+use pkg::mock::Body
+use pkg::mock::Header
+use pkg::mock::InnerMock
+use pkg::mock::Status
+use pkg::pool
+
+type Response = rs_axum::response::Response
+
+/// The mocks of a server, and the requests that none was for.
+pub(package) struct State {
+    mocks: Vec<InnerMock>
+    unmatched: Vec<Request>
+}
+
+impl State {
+    pub(package) fn add(&mut self, mock: InnerMock) {
+        self.mocks.push(mock)
+    }
+    pub(package) fn remove(&mut self, id: u64) {
+        self.mocks.retain(fn(mock) { mock.id != id })
+    }
+    pub(package) fn hits_of(&self, id: u64) -> Option<usize> {
+        self.mocks.iter().find(fn(mock) { mock.id == id }).map(fn(mock) { mock.hits })
+    }
+    pub(package) fn last_unmatched(&self) -> Option<String> {
+        self.unmatched.last().map(fn(request) { request.formatted() })
+    }
+}
+
+/// How a server is started.
+pub struct ServerOpts {
+    pub host: &'static str
+    /// `0` is any that is free.
+    pub port: u16
+    /// Whether a mock calls `assert` when it is dropped.
+    pub assert_on_drop: bool
+}
+
+impl Default for ServerOpts {
+    fn default() -> ServerOpts {
+        ServerOpts { host: "127.0.0.1", port: 0, assert_on_drop: false }
+    }
+}
+
+/// A server on this machine. [`Server::new`] gives one that is used again.
+pub struct Server {
+    address: SocketAddr
+    state: Arc<RwLock<State>>
+    assert_on_drop: bool
+}
+
+impl Server {
+    /// One of the pool; waits if all are in use.
+    pub fn new() -> ServerGuard {
+        pool::take().map_err(
+            fn(e) { Error::with(ErrorKind::ServerFailure, &e.to_string()) },
+        ).unwrap()
+    }
+    pub fn new_async() -> ServerGuard {
+        Server::new()
+    }
+    pub fn new_with_port(port: u16) -> Server {
+        Server::new_with_opts(ServerOpts { port, ..ServerOpts::default() })
+    }
+    pub fn new_with_port_async(port: u16) -> Server {
+        Server::new_with_port(port)
+    }
+    /// One that is not of the pool.
+    pub fn new_with_opts(opts: ServerOpts) -> Server {
+        Server::start(opts).unwrap()
+    }
+    pub fn new_with_opts_async(opts: ServerOpts) -> Server {
+        Server::new_with_opts(opts)
+    }
+    pub(package) fn start(opts: ServerOpts) -> Result<Server, Error> {
+        let host: IpAddr = opts.host.parse().unwrap()
+        let failed = fn(_: io::Error) {
+            Error::with(ErrorKind::ServerFailure, "receiving on a closed channel")
+        }
+        let listener = TcpListener::bind(SocketAddr::new(host, opts.port)).map_err(failed)?
+        let address = listener.local_addr().map_err(failed)?
+        let state = Arc::new(RwLock::new(State { mocks: Vec::new(), unmatched: Vec::new() }))
+        let shared = state.clone()
+        let app = Router::new().fallback(
+            move fn(request: rs_axum::extract::Request) -> Response { answer(request, &shared) },
+        )
+        // It goes on until the program ends, as in the crate.
+        let _ = thread::spawn(
+            move fn() {
+                let _ = rs_axum::serve(listener, app).wait_task()
+            },
+        )
+        Ok(Server { address, state, assert_on_drop: opts.assert_on_drop })
+    }
+    /// A mock for `method` and `path`, which works once it is created.
+    pub fn mock<P>(&mut self, method: &str, path: P) -> Mock where P: Into<Matcher> {
+        Mock::new(self.state.clone(), method, path.into(), self.assert_on_drop)
+    }
+    /// `http://` and the address.
+    pub fn url(&self) -> String {
+        format("http://{}", self.address)
+    }
+    pub fn host_with_port(&self) -> String {
+        self.address.to_string()
+    }
+    pub fn socket_address(&self) -> SocketAddr {
+        self.address
+    }
+    /// Forgets all mocks and requests.
+    pub fn reset(&mut self) {
+        let mut state = self.state.write()
+        state.mocks.clear()
+        state.unmatched.clear()
+    }
+    pub fn reset_async(&mut self) {
+        self.reset()
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.reset()
+    }
+}
+
+impl fmt::Display for Server {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("server {}", self.address))
+    }
+}
+
+impl fmt::Debug for Server {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.debug_struct("Server").field("address", &self.address).field(
+            "assert_on_drop",
+            &self.assert_on_drop,
+        ).finish_non_exhaustive()
+    }
+}
+
+/// Answers `request` with the mock it is for: the first that waits for more requests, else
+/// the last.
+fn answer(request: rs_axum::extract::Request, state: &RwLock<State>) -> Response {
+    let (parts, body) = request.into_parts()
+    let body = rs_axum::body::to_bytes(body, usize::MAX).map_err(
+        fn(e) { Error::with(ErrorKind::RequestBodyFailure, &e.to_string()) },
+    ).unwrap().to_vec()
+    let request = Request::new(parts.method, parts.uri, parts.headers, body)
+    let mut state = state.write()
+    let matching: Vec<usize> = state.mocks.iter().enumerate().filter(
+        fn(one) { one.1.matches(&request) },
+    ).map(fn(one) { one.0 }).collect()
+    let at = matching.iter().find(fn(at) { state.mocks[**at].is_missing_hits() }).or(
+        matching.last(),
+    ).copied()
+    let Some(at) = at else {
+        state.unmatched.push(request)
+        let last = state.unmatched.last().is_some_and(fn(request) { request.method() == "HEAD" })
+        let mut response = Response::new(nothing(last))
+        *response.status_mut() = StatusCode::NOT_IMPLEMENTED
+        return response
+    }
+    state.mocks[at].hits += 1
+    respond(&request, &state.mocks[at])
+}
+
+fn respond(request: &Request, mock: &InnerMock) -> Response {
+    let mut response = Response::new(nothing(request.method() == "HEAD"))
+    *response.status_mut() = match &mock.status {
+        Status::Code(code) => *code
+        Status::Made(make) => mock::status_code(make(request))
+    }
+    for (name, all) in &mock.fields.list {
+        for one in all {
+            let text = match one {
+                Header::Text(text) => text.clone()
+                Header::Made(make) => make(request)
+            }
+            // One that is no header ends the connection.
+            let value = HeaderValue::from_bytes(text.as_bytes()).map_err(
+                fn(e) { Error::with(ErrorKind::ResponseFailure, &e.to_string()) },
+            ).unwrap()
+            response.headers_mut().append(name, value)
+        }
+    }
+    if request.method() == "HEAD" {
+        return response
+    }
+    *response.body_mut() = match &mock.answer {
+        Body::Bytes(bytes) => {
+            if !request.has_header("content-length") {
+                response.headers_mut().append(
+                    header::CONTENT_LENGTH,
+                    HeaderValue::from(bytes.len()),
+                )
+            }
+            bytes.clone().into()
+        }
+        Body::Made(make) => make(request).into()
+        Body::Written(write) => rs_axum::body::Body::from_stream(Written::new(write.clone()))
+    }
+    response
+}
+
+/// No body. For a `HEAD` request the server must not add its length.
+fn nothing(to_head: bool) -> rs_axum::body::Body {
+    if to_head {
+        rs_axum::body::Body::new(Untold)
+    } else {
+        rs_axum::body::Body::empty()
+    }
+}
+
+struct Untold
+
+impl rs_axum::body::HttpBody for Untold {
+    fn wait_data(&mut self) -> Option<Result<Bytes, rs_axum::Error>> {
+        None
+    }
+    fn is_end_stream(&self) -> bool {
+        true
+    }
+}
+
+/// A body that a function writes, on a thread of its own.
+struct Written {
+    parts: Option<mpsc::Receiver<Result<Bytes, io::Error>>>
+    thread: Option<thread::JoinHandle<()>>
+}
+
+struct Writer { parts: mpsc::Sender<Result<Bytes, io::Error>> }
+
+impl io::Write for Writer {
+    fn write(&mut self, bytes: &[u8]) -> Result<usize, io::Error> {
+        match self.parts.blocking_send(Ok(Bytes::copy_from_slice(bytes))) {
+            Ok(()) => Ok(bytes.len())
+            Err(_) => Err(io::Error::new(io::ErrorKind::BrokenPipe, "broken pipe"))
+        }
+    }
+    fn flush(&mut self) -> Result<(), io::Error> {
+        Ok(())
+    }
+}
+
+impl Written {
+    fn new(write: Arc<mock::WriterFn>) -> Written {
+        let (sender, receiver) = mpsc::channel(1)
+        let thread = thread::spawn(
+            move fn() {
+                let mut writer = Writer { parts: sender }
+                if let Err(e) = write(&mut writer) {
+                    let _ = writer.parts.blocking_send(Err(e))
+                }
+            },
+        )
+        Written { parts: Some(receiver), thread: Some(thread) }
+    }
+}
+
+impl Stream for Written {
+    type Item = Result<Bytes, io::Error>
+    fn wait_next(&mut self) -> Option<Result<Bytes, io::Error>> {
+        self.parts.as_mut()?.recv()
+    }
+}
+
+impl Drop for Written {
+    fn drop(&mut self) {
+        // The writer fails from now on.
+        drop(self.parts.take())
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join()
+        }
+    }
+}

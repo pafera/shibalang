@@ -1,0 +1,55 @@
+//! What can go wrong.
+use std::fmt
+
+#[derive(Debug)]
+pub struct Error {
+    pub kind: ErrorKind
+    pub context: Option<String>
+}
+
+impl Error {
+    pub(package) fn new(kind: ErrorKind) -> Error {
+        Error { kind, context: None }
+    }
+    pub(package) fn with(kind: ErrorKind, context: &str) -> Error {
+        Error { kind, context: Some(context.to_string()) }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        let context = self.context.as_deref().unwrap_or("none")
+        f.write_str(&format("{} (context: {context})", self.kind.description()))
+    }
+}
+
+impl std::error::Error for Error {}
+
+#[derive(Debug)]
+pub enum ErrorKind {
+    ServerFailure
+    ServerBusy
+    Deadlock
+    ResponseFailure
+    InvalidStatusCode
+    RequestBodyFailure
+    ResponseBodyFailure
+    FileNotFound
+    InvalidHeaderName
+}
+
+impl ErrorKind {
+    fn description(&self) -> &'static str {
+        match self {
+            ErrorKind::ServerFailure => "the server is not running"
+            ErrorKind::ServerBusy => "the server is busy"
+            ErrorKind::Deadlock => "a lock can't be bypassed"
+            ErrorKind::ResponseFailure => "could not deliver a response"
+            ErrorKind::InvalidStatusCode => "invalid status code"
+            ErrorKind::RequestBodyFailure => "failed to read the request body"
+            ErrorKind::ResponseBodyFailure => "failed to write the response body"
+            ErrorKind::FileNotFound => "file not found"
+            ErrorKind::InvalidHeaderName => "invalid header name"
+        }
+    }
+}

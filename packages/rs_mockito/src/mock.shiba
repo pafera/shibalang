@@ -1,0 +1,423 @@
+//! A mock: which requests it is for, what it answers, and how many it expects.
+use std::convert::AsBytes
+use std::fmt
+use std::io
+use std::path::AsPath
+use std::sync::Arc
+use std::sync::RwLock
+
+use rs_bytes::Bytes
+use rs_http::HeaderMap
+use rs_http::HeaderName
+use rs_http::StatusCode
+
+use pkg::Error
+use pkg::ErrorKind
+use pkg::Request
+use pkg::compare
+use pkg::matcher::Matcher
+use pkg::matcher::PathMatcher
+use pkg::server::State
+
+/// The name of a header. Anything else panics.
+pub trait IntoHeaderName {
+    fn into_header_name(self) -> HeaderName
+}
+
+fn header_name(text: &str) -> HeaderName {
+    HeaderName::from_bytes(text.as_bytes()).map_err(
+        fn(_) { Error::new(ErrorKind::InvalidHeaderName) },
+    ).unwrap()
+}
+
+impl IntoHeaderName for String {
+    fn into_header_name(self) -> HeaderName {
+        header_name(&self)
+    }
+}
+
+impl IntoHeaderName for &String {
+    fn into_header_name(self) -> HeaderName {
+        header_name(self)
+    }
+}
+
+impl IntoHeaderName for &str {
+    fn into_header_name(self) -> HeaderName {
+        header_name(self)
+    }
+}
+
+impl IntoHeaderName for HeaderName {
+    fn into_header_name(self) -> HeaderName {
+        self
+    }
+}
+
+impl IntoHeaderName for &HeaderName {
+    fn into_header_name(self) -> HeaderName {
+        self.clone()
+    }
+}
+
+type StatusFn = dyn Fn(&Request) -> usize + Send + Sync
+
+type HeaderFn = dyn Fn(&Request) -> String + Send + Sync
+
+type BodyFn = dyn Fn(&Request) -> Bytes + Send + Sync
+
+pub(package) type WriterFn = dyn Fn(&mut dyn io::Write) -> Result<(), io::Error> + Send + Sync
+
+type Test = dyn Fn(&Request) -> bool + Send + Sync
+
+#[derive(Clone)]
+pub(package) enum Status {
+    Code(StatusCode)
+    Made(Arc<StatusFn>)
+}
+
+#[derive(Clone)]
+pub(package) enum Header {
+    Text(String)
+    Made(Arc<HeaderFn>)
+}
+
+#[derive(Clone)]
+pub(package) enum Body {
+    Bytes(Bytes)
+    Written(Arc<WriterFn>)
+    Made(Arc<BodyFn>)
+}
+
+/// Values by the name of a header, in the order the names came.
+#[derive(Clone)]
+pub(package) struct Fields<T> { pub(package) list: Vec<(HeaderName, Vec<T>)> }
+
+impl<T> Fields<T> {
+    fn append(&mut self, name: HeaderName, value: T) {
+        match self.list.iter_mut().find(fn(one) { one.0 == name }) {
+            Some(one) => one.1.push(value)
+            None => self.list.push((name, vec![value]))
+        }
+    }
+}
+
+/// What the server knows of a mock.
+#[derive(Clone)]
+pub(package) struct InnerMock {
+    pub(package) id: u64
+    method: String
+    path: PathMatcher
+    headers: Fields<Matcher>
+    body: Matcher
+    test: Option<Arc<Test>>
+    pub(package) status: Status
+    pub(package) fields: Fields<Header>
+    pub(package) answer: Body
+    pub(package) hits: usize
+    at_least: Option<usize>
+    at_most: Option<usize>
+}
+
+impl InnerMock {
+    pub(package) fn matches(&self, request: &Request) -> bool {
+        self.method == request.method() && self.path.matches(request.path_and_query()) &&
+            self.headers.list.iter().all(
+                fn(item) {
+                    let (name, all) = item
+                    all.iter().all(fn(one) { one.matches_values(&request.header(name)) })
+                },
+            ) &&
+            self.body.matches_body(request.body().unwrap()) &&
+            self.test.as_ref().is_none_or(fn(test) { test(request) })
+    }
+    /// Whether it waits for more requests.
+    pub(package) fn is_missing_hits(&self) -> bool {
+        self.hits < self.at_most.or(self.at_least).unwrap_or(1)
+    }
+    fn is_satisfied(&self, hits: usize) -> bool {
+        match (self.at_least, self.at_most) {
+            (None, None) => hits == 1
+            (least, most) => hits >= least.unwrap_or(0) && hits <= most.unwrap_or(usize::MAX)
+        }
+    }
+}
+
+impl fmt::Display for InnerMock {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        let mut out = format("\r\n{} {}", self.method, self.path)
+        for (name, all) in &self.headers.list {
+            for one in all {
+                out.push_str(&format("{}: {one}\r\n", name.as_str()))
+            }
+        }
+        match &self.body {
+            Matcher::Exact(value) | Matcher::JsonString(value) | Matcher::PartialJsonString(
+                value,
+            ) | Matcher::Regex(value) => {
+                out.push_str(&format("{value}\r\n"))
+            }
+            Matcher::Json(value) | Matcher::PartialJson(value) => {
+                out.push_str(&format("{value}\r\n"))
+            }
+            Matcher::Binary(_) => out.push_str("(binary)\r\n")
+            Matcher::UrlEncoded(name, value) => out.push_str(&format("{name}={value}"))
+            Matcher::Missing => out.push_str("(missing)\r\n")
+            Matcher::AnyOf(_) => out.push_str("(any of)\r\n")
+            Matcher::AllOf(_) => out.push_str("(all of)\r\n")
+            Matcher::Any => {}
+        }
+        f.write_str(&out)
+    }
+}
+
+/// A mock. It works from `create` on, until it is removed or its server is reset.
+pub struct Mock {
+    state: Arc<RwLock<State>>
+    inner: InnerMock
+    created: bool
+    assert_on_drop: bool
+}
+
+impl Mock {
+    pub(package) fn new(
+        state: Arc<RwLock<State>>,
+        method: &str,
+        path: Matcher,
+        assert_on_drop: bool,
+    ) -> Mock {
+        let mut fields = Fields { list: Vec::new() }
+        fields.append(rs_http::header::CONNECTION, Header::Text("close"))
+        let inner = InnerMock {
+            id: std::random::u64(),
+            method: method.to_uppercase(),
+            path: PathMatcher::Unified(path),
+            headers: Fields { list: Vec::new() },
+            body: Matcher::Any,
+            test: None,
+            status: Status::Code(StatusCode::OK),
+            fields,
+            answer: Body::Bytes(Bytes::new()),
+            hits: 0,
+            at_least: None,
+            at_most: None,
+        }
+        Mock { state, inner, created: false, assert_on_drop }
+    }
+    /// It, changed by `change`.
+    fn with<F>(mut self, change: F) -> Mock where F: FnOnce(&mut InnerMock) {
+        change(&mut self.inner)
+        self
+    }
+    pub fn match_query<M>(self, query: M) -> Mock where M: Into<Matcher> {
+        self.with(
+            fn(inner) {
+                let path = match &inner.path {
+                    PathMatcher::Unified(path) => path.clone()
+                    PathMatcher::Split(path, _) => path.clone()
+                }
+                inner.path = PathMatcher::Split(path, query.into())
+            },
+        )
+    }
+    pub fn match_header<T, M>(
+        self,
+        field: T,
+        value: M,
+    ) -> Mock where T: IntoHeaderName, M: Into<Matcher> {
+        self.with(fn(inner) { inner.headers.append(field.into_header_name(), value.into()) })
+    }
+    pub fn match_body<M>(self, body: M) -> Mock where M: Into<Matcher> {
+        self.with(fn(inner) { inner.body = body.into() })
+    }
+    pub fn match_request<F>(
+        self,
+        test: F,
+    ) -> Mock where F: Fn(&Request) -> bool + Send + Sync + 'static {
+        self.with(fn(inner) { inner.test = Some(Arc::new(test)) })
+    }
+    pub fn with_status(self, status: usize) -> Mock {
+        let code = status_code(status)
+        self.with(fn(inner) { inner.status = Status::Code(code) })
+    }
+    pub fn with_status_code_from_request<F>(
+        self,
+        make: F,
+    ) -> Mock where F: Fn(&Request) -> usize + Send + Sync + 'static {
+        self.with(fn(inner) { inner.status = Status::Made(Arc::new(make)) })
+    }
+    pub fn with_header<T>(self, field: T, value: &str) -> Mock where T: IntoHeaderName {
+        self.with(
+            fn(inner) {
+                inner.fields.append(field.into_header_name(), Header::Text(value.to_string()))
+            },
+        )
+    }
+    pub fn with_header_from_request<T, F>(
+        self,
+        field: T,
+        make: F,
+    ) -> Mock where T: IntoHeaderName, F: Fn(&Request) -> String + Send + Sync + 'static {
+        self.with(
+            fn(inner) {
+                inner.fields.append(field.into_header_name(), Header::Made(Arc::new(make)))
+            },
+        )
+    }
+    pub fn with_body<B>(self, body: B) -> Mock where B: AsBytes {
+        self.with(
+            fn(inner) { inner.answer = Body::Bytes(Bytes::copy_from_slice(body.byte_slice())) },
+        )
+    }
+    /// `write` runs for each request; what it writes goes out at once.
+    pub fn with_chunked_body<F>(
+        self,
+        write: F,
+    ) -> Mock where F: Fn(&mut dyn io::Write) -> Result<(), io::Error> + Send + Sync + 'static {
+        self.with(fn(inner) { inner.answer = Body::Written(Arc::new(write)) })
+    }
+    pub fn with_body_from_fn<F>(
+        self,
+        write: F,
+    ) -> Mock where F: Fn(&mut dyn io::Write) -> Result<(), io::Error> + Send + Sync + 'static {
+        self.with_chunked_body(write)
+    }
+    pub fn with_body_from_request<F>(
+        self,
+        make: F,
+    ) -> Mock where F: Fn(&Request) -> Vec<u8> + Send + Sync + 'static {
+        self.with(
+            fn(inner) {
+                inner.answer = Body::Made(Arc::new(move fn(request) { Bytes::from(make(request)) }))
+            },
+        )
+    }
+    pub fn with_body_from_file<P>(self, path: P) -> Mock where P: AsPath {
+        let bytes = std::fs::read(path).map_err(
+            fn(_) { Error::new(ErrorKind::FileNotFound) },
+        ).unwrap()
+        self.with(fn(inner) { inner.answer = Body::Bytes(Bytes::from(bytes)) })
+    }
+    /// How many requests `assert` wants; one if nothing is said.
+    pub fn expect(self, hits: usize) -> Mock {
+        self.with(
+            fn(inner) {
+                inner.at_least = Some(hits)
+                inner.at_most = Some(hits)
+            },
+        )
+    }
+    pub fn expect_at_least(self, hits: usize) -> Mock {
+        self.with(
+            fn(inner) {
+                inner.at_least = Some(hits)
+                inner.at_most = inner.at_most.filter(fn(most) { *most >= hits })
+            },
+        )
+    }
+    pub fn expect_at_most(self, hits: usize) -> Mock {
+        self.with(
+            fn(inner) {
+                inner.at_most = Some(hits)
+                inner.at_least = inner.at_least.filter(fn(least) { *least <= hits })
+            },
+        )
+    }
+    /// Panics unless as many requests came as expected.
+    pub fn assert(&self) {
+        let failure = {
+            let state = self.state.read()
+            let Some(hits) = state.hits_of(self.inner.id) else {
+                panic("could not retrieve enough information about the remote mock")
+            }
+            if self.inner.is_satisfied(hits) {
+                return
+            }
+            self.failure(hits, state.last_unmatched())
+        }
+        panic(&format("{failure}"))
+    }
+    pub fn assert_async(&self) {
+        self.assert()
+    }
+    /// Whether as many requests came as expected.
+    pub fn matched(&self) -> bool {
+        self.state.read().hits_of(self.inner.id).is_some_and(
+            fn(hits) { self.inner.is_satisfied(hits) },
+        )
+    }
+    pub fn matched_async(&self) -> bool {
+        self.matched()
+    }
+    /// Has the server answer with it.
+    pub fn create(mut self) -> Mock {
+        self.state.write().add(self.inner.clone())
+        self.created = true
+        self
+    }
+    pub fn create_async(self) -> Mock {
+        self.create()
+    }
+    /// Takes it from the server.
+    pub fn remove(&self) {
+        self.state.write().remove(self.inner.id)
+    }
+    pub fn remove_async(&self) {
+        self.remove()
+    }
+    fn failure(&self, hits: usize, last: Option<String>) -> String {
+        let wanted = match (self.inner.at_least, self.inner.at_most) {
+            (Some(least), Some(most)) if least == most => least.to_string()
+            (Some(least), Some(most)) => format("between {least} and {most}")
+            (Some(least), None) => format("at least {least}")
+            (None, Some(most)) => format("at most {most}")
+            (None, None) => "1".to_string()
+        }
+        let mut out = format(
+            "\n> Expected {wanted} request(s) to:\n{}\n...but received {hits}\n\n",
+            self,
+        )
+        if let Some(last) = last {
+            out.push_str(&format("> The last unmatched request was:\n{last}\n"))
+            let difference = compare::compare(&self.to_string(), &last)
+            out.push_str(&format("> Difference:\n{difference}\n"))
+        }
+        out
+    }
+}
+
+pub(package) fn status_code(status: usize) -> StatusCode {
+    // The crate cuts the number to 16 bits, too.
+    StatusCode::from_u16(u16::saturating_from(status % 65536)).map_err(
+        fn(_) { Error::with(ErrorKind::InvalidStatusCode, &status.to_string()) },
+    ).unwrap()
+}
+
+impl Drop for Mock {
+    fn drop(&mut self) {
+        if self.assert_on_drop {
+            self.assert()
+        }
+    }
+}
+
+impl fmt::Display for Mock {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        self.inner.fmt(f)
+    }
+}
+
+impl fmt::Debug for Mock {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.debug_struct("Mock").field("method", &self.inner.method).field(
+            "path",
+            &self.inner.path,
+        ).field("created", &self.created).finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for Mock {
+    fn eq(&self, other: &Mock) -> bool {
+        self.inner.id == other.inner.id
+    }
+}
