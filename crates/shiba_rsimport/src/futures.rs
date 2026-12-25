@@ -298,6 +298,38 @@ fn is_duration(expr: &Expr) -> bool {
         && call.args.iter().all(is_pure)
 }
 
+/// The names of `let (a, b) = (c, d);`, each with its value.
+fn future_parts(local: &syn::Local) -> Vec<(&syn::PatIdent, &Expr)> {
+    let (Pat::Tuple(names), Some(init)) = (&local.pat, &local.init) else {
+        return Vec::new();
+    };
+    let Expr::Tuple(made) = bare(&init.expr) else {
+        return Vec::new();
+    };
+    if init.diverge.is_some() || names.elems.len() != made.elems.len() {
+        return Vec::new();
+    }
+    let pairs = names.elems.iter().zip(&made.elems);
+    let pairs = pairs.map(|(name, made)| match name {
+        Pat::Ident(name) if name.subpat.is_none() && name.by_ref.is_none() => {
+            Some((name, bare(made)))
+        }
+        _ => None,
+    });
+    pairs.collect::<Option<_>>().unwrap_or_default()
+}
+
+/// The `&a` of `Some(&a)`.
+fn some_ref(value: &Expr) -> Option<&Expr> {
+    let Expr::Call(call) = value else {
+        return None;
+    };
+    let [inner @ Expr::Reference(_)] = Vec::from_iter(&call.args)[..] else {
+        return None;
+    };
+    (ident(&call.func)? == "Some").then_some(inner)
+}
+
 fn is_plain(expr: &Expr) -> bool {
     matches!(expr, Expr::Path(_) | Expr::Lit(_))
 }
@@ -1965,7 +1997,21 @@ impl Futures<'_> {
             self.edits.before(first.start, "tokio::time::after(");
         }
         let last = range(all[all.len() - 1]);
-        let passed = names[usize::from(receiver.is_some())..].join(", ");
+        // `Some(&text)` is an `Option<&str>` only where it is passed.
+        let passed: Vec<String> = given
+            .iter()
+            .zip(&names[usize::from(receiver.is_some())..])
+            .map(|(given, name)| {
+                let Some(inner) = some_ref(given) else {
+                    return name.clone();
+                };
+                let (whole, inner) = (range(given), range(inner));
+                self.edits.replace(whole.start..inner.start, "");
+                self.edits.replace(inner.end..whole.end, "");
+                format!("Some({name})")
+            })
+            .collect();
+        let passed = passed.join(", ");
         self.edits.replace(
             last.end..whole.end,
             if on {
@@ -2580,6 +2626,38 @@ impl<'ast> Visit<'ast> for Futures<'_> {
         let mut ty = Ty::Unknown;
         let mut gives = None;
         let picked = scopes::picked(&local.attrs);
+        let parts = if picked {
+            Vec::new()
+        } else {
+            future_parts(local)
+        };
+        let kinds: Vec<Kind> = parts.iter().map(|(_, made)| self.kind(made)).collect();
+        if kinds.iter().any(|kind| *kind != Kind::Other) {
+            // `let (f, g) = (work(1), work(2));`
+            let owns: Vec<bool> = parts.iter().map(|(_, made)| self.owns(made)).collect();
+            let types: Vec<Ty> = parts.iter().map(|(_, made)| self.type_of(made)).collect();
+            for (name, made) in &parts {
+                if !self.is_work(made) {
+                    self.visit_expr(made);
+                    continue;
+                }
+                self.call(made, Place::Here);
+                if self.changes(made) && name.mutability.is_none() {
+                    self.edits.before(range(&name.ident).start, "mut ");
+                }
+            }
+            for (at, ty) in types.into_iter().enumerate() {
+                let (name, made) = parts[at];
+                self.bind(name, kinds[at], ty);
+                let bound = (self.scopes.last_mut())
+                    .and_then(|scope| scope.get_mut(&name.ident.to_string()));
+                if let Some(bound) = bound {
+                    bound.owns = owns[at] && kinds[at] == Kind::Future;
+                    bound.refers = matches!(made, Expr::Reference(_));
+                }
+            }
+            return;
+        }
         if let Some(init) = &local.init {
             let made = bare(&init.expr);
             kind = self.kind(made);
@@ -3224,6 +3302,8 @@ mod tests {
             ("async fn f(p: P) {\n    timeout(D, p.get().await.rx.recv()).await;\n}",
              "tokio::on(&mut p.get().wait_task().rx, move |a0| a0.recv())"),
             ("async fn h(n: u8) {}\nasync fn f(m: M) {\n    tokio::join!(h(*m.lock().await), g());\n}", "{ let a0 = *m.lock(); move || h(a0) }"),
+            ("async fn h(o: Option<&str>, n: u8) {}\nfn f(me: String) {\n    let g = |n: u8| h(Some(&me), n);\n}",
+             "{ let (a0, a1) = (&me, n); move || h(Some(a0), a1) }"),
             ("async fn h(n: &str) {}\nfn f(rt: R) {\n    rt.block_on(h(&k()));\n}", "tokio::on(&k(), move |a0| h(a0))"),
             ("impl S {\n    async fn f(self) {\n        go(self.see(1)).await;\n    }\n}", "(&self, 1)"),
             ("impl S {\n    async fn f(self) {\n        go(self.end(1)).await;\n    }\n}", "go(move || self.end(1))"),
@@ -4072,6 +4152,8 @@ mod tests {
             // It listens from here on: a compile error, not a late start.
             ("let a = n.notified();\n    a.await;", "let a = n.listen();\n    a.wait_task();"),
             // An argument is made here, not when the work starts.
+            ("let (a, b) = (work(s, 1), work(s, 2));\n    tokio::join!(a, b);",
+             "let (a, b) = (|| work(s, 1), || work(s, 2));\n    tokio::join2(a, b);"),
             ("let a = work(c.clone(), 1);\n    c.set(2);\n    a.await;",
              "let a = { let (a0, a1) = (c.clone(), 1); move || work(a0, a1) };\n    c.set(2);\n    a();"),
         ] {
