@@ -92,11 +92,11 @@ impl Build<'_, '_> {
         match tcx.kind(self_ty) {
             TyKind::Opaque(def, index, own) => {
                 let bounds = self.opaque_bounds(def, index, &own);
-                let Some(found) = bounds.bindings.iter().find(|b| is(b.1)).map(|b| b.2) else {
-                    self.gap();
-                    return None;
-                };
-                return Some(found);
+                if let Some(found) = bounds.bindings.iter().find(|b| is(b.1)) {
+                    return Some(found.2);
+                }
+                // Else an impl for all types says it, as that of `IntoIterator` for
+                // each `Iterator`.
             }
             TyKind::Dyn(_, bindings, ..) => {
                 if let Some(found) = bindings.iter().find(|b| is(b.0)) {
