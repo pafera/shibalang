@@ -1,0 +1,290 @@
+//! Truth values and numbers.
+use error::BoxDynError
+use type_info::PgTypeInfo
+use value::Decode
+use value::Encode
+use value::Fields
+use value::IsNull
+use value::PgArgumentBuffer
+use value::PgHasArrayType
+use value::PgValueFormat
+use value::PgValueRef
+use value::Postgres
+use value::Type
+
+/// A whole number of any width.
+fn whole(value: &PgValueRef) -> Result<i64, BoxDynError> {
+    if value.format() == PgValueFormat::Text {
+        return Ok(value.as_str()?.parse::<i64>()?)
+    }
+    let bytes = value.as_bytes()?
+    if bytes.is_empty() {
+        return Err("Value Buffer found empty while decoding to integer type".into())
+    }
+    if bytes.len() > 8 {
+        return Err(
+            format(
+                "Value Buffer exceeds 8 bytes while decoding to integer type. Buffer size = {} bytes ",
+                bytes.len(),
+            ).into(),
+        )
+    }
+    let mut found = if bytes[0] >= 128 {
+        -1i64
+    } else {
+        0
+    }
+    for b in bytes.iter() {
+        found = (found << 8) | *b as i64
+    }
+    Ok(found)
+}
+
+impl Type<Postgres> for bool {
+    fn type_info() -> PgTypeInfo {
+        PgTypeInfo::BOOL
+    }
+}
+
+impl PgHasArrayType for bool {
+    fn array_type_info() -> PgTypeInfo {
+        PgTypeInfo::BOOL_ARRAY
+    }
+}
+
+impl<'q> Encode<'q, Postgres> for bool {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        buf.push(*self as u8)
+        Ok(IsNull::No)
+    }
+}
+
+impl<'r> Decode<'r, Postgres> for bool {
+    fn decode(value: PgValueRef<'r>) -> Result<bool, BoxDynError> {
+        if value.format() == PgValueFormat::Binary {
+            return Ok(Fields::new(value.as_bytes()?).take(1)?[0] != 0)
+        }
+        match value.as_str()? {
+            "t" => Ok(true)
+            "f" => Ok(false)
+            s => Err(format("unexpected value {s:?} for boolean").into())
+        }
+    }
+}
+
+impl Type<Postgres> for i8 {
+    fn type_info() -> PgTypeInfo {
+        PgTypeInfo::CHAR
+    }
+}
+
+impl PgHasArrayType for i8 {
+    fn array_type_info() -> PgTypeInfo {
+        PgTypeInfo::CHAR_ARRAY
+    }
+}
+
+impl<'q> Encode<'q, Postgres> for i8 {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        buf.extend_from_slice(&self.to_be_bytes())
+        Ok(IsNull::No)
+    }
+}
+
+impl<'r> Decode<'r, Postgres> for i8 {
+    fn decode(value: PgValueRef<'r>) -> Result<i8, BoxDynError> {
+        if value.format() == PgValueFormat::Binary {
+            return Ok(i8::try_from(whole(&value)?)?)
+        }
+        // As the server writes `"char"`: nothing for 0, and octal above 127.
+        let text = value.as_str()?
+        if text.is_empty() {
+            return Ok(0)
+        }
+        if text.starts_with('\\') {
+            return Ok(i8::from_str_radix(text.trim_start_matches('\\'), 8)?)
+        }
+        Ok(i8::from_be_bytes([text.as_bytes()[0]]))
+    }
+}
+
+impl Type<Postgres> for i16 {
+    fn type_info() -> PgTypeInfo {
+        PgTypeInfo::INT2
+    }
+}
+
+impl PgHasArrayType for i16 {
+    fn array_type_info() -> PgTypeInfo {
+        PgTypeInfo::INT2_ARRAY
+    }
+}
+
+impl<'q> Encode<'q, Postgres> for i16 {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        buf.extend_from_slice(&self.to_be_bytes())
+        Ok(IsNull::No)
+    }
+}
+
+impl<'r> Decode<'r, Postgres> for i16 {
+    fn decode(value: PgValueRef<'r>) -> Result<i16, BoxDynError> {
+        Ok(i16::try_from(whole(&value)?)?)
+    }
+}
+
+impl Type<Postgres> for i32 {
+    fn type_info() -> PgTypeInfo {
+        PgTypeInfo::INT4
+    }
+}
+
+impl PgHasArrayType for i32 {
+    fn array_type_info() -> PgTypeInfo {
+        PgTypeInfo::INT4_ARRAY
+    }
+}
+
+impl<'q> Encode<'q, Postgres> for i32 {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        buf.extend_from_slice(&self.to_be_bytes())
+        Ok(IsNull::No)
+    }
+}
+
+impl<'r> Decode<'r, Postgres> for i32 {
+    fn decode(value: PgValueRef<'r>) -> Result<i32, BoxDynError> {
+        Ok(i32::try_from(whole(&value)?)?)
+    }
+}
+
+impl Type<Postgres> for i64 {
+    fn type_info() -> PgTypeInfo {
+        PgTypeInfo::INT8
+    }
+}
+
+impl PgHasArrayType for i64 {
+    fn array_type_info() -> PgTypeInfo {
+        PgTypeInfo::INT8_ARRAY
+    }
+}
+
+impl<'q> Encode<'q, Postgres> for i64 {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        buf.extend_from_slice(&self.to_be_bytes())
+        Ok(IsNull::No)
+    }
+}
+
+impl<'r> Decode<'r, Postgres> for i64 {
+    fn decode(value: PgValueRef<'r>) -> Result<i64, BoxDynError> {
+        whole(&value)
+    }
+}
+
+impl Type<Postgres> for f32 {
+    fn type_info() -> PgTypeInfo {
+        PgTypeInfo::FLOAT4
+    }
+}
+
+impl PgHasArrayType for f32 {
+    fn array_type_info() -> PgTypeInfo {
+        PgTypeInfo::FLOAT4_ARRAY
+    }
+}
+
+impl<'q> Encode<'q, Postgres> for f32 {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        buf.extend_from_slice(&self.to_bits().to_be_bytes())
+        Ok(IsNull::No)
+    }
+}
+
+impl<'r> Decode<'r, Postgres> for f32 {
+    fn decode(value: PgValueRef<'r>) -> Result<f32, BoxDynError> {
+        if value.format() == PgValueFormat::Text {
+            return Ok(value.as_str()?.parse::<f32>()?)
+        }
+        let bytes: [u8; 4] = Fields::new(value.as_bytes()?).take(4)?.try_into()?
+        Ok(f32::from_bits(u32::from_be_bytes(bytes)))
+    }
+}
+
+impl Type<Postgres> for f64 {
+    fn type_info() -> PgTypeInfo {
+        PgTypeInfo::FLOAT8
+    }
+}
+
+impl PgHasArrayType for f64 {
+    fn array_type_info() -> PgTypeInfo {
+        PgTypeInfo::FLOAT8_ARRAY
+    }
+}
+
+impl<'q> Encode<'q, Postgres> for f64 {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        buf.extend_from_slice(&self.to_bits().to_be_bytes())
+        Ok(IsNull::No)
+    }
+}
+
+impl<'r> Decode<'r, Postgres> for f64 {
+    fn decode(value: PgValueRef<'r>) -> Result<f64, BoxDynError> {
+        if value.format() == PgValueFormat::Text {
+            return Ok(value.as_str()?.parse::<f64>()?)
+        }
+        let bytes: [u8; 8] = Fields::new(value.as_bytes()?).take(8)?.try_into()?
+        Ok(f64::from_bits(u64::from_be_bytes(bytes)))
+    }
+}
+
+/// The number of an object of the database.
+#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq, Default)]
+pub struct Oid(pub u32)
+
+impl Type<Postgres> for Oid {
+    fn type_info() -> PgTypeInfo {
+        PgTypeInfo::OID
+    }
+}
+
+impl PgHasArrayType for Oid {
+    fn array_type_info() -> PgTypeInfo {
+        PgTypeInfo::OID_ARRAY
+    }
+}
+
+impl<'q> Encode<'q, Postgres> for Oid {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        buf.extend_from_slice(&self.0.to_be_bytes())
+        Ok(IsNull::No)
+    }
+}
+
+impl<'r> Decode<'r, Postgres> for Oid {
+    fn decode(value: PgValueRef<'r>) -> Result<Oid, BoxDynError> {
+        if value.format() == PgValueFormat::Text {
+            return Ok(Oid(value.as_str()?.parse::<u32>()?))
+        }
+        Ok(Oid(Fields::new(value.as_bytes()?).u32()?))
+    }
+}
+
+impl Type<Postgres> for () {
+    fn type_info() -> PgTypeInfo {
+        PgTypeInfo::VOID
+    }
+    fn compatible(ty: &PgTypeInfo) -> bool {
+        ty.is(PgTypeInfo::VOID) || ty.is(PgTypeInfo::RECORD)
+    }
+}
+
+impl<'r> Decode<'r, Postgres> for () {
+    fn decode(value: PgValueRef<'r>) -> Result<(), BoxDynError> {
+        let _ = value
+        Ok(())
+    }
+}

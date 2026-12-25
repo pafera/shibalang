@@ -1,0 +1,8 @@
+//! `sqlx::prelude`: the traits whose methods a program calls.
+pub use connection::ConnectOptions
+pub use connection::Connection
+pub use executor::Executor
+pub use row::FromRow
+pub use row::Row
+pub use transaction::Acquire
+pub use value::Type

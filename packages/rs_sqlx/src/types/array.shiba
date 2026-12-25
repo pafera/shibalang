@@ -1,0 +1,219 @@
+//! Arrays of one dimension.
+use error::BoxDynError
+use type_info::PgTypeInfo
+use type_info::PgTypeKind
+use value::Decode
+use value::Encode
+use value::Fields
+use value::IsNull
+use value::PgArgumentBuffer
+use value::PgHasArrayType
+use value::PgValueFormat
+use value::PgValueRef
+use value::Postgres
+use value::Type
+
+/// Whether `ty` is an array whose elements can be read as `E`.
+pub(package) fn of_compatible<E>(ty: &PgTypeInfo) -> bool where E: ?Sized + Type<Postgres> {
+    match ty.kind() {
+        PgTypeKind::Array(element) => E::compatible(&element)
+        _ => false
+    }
+}
+
+impl<T> Type<Postgres> for [T] where T: PgHasArrayType {
+    fn type_info() -> PgTypeInfo {
+        T::array_type_info()
+    }
+    fn compatible(ty: &PgTypeInfo) -> bool {
+        T::array_compatible(ty)
+    }
+}
+
+impl<T> Type<Postgres> for Vec<T> where T: PgHasArrayType {
+    fn type_info() -> PgTypeInfo {
+        T::array_type_info()
+    }
+    fn compatible(ty: &PgTypeInfo) -> bool {
+        T::array_compatible(ty)
+    }
+    fn rust_name() -> String {
+        // The bound does not say that `T` is a `Type`.
+        let name = std::any::type_name::<T>()
+        format(
+            "alloc::vec::Vec<{}>",
+            if name == "String" {
+                "alloc::string::String"
+            } else {
+                name
+            },
+        )
+    }
+}
+
+impl<T, const N: usize> Type<Postgres> for [T; N] where T: PgHasArrayType {
+    fn type_info() -> PgTypeInfo {
+        T::array_type_info()
+    }
+    fn compatible(ty: &PgTypeInfo) -> bool {
+        T::array_compatible(ty)
+    }
+}
+
+fn write<'q, T>(items: &[T], buf: &mut PgArgumentBuffer) -> Result<
+    IsNull,
+    BoxDynError,
+> where T: Encode<'q, Postgres> + Type<Postgres> {
+    let Ok(len) = i32::try_from(items.len()) else {
+        return Err(format("encoded array length is too large for Postgres: {}", items.len()).into())
+    }
+    // Dimensions, flags, the element's type, the length and the first index.
+    buf.extend_from_slice(&1i32.to_be_bytes())
+    buf.extend_from_slice(&0i32.to_be_bytes())
+    let ty = items.first().and_then(fn(item) { item.produces() }).unwrap_or_else(
+        fn() { T::type_info() },
+    )
+    buf.push_type(ty)
+    buf.extend_from_slice(&len.to_be_bytes())
+    buf.extend_from_slice(&1i32.to_be_bytes())
+    for item in items.iter() {
+        buf.push_value(item)?
+    }
+    Ok(IsNull::No)
+}
+
+impl<'q, T> Encode<'q, Postgres> for &[T] where T: Encode<'q, Postgres> + Type<Postgres> {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        write(*self, buf)
+    }
+}
+
+impl<'q, T> Encode<'q, Postgres> for Vec<T> where T: Encode<'q, Postgres> + Type<Postgres> {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        write(self.as_slice(), buf)
+    }
+}
+
+impl<'q, T, const N: usize> Encode<'q, Postgres> for [T; N] where T: Encode<'q, Postgres> +
+    Type<Postgres> {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        write(self.as_slice(), buf)
+    }
+}
+
+impl<'r, T> Decode<'r, Postgres> for Vec<T> where T: Static + Decode<'r, Postgres> +
+    Type<Postgres> {
+    fn decode(value: PgValueRef<'r>) -> Result<Vec<T>, BoxDynError> {
+        if value.format() == PgValueFormat::Text {
+            read_text(value.as_str()?)
+        } else {
+            read_binary(value)
+        }
+    }
+}
+
+impl<'r, T, const N: usize> Decode<'r, Postgres> for [T; N] where T: Static + Decode<'r, Postgres> +
+    Type<Postgres> {
+    fn decode(value: PgValueRef<'r>) -> Result<[T; N], BoxDynError> {
+        let items = Vec::<T>::decode(value)?
+        match items.try_into() {
+            Ok(items) => Ok(items)
+            Err(_) => Err("wrong number of elements".into())
+        }
+    }
+}
+
+fn read_binary<'r, T>(value: PgValueRef<'r>) -> Result<
+    Vec<T>,
+    BoxDynError,
+> where T: Decode<'r, Postgres> {
+    let mut fields = Fields::new(value.as_bytes()?)
+    let dimensions = fields.i32()?
+    if dimensions == 0 {
+        return Ok(Vec::new())
+    }
+    if dimensions != 1 {
+        return Err(
+            format(
+                "encountered an array of {dimensions} dimensions; only one-dimensional arrays are supported",
+            ).into(),
+        )
+    }
+    let _flags = fields.i32()?
+    let oid = fields.u32()?
+    let Some(element) = PgTypeInfo::from_oid(oid).or_else(
+        fn() { value.type_info().element() },
+    ) else {
+        return Err(format("failed to resolve array element type for oid {oid}").into())
+    }
+    let len = fields.i32()?
+    let Ok(len) = usize::try_from(len) else {
+        return Err(format("overflow converting array len ({len}) to usize").into())
+    }
+    let lower = fields.i32()?
+    if lower != 1 {
+        return Err(
+            format(
+                "encountered an array with a lower bound of {lower} in the first dimension; only arrays starting at one are supported",
+            ).into(),
+        )
+    }
+    let mut items = Vec::new()
+    for _ in 0..len {
+        let item = fields.element()?
+        items.push(T::decode(PgValueRef::new(item, element.clone(), PgValueFormat::Binary))?)
+    }
+    Ok(items)
+}
+
+fn read_text<'r, T>(text: &str) -> Result<Vec<T>, BoxDynError> where T: Static +
+    Decode<'r, Postgres> + Type<Postgres> {
+    let Some(inner) = text.strip_prefix("{").and_then(fn(t) { t.strip_suffix("}") }) else {
+        return Err(format("unexpected array {text:?}").into())
+    }
+    let mut items = Vec::new()
+    if inner.is_empty() {
+        return Ok(items)
+    }
+    let element = T::type_info()
+    let mut chars = inner.chars()
+    let mut done = false
+    while !done {
+        let mut word = String::new()
+        let mut in_quotes = false
+        let mut quoted = false
+        let mut escaped = false
+        loop {
+            let Some(c) = chars.next() else {
+                done = true
+                break
+            }
+            if escaped {
+                word.push(c)
+                escaped = false
+            } else if c == '"' {
+                in_quotes = !in_quotes
+                quoted = true
+            } else if c == '\\' {
+                escaped = true
+            } else if c == ',' && !in_quotes {
+                break
+            } else {
+                word.push(c)
+            }
+        }
+        let bytes: Option<&[u8]> = if !quoted && word == "NULL" {
+            None
+        } else {
+            // SAFETY: `T` is `Static`, so the value made of `word` keeps no borrow of it.
+            let bytes: *const [u8] = word.as_bytes()
+            Some(
+                unsafe {
+                    &*bytes
+                },
+            )
+        }
+        items.push(T::decode(PgValueRef::new(bytes, element.clone(), PgValueFormat::Text))?)
+    }
+    Ok(items)
+}

@@ -1,0 +1,108 @@
+//! SQL text, and which text may be it.
+use std::borrow::Cow
+
+/// The text of a query.
+#[derive(Clone)]
+pub struct SqlStr(Text)
+
+#[derive(Clone)]
+enum Text {
+    Fixed(&'static str)
+    Made(Arc<String>)
+}
+
+impl SqlStr {
+    pub fn from_static(sql: &'static str) -> SqlStr {
+        SqlStr(Text::Fixed(sql))
+    }
+    pub(package) fn made(sql: String) -> SqlStr {
+        SqlStr(Text::Made(Arc::new(sql)))
+    }
+    pub fn as_str(&self) -> &str {
+        match &self.0 {
+            Text::Fixed(sql) => sql
+            Text::Made(sql) => sql.as_str()
+        }
+    }
+}
+
+impl AsRef<str> for SqlStr {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl Debug for SqlStr {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.write_str(&format("{:?}", self.as_str()))
+    }
+}
+
+impl PartialEq for SqlStr {
+    fn eq(&self, other: &SqlStr) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+/// Text that holds no values from outside: a literal, or what [`AssertSqlSafe`] vouches for.
+pub trait SqlSafeStr {
+    fn into_sql_str(self) -> SqlStr
+}
+
+impl SqlSafeStr for &'static str {
+    fn into_sql_str(self) -> SqlStr {
+        SqlStr::from_static(self)
+    }
+}
+
+impl SqlSafeStr for SqlStr {
+    fn into_sql_str(self) -> SqlStr {
+        self
+    }
+}
+
+/// The program says that this text holds no values from outside.
+#[derive(Debug, Clone, Copy)]
+pub struct AssertSqlSafe<T>(pub T)
+
+impl SqlSafeStr for AssertSqlSafe<&str> {
+    fn into_sql_str(self) -> SqlStr {
+        SqlStr::made(self.0.to_string())
+    }
+}
+
+impl SqlSafeStr for AssertSqlSafe<String> {
+    fn into_sql_str(self) -> SqlStr {
+        SqlStr::made(self.0)
+    }
+}
+
+impl SqlSafeStr for AssertSqlSafe<&String> {
+    fn into_sql_str(self) -> SqlStr {
+        SqlStr::made(self.0.clone())
+    }
+}
+
+impl SqlSafeStr for AssertSqlSafe<Box<str>> {
+    fn into_sql_str(self) -> SqlStr {
+        SqlStr::made(String::from(self.0))
+    }
+}
+
+impl SqlSafeStr for AssertSqlSafe<Arc<String>> {
+    fn into_sql_str(self) -> SqlStr {
+        SqlStr(Text::Made(self.0))
+    }
+}
+
+impl SqlSafeStr for AssertSqlSafe<Arc<str>> {
+    fn into_sql_str(self) -> SqlStr {
+        SqlStr::made(self.0.to_string())
+    }
+}
+
+impl SqlSafeStr for AssertSqlSafe<Cow<'static, str>> {
+    fn into_sql_str(self) -> SqlStr {
+        SqlStr::made(self.0.into_owned())
+    }
+}

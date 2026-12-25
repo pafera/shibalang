@@ -1,0 +1,201 @@
+//! Transactions, and savepoints inside them.
+use std::marker::PhantomData
+use std::ops::Deref
+use std::ops::DerefMut
+
+use connection::PgConnection
+use error::Error
+use executor::Executor
+use pool::Pool
+use pool::PoolConnection
+use sql::SqlStr
+use value::Database
+use value::Postgres
+
+pub(package) enum Held<'c> {
+    Pooled(PoolConnection<Postgres>)
+    Borrowed(&'c mut PgConnection)
+}
+
+/// A transaction. It is rolled back when it is dropped without a `commit`: the connection
+/// says so to the server before it does anything else.
+pub struct Transaction<'c, DB> {
+    conn: Held<'c>
+    is_open: bool
+    kind: PhantomData<DB>
+}
+
+fn start_rollback(conn: &mut PgConnection) {
+    let depth = conn.depth()
+    if depth > 0 {
+        let _ = conn.queue_simple(&rollback_sql(depth))
+        conn.set_depth(depth - 1)
+    }
+}
+
+fn rollback_sql(depth: usize) -> String {
+    if depth == 1 {
+        "ROLLBACK".to_string()
+    } else {
+        format("ROLLBACK TO SAVEPOINT _sqlx_savepoint_{}", depth - 1)
+    }
+}
+
+/// Rolls a transaction back whose start fails, or whose wait for it is stopped.
+struct Starting<'c> {
+    conn: &'c mut PgConnection
+    has_failed: bool
+}
+
+impl Drop for Starting<'_> {
+    fn drop(&mut self) {
+        if self.has_failed {
+            start_rollback(self.conn)
+        }
+    }
+}
+
+fn start(conn: &mut PgConnection, statement: Option<SqlStr>) -> Result<(), Error> {
+    let depth = conn.depth()
+    let sql = match &statement {
+        Some(_) if depth > 0 => return Err(Error::InvalidSavePointStatement)
+        Some(sql) => sql.as_str().to_string()
+        None if depth == 0 => "BEGIN".to_string()
+        None => format("SAVEPOINT _sqlx_savepoint_{depth}")
+    }
+    let mut starting = Starting { conn, has_failed: true }
+    starting.conn.queue_simple(&sql)?
+    starting.conn.set_depth(depth + 1)
+    starting.conn.wait_until_ready()?
+    if !starting.conn.in_transaction() {
+        starting.conn.set_depth(depth)
+        return Err(Error::BeginFailed)
+    }
+    starting.has_failed = false
+    Ok(())
+}
+
+impl<'c> Transaction<'c, Postgres> {
+    pub(package) fn over(conn: Held<'c>, statement: Option<SqlStr>) -> Result<
+        Transaction<'c, Postgres>,
+        Error,
+    > {
+        let mut this = Transaction { conn, is_open: false, kind: PhantomData }
+        start(&mut *this, statement)?
+        this.is_open = true
+        Ok(this)
+    }
+    pub fn commit(self) -> Result<(), Error> {
+        let mut this = self
+        let depth = this.depth()
+        if depth > 0 {
+            let sql = if depth == 1 {
+                "COMMIT".to_string()
+            } else {
+                format("RELEASE SAVEPOINT _sqlx_savepoint_{}", depth - 1)
+            }
+            let _ = (&mut *this).execute(SqlStr::made(sql))?
+            this.set_depth(depth - 1)
+        }
+        this.is_open = false
+        Ok(())
+    }
+    pub fn rollback(self) -> Result<(), Error> {
+        let mut this = self
+        let depth = this.depth()
+        if depth > 0 {
+            let _ = (&mut *this).execute(SqlStr::made(rollback_sql(depth)))?
+            this.set_depth(depth - 1)
+        }
+        this.is_open = false
+        Ok(())
+    }
+}
+
+impl<'c> Deref for Transaction<'c, Postgres> {
+    type Target = PgConnection
+    fn deref(&self) -> &PgConnection {
+        match &self.conn {
+            Held::Pooled(conn) => &**conn
+            Held::Borrowed(conn) => &**conn
+        }
+    }
+}
+
+impl<'c> DerefMut for Transaction<'c, Postgres> {
+    fn deref_mut(&mut self) -> &mut PgConnection {
+        match &mut self.conn {
+            Held::Pooled(conn) => &mut **conn
+            Held::Borrowed(conn) => &mut **conn
+        }
+    }
+}
+
+impl<'c, DB> Debug for Transaction<'c, DB> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.write_str("Transaction")
+    }
+}
+
+impl<'c, DB> Drop for Transaction<'c, DB> {
+    fn drop(&mut self) {
+        if self.is_open {
+            match &mut self.conn {
+                Held::Pooled(conn) => start_rollback(&mut **conn)
+                Held::Borrowed(conn) => start_rollback(&mut **conn)
+            }
+        }
+    }
+}
+
+/// What gives a connection or a transaction: a pool, a connection or a transaction.
+pub trait Acquire<'c>: Sized {
+    type Database: Database
+    type Connection
+    fn acquire(self) -> Result<Self::Connection, Error>
+    fn begin(self) -> Result<Transaction<'c, Postgres>, Error>
+}
+
+impl<'c> Acquire<'c> for &Pool<Postgres> {
+    type Database = Postgres
+    type Connection = PoolConnection<Postgres>
+    fn acquire(self) -> Result<PoolConnection<Postgres>, Error> {
+        Pool::acquire(self)
+    }
+    fn begin(self) -> Result<Transaction<'c, Postgres>, Error> {
+        Transaction::over(Held::Pooled(Pool::acquire(self)?), None)
+    }
+}
+
+impl<'c> Acquire<'c> for &'c mut PgConnection {
+    type Database = Postgres
+    type Connection = &'c mut PgConnection
+    fn acquire(self) -> Result<&'c mut PgConnection, Error> {
+        Ok(self)
+    }
+    fn begin(self) -> Result<Transaction<'c, Postgres>, Error> {
+        Transaction::over(Held::Borrowed(self), None)
+    }
+}
+
+impl<'c> Acquire<'c> for &'c mut PoolConnection<Postgres> {
+    type Database = Postgres
+    type Connection = &'c mut PgConnection
+    fn acquire(self) -> Result<&'c mut PgConnection, Error> {
+        Ok(&mut **self)
+    }
+    fn begin(self) -> Result<Transaction<'c, Postgres>, Error> {
+        Transaction::over(Held::Borrowed(&mut **self), None)
+    }
+}
+
+impl<'c, 't> Acquire<'c> for &'c mut Transaction<'t, Postgres> {
+    type Database = Postgres
+    type Connection = &'c mut PgConnection
+    fn acquire(self) -> Result<&'c mut PgConnection, Error> {
+        Ok(&mut **self)
+    }
+    fn begin(self) -> Result<Transaction<'c, Postgres>, Error> {
+        Transaction::over(Held::Borrowed(&mut **self), None)
+    }
+}

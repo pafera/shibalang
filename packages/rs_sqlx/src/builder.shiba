@@ -1,0 +1,181 @@
+//! SQL that is put together piece by piece; values go beside it, not into it.
+use query::Query
+use query::QueryAs
+use query::QueryScalar
+use query::made
+use sql::SqlStr
+use value::Encode
+use value::PgArguments
+use value::Postgres
+use value::Type
+
+/// SQL in the making, with the values for its `$1`, `$2` and so on.
+pub struct QueryBuilder<DB> {
+    sql: String
+    start: usize
+    /// `None` after `build`, until `reset`.
+    arguments: Option<PgArguments>
+    kind: std::marker::PhantomData<DB>
+}
+
+impl Default for QueryBuilder<Postgres> {
+    fn default() -> QueryBuilder<Postgres> {
+        QueryBuilder::new("")
+    }
+}
+
+impl QueryBuilder<Postgres> {
+    pub fn new(init: impl Into<String>) -> QueryBuilder<Postgres> {
+        QueryBuilder::with_arguments(init, PgArguments::default())
+    }
+    pub fn with_arguments(
+        init: impl Into<String>,
+        arguments: PgArguments,
+    ) -> QueryBuilder<Postgres> {
+        let sql: String = init.into()
+        QueryBuilder {
+            start: sql.len(),
+            sql,
+            arguments: Some(arguments),
+            kind: std::marker::PhantomData,
+        }
+    }
+    fn arguments(&mut self) -> &mut PgArguments {
+        match &mut self.arguments {
+            Some(arguments) => arguments
+            None => panic("QueryBuilder must be reset before reuse after `.build()`")
+        }
+    }
+    /// Append SQL. It must hold no values from outside: `push_bind` is for those.
+    pub fn push(&mut self, sql: impl Display) -> &mut QueryBuilder<Postgres> {
+        let _ = self.arguments()
+        self.sql.push_str(&sql.to_string())
+        self
+    }
+    /// Append a `$n` with this value. Panics if the value cannot be encoded.
+    pub fn push_bind<'t, T>(
+        &mut self,
+        value: T,
+    ) -> &mut QueryBuilder<Postgres> where T: Encode<'t, Postgres> + Type<Postgres> {
+        let arguments = self.arguments()
+        arguments.add(value).expect("Failed to add argument")
+        let number = arguments.len()
+        self.sql.push_str(&format("${number}"))
+        self
+    }
+    /// Append pieces with `separator` between them.
+    pub fn separated<S>(&mut self, separator: S) -> Separated<'_, Postgres, S> where S: Display {
+        let _ = self.arguments()
+        Separated { builder: self, separator, is_started: false }
+    }
+    /// Append `VALUES (..), (..)`; `push_tuple` pushes the values of each.
+    pub fn push_values<I, F>(
+        &mut self,
+        tuples: I,
+        push_tuple: F,
+    ) -> &mut QueryBuilder<Postgres> where I: IntoIterator,
+        F: FnMut(Separated<'_, Postgres, &'static str>, I::Item) {
+        let _ = self.push("VALUES ")
+        self.push_all(tuples, push_tuple)
+        self
+    }
+    /// Append ` ((..), (..)) `, for `IN`.
+    pub fn push_tuples<I, F>(
+        &mut self,
+        tuples: I,
+        push_tuple: F,
+    ) -> &mut QueryBuilder<Postgres> where I: IntoIterator,
+        F: FnMut(Separated<'_, Postgres, &'static str>, I::Item) {
+        let _ = self.push(" (")
+        self.push_all(tuples, push_tuple)
+        self.push(") ")
+    }
+    fn push_all<I, F>(
+        &mut self,
+        tuples: I,
+        push_tuple: F,
+    ) where I: IntoIterator, F: FnMut(Separated<'_, Postgres, &'static str>, I::Item) {
+        let mut push_tuple = push_tuple
+        let mut is_first = true
+        for tuple in tuples {
+            let _ = self.push(
+                if is_first {
+                    "("
+                } else {
+                    ", ("
+                },
+            )
+            is_first = false
+            push_tuple(self.separated(", "), tuple)
+            let _ = self.push(")")
+        }
+    }
+    /// The query as it is now. The builder must be `reset` before it is used again.
+    pub fn build(&mut self) -> Query<'_, Postgres, PgArguments> {
+        let _ = self.arguments()
+        made(self.sql(), self.arguments.take().map(fn(a) { Ok(a) }))
+    }
+    pub fn build_query_as<O>(&mut self) -> QueryAs<'_, Postgres, O, PgArguments> {
+        QueryAs::over(self.build())
+    }
+    pub fn build_query_scalar<O>(&mut self) -> QueryScalar<'_, Postgres, O, PgArguments> {
+        QueryScalar::over(self.build())
+    }
+    /// Back to the SQL that it was made with, and no values.
+    pub fn reset(&mut self) -> &mut QueryBuilder<Postgres> {
+        self.sql.truncate(self.start)
+        self.arguments = Some(PgArguments::default())
+        self
+    }
+    pub fn sql(&self) -> SqlStr {
+        SqlStr::made(self.sql.clone())
+    }
+    pub fn into_string(self) -> String {
+        self.sql
+    }
+    pub fn into_sql(self) -> SqlStr {
+        SqlStr::made(self.sql)
+    }
+}
+
+/// Appends pieces to a [`QueryBuilder`] with a separator between them.
+pub struct Separated<'b, DB, S> {
+    builder: &'b mut QueryBuilder<DB>
+    separator: S
+    is_started: bool
+}
+
+impl<'b, S> Separated<'b, Postgres, S> where S: Display {
+    fn separate(&mut self) {
+        if self.is_started {
+            let _ = self.builder.push(&self.separator)
+        }
+        self.is_started = true
+    }
+    pub fn push(&mut self, sql: impl Display) -> &mut Separated<'b, Postgres, S> {
+        self.separate()
+        let _ = self.builder.push(sql)
+        self
+    }
+    pub fn push_unseparated(&mut self, sql: impl Display) -> &mut Separated<'b, Postgres, S> {
+        let _ = self.builder.push(sql)
+        self
+    }
+    pub fn push_bind<'t, T>(&mut self, value: T) -> &mut Separated<
+        'b,
+        Postgres,
+        S,
+    > where T: Encode<'t, Postgres> + Type<Postgres> {
+        self.separate()
+        let _ = self.builder.push_bind(value)
+        self
+    }
+    pub fn push_bind_unseparated<'t, T>(&mut self, value: T) -> &mut Separated<
+        'b,
+        Postgres,
+        S,
+    > where T: Encode<'t, Postgres> + Type<Postgres> {
+        let _ = self.builder.push_bind(value)
+        self
+    }
+}

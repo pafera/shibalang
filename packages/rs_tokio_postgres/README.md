@@ -52,5 +52,8 @@ settings of `Config`; `copy_in`, the `_typed` and `_scalar` forms of the queries
 `copy_out` and `cancel_token` of a `Transaction` (its `client()` has them); `Row::raw_size_bytes`
 and a clone of a `Row`; the kind of a `Type`; and arrays, dates, numbers and JSON as values.
 
+The modules `wire`, `scram`, `statement` and `login` are public for [`rs_sqlx`](../rs_sqlx/README.md);
+the Rust crate has none of them.
+
 The tests start a PostgreSQL server of their own where one is installed, or from the folder
 in `SHIBA_POSTGRES_BIN`.

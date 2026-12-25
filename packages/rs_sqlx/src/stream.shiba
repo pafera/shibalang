@@ -1,0 +1,309 @@
+//! The socket and its messages.
+use std::io
+use std::io::Read
+use std::io::Write
+
+use error::BoxDynError
+use error::Error
+use error::PgDatabaseError
+use error::PgSeverity
+use options::PgConnectOptions
+use options::PgSslMode
+use rs_bytes::BytesMut
+use rs_tokio::io::AsyncReadExt
+use rs_tokio::io::AsyncWriteExt
+use rs_tokio::net::TcpStream
+use rs_tokio_postgres::wire
+use rs_tokio_postgres::wire::Frame
+use rs_tokio_postgres::wire::Reader
+use rs_tokio_postgres::wire::Writer
+use rs_tracing::Level
+use tls::TlsOverStream
+
+/// The socket as `tls` reads and writes it.
+struct Raw(TcpStream)
+
+impl io::Read for Raw {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        AsyncReadExt::read(&mut self.0, buffer)
+    }
+}
+
+impl io::Write for Raw {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        AsyncWriteExt::write(&mut self.0, buffer)
+    }
+    fn flush(&mut self) -> Result<(), io::Error> {
+        Ok(())
+    }
+}
+
+enum Socket {
+    Plain(TcpStream)
+    Tls(Box<TlsOverStream<Raw>>)
+}
+
+pub(package) struct PgStream {
+    socket: Socket
+    incoming: BytesMut
+    part: Vec<u8>
+    outgoing: Vec<u8>
+    /// How much of `outgoing` is sent: a stopped wait goes on from here.
+    sent: usize
+    /// A write of a TLS session was stopped: what the server got is not known.
+    torn: bool
+    pub(package) version: Option<u32>
+}
+
+fn invalid(e: io::Error) -> Error {
+    match e.kind() {
+        io::ErrorKind::InvalidData | io::ErrorKind::InvalidInput => Error::Protocol(e.to_string())
+        _ => Error::Io(e)
+    }
+}
+
+impl PgStream {
+    pub(package) fn connect(options: &PgConnectOptions) -> Result<PgStream, Error> {
+        if options.socket_path().is_some() {
+            return Err(
+                Error::Io(
+                    io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "this package has no Unix sockets; give a host and a port",
+                    ),
+                ),
+            )
+        }
+        let stream = match options.hostaddr {
+            Some(address) => TcpStream::connect((address, options.port))?
+            None => TcpStream::connect((options.host.as_str(), options.port))?
+        }
+        stream.set_nodelay(true)?
+        let socket = secure(stream, options)?
+        Ok(
+            PgStream {
+                socket,
+                incoming: BytesMut::new(),
+                part: vec![0u8; 16384],
+                outgoing: Vec::new(),
+                sent: 0,
+                torn: false,
+                version: None,
+            },
+        )
+    }
+    /// Queue a message of `kind`; `fill` writes its body.
+    pub(package) fn write<F>(&mut self, kind: u8, fill: F) -> Result<
+        (),
+        Error,
+    > where F: FnOnce(&mut Writer) -> Result<(), io::Error> {
+        let mut out = Writer::new()
+        if let Err(e) = out.message(kind, fill) {
+            return Err(Error::Protocol(e.to_string()))
+        }
+        self.outgoing.extend_from_slice(&out.finish())
+        Ok(())
+    }
+    pub(package) fn is_flushed(&self) -> bool {
+        self.outgoing.is_empty()
+    }
+    pub(package) fn flush(&mut self) -> Result<(), Error> {
+        while self.sent < self.outgoing.len() {
+            let rest = &self.outgoing[self.sent..]
+            let len = match &mut self.socket {
+                Socket::Plain(stream) => AsyncWriteExt::write(stream, rest)?
+                Socket::Tls(stream) => {
+                    if self.torn {
+                        return Err(
+                            Error::Io(
+                                io::Error::new(
+                                    io::ErrorKind::ConnectionAborted,
+                                    "a write to this TLS connection was stopped",
+                                ),
+                            ),
+                        )
+                    }
+                    self.torn = true
+                    let len = io::Write::write(&mut **stream, rest)?
+                    self.torn = false
+                    len
+                }
+            }
+            if len == 0 {
+                return Err(
+                    Error::Io(
+                        io::Error::new(io::ErrorKind::WriteZero, "failed to write whole buffer"),
+                    ),
+                )
+            }
+            self.sent += len
+        }
+        self.outgoing.clear()
+        self.sent = 0
+        Ok(())
+    }
+    fn next(&mut self) -> Result<Frame, Error> {
+        loop {
+            if let Some(frame) = wire::take_frame(&mut self.incoming, i32::MAX as usize).map_err(
+                invalid,
+            )? {
+                return Ok(frame)
+            }
+            let len = match &mut self.socket {
+                Socket::Plain(stream) => AsyncReadExt::read(stream, &mut self.part)?
+                Socket::Tls(stream) => io::Read::read(&mut **stream, &mut self.part)?
+            }
+            if len == 0 {
+                return Err(Error::Io(self.ended()))
+            }
+            self.incoming.extend_from_slice(&self.part[..len])
+        }
+    }
+    fn ended(&self) -> io::Error {
+        let have: &[u8] = &*self.incoming
+        let wanted = if have.len() < 5 {
+            5
+        } else {
+            1 + u32::from_be_bytes([have[1], have[2], have[3], have[4]]) as usize
+        }
+        io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            &format("expected to read {} bytes, got 0 bytes at EOF", wanted - have.len()),
+        )
+    }
+    /// The next message; an error of the server is an `Err`.
+    pub(package) fn recv(&mut self) -> Result<Frame, Error> {
+        loop {
+            let frame = self.next()?
+            match frame.kind {
+                b'E' => return Err(PgDatabaseError::parse(&frame.body)?.into())
+                // Notifications have no listener.
+                b'A' => {}
+                b'S' => {
+                    let mut body = Reader::new(&frame.body)
+                    let name = body.text().map_err(invalid)?
+                    let value = body.text().map_err(invalid)?
+                    if name == "server_version" {
+                        self.version = version_number(&value)
+                    }
+                }
+                b'N' => notice(&PgDatabaseError::parse(&frame.body)?)
+                _ => return Ok(frame)
+            }
+        }
+    }
+    pub(package) fn expect(&mut self, kind: u8) -> Result<Frame, Error> {
+        let frame = self.recv()?
+        if frame.kind != kind {
+            return Err(
+                Error::Protocol(
+                    format("expecting {:?} but received {:?}", kind as char, frame.kind as char),
+                ),
+            )
+        }
+        Ok(frame)
+    }
+    pub(package) fn shutdown(&mut self) -> Result<(), Error> {
+        match &mut self.socket {
+            Socket::Plain(stream) => stream.shutdown()?
+            Socket::Tls(_) => {}
+        }
+        Ok(())
+    }
+}
+
+fn notice(notice: &PgDatabaseError) {
+    let level = match notice.severity() {
+        PgSeverity::Fatal | PgSeverity::Panic | PgSeverity::Error => Level::ERROR
+        PgSeverity::Warning => Level::WARN
+        PgSeverity::Notice => Level::INFO
+        PgSeverity::Debug => Level::DEBUG
+        PgSeverity::Info | PgSeverity::Log => Level::TRACE
+    }
+    if rs_tracing::enabled(level, "sqlx::postgres::notice") {
+        rs_tracing::event(level, "sqlx::postgres::notice", notice.message(), &[])
+    }
+}
+
+/// `9.6.1` as 90601 and `10.1` as 100001.
+pub(package) fn version_number(text: &str) -> Option<u32> {
+    let mut parts: Vec<u32> = Vec::new()
+    let mut digits = String::new()
+    for c in text.chars() {
+        if c.is_ascii_digit() {
+            digits.push(c)
+            continue
+        }
+        let ended = c != '.' || digits.is_empty()
+        if let Ok(n) = digits.parse::<u32>() {
+            parts.push(n)
+        }
+        digits.clear()
+        if ended {
+            break
+        }
+    }
+    if let Ok(n) = digits.parse::<u32>() {
+        parts.push(n)
+    }
+    match parts.as_slice() {
+        [major, minor, revision] => Some((100 * *major + *minor) * 100 + *revision)
+        [major, minor] if *major >= 10 => Some(10000 * *major + *minor)
+        [major, minor] => Some((100 * *major + *minor) * 100)
+        [major] => Some(10000 * *major)
+        _ => None
+    }
+}
+
+/// Ask for TLS as `sslmode` says.
+fn secure(stream: TcpStream, options: &PgConnectOptions) -> Result<Socket, Error> {
+    let mode = options.ssl_mode
+    match mode {
+        PgSslMode::Disable | PgSslMode::Allow => return Ok(Socket::Plain(stream))
+        _ => {}
+    }
+    let mut stream = stream
+    stream.write_all(&[0, 0, 0, 8, 4, 210, 22, 47])?
+    let mut answer = [0u8; 1]
+    if AsyncReadExt::read(&mut stream, &mut answer)? == 0 {
+        return Err(Error::Io(io::ErrorKind::UnexpectedEof.into()))
+    }
+    match answer[0] {
+        b'S' => {}
+        b'N' => {
+            return match mode {
+                PgSslMode::Prefer => Ok(Socket::Plain(stream))
+                _ => Err(Error::Tls("server does not support TLS".into()))
+            }
+        }
+        other => return Err(
+            Error::Protocol(format("unexpected response from SSLRequest: 0x{other:02x}")),
+        )
+    }
+    if options.ssl_client {
+        return Err(Error::Tls("this package has no client certificates".into()))
+    }
+    let made = match mode {
+        PgSslMode::VerifyCa => return Err(
+            Error::Tls("this package has no `verify-ca`; use `verify-full`".into()),
+        )
+        PgSslMode::VerifyFull => {
+            if options.ssl_root {
+                return Err(
+                    Error::Tls(
+                        "this package checks against the system's root certificates only".into(),
+                    ),
+                )
+            }
+            TlsOverStream::connect_verified(Raw(stream), &options.host)
+        }
+        _ => TlsOverStream::connect_unverified(Raw(stream), &options.host)
+    }
+    match made {
+        Ok(stream) => Ok(Socket::Tls(Box::new(stream)))
+        Err(e) => {
+            let e: BoxDynError = e.into()
+            Err(Error::Tls(e))
+        }
+    }
+}

@@ -1,0 +1,859 @@
+use std::fs
+use std::net::TcpListener
+use std::path::Path
+use std::process::Command
+use std::process::Stdio
+use std::time::Duration
+use std::time::Instant
+
+use error::DatabaseError
+use error::Error
+use error::PgDatabaseError
+use options::PgSslMode
+use pool::PoolOptions
+use row::PgRow
+use rs_futures::StreamExt
+use rs_futures::TryStreamExt
+use rs_tokio::time
+use transaction::Acquire
+use type_info::PgTypeInfo
+use types::Json
+use types::Oid
+use types::Text
+use types::Uuid
+use value::PgArguments
+use value::PgValueFormat
+use value::PgValueRef
+
+use pkg::AssertSqlSafe
+use pkg::Database
+use pkg::Decode
+use pkg::Encode
+use pkg::FromRow
+use pkg::PgConnectOptions
+use pkg::PgConnection
+use pkg::PgExecutor
+use pkg::PgPool
+use pkg::Postgres
+use pkg::QueryBuilder
+use pkg::Transaction
+use pkg::Type
+use pkg::query
+use pkg::query_as
+use pkg::query_scalar
+use pkg::raw_sql
+
+/// The folder of PostgreSQL's server programs: `SHIBA_POSTGRES_BIN`, or where the
+/// systems put it.
+fn postgres_bin() -> Option<String> {
+    if let Ok(dir) = std::env::var("SHIBA_POSTGRES_BIN") {
+        return Some(dir)
+    }
+    let mut dirs = vec!["/usr/bin".to_string(), "/usr/local/bin".to_string()]
+    for version in 12..30 {
+        dirs.push(format("/usr/lib/postgresql/{version}/bin"))
+        dirs.push(format("/opt/homebrew/opt/postgresql@{version}/bin"))
+    }
+    dirs.into_iter().find(
+        fn(dir) {
+            Path::new(&format("{dir}/initdb")).exists() &&
+                Path::new(&format("{dir}/postgres")).exists()
+        },
+    )
+}
+
+/// A server of these tests, which stops and is deleted with it.
+struct Server {
+    child: std::process::Child
+    bin: String
+    dir: String
+    port: u16
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        // `kill` would leave its shared memory behind, of which a system has only so much.
+        let data = format("{}/data", self.dir)
+        let _ = Command::new(&format("{}/pg_ctl", self.bin)).args(
+            &["-D", &data, "-m", "immediate", "stop"],
+        ).stdout(Stdio::null()).stderr(Stdio::null()).status()
+        let _ = self.child.kill()
+        let _ = self.child.wait()
+        let _ = fs::remove_dir_all(&self.dir)
+    }
+}
+
+impl Server {
+    /// `None` where there is none to run: not installed, or the user is root.
+    fn start(login: &str) -> Option<Server> {
+        if cfg(windows) || std::process::uid() == 0 {
+            return None
+        }
+        let bin = postgres_bin()?
+        let dir = format(
+            "{}/shiba-sqlx-{}-{login}",
+            std::env::temp_dir().display(),
+            std::process::id(),
+        )
+        let _ = fs::remove_dir_all(&dir)
+        fs::create_dir_all(&dir).unwrap()
+        fs::write(&format("{dir}/password"), "s3 crét").unwrap()
+        let made = Command::new(&format("{bin}/initdb")).args(
+            &[
+                "-D",
+                &format("{dir}/data"),
+                "-U",
+                "tester",
+                "-A",
+                login,
+                "--pwfile",
+                &format("{dir}/password"),
+                "-E",
+                "UTF8",
+                "--locale=C",
+                "--no-sync",
+            ],
+        ).output().unwrap()
+        assert(made.status.success(), &String::from_utf8_lossy(&made.stderr))
+        let port = {
+            let free = TcpListener::bind("127.0.0.1:0").unwrap()
+            free.local_addr().unwrap().port()
+        }
+        let child = Command::new(&format("{bin}/postgres")).args(
+            &[
+                "-D",
+                &format("{dir}/data"),
+                "-p",
+                &port.to_string(),
+                "-c",
+                "listen_addresses=127.0.0.1",
+                "-c",
+                "unix_socket_directories=",
+                "-c",
+                "fsync=off",
+            ],
+        ).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
+        let server = Server { child, bin, dir, port }
+        for _ in 0..300 {
+            if PgConnection::connect(&server.url()).is_ok() {
+                return Some(server)
+            }
+            time::sleep(Duration::from_millis(100))
+        }
+        panic("PostgreSQL did not start")
+    }
+    fn url(&self) -> String {
+        format("postgres://tester:s3%20cr%C3%A9t@127.0.0.1:{}/postgres", self.port)
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct User {
+    id: i64
+    name: Option<String>
+    tags: Vec<String>
+}
+
+impl<'r> FromRow<'r, PgRow> for User {
+    fn from_row(row: &'r PgRow) -> Result<User, Error> {
+        Ok(User { id: row.try_get("id")?, name: row.try_get("name")?, tags: row.try_get("tags")? })
+    }
+}
+
+/// An enum of the database, as the importer writes `#[derive(sqlx::Type)]`.
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Mood {
+    Sad
+    Happy
+}
+
+impl Type<Postgres> for Mood {
+    fn type_info() -> PgTypeInfo {
+        PgTypeInfo::with_name("mood")
+    }
+}
+
+impl<'q> Encode<'q, Postgres> for Mood {
+    fn encode_by_ref(&self, buf: &mut value::PgArgumentBuffer) -> Result<
+        value::IsNull,
+        error::BoxDynError,
+    > {
+        let text = match self {
+            Mood::Sad => "sad"
+            Mood::Happy => "happy"
+        }
+        <&str as Encode<Postgres>>::encode_by_ref(&text, buf)
+    }
+}
+
+impl<'r> Decode<'r, Postgres> for Mood {
+    fn decode(value: PgValueRef<'r>) -> Result<Mood, error::BoxDynError> {
+        match value.as_str()? {
+            "sad" => Ok(Mood::Sad)
+            "happy" => Ok(Mood::Happy)
+            other => Err(format("invalid value {other:?} for enum Mood").into())
+        }
+    }
+}
+
+impl value::PgHasArrayType for Mood {
+    fn array_type_info() -> PgTypeInfo {
+        PgTypeInfo::array_of("mood")
+    }
+}
+
+#[test]
+fn a_real_server_answers() {
+    let Some(server) = Server::start("scram-sha-256") else {
+        println("no PostgreSQL here: skipped")
+        return
+    }
+    let pool = PoolOptions::new().max_connections(4).connect(&server.url()).unwrap()
+    values(&pool)
+    own_types(&pool)
+    rows(&pool)
+    errors(&pool)
+    transactions(&pool)
+    statements(&pool)
+    pools(&server)
+    pool.close()
+    assert(
+        match pool.acquire() {
+            Err(Error::PoolClosed) => true
+            _ => false
+        },
+    )
+    assert_eq(pool.size(), 0)
+}
+
+#[test]
+fn md5_logs_in() {
+    let Some(server) = Server::start("md5") else {
+        return
+    }
+    let mut conn = PgConnection::connect(&server.url()).unwrap()
+    conn.ping().unwrap()
+    conn.close().unwrap()
+    let wrong = server.url().replace("s3", "s4")
+    let e = PgConnection::connect(&wrong).unwrap_err()
+    assert_eq(e.as_database_error().unwrap().code().as_deref(), Some("28P01"))
+}
+
+/// The value goes to the server and back, as itself and as text. The statement is not kept:
+/// as with `sqlx`, a kept one stays with the types of its first values.
+fn there_and_back<'q, 'r, T>(
+    pool: &PgPool,
+    value: T,
+    text: &str,
+) where T: Static + Debug + PartialEq + Clone + Encode<'q, Postgres> + Decode<'r, Postgres> +
+    Type<Postgres> {
+    let (back, shown, is_same): (T, Option<String>, Option<bool>) = query_as(
+        "SELECT $1, $1::text, $1::text IS NOT DISTINCT FROM $2",
+    ).persistent(false).bind(value.clone()).bind(text).fetch_one(pool).expect(text)
+    assert_eq(back, value)
+    assert_eq(is_same, Some(true), &format("{shown:?} is not {text}"))
+}
+
+fn values(pool: &PgPool) {
+    there_and_back(pool, true, "true")
+    there_and_back(pool, -7i16, "-7")
+    there_and_back(pool, i32::MIN, "-2147483648")
+    there_and_back(pool, i64::MAX, "9223372036854775807")
+    there_and_back(pool, 1.5f32, "1.5")
+    there_and_back(pool, -0.1f64, "-0.1")
+    there_and_back(pool, "é'\"".to_string(), "é'\"")
+    there_and_back(pool, vec![0u8, 255], "\\x00ff")
+    there_and_back(pool, Oid(77), "77")
+    there_and_back(
+        pool,
+        uuid::parse("00000000-0000-4000-8000-0000000000ff").unwrap(),
+        "00000000-0000-4000-8000-0000000000ff",
+    )
+    there_and_back(pool, vec![Some(1i32), None], "{1,NULL}")
+    there_and_back(pool, vec!["a,b".to_string(), "NULL".to_string()], "{\"a,b\",\"NULL\"}")
+    there_and_back(pool, Vec::<i64>::new(), "{}")
+    there_and_back(pool, [1.5f64, 2.0], "{1.5,2}")
+    there_and_back(pool, Json(vec![1i64, 2]), "[1, 2]")
+    there_and_back(pool, std::json::parse("{\"a\": null}").unwrap(), "{\"a\": null}")
+    // `json` has no version byte, which `jsonb` has.
+    let back: Json<Vec<i64>> = query_scalar("SELECT $1::json").bind(Json(vec![3i64])).fetch_one(
+        pool,
+    ).unwrap()
+    assert_eq(back.0, vec![3i64])
+    let back: Vec<Json<i64>> = query_scalar("SELECT $1::json[]").bind(vec![Json(3i64)]).fetch_one(
+        pool,
+    ).unwrap()
+    assert_eq(back[0].0, 3)
+    let nothing: Option<i64> = query_scalar("SELECT $1 AS nothing").bind(None::<i64>).fetch_one(
+        pool,
+    ).unwrap()
+    assert_eq(nothing, None)
+    let text = "borrowed".to_string()
+    let slice: &[&str] = &["x", "y"]
+    let (a, b): (String, Vec<String>) = query_as("SELECT $1, $2").bind(&text).bind(slice).fetch_one(
+        pool,
+    ).unwrap()
+    assert_eq((a.as_str(), b.join("")), ("borrowed", "xy".to_string()))
+    // The types that a simple query gives as text.
+    let sql = "SELECT 't'::bool, -5::int8, 1.25::float8, '\\x0aff'::bytea, ARRAY['a', NULL, 'NULL', 'q\"'], '{\"b\": 1}'::jsonb, NULL::int4, '\\x0aff'::bytea"
+    let row = raw_sql(sql).fetch_one(pool).unwrap()
+    assert_eq(row.get::<bool, _>(0), true)
+    assert_eq(row.get::<i64, _>(1), -5)
+    assert_eq(row.get::<f64, _>(2), 1.25)
+    assert_eq(row.get::<Vec<u8>, _>(3), vec![10u8, 255])
+    assert_eq(
+        row.get::<Vec<Option<String>>, _>(4),
+        vec![Some("a".to_string()), None, Some("NULL".to_string()), Some("q\"".to_string())],
+    )
+    assert_eq(row.get::<Json<std::json::Value>, _>(5).0["b"].as_i64(), Some(1))
+    assert_eq(row.get::<Option<i32>, _>(6), None)
+    let e = row.try_get::<&[u8], _>(7).unwrap_err().to_string()
+    assert(e.contains("unsupported decode to `&[u8]` of BYTEA in a simple query"), &e)
+    let port: Text<u16> = query_scalar("SELECT $1 AS port").bind(Text(80u16)).fetch_one(
+        pool,
+    ).unwrap()
+    assert_eq(port.0, 80)
+}
+
+fn own_types(pool: &PgPool) {
+    pool.execute(
+        "CREATE TYPE mood AS ENUM ('sad', 'happy'); CREATE DOMAIN small AS int4 CHECK (VALUE < 10); CREATE TYPE pair AS (n small, m mood); CREATE TYPE span AS RANGE (subtype = float8)",
+    ).unwrap()
+    there_and_back(pool, Mood::Happy, "happy")
+    there_and_back(pool, vec![Mood::Sad, Mood::Happy], "{sad,happy}")
+    // Neither prepared statement has a name, and the types are new to a new connection.
+    let mut conn = pool.acquire().unwrap().detach()
+    let mood: Mood = query_scalar("SELECT $1").persistent(false).bind(Mood::Sad).fetch_one(
+        &mut conn,
+    ).unwrap()
+    assert_eq(mood, Mood::Sad)
+    let row = query(
+        "SELECT 'sad'::mood, 3::small, ROW(1, 'happy')::pair, ARRAY['sad']::mood[], '[1,2)'::span, ARRAY[ROW(1, 'sad')::pair]",
+    ).persistent(false).fetch_one(&mut conn).unwrap()
+    let kinds: Vec<String> = row.columns().iter().map(
+        fn(c) { format("{:?}", c.type_info().kind()) },
+    ).collect()
+    assert_eq(kinds[0], "Enum([\"sad\", \"happy\"])")
+    // The server says what a domain is made of, unless it is inside another type.
+    assert_eq(kinds[1], "Simple")
+    assert_eq(kinds[2], "Composite([(\"n\", PgTypeInfo(small)), (\"m\", PgTypeInfo(mood))])")
+    assert_eq(kinds[3], "Array(PgTypeInfo(mood))")
+    assert_eq(kinds[4], "Range(PgTypeInfo(FLOAT8))")
+    assert_eq(kinds[5], "Array(PgTypeInfo(pair))")
+    assert_eq(row.get::<i32, _>(1), 3)
+    assert_eq(row.get::<Vec<Mood>, _>(3), vec![Mood::Sad])
+    assert_eq(
+        row.try_get::<String, _>(0).unwrap_err().to_string(),
+        "error occurred while decoding column 0: mismatched types; Rust type `alloc::string::String` (as SQL type `TEXT`) is not compatible with SQL type `mood`",
+    )
+    conn.close().unwrap()
+    let e = query("SELECT $1 AS odd").bind(NoSuch).execute(pool).unwrap_err()
+    assert_eq(e.to_string(), "type named nosuch not found")
+}
+
+struct NoSuch
+
+impl Type<Postgres> for NoSuch {
+    fn type_info() -> PgTypeInfo {
+        PgTypeInfo::with_name("nosuch")
+    }
+}
+
+impl<'q> Encode<'q, Postgres> for NoSuch {
+    fn encode_by_ref(&self, buf: &mut value::PgArgumentBuffer) -> Result<
+        value::IsNull,
+        error::BoxDynError,
+    > {
+        buf.push(1)
+        Ok(value::IsNull::No)
+    }
+}
+
+fn users(pool: &PgPool) {
+    raw_sql(
+        "DROP TABLE IF EXISTS users; CREATE TABLE users (id int8 PRIMARY KEY, name text UNIQUE, tags text[] NOT NULL DEFAULT '{}'); INSERT INTO users VALUES (1, 'ann', '{x,y}'), (2, NULL, '{}')",
+    ).execute(pool).unwrap()
+}
+
+fn rows(pool: &PgPool) {
+    users(pool)
+    let ann = User {
+        id: 1,
+        name: Some("ann".to_string()),
+        tags: vec!["x".to_string(), "y".to_string()],
+    }
+    let all: Vec<User> = query_as("SELECT * FROM users ORDER BY id").fetch_all(pool).unwrap()
+    assert_eq(all.len(), 2)
+    assert_eq(all[0], ann)
+    assert_eq(all[1].name, None)
+    let one = query_as::<_, User>("SELECT * FROM users WHERE id = $1").bind(1i64).fetch_optional(
+        pool,
+    ).unwrap()
+    assert_eq(one, Some(ann))
+    let none = query_as::<_, User>("SELECT * FROM users WHERE id = $1").bind(9i64)
+    assert(
+        match none.fetch_one(pool) {
+            Err(Error::RowNotFound) => true
+            _ => false
+        },
+    )
+    let done = query("UPDATE users SET tags = $1 WHERE id = ANY($2)").bind(vec!["z"]).bind(
+        vec![1i64, 2, 3],
+    ).execute(pool).unwrap()
+    assert_eq(done.rows_affected(), 2)
+    let done = pool.execute("DELETE FROM users WHERE id = 2; DELETE FROM users").unwrap()
+    assert_eq(done.rows_affected(), 2)
+    // Rows come one after another, and the rest may stay unread.
+    let mut conn = pool.acquire().unwrap()
+    {
+        let mut rows = query_scalar::<_, i32>("SELECT * FROM generate_series(1, 100000)").fetch(
+            &mut *conn,
+        )
+        assert_eq(rows.try_next().unwrap(), Some(1))
+        assert_eq(rows.next().unwrap().unwrap(), 2)
+    }
+    let sum: i64 = query_scalar("SELECT 5::int8").fetch_one(&mut *conn).unwrap()
+    assert_eq(sum, 5)
+    drop(conn)
+    let odd: Vec<i32> = query("SELECT * FROM generate_series(1, 5)").map(
+        fn(row: PgRow) { row.get::<i32, _>(0) },
+    ).try_map(fn(n) { Ok(n * 2) }).fetch(pool).try_collect().unwrap()
+    assert_eq(odd, vec![2i32, 4, 6, 8, 10])
+    // Of two columns with one name, the name means the last.
+    let row = query("SELECT 1::int4 AS a, 2::int4 AS a, 'x' AS \"B c\"").fetch_one(pool).unwrap()
+    assert_eq(row.get::<i32, _>("a"), 2)
+    assert_eq(row.get::<&str, _>("B c"), "x")
+    assert_eq(row.len(), 3)
+    assert_eq(row.columns()[2].name(), "B c")
+    assert_eq(row.column("B c").type_info().name(), "TEXT")
+    // A null reads as `None` whatever its column's type is.
+    let nothing: Option<i64> = query("SELECT NULL::text").fetch_one(pool).unwrap().get(0)
+    assert_eq(nothing, None)
+}
+
+fn text_of<T>(result: Result<T, Error>) -> String {
+    match result {
+        Ok(_) => "no error".to_string()
+        Err(e) => e.to_string()
+    }
+}
+
+fn errors(pool: &PgPool) {
+    users(pool)
+    let row = query("SELECT 1::int4 AS n, NULL::int4 AS nothing, 70000::int4 AS big").fetch_one(
+        pool,
+    ).unwrap()
+    let before = "error occurred while decoding column"
+    assert_eq(
+        text_of(row.try_get::<i64, _>("n")),
+        format(
+            "{before} \"n\": mismatched types; Rust type `i64` (as SQL type `INT8`) is not compatible with SQL type `INT4`",
+        ),
+    )
+    assert_eq(
+        text_of(row.try_get::<i32, _>(1)),
+        format("{before} 1: unexpected null; try decoding as an `Option`"),
+    )
+    assert_eq(text_of(row.try_get::<i32, _>("no")), "no column found for name: no")
+    assert_eq(
+        text_of(row.try_get::<i32, _>(3)),
+        "column index out of bounds: the len is 3, but the index is 3",
+    )
+    let e = query("INSERT INTO users VALUES ($1, 'bob')").bind(1i64).execute(pool).unwrap_err()
+    let of = e.as_database_error().unwrap()
+    assert(of.is_unique_violation() && !of.is_foreign_key_violation())
+    assert_eq(of.code().as_deref(), Some("23505"))
+    assert_eq(of.constraint(), Some("users_pkey"))
+    assert_eq(of.table(), Some("users"))
+    let pg = of.downcast_ref::<PgDatabaseError>()
+    assert_eq(pg.detail(), Some("Key (id)=(1) already exists."))
+    assert(
+        e.to_string().starts_with(
+            "error returned from database: duplicate key value violates unique constraint \"users_pkey\" at line ",
+        ),
+    )
+    let e = query("SELECT * FROM missing").fetch_all(pool).unwrap_err()
+    assert_eq(e.as_database_error().unwrap().code().as_deref(), Some("42P01"))
+    // The error comes after some rows.
+    let e = query_scalar::<_, i32>("SELECT 1 / (3 - n) FROM generate_series(1, 5) n").fetch_all(
+        pool,
+    ).unwrap_err()
+    assert_eq(e.as_database_error().unwrap().message(), "division by zero")
+    assert_eq(
+        text_of(query("SELECT 1; SELECT 2").execute(pool)),
+        "error returned from database: cannot insert multiple commands into a prepared statement at line 723".split(
+            " at line ",
+        ).next().unwrap().to_string() +
+            &line_of(&query("SELECT 1; SELECT 2").execute(pool).unwrap_err()),
+    )
+    let e = query("SELECT $1, $2").bind(Bad).bind(1i32).execute(pool).unwrap_err()
+    assert_eq(
+        e.to_string(),
+        "error occurred while encoding a value: Encoding argument $1 failed: not today",
+    )
+    // Nothing of these has spoiled the connections.
+    for _ in 0..8 {
+        assert_eq(query_scalar::<_, i32>("SELECT 1").fetch_one(pool).unwrap(), 1)
+    }
+}
+
+fn line_of(e: &Error) -> String {
+    let e = e.as_database_error().unwrap().downcast_ref::<PgDatabaseError>()
+    format(" at line {}", e.line().unwrap())
+}
+
+struct Bad
+
+impl Type<Postgres> for Bad {
+    fn type_info() -> PgTypeInfo {
+        PgTypeInfo::TEXT
+    }
+}
+
+impl<'q> Encode<'q, Postgres> for Bad {
+    fn encode_by_ref(&self, buf: &mut value::PgArgumentBuffer) -> Result<
+        value::IsNull,
+        error::BoxDynError,
+    > {
+        buf.push(1)
+        Err("not today".into())
+    }
+}
+
+fn count<'c>(executor: impl PgExecutor<'c>) -> i64 {
+    query_scalar("SELECT count(*) FROM users").fetch_one(executor).unwrap()
+}
+
+fn add(tx: &mut Transaction<'_, Postgres>, id: i64) -> Result<(), Error> {
+    query("INSERT INTO users (id) VALUES ($1)").bind(id).execute(&mut **tx)?
+    Ok(())
+}
+
+fn add_with<'a, A>(from: A, id: i64) -> Result<
+    (),
+    Error,
+> where A: Acquire<'a, Database = Postgres> {
+    let mut tx = from.begin()?
+    add(&mut tx, id)?
+    tx.commit()
+}
+
+fn transactions(pool: &PgPool) {
+    users(pool)
+    let mut tx = pool.begin().unwrap()
+    add(&mut tx, 10).unwrap()
+    assert_eq(count(&mut *tx), 3)
+    assert_eq(count(pool), 2)
+    tx.commit().unwrap()
+    assert_eq(count(pool), 3)
+    {
+        let mut tx = pool.begin().unwrap()
+        add(&mut tx, 11).unwrap()
+    }
+    assert_eq(count(pool), 3)
+    let mut tx = pool.begin().unwrap()
+    add(&mut tx, 12).unwrap()
+    tx.rollback().unwrap()
+    assert_eq(count(pool), 3)
+    // Savepoints: the inner one is undone, the outer one stays.
+    let mut tx = pool.begin().unwrap()
+    add(&mut tx, 13).unwrap()
+    {
+        let mut inner = tx.begin().unwrap()
+        add(&mut inner, 14).unwrap()
+        assert_eq(count(&mut *inner), 5)
+        assert(
+            match inner.begin_with("BEGIN") {
+                Err(Error::InvalidSavePointStatement) => true
+                _ => false
+            },
+        )
+    }
+    assert_eq(count(&mut *tx), 4)
+    let mut inner = tx.begin().unwrap()
+    assert(add(&mut inner, 13).is_err())
+    inner.rollback().unwrap()
+    add_with(&mut tx, 15).unwrap()
+    tx.commit().unwrap()
+    assert_eq(count(pool), 5)
+    add_with(pool, 16).unwrap()
+    let mut conn = pool.acquire().unwrap()
+    add_with(&mut conn, 17).unwrap()
+    assert_eq(count(&mut *conn), 7)
+    let mut tx = conn.begin_with("BEGIN READ ONLY").unwrap()
+    let e = add(&mut tx, 18).unwrap_err()
+    assert_eq(e.as_database_error().unwrap().code().as_deref(), Some("25006"))
+    drop(tx)
+    assert(
+        match conn.begin_with("SELECT 1") {
+            Err(Error::BeginFailed) => true
+            _ => false
+        },
+    )
+    assert_eq(count(&mut *conn), 7)
+    // A stopped task leaves the connection usable, and its transaction undone.
+    let mut tx = conn.begin().unwrap()
+    add(&mut tx, 19).unwrap()
+    let slow = time::timeout(
+        Duration::from_millis(50),
+        move fn() {
+            let mut tx = tx
+            query("SELECT pg_sleep(0.3)").execute(&mut *tx)
+        },
+    )
+    assert(slow.is_err())
+    assert_eq(count(&mut *conn), 7)
+}
+
+fn statements(pool: &PgPool) {
+    let mut conn = pool.acquire().unwrap().detach()
+    for n in 0..150 {
+        let got: i64 = query_scalar(AssertSqlSafe(format("SELECT $1 + {n}"))).bind(1i64).fetch_one(
+            &mut conn,
+        ).unwrap()
+        assert_eq(got, n + 1)
+    }
+    assert_eq(conn.cached_statements_size(), 100)
+    let open: i64 = query_scalar("SELECT count(*) FROM pg_prepared_statements").persistent(
+        false,
+    ).fetch_one(&mut conn).unwrap()
+    assert_eq(open, 100)
+    conn.clear_cached_statements().unwrap()
+    assert_eq(conn.cached_statements_size(), 0)
+    // The plan of a kept statement goes stale when its table changes.
+    let sql = "SELECT * FROM moving"
+    conn.execute("CREATE TABLE moving (a int4); INSERT INTO moving VALUES (1)").unwrap()
+    assert_eq(query(sql).fetch_one(&mut conn).unwrap().len(), 1)
+    conn.execute("ALTER TABLE moving ADD b text DEFAULT 'new'").unwrap()
+    let row = query(sql).fetch_one(&mut conn).unwrap()
+    assert_eq(row.get::<&str, _>("b"), "new")
+    conn.execute("DEALLOCATE ALL").unwrap()
+    assert_eq(query(sql).fetch_one(&mut conn).unwrap().len(), 2)
+    // In a transaction it cannot be done again.
+    let mut tx = conn.begin().unwrap()
+    tx.execute("ALTER TABLE moving DROP b").unwrap()
+    let e = query(sql).fetch_one(&mut *tx).unwrap_err()
+    assert_eq(e.as_database_error().unwrap().code().as_deref(), Some("0A000"))
+    drop(tx)
+    assert_eq(query(sql).fetch_one(&mut conn).unwrap().len(), 2)
+    let mut many = QueryBuilder::new("SELECT count(*) FROM (")
+    many.push_values(
+        0..3,
+        fn(row, n) {
+            let mut row = row
+            let _ = row.push_bind(n).push_bind("x")
+        },
+    )
+    many.push(") v(n, s) WHERE n > ").push_bind(0i64)
+    assert_eq(many.build_query_scalar::<i64>().fetch_one(&mut conn).unwrap(), 2)
+}
+
+/// Wait until the pool has so many idle connections.
+fn until_idle(pool: &PgPool, count: usize) {
+    for _ in 0..500 {
+        if pool.num_idle() == count {
+            return
+        }
+        time::sleep(Duration::from_millis(10))
+    }
+    panic(&format("{} idle connections, not {count}", pool.num_idle()))
+}
+
+fn pools(server: &Server) {
+    let url = server.url()
+    let pool = PoolOptions::new().max_connections(2).acquire_timeout(
+        Duration::from_millis(400),
+    ).connect(&url).unwrap()
+    assert_eq((pool.size(), pool.num_idle()), (1, 1))
+    let first = pool.acquire().unwrap()
+    let mut second = pool.acquire().unwrap()
+    assert_eq((pool.size(), pool.num_idle()), (2, 0))
+    assert(pool.try_acquire().is_none())
+    let start = Instant::now()
+    assert_eq(text_of(pool.acquire()), "pool timed out while waiting for an open connection")
+    assert(start.elapsed() >= Duration::from_millis(390))
+    // One that comes back goes to who waits for it.
+    let waiting = pool.clone()
+    let task = rs_tokio::spawn(move fn() { query("SELECT 1").execute(&waiting).is_ok() })
+    time::sleep(Duration::from_millis(50))
+    drop(first)
+    assert(task.wait_task().unwrap())
+    // A connection that the server ended is not given out again.
+    let _ = query("SELECT pg_terminate_backend(pg_backend_pid())").execute(
+        &mut *second,
+    ).unwrap_err()
+    drop(second)
+    for _ in 0..4 {
+        query("SELECT 1").execute(&pool).unwrap()
+    }
+    let id: i32 = query_scalar("SELECT pg_backend_pid()").fetch_one(&pool).unwrap()
+    let mut other = PgConnection::connect(&url).unwrap()
+    query("SELECT pg_terminate_backend($1)").bind(id).execute(&mut other).unwrap()
+    time::sleep(Duration::from_millis(100))
+    query("SELECT 1").execute(&pool).unwrap()
+    let kept = pool.acquire().unwrap().detach()
+    drop(kept)
+    let mut held = pool.acquire().unwrap()
+    held.close_on_drop()
+    drop(held)
+    // `close` waits for what is out.
+    let held = pool.acquire().unwrap()
+    let start = Instant::now()
+    let _ = rs_tokio::spawn(
+        move fn() {
+            time::sleep(Duration::from_millis(200))
+            drop(held)
+        },
+    )
+    pool.close()
+    assert(start.elapsed() >= Duration::from_millis(190))
+    assert(pool.is_closed())
+    assert_eq(text_of(pool.acquire()), "attempted to acquire a connection on a closed pool")
+    // The least is opened at once and again after a loss; the unused go.
+    let pool = PoolOptions::new().max_connections(3).min_connections(2).idle_timeout(
+        Duration::from_millis(200),
+    ).after_connect(
+        fn(conn, _about) {
+            let _ = query("SET application_name = 'hooked'").execute(conn)?
+            Ok(())
+        },
+    ).connect(&url).unwrap()
+    assert_eq(pool.size(), 2)
+    let name: String = query_scalar("SHOW application_name").fetch_one(&pool).unwrap()
+    assert_eq(name, "hooked")
+    let all: Vec<PoolConnectionOf> = (0..3).map(fn(_) { pool.acquire().unwrap() }).collect()
+    assert_eq(pool.size(), 3)
+    drop(all)
+    time::sleep(Duration::from_millis(600))
+    until_idle(&pool, 2)
+    assert_eq(pool.size(), 2)
+    pool.close()
+    // No server there: the pool goes on trying until its time is up.
+    let free = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    let nowhere = format("postgres://tester@127.0.0.1:{free}/none")
+    let pool = PoolOptions::new().acquire_timeout(Duration::from_millis(300)).connect_lazy(
+        &nowhere,
+    ).unwrap()
+    assert(
+        match pool.acquire() {
+            Err(Error::PoolTimedOut) => true
+            _ => false
+        },
+    )
+    assert(
+        match PgConnection::connect(&nowhere) {
+            Err(Error::Io(_)) => true
+            _ => false
+        },
+    )
+    let e = PgConnection::connect(&url.replace("/postgres", "/none")).unwrap_err()
+    assert_eq(e.as_database_error().unwrap().message(), "database \"none\" does not exist")
+}
+
+type PoolConnectionOf = pool::PoolConnection<Postgres>
+
+#[test]
+fn a_url_says_where_and_who() {
+    let options: PgConnectOptions = "postgres://us%40er:p%3Aw@db.example:6543/a%20b?sslmode=disable&application_name=me&options[search_path]=x%20y&options[a]=1".parse().unwrap()
+    assert_eq(options.get_host(), "db.example")
+    assert_eq(options.get_port(), 6543)
+    assert_eq(options.get_username(), "us@er")
+    assert_eq(options.get_database(), Some("a b"))
+    assert_eq(options.get_ssl_mode(), PgSslMode::Disable)
+    assert_eq(options.get_application_name(), Some("me"))
+    assert_eq(options.get_options(), Some("-c search_path=x\\ y -c a=1"))
+    assert_eq(options.password.as_deref(), Some("p:w"))
+    assert(!format("{options:?}").contains("p:w"))
+    let options: PgConnectOptions = "postgres:///mine?host=h&port=1&user=u&password=q".parse().unwrap()
+    assert_eq(options.get_host(), "h")
+    assert_eq(options.get_database(), Some("mine"))
+    assert_eq(options.get_username(), "u")
+    assert("postgres://h/d?sslmode=maybe".parse::<PgConnectOptions>().is_err())
+    assert("not a url".parse::<PgConnectOptions>().is_err())
+    let options: PgConnectOptions = "postgres://%2Ftmp/d".parse().unwrap()
+    let e = PgConnection::connect_with(&options).unwrap_err().to_string()
+    assert_eq(
+        e,
+        "error communicating with database: this package has no Unix sockets; give a host and a port",
+    )
+}
+
+#[test]
+fn a_password_comes_from_its_file() {
+    let text = "# c\n*:*:other:me:no\nh:5432:d\\:b:me:se\\:cret\\\\\n*:*:*:*:any\n"
+    assert_eq(pgpass::in_text(text, "h", 5432, "me", "d:b").as_deref(), Some("se:cret\\"))
+    assert_eq(pgpass::in_text(text, "x", 1, "me", "d").as_deref(), Some("any"))
+    assert_eq(pgpass::in_text("h:1:d:me", "h", 1, "me", "d"), None)
+}
+
+#[test]
+fn versions_are_numbers() {
+    for (text, number) in [
+        ("9.6.1", Some(90601)),
+        ("10.1", Some(100001)),
+        ("9.6devel", Some(90600)),
+        ("10devel", Some(100000)),
+        ("13devel87", Some(130000)),
+        ("17.10 (Homebrew)", Some(170010)),
+        ("unknown", None),
+    ] {
+        assert_eq(stream::version_number(text), number)
+    }
+}
+
+#[test]
+fn a_builder_keeps_values_out_of_the_sql() {
+    let mut builder = QueryBuilder::new("SELECT * FROM t WHERE a = ")
+    builder.push_bind("'; DROP TABLE t")
+    builder.push(" AND b IN (")
+    let mut list = builder.separated(", ")
+    for n in [1i32, 2] {
+        list.push_bind(n)
+    }
+    list.push_unseparated(")")
+    assert_eq(builder.sql().as_str(), "SELECT * FROM t WHERE a = $1 AND b IN ($2, $3)")
+    let _ = builder.build()
+    builder.reset()
+    builder.push("x").push_tuples(
+        [(1i32, 2i32), (3, 4)],
+        fn(row, pair) {
+            let mut row = row
+            let _ = row.push_bind(pair.0).push_bind(pair.1)
+        },
+    )
+    assert_eq(builder.into_string(), "SELECT * FROM t WHERE a = x (($1, $2), ($3, $4)) ")
+}
+
+#[test]
+fn names_of_types_compare_as_the_server_does() {
+    assert(type_info::same_name("Mood", "mood"))
+    assert(type_info::same_name("\"mood\"", "MOOD") == false)
+    assert(type_info::same_name("\"Mood\"", "\"Mood\""))
+    assert(!type_info::same_name("\"Mood\"", "\"mood\""))
+    assert(PgTypeInfo::with_name("INT4") == PgTypeInfo::INT4)
+    assert(PgTypeInfo::array_of("int4") == PgTypeInfo::INT4_ARRAY)
+    assert(PgTypeInfo::TEXT != PgTypeInfo::VARCHAR)
+    // A bare number may be anything.
+    assert(PgTypeInfo::with_oid(Oid(99999)) == PgTypeInfo::with_name("mood"))
+    assert(!PgTypeInfo::with_oid(Oid(99999)).type_eq(&PgTypeInfo::with_name("mood")))
+}
+
+#[test]
+fn a_value_that_ends_early_is_an_error() {
+    let value = fn(bytes: &'static [u8], ty: PgTypeInfo) {
+        PgValueRef::new(Some(bytes), ty, PgValueFormat::Binary)
+    }
+    assert(bool::decode(value(b"", PgTypeInfo::BOOL)).is_err())
+    assert(i32::decode(value(b"", PgTypeInfo::INT4)).is_err())
+    assert(f64::decode(value(b"1234", PgTypeInfo::FLOAT8)).is_err())
+    assert(Json::<i64>::decode(value(b"", PgTypeInfo::JSONB)).is_err())
+    assert(Vec::<i32>::decode(value(b"", PgTypeInfo::INT4_ARRAY)).is_err())
+    let endless: &'static [u8] = &[
+        0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 23, 127, 255, 255, 255, 0, 0, 0, 1,
+    ]
+    assert(Vec::<i32>::decode(value(endless, PgTypeInfo::INT4_ARRAY)).is_err())
+    assert(Vec::<i32>::decode(value(&endless[..11], PgTypeInfo::INT4_ARRAY)).is_err())
+    let mut arguments = PgArguments::default()
+    assert(arguments.add(Bad).is_err())
+    assert_eq((arguments.len(), arguments.buffer.bytes().len()), (0, 0))
+}

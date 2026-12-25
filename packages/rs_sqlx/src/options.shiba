@@ -1,0 +1,341 @@
+//! Where the server is and who is asking.
+use std::io
+use std::net::IpAddr
+use std::path::Path
+use std::path::PathBuf
+use std::str::FromStr
+use std::time::Duration
+
+use error::Error
+use rs_tracing::Level
+
+/// Whether the connection is encrypted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PgSslMode {
+    Disable
+    Allow
+    #[default]
+    Prefer
+    Require
+    VerifyCa
+    VerifyFull
+}
+
+impl FromStr for PgSslMode {
+    type Err = Error
+    fn from_str(text: &str) -> Result<PgSslMode, Error> {
+        match text.to_ascii_lowercase().as_str() {
+            "disable" => Ok(PgSslMode::Disable)
+            "allow" => Ok(PgSslMode::Allow)
+            "prefer" => Ok(PgSslMode::Prefer)
+            "require" => Ok(PgSslMode::Require)
+            "verify-ca" => Ok(PgSslMode::VerifyCa)
+            "verify-full" => Ok(PgSslMode::VerifyFull)
+            _ => Err(Error::Configuration(format("unknown value {text:?} for `ssl_mode`").into()))
+        }
+    }
+}
+
+/// Which statements are logged.
+#[derive(Debug, Clone, Copy)]
+pub(package) struct LogSettings {
+    pub(package) statements: Option<Level>
+    pub(package) slow: Option<Level>
+    pub(package) slow_after: Duration
+}
+
+/// How to connect. What is not set comes from the variables of `libpq`.
+#[derive(Clone)]
+pub struct PgConnectOptions {
+    pub(package) host: String
+    pub(package) port: u16
+    pub(package) hostaddr: Option<IpAddr>
+    socket: Option<PathBuf>
+    pub(package) username: String
+    pub(package) password: Option<String>
+    pub(package) database: Option<String>
+    pub(package) ssl_mode: PgSslMode
+    /// Whether a root certificate, or one of the client, is set.
+    pub(package) ssl_root: bool
+    pub(package) ssl_client: bool
+    pub(package) statement_cache_capacity: usize
+    pub(package) application_name: Option<String>
+    pub(package) extra_float_digits: Option<String>
+    pub(package) options: Option<String>
+    pub(package) log: LogSettings
+}
+
+/// Leaves the password out.
+impl Debug for PgConnectOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.debug_struct("PgConnectOptions").field("host", &self.host).field(
+            "port",
+            &self.port,
+        ).field("username", &self.username).field("database", &self.database).field(
+            "ssl_mode",
+            &self.ssl_mode,
+        ).finish()
+    }
+}
+
+fn var(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+fn wrong<E>(e: E) -> Error where E: Display {
+    Error::Configuration(e.to_string().into())
+}
+
+impl Default for PgConnectOptions {
+    fn default() -> PgConnectOptions {
+        PgConnectOptions::new()
+    }
+}
+
+impl PgConnectOptions {
+    pub fn new() -> PgConnectOptions {
+        PgConnectOptions::new_without_pgpass().apply_pgpass()
+    }
+    pub fn new_without_pgpass() -> PgConnectOptions {
+        PgConnectOptions {
+            host: var("PGHOST").unwrap_or_else(fn() { "localhost".to_string() }),
+            port: var("PGPORT").and_then(fn(v) { v.parse::<u16>().ok() }).unwrap_or(5432),
+            hostaddr: var("PGHOSTADDR").and_then(fn(v) { v.parse::<IpAddr>().ok() }),
+            socket: None,
+            username: var("PGUSER").or_else(fn() { var("USER") }).or_else(
+                fn() { var("USERNAME") },
+            ).unwrap_or_else(fn() { "unknown".to_string() }),
+            password: var("PGPASSWORD"),
+            database: var("PGDATABASE"),
+            ssl_mode: var("PGSSLMODE").and_then(fn(v) { v.parse::<PgSslMode>().ok() }).unwrap_or(
+                PgSslMode::Prefer,
+            ),
+            ssl_root: var("PGSSLROOTCERT").is_some(),
+            ssl_client: var("PGSSLCERT").is_some() || var("PGSSLKEY").is_some(),
+            statement_cache_capacity: 100,
+            application_name: var("PGAPPNAME"),
+            extra_float_digits: Some("2".to_string()),
+            options: var("PGOPTIONS"),
+            log: LogSettings {
+                statements: Some(Level::DEBUG),
+                slow: Some(Level::WARN),
+                slow_after: Duration::from_secs(1),
+            },
+        }
+    }
+    fn apply_pgpass(self) -> PgConnectOptions {
+        let mut this = self
+        if this.password.is_none() {
+            this.password = pgpass::load(
+                &this.host,
+                this.port,
+                &this.username,
+                this.database.as_deref().unwrap_or(""),
+            )
+        }
+        this
+    }
+    fn parse(text: &str) -> Result<PgConnectOptions, Error> {
+        let url = url::parse(text).map_err(wrong)?
+        let mut this = PgConnectOptions::new_without_pgpass()
+        let host = url::percent_decode(&url.host).map_err(wrong)?
+        if host.starts_with('/') {
+            this.socket = Some(PathBuf::from(host))
+        } else if !host.is_empty() {
+            this.host = host
+        }
+        if let Some(port) = url.port {
+            this.port = port
+        }
+        let info = url.userinfo.clone().unwrap_or_default()
+        let (user, password) = info.split_once(':').unwrap_or((info.as_str(), ""))
+        if !user.is_empty() {
+            this.username = url::percent_decode(user).map_err(wrong)?
+        }
+        if !password.is_empty() {
+            this.password = Some(url::percent_decode(password).map_err(wrong)?)
+        }
+        let path = url.path.trim_start_matches('/')
+        if !path.is_empty() {
+            this.database = Some(url::percent_decode(path).map_err(wrong)?)
+        }
+        for (key, value) in url.query_pairs() {
+            this = this.set(&key, &value)?
+        }
+        Ok(this.apply_pgpass())
+    }
+    /// One pair of the URL's query.
+    fn set(self, key: &str, value: &str) -> Result<PgConnectOptions, Error> {
+        let mut this = self
+        match key {
+            "sslmode" | "ssl-mode" => this.ssl_mode = value.parse::<PgSslMode>().map_err(wrong)?
+            "sslrootcert" | "ssl-root-cert" | "ssl-ca" => this.ssl_root = true
+            "sslcert" | "ssl-cert" | "sslkey" | "ssl-key" => this.ssl_client = true
+            "statement-cache-capacity" => this.statement_cache_capacity = value.parse::<usize>().map_err(
+                wrong,
+            )?
+            "host" => {
+                if value.starts_with('/') {
+                    this.socket = Some(PathBuf::from(value))
+                } else {
+                    this.host = value.to_string()
+                }
+            }
+            "hostaddr" => this.hostaddr = Some(value.parse::<IpAddr>().map_err(wrong)?)
+            "port" => this.port = value.parse::<u16>().map_err(wrong)?
+            "dbname" => this.database = Some(value.to_string())
+            "user" => this.username = value.to_string()
+            "password" => this.password = Some(value.to_string())
+            "application_name" => this.application_name = Some(value.to_string())
+            "options" => this.options = Some(
+                match &this.options {
+                    Some(have) => format("{have} {value}")
+                    None => value.to_string()
+                },
+            )
+            _ => {
+                let name = key.strip_prefix("options[").and_then(fn(k) { k.strip_suffix("]") })
+                if let Some(name) = name {
+                    this = this.options([(name, value)])
+                } else if !key.starts_with("options[") {
+                    // Not its value, which may be a password under a wrong name.
+                    rs_tracing::event(
+                        Level::WARN,
+                        "sqlx_postgres::options::parse",
+                        "ignoring unrecognized connect parameter",
+                        &[("key", key.to_string())],
+                    )
+                }
+            }
+        }
+        Ok(this)
+    }
+    pub fn host(self, host: &str) -> PgConnectOptions {
+        let mut this = self
+        this.host = host.to_string()
+        this
+    }
+    pub fn port(self, port: u16) -> PgConnectOptions {
+        let mut this = self
+        this.port = port
+        this
+    }
+    pub fn hostaddr<A>(self, address: A) -> PgConnectOptions where A: Into<IpAddr> {
+        let mut this = self
+        this.hostaddr = Some(address.into())
+        this
+    }
+    /// The folder of a Unix socket. A connection to one fails: this package has none.
+    pub fn socket<P>(self, path: P) -> PgConnectOptions where P: AsRef<Path> {
+        let mut this = self
+        this.socket = Some(path.as_ref().to_path_buf())
+        this
+    }
+    pub fn username(self, name: &str) -> PgConnectOptions {
+        let mut this = self
+        this.username = name.to_string()
+        this
+    }
+    pub fn password(self, password: &str) -> PgConnectOptions {
+        let mut this = self
+        this.password = Some(password.to_string())
+        this
+    }
+    pub fn database(self, name: &str) -> PgConnectOptions {
+        let mut this = self
+        this.database = Some(name.to_string())
+        this
+    }
+    pub fn ssl_mode(self, mode: PgSslMode) -> PgConnectOptions {
+        let mut this = self
+        this.ssl_mode = mode
+        this
+    }
+    /// How many prepared statements a connection keeps; 0 for none.
+    pub fn statement_cache_capacity(self, capacity: usize) -> PgConnectOptions {
+        let mut this = self
+        this.statement_cache_capacity = capacity
+        this
+    }
+    pub fn application_name(self, name: &str) -> PgConnectOptions {
+        let mut this = self
+        this.application_name = Some(name.to_string())
+        this
+    }
+    pub fn extra_float_digits<D>(self, digits: D) -> PgConnectOptions where D: Into<Option<i8>> {
+        let mut this = self
+        let digits: Option<i8> = digits.into()
+        this.extra_float_digits = digits.map(fn(d) { d.to_string() })
+        this
+    }
+    /// Settings for the session, such as `search_path`.
+    pub fn options<K, V, I>(
+        self,
+        options: I,
+    ) -> PgConnectOptions where K: Display, V: Display, I: IntoIterator<Item = (K, V)> {
+        let mut this = self
+        let mut all = this.options.take().unwrap_or_default()
+        for (key, value) in options {
+            if !all.is_empty() {
+                all.push(' ')
+            }
+            all.push_str("-c ")
+            for c in format("{key}={value}").chars() {
+                if c == ' ' || c == '\\' {
+                    all.push('\\')
+                }
+                all.push(c)
+            }
+        }
+        this.options = Some(all)
+        this
+    }
+    /// Log no statement, slow or not.
+    pub fn disable_statement_logging(self) -> PgConnectOptions {
+        let mut this = self
+        this.log.statements = None
+        this.log.slow = None
+        this
+    }
+    pub(package) fn socket_path(&self) -> Option<String> {
+        match &self.socket {
+            Some(path) => Some(path.display().to_string())
+            None if self.host.starts_with('/') => Some(self.host.clone())
+            None => None
+        }
+    }
+    pub fn get_host(&self) -> &str {
+        &self.host
+    }
+    pub fn get_port(&self) -> u16 {
+        self.port
+    }
+    pub fn get_socket(&self) -> Option<&PathBuf> {
+        self.socket.as_ref()
+    }
+    pub fn get_username(&self) -> &str {
+        &self.username
+    }
+    pub fn get_database(&self) -> Option<&str> {
+        self.database.as_deref()
+    }
+    pub fn get_ssl_mode(&self) -> PgSslMode {
+        self.ssl_mode
+    }
+    pub fn get_application_name(&self) -> Option<&str> {
+        self.application_name.as_deref()
+    }
+    pub fn get_options(&self) -> Option<&str> {
+        self.options.as_deref()
+    }
+    pub fn connect(&self) -> Result<connection::PgConnection, Error> {
+        connection::PgConnection::connect_with(self)
+    }
+}
+
+impl FromStr for PgConnectOptions {
+    type Err = Error
+    fn from_str(text: &str) -> Result<PgConnectOptions, Error> {
+        PgConnectOptions::parse(text)
+    }
+}

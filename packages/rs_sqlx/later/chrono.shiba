@@ -1,0 +1,224 @@
+//! `chrono`.
+use error::BoxDynError
+pub use rs_chrono::DateTime
+pub use rs_chrono::FixedOffset
+pub use rs_chrono::Local
+pub use rs_chrono::NaiveDate
+pub use rs_chrono::NaiveDateTime
+pub use rs_chrono::NaiveTime
+use rs_chrono::Offset
+use rs_chrono::TimeDelta
+use rs_chrono::TimeZone
+pub use rs_chrono::Utc
+use type_info::PgTypeInfo
+use value::Decode
+use value::Encode
+use value::IsNull
+use value::PgArgumentBuffer
+use value::PgHasArrayType
+use value::PgValueFormat
+use value::PgValueRef
+use value::Postgres
+use value::Type
+
+const STAMP: &str = "%Y-%m-%d %H:%M:%S%.f"
+
+const STAMP_IN_ZONE: &str = "%Y-%m-%d %H:%M:%S%.f%#z"
+
+fn epoch_date() -> NaiveDate {
+    NaiveDate::from_ymd_opt(2000, 1, 1).expect("a date")
+}
+
+fn epoch() -> NaiveDateTime {
+    epoch_date().and_hms_opt(0, 0, 0).expect("a time")
+}
+
+fn name_in_rust(of: &str) -> String {
+    format("chrono::{of}")
+}
+
+impl Type<Postgres> for NaiveDate {
+    fn type_info() -> PgTypeInfo {
+        PgTypeInfo::DATE
+    }
+    fn rust_name() -> String {
+        name_in_rust("naive::date::NaiveDate")
+    }
+}
+
+impl PgHasArrayType for NaiveDate {
+    fn array_type_info() -> PgTypeInfo {
+        PgTypeInfo::DATE_ARRAY
+    }
+}
+
+impl<'q> Encode<'q, Postgres> for NaiveDate {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        let days = self.signed_duration_since(epoch_date()).num_days()
+        match i32::try_from(days) {
+            Ok(days) => <i32 as Encode<Postgres>>::encode_by_ref(&days, buf)
+            Err(_) => Err(
+                format("value {:?} would overflow binary encoding for Postgres DATE", self).into(),
+            )
+        }
+    }
+}
+
+impl<'r> Decode<'r, Postgres> for NaiveDate {
+    fn decode(value: PgValueRef<'r>) -> Result<NaiveDate, BoxDynError> {
+        if value.format() == PgValueFormat::Text {
+            return Ok(NaiveDate::parse_from_str(value.as_str()?, "%Y-%m-%d")?)
+        }
+        let days = <i32 as Decode<Postgres>>::decode(value)?
+        match epoch_date().checked_add_signed(TimeDelta::days(i64::from(days))) {
+            Some(date) => Ok(date)
+            None => Err(
+                format(
+                    "Postgres DATE out of range for NaiveDate: {days} days from 2000-01-01",
+                ).into(),
+            )
+        }
+    }
+}
+
+impl Type<Postgres> for NaiveTime {
+    fn type_info() -> PgTypeInfo {
+        PgTypeInfo::TIME
+    }
+    fn rust_name() -> String {
+        name_in_rust("naive::time::NaiveTime")
+    }
+}
+
+impl PgHasArrayType for NaiveTime {
+    fn array_type_info() -> PgTypeInfo {
+        PgTypeInfo::TIME_ARRAY
+    }
+}
+
+impl<'q> Encode<'q, Postgres> for NaiveTime {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        match self.signed_duration_since(NaiveTime::default()).num_microseconds() {
+            Some(micros) => <i64 as Encode<Postgres>>::encode_by_ref(&micros, buf)
+            None => Err(format("Time out of range for PostgreSQL: {}", self).into())
+        }
+    }
+}
+
+impl<'r> Decode<'r, Postgres> for NaiveTime {
+    fn decode(value: PgValueRef<'r>) -> Result<NaiveTime, BoxDynError> {
+        if value.format() == PgValueFormat::Text {
+            return Ok(NaiveTime::parse_from_str(value.as_str()?, "%H:%M:%S%.f")?)
+        }
+        let us = <i64 as Decode<Postgres>>::decode(value)?
+        // The server knows `24:00:00`.
+        let (time, over) = NaiveTime::default().overflowing_add_signed(TimeDelta::microseconds(us))
+        if over != 0 {
+            return Err(
+                format(
+                    "Postgres TIME out of range for NaiveTime: {us} microseconds from midnight",
+                ).into(),
+            )
+        }
+        Ok(time)
+    }
+}
+
+impl Type<Postgres> for NaiveDateTime {
+    fn type_info() -> PgTypeInfo {
+        PgTypeInfo::TIMESTAMP
+    }
+    fn rust_name() -> String {
+        name_in_rust("naive::datetime::NaiveDateTime")
+    }
+}
+
+impl PgHasArrayType for NaiveDateTime {
+    fn array_type_info() -> PgTypeInfo {
+        PgTypeInfo::TIMESTAMP_ARRAY
+    }
+}
+
+impl<'q> Encode<'q, Postgres> for NaiveDateTime {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        match self.signed_duration_since(epoch()).num_microseconds() {
+            Some(micros) => <i64 as Encode<Postgres>>::encode_by_ref(&micros, buf)
+            None => Err(format("NaiveDateTime out of range for Postgres: {:?}", self).into())
+        }
+    }
+}
+
+impl<'r> Decode<'r, Postgres> for NaiveDateTime {
+    fn decode(value: PgValueRef<'r>) -> Result<NaiveDateTime, BoxDynError> {
+        if value.format() == PgValueFormat::Text {
+            let text = value.as_str()?
+            let form = if text.contains('+') {
+                STAMP_IN_ZONE
+            } else {
+                STAMP
+            }
+            return Ok(NaiveDateTime::parse_from_str(text, form)?)
+        }
+        let us = <i64 as Decode<Postgres>>::decode(value)?
+        match epoch().checked_add_signed(TimeDelta::microseconds(us)) {
+            Some(time) => Ok(time)
+            None => Err(
+                format(
+                    "Postgres TIMESTAMP out of range for NaiveDateTime: {us} microseconds from 2000-01-01",
+                ).into(),
+            )
+        }
+    }
+}
+
+impl<Tz> Type<Postgres> for DateTime<Tz> where Tz: TimeZone {
+    fn type_info() -> PgTypeInfo {
+        PgTypeInfo::TIMESTAMPTZ
+    }
+    fn rust_name() -> String {
+        let zone = std::any::type_name::<Tz>()
+        format("chrono::datetime::DateTime<chrono::offset::{}::{zone}>", zone.to_lowercase())
+    }
+}
+
+impl<Tz> PgHasArrayType for DateTime<Tz> where Tz: TimeZone {
+    fn array_type_info() -> PgTypeInfo {
+        PgTypeInfo::TIMESTAMPTZ_ARRAY
+    }
+}
+
+impl<'q, Tz> Encode<'q, Postgres> for DateTime<Tz> where Tz: TimeZone {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        <NaiveDateTime as Encode<Postgres>>::encode_by_ref(&self.naive_utc(), buf)
+    }
+}
+
+impl<'r> Decode<'r, Postgres> for DateTime<FixedOffset> {
+    fn decode(value: PgValueRef<'r>) -> Result<DateTime<FixedOffset>, BoxDynError> {
+        if value.format() == PgValueFormat::Text {
+            let text = value.as_str()?
+            let form = if text.contains('+') || text.contains('-') {
+                STAMP_IN_ZONE
+            } else {
+                STAMP
+            }
+            return Ok(DateTime::parse_from_str(text, form)?)
+        }
+        let time = <NaiveDateTime as Decode<Postgres>>::decode(value)?
+        Ok(Utc.fix().from_utc_datetime(&time))
+    }
+}
+
+impl<'r> Decode<'r, Postgres> for DateTime<Utc> {
+    fn decode(value: PgValueRef<'r>) -> Result<DateTime<Utc>, BoxDynError> {
+        let time = <DateTime<FixedOffset> as Decode<Postgres>>::decode(value)?
+        Ok(Utc.from_utc_datetime(&time.naive_utc()))
+    }
+}
+
+impl<'r> Decode<'r, Postgres> for DateTime<Local> {
+    fn decode(value: PgValueRef<'r>) -> Result<DateTime<Local>, BoxDynError> {
+        let time = <DateTime<FixedOffset> as Decode<Postgres>>::decode(value)?
+        Ok(Local.from_utc_datetime(&time.naive_utc()))
+    }
+}

@@ -1,0 +1,429 @@
+//! Queries with their values.
+use std::marker::PhantomData
+
+use connection::PgQueryResult
+use error::BoxDynError
+use error::Error
+use executor::Execute
+use executor::Executor
+use executor::Request
+use executor::Rows
+use executor::all
+use executor::read
+use row::FromRow
+use row::PgRow
+use sql::SqlSafeStr
+use sql::SqlStr
+use value::Database
+use value::Decode
+use value::Encode
+use value::PgArguments
+use value::Postgres
+use value::Type
+
+/// SQL with values for its `$1`, `$2` and so on; its rows are [`PgRow`]s.
+#[must_use(must_use = "query must be executed to affect database")]
+pub struct Query<'q, DB, A> {
+    sql: SqlStr
+    /// `None` once a [`crate::QueryBuilder`] was asked for them twice.
+    arguments: Option<Result<A, BoxDynError>>
+    persistent: bool
+    kind: PhantomData<&'q DB>
+}
+
+/// A [`Query`] whose rows are made into an `O`.
+#[must_use(must_use = "query must be executed to affect database")]
+pub struct QueryAs<'q, DB, O, A> {
+    inner: Query<'q, DB, A>
+    output: PhantomData<O>
+}
+
+/// A [`Query`] for the first column of its rows.
+#[must_use(must_use = "query must be executed to affect database")]
+pub struct QueryScalar<'q, DB, O, A> { inner: QueryAs<'q, DB, (O,), A> }
+
+/// A [`Query`] whose rows go through a function.
+#[must_use(must_use = "query must be executed to affect database")]
+pub struct Map<'q, DB, F, A> {
+    inner: Query<'q, DB, A>
+    mapper: F
+}
+
+pub(package) fn made<'q, DB, A>(sql: SqlStr, arguments: Option<Result<A, BoxDynError>>) -> Query<
+    'q,
+    DB,
+    A,
+> {
+    Query { sql, arguments, persistent: true, kind: PhantomData }
+}
+
+pub fn query<'q, DB>(sql: impl SqlSafeStr) -> Query<'q, DB, PgArguments> where DB: Database {
+    made(sql.into_sql_str(), Some(Ok(PgArguments::default())))
+}
+
+pub fn query_with<'q, DB, A>(sql: impl SqlSafeStr, arguments: A) -> Query<
+    'q,
+    DB,
+    A,
+> where DB: Database {
+    made(sql.into_sql_str(), Some(Ok(arguments)))
+}
+
+pub fn query_with_result<'q, DB, A>(
+    sql: impl SqlSafeStr,
+    arguments: Result<A, BoxDynError>,
+) -> Query<'q, DB, A> where DB: Database {
+    made(sql.into_sql_str(), Some(arguments))
+}
+
+pub fn query_as<'q, DB, O>(sql: impl SqlSafeStr) -> QueryAs<
+    'q,
+    DB,
+    O,
+    PgArguments,
+> where DB: Database {
+    QueryAs { inner: query::<DB>(sql), output: PhantomData }
+}
+
+pub fn query_as_with<'q, DB, O, A>(sql: impl SqlSafeStr, arguments: A) -> QueryAs<
+    'q,
+    DB,
+    O,
+    A,
+> where DB: Database {
+    QueryAs { inner: query_with::<DB, A>(sql, arguments), output: PhantomData }
+}
+
+pub fn query_scalar<'q, DB, O>(sql: impl SqlSafeStr) -> QueryScalar<
+    'q,
+    DB,
+    O,
+    PgArguments,
+> where DB: Database {
+    QueryScalar { inner: query_as::<DB, (O,)>(sql) }
+}
+
+pub fn query_scalar_with<'q, DB, O, A>(sql: impl SqlSafeStr, arguments: A) -> QueryScalar<
+    'q,
+    DB,
+    O,
+    A,
+> where DB: Database {
+    QueryScalar { inner: query_as_with::<DB, (O,), A>(sql, arguments) }
+}
+
+impl<'q> Query<'q, Postgres, PgArguments> {
+    /// The value of the next `$n`. One that cannot be encoded is an error when this runs.
+    pub fn bind<'t, T>(self, value: T) -> Query<
+        'q,
+        Postgres,
+        PgArguments,
+    > where T: Encode<'t, Postgres> + Type<Postgres> {
+        let mut this = self
+        if let Some(Ok(arguments)) = &mut this.arguments {
+            let number = arguments.len() + 1
+            if let Err(e) = arguments.add(value) {
+                this.arguments = Some(Err(format("Encoding argument ${number} failed: {e}").into()))
+            }
+        }
+        this
+    }
+    pub fn try_bind<'t, T>(&mut self, value: T) -> Result<
+        (),
+        BoxDynError,
+    > where T: Encode<'t, Postgres> + Type<Postgres> {
+        match &mut self.arguments {
+            Some(Ok(arguments)) => arguments.add(value)
+            _ => Err("A previous call to Query::bind produced an error".into())
+        }
+    }
+    /// Whether the server keeps the statement prepared.
+    pub fn persistent(self, value: bool) -> Query<'q, Postgres, PgArguments> {
+        let mut this = self
+        this.persistent = value
+        this
+    }
+    pub fn map<F, O>(self, f: F) -> Map<
+        'q,
+        Postgres,
+        impl FnMut(PgRow) -> Result<O, Error>,
+        PgArguments,
+    > where F: FnMut(PgRow) -> O {
+        let mut f = f
+        Map { inner: self, mapper: move fn(row: PgRow) { Ok(f(row)) } }
+    }
+    pub fn try_map<F, O>(self, f: F) -> Map<
+        'q,
+        Postgres,
+        F,
+        PgArguments,
+    > where F: FnMut(PgRow) -> Result<O, Error> {
+        Map { inner: self, mapper: f }
+    }
+    /// Run it; how many rows changed.
+    pub fn execute<'c, E>(self, executor: E) -> Result<
+        PgQueryResult,
+        Error,
+    > where E: Executor<'c, Database = Postgres> {
+        executor.execute(self)
+    }
+    /// The rows one after another; nothing runs before the first is asked for.
+    pub fn fetch<'c, E>(self, executor: E) -> Rows<
+        'c,
+        E,
+        PgRow,
+    > where E: Executor<'c, Database = Postgres> {
+        Rows::new(executor, self.into_request(), Box::new(fn(row) { Ok(row) }))
+    }
+    pub fn fetch_all<'c, E>(self, executor: E) -> Result<
+        Vec<PgRow>,
+        Error,
+    > where E: Executor<'c, Database = Postgres> {
+        executor.fetch_all(self)
+    }
+    /// The first row; without one, `Error::RowNotFound`.
+    pub fn fetch_one<'c, E>(self, executor: E) -> Result<
+        PgRow,
+        Error,
+    > where E: Executor<'c, Database = Postgres> {
+        executor.fetch_one(self)
+    }
+    pub fn fetch_optional<'c, E>(self, executor: E) -> Result<
+        Option<PgRow>,
+        Error,
+    > where E: Executor<'c, Database = Postgres> {
+        executor.fetch_optional(self)
+    }
+}
+
+impl<'q> Execute<'q, Postgres> for Query<'q, Postgres, PgArguments> {
+    fn sql(self) -> SqlStr {
+        self.sql
+    }
+    fn into_request(self) -> Result<Request, Error> {
+        let arguments = self.arguments.transpose().map_err(Error::Encode)?
+        Ok(Request { sql: self.sql, arguments, persistent: self.persistent })
+    }
+}
+
+impl<'q, O> QueryAs<'q, Postgres, O, PgArguments> {
+    pub(package) fn over(inner: Query<'q, Postgres, PgArguments>) -> QueryAs<
+        'q,
+        Postgres,
+        O,
+        PgArguments,
+    > {
+        QueryAs { inner, output: PhantomData }
+    }
+    /// The value of the next `$n`. One that cannot be encoded is an error when this runs.
+    pub fn bind<'t, T>(self, value: T) -> QueryAs<
+        'q,
+        Postgres,
+        O,
+        PgArguments,
+    > where T: Encode<'t, Postgres> + Type<Postgres> {
+        QueryAs { inner: self.inner.bind(value), output: PhantomData }
+    }
+    pub fn try_bind<'t, T>(&mut self, value: T) -> Result<
+        (),
+        BoxDynError,
+    > where T: Encode<'t, Postgres> + Type<Postgres> {
+        self.inner.try_bind(value)
+    }
+    /// Whether the server keeps the statement prepared.
+    pub fn persistent(self, value: bool) -> QueryAs<'q, Postgres, O, PgArguments> {
+        QueryAs { inner: self.inner.persistent(value), output: PhantomData }
+    }
+    /// The rows one after another; nothing runs before the first is asked for.
+    pub fn fetch<'c, 'r, E>(self, executor: E) -> Rows<
+        'c,
+        E,
+        O,
+    > where E: Executor<'c, Database = Postgres>, O: Static + FromRow<'r, PgRow> {
+        Rows::new(executor, self.inner.into_request(), Box::new(fn(row) { read::<O>(row) }))
+    }
+    pub fn fetch_all<'c, 'r, E>(self, executor: E) -> Result<
+        Vec<O>,
+        Error,
+    > where E: Executor<'c, Database = Postgres>, O: Static + FromRow<'r, PgRow> {
+        all(executor, self.inner.into_request()?, fn(row) { read::<O>(row) })
+    }
+    /// The first row; without one, `Error::RowNotFound`.
+    pub fn fetch_one<'c, 'r, E>(self, executor: E) -> Result<
+        O,
+        Error,
+    > where E: Executor<'c, Database = Postgres>, O: Static + FromRow<'r, PgRow> {
+        self.fetch_optional(executor)?.ok_or(Error::RowNotFound)
+    }
+    pub fn fetch_optional<'c, 'r, E>(self, executor: E) -> Result<
+        Option<O>,
+        Error,
+    > where E: Executor<'c, Database = Postgres>, O: Static + FromRow<'r, PgRow> {
+        match executor.fetch_optional(self.inner)? {
+            Some(row) => Ok(Some(read::<O>(row)?))
+            None => Ok(None)
+        }
+    }
+}
+
+/// The first column of a row.
+fn first<'r, O>(row: PgRow) -> Result<O, Error> where O: Static + Decode<'r, Postgres> +
+    Type<Postgres> {
+    Ok(read::<(O,)>(row)?.0)
+}
+
+impl<'q, O> QueryScalar<'q, Postgres, O, PgArguments> {
+    pub(package) fn over(inner: Query<'q, Postgres, PgArguments>) -> QueryScalar<
+        'q,
+        Postgres,
+        O,
+        PgArguments,
+    > {
+        QueryScalar { inner: QueryAs::over(inner) }
+    }
+    /// The value of the next `$n`. One that cannot be encoded is an error when this runs.
+    pub fn bind<'t, T>(self, value: T) -> QueryScalar<
+        'q,
+        Postgres,
+        O,
+        PgArguments,
+    > where T: Encode<'t, Postgres> + Type<Postgres> {
+        QueryScalar { inner: self.inner.bind(value) }
+    }
+    pub fn try_bind<'t, T>(&mut self, value: T) -> Result<
+        (),
+        BoxDynError,
+    > where T: Encode<'t, Postgres> + Type<Postgres> {
+        self.inner.try_bind(value)
+    }
+    /// Whether the server keeps the statement prepared.
+    pub fn persistent(self, value: bool) -> QueryScalar<'q, Postgres, O, PgArguments> {
+        QueryScalar { inner: self.inner.persistent(value) }
+    }
+    /// The values one after another; nothing runs before the first is asked for.
+    pub fn fetch<'c, 'r, E>(self, executor: E) -> Rows<
+        'c,
+        E,
+        O,
+    > where E: Executor<'c, Database = Postgres>,
+        O: Static + Decode<'r, Postgres> + Type<Postgres> {
+        Rows::new(executor, self.inner.inner.into_request(), Box::new(fn(row) { first::<O>(row) }))
+    }
+    pub fn fetch_all<'c, 'r, E>(self, executor: E) -> Result<
+        Vec<O>,
+        Error,
+    > where E: Executor<'c, Database = Postgres>,
+        O: Static + Decode<'r, Postgres> + Type<Postgres> {
+        all(executor, self.inner.inner.into_request()?, fn(row) { first::<O>(row) })
+    }
+    /// The value of the first row; without one, `Error::RowNotFound`.
+    pub fn fetch_one<'c, 'r, E>(self, executor: E) -> Result<
+        O,
+        Error,
+    > where E: Executor<'c, Database = Postgres>,
+        O: Static + Decode<'r, Postgres> + Type<Postgres> {
+        self.fetch_optional(executor)?.ok_or(Error::RowNotFound)
+    }
+    pub fn fetch_optional<'c, 'r, E>(self, executor: E) -> Result<
+        Option<O>,
+        Error,
+    > where E: Executor<'c, Database = Postgres>,
+        O: Static + Decode<'r, Postgres> + Type<Postgres> {
+        match executor.fetch_optional(self.inner.inner)? {
+            Some(row) => Ok(Some(first::<O>(row)?))
+            None => Ok(None)
+        }
+    }
+}
+
+impl<'q, F, O> Map<'q, Postgres, F, PgArguments> where F: FnMut(PgRow) -> Result<O, Error> {
+    pub fn map<G, P>(self, g: G) -> Map<
+        'q,
+        Postgres,
+        impl FnMut(PgRow) -> Result<P, Error>,
+        PgArguments,
+    > where G: FnMut(O) -> P {
+        let mut f = self.mapper
+        let mut g = g
+        Map { inner: self.inner, mapper: move fn(row: PgRow) { Ok(g(f(row)?)) } }
+    }
+    pub fn try_map<G, P>(self, g: G) -> Map<
+        'q,
+        Postgres,
+        impl FnMut(PgRow) -> Result<P, Error>,
+        PgArguments,
+    > where G: FnMut(O) -> Result<P, Error> {
+        let mut f = self.mapper
+        let mut g = g
+        Map { inner: self.inner, mapper: move fn(row: PgRow) { g(f(row)?) } }
+    }
+    pub fn fetch<'c, E>(self, executor: E) -> Rows<
+        'c,
+        E,
+        O,
+    > where E: Executor<'c, Database = Postgres>, F: 'c {
+        Rows::new(executor, self.inner.into_request(), Box::new(self.mapper))
+    }
+    pub fn fetch_all<'c, E>(self, executor: E) -> Result<
+        Vec<O>,
+        Error,
+    > where E: Executor<'c, Database = Postgres> {
+        all(executor, self.inner.into_request()?, self.mapper)
+    }
+    pub fn fetch_one<'c, E>(self, executor: E) -> Result<
+        O,
+        Error,
+    > where E: Executor<'c, Database = Postgres> {
+        self.fetch_optional(executor)?.ok_or(Error::RowNotFound)
+    }
+    pub fn fetch_optional<'c, E>(self, executor: E) -> Result<
+        Option<O>,
+        Error,
+    > where E: Executor<'c, Database = Postgres> {
+        let mut mapper = self.mapper
+        match executor.fetch_optional(self.inner)? {
+            Some(row) => Ok(Some(mapper(row)?))
+            None => Ok(None)
+        }
+    }
+}
+
+/// SQL that the server runs as text: several statements, and no values.
+pub struct RawSql(SqlStr)
+
+pub fn raw_sql(sql: impl SqlSafeStr) -> RawSql {
+    RawSql(sql.into_sql_str())
+}
+
+impl<'q, DB> Execute<'q, DB> for RawSql {
+    fn sql(self) -> SqlStr {
+        self.0
+    }
+    fn into_request(self) -> Result<Request, Error> {
+        Ok(Request { sql: self.0, arguments: None, persistent: false })
+    }
+}
+
+impl RawSql {
+    /// Run it; how many rows changed in all.
+    pub fn execute<'c, E>(self, executor: E) -> Result<PgQueryResult, Error> where E: Executor<'c> {
+        executor.execute(self)
+    }
+    /// The rows one after another; nothing runs before the first is asked for.
+    pub fn fetch<'c, E>(self, executor: E) -> Rows<'c, E, PgRow> where E: Executor<'c> {
+        executor.fetch(self)
+    }
+    pub fn fetch_all<'c, E>(self, executor: E) -> Result<Vec<PgRow>, Error> where E: Executor<'c> {
+        executor.fetch_all(self)
+    }
+    /// The first row; without one, `Error::RowNotFound`.
+    pub fn fetch_one<'c, E>(self, executor: E) -> Result<PgRow, Error> where E: Executor<'c> {
+        executor.fetch_one(self)
+    }
+    pub fn fetch_optional<'c, E>(self, executor: E) -> Result<
+        Option<PgRow>,
+        Error,
+    > where E: Executor<'c> {
+        executor.fetch_optional(self)
+    }
+}

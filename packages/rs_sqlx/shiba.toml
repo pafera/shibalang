@@ -1,0 +1,25 @@
+[package]
+name = "rs_sqlx"
+version = "0.1.0"
+description = "the PostgreSQL side of the Rust crate sqlx 0.9, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies]
+rs_bytes = { path = "../rs_bytes" }
+rs_futures = { path = "../rs_futures" }
+rs_getrandom = { path = "../rs_getrandom" }
+rs_tokio = { path = "../rs_tokio" }
+rs_tokio_postgres = { path = "../rs_tokio_postgres" }
+rs_tracing = { path = "../rs_tracing" }
+tls = { path = "../tls" }
+url = { path = "../url" }
+uuid = { path = "../uuid" }
+# Once these packages exist: take the marks off, and see "Dates and decimals" in README.md.
+# rs_chrono = { path = "../rs_chrono" }
+# rs_rust_decimal = { path = "../rs_rust_decimal" }
+
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"
