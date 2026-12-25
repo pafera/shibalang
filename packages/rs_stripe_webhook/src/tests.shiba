@@ -1,0 +1,36 @@
+use pkg::Webhook
+use pkg::WebhookError
+
+const BODY: &str = r#"{"id":"evt_1","object":"event","type":"nothing.here","created":1,"livemode":false,"pending_webhooks":0,"data":{"object":{}}}"#
+
+#[test]
+fn only_a_delivery_signed_with_the_secret_and_in_time_is_taken() {
+    let header = Webhook::generate_test_header(BODY, "whsec_a", Some(1000))
+    let event = Webhook::construct_event_with_timestamp(BODY, &header, "whsec_a", 1300).unwrap()
+    assert_eq(event.id.as_str(), "evt_1")
+    let other = Webhook::construct_event_with_timestamp(BODY, &header, "whsec_b", 1000)
+    assert(
+        match other {
+            Err(WebhookError::BadSignature) => true
+            _ => false
+        },
+        "assertion failed: matches!(other, Err(WebhookError::BadSignature))",
+    )
+    let changed = BODY.replace("evt_1", "evt_2")
+    let changed = Webhook::construct_event_with_timestamp(&changed, &header, "whsec_a", 1000)
+    assert(
+        match changed {
+            Err(WebhookError::BadSignature) => true
+            _ => false
+        },
+        "assertion failed: matches!(changed, Err(WebhookError::BadSignature))",
+    )
+    let late = Webhook::construct_event_with_timestamp(BODY, &header, "whsec_a", 1301)
+    assert(
+        match late {
+            Err(WebhookError::BadTimestamp(1000)) => true
+            _ => false
+        },
+        "assertion failed: matches!(late, Err(WebhookError::BadTimestamp(1000)))",
+    )
+}

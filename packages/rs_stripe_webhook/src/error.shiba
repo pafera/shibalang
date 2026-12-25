@@ -1,0 +1,43 @@
+//! `WebhookError`.
+use std::error::Error
+use std::fmt::Display
+use std::fmt::Formatter
+use std::num::ParseIntError
+
+#[derive(Debug)]
+pub enum WebhookError {
+    BadKey
+    BadHeader(ParseIntError)
+    BadSignature
+    BadTimestamp(i64)
+    BadParse(String)
+}
+
+impl Display for WebhookError {
+    fn fmt(&self, f: &mut Formatter) {
+        match self {
+            WebhookError::BadKey => f.write_str("invalid key length")
+            WebhookError::BadHeader(_) => f.write_str("error parsing timestamp")
+            WebhookError::BadSignature => f.write_str("error comparing signatures")
+            WebhookError::BadTimestamp(_) => {
+                f.write_str("error comparing timestamps - over tolerance")
+            }
+            WebhookError::BadParse(why) => f.write_str(&format("error parsing event object: {why}"))
+        }
+    }
+}
+
+impl Error for WebhookError {
+    fn source(&self) -> Option<&dyn Error + 'static> {
+        match self {
+            WebhookError::BadHeader(inner) => Some(inner)
+            _ => None
+        }
+    }
+}
+
+impl From<ParseIntError> for WebhookError {
+    fn from(error: ParseIntError) -> WebhookError {
+        WebhookError::BadHeader(error)
+    }
+}

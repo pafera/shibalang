@@ -1,0 +1,976 @@
+// Written by generate.py from async-stripe 1.0.0-rc.8. Do not edit.
+use std::fmt::Debug
+use std::json::Value
+
+use rs_stripe_shared::Account
+use rs_stripe_shared::Application
+use rs_stripe_shared::ApplicationFee
+use rs_stripe_shared::ApplicationFeeRefund
+use rs_stripe_shared::BankAccount
+use rs_stripe_shared::BillingCreditBalanceTransaction
+use rs_stripe_shared::BillingCreditGrant
+use rs_stripe_shared::Capability
+use rs_stripe_shared::Card
+use rs_stripe_shared::CashBalance
+use rs_stripe_shared::Charge
+use rs_stripe_shared::CheckoutSession
+use rs_stripe_shared::Coupon
+use rs_stripe_shared::CreditNote
+use rs_stripe_shared::Customer
+use rs_stripe_shared::CustomerCashBalanceTransaction
+use rs_stripe_shared::Discount
+use rs_stripe_shared::Dispute
+use rs_stripe_shared::File
+use rs_stripe_shared::Invoice
+use rs_stripe_shared::InvoicePayment
+use rs_stripe_shared::IssuingAuthorization
+use rs_stripe_shared::IssuingCard
+use rs_stripe_shared::IssuingCardholder
+use rs_stripe_shared::IssuingDispute
+use rs_stripe_shared::IssuingPersonalizationDesign
+use rs_stripe_shared::IssuingToken
+use rs_stripe_shared::IssuingTransaction
+use rs_stripe_shared::Mandate
+use rs_stripe_shared::PaymentIntent
+use rs_stripe_shared::PaymentLink
+use rs_stripe_shared::PaymentMethod
+use rs_stripe_shared::Payout
+use rs_stripe_shared::Person
+use rs_stripe_shared::Plan
+use rs_stripe_shared::Price
+use rs_stripe_shared::Product
+use rs_stripe_shared::PromotionCode
+use rs_stripe_shared::Refund
+use rs_stripe_shared::Review
+use rs_stripe_shared::SetupIntent
+use rs_stripe_shared::Source
+use rs_stripe_shared::SourceTransaction
+use rs_stripe_shared::Subscription
+use rs_stripe_shared::SubscriptionSchedule
+use rs_stripe_shared::TaxId
+use rs_stripe_shared::TaxRate
+use rs_stripe_shared::TestHelpersTestClock
+use rs_stripe_shared::Topup
+use rs_stripe_shared::Transfer
+use rs_stripe_types::Mode
+use rs_stripe_types::Object
+use rs_stripe_types::Read
+use rs_stripe_types::tag
+
+// Owned data only.
+unsafe impl Send for AccountExternalAccountCreated {}
+
+unsafe impl Sync for AccountExternalAccountCreated {}
+
+#[derive(Debug, Clone)]
+pub enum AccountExternalAccountCreated {
+    BankAccount(BankAccount)
+    Card(Card)
+    Source(Source)
+}
+
+impl Read for AccountExternalAccountCreated {
+    fn read(v: &Value, m: &mut Mode) -> Option<AccountExternalAccountCreated> {
+        let Value::Object(_) = v else {
+            return m.refuse()
+        }
+        match tag(v)? {
+            "bank_account" => Some(
+                AccountExternalAccountCreated::BankAccount(Read::read(v, &mut Mode::loose())?),
+            )
+            "card" => Some(AccountExternalAccountCreated::Card(Read::read(v, &mut Mode::loose())?))
+            "source" => Some(
+                AccountExternalAccountCreated::Source(Read::read(v, &mut Mode::loose())?),
+            )
+            _ => None
+        }
+    }
+}
+
+// Owned data only.
+unsafe impl Send for AccountExternalAccountDeleted {}
+
+unsafe impl Sync for AccountExternalAccountDeleted {}
+
+#[derive(Debug, Clone)]
+pub enum AccountExternalAccountDeleted {
+    BankAccount(BankAccount)
+    Card(Card)
+    Source(Source)
+}
+
+impl Read for AccountExternalAccountDeleted {
+    fn read(v: &Value, m: &mut Mode) -> Option<AccountExternalAccountDeleted> {
+        let Value::Object(_) = v else {
+            return m.refuse()
+        }
+        match tag(v)? {
+            "bank_account" => Some(
+                AccountExternalAccountDeleted::BankAccount(Read::read(v, &mut Mode::loose())?),
+            )
+            "card" => Some(AccountExternalAccountDeleted::Card(Read::read(v, &mut Mode::loose())?))
+            "source" => Some(
+                AccountExternalAccountDeleted::Source(Read::read(v, &mut Mode::loose())?),
+            )
+            _ => None
+        }
+    }
+}
+
+// Owned data only.
+unsafe impl Send for AccountExternalAccountUpdated {}
+
+unsafe impl Sync for AccountExternalAccountUpdated {}
+
+#[derive(Debug, Clone)]
+pub enum AccountExternalAccountUpdated {
+    BankAccount(BankAccount)
+    Card(Card)
+    Source(Source)
+}
+
+impl Read for AccountExternalAccountUpdated {
+    fn read(v: &Value, m: &mut Mode) -> Option<AccountExternalAccountUpdated> {
+        let Value::Object(_) = v else {
+            return m.refuse()
+        }
+        match tag(v)? {
+            "bank_account" => Some(
+                AccountExternalAccountUpdated::BankAccount(Read::read(v, &mut Mode::loose())?),
+            )
+            "card" => Some(AccountExternalAccountUpdated::Card(Read::read(v, &mut Mode::loose())?))
+            "source" => Some(
+                AccountExternalAccountUpdated::Source(Read::read(v, &mut Mode::loose())?),
+            )
+            _ => None
+        }
+    }
+}
+
+// Owned data only.
+unsafe impl Send for CustomerSourceCreated {}
+
+unsafe impl Sync for CustomerSourceCreated {}
+
+#[derive(Debug, Clone)]
+pub enum CustomerSourceCreated {
+    BankAccount(BankAccount)
+    Card(Card)
+    Source(Source)
+}
+
+impl Read for CustomerSourceCreated {
+    fn read(v: &Value, m: &mut Mode) -> Option<CustomerSourceCreated> {
+        let Value::Object(_) = v else {
+            return m.refuse()
+        }
+        match tag(v)? {
+            "bank_account" => Some(
+                CustomerSourceCreated::BankAccount(Read::read(v, &mut Mode::loose())?),
+            )
+            "card" => Some(CustomerSourceCreated::Card(Read::read(v, &mut Mode::loose())?))
+            "source" => Some(CustomerSourceCreated::Source(Read::read(v, &mut Mode::loose())?))
+            _ => None
+        }
+    }
+}
+
+// Owned data only.
+unsafe impl Send for CustomerSourceDeleted {}
+
+unsafe impl Sync for CustomerSourceDeleted {}
+
+#[derive(Debug, Clone)]
+pub enum CustomerSourceDeleted {
+    BankAccount(BankAccount)
+    Card(Card)
+    Source(Source)
+}
+
+impl Read for CustomerSourceDeleted {
+    fn read(v: &Value, m: &mut Mode) -> Option<CustomerSourceDeleted> {
+        let Value::Object(_) = v else {
+            return m.refuse()
+        }
+        match tag(v)? {
+            "bank_account" => Some(
+                CustomerSourceDeleted::BankAccount(Read::read(v, &mut Mode::loose())?),
+            )
+            "card" => Some(CustomerSourceDeleted::Card(Read::read(v, &mut Mode::loose())?))
+            "source" => Some(CustomerSourceDeleted::Source(Read::read(v, &mut Mode::loose())?))
+            _ => None
+        }
+    }
+}
+
+// Owned data only.
+unsafe impl Send for CustomerSourceExpiring {}
+
+unsafe impl Sync for CustomerSourceExpiring {}
+
+#[derive(Debug, Clone)]
+pub enum CustomerSourceExpiring {
+    Card(Card)
+    Source(Source)
+}
+
+impl Read for CustomerSourceExpiring {
+    fn read(v: &Value, m: &mut Mode) -> Option<CustomerSourceExpiring> {
+        let Value::Object(_) = v else {
+            return m.refuse()
+        }
+        match tag(v)? {
+            "card" => Some(CustomerSourceExpiring::Card(Read::read(v, &mut Mode::loose())?))
+            "source" => Some(CustomerSourceExpiring::Source(Read::read(v, &mut Mode::loose())?))
+            _ => None
+        }
+    }
+}
+
+// Owned data only.
+unsafe impl Send for CustomerSourceUpdated {}
+
+unsafe impl Sync for CustomerSourceUpdated {}
+
+#[derive(Debug, Clone)]
+pub enum CustomerSourceUpdated {
+    BankAccount(BankAccount)
+    Card(Card)
+    Source(Source)
+}
+
+impl Read for CustomerSourceUpdated {
+    fn read(v: &Value, m: &mut Mode) -> Option<CustomerSourceUpdated> {
+        let Value::Object(_) = v else {
+            return m.refuse()
+        }
+        match tag(v)? {
+            "bank_account" => Some(
+                CustomerSourceUpdated::BankAccount(Read::read(v, &mut Mode::loose())?),
+            )
+            "card" => Some(CustomerSourceUpdated::Card(Read::read(v, &mut Mode::loose())?))
+            "source" => Some(CustomerSourceUpdated::Source(Read::read(v, &mut Mode::loose())?))
+            _ => None
+        }
+    }
+}
+
+/// The object of an event, by the event's type.
+#[derive(Debug, Clone)]
+pub enum EventObject {
+    AccountApplicationAuthorized(Box<Application>)
+    AccountApplicationDeauthorized(Box<Application>)
+    AccountExternalAccountCreated(Box<AccountExternalAccountCreated>)
+    AccountExternalAccountDeleted(Box<AccountExternalAccountDeleted>)
+    AccountExternalAccountUpdated(Box<AccountExternalAccountUpdated>)
+    AccountUpdated(Box<Account>)
+    ApplicationFeeCreated(Box<ApplicationFee>)
+    ApplicationFeeRefundUpdated(Box<ApplicationFeeRefund>)
+    ApplicationFeeRefunded(Box<ApplicationFee>)
+    BillingCreditBalanceTransactionCreated(Box<BillingCreditBalanceTransaction>)
+    BillingCreditGrantCreated(Box<BillingCreditGrant>)
+    BillingCreditGrantUpdated(Box<BillingCreditGrant>)
+    CapabilityUpdated(Box<Capability>)
+    CashBalanceFundsAvailable(Box<CashBalance>)
+    ChargeCaptured(Box<Charge>)
+    ChargeDisputeClosed(Box<Dispute>)
+    ChargeDisputeCreated(Box<Dispute>)
+    ChargeDisputeFundsReinstated(Box<Dispute>)
+    ChargeDisputeFundsWithdrawn(Box<Dispute>)
+    ChargeDisputeUpdated(Box<Dispute>)
+    ChargeExpired(Box<Charge>)
+    ChargeFailed(Box<Charge>)
+    ChargePending(Box<Charge>)
+    ChargeRefundUpdated(Box<Refund>)
+    ChargeRefunded(Box<Charge>)
+    ChargeSucceeded(Box<Charge>)
+    ChargeUpdated(Box<Charge>)
+    CheckoutSessionAsyncPaymentFailed(Box<CheckoutSession>)
+    CheckoutSessionAsyncPaymentSucceeded(Box<CheckoutSession>)
+    CheckoutSessionCompleted(Box<CheckoutSession>)
+    CheckoutSessionExpired(Box<CheckoutSession>)
+    CouponCreated(Box<Coupon>)
+    CouponDeleted(Box<Coupon>)
+    CouponUpdated(Box<Coupon>)
+    CreditNoteCreated(Box<CreditNote>)
+    CreditNoteUpdated(Box<CreditNote>)
+    CreditNoteVoided(Box<CreditNote>)
+    CustomerCreated(Box<Customer>)
+    CustomerDeleted(Box<Customer>)
+    CustomerDiscountCreated(Box<Discount>)
+    CustomerDiscountDeleted(Box<Discount>)
+    CustomerDiscountUpdated(Box<Discount>)
+    CustomerSourceCreated(Box<CustomerSourceCreated>)
+    CustomerSourceDeleted(Box<CustomerSourceDeleted>)
+    CustomerSourceExpiring(Box<CustomerSourceExpiring>)
+    CustomerSourceUpdated(Box<CustomerSourceUpdated>)
+    CustomerSubscriptionCreated(Box<Subscription>)
+    CustomerSubscriptionDeleted(Box<Subscription>)
+    CustomerSubscriptionPaused(Box<Subscription>)
+    CustomerSubscriptionPendingUpdateApplied(Box<Subscription>)
+    CustomerSubscriptionPendingUpdateExpired(Box<Subscription>)
+    CustomerSubscriptionResumed(Box<Subscription>)
+    CustomerSubscriptionTrialWillEnd(Box<Subscription>)
+    CustomerSubscriptionUpdated(Box<Subscription>)
+    CustomerTaxIdCreated(Box<TaxId>)
+    CustomerTaxIdDeleted(Box<TaxId>)
+    CustomerTaxIdUpdated(Box<TaxId>)
+    CustomerUpdated(Box<Customer>)
+    CustomerCashBalanceTransactionCreated(Box<CustomerCashBalanceTransaction>)
+    FileCreated(Box<File>)
+    InvoiceCreated(Box<Invoice>)
+    InvoiceDeleted(Box<Invoice>)
+    InvoiceFinalizationFailed(Box<Invoice>)
+    InvoiceFinalized(Box<Invoice>)
+    InvoiceMarkedUncollectible(Box<Invoice>)
+    InvoiceOverdue(Box<Invoice>)
+    InvoiceOverpaid(Box<Invoice>)
+    InvoicePaid(Box<Invoice>)
+    InvoicePaymentActionRequired(Box<Invoice>)
+    InvoicePaymentAttemptRequired(Box<Invoice>)
+    InvoicePaymentFailed(Box<Invoice>)
+    InvoicePaymentSucceeded(Box<Invoice>)
+    InvoiceSent(Box<Invoice>)
+    InvoiceUpcoming(Box<Invoice>)
+    InvoiceUpdated(Box<Invoice>)
+    InvoiceVoided(Box<Invoice>)
+    InvoiceWillBeDue(Box<Invoice>)
+    InvoicePaymentPaid(Box<InvoicePayment>)
+    IssuingAuthorizationCreated(Box<IssuingAuthorization>)
+    IssuingAuthorizationRequest(Box<IssuingAuthorization>)
+    IssuingAuthorizationUpdated(Box<IssuingAuthorization>)
+    IssuingCardCreated(Box<IssuingCard>)
+    IssuingCardUpdated(Box<IssuingCard>)
+    IssuingCardholderCreated(Box<IssuingCardholder>)
+    IssuingCardholderUpdated(Box<IssuingCardholder>)
+    IssuingDisputeClosed(Box<IssuingDispute>)
+    IssuingDisputeCreated(Box<IssuingDispute>)
+    IssuingDisputeFundsReinstated(Box<IssuingDispute>)
+    IssuingDisputeFundsRescinded(Box<IssuingDispute>)
+    IssuingDisputeSubmitted(Box<IssuingDispute>)
+    IssuingDisputeUpdated(Box<IssuingDispute>)
+    IssuingPersonalizationDesignActivated(Box<IssuingPersonalizationDesign>)
+    IssuingPersonalizationDesignDeactivated(Box<IssuingPersonalizationDesign>)
+    IssuingPersonalizationDesignRejected(Box<IssuingPersonalizationDesign>)
+    IssuingPersonalizationDesignUpdated(Box<IssuingPersonalizationDesign>)
+    IssuingTokenCreated(Box<IssuingToken>)
+    IssuingTokenUpdated(Box<IssuingToken>)
+    IssuingTransactionCreated(Box<IssuingTransaction>)
+    IssuingTransactionPurchaseDetailsReceiptUpdated(Box<IssuingTransaction>)
+    IssuingTransactionUpdated(Box<IssuingTransaction>)
+    MandateUpdated(Box<Mandate>)
+    PaymentIntentAmountCapturableUpdated(Box<PaymentIntent>)
+    PaymentIntentCanceled(Box<PaymentIntent>)
+    PaymentIntentCreated(Box<PaymentIntent>)
+    PaymentIntentPartiallyFunded(Box<PaymentIntent>)
+    PaymentIntentPaymentFailed(Box<PaymentIntent>)
+    PaymentIntentProcessing(Box<PaymentIntent>)
+    PaymentIntentRequiresAction(Box<PaymentIntent>)
+    PaymentIntentSucceeded(Box<PaymentIntent>)
+    PaymentLinkCreated(Box<PaymentLink>)
+    PaymentLinkUpdated(Box<PaymentLink>)
+    PaymentMethodAttached(Box<PaymentMethod>)
+    PaymentMethodAutomaticallyUpdated(Box<PaymentMethod>)
+    PaymentMethodDetached(Box<PaymentMethod>)
+    PaymentMethodUpdated(Box<PaymentMethod>)
+    PayoutCanceled(Box<Payout>)
+    PayoutCreated(Box<Payout>)
+    PayoutFailed(Box<Payout>)
+    PayoutPaid(Box<Payout>)
+    PayoutReconciliationCompleted(Box<Payout>)
+    PayoutUpdated(Box<Payout>)
+    PersonCreated(Box<Person>)
+    PersonDeleted(Box<Person>)
+    PersonUpdated(Box<Person>)
+    PlanCreated(Box<Plan>)
+    PlanDeleted(Box<Plan>)
+    PlanUpdated(Box<Plan>)
+    PriceCreated(Box<Price>)
+    PriceDeleted(Box<Price>)
+    PriceUpdated(Box<Price>)
+    ProductCreated(Box<Product>)
+    ProductDeleted(Box<Product>)
+    ProductUpdated(Box<Product>)
+    PromotionCodeCreated(Box<PromotionCode>)
+    PromotionCodeUpdated(Box<PromotionCode>)
+    RefundCreated(Box<Refund>)
+    RefundFailed(Box<Refund>)
+    RefundUpdated(Box<Refund>)
+    ReviewClosed(Box<Review>)
+    ReviewOpened(Box<Review>)
+    SetupIntentCanceled(Box<SetupIntent>)
+    SetupIntentCreated(Box<SetupIntent>)
+    SetupIntentRequiresAction(Box<SetupIntent>)
+    SetupIntentSetupFailed(Box<SetupIntent>)
+    SetupIntentSucceeded(Box<SetupIntent>)
+    SourceCanceled(Box<Source>)
+    SourceChargeable(Box<Source>)
+    SourceFailed(Box<Source>)
+    SourceRefundAttributesRequired(Box<Source>)
+    SourceTransactionCreated(Box<SourceTransaction>)
+    SourceTransactionUpdated(Box<SourceTransaction>)
+    SubscriptionScheduleAborted(Box<SubscriptionSchedule>)
+    SubscriptionScheduleCanceled(Box<SubscriptionSchedule>)
+    SubscriptionScheduleCompleted(Box<SubscriptionSchedule>)
+    SubscriptionScheduleCreated(Box<SubscriptionSchedule>)
+    SubscriptionScheduleExpiring(Box<SubscriptionSchedule>)
+    SubscriptionScheduleReleased(Box<SubscriptionSchedule>)
+    SubscriptionScheduleUpdated(Box<SubscriptionSchedule>)
+    TaxRateCreated(Box<TaxRate>)
+    TaxRateUpdated(Box<TaxRate>)
+    TestHelpersTestClockAdvancing(Box<TestHelpersTestClock>)
+    TestHelpersTestClockCreated(Box<TestHelpersTestClock>)
+    TestHelpersTestClockDeleted(Box<TestHelpersTestClock>)
+    TestHelpersTestClockInternalFailure(Box<TestHelpersTestClock>)
+    TestHelpersTestClockReady(Box<TestHelpersTestClock>)
+    TopupCanceled(Box<Topup>)
+    TopupCreated(Box<Topup>)
+    TopupFailed(Box<Topup>)
+    TopupReversed(Box<Topup>)
+    TopupSucceeded(Box<Topup>)
+    TransferCreated(Box<Transfer>)
+    TransferReversed(Box<Transfer>)
+    TransferUpdated(Box<Transfer>)
+    Unknown(Value)
+}
+
+impl EventObject {
+    pub(package) fn from_raw_data(typ: &str, data: Value) -> Option<EventObject> {
+        match typ {
+            "account.application.authorized" => Some(
+                EventObject::AccountApplicationAuthorized(Read::read(&data, &mut Mode::loose())?),
+            )
+            "account.application.deauthorized" => Some(
+                EventObject::AccountApplicationDeauthorized(Read::read(&data, &mut Mode::loose())?),
+            )
+            "account.external_account.created" => Some(
+                EventObject::AccountExternalAccountCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "account.external_account.deleted" => Some(
+                EventObject::AccountExternalAccountDeleted(Read::read(&data, &mut Mode::loose())?),
+            )
+            "account.external_account.updated" => Some(
+                EventObject::AccountExternalAccountUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "account.updated" => Some(
+                EventObject::AccountUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "application_fee.created" => Some(
+                EventObject::ApplicationFeeCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "application_fee.refund.updated" => Some(
+                EventObject::ApplicationFeeRefundUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "application_fee.refunded" => Some(
+                EventObject::ApplicationFeeRefunded(Read::read(&data, &mut Mode::loose())?),
+            )
+            "billing.credit_balance_transaction.created" => Some(
+                EventObject::BillingCreditBalanceTransactionCreated(
+                    Read::read(&data, &mut Mode::loose())?,
+                ),
+            )
+            "billing.credit_grant.created" => Some(
+                EventObject::BillingCreditGrantCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "billing.credit_grant.updated" => Some(
+                EventObject::BillingCreditGrantUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "capability.updated" => Some(
+                EventObject::CapabilityUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "cash_balance.funds_available" => Some(
+                EventObject::CashBalanceFundsAvailable(Read::read(&data, &mut Mode::loose())?),
+            )
+            "charge.captured" => Some(
+                EventObject::ChargeCaptured(Read::read(&data, &mut Mode::loose())?),
+            )
+            "charge.dispute.closed" => Some(
+                EventObject::ChargeDisputeClosed(Read::read(&data, &mut Mode::loose())?),
+            )
+            "charge.dispute.created" => Some(
+                EventObject::ChargeDisputeCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "charge.dispute.funds_reinstated" => Some(
+                EventObject::ChargeDisputeFundsReinstated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "charge.dispute.funds_withdrawn" => Some(
+                EventObject::ChargeDisputeFundsWithdrawn(Read::read(&data, &mut Mode::loose())?),
+            )
+            "charge.dispute.updated" => Some(
+                EventObject::ChargeDisputeUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "charge.expired" => Some(
+                EventObject::ChargeExpired(Read::read(&data, &mut Mode::loose())?),
+            )
+            "charge.failed" => Some(
+                EventObject::ChargeFailed(Read::read(&data, &mut Mode::loose())?),
+            )
+            "charge.pending" => Some(
+                EventObject::ChargePending(Read::read(&data, &mut Mode::loose())?),
+            )
+            "charge.refund.updated" => Some(
+                EventObject::ChargeRefundUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "charge.refunded" => Some(
+                EventObject::ChargeRefunded(Read::read(&data, &mut Mode::loose())?),
+            )
+            "charge.succeeded" => Some(
+                EventObject::ChargeSucceeded(Read::read(&data, &mut Mode::loose())?),
+            )
+            "charge.updated" => Some(
+                EventObject::ChargeUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "checkout.session.async_payment_failed" => Some(
+                EventObject::CheckoutSessionAsyncPaymentFailed(
+                    Read::read(&data, &mut Mode::loose())?,
+                ),
+            )
+            "checkout.session.async_payment_succeeded" => Some(
+                EventObject::CheckoutSessionAsyncPaymentSucceeded(
+                    Read::read(&data, &mut Mode::loose())?,
+                ),
+            )
+            "checkout.session.completed" => Some(
+                EventObject::CheckoutSessionCompleted(Read::read(&data, &mut Mode::loose())?),
+            )
+            "checkout.session.expired" => Some(
+                EventObject::CheckoutSessionExpired(Read::read(&data, &mut Mode::loose())?),
+            )
+            "coupon.created" => Some(
+                EventObject::CouponCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "coupon.deleted" => Some(
+                EventObject::CouponDeleted(Read::read(&data, &mut Mode::loose())?),
+            )
+            "coupon.updated" => Some(
+                EventObject::CouponUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "credit_note.created" => Some(
+                EventObject::CreditNoteCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "credit_note.updated" => Some(
+                EventObject::CreditNoteUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "credit_note.voided" => Some(
+                EventObject::CreditNoteVoided(Read::read(&data, &mut Mode::loose())?),
+            )
+            "customer.created" => Some(
+                EventObject::CustomerCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "customer.deleted" => Some(
+                EventObject::CustomerDeleted(Read::read(&data, &mut Mode::loose())?),
+            )
+            "customer.discount.created" => Some(
+                EventObject::CustomerDiscountCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "customer.discount.deleted" => Some(
+                EventObject::CustomerDiscountDeleted(Read::read(&data, &mut Mode::loose())?),
+            )
+            "customer.discount.updated" => Some(
+                EventObject::CustomerDiscountUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "customer.source.created" => Some(
+                EventObject::CustomerSourceCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "customer.source.deleted" => Some(
+                EventObject::CustomerSourceDeleted(Read::read(&data, &mut Mode::loose())?),
+            )
+            "customer.source.expiring" => Some(
+                EventObject::CustomerSourceExpiring(Read::read(&data, &mut Mode::loose())?),
+            )
+            "customer.source.updated" => Some(
+                EventObject::CustomerSourceUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "customer.subscription.created" => Some(
+                EventObject::CustomerSubscriptionCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "customer.subscription.deleted" => Some(
+                EventObject::CustomerSubscriptionDeleted(Read::read(&data, &mut Mode::loose())?),
+            )
+            "customer.subscription.paused" => Some(
+                EventObject::CustomerSubscriptionPaused(Read::read(&data, &mut Mode::loose())?),
+            )
+            "customer.subscription.pending_update_applied" => Some(
+                EventObject::CustomerSubscriptionPendingUpdateApplied(
+                    Read::read(&data, &mut Mode::loose())?,
+                ),
+            )
+            "customer.subscription.pending_update_expired" => Some(
+                EventObject::CustomerSubscriptionPendingUpdateExpired(
+                    Read::read(&data, &mut Mode::loose())?,
+                ),
+            )
+            "customer.subscription.resumed" => Some(
+                EventObject::CustomerSubscriptionResumed(Read::read(&data, &mut Mode::loose())?),
+            )
+            "customer.subscription.trial_will_end" => Some(
+                EventObject::CustomerSubscriptionTrialWillEnd(
+                    Read::read(&data, &mut Mode::loose())?,
+                ),
+            )
+            "customer.subscription.updated" => Some(
+                EventObject::CustomerSubscriptionUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "customer.tax_id.created" => Some(
+                EventObject::CustomerTaxIdCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "customer.tax_id.deleted" => Some(
+                EventObject::CustomerTaxIdDeleted(Read::read(&data, &mut Mode::loose())?),
+            )
+            "customer.tax_id.updated" => Some(
+                EventObject::CustomerTaxIdUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "customer.updated" => Some(
+                EventObject::CustomerUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "customer_cash_balance_transaction.created" => Some(
+                EventObject::CustomerCashBalanceTransactionCreated(
+                    Read::read(&data, &mut Mode::loose())?,
+                ),
+            )
+            "file.created" => Some(EventObject::FileCreated(Read::read(&data, &mut Mode::loose())?))
+            "invoice.created" => Some(
+                EventObject::InvoiceCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "invoice.deleted" => Some(
+                EventObject::InvoiceDeleted(Read::read(&data, &mut Mode::loose())?),
+            )
+            "invoice.finalization_failed" => Some(
+                EventObject::InvoiceFinalizationFailed(Read::read(&data, &mut Mode::loose())?),
+            )
+            "invoice.finalized" => Some(
+                EventObject::InvoiceFinalized(Read::read(&data, &mut Mode::loose())?),
+            )
+            "invoice.marked_uncollectible" => Some(
+                EventObject::InvoiceMarkedUncollectible(Read::read(&data, &mut Mode::loose())?),
+            )
+            "invoice.overdue" => Some(
+                EventObject::InvoiceOverdue(Read::read(&data, &mut Mode::loose())?),
+            )
+            "invoice.overpaid" => Some(
+                EventObject::InvoiceOverpaid(Read::read(&data, &mut Mode::loose())?),
+            )
+            "invoice.paid" => Some(EventObject::InvoicePaid(Read::read(&data, &mut Mode::loose())?))
+            "invoice.payment_action_required" => Some(
+                EventObject::InvoicePaymentActionRequired(Read::read(&data, &mut Mode::loose())?),
+            )
+            "invoice.payment_attempt_required" => Some(
+                EventObject::InvoicePaymentAttemptRequired(Read::read(&data, &mut Mode::loose())?),
+            )
+            "invoice.payment_failed" => Some(
+                EventObject::InvoicePaymentFailed(Read::read(&data, &mut Mode::loose())?),
+            )
+            "invoice.payment_succeeded" => Some(
+                EventObject::InvoicePaymentSucceeded(Read::read(&data, &mut Mode::loose())?),
+            )
+            "invoice.sent" => Some(EventObject::InvoiceSent(Read::read(&data, &mut Mode::loose())?))
+            "invoice.upcoming" => Some(
+                EventObject::InvoiceUpcoming(Read::read(&data, &mut Mode::loose())?),
+            )
+            "invoice.updated" => Some(
+                EventObject::InvoiceUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "invoice.voided" => Some(
+                EventObject::InvoiceVoided(Read::read(&data, &mut Mode::loose())?),
+            )
+            "invoice.will_be_due" => Some(
+                EventObject::InvoiceWillBeDue(Read::read(&data, &mut Mode::loose())?),
+            )
+            "invoice_payment.paid" => Some(
+                EventObject::InvoicePaymentPaid(Read::read(&data, &mut Mode::loose())?),
+            )
+            "issuing_authorization.created" => Some(
+                EventObject::IssuingAuthorizationCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "issuing_authorization.request" => Some(
+                EventObject::IssuingAuthorizationRequest(Read::read(&data, &mut Mode::loose())?),
+            )
+            "issuing_authorization.updated" => Some(
+                EventObject::IssuingAuthorizationUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "issuing_card.created" => Some(
+                EventObject::IssuingCardCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "issuing_card.updated" => Some(
+                EventObject::IssuingCardUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "issuing_cardholder.created" => Some(
+                EventObject::IssuingCardholderCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "issuing_cardholder.updated" => Some(
+                EventObject::IssuingCardholderUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "issuing_dispute.closed" => Some(
+                EventObject::IssuingDisputeClosed(Read::read(&data, &mut Mode::loose())?),
+            )
+            "issuing_dispute.created" => Some(
+                EventObject::IssuingDisputeCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "issuing_dispute.funds_reinstated" => Some(
+                EventObject::IssuingDisputeFundsReinstated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "issuing_dispute.funds_rescinded" => Some(
+                EventObject::IssuingDisputeFundsRescinded(Read::read(&data, &mut Mode::loose())?),
+            )
+            "issuing_dispute.submitted" => Some(
+                EventObject::IssuingDisputeSubmitted(Read::read(&data, &mut Mode::loose())?),
+            )
+            "issuing_dispute.updated" => Some(
+                EventObject::IssuingDisputeUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "issuing_personalization_design.activated" => Some(
+                EventObject::IssuingPersonalizationDesignActivated(
+                    Read::read(&data, &mut Mode::loose())?,
+                ),
+            )
+            "issuing_personalization_design.deactivated" => Some(
+                EventObject::IssuingPersonalizationDesignDeactivated(
+                    Read::read(&data, &mut Mode::loose())?,
+                ),
+            )
+            "issuing_personalization_design.rejected" => Some(
+                EventObject::IssuingPersonalizationDesignRejected(
+                    Read::read(&data, &mut Mode::loose())?,
+                ),
+            )
+            "issuing_personalization_design.updated" => Some(
+                EventObject::IssuingPersonalizationDesignUpdated(
+                    Read::read(&data, &mut Mode::loose())?,
+                ),
+            )
+            "issuing_token.created" => Some(
+                EventObject::IssuingTokenCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "issuing_token.updated" => Some(
+                EventObject::IssuingTokenUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "issuing_transaction.created" => Some(
+                EventObject::IssuingTransactionCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "issuing_transaction.purchase_details_receipt_updated" => Some(
+                EventObject::IssuingTransactionPurchaseDetailsReceiptUpdated(
+                    Read::read(&data, &mut Mode::loose())?,
+                ),
+            )
+            "issuing_transaction.updated" => Some(
+                EventObject::IssuingTransactionUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "mandate.updated" => Some(
+                EventObject::MandateUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "payment_intent.amount_capturable_updated" => Some(
+                EventObject::PaymentIntentAmountCapturableUpdated(
+                    Read::read(&data, &mut Mode::loose())?,
+                ),
+            )
+            "payment_intent.canceled" => Some(
+                EventObject::PaymentIntentCanceled(Read::read(&data, &mut Mode::loose())?),
+            )
+            "payment_intent.created" => Some(
+                EventObject::PaymentIntentCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "payment_intent.partially_funded" => Some(
+                EventObject::PaymentIntentPartiallyFunded(Read::read(&data, &mut Mode::loose())?),
+            )
+            "payment_intent.payment_failed" => Some(
+                EventObject::PaymentIntentPaymentFailed(Read::read(&data, &mut Mode::loose())?),
+            )
+            "payment_intent.processing" => Some(
+                EventObject::PaymentIntentProcessing(Read::read(&data, &mut Mode::loose())?),
+            )
+            "payment_intent.requires_action" => Some(
+                EventObject::PaymentIntentRequiresAction(Read::read(&data, &mut Mode::loose())?),
+            )
+            "payment_intent.succeeded" => Some(
+                EventObject::PaymentIntentSucceeded(Read::read(&data, &mut Mode::loose())?),
+            )
+            "payment_link.created" => Some(
+                EventObject::PaymentLinkCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "payment_link.updated" => Some(
+                EventObject::PaymentLinkUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "payment_method.attached" => Some(
+                EventObject::PaymentMethodAttached(Read::read(&data, &mut Mode::loose())?),
+            )
+            "payment_method.automatically_updated" => Some(
+                EventObject::PaymentMethodAutomaticallyUpdated(
+                    Read::read(&data, &mut Mode::loose())?,
+                ),
+            )
+            "payment_method.detached" => Some(
+                EventObject::PaymentMethodDetached(Read::read(&data, &mut Mode::loose())?),
+            )
+            "payment_method.updated" => Some(
+                EventObject::PaymentMethodUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "payout.canceled" => Some(
+                EventObject::PayoutCanceled(Read::read(&data, &mut Mode::loose())?),
+            )
+            "payout.created" => Some(
+                EventObject::PayoutCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "payout.failed" => Some(
+                EventObject::PayoutFailed(Read::read(&data, &mut Mode::loose())?),
+            )
+            "payout.paid" => Some(EventObject::PayoutPaid(Read::read(&data, &mut Mode::loose())?))
+            "payout.reconciliation_completed" => Some(
+                EventObject::PayoutReconciliationCompleted(Read::read(&data, &mut Mode::loose())?),
+            )
+            "payout.updated" => Some(
+                EventObject::PayoutUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "person.created" => Some(
+                EventObject::PersonCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "person.deleted" => Some(
+                EventObject::PersonDeleted(Read::read(&data, &mut Mode::loose())?),
+            )
+            "person.updated" => Some(
+                EventObject::PersonUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "plan.created" => Some(EventObject::PlanCreated(Read::read(&data, &mut Mode::loose())?))
+            "plan.deleted" => Some(EventObject::PlanDeleted(Read::read(&data, &mut Mode::loose())?))
+            "plan.updated" => Some(EventObject::PlanUpdated(Read::read(&data, &mut Mode::loose())?))
+            "price.created" => Some(
+                EventObject::PriceCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "price.deleted" => Some(
+                EventObject::PriceDeleted(Read::read(&data, &mut Mode::loose())?),
+            )
+            "price.updated" => Some(
+                EventObject::PriceUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "product.created" => Some(
+                EventObject::ProductCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "product.deleted" => Some(
+                EventObject::ProductDeleted(Read::read(&data, &mut Mode::loose())?),
+            )
+            "product.updated" => Some(
+                EventObject::ProductUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "promotion_code.created" => Some(
+                EventObject::PromotionCodeCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "promotion_code.updated" => Some(
+                EventObject::PromotionCodeUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "refund.created" => Some(
+                EventObject::RefundCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "refund.failed" => Some(
+                EventObject::RefundFailed(Read::read(&data, &mut Mode::loose())?),
+            )
+            "refund.updated" => Some(
+                EventObject::RefundUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "review.closed" => Some(
+                EventObject::ReviewClosed(Read::read(&data, &mut Mode::loose())?),
+            )
+            "review.opened" => Some(
+                EventObject::ReviewOpened(Read::read(&data, &mut Mode::loose())?),
+            )
+            "setup_intent.canceled" => Some(
+                EventObject::SetupIntentCanceled(Read::read(&data, &mut Mode::loose())?),
+            )
+            "setup_intent.created" => Some(
+                EventObject::SetupIntentCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "setup_intent.requires_action" => Some(
+                EventObject::SetupIntentRequiresAction(Read::read(&data, &mut Mode::loose())?),
+            )
+            "setup_intent.setup_failed" => Some(
+                EventObject::SetupIntentSetupFailed(Read::read(&data, &mut Mode::loose())?),
+            )
+            "setup_intent.succeeded" => Some(
+                EventObject::SetupIntentSucceeded(Read::read(&data, &mut Mode::loose())?),
+            )
+            "source.canceled" => Some(
+                EventObject::SourceCanceled(Read::read(&data, &mut Mode::loose())?),
+            )
+            "source.chargeable" => Some(
+                EventObject::SourceChargeable(Read::read(&data, &mut Mode::loose())?),
+            )
+            "source.failed" => Some(
+                EventObject::SourceFailed(Read::read(&data, &mut Mode::loose())?),
+            )
+            "source.refund_attributes_required" => Some(
+                EventObject::SourceRefundAttributesRequired(Read::read(&data, &mut Mode::loose())?),
+            )
+            "source.transaction.created" => Some(
+                EventObject::SourceTransactionCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "source.transaction.updated" => Some(
+                EventObject::SourceTransactionUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "subscription_schedule.aborted" => Some(
+                EventObject::SubscriptionScheduleAborted(Read::read(&data, &mut Mode::loose())?),
+            )
+            "subscription_schedule.canceled" => Some(
+                EventObject::SubscriptionScheduleCanceled(Read::read(&data, &mut Mode::loose())?),
+            )
+            "subscription_schedule.completed" => Some(
+                EventObject::SubscriptionScheduleCompleted(Read::read(&data, &mut Mode::loose())?),
+            )
+            "subscription_schedule.created" => Some(
+                EventObject::SubscriptionScheduleCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "subscription_schedule.expiring" => Some(
+                EventObject::SubscriptionScheduleExpiring(Read::read(&data, &mut Mode::loose())?),
+            )
+            "subscription_schedule.released" => Some(
+                EventObject::SubscriptionScheduleReleased(Read::read(&data, &mut Mode::loose())?),
+            )
+            "subscription_schedule.updated" => Some(
+                EventObject::SubscriptionScheduleUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "tax_rate.created" => Some(
+                EventObject::TaxRateCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "tax_rate.updated" => Some(
+                EventObject::TaxRateUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "test_helpers.test_clock.advancing" => Some(
+                EventObject::TestHelpersTestClockAdvancing(Read::read(&data, &mut Mode::loose())?),
+            )
+            "test_helpers.test_clock.created" => Some(
+                EventObject::TestHelpersTestClockCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "test_helpers.test_clock.deleted" => Some(
+                EventObject::TestHelpersTestClockDeleted(Read::read(&data, &mut Mode::loose())?),
+            )
+            "test_helpers.test_clock.internal_failure" => Some(
+                EventObject::TestHelpersTestClockInternalFailure(
+                    Read::read(&data, &mut Mode::loose())?,
+                ),
+            )
+            "test_helpers.test_clock.ready" => Some(
+                EventObject::TestHelpersTestClockReady(Read::read(&data, &mut Mode::loose())?),
+            )
+            "topup.canceled" => Some(
+                EventObject::TopupCanceled(Read::read(&data, &mut Mode::loose())?),
+            )
+            "topup.created" => Some(
+                EventObject::TopupCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "topup.failed" => Some(EventObject::TopupFailed(Read::read(&data, &mut Mode::loose())?))
+            "topup.reversed" => Some(
+                EventObject::TopupReversed(Read::read(&data, &mut Mode::loose())?),
+            )
+            "topup.succeeded" => Some(
+                EventObject::TopupSucceeded(Read::read(&data, &mut Mode::loose())?),
+            )
+            "transfer.created" => Some(
+                EventObject::TransferCreated(Read::read(&data, &mut Mode::loose())?),
+            )
+            "transfer.reversed" => Some(
+                EventObject::TransferReversed(Read::read(&data, &mut Mode::loose())?),
+            )
+            "transfer.updated" => Some(
+                EventObject::TransferUpdated(Read::read(&data, &mut Mode::loose())?),
+            )
+            _ => Some(EventObject::Unknown(data))
+        }
+    }
+}
