@@ -1,0 +1,42 @@
+//! stdout:
+//! 7 two 3
+//! b 2.5
+//! x 9
+//! held [4]
+// A closure of a generic function, used as a `fn` pointer, has the function's types.
+
+fn apply<T, R>(value: T, call: fn(T) -> R) -> R {
+    call(value)
+}
+
+fn same<V>(value: V) -> V {
+    apply(value, fn(value) { value })
+}
+
+fn second<A, B>(a: A, b: B) -> B {
+    let pick: fn((A, B)) -> B = fn(pair) { pair.1 }
+    pick((a, b))
+}
+
+fn made<V>(value: Option<V>, or: fn() -> V) -> V {
+    let block: fn(Option<V>) -> Result<V, u8> = {
+        fn(value) { value.ok_or(3) }
+    }
+    block(value).unwrap_or_else(fn(_) { or() })
+}
+
+struct Held<T> { value: T }
+
+impl<T> Held<T> where T: Clone {
+    fn with<U>(&self, other: U) -> (T, U) {
+        apply((self.value.clone(), other), fn(pair) { apply(pair, fn(pair) { pair }) })
+    }
+}
+
+fn main() {
+    println("{} {} {}", same(7u64), same("two".to_string()), same([1u8, 2, 3])[2])
+    println("{} {}", second(1u8, "b".to_string()), second("a".to_string(), 2.5))
+    println("{} {}", made(Some("x".to_string()), String::new), made(None, fn() { 9 }))
+    let (value, other) = Held { value: "held".to_string() }.with(vec![4u16])
+    println("{value} {other:?}")
+}
