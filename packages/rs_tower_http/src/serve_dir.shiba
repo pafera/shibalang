@@ -139,7 +139,10 @@ impl<F> ServeDir<F> {
             return Ok(self.fall_back(req))
         }
         match self.open(path, head, req.uri(), req.headers()) {
-            Ok(Some(res)) => Ok(res)
+            Ok(Some(mut res)) => {
+                self.vary(&mut res)
+                Ok(res)
+            }
             Ok(None) => Ok(self.fall_back(req))
             Err(error) => {
                 let missing = match error.kind() {
@@ -170,7 +173,18 @@ impl<F> ServeDir<F> {
                     Err(never) => match never {}
                 }
             }
-            None => empty(StatusCode::NOT_FOUND)
+            None => {
+                let mut res = empty(StatusCode::NOT_FOUND)
+                self.vary(&mut res)
+                res
+            }
+        }
+    }
+    /// Tells caches that the answer depends on `accept-encoding`, where it does.
+    fn vary(&self, res: &mut Response<Body>) {
+        let on = self.precompressed
+        if on.gzip || on.br || on.deflate || on.zstd {
+            res.headers_mut().append("vary", HeaderValue::from_static("accept-encoding"))
         }
     }
     /// The file `requested` names, unless that is outside the directory.
@@ -238,10 +252,6 @@ impl<F> ServeDir<F> {
                 Err(error) => {
                     match encoding {
                         Some(missing) if error.kind() == io::ErrorKind::NotFound => {
-                            // As the crate does it: `a.txt` is looked for as `a` from now on.
-                            if missing == Encoding::Identity {
-                                path = path.with_extension("")
-                            }
                             accepted.retain(fn(one) { one.0 != missing })
                         }
                         // Such as a name with a zero byte.

@@ -42,6 +42,10 @@ Differences from Rust:
   means for brotli, which has levels 0 to 6 here. gzip and brotli are both on in
   `CompressionLayer::new()`, whichever features the crate was built with.
 - `accept-encoding` in a 415 answer names only `gzip`.
+- `ServeDir` with compressed files on sends `vary: accept-encoding` with its own GET and HEAD
+  answers; the crate sends none. A fallback's answers stay as they are.
+- `ServeDir` never looks for `a` when `a.js` is missing. The crate does so with compressed
+  files on, for a client that names `identity` in `accept-encoding`.
 - `TraceLayer` sends events, but makes no span: `make_span_with` is called, and nothing
   records what it gives.
 

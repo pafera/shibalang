@@ -264,6 +264,48 @@ fn files() {
 }
 
 #[test]
+fn compressed_files_vary_and_keep_their_names() {
+    let base = site("vary")
+    let www = base.join("www")
+    fs::write(www.join("a"), "other").unwrap()
+    fs::write(www.join("b"), "other").unwrap()
+    fs::write(www.join("b.js.gz"), flate::gzip::compress(b"let b", 6)).unwrap()
+    let app: Router = Router::new().nest_service("/s", ServeDir::new(&www)).nest_service(
+        "/z",
+        ServeDir::new(&www).precompressed_gzip(),
+    )
+    for accepted in ["identity", "gzip, identity", "gzip;q=0.5, identity", "gzip", "br", ""] {
+        for path in ["/s/a.js", "/z/a.js"] {
+            let res = fetch(&app, path, &[("accept-encoding", accepted)])
+            assert_eq(res.status(), StatusCode::NOT_FOUND)
+        }
+    }
+    let res = fetch(&app, "/z/b.js", &[("accept-encoding", "gzip;q=0.5, identity")])
+    assert_eq(header(&res, "content-type"), "text/javascript")
+    assert_eq(flate::gzip::decompress(&bytes(res), 100).unwrap(), b"let b")
+    let past = "Thu, 01 Jan 1970 00:00:01 GMT"
+    let future = "Fri, 31 Dec 2100 00:00:00 GMT"
+    for (path, name, value, status) in [
+        ("a.txt", "accept-encoding", "gzip", 200),
+        ("a.txt", "accept-encoding", "identity", 200),
+        ("a.txt", "x-none", "", 200),
+        ("a.txt", "range", "bytes=2-4", 206),
+        ("a.txt", "if-modified-since", future, 304),
+        ("a.txt", "if-unmodified-since", past, 412),
+        ("a.txt", "range", "bytes=99-", 416),
+        ("sub", "x-none", "", 307),
+        ("none", "x-none", "", 404),
+    ] {
+        for (at, vary) in [("s", ""), ("z", "accept-encoding")] {
+            let res = fetch(&app, &format("/{at}/{path}"), &[(name, value)])
+            assert_eq((path, res.status().as_u16()), (path, status))
+            assert_eq(header(&res, "vary"), vary)
+        }
+    }
+    fs::remove_dir_all(&base).unwrap()
+}
+
+#[test]
 fn ranges_as_the_crate_reads_them() {
     for (text, wanted) in [
         ("bytes=0-0", Some(vec![(0, 0)])),
