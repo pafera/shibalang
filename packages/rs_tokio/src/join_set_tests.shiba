@@ -353,17 +353,29 @@ fn a_result_nobody_takes_is_dropped_to_its_end() {
     let mut set = JoinSet::new()
     for _ in 0..3 {
         let value = slow()
-        let _ = set.spawn(move fn() { value })
+        let task = set.spawn(move fn() { value })
+        while !task.is_finished() {
+            time::sleep(Duration::from_millis(1))
+        }
     }
-    time::sleep(Duration::from_millis(5))
+    let holds = Arc::new(AtomicBool::new(false))
+    let (held, aborted) = (holds.clone(), go.clone())
+    go.store(false)
     let holder = spawn(
         move fn() {
             let mine = set
-            std::thread::sleep(Duration::from_millis(5))
+            held.store(true)
+            while !aborted.load() {
+                std::thread::sleep(Duration::from_micros(50))
+            }
             drop(mine)
         },
     )
+    while !holds.load() {
+        time::sleep(Duration::from_millis(1))
+    }
     holder.abort()
+    go.store(true)
     let _ = holder.wait_task()
     assert_eq((begun.load(), done.load()), (6, 6))
 }
