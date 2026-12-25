@@ -151,6 +151,13 @@ impl Resolver<'_> {
                         self.file_consts(id);
                     }
                 }
+                ast::ItemKind::Struct(ast::StructDecl { generics, .. })
+                | ast::ItemKind::Enum(ast::EnumDecl { generics, .. }) => {
+                    let id = self.next_item(&mut cursor);
+                    let mut params = generics.params.iter();
+                    let plain = params.all(|one| matches!(one, ast::GenericParam::Lifetime(_)));
+                    self.plain_adts.extend(id.filter(|_| plain));
+                }
                 _ => {
                     self.next_item(&mut cursor);
                 }
