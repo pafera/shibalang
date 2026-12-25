@@ -1,0 +1,50 @@
+//! The query of a request, and how a request is named.
+use std::json::Serialize
+
+use rs_http::Method
+use rs_url::Url
+
+use pkg::json
+
+/// Pieces of a query that are not joined yet.
+#[derive(Debug, Clone, Default)]
+pub(package) struct QueryParams { parts: Vec<String> }
+
+impl QueryParams {
+    pub(package) fn add<V>(&mut self, params: V) -> Result<(), String> where V: Serialize {
+        self.parts.push(json::form(&params.to_json())?)
+        Ok(())
+    }
+    pub(package) fn add_pair<V>(&mut self, key: &str, value: V) -> Result<
+        (),
+        String,
+    > where V: Serialize {
+        let pair = [std::json::Value::String(key.to_string()), value.to_json()]
+        self.parts.push(
+            json::form(&std::json::Value::Array([std::json::Value::Array(pair.to_vec())].to_vec()))?,
+        )
+        Ok(())
+    }
+    pub(package) fn add_raw(&mut self, raw: &str) {
+        self.parts.push(raw.to_string())
+    }
+    pub(package) fn clear(&mut self) {
+        self.parts.clear()
+    }
+    /// `url` with it.
+    pub(package) fn put_on(&self, url: Url) -> Url {
+        let mut url = url
+        if !self.parts.is_empty() {
+            url.set_query(Some(&self.parts.join("&")))
+        }
+        url
+    }
+    /// The request in the texts of failures.
+    pub(package) fn name(&self, method: &Method, url: &Url) -> String {
+        if self.parts.is_empty() {
+            format("{method} {url}")
+        } else {
+            format("{method} {url}?{}", self.parts.join("&"))
+        }
+    }
+}

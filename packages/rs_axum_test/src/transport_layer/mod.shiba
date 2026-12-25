@@ -1,0 +1,52 @@
+//! What brings requests to an app.
+use std::net::IpAddr
+use std::net::SocketAddr
+use std::sync::Arc
+
+use rs_anyhow::Context
+use rs_anyhow::Result
+use rs_axum::body::Body
+use rs_http::Request
+use rs_http::Response
+use rs_tokio::net::TcpListener
+use rs_url::Url
+
+pub use pkg::transport_layer::apps::IntoTransportLayer
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TransportLayerType {
+    Http
+    Mock
+}
+
+pub trait TransportLayer: Send + Sync + 'static {
+    /// The response to `request`, waited for.
+    fn send(&self, request: Request<Body>) -> Result<Response<Body>>
+    fn url(&self) -> Option<&Url> {
+        None
+    }
+    fn transport_layer_type(&self) -> TransportLayerType
+    fn is_running(&self) -> bool
+}
+
+/// Where a server is to listen.
+#[derive(Debug, Clone)]
+pub struct TransportLayerBuilder {
+    ip: Option<IpAddr>
+    port: Option<u16>
+}
+
+impl TransportLayerBuilder {
+    pub(package) fn new(ip: Option<IpAddr>, port: Option<u16>) -> TransportLayerBuilder {
+        TransportLayerBuilder { ip, port }
+    }
+    pub fn tcp_listener(self) -> Result<TcpListener> {
+        let ip = self.ip.unwrap_or(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+        TcpListener::bind(SocketAddr::new(ip, self.port.unwrap_or(0))).context(
+            "Failed to create TCPListener for TestServer",
+        ).context("Cannot create socket address for use")
+    }
+}
+
+/// A layer of any type.
+pub(package) type Shared = Arc<dyn TransportLayer>

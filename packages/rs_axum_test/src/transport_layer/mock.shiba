@@ -1,0 +1,50 @@
+//! Requests as calls.
+use rs_anyhow::Result
+use rs_axum::body::Body
+use rs_http::HeaderValue
+use rs_http::Request
+use rs_http::Response
+use rs_http::Uri
+use rs_http::header
+
+use pkg::fail
+use pkg::transport_layer::TransportLayer
+use pkg::transport_layer::TransportLayerType
+
+pub(package) struct MockLayer { serve: Box<dyn Fn(Request<Body>) -> Response<Body> + Send + Sync> }
+
+impl MockLayer {
+    pub(package) fn new<F>(
+        serve: F,
+    ) -> MockLayer where F: Fn(Request<Body>) -> Response<Body> + Send + Sync + 'static {
+        MockLayer { serve: Box::new(serve) }
+    }
+}
+
+impl TransportLayer for MockLayer {
+    fn send(&self, request: Request<Body>) -> Result<Response<Body>> {
+        Ok((self.serve)(as_received(request)))
+    }
+    fn transport_layer_type(&self) -> TransportLayerType {
+        TransportLayerType::Mock
+    }
+    fn is_running(&self) -> bool {
+        true
+    }
+}
+
+/// `request` as a server reads it: with a `host`, and only a path.
+fn as_received(mut request: Request<Body>) -> Request<Body> {
+    if let Some(authority) = request.uri().authority().map(fn(one) { one.as_str().to_string() }) {
+        if !request.headers().contains_key(header::HOST) {
+            let host = fail::or_error(
+                HeaderValue::from_str(&authority),
+                &format("Failed to build HOST header from authority '{authority}'"),
+            )
+            request.headers_mut().append(header::HOST, host)
+        }
+        let path = request.uri().path_and_query().map(fn(one) { one.as_str().to_string() })
+        *request.uri_mut() = path.and_then(fn(path) { path.parse().ok() }).unwrap_or(Uri::default())
+    }
+    request
+}

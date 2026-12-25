@@ -82,12 +82,14 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_anyhow`](rs_anyhow/README.md) | one error type with context, as `anyhow` 1 |
 | [`rs_apple_native_keyring_store`](rs_apple_native_keyring_store/README.md) | the macOS keychain, as `apple-native-keyring-store` 1 |
 | [`rs_axum`](rs_axum/README.md) | a web server, as `axum` 0.8 |
+| [`rs_axum_test`](rs_axum_test/README.md) | requests to a web app in a test, as `axum-test` 20 |
 | [`rs_base64`](rs_base64/README.md) | base64 engines, as `base64` |
 | [`rs_bytes`](rs_bytes/README.md) | buffers that are cheap to share and cut, as `bytes` 1 |
 | [`rs_calamine`](rs_calamine/README.md) | reading xlsx files, as `calamine` 0.40 |
 | [`rs_chacha20poly1305`](rs_chacha20poly1305/README.md) | ChaCha20-Poly1305, as `chacha20poly1305` |
 | [`rs_chrono`](rs_chrono/README.md) | dates, times and time zones, as `chrono` 0.4 |
 | [`rs_chrono_tz`](rs_chrono_tz/README.md) | the zones of the tz database, as `chrono-tz` 0.10 |
+| [`rs_cookie`](rs_cookie/README.md) | cookies, as `cookie` 0.18 |
 | [`rs_dirs`](rs_dirs/README.md) | the user's directories, as `dirs` 6 |
 | [`rs_fancy_regex`](rs_fancy_regex/README.md) | regular expressions with look-around, as `fancy-regex` |
 | [`rs_form_urlencoded`](rs_form_urlencoded/README.md) | form and query text, as `form_urlencoded` 1 |

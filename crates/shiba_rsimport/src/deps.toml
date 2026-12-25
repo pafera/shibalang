@@ -217,5 +217,11 @@ differs = "`reqwest`: HTTP/1.1 only; the addresses of a host are tried in turn; 
 [mockito]
 differs = "`mockito`: HTTP/1 only; a panic while a request is matched does not make later calls panic; a mock without `create` is not logged"
 
+[axum-test]
+differs = "`axum-test`: failures show the lines that differ without colors; `HttpIpPort` and `new_random_port` reserve no port for other tests; the texts of JSON errors differ; no `expect_json` checks"
+
+[cookie]
+differs = "`cookie`: `max_age` is a `std::time::Duration` and dates are `SystemTime`; a `CookieJar` gives its cookies in the order they were added; no signed or private jars"
+
 [tower-http]
 differs = "`tower-http`: no `deflate` or `zstd` compression, and only `gzip` request bodies are decompressed; what `CatchPanicLayer` gives a handler is always a `String`; no span is recorded"

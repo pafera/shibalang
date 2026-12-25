@@ -1,0 +1,53 @@
+//! Requests over a connection to a server of its own.
+use std::io
+use std::net::SocketAddr
+
+use rs_anyhow::Result
+use rs_axum::body::Body
+use rs_http::Request
+use rs_http::Response
+use rs_tokio::task
+use rs_tokio::task::JoinHandle
+use rs_url::Url
+
+use pkg::transport_layer::TransportLayer
+use pkg::transport_layer::TransportLayerType
+use pkg::transport_layer::client
+
+pub(package) struct HttpLayer {
+    server: JoinHandle<()>
+    url: Url
+}
+
+impl HttpLayer {
+    /// `serve` runs on a thread until this is dropped.
+    pub(package) fn new<F>(
+        address: SocketAddr,
+        serve: F,
+    ) -> Result<HttpLayer> where F: FnOnce() -> Result<(), io::Error> + Send + 'static {
+        let url = Url::parse(&format("http://{address}"))?
+        let server = task::spawn(move fn() { serve().expect("Expect server to start serving") })
+        Ok(HttpLayer { server, url })
+    }
+}
+
+impl Drop for HttpLayer {
+    fn drop(&mut self) {
+        self.server.abort()
+    }
+}
+
+impl TransportLayer for HttpLayer {
+    fn send(&self, request: Request<Body>) -> Result<Response<Body>> {
+        Ok(client::send(request)?)
+    }
+    fn url(&self) -> Option<&Url> {
+        Some(&self.url)
+    }
+    fn transport_layer_type(&self) -> TransportLayerType {
+        TransportLayerType::Http
+    }
+    fn is_running(&self) -> bool {
+        !self.server.is_finished()
+    }
+}

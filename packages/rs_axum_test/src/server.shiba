@@ -1,0 +1,275 @@
+//! `TestServer`.
+use std::fmt::Debug
+use std::json::Serialize
+use std::sync::Arc
+
+use rs_anyhow::Error
+use rs_anyhow::Result
+use rs_cookie::Cookie
+use rs_cookie::CookieJar
+use rs_http::HeaderName
+use rs_http::HeaderValue
+use rs_http::Method
+use rs_http::Uri
+use rs_url::Url
+
+use pkg::config::TestServerBuilder
+use pkg::config::TestServerConfig
+use pkg::config::Transport
+use pkg::cookies::SharedJar
+use pkg::fail
+use pkg::query::QueryParams
+use pkg::request::Expected
+use pkg::request::TestRequest
+use pkg::transport_layer::IntoTransportLayer
+use pkg::transport_layer::TransportLayer
+use pkg::transport_layer::TransportLayerBuilder
+
+/// An app, and what each request to it starts with.
+pub struct TestServer {
+    transport: Arc<dyn TransportLayer>
+    jar: Arc<SharedJar>
+    query: QueryParams
+    headers: Vec<(HeaderName, HeaderValue)>
+    expected: Option<Expected>
+    default_content_type: Option<String>
+    only_this_server: bool
+}
+
+/// A header from what `add_header` takes.
+pub(package) fn header<N, V>(name: N, value: V) -> (
+    HeaderName,
+    HeaderValue,
+) where N: TryInto<HeaderName>, N::Error: Debug, V: TryInto<HeaderValue>, V::Error: Debug {
+    let name: HeaderName = name.try_into().expect("Failed to convert header name to HeaderName")
+    let value: HeaderValue = value.try_into().expect("Failed to convert header vlue to HeaderValue")
+    (name, value)
+}
+
+impl TestServer {
+    pub fn builder() -> TestServerBuilder {
+        TestServerBuilder::new()
+    }
+    pub fn new<A>(app: A) -> TestServer where A: IntoTransportLayer {
+        TestServerConfig::new().build(app)
+    }
+    pub fn try_new<A>(app: A) -> Result<TestServer> where A: IntoTransportLayer {
+        TestServer::try_new_with_config(app, TestServerConfig::new())
+    }
+    pub fn new_with_config<A, C>(
+        app: A,
+        config: C,
+    ) -> TestServer where A: IntoTransportLayer, C: Into<TestServerConfig> {
+        fail::or_error(TestServer::try_new_with_config(app, config), "Failed to build TestServer")
+    }
+    pub fn try_new_with_config<A, C>(
+        app: A,
+        config: C,
+    ) -> Result<TestServer> where A: IntoTransportLayer, C: Into<TestServerConfig> {
+        let config: TestServerConfig = config.into()
+        let any = TransportLayerBuilder::new(None, None)
+        let transport = match config.transport {
+            None => app.into_default_transport(any)?
+            Some(Transport::MockHttp) => app.into_mock_transport_layer()?
+            Some(Transport::HttpRandomPort) => app.into_http_transport_layer(any)?
+            Some(Transport::HttpIpPort { ip, port }) => {
+                app.into_http_transport_layer(TransportLayerBuilder::new(ip, port))?
+            }
+        }
+        Ok(
+            TestServer {
+                transport,
+                jar: Arc::new(SharedJar::new(config.save_cookies)),
+                query: QueryParams::default(),
+                headers: Vec::new(),
+                expected: config.expect_success_by_default.then_some(Expected::Success),
+                default_content_type: config.default_content_type,
+                only_this_server: config.restrict_requests_with_http_scheme,
+            },
+        )
+    }
+    pub fn get(&self, path: &str) -> TestRequest {
+        self.method(Method::GET, path)
+    }
+    pub fn post(&self, path: &str) -> TestRequest {
+        self.method(Method::POST, path)
+    }
+    pub fn patch(&self, path: &str) -> TestRequest {
+        self.method(Method::PATCH, path)
+    }
+    pub fn put(&self, path: &str) -> TestRequest {
+        self.method(Method::PUT, path)
+    }
+    pub fn delete(&self, path: &str) -> TestRequest {
+        self.method(Method::DELETE, path)
+    }
+    /// A request that has not been sent.
+    pub fn method(&self, method: Method, path: &str) -> TestRequest {
+        let base = match self.transport.url() {
+            Some(url) => url.clone()
+            None => Url::parse("http://localhost").unwrap()
+        }
+        let mut query = self.query.clone()
+        let url = fail::or_error(
+            build_url(base, path, &mut query, self.only_this_server),
+            &format("Failed to build request, for {method} {path}"),
+        )
+        TestRequest::new(
+            self.transport.clone(),
+            self.jar.clone(),
+            method,
+            url,
+            query,
+            self.headers.clone(),
+            self.default_content_type.clone(),
+            self.expected,
+        )
+    }
+    /// A request for a WebSocket; `into_websocket` of the response opens it.
+    #[cfg(feature = "ws")]
+    pub fn get_websocket(&self, path: &str) -> TestRequest {
+        let mut key = [0u8; 16]
+        std::random::fill(&mut key)
+        self.get(path).add_header("connection", "upgrade").add_header(
+            "upgrade",
+            "websocket",
+        ).add_header("sec-websocket-version", "13").add_header(
+            "sec-websocket-key",
+            std::encoding::Engine::Standard.encode(&key),
+        )
+    }
+    /// Where it listens, if it has a port.
+    pub fn server_address(&self) -> Option<Url> {
+        self.transport.url().cloned()
+    }
+    /// The address of `path` with this server's query, if it has a port.
+    pub fn server_url(&self, path: &str) -> Result<Url> {
+        let uri: Uri = path.parse()?
+        if uri.scheme_str().is_some() {
+            return Err(
+                Error::msg(
+                    "Absolute path provided for building server url, need to provide a relative uri",
+                ),
+            )
+        }
+        let base = self.server_address().ok_or_else(
+            fn() {
+                Error::msg(
+                    "No local address for server, need to run with HTTP transport to have a server address",
+                )
+            },
+        )?
+        let mut query = self.query.clone()
+        let url = build_url(base, path, &mut query, self.only_this_server)?
+        Ok(query.put_on(url))
+    }
+    /// Send `cookie` with every request from now on.
+    pub fn add_cookie(&mut self, cookie: Cookie<'_>) {
+        self.jar.add(cookie.into_owned())
+    }
+    pub fn add_cookies(&mut self, cookies: CookieJar) {
+        for cookie in cookies.iter() {
+            self.jar.add(cookie.clone())
+        }
+    }
+    pub fn clear_cookies(&mut self) {
+        self.jar.clear()
+    }
+    /// Send the cookies of the responses with later requests.
+    pub fn save_cookies(&mut self) {
+        self.jar.set_saving(true)
+    }
+    pub fn do_not_save_cookies(&mut self) {
+        self.jar.set_saving(false)
+    }
+    /// A response outside 200 to 299 is a failure.
+    pub fn expect_success(&mut self) {
+        self.expected = Some(Expected::Success)
+    }
+    /// A response within 200 to 299 is a failure.
+    pub fn expect_failure(&mut self) {
+        self.expected = Some(Expected::Failure)
+    }
+    pub fn add_query_param<V>(&mut self, key: &str, value: V) where V: Serialize {
+        fail::or_error(self.query.add_pair(key, value), "Failed to add query parameter")
+    }
+    pub fn add_query_params<V>(&mut self, query_params: V) where V: Serialize {
+        fail::or_error(self.query.add(query_params), "Failed to add query parameters")
+    }
+    /// Add a piece of a query that is encoded already.
+    pub fn add_raw_query_param(&mut self, raw_query_param: &str) {
+        self.query.add_raw(raw_query_param)
+    }
+    pub fn clear_query_params(&mut self) {
+        self.query.clear()
+    }
+    pub fn add_header<N, V>(
+        &mut self,
+        name: N,
+        value: V,
+    ) where N: TryInto<HeaderName>, N::Error: Debug, V: TryInto<HeaderValue>, V::Error: Debug {
+        self.headers.push(header(name, value))
+    }
+    pub fn clear_headers(&mut self) {
+        self.headers.clear()
+    }
+    /// Whether requests can still be answered.
+    pub fn is_running(&self) -> bool {
+        self.transport.is_running()
+    }
+}
+
+impl Debug for TestServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.debug_struct("TestServer").field("url", &self.transport.url()).finish_non_exhaustive()
+    }
+}
+
+fn build_url(
+    base: Url,
+    path: &str,
+    query: &mut QueryParams,
+    only_this_server: bool,
+) -> Result<Url> {
+    let mut url = base
+    let uri: Uri = path.parse()?
+    let Some(scheme) = uri.scheme_str() else {
+        url.set_path(path.split('?').next().unwrap_or(path))
+        if let Some(query_of_url) = url.query() {
+            query.add_raw(query_of_url)
+            url.set_query(None)
+        }
+        if let Some(query_of_path) = uri.query() {
+            query.add_raw(query_of_path)
+        }
+        return Ok(url)
+    }
+    let authority = uri.authority()
+    if only_this_server {
+        if scheme != url.scheme() ||
+            authority.is_some_and(fn(one) { one.as_str() != url.authority() }) {
+            return Err(
+                Error::msg(
+                    format(
+                        "Request disallowed for path '{path}', requests are only allowed to local server. Turn off 'restrict_requests_with_http_scheme' to change this.",
+                    ),
+                ),
+            )
+        }
+    } else {
+        let failed = fn(what: &str) {
+            Error::msg(format("Failed to set {what} for request, with path '{path}'"))
+        }
+        url.set_scheme(scheme).map_err(fn(_) { failed("scheme") })?
+        if let Some(authority) = authority {
+            url.set_host(Some(authority.host())).map_err(fn(_) { failed("host") })?
+            url.set_port(authority.port_u16()).map_err(fn(_) { failed("port") })?
+        }
+    }
+    url.set_path(uri.path())
+    url.set_query(None)
+    if let Some(query_of_path) = uri.query() {
+        query.add_raw(query_of_path)
+    }
+    Ok(url)
+}

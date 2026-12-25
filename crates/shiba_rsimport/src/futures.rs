@@ -36,11 +36,17 @@ pub fn rewrite(
     }
     let uses = names::uses(file);
     for item in &uses {
-        if let [leaf] = item.leaves.as_slice() {
+        let of_futures = |leaf: &names::Leaf| {
             let path = leaf.path.join("::");
-            if matches!(path.as_str(), "std::future::Future" | "std::pin::Pin") {
-                edits.replace(whole_line(text, item.place.clone()), "");
-            }
+            [
+                "std::future::Future",
+                "std::future::IntoFuture",
+                "std::pin::Pin",
+            ]
+            .contains(&path.as_str())
+        };
+        if !item.leaves.is_empty() && item.leaves.iter().all(of_futures) {
+            edits.replace(whole_line(text, item.place.clone()), "");
         }
     }
     let mut futures = Futures {
@@ -297,6 +303,22 @@ const MOCKS: [&str; 5] = [
     "matched_async",
     "remove_async",
     "reset_async",
+];
+
+/// What waits in `axum-test`, by name, besides `close`. A request is a value that waits.
+const TESTS: [&str; 12] = [
+    "assert_receive_json",
+    "assert_receive_json_contains",
+    "assert_receive_text",
+    "assert_receive_text_contains",
+    "into_websocket",
+    "receive_bytes",
+    "receive_json",
+    "receive_message",
+    "receive_text",
+    "send_json",
+    "send_message",
+    "send_text",
 ];
 
 /// Functions of `axum`, `tower` and `futures` that call a closure and wait for its future at once: it
@@ -851,6 +873,7 @@ impl Futures<'_> {
                 // It gives a server.
                 let gives = from == Some("axum") && name == "serve";
                 name == "pending" && path.iter().any(|part| part == "future")
+                    || from == Some("axum-test") && (name == "close" || TESTS.contains(&name))
                     || from.is_some_and(|from| WAITING.contains(&from))
                         && !gives
                         && !SPAWNS.contains(&name)
@@ -884,6 +907,7 @@ impl Futures<'_> {
                 !SPAWNS.contains(&name.as_str())
                     && !TAKES.contains(&name.as_str())
                     && !self.may_give(&name)
+                    && !self.is_request(call)
                     && (own.waits(&name) || WAITS.contains(&name.as_str()) || self.serves(&name))
             }
             _ => false,
@@ -895,12 +919,23 @@ impl Futures<'_> {
         }
     }
 
-    /// Whether a method `name` that is not the project's is one of `axum`, `tower` or `mockito`
-    /// that waits.
+    /// Whether `call` gives a request of `axum-test`, which has yet to be waited for: what waits
+    /// for a body takes no arguments.
+    fn is_request(&self, call: &syn::ExprMethodCall) -> bool {
+        ["bytes", "json", "text"]
+            .iter()
+            .any(|name| call.method == name)
+            && !call.args.is_empty()
+            && self.crates.standing.contains("axum-test")
+    }
+
+    /// Whether a method `name` that is not the project's is one of `axum`, `tower`, `mockito` or
+    /// `axum-test` that waits.
     fn serves(&self, name: &str) -> bool {
         let standing = &self.crates.standing;
         SERVES.contains(&name) && (standing.contains("axum") || standing.contains("tower"))
             || MOCKS.contains(&name) && standing.contains("mockito")
+            || TESTS.contains(&name) && standing.contains("axum-test")
     }
 
     /// The closures of `call` do the work of their futures when called, where those are blocks
@@ -2256,11 +2291,26 @@ mod tests {
             let out = rewrite(text, crates).expect("Rust").map(|new| new.text);
             out.is_ok_and(|out| !out.contains("wait_task") && !out.contains(".await"))
         };
+        crates.standing.insert("tokio".into());
         assert!(!plain(&crates));
-        for name in ["mockito", "tokio"] {
+        crates.standing.insert("mockito".into());
+        assert!(plain(&crates));
+    }
+
+    #[test]
+    fn a_test_request_is_a_value_that_waits() {
+        let text = "async fn f(s: &TestServer) {\n    let r = s.post(\"/\").json(&1).await;\n    \
+                    let b = x.json().await;\n    let mut w = r.into_websocket().await;\n    \
+                    w.send_text(\"a\").await.assert_receive_text(\"b\").await;\n}\n";
+        let mut crates = Crate::default();
+        for name in ["axum-test", "tokio"] {
             crates.standing.insert(name.into());
         }
-        assert!(plain(&crates));
+        let out = rewrite(text, &crates).expect("Rust");
+        let out = out.expect("rewritten").text;
+        assert_eq!(out.matches("wait_task").count(), 1, "{out}");
+        assert!(out.contains(".json(&1).wait_task()"), "{out}");
+        assert!(!out.contains(".await"), "{out}");
     }
 
     #[test]

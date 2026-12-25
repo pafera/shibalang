@@ -1,0 +1,140 @@
+//! What a `TestServer` can be made of.
+use std::convert::Infallible
+use std::sync::Arc
+
+use rs_anyhow::Error
+use rs_anyhow::Result
+use rs_axum::Router
+use rs_axum::body::Body
+use rs_axum::extract::Request
+use rs_axum::response::Response
+use rs_axum::routing::IntoMakeService
+use rs_axum::routing::IntoMakeServiceWithConnectInfo
+use rs_axum::routing::MakeRoute
+use rs_axum::serve::Serve
+use rs_axum::serve::WithGracefulShutdown
+use rs_tokio::WaitTask
+use rs_tokio::net::TcpListener
+use rs_tower::Service
+use rs_tower::ServiceExt
+
+use pkg::transport_layer::Shared
+use pkg::transport_layer::TransportLayerBuilder
+use pkg::transport_layer::http::HttpLayer
+use pkg::transport_layer::mock::MockLayer
+
+pub trait IntoTransportLayer: Sized {
+    fn into_http_transport_layer(self, builder: TransportLayerBuilder) -> Result<Shared>
+    fn into_mock_transport_layer(self) -> Result<Shared>
+    /// What it uses when no transport is asked for.
+    fn into_default_transport(self, _builder: TransportLayerBuilder) -> Result<Shared> {
+        self.into_mock_transport_layer()
+    }
+}
+
+fn over_http<M>(make: M, builder: TransportLayerBuilder) -> Result<Shared> where M: MakeRoute {
+    let listener = builder.tcp_listener()?
+    let address = listener.local_addr()?
+    let serve = rs_axum::serve(listener, make)
+    Ok(Arc::new(HttpLayer::new(address, move fn() { serve.wait_task() })?))
+}
+
+impl IntoTransportLayer for Router<()> {
+    fn into_http_transport_layer(self, builder: TransportLayerBuilder) -> Result<Shared> {
+        over_http(self, builder)
+    }
+    fn into_mock_transport_layer(self) -> Result<Shared> {
+        self.into_make_service().into_mock_transport_layer()
+    }
+}
+
+impl<S> IntoTransportLayer for IntoMakeService<S> where S: Service<Request, Response = Response, Error = Infallible> +
+    Clone + Send + Sync + 'static {
+    fn into_http_transport_layer(self, builder: TransportLayerBuilder) -> Result<Shared> {
+        over_http(self, builder)
+    }
+    fn into_mock_transport_layer(self) -> Result<Shared> {
+        Ok(
+            Arc::new(
+                MockLayer::new(
+                    move fn(request: rs_http::Request<Body>) -> Response {
+                        let service = match self.clone().oneshot(()) {
+                            Ok(service) => service
+                            Err(never) => match never {}
+                        }
+                        match service.oneshot(request) {
+                            Ok(response) => response
+                            Err(never) => match never {}
+                        }
+                    },
+                ),
+            ),
+        )
+    }
+}
+
+impl<S, C> IntoTransportLayer for IntoMakeServiceWithConnectInfo<
+    S,
+    C,
+> where IntoMakeServiceWithConnectInfo<S, C>: MakeRoute {
+    fn into_http_transport_layer(self, builder: TransportLayerBuilder) -> Result<Shared> {
+        over_http(self, builder)
+    }
+    fn into_mock_transport_layer(self) -> Result<Shared> {
+        Err(
+            Error::msg(
+                "`IntoMakeServiceWithConnectInfo` cannot be mocked, as it's underlying implementation requires a real connection. Set the `TestServerConfig` to run with a transport of `HttpRandomPort`, or a `HttpIpPort`.",
+            ),
+        )
+    }
+    fn into_default_transport(self, builder: TransportLayerBuilder) -> Result<Shared> {
+        self.into_http_transport_layer(builder)
+    }
+}
+
+fn no_other_http(kind: &str) -> Result<Shared> {
+    Err(
+        Error::msg(
+            format(
+                "`{kind}` must be started with http or mock transport. Do not set any transport on `TestServerConfig`.",
+            ),
+        ),
+    )
+}
+
+fn no_mock(kind: &str) -> Result<Shared> {
+    Err(
+        Error::msg(
+            format(
+                "`{kind}` cannot be mocked, as it's underlying implementation requires a real connection. Do not set any transport on `TestServerConfig`.",
+            ),
+        ),
+    )
+}
+
+impl<M> IntoTransportLayer for Serve<TcpListener, M> where M: MakeRoute {
+    fn into_http_transport_layer(self, _builder: TransportLayerBuilder) -> Result<Shared> {
+        no_other_http("Serve")
+    }
+    fn into_mock_transport_layer(self) -> Result<Shared> {
+        no_mock("Serve")
+    }
+    fn into_default_transport(self, _builder: TransportLayerBuilder) -> Result<Shared> {
+        let address = self.local_addr()?
+        Ok(Arc::new(HttpLayer::new(address, move fn() { self.wait_task() })?))
+    }
+}
+
+impl<M, F> IntoTransportLayer for WithGracefulShutdown<TcpListener, M, F> where M: MakeRoute,
+    F: FnOnce() + Send + 'static {
+    fn into_http_transport_layer(self, _builder: TransportLayerBuilder) -> Result<Shared> {
+        no_other_http("WithGracefulShutdown")
+    }
+    fn into_mock_transport_layer(self) -> Result<Shared> {
+        no_mock("WithGracefulShutdown")
+    }
+    fn into_default_transport(self, _builder: TransportLayerBuilder) -> Result<Shared> {
+        let address = self.local_addr()?
+        Ok(Arc::new(HttpLayer::new(address, move fn() { self.wait_task() })?))
+    }
+}

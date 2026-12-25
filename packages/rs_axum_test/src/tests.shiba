@@ -1,0 +1,531 @@
+//! Tests: over calls, and over sockets of this computer.
+use std::json
+use std::json::Deserialize
+use std::json::Serialize
+use std::json::Value
+use std::net::SocketAddr
+use std::panic
+
+use rs_axum::Json
+use rs_axum::Router
+use rs_axum::body::Bytes
+use rs_axum::extract::ConnectInfo
+use rs_axum::extract::Form
+use rs_axum::extract::Multipart
+use rs_axum::extract::Request
+use rs_axum::routing::get
+use rs_axum::routing::post
+use rs_cookie::Cookie
+use rs_cookie::CookieJar
+use rs_http::HeaderMap
+use rs_http::Method
+use rs_http::StatusCode
+use rs_tokio::WaitTask
+use rs_tokio::join_all
+
+use pkg::TestRequest
+use pkg::TestResponse
+use pkg::TestServer
+use pkg::TestServerConfig
+use pkg::Transport
+use pkg::multipart::MultipartForm
+use pkg::multipart::Part
+use pkg::util
+
+/// What `f` panics with.
+fn failure<F, T>(f: F) -> String where F: FnOnce() -> T {
+    match panic::catch(f) {
+        Ok(_) => "no failure"
+        Err(e) => e.message().to_string()
+    }
+}
+
+/// The request as the app sees it: a line for the start, one for each header, and the body.
+fn echo(request: Request) -> String {
+    let (parts, body) = request.into_parts()
+    let mut out = format("{} {} {:?}\n", parts.method, parts.uri, parts.version)
+    for (name, value) in parts.headers.iter() {
+        out.push_str(&format("{name}: {}\n", value.to_str().unwrap_or("?")))
+    }
+    let bytes = rs_axum::body::to_bytes(body, 1 << 24).unwrap()
+    out.push_str(&String::from_utf8_lossy(&bytes))
+    out
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct User {
+    name: String
+    age: u32
+}
+
+fn app() -> Router {
+    Router::new().route("/hello", get(fn() { "hello" })).route(
+        "/user",
+        get(fn() { Json(User { name: "Ann", age: 7 }) }).post(
+            fn(item: Json<User>) {
+                let Json(user) = item
+                Json(user)
+            },
+        ),
+    ).route(
+        "/form",
+        get(
+            fn() { ([("content-type", "application/x-www-form-urlencoded")], "name=Ann+B&age=7") },
+        ).post(
+            fn(item: Form<User>) {
+                let Form(user) = item
+                format("{} {}", user.name, user.age)
+            },
+        ),
+    ).route(
+        "/set",
+        get(
+            fn() {
+                let mut headers = HeaderMap::new()
+                headers.append("set-cookie", "a=1; Path=/".parse().unwrap())
+                headers.append("set-cookie", "b=2; HttpOnly".parse().unwrap())
+                headers.append("set-cookie", "a=3".parse().unwrap())
+                (headers, "set")
+            },
+        ),
+    ).route(
+        "/files",
+        post(
+            fn(mut form: Multipart) {
+                let mut out = String::new()
+                while let Some(field) = form.next_field().unwrap() {
+                    out.push_str(
+                        &format(
+                            "{:?} {:?} {:?} ",
+                            field.name(),
+                            field.file_name(),
+                            field.content_type(),
+                        ),
+                    )
+                    out.push_str(&format("{:?}\n", field.text().unwrap()))
+                }
+                out
+            },
+        ),
+    ).route(
+        "/bytes",
+        get(fn() { ([("content-type", "application/octet-stream")], Bytes::from(vec![0u8; 2560])) }),
+    ).route("/fail", get(fn() { StatusCode::INTERNAL_SERVER_ERROR })).route(
+        "/panic",
+        get(fn() -> String { panic("the handler failed") }),
+    ).fallback(echo)
+}
+
+fn servers() -> [TestServer; 2] {
+    [TestServer::new(app()), TestServer::builder().http_transport().build(app())]
+}
+
+#[test]
+fn a_request_and_its_answer() {
+    for server in servers() {
+        assert(server.is_running())
+        let response = server.get("/hello").wait_task()
+        response.assert_status_ok().assert_text("hello").assert_text_contains("ell").assert_header(
+            "content-type",
+            "text/plain; charset=utf-8",
+        ).assert_contains_header("content-length")
+        assert_eq(response.header("content-length"), "5")
+        assert_eq(response.maybe_header("x-other"), None)
+        assert_eq(response.request_method(), Method::GET)
+        assert_eq(response.request_url().path(), "/hello")
+        assert_eq(response.as_bytes().as_ref(), b"hello")
+        assert_eq(response.status_code(), StatusCode::OK)
+    }
+    assert(TestServer::new(app()).server_address().is_none())
+}
+
+#[test]
+fn what_the_app_gets() {
+    let mut server = TestServer::new(app())
+    server.add_header("x-all", "1")
+    server.add_query_param("q", "a b")
+    let sent = server.put("/echo?x=1").text("body").add_query_params([
+        ("n", 5),
+    ]).add_raw_query_param("raw").add_header("x-one", "2").authorization_bearer("token").add_cookie(
+        Cookie::new("c", "d"),
+    )
+    assert_eq(
+        sent.wait_task().text(),
+        "PUT /echo?q=a+b&x=1&n=5&raw HTTP/1.1\ncontent-type: text/plain\ncookie: c=d\nx-all: 1\nx-one: 2\nauthorization: Bearer token\nhost: localhost\nbody",
+    )
+    server.clear_headers()
+    server.clear_query_params()
+    assert_eq(
+        server.method(Method::OPTIONS, "slash").wait_task().text(),
+        "OPTIONS /slash HTTP/1.1\nhost: localhost\n",
+    )
+    let cleared = server.post("/a").json(&[1, 2]).content_type("x/y").add_header(
+        "a",
+        "b",
+    ).clear_headers()
+    assert_eq(
+        cleared.wait_task().text(),
+        "POST /a HTTP/1.1\ncontent-type: x/y\nhost: localhost\n[1,2]",
+    )
+}
+
+#[test]
+fn what_goes_over_a_connection() {
+    let server = TestServer::builder().http_transport().build(app())
+    let address = server.server_address().unwrap()
+    let host = address.authority().to_string()
+    assert_eq(
+        server.post("/a").text("abc").wait_task().text(),
+        format("POST /a HTTP/1.1\ncontent-type: text/plain\nhost: {host}\ncontent-length: 3\nabc"),
+    )
+    assert_eq(server.delete("/a").wait_task().text(), format("DELETE /a HTTP/1.1\nhost: {host}\n"))
+    let form = MultipartForm::new().add_text("a", 1)
+    let text = server.post("/a").multipart(form).wait_task().text()
+    assert(text.contains("transfer-encoding: chunked\n--"), &format("{text}"))
+    // An address as the path is used as it is.
+    server.get(&format("{address}hello")).wait_task().assert_text("hello")
+    assert_eq(server.server_url("/x?y=1").unwrap().as_str(), format("{address}x?y=1"))
+}
+
+#[test]
+fn large_bodies_both_ways() {
+    let echo = Router::new().fallback(fn(request: Request) { request.into_body() })
+    let server = TestServer::builder().http_transport().build(echo)
+    let body = "0123456789".repeat(1 << 20)
+    assert(server.post("/").text(&body).wait_task().text() == body)
+}
+
+#[test]
+fn json_and_forms() {
+    for server in servers() {
+        let ann = User { name: "Ann", age: 7 }
+        let response = server.get("/user").wait_task()
+        assert_eq(response.json::<User>(), ann)
+        response.assert_json(&ann).assert_json(&json!({"age": 7, "name": "Ann"}))
+        response.assert_json_contains(&json!({"age": 7}))
+        server.post("/user").json(&ann).wait_task().assert_json(&ann)
+        server.post("/form").form(&ann).wait_task().assert_text("Ann 7")
+        let form = server.get("/form").wait_task()
+        form.assert_form(&User { name: "Ann B", age: 7 })
+    }
+}
+
+#[test]
+fn forms_with_files() {
+    for server in servers() {
+        let picture = Part::bytes(b"\x01\x02".to_vec()).file_name("a.png").mime_type("image/png")
+        let form = MultipartForm::new().add_text("title", "One").add_part(
+            "file",
+            picture.add_header("x-a", "b"),
+        )
+        assert(form.content_type().starts_with("multipart/form-data; boundary="))
+        server.post("/files").multipart(form).wait_task().assert_text(
+            "Some(\"title\") None Some(\"text/plain\") \"One\"\nSome(\"file\") Some(\"a.png\") Some(\"image/png\") \"\\u{1}\\u{2}\"\n",
+        )
+    }
+    let sent = TestServer::new(app()).post("/x").multipart(
+        MultipartForm::new().add_part("a", Part::text("b").add_header("x-a", "c")),
+    )
+    let text = sent.wait_task().text()
+    let start = text.find("\n--").unwrap()
+    let end = text[start + 3..].find("\r\n").unwrap()
+    let edge = &text[start + 3..start + 3 + end]
+    assert_eq(edge.len(), 8 * 16 + 7)
+    assert_eq(
+        &text[start + 1..],
+        format(
+            "--{edge}\r\ncontent-type: text/plain\r\ncontent-disposition: form-data; name=\"a\"\r\nx-a: c\r\n\r\nb\r\n--{edge}--\r\n",
+        ),
+    )
+    let bad = failure(fn() { Part::text("a").mime_type("none") })
+    assert_eq(
+        bad,
+        "Failed to parse 'none' as a Mime type,\n    mime parse error: a slash (/) was missing between the type and subtype\n",
+    )
+}
+
+#[test]
+fn kept_cookies() {
+    let mut server = TestServer::builder().save_cookies().build(app())
+    let response = server.get("/set").wait_task()
+    assert_eq(response.cookie("a").value(), "1")
+    assert_eq(response.cookies().get("a").unwrap().value(), "3")
+    assert_eq(response.iter_cookies().count(), 3)
+    response.assert_contains_cookie("b")
+    assert(response.maybe_cookie("c").is_none())
+    let cookies = fn(request: TestRequest) {
+        request.wait_task().text().lines().filter(fn(line) { line.starts_with("cookie") }).map(
+            fn(line) { line.to_string() },
+        ).collect::<Vec<String>>()
+    }
+    assert_eq(cookies(server.get("/x")), ["cookie: a=3", "cookie: b=2"])
+    assert(cookies(server.get("/x").clear_cookies()).is_empty())
+    server.do_not_save_cookies()
+    server.clear_cookies()
+    server.get("/set").wait_task()
+    assert(cookies(server.get("/x")).is_empty())
+    server.get("/set").save_cookies().wait_task()
+    assert_eq(cookies(server.get("/x")), ["cookie: a=3", "cookie: b=2"])
+    // One that has ended is not sent.
+    let mut ended = Cookie::new("b", "2")
+    ended.make_removal()
+    let mut jar = CookieJar::new()
+    jar.add(ended)
+    server.add_cookies(jar)
+    assert_eq(cookies(server.get("/x")), ["cookie: a=3"])
+}
+
+#[test]
+fn what_must_be() {
+    let server = TestServer::builder().expect_success_by_default().build(app())
+    assert_eq(
+        failure(fn() { server.get("/fail").wait_task() }),
+        "Expect status code within 2xx range, received 500 (Internal Server Error), for request GET http://localhost/fail, with body ''",
+    )
+    server.get("/fail").expect_failure().wait_task().assert_status_internal_server_error()
+    assert_eq(
+        failure(fn() { server.get("/hello?a=1").expect_failure().wait_task() }),
+        "Expect status code outside 2xx range, received 200 (OK), for request GET http://localhost/hello?a=1, with body 'hello'",
+    )
+}
+
+fn message<F>(path: &str, check: F) -> String where F: FnOnce(TestResponse) {
+    let response = TestServer::new(app()).get(path).wait_task()
+    failure(fn() { check(response) })
+}
+
+#[test]
+fn texts_of_failures() {
+    assert_eq(
+        message("/hello", fn(r) { r.assert_status_not_found() }),
+        "assertion failed: `(left == right)`: Expected status code to be 404 (Not Found), received 200 (OK), for request GET http://localhost/hello, with body 'hello'\n\nDiff < left / right > :\n<404\n>200\n\n",
+    )
+    assert_eq(
+        message("/bytes", fn(r) { r.assert_status_not_ok() }),
+        "assertion failed: `(left != right)`: Expected status code to not be 200 (OK), received 200 (OK), for request GET http://localhost/bytes, with body <Bytes, with len 2.5 KiB>\n\nBoth sides:\n200\n\n",
+    )
+    assert_eq(
+        message("/hello", fn(r) { r.assert_text("hallo") }),
+        "assertion failed: `(left == right)`\n\nDiff < left / right > :\n<hallo\n>hello\n\n",
+    )
+    assert_eq(
+        message(
+            "/hello",
+            fn(r) {
+                let _ = r.header("x-none")
+            },
+        ),
+        "Cannot find header x-none,\n    for request GET http://localhost/hello\n",
+    )
+    assert_eq(
+        message("/hello", fn(r) { r.assert_status_in_range(300..=399) }),
+        "Expected status to be in range 300..=399, received 200 OK, for request GET http://localhost/hello, with body 'hello'",
+    )
+    assert_eq(message("/hello", fn(r) { r.assert_status_in_range(200..300) }), "no failure")
+    let wrong = message(
+        "/hello",
+        fn(r) {
+            let _: User = r.json()
+        },
+    )
+    assert(
+        wrong.starts_with(
+            "Failed to deserialize Json response,\n    for request GET http://localhost/hello\n    ",
+        ) &&
+            wrong.ends_with("\n\nreceived:\n    hello\n"),
+        &format("{wrong}"),
+    )
+    let panics = TestServer::new(app()).get("/panic")
+    assert_eq(failure(fn() { panics.wait_task() }), "the handler failed")
+}
+
+#[test]
+fn json_that_differs() {
+    let differ = fn(received: Value, expected: Value) {
+        pkg::json::compare(&received, &expected, false).err().unwrap_or("equal")
+    }
+    assert_eq(
+        differ(json!({"a": [1, 2]}), json!({"a": [1, 3]})),
+        "Json integers at root.a[1] are not equal:\n    expected 3\n        full array [1, 3]\n    received 2\n        full array [1, 2]",
+    )
+    assert_eq(
+        differ(json!({"a-b": 1}), json!({"a-b": "1"})),
+        "Json values at root.\"a-b\" are different types:\n    expected string \"1\"\n    received integer 1",
+    )
+    assert_eq(
+        differ(json!({"a": 1, "b": 2}), json!({"a": 1})),
+        "Json object at root has extra field \"b\":\n    expected {\n        \"a\": 1\n    }\n    received {\n        \"a\": 1,\n        \"b\": 2\n    }",
+    )
+    assert_eq(
+        differ(json!([1]), json!([0, 1])),
+        "Json arrays at root are not equal, missing 1 item from the start:\n    expected [0, 1]\n    received [1]\n     missing [0]",
+    )
+    assert_eq(differ(json!(1.0), json!(1.0)), "equal")
+}
+
+#[test]
+fn servers_that_need_a_connection() {
+    let who = Router::new().route(
+        "/who",
+        get(
+            fn(item: ConnectInfo<SocketAddr>) {
+                let ConnectInfo(from) = item
+                from.ip().to_string()
+            },
+        ),
+    )
+    let app = who.into_make_service_with_connect_info::<SocketAddr>()
+    let server = TestServer::new(app.clone())
+    server.get("/who").wait_task().assert_text("127.0.0.1")
+    let refused = TestServer::builder().mock_transport().try_build(app).unwrap_err().to_string()
+    assert(
+        refused.starts_with("`IntoMakeServiceWithConnectInfo` cannot be mocked"),
+        &format("{refused}"),
+    )
+    let listener = util::new_random_tokio_tcp_listener().unwrap()
+    let served = TestServer::new(
+        rs_axum::serve(listener, Router::new().route("/", get(fn() { "served" }))),
+    )
+    served.get("/").wait_task().assert_text("served")
+    let config = TestServerConfig {
+        transport: Some(Transport::MockHttp),
+        ..TestServerConfig::new()
+    }
+    TestServer::new_with_config(pkg::tests::app().into_make_service(), config).get(
+        "/hello",
+    ).wait_task().assert_text("hello")
+}
+
+#[test]
+fn a_server_ends_with_its_value() {
+    let server = TestServer::builder().http_transport().build(app())
+    let address = server.server_address().unwrap()
+    let gone = TestServer::new(app()).get(address.as_str())
+    drop(server)
+    // The mock transport answers any address itself.
+    gone.wait_task().assert_status_ok()
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(10)
+    while std::net::TcpStream::connect(address.authority()).is_ok() {
+        assert(std::time::Instant::now() < limit)
+        std::thread::sleep(std::time::Duration::from_millis(5))
+    }
+}
+
+#[test]
+fn requests_that_fail() {
+    let server = TestServer::builder().http_transport().build(app())
+    let port = util::new_random_port().unwrap()
+    let refused = failure(fn() { server.get(&format("http://127.0.0.1:{port}/")).wait_task() })
+    assert(
+        refused.starts_with(
+            &format(
+                "Sending request failed, for request GET http://127.0.0.1:{port}/,\n    client error (Connect)\n    tcp connect error\n    ",
+            ),
+        ),
+        &format("{refused}"),
+    )
+    let lost = failure(fn() { server.get("/panic").wait_task() })
+    assert(
+        lost.ends_with(
+            "client error (SendRequest)\n    connection closed before message completed\n",
+        ),
+        &format("{lost}"),
+    )
+    let strict = TestServer::builder().restrict_requests_with_http_scheme().build(app())
+    assert_eq(
+        failure(fn() { strict.get("http://example.com/a") }),
+        "Failed to build request, for GET http://example.com/a,\n    Request disallowed for path 'http://example.com/a', requests are only allowed to local server. Turn off 'restrict_requests_with_http_scheme' to change this.\n",
+    )
+    strict.get("http://localhost/hello").wait_task().assert_status_ok()
+}
+
+#[test]
+fn many_at_once() {
+    for server in servers() {
+        let all = (0..20).map(fn(n) { server.get(&format("/n{n}")).into_future() })
+        let texts: Vec<String> = join_all(all).into_iter().map(fn(r) { r.text() }).collect()
+        for (n, text) in texts.iter().enumerate() {
+            assert(text.starts_with(&format("GET /n{n} HTTP/1.1\n")), &format("{text}"))
+        }
+    }
+}
+
+#[test]
+fn a_response_as_text() {
+    let response = TestServer::new(app()).get("/hello").wait_task()
+    assert_eq(
+        response.to_string(),
+        "HTTP/1.1 200 OK\ncontent-type: text/plain; charset=utf-8\ncontent-length: 5\n\nhello\n",
+    )
+    assert_eq(Bytes::from(response).as_ref(), b"hello")
+}
+
+#[cfg(feature = "ws")]
+fn sockets() -> Router {
+    use rs_axum::extract::WebSocketUpgrade
+    use rs_axum::extract::ws::Message
+    app().route(
+        "/ws",
+        get(
+            fn(ws: WebSocketUpgrade) {
+                ws.on_upgrade(
+                    fn(mut socket) {
+                        while let Some(Ok(message)) = socket.recv() {
+                            match message {
+                                Message::Text(text) => {
+                                    if text == "stop" {
+                                        break
+                                    }
+                                    if socket.send(Message::text(format("got {text}"))).is_err() {
+                                        break
+                                    }
+                                }
+                                Message::Binary(data) => {
+                                    let _ = socket.send(Message::Binary(data))
+                                }
+                                _ => {}
+                            }
+                        }
+                    },
+                )
+            },
+        ),
+    )
+}
+
+#[cfg(feature = "ws")]
+#[test]
+fn web_sockets() {
+    let server = TestServer::builder().http_transport().build(sockets())
+    let response = server.get_websocket("/ws").wait_task()
+    response.assert_status_switching_protocols()
+    let mut socket = response.into_websocket()
+    socket.send_text("one").assert_receive_text("got one")
+    socket.send_text("two").assert_receive_text_contains("two")
+    socket.send_json(&json!({"a": 1}))
+    assert_eq(socket.receive_text(), "got {\"a\":1}")
+    socket.send_message(pkg::WsMessage::Binary(b"{\"a\":1,\"b\":[2]}".to_vec()))
+    socket.assert_receive_json_contains(&json!({"b": [2]}))
+    socket.send_message(pkg::WsMessage::Binary(b"[1]".to_vec())).assert_receive_json(&[1])
+    socket.send_text("stop")
+    let end = failure(
+        fn() {
+            socket.receive_message()
+            socket.receive_message()
+        },
+    )
+    assert(end.contains("WebSocket stream"), &format("{end}"))
+    server.get_websocket("/ws").wait_task().into_websocket().close()
+    assert_eq(
+        failure(fn() { server.get("/hello").wait_task().into_websocket() }),
+        format(
+            "Expected WebSocket upgrade to be found, it is None, for request GET {}hello\n",
+            server.server_address().unwrap(),
+        ),
+    )
+    let mock = TestServer::new(sockets())
+    assert_eq(
+        failure(fn() { mock.get_websocket("/ws").wait_task().into_websocket() }),
+        "WebSocket requires a HTTP based transport layer, see `TestServerConfig::transport`",
+    )
+}

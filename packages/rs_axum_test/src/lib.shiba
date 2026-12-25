@@ -1,0 +1,14 @@
+//! Send requests to an `rs_axum` app in a test and check the answers, with the API of the
+//! Rust crate `axum-test` 20. The app needs no port.
+pub use rs_http as http
+#[cfg(feature = "ws")]
+pub use rs_tungstenite::Message as WsMessage
+
+pub use pkg::config::TestServerBuilder
+pub use pkg::config::TestServerConfig
+pub use pkg::config::Transport
+pub use pkg::request::TestRequest
+pub use pkg::response::TestResponse
+pub use pkg::server::TestServer
+#[cfg(feature = "ws")]
+pub use pkg::web_socket::TestWebSocket

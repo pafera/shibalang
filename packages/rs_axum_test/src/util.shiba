@@ -1,0 +1,73 @@
+//! Free ports, and servers on threads of their own.
+use std::net::Ipv4Addr
+use std::net::SocketAddr
+
+use rs_anyhow::Result
+use rs_axum::routing::MakeRoute
+use rs_axum::serve::Listener
+use rs_tokio::WaitTask
+use rs_tokio::task
+use rs_tokio::task::JoinHandle
+
+fn any() -> SocketAddr {
+    SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 0)
+}
+
+/// A port nothing listens on now. Another program may take it before you do; the listeners
+/// below cannot lose theirs.
+pub fn new_random_port() -> Result<u16> {
+    Ok(new_random_socket_addr()?.port())
+}
+
+pub fn new_random_socket_addr() -> Result<SocketAddr> {
+    Ok(new_random_tcp_listener_with_socket_addr()?.1)
+}
+
+pub fn new_random_tcp_listener() -> Result<std::net::TcpListener> {
+    Ok(std::net::TcpListener::bind(any())?)
+}
+
+pub fn new_random_tcp_listener_with_socket_addr() -> Result<(std::net::TcpListener, SocketAddr)> {
+    let listener = new_random_tcp_listener()?
+    let address = listener.local_addr()?
+    Ok((listener, address))
+}
+
+pub fn new_random_tokio_tcp_listener() -> Result<rs_tokio::net::TcpListener> {
+    Ok(rs_tokio::net::TcpListener::bind(any())?)
+}
+
+pub fn new_random_tokio_tcp_listener_with_socket_addr() -> Result<(
+    rs_tokio::net::TcpListener,
+    SocketAddr,
+)> {
+    let listener = new_random_tokio_tcp_listener()?
+    let address = listener.local_addr()?
+    Ok((listener, address))
+}
+
+/// A server that ends when this is dropped.
+pub struct ServeHandle { server: JoinHandle<()> }
+
+impl ServeHandle {
+    pub fn is_finished(&self) -> bool {
+        self.server.is_finished()
+    }
+}
+
+impl Drop for ServeHandle {
+    fn drop(&mut self) {
+        self.server.abort()
+    }
+}
+
+/// Serve `make_service` on `tcp_listener`.
+pub fn spawn_serve<L, M>(
+    tcp_listener: L,
+    make_service: M,
+) -> ServeHandle where L: Listener, M: MakeRoute {
+    let serve = rs_axum::serve(tcp_listener, make_service)
+    ServeHandle { server: task::spawn(
+        move fn() { serve.wait_task().expect("Expect server to start serving") },
+    ) }
+}

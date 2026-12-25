@@ -1,0 +1,134 @@
+//! The texts of failures.
+use std::fmt::Debug
+use std::fmt::Display
+
+#[cfg(feature = "pretty-assertions")]
+use diff::ChangeTag
+
+/// `message`, and what is known besides.
+pub(package) fn text(
+    message: &str,
+    request: Option<&str>,
+    error: Option<&str>,
+    body: Option<&[u8]>,
+) -> String {
+    let mut out = message.to_string()
+    if request.is_some() || error.is_some() {
+        out.push(',')
+    }
+    if let Some(request) = request {
+        out.push_str(&format("\n    for request {request}"))
+    }
+    if let Some(error) = error {
+        out.push_str(&format("\n    {error}"))
+    }
+    if let Some(body) = body {
+        let body = String::from_utf8_lossy(body)
+        let shown = body.replace("\n", "\n    ")
+        let shown = if body.ends_with("\n") {
+            &shown[..shown.len() - 4]
+        } else {
+            shown.as_str()
+        }
+        out.push_str(&format("\n\nreceived:\n    {shown}"))
+    }
+    out.push('\n')
+    out
+}
+
+pub(package) fn or_error<T, E>(result: Result<T, E>, message: &str) -> T where E: Display {
+    match result {
+        Ok(value) => value
+        Err(e) => panic(&format("{}", text(message, None, Some(&e.to_string()), None)))
+    }
+}
+
+/// Fail unless `left` is `right`.
+pub(package) fn unless_equal<T>(
+    left: &T,
+    right: &T,
+    message: &str,
+) where T: ?Sized + PartialEq + Debug {
+    if *left != *right {
+        panic(&format("{}", difference(&format("{left:#?}"), &format("{right:#?}"), message)))
+    }
+}
+
+pub(package) fn unless_equal_text(left: &str, right: &str) {
+    if left != right {
+        #[cfg(feature = "pretty-assertions")]
+        panic(&format("{}", difference(left, right, "")))
+        #[cfg(not(feature = "pretty-assertions"))]
+        panic(&format("{}", difference(&format("{left:?}"), &format("{right:?}"), "")))
+    }
+}
+
+fn colon(message: &str) -> &'static str {
+    if message.is_empty() {
+        ""
+    } else {
+        ": "
+    }
+}
+
+#[cfg(feature = "pretty-assertions")]
+fn difference(left: &str, right: &str, message: &str) -> String {
+    let (old, new) = (lines(left), lines(right))
+    let mut out = format("assertion failed: `(left == right)`{}{message}\n\n", colon(message))
+    out.push_str("Diff < left / right > :\n")
+    for change in diff::changes(&diff::lines_with(&ended(left), &ended(right), None)) {
+        let (sign, line) = match change.tag {
+            ChangeTag::Equal => (' ', old[change.old_index.unwrap_or(0)])
+            ChangeTag::Delete => ('<', old[change.old_index.unwrap_or(0)])
+            ChangeTag::Insert => ('>', new[change.new_index.unwrap_or(0)])
+        }
+        out.push_str(&format("{sign}{line}\n"))
+    }
+    out.push('\n')
+    out
+}
+
+/// So that a last line without an end is no other line.
+#[cfg(feature = "pretty-assertions")]
+fn ended(text: &str) -> String {
+    format("{text}\n")
+}
+
+#[cfg(feature = "pretty-assertions")]
+fn lines(text: &str) -> Vec<&str> {
+    text.split('\n').collect()
+}
+
+#[cfg(not(feature = "pretty-assertions"))]
+fn difference(left: &str, right: &str, message: &str) -> String {
+    format(
+        "assertion `left == right` failed{}{message}\n  left: {left}\n right: {right}",
+        colon(message),
+    )
+}
+
+pub(package) fn unless_other<T>(left: &T, right: &T, message: &str) where T: PartialEq + Debug {
+    if *left != *right {
+        return
+    }
+    #[cfg(feature = "pretty-assertions")]
+    panic(
+        &format(
+            "{}",
+            format(
+                "assertion failed: `(left != right)`{}{message}\n\nBoth sides:\n{left:#?}\n\n",
+                colon(message),
+            ),
+        ),
+    )
+    #[cfg(not(feature = "pretty-assertions"))]
+    panic(
+        &format(
+            "{}",
+            format(
+                "assertion `left != right` failed{}{message}\n  left: {left:?}\n right: {right:?}",
+                colon(message),
+            ),
+        ),
+    )
+}

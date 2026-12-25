@@ -1,0 +1,44 @@
+//! The cookies a server keeps for its next requests.
+use std::sync::Mutex
+
+use rs_anyhow::Result
+use rs_cookie::Cookie
+use rs_cookie::CookieJar
+use rs_http::HeaderMap
+use rs_http::header
+
+use pkg::fail
+
+pub(package) struct SharedJar { state: Mutex<(bool, CookieJar)> }
+
+impl SharedJar {
+    pub(package) fn new(saving: bool) -> SharedJar {
+        SharedJar { state: Mutex::new((saving, CookieJar::new())) }
+    }
+    pub(package) fn is_saving(&self) -> bool {
+        self.state.lock().0
+    }
+    pub(package) fn set_saving(&self, saving: bool) {
+        self.state.lock().0 = saving
+    }
+    pub(package) fn clear(&self) {
+        self.state.lock().1 = CookieJar::new()
+    }
+    pub(package) fn add(&self, cookie: Cookie<'static>) {
+        self.state.lock().1.add(cookie)
+    }
+    /// The cookies a response sets.
+    pub(package) fn add_all(&self, headers: &HeaderMap) -> Result<()> {
+        for value in headers.get_all(header::SET_COOKIE).iter() {
+            let text = fail::or_error(
+                value.to_str(),
+                "Reading cookie header for storing in the `TestServer`",
+            )
+            self.add(Cookie::parse(text.to_string())?.into_owned())
+        }
+        Ok(())
+    }
+    pub(package) fn copy(&self) -> CookieJar {
+        self.state.lock().1.clone()
+    }
+}

@@ -1,0 +1,31 @@
+[package]
+name = "rs_axum_test"
+version = "0.1.0"
+description = "the API of the Rust crate axum-test 20 on threads, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[features]
+default = ["pretty-assertions"]
+# A failed comparison shows the lines that differ.
+pretty-assertions = []
+ws = []
+
+[dependencies]
+diff = { path = "../diff" }
+rs_anyhow = { path = "../rs_anyhow" }
+rs_axum = { path = "../rs_axum" }
+rs_bytes = { path = "../rs_bytes" }
+rs_cookie = { path = "../rs_cookie" }
+rs_form_urlencoded = { path = "../rs_form_urlencoded" }
+rs_futures = { path = "../rs_futures" }
+rs_http = { path = "../rs_http" }
+rs_tokio = { path = "../rs_tokio" }
+rs_tower = { path = "../rs_tower" }
+rs_tungstenite = { path = "../rs_tungstenite" }
+rs_url = { path = "../rs_url" }
+
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"
