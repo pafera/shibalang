@@ -1,4 +1,3 @@
-//! windows: skip its lock promises waiting reads no turn
 //! stdout:
 //! the reads got in
 //! exit: 0
