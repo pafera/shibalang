@@ -1,0 +1,118 @@
+//! Other values `random` can make.
+use pkg::RngCore
+use pkg::Standard
+
+impl Standard for bool {
+    fn sample<R>(rng: &mut R) -> bool where R: RngCore {
+        (rng.next_u32() >> 31) == 1
+    }
+}
+
+/// Any `char`, each as likely.
+impl Standard for char {
+    fn sample<R>(rng: &mut R) -> char where R: RngCore {
+        // The surrogates, which are no `char`.
+        let gap = 0x800u32
+        let range = 0x110000 - gap
+        let reject = range.wrapping_neg() % range
+        loop {
+            let wide = rng.next_u32() as u64 * range as u64
+            if wide as u32 >= reject {
+                let code = (wide >> 32) as u32 + gap
+                let code = if code <= 0xdfff {
+                    code - gap
+                } else {
+                    code
+                }
+                return char::from_u32(code).unwrap()
+            }
+        }
+    }
+}
+
+impl<T, const N: usize> Standard for [T; N] where T: Standard {
+    fn sample<R>(rng: &mut R) -> [T; N] where R: RngCore {
+        std::array::from_fn(fn(_) { T::sample(rng) })
+    }
+}
+
+impl Standard for () {
+    fn sample<R>(_: &mut R) where R: RngCore {}
+}
+
+impl<A> Standard for (A,) where A: Standard {
+    fn sample<Q>(rng: &mut Q) -> (A,) where Q: RngCore {
+        (A::sample(rng),)
+    }
+}
+
+impl<A, B> Standard for (A, B) where A: Standard, B: Standard {
+    fn sample<Q>(rng: &mut Q) -> (A, B) where Q: RngCore {
+        (A::sample(rng), B::sample(rng))
+    }
+}
+
+impl<A, B, C> Standard for (A, B, C) where A: Standard, B: Standard, C: Standard {
+    fn sample<Q>(rng: &mut Q) -> (A, B, C) where Q: RngCore {
+        (A::sample(rng), B::sample(rng), C::sample(rng))
+    }
+}
+
+impl<A, B, C, D> Standard for (A, B, C, D) where A: Standard, B: Standard, C: Standard,
+    D: Standard {
+    fn sample<Q>(rng: &mut Q) -> (A, B, C, D) where Q: RngCore {
+        (A::sample(rng), B::sample(rng), C::sample(rng), D::sample(rng))
+    }
+}
+
+impl<A, B, C, D, E> Standard for (A, B, C, D, E) where A: Standard, B: Standard, C: Standard,
+    D: Standard, E: Standard {
+    fn sample<Q>(rng: &mut Q) -> (A, B, C, D, E) where Q: RngCore {
+        (A::sample(rng), B::sample(rng), C::sample(rng), D::sample(rng), E::sample(rng))
+    }
+}
+
+impl<A, B, C, D, E, F> Standard for (A, B, C, D, E, F) where A: Standard, B: Standard, C: Standard,
+    D: Standard, E: Standard, F: Standard {
+    fn sample<Q>(rng: &mut Q) -> (A, B, C, D, E, F) where Q: RngCore {
+        (
+            A::sample(rng),
+            B::sample(rng),
+            C::sample(rng),
+            D::sample(rng),
+            E::sample(rng),
+            F::sample(rng),
+        )
+    }
+}
+
+impl<A, B, C, D, E, F, G> Standard for (A, B, C, D, E, F, G) where A: Standard, B: Standard,
+    C: Standard, D: Standard, E: Standard, F: Standard, G: Standard {
+    fn sample<Q>(rng: &mut Q) -> (A, B, C, D, E, F, G) where Q: RngCore {
+        (
+            A::sample(rng),
+            B::sample(rng),
+            C::sample(rng),
+            D::sample(rng),
+            E::sample(rng),
+            F::sample(rng),
+            G::sample(rng),
+        )
+    }
+}
+
+impl<A, B, C, D, E, F, G, H> Standard for (A, B, C, D, E, F, G, H) where A: Standard, B: Standard,
+    C: Standard, D: Standard, E: Standard, F: Standard, G: Standard, H: Standard {
+    fn sample<Q>(rng: &mut Q) -> (A, B, C, D, E, F, G, H) where Q: RngCore {
+        (
+            A::sample(rng),
+            B::sample(rng),
+            C::sample(rng),
+            D::sample(rng),
+            E::sample(rng),
+            F::sample(rng),
+            G::sample(rng),
+            H::sample(rng),
+        )
+    }
+}

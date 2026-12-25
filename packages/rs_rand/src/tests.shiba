@@ -65,7 +65,8 @@ fn an_integer_range_reaches_both_ends_and_no_further() {
 #[test]
 fn the_whole_range_of_a_type_works() {
     assert_eq(words(vec![7]).random_range(0u64..=u64::MAX), 7)
-    assert_eq(words(vec![0]).random_range(i64::MIN..=i64::MAX), i64::MIN)
+    // As `rand` has it, this is any `i64`, not one counted from the lowest.
+    assert_eq(words(vec![7]).random_range(i64::MIN..=i64::MAX), 7)
 }
 
 #[test]
@@ -94,4 +95,166 @@ fn shuffle_keeps_the_elements_and_choose_picks_one() {
     assert_eq(items, (0..50).collect::<Vec<i32>>())
     let empty: Vec<i32> = Vec::new()
     assert(empty.choose(&mut pkg::rng()).is_none())
+}
+
+use pkg::RngExt
+use pkg::SeedableRng
+use pkg::distr::Alphabetic
+use pkg::distr::Alphanumeric
+use pkg::distr::SampleString
+use pkg::rngs::StdRng
+
+/// What `rand` 0.10.4 and 0.9.5 give for this seed.
+#[test]
+fn a_seed_gives_the_numbers_of_rand() {
+    let mut r = StdRng::seed_from_u64(42)
+    assert_eq((r.next_u32(), r.next_u64()), (572990626, 4588413194934712163))
+    let mut bytes = [0u8; 7]
+    r.fill_bytes(&mut bytes)
+    assert_eq(bytes, [19, 10, 240, 138, 209, 52, 81])
+    assert_eq(r.next_u32(), 2733596785)
+    let sixteen: [u8; 16] = r.random()
+    assert_eq(sixteen, [178, 120, 234, 223, 168, 163, 251, 232, 55, 155, 94, 71, 30, 31, 55, 57])
+    let four: (u8, i32, f64, bool) = r.random()
+    assert_eq(four, (9, -2121072338, 0.39064927489182444, true))
+    assert_eq((r.random::<u16>(), r.random::<i8>(), r.random::<f32>()), (46615, -4, 0.5230391))
+    assert_eq(r.random::<u128>(), 4285175963758403200715269527201390992)
+    assert_eq(r.random::<char>() as u32, 180403)
+    assert_eq(r.random::<i128>(), -114960918279947178475372848937830613983)
+    assert_eq(r.random::<i64>(), 4811521980379285449)
+    let drawn: Vec<(f64, f32, usize)> = (0..3).map(
+        fn(_) {
+            (r.random_range(0.0..1.0), r.random_range(-2.5f32..=7.0), r.random_range(0..5usize))
+        },
+    ).collect()
+    assert_eq(
+        drawn,
+        vec![
+            (0.46361781350471776, 2.2284036, 4),
+            (0.41421885171578676, -1.9443004, 0),
+            (0.30197479258082116, 1.7518148, 0),
+        ],
+    )
+    assert_eq(r.random_range(-100..100i8), 58)
+    assert_eq(r.random_range(10..=20u8), 16)
+    assert_eq(r.random_range(-30000..=30000i16), -17788)
+    assert_eq(r.random_range(..100u32), 51)
+    assert_eq(r.random_range(-5..=5i32), -1)
+    assert_eq(r.random_range(1..u64::MAX / 3), 4025083368241095665)
+    assert_eq(r.random_range(i64::MIN..=i64::MAX), 7821174430856005345)
+    assert_eq(r.random_range(u8::MIN..=u8::MAX), 236)
+    assert_eq(r.random_range(0..5_000_000_000usize), 4656274218)
+    assert_eq(r.random_range(0..3_000_000_000u32), 2765904251)
+    assert_eq(r.random_range(i32::MIN..=i32::MAX), -561338007)
+    assert_eq((r.random_bool(0.3), r.random_ratio(2, 3)), (false, true))
+    let mut items: Vec<u32> = (0..30).collect()
+    items.shuffle(&mut r)
+    assert_eq(
+        items,
+        vec![
+            4,
+            0,
+            10,
+            5,
+            11,
+            16,
+            1,
+            9,
+            7,
+            25,
+            18,
+            20,
+            6,
+            15,
+            14,
+            22,
+            28,
+            17,
+            21,
+            24,
+            8,
+            13,
+            27,
+            3,
+            19,
+            26,
+            12,
+            23,
+            2,
+            29,
+        ],
+    )
+    assert_eq(items.choose(&mut r), Some(&17))
+    assert_eq(items.partial_shuffle(&mut r, 4).0.to_vec(), vec![23, 2, 28, 16])
+    let text: String = (&mut r).sample_iter(Alphanumeric).take(20).map(char::from).collect()
+    assert_eq(text.as_str(), "GbCym4cPB4JQYAfz9f28")
+    assert_eq(Alphanumeric.sample_string(&mut r, 5).as_str(), "i8xyz")
+    assert_eq(Alphabetic.sample_string(&mut r, 5).as_str(), "zdsMz")
+    let mut three = [0u32; 3]
+    r.fill(&mut three)
+    assert_eq(three, [1645775361, 4215069292, 1691219252])
+    let mut two = [0i64; 2]
+    r.fill(&mut two[..])
+    assert_eq(two, [4224901711589988198, 4532762459406505246])
+    for _ in 0..61 {
+        r.next_u32()
+    }
+    assert_eq((r.next_u64(), r.next_u64()), (17736606856838514782, 4731168821448324148))
+    assert_eq(StdRng::from_rng(&mut r).next_u64(), 10947386427815093641)
+}
+
+#[test]
+fn a_long_stream_is_that_of_rand() {
+    let mut r = StdRng::from_seed([7; 32])
+    let mut all = 0u64
+    for i in 0..100000 {
+        if i % 3 == 0 {
+            all ^= r.next_u32() as u64
+        } else {
+            all = all.rotate_left(1) ^ r.next_u64()
+        }
+    }
+    assert_eq(all, 1665375833633880439)
+    let mut all = 0u64
+    for i in 1..20000u64 {
+        let first = r.random_range(0..i)
+        let second = r.random_range(0..=i as u32 * 200_000) as u64
+        let third = r.random_range(i as i64 * -400_000_000_000_000..=0) as u64
+        all = all.rotate_left(3) ^ first ^ second ^ third
+    }
+    assert_eq(all, 1817004501843127777)
+}
+
+#[test]
+fn equal_generators_are_at_the_same_place() {
+    let mut one = StdRng::seed_from_u64(1)
+    let two = one.clone()
+    assert(one == two && one != StdRng::seed_from_u64(2))
+    let first = one.next_u32()
+    assert(one != two && first == two.clone().next_u32())
+    assert_eq(format("{one:?}"), "StdRng(ChaCha12Rng { ... })")
+}
+
+/// A bound on the trait with `random` under each of its names.
+fn units(old: &mut impl Rng, new: &mut impl RngExt) -> (f64, f64) {
+    (old.random_range(0.0..1.0), new.random())
+}
+
+#[test]
+fn both_names_of_the_trait_are_one() {
+    let (mut one, mut two) = (StdRng::seed_from_u64(3), StdRng::seed_from_u64(3))
+    let (a, b) = units(&mut one, &mut two)
+    assert((a - b).abs() < 1e-15, &format("{a} {b}"))
+    let ids: ([u8; 16], (u8, bool)) = pkg::random()
+    assert(ids.0 != [0; 16])
+    let some: Vec<u8> = pkg::rng().random_iter().take(3).collect()
+    assert_eq(some.len(), 3)
+    let mut made: StdRng = pkg::make_rng()
+    assert(made.next_u64() != StdRng::from_os_rng().next_u64())
+}
+
+#[test]
+#[should_panic]
+fn a_probability_above_one_panics() {
+    println("{}", pkg::random_bool(1.5))
 }

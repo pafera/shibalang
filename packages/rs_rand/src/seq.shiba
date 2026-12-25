@@ -1,5 +1,6 @@
 //! Random picks from slices.
 use pkg::RngCore
+use pkg::ints::index
 
 /// `choose`, on slices.
 pub trait IndexedRandom<T> {
@@ -7,9 +8,19 @@ pub trait IndexedRandom<T> {
     fn choose<R>(&self, rng: &mut R) -> Option<&T> where R: RngCore
 }
 
+/// `choose_mut`, on slices.
+pub trait IndexedMutRandom<T> {
+    fn choose_mut<R>(&mut self, rng: &mut R) -> Option<&mut T> where R: RngCore
+}
+
 /// `shuffle`, on slices.
 pub trait SliceRandom<T> {
     fn shuffle<R>(&mut self, rng: &mut R) where R: RngCore
+    /// Put `amount` random elements, in random order, at the end: those, and the rest.
+    fn partial_shuffle<R>(&mut self, rng: &mut R, amount: usize) -> (
+        &mut [T],
+        &mut [T],
+    ) where R: RngCore
 }
 
 impl<T> IndexedRandom<T> for [T] {
@@ -17,18 +28,79 @@ impl<T> IndexedRandom<T> for [T] {
         if self.is_empty() {
             return None
         }
-        let index = pkg::below(rng, self.len() as u64) as usize
-        self.get(index)
+        self.get(index(rng, self.len()))
+    }
+}
+
+impl<T> IndexedMutRandom<T> for [T] {
+    fn choose_mut<R>(&mut self, rng: &mut R) -> Option<&mut T> where R: RngCore {
+        if self.is_empty() {
+            return None
+        }
+        let at = index(rng, self.len())
+        self.get_mut(at)
     }
 }
 
 impl<T> SliceRandom<T> for [T] {
     fn shuffle<R>(&mut self, rng: &mut R) where R: RngCore {
-        let mut left = self.len()
-        while left > 1 {
-            let pick = pkg::below(rng, left as u64) as usize
-            left -= 1
-            self.swap(left, pick)
+        if self.len() > 1 {
+            mix(self, rng, 0)
         }
     }
+    fn partial_shuffle<R>(&mut self, rng: &mut R, amount: usize) -> (
+        &mut [T],
+        &mut [T],
+    ) where R: RngCore {
+        let first = self.len().saturating_sub(amount)
+        mix(self, rng, first)
+        let (rest, picked) = self.split_at_mut(first)
+        (picked, rest)
+    }
+}
+
+/// Swap each element from `first` on with one up to it. One draw serves several, as in `rand`.
+fn mix<T, R>(items: &mut [T], rng: &mut R, first: usize) where R: RngCore {
+    let len = items.len()
+    if len >= u32::MAX as usize {
+        for i in first..len {
+            items.swap(i, index(rng, i + 1))
+        }
+        return
+    }
+    let mut chunk = 0u32
+    // The first of all can only stay.
+    let mut left = if first == 0 {
+        1
+    } else {
+        0
+    }
+    for i in first..len {
+        let next = i as u32 + 1
+        if left == 0 {
+            let (bound, count) = product(next)
+            chunk = pkg::Rng::random_range(rng, 0..bound)
+            left = count
+        }
+        left -= 1
+        let pick = if left == 0 {
+            chunk
+        } else {
+            let pick = chunk % next
+            chunk /= next
+            pick
+        }
+        items.swap(i, pick as usize)
+    }
+}
+
+/// `from * (from + 1) * ..` as far as it fits, and how many that are.
+fn product(from: u32) -> (u32, u32) {
+    let mut all = from
+    let mut next = from + 1
+    while let Some(more) = all.checked_mul(next) {
+        all = more
+        next += 1
+    }
+    (all, next - from)
 }

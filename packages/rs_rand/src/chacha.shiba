@@ -1,0 +1,94 @@
+//! The key stream of ChaCha with 12 rounds, a word at a time.
+/// Where a generator is in its stream.
+#[derive(Clone)]
+pub(package) struct ChaCha12 {
+    key: [u32; 8]
+    /// The next block to make.
+    counter: u64
+    block: [u32; 16]
+    /// How many words of `block` are used.
+    used: usize
+}
+
+impl ChaCha12 {
+    pub(package) fn new(seed: &[u8; 32]) -> ChaCha12 {
+        let mut key = [0u32; 8]
+        for i in 0..8 {
+            let at = i * 4
+            key[i] = u32::from_le_bytes([seed[at], seed[at + 1], seed[at + 2], seed[at + 3]])
+        }
+        ChaCha12 {
+            key,
+            counter: 0,
+            block: [0; 16],
+            used: 16,
+        }
+    }
+    pub(package) fn word(&mut self) -> u32 {
+        if self.used == 16 {
+            self.refill()
+        }
+        self.used += 1
+        self.block[self.used - 1]
+    }
+    /// Whether both give the same from here on.
+    pub(package) fn same(&self, other: &ChaCha12) -> bool {
+        self.key == other.key && self.position() == other.position()
+    }
+    fn position(&self) -> u128 {
+        self.counter as u128 * 16 + self.used as u128
+    }
+    fn refill(&mut self) {
+        // "expand 32-byte k"
+        let mut start = [
+            0x61707865u32,
+            0x3320646e,
+            0x79622d32,
+            0x6b206574,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]
+        for i in 0..8 {
+            start[i + 4] = self.key[i]
+        }
+        start[12] = (self.counter & 0xffffffff) as u32
+        start[13] = (self.counter >> 32) as u32
+        let mut state = start
+        for _ in 0..6 {
+            quarter(&mut state, 0, 4, 8, 12)
+            quarter(&mut state, 1, 5, 9, 13)
+            quarter(&mut state, 2, 6, 10, 14)
+            quarter(&mut state, 3, 7, 11, 15)
+            quarter(&mut state, 0, 5, 10, 15)
+            quarter(&mut state, 1, 6, 11, 12)
+            quarter(&mut state, 2, 7, 8, 13)
+            quarter(&mut state, 3, 4, 9, 14)
+        }
+        for i in 0..16 {
+            self.block[i] = state[i].wrapping_add(start[i])
+        }
+        self.counter = self.counter.wrapping_add(1)
+        self.used = 0
+    }
+}
+
+fn quarter(state: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
+    state[a] = state[a].wrapping_add(state[b])
+    state[d] = (state[d] ^ state[a]).rotate_left(16)
+    state[c] = state[c].wrapping_add(state[d])
+    state[b] = (state[b] ^ state[c]).rotate_left(12)
+    state[a] = state[a].wrapping_add(state[b])
+    state[d] = (state[d] ^ state[a]).rotate_left(8)
+    state[c] = state[c].wrapping_add(state[d])
+    state[b] = (state[b] ^ state[c]).rotate_left(7)
+}

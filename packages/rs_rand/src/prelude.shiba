@@ -1,0 +1,12 @@
+//! What most programs use.
+pub use pkg::CryptoRng
+pub use pkg::Rng
+pub use pkg::RngCore
+pub use pkg::RngExt
+pub use pkg::SeedableRng
+pub use pkg::distr::Distribution
+pub use pkg::rngs::StdRng
+pub use pkg::rngs::ThreadRng
+pub use pkg::seq::IndexedMutRandom
+pub use pkg::seq::IndexedRandom
+pub use pkg::seq::SliceRandom

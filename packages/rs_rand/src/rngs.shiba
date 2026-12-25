@@ -1,5 +1,10 @@
 //! The generators.
+use std::fmt::Formatter
+
+use pkg::CryptoRng
 use pkg::RngCore
+use pkg::SeedableRng
+use pkg::chacha::ChaCha12
 
 /// What `rng()` gives. It holds no state: each draw asks the OS.
 #[derive(Clone, Debug)]
@@ -20,5 +25,53 @@ impl RngCore for ThreadRng {
     }
     fn fill_bytes(&mut self, dst: &mut [u8]) {
         std::random::fill(dst)
+    }
+}
+
+impl CryptoRng for ThreadRng {}
+
+/// The generator for a seed: ChaCha with 12 rounds. A seed gives the numbers that it gives in
+/// `rand` 0.9 and 0.10.
+#[derive(Clone)]
+pub struct StdRng { stream: ChaCha12 }
+
+impl SeedableRng for StdRng {
+    type Seed = [u8; 32]
+    fn from_seed(seed: [u8; 32]) -> StdRng {
+        StdRng { stream: ChaCha12::new(&seed) }
+    }
+}
+
+impl RngCore for StdRng {
+    fn next_u32(&mut self) -> u32 {
+        self.stream.word()
+    }
+    fn next_u64(&mut self) -> u64 {
+        let low = self.stream.word() as u64
+        ((self.stream.word() as u64) << 32) | low
+    }
+    /// Takes whole words: what is left of the last is lost.
+    fn fill_bytes(&mut self, dst: &mut [u8]) {
+        for chunk in dst.chunks_mut(4) {
+            let bytes = self.stream.word().to_le_bytes()
+            chunk.copy_from_slice(&bytes[..chunk.len()])
+        }
+    }
+}
+
+impl CryptoRng for StdRng {}
+
+impl PartialEq for StdRng {
+    fn eq(&self, other: &StdRng) -> bool {
+        self.stream.same(&other.stream)
+    }
+}
+
+impl Eq for StdRng {}
+
+/// Does not show the seed.
+impl Debug for StdRng {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("StdRng(ChaCha12Rng { ... })")
     }
 }
