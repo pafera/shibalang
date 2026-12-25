@@ -2779,6 +2779,23 @@ impl From<u32> for Ipv4Addr {
     }
 }
 
+impl From<Ipv6Addr> for u128 {
+    /// The address as a number, `::1` as `1`.
+    fn from(address: Ipv6Addr) -> u128 {
+        let mut number = 0_u128
+        for segment in address.segments() {
+            number = (number << 16) | segment as u128
+        }
+        number
+    }
+}
+
+impl From<u128> for Ipv6Addr {
+    fn from(number: u128) -> Ipv6Addr {
+        Ipv6Addr::from(number.to_be_bytes())
+    }
+}
+
 /// An address and a port: `SocketAddr::from(([127, 0, 0, 1], 80))`.
 impl<I> From<(I, u16)> for SocketAddr where I: Into<IpAddr> {
     fn from(parts: (I, u16)) -> SocketAddr {
