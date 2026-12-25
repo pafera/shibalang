@@ -1,0 +1,4 @@
+//! The objects of the Rust crate `async-stripe-shared` 1.0.0-rc.8.
+pub use pkg::enums::*
+pub use pkg::ids::*
+pub use pkg::objects::*

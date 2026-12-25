@@ -1,0 +1,5950 @@
+// Written by generate.py from async-stripe 1.0.0-rc.8. Do not edit.
+use std::convert::AsRef
+use std::convert::Infallible
+use std::fmt::Debug
+use std::fmt::Display
+use std::fmt::Formatter
+use std::json::Serialize
+use std::json::Value
+use std::ops::Deref
+use std::str::FromStr
+
+use rs_stripe_types::Cursor
+use rs_stripe_types::Mode
+use rs_stripe_types::Read
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct AccountId(pub(package) String)
+
+impl AccountId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for AccountId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for AccountId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for AccountId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for AccountId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for AccountId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for AccountId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<AccountId, Infallible> {
+        Ok(AccountId(s.to_string()))
+    }
+}
+
+impl From<String> for AccountId {
+    fn from(text: String) -> AccountId {
+        AccountId(text)
+    }
+}
+
+impl<'a> From<&'a str> for AccountId {
+    fn from(text: &'a str) -> AccountId {
+        AccountId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a AccountId> for AccountId {
+    fn from(id: &'a AccountId) -> AccountId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for AccountId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for AccountId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for AccountId {
+    fn read(v: &Value, m: &mut Mode) -> Option<AccountId> {
+        Some(AccountId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ApplicationFeeId(pub(package) String)
+
+impl ApplicationFeeId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for ApplicationFeeId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for ApplicationFeeId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for ApplicationFeeId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for ApplicationFeeId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for ApplicationFeeId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for ApplicationFeeId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<ApplicationFeeId, Infallible> {
+        Ok(ApplicationFeeId(s.to_string()))
+    }
+}
+
+impl From<String> for ApplicationFeeId {
+    fn from(text: String) -> ApplicationFeeId {
+        ApplicationFeeId(text)
+    }
+}
+
+impl<'a> From<&'a str> for ApplicationFeeId {
+    fn from(text: &'a str) -> ApplicationFeeId {
+        ApplicationFeeId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a ApplicationFeeId> for ApplicationFeeId {
+    fn from(id: &'a ApplicationFeeId) -> ApplicationFeeId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for ApplicationFeeId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for ApplicationFeeId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for ApplicationFeeId {
+    fn read(v: &Value, m: &mut Mode) -> Option<ApplicationFeeId> {
+        Some(ApplicationFeeId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ApplicationFeeRefundId(pub(package) String)
+
+impl ApplicationFeeRefundId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for ApplicationFeeRefundId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for ApplicationFeeRefundId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for ApplicationFeeRefundId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for ApplicationFeeRefundId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for ApplicationFeeRefundId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for ApplicationFeeRefundId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<ApplicationFeeRefundId, Infallible> {
+        Ok(ApplicationFeeRefundId(s.to_string()))
+    }
+}
+
+impl From<String> for ApplicationFeeRefundId {
+    fn from(text: String) -> ApplicationFeeRefundId {
+        ApplicationFeeRefundId(text)
+    }
+}
+
+impl<'a> From<&'a str> for ApplicationFeeRefundId {
+    fn from(text: &'a str) -> ApplicationFeeRefundId {
+        ApplicationFeeRefundId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a ApplicationFeeRefundId> for ApplicationFeeRefundId {
+    fn from(id: &'a ApplicationFeeRefundId) -> ApplicationFeeRefundId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for ApplicationFeeRefundId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for ApplicationFeeRefundId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for ApplicationFeeRefundId {
+    fn read(v: &Value, m: &mut Mode) -> Option<ApplicationFeeRefundId> {
+        Some(ApplicationFeeRefundId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ApplicationId(pub(package) String)
+
+impl ApplicationId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for ApplicationId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for ApplicationId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for ApplicationId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for ApplicationId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for ApplicationId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for ApplicationId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<ApplicationId, Infallible> {
+        Ok(ApplicationId(s.to_string()))
+    }
+}
+
+impl From<String> for ApplicationId {
+    fn from(text: String) -> ApplicationId {
+        ApplicationId(text)
+    }
+}
+
+impl<'a> From<&'a str> for ApplicationId {
+    fn from(text: &'a str) -> ApplicationId {
+        ApplicationId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a ApplicationId> for ApplicationId {
+    fn from(id: &'a ApplicationId) -> ApplicationId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for ApplicationId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for ApplicationId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for ApplicationId {
+    fn read(v: &Value, m: &mut Mode) -> Option<ApplicationId> {
+        Some(ApplicationId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct BalanceTransactionId(pub(package) String)
+
+impl BalanceTransactionId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for BalanceTransactionId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for BalanceTransactionId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for BalanceTransactionId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for BalanceTransactionId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for BalanceTransactionId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for BalanceTransactionId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<BalanceTransactionId, Infallible> {
+        Ok(BalanceTransactionId(s.to_string()))
+    }
+}
+
+impl From<String> for BalanceTransactionId {
+    fn from(text: String) -> BalanceTransactionId {
+        BalanceTransactionId(text)
+    }
+}
+
+impl<'a> From<&'a str> for BalanceTransactionId {
+    fn from(text: &'a str) -> BalanceTransactionId {
+        BalanceTransactionId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a BalanceTransactionId> for BalanceTransactionId {
+    fn from(id: &'a BalanceTransactionId) -> BalanceTransactionId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for BalanceTransactionId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for BalanceTransactionId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for BalanceTransactionId {
+    fn read(v: &Value, m: &mut Mode) -> Option<BalanceTransactionId> {
+        Some(BalanceTransactionId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct BankAccountId(pub(package) String)
+
+impl BankAccountId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for BankAccountId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for BankAccountId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for BankAccountId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for BankAccountId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for BankAccountId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for BankAccountId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<BankAccountId, Infallible> {
+        Ok(BankAccountId(s.to_string()))
+    }
+}
+
+impl From<String> for BankAccountId {
+    fn from(text: String) -> BankAccountId {
+        BankAccountId(text)
+    }
+}
+
+impl<'a> From<&'a str> for BankAccountId {
+    fn from(text: &'a str) -> BankAccountId {
+        BankAccountId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a BankAccountId> for BankAccountId {
+    fn from(id: &'a BankAccountId) -> BankAccountId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for BankAccountId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for BankAccountId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for BankAccountId {
+    fn read(v: &Value, m: &mut Mode) -> Option<BankAccountId> {
+        Some(BankAccountId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct BillingCreditBalanceTransactionId(pub(package) String)
+
+impl BillingCreditBalanceTransactionId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for BillingCreditBalanceTransactionId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for BillingCreditBalanceTransactionId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for BillingCreditBalanceTransactionId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for BillingCreditBalanceTransactionId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for BillingCreditBalanceTransactionId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for BillingCreditBalanceTransactionId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<BillingCreditBalanceTransactionId, Infallible> {
+        Ok(BillingCreditBalanceTransactionId(s.to_string()))
+    }
+}
+
+impl From<String> for BillingCreditBalanceTransactionId {
+    fn from(text: String) -> BillingCreditBalanceTransactionId {
+        BillingCreditBalanceTransactionId(text)
+    }
+}
+
+impl<'a> From<&'a str> for BillingCreditBalanceTransactionId {
+    fn from(text: &'a str) -> BillingCreditBalanceTransactionId {
+        BillingCreditBalanceTransactionId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a BillingCreditBalanceTransactionId> for BillingCreditBalanceTransactionId {
+    fn from(id: &'a BillingCreditBalanceTransactionId) -> BillingCreditBalanceTransactionId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for BillingCreditBalanceTransactionId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for BillingCreditBalanceTransactionId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for BillingCreditBalanceTransactionId {
+    fn read(v: &Value, m: &mut Mode) -> Option<BillingCreditBalanceTransactionId> {
+        Some(BillingCreditBalanceTransactionId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct BillingCreditGrantId(pub(package) String)
+
+impl BillingCreditGrantId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for BillingCreditGrantId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for BillingCreditGrantId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for BillingCreditGrantId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for BillingCreditGrantId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for BillingCreditGrantId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for BillingCreditGrantId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<BillingCreditGrantId, Infallible> {
+        Ok(BillingCreditGrantId(s.to_string()))
+    }
+}
+
+impl From<String> for BillingCreditGrantId {
+    fn from(text: String) -> BillingCreditGrantId {
+        BillingCreditGrantId(text)
+    }
+}
+
+impl<'a> From<&'a str> for BillingCreditGrantId {
+    fn from(text: &'a str) -> BillingCreditGrantId {
+        BillingCreditGrantId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a BillingCreditGrantId> for BillingCreditGrantId {
+    fn from(id: &'a BillingCreditGrantId) -> BillingCreditGrantId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for BillingCreditGrantId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for BillingCreditGrantId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for BillingCreditGrantId {
+    fn read(v: &Value, m: &mut Mode) -> Option<BillingCreditGrantId> {
+        Some(BillingCreditGrantId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct BillingCreditGrantsResourceApplicablePriceId(pub(package) String)
+
+impl BillingCreditGrantsResourceApplicablePriceId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for BillingCreditGrantsResourceApplicablePriceId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for BillingCreditGrantsResourceApplicablePriceId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for BillingCreditGrantsResourceApplicablePriceId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for BillingCreditGrantsResourceApplicablePriceId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for BillingCreditGrantsResourceApplicablePriceId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for BillingCreditGrantsResourceApplicablePriceId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<BillingCreditGrantsResourceApplicablePriceId, Infallible> {
+        Ok(BillingCreditGrantsResourceApplicablePriceId(s.to_string()))
+    }
+}
+
+impl From<String> for BillingCreditGrantsResourceApplicablePriceId {
+    fn from(text: String) -> BillingCreditGrantsResourceApplicablePriceId {
+        BillingCreditGrantsResourceApplicablePriceId(text)
+    }
+}
+
+impl<'a> From<&'a str> for BillingCreditGrantsResourceApplicablePriceId {
+    fn from(text: &'a str) -> BillingCreditGrantsResourceApplicablePriceId {
+        BillingCreditGrantsResourceApplicablePriceId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a BillingCreditGrantsResourceApplicablePriceId> for BillingCreditGrantsResourceApplicablePriceId {
+    fn from(
+        id: &'a BillingCreditGrantsResourceApplicablePriceId,
+    ) -> BillingCreditGrantsResourceApplicablePriceId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for BillingCreditGrantsResourceApplicablePriceId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for BillingCreditGrantsResourceApplicablePriceId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for BillingCreditGrantsResourceApplicablePriceId {
+    fn read(v: &Value, m: &mut Mode) -> Option<BillingCreditGrantsResourceApplicablePriceId> {
+        Some(BillingCreditGrantsResourceApplicablePriceId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CapabilityId(pub(package) String)
+
+impl CapabilityId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for CapabilityId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for CapabilityId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for CapabilityId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for CapabilityId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for CapabilityId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for CapabilityId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<CapabilityId, Infallible> {
+        Ok(CapabilityId(s.to_string()))
+    }
+}
+
+impl From<String> for CapabilityId {
+    fn from(text: String) -> CapabilityId {
+        CapabilityId(text)
+    }
+}
+
+impl<'a> From<&'a str> for CapabilityId {
+    fn from(text: &'a str) -> CapabilityId {
+        CapabilityId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a CapabilityId> for CapabilityId {
+    fn from(id: &'a CapabilityId) -> CapabilityId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for CapabilityId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for CapabilityId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for CapabilityId {
+    fn read(v: &Value, m: &mut Mode) -> Option<CapabilityId> {
+        Some(CapabilityId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CardId(pub(package) String)
+
+impl CardId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for CardId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for CardId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for CardId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for CardId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for CardId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for CardId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<CardId, Infallible> {
+        Ok(CardId(s.to_string()))
+    }
+}
+
+impl From<String> for CardId {
+    fn from(text: String) -> CardId {
+        CardId(text)
+    }
+}
+
+impl<'a> From<&'a str> for CardId {
+    fn from(text: &'a str) -> CardId {
+        CardId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a CardId> for CardId {
+    fn from(id: &'a CardId) -> CardId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for CardId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for CardId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for CardId {
+    fn read(v: &Value, m: &mut Mode) -> Option<CardId> {
+        Some(CardId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ChargeId(pub(package) String)
+
+impl ChargeId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for ChargeId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for ChargeId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for ChargeId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for ChargeId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for ChargeId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for ChargeId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<ChargeId, Infallible> {
+        Ok(ChargeId(s.to_string()))
+    }
+}
+
+impl From<String> for ChargeId {
+    fn from(text: String) -> ChargeId {
+        ChargeId(text)
+    }
+}
+
+impl<'a> From<&'a str> for ChargeId {
+    fn from(text: &'a str) -> ChargeId {
+        ChargeId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a ChargeId> for ChargeId {
+    fn from(id: &'a ChargeId) -> ChargeId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for ChargeId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for ChargeId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for ChargeId {
+    fn read(v: &Value, m: &mut Mode) -> Option<ChargeId> {
+        Some(ChargeId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CheckoutSessionId(pub(package) String)
+
+impl CheckoutSessionId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for CheckoutSessionId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for CheckoutSessionId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for CheckoutSessionId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for CheckoutSessionId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for CheckoutSessionId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for CheckoutSessionId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<CheckoutSessionId, Infallible> {
+        Ok(CheckoutSessionId(s.to_string()))
+    }
+}
+
+impl From<String> for CheckoutSessionId {
+    fn from(text: String) -> CheckoutSessionId {
+        CheckoutSessionId(text)
+    }
+}
+
+impl<'a> From<&'a str> for CheckoutSessionId {
+    fn from(text: &'a str) -> CheckoutSessionId {
+        CheckoutSessionId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a CheckoutSessionId> for CheckoutSessionId {
+    fn from(id: &'a CheckoutSessionId) -> CheckoutSessionId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for CheckoutSessionId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for CheckoutSessionId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for CheckoutSessionId {
+    fn read(v: &Value, m: &mut Mode) -> Option<CheckoutSessionId> {
+        Some(CheckoutSessionId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CheckoutSessionItemId(pub(package) String)
+
+impl CheckoutSessionItemId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for CheckoutSessionItemId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for CheckoutSessionItemId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for CheckoutSessionItemId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for CheckoutSessionItemId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for CheckoutSessionItemId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for CheckoutSessionItemId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<CheckoutSessionItemId, Infallible> {
+        Ok(CheckoutSessionItemId(s.to_string()))
+    }
+}
+
+impl From<String> for CheckoutSessionItemId {
+    fn from(text: String) -> CheckoutSessionItemId {
+        CheckoutSessionItemId(text)
+    }
+}
+
+impl<'a> From<&'a str> for CheckoutSessionItemId {
+    fn from(text: &'a str) -> CheckoutSessionItemId {
+        CheckoutSessionItemId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a CheckoutSessionItemId> for CheckoutSessionItemId {
+    fn from(id: &'a CheckoutSessionItemId) -> CheckoutSessionItemId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for CheckoutSessionItemId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for CheckoutSessionItemId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for CheckoutSessionItemId {
+    fn read(v: &Value, m: &mut Mode) -> Option<CheckoutSessionItemId> {
+        Some(CheckoutSessionItemId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ConnectCollectionTransferId(pub(package) String)
+
+impl ConnectCollectionTransferId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for ConnectCollectionTransferId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for ConnectCollectionTransferId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for ConnectCollectionTransferId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for ConnectCollectionTransferId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for ConnectCollectionTransferId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for ConnectCollectionTransferId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<ConnectCollectionTransferId, Infallible> {
+        Ok(ConnectCollectionTransferId(s.to_string()))
+    }
+}
+
+impl From<String> for ConnectCollectionTransferId {
+    fn from(text: String) -> ConnectCollectionTransferId {
+        ConnectCollectionTransferId(text)
+    }
+}
+
+impl<'a> From<&'a str> for ConnectCollectionTransferId {
+    fn from(text: &'a str) -> ConnectCollectionTransferId {
+        ConnectCollectionTransferId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a ConnectCollectionTransferId> for ConnectCollectionTransferId {
+    fn from(id: &'a ConnectCollectionTransferId) -> ConnectCollectionTransferId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for ConnectCollectionTransferId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for ConnectCollectionTransferId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for ConnectCollectionTransferId {
+    fn read(v: &Value, m: &mut Mode) -> Option<ConnectCollectionTransferId> {
+        Some(ConnectCollectionTransferId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CouponId(pub(package) String)
+
+impl CouponId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for CouponId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for CouponId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for CouponId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for CouponId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for CouponId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for CouponId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<CouponId, Infallible> {
+        Ok(CouponId(s.to_string()))
+    }
+}
+
+impl From<String> for CouponId {
+    fn from(text: String) -> CouponId {
+        CouponId(text)
+    }
+}
+
+impl<'a> From<&'a str> for CouponId {
+    fn from(text: &'a str) -> CouponId {
+        CouponId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a CouponId> for CouponId {
+    fn from(id: &'a CouponId) -> CouponId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for CouponId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for CouponId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for CouponId {
+    fn read(v: &Value, m: &mut Mode) -> Option<CouponId> {
+        Some(CouponId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CreditNoteId(pub(package) String)
+
+impl CreditNoteId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for CreditNoteId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for CreditNoteId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for CreditNoteId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for CreditNoteId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for CreditNoteId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for CreditNoteId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<CreditNoteId, Infallible> {
+        Ok(CreditNoteId(s.to_string()))
+    }
+}
+
+impl From<String> for CreditNoteId {
+    fn from(text: String) -> CreditNoteId {
+        CreditNoteId(text)
+    }
+}
+
+impl<'a> From<&'a str> for CreditNoteId {
+    fn from(text: &'a str) -> CreditNoteId {
+        CreditNoteId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a CreditNoteId> for CreditNoteId {
+    fn from(id: &'a CreditNoteId) -> CreditNoteId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for CreditNoteId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for CreditNoteId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for CreditNoteId {
+    fn read(v: &Value, m: &mut Mode) -> Option<CreditNoteId> {
+        Some(CreditNoteId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CreditNoteLineItemId(pub(package) String)
+
+impl CreditNoteLineItemId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for CreditNoteLineItemId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for CreditNoteLineItemId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for CreditNoteLineItemId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for CreditNoteLineItemId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for CreditNoteLineItemId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for CreditNoteLineItemId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<CreditNoteLineItemId, Infallible> {
+        Ok(CreditNoteLineItemId(s.to_string()))
+    }
+}
+
+impl From<String> for CreditNoteLineItemId {
+    fn from(text: String) -> CreditNoteLineItemId {
+        CreditNoteLineItemId(text)
+    }
+}
+
+impl<'a> From<&'a str> for CreditNoteLineItemId {
+    fn from(text: &'a str) -> CreditNoteLineItemId {
+        CreditNoteLineItemId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a CreditNoteLineItemId> for CreditNoteLineItemId {
+    fn from(id: &'a CreditNoteLineItemId) -> CreditNoteLineItemId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for CreditNoteLineItemId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for CreditNoteLineItemId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for CreditNoteLineItemId {
+    fn read(v: &Value, m: &mut Mode) -> Option<CreditNoteLineItemId> {
+        Some(CreditNoteLineItemId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CustomerBalanceTransactionId(pub(package) String)
+
+impl CustomerBalanceTransactionId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for CustomerBalanceTransactionId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for CustomerBalanceTransactionId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for CustomerBalanceTransactionId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for CustomerBalanceTransactionId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for CustomerBalanceTransactionId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for CustomerBalanceTransactionId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<CustomerBalanceTransactionId, Infallible> {
+        Ok(CustomerBalanceTransactionId(s.to_string()))
+    }
+}
+
+impl From<String> for CustomerBalanceTransactionId {
+    fn from(text: String) -> CustomerBalanceTransactionId {
+        CustomerBalanceTransactionId(text)
+    }
+}
+
+impl<'a> From<&'a str> for CustomerBalanceTransactionId {
+    fn from(text: &'a str) -> CustomerBalanceTransactionId {
+        CustomerBalanceTransactionId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a CustomerBalanceTransactionId> for CustomerBalanceTransactionId {
+    fn from(id: &'a CustomerBalanceTransactionId) -> CustomerBalanceTransactionId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for CustomerBalanceTransactionId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for CustomerBalanceTransactionId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for CustomerBalanceTransactionId {
+    fn read(v: &Value, m: &mut Mode) -> Option<CustomerBalanceTransactionId> {
+        Some(CustomerBalanceTransactionId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CustomerCashBalanceTransactionId(pub(package) String)
+
+impl CustomerCashBalanceTransactionId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for CustomerCashBalanceTransactionId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for CustomerCashBalanceTransactionId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for CustomerCashBalanceTransactionId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for CustomerCashBalanceTransactionId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for CustomerCashBalanceTransactionId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for CustomerCashBalanceTransactionId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<CustomerCashBalanceTransactionId, Infallible> {
+        Ok(CustomerCashBalanceTransactionId(s.to_string()))
+    }
+}
+
+impl From<String> for CustomerCashBalanceTransactionId {
+    fn from(text: String) -> CustomerCashBalanceTransactionId {
+        CustomerCashBalanceTransactionId(text)
+    }
+}
+
+impl<'a> From<&'a str> for CustomerCashBalanceTransactionId {
+    fn from(text: &'a str) -> CustomerCashBalanceTransactionId {
+        CustomerCashBalanceTransactionId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a CustomerCashBalanceTransactionId> for CustomerCashBalanceTransactionId {
+    fn from(id: &'a CustomerCashBalanceTransactionId) -> CustomerCashBalanceTransactionId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for CustomerCashBalanceTransactionId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for CustomerCashBalanceTransactionId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for CustomerCashBalanceTransactionId {
+    fn read(v: &Value, m: &mut Mode) -> Option<CustomerCashBalanceTransactionId> {
+        Some(CustomerCashBalanceTransactionId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CustomerId(pub(package) String)
+
+impl CustomerId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for CustomerId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for CustomerId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for CustomerId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for CustomerId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for CustomerId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for CustomerId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<CustomerId, Infallible> {
+        Ok(CustomerId(s.to_string()))
+    }
+}
+
+impl From<String> for CustomerId {
+    fn from(text: String) -> CustomerId {
+        CustomerId(text)
+    }
+}
+
+impl<'a> From<&'a str> for CustomerId {
+    fn from(text: &'a str) -> CustomerId {
+        CustomerId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a CustomerId> for CustomerId {
+    fn from(id: &'a CustomerId) -> CustomerId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for CustomerId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for CustomerId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for CustomerId {
+    fn read(v: &Value, m: &mut Mode) -> Option<CustomerId> {
+        Some(CustomerId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DiscountId(pub(package) String)
+
+impl DiscountId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for DiscountId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for DiscountId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for DiscountId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for DiscountId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for DiscountId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for DiscountId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<DiscountId, Infallible> {
+        Ok(DiscountId(s.to_string()))
+    }
+}
+
+impl From<String> for DiscountId {
+    fn from(text: String) -> DiscountId {
+        DiscountId(text)
+    }
+}
+
+impl<'a> From<&'a str> for DiscountId {
+    fn from(text: &'a str) -> DiscountId {
+        DiscountId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a DiscountId> for DiscountId {
+    fn from(id: &'a DiscountId) -> DiscountId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for DiscountId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for DiscountId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for DiscountId {
+    fn read(v: &Value, m: &mut Mode) -> Option<DiscountId> {
+        Some(DiscountId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DisputeId(pub(package) String)
+
+impl DisputeId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for DisputeId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for DisputeId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for DisputeId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for DisputeId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for DisputeId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for DisputeId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<DisputeId, Infallible> {
+        Ok(DisputeId(s.to_string()))
+    }
+}
+
+impl From<String> for DisputeId {
+    fn from(text: String) -> DisputeId {
+        DisputeId(text)
+    }
+}
+
+impl<'a> From<&'a str> for DisputeId {
+    fn from(text: &'a str) -> DisputeId {
+        DisputeId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a DisputeId> for DisputeId {
+    fn from(id: &'a DisputeId) -> DisputeId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for DisputeId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for DisputeId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for DisputeId {
+    fn read(v: &Value, m: &mut Mode) -> Option<DisputeId> {
+        Some(DisputeId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct EventId(pub(package) String)
+
+impl EventId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for EventId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for EventId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for EventId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for EventId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for EventId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for EventId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<EventId, Infallible> {
+        Ok(EventId(s.to_string()))
+    }
+}
+
+impl From<String> for EventId {
+    fn from(text: String) -> EventId {
+        EventId(text)
+    }
+}
+
+impl<'a> From<&'a str> for EventId {
+    fn from(text: &'a str) -> EventId {
+        EventId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a EventId> for EventId {
+    fn from(id: &'a EventId) -> EventId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for EventId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for EventId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for EventId {
+    fn read(v: &Value, m: &mut Mode) -> Option<EventId> {
+        Some(EventId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FileId(pub(package) String)
+
+impl FileId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for FileId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for FileId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for FileId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for FileId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for FileId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for FileId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<FileId, Infallible> {
+        Ok(FileId(s.to_string()))
+    }
+}
+
+impl From<String> for FileId {
+    fn from(text: String) -> FileId {
+        FileId(text)
+    }
+}
+
+impl<'a> From<&'a str> for FileId {
+    fn from(text: &'a str) -> FileId {
+        FileId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a FileId> for FileId {
+    fn from(id: &'a FileId) -> FileId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for FileId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for FileId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for FileId {
+    fn read(v: &Value, m: &mut Mode) -> Option<FileId> {
+        Some(FileId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FileLinkId(pub(package) String)
+
+impl FileLinkId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for FileLinkId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for FileLinkId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for FileLinkId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for FileLinkId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for FileLinkId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for FileLinkId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<FileLinkId, Infallible> {
+        Ok(FileLinkId(s.to_string()))
+    }
+}
+
+impl From<String> for FileLinkId {
+    fn from(text: String) -> FileLinkId {
+        FileLinkId(text)
+    }
+}
+
+impl<'a> From<&'a str> for FileLinkId {
+    fn from(text: &'a str) -> FileLinkId {
+        FileLinkId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a FileLinkId> for FileLinkId {
+    fn from(id: &'a FileLinkId) -> FileLinkId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for FileLinkId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for FileLinkId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for FileLinkId {
+    fn read(v: &Value, m: &mut Mode) -> Option<FileLinkId> {
+        Some(FileLinkId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct InvoiceId(pub(package) String)
+
+impl InvoiceId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for InvoiceId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for InvoiceId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for InvoiceId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for InvoiceId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for InvoiceId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for InvoiceId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<InvoiceId, Infallible> {
+        Ok(InvoiceId(s.to_string()))
+    }
+}
+
+impl From<String> for InvoiceId {
+    fn from(text: String) -> InvoiceId {
+        InvoiceId(text)
+    }
+}
+
+impl<'a> From<&'a str> for InvoiceId {
+    fn from(text: &'a str) -> InvoiceId {
+        InvoiceId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a InvoiceId> for InvoiceId {
+    fn from(id: &'a InvoiceId) -> InvoiceId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for InvoiceId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for InvoiceId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for InvoiceId {
+    fn read(v: &Value, m: &mut Mode) -> Option<InvoiceId> {
+        Some(InvoiceId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct InvoiceLineItemId(pub(package) String)
+
+impl InvoiceLineItemId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for InvoiceLineItemId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for InvoiceLineItemId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for InvoiceLineItemId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for InvoiceLineItemId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for InvoiceLineItemId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for InvoiceLineItemId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<InvoiceLineItemId, Infallible> {
+        Ok(InvoiceLineItemId(s.to_string()))
+    }
+}
+
+impl From<String> for InvoiceLineItemId {
+    fn from(text: String) -> InvoiceLineItemId {
+        InvoiceLineItemId(text)
+    }
+}
+
+impl<'a> From<&'a str> for InvoiceLineItemId {
+    fn from(text: &'a str) -> InvoiceLineItemId {
+        InvoiceLineItemId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a InvoiceLineItemId> for InvoiceLineItemId {
+    fn from(id: &'a InvoiceLineItemId) -> InvoiceLineItemId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for InvoiceLineItemId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for InvoiceLineItemId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for InvoiceLineItemId {
+    fn read(v: &Value, m: &mut Mode) -> Option<InvoiceLineItemId> {
+        Some(InvoiceLineItemId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct InvoicePaymentId(pub(package) String)
+
+impl InvoicePaymentId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for InvoicePaymentId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for InvoicePaymentId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for InvoicePaymentId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for InvoicePaymentId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for InvoicePaymentId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for InvoicePaymentId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<InvoicePaymentId, Infallible> {
+        Ok(InvoicePaymentId(s.to_string()))
+    }
+}
+
+impl From<String> for InvoicePaymentId {
+    fn from(text: String) -> InvoicePaymentId {
+        InvoicePaymentId(text)
+    }
+}
+
+impl<'a> From<&'a str> for InvoicePaymentId {
+    fn from(text: &'a str) -> InvoicePaymentId {
+        InvoicePaymentId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a InvoicePaymentId> for InvoicePaymentId {
+    fn from(id: &'a InvoicePaymentId) -> InvoicePaymentId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for InvoicePaymentId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for InvoicePaymentId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for InvoicePaymentId {
+    fn read(v: &Value, m: &mut Mode) -> Option<InvoicePaymentId> {
+        Some(InvoicePaymentId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct IssuingAuthorizationId(pub(package) String)
+
+impl IssuingAuthorizationId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for IssuingAuthorizationId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for IssuingAuthorizationId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for IssuingAuthorizationId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for IssuingAuthorizationId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for IssuingAuthorizationId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for IssuingAuthorizationId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<IssuingAuthorizationId, Infallible> {
+        Ok(IssuingAuthorizationId(s.to_string()))
+    }
+}
+
+impl From<String> for IssuingAuthorizationId {
+    fn from(text: String) -> IssuingAuthorizationId {
+        IssuingAuthorizationId(text)
+    }
+}
+
+impl<'a> From<&'a str> for IssuingAuthorizationId {
+    fn from(text: &'a str) -> IssuingAuthorizationId {
+        IssuingAuthorizationId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a IssuingAuthorizationId> for IssuingAuthorizationId {
+    fn from(id: &'a IssuingAuthorizationId) -> IssuingAuthorizationId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for IssuingAuthorizationId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for IssuingAuthorizationId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for IssuingAuthorizationId {
+    fn read(v: &Value, m: &mut Mode) -> Option<IssuingAuthorizationId> {
+        Some(IssuingAuthorizationId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct IssuingCardId(pub(package) String)
+
+impl IssuingCardId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for IssuingCardId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for IssuingCardId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for IssuingCardId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for IssuingCardId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for IssuingCardId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for IssuingCardId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<IssuingCardId, Infallible> {
+        Ok(IssuingCardId(s.to_string()))
+    }
+}
+
+impl From<String> for IssuingCardId {
+    fn from(text: String) -> IssuingCardId {
+        IssuingCardId(text)
+    }
+}
+
+impl<'a> From<&'a str> for IssuingCardId {
+    fn from(text: &'a str) -> IssuingCardId {
+        IssuingCardId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a IssuingCardId> for IssuingCardId {
+    fn from(id: &'a IssuingCardId) -> IssuingCardId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for IssuingCardId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for IssuingCardId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for IssuingCardId {
+    fn read(v: &Value, m: &mut Mode) -> Option<IssuingCardId> {
+        Some(IssuingCardId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct IssuingCardholderId(pub(package) String)
+
+impl IssuingCardholderId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for IssuingCardholderId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for IssuingCardholderId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for IssuingCardholderId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for IssuingCardholderId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for IssuingCardholderId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for IssuingCardholderId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<IssuingCardholderId, Infallible> {
+        Ok(IssuingCardholderId(s.to_string()))
+    }
+}
+
+impl From<String> for IssuingCardholderId {
+    fn from(text: String) -> IssuingCardholderId {
+        IssuingCardholderId(text)
+    }
+}
+
+impl<'a> From<&'a str> for IssuingCardholderId {
+    fn from(text: &'a str) -> IssuingCardholderId {
+        IssuingCardholderId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a IssuingCardholderId> for IssuingCardholderId {
+    fn from(id: &'a IssuingCardholderId) -> IssuingCardholderId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for IssuingCardholderId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for IssuingCardholderId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for IssuingCardholderId {
+    fn read(v: &Value, m: &mut Mode) -> Option<IssuingCardholderId> {
+        Some(IssuingCardholderId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct IssuingDisputeId(pub(package) String)
+
+impl IssuingDisputeId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for IssuingDisputeId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for IssuingDisputeId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for IssuingDisputeId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for IssuingDisputeId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for IssuingDisputeId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for IssuingDisputeId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<IssuingDisputeId, Infallible> {
+        Ok(IssuingDisputeId(s.to_string()))
+    }
+}
+
+impl From<String> for IssuingDisputeId {
+    fn from(text: String) -> IssuingDisputeId {
+        IssuingDisputeId(text)
+    }
+}
+
+impl<'a> From<&'a str> for IssuingDisputeId {
+    fn from(text: &'a str) -> IssuingDisputeId {
+        IssuingDisputeId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a IssuingDisputeId> for IssuingDisputeId {
+    fn from(id: &'a IssuingDisputeId) -> IssuingDisputeId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for IssuingDisputeId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for IssuingDisputeId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for IssuingDisputeId {
+    fn read(v: &Value, m: &mut Mode) -> Option<IssuingDisputeId> {
+        Some(IssuingDisputeId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct IssuingPersonalizationDesignId(pub(package) String)
+
+impl IssuingPersonalizationDesignId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for IssuingPersonalizationDesignId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for IssuingPersonalizationDesignId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for IssuingPersonalizationDesignId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for IssuingPersonalizationDesignId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for IssuingPersonalizationDesignId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for IssuingPersonalizationDesignId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<IssuingPersonalizationDesignId, Infallible> {
+        Ok(IssuingPersonalizationDesignId(s.to_string()))
+    }
+}
+
+impl From<String> for IssuingPersonalizationDesignId {
+    fn from(text: String) -> IssuingPersonalizationDesignId {
+        IssuingPersonalizationDesignId(text)
+    }
+}
+
+impl<'a> From<&'a str> for IssuingPersonalizationDesignId {
+    fn from(text: &'a str) -> IssuingPersonalizationDesignId {
+        IssuingPersonalizationDesignId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a IssuingPersonalizationDesignId> for IssuingPersonalizationDesignId {
+    fn from(id: &'a IssuingPersonalizationDesignId) -> IssuingPersonalizationDesignId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for IssuingPersonalizationDesignId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for IssuingPersonalizationDesignId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for IssuingPersonalizationDesignId {
+    fn read(v: &Value, m: &mut Mode) -> Option<IssuingPersonalizationDesignId> {
+        Some(IssuingPersonalizationDesignId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct IssuingPhysicalBundleId(pub(package) String)
+
+impl IssuingPhysicalBundleId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for IssuingPhysicalBundleId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for IssuingPhysicalBundleId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for IssuingPhysicalBundleId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for IssuingPhysicalBundleId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for IssuingPhysicalBundleId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for IssuingPhysicalBundleId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<IssuingPhysicalBundleId, Infallible> {
+        Ok(IssuingPhysicalBundleId(s.to_string()))
+    }
+}
+
+impl From<String> for IssuingPhysicalBundleId {
+    fn from(text: String) -> IssuingPhysicalBundleId {
+        IssuingPhysicalBundleId(text)
+    }
+}
+
+impl<'a> From<&'a str> for IssuingPhysicalBundleId {
+    fn from(text: &'a str) -> IssuingPhysicalBundleId {
+        IssuingPhysicalBundleId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a IssuingPhysicalBundleId> for IssuingPhysicalBundleId {
+    fn from(id: &'a IssuingPhysicalBundleId) -> IssuingPhysicalBundleId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for IssuingPhysicalBundleId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for IssuingPhysicalBundleId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for IssuingPhysicalBundleId {
+    fn read(v: &Value, m: &mut Mode) -> Option<IssuingPhysicalBundleId> {
+        Some(IssuingPhysicalBundleId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct IssuingTokenId(pub(package) String)
+
+impl IssuingTokenId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for IssuingTokenId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for IssuingTokenId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for IssuingTokenId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for IssuingTokenId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for IssuingTokenId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for IssuingTokenId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<IssuingTokenId, Infallible> {
+        Ok(IssuingTokenId(s.to_string()))
+    }
+}
+
+impl From<String> for IssuingTokenId {
+    fn from(text: String) -> IssuingTokenId {
+        IssuingTokenId(text)
+    }
+}
+
+impl<'a> From<&'a str> for IssuingTokenId {
+    fn from(text: &'a str) -> IssuingTokenId {
+        IssuingTokenId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a IssuingTokenId> for IssuingTokenId {
+    fn from(id: &'a IssuingTokenId) -> IssuingTokenId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for IssuingTokenId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for IssuingTokenId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for IssuingTokenId {
+    fn read(v: &Value, m: &mut Mode) -> Option<IssuingTokenId> {
+        Some(IssuingTokenId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct IssuingTransactionId(pub(package) String)
+
+impl IssuingTransactionId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for IssuingTransactionId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for IssuingTransactionId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for IssuingTransactionId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for IssuingTransactionId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for IssuingTransactionId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for IssuingTransactionId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<IssuingTransactionId, Infallible> {
+        Ok(IssuingTransactionId(s.to_string()))
+    }
+}
+
+impl From<String> for IssuingTransactionId {
+    fn from(text: String) -> IssuingTransactionId {
+        IssuingTransactionId(text)
+    }
+}
+
+impl<'a> From<&'a str> for IssuingTransactionId {
+    fn from(text: &'a str) -> IssuingTransactionId {
+        IssuingTransactionId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a IssuingTransactionId> for IssuingTransactionId {
+    fn from(id: &'a IssuingTransactionId) -> IssuingTransactionId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for IssuingTransactionId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for IssuingTransactionId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for IssuingTransactionId {
+    fn read(v: &Value, m: &mut Mode) -> Option<IssuingTransactionId> {
+        Some(IssuingTransactionId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct MandateId(pub(package) String)
+
+impl MandateId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for MandateId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for MandateId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for MandateId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for MandateId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for MandateId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for MandateId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<MandateId, Infallible> {
+        Ok(MandateId(s.to_string()))
+    }
+}
+
+impl From<String> for MandateId {
+    fn from(text: String) -> MandateId {
+        MandateId(text)
+    }
+}
+
+impl<'a> From<&'a str> for MandateId {
+    fn from(text: &'a str) -> MandateId {
+        MandateId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a MandateId> for MandateId {
+    fn from(id: &'a MandateId) -> MandateId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for MandateId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for MandateId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for MandateId {
+    fn read(v: &Value, m: &mut Mode) -> Option<MandateId> {
+        Some(MandateId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PaymentIntentAmountDetailsLineItemId(pub(package) String)
+
+impl PaymentIntentAmountDetailsLineItemId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for PaymentIntentAmountDetailsLineItemId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for PaymentIntentAmountDetailsLineItemId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for PaymentIntentAmountDetailsLineItemId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for PaymentIntentAmountDetailsLineItemId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for PaymentIntentAmountDetailsLineItemId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for PaymentIntentAmountDetailsLineItemId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<PaymentIntentAmountDetailsLineItemId, Infallible> {
+        Ok(PaymentIntentAmountDetailsLineItemId(s.to_string()))
+    }
+}
+
+impl From<String> for PaymentIntentAmountDetailsLineItemId {
+    fn from(text: String) -> PaymentIntentAmountDetailsLineItemId {
+        PaymentIntentAmountDetailsLineItemId(text)
+    }
+}
+
+impl<'a> From<&'a str> for PaymentIntentAmountDetailsLineItemId {
+    fn from(text: &'a str) -> PaymentIntentAmountDetailsLineItemId {
+        PaymentIntentAmountDetailsLineItemId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a PaymentIntentAmountDetailsLineItemId> for PaymentIntentAmountDetailsLineItemId {
+    fn from(id: &'a PaymentIntentAmountDetailsLineItemId) -> PaymentIntentAmountDetailsLineItemId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for PaymentIntentAmountDetailsLineItemId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for PaymentIntentAmountDetailsLineItemId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for PaymentIntentAmountDetailsLineItemId {
+    fn read(v: &Value, m: &mut Mode) -> Option<PaymentIntentAmountDetailsLineItemId> {
+        Some(PaymentIntentAmountDetailsLineItemId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PaymentIntentId(pub(package) String)
+
+impl PaymentIntentId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for PaymentIntentId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for PaymentIntentId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for PaymentIntentId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for PaymentIntentId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for PaymentIntentId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for PaymentIntentId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<PaymentIntentId, Infallible> {
+        Ok(PaymentIntentId(s.to_string()))
+    }
+}
+
+impl From<String> for PaymentIntentId {
+    fn from(text: String) -> PaymentIntentId {
+        PaymentIntentId(text)
+    }
+}
+
+impl<'a> From<&'a str> for PaymentIntentId {
+    fn from(text: &'a str) -> PaymentIntentId {
+        PaymentIntentId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a PaymentIntentId> for PaymentIntentId {
+    fn from(id: &'a PaymentIntentId) -> PaymentIntentId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for PaymentIntentId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for PaymentIntentId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for PaymentIntentId {
+    fn read(v: &Value, m: &mut Mode) -> Option<PaymentIntentId> {
+        Some(PaymentIntentId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PaymentLinkId(pub(package) String)
+
+impl PaymentLinkId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for PaymentLinkId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for PaymentLinkId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for PaymentLinkId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for PaymentLinkId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for PaymentLinkId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for PaymentLinkId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<PaymentLinkId, Infallible> {
+        Ok(PaymentLinkId(s.to_string()))
+    }
+}
+
+impl From<String> for PaymentLinkId {
+    fn from(text: String) -> PaymentLinkId {
+        PaymentLinkId(text)
+    }
+}
+
+impl<'a> From<&'a str> for PaymentLinkId {
+    fn from(text: &'a str) -> PaymentLinkId {
+        PaymentLinkId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a PaymentLinkId> for PaymentLinkId {
+    fn from(id: &'a PaymentLinkId) -> PaymentLinkId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for PaymentLinkId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for PaymentLinkId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for PaymentLinkId {
+    fn read(v: &Value, m: &mut Mode) -> Option<PaymentLinkId> {
+        Some(PaymentLinkId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PaymentMethodId(pub(package) String)
+
+impl PaymentMethodId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for PaymentMethodId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for PaymentMethodId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for PaymentMethodId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for PaymentMethodId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for PaymentMethodId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for PaymentMethodId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<PaymentMethodId, Infallible> {
+        Ok(PaymentMethodId(s.to_string()))
+    }
+}
+
+impl From<String> for PaymentMethodId {
+    fn from(text: String) -> PaymentMethodId {
+        PaymentMethodId(text)
+    }
+}
+
+impl<'a> From<&'a str> for PaymentMethodId {
+    fn from(text: &'a str) -> PaymentMethodId {
+        PaymentMethodId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a PaymentMethodId> for PaymentMethodId {
+    fn from(id: &'a PaymentMethodId) -> PaymentMethodId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for PaymentMethodId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for PaymentMethodId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for PaymentMethodId {
+    fn read(v: &Value, m: &mut Mode) -> Option<PaymentMethodId> {
+        Some(PaymentMethodId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PaymentRecordId(pub(package) String)
+
+impl PaymentRecordId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for PaymentRecordId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for PaymentRecordId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for PaymentRecordId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for PaymentRecordId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for PaymentRecordId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for PaymentRecordId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<PaymentRecordId, Infallible> {
+        Ok(PaymentRecordId(s.to_string()))
+    }
+}
+
+impl From<String> for PaymentRecordId {
+    fn from(text: String) -> PaymentRecordId {
+        PaymentRecordId(text)
+    }
+}
+
+impl<'a> From<&'a str> for PaymentRecordId {
+    fn from(text: &'a str) -> PaymentRecordId {
+        PaymentRecordId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a PaymentRecordId> for PaymentRecordId {
+    fn from(id: &'a PaymentRecordId) -> PaymentRecordId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for PaymentRecordId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for PaymentRecordId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for PaymentRecordId {
+    fn read(v: &Value, m: &mut Mode) -> Option<PaymentRecordId> {
+        Some(PaymentRecordId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PayoutId(pub(package) String)
+
+impl PayoutId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for PayoutId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for PayoutId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for PayoutId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for PayoutId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for PayoutId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for PayoutId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<PayoutId, Infallible> {
+        Ok(PayoutId(s.to_string()))
+    }
+}
+
+impl From<String> for PayoutId {
+    fn from(text: String) -> PayoutId {
+        PayoutId(text)
+    }
+}
+
+impl<'a> From<&'a str> for PayoutId {
+    fn from(text: &'a str) -> PayoutId {
+        PayoutId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a PayoutId> for PayoutId {
+    fn from(id: &'a PayoutId) -> PayoutId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for PayoutId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for PayoutId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for PayoutId {
+    fn read(v: &Value, m: &mut Mode) -> Option<PayoutId> {
+        Some(PayoutId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PersonId(pub(package) String)
+
+impl PersonId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for PersonId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for PersonId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for PersonId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for PersonId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for PersonId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for PersonId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<PersonId, Infallible> {
+        Ok(PersonId(s.to_string()))
+    }
+}
+
+impl From<String> for PersonId {
+    fn from(text: String) -> PersonId {
+        PersonId(text)
+    }
+}
+
+impl<'a> From<&'a str> for PersonId {
+    fn from(text: &'a str) -> PersonId {
+        PersonId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a PersonId> for PersonId {
+    fn from(id: &'a PersonId) -> PersonId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for PersonId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for PersonId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for PersonId {
+    fn read(v: &Value, m: &mut Mode) -> Option<PersonId> {
+        Some(PersonId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PlanId(pub(package) String)
+
+impl PlanId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for PlanId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for PlanId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for PlanId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for PlanId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for PlanId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for PlanId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<PlanId, Infallible> {
+        Ok(PlanId(s.to_string()))
+    }
+}
+
+impl From<String> for PlanId {
+    fn from(text: String) -> PlanId {
+        PlanId(text)
+    }
+}
+
+impl<'a> From<&'a str> for PlanId {
+    fn from(text: &'a str) -> PlanId {
+        PlanId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a PlanId> for PlanId {
+    fn from(id: &'a PlanId) -> PlanId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for PlanId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for PlanId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for PlanId {
+    fn read(v: &Value, m: &mut Mode) -> Option<PlanId> {
+        Some(PlanId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PriceId(pub(package) String)
+
+impl PriceId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for PriceId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for PriceId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for PriceId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for PriceId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for PriceId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for PriceId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<PriceId, Infallible> {
+        Ok(PriceId(s.to_string()))
+    }
+}
+
+impl From<String> for PriceId {
+    fn from(text: String) -> PriceId {
+        PriceId(text)
+    }
+}
+
+impl<'a> From<&'a str> for PriceId {
+    fn from(text: &'a str) -> PriceId {
+        PriceId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a PriceId> for PriceId {
+    fn from(id: &'a PriceId) -> PriceId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for PriceId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for PriceId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for PriceId {
+    fn read(v: &Value, m: &mut Mode) -> Option<PriceId> {
+        Some(PriceId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ProductId(pub(package) String)
+
+impl ProductId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for ProductId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for ProductId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for ProductId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for ProductId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for ProductId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for ProductId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<ProductId, Infallible> {
+        Ok(ProductId(s.to_string()))
+    }
+}
+
+impl From<String> for ProductId {
+    fn from(text: String) -> ProductId {
+        ProductId(text)
+    }
+}
+
+impl<'a> From<&'a str> for ProductId {
+    fn from(text: &'a str) -> ProductId {
+        ProductId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a ProductId> for ProductId {
+    fn from(id: &'a ProductId) -> ProductId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for ProductId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for ProductId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for ProductId {
+    fn read(v: &Value, m: &mut Mode) -> Option<ProductId> {
+        Some(ProductId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PromotionCodeId(pub(package) String)
+
+impl PromotionCodeId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for PromotionCodeId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for PromotionCodeId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for PromotionCodeId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for PromotionCodeId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for PromotionCodeId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for PromotionCodeId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<PromotionCodeId, Infallible> {
+        Ok(PromotionCodeId(s.to_string()))
+    }
+}
+
+impl From<String> for PromotionCodeId {
+    fn from(text: String) -> PromotionCodeId {
+        PromotionCodeId(text)
+    }
+}
+
+impl<'a> From<&'a str> for PromotionCodeId {
+    fn from(text: &'a str) -> PromotionCodeId {
+        PromotionCodeId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a PromotionCodeId> for PromotionCodeId {
+    fn from(id: &'a PromotionCodeId) -> PromotionCodeId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for PromotionCodeId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for PromotionCodeId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for PromotionCodeId {
+    fn read(v: &Value, m: &mut Mode) -> Option<PromotionCodeId> {
+        Some(PromotionCodeId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RefundId(pub(package) String)
+
+impl RefundId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for RefundId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for RefundId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for RefundId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for RefundId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for RefundId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for RefundId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<RefundId, Infallible> {
+        Ok(RefundId(s.to_string()))
+    }
+}
+
+impl From<String> for RefundId {
+    fn from(text: String) -> RefundId {
+        RefundId(text)
+    }
+}
+
+impl<'a> From<&'a str> for RefundId {
+    fn from(text: &'a str) -> RefundId {
+        RefundId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a RefundId> for RefundId {
+    fn from(id: &'a RefundId) -> RefundId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for RefundId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for RefundId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for RefundId {
+    fn read(v: &Value, m: &mut Mode) -> Option<RefundId> {
+        Some(RefundId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ReserveTransactionId(pub(package) String)
+
+impl ReserveTransactionId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for ReserveTransactionId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for ReserveTransactionId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for ReserveTransactionId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for ReserveTransactionId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for ReserveTransactionId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for ReserveTransactionId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<ReserveTransactionId, Infallible> {
+        Ok(ReserveTransactionId(s.to_string()))
+    }
+}
+
+impl From<String> for ReserveTransactionId {
+    fn from(text: String) -> ReserveTransactionId {
+        ReserveTransactionId(text)
+    }
+}
+
+impl<'a> From<&'a str> for ReserveTransactionId {
+    fn from(text: &'a str) -> ReserveTransactionId {
+        ReserveTransactionId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a ReserveTransactionId> for ReserveTransactionId {
+    fn from(id: &'a ReserveTransactionId) -> ReserveTransactionId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for ReserveTransactionId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for ReserveTransactionId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for ReserveTransactionId {
+    fn read(v: &Value, m: &mut Mode) -> Option<ReserveTransactionId> {
+        Some(ReserveTransactionId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ReviewId(pub(package) String)
+
+impl ReviewId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for ReviewId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for ReviewId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for ReviewId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for ReviewId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for ReviewId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for ReviewId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<ReviewId, Infallible> {
+        Ok(ReviewId(s.to_string()))
+    }
+}
+
+impl From<String> for ReviewId {
+    fn from(text: String) -> ReviewId {
+        ReviewId(text)
+    }
+}
+
+impl<'a> From<&'a str> for ReviewId {
+    fn from(text: &'a str) -> ReviewId {
+        ReviewId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a ReviewId> for ReviewId {
+    fn from(id: &'a ReviewId) -> ReviewId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for ReviewId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for ReviewId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for ReviewId {
+    fn read(v: &Value, m: &mut Mode) -> Option<ReviewId> {
+        Some(ReviewId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RuleId(pub(package) String)
+
+impl RuleId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for RuleId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for RuleId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for RuleId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for RuleId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for RuleId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for RuleId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<RuleId, Infallible> {
+        Ok(RuleId(s.to_string()))
+    }
+}
+
+impl From<String> for RuleId {
+    fn from(text: String) -> RuleId {
+        RuleId(text)
+    }
+}
+
+impl<'a> From<&'a str> for RuleId {
+    fn from(text: &'a str) -> RuleId {
+        RuleId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a RuleId> for RuleId {
+    fn from(id: &'a RuleId) -> RuleId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for RuleId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for RuleId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for RuleId {
+    fn read(v: &Value, m: &mut Mode) -> Option<RuleId> {
+        Some(RuleId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SetupAttemptId(pub(package) String)
+
+impl SetupAttemptId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for SetupAttemptId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for SetupAttemptId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for SetupAttemptId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for SetupAttemptId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for SetupAttemptId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for SetupAttemptId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<SetupAttemptId, Infallible> {
+        Ok(SetupAttemptId(s.to_string()))
+    }
+}
+
+impl From<String> for SetupAttemptId {
+    fn from(text: String) -> SetupAttemptId {
+        SetupAttemptId(text)
+    }
+}
+
+impl<'a> From<&'a str> for SetupAttemptId {
+    fn from(text: &'a str) -> SetupAttemptId {
+        SetupAttemptId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a SetupAttemptId> for SetupAttemptId {
+    fn from(id: &'a SetupAttemptId) -> SetupAttemptId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for SetupAttemptId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for SetupAttemptId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for SetupAttemptId {
+    fn read(v: &Value, m: &mut Mode) -> Option<SetupAttemptId> {
+        Some(SetupAttemptId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SetupIntentId(pub(package) String)
+
+impl SetupIntentId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for SetupIntentId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for SetupIntentId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for SetupIntentId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for SetupIntentId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for SetupIntentId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for SetupIntentId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<SetupIntentId, Infallible> {
+        Ok(SetupIntentId(s.to_string()))
+    }
+}
+
+impl From<String> for SetupIntentId {
+    fn from(text: String) -> SetupIntentId {
+        SetupIntentId(text)
+    }
+}
+
+impl<'a> From<&'a str> for SetupIntentId {
+    fn from(text: &'a str) -> SetupIntentId {
+        SetupIntentId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a SetupIntentId> for SetupIntentId {
+    fn from(id: &'a SetupIntentId) -> SetupIntentId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for SetupIntentId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for SetupIntentId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for SetupIntentId {
+    fn read(v: &Value, m: &mut Mode) -> Option<SetupIntentId> {
+        Some(SetupIntentId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ShippingRateId(pub(package) String)
+
+impl ShippingRateId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for ShippingRateId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for ShippingRateId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for ShippingRateId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for ShippingRateId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for ShippingRateId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for ShippingRateId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<ShippingRateId, Infallible> {
+        Ok(ShippingRateId(s.to_string()))
+    }
+}
+
+impl From<String> for ShippingRateId {
+    fn from(text: String) -> ShippingRateId {
+        ShippingRateId(text)
+    }
+}
+
+impl<'a> From<&'a str> for ShippingRateId {
+    fn from(text: &'a str) -> ShippingRateId {
+        ShippingRateId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a ShippingRateId> for ShippingRateId {
+    fn from(id: &'a ShippingRateId) -> ShippingRateId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for ShippingRateId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for ShippingRateId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for ShippingRateId {
+    fn read(v: &Value, m: &mut Mode) -> Option<ShippingRateId> {
+        Some(ShippingRateId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SourceId(pub(package) String)
+
+impl SourceId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for SourceId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for SourceId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for SourceId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for SourceId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for SourceId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for SourceId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<SourceId, Infallible> {
+        Ok(SourceId(s.to_string()))
+    }
+}
+
+impl From<String> for SourceId {
+    fn from(text: String) -> SourceId {
+        SourceId(text)
+    }
+}
+
+impl<'a> From<&'a str> for SourceId {
+    fn from(text: &'a str) -> SourceId {
+        SourceId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a SourceId> for SourceId {
+    fn from(id: &'a SourceId) -> SourceId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for SourceId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for SourceId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for SourceId {
+    fn read(v: &Value, m: &mut Mode) -> Option<SourceId> {
+        Some(SourceId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SourceTransactionId(pub(package) String)
+
+impl SourceTransactionId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for SourceTransactionId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for SourceTransactionId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for SourceTransactionId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for SourceTransactionId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for SourceTransactionId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for SourceTransactionId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<SourceTransactionId, Infallible> {
+        Ok(SourceTransactionId(s.to_string()))
+    }
+}
+
+impl From<String> for SourceTransactionId {
+    fn from(text: String) -> SourceTransactionId {
+        SourceTransactionId(text)
+    }
+}
+
+impl<'a> From<&'a str> for SourceTransactionId {
+    fn from(text: &'a str) -> SourceTransactionId {
+        SourceTransactionId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a SourceTransactionId> for SourceTransactionId {
+    fn from(id: &'a SourceTransactionId) -> SourceTransactionId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for SourceTransactionId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for SourceTransactionId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for SourceTransactionId {
+    fn read(v: &Value, m: &mut Mode) -> Option<SourceTransactionId> {
+        Some(SourceTransactionId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SubscriptionId(pub(package) String)
+
+impl SubscriptionId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for SubscriptionId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for SubscriptionId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for SubscriptionId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for SubscriptionId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for SubscriptionId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for SubscriptionId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<SubscriptionId, Infallible> {
+        Ok(SubscriptionId(s.to_string()))
+    }
+}
+
+impl From<String> for SubscriptionId {
+    fn from(text: String) -> SubscriptionId {
+        SubscriptionId(text)
+    }
+}
+
+impl<'a> From<&'a str> for SubscriptionId {
+    fn from(text: &'a str) -> SubscriptionId {
+        SubscriptionId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a SubscriptionId> for SubscriptionId {
+    fn from(id: &'a SubscriptionId) -> SubscriptionId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for SubscriptionId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for SubscriptionId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for SubscriptionId {
+    fn read(v: &Value, m: &mut Mode) -> Option<SubscriptionId> {
+        Some(SubscriptionId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SubscriptionItemId(pub(package) String)
+
+impl SubscriptionItemId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for SubscriptionItemId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for SubscriptionItemId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for SubscriptionItemId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for SubscriptionItemId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for SubscriptionItemId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for SubscriptionItemId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<SubscriptionItemId, Infallible> {
+        Ok(SubscriptionItemId(s.to_string()))
+    }
+}
+
+impl From<String> for SubscriptionItemId {
+    fn from(text: String) -> SubscriptionItemId {
+        SubscriptionItemId(text)
+    }
+}
+
+impl<'a> From<&'a str> for SubscriptionItemId {
+    fn from(text: &'a str) -> SubscriptionItemId {
+        SubscriptionItemId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a SubscriptionItemId> for SubscriptionItemId {
+    fn from(id: &'a SubscriptionItemId) -> SubscriptionItemId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for SubscriptionItemId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for SubscriptionItemId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for SubscriptionItemId {
+    fn read(v: &Value, m: &mut Mode) -> Option<SubscriptionItemId> {
+        Some(SubscriptionItemId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SubscriptionScheduleId(pub(package) String)
+
+impl SubscriptionScheduleId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for SubscriptionScheduleId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for SubscriptionScheduleId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for SubscriptionScheduleId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for SubscriptionScheduleId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for SubscriptionScheduleId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for SubscriptionScheduleId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<SubscriptionScheduleId, Infallible> {
+        Ok(SubscriptionScheduleId(s.to_string()))
+    }
+}
+
+impl From<String> for SubscriptionScheduleId {
+    fn from(text: String) -> SubscriptionScheduleId {
+        SubscriptionScheduleId(text)
+    }
+}
+
+impl<'a> From<&'a str> for SubscriptionScheduleId {
+    fn from(text: &'a str) -> SubscriptionScheduleId {
+        SubscriptionScheduleId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a SubscriptionScheduleId> for SubscriptionScheduleId {
+    fn from(id: &'a SubscriptionScheduleId) -> SubscriptionScheduleId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for SubscriptionScheduleId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for SubscriptionScheduleId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for SubscriptionScheduleId {
+    fn read(v: &Value, m: &mut Mode) -> Option<SubscriptionScheduleId> {
+        Some(SubscriptionScheduleId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TaxCodeId(pub(package) String)
+
+impl TaxCodeId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for TaxCodeId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for TaxCodeId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for TaxCodeId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for TaxCodeId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for TaxCodeId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for TaxCodeId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<TaxCodeId, Infallible> {
+        Ok(TaxCodeId(s.to_string()))
+    }
+}
+
+impl From<String> for TaxCodeId {
+    fn from(text: String) -> TaxCodeId {
+        TaxCodeId(text)
+    }
+}
+
+impl<'a> From<&'a str> for TaxCodeId {
+    fn from(text: &'a str) -> TaxCodeId {
+        TaxCodeId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a TaxCodeId> for TaxCodeId {
+    fn from(id: &'a TaxCodeId) -> TaxCodeId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for TaxCodeId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for TaxCodeId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for TaxCodeId {
+    fn read(v: &Value, m: &mut Mode) -> Option<TaxCodeId> {
+        Some(TaxCodeId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TaxDeductedAtSourceId(pub(package) String)
+
+impl TaxDeductedAtSourceId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for TaxDeductedAtSourceId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for TaxDeductedAtSourceId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for TaxDeductedAtSourceId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for TaxDeductedAtSourceId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for TaxDeductedAtSourceId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for TaxDeductedAtSourceId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<TaxDeductedAtSourceId, Infallible> {
+        Ok(TaxDeductedAtSourceId(s.to_string()))
+    }
+}
+
+impl From<String> for TaxDeductedAtSourceId {
+    fn from(text: String) -> TaxDeductedAtSourceId {
+        TaxDeductedAtSourceId(text)
+    }
+}
+
+impl<'a> From<&'a str> for TaxDeductedAtSourceId {
+    fn from(text: &'a str) -> TaxDeductedAtSourceId {
+        TaxDeductedAtSourceId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a TaxDeductedAtSourceId> for TaxDeductedAtSourceId {
+    fn from(id: &'a TaxDeductedAtSourceId) -> TaxDeductedAtSourceId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for TaxDeductedAtSourceId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for TaxDeductedAtSourceId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for TaxDeductedAtSourceId {
+    fn read(v: &Value, m: &mut Mode) -> Option<TaxDeductedAtSourceId> {
+        Some(TaxDeductedAtSourceId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TaxIdId(pub(package) String)
+
+impl TaxIdId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for TaxIdId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for TaxIdId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for TaxIdId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for TaxIdId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for TaxIdId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for TaxIdId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<TaxIdId, Infallible> {
+        Ok(TaxIdId(s.to_string()))
+    }
+}
+
+impl From<String> for TaxIdId {
+    fn from(text: String) -> TaxIdId {
+        TaxIdId(text)
+    }
+}
+
+impl<'a> From<&'a str> for TaxIdId {
+    fn from(text: &'a str) -> TaxIdId {
+        TaxIdId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a TaxIdId> for TaxIdId {
+    fn from(id: &'a TaxIdId) -> TaxIdId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for TaxIdId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for TaxIdId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for TaxIdId {
+    fn read(v: &Value, m: &mut Mode) -> Option<TaxIdId> {
+        Some(TaxIdId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TaxRateId(pub(package) String)
+
+impl TaxRateId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for TaxRateId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for TaxRateId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for TaxRateId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for TaxRateId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for TaxRateId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for TaxRateId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<TaxRateId, Infallible> {
+        Ok(TaxRateId(s.to_string()))
+    }
+}
+
+impl From<String> for TaxRateId {
+    fn from(text: String) -> TaxRateId {
+        TaxRateId(text)
+    }
+}
+
+impl<'a> From<&'a str> for TaxRateId {
+    fn from(text: &'a str) -> TaxRateId {
+        TaxRateId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a TaxRateId> for TaxRateId {
+    fn from(id: &'a TaxRateId) -> TaxRateId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for TaxRateId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for TaxRateId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for TaxRateId {
+    fn read(v: &Value, m: &mut Mode) -> Option<TaxRateId> {
+        Some(TaxRateId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TestHelpersTestClockId(pub(package) String)
+
+impl TestHelpersTestClockId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for TestHelpersTestClockId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for TestHelpersTestClockId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for TestHelpersTestClockId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for TestHelpersTestClockId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for TestHelpersTestClockId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for TestHelpersTestClockId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<TestHelpersTestClockId, Infallible> {
+        Ok(TestHelpersTestClockId(s.to_string()))
+    }
+}
+
+impl From<String> for TestHelpersTestClockId {
+    fn from(text: String) -> TestHelpersTestClockId {
+        TestHelpersTestClockId(text)
+    }
+}
+
+impl<'a> From<&'a str> for TestHelpersTestClockId {
+    fn from(text: &'a str) -> TestHelpersTestClockId {
+        TestHelpersTestClockId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a TestHelpersTestClockId> for TestHelpersTestClockId {
+    fn from(id: &'a TestHelpersTestClockId) -> TestHelpersTestClockId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for TestHelpersTestClockId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for TestHelpersTestClockId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for TestHelpersTestClockId {
+    fn read(v: &Value, m: &mut Mode) -> Option<TestHelpersTestClockId> {
+        Some(TestHelpersTestClockId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TopupId(pub(package) String)
+
+impl TopupId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for TopupId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for TopupId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for TopupId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for TopupId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for TopupId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for TopupId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<TopupId, Infallible> {
+        Ok(TopupId(s.to_string()))
+    }
+}
+
+impl From<String> for TopupId {
+    fn from(text: String) -> TopupId {
+        TopupId(text)
+    }
+}
+
+impl<'a> From<&'a str> for TopupId {
+    fn from(text: &'a str) -> TopupId {
+        TopupId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a TopupId> for TopupId {
+    fn from(id: &'a TopupId) -> TopupId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for TopupId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for TopupId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for TopupId {
+    fn read(v: &Value, m: &mut Mode) -> Option<TopupId> {
+        Some(TopupId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TransferId(pub(package) String)
+
+impl TransferId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for TransferId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for TransferId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for TransferId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for TransferId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for TransferId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for TransferId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<TransferId, Infallible> {
+        Ok(TransferId(s.to_string()))
+    }
+}
+
+impl From<String> for TransferId {
+    fn from(text: String) -> TransferId {
+        TransferId(text)
+    }
+}
+
+impl<'a> From<&'a str> for TransferId {
+    fn from(text: &'a str) -> TransferId {
+        TransferId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a TransferId> for TransferId {
+    fn from(id: &'a TransferId) -> TransferId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for TransferId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for TransferId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for TransferId {
+    fn read(v: &Value, m: &mut Mode) -> Option<TransferId> {
+        Some(TransferId(Read::read(v, m)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TransferReversalId(pub(package) String)
+
+impl TransferReversalId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Serialize for TransferReversalId {
+    fn to_json(&self) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl Cursor for TransferReversalId {
+    fn cursor(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+impl Display for TransferReversalId {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(&self.0)
+    }
+}
+
+impl Deref for TransferReversalId {
+    type Target = str
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for TransferReversalId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for TransferReversalId {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<TransferReversalId, Infallible> {
+        Ok(TransferReversalId(s.to_string()))
+    }
+}
+
+impl From<String> for TransferReversalId {
+    fn from(text: String) -> TransferReversalId {
+        TransferReversalId(text)
+    }
+}
+
+impl<'a> From<&'a str> for TransferReversalId {
+    fn from(text: &'a str) -> TransferReversalId {
+        TransferReversalId(text.to_string())
+    }
+}
+
+impl<'a> From<&'a TransferReversalId> for TransferReversalId {
+    fn from(id: &'a TransferReversalId) -> TransferReversalId {
+        id.clone()
+    }
+}
+
+impl PartialEq<str> for TransferReversalId {
+    fn eq(&self, other: &str) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<String> for TransferReversalId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Read for TransferReversalId {
+    fn read(v: &Value, m: &mut Mode) -> Option<TransferReversalId> {
+        Some(TransferReversalId(Read::read(v, m)?))
+    }
+}
