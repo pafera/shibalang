@@ -20,6 +20,7 @@ mod expand;
 mod foreign;
 mod forms;
 mod futures;
+mod hashes;
 mod json;
 mod kinds;
 mod layout;

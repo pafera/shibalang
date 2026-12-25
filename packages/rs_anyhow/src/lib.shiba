@@ -11,10 +11,42 @@ use std::marker::Static
 pub type Result<T, E = Error> = std::result::Result<T, E>
 
 /// Any error, with the contexts given to it.
-pub struct Error {
-    /// The latest context first.
-    contexts: Vec<String>
-    cause: Box<dyn StdError + Send + Sync>
+pub struct Error { inner: Box<dyn StdError + Send + Sync> }
+
+/// A context and what it was given to.
+struct Layer {
+    text: String
+    next: Box<dyn StdError + Send + Sync>
+}
+
+impl Debug for Layer {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&self.text)
+    }
+}
+
+impl Display for Layer {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&self.text)
+    }
+}
+
+impl StdError for Layer {
+    fn source(&self) -> Option<&dyn StdError + 'static> {
+        Some(self.next.as_ref())
+    }
+}
+
+/// The errors of `Error::chain`.
+pub struct Chain<'a> { next: Option<&'a dyn StdError + 'static> }
+
+impl<'a> Iterator for Chain<'a> {
+    type Item = &'a dyn StdError + 'static
+    fn next(&mut self) -> Option<&'a dyn StdError + 'static> {
+        let error = self.next?
+        self.next = error.source()
+        Some(error)
+    }
 }
 
 /// The cause of an `Error` made from a message.
@@ -43,10 +75,7 @@ impl<E> From<E> for Error where E: StdError + Send + Sync + Static {
 impl Error {
     /// An error with `error` as its cause.
     pub fn new<E>(error: E) -> Error where E: StdError + Send + Sync + Static {
-        Error {
-            contexts: Vec::new(),
-            cause: Box::new(error),
-        }
+        Error { inner: Box::new(error) }
     }
     /// An error that says `message`.
     pub fn msg<M>(message: M) -> Error where M: Display {
@@ -54,23 +83,43 @@ impl Error {
     }
     /// This error, with `context` before what it says.
     pub fn context<C>(self, context: C) -> Error where C: Display {
-        let mut error = self
-        error.contexts.insert(0, context.to_string())
+        Error { inner: Box::new(
+            Layer {
+                text: context.to_string(),
+                next: self.inner,
+            },
+        ) }
+    }
+    /// This error and what it comes from, the latest context first.
+    pub fn chain(&self) -> Chain<'_> {
+        Chain { next: Some(self.inner.as_ref()) }
+    }
+    /// What this error comes from.
+    pub fn source(&self) -> Option<&dyn StdError + 'static> {
+        self.inner.source()
+    }
+    /// The last error of the chain.
+    pub fn root_cause(&self) -> &dyn StdError + 'static {
+        let mut error: &dyn StdError + 'static = self.inner.as_ref()
+        while let Some(source) = error.source() {
+            error = source
+        }
         error
     }
-    /// What each error in the chain says, the latest context first.
-    pub fn chain(&self) -> impl Iterator<Item = String> {
-        self.messages().into_iter()
+    /// The error under the contexts, if it is a `T`.
+    pub fn downcast_ref<T>(&self) -> Option<&T> where T: StdError + 'static {
+        let mut error: &dyn StdError + 'static = self.inner.as_ref()
+        while let Some(layer) = error.downcast_ref::<Layer>() {
+            error = layer.next.as_ref()
+        }
+        error.downcast_ref::<T>()
+    }
+    /// Whether the error under the contexts is a `T`.
+    pub fn is<T>(&self) -> bool where T: StdError + 'static {
+        self.downcast_ref::<T>().is_some()
     }
     fn messages(&self) -> Vec<String> {
-        let mut out = self.contexts.clone()
-        out.push(self.cause.to_string())
-        let mut source = self.cause.source()
-        while let Some(error) = source {
-            out.push(error.to_string())
-            source = error.source()
-        }
-        out
+        self.chain().map(fn(error) { error.to_string() }).collect()
     }
 }
 
@@ -78,11 +127,10 @@ impl Error {
 /// whole chain, separated by `: `.
 impl Display for Error {
     fn fmt(&self, formatter: &mut Formatter) {
-        let messages = self.messages()
         if formatter.alternate() {
-            formatter.write_str(&messages.join(": "))
+            formatter.write_str(&self.messages().join(": "))
         } else {
-            formatter.write_str(&messages[0])
+            formatter.write_str(&self.inner.to_string())
         }
     }
 }

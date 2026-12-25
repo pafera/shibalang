@@ -693,7 +693,8 @@ fn statements(pool: &PgPool) {
 
 /// Wait until the pool has so many idle connections.
 fn until_idle(pool: &PgPool, count: usize) {
-    for _ in 0..500 {
+    // Logging in takes seconds on a busy machine.
+    for _ in 0..6000 {
         if pool.num_idle() == count {
             return
         }

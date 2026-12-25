@@ -2,12 +2,14 @@
 // Only numbers and characters have an order in a pattern, as in Rust.
 fn f(x: bool) -> i32 {
     match x {
-        false..=true => 1 //~ E0710 //~ E0710
+        false..=true => 1 //~ E0710 5:9
+        //~ E0710 5:17
     }
 }
 
 fn g(x: u8) -> i32 {
-    match x { //~ E0330
+    match x { //~ E0330 11:5
+        //~ fix: 0 => { todo() }
         1.. => 1
     }
 }

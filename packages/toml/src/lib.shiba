@@ -56,115 +56,89 @@ pub fn from_value<T>(value: &Value) -> Result<T, TomlError> where T: json::Deser
     }
 }
 
-/// The span of the value `names` names in `table`: a value's own bytes, a
-/// table's header, an array-of-tables' headers. `None` when it is not there
-/// (a missing field, an unknown key, a flattened field).
-fn kind_word(node: &Node) -> &'static str {
-    match &node.kind {
-        Kind::Str(_) => "string"
-        Kind::Int(_) => "integer"
-        Kind::Float(_) => "floating point"
-        Kind::Bool(_) => "boolean"
-        Kind::Dt(_) => "string"
-        Kind::Arr(_) => "sequence"
-        Kind::Inline(_) => "map"
-    }
+/// Where the path of an error leads.
+enum Place<'t> {
+    Table(&'t Tab)
+    Node(&'t Node)
+    List(&'t [Tab])
 }
 
-/// The kind word of the leaf `names` resolves to in `table`, "" when the
-/// leaf is a table or the path does not resolve.
-fn leaf_word(table: &Tab, names: &[&str]) -> &'static str {
-    let mut cur = table
-    for (i, &name) in names.iter().enumerate() {
-        let last = i + 1 == names.len()
-        let Some(entry) = cur.entries.get(name) else {
-            continue
-        }
-        if last {
-            return match &entry.item {
-                Item::Val(node) => kind_word(node)
-                _ => ""
-            }
-        }
-        match &entry.item {
-            Item::Tab(inner) => cur = inner
-            Item::Val(node) => match &node.kind {
-                Kind::Inline(inner) => cur = inner
-                _ => return ""
-            }
-            Item::Aot(list) => {
-                for t in list.iter() {
-                    let word = leaf_word(t, &names[i + 1..])
-                    if !word.is_empty() {
-                        return word
-                    }
+impl<'t> Place<'t> {
+    /// What `name`, a key or `[n]`, names here.
+    fn step(&self, name: &str) -> Option<Place<'t>> {
+        if let Some(at) = name.strip_prefix("[").and_then(fn(rest) { rest.strip_suffix("]") }) {
+            let at: usize = at.parse().ok()?
+            return match self {
+                Place::List(list) => list.get(at).map(fn(tab) { Place::Table(tab) })
+                Place::Node(node) => match &node.kind {
+                    Kind::Arr(arr) => arr.items.get(at).map(fn(item) { Place::Node(item) })
+                    _ => None
                 }
-                return ""
+                Place::Table(_) => None
             }
         }
+        let entry = self.table()?.entries.get(name)?
+        Some(
+            match &entry.item {
+                Item::Tab(inner) => Place::Table(inner)
+                Item::Val(node) => Place::Node(node)
+                Item::Aot(list) => Place::List(list)
+            },
+        )
     }
-    ""
+    fn table(&self) -> Option<&'t Tab> {
+        match self {
+            Place::Table(tab) => Some(*tab)
+            Place::Node(node) => match &node.kind {
+                Kind::Inline(tab) => Some(tab)
+                _ => None
+            }
+            Place::List(_) => None
+        }
+    }
+    /// A value's own bytes, a table's header, or the headers of a list of tables.
+    fn span(&self) -> (usize, usize) {
+        match self {
+            Place::Table(tab) => tab.hdr_span
+            Place::Node(node) => node.span
+            Place::List(list) => (list[0].hdr_span.0, list[list.len() - 1].hdr_span.1)
+        }
+    }
 }
 
-/// The span of the AoT element `names` faults in: the element whose leaf
-/// value the error describes (`invalid type: integer ...`), else the first
-/// element the rest of the path resolves in. The read path carries no
-/// element index (a `Vec` read reports the failing element's own value),
-/// so the wording is the only evidence. Datetimes read as strings.
-fn aot_value_span(list: &[Tab], names: &[&str], message: &str) -> Option<(usize, usize)> {
-    let mut fallback = None
-    for t in list.iter() {
-        let Some(span) = value_span(t, names, message) else {
-            continue
+/// The keys and `[n]` of a path such as `a[0].b`.
+fn steps(path: &str) -> Vec<&str> {
+    let mut names = Vec::new()
+    for part in path.split('.') {
+        let mut rest = part
+        while let Some(at) = rest[1.min(rest.len())..].find("[") {
+            names.push(&rest[..at + 1])
+            rest = &rest[at + 1..]
         }
-        if fallback.is_none() {
-            fallback = Some(span)
-        }
-        let word = leaf_word(t, names)
-        if !word.is_empty() &&
-            (message.contains(&format("invalid type: {word}")) ||
-                (word == "integer" && message.contains("integer out of range"))) {
-            return Some(span)
-        }
+        names.push(rest)
     }
-    fallback
+    names
 }
 
-fn value_span(table: &Tab, names: &[&str], message: &str) -> Option<(usize, usize)> {
-    let mut cur = table
-    for (i, &name) in names.iter().enumerate() {
-        let last = i + 1 == names.len()
-        // A flattened field's name is not a key of the document: skip it.
-        let Some(entry) = cur.entries.get(name) else {
-            continue
-        }
-        if last {
-            return Some(
-                match &entry.item {
-                    Item::Val(node) => node.span
-                    Item::Tab(inner) => inner.hdr_span
-                    Item::Aot(list) => {
-                        if list.len() == 1 {
-                            list[0].hdr_span
-                        } else {
-                            (list[0].hdr_span.0, list[list.len() - 1].hdr_span.1)
-                        }
-                    }
-                },
-            )
-        }
-        match &entry.item {
-            Item::Tab(inner) => cur = inner
-            Item::Val(node) => match &node.kind {
-                Kind::Inline(inner) => cur = inner
-                _ => return None
+/// The span of the value `names` names. `None` when it is not there (a missing field, an
+/// unknown key, a flattened field).
+fn value_span(root: &Tab, names: &[&str]) -> Option<(usize, usize)> {
+    let mut place = Place::Table(root)
+    let mut found = false
+    for name in names.iter() {
+        match place.step(name) {
+            Some(next) => {
+                place = next
+                found = true
             }
-            Item::Aot(list) => {
-                return aot_value_span(list, &names[i + 1..], message)
+            None => {
+                // A flattened field's name is not a key of the document: skip it.
+                place.table()?
+                found = false
             }
         }
     }
-    None
+    found.then(fn() { place.span() })
 }
 
 /// A typed-read failure, placed on the value its `field `a.b`` names: the
@@ -186,60 +160,25 @@ fn read_error(text: &str, message: &str) -> TomlError {
     let Ok(parsed) = parse_tree(text, false) else {
         return error
     }
-    let names: Vec<&str> = path.split('.').collect()
-    let missing = message.contains("missing field")
-    let unknown = message.contains("unknown field")
-    let missing_name = match message.split_once("missing field `") {
-        Some((_, rest)) => match rest.split_once('`') {
-            Some((name, _)) => name
-            None => ""
-        }
-        None => ""
-    }
-    if missing || unknown {
+    let names = steps(path)
+    if message.contains("missing field") || message.contains("unknown field") {
         // `field `a.host`: missing field `host`` names the table searched
         // (`a`), not the missing key: walk to the deepest table the path
         // resolves to, which is the parent when the path is complete.
-        let mut table = &parsed.root
+        let mut place = Place::Table(&parsed.root)
         let mut span = (0, 0)
         for name in names.iter() {
-            let Some(entry) = table.entries.get(*name) else {
+            let Some(next) = place.step(name) else {
                 break
             }
-            match &entry.item {
-                Item::Tab(inner) => {
-                    span = inner.hdr_span
-                    table = inner
-                }
-                Item::Val(node) => match &node.kind {
-                    Kind::Inline(inner) => {
-                        span = node.span
-                        table = inner
-                    }
-                    _ => break
-                }
-                Item::Aot(list) => {
-                    // The element searched is the first that lacks the
-                    // missing field: the read fails on it first.
-                    let mut found = list.last()
-                    if !missing_name.is_empty() {
-                        for t in list.iter() {
-                            if !t.entries.contains_key(missing_name) {
-                                found = Some(t)
-                                break
-                            }
-                        }
-                    }
-                    if let Some(t) = found {
-                        span = t.hdr_span
-                        table = t
-                    }
-                }
+            place = next
+            if place.table().is_some() {
+                span = place.span()
             }
         }
         return error.placed(text, span.0, span.1)
     }
-    if let Some((a, z)) = value_span(&parsed.root, names.as_slice(), message) {
+    if let Some((a, z)) = value_span(&parsed.root, names.as_slice()) {
         return error.placed(text, a, z)
     }
     error

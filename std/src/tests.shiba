@@ -8314,7 +8314,7 @@ fn a_type_refuses_a_value_in_its_own_words() {
     assert(json::from_str::<Even>("4").unwrap().number == 4)
     match json::from_str::<Vec<Even>>("[2, 3]") {
         Ok(_) => panic("3 is odd")
-        Err(error) => assert_eq(error.message(), "3 is odd")
+        Err(error) => assert_eq(error.message(), "field `[1]`: 3 is odd")
     }
 }
 
@@ -8485,4 +8485,25 @@ fn a_list_of_strings_compares_with_literals() {
     assert(names == ["a", "b"] && names == &["a", "b"] && names == vec!["a", "b"])
     assert(vec!["a", "b"] == names && names == ["a", "b"].as_slice())
     assert(names != ["a"] && names != ["a", "c"])
+}
+
+#[test]
+fn chunk_by_splits_where_neighbours_differ() {
+    let runs: Vec<&[i32]> = [1, 1, 2, 3, 3].chunk_by(fn(a, b) { a == b }).collect()
+    assert_eq(format("{runs:?}").as_str(), "[[1, 1], [2], [3, 3]]")
+    let none: [i32; 0] = []
+    assert(none.chunk_by(fn(a, b) { a == b }).next().is_none())
+}
+
+#[test]
+fn json_goes_through_readers_and_writers() {
+    let mut out: Vec<u8> = Vec::new()
+    json::to_writer(&mut out, &vec![1, 2]).unwrap()
+    json::to_writer(&mut out, " x").unwrap()
+    assert_eq(out.as_slice(), b"[1,2]\" x\"")
+    let read: Vec<i32> = json::from_reader(&b"[3, 4]"[..]).unwrap()
+    assert_eq(read, vec![3, 4])
+    let raw: BTreeMap<String, json::RawValue> = json::from_str("{\"a\": [1, {\"b\": 2}]}").unwrap()
+    assert_eq(raw["a"].get(), "[1,{\"b\":2}]")
+    assert_eq(json::to_string(&raw).as_str(), "{\"a\":[1,{\"b\":2}]}")
 }

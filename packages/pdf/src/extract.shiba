@@ -59,7 +59,7 @@ impl Display for OutputError {
 }
 
 impl std::error::Error for OutputError {
-    fn source(&self) -> Option<&dyn std::error::Error> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             OutputError::PdfError(why) => Some(why)
             _ => None
@@ -86,7 +86,7 @@ impl Display for ExtractError {
 }
 
 impl std::error::Error for ExtractError {
-    fn source(&self) -> Option<&dyn std::error::Error> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             ExtractError::Output(why) => Some(why)
             ExtractError::Unsupported(_) => None

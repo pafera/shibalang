@@ -15,7 +15,7 @@ use crate::names::Crate;
 use crate::scopes::Here;
 use crate::{
     absent, anyhow, axum, blocks, bounds, comments, deps, elses, errors, foreign, forms, futures,
-    json, locals, rusqlite, selects, serdes, sqlx, tauri, threads, tracing, tree,
+    hashes, json, locals, rusqlite, selects, serdes, sqlx, tauri, threads, tracing, tree,
 };
 
 /// How often each rule was used.
@@ -61,7 +61,7 @@ pub fn rewrite_in(
 ) -> Option<Result<Rewritten, &'static str>> {
     let mut out = Rewritten::default();
     let mut text = text.to_string();
-    let passes: [&Pass<'_>; 26] = [
+    let passes: [&Pass<'_>; 27] = [
         &blocks::rewrite,
         &|text, file, edits, out| bounds::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| serdes::rewrite(text, file, crates, edits, out),
@@ -77,6 +77,7 @@ pub fn rewrite_in(
         &|text, file, edits, out| tauri::rewrite(text, file, crates, here, edits, out),
         &|text, file, edits, out| rusqlite::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| axum::rewrite(text, file, crates, edits, out),
+        &|text, file, edits, out| hashes::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| tracing::rewrite(text, file, crates, module, edits, out),
         &|text, file, edits, out| anyhow::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| errors::rewrite(text, file, crates, edits, out),
@@ -142,6 +143,11 @@ pub fn arguments(call: &syn::Macro) -> Vec<Expr> {
     if let Ok(list) = call.parse_body_with(Punctuated::<Expr, Token![;]>::parse_terminated) {
         return list.into_iter().collect();
     }
+    if name == "json" {
+        let mut found = Vec::new();
+        json_values(call.tokens.clone(), &mut found);
+        return found;
+    }
     if name != "matches" && name != "assert_matches" {
         return Vec::new();
     }
@@ -152,6 +158,28 @@ pub fn arguments(call: &syn::Macro) -> Vec<Expr> {
         Ok(vec![first])
     })
     .unwrap_or_default()
+}
+
+/// The expressions in the objects and lists of a `json!`.
+fn json_values(tokens: TokenStream, found: &mut Vec<Expr>) {
+    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+    let is = |at: usize, mark: char| matches!(tokens.get(at), Some(TokenTree::Punct(it)) if it.as_char() == mark);
+    // Not a colon of `a::b`.
+    let colon = |at: usize| is(at, ':') && !is(at + 1, ':') && !(at > 0 && is(at - 1, ':'));
+    let mut start = 0;
+    for at in 0..=tokens.len() {
+        if at < tokens.len() && !is(at, ',') && !colon(at) {
+            continue;
+        }
+        let part = &tokens[start..at];
+        start = at + 1;
+        match part {
+            [TokenTree::Group(group)] if group.delimiter() != Delimiter::Parenthesis => {
+                json_values(group.stream(), found);
+            }
+            _ => found.extend(syn::parse2::<Expr>(part.iter().cloned().collect())),
+        }
+    }
 }
 
 /// `text` with the braces doubled in a message that is all of the arguments:

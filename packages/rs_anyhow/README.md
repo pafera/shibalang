@@ -25,7 +25,8 @@ A macro is a call: `anyhow!("..")` is `Error::msg(format(".."))`, `bail!("..")` 
 `return Err(Error::msg(format("..")))`, and `anyhow::Ok(x)` is
 `Ok::<_, rs_anyhow::Error>(x)`.
 
-Differences from Rust: `chain` gives each error's text, not the error, and there
-is no backtrace.
+Differences from Rust: a context is kept as its text, so `downcast_ref` finds only the
+error under the contexts, and there is no backtrace.
 
-Left out: `downcast`, `downcast_ref`, `is`, `source` and `root_cause`.
+Left out: `downcast` by value, `downcast_mut`, and a `downcast_ref` to a type that is no
+error, such as the text of `anyhow!`.

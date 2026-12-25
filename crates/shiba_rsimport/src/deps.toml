@@ -22,7 +22,7 @@
 to = "std::json"
 plain = ["Map", "map::Map"]
 drop = []
-differs = "JSON: `remove` keeps the rest of an object in order; `1 == 1.0`; `0.1f32` prints `0.1`; NaN is not null; `{:#}` is compact; typed reads accept a field twice; error texts differ"
+differs = "JSON: `remove` keeps the rest of an object in order; `1 == 1.0`; `0.1f32` prints `0.1`; NaN is not null; `{:#}` is compact; typed reads accept a field twice; error texts differ; a `RawValue` holds the value without the spaces it was written with"
 
 [serde_json.without]
 preserve_order = "JSON objects keep insertion order; serde_json sorted their keys"
@@ -38,6 +38,10 @@ preserve_order = "JSON objects keep insertion order; serde_json sorted their key
 "from_str" = "from_str"
 "from_slice" = "from_slice"
 "json" = "json!"
+"from_reader" = "from_reader"
+"to_writer" = "to_writer"
+"to_writer_pretty" = "to_writer_pretty"
+"value::RawValue" = "RawValue"
 # `json.rs` rewrites their calls.
 "to_string" = "to_string"
 "to_string_pretty" = "to_string_pretty"

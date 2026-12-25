@@ -415,6 +415,28 @@ impl<'a, T> IntoIterator for &'a mut [T] {
     }
 }
 
+/// The runs of `chunk_by`.
+pub struct ChunkBy<'a, T, F> {
+    rest: &'a [T]
+    same: F
+}
+
+impl<'a, T, F> Iterator for ChunkBy<'a, T, F> where F: FnMut(&T, &T) -> bool {
+    type Item = &'a [T]
+    fn next(&mut self) -> Option<&'a [T]> {
+        if self.rest.is_empty() {
+            return None
+        }
+        let mut end = 1
+        while end < self.rest.len() && (self.same)(&self.rest[end - 1], &self.rest[end]) {
+            end += 1
+        }
+        let (run, rest) = self.rest.split_at(end)
+        self.rest = rest
+        Some(run)
+    }
+}
+
 /// Runs of `size` elements of a slice, by mutable reference; the last may be
 /// shorter. See `chunks_mut`.
 pub struct ChunksMut<'a, T> {
@@ -1780,6 +1802,13 @@ impl<T> [T] {
             }
         }
         Err(low)
+    }
+    /// The runs in which `same` holds for each two neighbours.
+    pub fn chunk_by<F>(&self, same: F) -> ChunkBy<'_, T, F> where F: FnMut(&T, &T) -> bool {
+        ChunkBy {
+            rest: self,
+            same,
+        }
     }
     /// Every run of `size` consecutive elements.
     #[track_caller]

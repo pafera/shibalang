@@ -65,3 +65,17 @@ fn an_errors_own_sources_are_in_the_chain() {
     assert_eq(error.chain().count(), 2)
     assert(format("{error:?}").starts_with("outer\n\nCaused by:\n    "))
 }
+
+#[test]
+fn an_error_under_contexts_is_found() {
+    let error = read("/no/such/file").context("start").unwrap_err()
+    let found = error.downcast_ref::<std::io::Error>().unwrap()
+    assert_eq(found.kind(), std::io::ErrorKind::NotFound)
+    assert(error.is::<std::io::Error>())
+    assert(!error.is::<std::fmt::Error>())
+    let source = error.source().unwrap()
+    assert_eq(source.to_string().as_str(), "reading /no/such/file")
+    assert(source.source().unwrap().is::<std::io::Error>())
+    assert_eq(error.root_cause().to_string(), found.to_string())
+    assert(Error::msg("alone").source().is_none())
+}

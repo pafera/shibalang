@@ -178,48 +178,42 @@ impl Json<'_> {
             .collect()
     }
 
-    /// The text of a `json!` value, with an object in a block for each `{..}`
-    /// that has a key which is no literal; `None` when there is none.
-    fn value(&self, group: &Group, item: &Item, call: &str) -> Option<String> {
+    /// Make an object in a block for each `{..}` of a `json!` value that has a key
+    /// which is no literal. Whether there is one.
+    fn value(&mut self, group: &Group, item: &Item, call: &str) -> bool {
         let place = group.span().byte_range();
         let entries = (group.delimiter() == Delimiter::Brace).then(|| entries(group.stream()));
         if let Some(Some(entries)) = &entries {
             if entries.iter().any(|entry| !entry.literal) {
                 let head = &item.head;
-                let mut out = format!("({{ let mut json_object = {head}::Map::new(); ");
+                let mut before = format!("({{ let mut json_object = {head}::Map::new(); ");
+                let mut at = place.start;
                 for entry in entries {
-                    let key = &self.text[entry.key.clone()];
-                    let value = match &entry.group {
-                        Some(group) => self.value(group, item, call),
-                        None => None,
-                    };
-                    let value = value.unwrap_or(self.text[entry.value.clone()].to_string());
-                    out.push_str(&format!(
-                        "json_object.insert(({key}).into(), {call}!({value})); "
-                    ));
+                    let new = format!("{before}json_object.insert((");
+                    self.edits.replace(at..entry.key.start, new);
+                    let gap = entry.key.end..entry.value.start;
+                    self.edits.replace(gap, format!(").into(), {call}!("));
+                    if let Some(group) = &entry.group {
+                        self.value(group, item, call);
+                    }
+                    at = entry.value.end;
+                    before = ")); ".to_string();
                 }
-                out.push_str(&format!("{head}::Value::Object(json_object) }})"));
-                return Some(out);
+                let end = format!("{before}{head}::Value::Object(json_object) }})");
+                self.edits.replace(at..place.end, end);
+                return true;
             }
         }
-        let mut out = String::new();
-        let mut at = place.start;
+        let mut found = false;
         for token in group.stream() {
             // `f({..})` is a call, not a value: its braces are a block.
-            let TokenTree::Group(inner) = token else {
-                continue;
-            };
-            if inner.delimiter() == Delimiter::Parenthesis {
-                continue;
-            }
-            if let Some(new) = self.value(&inner, item, call) {
-                let inner = inner.span().byte_range();
-                out.push_str(&self.text[at..inner.start]);
-                out.push_str(&new);
-                at = inner.end;
+            if let TokenTree::Group(inner) = token {
+                if inner.delimiter() != Delimiter::Parenthesis {
+                    found |= self.value(&inner, item, call);
+                }
             }
         }
-        (at > place.start).then(|| out + &self.text[at..place.end])
+        found
     }
 }
 
@@ -357,6 +351,22 @@ impl<'ast> Visit<'ast> for Json<'_> {
         }
     }
 
+    /// `&RawValue` borrows the text that was read; shiba's owns its own.
+    fn visit_generic_argument(&mut self, argument: &'ast syn::GenericArgument) {
+        if let syn::GenericArgument::Type(syn::Type::Reference(ty)) = argument {
+            if let syn::Type::Path(inner) = &*ty.elem {
+                if self
+                    .item(&inner.path)
+                    .is_some_and(|item| item.rest == "RawValue")
+                {
+                    (self.edits).replace(range(ty).start..range(inner).start, "");
+                    count(&mut self.out.counts, RULE, 1);
+                }
+            }
+        }
+        visit::visit_generic_argument(self, argument);
+    }
+
     fn visit_macro(&mut self, call: &'ast syn::Macro) {
         for argument in &arguments(call) {
             self.visit_expr(argument);
@@ -367,14 +377,10 @@ impl<'ast> Visit<'ast> for Json<'_> {
         let name = &self.text[range(&call.path)];
         let mut tokens = call.tokens.clone().into_iter();
         if let (Some(TokenTree::Group(group)), None) = (tokens.next(), tokens.next()) {
-            if let Some(new) = self.value(&group, &item, name) {
-                // A binding of that name would be hidden.
-                let mut words = BTreeSet::new();
-                names::words(group.stream(), &mut words);
-                if words.contains("json_object") {
-                    return;
-                }
-                self.edits.replace(group.span().byte_range(), new);
+            // A binding of that name would be hidden.
+            let mut words = BTreeSet::new();
+            names::words(group.stream(), &mut words);
+            if !words.contains("json_object") && self.value(&group, &item, name) {
                 count(&mut self.out.counts, RULE, 1);
             }
         }

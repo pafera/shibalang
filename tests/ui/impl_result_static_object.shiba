@@ -1,0 +1,46 @@
+// A trait that gives a `'static` object: an impl that gives a borrowed one breaks it.
+use std::error::Error
+use std::fmt
+
+trait Give {
+    fn give(&self) -> Option<&(dyn Error + 'static)>
+}
+
+#[derive(Debug)]
+struct Text<'a>(&'a str)
+
+impl<'a> fmt::Display for Text<'a> {
+    fn fmt(&self, formatter: &mut fmt::Formatter) {
+        formatter.write_str(self.0)
+    }
+}
+
+impl<'a> Error for Text<'a> {}
+
+impl<'a> Give for Text<'a> {
+    fn give(&self) -> Option<&dyn Error> { //~ E0805
+        Some(self)
+    }
+}
+
+struct Outer<'a>(Text<'a>)
+
+impl<'a> fmt::Debug for Outer<'a> {
+    fn fmt(&self, formatter: &mut fmt::Formatter) {
+        formatter.write_str("outer")
+    }
+}
+
+impl<'a> fmt::Display for Outer<'a> {
+    fn fmt(&self, formatter: &mut fmt::Formatter) {
+        formatter.write_str("outer")
+    }
+}
+
+impl<'a> Error for Outer<'a> {
+    fn source(&self) -> Option<&dyn Error> { //~ E0805
+        Some(&self.0)
+    }
+}
+
+fn main() {}

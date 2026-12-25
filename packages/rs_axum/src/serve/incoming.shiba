@@ -709,7 +709,7 @@ impl std::fmt::Display for ReadError {
 }
 
 impl std::error::Error for ReadError {
-    fn source(&self) -> Option<&dyn std::error::Error> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         Some(&self.why)
     }
 }

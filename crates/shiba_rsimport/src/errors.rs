@@ -224,7 +224,7 @@ impl Made {
             let rest = if all { "" } else { "            _ => None,\n" };
             impls.push_str(&format!(
                 "\n\n{outer}impl{generics} std::error::Error for {of} {{\n    fn source(&self) -> \
-                 Option<&dyn std::error::Error> {{\n        match self {{\n\
+                 Option<&(dyn std::error::Error + 'static)> {{\n        match self {{\n\
                  {sources}{rest}        }}\n    }}\n}}"
             ));
         }
@@ -370,8 +370,13 @@ impl Case {
             } else {
                 field.local.clone()
             };
+            // Its `source` is a method of its own: `anyhow::Error` is no `Error`.
+            let source = match field.ty.as_str() {
+                "anyhow::Error" => format!("{value}.source()"),
+                _ => format!("std::error::Error::source({value})"),
+            };
             return Some(format!(
-                "            {cfg}{} => std::error::Error::source({value}),\n",
+                "            {cfg}{} => {source},\n",
                 self.pattern(|_| true)
             ));
         }

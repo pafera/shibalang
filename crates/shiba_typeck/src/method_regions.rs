@@ -85,13 +85,14 @@ pub(crate) struct Regions<'a, 'pkg> {
     met: [Vec<Vec<Region>>; 2],
     /// While the result is related.
     result: Option<Output>,
+    /// The trait's and the impl's lifetime of the reference right around, which an
+    /// object without one has too.
+    within: Option<[Region; 2]>,
 }
 
 /// What the lifetimes without a name are in a result.
 #[derive(Clone, Copy)]
 struct Output {
-    /// How many references are around.
-    around: u32,
     /// An elided one of the trait's, and of the impl's.
     elided: [Region; 2],
     /// The `'_` of the impl's header; `None` where the impl says `Self`.
@@ -153,6 +154,7 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
             given,
             met: Default::default(),
             result: None,
+            within: None,
         }
     }
 
@@ -231,15 +233,12 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
         match (tcx.kind(want), tcx.kind(have)) {
             (TyKind::Ref(x, m, a), TyKind::Ref(y, _, b)) => {
                 self.region(x, y, flip, false);
-                let outside = self.result;
-                if let Some(result) = &mut self.result {
-                    result.around += 1;
-                }
+                let outside = self.within.replace([x, y]);
                 self.relate(a, b, flip);
                 if m.is_mut() {
                     self.relate(a, b, !flip);
                 }
-                self.result = outside;
+                self.within = outside;
             }
             (TyKind::Ptr(m, a), TyKind::Ptr(_, b)) => {
                 self.relate(a, b, flip);
@@ -249,6 +248,7 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
             }
             (TyKind::Adt(id, xs), TyKind::Adt(other, ys)) if id == other => {
                 let both = invariant(self.ctxt, id);
+                let outside = self.within.take();
                 for (x, y) in xs.0.iter().zip(&ys.0) {
                     match (x, y) {
                         (GenericArg::Region(x), GenericArg::Region(y)) => {
@@ -263,6 +263,7 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
                         _ => {}
                     }
                 }
+                self.within = outside;
             }
             (TyKind::Tuple(xs), TyKind::Tuple(ys)) => {
                 for (x, y) in xs.into_iter().zip(ys) {
@@ -276,13 +277,18 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
                 self.callable(&(xs, x, false), &(ys, y, false), flip);
             }
             (TyKind::Dyn(xs, _, x), TyKind::Dyn(ys, _, y)) => {
-                // Behind a reference, its lifetime covers the `dyn`'s.
-                if let Some(result) = self.result.filter(|result| result.around == 0) {
+                let elided = match (self.within.take(), self.result) {
+                    // The references are compared.
+                    (Some(_), _) if x == Region::Erased && y == Region::Erased => None,
+                    (Some(within), _) => Some(within),
+                    (None, Some(result)) => Some(result.elided),
+                    (None, None) => Some([self.mark(false), self.mark(true)]),
+                };
+                if let Some([theirs, ours]) = elided {
                     let named = |region, elided| match region {
                         Region::Erased => elided,
                         _ => region,
                     };
-                    let [theirs, ours] = result.elided;
                     self.region(named(x, theirs), named(y, ours), flip, false);
                 }
                 for (x, y) in xs.iter().zip(&ys) {
@@ -447,7 +453,6 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
         }
         self.needs.append(&mut self.declared);
         self.result = Some(Output {
-            around: 0,
             elided: [theirs_elided, ours_elided],
             header,
         });
@@ -633,14 +638,18 @@ pub(crate) fn says_self(ctxt: &GlobalCtxt<'_>, method: DefId) -> bool {
 }
 
 /// Whether the trait's `method` gives a result that the impl chooses a part of: `Self`, a
-/// parameter, an associated type or a lifetime of the trait's.
+/// parameter, an associated type or a lifetime of the trait's. Or one with a `'static`
+/// part: `Option<&(dyn Error + 'static)>` borrows what `Option<&dyn Error>` does.
 pub fn chosen_result(ctxt: &GlobalCtxt<'_>, method: DefId) -> bool {
     let tcx = ctxt.tcx();
     let Some(sig) = ctxt.fn_sig(method) else {
         return false;
     };
     let above = ctxt.lifetimes_above(ctxt.pkg().def(method).parent);
-    let is_traits = |region| matches!(region, Region::Param(index) if index < above);
+    let is_traits = |region| match region {
+        Region::Param(index) => index < above,
+        other => other == Region::Static,
+    };
     let mut stack = vec![sig.output];
     while let Some(ty) = stack.pop() {
         let chosen = match tcx.kind(ty) {
@@ -798,6 +807,7 @@ fn fits(
         given,
         met: Default::default(),
         result: None,
+        within: None,
     };
     regions.callable(have, want, false);
     regions.hold()

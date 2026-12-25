@@ -14,7 +14,7 @@ use std::string::String
 /// The trait a recoverable failure implements.
 pub trait Error: Debug + Display {
     /// The lower-level error this one came from, when there is one.
-    fn source(&self) -> Option<&dyn Error> {
+    fn source(&self) -> Option<&dyn Error + 'static> {
         None
     }
     /// Which type this is, for `downcast_ref`. No other package can name `Asked`,
