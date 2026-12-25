@@ -187,41 +187,57 @@ impl Items {
     }
 
     /// Whether `path` from the module `at` leads, by way of the project's imports, to a path
-    /// that is `wanted`.
-    pub fn leads(&self, at: &Place, path: &[String], wanted: &dyn Fn(&[String]) -> bool) -> bool {
+    /// that is `wanted`, and whether it also names an item of the project.
+    pub fn leads(
+        &self,
+        at: &Place,
+        path: &[String],
+        wanted: &dyn Fn(&[String]) -> bool,
+    ) -> (bool, bool) {
+        let (mut leads, mut own) = (false, false);
         let mut seen = BTreeSet::new();
         let mut open = vec![(at.clone(), path.to_vec())];
         while let Some((at, path)) = open.pop() {
             if wanted(&path) {
-                return true;
+                leads = true;
+                continue;
             }
-            let Some((name, module)) = path.split_last() else {
+            // The modules it goes through; the name after them may be of a crate.
+            let known = (0..path.len()).rev().find_map(|len| match len {
+                0 => Some((at.clone(), 0)),
+                _ => Some((self.find(&at, &path[..len], 0)?, len)),
+            });
+            let Some((module, len)) = known else {
                 continue;
             };
-            let module = match module {
-                [] => Some(at),
-                _ => self.find(&at, module, 0),
-            };
-            let Some(module) = module.filter(|at| seen.insert((at.clone(), name.clone()))) else {
-                continue;
-            };
+            let (name, rest) = (&path[len], &path[len + 1..]);
             let Some(scope) = self.scopes.get(&module) else {
                 continue;
             };
+            if !seen.insert((module.clone(), path[len..].to_vec())) {
+                continue;
+            }
+            let inner = (
+                module.0,
+                [&module.1[..], std::slice::from_ref(name)].concat(),
+            );
+            own |= rest.is_empty()
+                && (scope.others.contains(name) || self.scopes.contains_key(&inner));
             let mut found: Vec<_> = (scope.uses.iter())
                 .filter(|leaf| !leaf.glob && leaf.local() == name)
-                .map(|leaf| leaf.path.clone())
+                .map(|leaf| [&leaf.path[..], rest].concat())
                 .collect();
-            // A name of its own hides those of the globs.
-            if found.is_empty() {
+            // A name of its own hides those of the globs. A crate is not looked for there:
+            // the path would grow for ever.
+            if found.is_empty() && rest.is_empty() {
                 let globs = scope.uses.iter().filter(|leaf| leaf.glob);
-                found.extend(
-                    globs.map(|leaf| [&leaf.path[..], std::slice::from_ref(name)].concat()),
-                );
+                found.extend(globs.map(|leaf| [&leaf.path[..], &path[len..]].concat()));
             }
+            // `use a::b as a` of a name that is no module does not end either.
+            found.retain(|path| path.len() <= 16);
             open.extend(found.into_iter().map(|path| (module.clone(), path)));
         }
-        false
+        (leads, own)
     }
 
     /// The module `path` names from `from`.

@@ -1488,3 +1488,33 @@ fn main() {
 "#;
     assert_eq!(all.get(..wanted.len()), Some(wanted), "{all}");
 }
+
+/// The crate brought in whole, and an import that also names a function or a module.
+#[test]
+fn templates_are_found_through_the_project() {
+    let source = r#"
+pub use maud;
+mod p { pub use maud; }
+mod v { use crate::maud::{html, Markup}; pub fn f() -> Markup { html! { "f" } } }
+mod w { use crate::p::maud::{html, Markup}; pub fn f() -> Markup { html! { "w" } } }
+mod q {
+    pub use maud::html;
+    pub fn html(x: u8) -> u8 { x }
+    pub mod d { pub mod html { pub fn u() -> u8 { 2 } } pub use maud::html; }
+}
+mod x { use crate::q::html; pub fn f() -> String { html! { (html(3)) }.0 } }
+mod y { use crate::q::d::html; pub fn f() -> String { html! { (html::u()) }.0 } }
+fn main() {
+    println!("{}{}{}{}{}", v::f().0, w::f().0, x::f(), y::f(), crate::maud::html! { "c" }.0);
+}
+"#;
+    let dir = tree(&[
+        ("rs/Cargo.toml", &manifest_with("maud = \"0.27\"\n")),
+        ("rs/src/main.rs", source),
+    ]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}\n{}", files["src/main.shiba"]);
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    assert!(all.starts_with("fw32c\n"), "{all}");
+}

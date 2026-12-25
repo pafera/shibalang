@@ -17,7 +17,7 @@ use crate::comments;
 use crate::consts::{Items, Place};
 use crate::deps;
 use crate::edits::{Edits, Lines};
-use crate::names::{self, Crate};
+use crate::names::{self, Crate, Leaf};
 use crate::rules::{count, range, Counts};
 use crate::tree;
 
@@ -45,15 +45,27 @@ pub fn expand(
     let from = crates.imported.get("html");
     let other = |path: &Vec<String>| (crates.package(&path[0])).is_some_and(|name| name != "maud");
     let any = !crates.macros.contains("html") && !from.is_some_and(|from| from.iter().any(other));
+    let mut modules = Modules::default();
+    modules.visit_file(&file);
     let leads = |path: &[String], within: &[String]| {
         let at = (place.0, [&place.1[..], within].concat());
-        let is = |path: &[String]| items.leads(&at, path, &theirs);
-        let local = |name: &String| {
-            // In a block too.
-            let mut leaves = uses.iter().flat_map(|item| &item.leaves);
-            leaves.any(|leaf| !leaf.glob && leaf.local() == name && is(&leaf.path))
+        let is = |path: &[String]| items.leads(&at, path, &theirs).0;
+        // The imports of `name` in the module, and in its blocks.
+        let brought = |name: &String, holds: &dyn Fn(&Leaf) -> bool| {
+            let here = |item: &&names::Use| modules.around(item.place.start) == within;
+            let mut leaves = uses.iter().filter(here).flat_map(|item| &item.leaves);
+            leaves.any(|leaf| !leaf.glob && leaf.local() == name && holds(leaf))
         };
-        let single = matches!(path, [name] if local(name) || name == "html" && any);
+        let local = |name: &String| brought(name, &|leaf| is(&leaf.path));
+        // A macro of the project's own.
+        let own = |name: &String| {
+            let inside = |leaf: &Leaf| matches!(leaf.path[0].as_str(), "crate" | "self" | "super");
+            let mut defines = modules.defines.iter();
+            brought(name, &inside)
+                || defines.any(|place| within.starts_with(&modules.around(place.start)))
+        };
+        let guess = |name: &String| name == "html" && any && !own(name);
+        let single = matches!(path, [name] if local(name) || guess(name));
         (single || is(path)).then(|| "html".to_string())
     };
     let mut templates = calls::led(text, &file, crates, "maud", Some(&leads));
@@ -87,13 +99,13 @@ pub fn expand(
         edits.replace(place, new);
     }
     // Nothing is left for the imports of the macro to bring in.
-    let mut modules = Modules::default();
-    modules.visit_file(&file);
     for item in uses.iter().filter(|_| !left) {
         let within = modules.around(item.place.start);
         let at = (place.0, [&place.1[..], &within].concat());
         let mut leaves = item.leaves.clone();
-        leaves.retain(|leaf| leaf.glob || !items.leads(&at, &leaf.path, &theirs));
+        // A function or a module of that name stays.
+        let only = |path: &[String]| items.leads(&at, path, &theirs) == (true, false);
+        leaves.retain(|leaf| leaf.glob || !only(&leaf.path));
         if leaves.len() < item.leaves.len() {
             let (place, new) = deps::import_of(text, item, &leaves);
             count(counts, "R7 paths", 1);
@@ -106,22 +118,32 @@ pub fn expand(
     edits.apply_lines(text)
 }
 
-/// Each `mod name { .. }` of a file, outer ones first.
 #[derive(Default)]
-struct Modules(Vec<(String, Range<usize>)>);
+struct Modules {
+    /// Each `mod name { .. }` of a file, outer ones first.
+    named: Vec<(String, Range<usize>)>,
+    /// Each `macro_rules! html`.
+    defines: Vec<Range<usize>>,
+}
 
 impl Modules {
     /// The names of those around `at`.
     fn around(&self, at: usize) -> Vec<String> {
-        let around = self.0.iter().filter(|(_, place)| place.contains(&at));
+        let around = self.named.iter().filter(|(_, place)| place.contains(&at));
         around.map(|(name, _)| name.clone()).collect()
     }
 }
 
 impl<'ast> Visit<'ast> for Modules {
     fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
-        self.0.push((module.ident.to_string(), range(module)));
+        self.named.push((module.ident.to_string(), range(module)));
         visit::visit_item_mod(self, module);
+    }
+
+    fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
+        if item.ident.as_ref().is_some_and(|name| name == "html") {
+            self.defines.push(range(item));
+        }
     }
 }
 
@@ -760,5 +782,44 @@ mod tests {
     #[test]
     fn a_value_that_leaves_writes_nothing() {
         assert_eq!(lines("(return a)"), ["return a;"]);
+    }
+
+    #[test]
+    fn the_crate_may_be_brought_in_whole() {
+        let own =
+            "pub use maud;\nmod v { use crate::maud::{html, Markup}; fn f() { html! { p; } } }";
+        let new = after(own);
+        assert!(!new.contains("html"), "{new}");
+        assert!(new.contains("Markup"), "{new}");
+        let new = after("pub use maud;\nfn f() { crate::maud::html! { p; } }");
+        assert!(!new.contains("html"), "{new}");
+    }
+
+    #[test]
+    fn imports_that_lead_nowhere_end() {
+        let new = after("use a::b as a;\nuse a::html;\nuse c::*;\nfn f() { html! { p; } }");
+        assert!(new.contains("a::b as a"), "{new}");
+    }
+
+    #[test]
+    fn a_macro_of_the_project_stays() {
+        let maud = "mod a { use maud::html; fn f() { html! { p; } } }\n";
+        let new = after(&format!(
+            "{maud}mod b {{ use crate::x::html; fn f() {{ html!(1) }} }}"
+        ));
+        assert_eq!(new.matches("PreEscaped").count(), 1, "{new}");
+        let new = after(&format!(
+            "{maud}mod b {{ macro_rules! html {{ () => {{}} }} fn f() {{ html!(1) }} }}"
+        ));
+        assert_eq!(new.matches("PreEscaped").count(), 1, "{new}");
+    }
+
+    #[test]
+    fn what_has_the_name_too_stays_imported() {
+        let new = after(
+            "mod p { pub use maud::html; pub fn html() {} }\nmod v { use crate::p::html; fn f() { html! { (html()) } } }",
+        );
+        assert!(new.contains("p::html"), "{new}");
+        assert!(!new.contains("maud::html"), "{new}");
     }
 }
