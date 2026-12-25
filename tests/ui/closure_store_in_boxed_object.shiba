@@ -2,19 +2,21 @@ trait Run {
     fn run(&mut self) -> usize
 }
 
-struct Work[F] {
+struct Work<F> {
     f: F
 }
 
-impl[F: FnMut() -> usize] Run for Work[F] {
+impl<F> Run for Work<F>
+where F: FnMut() -> usize
+{
     fn run(&mut self) -> usize { (self.f)() }
 }
 
 fn main() {
     let n = "x".to_string()
-    let mut all: Vec[Box[dyn Run]] = Vec::new()
+    let mut all: Vec<Box<dyn Run>> = Vec::new()
     let mut add = fn() { all.push(Box::new(Work { f: fn() { n.len() } })) }
     add()
-    drop(n) //~ E0804 18:5
+    drop(n) //~ E0804 20:5
     println!("{}", all[0].run())
 }

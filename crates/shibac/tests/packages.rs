@@ -187,6 +187,7 @@ every_package!(
     rs_md_5,
     rs_memchr,
     rs_mockito,
+    rs_moka,
     rs_percent_encoding,
     rs_plist,
     rs_portable_pty,

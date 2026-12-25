@@ -1,0 +1,143 @@
+use std::borrow::ToOwned
+use std::hash::Hash
+use std::marker::Static
+use std::sync::Arc
+
+use pkg::Entry
+use pkg::cache::Cache
+use pkg::ops::compute::{CompResult, Op}
+use pkg::waiters::Waits
+
+/// `cache.entry(key)`.
+pub struct OwnedKeyEntrySelector<'a, K, V, M> {
+    key: K
+    cache: &'a Cache<K, V, M>
+}
+
+impl<'a, K, V, M> OwnedKeyEntrySelector<'a, K, V, M> where K: Hash + Eq + Send + Sync + Static,
+    V: Clone + Send + Sync + Static, M: Waits {
+    pub(package) fn new(key: K, cache: &'a Cache<K, V, M>) -> OwnedKeyEntrySelector<'a, K, V, M> {
+        OwnedKeyEntrySelector { key, cache }
+    }
+    pub fn or_insert(self, default: V) -> Entry<K, V> {
+        self.cache.entry_or_insert(Arc::new(self.key), fn() { default })
+    }
+    pub fn or_default(self) -> Entry<K, V> where V: Default {
+        self.cache.entry_or_insert(Arc::new(self.key), V::default)
+    }
+    /// Like `get_with`.
+    pub fn or_insert_with<F>(self, init: F) -> Entry<K, V> where F: FnOnce() -> V {
+        self.or_insert_with_if(init, fn(_) { false })
+    }
+    /// Also makes a value if `replace_if` says so of the one there is.
+    pub fn or_insert_with_if<F, R>(self, init: F, replace_if: R) -> Entry<
+        K,
+        V,
+    > where F: FnOnce() -> V, R: FnMut(&V) -> bool {
+        let mut replace_if = replace_if
+        self.cache.entry_or_make(Arc::new(self.key), init, &mut replace_if)
+    }
+    /// Like `optionally_get_with`.
+    pub fn or_optionally_insert_with<F>(self, init: F) -> Option<Entry<
+        K,
+        V,
+    >> where F: FnOnce() -> Option<V> {
+        self.cache.entry_or_option(Arc::new(self.key), init)
+    }
+    /// Like `try_get_with`.
+    pub fn or_try_insert_with<F, E>(self, init: F) -> Result<
+        Entry<K, V>,
+        Arc<E>,
+    > where F: FnOnce() -> Result<V, E>, E: Send + Sync + Static {
+        self.cache.entry_or_try(Arc::new(self.key), init)
+    }
+    /// Inserts what `f` makes of the entry. Such calls for one key run in turn.
+    pub fn and_upsert_with<F>(self, f: F) -> Entry<K, V> where F: FnOnce(Option<Entry<K, V>>) -> V {
+        self.and_compute_with(fn(old) { Op::Put(f(old)) }).into_entry().unwrap()
+    }
+    /// Inserts, removes or keeps the entry, as `f` says. Such calls for one key run in
+    /// turn.
+    pub fn and_compute_with<F>(self, f: F) -> CompResult<
+        K,
+        V,
+    > where F: FnOnce(Option<Entry<K, V>>) -> Op<V> {
+        let result: Result<CompResult<K, V>, ()> = self.and_try_compute_with(fn(old) { Ok(f(old)) })
+        result.unwrap()
+    }
+    pub fn and_try_compute_with<F, E>(self, f: F) -> Result<
+        CompResult<K, V>,
+        E,
+    > where F: FnOnce(Option<Entry<K, V>>) -> Result<Op<V>, E> {
+        self.cache.compute(Arc::new(self.key), f)
+    }
+}
+
+/// `cache.entry_by_ref(key)`.
+pub struct RefKeyEntrySelector<'a, K, Q, V, M> where Q: ?Sized {
+    key: &'a Q
+    cache: &'a Cache<K, V, M>
+}
+
+impl<'a, K, Q, V, M> RefKeyEntrySelector<'a, K, Q, V, M> where K: Hash + Eq + Send + Sync + Static,
+    V: Clone + Send + Sync + Static, M: Waits, Q: ?Sized + Hash + ToOwned<Owned = K> {
+    pub(package) fn new(key: &'a Q, cache: &'a Cache<K, V, M>) -> RefKeyEntrySelector<
+        'a,
+        K,
+        Q,
+        V,
+        M,
+    > {
+        RefKeyEntrySelector { key, cache }
+    }
+    pub fn or_insert(self, default: V) -> Entry<K, V> {
+        self.cache.entry_or_insert(Arc::new(self.key.to_owned()), fn() { default })
+    }
+    pub fn or_default(self) -> Entry<K, V> where V: Default {
+        self.cache.entry_or_insert(Arc::new(self.key.to_owned()), V::default)
+    }
+    /// Like `get_with`.
+    pub fn or_insert_with<F>(self, init: F) -> Entry<K, V> where F: FnOnce() -> V {
+        self.or_insert_with_if(init, fn(_) { false })
+    }
+    /// Also makes a value if `replace_if` says so of the one there is.
+    pub fn or_insert_with_if<F, R>(self, init: F, replace_if: R) -> Entry<
+        K,
+        V,
+    > where F: FnOnce() -> V, R: FnMut(&V) -> bool {
+        let mut replace_if = replace_if
+        self.cache.entry_or_make(Arc::new(self.key.to_owned()), init, &mut replace_if)
+    }
+    /// Like `optionally_get_with`.
+    pub fn or_optionally_insert_with<F>(self, init: F) -> Option<Entry<
+        K,
+        V,
+    >> where F: FnOnce() -> Option<V> {
+        self.cache.entry_or_option(Arc::new(self.key.to_owned()), init)
+    }
+    /// Like `try_get_with`.
+    pub fn or_try_insert_with<F, E>(self, init: F) -> Result<
+        Entry<K, V>,
+        Arc<E>,
+    > where F: FnOnce() -> Result<V, E>, E: Send + Sync + Static {
+        self.cache.entry_or_try(Arc::new(self.key.to_owned()), init)
+    }
+    /// Inserts what `f` makes of the entry. Such calls for one key run in turn.
+    pub fn and_upsert_with<F>(self, f: F) -> Entry<K, V> where F: FnOnce(Option<Entry<K, V>>) -> V {
+        self.and_compute_with(fn(old) { Op::Put(f(old)) }).into_entry().unwrap()
+    }
+    /// Inserts, removes or keeps the entry, as `f` says. Such calls for one key run in
+    /// turn.
+    pub fn and_compute_with<F>(self, f: F) -> CompResult<
+        K,
+        V,
+    > where F: FnOnce(Option<Entry<K, V>>) -> Op<V> {
+        let result: Result<CompResult<K, V>, ()> = self.and_try_compute_with(fn(old) { Ok(f(old)) })
+        result.unwrap()
+    }
+    pub fn and_try_compute_with<F, E>(self, f: F) -> Result<
+        CompResult<K, V>,
+        E,
+    > where F: FnOnce(Option<Entry<K, V>>) -> Result<Op<V>, E> {
+        self.cache.compute(Arc::new(self.key.to_owned()), f)
+    }
+}

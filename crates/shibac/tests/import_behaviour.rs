@@ -92,7 +92,10 @@ fn what_every_program_is_told_once() {
         assert_eq!(files["PORT.md"].matches(text).count(), 1, "{text}");
     }
     let app = format!("{app}edition = \"2024\"\n");
-    let dir = tree(&[("rs/Cargo.toml", app.as_str()), ("rs/src/main.rs", "fn main() {}\n")]);
+    let dir = tree(&[
+        ("rs/Cargo.toml", app.as_str()),
+        ("rs/src/main.rs", "fn main() {}\n"),
+    ]);
     let (_, files) = crate::import::import(&dir);
     assert!(!files["PORT.md"].contains("2024 edition"));
 }

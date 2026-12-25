@@ -106,6 +106,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_md_5`](rs_md_5/README.md) | MD5, as `md-5` 0.10 |
 | [`rs_memchr`](rs_memchr/README.md) | byte and substring search, as `memchr` 2 |
 | [`rs_mockito`](rs_mockito/README.md) | an HTTP server for tests, as `mockito` 1.7 |
+| [`rs_moka`](rs_moka/README.md) | caches that evict and expire, as `moka` 0.12 |
 | [`rs_percent_encoding`](rs_percent_encoding/README.md) | percent-encoding, as `percent-encoding` 2 |
 | [`rs_plist`](rs_plist/README.md) | property lists, as `plist` |
 | [`rs_portable_pty`](rs_portable_pty/README.md) | programs in a terminal, as `portable-pty` |

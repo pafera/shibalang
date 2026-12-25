@@ -1,0 +1,42 @@
+//! What `and_compute_with` takes and gives.
+pub mod compute {
+    use std::sync::Arc
+
+    use pkg::Entry
+
+    /// What to do with the entry.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum Op<V> {
+        Nop
+        Put(V)
+        Remove
+    }
+
+    /// What was done.
+    #[derive(Debug)]
+    pub enum CompResult<K, V> {
+        StillNone(Arc<K>)
+        Unchanged(Entry<K, V>)
+        Inserted(Entry<K, V>)
+        ReplacedWith(Entry<K, V>)
+        Removed(Entry<K, V>)
+    }
+
+    impl<K, V> CompResult<K, V> {
+        pub fn into_entry(self) -> Option<Entry<K, V>> {
+            match self {
+                CompResult::StillNone(_) => None
+                CompResult::Unchanged(entry) => Some(entry)
+                CompResult::Inserted(entry) => Some(entry)
+                CompResult::ReplacedWith(entry) => Some(entry)
+                CompResult::Removed(entry) => Some(entry)
+            }
+        }
+        #[track_caller]
+        pub fn unwrap(self) -> Entry<K, V> {
+            self.into_entry().unwrap_or_else(
+                fn() { panic("`CompResult::unwrap` called on `StillNone`") },
+            )
+        }
+    }
+}

@@ -14,9 +14,9 @@ pub use instance::{
     VTABLE_ALIGN, VTABLE_DROP, VTABLE_FIRST_METHOD, VTABLE_SIZE, WIDE_CONST,
 };
 pub use layout::{
-    align_of, const_bytes, const_data_hash, frozen, growth, growth_of, is_sized, layout_of, unwrapped,
-    pointer_size, size_of, static_writable, too_big, Abi, ConstData, Layout, Reloc, ScalarTy,
-    VariantLayout, Variants,
+    align_of, const_bytes, const_data_hash, frozen, growth, growth_of, is_sized, layout_of,
+    pointer_size, size_of, static_writable, too_big, unwrapped, Abi, ConstData, Layout, Reloc,
+    ScalarTy, VariantLayout, Variants,
 };
 pub use mangle::{cannot_unwind, generated, path, raw_name, symbol, symbol_hashed, type_key};
 pub use unwind::{c_may_unwind, may_unwind, Unwinds};

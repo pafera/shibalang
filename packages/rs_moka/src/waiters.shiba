@@ -1,0 +1,121 @@
+//! One caller at a time makes the value for a key; the others wait for it.
+use std::any::{Any, TypeId}
+use std::collections::HashMap
+use std::marker::Static
+use std::sync::{Arc, Condvar, Mutex}
+
+use rs_tokio::sync::Semaphore
+
+/// How the callers of a cache wait.
+pub trait Waits {
+    const TASKS: bool
+}
+
+/// `sync::Cache`: the thread sleeps.
+pub struct Threads
+
+/// `future::Cache`: as a task of `rs_tokio`, which can be stopped while it waits.
+pub struct Tasks
+
+impl Waits for Threads {
+    const TASKS: bool = false
+}
+
+impl Waits for Tasks {
+    const TASKS: bool = true
+}
+
+/// What came of the work.
+pub(package) enum Outcome<V> {
+    Value(V)
+    /// An `Arc<E>`.
+    Failed(Box<dyn Any + Send + Sync>)
+    /// It panicked, was stopped, or is not for others: they try for themselves.
+    Again
+}
+
+struct Waiter<V> {
+    outcome: Mutex<Option<Arc<Outcome<V>>>>
+    done: Condvar
+    gate: Semaphore
+}
+
+/// A value being made: for this key, and by a call of this kind.
+struct Work<K, V> {
+    key: Arc<K>
+    kind: TypeId
+    waiter: Arc<Waiter<V>>
+}
+
+/// By the hash of the key.
+pub(package) struct Waiters<K, V> { current: Mutex<HashMap<u64, Vec<Work<K, V>>>> }
+
+/// The right to make a value. It has to end in [`Waiters::finish`], also after a panic:
+/// a drop is not enough, as docs/windows.md says.
+pub(package) struct Turn<V> {
+    hash: u64
+    waiter: Arc<Waiter<V>>
+}
+
+impl<K, V> Waiters<K, V> where K: Eq {
+    pub fn new() -> Waiters<K, V> {
+        Waiters { current: Mutex::new(HashMap::new()) }
+    }
+    /// A turn, or the outcome of the one that another caller has. `P` tells calls apart
+    /// that cannot share an outcome.
+    pub fn take<P, M>(&self, key: &Arc<K>, hash: u64) -> Result<
+        Turn<V>,
+        Arc<Outcome<V>>,
+    > where P: Static, M: Waits {
+        let kind = TypeId::of::<P>()
+        let waiter = {
+            // The `Eq` of the key may have panicked here, before anything changed.
+            let mut current = self.current.lock_ignore_poison()
+            let found = current.get(&hash).and_then(
+                fn(all) { all.iter().find(fn(work) { work.kind == kind && *work.key == **key }) },
+            )
+            let Some(work) = found else {
+                let waiter = Arc::new(
+                    Waiter {
+                        outcome: Mutex::new(None),
+                        done: Condvar::new(),
+                        gate: Semaphore::new(0),
+                    },
+                )
+                let work = Work { key: key.clone(), kind, waiter: waiter.clone() }
+                current.entry(hash).or_default().push(work)
+                return Ok(Turn { hash, waiter })
+            }
+            work.waiter.clone()
+        }
+        if M::TASKS {
+            // Never has a permit: it ends when the gate closes.
+            let _ = waiter.gate.acquire()
+        }
+        let mut outcome = waiter.outcome.lock()
+        while outcome.is_none() {
+            waiter.done.wait(&mut outcome)
+        }
+        Err(outcome.as_ref().unwrap().clone())
+    }
+    pub fn finish(&self, turn: Turn<V>, outcome: Outcome<V>) {
+        let work = {
+            let mut current = self.current.lock_ignore_poison()
+            let mut all = current.remove(&turn.hash).unwrap()
+            let mut at = 0
+            while !Arc::ptr_eq(&all[at].waiter, &turn.waiter) {
+                at += 1
+            }
+            let work = all.swap_remove(at)
+            if !all.is_empty() {
+                current.insert(turn.hash, all)
+            }
+            work
+        }
+        *turn.waiter.outcome.lock() = Some(Arc::new(outcome))
+        turn.waiter.done.notify_all()
+        turn.waiter.gate.close()
+        // Its key may use the cache when it is dropped.
+        drop(work)
+    }
+}

@@ -1,0 +1,76 @@
+//! How often a key was asked for, in four bits each: moka's `FrequencySketch`.
+const SEED: [u64; 4] = [
+    0xc3a5_c85c_97cb_3127,
+    0xb492_b66f_be98_f273,
+    0x9ae1_6a3b_2f90_404f,
+    0xcbf2_9ce4_8422_2325,
+]
+
+const RESET_MASK: u64 = 0x7777_7777_7777_7777
+
+const ONE_MASK: u64 = 0x1111_1111_1111_1111
+
+/// Empty, and so without effect, until [`Sketch::ensure_capacity`].
+pub(package) struct Sketch {
+    table: Vec<u64>
+    size: u32
+    sample_size: u32
+}
+
+impl Sketch {
+    pub fn new() -> Sketch {
+        Sketch { table: Vec::new(), size: 0, sample_size: 0 }
+    }
+    pub fn ensure_capacity(&mut self, capacity: u64) {
+        let maximum = capacity.clamp(128, 1 << 30) as u32
+        let length = maximum.next_power_of_two() as usize
+        if self.table.len() < length {
+            self.table = vec![0u64; length]
+            self.sample_size = maximum.saturating_mul(10).min(i32::MAX as u32)
+        }
+    }
+    pub fn frequency(&self, hash: u64) -> u32 {
+        if self.table.is_empty() {
+            return 0
+        }
+        let start = (hash & 3) << 2
+        (0..4).map(
+            fn(i) { ((self.table[self.index(hash, i)] >> ((start + i as u64) << 2)) & 15) as u32 },
+        ).min().unwrap()
+    }
+    pub fn increment(&mut self, hash: u64) {
+        if self.table.is_empty() {
+            return
+        }
+        let start = (hash & 3) << 2
+        let mut added = false
+        for i in 0..4 {
+            let index = self.index(hash, i)
+            let offset = (start + i as u64) << 2
+            let mask = 15u64 << offset
+            if (self.table[index] & mask) != mask {
+                self.table[index] += 1u64 << offset
+                added = true
+            }
+        }
+        if added {
+            self.size += 1
+            if self.size >= self.sample_size {
+                self.halve()
+            }
+        }
+    }
+    fn halve(&mut self) {
+        let mut odd = 0u32
+        for counts in self.table.iter_mut() {
+            odd += (*counts & ONE_MASK).count_ones()
+            *counts = (*counts >> 1) & RESET_MASK
+        }
+        self.size = (self.size >> 1) - (odd >> 2)
+    }
+    fn index(&self, hash: u64, depth: usize) -> usize {
+        let mixed = hash.wrapping_add(SEED[depth]).wrapping_mul(SEED[depth])
+        let mixed = mixed.wrapping_add(mixed >> 32)
+        (mixed & self.table.len() as u64 - 1) as usize
+    }
+}

@@ -1,0 +1,119 @@
+use std::hash::Hash
+use std::marker::{PhantomData, Static}
+use std::sync::Arc
+use std::time::Duration
+
+use pkg::cache::{Cache, Settings, Weigher}
+use pkg::notification::{ListenerFuture, RemovalCause}
+use pkg::policy::EvictionPolicy
+use pkg::store::Limits
+use pkg::teller::{Listener, Teller}
+use pkg::waiters::{Tasks, Waits}
+
+/// The settings of a new cache.
+pub struct CacheBuilder<K, V, C> {
+    settings: Settings<K, V>
+    cache: PhantomData<C>
+}
+
+impl<K, V, C> Default for CacheBuilder<K, V, C> {
+    fn default() -> CacheBuilder<K, V, C> {
+        CacheBuilder {
+            settings: Settings {
+                name: None,
+                limits: Limits {
+                    max_capacity: None,
+                    time_to_live: None,
+                    time_to_idle: None,
+                    lru: false,
+                    weighed: false,
+                },
+                weigher: None,
+                teller: None,
+            },
+            cache: PhantomData,
+        }
+    }
+}
+
+impl<K, V, C> CacheBuilder<K, V, C> {
+    pub fn new(max_capacity: u64) -> CacheBuilder<K, V, C> {
+        CacheBuilder::default().max_capacity(max_capacity)
+    }
+    pub fn name(mut self, name: &str) -> CacheBuilder<K, V, C> {
+        self.settings.name = Some(name.to_string())
+        self
+    }
+    /// The number of entries, or the sum of their weights.
+    pub fn max_capacity(mut self, max_capacity: u64) -> CacheBuilder<K, V, C> {
+        self.settings.limits.max_capacity = Some(max_capacity)
+        self
+    }
+    /// Has no effect: the cache grows as it fills.
+    pub fn initial_capacity(self, _number_of_entries: usize) -> CacheBuilder<K, V, C> {
+        self
+    }
+    pub fn eviction_policy(mut self, policy: EvictionPolicy) -> CacheBuilder<K, V, C> {
+        self.settings.limits.lru = policy.lru
+        self
+    }
+    pub fn weigher<F>(mut self, weigher: F) -> CacheBuilder<K, V, C> where F: Fn(&K, &V) -> u32 +
+        Send + Sync + Static {
+        self.settings.weigher = Some(Arc::new(weigher) as Arc<Weigher<K, V>>)
+        self.settings.limits.weighed = true
+        self
+    }
+    /// Is told of each entry that goes. If it panics, it is not called again.
+    pub fn eviction_listener<F>(mut self, listener: F) -> CacheBuilder<
+        K,
+        V,
+        C,
+    > where F: Fn(Arc<K>, V, RemovalCause) + Send + Sync + Static {
+        let listener = (Arc::new(listener) as Arc<Listener<K, V>>)
+        self.settings.teller = Some(Arc::new(Teller::new(listener, false)))
+        self
+    }
+    /// How long after its last write an entry goes.
+    pub fn time_to_live(mut self, duration: Duration) -> CacheBuilder<K, V, C> {
+        self.settings.limits.time_to_live = Some(duration)
+        self
+    }
+    /// How long after its last read or write an entry goes.
+    pub fn time_to_idle(mut self, duration: Duration) -> CacheBuilder<K, V, C> {
+        self.settings.limits.time_to_idle = Some(duration)
+        self
+    }
+}
+
+impl<K, V, M> CacheBuilder<K, V, Cache<K, V, M>> where K: Hash + Eq + Send + Sync + Static,
+    V: Clone + Send + Sync + Static, M: Waits {
+    #[track_caller]
+    pub fn build(self) -> Cache<K, V, M> {
+        let longest = Duration::from_secs(1000 * 365 * 24 * 3600)
+        let limits = &self.settings.limits
+        assert(
+            limits.time_to_live.is_none_or(fn(d) { d <= longest }),
+            "time_to_live is longer than 1000 years",
+        )
+        assert(
+            limits.time_to_idle.is_none_or(fn(d) { d <= longest }),
+            "time_to_idle is longer than 1000 years",
+        )
+        Cache::with_settings(self.settings)
+    }
+}
+
+impl<K, V> CacheBuilder<K, V, Cache<K, V, Tasks>> {
+    /// [`CacheBuilder::eviction_listener`] with a listener that returns the work to run.
+    pub fn async_eviction_listener<F>(mut self, listener: F) -> CacheBuilder<
+        K,
+        V,
+        Cache<K, V, Tasks>,
+    > where F: Fn(Arc<K>, V, RemovalCause) -> ListenerFuture + Send + Sync + Static {
+        let call = move fn(key, value, cause) { listener(key, value, cause)() }
+        self.settings.teller = Some(
+            Arc::new(Teller::new(Arc::new(call) as Arc<Listener<K, V>>, true)),
+        )
+        self
+    }
+}

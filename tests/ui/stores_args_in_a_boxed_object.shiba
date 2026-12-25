@@ -1,0 +1,32 @@
+// What a `#[stores_args]` method keeps stays borrowed behind a `Box<dyn ..>`.
+struct Jobs<'e> {
+    list: std::cell::RefCell<Vec<Box<dyn Fn() -> usize + 'e>>>
+}
+
+impl<'e> Jobs<'e> {
+    #[stores_args]
+    fn keep<F>(&self, f: F) where F: Fn() -> usize {
+        let job: Box<dyn Fn() -> usize + '_> = Box::new(f)
+        let job: Box<dyn Fn() -> usize + 'e> = unsafe {
+            std::intrinsics::transmute(job)
+        }
+        self.list.borrow_mut().push(job)
+    }
+}
+
+trait Show {
+    fn show(&self) -> usize
+}
+
+impl Show for Jobs<'_> {
+    fn show(&self) -> usize { self.list.borrow().len() }
+}
+
+fn main() {
+    let s = "a".to_string()
+    let b = Jobs { list: std::cell::RefCell::new(Vec::new()) }
+    b.keep(fn() { s.len() })
+    let d: Box<dyn Show> = Box::new(b)
+    drop(s) //~ E0804 29:5
+    println!("{}", d.show())
+}

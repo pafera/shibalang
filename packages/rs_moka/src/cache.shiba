@@ -1,0 +1,526 @@
+//! The cache that threads or tasks share.
+use std::any::Any
+use std::borrow::ToOwned
+use std::fmt::{Debug, Formatter}
+use std::hash::{Hash, Hasher, KeyedHasher}
+use std::marker::{PhantomData, Static}
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind}
+use std::sync::{Arc, Mutex}
+use std::time::Instant
+
+use pkg::builder::CacheBuilder
+use pkg::ops::compute::{CompResult, Op}
+use pkg::selector::{OwnedKeyEntrySelector, RefKeyEntrySelector}
+use pkg::store::{Limits, Store}
+use pkg::teller::Teller
+use pkg::waiters::{Outcome, Waiters, Waits}
+use pkg::{Entry, Policy}
+
+pub(package) type Weigher<K, V> = dyn Fn(&K, &V) -> u32 + Send + Sync
+
+pub(package) struct Settings<K, V> {
+    pub name: Option<String>
+    pub limits: Limits
+    pub weigher: Option<Arc<Weigher<K, V>>>
+    pub teller: Option<Arc<Teller<K, V>>>
+}
+
+struct Shared<K, V> {
+    settings: Settings<K, V>
+    store: Mutex<Store<K, V>>
+    waiters: Waiters<K, V>
+}
+
+/// `sync::Cache` and `future::Cache`; `M` is how their callers wait.
+pub struct Cache<K, V, M> {
+    shared: Arc<Shared<K, V>>
+    waits: PhantomData<M>
+}
+
+impl<K, V, M> Clone for Cache<K, V, M> {
+    fn clone(&self) -> Cache<K, V, M> {
+        Cache { shared: self.shared.clone(), waits: PhantomData }
+    }
+}
+
+/// Tells apart the calls that make values: callers with another kind of outcome do not
+/// wait for each other.
+struct ForGet
+
+struct ForOption
+
+struct ForTry<E>(PhantomData<E>)
+
+struct ForCompute
+
+pub(package) fn hash<Q>(key: &Q) -> u64 where Q: ?Sized + Hash {
+    let mut hasher = KeyedHasher::new()
+    key.hash(&mut hasher)
+    hasher.finish()
+}
+
+#[cfg(not(test))]
+fn now() -> Instant {
+    Instant::now()
+}
+
+#[cfg(test)]
+use pkg::tests::now
+
+impl<K, V, M> Cache<K, V, M> where K: Hash + Eq + Send + Sync + Static,
+    V: Clone + Send + Sync + Static, M: Waits {
+    pub fn new(max_capacity: u64) -> Cache<K, V, M> {
+        CacheBuilder::<K, V, Cache<K, V, M>>::new(max_capacity).build()
+    }
+    pub fn builder() -> CacheBuilder<K, V, Cache<K, V, M>> {
+        CacheBuilder::default()
+    }
+    pub(package) fn with_settings(settings: Settings<K, V>) -> Cache<K, V, M> {
+        let store = Mutex::new(Store::new(settings.limits.clone(), now()))
+        let shared = Shared {
+            settings,
+            store,
+            waiters: Waiters::new(),
+        }
+        Cache { shared: Arc::new(shared), waits: PhantomData }
+    }
+    /// Does `work` on the locked store. What went is dropped, and the listener called,
+    /// after that: both may use the cache.
+    fn with<R, F>(&self, work: F) -> R where F: FnOnce(&mut Store<K, V>, Instant) -> R {
+        let teller = self.shared.settings.teller.as_ref()
+        let (result, tickets, _gone, _keys) = {
+            let mut store = self.shared.store.lock_ignore_poison()
+            let result = work(&mut store, now())
+            let gone = store.take_gone()
+            let (tickets, gone) = match teller {
+                Some(teller) => teller.line_up(gone)
+                None => (Vec::new(), gone)
+            }
+            (result, tickets, gone, store.take_old_keys())
+        }
+        if let Some(teller) = teller {
+            teller.tell(tickets)
+        }
+        result
+    }
+    fn is_disabled(&self) -> bool {
+        self.shared.settings.limits.max_capacity == Some(0)
+    }
+    // ---- Reading ---------------------------------------------------------
+    /// The value of `key`, which counts as a use.
+    pub fn get<Q>(&self, key: &Q) -> Option<V> where Q: ?Sized + Hash, K: PartialEq<Q> {
+        self.find(key, hash(key)).map(Entry::into_value)
+    }
+    fn find<Q>(&self, key: &Q, hash: u64) -> Option<Entry<K, V>> where Q: ?Sized, K: PartialEq<Q> {
+        if self.is_disabled() {
+            return None
+        }
+        let (key, value) = self.with(fn(store, now) { store.get(key, hash, now) })?
+        Some(Entry::new(key, (*value).clone(), false, false))
+    }
+    /// Without a trace in the counts.
+    fn peek<Q>(&self, key: &Q, hash: u64) -> Option<(Arc<K>, Arc<V>)> where Q: ?Sized,
+        K: PartialEq<Q> {
+        self.with(fn(store, now) { store.peek(key, hash, now) })
+    }
+    /// [`Cache::find`], if `replace_if` does not want another value.
+    fn find_unless<Q>(
+        &self,
+        key: &Q,
+        hash: u64,
+        replace_if: &mut dyn FnMut(&V) -> bool,
+    ) -> Option<Entry<K, V>> where Q: ?Sized, K: PartialEq<Q> {
+        if self.is_disabled() {
+            return None
+        }
+        let found = self.peek(key, hash).filter(fn(found) { !replace_if(&*found.1) })
+        let Some((own, value)) = found else {
+            self.with(fn(store, now) { store.miss(hash, now) })
+            return None
+        }
+        // What `replace_if` saw, also if there is another by now.
+        let _ = self.with(fn(store, now) { store.get(key, hash, now) })
+        Some(Entry::new(own, (*value).clone(), false, false))
+    }
+    /// Does not count as a use.
+    pub fn contains_key<Q>(&self, key: &Q) -> bool where Q: ?Sized + Hash, K: PartialEq<Q> {
+        self.peek(key, hash(key)).is_some()
+    }
+    /// All entries, in any order, without counting as a use. One that is inserted
+    /// meanwhile may be left out.
+    pub fn iter(&self) -> Iter<K, V, M> {
+        let keys = self.with(fn(store, _) { store.keys() })
+        Iter { cache: self.clone(), keys: keys.into_iter() }
+    }
+    // ---- Writing ---------------------------------------------------------
+    pub fn insert(&self, key: K, value: V) {
+        let hash = hash(&key)
+        self.put(Arc::new(key), hash, value)
+    }
+    fn put(&self, key: Arc<K>, hash: u64, value: V) {
+        if self.is_disabled() {
+            return
+        }
+        let weight = match &self.shared.settings.weigher {
+            Some(weigher) => weigher(&*key, &value)
+            None => 1
+        }
+        let value = Arc::new(value)
+        self.with(fn(store, now) { store.insert(key, hash, value, weight, now) })
+    }
+    pub fn invalidate<Q>(&self, key: &Q) where Q: ?Sized + Hash, K: PartialEq<Q> {
+        let _ = self.discard(key, hash(key))
+    }
+    /// [`Cache::invalidate`] that gives the value.
+    pub fn remove<Q>(&self, key: &Q) -> Option<V> where Q: ?Sized + Hash, K: PartialEq<Q> {
+        self.discard(key, hash(key)).map(fn(value) { (*value).clone() })
+    }
+    fn discard<Q>(&self, key: &Q, hash: u64) -> Option<Arc<V>> where Q: ?Sized, K: PartialEq<Q> {
+        self.with(fn(store, now) { store.remove(key, hash, now) })
+    }
+    /// No entry of now is found any more; the memory is freed later.
+    pub fn invalidate_all(&self) {
+        self.with(fn(store, _) { store.invalidate_all() })
+    }
+    /// Evicts what is over or too much now, and brings `entry_count` up to date.
+    pub fn run_pending_tasks(&self) {
+        self.with(
+            fn(store, now) {
+                store.maintain(now)
+                store.shrink()
+            },
+        )
+    }
+    // ---- Making a value once ---------------------------------------------
+    /// The value of `key`, made by `init` if there is none. Of many callers one runs
+    /// `init`, and the others wait for its value.
+    pub fn get_with<F>(&self, key: K, init: F) -> V where F: FnOnce() -> V {
+        let hash = hash(&key)
+        self.find(&key, hash).unwrap_or_else(
+            fn() { self.make(Arc::new(key), hash, init, &mut never) },
+        ).into_value()
+    }
+    pub fn get_with_by_ref<Q, F>(
+        &self,
+        key: &Q,
+        init: F,
+    ) -> V where Q: ?Sized + Hash + ToOwned<Owned = K>, K: PartialEq<Q>, F: FnOnce() -> V {
+        let hash = hash(key)
+        self.find(key, hash).unwrap_or_else(
+            fn() { self.make(Arc::new(key.to_owned()), hash, init, &mut never) },
+        ).into_value()
+    }
+    /// [`Cache::get_with`] that does not insert a `None`.
+    pub fn optionally_get_with<F>(
+        &self,
+        key: K,
+        init: F,
+    ) -> Option<V> where F: FnOnce() -> Option<V> {
+        let hash = hash(&key)
+        self.find(&key, hash).or_else(fn() { self.make_option(Arc::new(key), hash, init) }).map(
+            Entry::into_value,
+        )
+    }
+    pub fn optionally_get_with_by_ref<Q, F>(
+        &self,
+        key: &Q,
+        init: F,
+    ) -> Option<V> where Q: ?Sized + Hash + ToOwned<Owned = K>, K: PartialEq<Q>,
+        F: FnOnce() -> Option<V> {
+        let hash = hash(key)
+        self.find(key, hash).or_else(
+            fn() { self.make_option(Arc::new(key.to_owned()), hash, init) },
+        ).map(Entry::into_value)
+    }
+    /// [`Cache::get_with`] that does not insert an error. Who waits gets the same error.
+    pub fn try_get_with<F, E>(&self, key: K, init: F) -> Result<
+        V,
+        Arc<E>,
+    > where F: FnOnce() -> Result<V, E>, E: Send + Sync + Static {
+        let hash = hash(&key)
+        match self.find(&key, hash) {
+            Some(entry) => Ok(entry.into_value())
+            None => self.try_make(Arc::new(key), hash, init).map(Entry::into_value)
+        }
+    }
+    pub fn try_get_with_by_ref<Q, F, E>(&self, key: &Q, init: F) -> Result<
+        V,
+        Arc<E>,
+    > where Q: ?Sized + Hash + ToOwned<Owned = K>, K: PartialEq<Q>, F: FnOnce() -> Result<V, E>,
+        E: Send + Sync + Static {
+        let hash = hash(key)
+        match self.find(key, hash) {
+            Some(entry) => Ok(entry.into_value())
+            None => self.try_make(Arc::new(key.to_owned()), hash, init).map(Entry::into_value)
+        }
+    }
+    fn make<F>(
+        &self,
+        key: Arc<K>,
+        hash: u64,
+        init: F,
+        replace_if: &mut dyn FnMut(&V) -> bool,
+    ) -> Entry<K, V> where F: FnOnce() -> V {
+        let made = self.once::<ForGet, F, V, ()>(key, hash, init, Ok, replace_if)
+        made.unwrap_or_else(fn(_) { unreachable() })
+    }
+    fn make_option<F>(&self, key: Arc<K>, hash: u64, init: F) -> Option<Entry<
+        K,
+        V,
+    >> where F: FnOnce() -> Option<V> {
+        self.once::<ForOption, F, Option<V>, ()>(
+            key,
+            hash,
+            init,
+            fn(made) { made.ok_or(()) },
+            &mut never,
+        ).ok()
+    }
+    fn try_make<F, E>(&self, key: Arc<K>, hash: u64, init: F) -> Result<
+        Entry<K, V>,
+        Arc<E>,
+    > where F: FnOnce() -> Result<V, E>, E: Send + Sync + Static {
+        self.once::<ForTry<E>, F, Result<V, E>, E>(key, hash, init, fn(made) { made }, &mut never)
+    }
+    /// Runs `init` and inserts what it gives, unless another caller did or does.
+    fn once<P, F, T, E>(
+        &self,
+        key: Arc<K>,
+        hash: u64,
+        init: F,
+        judge: fn(T) -> Result<V, E>,
+        replace_if: &mut dyn FnMut(&V) -> bool,
+    ) -> Result<Entry<K, V>, Arc<E>> where P: Static, F: FnOnce() -> T, E: Send + Sync + Static {
+        let waiters = &self.shared.waiters
+        let turn = loop {
+            match waiters.take::<P, M>(&key, hash) {
+                Ok(turn) => break turn
+                Err(outcome) => {
+                    match &*outcome {
+                        Outcome::Value(value) => {
+                            return Ok(Entry::new(key, value.clone(), false, false))
+                        }
+                        Outcome::Failed(error) => {
+                            return Err(error.downcast_ref::<Arc<E>>().unwrap().clone())
+                        }
+                        Outcome::Again => {}
+                    }
+                }
+            }
+        }
+        // Another caller may have ended between the look and the turn.
+        let place = key.clone()
+        let work = fn() {
+            let found = if self.is_disabled() {
+                None
+            } else {
+                self.peek(&*place, hash).filter(fn(found) { !replace_if(&*found.1) })
+            }
+            match found {
+                Some((_, value)) => Ok(((*value).clone(), (*value).clone(), false))
+                None => {
+                    let value = judge(init())?
+                    self.put(place, hash, value.clone())
+                    Ok((value.clone(), value, true))
+                }
+            }
+        }
+        let result = catch_unwind(AssertUnwindSafe(work))
+        match result {
+            Ok(Ok((shared, value, is_fresh))) => {
+                waiters.finish(turn, Outcome::Value(shared))
+                Ok(Entry::new(key, value, is_fresh, false))
+            }
+            Ok(Err(error)) => {
+                let error = Arc::new(error)
+                waiters.finish(
+                    turn,
+                    Outcome::Failed(Box::new(error.clone()) as Box<dyn Any + Send + Sync>),
+                )
+                Err(error)
+            }
+            Err(panic) => {
+                waiters.finish(turn, Outcome::Again)
+                resume_unwind(panic)
+            }
+        }
+    }
+    // ---- Entries ---------------------------------------------------------
+    /// Calls that get, insert or change the entry of `key`.
+    pub fn entry(&self, key: K) -> OwnedKeyEntrySelector<K, V, M> {
+        OwnedKeyEntrySelector::new(key, self)
+    }
+    pub fn entry_by_ref<'a, Q>(&'a self, key: &'a Q) -> RefKeyEntrySelector<
+        'a,
+        K,
+        Q,
+        V,
+        M,
+    > where Q: ?Sized + Hash + ToOwned<Owned = K>, K: PartialEq<Q> {
+        RefKeyEntrySelector::new(key, self)
+    }
+    pub(package) fn entry_or_insert<F>(&self, key: Arc<K>, value: F) -> Entry<
+        K,
+        V,
+    > where F: FnOnce() -> V {
+        let hash = hash(&*key)
+        if let Some(entry) = self.find(&*key, hash) {
+            return entry
+        }
+        let value = value()
+        self.put(key.clone(), hash, value.clone())
+        Entry::new(key, value, true, false)
+    }
+    pub(package) fn entry_or_make<F>(
+        &self,
+        key: Arc<K>,
+        init: F,
+        replace_if: &mut dyn FnMut(&V) -> bool,
+    ) -> Entry<K, V> where F: FnOnce() -> V {
+        let hash = hash(&*key)
+        match self.find_unless(&*key, hash, replace_if) {
+            Some(entry) => entry
+            None => self.make(key, hash, init, replace_if)
+        }
+    }
+    pub(package) fn entry_or_option<F>(&self, key: Arc<K>, init: F) -> Option<Entry<
+        K,
+        V,
+    >> where F: FnOnce() -> Option<V> {
+        let hash = hash(&*key)
+        match self.find(&*key, hash) {
+            Some(entry) => Some(entry)
+            None => self.make_option(key, hash, init)
+        }
+    }
+    pub(package) fn entry_or_try<F, E>(&self, key: Arc<K>, init: F) -> Result<
+        Entry<K, V>,
+        Arc<E>,
+    > where F: FnOnce() -> Result<V, E>, E: Send + Sync + Static {
+        let hash = hash(&*key)
+        match self.find(&*key, hash) {
+            Some(entry) => Ok(entry)
+            None => self.try_make(key, hash, init)
+        }
+    }
+    /// Computes for one key run one after the other.
+    pub(package) fn compute<F, E>(&self, key: Arc<K>, work: F) -> Result<
+        CompResult<K, V>,
+        E,
+    > where F: FnOnce(Option<Entry<K, V>>) -> Result<Op<V>, E> {
+        let hash = hash(&*key)
+        let waiters = &self.shared.waiters
+        let turn = loop {
+            if let Ok(turn) = waiters.take::<ForCompute, M>(&key, hash) {
+                break turn
+            }
+        }
+        let work = fn() { self.compute_now(key, hash, work) }
+        let result = catch_unwind(AssertUnwindSafe(work))
+        waiters.finish(turn, Outcome::Again)
+        match result {
+            Ok(result) => result
+            Err(panic) => resume_unwind(panic)
+        }
+    }
+    fn compute_now<F, E>(&self, key: Arc<K>, hash: u64, work: F) -> Result<
+        CompResult<K, V>,
+        E,
+    > where F: FnOnce(Option<Entry<K, V>>) -> Result<Op<V>, E> {
+        let old = self.find(&*key, hash)
+        let old_value = old.as_ref().map(fn(entry) { entry.value().clone() })
+        Ok(
+            match work(old)? {
+                Op::Nop => {
+                    match old_value {
+                        Some(value) => {
+                            CompResult::Unchanged(Entry::new(key, value, false, false))
+                        }
+                        None => CompResult::StillNone(key)
+                    }
+                }
+                Op::Put(value) => {
+                    self.put(key.clone(), hash, value.clone())
+                    if old_value.is_some() {
+                        CompResult::ReplacedWith(Entry::new(key, value, true, true))
+                    } else {
+                        CompResult::Inserted(Entry::new(key, value, true, false))
+                    }
+                }
+                Op::Remove => {
+                    match self.discard(&*key, hash) {
+                        Some(value) => {
+                            CompResult::Removed(Entry::new(key, (*value).clone(), false, false))
+                        }
+                        None => CompResult::StillNone(key)
+                    }
+                }
+            },
+        )
+    }
+}
+
+fn never<V>(_value: &V) -> bool {
+    false
+}
+
+impl<K, V, M> Cache<K, V, M> {
+    pub fn name(&self) -> Option<&str> {
+        self.shared.settings.name.as_deref()
+    }
+    pub fn policy(&self) -> Policy {
+        let limits = &self.shared.settings.limits
+        Policy::new(limits.max_capacity, limits.time_to_live, limits.time_to_idle)
+    }
+}
+
+impl<K, V, M> Cache<K, V, M> where K: Eq {
+    /// The number of entries when the cache last worked through its log: call
+    /// [`Cache::run_pending_tasks`] first for that of now.
+    pub fn entry_count(&self) -> u64 {
+        self.shared.store.lock_ignore_poison().entry_count()
+    }
+    #[cfg(test)]
+    pub fn room(&self) -> usize {
+        self.shared.store.lock_ignore_poison().room()
+    }
+    /// The sum of the weights, like [`Cache::entry_count`].
+    pub fn weighted_size(&self) -> u64 {
+        self.shared.store.lock_ignore_poison().weighted_size()
+    }
+}
+
+impl<K, V, M> Debug for Cache<K, V, M> where K: Debug + Hash + Eq + Send + Sync + Static,
+    V: Debug + Clone + Send + Sync + Static, M: Waits {
+    fn fmt(&self, f: &mut Formatter<'_>) {
+        f.debug_map().entries(self.iter()).finish()
+    }
+}
+
+/// The entries of a cache; see [`Cache::iter`].
+pub struct Iter<K, V, M> {
+    cache: Cache<K, V, M>
+    keys: std::vec::IntoIter<Arc<K>>
+}
+
+impl<K, V, M> Iterator for Iter<K, V, M> where K: Hash + Eq + Send + Sync + Static,
+    V: Clone + Send + Sync + Static, M: Waits {
+    type Item = (Arc<K>, V)
+    fn next(&mut self) -> Option<(Arc<K>, V)> {
+        loop {
+            let key = self.keys.next()?
+            if let Some((key, value)) = self.cache.peek(&*key, hash(&*key)) {
+                return Some((key, (*value).clone()))
+            }
+        }
+    }
+}
+
+impl<K, V, M> IntoIterator for &Cache<K, V, M> where K: Hash + Eq + Send + Sync + Static,
+    V: Clone + Send + Sync + Static, M: Waits {
+    type Item = (Arc<K>, V)
+    type IntoIter = Iter<K, V, M>
+    fn into_iter(self) -> Iter<K, V, M> {
+        self.iter()
+    }
+}

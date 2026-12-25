@@ -1,0 +1,62 @@
+//! What a cache keeps.
+use std::fmt::{Debug, Formatter}
+use std::time::Duration
+
+/// The settings of a cache.
+#[derive(Clone, Debug)]
+pub struct Policy {
+    max_capacity: Option<u64>
+    num_segments: usize
+    time_to_live: Option<Duration>
+    time_to_idle: Option<Duration>
+}
+
+impl Policy {
+    pub(package) fn new(
+        max_capacity: Option<u64>,
+        time_to_live: Option<Duration>,
+        time_to_idle: Option<Duration>,
+    ) -> Policy {
+        Policy { max_capacity, num_segments: 1, time_to_live, time_to_idle }
+    }
+    pub fn max_capacity(&self) -> Option<u64> {
+        self.max_capacity
+    }
+    pub fn num_segments(&self) -> usize {
+        self.num_segments
+    }
+    pub fn time_to_live(&self) -> Option<Duration> {
+        self.time_to_live
+    }
+    pub fn time_to_idle(&self) -> Option<Duration> {
+        self.time_to_idle
+    }
+}
+
+/// Which entry goes when the cache is full.
+#[derive(Clone, Default)]
+pub struct EvictionPolicy { pub(package) lru: bool }
+
+impl EvictionPolicy {
+    /// The default: a new entry comes in only if it was asked for more often than the
+    /// oldest ones it would push out.
+    pub fn tiny_lfu() -> EvictionPolicy {
+        EvictionPolicy { lru: false }
+    }
+    /// The one used longest ago.
+    pub fn lru() -> EvictionPolicy {
+        EvictionPolicy { lru: true }
+    }
+}
+
+impl Debug for EvictionPolicy {
+    fn fmt(&self, f: &mut Formatter<'_>) {
+        f.write_str(
+            if self.lru {
+                "EvictionPolicy::Lru"
+            } else {
+                "EvictionPolicy::TinyLfu"
+            },
+        )
+    }
+}

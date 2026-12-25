@@ -1850,7 +1850,8 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         param_env: &[TraitRef],
     ) -> Vec<probe::Candidate> {
         let found = self.candidates(ty, name, param_env);
-        let hidden = |def| (self.owner).is_some_and(|at| !probe::visible_in(self.ctxt.pkg(), at, def));
+        let hidden =
+            |def| (self.owner).is_some_and(|at| !probe::visible_in(self.ctxt.pkg(), at, def));
         if !(found.iter()).any(|one| one.trait_.is_none() && hidden(one.def)) {
             return found;
         }
