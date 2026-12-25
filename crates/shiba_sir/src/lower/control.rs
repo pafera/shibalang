@@ -64,7 +64,11 @@ impl Lowerer<'_, '_> {
                     None
                 }
                 CondPart::Let(pat, value) => {
-                    let place = self.base_place(value);
+                    let place = if pat.has_ref_mut() {
+                        self.mut_place(value)
+                    } else {
+                        self.base_place(value)
+                    };
                     self.test_pattern(pat, &place, pass, failed);
                     Some((pat, place))
                 }
@@ -169,7 +173,8 @@ impl Lowerer<'_, '_> {
         } else {
             // A match mentions its scrutinee, so the loans its value
             // holds stay live to here (rustc's `FakeRead(ForMatchedPlace)`).
-            self.place(scrutinee)
+            let mutable = arms.iter().any(|arm| arm.pat.has_ref_mut());
+            self.matched_place(scrutinee, mutable)
                 .inspect(|place| self.push(Stmt::Mention(place.clone())))
         };
         let place = match named {

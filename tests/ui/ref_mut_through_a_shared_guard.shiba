@@ -1,0 +1,9 @@
+use std::sync::RwLock
+
+fn main() {
+    let m = RwLock::new(Some(1))
+    let g = m.read()
+    if let Some(ref mut n) = *g { //~ E0809 6:30
+        *n = 2
+    }
+}

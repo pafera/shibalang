@@ -1271,6 +1271,12 @@ impl From<&String> for PathBuf {
     }
 }
 
+impl From<Path<'_>> for PathBuf {
+    fn from(path: Path<'_>) -> PathBuf {
+        path.to_path_buf()
+    }
+}
+
 impl From<OsString> for PathBuf {
     fn from(name: OsString) -> PathBuf {
         PathBuf::from_os(name)

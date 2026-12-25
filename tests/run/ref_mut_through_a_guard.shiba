@@ -1,0 +1,30 @@
+//! stdout:
+//! Some([1, 2, 3, 4, 5])
+//! [1, 9]
+//! exit: 0
+// `ref mut` borrows through `DerefMut` and `IndexMut`.
+use std::sync::Mutex
+
+fn main() {
+    let m = Mutex::new(Some(vec![1]))
+    let mut g = m.lock()
+    if let Some(ref mut v) = *g {
+        v.push(2)
+    }
+    match *g {
+        Some(ref mut v) => v.push(3)
+        None => {}
+    }
+    let Some(ref mut v) = *g else {
+        return
+    }
+    v.push(4)
+    if true && let Some(ref mut v) = *g {
+        v.push(5)
+    }
+    println("{:?}", *g)
+    let mut all = vec![1, 2]
+    let ref mut last = all[1]
+    *last = 9
+    println("{:?}", all)
+}

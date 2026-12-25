@@ -260,6 +260,9 @@ impl Checker<'_, '_> {
                 };
                 // On a mismatch the annotation, not the initializer, types `pat`.
                 let expected = annotated.unwrap_or(ty);
+                if let Some(init) = init.as_ref().filter(|_| pat.has_ref_mut()) {
+                    self.check_deref_mut(init, "borrow as mutable");
+                }
                 if stmt.assign_desugar {
                     let mode = BindingMode {
                         exact: true,

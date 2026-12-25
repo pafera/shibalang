@@ -307,7 +307,10 @@ fn part(value: &Expr) -> Option<&Expr> {
     let Expr::MethodCall(call) = &*unwrap.receiver else {
         return None;
     };
-    (matches!(unwrap.method.to_string().as_str(), "unwrap" | "expect")
+    (matches!(
+        unwrap.method.to_string().as_str(),
+        "unwrap" | "expect" | "unwrap_or"
+    )
         && call.method == "strip_prefix"
         && call.args.len() == 1)
         .then_some(&*unwrap.receiver)

@@ -246,6 +246,9 @@ impl Checker<'_, '_> {
                 CondPart::Let(pat, value) => {
                     let ty = self.check_expr(value, None);
                     self.check_pat(pat, ty);
+                    if pat.has_ref_mut() {
+                        self.check_deref_mut(value, "borrow as mutable");
+                    }
                 }
             }
         }
@@ -381,6 +384,9 @@ impl Checker<'_, '_> {
         let mut reported = false;
         for (at, arm) in arms.iter().enumerate() {
             self.check_pat(&arm.pat, scrutinee_ty);
+            if arm.pat.has_ref_mut() {
+                self.check_deref_mut(scrutinee, "borrow as mutable");
+            }
             if let Some(guard) = &arm.guard {
                 self.check_expr(guard, Some(self.bool_ty()));
                 // A guarded arm is lowered once per combination of its binding

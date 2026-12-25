@@ -1323,6 +1323,69 @@ at here, Some(1)
     assert_eq!(all.get(..wanted.len()), Some(wanted), "{all}");
 }
 
+/// The lock is found through a local, a tuple field and an arm with an `if`.
+#[test]
+fn locks_behind_locals_are_results() {
+    same(
+        r#"
+use std::sync::{Arc, Mutex, RwLock};
+#[derive(Clone, Default)]
+struct Cell(Arc<Mutex<Option<u8>>>);
+trait OrErr<T> { fn or_err(self, m: &str) -> Result<T, String>; }
+impl<T> OrErr<T> for Option<T> { fn or_err(self, m: &str) -> Result<T, String> { self.ok_or(m.to_string()) } }
+struct S { idx: Arc<RwLock<Option<Vec<u8>>>>, e: Arc<Mutex<u8>> }
+impl S { fn emb(&self) -> Option<Arc<Mutex<u8>>> { Some(self.e.clone()) } }
+fn m(s: &S) -> Vec<u8> {
+    match s.idx.read() {
+        Ok(g) if g.as_ref().is_some_and(|i| !i.is_empty()) => {}
+        _ => return Vec::new(),
+    }
+    let index = Arc::clone(&s.idx);
+    let g = index.read().map_err(|_| "x".to_string()).unwrap();
+    g.clone().unwrap_or_default()
+}
+fn n(s: &S) -> Result<u8, String> {
+    let emb = s.emb().or_err("none")?;
+    let g = emb.lock().map_err(|_| "x".to_string())?;
+    Ok(*g)
+}
+fn main() {
+    let cell = Cell::default();
+    *cell.0.lock().unwrap() = Some(3);
+    let w = cell.0.lock().ok().and_then(|g| g.clone());
+    let index = 3;
+    let s = S { idx: Arc::new(RwLock::new(Some(vec![1]))), e: Arc::new(Mutex::new(4)) };
+    println!("{:?} {:?} {:?} {}", w, m(&s), n(&s), index);
+}
+"#,
+    );
+}
+
+#[test]
+fn ranges_in_get_and_the_number_of_cores() {
+    same(
+        r#"
+use std::sync::RwLock;
+struct S { idx: RwLock<Option<u8>>, n: u8 }
+fn b(s: &S) -> u8 { match s.idx.read() { Ok(g) if g.is_some() => 2, _ => 1 } }
+fn main() {
+    let s = S { idx: RwLock::new(Some(3)), n: 1 };
+    println!("{} {}", b(&s), s.n);
+    let v = vec![1, 2, 3, 4];
+    println!("{:?} {:?} {:?} {:?}", v.get(1..3), v.get(2..), v.get(3..9), v.get(..=1).map(|h| h.iter().sum::<i32>()));
+    let mut w = [1u8, 2, 3];
+    if let Some(x) = w.get_mut(1..) { x[0] = 9; }
+    println!("{:?} {:?} {:?}", w, "héllo".get(1..3), "héllo".get(2..3));
+    println!("{}", std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2) > 0);
+    let mut t = "abc".to_string();
+    if let Some(c) = t.get_mut(0..1) { c.make_ascii_uppercase(); }
+    println!("{t} {:?}", v.get(1).copied());
+    println!("{:?}", v.get(9..).unwrap_or_default().to_vec());
+}
+"#,
+    );
+}
+
 #[test]
 fn file_times_are_results() {
     same(

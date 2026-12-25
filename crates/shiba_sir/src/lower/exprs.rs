@@ -619,7 +619,7 @@ impl Lowerer<'_, '_> {
                 }
                 // A pattern that binds nothing still enforces its
                 // written type, on a temporary of that type.
-                let place = if let Some(place) = self.place(init) {
+                let place = if let Some(place) = self.matched_place(init, pat.has_ref_mut()) {
                     // A place is checked against the written type
                     // without being read, moved or copied.
                     if written.is_some() && pattern_bindings(pat).is_empty() {

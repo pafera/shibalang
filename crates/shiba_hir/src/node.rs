@@ -186,6 +186,21 @@ impl HirPat {
         }
     }
 
+    /// Whether a `ref mut` is in this pattern.
+    #[must_use]
+    pub fn has_ref_mut(&self) -> bool {
+        match &self.kind {
+            PatKind::Bind(ByRef::Yes(Mutability::Mut), ..) => true,
+            PatKind::Bind(_, _, _, Some(sub)) | PatKind::Ref(_, sub) => sub.has_ref_mut(),
+            PatKind::Or(pats)
+            | PatKind::TupleStruct(_, pats)
+            | PatKind::Tuple(pats)
+            | PatKind::Slice(pats) => pats.iter().any(HirPat::has_ref_mut),
+            PatKind::Struct(_, fields, _) => fields.iter().any(|(_, pat)| pat.has_ref_mut()),
+            _ => false,
+        }
+    }
+
     /// How many `or_alternatives` there are, saturating.
     #[must_use]
     pub fn or_alternative_count(&self) -> usize {

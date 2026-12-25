@@ -227,6 +227,14 @@ impl Lowerer<'_, '_> {
         Some(Place::new(result).deref())
     }
 
+    /// The place that patterns take apart; `mutable` if one has a `ref mut`.
+    pub(super) fn matched_place(&mut self, expr: &HirExpr, mutable: bool) -> Option<Place> {
+        let outer = std::mem::replace(&mut self.mutable_place, mutable);
+        let place = self.place(expr);
+        self.mutable_place = outer;
+        place
+    }
+
     /// The place `expr` names when it is written or mutably borrowed.
     pub(super) fn mut_place(&mut self, expr: &HirExpr) -> Place {
         let outer = std::mem::replace(&mut self.mutable_place, true);
