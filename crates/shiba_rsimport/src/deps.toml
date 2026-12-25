@@ -12,6 +12,8 @@
 # differs  what compiles and behaves differently
 # without  the same, when the crate lacks this feature
 # package  the bundled package to use
+# beside   the bundled package, by the crate's name, for what `items` lacks;
+#          `differs` is then about that package
 # drop     attributes and derives with no meaning here
 # advice   what to do about it
 # api      what of `std` to show the signatures of
@@ -44,10 +46,15 @@ preserve_order = "JSON objects keep insertion order; serde_json sorted their key
 
 [serde]
 to = "std::json"
+beside = "rs_serde"
+drop = ["forward_to_deserialize_any"]
 advice = "`#[derive(Serialize, Deserialize)]` needs no import; `#[serde(..)]` is `#[json(..)]`"
+differs = "hand-written `serde` code: an error of a `Serialize` impl stops the program; a visitor gets every string by `visit_str`; `null` in a flattened, tagged or untagged type is `visit_none` for `deserialize_option`, where serde calls `visit_unit`; an `Option` read from a plain value such as `5i32.into_deserializer()` is `Some`, where serde refuses; a member given twice is read once, the last one; an error has no line and column"
 
 [serde.items]
 "Serialize" = "Serialize"
+"ser::Serialize" = "Serialize"
+"de::Deserialize" = "Deserialize"
 "Deserialize" = "Deserialize"
 "de::DeserializeOwned" = "Deserialize"
 

@@ -242,6 +242,13 @@ pub struct Crate {
     pub renamed: BTreeMap<String, String>,
     /// The Cargo packages that a bundled package stands in for.
     pub standing: BTreeSet<String>,
+    /// Those that `std` stands in for, and a bundled package for the rest.
+    pub beside: BTreeSet<String>,
+    /// The functions that a `serialize_with` or `deserialize_with` of the
+    /// project names.
+    pub wires: BTreeSet<String>,
+    /// Whether it has a `serialize` or `deserialize` that is not of `serde`.
+    pub serdes: bool,
     /// The functions and methods of its own.
     pub functions: BTreeSet<String>,
     /// Those that take `self`.
@@ -323,6 +330,11 @@ impl Crate {
     }
 }
 
+/// Whether it has the name of a method of `serde`.
+fn is_serde(signature: &syn::Signature) -> bool {
+    signature.ident == "serialize" || signature.ident == "deserialize"
+}
+
 struct Typed<'a>(&'a mut Crate);
 
 impl Typed<'_> {
@@ -347,6 +359,19 @@ impl<'ast> Visit<'ast> for Typed<'_> {
         if let Some(name) = &field.ident {
             self.add(&format!(".{name}"), &field.ty);
         }
+    }
+
+    fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
+        self.0.serdes |= (item.items.iter())
+            .any(|item| matches!(item, syn::TraitItem::Fn(item) if is_serde(&item.sig)));
+        visit::visit_item_trait(self, item);
+    }
+
+    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+        self.0.serdes |= item.trait_.is_none()
+            && (item.items.iter())
+                .any(|item| matches!(item, syn::ImplItem::Fn(item) if is_serde(&item.sig)));
+        visit::visit_item_impl(self, item);
     }
 
     fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
