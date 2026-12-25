@@ -6,7 +6,7 @@
 // still hold and calls `shiba_rt_thread_unwind`, which releases (and poisons)
 // every lock the thread held and jumps back to the thread's start, recording
 // the panic for `join`. LLVM frames drop through their landing pads under a
-// forced DWARF unwind; Cranelift frames through their static unwind tables,
+// forced unwind; Cranelift frames through their static unwind tables,
 // found by walking the frame-pointer chain.
 
 #include <errno.h>
@@ -1181,7 +1181,7 @@ static __attribute__((noinline)) void walk_frames(void) {
 /// values before aborting. Under `abort` it does not, as Rust's does.
 __attribute__((weak)) const uint64_t shiba_rt_panic_unwinds = 0;
 /// The panic unit defines it as 1 when LLVM emitted native code: frames then
-/// drop through landing pads, under a forced DWARF unwind.
+/// drop through landing pads, under a forced unwind.
 __attribute__((weak)) const uint64_t shiba_rt_dwarf_frames = 0;
 
 static int profile_unwinds(void) {
@@ -1227,11 +1227,16 @@ int shiba_rt_cleanup_run(void) {
   cleanup_running = 1;
   cleanup_held = held_len;
 #ifndef __wasi__
+#ifdef _WIN32
+  // The frames themselves say which backend made them.
+  forced_unwind();
+#else
   if (dwarf_frames()) {
     forced_unwind();
   } else {
     walk_frames();
   }
+#endif
 #endif
   cleanup_running = 0;
   return 1;
@@ -1284,12 +1289,158 @@ void shiba_rt_small_release(void);
 extern int shiba_rt_threaded;
 
 #ifdef _WIN32
-// No Itanium unwinder for the MSVC target, and LLVM emits no landing pads
-// there (`shiba_codegen_llvm`'s `strip_unwind`): the panicking LLVM frames'
-// values are not dropped (they leak). The panic still ends at its catch
-// point: `shiba_rt_thread_unwind` releases the held locks and jumps there,
-// restoring registers only (no SEH unwind), as `join` and tests expect.
-static void forced_unwind(void) {}
+// The MSVC target has no Itanium unwinder, but LLVM writes the Itanium tables for it: a
+// function with landing pads names `__gcc_personality_v0` as its handler, with the call-site
+// table as the handler's data. Its pads are all cleanups. So a panic walks the frames with
+// the OS unwinder and jumps to each pad, which comes back through `_Unwind_Resume`. Windows'
+// own exception dispatch has no part in it.
+
+/// Marks the frames that have pads. Windows calls it when an exception of its own, as an
+/// access violation, passes such a frame: it goes on to the next one.
+EXCEPTION_DISPOSITION __gcc_personality_v0(PEXCEPTION_RECORD record, void *frame,
+                                           PCONTEXT context, void *dispatcher) {
+  (void)record, (void)frame, (void)context, (void)dispatcher;
+  return ExceptionContinueSearch;
+}
+
+/// A table this walk cannot read: going on would skip drops.
+static _Noreturn void bad_unwind_table(void) {
+  fputs("panic: this program has an unwind table the runtime cannot read; aborting\n", stderr);
+  fflush(stderr);
+  abort();
+}
+
+static uint64_t read_uleb(const uint8_t **at) {
+  uint64_t value = 0;
+  int shift = 0;
+  uint8_t byte;
+  do {
+    byte = *(*at)++;
+    value |= (uint64_t)(byte & 0x7f) << shift;
+    shift += 7;
+  } while ((byte & 0x80) != 0 && shift < 64);
+  return value;
+}
+
+/// An offset in the call-site table: `DW_EH_PE_uleb128` or `DW_EH_PE_udata4`.
+static uint64_t read_offset(const uint8_t **at, uint8_t encoding) {
+  if (encoding == 0x01) {
+    return read_uleb(at);
+  }
+  if (encoding != 0x03) {
+    bad_unwind_table();
+  }
+  uint32_t value;
+  memcpy(&value, *at, sizeof value);
+  *at += sizeof value;
+  return value;
+}
+
+/// The landing pad for the call that ends at `offset` in its function, as an offset; 0: none.
+static uint64_t find_pad(const uint8_t *table, uint64_t offset) {
+  const uint8_t omitted = 0xff;
+  if (*table++ != omitted) { // where the pads' offsets start: the function
+    bad_unwind_table();
+  }
+  if (*table++ != omitted) { // the types a pad catches: none here
+    read_uleb(&table);
+  }
+  uint8_t encoding = *table++;
+  uint64_t length = read_uleb(&table);
+  const uint8_t *end = table + length;
+  while (table < end) {
+    uint64_t start = read_offset(&table, encoding);
+    uint64_t size = read_offset(&table, encoding);
+    uint64_t pad = read_offset(&table, encoding);
+    read_uleb(&table); // the action: a cleanup
+    // The return address is the byte after the call.
+    if (offset > start && offset <= start + size) {
+      return pad;
+    }
+  }
+  return 0;
+}
+
+/// The start of the function `entry` is a part of.
+static DWORD function_start(DWORD64 base, PRUNTIME_FUNCTION entry) {
+  for (;;) {
+    // `UNWIND_INFO`: version and flags, prologue size, code count, frame register, codes.
+    const uint8_t *info = (const uint8_t *)(base + entry->UnwindData);
+    if (((info[0] >> 3) & UNW_FLAG_CHAININFO) == 0) {
+      return entry->BeginAddress;
+    }
+    entry = (PRUNTIME_FUNCTION)(info + 4 + 2 * ((info[2] + 1) & ~1));
+  }
+}
+
+/// Run the next landing pad above `context`'s frame; at the catch point's frame, release the
+/// locks and `longjmp` there. With no catch point (the main thread under `panic = "unwind"`)
+/// the last frame aborts. Cranelift's frames have no OS unwind tables: from the first of them
+/// `walk_frames` does the rest, and this returns. `shiba_rt_dwarf_frames` alone would not tell:
+/// a C program linked with a static library leaves out the object that sets it.
+static void unwind_from(CONTEXT *context) {
+  for (;;) {
+    DWORD64 base;
+    PRUNTIME_FUNCTION entry = RtlLookupFunctionEntry(context->Rip, &base, NULL);
+    if (entry == NULL) {
+      if (context->Rip == 0 && unwind == NULL) {
+        abort();
+      }
+      if (context->Rip != 0 && !dwarf_frames()) {
+        walk_frames();
+        return;
+      }
+      // The catch point was never reached: a frame without unwind tables lies between.
+      shiba_rt_panic_cannot_unwind();
+    }
+    CONTEXT here = *context;
+    void *data = NULL;
+    DWORD64 establisher;
+    PEXCEPTION_ROUTINE handler =
+        RtlVirtualUnwind(UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER, base, here.Rip, entry, context,
+                         &data, &establisher, NULL);
+    // Now its caller's: the stack pointer there is above the whole frame.
+    if (unwind != NULL && context->Rsp > unwind_bound) {
+      cleanup_running = 0;
+      shiba_rt_thread_unwind();
+    }
+    if ((void *)handler != (void *)__gcc_personality_v0) {
+      continue;
+    }
+    DWORD64 start = base + function_start(base, entry);
+    uint64_t pad = find_pad(data, here.Rip - start);
+    if (pad != 0) {
+      // The pad takes the exception in `rax` and a selector in `rdx`, and only hands them
+      // to `_Unwind_Resume`.
+      here.Rip = start + pad;
+      here.Rax = 0;
+      here.Rdx = 0;
+      RtlRestoreContext(&here, NULL);
+    }
+  }
+}
+
+/// A landing pad is done: on to the next.
+_Noreturn void _Unwind_Resume(void *exception) {
+  (void)exception;
+  CONTEXT context;
+  RtlCaptureContext(&context);
+  unwind_from(&context);
+  // Cranelift frames were above, and are done.
+  if (unwind == NULL) {
+    abort();
+  }
+  cleanup_running = 0;
+  shiba_rt_thread_unwind();
+  abort();
+}
+
+/// Unwind the frames from the panic up to the catch point. Returns after Cranelift's.
+static void forced_unwind(void) {
+  CONTEXT context;
+  RtlCaptureContext(&context);
+  unwind_from(&context);
+}
 #else
 
 /// "SHBAPANC": the forced unwind's exception class.

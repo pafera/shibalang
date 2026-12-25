@@ -411,16 +411,6 @@ fn build_of_a_library_only_package_links_no_program() {
 #[cfg(feature = "llvm")]
 const DROP_RUNS: &[&[&str]] = &[&["run"], &["run", "--release"]];
 
-/// The runs that check drops *during an unwind* (`panic = "unwind"`): on
-/// Windows LLVM's frames run no drops on a panic, which needs funclet
-/// exception handling (docs/windows.md), so there only the debug run.
-#[cfg(feature = "llvm")]
-const UNWIND_RUNS: &[&[&str]] = if cfg!(windows) {
-    &[&["run"]]
-} else {
-    DROP_RUNS
-};
-
 /// Under `panic = "unwind"` a caught panic drops its frames' values in
 /// Rust's order on both backends; a panic in one of those drops aborts.
 #[cfg(feature = "llvm")]
@@ -433,7 +423,7 @@ fn catch_unwind_drops_in_order_and_a_panic_in_drop_aborts() {
     let text = fs::read_to_string(&manifest).expect("manifest") + unwinding;
     fs::write(&manifest, &text).expect("manifest");
     let expected = "drop inner\ntrue\ndrop inner\ndrop outer\ntrue [1]\ndrop inner\ninner caught true\ndrop inner\nouter caught true\ntrue true\ndone\n";
-    for args in UNWIND_RUNS.iter().copied() {
+    for args in DROP_RUNS.iter().copied() {
         let ran = shibac(dir.path(), args);
         assert_eq!(ran.code, 0, "{args:?}: {}", ran.stderr);
         assert_eq!(ran.stdout, expected, "{args:?}");
@@ -446,7 +436,7 @@ fn catch_unwind_drops_in_order_and_a_panic_in_drop_aborts() {
     let text = fs::read_to_string(&manifest).expect("manifest") + unwinding;
     fs::write(&manifest, &text).expect("manifest");
     let expected = "true 10\nSome(2) 12\ntrue true\nSome(1) true\ntrue\ntrue 3\n";
-    for args in UNWIND_RUNS.iter().copied() {
+    for args in DROP_RUNS.iter().copied() {
         let ran = shibac(dir.path(), args);
         assert_eq!(ran.code, 0, "{args:?}: {}", ran.stderr);
         assert!(ran.stdout.starts_with(expected), "{args:?}: {}", ran.stdout);
@@ -471,7 +461,7 @@ fn catch_unwind_drops_in_order_and_a_panic_in_drop_aborts() {
     let manifest = twice.path().join("shiba.toml");
     let text = fs::read_to_string(&manifest).expect("manifest") + unwinding;
     fs::write(&manifest, &text).expect("manifest");
-    for args in UNWIND_RUNS.iter().copied() {
+    for args in DROP_RUNS.iter().copied() {
         let ran = shibac(twice.path(), args);
         assert!(
             !ran.stdout.contains("unreachable"),
@@ -483,14 +473,13 @@ fn catch_unwind_drops_in_order_and_a_panic_in_drop_aborts() {
     }
 }
 
-/// `(profile additions, args, LLVM builds it)` for both backends, debug and
-/// release.
+/// `(profile additions, args)` for both backends, debug and release.
 #[cfg(feature = "llvm")]
-const BACKENDS: [(&str, &[&str], bool); 4] = [
-    ("", &["run"], false),
-    ("backend = \"llvm\"\n", &["run"], true),
-    ("", &["run", "--release"], true),
-    ("backend = \"cranelift\"\n", &["run", "--release"], false),
+const BACKENDS: [(&str, &[&str]); 4] = [
+    ("", &["run"]),
+    ("backend = \"llvm\"\n", &["run"]),
+    ("", &["run", "--release"]),
+    ("backend = \"cranelift\"\n", &["run", "--release"]),
 ];
 
 /// How a program that aborts exits: Unix's `128 + SIGABRT`, and on Windows the
@@ -501,17 +490,7 @@ const ABORT_CODE: i32 = if cfg!(windows) { 3 } else { 134 };
 /// `main` built under `panic` on each backend, debug and release.
 #[cfg(feature = "llvm")]
 fn each_backend(main: &str, panic: &str, check: &dyn Fn(&str, &Run)) {
-    run_backends(main, panic, true, check);
-}
-
-/// [`each_backend`], where `llvm_on_windows` says whether the LLVM builds run
-/// there too (false only for a case whose fault is named at its call).
-#[cfg(feature = "llvm")]
-fn run_backends(main: &str, panic: &str, llvm_on_windows: bool, check: &dyn Fn(&str, &Run)) {
-    for (extra, args, llvm) in BACKENDS {
-        if cfg!(windows) && llvm && !llvm_on_windows {
-            continue;
-        }
+    for (extra, args) in BACKENDS {
         let dir = package(main);
         let manifest = dir.path().join("shiba.toml");
         let profile = if args.contains(&"--release") {
@@ -540,25 +519,18 @@ fn a_panicking_thread_unwinds_and_the_rest_aborts_as_rust() {
         ("abort", "before\n"),
         ("unwind", "before\ndrop main local\n"),
     ] {
-        // Under `unwind`, LLVM's frames on Windows run no drops (see UNWIND_RUNS).
-        run_backends(main_panics, panic, panic == "abort", &|what, ran| {
+        each_backend(main_panics, panic, &|what, ran| {
             assert_eq!(ran.code, ABORT_CODE, "{what}: {}", ran.stderr);
             assert_eq!(ran.stdout, expected, "{what}");
         });
     }
     let payload = "struct D(&'static str);\nimpl Drop for D {\n    fn drop(&mut self) {\n        println!(\"drop {}\", self.0);\n    }\n}\nfn main() {\n    let h = std::thread::spawn(|| {\n        let _d = D(\"local\");\n        if true {\n            panic!(\"worker {}\", 7);\n        }\n        1\n    });\n    match h.join() {\n        Ok(_) => println!(\"ok\"),\n        Err(p) => println!(\"err {}\", p.message()),\n    }\n}\n";
-    // A spawned thread's panic unwinds, which runs no drops in LLVM's frames on
-    // Windows (see UNWIND_RUNS).
-    run_backends(payload, "abort", false, &|what, ran| {
+    each_backend(payload, "abort", &|what, ran| {
         assert_eq!(ran.code, 0, "{what}: {}", ran.stderr);
         assert_eq!(ran.stdout, "drop local\nerr worker 7\n", "{what}");
     });
     let callback = "extern \"C\" fn callback(x: i32) -> i32 {\n    if x > 1 {\n        panic!(\"in callback\");\n    }\n    x\n}\nfn main() {\n    let h = std::thread::spawn(|| callback(5));\n    println!(\"unreachable {}\", h.join().is_err());\n}\n";
-    // Not on Windows' LLVM builds: a panic leaving an `extern "C"` fn must
-    // abort, but the LLVM frames there have no landing pads (`strip_unwind`),
-    // so the guard that aborts is gone and the thread just ends: the program
-    // prints `unreachable true` and exits 0. Needs funclet EH (docs/windows.md).
-    run_backends(callback, "abort", false, &|what, ran| {
+    each_backend(callback, "abort", &|what, ran| {
         assert_eq!(ran.code, ABORT_CODE, "{what}: {}", ran.stdout);
         assert!(!ran.stdout.contains("unreachable"), "{what}");
         assert!(
@@ -568,17 +540,13 @@ fn a_panicking_thread_unwinds_and_the_rest_aborts_as_rust() {
         );
     });
     let twice = "struct Bad;\nimpl Drop for Bad {\n    fn drop(&mut self) {\n        panic!(\"in drop\");\n    }\n}\nfn main() {\n    let h = std::thread::spawn(|| {\n        let _b = Bad;\n        if true {\n            panic!(\"first\");\n        }\n    });\n    println!(\"unreachable {}\", h.join().is_err());\n}\n";
-    // Not on Windows' LLVM builds: the first panic's unwind runs no drops
-    // there (no landing pads, `strip_unwind`), so `Bad::drop` never panics a
-    // second time and the program prints `unreachable true` and exits 0.
-    run_backends(twice, "abort", false, &|what, ran| {
+    each_backend(twice, "abort", &|what, ran| {
         assert_eq!(ran.code, ABORT_CODE, "{what}: {}", ran.stdout);
         assert!(!ran.stdout.contains("unreachable"), "{what}");
         assert!(ran.stderr.contains("in drop"), "{what}: {}", ran.stderr);
     });
     let catch_in_drop = "use std::panic;\nstruct Careful;\nimpl Drop for Careful {\n    fn drop(&mut self) {\n        let r = panic::catch_unwind(|| {\n            if true {\n                panic!(\"inside drop\");\n            }\n        });\n        println!(\"inner caught {}\", r.is_err());\n    }\n}\nfn main() {\n    panic::set_hook(Box::new(|_| {}));\n    let r = panic::catch_unwind(|| {\n        let _c = Careful;\n        if true {\n            panic!(\"outer\");\n        }\n    });\n    println!(\"outer caught {}\", r.is_err());\n}\n";
-    // Drops during an unwind: no LLVM build on Windows (see UNWIND_RUNS).
-    run_backends(catch_in_drop, "unwind", false, &|what, ran| {
+    each_backend(catch_in_drop, "unwind", &|what, ran| {
         assert_eq!(ran.code, 0, "{what}: {}", ran.stderr);
         assert_eq!(
             ran.stdout, "inner caught true\nouter caught true\n",
@@ -2154,6 +2122,76 @@ fn build_lib_type_names_the_output() {
     assert!(text.contains("app_add"), "{text}");
     let refused = shibac(dir.path(), &["build", "--lib-type", "bogus"]);
     assert_eq!(refused.code, 2, "{}{}", refused.stdout, refused.stderr);
+}
+
+/// A C program linked with a static library has no object that says which backend made the
+/// library. A panic in it still drops, and does not leave an `extern "c"` function.
+#[cfg(all(windows, feature = "llvm"))]
+#[test]
+fn a_panic_in_a_static_library_of_a_c_program_drops() {
+    let source = concat!(
+        "use std::panic\n\n",
+        "struct Loud\n\nimpl Drop for Loud {\n    fn drop(&mut self) {\n",
+        "        println(\"dropped\")\n    }\n}\n\n",
+        "fn fails() {\n    let _loud = Loud\n    if true {\n        panic(\"stop\")\n    }\n}\n\n",
+        "#[unsafe_no_mangle]\npub extern \"c\" fn app_caught() -> i32 {\n",
+        "    panic::catch_unwind(fn() { fails() }).is_err() as i32\n}\n\n",
+        "#[unsafe_no_mangle]\npub extern \"c\" fn app_leaves() -> i32 {\n",
+        "    fails()\n    0\n}\n\n",
+        "#[unsafe_no_mangle]\npub extern \"c\" fn app_nested() -> i32 {\n",
+        "    panic::catch_unwind(fn() { app_leaves() }).is_err() as i32\n}\n",
+    );
+    let c = "#include <stdio.h>\nint app_caught(void);\nint app_nested(void);\nint main(int n, char **v) {\n  int r = n > 1 ? app_nested() : app_caught();\n  printf(\"back %d\\n\", r);\n  return 0;\n}\n";
+    let runtime = shiba_link::runtime_archive().expect("the runtime archive");
+    for (extra, args) in BACKENDS {
+        let dir = package("");
+        fs::remove_file(dir.path().join("src/main.shiba")).expect("no main");
+        fs::write(dir.path().join("src/lib.shiba"), source).expect("lib");
+        fs::write(dir.path().join("main.c"), c).expect("c");
+        let release = args.contains(&"--release");
+        let profile = if release { "release" } else { "debug" };
+        let manifest = dir.path().join("shiba.toml");
+        let text = fs::read_to_string(&manifest).expect("manifest")
+            + &format!("\n[profile.{profile}]\npanic = \"unwind\"\n{extra}");
+        fs::write(&manifest, text).expect("manifest");
+        let mut build = vec!["build", "--lib-type", "staticlib"];
+        build.extend(release.then_some("--release"));
+        let built = shibac(dir.path(), &build);
+        assert_eq!(built.code, 0, "{}{}", built.stdout, built.stderr);
+        let library = format!("target/shiba/{profile}/app.lib");
+        let linked = std::process::Command::new("clang")
+            .current_dir(dir.path())
+            .args(["main.c", &library])
+            .arg(&runtime)
+            .args(["-o", "main.exe"])
+            .args([
+                "-ladvapi32",
+                "-lbcrypt",
+                "-lkernel32",
+                "-lntdll",
+                "-lshell32",
+                "-luser32",
+                "-luserenv",
+                "-lws2_32",
+            ])
+            .output()
+            .expect("clang");
+        let said = String::from_utf8_lossy(&linked.stderr);
+        assert!(linked.status.success(), "{said}");
+        let run = |args: &[&str]| {
+            let mut command = std::process::Command::new(dir.path().join("main.exe"));
+            let ran = command.args(args).output().expect("run");
+            let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace('\r', "");
+            (ran.status.success(), text(&ran.stdout), text(&ran.stderr))
+        };
+        let what = format!("{profile} {extra}");
+        let (good, text, said) = run(&[]);
+        assert!(good && text == "dropped\nback 1\n", "{what}: {text}{said}");
+        let (good, text, said) = run(&["x"]);
+        assert!(!good && !text.contains("back"), "{what}: {text}{said}");
+        let why = "cannot unwind into its foreign caller";
+        assert!(said.contains(why), "{what}: {said}");
+    }
 }
 
 #[test]

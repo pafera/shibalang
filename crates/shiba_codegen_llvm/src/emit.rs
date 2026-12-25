@@ -585,8 +585,6 @@ fn emit_package(
         ));
     }
     mark!("verify");
-    // Before the passes too, so they see plain calls.
-    strip_unwind(&module, &machine)?;
     // A fresh module's key is its IR and what shapes the rest.
     if let (Some(gate), None, None) = (&options.gate, &reuse, sparse) {
         use sha2::Digest;
@@ -4866,7 +4864,6 @@ fn write_piece(
 
 /// The object bytes of `module`.
 fn write_object(module: &Module<'_>, machine: &TargetMachine) -> Result<Vec<u8>, String> {
-    strip_unwind(module, machine)?;
     match machine.write_to_memory_buffer(module, FileType::Object) {
         Ok(buffer) => Ok(buffer.as_slice().to_vec()),
         Err(error) => Err(format!(
@@ -4874,122 +4871,6 @@ fn write_object(module: &Module<'_>, machine: &TargetMachine) -> Result<Vec<u8>,
             error.to_string()
         )),
     }
-}
-
-/// Windows: no landing pads. The MSVC target has no Itanium unwinder
-/// (`_Unwind_Resume`, a GCC personality), so a panic there does not drop the
-/// LLVM frames' values: the runtime releases the held locks and jumps to the
-/// catch point (`thread.c`'s `forced_unwind`). Every `invoke` becomes a
-/// `call` and a branch to its normal block, the pads left unreachable are
-/// deleted, and no function keeps a personality. A no-op elsewhere, and on a
-/// module already stripped.
-fn strip_unwind(module: &Module<'_>, machine: &TargetMachine) -> Result<(), String> {
-    use inkwell::llvm_sys::core as llvm;
-    use inkwell::values::InstructionOpcode;
-    if !machine
-        .get_triple()
-        .as_str()
-        .to_string_lossy()
-        .contains("windows")
-    {
-        return Ok(());
-    }
-    let functions: Vec<FunctionValue<'_>> = module
-        .get_functions()
-        // SAFETY: reads whether the function has a personality.
-        .filter(|function| unsafe { llvm::LLVMHasPersonalityFn(function.as_value_ref()) } != 0)
-        .collect();
-    if functions.is_empty() {
-        return Ok(());
-    }
-    let cx = module.get_context();
-    let nounwind = cx.create_enum_attribute(
-        inkwell::attributes::Attribute::get_named_enum_kind_id("nounwind"),
-        0,
-    );
-    // SAFETY: each `invoke` is rebuilt as a `call` of the same callee, type,
-    // arguments, calling convention, attributes and location, placed before
-    // it; its uses move to the call, then it is erased. Only terminators are
-    // read after the block changed.
-    unsafe {
-        let builder =
-            llvm::LLVMCreateBuilderInContext(llvm::LLVMGetModuleContext(module.as_mut_ptr()));
-        for function in &functions {
-            for block in function.get_basic_blocks() {
-                let Some(term) = block.get_terminator() else {
-                    continue;
-                };
-                if term.get_opcode() != InstructionOpcode::Invoke {
-                    continue;
-                }
-                let invoke = term.as_value_ref();
-                let count = llvm::LLVMGetNumArgOperands(invoke);
-                let mut args: Vec<_> = (0..count)
-                    .map(|i| llvm::LLVMGetOperand(invoke, i))
-                    .collect();
-                llvm::LLVMPositionBuilderBefore(builder, invoke);
-                let call = llvm::LLVMBuildCall2(
-                    builder,
-                    llvm::LLVMGetCalledFunctionType(invoke),
-                    llvm::LLVMGetCalledValue(invoke),
-                    args.as_mut_ptr(),
-                    count,
-                    c"".as_ptr(),
-                );
-                llvm::LLVMSetInstructionCallConv(call, llvm::LLVMGetInstructionCallConv(invoke));
-                // Return (0), every parameter (1..), the function (!0).
-                let indexes = (0..=count).chain(std::iter::once(u32::MAX));
-                for index in indexes {
-                    let n = llvm::LLVMGetCallSiteAttributeCount(invoke, index);
-                    if n == 0 {
-                        continue;
-                    }
-                    let mut attrs = vec![std::ptr::null_mut(); n as usize];
-                    llvm::LLVMGetCallSiteAttributes(invoke, index, attrs.as_mut_ptr());
-                    for attr in attrs {
-                        llvm::LLVMAddCallSiteAttribute(call, index, attr);
-                    }
-                }
-                // Kind 0 is `dbg`: a call in a function with debug info needs it.
-                let location = llvm::LLVMGetMetadata(invoke, 0);
-                if !location.is_null() {
-                    llvm::LLVMSetMetadata(call, 0, location);
-                }
-                llvm::LLVMReplaceAllUsesWith(invoke, call);
-                llvm::LLVMBuildBr(builder, llvm::LLVMGetNormalDest(invoke));
-                llvm::LLVMInstructionEraseFromParent(invoke);
-            }
-        }
-        llvm::LLVMDisposeBuilder(builder);
-    }
-    module
-        .run_passes(
-            "unreachableblockelim",
-            machine,
-            inkwell::passes::PassBuilderOptions::create(),
-        )
-        .map_err(|error| {
-            format!(
-                "LLVM could not strip the landing pads: {}",
-                error.to_string()
-            )
-        })?;
-    for function in &functions {
-        // SAFETY: no landing pad is left to need the personality.
-        unsafe {
-            llvm::LLVMSetPersonalityFn(function.as_value_ref(), std::ptr::null_mut());
-        }
-        function.add_attribute(inkwell::attributes::AttributeLoc::Function, nounwind);
-    }
-    if let Some(personality) = module.get_function(crate::lower::PERSONALITY) {
-        // SAFETY: reads its first use; deletes only an unused declaration.
-        unsafe {
-            if llvm::LLVMGetFirstUse(personality.as_value_ref()).is_null() {
-                personality.delete();
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Give every mangled symbol this module defines internal linkage. The entry

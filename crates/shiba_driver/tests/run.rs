@@ -415,13 +415,6 @@ fn run_with(fixture: &Path, lto: Option<&str>, wasm: bool, cache: Option<&Cache>
     if cfg!(windows) && expect.windows_skip.is_some() {
         return true;
     }
-    if cfg!(windows)
-        && !wasm
-        && (expect.release || lto.is_some())
-        && expect.windows_llvm_skip.is_some()
-    {
-        return true;
-    }
     let dir = tempfile::tempdir().expect("tempdir");
     let src = dir.path().join("src");
     fs::create_dir_all(&src).expect("create src");

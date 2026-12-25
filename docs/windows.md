@@ -131,21 +131,10 @@ What is different on Windows:
 | Symbolic links | need Developer Mode or an elevated shell, as in Rust |
 | `TcpStream::shutdown(Shutdown::Read)` | does not wake a thread that is waiting in a read; `Shutdown::Both` does |
 | Writing to a TCP connection that the other side closed | can discard what was received and not yet read; read first |
+| A C++ exception, or a C `longjmp`, that passes a shiba function | does not drop what that function holds; a panic does |
 | `--sanitize` | not available |
 | `shibac daemon` | not available; every command compiles by itself |
 | Other targets | cross-building from Windows to another Windows target, or to Windows from another system, is `E1017` |
-
-### Panics in release builds
-
-Code that LLVM compiles for Windows does not drop values when a panic unwinds. The panic
-still stops at the right place: a spawned thread's `join` returns the error and a test
-fails. Locks are released. But the values that the panicking functions own are leaked.
-Debug builds drop them.
-
-In two cases a release build goes on when it should abort:
-
-- a panic that leaves an `extern "C"` function;
-- a panic inside a drop that runs while another panic unwinds.
 
 ## How it works
 
@@ -177,8 +166,9 @@ This section is for contributors.
   records go to the section `.shiba_unw$m`, between markers in `.shiba_unw$a` and
   `.shiba_unw$z`. A panic jumps to its catch point with the UCRT's `longjmp`, called so that it does
   not unwind through Windows' own exception handling. LLVM code
-  has no landing pads: dropping values there would need Windows' own exception handling
-  (funclets).
+  has landing pads, as elsewhere: for the MSVC target LLVM writes the Itanium call-site table
+  as the function's handler data. The runtime walks the frames with `RtlVirtualUnwind`, reads
+  that table and jumps to each pad (`forced_unwind` in `thread.c`).
 - **`shibac` itself.** With LLVM on, `shibac` links the static C runtime, because the LLVM
   archive is built that way. To build by hand:
 
@@ -195,8 +185,7 @@ cargo test --workspace --no-default-features
 
 This is what CI runs on Windows: no LLVM backend, and tests that need Unix tools are
 `#[cfg(unix)]`. A fixture that tests Unix-only behaviour starts with
-`//! windows: skip <reason>`. One that counts drops during a panic starts with
-`//! windows-llvm: skip <reason>` and is skipped for LLVM builds only.
+`//! windows: skip <reason>`.
 
 ## Troubleshooting
 

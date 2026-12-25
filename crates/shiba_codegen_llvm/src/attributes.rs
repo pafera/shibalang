@@ -6,7 +6,7 @@ use shiba_typeck::GlobalCtxt;
 /// The attribute names to put on a function LLVM defines, in a fixed order.
 ///
 /// None is `nounwind`: a panic unwinds through every frame (a forced
-/// DWARF unwind, `thread.c`), running the landing pads of those that hold
+/// unwind, `thread.c`), running the landing pads of those that hold
 /// values to drop; `uwtable` keeps the tables of those that hold none.
 #[must_use]
 pub fn function_attrs(ctxt: &GlobalCtxt<'_>, def: shiba_hir::DefId) -> Vec<&'static str> {

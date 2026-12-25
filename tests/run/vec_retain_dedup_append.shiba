@@ -1,7 +1,6 @@
 //! panic: unwind
 //! exit: 0
 //! wasm: skip no catch point on wasm32-wasip1 (a panic ends the process)
-//! windows-llvm: skip LLVM code on Windows drops nothing when a panic unwinds
 //! stdout:
 //! retain false left [] dropped [] then []
 //! retain false left [] dropped [] then []
