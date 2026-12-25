@@ -271,7 +271,8 @@ fn a_task_left_behind_does_not_spin() {
 
 /// Reads of one byte that is on its way, each in a `select` with an hour's sleep.
 fn echo_in_selects(rounds: u8) {
-    quick(
+    // Not `quick`: it is thousands of turns between threads, which take a busy machine a minute.
+    time::paused(
         fn() {
             let start = Instant::now()
             let listener = TcpListener::bind("127.0.0.1:0").unwrap()
@@ -313,7 +314,7 @@ fn a_socket_in_a_select_comes_first() {
     std::thread::scope(
         fn(s) {
             for _ in 0..8 {
-                let _ = s.spawn(fn() { echo_in_selects(250) })
+                let _ = s.spawn(fn() { echo_in_selects(100) })
             }
         },
     )

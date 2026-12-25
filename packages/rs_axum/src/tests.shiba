@@ -513,13 +513,14 @@ fn a_websocket_echoes() {
 #[test]
 fn a_server_ends_after_its_last_response() {
     let (stop, begun) = (Arc::new(Notify::new()), Arc::new(Notify::new()))
-    let (signal, handled) = (stop.clone(), begun.clone())
+    let stopped = Arc::new(Notify::new())
+    let (signal, handled, go_on) = (stop.clone(), begun.clone(), stopped.clone())
     let app = Router::new().route(
         "/",
         get(
             move fn(from: ConnectInfo<SocketAddr>) {
                 handled.notify_one()
-                time::sleep(Duration::from_millis(60))
+                go_on.notified()
                 from.ip().to_string()
             },
         ),
@@ -540,6 +541,13 @@ fn a_server_ends_after_its_last_response() {
     busy.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap()
     begun.notified()
     stop.notify_one()
+    // It takes no more connections once it knows that it stops.
+    while TcpStream::connect(addr).is_ok() {
+        time::sleep(Duration::from_millis(1))
+    }
+    time::sleep(Duration::from_millis(20))
+    assert(!server.is_finished(), "it did not wait for the response")
+    stopped.notify_one()
     let mut answer = String::new()
     let _ = busy.read_to_string(&mut answer).unwrap()
     assert_eq(

@@ -302,6 +302,21 @@ fn stuck(start: &'static str) -> (String, mpsc::Receiver<()>) {
 
 const HALF: &str = "HTTP/1.1 200 OK\r\ncontent-length: 10\r\n\r\nabc"
 
+/// What `ask` gets within a limit: a longer one each time the head takes more, as on a busy
+/// machine. And how many times it asked.
+fn head_in_time<F, T>(ask: F) -> (T, u32) where F: Fn(Duration) -> Result<T, pkg::Error> {
+    let mut limit = Duration::from_millis(50)
+    let mut asked = 1
+    loop {
+        match ask(limit) {
+            Ok(response) => return (response, asked)
+            Err(error) => assert(error.is_timeout() && limit < Duration::from_secs(20))
+        }
+        limit *= 2
+        asked += 1
+    }
+}
+
 #[test]
 fn a_timeout_covers_the_head_and_the_body() {
     let client = Client::builder().no_proxy().timeout(Duration::from_millis(100)).build().unwrap()
@@ -312,13 +327,17 @@ fn a_timeout_covers_the_head_and_the_body() {
     assert(begin.elapsed() < Duration::from_secs(5))
     gone.recv_timeout(Duration::from_secs(5)).unwrap()
     let (base, gone) = stuck(HALF)
-    let error = client.get(&base).send().unwrap().text().unwrap_err()
-    assert(error.is_timeout())
-    gone.recv_timeout(Duration::from_secs(5)).unwrap()
+    let ask = fn(limit: Duration) {
+        Client::builder().no_proxy().timeout(limit).build().unwrap().get(&base).send()
+    }
+    let (response, asked) = head_in_time(ask)
+    assert(response.text().unwrap_err().is_timeout())
+    for _ in 0..asked {
+        gone.recv_timeout(Duration::from_secs(5)).unwrap()
+    }
     let longer = pkg::Client::builder().no_proxy().build().unwrap()
-    let error = longer.get(&base).timeout(
-        Duration::from_millis(50),
-    ).send().unwrap().bytes().unwrap_err()
+    let ask = fn(limit: Duration) { longer.get(&base).timeout(limit).send() }
+    let error = head_in_time(ask).0.bytes().unwrap_err()
     assert(error.is_timeout())
 }
 
@@ -666,10 +685,11 @@ fn a_request_can_be_built_and_changed() {
 #[test]
 fn the_blocking_client_has_a_time_for_each_call() {
     let (base, _gone) = stuck(HALF)
-    let client = pkg::blocking::Client::builder().no_proxy().timeout(
-        Duration::from_millis(100),
-    ).build().unwrap()
-    let error = client.get(&base).send().unwrap().text().unwrap_err()
+    let ask = fn(limit: Duration) {
+        let client = pkg::blocking::Client::builder().no_proxy().timeout(limit).build().unwrap()
+        client.get(&base).send()
+    }
+    let error = head_in_time(ask).0.text().unwrap_err()
     assert(error.is_timeout())
     let base = echo()
     let got = pkg::blocking::Client::new().post(&base).body("ab").send().unwrap().text().unwrap()

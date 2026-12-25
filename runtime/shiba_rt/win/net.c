@@ -1602,9 +1602,8 @@ int shiba_rt_poll_wait(int id, uint64_t *tokens, uint8_t *flags, int capacity, i
     if (n > 0) {
       return n;
     }
-    if (timeout_ms == 0) {
-      return 0;
-    }
+    // Nothing to report, as for a removed socket: what is ready may be behind it. Past the
+    // deadline the next turn only takes what is there.
   }
 }
 
@@ -1705,6 +1704,11 @@ int shiba_rt_poll_pipe(int *fds) {
   }
   closesocket(SOCK(listener));
   if (err == 0) {
+    // Closed with a reset: each thread that waits has a pair, and Windows keeps the port of one
+    // closed in order for minutes, until none is left. Only the writer, which closes last: a
+    // reset of the reader would be an event of the poller.
+    struct linger reset = {1, 0};
+    setsockopt(SOCK(writer), SOL_SOCKET, SO_LINGER, (const char *)&reset, sizeof reset);
     SetHandleInformation((HANDLE)SOCK(reader), HANDLE_FLAG_INHERIT, 0);
     BOOL on = TRUE;
     setsockopt(SOCK(writer), IPPROTO_TCP, TCP_NODELAY, (const char *)&on, sizeof on);

@@ -292,6 +292,8 @@ fn counts_of_keys_and_of_members_are_apart() {
 /// What the server does with a command.
 enum Does {
     Answers(&'static str)
+    /// `+slow` for each command it hung on, then this.
+    AnswersAll(&'static str)
     Hangs
     Closes
 }
@@ -324,6 +326,7 @@ fn talk(stream: TcpStream, says: Says, log: &Mutex<Vec<String>>) {
     let mut stream = stream
     let mut reader = Reader::new()
     let mut part = [0u8; 4096]
+    let mut hung = 0
     loop {
         while let Some(command) = reader.next().unwrap() {
             let command = from_redis_value::<Vec<String>>(&command).unwrap().join(" ")
@@ -337,7 +340,13 @@ fn talk(stream: TcpStream, says: Says, log: &Mutex<Vec<String>>) {
                 Does::Answers(bytes) => if stream.write_all(bytes.as_bytes()).is_err() {
                     return
                 }
-                Does::Hangs => {}
+                Does::AnswersAll(bytes) => {
+                    let text = "+slow\r\n".repeat(std::mem::take(&mut hung)) + bytes
+                    if stream.write_all(text.as_bytes()).is_err() {
+                        return
+                    }
+                }
+                Does::Hangs => hung += 1
                 Does::Closes => return
             }
         }
@@ -436,7 +445,8 @@ fn a_caller_that_stops_waiting_loses_only_its_answer() {
         fn(command) {
             match command {
                 "SLOW" => Does::Hangs
-                "GO" => Does::Answers("+slow\r\n+go\r\n")
+                // One that stops waiting early may not have sent its command.
+                "GO" => Does::AnswersAll("+go\r\n")
                 _ => Does::Answers(":1\r\n")
             }
         },

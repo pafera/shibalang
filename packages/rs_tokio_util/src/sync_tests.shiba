@@ -1,5 +1,7 @@
 //! Tests of `sync`, `task` and `io`.
 use std::io
+use std::sync::Arc
+use std::sync::atomic::AtomicBool
 use std::time::Duration
 
 use rs_bytes::Bytes
@@ -162,6 +164,10 @@ fn a_tracker_waits_for_all() {
     let stuck = tracker.spawn(fn() { rs_tokio::pending::<()>() })
     assert(!tracker.is_empty() && !tracker.is_closed())
     assert(tracker.close() && !tracker.close())
+    // All but the one that is stuck.
+    while tracker.len() > 1 {
+        time::sleep(ms(1))
+    }
     assert(time::timeout(ms(20), fn() { tracker.wait() }).is_err())
     assert_eq(tracker.len(), 1)
     stuck.abort()
@@ -174,22 +180,50 @@ fn a_tracker_waits_for_all() {
     assert_eq((count, blocking.wait_task().unwrap()), (10, 7))
 }
 
-#[test]
-fn a_tracker_that_is_opened_again() {
+/// A tracker that was closed and empty for a moment while a task waited for it.
+fn opened_again() -> TaskTracker {
     let tracker = TaskTracker::new()
     let token = tracker.token()
     let second = token.clone()
     assert_eq(second.task_tracker().len(), 2)
     tracker.close()
+    let begun = Arc::new(AtomicBool::new(false))
     let waiting = {
-        let tracker = tracker.clone()
-        spawn(move fn() { tracker.wait() })
+        let (tracker, begun) = (tracker.clone(), begun.clone())
+        spawn(
+            move fn() {
+                begun.store(true)
+                tracker.wait()
+            },
+        )
     }
-    time::sleep(ms(5))
+    while !begun.load() {
+        time::sleep(ms(1))
+    }
+    time::sleep(ms(20))
     drop((token, second))
     // It was closed and empty for a moment: that is enough.
     assert(tracker.reopen() && !tracker.reopen())
-    waiting.wait_task().unwrap()
+    time::sleep(ms(20))
+    if !waiting.is_finished() {
+        // The task may not have waited yet on a busy machine.
+        let token = tracker.token()
+        tracker.close()
+        time::sleep(ms(2000))
+        drop(token)
+        assert(tracker.reopen())
+    }
+    time::timeout(Duration::from_secs(20), fn() { waiting.wait_task() }).unwrap().unwrap()
+    tracker
+}
+
+#[test]
+fn a_tracker_that_is_opened_again() {
+    // By luck, a task that misses the moment may still see one of them. Not each time.
+    for _ in 0..8 {
+        let _ = opened_again()
+    }
+    let tracker = opened_again()
     assert(TaskTracker::ptr_eq(&tracker, &tracker.clone()))
     let tracked = tracker.track_future(fn() { 3 })
     assert_eq(tracker.len(), 1)

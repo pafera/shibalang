@@ -112,14 +112,19 @@ fn an_abort_goes_through_catch_unwind() {
 
 #[test]
 fn a_running_blocking_task_is_not_aborted() {
+    let started = Arc::new(AtomicBool::new(false))
+    let runs = started.clone()
     let task = task::spawn_blocking(
-        fn() {
+        move fn() {
+            runs.store(true)
             std::thread::sleep(ms(40))
             time::sleep(ms(1))
             3
         },
     )
-    time::sleep(ms(15))
+    while !started.load() {
+        time::sleep(ms(1))
+    }
     task.abort()
     assert_eq(task.wait_task().unwrap(), 3)
 }
@@ -1057,22 +1062,32 @@ impl Drop for Farewell<'_> {
 
 #[test]
 fn a_drop_may_wait_with_a_limit_while_its_work_is_stopped() {
-    let done = Arc::new(AtomicUsize::new(0))
+    let (begun, done) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)))
+    // Work that has not begun has nothing to drop.
+    let until = fn(count: usize) {
+        while begun.load() < count {
+            time::sleep(Duration::from_millis(1))
+        }
+        time::sleep(Duration::from_millis(5))
+    }
     for kind in 0..4u32 {
+        let before = kind as usize * 3
         let work = fn() {
             let _farewell = Farewell(kind, &done)
+            let _ = begun.fetch_add(1)
             pending::<()>()
         }
         assert(time::timeout(Duration::from_millis(5), work).is_err())
-        let _ = select2(fn() { Some(work()) }, fn() { Some(time::sleep(Duration::from_millis(5))) })
-        let mine = done.clone()
+        let _ = select2(fn() { Some(work()) }, fn() { Some(until(before + 2)) })
+        let (runs, mine) = (begun.clone(), done.clone())
         let task = spawn(
             move fn() {
                 let _farewell = Farewell(kind, &mine)
+                let _ = runs.fetch_add(1)
                 pending::<()>()
             },
         )
-        time::sleep(Duration::from_millis(20))
+        until(before + 3)
         task.abort()
         assert(task.wait_task().unwrap_err().is_cancelled())
     }
@@ -1145,7 +1160,9 @@ fn the_value_of_a_task_nobody_waits_for_may_wait_when_dropped() {
             time::timeout(Duration::from_secs(10), fn() { from.recv() }).expect("a wake was lost"),
         )
     }
-    let want: [Option<i32>; 4] = [Some(1), Some(99), Some(2), None]
+    // Which of the two waits for room first is up to the threads.
+    got[1..3].sort()
+    let want: [Option<i32>; 4] = [Some(1), Some(2), Some(99), None]
     assert_eq(got, want.to_vec())
     other.wait_task().unwrap()
 }
