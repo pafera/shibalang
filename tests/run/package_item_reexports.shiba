@@ -1,0 +1,33 @@
+//! stdout:
+//! links: a
+//! 1 2
+//! exit: 0
+// An item of the package may be named through a module that passes it on.
+mod page {
+    mod links {
+        pub(package) fn prep(text: &str) -> String {
+            format("links: {text}")
+        }
+        pub(package) struct Place { pub at: i32 }
+        pub(package) const FIRST: i32 = 1
+    }
+    mod next {
+        pub(package) use pkg::page::links::prep
+        pub use pkg::page::links::Place
+        pub(package) use pkg::page::links::*
+    }
+    pub(package) mod tasks {
+        use pkg::page::next::FIRST
+        use pkg::page::next::Place
+        use pkg::page::next::prep
+
+        pub fn go() {
+            println("{}", prep("a"))
+            println("{FIRST} {}", Place { at: 2 }.at)
+        }
+    }
+}
+
+fn main() {
+    page::tasks::go()
+}

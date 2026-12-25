@@ -162,6 +162,16 @@ impl Resolver<'_> {
         }
     }
 
+    /// Whom a `use` with `vis` gives `def` to, if to any other module: its package at
+    /// most, when `def` is no more than `pub(package)`.
+    fn exported(&self, vis: Vis, def: DefId) -> Option<Vis> {
+        match (vis, self.package.def(def).vis) {
+            (Vis::Private, _) | (_, Vis::Private) => None,
+            (Vis::Public, Vis::Public) => Some(Vis::Public),
+            _ => Some(Vis::Package),
+        }
+    }
+
     /// Bind the names `import` brought into `module`, and record the ones it
     /// re-exports. `use x::Trait as _` binds nothing but the trait's
     /// scope, under a name no path spells.
@@ -172,12 +182,12 @@ impl Resolver<'_> {
         found: Vec<(Symbol, DefId)>,
         named: &mut FxHashSet<Slot>,
     ) {
-        let exported = matches!(import.vis, Vis::Public | Vis::Package);
         for (name, def) in found {
+            let exported = self.exported(import.vis, def);
             if name.as_str() == "_" {
                 let unnamed = Symbol::intern(&format!("_ {def:?}"));
                 self.insert_imported(module, unnamed, def);
-                if exported && self.package.def(def).vis == Vis::Public {
+                if exported.is_some() {
                     (self.reexports.to_mut().entry(module).or_default()).insert(unnamed, def);
                 }
                 continue;
@@ -193,11 +203,10 @@ impl Resolver<'_> {
                     named.insert((module, name, type_ns));
                 }
             }
-            if exported && self.package.def(def).vis == Vis::Public {
+            if let Some(vis) = exported {
                 (self.reexports.to_mut().entry(module).or_default()).insert(name, def);
-                // A `pub(package)` re-export is in scope for this
-                // package only, so a glob elsewhere must not pick it up.
-                if import.vis == Vis::Package {
+                // A glob in another package must not pick it up.
+                if vis == Vis::Package {
                     self.packaged.insert((module, name));
                 }
             }
@@ -570,13 +579,11 @@ impl Resolver<'_> {
             }
             // `pub(package) use` re-exports within the package, so a
             // glob in the same package sees it too.
-            if matches!(import.vis, Vis::Public | Vis::Package) {
-                for (name, def) in taken {
-                    if self.package.def(def).vis == Vis::Public {
-                        (self.reexports.to_mut().entry(*module).or_default()).insert(name, def);
-                        if import.vis == Vis::Package {
-                            self.packaged.insert((*module, name));
-                        }
+            for (name, def) in taken {
+                if let Some(vis) = self.exported(import.vis, def) {
+                    (self.reexports.to_mut().entry(*module).or_default()).insert(name, def);
+                    if vis == Vis::Package {
+                        self.packaged.insert((*module, name));
                     }
                 }
             }

@@ -6,7 +6,7 @@
 - Items are private by default. `pub` exports from the module; `pub(package)` exports within the package only.
 - `use path::to::item` imports an item. `use path::{a, b}` is allowed. Rust's other trees (`{self, B}`, `{B as C}`, nested `a::{b::{c, d}, e}`) are accepted spellings (`W0006`) of one `use` per path. `use path::Trait as _` checks the path and binds nothing (methods need no import).
 - `use path::*` binds every visible item the module defines. An explicit `use` of the same name wins, and two globs that give one name are `E0404`. A glob does not bring in the target's own imports, except to a module inside the target: `use pkg::*` in `mod tests` also sees what the file imports, by globs too. When another glob gives such a name, using it is `E0404`.
-- `pub use path::to::item` re-exports an item through its module. A private item is not re-exported.
+- `pub use path::to::item` re-exports an item through its module. A private item is not re-exported, and a `pub(package)` one only within the package.
 - Paths start at a root: `std::`, `pkg::` (the current package) or a dependency's name. A name in scope (an item, a `use` binding, a child module) also starts a path. Rust's relative `crate::`, `self::` and `super::` are accepted spellings (`W0006`, §2.1) whose fix writes the absolute path. A `super::` that climbs out of the package is `E0408`.
 
 ```
