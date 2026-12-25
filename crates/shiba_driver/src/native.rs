@@ -361,8 +361,9 @@ impl Session {
                 let _ = fs::write(&record, format!("{given}\n{}", directives.join("\n")));
                 // The time the build began: a file the script named that was
                 // saved while it ran is newer.
-                let _ =
-                    fs::File::create(&stamp).and_then(|file| file.set_modified(self.build_started));
+                let _ = fs::write(&stamp, script_dates(package_root, &record, &directives))
+                    .and_then(|()| fs::File::options().write(true).open(&stamp))
+                    .and_then(|file| file.set_modified(self.build_started));
                 self.note_build_script(package_root, &script, &directives);
                 self.apply_build_directives(package_root, &directives);
             }
@@ -423,7 +424,9 @@ impl Session {
             }
             crate::resident::changed_since(&path, stamp_time)
         });
-        (!stale).then_some(directives)
+        let dates = script_dates(package_root, record, &directives);
+        let same = fs::read_to_string(stamp).is_ok_and(|kept| kept == dates);
+        (same && !stale).then_some(directives)
     }
 
     /// Add what `build.shiba` asked the link to carry; a `link-search` path
@@ -627,4 +630,16 @@ impl Session {
     pub(super) fn run_tool(&mut self, program: &str, args: &[String], span: Span) -> bool {
         self.run_tool_output(program, args, span).is_some()
     }
+}
+
+/// The dates of `build.shiba` and of the files it named, but for what it wrote itself.
+fn script_dates(package_root: &Path, record: &Path, directives: &[String]) -> String {
+    let own = record.with_file_name("out");
+    let named = (directives.iter()).filter_map(|line| line.strip_prefix("shiba:rerun-if-changed="));
+    let paths: Vec<PathBuf> = std::iter::once(BUILD_SCRIPT)
+        .chain(named)
+        .map(|path| package_root.join(path))
+        .filter(|path| !path.starts_with(&own))
+        .collect();
+    crate::resident::dates(paths.iter().map(PathBuf::as_path))
 }

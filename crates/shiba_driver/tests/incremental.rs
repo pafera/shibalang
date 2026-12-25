@@ -438,6 +438,31 @@ fn a_build_script_that_ran_again_relinks() {
     assert!(stats.linked, "{stats:?}");
 }
 
+/// A Windows copy keeps the dates of its source.
+#[test]
+fn a_build_script_runs_again_for_an_older_input() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = "fn main() {\n    println(\"shiba:rerun-if-changed=input.txt\")\n}\n";
+    fs::write(dir.path().join("build.shiba"), script).expect("script");
+    let older = dir.path().join("older.txt");
+    fs::write(&older, "older").expect("older");
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(30);
+    let file = fs::File::options().write(true).open(&older);
+    file.and_then(|file| file.set_modified(old)).expect("age");
+    let input = dir.path().join("input.txt");
+    fs::write(&input, "input").expect("input");
+    let (first, _) = build(dir.path(), BASE);
+    assert_eq!(first, clean(BASE));
+    let (_, stats) = build(dir.path(), BASE);
+    assert!(!stats.linked, "{stats:?}");
+    fs::copy(&older, &input).expect("replace");
+    let (_, stats) = build(dir.path(), BASE);
+    assert!(stats.linked, "{stats:?}");
+}
+
 /// Runs [`archive_child`] in a child process with `SHIBA_RT_ARCHIVE` at a
 /// copy, so no other test sees the variable.
 #[test]

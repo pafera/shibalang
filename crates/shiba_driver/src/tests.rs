@@ -2046,7 +2046,7 @@ fn a_c_object_is_fresh_until_its_command_or_an_input_changes() {
     std::fs::write(at("a.o"), "object").expect("object");
     let deps = format!("{}: {}\n", at("a.o").display(), at("a.c").display());
     std::fs::write(at("a.d"), deps).expect("deps");
-    std::fs::write(at("a.stamp"), "cc\n-c").expect("stamp");
+    std::fs::write(at("a.stamp"), crate::c_stamp(&at("a.d"), "cc\n-c")).expect("stamp");
     let fresh =
         |command: &str| crate::c_object_is_fresh(&at("a.o"), &at("a.d"), &at("a.stamp"), command);
     assert!(fresh("cc\n-c"));
