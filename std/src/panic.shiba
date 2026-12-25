@@ -285,8 +285,16 @@ impl<F, R> UnwindCall<R> for AssertUnwindSafe<F> where F: FnOnce() -> R {
 }
 
 /// Run `call`: `Ok` with its value, or `Err` with the panic it raised. The
-/// panic's record still prints (or the hook runs), as Rust's does.
+/// panic's record still prints (or the hook runs), as Rust's does. A [`cancel`]
+/// is no panic and goes on; [`catch`] stops both.
 pub fn catch_unwind<F, R>(call: F) -> Result<R, Panic> where F: UnwindCall<R> {
+    match run_caught(call) {
+        Err(why) if why.cancelled => resume_unwind(why)
+        done => done
+    }
+}
+
+fn run_caught<F, R>(call: F) -> Result<R, Panic> where F: UnwindCall<R> {
     // Under `panic = "abort"` frames register no drops, so a catch would
     // skip them: there is no catch point and a panic ends the program, as
     // Rust's does in that profile.
@@ -322,9 +330,9 @@ const UNWINDS: bool = true
 #[cfg(not(panic = "unwind"))]
 const UNWINDS: bool = false
 
-/// `catch_unwind` without the wrapper: run `call`, catching its panic.
+/// Run `call`, catching its panic or [`cancel`].
 pub fn catch<F, R>(call: F) -> Result<R, Panic> where F: FnOnce() -> R {
-    catch_unwind(AssertUnwindSafe(call))
+    run_caught(AssertUnwindSafe(call))
 }
 
 /// Leave every call up to the nearest [`catch`], dropping what they hold, to

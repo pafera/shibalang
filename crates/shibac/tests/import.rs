@@ -357,6 +357,8 @@ fn import_copies_what_a_string_names() {
              #[test]\nfn reads() {\n    let read = |name: &str| std::fs::read_to_string(name).unwrap();\n    \
              assert_eq!(read(\"data/a.txt\"), A);\n    \
              assert_eq!(read(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/tests/b/c.json\")), \"{}\");\n    \
+             let up = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).parent().unwrap();\n    \
+             assert_eq!(std::fs::read_to_string(up.join(\"web/x/y.css\")).unwrap(), \"y\");\n    \
              assert_eq!(read(&(\"../web/x\".to_string() + \"/y.css\")), \"y\");\n    \
              let all = [\"src/lib.rs\", \".env\", \"../..\", \"../../secret.txt\", \"/etc/hosts\", \"../big/\"];\n    \
              assert_eq!(all.len(), 6);\n}\n",

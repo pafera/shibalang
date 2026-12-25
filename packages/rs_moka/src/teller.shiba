@@ -1,7 +1,7 @@
 //! Tells the eviction listener what went: for each key in the order it went, one at a time.
 use std::collections::{HashMap, VecDeque}
 use std::marker::Static
-use std::panic::{AssertUnwindSafe, Panic, catch_unwind, resume_unwind}
+use std::panic::{Panic, catch, resume_unwind}
 use std::sync::atomic::{AtomicBool, AtomicU64}
 use std::sync::{Arc, Condvar, Mutex}
 use std::thread
@@ -201,10 +201,8 @@ impl<K, V> Teller<K, V> where K: Send + Sync + Static, V: Clone + Send + Sync + 
             return Ok(())
         }
         let Gone { key, value, cause, .. } = gone
-        let value = catch_unwind(AssertUnwindSafe(fn() { (*value).clone() }))?
-        if let Err(panic) = catch_unwind(
-            AssertUnwindSafe(fn() { (self.listener)(key, value, cause) }),
-        ) {
+        let value = catch(fn() { (*value).clone() })?
+        if let Err(panic) = catch(fn() { (self.listener)(key, value, cause) }) {
             // A task that is stopped stops again at its next wait.
             if !panic.code().starts_with("RS_TOKIO_") {
                 self.deaf.store(true)

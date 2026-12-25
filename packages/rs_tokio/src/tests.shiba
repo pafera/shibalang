@@ -95,6 +95,22 @@ fn a_panic_reaches_the_handle() {
 }
 
 #[test]
+fn an_abort_goes_through_catch_unwind() {
+    let after = Arc::new(AtomicBool::new(false))
+    let mine = after.clone()
+    let task = spawn(
+        move fn() {
+            let _ = std::panic::catch_unwind(fn() { long() })
+            mine.store(true)
+        },
+    )
+    time::sleep(ms(20))
+    task.abort()
+    assert(task.wait_task().unwrap_err().is_cancelled())
+    assert(!after.load())
+}
+
+#[test]
 fn a_running_blocking_task_is_not_aborted() {
     let task = task::spawn_blocking(
         fn() {

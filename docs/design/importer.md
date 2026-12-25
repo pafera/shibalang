@@ -117,7 +117,7 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R6 | write a module with a `cfg` inline in its parent |
 | R7 | replace crate paths by the table of §6; drop a `#[global_allocator]` of mimalloc, jemalloc, snmalloc or `System`, with a finding |
 | R8 | turn `lock().unwrap_or_else(\|e\| e.into_inner())` into `lock_ignore_poison()`, and the same for `read` and `write` |
-| R9 | replace `env!("CARGO_PKG_NAME")` and `CARGO_PKG_VERSION` by their text, and `CARGO_MANIFEST_DIR` by `.`, which `PORT.md` reports |
+| R9 | replace `env!("CARGO_PKG_NAME")` and `CARGO_PKG_VERSION` by their text, and `CARGO_MANIFEST_DIR` by the package's directory from where its tests run (`.`, or `../a` in a workspace), which `PORT.md` reports |
 | R10 | comment out `macro_rules!` and list each use |
 | R12 | add `()` to a closure or block whose last statement throws its value away |
 | R13 | remove `async` and `.await`, and turn `#[tokio::test]` into `#[test]`; report `start_paused`; with a bundled `rs_tokio`, a test with `start_paused` runs in `tokio::time::paused` |

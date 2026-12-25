@@ -10,10 +10,13 @@
 //! poisoned true
 //! drop false
 //! through a scope: STOP false
+//! drop false
+//! past catch_unwind: STOP
+//! caught: X
 //! exit: 0
 //! wasm: skip threads and catching a panic are not supported there
 // `panic::cancel` unwinds as a panic does but is none: the lock it leaves is
-// not poisoned, and a panic caught inside one of its drops ends there.
+// not poisoned, `catch_unwind` lets it through, and a panic caught inside one of its drops ends there.
 
 use std::panic
 use std::panic::Panic
@@ -55,4 +58,11 @@ fn main() {
     let other = Mutex::new(0)
     let third = panic::catch(fn() { thread::scope(fn(s) { work(&other, false, "scoped") }) })
     println("through a scope: {} {}", third.unwrap_err().code(), other.is_poisoned())
+    let fourth = panic::catch(fn() {
+        let _ = panic::catch_unwind(panic::AssertUnwindSafe(fn() { work(&other, false, "on") }))
+        println("not here")
+    })
+    println("past catch_unwind: {}", fourth.unwrap_err().code())
+    let fifth = panic::catch_unwind(fn() { panic::resume_unwind(Panic::new("X", "a panic")) })
+    println("caught: {}", fifth.unwrap_err().code())
 }

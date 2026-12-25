@@ -34,6 +34,20 @@ struct Plan {
     deps: Vec<DepOut>,
 }
 
+/// The package's directory `dir` from inside it, through the project's: `../a`.
+fn home(dir: &Path) -> String {
+    let names: Vec<_> = (dir.components())
+        .filter_map(|part| match part {
+            Component::Normal(name) => Some(name.to_string_lossy()),
+            _ => None,
+        })
+        .collect();
+    match names.len() {
+        0 => ".".to_string(),
+        deep => format!("{}{}", "../".repeat(deep), names.join("/")),
+    }
+}
+
 /// A module and the integration test it belongs to.
 struct Placed {
     module: Module,
@@ -1096,6 +1110,7 @@ impl<'a> Files<'a> {
         let mut crates = Crate {
             name: package.name.clone(),
             version: package.version.clone(),
+            home: home(&plan.dir),
             ..Crate::default()
         };
         let mut files = Vec::new();

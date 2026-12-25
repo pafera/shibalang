@@ -23,6 +23,8 @@ pub struct Asyncs {
     free: BTreeMap<String, bool>,
     /// In an `impl` or a trait.
     methods: BTreeMap<String, bool>,
+    /// The `async` ones, with how many arguments, and whether that is after a `.`.
+    waiting: BTreeSet<(String, usize, bool)>,
     /// The methods with `&mut self`.
     mutable: BTreeSet<String>,
     /// The methods that take `self` by value, and those that borrow it.
@@ -55,6 +57,18 @@ pub struct Asyncs {
 }
 
 impl Asyncs {
+    fn method_of(&mut self, signature: &syn::Signature) {
+        note(&mut self.methods, signature);
+        if signature.asyncness.is_some() {
+            let given = signature.inputs.len();
+            let name = signature.ident.to_string();
+            if matches!(signature.inputs.first(), Some(syn::FnArg::Receiver(_))) {
+                self.waiting.insert((name.clone(), given - 1, true));
+            }
+            self.waiting.insert((name, given, false));
+        }
+    }
+
     pub fn add(&mut self, file: &syn::File) {
         self.visit_file(file);
     }
@@ -64,12 +78,10 @@ impl Asyncs {
         self.methods.get(name) == Some(&true)
     }
 
-    /// Whether a method `name` is `async`, and no other one can be awaited: an awaited call
-    /// of it is that one, or of an outside type.
-    pub fn waits(&self, name: &str) -> bool {
-        self.methods.contains_key(name)
-            && !self.may_give(name)
-            && self.some.iter().any(|(one, ..)| one == name)
+    /// Whether a method `name` with `given` arguments is `async`, and no other one can be
+    /// awaited: an awaited call of it is that one, or of an outside type.
+    pub fn waits(&self, name: &str, given: usize, dotted: bool) -> bool {
+        self.waiting.contains(&(name.to_string(), given, dotted)) && !self.may_give(name)
     }
 
     /// Whether what a function `name` gives may be awaited, though it is not `async`.
@@ -354,7 +366,7 @@ impl<'ast> Visit<'ast> for Asyncs {
     }
 
     fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
-        note(&mut self.methods, &item.sig);
+        self.method_of(&item.sig);
         visit::visit_impl_item_fn(self, item);
     }
 
@@ -404,7 +416,7 @@ impl<'ast> Visit<'ast> for Asyncs {
 
     fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
         self.traits.insert(item.sig.ident.to_string());
-        note(&mut self.methods, &item.sig);
+        self.method_of(&item.sig);
         visit::visit_trait_item_fn(self, item);
     }
 }

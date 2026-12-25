@@ -626,7 +626,8 @@ impl Rule<'_> {
     /// R9: `env!("CARGO_PKG_VERSION")`, its name, and its directory, which is where the
     /// tests run.
     fn version(&mut self, tokens: TokenStream) {
-        let here = ".".to_string();
+        let home = &self.crates.home;
+        let here = if home.is_empty() { "." } else { home }.to_string();
         let tokens: Vec<TokenTree> = tokens.into_iter().collect();
         for (at, token) in tokens.iter().enumerate() {
             let TokenTree::Group(group) = token else {
@@ -655,10 +656,8 @@ impl Rule<'_> {
                 _ => None,
             };
             if name == "CARGO_MANIFEST_DIR" && word == "env" {
-                let text = "`CARGO_MANIFEST_DIR` is `.` now: right only for a program started in the package's directory, and the `.rs` files there are `.shiba` files";
-                self.out
-                    .differ
-                    .push((word.span().start().line, text.to_string()));
+                let text = format!("`CARGO_MANIFEST_DIR` is `{here}` now: right only for a program started in the package's directory, not for the directories above the project, and the `.rs` files there are `.shiba` files");
+                self.out.differ.push((word.span().start().line, text));
             }
             match value {
                 Some(value) if word == "env" => {

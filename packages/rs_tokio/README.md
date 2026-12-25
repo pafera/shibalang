@@ -90,7 +90,8 @@ itself a `select` or `join`.
 - A task of a `task_scope` has the task locals of the task that first waited for it.
 - `io::copy` flushes the writer after each part it copied.
 - `fs::OpenOptions` is not `Clone`.
-- A `catch_unwind` around a wait catches the stop. The next wait stops again.
+- `std::panic::catch` around a wait catches the stop, and the next wait stops again.
+  `catch_unwind` lets the stop through.
 - A `Drop` that panics while work is stopped ends the program.
 - A `Drop` that waits, which Rust has no way to write, may be cut short if its task is
   stopped. The drop of a result nobody takes is not.

@@ -468,6 +468,16 @@ const TESTS: [&str; 12] = [
     "send_text",
 ];
 
+/// Methods of a request of `axum-test` that give it back.
+const REQUESTS: [&str; 6] = [
+    "add_cookie",
+    "add_header",
+    "add_query_param",
+    "add_query_params",
+    "form",
+    "multipart",
+];
+
 /// Functions of `axum`, `tower` and `futures` that call a closure and wait for its future at once: it
 /// does its work when called. Methods of the names in `FLAT_METHODS` too.
 const FLAT: [(&str, &[&str]); 4] = [
@@ -1372,7 +1382,7 @@ impl Futures<'_> {
                                 || own.own_gives(name) && (own.in_trait(name) || !is_inherent(&path))))
             }
             // `T::load()` of a trait of the project.
-            (Called::Unknown, Expr::Call(call)) => match bare(&call.func) {
+            (Called::Unknown, Expr::Call(made)) => match bare(&made.func) {
                 Expr::Path(path) => {
                     let mut parts = path
                         .path
@@ -1385,7 +1395,7 @@ impl Futures<'_> {
                         || parts
                             .next()
                             .is_some_and(|of| of.starts_with(char::is_uppercase));
-                    let known = own.waits(&name) || self.serves(&name);
+                    let known = own.waits(&name, made.args.len(), false) || self.serves(&name);
                     of_type && known && !self.may_give(&name)
                 }
                 _ => false,
@@ -1398,7 +1408,7 @@ impl Futures<'_> {
                     && !self.may_give(&name)
                     && !self.is_request(call)
                     && (uncaches
-                        || own.waits(&name)
+                        || own.waits(&name, call.args.len(), true)
                         || WAITS.contains(&name.as_str())
                         || is_number(&name)
                         || self.commands(&name)
@@ -1466,11 +1476,9 @@ impl Futures<'_> {
     /// Whether `call` gives a request of `axum-test`, which has yet to be waited for: what waits
     /// for a body takes no arguments.
     fn is_request(&self, call: &syn::ExprMethodCall) -> bool {
-        ["bytes", "json", "text"]
-            .iter()
-            .any(|name| call.method == name)
-            && !call.args.is_empty()
-            && self.crates.standing.contains("axum-test")
+        (["bytes", "json", "text"].iter()).any(|name| call.method == name) && !call.args.is_empty()
+            || REQUESTS.iter().any(|name| call.method == name)
+                && self.crates.standing.contains("axum-test")
     }
 
     /// Whether a method `name` that is not the project's is one of `axum`, `tower`, `mockito` or
@@ -3236,6 +3244,30 @@ mod tests {
             "c.get(\"b\");",
             "s.get(\"/d\").wait_task();",
             "t.get(\"e\");",
+        ] {
+            assert!(out.contains(wanted), "{out}");
+        }
+    }
+
+    #[test]
+    fn a_free_function_is_not_a_method_that_waits() {
+        let text = "async fn send_off() {}\nasync fn form() {}\nstruct A;\nimpl A {\n    \
+                    fn form(&self, a: u8) {}\n    fn send_off(&self) {}\n    \
+                    async fn ask(&self, a: u8) {}\n}\n\
+                    async fn f() {\n    for (b, n) in all() {\n        b.form(n).await;\n        \
+                    b.send_off().await;\n        b.ask(n).await;\n        b.ask().await;\n    }\n}\n";
+        let mut crates = Crate::default();
+        for name in ["axum-test", "tokio"] {
+            crates.standing.insert(name.into());
+        }
+        crates.asyncs.add(&syn::parse_file(text).expect("Rust"));
+        let out = rewrite(text, &crates).expect("Rust");
+        let out = out.expect("rewritten").text;
+        for wanted in [
+            "b.form(n).wait_task();",
+            "b.send_off().wait_task();",
+            "b.ask(n);",
+            "b.ask().wait_task();",
         ] {
             assert!(out.contains(wanted), "{out}");
         }

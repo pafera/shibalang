@@ -251,6 +251,8 @@ pub struct Crate {
     /// The Cargo package's name and version.
     pub name: String,
     pub version: String,
+    /// The package's directory as its program names it: one whose parents have names too.
+    pub home: String,
     /// The name each outside crate has in the code, and its Cargo package.
     pub crates: BTreeMap<String, String>,
     /// The outside crates that need another name: shiba keeps theirs.
