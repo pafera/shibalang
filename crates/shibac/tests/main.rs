@@ -39,6 +39,7 @@ mod fork_server_orphan;
 mod fz_sanitize;
 mod import;
 mod import_behaviour;
+mod import_http;
 mod import_port;
 mod import_rules;
 mod import_serde;
