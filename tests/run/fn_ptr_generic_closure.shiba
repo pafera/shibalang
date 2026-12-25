@@ -4,7 +4,6 @@
 //! x 9
 //! held [4]
 // A closure of a generic function, used as a `fn` pointer, has the function's types.
-
 fn apply<T, R>(value: T, call: fn(T) -> R) -> R {
     call(value)
 }
