@@ -1,0 +1,379 @@
+//! `tokio_stream::wrappers`.
+use std::convert::AsMut
+use std::convert::AsRef
+use std::fmt
+use std::fmt::Debug
+use std::io
+
+use rs_futures::Stream
+use rs_tokio::fs
+use rs_tokio::io::AsyncBufRead
+use rs_tokio::io::Lines
+use rs_tokio::io::Split
+use rs_tokio::net::TcpListener
+use rs_tokio::net::TcpStream
+#[cfg(unix)]
+use rs_tokio::signal::unix::Signal
+use rs_tokio::sync::broadcast
+use rs_tokio::sync::mpsc
+use rs_tokio::sync::watch
+use rs_tokio::time::Instant
+use rs_tokio::time::Interval
+
+use pkg::wrappers::errors::BroadcastStreamRecvError
+
+/// What an `mpsc` channel gives.
+#[derive(Debug)]
+pub struct ReceiverStream<T> { inner: mpsc::Receiver<T> }
+
+impl<T> ReceiverStream<T> {
+    pub fn new(inner: mpsc::Receiver<T>) -> ReceiverStream<T> {
+        ReceiverStream { inner }
+    }
+    pub fn into_inner(self) -> mpsc::Receiver<T> {
+        self.inner
+    }
+    /// Let nothing more be sent; what was sent still comes.
+    pub fn close(&mut self) {
+        self.inner.close()
+    }
+}
+
+impl<T> AsRef<mpsc::Receiver<T>> for ReceiverStream<T> {
+    fn as_ref(&self) -> &mpsc::Receiver<T> {
+        &self.inner
+    }
+}
+
+impl<T> AsMut<mpsc::Receiver<T>> for ReceiverStream<T> {
+    fn as_mut(&mut self) -> &mut mpsc::Receiver<T> {
+        &mut self.inner
+    }
+}
+
+impl<T> Stream for ReceiverStream<T> {
+    type Item = T
+    fn wait_next(&mut self) -> Option<T> {
+        self.inner.recv()
+    }
+}
+
+impl<T> From<mpsc::Receiver<T>> for ReceiverStream<T> {
+    fn from(inner: mpsc::Receiver<T>) -> ReceiverStream<T> {
+        ReceiverStream::new(inner)
+    }
+}
+
+/// What an unbounded `mpsc` channel gives.
+#[derive(Debug)]
+pub struct UnboundedReceiverStream<T> { inner: mpsc::UnboundedReceiver<T> }
+
+impl<T> UnboundedReceiverStream<T> {
+    pub fn new(inner: mpsc::UnboundedReceiver<T>) -> UnboundedReceiverStream<T> {
+        UnboundedReceiverStream { inner }
+    }
+    pub fn into_inner(self) -> mpsc::UnboundedReceiver<T> {
+        self.inner
+    }
+    /// Let nothing more be sent; what was sent still comes.
+    pub fn close(&mut self) {
+        self.inner.close()
+    }
+}
+
+impl<T> AsRef<mpsc::UnboundedReceiver<T>> for UnboundedReceiverStream<T> {
+    fn as_ref(&self) -> &mpsc::UnboundedReceiver<T> {
+        &self.inner
+    }
+}
+
+impl<T> AsMut<mpsc::UnboundedReceiver<T>> for UnboundedReceiverStream<T> {
+    fn as_mut(&mut self) -> &mut mpsc::UnboundedReceiver<T> {
+        &mut self.inner
+    }
+}
+
+impl<T> Stream for UnboundedReceiverStream<T> {
+    type Item = T
+    fn wait_next(&mut self) -> Option<T> {
+        self.inner.recv()
+    }
+}
+
+impl<T> From<mpsc::UnboundedReceiver<T>> for UnboundedReceiverStream<T> {
+    fn from(inner: mpsc::UnboundedReceiver<T>) -> UnboundedReceiverStream<T> {
+        UnboundedReceiverStream::new(inner)
+    }
+}
+
+/// What a `broadcast` channel gives.
+pub struct BroadcastStream<T> { inner: broadcast::Receiver<T> }
+
+impl<T> BroadcastStream<T> {
+    pub fn new(inner: broadcast::Receiver<T>) -> BroadcastStream<T> {
+        BroadcastStream { inner }
+    }
+}
+
+impl<T> Stream for BroadcastStream<T> where T: Clone {
+    type Item = Result<T, BroadcastStreamRecvError>
+    fn wait_next(&mut self) -> Option<Result<T, BroadcastStreamRecvError>> {
+        match self.inner.recv() {
+            Ok(value) => Some(Ok(value))
+            Err(broadcast::RecvError::Closed) => None
+            Err(broadcast::RecvError::Lagged(missed)) => Some(
+                Err(BroadcastStreamRecvError::Lagged(missed)),
+            )
+        }
+    }
+}
+
+impl<T> Debug for BroadcastStream<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("BroadcastStream")
+    }
+}
+
+impl<T> From<broadcast::Receiver<T>> for BroadcastStream<T> {
+    fn from(inner: broadcast::Receiver<T>) -> BroadcastStream<T> {
+        BroadcastStream::new(inner)
+    }
+}
+
+/// The values of a `watch` channel.
+pub struct WatchStream<T> {
+    inner: watch::Receiver<T>
+    /// Whether the value that is there now is given too.
+    now: bool
+}
+
+impl<T> WatchStream<T> {
+    /// The value now, then each change.
+    pub fn new(inner: watch::Receiver<T>) -> WatchStream<T> {
+        WatchStream { inner, now: true }
+    }
+    /// Each change.
+    pub fn from_changes(inner: watch::Receiver<T>) -> WatchStream<T> {
+        WatchStream { inner, now: false }
+    }
+}
+
+impl<T> Stream for WatchStream<T> where T: Clone {
+    type Item = T
+    fn wait_next(&mut self) -> Option<T> {
+        if !self.now {
+            self.inner.changed().ok()?
+        }
+        self.now = false
+        Some(self.inner.borrow_and_update().clone())
+    }
+}
+
+impl<T> Debug for WatchStream<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("WatchStream")
+    }
+}
+
+impl<T> From<watch::Receiver<T>> for WatchStream<T> {
+    fn from(inner: watch::Receiver<T>) -> WatchStream<T> {
+        WatchStream::new(inner)
+    }
+}
+
+/// The ticks of an interval.
+#[derive(Debug)]
+pub struct IntervalStream { inner: Interval }
+
+impl IntervalStream {
+    pub fn new(inner: Interval) -> IntervalStream {
+        IntervalStream { inner }
+    }
+    pub fn into_inner(self) -> Interval {
+        self.inner
+    }
+}
+
+impl AsRef<Interval> for IntervalStream {
+    fn as_ref(&self) -> &Interval {
+        &self.inner
+    }
+}
+
+impl AsMut<Interval> for IntervalStream {
+    fn as_mut(&mut self) -> &mut Interval {
+        &mut self.inner
+    }
+}
+
+impl Stream for IntervalStream {
+    type Item = Instant
+    fn wait_next(&mut self) -> Option<Instant> {
+        Some(self.inner.tick())
+    }
+}
+
+/// The lines of a reader.
+#[derive(Debug)]
+pub struct LinesStream<R> { inner: Lines<R> }
+
+impl<R> LinesStream<R> {
+    pub fn new(inner: Lines<R>) -> LinesStream<R> {
+        LinesStream { inner }
+    }
+    pub fn into_inner(self) -> Lines<R> {
+        self.inner
+    }
+}
+
+impl<R> AsRef<Lines<R>> for LinesStream<R> {
+    fn as_ref(&self) -> &Lines<R> {
+        &self.inner
+    }
+}
+
+impl<R> AsMut<Lines<R>> for LinesStream<R> {
+    fn as_mut(&mut self) -> &mut Lines<R> {
+        &mut self.inner
+    }
+}
+
+impl<R> Stream for LinesStream<R> where R: AsyncBufRead {
+    type Item = Result<String, io::Error>
+    fn wait_next(&mut self) -> Option<Result<String, io::Error>> {
+        self.inner.next_line().transpose()
+    }
+}
+
+/// The parts of a reader.
+#[derive(Debug)]
+pub struct SplitStream<R> { inner: Split<R> }
+
+impl<R> SplitStream<R> {
+    pub fn new(inner: Split<R>) -> SplitStream<R> {
+        SplitStream { inner }
+    }
+    pub fn into_inner(self) -> Split<R> {
+        self.inner
+    }
+}
+
+impl<R> AsRef<Split<R>> for SplitStream<R> {
+    fn as_ref(&self) -> &Split<R> {
+        &self.inner
+    }
+}
+
+impl<R> AsMut<Split<R>> for SplitStream<R> {
+    fn as_mut(&mut self) -> &mut Split<R> {
+        &mut self.inner
+    }
+}
+
+impl<R> Stream for SplitStream<R> where R: AsyncBufRead {
+    type Item = Result<Vec<u8>, io::Error>
+    fn wait_next(&mut self) -> Option<Result<Vec<u8>, io::Error>> {
+        self.inner.next_segment().transpose()
+    }
+}
+
+/// What is in a directory.
+#[derive(Debug)]
+pub struct ReadDirStream { inner: fs::ReadDir }
+
+impl ReadDirStream {
+    pub fn new(inner: fs::ReadDir) -> ReadDirStream {
+        ReadDirStream { inner }
+    }
+    pub fn into_inner(self) -> fs::ReadDir {
+        self.inner
+    }
+}
+
+impl AsRef<fs::ReadDir> for ReadDirStream {
+    fn as_ref(&self) -> &fs::ReadDir {
+        &self.inner
+    }
+}
+
+impl AsMut<fs::ReadDir> for ReadDirStream {
+    fn as_mut(&mut self) -> &mut fs::ReadDir {
+        &mut self.inner
+    }
+}
+
+impl Stream for ReadDirStream {
+    type Item = Result<fs::DirEntry, io::Error>
+    fn wait_next(&mut self) -> Option<Result<fs::DirEntry, io::Error>> {
+        self.inner.next_entry().transpose()
+    }
+}
+
+/// The connections a listener takes.
+#[derive(Debug)]
+pub struct TcpListenerStream { inner: TcpListener }
+
+impl TcpListenerStream {
+    pub fn new(inner: TcpListener) -> TcpListenerStream {
+        TcpListenerStream { inner }
+    }
+    pub fn into_inner(self) -> TcpListener {
+        self.inner
+    }
+}
+
+impl AsRef<TcpListener> for TcpListenerStream {
+    fn as_ref(&self) -> &TcpListener {
+        &self.inner
+    }
+}
+
+impl AsMut<TcpListener> for TcpListenerStream {
+    fn as_mut(&mut self) -> &mut TcpListener {
+        &mut self.inner
+    }
+}
+
+impl Stream for TcpListenerStream {
+    type Item = Result<TcpStream, io::Error>
+    fn wait_next(&mut self) -> Option<Result<TcpStream, io::Error>> {
+        Some(self.inner.accept().map(fn(found) { found.0 }))
+    }
+}
+
+/// Each time a signal comes.
+#[cfg(unix)]
+#[derive(Debug)]
+pub struct SignalStream { inner: Signal }
+
+#[cfg(unix)]
+impl SignalStream {
+    pub fn new(inner: Signal) -> SignalStream {
+        SignalStream { inner }
+    }
+    pub fn into_inner(self) -> Signal {
+        self.inner
+    }
+}
+
+#[cfg(unix)]
+impl AsRef<Signal> for SignalStream {
+    fn as_ref(&self) -> &Signal {
+        &self.inner
+    }
+}
+
+#[cfg(unix)]
+impl AsMut<Signal> for SignalStream {
+    fn as_mut(&mut self) -> &mut Signal {
+        &mut self.inner
+    }
+}
+
+#[cfg(unix)]
+impl Stream for SignalStream {
+    type Item = ()
+    fn wait_next(&mut self) -> Option<()> {
+        self.inner.recv()
+    }
+}

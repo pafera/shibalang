@@ -1,0 +1,121 @@
+//! `tokio_util::io`.
+use std::io
+
+use rs_bytes::Buf
+use rs_bytes::Bytes
+use rs_futures::Stream
+use rs_tokio::io::AsyncBufRead
+use rs_tokio::io::AsyncRead
+
+const CAPACITY: usize = 4096
+
+/// What a reader gives, as a stream of parts. It ends after an error.
+#[derive(Debug)]
+pub struct ReaderStream<R> {
+    reader: Option<R>
+    capacity: usize
+    /// How much of the present buffer is not used.
+    room: usize
+}
+
+impl<R> ReaderStream<R> where R: AsyncRead {
+    pub fn new(reader: R) -> ReaderStream<R> {
+        ReaderStream::with_capacity(reader, CAPACITY)
+    }
+    /// Parts of at most `capacity` bytes.
+    pub fn with_capacity(reader: R, capacity: usize) -> ReaderStream<R> {
+        ReaderStream { reader: Some(reader), capacity, room: 0 }
+    }
+}
+
+impl<R> Stream for ReaderStream<R> where R: AsyncRead {
+    type Item = Result<Bytes, io::Error>
+    fn wait_next(&mut self) -> Option<Result<Bytes, io::Error>> {
+        let reader = self.reader.as_mut()?
+        if self.room == 0 {
+            self.room = self.capacity
+        }
+        let mut part = vec![0u8; self.room]
+        match reader.wait_read(&mut part) {
+            Ok(0) => {
+                self.reader = None
+                None
+            }
+            Ok(count) => {
+                self.room -= count
+                part.truncate(count)
+                Some(Ok(Bytes::from(part)))
+            }
+            Err(e) => {
+                self.reader = None
+                Some(Err(e))
+            }
+        }
+    }
+}
+
+/// A reader of what a stream of parts gives.
+#[derive(Debug)]
+pub struct StreamReader<S, B> {
+    inner: S
+    chunk: Option<B>
+}
+
+impl<S, B, E> StreamReader<S, B> where S: Stream<Item = Result<B, E>>, B: Buf, E: Into<io::Error> {
+    pub fn new(stream: S) -> StreamReader<S, B> {
+        StreamReader { inner: stream, chunk: None }
+    }
+}
+
+impl<S, B> StreamReader<S, B> where B: Buf {
+    pub fn get_ref(&self) -> &S {
+        &self.inner
+    }
+    pub fn get_mut(&mut self) -> &mut S {
+        &mut self.inner
+    }
+    /// The stream; what was not read of the last part is lost.
+    pub fn into_inner(self) -> S {
+        self.inner
+    }
+    /// The stream and what was not read of the last part.
+    pub fn into_inner_with_chunk(self) -> (S, Option<B>) {
+        (self.inner, self.chunk)
+    }
+}
+
+impl<S, B, E> AsyncRead for StreamReader<S, B> where S: Stream<Item = Result<B, E>>, B: Buf,
+    E: Into<io::Error> {
+    fn wait_read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        if buffer.is_empty() {
+            return Ok(0)
+        }
+        let found = self.wait_fill()?
+        let count = found.len().min(buffer.len())
+        buffer[..count].copy_from_slice(&found[..count])
+        self.consume(count)
+        Ok(count)
+    }
+}
+
+impl<S, B, E> AsyncBufRead for StreamReader<S, B> where S: Stream<Item = Result<B, E>>, B: Buf,
+    E: Into<io::Error> {
+    fn wait_fill(&mut self) -> Result<&[u8], io::Error> {
+        while !self.chunk.as_ref().is_some_and(fn(chunk) { chunk.has_remaining() }) {
+            match self.inner.wait_next() {
+                Some(Ok(chunk)) => self.chunk = Some(chunk)
+                Some(Err(e)) => return Err(e.into())
+                None => return Ok(&[])
+            }
+        }
+        match &self.chunk {
+            Some(chunk) => Ok(chunk.chunk())
+            None => Ok(&[])
+        }
+    }
+    fn consume(&mut self, count: usize) {
+        if count > 0 {
+            self.chunk.as_mut().unwrap().advance(count)
+        }
+    }
+}

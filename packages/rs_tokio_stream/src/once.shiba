@@ -1,0 +1,17 @@
+//! `tokio_stream::once`.
+use rs_futures::Stream
+
+/// `value`, then the end.
+pub fn once<T>(value: T) -> Once<T> {
+    Once { value: Some(value) }
+}
+
+#[derive(Debug)]
+pub struct Once<T> { value: Option<T> }
+
+impl<T> Stream for Once<T> {
+    type Item = T
+    fn wait_next(&mut self) -> Option<T> {
+        self.value.take()
+    }
+}

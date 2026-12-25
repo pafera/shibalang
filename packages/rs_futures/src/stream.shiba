@@ -222,8 +222,14 @@ impl<S> Stream for Take<S> where S: Stream {
         if self.left == 0 {
             return None
         }
-        self.left -= 1
-        self.stream.wait_next()
+        // Counted once it came: this wait may be stopped.
+        let item = self.stream.wait_next()
+        self.left = if item.is_some() {
+            self.left - 1
+        } else {
+            0
+        }
+        item
     }
 }
 
@@ -257,8 +263,8 @@ impl<S> Stream for Skip<S> where S: Stream {
     type Item = S::Item
     fn wait_next(&mut self) -> Option<S::Item> {
         while self.left > 0 {
-            self.left -= 1
             self.stream.wait_next()?
+            self.left -= 1
         }
         self.stream.wait_next()
     }

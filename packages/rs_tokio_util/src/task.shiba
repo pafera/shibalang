@@ -1,0 +1,172 @@
+//! `tokio_util::task`.
+use std::fmt
+use std::fmt::Debug
+use std::sync::Mutex
+
+use rs_tokio::raw::Interest
+use rs_tokio::raw::Waiters
+use rs_tokio::raw::until
+use rs_tokio::runtime::Handle
+use rs_tokio::task::JoinHandle
+
+/// Counts tasks, to wait until all have ended. A clone is the same tracker.
+#[derive(Clone)]
+pub struct TaskTracker { shared: Arc<Mutex<State>> }
+
+struct State {
+    tasks: usize
+    closed: bool
+    /// How often it became closed and empty.
+    ends: u64
+    waiters: Waiters
+}
+
+impl State {
+    fn ended(&mut self) {
+        if self.closed && self.tasks == 0 {
+            self.ends += 1
+            self.waiters.wake()
+        }
+    }
+}
+
+impl TaskTracker {
+    pub fn new() -> TaskTracker {
+        let state = State {
+            tasks: 0,
+            closed: false,
+            ends: 0,
+            waiters: Waiters::new(),
+        }
+        TaskTracker { shared: Arc::new(Mutex::new(state)) }
+    }
+    /// Wait until it is closed and has no task.
+    pub fn wait(&self) {
+        let mut before = None
+        until(
+            Interest::Wake,
+            fn(me) {
+                let mut state = self.shared.lock()
+                if (state.closed && state.tasks == 0) ||
+                    before.is_some_and(fn(ends) { ends != state.ends }) {
+                    return Some(())
+                }
+                before = Some(state.ends)
+                state.waiters.add(me)
+                None
+            },
+        )
+    }
+    /// Let `wait` end; whether it was open. Tasks may still be added.
+    pub fn close(&self) -> bool {
+        let mut state = self.shared.lock()
+        if state.closed {
+            return false
+        }
+        state.closed = true
+        state.ended()
+        true
+    }
+    /// Undo `close`; whether it was closed.
+    pub fn reopen(&self) -> bool {
+        std::mem::replace(&mut self.shared.lock().closed, false)
+    }
+    pub fn is_closed(&self) -> bool {
+        self.shared.lock().closed
+    }
+    /// How many tasks have not ended.
+    pub fn len(&self) -> usize {
+        self.shared.lock().tasks
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    /// `spawn` of a task that is counted.
+    pub fn spawn<F, T>(
+        &self,
+        task: F,
+    ) -> JoinHandle<T> where F: FnOnce() -> T + Send + 'static, T: Send + 'static {
+        rs_tokio::spawn(counted(self.token(), task))
+    }
+    /// [`TaskTracker::spawn`] on the runtime of `handle`.
+    pub fn spawn_on<F, T>(
+        &self,
+        task: F,
+        handle: &Handle,
+    ) -> JoinHandle<T> where F: FnOnce() -> T + Send + 'static, T: Send + 'static {
+        handle.spawn(counted(self.token(), task))
+    }
+    /// `spawn_blocking` of a task that is counted.
+    pub fn spawn_blocking<F, T>(
+        &self,
+        task: F,
+    ) -> JoinHandle<T> where F: FnOnce() -> T + Send + 'static, T: Send + 'static {
+        rs_tokio::task::spawn_blocking(counted(self.token(), task))
+    }
+    /// [`TaskTracker::spawn_blocking`] on the runtime of `handle`.
+    pub fn spawn_blocking_on<F, T>(
+        &self,
+        task: F,
+        handle: &Handle,
+    ) -> JoinHandle<T> where F: FnOnce() -> T + Send + 'static, T: Send + 'static {
+        handle.spawn_blocking(counted(self.token(), task))
+    }
+    /// `task`, counted from now until it ended or was dropped.
+    pub fn track_future<F, T>(
+        &self,
+        task: F,
+    ) -> Box<dyn FnOnce() -> T + Send> where F: FnOnce() -> T + Send + 'static, T: 'static {
+        Box::new(counted(self.token(), task))
+    }
+    /// Counts as a task until it is dropped.
+    pub fn token(&self) -> TaskTrackerToken {
+        self.shared.lock().tasks += 1
+        TaskTrackerToken { tracker: self.clone() }
+    }
+    pub fn ptr_eq(left: &TaskTracker, right: &TaskTracker) -> bool {
+        Arc::ptr_eq(&left.shared, &right.shared)
+    }
+}
+
+fn counted<F, T>(token: TaskTrackerToken, task: F) -> impl FnOnce() -> T where F: FnOnce() -> T {
+    move fn() {
+        let _token = token
+        task()
+    }
+}
+
+impl Default for TaskTracker {
+    fn default() -> TaskTracker {
+        TaskTracker::new()
+    }
+}
+
+impl Debug for TaskTracker {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("TaskTracker { .. }")
+    }
+}
+
+/// One task of a [`TaskTracker`].
+#[derive(Debug)]
+pub struct TaskTrackerToken { tracker: TaskTracker }
+
+impl TaskTrackerToken {
+    pub fn task_tracker(&self) -> &TaskTracker {
+        &self.tracker
+    }
+}
+
+impl Clone for TaskTrackerToken {
+    fn clone(&self) -> TaskTrackerToken {
+        self.tracker.token()
+    }
+}
+
+impl Drop for TaskTrackerToken {
+    fn drop(&mut self) {
+        let mut state = self.tracker.shared.lock()
+        state.tasks -= 1
+        state.ended()
+    }
+}

@@ -1,2 +1,2 @@
-//! `codec` of the Rust crate `tokio-util`.
+//! `codec`, `io`, `sync` and `task` of the Rust crate `tokio-util`.
 pub use rs_bytes as bytes
