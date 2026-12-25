@@ -1,0 +1,108 @@
+//! stdout:
+//! "a/b.o" "a/b.md" "a/b.md"
+//! "a/b" "a/b.p" "a/b.q"
+//! "a/n" "a/x.rs" "a/y/z"
+//! "a/x.rs" "a/y/z" "a/w"
+//! "a/b.txt/x.rs" "a/b.txt/y/z" "a/b.txt/w"
+//! false true false
+//! "a/b.txt"
+//! "a/b.md" "a/md"
+//! "a.o" "a.md" "a.md"
+//! "a" "a.p" "a.q"
+//! "n" "x.rs" "y/z"
+//! "x.rs" "y/z" "w"
+//! "a/x.rs" "a/y/z" "a/w"
+//! false true false
+//! "a/"
+//! "a.md" "md"
+//! "/" "/" "/"
+//! "/" "/" "/"
+//! "/n" "/x.rs" "/y/z"
+//! "/x.rs" "/y/z" "/w"
+//! "/x.rs" "/y/z" "/w"
+//! false false false
+//! "/"
+//! "/" "/md"
+//! "" "" ""
+//! "" "" ""
+//! "n" "x.rs" "y/z"
+//! "x.rs" "y/z" "w"
+//! "x.rs" "y/z" "w"
+//! false false false
+//! ""
+//! "" "md"
+//! ".." ".." ".."
+//! ".." ".." ".."
+//! "../n" "../x.rs" "../y/z"
+//! "../x.rs" "../y/z" "../w"
+//! "../x.rs" "../y/z" "../w"
+//! false false false
+//! ".."
+//! ".." "../md"
+//! ".h.o" ".h.md" ".h.md"
+//! ".h" ".h.p" ".h.q"
+//! "n" "x.rs" "y/z"
+//! "x.rs" "y/z" "w"
+//! ".h/x.rs" ".h/y/z" ".h/w"
+//! false false false
+//! ".h"
+//! ".h.md" "md"
+//! "a.tar.o" "a.tar.md" "a.tar.md"
+//! "a.tar" "a.tar.p" "a.tar.q"
+//! "n" "x.rs" "y/z"
+//! "x.rs" "y/z" "w"
+//! "a.tar.gz/x.rs" "a.tar.gz/y/z" "a.tar.gz/w"
+//! false false false
+//! "a.tar.gz"
+//! "a.tar.md" "md"
+//! "x//y.o" "x//y.md" "x//y.md"
+//! "x//y" "x//y.p" "x//y.q"
+//! "x/n" "x/x.rs" "x/y/z"
+//! "x/x.rs" "x/y/z" "x/w"
+//! "x//y/./x.rs" "x//y/./y/z" "x//y/./w"
+//! false false false
+//! "x//y/."
+//! "x//y.md" "x/md"
+//! exit: 0
+// `Path` arguments.
+use std::path::Path
+use std::path::PathBuf
+
+fn main() {
+    let n = String::from("x.rs")
+    let e = String::from("md")
+    let pb = PathBuf::from("y/z")
+    for base in ["a/b.txt", "a/", "/", "", "..", ".h", "a.tar.gz", "x//y/."] {
+        let p = Path::new(base)
+        println(
+            "{:?} {:?} {:?}",
+            p.with_extension("o"),
+            p.with_extension(&e),
+            p.with_extension(e.clone()),
+        )
+        println(
+            "{:?} {:?} {:?}",
+            p.with_extension(""),
+            p.with_extension(Path::new("p")),
+            p.with_extension(&PathBuf::from("q")),
+        )
+        println(
+            "{:?} {:?} {:?}",
+            p.with_file_name("n"),
+            p.with_file_name(&n),
+            p.with_file_name(&pb),
+        )
+        println(
+            "{:?} {:?} {:?}",
+            p.with_file_name(n.clone()),
+            p.with_file_name(pb.clone()),
+            p.with_file_name(Path::new("w")),
+        )
+        println("{:?} {:?} {:?}", p.join(&n), p.join(&pb), p.join(Path::new("w")))
+        println("{} {} {}", p.starts_with(&n), p.starts_with("a"), p.starts_with(&pb))
+        let owned: PathBuf = p.to_owned()
+        println("{owned:?}")
+        let q = owned.with_extension(&e)
+        println("{q:?} {:?}", owned.with_file_name(e.clone()))
+    }
+}
