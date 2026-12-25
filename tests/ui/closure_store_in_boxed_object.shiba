@@ -1,0 +1,20 @@
+trait Run {
+    fn run(&mut self) -> usize
+}
+
+struct Work[F] {
+    f: F
+}
+
+impl[F: FnMut() -> usize] Run for Work[F] {
+    fn run(&mut self) -> usize { (self.f)() }
+}
+
+fn main() {
+    let n = "x".to_string()
+    let mut all: Vec[Box[dyn Run]] = Vec::new()
+    let mut add = fn() { all.push(Box::new(Work { f: fn() { n.len() } })) }
+    add()
+    drop(n) //~ E0804 18:5
+    println!("{}", all[0].run())
+}

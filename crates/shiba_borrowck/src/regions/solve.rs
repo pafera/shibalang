@@ -256,8 +256,8 @@ fn ref_vars(tcx: &TyCtxt<'_>, ty: Ty, pointee: Ty) -> Vec<u32> {
 }
 
 /// Whether every borrow a value of `ty` can hold is in a region `ty` names:
-/// it has no trait object, closure or opaque type, whose borrows only the
-/// dataflow follows.
+/// it has no closure, object of a closure or opaque type, whose borrows only
+/// the dataflow follows.
 fn shows_borrows(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
     let tcx = ctxt.tcx();
     let mut stack = vec![ty];
@@ -284,6 +284,11 @@ fn shows_borrows(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
             // What is behind `&dyn Trait` borrows no more than the `&` does.
             TyKind::Ref(Region::Infer(_), _, inner) if plain_object(tcx, *inner) => continue,
             TyKind::Ref(Region::Infer(_), ..) => {}
+            // What an object owns outlives the region it names.
+            TyKind::Dyn(_, _, Region::Infer(_)) if plain_object(tcx, ty) => {
+                stack.extend(super::free_parts(tcx, ty));
+                continue;
+            }
             TyKind::Adt(id, substs) => {
                 let named = |arg: &GenericArg| !matches!(arg, GenericArg::Region(region) if !matches!(region, Region::Infer(_)));
                 if !substs.0.iter().all(named) || !fields_show(ctxt, *id) {
