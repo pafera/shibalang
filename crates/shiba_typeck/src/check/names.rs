@@ -236,7 +236,16 @@ impl Checker<'_, '_> {
         // inherent impl that applies at `through` is the one whose const
         // this reads -- the resolver took the first inherent impl.
         let kind = pkg.def(id).kind;
-        let mut inherent = self.applicable_inherent(name, kind, through);
+        let own = parent.is_some_and(|imp| {
+            pkg.def(imp).kind == DefKind::Impl && self.ctxt.impl_trait_ref(imp).is_none()
+        });
+        let is_adt = matches!(self.tcx().kind(through), TyKind::Adt(..));
+        let mut inherent = if own && !is_adt && kind == DefKind::AssocConst {
+            // A primitive has one inherent impl.
+            vec![id]
+        } else {
+            self.applicable_inherent(name, kind, through)
+        };
         if kind == DefKind::AssocFn {
             inherent.retain(|&item| self.visible_from_here(item));
             // [`Self::pick_fn`] takes it.
@@ -339,6 +348,10 @@ impl Checker<'_, '_> {
             }) else {
                 continue;
             };
+            // As in rustc, one that is private to another module is passed over.
+            if pkg.def(item).vis == shiba_ast::Vis::Private && !self.visible_from_here(item) {
+                continue;
+            }
             let Some(self_ty) = self.ctxt.type_of(imp) else {
                 continue;
             };
@@ -351,6 +364,9 @@ impl Checker<'_, '_> {
             }
             let solver = self.solver();
             let substs = solver.impl_substs(imp, bindings, &self.param_env.clone());
+            if !solver.params_end_sized(imp, &substs, &self.param_env) {
+                continue;
+            }
             let holds = self.ctxt.predicates_of(imp).iter().all(|predicate| {
                 let reference = TraitRef {
                     trait_: predicate.trait_,

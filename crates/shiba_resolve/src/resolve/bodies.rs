@@ -450,6 +450,11 @@ impl<'r, 'a> Lowering<'r, 'a> {
             ast::ExprKind::Path(path, turbofish) => {
                 let mut res = self.expr_path(path);
                 let alias = self.r.via_alias.take();
+                let unsure = std::mem::take(&mut self.r.unsure_inherent);
+                if unsure && self.r.in_len {
+                    self.r.unsure_self(path);
+                    res = Res::Err;
+                }
                 let mut args = self.turbofish(path, turbofish.as_deref());
                 let own = self.ctx.self_ty.and_then(|id| self.r.impl_adt(id));
                 let through_self = path.segments[0].name.as_str() == "Self"
@@ -595,7 +600,9 @@ impl<'r, 'a> Lowering<'r, 'a> {
             }
             ast::ExprKind::ArrayRepeat(value, count) => {
                 let value = Box::new(self.expr(value));
+                let outer = std::mem::replace(&mut self.r.in_len, true);
                 let count = Box::new(self.expr(count));
+                self.r.in_len = outer;
                 hir::ExprKind::ArrayRepeat(value, count)
             }
             ast::ExprKind::StructLit(path, turbofish, fields, base) => {
@@ -1598,7 +1605,13 @@ impl<'r, 'a> Lowering<'r, 'a> {
                 return hir::PatKind::Res(self.r.path_res(&self.ctx, path, false));
             }
         }
+        let outer = std::mem::replace(&mut self.r.in_pat, true);
         let res = self.r.path_res(&self.ctx, path, true);
+        self.r.in_pat = outer;
+        if std::mem::take(&mut self.r.unsure_inherent) {
+            self.r.unsure_self(path);
+            return hir::PatKind::Res(Res::Err);
+        }
         let res = self.ambiguous_pat_const(path, res);
         let res = self.param_pat_const(path, res);
         hir::PatKind::Res(res)

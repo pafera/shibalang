@@ -305,8 +305,10 @@ impl Resolver<'_> {
     }
 
     pub(super) fn const_expr(&mut self, ctx: &Ctx, expr: &ast::Expr) -> HirExpr {
-        let mut lowering = Lowering::seeded(self, ctx.clone(), ctx.owner, false);
-        lowering.expr(expr)
+        let outer = std::mem::replace(&mut self.in_len, true);
+        let value = Lowering::seeded(self, ctx.clone(), ctx.owner, false).expr(expr);
+        self.in_len = outer;
+        value
     }
 
     pub(super) fn static_bound(&self, path: &ast::Path) -> Option<DefId> {

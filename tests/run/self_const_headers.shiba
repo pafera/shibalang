@@ -1,0 +1,356 @@
+//! stdout:
+//! 3 3 1
+//! 2 2 50
+//! 6
+//! 2 2 10 | 1 1 20
+//! 1 1 10 | 3 3 20
+//! 5 100
+//! 1 10 | 2 10
+//! 1 10
+//! 2 20
+//! 2 10
+//! 3 10
+//! 2 10 2
+//! 2 10 2
+//! 2 10
+//! exit: 0
+// Which impls' headers `Self` fits: whose const `Self::K` is in a value, a length and a pattern.
+trait Tr {
+    const K: usize
+    fn f(x: usize) -> (usize, usize, usize)
+}
+
+struct R<'a>(&'a u8)
+
+impl<'a> R<'a> {
+    const K: usize = 3
+}
+
+// No lifetime rules the type's own out.
+impl Tr for R<'static> {
+    const K: usize = 4
+    fn f(x: usize) -> (usize, usize, usize) {
+        let pat = match x {
+            Self::K => 1
+            _ => 2
+        }
+        (Self::K, [0u8; Self::K].len(), pat)
+    }
+}
+
+struct Q<T>(Box<T>) where T: ?Sized
+
+impl<T> Q<T> {
+    // `T: Sized`, so not for `str`.
+    const K: usize = 1
+}
+
+impl Tr for Q<str> {
+    const K: usize = 2
+    fn f(x: usize) -> (usize, usize, usize) {
+        let pat = match x {
+            Self::K => 50
+            _ => 100
+        }
+        (Self::K, [0u8; Self::K].len(), pat)
+    }
+}
+
+struct S
+
+impl S {
+    const K: i64 = 1
+}
+
+trait Ty {
+    type K
+    fn f() -> Self::K
+}
+
+// A type and a const of one name.
+impl Ty for S {
+    type K = i64
+    fn f() -> Self::K {
+        let x: Self::K = 5
+        x + S::K
+    }
+}
+
+struct G<T>(T)
+
+trait Has {
+    const K: usize
+}
+
+impl Has for G<u8> {
+    const K: usize = 1
+}
+
+impl Has for G<i8> {
+    const K: usize = 2
+}
+
+trait Uses {
+    fn f(x: usize) -> (usize, usize, usize)
+}
+
+// The const of another trait, by its impl for this type.
+impl Uses for G<i8> {
+    fn f(x: usize) -> (usize, usize, usize) {
+        let pat = match x {
+            Self::K => 10
+            _ => 20
+        }
+        (Self::K, [0u8; Self::K].len(), pat)
+    }
+}
+
+impl Uses for G<u8> {
+    fn f(x: usize) -> (usize, usize, usize) {
+        let pat = match x {
+            Self::K => 10
+            _ => 20
+        }
+        (Self::K, [0u8; Self::K].len(), pat)
+    }
+}
+
+struct P<A, B>(A, B)
+
+type Swap<A, B> = P<B, A>
+
+impl Swap<u8, i64> {
+    const K: usize = 1
+}
+
+impl Tr for P<i64, u8> {
+    const K: usize = 2
+    fn f(x: usize) -> (usize, usize, usize) {
+        let pat = match x {
+            Self::K => 10
+            _ => 20
+        }
+        (Self::K, [0u8; Self::K].len(), pat)
+    }
+}
+
+impl Tr for Swap<i64, u8> {
+    const K: usize = 3
+    fn f(x: usize) -> (usize, usize, usize) {
+        let pat = match x {
+            Self::K => 10
+            _ => 20
+        }
+        (Self::K, [0u8; Self::K].len(), pat)
+    }
+}
+
+struct A<T>(T)
+
+impl A<[u8; 2]> {
+    const K: usize = 4
+}
+
+impl Tr for A<[u8; 3]> {
+    const K: usize = 5
+    fn f(x: usize) -> (usize, usize, usize) {
+        let pat = match x {
+            Self::K => 100
+            _ => 200
+        }
+        (Self::K, [0u8; Self::K].len(), pat)
+    }
+}
+
+struct N<const M: usize>
+
+// A const parameter fits any length.
+impl<const M: usize> N<M> {
+    const K: usize = 1
+}
+
+impl Has for N<4> {
+    const K: usize = 2
+}
+
+trait Pat {
+    fn f(x: usize) -> (usize, usize)
+}
+
+impl Pat for N<4> {
+    fn f(x: usize) -> (usize, usize) {
+        let pat = match x {
+            Self::K => 10
+            _ => 20
+        }
+        (Self::K, pat)
+    }
+}
+
+impl Pat for G<i8> {
+    fn f(x: usize) -> (usize, usize) {
+        let pat = match x {
+            Self::K => 10
+            _ => 20
+        }
+        (Self::K, pat)
+    }
+}
+
+struct Cl<T>(T)
+
+impl<T> Cl<T> where T: Clone {
+    const K: usize = 1
+}
+
+impl<T> Has for Cl<T> {
+    const K: usize = 2
+}
+
+// `Copy` gives `Clone`.
+impl<T> Pat for Cl<T> where T: Copy {
+    fn f(x: usize) -> (usize, usize) {
+        let pat = match x {
+            Self::K => 10
+            _ => 20
+        }
+        (Self::K, pat)
+    }
+}
+
+struct Tail {
+    n: u8
+    s: [u8]
+}
+
+struct Bx<T>(Box<T>) where T: ?Sized
+
+impl<T> Bx<T> {
+    const K: usize = 1
+}
+
+trait Own {
+    const K: usize
+    fn f(x: usize) -> usize
+}
+
+// A struct is not `Sized` if its last field is not.
+impl Own for Bx<Tail> {
+    const K: usize = 2
+    fn f(x: usize) -> usize {
+        match x {
+            Self::K => 20
+            _ => 10
+        }
+    }
+}
+
+struct Fs<T>(Box<T>) where T: ?Sized
+
+impl Fs<dyn Fn(u8)> {
+    const K: usize = 1
+}
+
+impl Own for Fs<dyn Fn(i8)> {
+    const K: usize = 2
+    fn f(x: usize) -> usize {
+        match x {
+            Self::K => 10
+            _ => 20
+        }
+    }
+}
+
+struct Bound<T>(T)
+
+impl<T> Has for Bound<T> where T: Clone {
+    const K: usize = 3
+}
+
+// The only one there is.
+impl Pat for Bound<u8> {
+    fn f(x: usize) -> (usize, usize) {
+        let pat = match x {
+            Self::K => 10
+            _ => 20
+        }
+        (Self::K, pat)
+    }
+}
+
+trait Len {
+    const K: usize
+    fn f(x: usize) -> (usize, usize, usize)
+}
+
+// Nor is a tuple if its last part is not, nor a struct given such an argument.
+impl Len for Bx<(u8, [u8])> {
+    const K: usize = 2
+    fn f(x: usize) -> (usize, usize, usize) {
+        let pat = match x {
+            Self::K => 10
+            _ => 20
+        }
+        (Self::K, pat, [0u8; Self::K].len())
+    }
+}
+
+struct Wrap<T> where T: ?Sized {
+    n: u8
+    s: T
+}
+
+impl Len for Bx<Wrap<[u8]>> {
+    const K: usize = 2
+    fn f(x: usize) -> (usize, usize, usize) {
+        let pat = match x {
+            Self::K => 10
+            _ => 20
+        }
+        (2, pat, [0u8; Self::K].len())
+    }
+}
+
+struct Num<const M: usize>
+
+impl Num<3> {
+    const K: usize = 1
+}
+
+// Our own parameter is any number, so the impl for 3 does not fit.
+impl<const M: usize> Own for Num<M> {
+    const K: usize = 2
+    fn f(x: usize) -> usize {
+        match x {
+            Self::K => 10
+            _ => 20
+        }
+    }
+}
+
+fn main() {
+    let a = <R<'static> as Tr>::f(3)
+    println("{} {} {}", a.0, a.1, a.2)
+    let a = <Q<str> as Tr>::f(2)
+    println("{} {} {}", a.0, a.1, a.2)
+    println("{}", <S as Ty>::f())
+    let (a, b) = (<G<i8> as Uses>::f(2), <G<u8> as Uses>::f(2))
+    println("{} {} {} | {} {} {}", a.0, a.1, a.2, b.0, b.1, b.2)
+    let (a, b) = (<P<i64, u8> as Tr>::f(1), <P<u8, i64> as Tr>::f(1))
+    println("{} {} {} | {} {} {}", a.0, a.1, a.2, b.0, b.1, b.2)
+    let a = <A<[u8; 3]> as Tr>::f(5)
+    println("{} {}", a.0, a.2)
+    let (a, b) = (<N<4> as Pat>::f(1), <G<i8> as Pat>::f(2))
+    println("{} {} | {} {}", a.0, a.1, b.0, b.1)
+    let a = <Cl<u8> as Pat>::f(1)
+    println("{} {}", a.0, a.1)
+    println("2 {}", <Bx<Tail> as Own>::f(2))
+    println("2 {}", <Fs<dyn Fn(i8)> as Own>::f(2))
+    let a = <Bound<u8> as Pat>::f(3)
+    println("{} {}", a.0, a.1)
+    let a = <Bx<(u8, [u8])> as Len>::f(2)
+    println("{} {} {}", a.0, a.1, a.2)
+    let a = <Bx<Wrap<[u8]>> as Len>::f(2)
+    println("{} {} {}", a.0, a.1, a.2)
+    println("2 {}", <Num<3> as Own>::f(2))
+}

@@ -3188,6 +3188,54 @@ fn main() {
     }
 }
 
+/// A struct's last field decides whether an impl for `Sized` types fits, and with it
+/// what `Self::K` is in an unedited file whose impl header names the struct.
+#[test]
+fn an_edited_last_field_reaches_the_impls_whose_header_names_the_struct() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let api = "\
+pub struct D {
+    pub n: u8
+    pub s: u8
+}
+pub struct G<T: ?Sized>(pub Box<T>)
+impl<T> G<T> {
+    pub const K: usize = 1
+}
+";
+    let user = "\
+pub trait Tr {
+    const K: usize
+    fn f(x: usize) -> usize
+}
+impl Tr for pkg::api::G<pkg::api::D> {
+    const K: usize = 2
+    fn f(x: usize) -> usize {
+        match x {
+            Self::K => 10,
+            _ => 20,
+        }
+    }
+}
+";
+    let main = "\
+fn main() {
+    println(\"{}\", <pkg::api::G<pkg::api::D> as pkg::user::Tr>::f(2))
+}
+";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let edited = api.replace("s: u8", "s: [u8]");
+    for (api, want) in [(api, "20\n"), (&edited, "10\n"), (api, "20\n")] {
+        let files = [("main", main), ("api", api), ("user", user)];
+        let (outcome, _) = build_with(dir.path(), &files, true);
+        assert_eq!(outcome, clean_with(&files, true));
+        let run = outcome.run.as_ref().expect(&outcome.diagnostics);
+        assert_eq!(run.0, want);
+    }
+}
+
 /// `mutex_atomic` at a static reads every body, so a `with` use added
 /// in another file drops the warning a cached verdict would replay, and
 /// taking it out brings it back.

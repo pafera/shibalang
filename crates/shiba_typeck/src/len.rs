@@ -912,7 +912,19 @@ impl<'a> Len<'a, '_> {
         let Some(ItemKind::Impl(own)) = pkg.item(imp) else {
             return None;
         };
-        let written = written_type(args, &own.self_ty, self.ctxt)?;
+        let mut written = written_type(args, &own.self_ty, self.ctxt)?;
+        if matches!(written.kind, TypeKind::Res(Res::SelfTy, _)) {
+            let around = std::iter::successors(self.frame.owner, |&id| pkg.def(id).parent)
+                .find(|&id| pkg.def(id).kind == DefKind::Impl)?;
+            let Some(ItemKind::Impl(around)) = pkg.item(around) else {
+                return None;
+            };
+            // In a trait's impl the resolver has matched the headers.
+            if around.trait_ref.is_some() {
+                return Some(def);
+            }
+            written = std::borrow::Cow::Borrowed(&around.self_ty);
+        }
         let TypeKind::Res(head, _) = &written.kind else {
             return None;
         };
@@ -1440,11 +1452,16 @@ fn hir_list_matches(
     actuals: &[HirType],
     bound: &mut FxHashMap<DefId, *const HirType>,
 ) -> bool {
-    patterns.len() == actuals.len()
-        && patterns
-            .iter()
-            .zip(actuals)
-            .all(|(p, a)| hir_matches_inner(p, a, bound))
+    // As in rustc, no lifetime rules an impl out.
+    let types = |list: &[HirType]| -> Vec<usize> {
+        (0..list.len())
+            .filter(|&at| !matches!(list[at].kind, TypeKind::Lifetime(_)))
+            .collect()
+    };
+    let (left, right) = (types(patterns), types(actuals));
+    left.len() == right.len()
+        && (left.iter().zip(&right))
+            .all(|(&p, &a)| hir_matches_inner(&patterns[p], &actuals[a], bound))
 }
 
 /// Structural equality of two written types, ignoring ids and spans.
