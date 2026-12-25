@@ -1,0 +1,46 @@
+//! stdout:
+//! 11 foo 2
+//! 3 3 6
+// A closure in a constant of a generic impl that does not use its parameters.
+use std::sync::LazyLock
+
+struct Foo<A, B> {
+    a: A
+    b: B
+}
+
+impl<A, B> Foo<A, B> {
+    const ADD: fn(i32, i32) -> i32 = fn(x, y) {
+        let sum = x + y
+        [sum].iter().map(fn(one) { one * 2 }).sum()
+    }
+    const NAME: fn() -> String = fn() { "foo".to_string() }
+    const FIVE: i32 = 5
+    const GIVE: fn() -> i32 = fn() { Self::FIVE }
+    fn go(&self) -> i32 {
+        Self::ADD(1, 2) + Self::GIVE()
+    }
+}
+
+trait Say { fn say(&self) -> i32 }
+
+struct Three
+
+impl Say for Three {
+    fn say(&self) -> i32 {
+        3
+    }
+}
+
+// A trait object's own `Self` is no parameter from outside.
+const SAY: fn(&dyn Say) -> i32 = fn(one) { one.say() }
+
+const TWICE: fn(&dyn Fn(i32) -> i32) -> i32 = fn(call) { call(3) }
+
+static ALL: LazyLock<Vec<Box<dyn Say + Send + Sync>>> = LazyLock::new(fn() { vec![Box::new(Three)] })
+
+fn main() {
+    let foo = Foo { a: 1_u8, b: "b".to_string() }
+    println("{} {} {}", foo.go(), Foo::<u8, String>::NAME(), foo.b.len() + foo.a as usize)
+    println("{} {} {}", SAY(&Three), ALL[0].say(), TWICE(&fn(x) { x * 2 }))
+}

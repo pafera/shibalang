@@ -1,0 +1,38 @@
+// A closure in a constant is one function: it cannot depend on the type or
+// const parameters around it.
+struct Foo<A> { a: A }
+
+impl<A> Foo<A> {
+    const SIZE: fn() -> usize = fn() { std::mem::size_of::<A>() }
+    //~ E0729 6:33
+    const TAKES: fn(A) = fn(a) { drop(a) }
+    //~ E0729 8:26
+    const NESTED: fn() -> bool = fn() { [1].iter().any(fn(_) { std::mem::size_of::<A>() > 0 }) }
+    //~ E0729 10:34
+    const PLAIN: fn(i32) -> i32 = fn(x) { x + 1 }
+    const IGNORES: fn(A, i32) -> i32 = fn(_, y) { y }
+    //~ E0729 13:40
+    const INNER: fn() -> i32 = fn() {
+    //~ E0729 15:32
+        let _ = fn(_: Option<A>) { 1 }
+        1
+    }
+    const NOTHING: fn() -> i32 = fn() {
+    //~ E0729 20:34
+        let _: Option<A> = None
+        1
+    }
+}
+
+struct Bar<const N: usize>
+
+impl<const N: usize> Bar<N> {
+    const LENGTH: fn() -> usize = fn() { N }
+    //~ E0729 30:35
+}
+
+trait Named {
+    const NAME: &'static str
+    const PRINT: fn() = fn() { println("{}", Self::NAME) }
+    //~ E0729 36:25
+}

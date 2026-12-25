@@ -9,7 +9,7 @@ use shiba_ast::{AssignOp, BinOp, ByRef, Lit, Mutability, Symbol, UnOp};
 use shiba_diag::codes;
 use shiba_hir::{
     Body, CondPart, DefId, DefKind, ExprKind, HirBlock, HirExpr, HirId, HirPat, HirType, ItemKind,
-    LocalId, PatKind, Res, StmtKind, TypeKind,
+    LocalId, Package, PatKind, Res, StmtKind, TypeKind,
 };
 use shiba_span::Span;
 use shiba_types::{FloatTy, GenericArg, Substs, TraitRef, Ty, TyKind, UintTy};
@@ -366,6 +366,99 @@ impl<'pkg> Interp<'_, 'pkg> {
                 .results
                 .reified_from
                 .contains_key(&HirId::new(frame.def, expr.id))
+    }
+
+    /// Whether the closure `def` depends on a generic parameter: a [`ConstValue::Fn`] has no
+    /// arguments for one.
+    fn uses_params(&self, def: DefId) -> bool {
+        struct Search<'c, 'pkg> {
+            ctxt: &'c GlobalCtxt<'pkg>,
+            results: &'c TypeckResults,
+            owner: DefId,
+            found: bool,
+        }
+        impl Search<'_, '_> {
+            fn ty(&self, ty: Ty) -> bool {
+                let tcx = self.ctxt.tcx();
+                let any = |tys: &[Ty]| tys.iter().any(|&ty| self.ty(ty));
+                if !ty.has_params(tcx) {
+                    return false;
+                }
+                match tcx.kind(ty) {
+                    TyKind::Adt(_, args)
+                    | TyKind::FnDef(_, args)
+                    | TyKind::Closure(_, args)
+                    | TyKind::Opaque(_, args)
+                    | TyKind::Projection { substs: args, .. } => self.substs(&args),
+                    TyKind::Tuple(items) => any(&items),
+                    TyKind::Array(inner, len) => self.ty(inner) || self.ty(len),
+                    TyKind::Slice(inner) | TyKind::Ptr(_, inner) | TyKind::Ref(_, _, inner) => {
+                        self.ty(inner)
+                    }
+                    TyKind::FnPtr(inputs, output) => any(&inputs) || self.ty(output),
+                    // Its own `Self` is a parameter too, but not one from outside.
+                    TyKind::Dyn(refs, bindings, _) => {
+                        refs.iter().any(|one| self.substs(&one.substs))
+                            || bindings.iter().any(|&(_, ty)| self.ty(ty))
+                    }
+                    _ => true,
+                }
+            }
+            fn signature(&self, def: DefId) -> bool {
+                (self.results.closure_sigs.get(&def)).is_some_and(|(params, output)| {
+                    params.iter().any(|&ty| self.ty(ty)) || self.ty(*output)
+                })
+            }
+            fn substs(&self, substs: &Substs) -> bool {
+                substs.0.iter().any(|arg| match arg {
+                    GenericArg::Ty(ty) => self.ty(*ty),
+                    GenericArg::Region(_) => false,
+                })
+            }
+        }
+        impl<'hir, 'pkg: 'hir> shiba_hir::visit::Visitor<'hir> for Search<'_, 'pkg> {
+            fn package(&self) -> Option<&'hir Package> {
+                Some(self.ctxt.pkg())
+            }
+
+            fn walk_expr(&mut self, expr: &'hir HirExpr) {
+                let key = HirId::new(self.owner, expr.id);
+                let results = self.results;
+                self.found |= (results.expr_ty.get(&key)).is_some_and(|&ty| self.ty(ty))
+                    || (results.reified_from.get(&key)).is_some_and(|&ty| self.ty(ty))
+                    || (results.method_resolutions.get(&key))
+                        .is_some_and(|method| self.substs(&method.substs))
+                    || (results.trait_consts.get(&key))
+                        .is_some_and(|(_, substs)| self.substs(substs));
+                if let ExprKind::Res(Res::Def(def), _) = &expr.kind {
+                    self.found |= self.ctxt.pkg().def(*def).kind == DefKind::ConstParam;
+                }
+                if let ExprKind::Closure(_, _, _, def) = &expr.kind {
+                    self.found |= self.signature(*def);
+                }
+                if !self.found {
+                    shiba_hir::visit::walk::expr(self, expr);
+                }
+            }
+
+            fn walk_pat(&mut self, pat: &'hir HirPat) {
+                let key = HirId::new(self.owner, pat.id);
+                self.found |= (self.results.pat_ty.get(&key)).is_some_and(|&ty| self.ty(ty));
+                if !self.found {
+                    shiba_hir::visit::walk::pat(self, pat);
+                }
+            }
+        }
+        let frame = self.frame();
+        let mut search = Search {
+            ctxt: self.ctxt,
+            results: &frame.results,
+            owner: frame.def,
+            found: false,
+        };
+        let body: &Body = self.ctxt.pkg().body(def);
+        shiba_hir::visit::Visitor::walk_body(&mut search, body);
+        search.found || search.signature(def)
     }
 
     fn overloaded(&self, expr: &HirExpr) -> bool {
@@ -825,6 +918,12 @@ impl<'pkg> Interp<'_, 'pkg> {
             // A closure coerced to a `fn` pointer captures nothing: it
             // is a function item (`LazyLock::new(|| ..)` in a `static`).
             ExprKind::Closure(_, _, _, def) if self.reified(expr) => {
+                if self.uses_params(*def) {
+                    return fail(
+                        span,
+                        "a closure in a constant cannot use the type or const parameters around it",
+                    );
+                }
                 Ok(Val::C(ConstValue::Fn(*def)))
             }
             ExprKind::Closure(..) => fail(span, "a `const fn` cannot make a closure"),
