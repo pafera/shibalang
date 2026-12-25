@@ -1,0 +1,85 @@
+//! stdout:
+//! 5 10 5
+//! 1.5 1.5 Some(2.5)
+//! u8 "u8" 5
+//! Some(6) 6
+//! 7
+//! exit: 0
+// A literal that chooses among the impls of `i32` waits for its type, and is an
+// `i64` or `f64` where nothing else gives it one.
+use std::fmt::Debug
+
+trait P<T> {
+    type Out
+    fn z(t: T) -> impl Debug
+    fn o(t: T) -> Self::Out
+    fn w(t: T) -> Option<Self::Out>
+}
+
+impl P<u8> for i32 {
+    type Out = &'static str
+    fn z(_t: u8) -> impl Debug {
+        "u8"
+    }
+    fn o(_t: u8) -> &'static str {
+        "u8"
+    }
+    fn w(_t: u8) -> Option<&'static str> {
+        Some("u8")
+    }
+}
+
+impl P<i64> for i32 {
+    type Out = i64
+    fn z(t: i64) -> impl Debug {
+        t
+    }
+    fn o(t: i64) -> i64 {
+        t * 2
+    }
+    fn w(t: i64) -> Option<i64> {
+        Some(t)
+    }
+}
+
+impl P<f32> for i32 {
+    type Out = bool
+    fn z(_t: f32) -> impl Debug {
+        false
+    }
+    fn o(_t: f32) -> bool {
+        false
+    }
+    fn w(_t: f32) -> Option<bool> {
+        None
+    }
+}
+
+impl P<f64> for i32 {
+    type Out = f64
+    fn z(t: f64) -> impl Debug {
+        t
+    }
+    fn o(t: f64) -> f64 {
+        t
+    }
+    fn w(t: f64) -> Option<f64> {
+        Some(t)
+    }
+}
+
+fn main() {
+    println("{:?} {} {}", i32::z(5), i32::o(5), i32::w(5).unwrap())
+    println("{:?} {} {:?}", i32::z(1.5), i32::o(1.5), i32::w(2.5))
+    // The literal gets its type after the call.
+    let x = 5
+    let a = i32::o(x)
+    let b = i32::z(x)
+    let y: u8 = x
+    println("{a} {b:?} {y}")
+    let q = 6
+    let c = i32::w(q).map(fn(v) { v })
+    let r: i64 = q
+    println("{c:?} {r}")
+    println("{:?}", i32::try_from(7).unwrap())
+}

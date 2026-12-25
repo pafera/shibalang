@@ -1,10 +1,12 @@
 //! Literals, paths and associated items.
 
 use super::{
-    codes, probe, Checker, DefId, DefKind, ExprKind, GenericArg, HirExpr, HirType, ImplSource,
-    ItemKind, Lit, Mutability, Paths, Pick, Region, Res, SelectionError, Span, StructKind, Substs,
-    Symbol, TraitRef, Ty, TyKind, UintTy, VarKind, VariantKind, Visitor,
+    codes, probe, Checker, DefId, DefKind, ExprKind, Folder, GenericArg, HirExpr, HirType,
+    ImplSource, InferCtxt, ItemKind, Lit, Mutability, Paths, Pick, Region, Res, SelectionError,
+    Span, StructKind, Substs, Symbol, TraitRef, Ty, TyCtxt, TyKind, UintTy, VarKind, VariantKind,
+    Visitor,
 };
+use shiba_types::fold_ty;
 
 impl Checker<'_, '_> {
     // ---- literals and names -----------------------------------------------
@@ -812,7 +814,79 @@ impl Checker<'_, '_> {
     /// The output of a call through [`Self::trait_item_through`] with the trait's
     /// `output`, once its arguments are checked. Where they do not decide the impl for
     /// a primitive type, it is the first, as where the program has none of its own.
+    /// Where only a literal is open, the impl waits for its type
+    /// ([`Self::settle_literal_calls`]).
     pub(super) fn settle_overlap(&mut self, callee: &HirExpr, output: Ty) -> Ty {
+        let known = self.normalize(output);
+        if self.awaits_literal(callee.span, known) {
+            let open = self.open_output(known, callee.span);
+            self.literal_calls.push((callee.clone(), output, open));
+            return open;
+        }
+        self.settle_impl(callee, output)
+    }
+
+    /// Settle the calls that waited for a literal; `all` once literals have their
+    /// defaults, else those whose literal has got a type.
+    pub(super) fn settle_literal_calls(&mut self, all: bool) {
+        for (callee, output, open) in std::mem::take(&mut self.literal_calls) {
+            let known = self.normalize(output);
+            if !all && self.awaits_literal(callee.span, known) {
+                self.literal_calls.push((callee, output, open));
+                continue;
+            }
+            let settled = self.settle_impl(&callee, output);
+            if !self.infcx.unify(open, settled) {
+                self.mismatch(open, settled, callee.span);
+            }
+        }
+    }
+
+    /// Whether the impl of this call, and with it `output`, depends on nothing but the
+    /// type of a literal.
+    fn awaits_literal(&self, callee: Span, output: Ty) -> bool {
+        if !self.is_opaque(output) && !self.is_unsettled(output) {
+            return false;
+        }
+        let mut calls = self.overlap_calls.iter().rev();
+        let Some((reference, ..)) = calls.find(|call| call.1 == callee) else {
+            return false;
+        };
+        let args: Vec<Ty> = (reference.substs.tys())
+            .map(|ty| self.infcx.resolve(ty))
+            .filter(|ty| ty.has_infer(self.tcx()))
+            .collect();
+        !matches!(self.tcx().kind(reference.self_ty), TyKind::Adt(..))
+            && !args.is_empty()
+            && args.iter().all(|&ty| self.only_literal_vars(ty))
+            && (self.solver())
+                .source_fitting(reference, reference.self_ty, &self.param_env)
+                .is_none()
+    }
+
+    /// `output` with a variable for each part the impl decides.
+    fn open_output(&mut self, output: Ty, span: Span) -> Ty {
+        struct Open<'a, 'tcx, 'pkg>(&'a InferCtxt<'tcx, 'pkg>, Span);
+        impl Folder for Open<'_, '_, '_> {
+            fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+                let ty = self.0.resolve(ty);
+                let decided = match tcx.kind(ty) {
+                    TyKind::Projection { .. } => !ty.has_infer(tcx),
+                    TyKind::Opaque(..) => false,
+                    _ => return fold_ty(self, tcx, ty),
+                };
+                if decided {
+                    ty
+                } else {
+                    self.0.var_at(VarKind::General, self.1)
+                }
+            }
+        }
+        let tcx = self.tcx();
+        Open(&self.infcx, span).fold_ty(tcx, output)
+    }
+
+    fn settle_impl(&mut self, callee: &HirExpr, output: Ty) -> Ty {
         let known = self.normalize(output);
         let settled = self.settled_impl_method(callee.span, known);
         let Some((id, reference, method_args)) = settled else {
