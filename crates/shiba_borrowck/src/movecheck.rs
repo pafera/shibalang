@@ -984,25 +984,39 @@ impl Checker<'_, '_> {
     }
 
     fn check_part_of_moved(&mut self, place: &Place, loc: Location) -> bool {
+        // An element is written into an array that is all there, for an index names any.
+        let element = (place.proj.iter())
+            .position(|proj| matches!(proj, Proj::Index(_) | Proj::ConstIndex(_)));
+        let end = element.unwrap_or(place.proj.len());
         // A moved box's `*b` is a path too.
-        if !place
-            .proj
+        if !place.proj[..end]
             .iter()
             .all(|proj| matches!(proj, Proj::Field(_) | Proj::Deref))
         {
             return false;
         }
-        let Some(path) = self.paths.path_of(place) else {
+        // Without a path of its own, it is there as long as what it is in.
+        let near = (0..=end).rev().find_map(|len| {
+            let whole = Place {
+                local: place.local,
+                proj: place.proj[..len].to_vec(),
+            };
+            Some((self.paths.path_of(&whole)?, len == end))
+        });
+        let Some((path, own)) = near else {
             return false;
         };
         let Some(state) = self.uninit.before(loc) else {
             return false;
         };
-        let ancestors: Vec<MovePathIndex> = self
-            .paths
-            .ancestors(path)
-            .into_iter()
-            .filter(|ancestor| state.contains(ancestor.0))
+        let mut needed = self.paths.ancestors(path);
+        if element.is_some() && own {
+            needed.extend(self.paths.subtree(path));
+        } else if !own {
+            needed.push(path);
+        }
+        let ancestors: Vec<MovePathIndex> = (needed.into_iter())
+            .filter(|path| state.contains(path.0))
             .collect();
         if ancestors.is_empty() {
             return false;
@@ -1018,7 +1032,14 @@ impl Checker<'_, '_> {
             None => Diagnostic::error(
                 codes::E0807,
                 loc.span(self.body),
-                format!("a field of {name} is assigned before {name} is initialized"),
+                format!(
+                    "{} of {name} is assigned before {name} is initialized",
+                    if element.is_some() {
+                        "an element"
+                    } else {
+                        "a field"
+                    }
+                ),
             ),
         };
         self.sink.emit(diag);
