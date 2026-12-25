@@ -3221,6 +3221,46 @@ fn a_flag_write_without_the_static_rechecks_lazy_flag() {
     assert_eq!(warned(b), 1);
 }
 
+/// The value of a static in a body is part of no item's interface, so a
+/// rebuild kept the old object: the old value, or a crash once its type changed.
+#[test]
+fn an_edited_static_in_a_body_is_built_again() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let main = "\n\nfn main() {\n    println(\"{}\", gen())\n}\n";
+    let shapes = [
+        ("a fn", "fn gen() -> i64 {\n    static S: i64 = @\n    S\n}"),
+        ("a generic fn", "fn of<T>(_t: T) -> i64 {\n    static S: i64 = @\n    S\n}\n\nfn gen() -> i64 {\n    of(\"a\")\n}"),
+        ("a closure", "fn gen() -> i64 {\n    let f = fn() -> i64 {\n        static S: i64 = @\n        S\n    }\n    f()\n}"),
+        ("a nested fn", "fn gen() -> i64 {\n    fn k() -> i64 {\n        static S: i64 = @\n        S\n    }\n    k()\n}"),
+        ("a method", "struct A\n\nimpl A {\n    fn m(&self) -> i64 {\n        static S: i64 = @\n        S\n    }\n}\n\nfn gen() -> i64 {\n    A.m()\n}"),
+        ("a trait's default", "trait T {\n    fn m(&self) -> i64 {\n        static S: i64 = @\n        S\n    }\n}\n\nstruct A\n\nimpl T for A {}\n\nfn gen() -> i64 {\n    A.m()\n}"),
+        ("a block's module", "fn gen() -> i64 {\n    mod q {\n        pub fn k() -> i64 {\n            static S: i64 = @\n            S\n        }\n    }\n    q::k()\n}"),
+        ("an outer const", "const C: i64 = @\n\nfn gen() -> i64 {\n    static S: i64 = C\n    S\n}"),
+        ("an outer const fn", "const fn c() -> i64 {\n    @\n}\n\nfn gen() -> i64 {\n    static S: i64 = c()\n    S\n}"),
+        ("a const beside it", "fn gen() -> i64 {\n    const C: i64 = @\n    C\n}"),
+    ];
+    for (shape, text) in shapes {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for value in ["5", "6"] {
+            let text = format!("{}{main}", text.replace('@', value));
+            let (outcome, _) = build(dir.path(), &text);
+            let printed = outcome.run.map(|(stdout, _, _)| stdout);
+            assert_eq!(printed, Some(format!("{value}\n")), "{shape}");
+        }
+    }
+    // Another type under the same symbol.
+    let dir = tempfile::tempdir().expect("tempdir");
+    for (ty, value, read) in [("i64", "5", "S"), ("&[i64]", "&[6]", "S[0]")] {
+        let text =
+            format!("fn gen() -> i64 {{\n    static S: {ty} = {value}\n    {read}\n}}{main}");
+        let (outcome, _) = build(dir.path(), &text);
+        let files = [("main", text.as_str())];
+        assert_eq!(outcome, clean_with(&files, true), "{ty}");
+    }
+}
+
 /// `used` reaches `main`, `spare` nothing; `word` is `spare`'s text.
 #[cfg(feature = "llvm")]
 fn unreached_files(word: &str, add: i32) -> Vec<(String, String)> {

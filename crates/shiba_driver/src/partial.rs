@@ -372,10 +372,18 @@ pub(crate) fn static_items(
         .into_iter()
         .map(|def| {
             let symbol = shiba_mono::symbol(ctxt, name, def, &Substs::empty());
+            // The item around a static in a body is the fn's interface,
+            // which leaves the static's value out.
+            let owner = incremental::owner(package, def);
+            let source = if owner == def {
+                Src::Item(def)
+            } else {
+                Src::Body(owner)
+            };
             (
                 def,
                 format!("static {symbol}"),
-                source_keys(keys, package, &[Src::Item(def)]),
+                source_keys(keys, package, &[source]),
             )
         })
         .collect()
