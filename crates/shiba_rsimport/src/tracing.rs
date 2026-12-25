@@ -1,4 +1,4 @@
-//! R23: the event macros of `tracing`, as calls of its stand-in.
+//! R23: the event macros of `tracing`, as calls of its stand-in; a span is none.
 
 use proc_macro2::{Group, TokenStream};
 use syn::ext::IdentExt;
@@ -28,6 +28,15 @@ pub fn rewrite(
     for found in calls::of(text, file, crates, "tracing") {
         let level = match found.name.as_str() {
             "error" | "warn" | "info" | "debug" | "trace" => found.name.to_uppercase(),
+            "span" | "error_span" | "warn_span" | "info_span" | "debug_span" | "trace_span" => {
+                if let Some(group) = found.given.filter(|_| found.start >= done) {
+                    done = end(&group);
+                    let new = format!("{}::Span::none()", found.head);
+                    edits.replace(found.start..done, new);
+                    count(&mut out.counts, RULE, 1);
+                }
+                continue;
+            }
             _ => continue,
         };
         // One in another's arguments stays, and so is an error.
@@ -221,12 +230,19 @@ mod tests {
     }
 
     #[test]
+    fn a_span_is_none() {
+        assert_eq!(
+            after("use tracing::{info_span, Span};\nfn f() -> Span { info_span!(\"m\", a = tracing::field::Empty) }\n"),
+            "use tracing::Span;\nfn f() -> Span { tracing::Span::none() }\n"
+        );
+    }
+
+    #[test]
     fn a_form_the_stand_in_lacks_stays() {
         for text in [
             "fn f() { tracing::info!({ a = 1 }, \"m\"); }\n",
             "fn f() { tracing::info!(\"quoted\" = 1, \"m\"); }\n",
             "fn f() { tracing::info!(parent: &s, \"m\"); }\n",
-            "fn f() { let s = tracing::info_span!(\"m\"); }\n",
             "use log::warn;\nfn f() { warn!(\"m\"); }\n",
         ] {
             assert_eq!(after(text), text);

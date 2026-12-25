@@ -121,8 +121,8 @@ package = "sqlite"
 differs = "`apple-native-keyring-store`: reads all open keychains, not the login keychain alone; a cancelled dialog is `NoStorageAccess`, not `PlatformFailure`; `keychain` may be `User` only"
 
 [tracing]
-differs = "`tracing`: a filter directive names targets only, so `[span]` is an error; there are no spans"
-drop = ["error", "warn", "info", "debug", "trace"]
+differs = "`tracing`: a filter directive names targets only, so `[span]` is an error; no span is recorded, so an event does not name the spans around it"
+drop = ["error", "warn", "info", "debug", "trace", "span", "error_span", "warn_span", "info_span", "debug_span", "trace_span"]
 package = "log"
 
 [log]
@@ -185,3 +185,9 @@ differs = "`aho-corasick`: no overlapping or anchored searches, and no streams"
 
 [plist]
 differs = "`plist`: an `Error` does not say where in a binary file; a date before 1970 in a binary file is an error; no serde, binary writing or old text format"
+
+[axum]
+differs = "`axum`: HTTP/1 only, a thread for each connection; a request that no reader wants any more stops at its next wait; the texts of JSON and form errors may differ"
+
+[tower-http]
+differs = "`tower-http`: no `deflate` or `zstd` compression, and only `gzip` request bodies are decompressed; what `CatchPanicLayer` gives a handler is always a `String`; no span is recorded"

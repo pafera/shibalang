@@ -3,6 +3,7 @@
 
 mod absent;
 mod anyhow;
+mod axum;
 mod behaviour;
 mod calls;
 mod cargo;
