@@ -1,0 +1,148 @@
+//! The parts of a [`super::Country`] record.
+use crate::MaxMindDbError
+use crate::decode::Decode
+use crate::decode::Decoder
+use super::Names
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Continent<'a> {
+    #[json(skip_if = "Option::is_none")]
+    pub code: Option<&'a str>
+    #[json(skip_if = "Option::is_none")]
+    pub geoname_id: Option<u32>
+    #[json(skip_if = "Names::is_empty")]
+    pub names: Names<'a>
+}
+
+impl<'a> Continent<'a> {
+    /// Whether the record says nothing of it.
+    pub fn is_empty(&self) -> bool {
+        *self == Continent::default()
+    }
+}
+
+impl<'a> Decode<'a> for Continent<'a> {
+    fn decode(from: &mut Decoder<'a>) -> Result<Continent<'a>, MaxMindDbError> {
+        let mut made = Continent::default()
+        from.read_map(
+            fn(de, name, members) {
+                match name {
+                    "code" => made.code = Some(de.read_str()?)
+                    "geoname_id" => made.geoname_id = Some(de.read_u32()?)
+                    "names" => made.names = Names::decode(de)?
+                    _ => return de.skip_value()
+                }
+                members.once()
+            },
+        )?
+        Ok(made)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Country<'a> {
+    #[json(skip_if = "Option::is_none")]
+    pub geoname_id: Option<u32>
+    #[json(skip_if = "Option::is_none")]
+    pub is_in_european_union: Option<bool>
+    #[json(skip_if = "Option::is_none")]
+    pub iso_code: Option<&'a str>
+    #[json(skip_if = "Names::is_empty")]
+    pub names: Names<'a>
+}
+
+impl<'a> Country<'a> {
+    /// Whether the record says nothing of it.
+    pub fn is_empty(&self) -> bool {
+        *self == Country::default()
+    }
+}
+
+impl<'a> Decode<'a> for Country<'a> {
+    fn decode(from: &mut Decoder<'a>) -> Result<Country<'a>, MaxMindDbError> {
+        let mut made = Country::default()
+        from.read_map(
+            fn(de, name, members) {
+                match name {
+                    "geoname_id" => made.geoname_id = Some(de.read_u32()?)
+                    "is_in_european_union" => made.is_in_european_union = Some(de.read_bool()?)
+                    "iso_code" => made.iso_code = Some(de.read_str()?)
+                    "names" => made.names = Names::decode(de)?
+                    _ => return de.skip_value()
+                }
+                members.once()
+            },
+        )?
+        Ok(made)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct RepresentedCountry<'a> {
+    #[json(skip_if = "Option::is_none")]
+    pub geoname_id: Option<u32>
+    #[json(skip_if = "Option::is_none")]
+    pub is_in_european_union: Option<bool>
+    #[json(skip_if = "Option::is_none")]
+    pub iso_code: Option<&'a str>
+    #[json(skip_if = "Names::is_empty")]
+    pub names: Names<'a>
+    #[json(rename = "type", skip_if = "Option::is_none")]
+    pub representation_type: Option<&'a str>
+}
+
+impl<'a> RepresentedCountry<'a> {
+    /// Whether the record says nothing of it.
+    pub fn is_empty(&self) -> bool {
+        *self == RepresentedCountry::default()
+    }
+}
+
+impl<'a> Decode<'a> for RepresentedCountry<'a> {
+    fn decode(from: &mut Decoder<'a>) -> Result<RepresentedCountry<'a>, MaxMindDbError> {
+        let mut made = RepresentedCountry::default()
+        from.read_map(
+            fn(de, name, members) {
+                match name {
+                    "geoname_id" => made.geoname_id = Some(de.read_u32()?)
+                    "is_in_european_union" => made.is_in_european_union = Some(de.read_bool()?)
+                    "iso_code" => made.iso_code = Some(de.read_str()?)
+                    "names" => made.names = Names::decode(de)?
+                    "type" => made.representation_type = Some(de.read_str()?)
+                    _ => return de.skip_value()
+                }
+                members.once()
+            },
+        )?
+        Ok(made)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Traits {
+    #[json(skip_if = "Option::is_none")]
+    pub is_anycast: Option<bool>
+}
+
+impl Traits {
+    /// Whether the record says nothing of it.
+    pub fn is_empty(&self) -> bool {
+        *self == Traits::default()
+    }
+}
+
+impl<'a> Decode<'a> for Traits {
+    fn decode(from: &mut Decoder<'a>) -> Result<Traits, MaxMindDbError> {
+        let mut made = Traits::default()
+        from.read_map(
+            fn(de, name, members) {
+                match name {
+                    "is_anycast" => made.is_anycast = Some(de.read_bool()?)
+                    _ => return de.skip_value()
+                }
+                members.once()
+            },
+        )?
+        Ok(made)
+    }
+}

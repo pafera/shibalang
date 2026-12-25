@@ -1,0 +1,519 @@
+//! Reads the data section: a control byte with a type and a size, then the value. A pointer
+//! names a value elsewhere in the section.
+use std::collections::HashSet
+use std::json
+use std::json::Number
+use std::json::Value
+
+use crate::MaxMindDbError
+
+const EXTENDED: usize = 0
+
+const POINTER: usize = 1
+
+const STRING: usize = 2
+
+const DOUBLE: usize = 3
+
+const BYTES: usize = 4
+
+const UINT16: usize = 5
+
+const UINT32: usize = 6
+
+pub(package) const MAP: usize = 7
+
+const INT32: usize = 8
+
+const UINT64: usize = 9
+
+const UINT128: usize = 10
+
+pub(package) const ARRAY: usize = 11
+
+const BOOL: usize = 14
+
+const FLOAT: usize = 15
+
+/// The most values around one that is decoded, and around one that is passed over.
+const DEPTH: usize = 512
+
+const SKIP_DEPTH: usize = 128
+
+/// The most memory one record may take as a [`Value`], in bytes. Pointers let a small file
+/// describe a record that no memory holds.
+const RECORD_LIMIT: usize = 256 << 20
+
+const TOO_DEEP: &str = "exceeded maximum data structure depth; database is likely corrupt"
+
+const TWO_POINTERS: &str = "pointer points to another pointer"
+
+/// A place in the data section.
+#[derive(Debug, Clone)]
+pub struct Decoder<'a> {
+    /// The section and nothing after it.
+    buf: &'a [u8]
+    at: usize
+    depth: usize
+    held: usize
+}
+
+/// The values a check of the whole file has seen, by offset.
+#[derive(Debug, Default)]
+pub(package) struct Verified {
+    done: HashSet<usize>
+    active: HashSet<usize>
+}
+
+/// The members of a map that is being read.
+pub(package) struct Members {
+    left: usize
+    /// The name of the member whose value is next.
+    name: Option<String>
+    seen: Vec<String>
+}
+
+impl<'a> Decoder<'a> {
+    pub(package) fn new(buf: &'a [u8], at: usize) -> Decoder<'a> {
+        Decoder { buf, at, depth: 0, held: 0 }
+    }
+    pub(package) fn offset(&self) -> usize {
+        self.at
+    }
+    fn broken<M>(&self, message: M) -> MaxMindDbError where M: Into<String> {
+        MaxMindDbError::invalid_database_at(message, self.at)
+    }
+    fn wrong<M>(&self, message: M) -> MaxMindDbError where M: Into<String> {
+        MaxMindDbError::decoding_at(message, self.at)
+    }
+    fn enter(&mut self) -> Result<(), MaxMindDbError> {
+        if self.depth >= DEPTH {
+            return Err(self.broken(TOO_DEEP))
+        }
+        self.depth += 1
+        Ok(())
+    }
+    /// The next `size` bytes.
+    fn take(&mut self, size: usize, label: &str) -> Result<&'a [u8], MaxMindDbError> {
+        if self.at > self.buf.len() || size > self.buf.len() - self.at {
+            return Err(self.broken(format("{label} of size {size}")))
+        }
+        let bytes = &self.buf[self.at..self.at + size]
+        self.at += size
+        Ok(bytes)
+    }
+    fn byte(&mut self) -> Result<usize, MaxMindDbError> {
+        let Some(byte) = self.buf.get(self.at) else {
+            return Err(self.broken("unexpected end of buffer"))
+        }
+        self.at += 1
+        Ok(*byte as usize)
+    }
+    /// The size and the type of the value here.
+    fn header(&mut self) -> Result<(usize, usize), MaxMindDbError> {
+        let control = self.byte()?
+        let mut kind = control >> 5
+        if kind == EXTENDED {
+            kind = self.byte()? + 7
+        }
+        let size = match control & 0x1f {
+            29 => 29 + self.byte()?
+            30 => 285 + (self.byte()? << 8) + self.byte()?
+            31 => 65_821 + (self.byte()? << 16) + (self.byte()? << 8) + self.byte()?
+            size => size
+        }
+        Ok((size, kind))
+    }
+    /// Where a pointer leads; the end of the section when the pointer is cut off, so that
+    /// the read there fails.
+    fn pointer(&mut self, size: usize) -> usize {
+        let length = ((size >> 3) & 3) + 1
+        if self.buf.len().saturating_sub(self.at) < length {
+            self.at = self.buf.len()
+            return self.at
+        }
+        let mut target = if length == 4 {
+            0
+        } else {
+            size & 7
+        }
+        for byte in &self.buf[self.at..self.at + length] {
+            target = (target << 8) | *byte as usize
+        }
+        self.at += length
+        target + [0, 2048, 526_336, 0][length - 1]
+    }
+    /// The size and the type of the value here or where a pointer leads, which stays the
+    /// place.
+    pub(package) fn container(&mut self) -> Result<(usize, usize), MaxMindDbError> {
+        let (size, kind) = self.header()?
+        if kind != POINTER {
+            return Ok((size, kind))
+        }
+        self.at = self.pointer(size)
+        let (size, kind) = self.header()?
+        if kind == POINTER {
+            return Err(self.broken(TWO_POINTERS))
+        }
+        Ok((size, kind))
+    }
+    /// Read a value of the type `expected`, here or behind a pointer.
+    fn expect<T, F>(&mut self, expected: usize, label: &str, read: F) -> Result<
+        T,
+        MaxMindDbError,
+    > where F: FnOnce(&mut Decoder<'a>, usize) -> Result<T, MaxMindDbError> {
+        let (size, kind) = self.header()?
+        if kind == expected {
+            return read(self, size)
+        }
+        if kind != POINTER {
+            return Err(self.mismatch(label, kind))
+        }
+        let target = self.pointer(size)
+        let back = self.at
+        self.at = target
+        self.enter()?
+        let (size, kind) = self.header()?
+        if kind == POINTER {
+            return Err(self.broken(TWO_POINTERS))
+        }
+        if kind != expected {
+            return Err(self.mismatch(label, kind))
+        }
+        let value = read(self, size)?
+        self.depth -= 1
+        self.at = back
+        Ok(value)
+    }
+    fn mismatch(&self, label: &str, kind: usize) -> MaxMindDbError {
+        if kind > 255 {
+            return self.broken(format("unknown data type: {kind}"))
+        }
+        self.wrong(format("expected {label}, got type {kind}"))
+    }
+    fn text(&mut self, size: usize) -> Result<&'a str, MaxMindDbError> {
+        let bytes = self.take(size, "string")?
+        std::str::from_utf8(bytes).map_err(fn(_) { self.broken("invalid UTF-8 in string") })
+    }
+    fn unsigned(&mut self, size: usize, most: usize, label: &str) -> Result<u128, MaxMindDbError> {
+        if size > most {
+            return Err(self.broken(format("{label} of size {size}")))
+        }
+        let mut number = 0_u128
+        for byte in self.take(size, label)? {
+            number = (number << 8) | *byte as u128
+        }
+        Ok(number)
+    }
+    fn signed(&mut self, size: usize) -> Result<i32, MaxMindDbError> {
+        Ok(self.unsigned(size, 4, "i32")? as u32 as i32)
+    }
+    fn double(&mut self, size: usize) -> Result<f64, MaxMindDbError> {
+        if size != 8 {
+            return Err(self.broken(format("double of size {size}")))
+        }
+        Ok(f64::from_bits(self.unsigned(size, 8, "double")? as u64))
+    }
+    fn float(&mut self, size: usize) -> Result<f32, MaxMindDbError> {
+        if size != 4 {
+            return Err(self.broken(format("float of size {size}")))
+        }
+        Ok(f32::from_bits(self.unsigned(size, 4, "float")? as u32))
+    }
+    fn flag(&mut self, size: usize) -> Result<bool, MaxMindDbError> {
+        if size > 1 {
+            return Err(self.broken(format("bool of size {size}")))
+        }
+        Ok(size == 1)
+    }
+    pub(package) fn read_str(&mut self) -> Result<&'a str, MaxMindDbError> {
+        self.expect(STRING, "string", fn(de, size) { de.text(size) })
+    }
+    pub(package) fn read_bool(&mut self) -> Result<bool, MaxMindDbError> {
+        self.expect(BOOL, "bool", fn(de, size) { de.flag(size) })
+    }
+    pub(package) fn read_f64(&mut self) -> Result<f64, MaxMindDbError> {
+        self.expect(DOUBLE, "double", fn(de, size) { de.double(size) })
+    }
+    pub(package) fn read_u16(&mut self) -> Result<u16, MaxMindDbError> {
+        self.expect(UINT16, "u16", fn(de, size) { Ok(de.unsigned(size, 2, "u16")? as u16) })
+    }
+    /// A whole number of any type that fits, as the crate reads a `u8`.
+    pub(package) fn read_u8(&mut self) -> Result<u8, MaxMindDbError> {
+        let value = self.value()?
+        json::from_value::<u8>(&value).map_err(
+            fn(error) { MaxMindDbError::decoding(error.message()) },
+        )
+    }
+    pub(package) fn read_u32(&mut self) -> Result<u32, MaxMindDbError> {
+        self.expect(UINT32, "u32", fn(de, size) { Ok(de.unsigned(size, 4, "u32")? as u32) })
+    }
+    pub(package) fn read_u64(&mut self) -> Result<u64, MaxMindDbError> {
+        self.expect(UINT64, "u64", fn(de, size) { Ok(de.unsigned(size, 8, "u64")? as u64) })
+    }
+    /// The bytes of the string here, for a key of a path.
+    pub(package) fn key(&mut self) -> Result<&'a [u8], MaxMindDbError> {
+        let (mut size, mut kind) = self.header()?
+        let mut back = None
+        if kind == POINTER {
+            let target = self.pointer(size)
+            back = Some(self.at)
+            self.at = target
+            (size, kind) = self.header()?
+            if kind == POINTER {
+                return Err(self.broken(TWO_POINTERS))
+            }
+        }
+        if kind != STRING {
+            return Err(self.broken(format("expected string, got type {kind}")))
+        }
+        if self.at > self.buf.len() || size > self.buf.len() - self.at {
+            return Err(self.broken("string length exceeds buffer"))
+        }
+        let bytes = self.take(size, "string")?
+        if let Some(back) = back {
+            self.at = back
+        }
+        Ok(bytes)
+    }
+    /// Read a map with `read`, which is given the name of each member and takes its value
+    /// with [`Decoder::member`] or [`Decoder::skip_value`].
+    pub(package) fn read_map<F>(&mut self, mut read: F) -> Result<
+        (),
+        MaxMindDbError,
+    > where F: FnMut(&mut Decoder<'a>, &str, &mut Members) -> Result<(), MaxMindDbError> {
+        self.expect(
+            MAP,
+            "map",
+            fn(de, size) {
+                de.enter()?
+                let mut members = Members { left: size, name: None, seen: Vec::new() }
+                while members.left > 0 {
+                    members.left -= 1
+                    let name = de.read_str()?
+                    members.name = Some(name.to_string())
+                    read(de, name, &mut members)?
+                }
+                de.depth -= 1
+                Ok(())
+            },
+        )
+    }
+    /// Read an array with `read`, once for each element.
+    pub(package) fn read_array<F>(&mut self, mut read: F) -> Result<
+        (),
+        MaxMindDbError,
+    > where F: FnMut(&mut Decoder<'a>) -> Result<(), MaxMindDbError> {
+        self.expect(
+            ARRAY,
+            "array",
+            fn(de, size) {
+                de.enter()?
+                for _ in 0..size {
+                    read(de)?
+                }
+                de.depth -= 1
+                Ok(())
+            },
+        )
+    }
+    /// Count `bytes` more for the record.
+    fn hold(&mut self, bytes: usize) -> Result<(), MaxMindDbError> {
+        self.held += bytes
+        if self.held > RECORD_LIMIT {
+            return Err(self.broken("the record takes too much memory"))
+        }
+        Ok(())
+    }
+    /// The value here, whatever its type.
+    pub(package) fn value(&mut self) -> Result<Value, MaxMindDbError> {
+        let (size, kind) = self.header()?
+        self.hold(64)?
+        Ok(
+            match kind {
+                POINTER => {
+                    let target = self.pointer(size)
+                    let back = self.at
+                    self.at = target
+                    self.enter()?
+                    let value = self.value()?
+                    self.depth -= 1
+                    self.at = back
+                    value
+                }
+                STRING => {
+                    self.hold(size)?
+                    Value::text(self.text(size)?)
+                }
+                DOUBLE => Value::Number(Number::from_f64(self.double(size)?))
+                FLOAT => Value::Number(Number::from_f32(self.float(size)?))
+                BYTES => {
+                    self.hold(size.saturating_mul(64))?
+                    let bytes = self.take(size, "bytes")?
+                    Value::array(bytes.iter().map(fn(byte) { Value::uint(*byte as u64) }).collect())
+                }
+                UINT16 => Value::uint(self.unsigned(size, 2, "u16")? as u64)
+                UINT32 => Value::uint(self.unsigned(size, 4, "u32")? as u64)
+                UINT64 => Value::uint(self.unsigned(size, 8, "u64")? as u64)
+                INT32 => Value::int(self.signed(size)? as i64)
+                UINT128 => {
+                    let number = self.unsigned(size, 16, "u128")?
+                    match u64::try_from(number) {
+                        Ok(number) => Value::uint(number)
+                        Err(_) => Value::text(&number.to_string())
+                    }
+                }
+                BOOL => Value::boolean(self.flag(size)?)
+                MAP => {
+                    self.enter()?
+                    let mut members = json::Object::new()
+                    // The tables of a map with a member.
+                    self.hold(512)?
+                    for _ in 0..size {
+                        let name = self.read_str()?
+                        self.hold(name.len() + 64)?
+                        let value = self.value()?
+                        members.insert(name.to_string(), value)
+                    }
+                    self.depth -= 1
+                    Value::object(members)
+                }
+                ARRAY => {
+                    self.enter()?
+                    let mut items = Vec::new()
+                    for _ in 0..size {
+                        items.push(self.value()?)
+                    }
+                    self.depth -= 1
+                    Value::array(items)
+                }
+                _ => return Err(self.broken(format("unknown data type: {kind}")))
+            },
+        )
+    }
+    /// Pass over the value here.
+    pub(package) fn skip_value(&mut self) -> Result<(), MaxMindDbError> {
+        self.skip(0)
+    }
+    fn deeper(&self, depth: usize) -> Result<usize, MaxMindDbError> {
+        if depth == SKIP_DEPTH {
+            return Err(self.broken(TOO_DEEP))
+        }
+        Ok(depth + 1)
+    }
+    fn skip(&mut self, depth: usize) -> Result<(), MaxMindDbError> {
+        let (size, kind) = self.header()?
+        match kind {
+            POINTER => {
+                let target = self.pointer(size)
+                let back = self.at
+                self.at = target
+                let depth = self.deeper(depth)?
+                self.skip(depth)?
+                self.at = back
+                Ok(())
+            }
+            MAP | ARRAY => {
+                let depth = self.deeper(depth)?
+                let values = if kind == MAP {
+                    2 * size
+                } else {
+                    size
+                }
+                for _ in 0..values {
+                    self.skip(depth)?
+                }
+                Ok(())
+            }
+            _ => self.skip_plain(size, kind)
+        }
+    }
+    /// Pass over a value that holds no other.
+    fn skip_plain(&mut self, size: usize, kind: usize) -> Result<(), MaxMindDbError> {
+        let (label, fits) = match kind {
+            STRING => ("string", true)
+            BYTES => ("bytes", true)
+            DOUBLE => ("double", size == 8)
+            FLOAT => ("float", size == 4)
+            UINT16 => ("u16", size <= 2)
+            UINT32 => ("u32", size <= 4)
+            INT32 => ("i32", size <= 4)
+            UINT64 => ("u64", size <= 8)
+            UINT128 => ("u128", size <= 16)
+            BOOL => {
+                self.flag(size)?
+                return Ok(())
+            }
+            _ => return Err(self.broken(format("unknown data type: {kind}")))
+        }
+        if !fits {
+            return Err(self.broken(format("{label} of size {size}")))
+        }
+        self.take(size, label)?
+        Ok(())
+    }
+    /// Check the value here and all it points to, each offset once.
+    pub(package) fn verify(&mut self, state: &mut Verified) -> Result<(), MaxMindDbError> {
+        self.verify_at(self.at, 0, state)
+    }
+    fn verify_at(&mut self, at: usize, depth: usize, state: &mut Verified) -> Result<
+        (),
+        MaxMindDbError,
+    > {
+        if state.done.contains(&at) {
+            return Ok(())
+        }
+        if !state.active.insert(at) {
+            return Err(self.broken(format("cyclic data pointer references offset {at}")))
+        }
+        self.at = at
+        self.verify_value(depth, state)?
+        state.active.remove(&at)
+        state.done.insert(at)
+        Ok(())
+    }
+    fn verify_value(&mut self, depth: usize, state: &mut Verified) -> Result<(), MaxMindDbError> {
+        let (size, kind) = self.header()?
+        match kind {
+            STRING => {
+                self.text(size)?
+                Ok(())
+            }
+            POINTER => {
+                let target = self.pointer(size)
+                let back = self.at
+                let depth = self.deeper(depth)?
+                self.verify_at(target, depth, state)?
+                self.at = back
+                Ok(())
+            }
+            MAP | ARRAY => {
+                let depth = self.deeper(depth)?
+                let values = if kind == MAP {
+                    2 * size
+                } else {
+                    size
+                }
+                for _ in 0..values {
+                    self.verify_value(depth, state)?
+                }
+                Ok(())
+            }
+            _ => self.skip_plain(size, kind)
+        }
+    }
+}
+
+impl Members {
+    /// Note that the value of a known member is read; twice is an error.
+    pub(package) fn once(&mut self) -> Result<(), MaxMindDbError> {
+        let Some(name) = self.name.take() else {
+            return Ok(())
+        }
+        if self.seen.contains(&name) {
+            return Err(MaxMindDbError::decoding(format("duplicate field `{name}`")))
+        }
+        self.seen.push(name)
+        Ok(())
+    }
+}

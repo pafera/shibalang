@@ -1,0 +1,5 @@
+[package]
+name = "rs_ipnetwork"
+version = "0.1.0"
+description = "IP networks with the API of the Rust crate ipnetwork, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md

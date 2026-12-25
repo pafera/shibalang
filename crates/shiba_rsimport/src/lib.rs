@@ -19,6 +19,7 @@ mod kinds;
 mod layout;
 mod locals;
 mod manifest;
+mod maxmind;
 mod names;
 mod oracle;
 mod paths;

@@ -1,0 +1,179 @@
+use std::convert::FromStr
+use std::fmt::Formatter
+use std::json
+use std::net::Ipv6Addr
+
+use pkg::IpNetworkError
+use pkg::cidr_parts
+use pkg::parse_prefix
+use pkg::read_text
+
+const BITS: u8 = 128
+
+/// An IPv6 network, as [`crate::IpNetwork`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Ipv6Network {
+    addr: Ipv6Addr
+    prefix: u8
+}
+
+impl Ipv6Network {
+    pub fn new(addr: Ipv6Addr, prefix: u8) -> Result<Ipv6Network, IpNetworkError> {
+        Ipv6Network::new_checked(addr, prefix).ok_or(IpNetworkError::InvalidPrefix)
+    }
+    pub fn new_checked(addr: Ipv6Addr, prefix: u8) -> Option<Ipv6Network> {
+        if prefix > BITS {
+            None
+        } else {
+            Some(Ipv6Network { addr, prefix })
+        }
+    }
+    pub fn with_netmask(netaddr: Ipv6Addr, netmask: Ipv6Addr) -> Result<
+        Ipv6Network,
+        IpNetworkError,
+    > {
+        Ipv6Network::new(netaddr, ipv6_mask_to_prefix(netmask)?)
+    }
+    pub fn iter(&self) -> Ipv6NetworkIterator {
+        Ipv6NetworkIterator {
+            next: Some(u128::from(self.network())),
+            end: u128::from(self.broadcast()),
+        }
+    }
+    /// The address as it was given.
+    pub fn ip(&self) -> Ipv6Addr {
+        self.addr
+    }
+    pub fn prefix(&self) -> u8 {
+        self.prefix
+    }
+    pub fn is_subnet_of(self, other: Ipv6Network) -> bool {
+        other.ip() <= self.ip() && other.broadcast() >= self.broadcast()
+    }
+    pub fn is_supernet_of(self, other: Ipv6Network) -> bool {
+        other.is_subnet_of(self)
+    }
+    pub fn overlaps(self, other: Ipv6Network) -> bool {
+        other.contains(self.ip()) || other.contains(self.broadcast()) ||
+            self.contains(other.ip()) ||
+            self.contains(other.broadcast())
+    }
+    pub fn mask(&self) -> Ipv6Addr {
+        Ipv6Addr::from(self.bits())
+    }
+    fn bits(&self) -> u128 {
+        if self.prefix == 0 {
+            0
+        } else {
+            u128::MAX << BITS - self.prefix
+        }
+    }
+    /// The first address.
+    pub fn network(&self) -> Ipv6Addr {
+        Ipv6Addr::from(u128::from(self.addr) & self.bits())
+    }
+    /// The last address.
+    pub fn broadcast(&self) -> Ipv6Addr {
+        Ipv6Addr::from(u128::from(self.addr) | !self.bits())
+    }
+    pub fn contains(&self, ip: Ipv6Addr) -> bool {
+        (u128::from(ip) & self.bits()) == u128::from(self.network())
+    }
+    /// How many addresses it has; of a network with all addresses, one less.
+    pub fn size(&self) -> u128 {
+        if self.prefix == 0 {
+            u128::MAX
+        } else {
+            1_u128 << BITS - self.prefix
+        }
+    }
+    /// The address `n` after the first.
+    pub fn nth(self, n: u128) -> Option<Ipv6Addr> {
+        if n >= self.size() {
+            return None
+        }
+        Some(Ipv6Addr::from(u128::from(self.network()) + n))
+    }
+}
+
+impl Display for Ipv6Network {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(&format("{}/{}", self.addr, self.prefix))
+    }
+}
+
+impl FromStr for Ipv6Network {
+    type Err = IpNetworkError
+    fn from_str(text: &str) -> Result<Ipv6Network, IpNetworkError> {
+        let (address, prefix) = cidr_parts(text)?
+        let addr = address.parse::<Ipv6Addr>()?
+        let prefix = match prefix {
+            Some(text) => parse_prefix(text, BITS)?
+            None => BITS
+        }
+        Ipv6Network::new(addr, prefix)
+    }
+}
+
+impl TryFrom<&str> for Ipv6Network {
+    type Error = IpNetworkError
+    fn try_from(text: &str) -> Result<Ipv6Network, IpNetworkError> {
+        text.parse()
+    }
+}
+
+impl From<Ipv6Addr> for Ipv6Network {
+    fn from(addr: Ipv6Addr) -> Ipv6Network {
+        Ipv6Network { addr, prefix: BITS }
+    }
+}
+
+impl json::Serialize for Ipv6Network {
+    fn to_json(&self) -> json::Value {
+        json::Value::text(&self.to_string())
+    }
+}
+
+impl json::Deserialize for Ipv6Network {
+    fn from_json(value: &json::Value) -> Result<Ipv6Network, json::JsonError> {
+        read_text(value)
+    }
+}
+
+/// The addresses of an [`Ipv6Network`].
+#[derive(Debug, Clone)]
+pub struct Ipv6NetworkIterator {
+    next: Option<u128>
+    end: u128
+}
+
+impl Iterator for Ipv6NetworkIterator {
+    type Item = Ipv6Addr
+    fn next(&mut self) -> Option<Ipv6Addr> {
+        let next = self.next?
+        self.next = if next == self.end {
+            None
+        } else {
+            Some(next + 1)
+        }
+        Some(Ipv6Addr::from(next))
+    }
+}
+
+impl IntoIterator for &Ipv6Network {
+    type Item = Ipv6Addr
+    type IntoIter = Ipv6NetworkIterator
+    fn into_iter(self) -> Ipv6NetworkIterator {
+        self.iter()
+    }
+}
+
+/// The prefix of a mask; an error when a `0` comes before a `1`.
+pub fn ipv6_mask_to_prefix(mask: Ipv6Addr) -> Result<u8, IpNetworkError> {
+    let mask = u128::from(mask)
+    let prefix = mask.leading_ones() as u8
+    if prefix < BITS && (mask << prefix) != 0 {
+        return Err(IpNetworkError::InvalidPrefix)
+    }
+    Ok(prefix)
+}

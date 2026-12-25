@@ -1,0 +1,8 @@
+[package]
+name = "rs_maxminddb"
+version = "0.1.0"
+description = "MaxMind DB files (GeoIP2, GeoLite2) with the API of the Rust crate maxminddb, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies]
+rs_ipnetwork = { path = "../rs_ipnetwork" }

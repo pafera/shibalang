@@ -152,6 +152,10 @@ pub fn rewrite(
             .filter(|path| !path.attribute)
             .filter_map(|path| path.parts.first().map(|(name, _)| name.clone()))
             .collect(),
+        called: (written.iter())
+            .filter(|path| path.call && path.parts.len() == 1)
+            .map(|path| path.parts[0].0.clone())
+            .collect(),
         single: (written.iter())
             .filter(|path| !path.attribute && path.parts.len() == 1)
             .map(|path| path.parts[0].0.clone())
@@ -234,6 +238,8 @@ struct Rule<'a> {
     plain: BTreeSet<String>,
     /// First names of the file's paths.
     used: BTreeSet<String>,
+    /// Names of one part that are called as macros.
+    called: BTreeSet<String>,
     /// The ones of a path of one name.
     single: BTreeSet<String>,
     /// `use serde_json as sj;`
@@ -365,7 +371,11 @@ impl Rule<'_> {
         // `use anyhow::anyhow;`, a macro of the crate's name.
         let same = leaf.path.len() == 2 && leaf.path[0] == leaf.path[1];
         let unused = unused || same && !leaf.glob && !self.single.contains(&local);
-        if unused && (DROPPED.contains(&whole.as_str()) || idle() == Some(true)) {
+        // A dropped macro, whose name a variable may have too.
+        let unused_macro = local.starts_with(char::is_lowercase) && !self.called.contains(&local);
+        if unused && DROPPED.contains(&whole.as_str())
+            || (unused || unused_macro) && idle() == Some(true)
+        {
             return Some(Vec::new());
         }
         let named = target(self.crates, &leaf.path).is_some();

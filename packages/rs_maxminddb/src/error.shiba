@@ -1,0 +1,100 @@
+use std::error::Error
+use std::io
+
+use rs_ipnetwork::IpNetworkError
+
+/// Why a database or a record cannot be read.
+#[derive(Debug)]
+pub enum MaxMindDbError {
+    /// The file is damaged or no MaxMind DB.
+    InvalidDatabase {
+        message: String
+        offset: Option<usize>
+    }
+    Io(io::Error)
+    /// A value is not of the type asked for.
+    Decoding {
+        message: String
+        offset: Option<usize>
+        path: Option<String>
+    }
+    InvalidNetwork(IpNetworkError)
+    /// A call cannot work with this database.
+    InvalidInput { message: String }
+}
+
+impl MaxMindDbError {
+    pub fn invalid_database<M>(message: M) -> MaxMindDbError where M: Into<String> {
+        MaxMindDbError::InvalidDatabase { message: message.into(), offset: None }
+    }
+    pub fn invalid_database_at<M>(
+        message: M,
+        offset: usize,
+    ) -> MaxMindDbError where M: Into<String> {
+        MaxMindDbError::InvalidDatabase { message: message.into(), offset: Some(offset) }
+    }
+    pub fn decoding<M>(message: M) -> MaxMindDbError where M: Into<String> {
+        MaxMindDbError::Decoding { message: message.into(), offset: None, path: None }
+    }
+    pub fn decoding_at<M>(message: M, offset: usize) -> MaxMindDbError where M: Into<String> {
+        MaxMindDbError::Decoding { message: message.into(), offset: Some(offset), path: None }
+    }
+    pub fn decoding_at_path<M, P>(
+        message: M,
+        offset: usize,
+        path: P,
+    ) -> MaxMindDbError where M: Into<String>, P: Into<String> {
+        MaxMindDbError::Decoding {
+            message: message.into(),
+            offset: Some(offset),
+            path: Some(path.into()),
+        }
+    }
+    pub fn invalid_input<M>(message: M) -> MaxMindDbError where M: Into<String> {
+        MaxMindDbError::InvalidInput { message: message.into() }
+    }
+}
+
+impl Display for MaxMindDbError {
+    fn fmt(&self, f: &mut Formatter) {
+        let text = match self {
+            MaxMindDbError::InvalidDatabase { message, offset } => {
+                let at = offset.map(fn(at) { format(" at offset {at}") }).unwrap_or_default()
+                format("invalid database{at}: {message}")
+            }
+            MaxMindDbError::Io(error) => format("i/o error: {error}")
+            MaxMindDbError::Decoding { message, offset, path } => {
+                let at = offset.map(fn(at) { format(" at offset {at}") }).unwrap_or_default()
+                let of = path.as_ref().map(
+                    fn(path) { format(" (path: {path})") },
+                ).unwrap_or_default()
+                format("decoding error{at}{of}: {message}")
+            }
+            MaxMindDbError::InvalidNetwork(error) => format("invalid network: {error}")
+            MaxMindDbError::InvalidInput { message } => format("invalid input: {message}")
+        }
+        f.write_str(&text)
+    }
+}
+
+impl Error for MaxMindDbError {
+    fn source(&self) -> Option<&dyn Error> {
+        match self {
+            MaxMindDbError::Io(error) => Some(error)
+            MaxMindDbError::InvalidNetwork(error) => Some(error)
+            _ => None
+        }
+    }
+}
+
+impl From<io::Error> for MaxMindDbError {
+    fn from(error: io::Error) -> MaxMindDbError {
+        MaxMindDbError::Io(error)
+    }
+}
+
+impl From<IpNetworkError> for MaxMindDbError {
+    fn from(error: IpNetworkError) -> MaxMindDbError {
+        MaxMindDbError::InvalidNetwork(error)
+    }
+}

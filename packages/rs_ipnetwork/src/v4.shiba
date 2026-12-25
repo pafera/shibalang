@@ -1,0 +1,184 @@
+use std::convert::FromStr
+use std::fmt::Formatter
+use std::json
+use std::net::Ipv4Addr
+
+use pkg::IpNetworkError
+use pkg::cidr_parts
+use pkg::parse_prefix
+use pkg::read_text
+
+const BITS: u8 = 32
+
+/// An IPv4 network, as [`crate::IpNetwork`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Ipv4Network {
+    addr: Ipv4Addr
+    prefix: u8
+}
+
+impl Ipv4Network {
+    pub fn new(addr: Ipv4Addr, prefix: u8) -> Result<Ipv4Network, IpNetworkError> {
+        Ipv4Network::new_checked(addr, prefix).ok_or(IpNetworkError::InvalidPrefix)
+    }
+    pub fn new_checked(addr: Ipv4Addr, prefix: u8) -> Option<Ipv4Network> {
+        if prefix > BITS {
+            None
+        } else {
+            Some(Ipv4Network { addr, prefix })
+        }
+    }
+    pub fn with_netmask(netaddr: Ipv4Addr, netmask: Ipv4Addr) -> Result<
+        Ipv4Network,
+        IpNetworkError,
+    > {
+        Ipv4Network::new(netaddr, ipv4_mask_to_prefix(netmask)?)
+    }
+    pub fn iter(&self) -> Ipv4NetworkIterator {
+        Ipv4NetworkIterator {
+            next: Some(u32::from(self.network())),
+            end: u32::from(self.broadcast()),
+        }
+    }
+    /// The address as it was given.
+    pub fn ip(&self) -> Ipv4Addr {
+        self.addr
+    }
+    pub fn prefix(&self) -> u8 {
+        self.prefix
+    }
+    pub fn is_subnet_of(self, other: Ipv4Network) -> bool {
+        other.ip() <= self.ip() && other.broadcast() >= self.broadcast()
+    }
+    pub fn is_supernet_of(self, other: Ipv4Network) -> bool {
+        other.is_subnet_of(self)
+    }
+    pub fn overlaps(self, other: Ipv4Network) -> bool {
+        other.contains(self.ip()) || other.contains(self.broadcast()) ||
+            self.contains(other.ip()) ||
+            self.contains(other.broadcast())
+    }
+    pub fn mask(&self) -> Ipv4Addr {
+        Ipv4Addr::from(self.bits())
+    }
+    fn bits(&self) -> u32 {
+        if self.prefix == 0 {
+            0
+        } else {
+            u32::MAX << BITS - self.prefix
+        }
+    }
+    /// The first address.
+    pub fn network(&self) -> Ipv4Addr {
+        Ipv4Addr::from(u32::from(self.addr) & self.bits())
+    }
+    /// The last address.
+    pub fn broadcast(&self) -> Ipv4Addr {
+        Ipv4Addr::from(u32::from(self.addr) | !self.bits())
+    }
+    pub fn contains(&self, ip: Ipv4Addr) -> bool {
+        (u32::from(ip) & self.bits()) == u32::from(self.network())
+    }
+    /// How many addresses it has; of a network with all addresses, one less.
+    pub fn size(&self) -> u32 {
+        if self.prefix == 0 {
+            u32::MAX
+        } else {
+            1_u32 << BITS - self.prefix
+        }
+    }
+    /// The address `n` after the first.
+    pub fn nth(self, n: u32) -> Option<Ipv4Addr> {
+        if n >= self.size() {
+            return None
+        }
+        Some(Ipv4Addr::from(u32::from(self.network()) + n))
+    }
+}
+
+impl Display for Ipv4Network {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(&format("{}/{}", self.addr, self.prefix))
+    }
+}
+
+impl FromStr for Ipv4Network {
+    type Err = IpNetworkError
+    fn from_str(text: &str) -> Result<Ipv4Network, IpNetworkError> {
+        let (address, prefix) = cidr_parts(text)?
+        let addr = address.parse::<Ipv4Addr>()?
+        let prefix = match prefix {
+            Some(text) => {
+                match text.parse::<Ipv4Addr>() {
+                    Ok(mask) => ipv4_mask_to_prefix(mask)?
+                    Err(_) => parse_prefix(text, BITS)?
+                }
+            }
+            None => BITS
+        }
+        Ipv4Network::new(addr, prefix)
+    }
+}
+
+impl TryFrom<&str> for Ipv4Network {
+    type Error = IpNetworkError
+    fn try_from(text: &str) -> Result<Ipv4Network, IpNetworkError> {
+        text.parse()
+    }
+}
+
+impl From<Ipv4Addr> for Ipv4Network {
+    fn from(addr: Ipv4Addr) -> Ipv4Network {
+        Ipv4Network { addr, prefix: BITS }
+    }
+}
+
+impl json::Serialize for Ipv4Network {
+    fn to_json(&self) -> json::Value {
+        json::Value::text(&self.to_string())
+    }
+}
+
+impl json::Deserialize for Ipv4Network {
+    fn from_json(value: &json::Value) -> Result<Ipv4Network, json::JsonError> {
+        read_text(value)
+    }
+}
+
+/// The addresses of an [`Ipv4Network`].
+#[derive(Debug, Clone)]
+pub struct Ipv4NetworkIterator {
+    next: Option<u32>
+    end: u32
+}
+
+impl Iterator for Ipv4NetworkIterator {
+    type Item = Ipv4Addr
+    fn next(&mut self) -> Option<Ipv4Addr> {
+        let next = self.next?
+        self.next = if next == self.end {
+            None
+        } else {
+            Some(next + 1)
+        }
+        Some(Ipv4Addr::from(next))
+    }
+}
+
+impl IntoIterator for &Ipv4Network {
+    type Item = Ipv4Addr
+    type IntoIter = Ipv4NetworkIterator
+    fn into_iter(self) -> Ipv4NetworkIterator {
+        self.iter()
+    }
+}
+
+/// The prefix of a mask; an error when a `0` comes before a `1`.
+pub fn ipv4_mask_to_prefix(mask: Ipv4Addr) -> Result<u8, IpNetworkError> {
+    let mask = u32::from(mask)
+    let prefix = mask.leading_ones() as u8
+    if prefix < BITS && (mask << prefix) != 0 {
+        return Err(IpNetworkError::InvalidPrefix)
+    }
+    Ok(prefix)
+}

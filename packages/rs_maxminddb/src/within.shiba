@@ -1,0 +1,186 @@
+use std::convert::AsBytes
+use std::net::IpAddr
+use std::net::Ipv4Addr
+use std::net::Ipv6Addr
+
+use crate::LookupResult
+use crate::MaxMindDbError
+use crate::Reader
+use crate::decoder
+use crate::decoder::Decoder
+use crate::result::Kind
+
+/// Which networks [`Reader::within`] gives.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WithinOptions {
+    aliased: bool
+    without_data: bool
+    skip_empty: bool
+}
+
+impl WithinOptions {
+    /// Also the IPv6 networks that stand for the IPv4 ones, such as `2002::/16`.
+    pub fn include_aliased_networks(self) -> WithinOptions {
+        WithinOptions { aliased: true, ..self }
+    }
+    /// Also the networks with no record.
+    pub fn include_networks_without_data(self) -> WithinOptions {
+        WithinOptions { without_data: true, ..self }
+    }
+    /// Not the networks whose record is an empty map or array.
+    pub fn skip_empty_values(self) -> WithinOptions {
+        WithinOptions { skip_empty: true, ..self }
+    }
+}
+
+/// The bits of an address, the first at the top.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(package) enum Bits {
+    V4(u32)
+    V6(u128)
+}
+
+impl Bits {
+    pub(package) fn of(address: IpAddr) -> Bits {
+        match address {
+            IpAddr::V4(address) => Bits::V4(u32::from(address))
+            IpAddr::V6(address) => Bits::V6(u128::from(address))
+        }
+    }
+    pub(package) fn count(&self) -> usize {
+        match self {
+            Bits::V4(_) => 32
+            Bits::V6(_) => 128
+        }
+    }
+    pub(package) fn at(&self, index: usize) -> usize {
+        match self {
+            Bits::V4(bits) => ((bits >> 31 - index) & 1) as usize
+            Bits::V6(bits) => ((bits >> 127 - index) & 1) as usize
+        }
+    }
+    fn with(self, index: usize) -> Bits {
+        match self {
+            Bits::V4(bits) => Bits::V4(bits | (1_u32 << 31 - index))
+            Bits::V6(bits) => Bits::V6(bits | (1_u128 << 127 - index))
+        }
+    }
+    /// Whether these are the bits of an IPv4 address in an IPv6 tree.
+    fn low(&self) -> bool {
+        match self {
+            Bits::V4(_) => false
+            Bits::V6(bits) => *bits <= u32::MAX as u128
+        }
+    }
+}
+
+/// A place in the tree and the bits that lead there.
+#[derive(Debug, Clone, Copy)]
+pub(package) struct Node {
+    pub(package) node: usize
+    pub(package) bits: Bits
+    pub(package) depth: usize
+}
+
+/// The networks of a database, by address.
+pub struct Within<'a, S> {
+    reader: &'a Reader<S>
+    options: WithinOptions
+    stack: Vec<Node>
+}
+
+impl<'a, S> Debug for Within<'a, S> where S: AsBytes {
+    fn fmt(&self, f: &mut Formatter) {
+        f.debug_struct("Within").field("reader", self.reader).field("stack", &self.stack).field(
+            "options",
+            &self.options,
+        ).finish()
+    }
+}
+
+impl<'a, S> Within<'a, S> where S: AsBytes {
+    pub(package) fn new(reader: &'a Reader<S>, first: Node, options: WithinOptions) -> Within<
+        'a,
+        S,
+    > {
+        Within { reader, options, stack: vec![first] }
+    }
+    fn result(&self, at: Node, data: Option<usize>) -> LookupResult<'a, S> {
+        let subtree = self.reader.has_ipv4_subtree()
+        let kind = match at.bits {
+            Bits::V4(_) => Kind::V4
+            Bits::V6(_) if at.bits.low() && subtree && at.depth >= self.reader.ipv4_depth => {
+                Kind::V4InV6Subtree
+            }
+            Bits::V6(_) => Kind::V6
+        }
+        let address = match at.bits {
+            Bits::V4(bits) => IpAddr::V4(Ipv4Addr::from(bits))
+            Bits::V6(bits) if kind == Kind::V4InV6Subtree => IpAddr::V4(Ipv4Addr::from(bits as u32))
+            Bits::V6(bits) => IpAddr::V6(Ipv6Addr::from(bits))
+        }
+        LookupResult::new(self.reader, data, at.depth as u8, address, kind)
+    }
+    fn is_empty(&self, data: usize) -> Result<bool, MaxMindDbError> {
+        let (size, kind) = Decoder::new(self.reader.data(), data).container()?
+        Ok(size == 0 && (kind == decoder::MAP || kind == decoder::ARRAY))
+    }
+}
+
+impl<'a, S> Iterator for Within<'a, S> where S: AsBytes {
+    type Item = Result<LookupResult<'a, S>, MaxMindDbError>
+    fn next(&mut self) -> Option<Result<LookupResult<'a, S>, MaxMindDbError>> {
+        while let Some(at) = self.stack.pop() {
+            let aliased = at.node == self.reader.ipv4_start && at.node != 0 &&
+                at.bits.count() == 128 &&
+                !at.bits.low()
+            if aliased && !self.options.aliased {
+                continue
+            }
+            let nodes = self.reader.node_count()
+            if at.node == nodes {
+                if self.options.without_data {
+                    return Some(Ok(self.result(at, None)))
+                }
+                continue
+            }
+            if at.node > nodes {
+                let data = match self.reader.data_offset(at.node) {
+                    Ok(data) => data
+                    Err(error) => return Some(Err(error))
+                }
+                if self.options.skip_empty {
+                    match self.is_empty(data) {
+                        Ok(true) => continue
+                        Ok(false) => {}
+                        Err(error) => return Some(Err(error))
+                    }
+                }
+                return Some(Ok(self.result(at, Some(data))))
+            }
+            if at.depth >= at.bits.count() {
+                return Some(
+                    Err(
+                        MaxMindDbError::invalid_database(
+                            "search tree appears to have a cycle or invalid structure (traversal exceeded the address bit length)",
+                        ),
+                    ),
+                )
+            }
+            for bit in [1, 0] {
+                self.stack.push(
+                    Node {
+                        node: self.reader.child(at.node, bit),
+                        bits: if bit == 1 {
+                            at.bits.with(at.depth)
+                        } else {
+                            at.bits
+                        },
+                        depth: at.depth + 1,
+                    },
+                )
+            }
+        }
+        None
+    }
+}
