@@ -600,15 +600,16 @@ impl Ipv6Addr {
     }
     /// Whether this is in `fc00::/7` (RFC 4193).
     pub fn is_unique_local(&self) -> bool {
-        (self.segments[0] & 254) == 252
+        (self.segments[0] & 0xfe00) == 0xfc00
     }
     /// Whether this is in `fe80::/10` (RFC 4291).
     pub fn is_unicast_link_local(&self) -> bool {
-        (self.segments[0] & 65472) == 65152
+        (self.segments[0] & 0xffc0) == 0xfe80
     }
-    /// Whether this is in `2001:db8::/32` (RFC 3849).
+    /// Whether this is in `2001:db8::/32` (RFC 3849) or `3fff::/20` (RFC 9637).
     pub fn is_documentation(&self) -> bool {
-        self.segments[0] == 8193 && self.segments[1] == 3512
+        (self.segments[0] == 0x2001 && self.segments[1] == 0xdb8) ||
+            (self.segments[0] == 0x3fff && self.segments[1] <= 0xfff)
     }
     /// The IPv4 address this one carries, when it is `::ffff:a.b.c.d`.
     pub fn to_ipv4_mapped(&self) -> Option<Ipv4Addr> {
@@ -655,6 +656,20 @@ impl Ipv6Addr {
         }
         if self.is_documentation() {
             return false
+        }
+        let [a, b, c, d, ..] = self.segments
+        // Local translation, discard only, 6to4 and segment routing.
+        if (a == 0x64 && b == 0xff9b && c == 1) || (a == 0x100 && b == 0 && c == 0 && d == 0) ||
+            a == 0x2002 ||
+            a == 0x5f00 {
+            return false
+        }
+        // `2001::/23` is protocol assignment; these parts of it are routed.
+        if a == 0x2001 && b < 0x200 {
+            let anycast = b == 1 &&
+                (self.segments_are([a, b, 0, 0, 0, 0, 0, 1]) ||
+                    self.segments_are([a, b, 0, 0, 0, 0, 0, 2]))
+            return anycast || b == 3 || (b == 4 && c == 0x112) || (b >= 0x20 && b <= 0x3f)
         }
         // `::/96` and `::ffff:0:0/96` carry IPv4 addresses, not v6 ones.
         if self.segments[0] == 0 && self.segments[1] == 0 && self.segments[2] == 0 {
