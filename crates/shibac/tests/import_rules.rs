@@ -1176,8 +1176,6 @@ use std::sync::{Mutex, Weak};
 struct Node {
     parent: Mutex<Weak<Self>>,
     n: i32,
-    #[cfg(windows)]
-    w: i32,
     #[cfg(not(windows))]
     u: i32,
 }
@@ -1204,6 +1202,14 @@ fn grown(shape: Shape) -> i32 {
         Shape::Point => 0,
     }
 }
+#[cfg(windows)]
+fn more(_: &Node) -> i32 {
+    5
+}
+#[cfg(not(windows))]
+fn more(node: &Node) -> i32 {
+    node.u
+}
 fn main() {
     let node = Node {
         parent: Mutex::new(Weak::new()),
@@ -1211,7 +1217,7 @@ fn main() {
         #[cfg(not(windows))]
         u: 5,
     };
-    println!("{} {}", node.n + node.u, node.parent.lock().unwrap().upgrade().is_none());
+    println!("{} {}", node.n + more(&node), node.parent.lock().unwrap().upgrade().is_none());
     println!("{RAW} {} {}", pair((1, 2), 3), grown(Shape::Square { side: 1 }) + grown(Shape::Point));
     println!("{}", later(|| 7));
     hello(&mut std::io::stdout());
