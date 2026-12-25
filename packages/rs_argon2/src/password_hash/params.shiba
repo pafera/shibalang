@@ -1,0 +1,220 @@
+//! Algorithm parameters.
+use std::convert::AsRef
+use std::fmt
+use std::iter::FromIterator
+use std::str::FromStr
+
+use pkg::password_hash::errors::InvalidValue
+use pkg::password_hash::value::{Decimal, Value}
+use pkg::password_hash::{Encoding, Error, Ident, Result}
+
+/// Individual parameter name/value pair.
+pub type Pair<'a> = (Ident<'a>, Value<'a>)
+
+/// Delimiter character between name/value pairs.
+pub(package) const PAIR_DELIMITER: char = '='
+
+/// Delimiter character between parameters.
+pub(package) const PARAMS_DELIMITER: char = ','
+
+/// Maximum number of supported parameters.
+const MAX_LENGTH: usize = 127
+
+/// Error message used with `expect` for when internal invariants are violated
+/// (i.e. the contents of a [`ParamsString`] should always be valid)
+const INVARIANT_VIOLATED_MSG: &str = "PHC params invariant violated"
+
+/// Algorithm parameter string.
+///
+/// The [PHC string format specification][1] defines a set of optional
+/// algorithm-specific name/value pairs which can be encoded into a
+/// PHC-formatted parameter string as follows:
+///
+/// ```text
+/// $<param>=<value>(,<param>=<value>)*
+/// ```
+///
+/// This type represents that set of parameters.
+///
+/// [1]: https://github.com/P-H-C/phc-string-format/blob/master/phc-sf-spec.md#specification
+#[derive(Clone, Default, Eq, PartialEq)]
+pub struct ParamsString(String)
+
+impl ParamsString {
+    /// Create new empty [`ParamsString`].
+    pub fn new() -> Self {
+        Self::default()
+    }
+    /// Add the given byte value to the [`ParamsString`], encoding it as "B64".
+    pub fn add_b64_bytes<'a, N>(
+        &mut self,
+        name: N,
+        bytes: &[u8],
+    ) -> Result<()> where N: TryInto<Ident<'a>> {
+        if !self.is_empty() {
+            self.write(",")?
+        }
+        let name = name.try_into().map_err(fn(_) { Error::ParamNameInvalid })?
+        self.write(&format("{name}="))?
+        let mut buffer = [0u8; MAX_LENGTH]
+        let left = MAX_LENGTH - self.len()
+        self.0.push_str(Encoding::B64.encode(bytes, &mut buffer[..left])?)
+        Ok(())
+    }
+    /// Add a key/value pair with a decimal value to the [`ParamsString`].
+    pub fn add_decimal<'a, N>(
+        &mut self,
+        name: N,
+        value: Decimal,
+    ) -> Result<()> where N: TryInto<Ident<'a>> {
+        let name = name.try_into().map_err(fn(_) { Error::ParamNameInvalid })?
+        self.add(name, &value.to_string())
+    }
+    /// Add a key/value pair with a string value to the [`ParamsString`].
+    pub fn add_str<'a, N, V>(
+        &mut self,
+        name: N,
+        value: V,
+    ) -> Result<()> where N: TryInto<Ident<'a>>, V: TryInto<Value<'a>> {
+        let name = name.try_into().map_err(fn(_) { Error::ParamNameInvalid })?
+        let value = value.try_into().map_err(
+            fn(_) { Error::ParamValueInvalid(InvalidValue::InvalidFormat) },
+        )?
+        self.add(name, value.as_str())
+    }
+    /// Borrow the contents of this [`ParamsString`] as a byte slice.
+    pub fn as_bytes(&self) -> &[u8] {
+        self.as_str().as_bytes()
+    }
+    /// Borrow the contents of this [`ParamsString`] as a `str`.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    /// Get the count of the number ASCII characters in this [`ParamsString`].
+    pub fn len(&self) -> usize {
+        self.as_str().len()
+    }
+    /// Is this set of parameters empty?
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    /// Iterate over the parameters.
+    pub fn iter(&self) -> Iter<'_> {
+        Iter::new(self.as_str())
+    }
+    /// Get a parameter [`Value`] by name.
+    pub fn get<'a, N>(&self, name: N) -> Option<Value<'_>> where N: TryInto<Ident<'a>> {
+        let name = name.try_into().ok()?
+        for (n, v) in self.iter() {
+            if name.as_str() == n.as_str() {
+                return Some(v)
+            }
+        }
+        None
+    }
+    /// Get a parameter as a `str`.
+    pub fn get_str<'a, N>(&self, name: N) -> Option<&str> where N: TryInto<Ident<'a>> {
+        self.get(name).map(fn(value) { value.as_str() })
+    }
+    /// Get a parameter as a [`Decimal`].
+    ///
+    /// See [`Value::decimal`] for format information.
+    pub fn get_decimal<'a, N>(&self, name: N) -> Option<Decimal> where N: TryInto<Ident<'a>> {
+        self.get(name).and_then(fn(value) { value.decimal().ok() })
+    }
+    /// Add a value to this [`ParamsString`] using the provided callback.
+    fn add(&mut self, name: Ident<'_>, value: &str) -> Result<()> {
+        if self.get(name).is_some() {
+            return Err(Error::ParamNameDuplicated)
+        }
+        let comma = if self.is_empty() {
+            ""
+        } else {
+            ","
+        }
+        self.write(&format("{comma}{name}={value}"))
+    }
+    fn write(&mut self, text: &str) -> Result<()> {
+        if self.len() + text.len() > MAX_LENGTH {
+            return Err(Error::ParamsMaxExceeded)
+        }
+        self.0.push_str(text)
+        Ok(())
+    }
+}
+
+impl FromStr for ParamsString {
+    type Err = Error
+    fn from_str(s: &str) -> Result<Self> {
+        if s.as_bytes().len() > MAX_LENGTH {
+            return Err(Error::ParamsMaxExceeded)
+        }
+        if s.is_empty() {
+            return Ok(ParamsString::new())
+        }
+        // Validate the string is well-formed
+        for pair in s.split(PARAMS_DELIMITER) {
+            let mut param = pair.split(PAIR_DELIMITER)
+            // Validate name
+            param.next().ok_or(Error::ParamNameInvalid).and_then(Ident::try_from)?
+            // Validate value
+            param.next().ok_or(Error::ParamValueInvalid(InvalidValue::Malformed)).and_then(
+                Value::try_from,
+            )?
+            if param.next().is_some() {
+                return Err(Error::ParamValueInvalid(InvalidValue::Malformed))
+            }
+        }
+        Ok(Self(s.to_string()))
+    }
+}
+
+impl<'a> FromIterator<Pair<'a>> for ParamsString {
+    fn from_items(iter: Vec<Pair<'a>>) -> Self {
+        let mut params = ParamsString::new()
+        for pair in iter {
+            params.add_str(pair.0, pair.1).expect("PHC params error")
+        }
+        params
+    }
+}
+
+impl fmt::Display for ParamsString {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.write_str(self.as_str())
+    }
+}
+
+impl fmt::Debug for ParamsString {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.debug_map().entries(self.iter()).finish()
+    }
+}
+
+/// Iterator over algorithm parameters stored in a [`ParamsString`] struct.
+pub struct Iter<'a> { inner: Option<std::vec::IntoIter<&'a str>> }
+
+impl<'a> Iter<'a> {
+    /// Create a new [`Iter`].
+    fn new(s: &'a str) -> Self {
+        if s.is_empty() {
+            Self { inner: None }
+        } else {
+            Self { inner: Some(s.split(PARAMS_DELIMITER).collect::<Vec<&str>>().into_iter()) }
+        }
+    }
+}
+
+impl<'a> Iterator for Iter<'a> {
+    type Item = Pair<'a>
+    fn next(&mut self) -> Option<Pair<'a>> {
+        let mut param = self.inner.as_mut()?.next()?.split(PAIR_DELIMITER)
+        let name = param.next().and_then(fn(id) { Ident::try_from(id).ok() }).expect(
+            INVARIANT_VIOLATED_MSG,
+        )
+        let value = param.next().and_then(fn(value) { Value::try_from(value).ok() }).expect(
+            INVARIANT_VIOLATED_MSG,
+        )
+        Some((name, value))
+    }
+}

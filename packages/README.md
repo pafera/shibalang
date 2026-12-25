@@ -81,6 +81,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_aho_corasick`](rs_aho_corasick/README.md) | many strings found at once, as `aho-corasick` 1 |
 | [`rs_anyhow`](rs_anyhow/README.md) | one error type with context, as `anyhow` 1 |
 | [`rs_apple_native_keyring_store`](rs_apple_native_keyring_store/README.md) | the macOS keychain, as `apple-native-keyring-store` 1 |
+| [`rs_argon2`](rs_argon2/README.md) | password hashing, as `argon2` 0.5 |
 | [`rs_base64`](rs_base64/README.md) | base64 engines, as `base64` |
 | [`rs_bytes`](rs_bytes/README.md) | buffers that are cheap to share and cut, as `bytes` 1 |
 | [`rs_calamine`](rs_calamine/README.md) | reading xlsx files, as `calamine` 0.40 |

@@ -68,6 +68,20 @@ fn rfc_9106_vectors() {
     )
 }
 
+/// The reference implementation's vectors for version 0x10.
+#[test]
+fn the_older_version() {
+    let mut params = Params::new(32, 3, 4, 32)
+    params.secret = vec_of(8, 3)
+    params.ad = vec_of(12, 4)
+    let tag = fn(variant: Variant) -> String {
+        hex(&hash_raw_with_version(variant, 0x10, &vec_of(32, 1), &vec_of(16, 2), &params))
+    }
+    assert_eq(tag(Variant::D), "96a9d4e5a1734092c85e29f410a45914a5dd1f5cbf08b2670da68a0285abf32b")
+    assert_eq(tag(Variant::I), "87aeedd6517ab830cd9765cd8231abb2e647a5dee08f7c05e02fcb763335d0fd")
+    assert_eq(tag(Variant::Id), "b64615f07789b66b645b67ee9ed3b377ae350b6bfcbb0fc95141ea8f322613c0")
+}
+
 #[test]
 fn a_phc_string_round_trips() {
     let params = Params::new(64, 2, 1, 32)

@@ -1,4 +1,4 @@
-// ! Argon2 (RFC 9106), version 0x13, in pure shiba: the password hash, its PHC
+// ! Argon2 (RFC 9106), versions 0x13 and 0x10, in pure shiba: the password hash, its PHC
 // ! string, and a verifier.
 // !
 // ! The three variants are here — Argon2d, Argon2i and the hybrid Argon2id that
@@ -91,23 +91,29 @@ impl std::error::Error for Error {}
 /// The tag of `password` salted with `salt`, as bytes. Panics when the costs,
 /// the salt (at least 8 bytes) or the tag length (at least 4) break RFC 9106.
 pub fn hash_raw(variant: Variant, password: &[u8], salt: &[u8], params: &Params) -> Vec<u8> {
+    hash_raw_with_version(variant, 0x13, password, salt, params)
+}
+
+/// [`hash_raw`] of an older Argon2 too: `version` is 0x10, or 0x13 for today's.
+pub fn hash_raw_with_version(
+    variant: Variant,
+    version: u32,
+    password: &[u8],
+    salt: &[u8],
+    params: &Params,
+) -> Vec<u8> {
+    assert(version == 0x10 || version == 0x13, "an Argon2 version is 0x10 or 0x13")
     let kind = match variant {
-        Variant::D => {
-            0
-        }
-        Variant::I => {
-            1
-        }
-        Variant::Id => {
-            2
-        }
+        Variant::D => 0
+        Variant::I => 1
+        Variant::Id => 2
     }
-    compute(kind, password, salt, params)
+    compute(kind, version, password, salt, params)
 }
 
 /// The PHC string of the Argon2id hash of `password`. Panics as [`hash_raw`] does.
 pub fn hash_encoded(password: &[u8], salt: &[u8], params: &Params) -> String {
-    let tag = compute(2, password, salt, params)
+    let tag = compute(2, 0x13, password, salt, params)
     let mut text = "$argon2id$v=19$m=".to_string()
     text.push_str(&params.m_cost.to_string())
     text.push_str(",t=")
@@ -235,7 +241,7 @@ pub fn verify_encoded_with(encoded: &str, password: &[u8], limits: &Limits) -> R
     if params.p_cost > limits.max_lanes {
         return Err(Error::new("the lane count is above the limit"))
     }
-    let found = compute(kind, password, salt.as_slice(), &params)
+    let found = compute(kind, 0x13, password, salt.as_slice(), &params)
     Ok(equal(found.as_slice(), expected.as_slice()))
 }
 
@@ -290,8 +296,9 @@ fn equal(a: &[u8], b: &[u8]) -> bool {
     difference == 0
 }
 
-/// The whole algorithm: `kind` is 0 for d, 1 for i, 2 for id.
-fn compute(kind: u32, password: &[u8], salt: &[u8], params: &Params) -> Vec<u8> {
+/// The whole algorithm: `kind` is 0 for d, 1 for i, 2 for id. Version 0x10 writes
+/// over a block in later passes, 0x13 adds to it.
+fn compute(kind: u32, version: u32, password: &[u8], salt: &[u8], params: &Params) -> Vec<u8> {
     if let Some(why) = check(params, salt.len()) {
         panic(why)
     }
@@ -308,7 +315,7 @@ fn compute(kind: u32, password: &[u8], salt: &[u8], params: &Params) -> Vec<u8> 
     push32(&mut initial, params.output_len as u32)
     push32(&mut initial, params.m_cost)
     push32(&mut initial, params.t_cost)
-    push32(&mut initial, 19)
+    push32(&mut initial, version)
     push32(&mut initial, kind)
     push32(&mut initial, password.len() as u32)
     initial.extend_from_slice(password)
@@ -319,12 +326,7 @@ fn compute(kind: u32, password: &[u8], salt: &[u8], params: &Params) -> Vec<u8> 
     push32(&mut initial, params.ad.len() as u32)
     initial.extend_from_slice(params.ad.as_slice())
     let h0 = blake2b(64, initial.as_slice())
-    let mut memory = Vec::new()
-    let mut i = 0
-    while i < blocks * 128 {
-        memory.push(0u64)
-        i += 1
-    }
+    let mut memory = vec![0u64; blocks * 128]
     for lane in 0..lanes {
         let mut first = h0.clone()
         push32(&mut first, 0)
@@ -354,6 +356,7 @@ fn compute(kind: u32, password: &[u8], salt: &[u8], params: &Params) -> Vec<u8> 
                     lanes,
                     params.t_cost as usize,
                     kind,
+                    version,
                 )
             }
         }
@@ -388,6 +391,7 @@ fn fill_segment(
     lanes: usize,
     passes: usize,
     kind: u32,
+    version: u32,
 ) {
     let independent = kind == 1 || (kind == 2 && pass == 0 && slice < 2)
     let mut address: [u64; 128] = [0; 128]
@@ -445,7 +449,7 @@ fn fill_segment(
         }
         let absolute = (start as u64 + relative) % lane_length as u64
         let reference = reference_lane * lane_length + absolute as usize
-        fill_block(memory, previous, reference, current, pass > 0)
+        fill_block(memory, previous, reference, current, pass > 0 && version != 0x10)
         index += 1
     }
 }

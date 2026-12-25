@@ -1,0 +1,129 @@
+//! Algorithm or parameter identifier.
+//!
+//! Implements the following parts of the [PHC string format specification][1]:
+//!
+//! > The function symbolic name is a sequence of characters in: `[a-z0-9-]`
+//! > (lowercase letters, digits, and the minus sign). No other character is
+//! > allowed. Each function defines its own identifier (or identifiers in case
+//! > of a function family); identifiers should be explicit (human readable,
+//! > not a single digit), with a length of about 5 to 10 characters. An
+//! > identifier name MUST NOT exceed 32 characters in length.
+//! >
+//! > Each parameter name shall be a sequence of characters in: `[a-z0-9-]`
+//! > (lowercase letters, digits, and the minus sign). No other character is
+//! > allowed. Parameter names SHOULD be readable for a human user. A
+//! > parameter name MUST NOT exceed 32 characters in length.
+//!
+//! [1]: https://github.com/P-H-C/phc-string-format/blob/master/phc-sf-spec.md
+use std::convert::AsRef
+use std::ops::Deref
+use std::{fmt, str}
+
+use pkg::password_hash::{Error, Result}
+
+/// Algorithm or parameter identifier.
+///
+/// This type encompasses both the "function symbolic name" and "parameter name"
+/// use cases as described in the [PHC string format specification][1].
+///
+/// # Constraints
+/// - ASCII-encoded string consisting of the characters `[a-z0-9-]`
+///   (lowercase letters, digits, and the minus sign)
+/// - Minimum length: 1 ASCII character (i.e. 1-byte)
+/// - Maximum length: 32 ASCII characters (i.e. 32-bytes)
+///
+/// [1]: https://github.com/P-H-C/phc-string-format/blob/master/phc-sf-spec.md
+#[derive(Copy, Clone, Eq, Hash, PartialEq, PartialOrd, Ord)]
+pub struct Ident<'a>(&'a str)
+
+impl<'a> Ident<'a> {
+    /// Maximum length of an [`Ident`] - 32 ASCII characters (i.e. 32-bytes).
+    ///
+    /// This value corresponds to the maximum size of a function symbolic names
+    /// and parameter names according to the PHC string format.
+    const MAX_LENGTH: usize = 32
+    /// Parse an [`Ident`] from a string.
+    ///
+    /// String must conform to the constraints given in the type-level
+    /// documentation.
+    pub fn new(s: &'a str) -> Result<Self> {
+        let good = fn(b: u8) -> bool {
+            match b {
+                b'a'..=b'z' | b'0'..=b'9' | b'-' => {
+                    true
+                }
+                _ => {
+                    false
+                }
+            }
+        }
+        if s.is_empty() || s.len() > Self::MAX_LENGTH || !s.bytes().all(good) {
+            return Err(Error::ParamNameInvalid)
+        }
+        Ok(Self(s))
+    }
+    /// Parse an [`Ident`] from a string, panicking on parse errors.
+    ///
+    /// This function exists as a workaround for `unwrap` not yet being
+    /// stable in `const fn` contexts, and is intended to allow the result to
+    /// be bound to a constant value.
+    pub fn new_unwrap(s: &'a str) -> Self {
+        if s.is_empty() {
+            panic("PHC ident string can't be empty")
+        }
+        if s.len() > Self::MAX_LENGTH {
+            panic("PHC ident string too long")
+        }
+        Self::new(s).unwrap_or_else(fn(_) { panic("invalid PHC string format identifier") })
+    }
+    /// An identifier known to be good.
+    pub(package) const fn known(s: &'a str) -> Self {
+        Self(s)
+    }
+    /// Borrow this ident as a `str`
+    pub fn as_str(&self) -> &'a str {
+        self.0
+    }
+}
+
+impl<'a> AsRef<str> for Ident<'a> {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl<'a> Deref for Ident<'a> {
+    type Target = str
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+// Note: this uses `TryFrom` instead of `FromStr` to support a lifetime on
+// the `str` the value is being parsed from.
+impl<'a> TryFrom<&'a str> for Ident<'a> {
+    type Error = Error
+    fn try_from(s: &'a str) -> Result<Self> {
+        Self::new(s)
+    }
+}
+
+/// In Rust every type converts into itself.
+impl<'a> TryFrom<Ident<'a>> for Ident<'a> {
+    type Error = Error
+    fn try_from(it: Ident<'a>) -> Result<Self> {
+        Ok(it)
+    }
+}
+
+impl<'a> fmt::Display for Ident<'a> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.write_str(self)
+    }
+}
+
+impl<'a> fmt::Debug for Ident<'a> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.debug_tuple("Ident").field(&self.as_ref()).finish()
+    }
+}

@@ -131,6 +131,7 @@ every_package!(
     rs_aho_corasick,
     rs_anyhow,
     rs_apple_native_keyring_store,
+    rs_argon2,
     rs_base64,
     rs_bytes,
     rs_calamine,
