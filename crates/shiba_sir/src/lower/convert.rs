@@ -258,7 +258,7 @@ impl Lowerer<'_, '_> {
         // is a part of, not what an index or an argument in it makes.
         let lift = match self.let_scope {
             Some(at) if self.extended.remove(&expr.id) => {
-                Some((parts(inner).map(|part| part.id).collect(), at))
+                Some((shiba_hir::parts(inner).map(|part| part.id).collect(), at))
             }
             _ => None,
         };
@@ -625,16 +625,4 @@ impl Lowerer<'_, '_> {
         }
         upvars
     }
-}
-
-/// `expr` and what it is a part of: `a.b[i]`, `a.b`, `a`. The last is the value
-/// a `&` of `expr` borrows from.
-pub(super) fn parts(expr: &HirExpr) -> impl Iterator<Item = &HirExpr> {
-    std::iter::successors(Some(expr), |expr| match &expr.kind {
-        ExprKind::Field(base, _)
-        | ExprKind::TupleField(base, _)
-        | ExprKind::Index(base, _)
-        | ExprKind::Deref(base) => Some(&**base),
-        _ => None,
-    })
 }

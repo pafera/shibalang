@@ -1,0 +1,64 @@
+//! stdout:
+//! body
+//! drop plain of temp
+//! drop temp
+//! body tuple
+//! drop tuple of temp
+//! drop temp
+//! drop tuple of temp
+//! drop temp
+//! else
+//! start
+//! drop tail
+//! start
+//! drop tail
+//! else
+//! A binding dies before the temporaries its initializer keeps, so it may use them
+//! in its `drop`; a `let .. else` keeps its own at the end of a block too.
+struct Noisy(&'static str)
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println("drop {}", self.0)
+    }
+}
+
+struct Holds<'a> {
+    name: &'static str
+    of: &'a Noisy
+}
+
+impl Drop for Holds<'_> {
+    fn drop(&mut self) {
+        println("drop {} of {}", self.name, self.of.0)
+    }
+}
+
+fn plain() {
+    let _one = Holds { name: "plain", of: &Noisy("temp") }
+    println("body")
+}
+
+fn tuple(on: bool) {
+    let (true, x) = (on, Holds { name: "tuple", of: &Noisy("temp") }) else {
+        println("else")
+        return
+    }
+    println("body {}", x.name)
+}
+
+fn tail(on: bool) {
+    println("start")
+    let (true, _) = (on, &Noisy("tail")) else {
+        println("else")
+        return
+    }
+}
+
+fn main() {
+    plain()
+    tuple(true)
+    tuple(false)
+    tail(true)
+    tail(false)
+}

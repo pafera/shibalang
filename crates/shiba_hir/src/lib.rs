@@ -5,12 +5,14 @@
 //! produces.
 
 mod def_path;
+mod extend;
 mod item;
 mod node;
 mod rehome;
 pub mod visit;
 
 pub use def_path::{def_path_hashes, DefPathHash};
+pub use extend::{extending, let_else_operand, parts};
 pub use item::*;
 pub use node::*;
 

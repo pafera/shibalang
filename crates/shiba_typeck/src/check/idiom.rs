@@ -450,22 +450,26 @@ impl<'hir> Visitor<'hir> for Temps<'hir> {
     }
 
     fn walk_expr(&mut self, expr: &'hir HirExpr) {
-        let place = matches!(
-            expr.kind,
-            ExprKind::Res(..)
-                | ExprKind::Field(..)
-                | ExprKind::TupleField(..)
-                | ExprKind::Index(..)
-                | ExprKind::Deref(_)
-                | ExprKind::Ref(..)
-                | ExprKind::Lit(_)
-                | ExprKind::Range(..)
-        );
-        if !place {
+        if !is_place(expr) {
             self.ids.push(expr.id);
         }
         walk::expr(self, expr);
     }
+}
+
+/// Whether `expr` is a place, or a value whose drop does nothing.
+fn is_place(expr: &HirExpr) -> bool {
+    matches!(
+        expr.kind,
+        ExprKind::Res(..)
+            | ExprKind::Field(..)
+            | ExprKind::TupleField(..)
+            | ExprKind::Index(..)
+            | ExprKind::Deref(_)
+            | ExprKind::Ref(..)
+            | ExprKind::Lit(_)
+            | ExprKind::Range(..)
+    )
 }
 
 /// The locals, and the one-name paths to items, an expression uses.
@@ -1582,6 +1586,9 @@ impl Checker<'_, '_> {
         if work.guard.is_some() {
             return None;
         }
+        if !self.idiom_ends_alike(scrutinee) {
+            return None;
+        }
         let mut bound = Vec::new();
         bindings(&work.pat, &mut bound)?;
         let Some(value) = sole(&work.body) else {
@@ -2053,6 +2060,26 @@ impl Checker<'_, '_> {
         };
         seen.pop();
         inert
+    }
+
+    /// Whether `let P = e else { .. }` keeps no temporary to the end of the block
+    /// whose drop could show, such as a `MutexGuard`: in `match e`, they drop at the
+    /// end of the statement.
+    fn idiom_ends_alike(&self, e: &HirExpr) -> bool {
+        let pkg = self.ctxt.pkg();
+        let mut alike = true;
+        shiba_hir::extending(pkg, e, &mut |borrow| {
+            let ExprKind::Ref(_, inner) = &borrow.kind else {
+                return;
+            };
+            let made = shiba_hir::parts(inner)
+                .last()
+                .filter(|made| !is_place(made));
+            alike &= made.is_none_or(|made| {
+                (self.idiom_ty(made.id)).is_some_and(|ty| self.idiom_inert(ty, &mut Vec::new()))
+            });
+        });
+        alike
     }
 
     /// Whether the scrutinee makes no temporary whose drop could show, so that

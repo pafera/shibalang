@@ -1,0 +1,44 @@
+// `let .. else` keeps what its initializer borrows to the end of the block, a
+// `match` to the end of the statement: with a guard there the second `lock` would
+// wait for ever, so no rewrite is offered.
+use std::cell::RefCell
+use std::sync::Mutex
+
+fn locked(m: &Mutex<Option<i32>>) -> i32 {
+    let n = match &*m.lock() {
+        Some(n) => *n
+        None => return 0
+    }
+    n + m.lock().unwrap_or(0)
+}
+
+fn renamed(m: &Mutex<(Option<i32>, i32)>) -> i32 {
+    let n = match (&m.lock().1, 1) {
+        (1, n) => n
+        _ => return 0
+    }
+    m.lock().1 = 2
+    n
+}
+
+fn borrowed(cell: &RefCell<Vec<i32>>) -> usize {
+    let n = match (cell.borrow().len(), &cell.borrow()[..]) {
+        (n, [_, ..]) => n
+        _ => return 0
+    }
+    cell.borrow_mut().push(1)
+    n
+}
+
+// Nothing shows when this one is dropped.
+fn plain(n: i32) -> i32 {
+    let m = match (&(n + 1), Some(n)) {
+        (_, Some(m)) => m
+        _ => return 0
+    }
+    m
+}
+
+fn main() {}
+//~ W0008 35:19
+//~ fix: (_, Some(m)) =
