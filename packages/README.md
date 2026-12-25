@@ -100,6 +100,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_portable_pty`](rs_portable_pty/README.md) | programs in a terminal, as `portable-pty` |
 | [`rs_rand`](rs_rand/README.md) | the common part of `rand` 0.9 |
 | [`rs_regex`](rs_regex/README.md) | regular expressions, as `regex` |
+| [`rs_ring`](rs_ring/README.md) | ECDSA, ECDH, HKDF and AEAD through OpenSSL, as `ring` 0.17 |
 | [`rs_rusqlite`](rs_rusqlite/README.md) | SQLite, as `rusqlite` |
 | [`rs_rust_decimal`](rs_rust_decimal/README.md) | decimal numbers, as `rust_decimal` 1.43 |
 | [`rs_sha1`](rs_sha1/README.md) | SHA-1, as `sha1` |

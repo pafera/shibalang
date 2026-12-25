@@ -1,0 +1,448 @@
+use std::sync::Arc
+
+use pkg::aead::*
+use pkg::agreement
+use pkg::error::Unspecified
+use pkg::hex
+use pkg::hkdf
+use pkg::rand::{SecureRandom, SystemRandom}
+use pkg::signature
+use pkg::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair}
+
+fn bytes(text: &str) -> Vec<u8> {
+    (0..text.len() / 2).map(
+        fn(i) { u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap() },
+    ).collect()
+}
+
+struct Length(usize)
+
+impl hkdf::KeyType for Length {
+    fn len(&self) -> usize {
+        self.0
+    }
+}
+
+/// Cases 1 and 4 of RFC 5869.
+#[test]
+fn hkdf_vectors() {
+    let info = bytes("f0f1f2f3f4f5f6f7f8f9")
+    let make = fn(algorithm: hkdf::Algorithm, secret: &[u8]) -> String {
+        let salt = hkdf::Salt::new(algorithm, &bytes("000102030405060708090a0b0c"))
+        let mut out = [0u8; 42]
+        // The parts of `info` are one text.
+        salt.extract(secret).expand(&[&info[..3], &info[3..]], Length(42)).unwrap().fill(
+            &mut out,
+        ).unwrap()
+        hex(&out)
+    }
+    assert_eq(
+        make(hkdf::HKDF_SHA256, &[0x0b; 22]),
+        "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865",
+    )
+    assert_eq(
+        make(hkdf::HKDF_SHA1_FOR_LEGACY_USE_ONLY, &[0x0b; 11]),
+        "085a01ea1b10f36933068b56efa5ad81a4f14b822f5b091568a9cdd4f155fda2c22e422478d305f3f896",
+    )
+}
+
+/// Made with Python's `hmac`; the second salt of each is longer than a block.
+#[test]
+fn hkdf_with_long_hashes() {
+    for (algorithm, salt, expected) in [
+        (
+            hkdf::HKDF_SHA384,
+            13,
+            "9b5097a86038b805309076a44b3a9f38063e25b516dcbf369f394cfab43685f748b6457763e4f0204fc5d95d1da3e62587b22eb8943d0fab6bb631a2fe9df1a68c6ce5d56116a52005b3f122b88b39b7251fcd6c44d3ef25f20ed96802bf1b2c1d98bf74",
+        ),
+        (
+            hkdf::HKDF_SHA384,
+            200,
+            "c8e6f7c048a5f66dcf115060f749da1a2c0e9f45685eafe6bd7fa0b9030db771d45eab31d882c85363fc32c246b34469854945e2ceb17611b128ee20ea28e3aa83e98c849ec71a780145511d0ec6799a41f4efa272815fc03c40c8c41c86243fef85eeff",
+        ),
+        (
+            hkdf::HKDF_SHA512,
+            13,
+            "832390086cda71fb47625bb5ceb168e4c8e26a1a16ed34d9fc7fe92c1481579338da362cb8d9f925d7cbcce0dff7098769cf15959867d571c1715450cb530137be3fb62f3cf32b84feba8f1eb1b563e20d9749b8640b8264c4b69b14ad5199115e1d609c",
+        ),
+        (
+            hkdf::HKDF_SHA512,
+            200,
+            "0d2fc35216a15b5bea02bfa0d87c198613ae687ef793070039c019fc2bc01f5a36b604cce4c574e27de58d17b0a1bb7b2630612c07f98d3fdc13442a813f0b9a4b2d21391915adab232ecdb7ff6d8379b757e6d7d22a7c6cdae60b9bfc0ada5c67ca8371",
+        ),
+    ] {
+        let salt: Vec<u8> = (0..salt).map(fn(i) { i as u8 }).collect()
+        let prk = hkdf::Salt::new(algorithm, &salt).extract(&[0x0b; 22])
+        let mut out = [0u8; 100]
+        prk.expand(&[&bytes("f0f1f2f3f4f5f6f7f8f9")], Length(100)).unwrap().fill(&mut out).unwrap()
+        assert_eq(hex(&out), expected)
+    }
+}
+
+/// One whose answer changes; only the first counts.
+struct Growing(std::cell::Cell<usize>)
+
+impl hkdf::KeyType for Growing {
+    fn len(&self) -> usize {
+        self.0.set(self.0.get() + 7)
+        self.0.get()
+    }
+}
+
+#[test]
+fn hkdf_lengths() {
+    let prk = hkdf::Prk::new_less_safe(hkdf::HKDF_SHA384, b"key")
+    let mut out = vec![0u8; 255 * 48]
+    assert_eq(prk.expand(&[], Length(out.len())).unwrap().fill(&mut out), Ok(()))
+    assert(prk.expand(&[], Length(out.len() + 1)).is_err(), "more than HKDF gives")
+    assert_eq(prk.expand(&[], Length(10)).unwrap().fill(&mut out[..11]), Err(Unspecified))
+}
+
+struct Counter(u32)
+
+impl NonceSequence for Counter {
+    fn advance(&mut self) -> Result<Nonce, Unspecified> {
+        let mut nonce = [0u8; NONCE_LEN]
+        nonce[8..].copy_from_slice(&self.0.to_be_bytes())
+        self.0 += 1
+        Ok(Nonce::assume_unique_for_key(nonce))
+    }
+}
+
+/// Test case 4 of the GCM specification, and RFC 8439, section 2.8.2.
+#[test]
+fn aead_vectors() {
+    let seal = fn(
+        algorithm: &'static Algorithm,
+        key: &str,
+        nonce: &str,
+        aad: &str,
+        text: &[u8],
+    ) -> String {
+        let key = LessSafeKey::new(UnboundKey::new(algorithm, &bytes(key)).unwrap())
+        let nonce = fn() { Nonce::try_assume_unique_for_key(&bytes(nonce)).unwrap() }
+        let aad = bytes(aad)
+        let mut data = text.to_vec()
+        key.seal_in_place_append_tag(nonce(), Aad::from(&aad), &mut data).unwrap()
+        let sealed = hex(&data)
+        assert_eq(&*key.open_in_place(nonce(), Aad::from(&aad), &mut data).unwrap(), text)
+        sealed
+    }
+    let text = "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39"
+    assert_eq(
+        seal(
+            &AES_128_GCM,
+            "feffe9928665731c6d6a8f9467308308",
+            "cafebabefacedbaddecaf888",
+            "feedfacedeadbeeffeedfacedeadbeefabaddad2",
+            &bytes(text),
+        ),
+        "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e0915bc94fbc3221a5db94fae95ae7121a47",
+    )
+    // Test case 16.
+    assert_eq(
+        seal(
+            &AES_256_GCM,
+            "feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308",
+            "cafebabefacedbaddecaf888",
+            "feedfacedeadbeeffeedfacedeadbeefabaddad2",
+            &bytes(text),
+        ),
+        "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f66276fc6ece0f4e1768cddf8853bb2d551b",
+    )
+    let text = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+    let sealed = seal(
+        &CHACHA20_POLY1305,
+        "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+        "070000004041424344454647",
+        "50515253c0c1c2c3c4c5c6c7",
+        text.as_bytes(),
+    )
+    assert(sealed.starts_with("d31a8d34648e60db7b86afbc53ef7ec2"), &format("{sealed}"))
+    assert(sealed.ends_with("1ae10b594f09e26a7e902ecbd0600691"), &format("{sealed}"))
+}
+
+#[test]
+fn what_was_changed_does_not_open() {
+    for algorithm in [&AES_128_GCM, &AES_256_GCM, &CHACHA20_POLY1305] {
+        let key = vec![7u8; algorithm.key_len()]
+        assert(UnboundKey::new(algorithm, &key[1..]).is_err(), "a short key")
+        let mut sealing = SealingKey::new(UnboundKey::new(algorithm, &key).unwrap(), Counter(1))
+        let mut opening = OpeningKey::new(UnboundKey::new(algorithm, &key).unwrap(), Counter(1))
+        let mut data = b"attack at dawn".to_vec()
+        sealing.seal_in_place_append_tag(Aad::from(b"to"), &mut data).unwrap()
+        let key = LessSafeKey::new(UnboundKey::new(algorithm, &key).unwrap())
+        let nonce = fn(n: u32) { Counter(n).advance().unwrap() }
+        for at in 0..data.len() {
+            let mut other = data.clone()
+            other[at] ^= 1
+            assert(
+                key.open_in_place(nonce(1), Aad::from(b"to"), &mut other).is_err(),
+                &format("byte {at}"),
+            )
+            // Nothing of the text is left.
+            assert_eq(&other[..14], &[0u8; 14][..])
+        }
+        assert(key.open_in_place(nonce(1), Aad::empty(), &mut data.clone()).is_err(), "other data")
+        assert(key.open_in_place(nonce(2), Aad::from(b"to"), &mut data.clone()).is_err(), "nonce")
+        assert(key.open_in_place(nonce(1), Aad::empty(), &mut [0; 15]).is_err(), "no tag")
+        let mut moved = b"head".to_vec()
+        moved.extend_from_slice(&data)
+        assert(
+            key.open_within(nonce(1), Aad::from(b"to"), &mut moved.clone(), 20..).is_err(),
+            "part",
+        )
+        assert(
+            key.open_within(nonce(1), Aad::from(b"to"), &mut moved.clone(), 99..).is_err(),
+            "past",
+        )
+        assert_eq(
+            &*opening.open_within(Aad::from(b"to"), &mut moved, 4..).unwrap(),
+            b"attack at dawn",
+        )
+        // The next nonce.
+        assert(opening.open_in_place(Aad::from(b"to"), &mut data).is_err(), "a replay")
+    }
+}
+
+#[test]
+fn a_key_from_hkdf() {
+    let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, b"salt").extract(b"secret")
+    let key = UnboundKey::from(prk.expand(&[b"key"], &AES_128_GCM).unwrap())
+    assert_eq(format("{:?}", LessSafeKey::new(key)), "LessSafeKey { algorithm: AES_128_GCM }")
+}
+
+const OWN: &str = "7d7dc5f71eb29ddaf80d6214632eeae03d9058af1fb6d22ed80badb62bc1a534"
+
+const PEER: &str = "04700c48f77f56584c5cc632ca65640db91b6bacce3a4df6b42ce7cc838833d287db71e509e3fd9b060ddb20ba5c51dcc5948d46fbf640dfe0441782cab85fa4ac"
+
+/// The first vector of NIST's KAS_ECC_CDH_PrimitiveTest for P-256.
+#[test]
+fn ecdh_vector() {
+    let own = agreement::EphemeralPrivateKey::known(&agreement::ECDH_P256, &bytes(OWN))
+    assert_eq(
+        hex(own.compute_public_key().unwrap().as_ref()),
+        "04ead218590119e8876b29146ff89ca61770c4edbbf97d38ce385ed281d8a6b23028af61281fd35e2fa7002523acc85a429cb06ee6648325389f59edfce1405141",
+    )
+    let peer = agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, bytes(PEER))
+    assert_eq(
+        agreement::agree_ephemeral(own, &peer, hex),
+        Ok("46fc62106420ff012e54a434fbdd2d25ccc5852060561e68040dd7778997bd7b".to_string()),
+    )
+}
+
+#[test]
+fn both_sides_agree_and_bad_points_do_not() {
+    let rng = SystemRandom::new()
+    let new = fn() {
+        agreement::EphemeralPrivateKey::generate(&agreement::ECDH_P256, &rng).unwrap()
+    }
+    let agree = fn(own: agreement::EphemeralPrivateKey, peer: Vec<u8>) -> Result<
+        Vec<u8>,
+        Unspecified,
+    > {
+        let peer = agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, peer)
+        agreement::agree_ephemeral(own, &peer, fn(shared) { shared.to_vec() })
+    }
+    let (a, b) = (new(), new())
+    let (a_public, b_public) = (
+        a.compute_public_key().unwrap().as_ref().to_vec(),
+        b.compute_public_key().unwrap().as_ref().to_vec(),
+    )
+    assert_eq(agree(a, b_public).unwrap(), agree(b, a_public.clone()).unwrap())
+    let mut off_curve = a_public.clone()
+    off_curve[64] ^= 1
+    let mut compressed = a_public[..33].to_vec()
+    compressed[0] = 2 + (a_public[64] & 1)
+    let mut hybrid = a_public.clone()
+    hybrid[0] = 6 + (a_public[64] & 1)
+    let mut large = vec![0xffu8; 65]
+    large[0] = 4
+    for bad in [off_curve, compressed, hybrid, large, vec![0], Vec::new(), a_public[1..].to_vec()] {
+        assert_eq(agree(new(), bad), Err(Unspecified))
+    }
+}
+
+const D: &str = "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721"
+
+const Q: &str = "0460fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299"
+
+/// RFC 6979, A.2.5.
+#[test]
+fn ecdsa_vector() {
+    let key = signature::UnparsedPublicKey::new(&signature::ECDSA_P256_SHA256_FIXED, bytes(Q))
+    let sample = bytes(
+        "efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8",
+    )
+    assert_eq(key.verify(b"sample", &sample), Ok(()))
+    assert_eq(key.verify(b"simple", &sample), Err(Unspecified))
+    let mut zero = sample.clone()
+    zero[..32].fill(0)
+    let mut large = sample.clone()
+    large[32..].fill(0xff)
+    let mut longer = sample.clone()
+    longer.push(0)
+    for bad in [zero, large, longer, vec![0; 64], sample[1..].to_vec(), Vec::new()] {
+        assert_eq(key.verify(b"sample", &bad), Err(Unspecified))
+    }
+}
+
+#[test]
+fn a_stored_key_signs() {
+    let rng = SystemRandom::new()
+    let algorithm = &signature::ECDSA_P256_SHA256_FIXED_SIGNING
+    let document = EcdsaKeyPair::generate_pkcs8(algorithm, &rng).unwrap()
+    let key = EcdsaKeyPair::from_pkcs8(algorithm, document.as_ref(), &rng).unwrap()
+    let signed = key.sign(&rng, b"message").unwrap()
+    assert_eq(signed.as_ref().len(), 64)
+    assert(signed.as_ref() != key.sign(&rng, b"message").unwrap().as_ref(), "the nonce repeats")
+    let public = signature::UnparsedPublicKey::new(
+        &signature::ECDSA_P256_SHA256_FIXED,
+        key.public_key().as_ref(),
+    )
+    assert_eq(public.verify(b"message", signed.as_ref()), Ok(()))
+    assert_eq(public.verify(b"messagf", signed.as_ref()), Err(Unspecified))
+}
+
+#[test]
+fn bad_keys_say_why() {
+    let rng = SystemRandom::new()
+    let error = fn(document: &[u8]) -> String {
+        EcdsaKeyPair::from_pkcs8(
+            &ECDSA_P256_SHA256_FIXED_SIGNING,
+            document,
+            &rng,
+        ).unwrap_err().to_string()
+    }
+    let good = EcdsaKeyPair::generate_pkcs8(
+        &ECDSA_P256_SHA256_FIXED_SIGNING,
+        &rng,
+    ).unwrap().as_ref().to_vec()
+    let change = fn(at: usize, to: u8) -> Vec<u8> {
+        let mut other = good.clone()
+        other[at] = to
+        other
+    }
+    assert_eq(error(&[]), "InvalidEncoding")
+    assert_eq(error(&good[..137]), "InvalidEncoding")
+    assert_eq(error(&change(5, 1)), "VersionNotSupported")
+    assert_eq(error(&change(33, 0)), "VersionNotSupported")
+    assert_eq(error(&change(26, 6)), "WrongAlgorithm")
+    assert_eq(error(&change(137, good[137] ^ 1)), "InconsistentComponents")
+    // More after the document, a length that has a shorter form, and a bit that is
+    // not used.
+    let mut longer = good.clone()
+    longer.push(0)
+    assert_eq(error(&longer), "InvalidEncoding")
+    let mut wide = good.clone()
+    wide[2] += 1
+    wide.splice(27..29, [0x04, 0x81, 0x6d])
+    assert_eq(error(&wide), "InvalidEncoding")
+    assert_eq(error(&change(72, 1)), "InvalidEncoding")
+    // The curve may be named with the private key too.
+    let named = fn(last: u8) -> Vec<u8> {
+        let mut other = good.clone()
+        other[2] += 12
+        other[28] += 12
+        other[30] += 12
+        other.splice(68..68, bytes(&format("a00a06082a8648ce3d0301{last:02x}")))
+        other
+    }
+    let result = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &named(7), &rng)
+    assert(result.is_ok(), "the same curve")
+    assert_eq(error(&named(6)), "WrongAlgorithm")
+    let pair = fn(d: &[u8]) -> Option<String> {
+        EcdsaKeyPair::from_private_key_and_public_key(
+            &ECDSA_P256_SHA256_FIXED_SIGNING,
+            d,
+            &bytes(Q),
+            &rng,
+        ).err().map(fn(error) { error.to_string() })
+    }
+    assert_eq(pair(&bytes(D)), None)
+    for bad in [vec![0u8; 32], vec![0xff; 32], bytes(D)[1..].to_vec()] {
+        assert_eq(pair(&bad), Some("InvalidComponent".to_string()))
+    }
+}
+
+#[test]
+fn random_bytes_differ() {
+    let (mut a, mut b) = ([0u8; 32], [0u8; 32])
+    SystemRandom::new().fill(&mut a).unwrap()
+    SystemRandom::new().fill(&mut b).unwrap()
+    assert(a != b, "the same 32 bytes twice")
+}
+
+/// Keys and verifiers that threads share, as servers do.
+#[test]
+fn keys_go_to_other_threads() {
+    let rng = SystemRandom::new()
+    let document = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap()
+    let key = Arc::new(
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, document.as_ref(), &rng).unwrap(),
+    )
+    let public = Arc::new(
+        signature::UnparsedPublicKey::new(
+            &signature::ECDSA_P256_SHA256_FIXED,
+            key.public_key().as_ref().to_vec(),
+        ),
+    )
+    let threads: Vec<std::thread::JoinHandle<bool>> = (0..4).map(
+        fn(_) {
+            let (key, public) = (key.clone(), public.clone())
+            std::thread::spawn(
+                move fn() {
+                    let signed = key.sign(&SystemRandom::new(), b"message").unwrap()
+                    public.verify(b"message", signed.as_ref()).is_ok()
+                },
+            )
+        },
+    ).collect()
+    for thread in threads {
+        assert(thread.join().unwrap(), "a signature of another thread")
+    }
+    let signed = key.sign(&rng, b"message").unwrap()
+    let borrowed = signature::UnparsedPublicKey::new(
+        &signature::ECDSA_P256_SHA256_FIXED,
+        key.public_key(),
+    )
+    assert_eq(borrowed.verify(b"message", signed.as_ref()), Ok(()))
+}
+
+#[test]
+fn all_of_a_new_key_is_random() {
+    let rng = SystemRandom::new()
+    let mut seen = [0u8; 32]
+    for _ in 0..20 {
+        let document = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap()
+        for (all, byte) in seen.iter_mut().zip(&document.as_ref()[36..68]) {
+            *all |= *byte
+        }
+    }
+    assert(seen.iter().all(fn(all) { *all != 0 }), &format("{seen:?}"))
+}
+
+#[test]
+fn a_nonce_is_used_up_by_an_error() {
+    let new = fn() { UnboundKey::new(&AES_128_GCM, &[7; 16]).unwrap() }
+    let mut data = b"text".to_vec()
+    LessSafeKey::new(new()).seal_in_place_append_tag(
+        Counter(2).advance().unwrap(),
+        Aad::empty(),
+        &mut data,
+    ).unwrap()
+    let mut opening = OpeningKey::new(new(), Counter(1))
+    assert(opening.open_in_place(Aad::empty(), &mut [0; 3]).is_err(), "too short")
+    assert_eq(&*opening.open_in_place(Aad::empty(), &mut data).unwrap(), b"text")
+}
+
+#[test]
+fn a_length_is_asked_once() {
+    let prk = hkdf::Prk::new_less_safe(hkdf::HKDF_SHA256, b"key")
+    let okm = prk.expand(&[], Growing(std::cell::Cell::new(3))).unwrap()
+    assert_eq(okm.fill(&mut [0; 10]), Ok(()))
+    assert_eq(
+        format("{:?} {prk:?}", hkdf::HKDF_SHA256),
+        "Algorithm(Algorithm(SHA256)) Prk(Key { algorithm: SHA256 })",
+    )
+}

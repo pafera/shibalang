@@ -1,0 +1,126 @@
+//! Private keys as PKCS #8 documents, RFC 5958, with an RFC 5915 key inside.
+use std::convert::AsRef
+
+use pkg::error::KeyRejected
+use pkg::p256::Pair
+
+/// What [`Document`] has before the private key and between the two keys.
+const HEAD: [u8; 36] = [
+    0x30, 0x81, 0x87, 0x02, 0x01, 0x00, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02,
+    0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x04, 0x6d, 0x30, 0x6b, 0x02,
+    0x01, 0x01, 0x04, 0x20,
+]
+
+const MIDDLE: [u8; 5] = [0xa1, 0x44, 0x03, 0x42, 0x00]
+
+const SEQUENCE: u8 = 0x30
+
+const INTEGER: u8 = 0x02
+
+const BIT_STRING: u8 = 0x03
+
+const OCTETS: u8 = 0x04
+
+const TAGGED_0: u8 = 0xa0
+
+const TAGGED_1: u8 = 0xa1
+
+/// A generated key.
+pub struct Document { bytes: Vec<u8> }
+
+impl AsRef<[u8]> for Document {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+pub(package) fn wrap(pair: &Pair) -> Document {
+    let mut bytes = HEAD.to_vec()
+    bytes.extend_from_slice(&pair.private)
+    bytes.extend_from_slice(&MIDDLE)
+    bytes.extend_from_slice(&pair.public)
+    Document { bytes }
+}
+
+/// The private and the public key of `document`. Of several faults, the one `ring`
+/// names is reported.
+pub(package) fn unwrap(document: &[u8]) -> Result<(&[u8], &[u8]), KeyRejected> {
+    let mut document = Reader { rest: document }
+    let mut outer = Reader { rest: document.take(SEQUENCE)? }
+    let version = outer.small_integer()?
+    if version > 1 {
+        return Err(KeyRejected("VersionNotSupported"))
+    }
+    if outer.take(SEQUENCE)? != &HEAD[8..27] {
+        return Err(KeyRejected("WrongAlgorithm"))
+    }
+    // Version 2 has the public key elsewhere.
+    if version == 1 {
+        return Err(KeyRejected("VersionNotSupported"))
+    }
+    let key = outer.take(OCTETS)?
+    if outer.next_is(TAGGED_0) {
+        outer.take(TAGGED_0)?
+    }
+    outer.end()?
+    document.end()?
+    let mut key = Reader { rest: key }
+    let mut inner = Reader { rest: key.take(SEQUENCE)? }
+    if inner.small_integer()? != 1 {
+        return Err(KeyRejected("VersionNotSupported"))
+    }
+    let private = inner.take(OCTETS)?
+    if inner.next_is(TAGGED_0) && inner.take(TAGGED_0)? != &HEAD[17..27] {
+        return Err(KeyRejected("WrongAlgorithm"))
+    }
+    let mut tagged = Reader { rest: inner.take(TAGGED_1)? }
+    let public = tagged.take(BIT_STRING)?
+    tagged.end()?
+    inner.end()?
+    key.end()?
+    match public.split_first() {
+        // No unused bits.
+        Some((0, public)) => Ok((private, public))
+        _ => Err(INVALID)
+    }
+}
+
+const INVALID: KeyRejected = KeyRejected("InvalidEncoding")
+
+/// Takes DER values from the front of `rest`.
+struct Reader<'a> { rest: &'a [u8] }
+
+impl<'a> Reader<'a> {
+    fn next_is(&self, tag: u8) -> bool {
+        self.rest.first() == Some(&tag)
+    }
+    fn end(&self) -> Result<(), KeyRejected> {
+        if self.rest.is_empty() {
+            Ok(())
+        } else {
+            Err(INVALID)
+        }
+    }
+    fn take(&mut self, tag: u8) -> Result<&'a [u8], KeyRejected> {
+        // Only the shortest way to write a length is DER.
+        let (head, length) = match self.rest {
+            [_, n, ..] if *n < 0x80 => (2, *n as usize)
+            [_, 0x81, n, ..] if *n >= 0x80 => (3, *n as usize)
+            [_, 0x82, high, low, ..] if *high != 0 => (4, ((*high as usize) << 8) | *low as usize)
+            _ => return Err(INVALID)
+        }
+        if self.rest[0] != tag || self.rest.len() - head < length {
+            return Err(INVALID)
+        }
+        let (value, rest) = self.rest[head..].split_at(length)
+        self.rest = rest
+        Ok(value)
+    }
+    fn small_integer(&mut self) -> Result<u8, KeyRejected> {
+        match self.take(INTEGER)? {
+            [n] if *n < 0x80 => Ok(*n)
+            [0, n] if *n >= 0x80 => Ok(*n)
+            _ => Err(INVALID)
+        }
+    }
+}

@@ -1,0 +1,183 @@
+//! HKDF, RFC 5869.
+use std::fmt
+
+use pkg::error::Unspecified
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Hash {
+    SHA1
+    SHA256
+    SHA384
+    SHA512
+}
+
+/// HKDF over one hash function.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct Algorithm(Hash)
+
+impl fmt::Debug for Algorithm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.write_str(&format("Algorithm(Algorithm({:?}))", self.0))
+    }
+}
+
+pub static HKDF_SHA1_FOR_LEGACY_USE_ONLY: Algorithm = Algorithm(Hash::SHA1)
+
+pub static HKDF_SHA256: Algorithm = Algorithm(Hash::SHA256)
+
+pub static HKDF_SHA384: Algorithm = Algorithm(Hash::SHA384)
+
+pub static HKDF_SHA512: Algorithm = Algorithm(Hash::SHA512)
+
+impl Algorithm {
+    fn output_len(self) -> usize {
+        match self.0 {
+            Hash::SHA1 => 20
+            Hash::SHA256 => 32
+            Hash::SHA384 => 48
+            Hash::SHA512 => 64
+        }
+    }
+    fn hmac(self, key: &[u8], message: &[u8]) -> Vec<u8> {
+        match self.0 {
+            Hash::SHA1 => digest::hmac::hmac_sha1(key, message).to_vec()
+            Hash::SHA256 => digest::hmac::hmac_sha256(key, message).to_vec()
+            Hash::SHA384 => hmac_sha384(key, message)
+            Hash::SHA512 => digest::hmac::hmac_sha512(key, message).to_vec()
+        }
+    }
+}
+
+fn hmac_sha384(key: &[u8], message: &[u8]) -> Vec<u8> {
+    let mut block = if key.len() > 128 {
+        digest::sha512::sha384(key).to_vec()
+    } else {
+        key.to_vec()
+    }
+    block.resize(128, 0)
+    let mut inner: Vec<u8> = block.iter().map(fn(b) { *b ^ 0x36 }).collect()
+    inner.extend_from_slice(message)
+    let mut outer: Vec<u8> = block.iter().map(fn(b) { *b ^ 0x5c }).collect()
+    outer.extend_from_slice(&digest::sha512::sha384(&inner))
+    digest::sha512::sha384(&outer).to_vec()
+}
+
+impl KeyType for Algorithm {
+    fn len(&self) -> usize {
+        self.output_len()
+    }
+}
+
+/// The length of what [`Prk::expand`] makes.
+pub trait KeyType {
+    fn len(&self) -> usize
+}
+
+/// A salt.
+pub struct Salt {
+    algorithm: Algorithm
+    value: Vec<u8>
+}
+
+impl fmt::Debug for Salt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.write_str(&format("Salt(Key {{ algorithm: {:?} }})", self.algorithm.0))
+    }
+}
+
+impl Salt {
+    pub fn new(algorithm: Algorithm, value: &[u8]) -> Salt {
+        Salt { algorithm, value: value.to_vec() }
+    }
+    /// HKDF-Extract.
+    pub fn extract(&self, secret: &[u8]) -> Prk {
+        Prk { algorithm: self.algorithm, value: self.algorithm.hmac(&self.value, secret) }
+    }
+    pub fn algorithm(&self) -> Algorithm {
+        self.algorithm
+    }
+}
+
+impl From<Okm<'_, Algorithm>> for Salt {
+    fn from(okm: Okm<'_, Algorithm>) -> Salt {
+        Salt { algorithm: okm.len, value: okm.bytes() }
+    }
+}
+
+/// A pseudorandom key.
+#[derive(Clone)]
+pub struct Prk {
+    algorithm: Algorithm
+    value: Vec<u8>
+}
+
+impl fmt::Debug for Prk {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.write_str(&format("Prk(Key {{ algorithm: {:?} }})", self.algorithm.0))
+    }
+}
+
+impl Prk {
+    /// A key that is already pseudorandom.
+    pub fn new_less_safe(algorithm: Algorithm, value: &[u8]) -> Prk {
+        Prk { algorithm, value: value.to_vec() }
+    }
+    /// HKDF-Expand; an error for more than 255 hashes.
+    pub fn expand<'a, L>(&'a self, info: &'a [&'a [u8]], len: L) -> Result<
+        Okm<'a, L>,
+        Unspecified,
+    > where L: KeyType {
+        let size = len.len()
+        if size > 255 * self.algorithm.output_len() {
+            return Err(Unspecified)
+        }
+        Ok(Okm { prk: self, info, len, size })
+    }
+}
+
+impl From<Okm<'_, Algorithm>> for Prk {
+    fn from(okm: Okm<'_, Algorithm>) -> Prk {
+        Prk { algorithm: okm.len, value: okm.bytes() }
+    }
+}
+
+/// Key material that is still to be made.
+pub struct Okm<'a, L> where L: KeyType {
+    prk: &'a Prk
+    info: &'a [&'a [u8]]
+    len: L
+    /// What `len` said once.
+    size: usize
+}
+
+impl<L> Okm<'_, L> where L: KeyType {
+    pub fn len(&self) -> &L {
+        &self.len
+    }
+    /// Fills `out`, which must have the length asked for.
+    pub fn fill(self, out: &mut [u8]) -> Result<(), Unspecified> {
+        if out.len() != self.size {
+            return Err(Unspecified)
+        }
+        out.copy_from_slice(&self.bytes())
+        Ok(())
+    }
+    fn bytes(&self) -> Vec<u8> {
+        let size = self.size
+        let algorithm = self.prk.algorithm
+        let mut out: Vec<u8> = Vec::with_capacity(size + 64)
+        let mut last: Vec<u8> = Vec::new()
+        let mut round = 1
+        while out.len() < size {
+            for part in self.info {
+                last.extend_from_slice(part)
+            }
+            last.push(round as u8)
+            last = algorithm.hmac(&self.prk.value, &last)
+            out.extend_from_slice(&last)
+            round += 1
+        }
+        out.truncate(size)
+        out
+    }
+}

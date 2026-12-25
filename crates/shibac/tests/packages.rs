@@ -150,6 +150,7 @@ every_package!(
     rs_portable_pty,
     rs_rand,
     rs_regex,
+    rs_ring,
     rs_rusqlite,
     rs_rust_decimal,
     rs_sha1,
