@@ -7,6 +7,7 @@
 //! Some("lit") true
 //! Some("fmt 3") true
 //! Some("in thread") false
+//! explicit panic
 //! true
 //! exit: 0
 //! wasm: skip no catch point on wasm32-wasip1 (a panic ends the process)
@@ -42,6 +43,8 @@ fn payloads() {
     }
     let t = std::thread::spawn(fn() { panic("in thread") }).join().unwrap_err()
     println("{:?} {}", t.downcast_ref::<&str>(), t.is::<i32>())
+    let bare = std::panic::catch_unwind(fn() { panic("explicit panic") }).unwrap_err()
+    println("{}", bare.downcast_ref::<&str>().unwrap())
 }
 
 // `object[key] = v` panics on a missing member.

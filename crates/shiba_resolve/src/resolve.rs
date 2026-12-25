@@ -940,6 +940,9 @@ impl Shared<'_> {
             alias_heads: FxHashMap::default(),
             supertraits: FxHashMap::default(),
             via_alias: None,
+            unsure_inherent: false,
+            in_len: false,
+            in_pat: false,
             synth_id: SYNTHETIC.0,
         };
         r.lower_file(path, file);
@@ -1070,11 +1073,11 @@ struct Resolver<'a> {
     cfg_shadow: Option<&'static str>,
     /// The unresolved name is a one-segment path, so never a module's prefix.
     lone_name: bool,
-    /// The names `use` binds in the enclosing blocks, innermost last.
-    block_uses: Vec<(Symbol, DefId)>,
+    /// The names `use` binds in the enclosing blocks, innermost last, each with the fn of its block.
+    block_uses: Vec<(Symbol, DefId, DefId)>,
     /// The constants, statics and fns of the enclosing blocks, each with the length `block_uses`
-    /// had: what comes after is further in.
-    block_consts: Vec<(DefId, usize)>,
+    /// had: what comes after is further in. Then the fn of the block.
+    block_consts: Vec<(DefId, usize, DefId)>,
     /// What [`Lowering`] seeds a body's outermost scope with; see
     /// [`Lowering::local_item`]. Empty outside a block-item lowering.
     body_seeds: Vec<(Symbol, DefId)>,
@@ -1118,6 +1121,14 @@ struct Resolver<'a> {
     call_paren: Option<Span>,
     /// The type alias the last path's associated item was reached through.
     via_alias: Option<DefId>,
+    /// Set by `path_res` for a `Self::name` that an inherent item may be: only typeck
+    /// can tell whether its impl applies.
+    unsure_inherent: bool,
+    /// Whether an array length or const argument is being lowered: typeck picks no
+    /// impl there.
+    in_len: bool,
+    /// Whether `path_res` is asked for a pattern's path, which may be a const.
+    in_pat: bool,
     /// The next id of a node lowering made up, counting down from
     /// [`SYNTHETIC`] and reset per file, so a file's ids are its own.
     synth_id: u32,
@@ -1131,6 +1142,103 @@ type ByName = (usize, FxHashMap<Symbol, Vec<DefId>>);
 enum ImplHead {
     Def(DefId),
     Prim(hir::PrimTy),
+}
+
+/// How many types `ty` is made of, up to a little over `max`.
+fn type_size(ty: &HirType, max: usize) -> usize {
+    let all = |list: &[HirType]| {
+        (list.iter()).fold(1, |sum, ty| {
+            if sum > max {
+                sum
+            } else {
+                sum + type_size(ty, max)
+            }
+        })
+    };
+    match &ty.kind {
+        hir::TypeKind::Res(_, list) | hir::TypeKind::Tuple(list) => all(list),
+        hir::TypeKind::Ref(_, _, ty)
+        | hir::TypeKind::Ptr(_, ty)
+        | hir::TypeKind::Array(ty, _)
+        | hir::TypeKind::Slice(ty) => 1 + type_size(ty, max),
+        _ => 1,
+    }
+}
+
+/// The const parameter that a length or const argument is.
+fn const_param(expr: &HirExpr) -> Option<DefId> {
+    match &expr.kind {
+        hir::ExprKind::Res(Res::Def(id), _) => Some(*id),
+        _ => None,
+    }
+}
+
+/// `ty` with `args` for an alias's parameters; what is not looked into becomes
+/// [`hir::TypeKind::Infer`], which may be anything.
+fn put_in(ty: &HirType, args: &[(DefId, &HirType)]) -> HirType {
+    if args.is_empty() {
+        return ty.clone();
+    }
+    let all = |list: &[HirType]| list.iter().map(|ty| put_in(ty, args)).collect();
+    let one = |ty: &HirType| Box::new(put_in(ty, args));
+    let kind = match &ty.kind {
+        hir::TypeKind::Res(Res::Def(id), _) if args.iter().any(|(param, _)| param == id) => {
+            let arg = args.iter().find(|(param, _)| param == id);
+            return arg.expect("found above").1.clone();
+        }
+        hir::TypeKind::Res(res, inner) => hir::TypeKind::Res(*res, all(inner)),
+        hir::TypeKind::Ref(life, mutability, inner) => {
+            hir::TypeKind::Ref(*life, *mutability, one(inner))
+        }
+        hir::TypeKind::Ptr(mutability, inner) => hir::TypeKind::Ptr(*mutability, one(inner)),
+        hir::TypeKind::Slice(inner) => hir::TypeKind::Slice(one(inner)),
+        hir::TypeKind::Tuple(items) => hir::TypeKind::Tuple(all(items)),
+        hir::TypeKind::Lifetime(name) => hir::TypeKind::Lifetime(*name),
+        hir::TypeKind::Never => hir::TypeKind::Never,
+        hir::TypeKind::Const(expr) => {
+            let id = const_param(expr);
+            if let Some((_, arg)) = args.iter().find(|(param, _)| Some(*param) == id) {
+                return (*arg).clone();
+            }
+            match expr.kind {
+                hir::ExprKind::Lit(_) => ty.kind.clone(),
+                _ => hir::TypeKind::Infer,
+            }
+        }
+        _ => hir::TypeKind::Infer,
+    };
+    HirType { kind, ..ty.clone() }
+}
+
+/// Whether two lengths or const arguments are the same: known for literals only.
+fn same_const(left: &HirExpr, right: &HirExpr) -> Fit {
+    match (&left.kind, &right.kind) {
+        (
+            hir::ExprKind::Lit(ast::Lit::Int { value: left, .. }),
+            hir::ExprKind::Lit(ast::Lit::Int { value: right, .. }),
+        ) => {
+            if left == right {
+                Fit::Yes
+            } else {
+                Fit::No
+            }
+        }
+        _ => Fit::Maybe,
+    }
+}
+
+/// Whether an impl applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Fit {
+    No,
+    Maybe,
+    Yes,
+}
+
+impl Fit {
+    fn and(self, other: Self) -> Self {
+        self.min(other)
+    }
 }
 
 fn impl_head(ty: &HirType) -> Option<ImplHead> {
@@ -1398,6 +1506,9 @@ impl<'a> Resolver<'a> {
             alias_heads: FxHashMap::default(),
             supertraits: FxHashMap::default(),
             via_alias: None,
+            unsure_inherent: false,
+            in_len: false,
+            in_pat: false,
             synth_id: SYNTHETIC.0,
             failed: Cow::Owned(FxHashMap::default()),
             test_items: FxHashSet::default(),
@@ -1985,7 +2096,7 @@ impl Resolver<'_> {
             );
             at = self.around_block(module);
         }
-        traits.extend(self.block_uses.iter().map(|(_, id)| *id));
+        traits.extend(self.block_uses.iter().map(|(_, id, _)| *id));
         traits.retain(|&id| self.package.def(id).kind == DefKind::Trait);
         traits.sort_unstable_by_key(|id| id.index);
         traits.dedup();
@@ -2045,7 +2156,7 @@ impl Resolver<'_> {
             );
             at = self.around_block(module);
         }
-        traits.extend(self.block_uses.iter().map(|(_, id)| *id));
+        traits.extend(self.block_uses.iter().map(|(_, id, _)| *id));
         traits.retain(|&id| self.package.def(id).kind == DefKind::Trait);
         traits.sort_unstable_by_key(|id| id.index);
         traits.dedup();
@@ -2141,6 +2252,351 @@ impl Resolver<'_> {
             }
             _ => false,
         }
+    }
+
+    /// Whether the impl `id` is one for the type of the impl `imp`, whose
+    /// parameters stand for any type; both are filed under `head`.
+    fn impl_fits(&self, id: DefId, imp: DefId, head: ImplHead) -> Fit {
+        let decl = |at| match self.package.item(at) {
+            Some(hir::ItemKind::Impl(decl)) => Some(decl),
+            _ => None,
+        };
+        let plain = match head {
+            ImplHead::Prim(_) => true,
+            ImplHead::Def(id) => match self.package.item(id) {
+                Some(hir::ItemKind::Struct(item)) => item.generics.params.is_empty(),
+                Some(hir::ItemKind::Enum(item)) => item.generics.params.is_empty(),
+                _ => false,
+            },
+        };
+        let Some(of) = decl(id) else {
+            // Not lowered yet.
+            return if plain { Fit::Yes } else { Fit::Maybe };
+        };
+        if plain && of.where_.is_empty() {
+            return Fit::Yes;
+        }
+        let Some(own) = decl(imp) else {
+            return Fit::Maybe;
+        };
+        let relaxed = |of: &hir::ImplDef, param: DefId| {
+            (of.where_.iter()).any(|bound| bound.unsized_ && bound.param == param)
+        };
+        let mut bound = Vec::new();
+        let shape = self.header_fits(id, &of.self_ty, &own.self_ty, &mut bound, 0);
+        let sized = bound.iter().fold(Fit::Yes, |fit, (param, ty)| {
+            fit.and(if relaxed(of, *param) {
+                Fit::Yes
+            } else {
+                self.type_sized(ty, &|param| relaxed(own, param), 0)
+            })
+        });
+        let shape = shape.and(sized);
+        let same = |ty: &HirType, id: DefId| matches!(&ty.kind, hir::TypeKind::Res(Res::Def(of), args) if *of == id && args.is_empty());
+        // A bound that `imp` has on the same parameter holds.
+        let holds = |clause: &hir::WhereBound| {
+            let Some((_, ty)) = bound.iter().find(|(param, _)| *param == clause.param) else {
+                return false;
+            };
+            !clause.self_ty
+                && clause.proj.is_none()
+                && clause.traits.iter().all(|of| {
+                    of.args.is_empty()
+                        && of.bindings.is_empty()
+                        && own.where_.iter().any(|own| {
+                            !own.self_ty
+                                && own.proj.is_none()
+                                && same(ty, own.param)
+                                && (own.traits.iter()).any(|own| self.bound_gives(own, of.trait_))
+                        })
+                })
+        };
+        if of.where_.iter().all(holds) {
+            shape
+        } else {
+            shape.and(Fit::Maybe)
+        }
+    }
+
+    /// Whether `ty` is `Sized`: a struct or tuple is if its last field is, a parameter
+    /// unless `open` says it is `?Sized`.
+    fn type_sized(&self, ty: &HirType, open: &dyn Fn(DefId) -> bool, depth: u32) -> Fit {
+        if depth > 16 {
+            return Fit::Maybe;
+        }
+        if let Some(ty) = self.expand_alias(ty) {
+            return self.type_sized(&ty, open, depth + 1);
+        }
+        let (id, args) = match &ty.kind {
+            hir::TypeKind::Res(Res::Prim(hir::PrimTy::Str), _)
+            | hir::TypeKind::Slice(_)
+            | hir::TypeKind::Dyn(..) => return Fit::No,
+            hir::TypeKind::QPath(..) | hir::TypeKind::Infer => return Fit::Maybe,
+            hir::TypeKind::Tuple(items) => {
+                let last = items.last();
+                return last.map_or(Fit::Yes, |last| self.type_sized(last, open, depth + 1));
+            }
+            hir::TypeKind::Res(Res::Def(id), args) => (*id, args),
+            hir::TypeKind::Res(Res::Prim(_), _) => return Fit::Yes,
+            hir::TypeKind::Res(..) => return Fit::Maybe,
+            _ => return Fit::Yes,
+        };
+        match self.package.def(id).kind {
+            DefKind::Enum => return Fit::Yes,
+            DefKind::TypeParam if !open(id) => return Fit::Yes,
+            DefKind::Struct => {}
+            _ => return Fit::Maybe,
+        }
+        let Some(hir::ItemKind::Struct(of)) = self.package.item(id) else {
+            return Fit::Maybe;
+        };
+        let Some(field) = of.fields.last() else {
+            return Fit::Yes;
+        };
+        let params = of.generics.params.iter().map(|param| param.def_id);
+        let args = args
+            .iter()
+            .filter(|arg| !matches!(arg.kind, hir::TypeKind::Lifetime(_)));
+        let args: Vec<(DefId, &HirType)> = params.zip(args).collect();
+        let relaxed =
+            |param: DefId| (of.where_.iter()).any(|bound| bound.unsized_ && bound.param == param);
+        // Of a parameter left out, or one that is always `Sized`, only that matters.
+        let given: Vec<_> = (args.iter().copied())
+            .filter(|&(param, ty)| relaxed(param) && type_size(ty, 1000) <= 1000)
+            .collect();
+        let open = |param: DefId| open(param) || relaxed(param);
+        self.type_sized(&put_in(&field.ty, &given), &open, depth + 1)
+    }
+
+    /// Whether the bound `own` gives the trait `wanted`, itself or by a supertrait.
+    fn bound_gives(&self, own: &hir::HirTraitRef, wanted: DefId) -> bool {
+        let mut pending = vec![own];
+        let mut seen: Vec<DefId> = Vec::new();
+        while let Some(of) = pending.pop() {
+            if !of.args.is_empty() || seen.contains(&of.trait_) {
+                continue;
+            }
+            if of.trait_ == wanted {
+                return true;
+            }
+            seen.push(of.trait_);
+            if let Some(hir::ItemKind::Trait(decl)) = self.package.item(of.trait_) {
+                pending.extend(&decl.supertraits);
+            }
+        }
+        false
+    }
+
+    /// Whether `ty` is what the header `of` of the impl `imp` is for; `bound` holds the
+    /// parameters of `imp` met so far.
+    fn header_fits(
+        &self,
+        imp: DefId,
+        of: &HirType,
+        ty: &HirType,
+        bound: &mut Vec<(DefId, HirType)>,
+        depth: u32,
+    ) -> Fit {
+        // Bounded: an alias may name itself (E0701).
+        if depth > 16 {
+            return Fit::Maybe;
+        }
+        if let Some(of) = self.expand_alias(of) {
+            return self.header_fits(imp, &of, ty, bound, depth + 1);
+        }
+        if let Some(ty) = self.expand_alias(ty) {
+            return self.header_fits(imp, of, &ty, bound, depth + 1);
+        }
+        let kind_of = |id: DefId| self.package.def(id).kind;
+        let param = |ty: &HirType| match &ty.kind {
+            hir::TypeKind::Res(Res::Def(id), _)
+                if matches!(kind_of(*id), DefKind::TypeParam | DefKind::ConstParam) =>
+            {
+                Some(*id)
+            }
+            hir::TypeKind::Const(expr) => {
+                const_param(expr).filter(|&id| kind_of(id) == DefKind::ConstParam)
+            }
+            _ => None,
+        };
+        if let Some(id) = param(of).filter(|&id| self.package.def(id).parent == Some(imp)) {
+            if let Some((_, first)) = bound.iter().find(|(param, _)| *param == id) {
+                let first = first.clone();
+                return self.header_fits(imp, &first, ty, bound, depth + 1);
+            }
+            bound.push((id, ty.clone()));
+            return Fit::Yes;
+        }
+        // The same parameter of our own impl; another const parameter may be equal.
+        match (param(of), param(ty)) {
+            (Some(left), Some(right)) if left == right => return Fit::Yes,
+            (Some(id), _) | (_, Some(id)) if kind_of(id) == DefKind::ConstParam => {
+                // Our own stands for any value, so it is no other parameter nor one value.
+                let named = |id| kind_of(id) == DefKind::Const;
+                let plain = |ty: &HirType| {
+                    param(ty).is_some()
+                        || match &ty.kind {
+                            hir::TypeKind::Res(Res::Def(id), _) => named(*id),
+                            hir::TypeKind::Const(expr) => {
+                                matches!(expr.kind, hir::ExprKind::Lit(_))
+                                    || const_param(expr).is_some_and(named)
+                            }
+                            _ => false,
+                        }
+                };
+                return if plain(of) && plain(ty) {
+                    Fit::No
+                } else {
+                    Fit::Maybe
+                };
+            }
+            _ => {}
+        }
+        // What may be any type once it is known.
+        let known = |ty: &HirType| match &ty.kind {
+            hir::TypeKind::Res(Res::Prim(_), _) => true,
+            hir::TypeKind::Res(Res::Def(id), _) => matches!(
+                self.package.def(*id).kind,
+                DefKind::Struct | DefKind::Enum | DefKind::TypeParam
+            ),
+            hir::TypeKind::Ref(..)
+            | hir::TypeKind::Ptr(..)
+            | hir::TypeKind::Array(..)
+            | hir::TypeKind::Slice(_)
+            | hir::TypeKind::Tuple(_)
+            | hir::TypeKind::FnPtr(..)
+            | hir::TypeKind::Dyn(..)
+            | hir::TypeKind::Const(_)
+            | hir::TypeKind::Never => true,
+            _ => false,
+        };
+        if !known(of) || !known(ty) {
+            return Fit::Maybe;
+        }
+        let mut all = |left: &[HirType], right: &[HirType]| {
+            let types = |list: &[HirType]| -> Vec<HirType> {
+                (list.iter())
+                    .filter(|ty| !matches!(ty.kind, hir::TypeKind::Lifetime(_)))
+                    .cloned()
+                    .collect()
+            };
+            let (left, right) = (types(left), types(right));
+            // An argument left out is the parameter's default.
+            let start = if left.len() == right.len() {
+                Fit::Yes
+            } else {
+                Fit::Maybe
+            };
+            (left.iter().zip(&right)).fold(start, |fit, (of, ty)| {
+                fit.and(self.header_fits(imp, of, ty, bound, depth + 1))
+            })
+        };
+        match (&of.kind, &ty.kind) {
+            (hir::TypeKind::Res(of, left), hir::TypeKind::Res(ty, right)) => {
+                if of == ty {
+                    all(left, right)
+                } else {
+                    Fit::No
+                }
+            }
+            (hir::TypeKind::Tuple(left), hir::TypeKind::Tuple(right)) => {
+                if left.len() == right.len() {
+                    all(left, right)
+                } else {
+                    Fit::No
+                }
+            }
+            (hir::TypeKind::Slice(of), hir::TypeKind::Slice(ty)) => {
+                self.header_fits(imp, of, ty, bound, depth + 1)
+            }
+            (hir::TypeKind::Ref(_, left, of), hir::TypeKind::Ref(_, right, ty))
+            | (hir::TypeKind::Ptr(left, of), hir::TypeKind::Ptr(right, ty)) => {
+                if left == right {
+                    self.header_fits(imp, of, ty, bound, depth + 1)
+                } else {
+                    Fit::No
+                }
+            }
+            (hir::TypeKind::Array(of, left), hir::TypeKind::Array(ty, right)) => {
+                let len = |len: &HirExpr| HirType {
+                    kind: hir::TypeKind::Const(Box::new(len.clone())),
+                    ..(**of).clone()
+                };
+                (self.header_fits(imp, of, ty, bound, depth + 1)).and(self.header_fits(
+                    imp,
+                    &len(left),
+                    &len(right),
+                    bound,
+                    depth + 1,
+                ))
+            }
+            (hir::TypeKind::Const(left), hir::TypeKind::Const(right)) => same_const(left, right),
+            (hir::TypeKind::Dyn(left, _), hir::TypeKind::Dyn(right, _)) => {
+                let has = |list: &[hir::HirTraitRef], id| list.iter().any(|of| of.trait_ == id);
+                if !left.iter().all(|of| has(right, of.trait_))
+                    || !right.iter().all(|of| has(left, of.trait_))
+                {
+                    return Fit::No;
+                }
+                left.iter().fold(Fit::Yes, |fit, of| {
+                    let mut same = right.iter().filter(|ty| ty.trait_ == of.trait_);
+                    let (Some(ty), None) = (same.next(), same.next()) else {
+                        return fit.and(Fit::Maybe);
+                    };
+                    let mut fit = fit.and(all(&of.args, &ty.args));
+                    if of.bindings.len() != ty.bindings.len() {
+                        fit = fit.and(Fit::Maybe);
+                    }
+                    for left in &of.bindings {
+                        let right = ty.bindings.iter().find(|right| right.assoc == left.assoc);
+                        fit = fit.and(right.map_or(Fit::Maybe, |right| {
+                            all(
+                                std::slice::from_ref(&left.ty),
+                                std::slice::from_ref(&right.ty),
+                            )
+                        }));
+                    }
+                    fit
+                })
+            }
+            (hir::TypeKind::Never, hir::TypeKind::Never) => Fit::Yes,
+            (hir::TypeKind::FnPtr(..), hir::TypeKind::FnPtr(..)) => Fit::Maybe,
+            _ => Fit::No,
+        }
+    }
+
+    /// The type an alias names, its arguments put in.
+    fn expand_alias(&self, ty: &HirType) -> Option<HirType> {
+        let hir::TypeKind::Res(Res::Def(id), args) = &ty.kind else {
+            return None;
+        };
+        let Some(hir::ItemKind::TypeAlias(alias)) = self.package.item(*id) else {
+            return None;
+        };
+        let args = args
+            .iter()
+            .filter(|arg| !matches!(arg.kind, hir::TypeKind::Lifetime(_)));
+        let params = alias.generics.params.iter().map(|param| param.def_id);
+        let args: Vec<(DefId, &HirType)> = params.zip(args).collect();
+        let whole = args.len() == alias.generics.params.len();
+        // An alias that names itself (E0701) could grow without end.
+        if args.iter().any(|(_, ty)| type_size(ty, 1000) > 1000) {
+            return None;
+        }
+        alias
+            .ty
+            .as_ref()
+            .filter(|_| whole)
+            .map(|ty| put_in(ty, &args))
+    }
+
+    /// A `Self::name` that only typeck could decide, where it does not get to.
+    fn unsure_self(&mut self, path: &ast::Path) {
+        let name = path.segments[1].name;
+        let message = format!(
+            "`Self::{name}` may be this trait's or the type's own `{name}`, whose impl may not apply here; write the type instead of `Self`"
+        );
+        (self.sink).emit(Diagnostic::error(codes::E0724, path.span, message));
     }
 
     /// Note that lowering bodies set `id`'s body, initializer or item.

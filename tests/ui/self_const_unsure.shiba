@@ -1,0 +1,51 @@
+// Whether the type's own const applies takes the type checker, which picks none in a length or pattern.
+struct G<X>(X)
+
+impl<X> G<X> where X: Clone {
+    const N: usize = 1
+}
+
+struct NotClone
+
+trait T {
+    const N: usize
+    fn len() -> usize
+    fn pat(x: usize) -> bool
+}
+
+impl T for G<NotClone> {
+    const N: usize = 3
+    fn len() -> usize {
+        [0u8; Self::N].len()
+//~ E0703 19:15
+//~ E0724 19:15
+    }
+    fn pat(x: usize) -> bool {
+        matches(x)
+    }
+}
+
+impl T for G<u8> {
+    const N: usize = 3
+    fn len() -> usize {
+        let a: [u8; Self::N] = [0; 1]
+//~ E0703 31:21
+//~ E0724 31:21
+        a.len()
+    }
+    fn pat(x: usize) -> bool {
+        match x {
+            Self::N => true
+//~ E0724 38:13
+            _ => false
+        }
+    }
+}
+
+fn matches(x: usize) -> bool {
+    x == 3
+}
+
+fn main() {
+    println("{}", <G<u8> as T>::len())
+}

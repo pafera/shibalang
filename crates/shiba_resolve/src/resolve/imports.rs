@@ -1159,8 +1159,8 @@ impl Resolver<'_> {
     /// The innermost block `use` of `name`.
     pub(super) fn block_use(&self, name: Symbol) -> Option<DefId> {
         (self.block_uses.iter().rev())
-            .find(|(bound, _)| *bound == name)
-            .map(|&(_, id)| id)
+            .find(|(bound, ..)| *bound == name)
+            .map(|&(_, id, _)| id)
     }
 
     pub(super) fn path_head(&self, module: DefId, first: Symbol) -> Option<DefId> {

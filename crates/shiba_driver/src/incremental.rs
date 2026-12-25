@@ -1170,6 +1170,13 @@ pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> F
                     let segments = builder.text(item, range.0, range.1);
                     structure.push(builder.content("impl", &segments));
                     loose.extend(builder.mentions(&segments));
+                    // Its bodies depend on what the header names: whether a struct is
+                    // `Sized` decides whose const `Self::K` is.
+                    let end = decl
+                        .members
+                        .first()
+                        .map_or(range.1, |member| span(member).0);
+                    builder.push("header", range, &[(range.0, end)], Vec::new());
                     continue;
                 };
                 if decl.trait_.is_some() {

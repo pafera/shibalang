@@ -6,6 +6,7 @@
 //! 3 7 7
 //! 4 1 9
 //! 5 1
+//! 55 55 555 75 85
 //! exit: 0
 // The length in a type takes the constant of the block it is in, not an outer one.
 use std::mem::size_of
@@ -31,6 +32,54 @@ fn own<const N: usize>() -> usize {
 fn inner<const N: usize>() -> usize {
     const N: usize = 7
     size_of::<[u8; N]>()
+}
+
+fn used<const N: usize>() -> usize {
+    use other::N
+    size_of::<[u8; N]>() * 10 + N
+}
+
+fn glob<const N: usize>() -> usize {
+    use other::*
+    size_of::<[u8; N]>() * 10 + N
+}
+
+fn beside<const N: usize>() -> usize {
+    const N: usize = 5
+    struct S
+    let _ = S
+    const Z: usize = size_of::<[u8; N]>()
+    W::<N>::n() * 100 + N * 10 + Z
+}
+
+struct Q<const N: usize>
+
+impl<const N: usize> Q<N> {
+    fn method() -> usize {
+        const N: usize = 5
+        struct S
+        impl S {
+            fn g<const N: usize>(&self) -> usize {
+                size_of::<[u8; N]>()
+            }
+        }
+        S.g::<7>() * 10 + size_of::<[u8; N]>()
+    }
+}
+
+trait Len {
+    fn len_of<const N: usize>(&self) -> usize
+}
+
+fn of_impl<const N: usize>() -> usize {
+    const N: usize = 5
+    impl Len for u8 {
+        fn len_of<const N: usize>(&self) -> usize {
+            let x: [u8; N] = [0; N]
+            x.len()
+        }
+    }
+    1u8.len_of::<8>() * 10 + size_of::<[u8; N]>()
 }
 
 mod other {
@@ -73,4 +122,12 @@ fn main() {
         use pkg::other::N
         println("{} {}", size_of::<[u8; N]>(), size_of::<[u8; pkg::N]>())
     }
+    println(
+        "{} {} {} {} {}",
+        used::<4>(),
+        glob::<4>(),
+        beside::<4>(),
+        Q::<3>::method(),
+        of_impl::<4>(),
+    )
 }

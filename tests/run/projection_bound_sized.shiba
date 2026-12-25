@@ -1,0 +1,78 @@
+//! stdout:
+//! 7 7 1
+//! 2 2
+//! exit: 0
+// `T::O: Clone` says that a `T::O` is `Sized`, though `type O: ?Sized`.
+trait M {
+    type O: ?Sized
+    fn mk(&self) -> &Self::O
+}
+
+impl M for i64 {
+    type O = i64
+    fn mk(&self) -> &i64 {
+        self
+    }
+}
+
+struct V<T> {
+    n: u8
+    s: T
+}
+
+trait Z {
+    const K: i64
+    fn z(&self) -> i64
+}
+
+impl<T> V<T> {
+    const K: i64 = 1
+}
+
+impl<T> Z for V<T> {
+    const K: i64 = 5
+    fn z(&self) -> i64 {
+        7
+    }
+}
+
+fn direct<T>(t: &T) -> i64 where T::O: Clone, T: M {
+    V { n: 1, s: t.mk().clone() }.z()
+}
+
+fn nested<T>(t: &T) -> i64 where T::O: Clone, T: M {
+    V { n: 1, s: V { n: 2, s: t.mk().clone() } }.z()
+}
+
+fn own<T>(_t: &T) -> i64 where T::O: Clone, T: M {
+    V::<V<T::O>>::K
+}
+
+struct B<const N: usize>
+
+type AN<const N: usize> = B<N>
+
+impl B<3> {
+    const K: i64 = 9
+}
+
+trait P {
+    const K: i64
+    fn p(x: i64) -> i64
+}
+
+// The own const is for 3 alone, so the pattern is the trait's.
+impl<const N: usize> P for AN<N> {
+    const K: i64 = 4
+    fn p(x: i64) -> i64 {
+        match x {
+            Self::K => 2
+            _ => 0
+        }
+    }
+}
+
+fn main() {
+    println("{} {} {}", direct(&3i64), nested(&3i64), own(&3i64))
+    println("{} {}", <B<3> as P>::p(4), <B<5> as P>::p(4))
+}

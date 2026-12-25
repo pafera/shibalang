@@ -260,7 +260,7 @@ impl Resolver<'_> {
     /// `as _`, a block's `use`), as rustc's trait candidates.
     pub(super) fn trait_in_scope(&self, module: DefId, trait_: DefId) -> bool {
         if self.item_in_scope(module, self.package.def(trait_).name, true) == Some(trait_)
-            || self.block_uses.iter().any(|&(_, id)| id == trait_)
+            || self.block_uses.iter().any(|&(_, id, _)| id == trait_)
         {
             return true;
         }
@@ -292,7 +292,7 @@ impl Resolver<'_> {
         let has = |id: DefId| {
             self.package.def(id).kind == DefKind::Trait && self.child(id, name).is_some()
         };
-        let mut out: Vec<DefId> = (self.block_uses.iter().map(|&(_, id)| id))
+        let mut out: Vec<DefId> = (self.block_uses.iter().map(|&(_, id, _)| id))
             .filter(|&id| has(id))
             .collect();
         if let Some(hir::ItemKind::Impl(decl)) = impl_.and_then(|id| self.package.item(id)) {
@@ -944,8 +944,91 @@ impl Resolver<'_> {
         names
     }
 
+    /// `Self::name` in the trait impl `imp`: the type's inherent const that `module`
+    /// sees, which wins over any trait's (as in rustc), the impl's own included.
+    fn inherent_of_self(&mut self, module: DefId, imp: DefId, name: Symbol) -> Option<DefId> {
+        if self.package.def(imp).kind != DefKind::Impl || self.inherent(imp) {
+            return None;
+        }
+        let head = *self.impl_heads.get(&imp)?;
+        let items: Vec<(DefId, DefId)> = (self.impls.get(&head).into_iter().flatten())
+            .filter(|&&id| self.inherent(id))
+            .filter_map(|&id| Some((id, self.child(id, name)?)))
+            .filter(|&(_, item)| self.package.def(item).kind == DefKind::AssocConst)
+            .filter(|&(_, item)| self.visible(module, item))
+            .collect();
+        if items.is_empty() && self.bodies {
+            self.weak.borrow_mut().push((head, name, true));
+        }
+        let found = !items.is_empty();
+        let mut maybe = Vec::new();
+        for (id, item) in items {
+            match self.impl_fits(id, imp, head) {
+                super::Fit::Yes => return Some(item),
+                super::Fit::Maybe => maybe.push(item),
+                super::Fit::No => {}
+            }
+        }
+        let own = (self.child(imp, name)).or_else(|| self.default_item(&[imp], name));
+        if let Some(id) = own {
+            let is_const = self.package.def(id).kind == DefKind::AssocConst;
+            self.unsure_inherent = is_const && !maybe.is_empty();
+            return None;
+        }
+        if !self.in_len && !self.in_pat {
+            return None;
+        }
+        // Another trait's, if the type has none of its own. One that may fit is taken
+        // when it is the only one, but a length has nobody to check that it does.
+        let others = self.other_trait_consts(module, imp, head, name);
+        match (&maybe[..], &others[..]) {
+            ([], [(item, super::Fit::Yes)]) => return Some(*item),
+            ([item], []) | ([], [(item, _)]) if self.in_pat => return Some(*item),
+            ([], []) => self.unsure_inherent = found && self.in_len,
+            _ => self.unsure_inherent = true,
+        }
+        None
+    }
+
+    /// The consts `name` that other traits give the type of the impl `imp`, by the impls
+    /// that fit it or may: those of traits in scope at `module`, if there are any.
+    fn other_trait_consts(
+        &self,
+        module: DefId,
+        imp: DefId,
+        head: ImplHead,
+        name: Symbol,
+    ) -> Vec<(DefId, super::Fit)> {
+        let blanket = (self.impls.iter())
+            .filter(|(head, _)| {
+                matches!(head, ImplHead::Def(id) if self.package.def(*id).kind == DefKind::TypeParam)
+            })
+            .flat_map(|(&head, impls)| impls.iter().map(move |&id| (head, id)));
+        let direct = self.impls.get(&head).into_iter().flatten();
+        let mut items = Vec::new();
+        for (head, id) in direct.map(|&id| (head, id)).chain(blanket) {
+            let Some(hir::ItemKind::Impl(decl)) = self.package.item(id) else {
+                continue;
+            };
+            let Some(of) = &decl.trait_ref else { continue };
+            let item = (self.child(id, name)).or_else(|| self.default_item(&[id], name));
+            let item = item.filter(|&item| self.package.def(item).kind == DefKind::AssocConst);
+            let Some(item) = item else { continue };
+            let fit = self.impl_fits(id, imp, head);
+            if fit != super::Fit::No {
+                items.push((item, fit, self.trait_in_scope(module, of.trait_)));
+            }
+        }
+        let scoped = items.iter().any(|(_, _, scoped)| *scoped);
+        (items.into_iter())
+            .filter(|(_, _, of)| *of == scoped)
+            .map(|(item, fit, _)| (item, fit))
+            .collect()
+    }
+
     pub(super) fn path_res(&mut self, ctx: &Ctx, path: &ast::Path, type_ns: bool) -> Res {
         self.via_alias = None;
+        self.unsure_inherent = false;
         let Some(first) = path.segments.first().cloned() else {
             return Res::Err;
         };
@@ -1027,7 +1110,15 @@ impl Resolver<'_> {
             let value = (!type_ns && index == last)
                 .then(|| self.value_child(current, segment.name))
                 .flatten();
-            let found = value
+            let value_of_self = index == 1
+                && index == last
+                && first.name.as_str() == "Self"
+                && (!type_ns || self.in_pat);
+            let inherent = value_of_self
+                .then(|| self.inherent_of_self(ctx.module, current, segment.name))
+                .flatten();
+            let found = inherent
+                .or(value)
                 .or_else(|| self.child(current, segment.name))
                 .or_else(|| {
                     self.inner_import(ctx.module, current, segment.name, type_ns || index != last)

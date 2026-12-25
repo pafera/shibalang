@@ -311,6 +311,7 @@ impl Resolver<'_> {
 
     pub(super) fn const_expr(&mut self, ctx: &Ctx, expr: &ast::Expr) -> HirExpr {
         let values = self.block_values(ctx);
+        let outer = std::mem::replace(&mut self.in_len, true);
         let mut lowering = Lowering::new(self, ctx.clone(), ctx.owner, false);
         lowering.push_scope();
         for (name, id) in values {
@@ -318,6 +319,7 @@ impl Resolver<'_> {
         }
         let value = lowering.expr(expr);
         lowering.pop_scope();
+        self.in_len = outer;
         value
     }
 
@@ -326,29 +328,29 @@ impl Resolver<'_> {
         let mut own = self.block_consts.iter().peekable();
         let mut all = Vec::new();
         for at in 0..=self.block_uses.len() {
-            while let Some((id, _)) = own.next_if(|(_, from)| *from == at) {
-                all.push((self.package.def(*id).name, *id));
+            while let Some(&(id, _, of)) = own.next_if(|(_, from, _)| *from == at) {
+                all.push((self.package.def(id).name, id, of));
             }
             all.extend(self.block_uses.get(at));
         }
-        all.retain(|&(name, id)| {
+        all.retain(|&(name, id, of)| {
             let value = matches!(
                 self.package.def(id).kind,
                 DefKind::Const | DefKind::Static | DefKind::Fn
             );
-            value && !self.param_hides(ctx, name, id)
+            value && !self.param_hides(ctx, name, of)
         });
-        all
+        all.into_iter().map(|(name, id, _)| (name, id)).collect()
     }
 
-    /// Whether a const parameter `name` hides `id`, an item of a block: that of a fn further
-    /// in does, and that of the fn the block is in does not.
-    fn param_hides(&self, ctx: &Ctx, name: Symbol, id: DefId) -> bool {
+    /// Whether a const parameter hides the `name` that a block of the fn `of` gives an item: that
+    /// of a fn further in does, and that of `of` or around it does not.
+    fn param_hides(&self, ctx: &Ctx, name: Symbol, of: DefId) -> bool {
         let param = (ctx.generics.iter())
             .find(|&&(own, param)| own == name && self.is_const_param(param))
             .and_then(|&(_, param)| self.package.def(param).parent);
-        param.is_some_and(|of| {
-            !std::iter::successors(Some(id), |&at| self.package.def(at).parent).any(|at| at == of)
+        param.is_some_and(|by| {
+            !std::iter::successors(Some(of), |&at| self.package.def(at).parent).any(|at| at == by)
         })
     }
 

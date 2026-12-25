@@ -1428,10 +1428,10 @@ impl<'a> Here<'a> {
         expr: &Expr,
         locals: Locals<'_>,
     ) -> Vec<(&'p syn::PatIdent, Ty, bool)> {
-        fn pairs<'p, T>(
-            pattern: &'p syn::PatTuple,
+        fn pairs<T>(
+            pattern: &syn::PatTuple,
             parts: impl ExactSizeIterator<Item = T>,
-        ) -> Vec<(&'p syn::Pat, T)> {
+        ) -> Vec<(&syn::Pat, T)> {
             if pattern.elems.len() == parts.len()
                 && !(pattern.elems.iter()).any(|part| matches!(part, syn::Pat::Rest(_)))
             {

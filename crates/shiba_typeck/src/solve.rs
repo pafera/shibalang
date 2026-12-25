@@ -223,15 +223,15 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         let tcx = self.tcx();
         let pkg = self.ctxt.pkg();
         let ty = self.infcx.resolve(ty);
+        // `where Self: Sized` or a `Sized` supertrait re-adds the bound.
+        let bound_sized = || {
+            let sized = self.ctxt.lang_item("Sized");
+            (param_env.iter())
+                .any(|bound| Some(bound.trait_) == sized && self.infcx.resolve(bound.self_ty) == ty)
+        };
         match tcx.kind(ty) {
+            TyKind::Param(..) | TyKind::Projection { .. } if bound_sized() => false,
             TyKind::Param(index, _) => {
-                // `where Self: Sized` or a `Sized` supertrait re-adds the bound.
-                let sized = self.ctxt.lang_item("Sized");
-                if param_env.iter().any(|bound| {
-                    Some(bound.trait_) == sized && self.infcx.resolve(bound.self_ty) == ty
-                }) {
-                    return false;
-                }
                 let mut current = self.owner;
                 while let Some(id) = current {
                     let generics = self.ctxt.generics_of(id);
@@ -277,6 +277,26 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             self.tcx().kind(ty),
             TyKind::Slice(_) | TyKind::Str | TyKind::Dyn(..)
         ) || self.is_relaxed(ty, param_env)
+    }
+
+    /// What decides whether `ty` is `Sized`: the last field of a struct or tuple, and of
+    /// that in turn.
+    fn tail(&self, ty: Ty) -> Ty {
+        let mut ty = self.infcx.resolve(ty);
+        // Bounded: a struct may hold itself behind no pointer (an error of its own).
+        for _ in 0..64 {
+            let last = match self.tcx().kind(ty) {
+                TyKind::Tuple(items) => items.last().copied(),
+                TyKind::Adt(id, substs) => (self.ctxt.adt_def(id))
+                    .filter(|_| self.ctxt.pkg().def(id).kind == DefKind::Struct)
+                    .and_then(|def| def.variants.first()?.fields.last())
+                    .map(|field| self.ctxt.field_ty(field, &substs)),
+                _ => None,
+            };
+            let Some(last) = last else { break };
+            ty = self.infcx.resolve(last);
+        }
+        ty
     }
 
     /// A closure's kind: the body's own record, else the package's.
@@ -1556,6 +1576,16 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             }
         }
         true
+    }
+
+    /// [`Self::params_are_sized`], looking for the unsized type inside structs and tuples
+    /// too. Not for selection: impls of std leave out `?Sized` where rustc's have it.
+    pub fn params_end_sized(&self, def: DefId, substs: &Substs, param_env: &[TraitRef]) -> bool {
+        let ends = substs.0.iter().map(|arg| match arg {
+            GenericArg::Ty(ty) => GenericArg::Ty(self.tail(*ty)),
+            region @ GenericArg::Region(_) => *region,
+        });
+        self.params_are_sized(def, &Substs::new(ends.collect::<Vec<_>>()), param_env)
     }
 
     /// Whether every type argument of `reference` meets the trait's

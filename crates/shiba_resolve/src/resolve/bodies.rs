@@ -115,7 +115,7 @@ impl<'r, 'a> Lowering<'r, 'a> {
                         | DefKind::Mod
                 );
                 if named && self.r.visible_to(self.ctx.module, id, false) {
-                    self.r.block_uses.push((name, id));
+                    self.r.block_uses.push((name, id, self.owner));
                     if matches!(data.kind, DefKind::Const | DefKind::Static | DefKind::Fn) {
                         if let Some(scope) = self.scopes.last_mut() {
                             scope.insert(name, Binding::Item(id));
@@ -145,10 +145,10 @@ impl<'r, 'a> Lowering<'r, 'a> {
             };
             // A trait `use`d as `_` is in scope; `_` names nothing.
             if let (Res::Def(id), true) = (res, name.as_str() == "_") {
-                self.r.block_uses.push((name, id));
+                self.r.block_uses.push((name, id, self.owner));
             }
             if let (Res::Def(id), false) = (res, name.as_str() == "_") {
-                self.r.block_uses.push((name, id));
+                self.r.block_uses.push((name, id, self.owner));
                 // A value it names hides an outer local.
                 let kind = self.r.package.def(id).kind;
                 if matches!(kind, DefKind::Const | DefKind::Static | DefKind::Fn) {
@@ -232,7 +232,7 @@ impl<'r, 'a> Lowering<'r, 'a> {
                     if let Some(id) = self.r.alloc_item(self.owner, item) {
                         self.local_items.insert(item.id, id);
                         let uses = self.r.block_uses.len();
-                        self.r.block_consts.push((id, uses));
+                        self.r.block_consts.push((id, uses, self.owner));
                         let name = self.r.package.def(id).name;
                         if let Some(scope) = self.scopes.last_mut() {
                             scope.insert(name, Binding::Item(id));
@@ -290,7 +290,7 @@ impl<'r, 'a> Lowering<'r, 'a> {
                 _ => {}
             }
             // And an outer block's `use`.
-            self.r.block_uses.push((name, id));
+            self.r.block_uses.push((name, id, self.owner));
         }
     }
 
@@ -455,6 +455,11 @@ impl<'r, 'a> Lowering<'r, 'a> {
             ast::ExprKind::Path(path, turbofish) => {
                 let mut res = self.expr_path(path);
                 let alias = self.r.via_alias.take();
+                let unsure = std::mem::take(&mut self.r.unsure_inherent);
+                if unsure && self.r.in_len {
+                    self.r.unsure_self(path);
+                    res = Res::Err;
+                }
                 let mut args = self.turbofish(path, turbofish.as_deref());
                 let own = self.ctx.self_ty.and_then(|id| self.r.impl_adt(id));
                 let through_self = path.segments[0].name.as_str() == "Self"
@@ -600,7 +605,9 @@ impl<'r, 'a> Lowering<'r, 'a> {
             }
             ast::ExprKind::ArrayRepeat(value, count) => {
                 let value = Box::new(self.expr(value));
+                let outer = std::mem::replace(&mut self.r.in_len, true);
                 let count = Box::new(self.expr(count));
+                self.r.in_len = outer;
                 hir::ExprKind::ArrayRepeat(value, count)
             }
             ast::ExprKind::StructLit(path, turbofish, fields, base) => {
@@ -1603,7 +1610,13 @@ impl<'r, 'a> Lowering<'r, 'a> {
                 return hir::PatKind::Res(self.r.path_res(&self.ctx, path, false));
             }
         }
+        let outer = std::mem::replace(&mut self.r.in_pat, true);
         let res = self.r.path_res(&self.ctx, path, true);
+        self.r.in_pat = outer;
+        if std::mem::take(&mut self.r.unsure_inherent) {
+            self.r.unsure_self(path);
+            return hir::PatKind::Res(Res::Err);
+        }
         let res = self.ambiguous_pat_const(path, res);
         let res = self.param_pat_const(path, res);
         hir::PatKind::Res(res)
@@ -1619,12 +1632,16 @@ impl<'r, 'a> Lowering<'r, 'a> {
             return None;
         }
         let uses = &self.r.block_uses;
-        let own = self.r.block_consts.iter().rfind(|(own, _)| *own == id);
+        let own = self.r.block_consts.iter().rfind(|(own, ..)| *own == id);
         let from = match own {
-            Some(&(_, from)) => from,
-            None => uses.iter().rposition(|&bound| bound == (name, id))? + 1,
+            Some(&(_, from, _)) => from,
+            None => {
+                uses.iter()
+                    .rposition(|&(bound, to, _)| (bound, to) == (name, id))?
+                    + 1
+            }
         };
-        let hidden = uses[from..].iter().any(|&(bound, other)| {
+        let hidden = uses[from..].iter().any(|&(bound, other, _)| {
             let kind = self.r.package.def(other).kind;
             bound == name && matches!(kind, DefKind::Variant | DefKind::Struct | DefKind::Const)
         });
