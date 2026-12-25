@@ -1,20 +1,23 @@
 //! stdout:
-//! 8 16 8 8 803
-//! 8 8
+//! 1 2 1 1 103
+//! 1 1
 // A constant of a generic impl knows the size of a pointer to what is always `Sized`.
 use std::mem::size_of
+
+// In pointers, so that it is the same on wasm.
+const P: usize = size_of::<usize>()
 
 struct Foo<A> { a: A }
 
 const fn pair<T, U>() -> usize {
-    size_of::<&T>() * 100 + size_of::<U>()
+    size_of::<&T>() / P * 100 + size_of::<U>()
 }
 
 impl<A> Foo<A> {
-    const REF: usize = size_of::<&A>()
-    const SLICE: usize = size_of::<&[A]>()
-    const RAW: usize = size_of::<*mut A>()
-    const VEC: usize = size_of::<&Vec<A>>()
+    const REF: usize = size_of::<&A>() / P
+    const SLICE: usize = size_of::<&[A]>() / P
+    const RAW: usize = size_of::<*mut A>() / P
+    const VEC: usize = size_of::<&Vec<A>>() / P
     const PAIR: usize = pair::<Vec<A>, [u8; 3]>()
     fn show(&self) {
         println("{} {} {} {} {}", Self::REF, Self::SLICE, Self::RAW, Self::VEC, Self::PAIR)
@@ -24,14 +27,14 @@ impl<A> Foo<A> {
 struct Items<I> where I: Iterator { from: I }
 
 impl<I> Items<I> where I: Iterator {
-    const REF: usize = size_of::<&I::Item>()
+    const REF: usize = size_of::<&I::Item>() / P
     fn show(&self) -> usize {
         Self::REF
     }
 }
 
 trait Own: Sized {
-    const REF: usize = size_of::<&Self>()
+    const REF: usize = size_of::<&Self>() / P
 }
 
 impl Own for u8 {}
