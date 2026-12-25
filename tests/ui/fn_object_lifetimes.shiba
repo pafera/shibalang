@@ -1,0 +1,45 @@
+// A function used as a `fn` type takes and gives objects that live as long as the
+// type says.
+trait Speak {
+    fn say(&self) -> i32
+}
+
+fn forever(call: Box<dyn Speak>) -> i32 {
+    call.say()
+}
+
+fn any(call: Box<dyn Speak + '_>) -> i32 {
+    call.say()
+}
+
+fn takes<'a>(text: &'a i32) {
+    let bad: fn(Box<dyn Speak + 'a>) -> i32 = forever //~ E0805 16:47
+    let good: fn(Box<dyn Speak + 'a>) -> i32 = any
+    let same: fn(Box<dyn Speak>) -> i32 = forever
+}
+
+fn short<'a>(make: fn() -> Box<dyn Speak + 'a>) -> fn() -> Box<dyn Speak> {
+    make //~ E0805 22:5
+}
+
+fn behind<'a>(call: fn(&'a (dyn Speak + 'static)) -> i32) -> fn(&'a (dyn Speak + 'a)) -> i32 {
+    call //~ E0805 26:5
+}
+
+fn covered<'a>(call: fn(&'a (dyn Speak + 'a)) -> i32) -> fn(&'a (dyn Speak + 'static)) -> i32 {
+    call
+}
+
+fn long<'a>(make: fn() -> Box<dyn Speak>) {
+    let good: fn() -> Box<dyn Speak + 'a> = make
+}
+
+fn tied(call: &i32) -> Box<dyn Speak + '_> {
+    panic(&format("{call}"))
+}
+
+fn free() -> (fn(&i32) -> Box<dyn Speak>, fn(&i32) -> Box<dyn Speak + '_>) {
+    (tied, tied) //~ E0805 42:6
+}
+
+fn main() {}

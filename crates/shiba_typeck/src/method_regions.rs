@@ -88,9 +88,12 @@ pub(crate) struct Regions<'a, 'pkg> {
     /// The trait's and the impl's lifetime of the reference right around, which an
     /// object without one has too.
     within: Option<[Region; 2]>,
-    /// While a callable is compared: an object without a lifetime in a closure's
-    /// signature has one that is still inferred.
+    /// The callable is a closure: an object without a lifetime in its signature has
+    /// one that is still inferred.
     inferred: bool,
+    /// Which side's elided object lifetime is chosen to fit, and what one stands for in
+    /// a callable's result.
+    objects: ([bool; 2], Option<[Region; 2]>),
 }
 
 /// What the lifetimes without a name are in a result.
@@ -159,6 +162,7 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
             result: None,
             within: None,
             inferred: false,
+            objects: ([false, true], None),
         }
     }
 
@@ -192,22 +196,21 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
         if from.0.len() != to.0.len() {
             return;
         }
-        let from = self.bind(from, true, !flip);
-        let to = self.bind(to, false, flip);
-        let outside = (
-            self.within.take(),
-            std::mem::replace(&mut self.inferred, true),
-        );
+        let (from, theirs) = self.bind(from, true, !flip);
+        let (to, ours) = self.bind(to, false, flip);
+        let outside = (self.within.take(), self.objects);
+        self.objects = ([!flip, flip], None);
         for (&a, &b) in from.0.iter().zip(&to.0) {
             self.relate(a, b, !flip);
         }
+        self.objects.1 = Some([theirs, ours]);
         self.relate(from.1, to.1, flip);
-        (self.within, self.inferred) = outside;
+        (self.within, self.objects) = outside;
     }
 
     /// Marks the lifetimes a `fn` type binds; an elided one of its result is
     /// one of its inputs' (SPEC §4.2).
-    fn bind(&mut self, sig: &Sig, of_trait: bool, chosen: bool) -> Sig {
+    fn bind(&mut self, sig: &Sig, of_trait: bool, chosen: bool) -> (Sig, Region) {
         let tcx = self.ctxt.tcx();
         let mut bind = Bind {
             next: &mut self.next,
@@ -223,6 +226,7 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
         let result = bind.mark();
         bind.elided = Some(result);
         let output = bind.fold_ty(tcx, sig.1);
+        let elided = result;
         let result = self.node(result, of_trait);
         for source in sources {
             let source = self.node(source, of_trait);
@@ -232,7 +236,7 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
                 self.given.insert((source, result));
             }
         }
-        (inputs, output, sig.2)
+        ((inputs, output, sig.2), elided)
     }
 
     /// A `want` value is given as a `have`; `flip` in a parameter of a `fn`
@@ -291,8 +295,15 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
                     (Some(_), _) if x == Region::Erased && y == Region::Erased => None,
                     (Some(within), _) => Some(within),
                     (None, Some(result)) => Some(result.elided),
-                    (None, None) if self.inferred => None,
-                    (None, None) => Some([self.mark(false), self.mark(true)]),
+                    (None, None)
+                        if self.inferred && (x == Region::Erased || y == Region::Erased) =>
+                    {
+                        None
+                    }
+                    (None, None) => Some(match self.objects {
+                        (_, Some(elided)) => elided,
+                        ([x, y], None) => [self.mark(x), self.mark(y)],
+                    }),
                 };
                 if let Some([theirs, ours]) = elided {
                     let named = |region, elided| match region {
@@ -771,7 +782,13 @@ pub fn strengthens(ctxt: &GlobalCtxt<'_>, owner: Option<DefId>, want: Ty, have: 
     match (tcx.kind(want), tcx.kind(have)) {
         (TyKind::FnPtr(inputs, output), _) => {
             called_sig(ctxt, have).is_some_and(|(sig, declared)| {
-                !fits(ctxt, owner, &sig, declared, &(inputs, output, false))
+                let closure = matches!(tcx.kind(have), TyKind::Closure(..));
+                !fits(
+                    ctxt,
+                    owner,
+                    (&sig, declared, closure),
+                    &(inputs, output, false),
+                )
             })
         }
         (TyKind::Adt(x, xs), TyKind::Adt(y, ys)) if x == y => xs
@@ -794,8 +811,7 @@ pub fn strengthens(ctxt: &GlobalCtxt<'_>, owner: Option<DefId>, want: Ty, have: 
 fn fits(
     ctxt: &GlobalCtxt<'_>,
     owner: Option<DefId>,
-    have: &Sig,
-    declared: Vec<(Node, Node)>,
+    (have, declared, closure): (&Sig, Vec<(Node, Node)>, bool),
     want: &Sig,
 ) -> bool {
     // The bounds the caller declares on its own lifetimes hold.
@@ -818,7 +834,8 @@ fn fits(
         met: Default::default(),
         result: None,
         within: None,
-        inferred: false,
+        inferred: closure,
+        objects: ([false, true], None),
     };
     regions.callable(have, want, false);
     regions.hold()
