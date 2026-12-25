@@ -184,7 +184,11 @@ impl Live<'_> {
             Stmt::Mention(place) | Stmt::FakeRead(place) | Stmt::Ascribe(_, place) => {
                 reads_place(place, state);
             }
-            Stmt::StorageLive(_) | Stmt::StorageDead(_) | Stmt::Nop => {}
+            // Its value starts after this, or is gone.
+            Stmt::StorageLive(local) | Stmt::StorageDead(local) => {
+                state.remove(local.0);
+            }
+            Stmt::Nop => {}
         }
     }
 }
@@ -250,12 +254,15 @@ fn reads_index_locals(place: &Place, state: &mut BitSet) {
     }
 }
 
-/// A write kills the local it writes, unless it writes through a pointer.
+/// A write kills the local it writes, unless it writes through a pointer or a part only:
+/// what the rest holds is still read later.
 fn writes_place(place: &Place, state: &mut BitSet) {
     if place.proj.iter().any(|proj| matches!(proj, Proj::Deref)) {
         // Writing through a reference reads the reference.
         reads_place(place, state);
         return;
     }
-    state.remove(place.local.0);
+    if place.proj.is_empty() {
+        state.remove(place.local.0);
+    }
 }
