@@ -89,6 +89,16 @@ fn reads_tagged_and_untagged() {
     }
 }
 
+#[derive(Deserialize)]
+struct Lists {
+    a: Vec<Vec<i64>>
+    #[json(default)]
+    t: Vec<Row>
+}
+
+#[derive(Deserialize)]
+struct Row { n: i64 }
+
 #[test]
 fn errors_carry_the_key_path_and_position() {
     let bad: Result<Config, _> = from_str(
@@ -116,6 +126,17 @@ fn errors_carry_the_key_path_and_position() {
     assert(e2b.message.contains("providers"), "path")
     assert_eq(e2b.line, 5)
     assert_eq(e2b.col, 8)
+    // An element is found by its place, in arrays and in lists of tables.
+    for (text, message, line, col) in [
+        ("a = [\n  [1, 2],\n  [3, \"x\"],\n]\n", "field `a[1][1]`: ", 3, 7),
+        ("a = []\n[[t]]\nn = 1\n[[t]]\nn = true\n", "field `t[1].n`: ", 5, 5),
+        ("a = []\n[[t]]\nn = 1\n[[t]]\n", "field `t[1]`: missing field `n`", 4, 1),
+        ("a = []\nt = [{n = 1}, {}]\n", "field `t[1]`: missing field `n`", 2, 15),
+    ] {
+        let e = from_str::<Lists>(text).err().unwrap()
+        assert(e.message.starts_with(message), &format("{}", e.message))
+        assert_eq((message, e.line, e.col), (message, line, col))
+    }
     let missing: Result<Config, _> = from_str("when = \"w\"\n")
     let miss = missing.unwrap_err()
     assert(miss.message.contains("missing field"), "missing")
