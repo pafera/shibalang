@@ -268,7 +268,7 @@ pub struct Crate {
     pub methods: BTreeSet<String>,
     /// The types with a `Deref`.
     pub derefs: BTreeSet<String>,
-    /// The types with each method.
+    /// The types with each method in an `impl` of their own.
     pub having: BTreeMap<String, BTreeSet<String>>,
     /// Every name a path of the crate starts with, or a `use` brings in.
     pub heads: BTreeSet<String>,
@@ -281,6 +281,8 @@ pub struct Crate {
     /// The words of the type or first value of each static, function, parameter
     /// and local, and of each field by `.name` (`Type.0`): one set for each declaration.
     pub typed: BTreeMap<String, Vec<BTreeSet<String>>>,
+    /// For each set in `typed`, the names of the path it starts with.
+    pub outers: BTreeMap<String, BTreeSet<Vec<String>>>,
     /// The words of what each function returns.
     pub returns: BTreeMap<String, Vec<BTreeSet<String>>>,
     /// The functions that are `async`, of the whole project.
@@ -361,12 +363,37 @@ fn is_serde(signature: &syn::Signature) -> bool {
     signature.ident == "serialize" || signature.ident == "deserialize"
 }
 
+/// The names of the path that `of`, a type or a value, starts with.
+pub fn outer(of: &impl ToTokens) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut tokens = of.to_token_stream().into_iter().peekable();
+    while let Some(token) = tokens.next() {
+        match token {
+            TokenTree::Punct(mark) if mark.as_char() == '\'' => {
+                tokens.next();
+            }
+            TokenTree::Punct(mark) if matches!(mark.as_char(), '&' | ':') => {}
+            TokenTree::Ident(name) if name == "mut" => {}
+            TokenTree::Ident(name) => {
+                found.push(name.to_string());
+                if !matches!(tokens.peek(), Some(TokenTree::Punct(mark)) if mark.as_char() == ':') {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    found
+}
+
 struct Typed<'a>(&'a mut Crate);
 
 impl Typed<'_> {
     fn add(&mut self, name: &impl ToString, of: &impl ToTokens) {
         let mut found = BTreeSet::new();
         words(of.to_token_stream(), &mut found);
+        let outers = self.0.outers.entry(name.to_string()).or_default();
+        outers.insert(outer(of));
         let all = self.0.typed.entry(name.to_string()).or_default();
         if !all.contains(&found) {
             all.push(found);
@@ -424,7 +451,7 @@ impl<'ast> Visit<'ast> for Typed<'_> {
                 }
             }
         }
-        if let syn::Type::Path(ty) = &*item.self_ty {
+        if let (None, syn::Type::Path(ty)) = (&item.trait_, &*item.self_ty) {
             let on = ty.path.segments.last().map(|last| last.ident.to_string());
             for item in &item.items {
                 if let (syn::ImplItem::Fn(item), Some(on)) = (item, &on) {

@@ -96,11 +96,10 @@ fn under(packages: &[CargoPackage], at: usize, on: &str) -> Vec<String> {
 
 /// The member with a dependency on the package `at` that names its `feature`.
 fn asks<'a>(packages: &'a [CargoPackage], at: usize, feature: &str) -> Option<&'a str> {
+    let (at, feature) = leads(packages, at, feature)?;
     let dir = &packages[at].dir;
     let names = |dep: &Dep| {
-        !dep.optional
-            && dep.path.as_ref() == Some(dir)
-            && dep.features.iter().any(|on| on == feature)
+        !dep.optional && dep.path.as_ref() == Some(dir) && dep.features.contains(&feature)
     };
     let by = packages
         .iter()

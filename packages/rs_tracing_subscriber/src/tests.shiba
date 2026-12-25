@@ -55,7 +55,8 @@ fn the_longest_matching_directive_decides() {
     let numbered = EnvFilter::new("3,db=5,off=0,bare=")
     assert(numbered.passes(Level::INFO, "x") && !numbered.passes(Level::DEBUG, "x"))
     assert(numbered.passes(Level::TRACE, "db") && !numbered.passes(Level::ERROR, "off"))
-    assert(numbered.passes(Level::ERROR, "bare") && !numbered.passes(Level::WARN, "bare"))
+    assert(numbered.passes(Level::TRACE, "bare") && EnvFilter::try_new("=info").is_err())
+    assert(EnvFilter::try_new("+3").is_err() && EnvFilter::try_new("app= 5").is_err())
     assert(EnvFilter::try_new("app=loud").is_err() && EnvFilter::try_new("[span]=info").is_err())
 }
 

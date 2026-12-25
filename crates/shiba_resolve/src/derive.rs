@@ -867,6 +867,21 @@ fn simple_name(ty: &Type) -> Option<&str> {
     }
 }
 
+/// Whether `ty` is a `String` or `str`, maybe in an `Option` or a `Box` or behind a reference.
+fn is_text(ty: &Type) -> bool {
+    match &ty.kind {
+        TypeKind::Ref(_, _, inner) => is_text(inner),
+        TypeKind::Path(path, args) => match (path.segments.last(), args.as_slice()) {
+            (Some(last), []) => matches!(last.name.as_str(), "String" | "str"),
+            (Some(last), [inner]) => {
+                matches!(last.name.as_str(), "Option" | "Box") && is_text(inner)
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 fn class(ty: &Type) -> Class {
     match simple_name(ty) {
         Some("f32" | "f64") => Class::Float,
@@ -1014,6 +1029,16 @@ fn refusal(target: &Target, trait_: &str, asked: &[&str]) -> Option<(shiba_diag:
         }
         for variant in &target.variants {
             for field in &variant.fields {
+                if field.json.flatten && is_text(field.ty) {
+                    return Some((
+                        codes::E0505,
+                        format!(
+                            "cannot derive `{trait_}` for `{name}`: `{}` is text, which has no \
+                             members to `flatten`",
+                            field.suffix
+                        ),
+                    ));
+                }
                 let conflict = if field.json.flatten {
                     "flatten"
                 } else {

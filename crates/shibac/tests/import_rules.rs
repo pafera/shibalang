@@ -2509,3 +2509,41 @@ fn the_rest_of_a_feature_of_another_member_stays_on() {
         assert!(port.contains(text), "{port}");
     }
 }
+
+/// `into_inner` of a lock is a `Result` however the lock is reached, whatever it holds, and
+/// beside a type with a `lock` of its own.
+#[test]
+fn a_lock_is_taken_apart_as_in_rust() {
+    same(
+        r#"
+use std::cell::{Cell, RefCell};
+use std::ops::Deref;
+use std::sync::{Arc, LockResult, Mutex, MutexGuard, RwLock};
+struct Own(Mutex<i32>);
+impl Deref for Own { type Target = Mutex<i32>; fn deref(&self) -> &Mutex<i32> { &self.0 } }
+impl Own { fn lock(&self) -> LockResult<MutexGuard<'_, i32>> { println!("own"); self.0.lock() } }
+struct W { b: i32 }
+impl W { fn into_inner(self) -> i32 { self.b } }
+struct S { a: Mutex<Option<i32>>, c: Mutex<RefCell<i32>>, w: Mutex<W>, j: Arc<Mutex<Result<i32, String>>> }
+struct P(Mutex<Option<i32>>, Cell<Option<i32>>);
+fn taken(m: RwLock<Option<i32>>) -> Option<i32> { m.into_inner().unwrap() }
+fn main() {
+    let s = S { a: Mutex::new(None), c: Mutex::new(RefCell::new(3)), w: Mutex::new(W { b: 4 }), j: Arc::new(Mutex::new(Err("x".into()))) };
+    let r = &s.j;
+    println!("{}", r.lock().is_ok());
+    let q = s.j.clone();
+    println!("{}", q.lock().is_err());
+    let l = s.a;
+    println!("{:?}", l.into_inner().unwrap());
+    println!("{} {}", s.c.into_inner().unwrap().into_inner(), s.w.into_inner().unwrap().into_inner());
+    let m = if taken(RwLock::new(Some(2))).is_some() { Mutex::new(Some(1)) } else { Mutex::new(None) };
+    { let m = Cell::new(Some(7)); println!("{:?}", m.into_inner().unwrap()); }
+    println!("{:?}", m.into_inner().unwrap());
+    let p = P(Mutex::new(Some(1)), Cell::new(Some(2)));
+    println!("{:?} {:?}", p.0.into_inner().unwrap(), p.1.into_inner().unwrap());
+    println!("{:?}", Arc::try_unwrap(Arc::new(Mutex::new(Some(5)))).unwrap().into_inner().unwrap());
+    println!("{}", Own(Mutex::new(1)).lock().unwrap_or_else(|e| e.into_inner()));
+}
+"#,
+    );
+}

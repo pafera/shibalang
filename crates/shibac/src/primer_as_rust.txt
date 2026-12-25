@@ -776,6 +776,7 @@ fn Mutex<T>::new
 struct MutexGuard
 struct RwLock
 fn RwLock<T>::new
+fn RwLock<T>::into_inner
 struct RwLockReadGuard
 struct RwLockWriteGuard
 struct Condvar

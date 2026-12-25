@@ -131,7 +131,11 @@ impl<'ast> Visit<'ast> for Kept {
                 .iter()
                 .any(|it| last.ident == it)
         });
-        for given in &arguments(call) {
+        let given = arguments(call);
+        // Beside other work the `.await` may come late.
+        let only = |given: &Expr| matches!(bare(given), Expr::Call(call) if ident(&call.func).as_ref() == Some(&self.name));
+        let waits = waits && given.iter().all(only);
+        for given in &given {
             if !(waits && self.at_once(given)) {
                 self.visit_expr(given);
             }

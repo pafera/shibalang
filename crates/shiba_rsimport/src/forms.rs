@@ -29,7 +29,8 @@ fn is_simple(value: &Expr) -> bool {
         }
     }
     match value {
-        Expr::Path(_) | Expr::Lit(_) | Expr::Closure(_) | Expr::Macro(_) => true,
+        Expr::Path(_) | Expr::Lit(_) | Expr::Closure(_) => true,
+        Expr::Macro(call) => crate::rules::arguments(&call.mac).iter().all(is_simple),
         Expr::Field(_) => is_place(value),
         Expr::Reference(inner) => is_place(&inner.expr),
         Expr::Paren(inner) => is_simple(&inner.expr),

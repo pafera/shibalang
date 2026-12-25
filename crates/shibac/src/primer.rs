@@ -194,6 +194,8 @@ pub const LEAN_OMIT: &[&str] = &[
     "trait DerefView",
     // As `Mutex::lock_result`, which stays: Rust's call with the poison error.
     "fn Mutex<T>::try_lock_result",
+    "fn Mutex<T>::into_inner_result",
+    "fn RwLock<T>::into_inner_result",
     "fn RwLock<T>::read_result",
     "fn RwLock<T>::write_result",
     "fn RwLock<T>::try_read_result",

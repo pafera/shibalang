@@ -1,0 +1,5 @@
+// Text has no members to flatten.
+#[derive(Serialize)] //~ E0505 2:10
+struct Row { id: i64, #[json(flatten)] s: String }
+
+fn main() {}

@@ -1,0 +1,65 @@
+//! stdout:
+//! Ok(Q { x: 1, page: None, rest: {"at": Number(4)} })
+//! Ok(Q { x: 1, page: None, rest: {} })
+//! Ok(R { x: 1, t: None })
+//! Ok(R { x: 1, t: Some(A { n: 3 }) })
+//! Ok(M { x: 1, m: None })
+//! Ok(B(None))
+//! true
+//! exit: 0
+// A flattened `Option` is `None` where its members do not make one, and the rest stay.
+use std::collections::BTreeMap
+use std::json
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Page {
+    limit: i64
+    at: i64
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[json(tag = "t")]
+enum Tagged {
+    A { n: i64 }
+    B
+}
+
+#[derive(Debug, Deserialize)]
+struct Q {
+    x: i64
+    #[json(flatten)]
+    page: Option<Page>
+    #[json(flatten)]
+    rest: BTreeMap<String, json::Value>
+}
+
+#[derive(Debug, Deserialize)]
+struct R {
+    x: i64
+    #[json(flatten)]
+    t: Option<Tagged>
+}
+
+#[derive(Debug, Deserialize)]
+struct M {
+    x: i64
+    #[json(flatten)]
+    m: Option<BTreeMap<String, i64>>
+}
+
+#[derive(Debug, Deserialize)]
+#[json(tag = "t", content = "c")]
+enum Adj {
+    B(Box<Option<i64>>)
+    C(Box<i64>)
+}
+
+fn main() {
+    println("{:?}", json::from_str::<Q>("{\"x\":1,\"limit\":\"q\",\"at\":4}"))
+    println("{:?}", json::from_str::<Q>("{\"x\":1,\"limit\":2}"))
+    println("{:?}", json::from_str::<R>("{\"x\":1}"))
+    println("{:?}", json::from_str::<R>("{\"x\":1,\"t\":\"A\",\"n\":3}"))
+    println("{:?}", json::from_str::<M>("{\"x\":1,\"y\":\"s\"}"))
+    println("{:?}", json::from_str::<Adj>("{\"t\":\"B\"}"))
+    println("{}", json::from_str::<Adj>("{\"t\":\"C\"}").is_err())
+}

@@ -191,9 +191,9 @@ const MIN_FIXTURES: usize = 349;
 /// `thread_takes_borrow_of_static` (threads) and a panic in `Vec::retain` the 137th and 138th,
 /// `json_from_value_fitted` (no catch point) the 139th,
 /// `boxed_function_with_a_caller` (a panic ends the process) the 140th,
-/// `panic_message_static_str` (no catch point) the 141st.
+/// `panic_message_static_str` and `lock_into_inner_result` (no catch point) the 141st and 142nd.
 #[cfg(feature = "llvm")]
-const MAX_WASM_SKIP: usize = 141;
+const MAX_WASM_SKIP: usize = 142;
 
 /// Fixtures whose spawned thread panics under the default `panic = "abort"`,
 /// which drops nothing in its frames (SPEC §5): what they held is not a leak

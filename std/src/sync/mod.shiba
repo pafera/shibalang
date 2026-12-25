@@ -288,12 +288,25 @@ impl<T> Mutex<T> {
         let mut guard = self.lock()
         f(&mut *guard)
     }
-    /// The value, taking the mutex apart.
+    /// The value, taking the lock apart.
     #[track_caller]
     pub fn into_inner(self) -> T {
         if self.is_poisoned() {
             poisoned()
         }
+        self.take_apart()
+    }
+    /// [`into_inner`](Mutex::into_inner) as Rust has it: a poisoned lock is an
+    /// `Err` that holds the value, not a panic.
+    pub fn into_inner_result(self) -> Result<T, PoisonError<T>> {
+        let poisoned = self.is_poisoned()
+        let value = self.take_apart()
+        if poisoned {
+            return Err(PoisonError { guard: value })
+        }
+        Ok(value)
+    }
+    fn take_apart(self) -> T {
         let value = unsafe {
             ptr::read(&self.value as *const T)
         }
@@ -455,6 +468,34 @@ impl<T> RwLock<T> {
         unsafe {
             shiba_rt_rwlock_poisoned(slot(&self.raw))
         } != 0
+    }
+    /// The value, taking the lock apart.
+    #[track_caller]
+    pub fn into_inner(self) -> T {
+        if self.is_poisoned() {
+            poisoned()
+        }
+        self.take_apart()
+    }
+    /// [`into_inner`](RwLock::into_inner) as Rust has it: a poisoned lock is an
+    /// `Err` that holds the value, not a panic.
+    pub fn into_inner_result(self) -> Result<T, PoisonError<T>> {
+        let poisoned = self.is_poisoned()
+        let value = self.take_apart()
+        if poisoned {
+            return Err(PoisonError { guard: value })
+        }
+        Ok(value)
+    }
+    fn take_apart(self) -> T {
+        let value = unsafe {
+            ptr::read(&self.value as *const T)
+        }
+        unsafe {
+            shiba_rt_rwlock_free(self.raw as *mut u8)
+        }
+        mem::forget(self)
+        value
     }
     /// The value, reached through the exclusive borrow without locking.
     pub fn get_mut(&mut self) -> &mut T {

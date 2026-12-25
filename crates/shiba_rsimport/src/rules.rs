@@ -312,7 +312,7 @@ fn names(text: &str, file: &syn::File, crates: &Crate, edits: &mut Edits, out: &
         given: BTreeMap::new(),
         made: BTreeMap::new(),
         near: BTreeMap::new(),
-        locks: BTreeSet::new(),
+        outer: BTreeMap::new(),
         of: None,
         crates,
         holders: comments::holders(file),
@@ -330,8 +330,8 @@ struct Names<'a> {
     made: BTreeMap<String, BTreeSet<String>>,
     /// The words of the types of this function's parameters.
     near: BTreeMap<String, BTreeSet<String>>,
-    /// The locals of this function that are a `Mutex` or an `RwLock` themselves.
-    locks: BTreeSet<String>,
+    /// The path that the type or first value of each of those starts with.
+    outer: BTreeMap<String, Vec<String>>,
     /// The type whose `impl` this is.
     of: Option<String>,
     crates: &'a Crate,
@@ -343,6 +343,16 @@ struct Names<'a> {
 impl Names<'_> {
     fn count(&mut self, rule: &'static str) {
         count(&mut self.out.counts, rule, 1);
+    }
+
+    /// Forget the names that `visit` finds.
+    fn scoped(&mut self, visit: impl FnOnce(&mut Self)) {
+        let given = self.given.clone();
+        let made = self.made.clone();
+        let near = self.near.clone();
+        let outer = self.outer.clone();
+        visit(self);
+        (self.given, self.made, self.near, self.outer) = (given, made, near, outer);
     }
 
     /// Delete an attribute, and its line when it has one of its own.
@@ -522,7 +532,7 @@ impl<'ast> Visit<'ast> for Names<'_> {
     fn visit_signature(&mut self, signature: &'ast syn::Signature) {
         self.given.clear();
         self.made.clear();
-        self.locks.clear();
+        self.outer.clear();
         if let Some(word) = &signature.asyncness {
             self.keyword(range(word));
         }
@@ -534,6 +544,8 @@ impl<'ast> Visit<'ast> for Names<'_> {
                     let mut found = BTreeSet::new();
                     crate::names::words(input.ty.to_token_stream(), &mut found);
                     self.near.insert(name.to_string(), found);
+                    self.outer
+                        .insert(name.to_string(), crate::names::outer(&input.ty));
                 }
             }
         }
@@ -545,6 +557,7 @@ impl<'ast> Visit<'ast> for Names<'_> {
             _ => None,
         };
         let outer = std::mem::replace(&mut self.of, of);
+        self.also(item);
         visit::visit_item_impl(self, item);
         self.of = outer;
     }
@@ -565,7 +578,15 @@ impl<'ast> Visit<'ast> for Names<'_> {
         if let Some(word) = &closure.asyncness {
             self.keyword(range(word));
         }
-        visit::visit_expr_closure(self, closure);
+        self.scoped(|names| visit::visit_expr_closure(names, closure));
+    }
+
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        self.scoped(|names| visit::visit_block(names, block));
+    }
+
+    fn visit_arm(&mut self, arm: &'ast syn::Arm) {
+        self.scoped(|names| visit::visit_arm(names, arm));
     }
 
     fn visit_expr_await(&mut self, wait: &'ast syn::ExprAwait) {
@@ -712,6 +733,13 @@ impl<'ast> Visit<'ast> for Names<'_> {
             && call.args.first().is_some_and(is_into_inner)
             && !self.is_own_lock(lock)
         {
+            // It may be on a type that derefs to a lock and has a `lock` of its own.
+            let owns = self.crates.having.get(&lock.method.to_string());
+            if owns.is_some_and(|on| on.iter().any(|on| self.crates.derefs.contains(on))) {
+                self.edits.after(range(&lock.method).end, "_result");
+                self.count("R16 locks as a `Result`");
+                return;
+            }
             self.edits.replace(range(&lock.method), new);
             let gap = range(lock).end..range(call).end;
             comments::erase(self.text, gap, &self.holders, self.edits);
@@ -750,9 +778,8 @@ impl<'ast> Visit<'ast> for Names<'_> {
             let mut found = BTreeSet::new();
             crate::names::words(init.expr.to_token_stream(), &mut found);
             self.made.insert(name.to_string(), found);
-            if self.is_new_lock(&init.expr) {
-                self.locks.insert(name.to_string());
-            }
+            self.outer
+                .insert(name.to_string(), crate::names::outer(&init.expr));
         }
     }
 
@@ -760,7 +787,7 @@ impl<'ast> Visit<'ast> for Names<'_> {
         self.given.remove(&name.ident.to_string());
         self.near.remove(&name.ident.to_string());
         self.made.remove(&name.ident.to_string());
-        self.locks.remove(&name.ident.to_string());
+        self.outer.remove(&name.ident.to_string());
         visit::visit_pat_ident(self, name);
     }
 
@@ -809,23 +836,57 @@ impl Names<'_> {
         }
     }
 
-    /// `m.into_inner().unwrap()`: here a lock gives what it held, and panics if poisoned.
+    /// `m.into_inner()`: here a lock gives what it held, not a `Result`.
     fn apart(&mut self, call: &syn::ExprMethodCall) {
+        if call.method == "into_inner" && call.args.is_empty() && self.is_lock(&call.receiver) {
+            self.edits.after(range(&call.method).end, "_result");
+            self.count("R16 locks as a `Result`");
+        }
+        // Not known to be one: silent if it holds an `Option` or a `Result`.
         let Expr::MethodCall(inner) = &*call.receiver else {
             return;
         };
-        let taken = inner.method == "into_inner" && inner.args.is_empty();
         let unwraps = call.method == "unwrap" || call.method == "expect";
-        if taken && unwraps && self.is_lock(&inner.receiver) {
-            let gap = range(inner).end..range(call).end;
-            comments::erase(self.text, gap, &self.holders, self.edits);
-            self.count("R16 locks as a `Result`");
+        let taken = inner.method == "into_inner" && inner.args.is_empty();
+        let locks = (["Mutex", "RwLock"].iter())
+            .any(|kind| self.crates.imported.contains_key(*kind) && self.is_std(kind));
+        if unwraps && taken && locks && !self.is_lock(&inner.receiver) {
+            let value = inside(&inner.receiver);
+            if !self.is_other(value) {
+                self.out.differ.push((
+                    inner.method.span().start().line,
+                    "if this is of a lock, write `into_inner_result()`: `into_inner()` gives what \
+                     the lock held"
+                        .to_string(),
+                ));
+            }
         }
     }
 
-    /// Whether `words`, of a type, are of a lock and of nothing else with an `into_inner`.
-    fn only_lock(&self, words: &BTreeSet<String>) -> bool {
-        const OTHERS: [&str; 10] = [
+    /// Whether `kind`, a lock, may be the one of `std` in this project.
+    fn is_std(&self, kind: &str) -> bool {
+        (self.crates.imported.get(kind)).is_none_or(|all| {
+            all.iter()
+                .any(|path| path.first().is_some_and(|it| it == "std"))
+        })
+    }
+
+    /// Whether `value` is known to be a lock of `std`, maybe out of an `Arc`.
+    fn is_lock(&self, value: &Expr) -> bool {
+        let value = inside(value);
+        let is_new = |kind: &str| {
+            matches!(value, Expr::Call(call) if matches!(&*call.func, Expr::Path(path)
+                if path.path.segments.iter().rev().nth(1).is_some_and(|of| of.ident == kind)))
+        };
+        ["Mutex", "RwLock"]
+            .iter()
+            .any(|kind| (self.holds(value, kind) || is_new(kind)) && self.is_std(kind))
+            && !self.is_other(value)
+    }
+
+    /// Whether `value` is known to be something else with an `into_inner`, whatever it holds.
+    fn is_other(&self, value: &Expr) -> bool {
+        const OTHERS: [&str; 15] = [
             "Cell",
             "RefCell",
             "UnsafeCell",
@@ -836,56 +897,87 @@ impl Names<'_> {
             "LineWriter",
             "Cursor",
             "Pin",
+            "PoisonError",
+            "TryLockError",
+            "tokio",
+            "parking_lot",
+            "futures",
         ];
-        let has = |word: &str| self.crates.in_words(words, word);
         let own = self.crates.having.get("into_inner");
-        (has("Mutex") || has("RwLock"))
-            && !OTHERS.iter().any(|other| has(other))
-            && !own.is_some_and(|own| own.iter().any(|own| has(own)))
-    }
-
-    /// `Mutex::new(..)`, or a call of a function that gives a lock.
-    fn is_new_lock(&self, value: &Expr) -> bool {
-        let Expr::Call(call) = value else {
-            return false;
+        let other = |path: &Vec<String>| {
+            path.iter().any(|name| {
+                OTHERS.contains(&name.as_str()) || own.is_some_and(|own| own.contains(name))
+            })
         };
-        let Expr::Path(path) = &*call.func else {
-            return false;
+        let named = |name: &str| {
+            (self.crates.outers.get(name))
+                .is_some_and(|all| !all.is_empty() && all.iter().all(other))
         };
-        let names: Vec<_> = path.path.segments.iter().rev().take(2).collect();
-        match names.as_slice() {
-            [_, on] if on.ident == "Mutex" || on.ident == "RwLock" => true,
-            [only] => (self.crates.returns.get(&only.ident.to_string()))
-                .is_some_and(|all| all.iter().all(|words| self.only_lock(words))),
+        match value {
+            Expr::Path(path) => path.path.get_ident().is_some_and(|name| {
+                let name = name.to_string();
+                match self.outer.get(&name) {
+                    Some(path) => other(path),
+                    None => named(&name),
+                }
+            }),
+            Expr::Field(field) => match (&field.member, &*field.base) {
+                (syn::Member::Unnamed(at), Expr::Path(path)) if path.path.is_ident("self") => self
+                    .of
+                    .as_ref()
+                    .is_some_and(|of| named(&format!("{of}.{}", at.index))),
+                (syn::Member::Unnamed(at), base) => (owner(base))
+                    .and_then(|name| self.outer.get(&name))
+                    .is_some_and(|path| path.iter().any(|of| named(&format!("{of}.{}", at.index)))),
+                (syn::Member::Named(name), _) => named(&format!(".{name}")),
+            },
+            Expr::Call(call) => other(&crate::names::outer(&call.func)),
             _ => false,
         }
     }
 
-    /// Whether `value` is a lock itself, not something made with one.
-    fn is_lock(&self, value: &Expr) -> bool {
-        if let Expr::Path(path) = value {
-            let Some(name) = path.path.get_ident().map(ToString::to_string) else {
-                return false;
-            };
-            if let Some(words) = self.near.get(&name) {
-                return self.only_lock(words);
-            }
-            if self.made.contains_key(&name) {
-                return self.locks.contains(&name);
-            }
-        }
-        let name = match value {
-            Expr::Field(field) => match (&field.member, &*field.base) {
-                (syn::Member::Unnamed(at), Expr::Path(path)) if path.path.is_ident("self") => {
-                    self.of.as_ref().map(|of| format!("{of}.{}", at.index))
-                }
-                _ => owner(value),
-            },
-            Expr::Path(_) => owner(value),
-            _ => None,
+    /// A type that derefs to a lock or a list has its own `lock` or `get` under the name that
+    /// the calls get too.
+    fn also(&mut self, item: &syn::ItemImpl) {
+        let on = match &*item.self_ty {
+            syn::Type::Path(ty) if item.trait_.is_none() => last_name(&ty.path),
+            _ => return,
         };
-        name.and_then(|name| self.crates.typed.get(&name))
-            .is_some_and(|all| all.iter().all(|words| self.only_lock(words)))
+        if !self.crates.derefs.contains(&on) {
+            return;
+        }
+        for method in &item.items {
+            let syn::ImplItem::Fn(method) = method else {
+                continue;
+            };
+            let sig = &method.sig;
+            let name = sig.ident.to_string();
+            let given: Vec<_> = sig.inputs.iter().skip(1).collect();
+            let output = sig.output.to_token_stream().to_string();
+            let (end, passed) = match (name.as_str(), given.as_slice()) {
+                ("lock" | "read" | "write" | "into_inner", []) if output.contains("Result") => {
+                    ("_result", String::new())
+                }
+                ("get" | "get_mut", [syn::FnArg::Typed(at)]) => match &*at.pat {
+                    syn::Pat::Ident(at) => ("_range", at.ident.to_string()),
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            if sig.receiver().is_none() || sig.asyncness.is_some() {
+                continue;
+            }
+            let place = range(sig);
+            let named = range(&sig.ident);
+            let vis = &self.text[range(&method.vis)];
+            let text = format!(
+                "\n\n    {vis} {}{name}{end}{} {{\n        self.{name}({passed})\n    }}",
+                &self.text[place.start..named.start],
+                &self.text[named.end..place.end]
+            );
+            self.edits.after(range(method).end, text);
+            self.count("R16 locks as a `Result`");
+        }
     }
 
     /// `m.lock().unwrap().unwrap()`: the second one is of what is inside, but here a guard has
@@ -966,7 +1058,7 @@ impl Names<'_> {
             "read" | "write" => "RwLock",
             _ => return,
         };
-        if !call.args.is_empty() || !self.holds(&call.receiver, kind) || self.is_own_lock(call) {
+        if !call.args.is_empty() || !self.holds(&call.receiver, kind) {
             return;
         }
         self.edits.after(range(&call.method).end, "_result");
@@ -1024,27 +1116,9 @@ impl Names<'_> {
         (self.crates.typed.get(&name)).is_some_and(|all| all.iter().all(made))
     }
 
-    /// Whether `lock` is, or may be, on a type of the project's own that has a method of that
-    /// name.
+    /// Whether `lock` is on a type of the project's own that has a method of that name.
     fn is_own_lock(&self, lock: &syn::ExprMethodCall) -> bool {
         let name = lock.method.to_string();
-        // Another name would go past the method, to what the type derefs to.
-        let past = |on: &&String| self.crates.derefs.contains(*on);
-        let past: Vec<&String> = (self.crates.having.get(&name).into_iter().flatten())
-            .filter(past)
-            .collect();
-        if let (Some(on), false) = (owner(&lock.receiver), past.is_empty()) {
-            let own = |words: &BTreeSet<String>| {
-                past.iter().any(|on| self.crates.in_words(words, on))
-                    || !["Mutex", "RwLock", "Vec", "String", "str", "VecDeque"]
-                        .iter()
-                        .any(|kind| self.crates.in_words(words, kind))
-            };
-            return match self.near.get(&on).or_else(|| self.made.get(&on)) {
-                Some(words) => own(words),
-                None => (self.crates.typed.get(&on)).is_none_or(|all| all.iter().any(own)),
-            };
-        }
         let own = |words: &BTreeSet<String>| {
             !["Mutex", "RwLock"]
                 .iter()
@@ -1130,6 +1204,43 @@ pub fn owner(value: &Expr) -> Option<String> {
         Expr::Paren(inner) => owner(&inner.expr),
         Expr::Reference(inner) => owner(&inner.expr),
         _ => None,
+    }
+}
+
+/// `m` of `Arc::try_unwrap(m).unwrap()`, or `value` itself.
+fn inside(value: &Expr) -> &Expr {
+    let out = match value {
+        Expr::MethodCall(call) if call.method == "unwrap" || call.method == "expect" => {
+            &*call.receiver
+        }
+        Expr::Try(exit) => &*exit.expr,
+        _ => return value,
+    };
+    match out {
+        Expr::Call(call) if call.args.len() == 1 => match &*call.func {
+            Expr::Path(path)
+                if path.path.segments.len() > 1
+                    && matches!(
+                        last_name(&path.path).as_str(),
+                        "try_unwrap" | "into_inner" | "unwrap_or_clone"
+                    ) =>
+            {
+                // `Arc::new(m)`
+                match &call.args[0] {
+                    Expr::Call(new)
+                        if new.args.len() == 1
+                            && matches!(&*new.func, Expr::Path(path)
+                                if path.path.segments.iter().rev().nth(1)
+                                    .is_some_and(|of| of.ident == "Arc" || of.ident == "Rc")) =>
+                    {
+                        &new.args[0]
+                    }
+                    given => given,
+                }
+            }
+            _ => value,
+        },
+        _ => value,
     }
 }
 
@@ -2119,7 +2230,7 @@ mod tests {
             ),
             (
                 "let m = Mutex::new(1); m.into_inner().unwrap();",
-                "let m = Mutex::new(1); m.into_inner();",
+                "let m = Mutex::new(1); m.into_inner_result().unwrap();",
             ),
         ] {
             assert_eq!(new(rust), (wanted.to_string(), 0), "from {rust}");
@@ -2134,6 +2245,7 @@ mod tests {
             "io::stdin().lock().ok();",
             "let m = Cell::new(Some(1)); m.into_inner().unwrap();",
             "let m = BufWriter::new(Shared(Mutex::new(1))); m.into_inner().unwrap();",
+            "let m = tokio::sync::Mutex::new(1); m.into_inner();",
             "let m = Cell::new(total(&Mutex::new(1))); m.into_inner().unwrap();",
             "if let Some(g) = a.m.lock() { g(); }",
         ] {

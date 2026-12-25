@@ -2319,9 +2319,10 @@ pub fn unread(value: &Value, known: &[&str]) -> Value {
 /// members, an enum the first that names a variant.
 pub fn read_flat<T>(rest: &mut Value, name: &str) -> Result<T, JsonError> where T: Deserialize {
     let Some((keys, one)) = T::__json_keys() else {
-        return read_as_written::<T>(rest).map_err(
-            fn(error: JsonError) { JsonError::at(name, error) },
-        )
+        return match read_as_written::<T>(rest) {
+            Ok(read) => Ok(read)
+            Err(error) => T::__json_missing().ok_or_else(fn() { JsonError::at(name, error) })
+        }
     }
     let mut own = Object::new()
     let mut other = Object::new()
@@ -2334,11 +2335,41 @@ pub fn read_flat<T>(rest: &mut Value, name: &str) -> Result<T, JsonError> where 
             }
         }
     }
-    *rest = Value::Object(other)
-    match read_as_written::<T>(&Value::Object(own)) {
+    let own = Value::Object(own)
+    let read = match read_as_written::<T>(&own) {
         Ok(read) => Ok(read)
         // An `Option` is `None` where its members do not make one, as in serde.
-        Err(error) => T::__json_missing().ok_or_else(fn() { JsonError::at(name, error) })
+        Err(error) => match T::__json_missing() {
+            Some(none) => {
+                give_back::<T>(&own, &error, &mut other)
+                Ok(none)
+            }
+            None => Err(JsonError::at(name, error))
+        }
+    }
+    *rest = Value::Object(other)
+    read
+}
+
+/// As serde, the members after the one that stopped the read stay for the next field.
+fn give_back<T>(own: &Value, error: &JsonError, other: &mut Object) where T: Deserialize {
+    let Some(members) = own.as_object() else {
+        return
+    }
+    if error.message.starts_with("missing field") {
+        return
+    }
+    let mut stopped = false
+    for (key, member) in members.iter() {
+        if stopped {
+            other.insert(key.clone(), member.clone())
+            continue
+        }
+        let last = Object::from_iter([(key.clone(), member.clone())])
+        stopped = match read_as_written::<T>(&Value::Object(last)) {
+            Err(found) => found.message == error.message
+            Ok(_) => false
+        }
     }
 }
 
@@ -4137,6 +4168,9 @@ impl<T> Serialize for Box<T> where T: ?Sized + Serialize {
 }
 
 impl<T> Deserialize for Box<T> where T: Deserialize {
+    fn __json_missing() -> Option<Box<T>> {
+        T::__json_missing().map(fn(value) { Box::new(value) })
+    }
     fn from_json(value: &Value) -> Result<Box<T>, JsonError> {
         Ok(Box::new(Deserialize::from_json(value)?))
     }

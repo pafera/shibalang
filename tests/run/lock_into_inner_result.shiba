@@ -1,0 +1,32 @@
+//! panic: unwind
+//! stdout:
+//! Some(1) Some(2)
+//! 3 4
+//! true true
+//! exit: 0
+//! wasm: skip no catch point
+// `into_inner_result` gives what a poisoned lock held; `into_inner` panics.
+use std::panic
+use std::sync::{Mutex, RwLock}
+
+fn main() {
+    let (a, b) = (Mutex::new(Some(1)), RwLock::new(Some(2)))
+    println("{:?} {:?}", a.into_inner_result().unwrap(), b.into_inner())
+    let (a, b) = (Mutex::new(3), RwLock::new(4))
+    let (c, d) = (Mutex::new(0), RwLock::new(0))
+    let _ = panic::catch_unwind(
+        fn() {
+            let _held = (a.lock(), b.write(), c.lock(), d.write())
+            panic("poison")
+        },
+    )
+    let Err(a) = a.into_inner_result() else {
+        return
+    }
+    let Err(b) = b.into_inner_result() else {
+        return
+    }
+    println("{} {}", a.into_inner(), b.into_inner())
+    let c = panic::catch_unwind(fn() { c.into_inner() }).is_err()
+    println("{c} {}", panic::catch_unwind(fn() { d.into_inner() }).is_err())
+}
