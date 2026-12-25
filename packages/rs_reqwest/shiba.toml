@@ -1,0 +1,41 @@
+[package]
+name = "rs_reqwest"
+version = "0.1.0"
+description = "the API of the Rust crate reqwest 0.12 on threads, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[features]
+default = ["default-tls", "charset", "http2", "system-proxy"]
+blocking = []
+charset = []
+default-tls = []
+deflate = []
+gzip = []
+http2 = []
+json = []
+macos-system-configuration = ["system-proxy"]
+multipart = []
+native-tls = ["default-tls"]
+rustls-tls = []
+rustls-tls-native-roots = ["rustls-tls"]
+rustls-tls-webpki-roots = ["rustls-tls"]
+stream = []
+system-proxy = []
+
+[dependencies]
+flate = { path = "../flate" }
+http = { path = "../http" }
+mime = { path = "../mime" }
+rs_bytes = { path = "../rs_bytes" }
+rs_form_urlencoded = { path = "../rs_form_urlencoded" }
+rs_futures = { path = "../rs_futures" }
+rs_http = { path = "../rs_http" }
+rs_tokio = { path = "../rs_tokio" }
+rs_url = { path = "../rs_url" }
+tls = { path = "../tls" }
+
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"

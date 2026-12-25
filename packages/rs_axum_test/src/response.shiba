@@ -1,0 +1,608 @@
+//! `TestResponse`.
+use std::fmt::Debug
+use std::fmt::Display
+use std::json::Deserialize
+use std::json::Serialize
+use std::json::Value
+use std::ops::Bound
+use std::ops::RangeBounds
+use std::path::AsPath
+
+use rs_axum::body::Body
+use rs_axum::extract::Form
+use rs_axum::extract::FromRequest
+use rs_bytes::Bytes
+use rs_cookie::Cookie
+use rs_cookie::CookieJar
+use rs_http::HeaderMap
+use rs_http::HeaderName
+use rs_http::HeaderValue
+use rs_http::Method
+use rs_http::Request
+use rs_http::StatusCode
+use rs_http::Version
+use rs_http::header
+use rs_http::response::Parts
+use rs_url::Url
+
+use pkg::fail
+use pkg::json
+
+#[cfg(feature = "ws")]
+type WebSocket = pkg::web_socket::Opened
+
+#[cfg(not(feature = "ws"))]
+type WebSocket = ()
+
+/// An answer that is there in full.
+#[derive(Clone)]
+pub struct TestResponse {
+    version: Version
+    method: Method
+    url: Url
+    headers: HeaderMap
+    status: StatusCode
+    body: Bytes
+    web_socket: WebSocket
+}
+
+/// More of a text is not shown.
+const MAX_SHOWN: usize = 10000
+
+impl TestResponse {
+    pub(package) fn new(
+        method: Method,
+        url: Url,
+        parts: Parts,
+        body: Bytes,
+        web_socket: WebSocket,
+    ) -> TestResponse {
+        TestResponse {
+            version: parts.version,
+            method,
+            url,
+            headers: parts.headers,
+            status: parts.status,
+            body,
+            web_socket,
+        }
+    }
+    /// The body, with a replacement character for what is not UTF-8.
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).to_string()
+    }
+    /// The body as JSON.
+    pub fn json<T>(&self) -> T where T: Deserialize {
+        self.read(std::json::from_slice::<T>(&self.body), "Failed to deserialize Json response")
+    }
+    /// The body as a URL-encoded form.
+    pub fn form<T>(&self) -> T where T: Deserialize {
+        let request = Request::builder().method(Method::POST).header(
+            header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        ).body(Body::from(self.body.clone())).unwrap()
+        let result = Form::<T>::from_request(request, &()).map_err(
+            fn(e) {
+                let text = e.body_text()
+                text.strip_prefix("Failed to deserialize form body: ").unwrap_or(&text).to_string()
+            },
+        )
+        self.read(result, "Failed to deserialize Form response").0
+    }
+    fn read<T, E>(&self, result: Result<T, E>, message: &str) -> T where E: Display {
+        match result {
+            Ok(value) => value
+            Err(e) => {
+                let (name, error) = (self.name(), e.to_string())
+                panic(
+                    &format("{}", fail::text(message, Some(&name), Some(&error), Some(&self.body))),
+                )
+            }
+        }
+    }
+    pub fn as_bytes(&self) -> &Bytes {
+        &self.body
+    }
+    pub fn into_bytes(self) -> Bytes {
+        self.body
+    }
+    pub fn status_code(&self) -> StatusCode {
+        self.status
+    }
+    pub fn request_method(&self) -> Method {
+        self.method.clone()
+    }
+    pub fn request_url(&self) -> Url {
+        self.url.clone()
+    }
+    /// The first header `name`.
+    pub fn maybe_header<N>(
+        &self,
+        name: N,
+    ) -> Option<HeaderValue> where N: TryInto<HeaderName>, N::Error: Debug {
+        self.headers.get(header_name(name)).cloned()
+    }
+    pub fn headers(&self) -> &HeaderMap {
+        &self.headers
+    }
+    pub fn maybe_content_type(&self) -> Option<String> {
+        let value = self.headers.get(header::CONTENT_TYPE)?
+        let what = format("Failed to decode header CONTENT_TYPE, received '{value:?}'")
+        Some(fail::or_error(value.to_str(), &what).to_string())
+    }
+    pub fn content_type(&self) -> String {
+        self.maybe_content_type().expect("CONTENT_TYPE not found in response header")
+    }
+    /// The first header `name`; without one it is a failure.
+    pub fn header<N>(
+        &self,
+        name: N,
+    ) -> HeaderValue where N: TryInto<HeaderName> + Display, N::Error: Debug {
+        let what = format("Cannot find header {name}")
+        match self.headers.get(
+            name.try_into().expect("Failed to build HeaderName from name given, '{debug_header}'"),
+        ) {
+            Some(value) => value.clone()
+            None => panic(&format("{}", fail::text(&what, Some(&self.name()), None, None)))
+        }
+    }
+    pub fn iter_headers(&self) -> std::vec::IntoIter<(&HeaderName, &HeaderValue)> {
+        self.headers.iter().collect::<Vec<_>>().into_iter()
+    }
+    pub fn iter_headers_by_name<N>(
+        &self,
+        name: N,
+    ) -> std::vec::IntoIter<&HeaderValue> where N: TryInto<HeaderName>, N::Error: Debug {
+        self.headers.get_all(header_name(name)).iter().collect::<Vec<_>>().into_iter()
+    }
+    pub fn contains_header<N>(
+        &self,
+        name: N,
+    ) -> bool where N: TryInto<HeaderName>, N::Error: Debug {
+        self.headers.contains_key(header_name(name))
+    }
+    pub fn assert_contains_header<N>(
+        &self,
+        name: N,
+    ) -> &TestResponse where N: TryInto<HeaderName> + Display, N::Error: Debug {
+        let shown = name.to_string()
+        if !self.contains_header(name) {
+            self.lacks_header(&shown)
+        }
+        self
+    }
+    fn lacks_header(&self, name: &str) -> ! {
+        panic(
+            &format(
+                "Expected header '{name}' to be present in response, header was not found, for request {}",
+                self.name(),
+            ),
+        )
+    }
+    /// The first header `name` must be `value`.
+    pub fn assert_header<N, V>(
+        &self,
+        name: N,
+        value: V,
+    ) -> &TestResponse where N: TryInto<HeaderName> + Display, N::Error: Debug,
+        V: TryInto<HeaderValue>, V::Error: Debug {
+        let shown = name.to_string()
+        let name = header_name(name)
+        let expected: HeaderValue = value.try_into().expect(
+            "Could not turn given value into HeaderValue",
+        )
+        match self.headers.get(name) {
+            Some(found) => fail::unless_equal(&expected, found, "")
+            None => self.lacks_header(&shown)
+        }
+        self
+    }
+    /// The first cookie `cookie_name` the response sets.
+    pub fn maybe_cookie(&self, cookie_name: &str) -> Option<Cookie<'static>> {
+        self.iter_cookies().find(fn(cookie) { cookie.name() == cookie_name }).map(
+            fn(cookie) { cookie.into_owned() },
+        )
+    }
+    pub fn cookie(&self, cookie_name: &str) -> Cookie<'static> {
+        let Some(cookie) = self.maybe_cookie(cookie_name) else {
+            let what = format("Cannot find cookie {cookie_name}")
+            panic(&format("{}", fail::text(&what, Some(&self.name()), None, None)))
+        }
+        cookie
+    }
+    pub fn assert_contains_cookie(&self, cookie_name: &str) -> &TestResponse {
+        if self.maybe_cookie(cookie_name).is_none() {
+            panic(
+                &format(
+                    "Assertion failed: cookie '{cookie_name}' not found in response, for request {}",
+                    self.name(),
+                ),
+            )
+        }
+        self
+    }
+    /// All cookies the response sets.
+    pub fn cookies(&self) -> CookieJar {
+        let mut jar = CookieJar::new()
+        for cookie in self.iter_cookies() {
+            jar.add(cookie.into_owned())
+        }
+        jar
+    }
+    pub fn iter_cookies(&self) -> std::vec::IntoIter<Cookie<'_>> {
+        let all: Vec<Cookie<'_>> = self.headers.get_all(header::SET_COOKIE).iter().map(
+            fn(value) {
+                let text = fail::or_error(
+                    value.to_str(),
+                    &format("Reading header 'Set-Cookie' as string, for request {}", self.name()),
+                )
+                fail::or_error(
+                    Cookie::parse(text),
+                    &format("Parsing 'Set-Cookie' header, for request {}", self.name()),
+                )
+            },
+        ).collect()
+        all.into_iter()
+    }
+    /// The connection the server went on with; only with an HTTP transport.
+    #[cfg(feature = "ws")]
+    pub fn into_websocket(self) -> pkg::web_socket::TestWebSocket {
+        let name = self.name()
+        self.web_socket.open(&name)
+    }
+    pub fn assert_text<C>(&self, expected: C) -> &TestResponse where C: AsRef<str> {
+        fail::unless_equal_text(expected.as_ref(), &self.text())
+        self
+    }
+    pub fn assert_text_contains<C>(&self, expected: C) -> &TestResponse where C: AsRef<str> {
+        let (expected, received) = (expected.as_ref(), self.text())
+        if !received.contains(expected) {
+            panic(&format("Failed to find '{expected}', received '{received}'"))
+        }
+        self
+    }
+    pub fn assert_text_from_file<P>(&self, path: P) -> &TestResponse where P: AsPath {
+        self.assert_text(
+            fail::or_error(
+                std::fs::read_to_string(path.as_path()),
+                &format("Failed to read from file '{}'", path.as_path().display()),
+            ),
+        )
+    }
+    /// The body as JSON must be `expected`.
+    pub fn assert_json<T>(
+        &self,
+        expected: &T,
+    ) -> &TestResponse where T: Serialize + Deserialize + PartialEq + Debug {
+        let received = self.json::<T>()
+        if *expected != received {
+            unless_same_json(&received.to_json(), &expected.to_json(), false)
+        }
+        self
+    }
+    /// The same, but the objects of the body may have more keys.
+    pub fn assert_json_contains<T>(&self, expected: &T) -> &TestResponse where T: Serialize {
+        unless_contained(&self.json::<Value>(), &expected.to_json())
+        self
+    }
+    pub fn assert_json_from_file<P>(&self, path: P) -> &TestResponse where P: AsPath {
+        let path = path.as_path()
+        let text = fail::or_error(
+            std::fs::read(path),
+            &format("Failed to read from file '{}'", path.display()),
+        )
+        let expected: Value = fail::or_error(
+            std::json::from_slice(&text),
+            &format("Failed to deserialize file '{}' as json", path.display()),
+        )
+        self.assert_json(&expected)
+    }
+    pub fn assert_form<T>(
+        &self,
+        other: &T,
+    ) -> &TestResponse where T: Deserialize + PartialEq + Debug {
+        fail::unless_equal(other, &self.form::<T>(), "")
+        self
+    }
+    pub fn assert_status(&self, expected_status_code: StatusCode) -> &TestResponse {
+        if expected_status_code != self.status {
+            let what = format(
+                "Expected status code to be {}, {}",
+                status_text(expected_status_code),
+                self.received(),
+            )
+            fail::unless_equal(&expected_status_code, &self.status, &what)
+        }
+        self
+    }
+    pub fn assert_not_status(&self, expected_status_code: StatusCode) -> &TestResponse {
+        if expected_status_code == self.status {
+            let what = format(
+                "Expected status code to not be {}, {}",
+                status_text(expected_status_code),
+                self.received(),
+            )
+            fail::unless_other(&expected_status_code, &self.status, &what)
+        }
+        self
+    }
+    /// The status must be within 200 to 299.
+    pub fn assert_status_success(&self) -> &TestResponse {
+        if !self.status.is_success() {
+            panic(&format("Expect status code within 2xx range, {}", self.received()))
+        }
+        self
+    }
+    pub fn assert_status_failure(&self) -> &TestResponse {
+        if self.status.is_success() {
+            panic(&format("Expect status code outside 2xx range, {}", self.received()))
+        }
+        self
+    }
+    /// The status must be in a range of numbers or of `StatusCode`s.
+    pub fn assert_status_in_range<R, S>(
+        &self,
+        expected_status_range: R,
+    ) -> &TestResponse where R: RangeBounds<S>, S: StatusBound {
+        let range = StatusRange::of(&expected_status_range)
+        if !range.contains(self.status) {
+            panic(&format("Expected status to be in range {range}, {}", self.received_in_range()))
+        }
+        self
+    }
+    pub fn assert_status_not_in_range<R, S>(
+        &self,
+        expected_status_range: R,
+    ) -> &TestResponse where R: RangeBounds<S>, S: StatusBound {
+        let range = StatusRange::of(&expected_status_range)
+        if range.contains(self.status) {
+            panic(&format("Expected status is not in range {range}, {}", self.received_in_range()))
+        }
+        self
+    }
+    pub fn assert_status_ok(&self) -> &TestResponse {
+        self.assert_status(StatusCode::OK)
+    }
+    pub fn assert_status_not_ok(&self) -> &TestResponse {
+        self.assert_not_status(StatusCode::OK)
+    }
+    pub fn assert_status_no_content(&self) -> &TestResponse {
+        self.assert_status(StatusCode::NO_CONTENT)
+    }
+    pub fn assert_status_see_other(&self) -> &TestResponse {
+        self.assert_status(StatusCode::SEE_OTHER)
+    }
+    pub fn assert_status_bad_request(&self) -> &TestResponse {
+        self.assert_status(StatusCode::BAD_REQUEST)
+    }
+    pub fn assert_status_not_found(&self) -> &TestResponse {
+        self.assert_status(StatusCode::NOT_FOUND)
+    }
+    pub fn assert_status_unauthorized(&self) -> &TestResponse {
+        self.assert_status(StatusCode::UNAUTHORIZED)
+    }
+    pub fn assert_status_forbidden(&self) -> &TestResponse {
+        self.assert_status(StatusCode::FORBIDDEN)
+    }
+    pub fn assert_status_conflict(&self) -> &TestResponse {
+        self.assert_status(StatusCode::CONFLICT)
+    }
+    pub fn assert_status_payload_too_large(&self) -> &TestResponse {
+        self.assert_status(StatusCode::PAYLOAD_TOO_LARGE)
+    }
+    pub fn assert_status_unprocessable_entity(&self) -> &TestResponse {
+        self.assert_status(StatusCode::UNPROCESSABLE_ENTITY)
+    }
+    pub fn assert_status_too_many_requests(&self) -> &TestResponse {
+        self.assert_status(StatusCode::TOO_MANY_REQUESTS)
+    }
+    pub fn assert_status_switching_protocols(&self) -> &TestResponse {
+        self.assert_status(StatusCode::SWITCHING_PROTOCOLS)
+    }
+    pub fn assert_status_internal_server_error(&self) -> &TestResponse {
+        self.assert_status(StatusCode::INTERNAL_SERVER_ERROR)
+    }
+    pub fn assert_status_service_unavailable(&self) -> &TestResponse {
+        self.assert_status(StatusCode::SERVICE_UNAVAILABLE)
+    }
+    /// The request in the texts of failures.
+    fn name(&self) -> String {
+        format("{} {}", self.method, self.url)
+    }
+    fn received(&self) -> String {
+        format(
+            "received {}, for request {}, with body {}",
+            status_text(self.status),
+            self.name(),
+            self.shown_body(),
+        )
+    }
+    fn received_in_range(&self) -> String {
+        format(
+            "received {}, for request {}, with body {}",
+            self.status,
+            self.name(),
+            self.shown_body(),
+        )
+    }
+    fn shown_body(&self) -> String {
+        let content_type = self.maybe_content_type()
+        match content_type.as_deref() {
+            Some("application/json" | "text/json") => {
+                match std::json::from_slice::<Value>(&self.body) {
+                    Ok(value) => std::json::to_string_pretty(&json::sorted(&value))
+                    Err(_) => {
+                        format("!!! YOUR JSON IS MALFORMED !!!\nBody: '{}'", self.text())
+                    }
+                }
+            }
+            Some("application/msgpack") => "<MsgPack>"
+            Some("application/yaml" | "application/x-yaml") | None => shown_text(&self.text())
+            Some(kind) if kind.starts_with("text/") => shown_text(&self.text())
+            Some("application/octet-stream") => {
+                format("<Bytes, with len {}>", size_text(self.body.len()))
+            }
+            Some(_) => {
+                format("<Unknown content type, with len {}>", size_text(self.body.len()))
+            }
+        }
+    }
+}
+
+fn header_name<N>(name: N) -> HeaderName where N: TryInto<HeaderName>, N::Error: Debug {
+    name.try_into().expect("Failed to build HeaderName from name given")
+}
+
+pub(package) fn unless_same_json(received: &Value, expected: &Value, partly: bool) {
+    if let Err(e) = json::compare(received, expected, partly) {
+        panic(&format("\n{e}\n"))
+    }
+}
+
+pub(package) fn unless_contained(received: &Value, expected: &Value) {
+    if !expected.is_object() {
+        panic(
+            &format(
+                "object().propagated_contains() expected to take object. Received: {}",
+                json::kind(expected),
+            ),
+        )
+    }
+    if !received.is_object() {
+        panic(
+            &format(
+                "\nJson expect::object() at root, received wrong type:\n    expected object\n    received {}\n",
+                json::typed(received),
+            ),
+        )
+    }
+    unless_same_json(received, expected, true)
+}
+
+fn status_text(status: StatusCode) -> String {
+    format("{} ({})", status.as_u16(), status.canonical_reason().unwrap_or("unknown status code"))
+}
+
+fn shown_text(text: &str) -> String {
+    if text.len() < MAX_SHOWN {
+        return format("'{text}'")
+    }
+    format("'{}...'", text.chars().take(MAX_SHOWN).collect::<String>())
+}
+
+/// `1.5 KiB`.
+fn size_text(size: usize) -> String {
+    if size < 1024 {
+        return format("{size} B")
+    }
+    let mut size = size as f64 / 1024.0
+    let mut units = "KMGTPE".chars()
+    let mut unit = units.next().unwrap_or('K')
+    while size >= 1024.0 {
+        size /= 1024.0
+        unit = units.next().unwrap_or('E')
+    }
+    format("{size:.1} {unit}iB")
+}
+
+struct StatusRange {
+    start: Bound<StatusCode>
+    end: Bound<StatusCode>
+}
+
+/// The end of a range of statuses: one, or its number.
+pub trait StatusBound {
+    fn status(&self) -> StatusCode
+}
+
+impl StatusBound for StatusCode {
+    fn status(&self) -> StatusCode {
+        *self
+    }
+}
+
+impl StatusBound for u16 {
+    fn status(&self) -> StatusCode {
+        StatusCode::from_u16(*self).expect("Failed to convert status code")
+    }
+}
+
+// What a literal without a type is.
+impl StatusBound for i64 {
+    fn status(&self) -> StatusCode {
+        u16::saturating_from(*self).status()
+    }
+}
+
+fn bound<S>(bound: Bound<&S>) -> Bound<StatusCode> where S: StatusBound {
+    match bound {
+        Bound::Included(code) => Bound::Included(code.status())
+        Bound::Excluded(code) => Bound::Excluded(code.status())
+        Bound::Unbounded => Bound::Unbounded
+    }
+}
+
+impl StatusRange {
+    fn of<R, S>(range: &R) -> StatusRange where R: RangeBounds<S>, S: StatusBound {
+        StatusRange { start: bound(range.start_bound()), end: bound(range.end_bound()) }
+    }
+    fn contains(&self, status: StatusCode) -> bool {
+        let code = status.as_u16()
+        let after = match self.start {
+            Bound::Included(start) => start.as_u16() <= code
+            Bound::Excluded(start) => start.as_u16() < code
+            Bound::Unbounded => true
+        }
+        let before = match self.end {
+            Bound::Included(end) => code <= end.as_u16()
+            Bound::Excluded(end) => code < end.as_u16()
+            Bound::Unbounded => true
+        }
+        after && before
+    }
+}
+
+impl Display for StatusRange {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        let start = match self.start {
+            Bound::Included(start) => start.as_u16().to_string()
+            Bound::Excluded(start) => format("{}=", start.as_u16())
+            Bound::Unbounded => String::new()
+        }
+        let end = match self.end {
+            Bound::Included(end) => format("={}", end.as_u16())
+            Bound::Excluded(end) => end.as_u16().to_string()
+            Bound::Unbounded => String::new()
+        }
+        f.write_str(&format("{start}..{end}"))
+    }
+}
+
+impl From<TestResponse> for Bytes {
+    fn from(response: TestResponse) -> Bytes {
+        response.body
+    }
+}
+
+impl Display for TestResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        let reason = self.status.canonical_reason().unwrap_or("")
+        f.write_str(&format("{:?} {} {reason}\n", self.version, self.status.as_u16()))
+        for (name, value) in self.headers.iter() {
+            f.write_str(&format("{name}: {}\n", value.to_str().unwrap_or("<binary>")))
+        }
+        f.write_str(&format("\n{}\n", self.text()))
+    }
+}
+
+impl Debug for TestResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.debug_struct("TestResponse").field("version", &self.version).field(
+            "method",
+            &self.method,
+        ).field("full_request_url", &self.url).field("headers", &self.headers).field(
+            "status_code",
+            &self.status,
+        ).field("response_body", &self.body).finish_non_exhaustive()
+    }
+}

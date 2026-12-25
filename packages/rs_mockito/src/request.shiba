@@ -1,0 +1,63 @@
+//! A request that came, with its body.
+use rs_http::HeaderMap
+use rs_http::HeaderValue
+use rs_http::Method
+use rs_http::Uri
+
+use pkg::Error
+
+#[derive(Debug)]
+pub struct Request {
+    method: Method
+    uri: Uri
+    headers: HeaderMap
+    body: Vec<u8>
+}
+
+impl Request {
+    pub(package) fn new(method: Method, uri: Uri, headers: HeaderMap, body: Vec<u8>) -> Request {
+        Request { method, uri, headers, body }
+    }
+    pub fn method(&self) -> &str {
+        self.method.as_str()
+    }
+    pub fn path(&self) -> &str {
+        self.uri.path()
+    }
+    /// The path with the query.
+    pub fn path_and_query(&self) -> &str {
+        match self.uri.path_and_query() {
+            Some(both) => both.as_str()
+            None => ""
+        }
+    }
+    /// All values of the header `name`.
+    pub fn header<K>(&self, name: K) -> Vec<&HeaderValue> where K: AsRef<str> {
+        self.headers.get_all(name).iter().collect()
+    }
+    pub fn has_header<K>(&self, name: K) -> bool where K: AsRef<str> {
+        self.headers.contains_key(name)
+    }
+    pub fn headers(&self) -> &HeaderMap {
+        &self.headers
+    }
+    pub fn body(&self) -> Result<&Vec<u8>, Error> {
+        Ok(&self.body)
+    }
+    pub fn utf8_lossy_body(&self) -> Result<String, Error> {
+        Ok(String::from_utf8_lossy(&self.body).to_string())
+    }
+    /// As a failed `assert` shows it.
+    pub(package) fn formatted(&self) -> String {
+        let mut out = format("\r\n{} {}\r\n", self.method(), self.path_and_query())
+        for (name, value) in self.headers.iter() {
+            out.push_str(
+                &format("{}: {}\r\n", name.as_str(), value.to_str().unwrap_or("<invalid>")),
+            )
+        }
+        if !self.body.is_empty() {
+            out.push_str(&format("{}\r\n", String::from_utf8_lossy(&self.body)))
+        }
+        out
+    }
+}

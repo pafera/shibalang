@@ -1,0 +1,104 @@
+//! Small helpers.
+use std::encoding::Engine
+use std::fmt::Display
+use std::json::Value
+
+use rs_form_urlencoded::Serializer
+use rs_http::HeaderMap
+use rs_http::HeaderValue
+
+/// Bytes as they are in a byte string literal.
+pub(package) fn escape(bytes: &[u8]) -> String {
+    let mut out = String::new()
+    for &b in bytes {
+        match b {
+            b'\n' => out.push_str("\\n")
+            b'\r' => out.push_str("\\r")
+            b'\t' => out.push_str("\\t")
+            b'\\' | b'"' => {
+                out.push('\\')
+                out.push(char::from(b))
+            }
+            0 => out.push_str("\\0")
+            b' '..=b'~' => out.push(char::from(b))
+            _ => out.push_str(&format("\\x{b:02x}"))
+        }
+    }
+    out
+}
+
+pub(package) fn basic_auth<U, P>(
+    username: U,
+    password: Option<P>,
+) -> HeaderValue where U: Display, P: Display {
+    let mut text = format("{username}:")
+    if let Some(password) = password {
+        text.push_str(&password.to_string())
+    }
+    let text = format("Basic {}", Engine::Standard.encode(text.as_bytes()))
+    let mut value = HeaderValue::from_str(&text).expect("base64 is a valid header value")
+    value.set_sensitive(true)
+    value
+}
+
+/// Each name in `from` replaces that name in `to`.
+pub(package) fn replace_headers(to: &mut HeaderMap, from: &HeaderMap) {
+    for name in from.keys() {
+        for (at, value) in from.get_all(name).iter().enumerate() {
+            if at == 0 {
+                to.insert(name, value.clone())
+            } else {
+                to.append(name, value.clone())
+            }
+        }
+    }
+}
+
+/// The pairs `serde_urlencoded` makes of a value.
+pub(package) fn form_pairs(value: &Value) -> Result<Vec<(String, String)>, String> {
+    let mut out = Vec::new()
+    match value {
+        Value::Object(members) => {
+            for (name, value) in members.iter() {
+                if let Some(value) = form_value(value)? {
+                    out.push((name.clone(), value))
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                match item.as_array().map(fn(pair) { pair.as_slice() }) {
+                    Some([name, value]) => {
+                        let name = match form_value(name)? {
+                            Some(name) => name
+                            None => return Err("unsupported key")
+                        }
+                        if let Some(value) = form_value(value)? {
+                            out.push((name, value))
+                        }
+                    }
+                    _ => return Err("unsupported pair")
+                }
+            }
+        }
+        Value::Null => {}
+        _ => return Err("top-level serializer supports only maps and structs")
+    }
+    Ok(out)
+}
+
+fn form_value(value: &Value) -> Result<Option<String>, String> {
+    Ok(
+        match value {
+            Value::Null => None
+            Value::String(text) => Some(text.clone())
+            Value::Bool(on) => Some(on.to_string())
+            Value::Number(number) => Some(number.to_string())
+            _ => return Err("unsupported value")
+        },
+    )
+}
+
+pub(package) fn form_text(pairs: &[(String, String)]) -> String {
+    Serializer::new(String::new()).extend_pairs(pairs).finish()
+}

@@ -36,11 +36,17 @@ pub fn rewrite(
     }
     let uses = names::uses(file);
     for item in &uses {
-        if let [leaf] = item.leaves.as_slice() {
+        let of_futures = |leaf: &names::Leaf| {
             let path = leaf.path.join("::");
-            if matches!(path.as_str(), "std::future::Future" | "std::pin::Pin") {
-                edits.replace(whole_line(text, item.place.clone()), "");
-            }
+            [
+                "std::future::Future",
+                "std::future::IntoFuture",
+                "std::pin::Pin",
+            ]
+            .contains(&path.as_str())
+        };
+        if !item.leaves.is_empty() && item.leaves.iter().all(of_futures) {
+            edits.replace(whole_line(text, item.place.clone()), "");
         }
     }
     let mut futures = Futures {
@@ -262,7 +268,7 @@ const TAKES: [&str; 39] = [
 
 /// Crates whose own functions wait, apart from `SPAWNS` and `TAKES`. A method that the project
 /// may have put on their types is not one.
-const WAITING: [&str; 16] = [
+const WAITING: [&str; 17] = [
     "axum",
     "axum-core",
     "tower",
@@ -276,6 +282,7 @@ const WAITING: [&str; 16] = [
     "futures-util",
     "reqwest",
     "hyper",
+    "mockito",
     "sqlx",
     "redis",
     "deadpool-redis",
@@ -291,6 +298,31 @@ const SERVES: [&str; 8] = [
     "ready",
     "ready_oneshot",
     "run",
+];
+
+/// What waits in `mockito`, by name.
+const MOCKS: [&str; 5] = [
+    "assert_async",
+    "create_async",
+    "matched_async",
+    "remove_async",
+    "reset_async",
+];
+
+/// What waits in `axum-test`, by name, besides `close`. A request is a value that waits.
+const TESTS: [&str; 12] = [
+    "assert_receive_json",
+    "assert_receive_json_contains",
+    "assert_receive_text",
+    "assert_receive_text_contains",
+    "into_websocket",
+    "receive_bytes",
+    "receive_json",
+    "receive_message",
+    "receive_text",
+    "send_json",
+    "send_message",
+    "send_text",
 ];
 
 /// Functions of `axum`, `tower` and `futures` that call a closure and wait for its future at once: it
@@ -431,6 +463,9 @@ const INHERENT: [(&str, &[&str]); 29] = [
 
 /// Those of `WAITS` that take `self` by value.
 const VALUES: [&str; 5] = ["bytes", "commit", "json", "rollback", "text"];
+
+/// Methods of `reqwest`, called with nothing, that take `self` by value.
+const TAKEN: [&str; 4] = ["bytes", "json", "send", "text"];
 
 /// Whether `path` is one of these.
 fn is_inherent(path: &[String]) -> bool {
@@ -1181,6 +1216,7 @@ impl Futures<'_> {
                 // It gives a server.
                 let gives = from == Some("axum") && name == "serve";
                 name == "pending" && path.iter().any(|part| part == "future")
+                    || from == Some("axum-test") && (name == "close" || TESTS.contains(&name))
                     || from.is_some_and(|from| WAITING.contains(&from))
                         && !gives
                         && !SPAWNS.contains(&name)
@@ -1214,6 +1250,7 @@ impl Futures<'_> {
                 !SPAWNS.contains(&name.as_str())
                     && !TAKES.contains(&name.as_str())
                     && !self.may_give(&name)
+                    && !self.is_request(call)
                     && (own.waits(&name)
                         || WAITS.contains(&name.as_str())
                         || is_number(&name)
@@ -1253,10 +1290,23 @@ impl Futures<'_> {
         }
     }
 
-    /// Whether a method `name` that is not the project's is one of `axum` or `tower` that waits.
+    /// Whether `call` gives a request of `axum-test`, which has yet to be waited for: what waits
+    /// for a body takes no arguments.
+    fn is_request(&self, call: &syn::ExprMethodCall) -> bool {
+        ["bytes", "json", "text"]
+            .iter()
+            .any(|name| call.method == name)
+            && !call.args.is_empty()
+            && self.crates.standing.contains("axum-test")
+    }
+
+    /// Whether a method `name` that is not the project's is one of `axum`, `tower`, `mockito` or
+    /// `axum-test` that waits.
     fn serves(&self, name: &str) -> bool {
         let standing = &self.crates.standing;
         SERVES.contains(&name) && (standing.contains("axum") || standing.contains("tower"))
+            || MOCKS.contains(&name) && standing.contains("mockito")
+            || TESTS.contains(&name) && standing.contains("axum-test")
     }
 
     /// Whether `name` is a command of `redis`, and the project uses the trait that has them.
@@ -1617,7 +1667,8 @@ impl Futures<'_> {
         let takes = own == Some(Own::Value)
             || own.is_none()
                 && matches!(call, Expr::MethodCall(call) if self.takes(&call.method.to_string(), &called)
-                    || self.is_query(root(&call.receiver)));
+                    || self.is_query(root(&call.receiver))
+                    || self.is_taken(call));
         // A `move` closure would change a copy of what is `Copy`, and drop the rest early.
         let lent = place == Place::Away
             && !detached
@@ -1838,6 +1889,12 @@ impl Futures<'_> {
                     // One of a crate's would be dropped early.
                     _ => VALUES.contains(&name) || !WAITS.contains(&name),
                 }
+    }
+
+    /// Whether `call` is one of `TAKEN`, which the project's methods do not hide.
+    fn is_taken(&self, call: &syn::ExprMethodCall) -> bool {
+        let name = call.method.to_string();
+        call.args.is_empty() && TAKEN.contains(&name.as_str()) && !self.crates.asyncs.lends(&name)
     }
 
     /// Whether `value` is a name, or `self`, that is not a reference as far as is known.
@@ -2698,6 +2755,48 @@ mod tests {
              let a: A = A;\n    a.get().await;\n}\n",
         );
         assert!(text.contains("a.get().wait_task()"), "{text}");
+    }
+
+    #[test]
+    fn a_request_that_is_sent_goes_by_value() {
+        let text = new("async fn f(c: &Client) {\n    tokio::time::timeout(D, c.get(\"u\").send()).await;\n}\n");
+        assert!(text.contains("move || a0.send()"), "{text}");
+        assert!(!text.contains("&mut"), "{text}");
+        // One of the project that borrows is lent its value.
+        let text = new("struct S;\nimpl S {\n    async fn send(&self) {}\n}\n\
+                        async fn f(p: P) {\n    tokio::time::timeout(D, p.s().send()).await;\n}\n");
+        assert!(!text.contains("move || a0.send()"), "{text}");
+    }
+
+    #[test]
+    fn what_waits_in_mockito_is_known() {
+        let text = "async fn f() {\n    let mut s = mockito::Server::new_async().await;\n    let m = s.mock(\"GET\", \"/\").create_async().await;\n    m.assert_async().await;\n}\n";
+        let mut crates = Crate::default();
+        crates.crates.insert("mockito".into(), "mockito".into());
+        let plain = |crates: &Crate| {
+            let out = rewrite(text, crates).expect("Rust").map(|new| new.text);
+            out.is_ok_and(|out| !out.contains("wait_task") && !out.contains(".await"))
+        };
+        crates.standing.insert("tokio".into());
+        assert!(!plain(&crates));
+        crates.standing.insert("mockito".into());
+        assert!(plain(&crates));
+    }
+
+    #[test]
+    fn a_test_request_is_a_value_that_waits() {
+        let text = "async fn f(s: &TestServer) {\n    let r = s.post(\"/\").json(&1).await;\n    \
+                    let b = x.json().await;\n    let mut w = r.into_websocket().await;\n    \
+                    w.send_text(\"a\").await.assert_receive_text(\"b\").await;\n}\n";
+        let mut crates = Crate::default();
+        for name in ["axum-test", "tokio"] {
+            crates.standing.insert(name.into());
+        }
+        let out = rewrite(text, &crates).expect("Rust");
+        let out = out.expect("rewritten").text;
+        assert_eq!(out.matches("wait_task").count(), 1, "{out}");
+        assert!(out.contains(".json(&1).wait_task()"), "{out}");
+        assert!(!out.contains(".await"), "{out}");
     }
 
     #[test]

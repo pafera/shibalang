@@ -1,0 +1,252 @@
+//! What a mock looks for.
+use std::fmt
+use std::fs::File
+use std::io
+use std::io::Read
+use std::json
+use std::json::Value
+use std::path::Path
+
+use rs_http::HeaderValue
+use rs_regex::Regex
+
+/// How a path, a header or a body is compared.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Matcher {
+    Exact(String)
+    Binary(BinaryBody)
+    Regex(String)
+    Json(Value)
+    JsonString(String)
+    /// Members the body must have; it may have more.
+    PartialJson(Value)
+    PartialJsonString(String)
+    /// A pair of a form or a query, decoded.
+    UrlEncoded(String, String)
+    AnyOf(Vec<Matcher>)
+    AllOf(Vec<Matcher>)
+    Any
+    /// The header must not be there.
+    Missing
+}
+
+impl From<&str> for Matcher {
+    fn from(value: &str) -> Matcher {
+        Matcher::Exact(value.to_string())
+    }
+}
+
+impl From<&Path> for Matcher {
+    fn from(value: &Path) -> Matcher {
+        Matcher::Binary(BinaryBody::from_path(value).unwrap())
+    }
+}
+
+impl From<&mut File> for Matcher {
+    fn from(value: &mut File) -> Matcher {
+        Matcher::Binary(BinaryBody::from_file(value))
+    }
+}
+
+impl From<Vec<u8>> for Matcher {
+    fn from(value: Vec<u8>) -> Matcher {
+        Matcher::Binary(BinaryBody::from_bytes(value))
+    }
+}
+
+fn joined(matchers: &[Matcher]) -> String {
+    matchers.iter().map(fn(m) { m.to_string() }).collect::<Vec<String>>().join(", ")
+}
+
+impl fmt::Display for Matcher {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(
+            &match self {
+                Matcher::Exact(value) => value.clone()
+                Matcher::Binary(file) => format("{file} (binary)")
+                Matcher::Regex(value) => format("{value} (regex)")
+                Matcher::Json(value) => format("{value} (json)")
+                Matcher::JsonString(value) => format("{value} (json)")
+                Matcher::PartialJson(value) => format("{value} (partial json)")
+                Matcher::PartialJsonString(value) => format("{value} (partial json)")
+                Matcher::UrlEncoded(name, value) => format("{name}={value} (urlencoded)")
+                Matcher::AnyOf(all) => format("({}) (any of)", joined(all))
+                Matcher::AllOf(all) => format("({}) (all of)", joined(all))
+                Matcher::Any => "(any)".to_string()
+                Matcher::Missing => "(missing)".to_string()
+            },
+        )
+    }
+}
+
+impl Matcher {
+    /// Whether the values of a header are as they should.
+    pub(package) fn matches_values(&self, values: &[&HeaderValue]) -> bool {
+        match self {
+            Matcher::Missing => values.is_empty()
+            Matcher::AnyOf(all) if values.is_empty() => {
+                all.iter().any(fn(m) { m.matches_values(values) })
+            }
+            Matcher::AllOf(all) if values.is_empty() => {
+                all.iter().all(fn(m) { m.matches_values(values) })
+            }
+            _ => {
+                !values.is_empty() &&
+                    values.iter().all(
+                        fn(value) {
+                            value.to_str().is_ok_and(fn(text) { self.matches_value(text) })
+                        },
+                    )
+            }
+        }
+    }
+    pub(package) fn matches_body(&self, body: &[u8]) -> bool {
+        match self {
+            Matcher::Binary(file) => body == file.content.as_slice()
+            _ => self.matches_value(&String::from_utf8_lossy(body))
+        }
+    }
+    pub(package) fn matches_value(&self, other: &str) -> bool {
+        match self {
+            Matcher::Exact(value) => value == other
+            Matcher::Binary(_) => false
+            Matcher::Regex(regex) => Regex::new(regex).unwrap().is_match(other)
+            Matcher::Json(value) => is_same(value, &parsed(other))
+            Matcher::JsonString(value) => is_same(&parsed(value), &parsed(other))
+            Matcher::PartialJson(value) => is_part(value, &parsed(other))
+            Matcher::PartialJsonString(value) => is_part(&parsed(value), &parsed(other))
+            Matcher::UrlEncoded(name, value) => {
+                // The last pair of a name counts.
+                rs_form_urlencoded::parse(other.as_bytes()).filter(
+                    fn(pair) { &*pair.0 == name.as_str() },
+                ).last().is_some_and(fn(pair) { &*pair.1 == value.as_str() })
+            }
+            Matcher::Any => true
+            Matcher::AnyOf(all) => all.iter().any(fn(m) { m.matches_value(other) })
+            Matcher::AllOf(all) => all.iter().all(fn(m) { m.matches_value(other) })
+            Matcher::Missing => other.is_empty()
+        }
+    }
+}
+
+fn parsed(text: &str) -> Value {
+    json::from_str(text).unwrap()
+}
+
+/// Whether two documents are equal; `1` is not `1.0`.
+fn is_same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b.iter()).all(fn(two) { is_same(two.0, two.1) })
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len() &&
+                a.iter().all(
+                    fn(item) {
+                        let (key, a) = item
+                        b.get(key).is_some_and(fn(b) { is_same(a, b) })
+                    },
+                )
+        }
+        (Value::Number(_), Value::Number(_)) => a == b && a.is_f64() == b.is_f64()
+        _ => a == b
+    }
+}
+
+/// Whether all of `part` is in `whole`: the members of its objects, and the start of its
+/// arrays.
+fn is_part(part: &Value, whole: &Value) -> bool {
+    match (part, whole) {
+        (Value::Array(part), Value::Array(whole)) => {
+            part.len() <= whole.len() &&
+                part.iter().zip(whole.iter()).all(fn(two) { is_part(two.0, two.1) })
+        }
+        (Value::Object(part), Value::Object(whole)) => {
+            part.iter().all(
+                fn(item) {
+                    let (key, part) = item
+                    whole.get(key).is_some_and(fn(whole) { is_part(part, whole) })
+                },
+            )
+        }
+        _ => is_same(part, whole)
+    }
+}
+
+/// The path of a request, whole or cut at its `?`.
+#[derive(Clone, Debug)]
+pub(package) enum PathMatcher {
+    Unified(Matcher)
+    Split(Matcher, Matcher)
+}
+
+impl PathMatcher {
+    pub(package) fn matches(&self, other: &str) -> bool {
+        match self {
+            PathMatcher::Unified(matcher) => matcher.matches_value(other)
+            PathMatcher::Split(path, query) => {
+                let (first, rest) = other.split_once('?').unwrap_or((other, ""))
+                path.matches_value(first) && query.matches_value(rest)
+            }
+        }
+    }
+}
+
+impl fmt::Display for PathMatcher {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(
+            &match self {
+                PathMatcher::Unified(matcher) => format("{matcher}\r\n")
+                PathMatcher::Split(path, query) => format("{path}?{query}\r\n")
+            },
+        )
+    }
+}
+
+/// Bytes a body is compared with.
+#[derive(Debug, Clone)]
+pub struct BinaryBody {
+    path: Option<String>
+    content: Vec<u8>
+}
+
+impl BinaryBody {
+    pub fn from_path(path: &Path) -> Result<BinaryBody, io::Error> {
+        Ok(
+            BinaryBody {
+                path: path.to_str().map(fn(path) { path.to_string() }),
+                content: std::fs::read(path)?,
+            },
+        )
+    }
+    /// All that is left to read in `file`.
+    pub fn from_file(file: &mut File) -> BinaryBody {
+        let mut content = Vec::new()
+        file.read_to_end(&mut content).unwrap()
+        BinaryBody { path: None, content }
+    }
+    pub fn from_bytes(content: Vec<u8>) -> BinaryBody {
+        BinaryBody { path: None, content }
+    }
+}
+
+impl PartialEq for BinaryBody {
+    fn eq(&self, other: &BinaryBody) -> bool {
+        match (&self.path, &other.path) {
+            (Some(a), Some(b)) => a == b
+            _ => self.content == other.content
+        }
+    }
+}
+
+impl fmt::Display for BinaryBody {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match &self.path {
+            Some(path) => f.write_str(&format("filepath: {path}"))
+            None => {
+                let first = &self.content[..self.content.len().min(8)]
+                f.write_str(&format("filecontent: {first:?}"))
+            }
+        }
+    }
+}

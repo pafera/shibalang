@@ -1,0 +1,178 @@
+//! Tests.
+use std::time::Duration
+use std::time::SystemTime
+
+use pkg::Cookie
+use pkg::CookieBuilder
+use pkg::CookieJar
+use pkg::Expiration
+use pkg::ParseError
+use pkg::SameSite
+
+fn since_1970(text: &str) -> Option<u64> {
+    let cookie = Cookie::parse(format("a=b; expires={text}")).unwrap()
+    Some(cookie.expires_datetime()?.duration_since(SystemTime::UNIX_EPOCH)?.as_secs())
+}
+
+#[test]
+fn a_header_and_back() {
+    let text = " id = a=b ; Path=/x; domain=.Example.com; Max-Age=60; secure; HTTPONLY; SameSite=lax; other"
+    let cookie = Cookie::parse(text).unwrap()
+    assert_eq(cookie.name_value(), ("id", "a=b"))
+    assert_eq(cookie.path(), Some("/x"))
+    assert_eq(cookie.domain(), Some("Example.com"))
+    assert_eq(cookie.max_age(), Some(Duration::from_secs(60)))
+    assert_eq(cookie.same_site(), Some(SameSite::Lax))
+    assert_eq(
+        cookie.to_string(),
+        "id=a=b; HttpOnly; SameSite=Lax; Secure; Path=/x; Domain=Example.com; Max-Age=60",
+    )
+    assert_eq(cookie.stripped().to_string(), "id=a=b")
+}
+
+#[test]
+fn what_is_no_cookie() {
+    let why = fn(text: &str) { Cookie::parse(text.to_string()).unwrap_err() }
+    assert_eq(why("abc"), ParseError::MissingPair)
+    assert_eq(why(""), ParseError::MissingPair)
+    assert_eq(why(" =1"), ParseError::EmptyName)
+    assert_eq(why("\u{b}__Host-a=1").to_string(), "cookie contains an invalid control character")
+}
+
+#[test]
+fn the_dates_of_old_and_new_servers() {
+    let known = Some(784111777)
+    for text in [
+        "Sun, 06 Nov 1994 08:49:37 GMT",
+        "06 Nov 1994 08:49:37 GMT",
+        "Sunday, 06-Nov-94 08:49:37 GMT",
+        "Sun Nov  6 08:49:37 1994",
+        "Sun, 06-Nov-1994 08:49:37 GMT",
+        "Mon, 06 Nov 94 08:49:37 GMT",
+    ] {
+        assert_eq(since_1970(text), known, "{text}")
+    }
+    for text in [
+        "Sun, 31 Feb 1994 08:49:37 GMT",
+        "Sun, 06 Nov 1994 24:00:00 GMT",
+        "Sun, 6 Nov 1994 08:49:37 GMT",
+        "Sunday, 06-Nov-1994 08:49:37 GMT",
+        "Sun, 06 Nov 1994 08:49:37 UTC",
+        "0",
+        "",
+    ] {
+        assert_eq(since_1970(text), None, "{text}")
+    }
+}
+
+#[test]
+fn ages_that_are_no_number_are_left_out() {
+    let age = fn(text: &str) { Cookie::parse(format("a=b; max-age={text}")).unwrap().max_age() }
+    assert_eq(age("-5"), Some(Duration::ZERO))
+    assert_eq(age("99999999999999999999"), Some(Duration::from_secs(i64::MAX.unsigned_abs())))
+    assert_eq(age("1.5"), None)
+    assert_eq(age("-"), None)
+}
+
+#[test]
+fn built_cookies() {
+    let late = SystemTime::UNIX_EPOCH + Duration::from_secs(1 << 50)
+    let cookie = Cookie::build(("a", "b")).path("/;x").domain("h\nx").expires(late).same_site(
+        SameSite::None,
+    ).build()
+    assert_eq(
+        cookie.to_string(),
+        "a=b; SameSite=None; Secure; Path=/; Domain=h; Expires=Fri, 31 Dec 9999 23:59:59 GMT",
+    )
+    assert_eq(CookieBuilder::new("a", "b").secure(true).to_string(), "a=b; Secure")
+    let mut cookie = Cookie::from("only")
+    cookie.set_expires(None)
+    assert_eq(cookie.expires(), Some(Expiration::Session))
+    assert_eq(cookie.to_string(), "only=")
+    cookie.set_expires(SystemTime::UNIX_EPOCH - Duration::from_millis(1500))
+    assert_eq(cookie.to_string(), "only=; Expires=Wed, 31 Dec 1969 23:59:58 GMT")
+}
+
+#[test]
+fn equal_cookies() {
+    let one = Cookie::parse("a=b; path=/X; samesite=lax").unwrap()
+    assert_eq(one, Cookie::parse("a=b; path=/x").unwrap())
+    assert(one != Cookie::parse("a=b").unwrap())
+    assert(one != Cookie::parse("a=c; path=/x").unwrap())
+}
+
+#[test]
+fn the_cookies_of_a_request() {
+    let found: Vec<String> = Cookie::split_parse("a=1; b=2;; c ; d=4").map(
+        fn(one) {
+            match one {
+                Ok(cookie) => cookie.to_string()
+                Err(e) => e.to_string()
+            }
+        },
+    ).collect()
+    assert_eq(found, ["a=1", "b=2", "the cookie is missing a name/value pair", "d=4"])
+}
+
+#[test]
+fn a_jar_and_its_changes() {
+    let mut jar = CookieJar::new()
+    jar.add_original(("old", "1"))
+    jar.add(Cookie::new("new", "2"))
+    jar.add(("new", "3"))
+    assert_eq(jar.get("new").map(fn(c) { c.value().to_string() }), Some("3".to_string()))
+    assert_eq(jar.iter().map(fn(c) { c.name() }).collect::<Vec<&str>>(), ["new", "old"])
+    assert_eq(jar.delta().count(), 1)
+    jar.remove("old")
+    jar.remove("new")
+    assert(jar.get("old").is_none())
+    assert(jar.get("new").is_none())
+    assert_eq(jar.iter().count(), 0)
+    let gone = jar.delta().next().unwrap().to_string()
+    assert(gone.starts_with("old=; Max-Age=0; Expires="), &format("{gone}"))
+    jar.force_remove("old")
+    assert_eq(jar.delta().count(), 0)
+}
+
+#[cfg(feature = "percent-encode")]
+#[test]
+fn encoded_cookies() {
+    let cookie = Cookie::parse_encoded("my%20name=this%3B%20value%25; secure").unwrap()
+    assert_eq(cookie.name_value(), ("my name", "this; value%"))
+    assert_eq(cookie.encoded().to_string(), "my%20name=this%3B%20value%25; Secure")
+    assert_eq(cookie.stripped().encoded().to_string(), "my%20name=this%3B%20value%25")
+    assert_eq(Cookie::parse_encoded("a=%FF").unwrap_err(), ParseError::Utf8Error)
+    assert_eq(Cookie::parse_encoded("__%48ost-a=1").unwrap_err(), ParseError::EncodedPrefix)
+}
+
+#[cfg(feature = "percent-encode")]
+#[test]
+fn decoding_gives_a_name_no_prefix() {
+    for name in [
+        "%5F%5FHost-a",
+        "__Host%2Da",
+        "%5f%5fhost-a",
+        "__Secur%65-a",
+        "%5F_SECURE%2Da",
+        "__%68TTP-a",
+        "%5F%5FHost-Http-a",
+        "__Host-%48ttp-sid",
+        "__Host-Http%2Da",
+        "__host-%68TTP-a",
+    ] {
+        let text = format("{name}=x")
+        assert_eq(Cookie::parse_encoded(text.as_str()).unwrap_err(), ParseError::EncodedPrefix)
+        assert_eq(Cookie::parse(text.as_str()).unwrap().name(), name)
+    }
+    for (name, plain) in [
+        ("__Host-f%6Fo", "__Host-foo"),
+        ("__Host-Http-f%6Fo", "__Host-Http-foo"),
+        ("__HOST-HTTP-%66oo", "__HOST-HTTP-foo"),
+        ("__Host-Httpx%2Dfoo", "__Host-Httpx-foo"),
+        ("x%5F%5FHost-foo", "x__Host-foo"),
+        ("%20__Host-foo", " __Host-foo"),
+    ] {
+        let text = format("{name}=x")
+        assert_eq(Cookie::parse_encoded(text.as_str()).unwrap().name(), plain)
+    }
+}

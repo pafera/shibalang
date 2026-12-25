@@ -1,0 +1,206 @@
+//! `TestWebSocket`.
+use std::fmt::Debug
+use std::fmt::Display
+use std::io
+use std::json::Deserialize
+use std::json::Serialize
+use std::json::Value
+use std::sync::Arc
+
+use rs_axum::body::Body
+use rs_bytes::Bytes
+use rs_http::Response
+use rs_tokio::net::TcpStream
+use rs_tokio::raw
+use rs_tokio::raw::Interest
+use rs_tungstenite::Message
+use rs_tungstenite::protocol::Role
+use rs_tungstenite::protocol::WebSocket
+
+use pkg::fail
+use pkg::response
+use pkg::transport_layer::TransportLayerType
+use pkg::transport_layer::client::OnUpgrade
+
+/// What a response has of a WebSocket.
+#[derive(Clone)]
+pub(package) struct Opened {
+    over_http: bool
+    upgrade: Option<OnUpgrade>
+}
+
+impl Opened {
+    pub(package) fn of(response: &mut Response<Body>, kind: TransportLayerType) -> Opened {
+        Opened {
+            over_http: kind == TransportLayerType::Http,
+            upgrade: response.extensions_mut().remove::<OnUpgrade>(),
+        }
+    }
+    pub(package) fn open(self, request: &str) -> TestWebSocket {
+        if !self.over_http {
+            panic(
+                "WebSocket requires a HTTP based transport layer, see `TestServerConfig::transport`",
+            )
+        }
+        let Some(upgraded) = self.upgrade.and_then(fn(upgrade) { upgrade.take() }) else {
+            let what = "Expected WebSocket upgrade to be found, it is None"
+            panic(
+                &format(
+                    "{}",
+                    fail::text(&format("{what}, for request {request}"), None, None, None),
+                ),
+            )
+        }
+        let socket = Socket { stream: upgraded.stream }
+        TestWebSocket { inner: WebSocket::from_partially_read(
+            socket,
+            upgraded.read,
+            Role::Client,
+            None,
+        ) }
+    }
+}
+
+/// Its waits end with the task or the timeout around them.
+struct Socket { stream: Arc<TcpStream> }
+
+impl Drop for Socket {
+    fn drop(&mut self) {
+        self.stream.end()
+    }
+}
+
+impl io::Read for Socket {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        raw::until(
+            Interest::Read(self.stream.fd()),
+            fn(_) {
+                match self.stream.try_read(buffer) {
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => None
+                    result => Some(result)
+                }
+            },
+        )
+    }
+}
+
+impl io::Write for Socket {
+    fn write(&mut self, bytes: &[u8]) -> Result<usize, io::Error> {
+        raw::until(
+            Interest::Write(self.stream.fd()),
+            fn(_) {
+                match self.stream.try_write(bytes) {
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => None
+                    result => Some(result)
+                }
+            },
+        )
+    }
+    fn flush(&mut self) -> Result<(), io::Error> {
+        Ok(())
+    }
+}
+
+/// The client's side of a WebSocket. Dropping it ends the connection.
+pub struct TestWebSocket { inner: WebSocket<Socket> }
+
+impl TestWebSocket {
+    /// Say that no more comes, and end the connection.
+    pub fn close(mut self) {
+        fail::or_error(self.inner.close(None), "Failed to close WebSocket stream")
+    }
+    pub fn send_text<T>(&mut self, raw_text: T) -> &mut TestWebSocket where T: Display {
+        self.send_message(Message::Text(raw_text.to_string()))
+    }
+    pub fn send_json<J>(&mut self, body: &J) -> &mut TestWebSocket where J: ?Sized + Serialize {
+        self.send_message(Message::Text(std::json::to_string(body)))
+    }
+    pub fn send_message(&mut self, message: Message) -> &mut TestWebSocket {
+        fail::or_error(self.inner.send(message), "Failed to send websocket message")
+        self
+    }
+    /// The next message as text; of a close, its reason.
+    pub fn receive_text(&mut self) -> String {
+        let result = match self.receive_message() {
+            Message::Text(text) => Ok(text)
+            Message::Binary(data) | Message::Ping(data) | Message::Pong(data) => {
+                std::str::from_utf8(&data).map(fn(text) { text.to_string() })
+            }
+            Message::Close(None) => Ok(String::new())
+            Message::Close(Some(frame)) => Ok(frame.reason)
+        }
+        fail::or_error(result, "Failed to receive websocket response as text")
+    }
+    pub fn receive_json<T>(&mut self) -> T where T: Deserialize {
+        let bytes = self.receive_bytes()
+        match std::json::from_slice::<T>(&bytes) {
+            Ok(value) => value
+            Err(e) => {
+                let what = "Failed to deserialize Json websocket response"
+                panic(&format("{}", fail::text(what, None, Some(&e.to_string()), Some(&bytes))))
+            }
+        }
+    }
+    pub fn receive_bytes(&mut self) -> Bytes {
+        match self.receive_message() {
+            Message::Text(text) => Bytes::from(text)
+            Message::Binary(data) | Message::Ping(data) | Message::Pong(data) => Bytes::from(data)
+            Message::Close(None) => Bytes::new()
+            Message::Close(Some(frame)) => Bytes::from(frame.reason)
+        }
+    }
+    /// The next message; it is a failure if the connection has ended.
+    pub fn receive_message(&mut self) -> Message {
+        match self.inner.read() {
+            Ok(message) => message
+            Err(rs_tungstenite::Error::ConnectionClosed | rs_tungstenite::Error::AlreadyClosed) => {
+                panic("No message found on WebSocket stream")
+            }
+            Err(e) => {
+                let what = "Failed to receive message from WebSocket stream"
+                panic(&format("{}", fail::text(what, None, Some(&e.to_string()), None)))
+            }
+        }
+    }
+    pub fn assert_receive_json<T>(
+        &mut self,
+        expected: &T,
+    ) -> &mut TestWebSocket where T: Serialize + Deserialize + PartialEq + Debug {
+        let received = self.receive_json::<T>()
+        if *expected != received {
+            response::unless_same_json(&received.to_json(), &expected.to_json(), false)
+        }
+        self
+    }
+    /// The same, but the objects of the message may have more keys.
+    pub fn assert_receive_json_contains<T>(
+        &mut self,
+        expected: &T,
+    ) -> &mut TestWebSocket where T: Serialize {
+        response::unless_contained(&self.receive_json::<Value>(), &expected.to_json())
+        self
+    }
+    pub fn assert_receive_text<C>(
+        &mut self,
+        expected: C,
+    ) -> &mut TestWebSocket where C: AsRef<str> {
+        fail::unless_equal_text(expected.as_ref(), &self.receive_text())
+        self
+    }
+    pub fn assert_receive_text_contains<C>(
+        &mut self,
+        expected: C,
+    ) -> &mut TestWebSocket where C: AsRef<str> {
+        let (expected, received) = (expected.as_ref(), self.receive_text())
+        if !received.contains(expected) {
+            panic(&format("Failed to find '{expected}', received '{received}'"))
+        }
+        self
+    }
+}
+
+impl Debug for TestWebSocket {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.debug_struct("TestWebSocket").finish_non_exhaustive()
+    }
+}

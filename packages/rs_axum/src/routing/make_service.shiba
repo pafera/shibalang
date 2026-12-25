@@ -43,6 +43,15 @@ impl<S> IntoMakeService<S> {
     }
 }
 
+/// Without a connection, as tests use it.
+impl<S, T> Service<T> for IntoMakeService<S> where S: Clone {
+    type Response = S
+    type Error = Infallible
+    fn call(&mut self, _target: T) -> Result<S, Infallible> {
+        Ok(self.service.clone())
+    }
+}
+
 impl<S> MakeRoute for IntoMakeService<S> where S: Service<Request, Error = Infallible> + Clone +
     Send + Sync + 'static, S::Response: IntoResponse {
     fn make_route(&self, _stream: IncomingStream<'_>) -> Route {

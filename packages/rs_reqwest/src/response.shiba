@@ -1,0 +1,295 @@
+//! `Response`.
+use std::fmt
+use std::io
+use std::json::Deserialize
+use std::net::SocketAddr
+
+use rs_bytes::Bytes
+use rs_futures::stream::Stream
+use rs_http::Extensions
+use rs_http::HeaderMap
+use rs_http::StatusCode
+use rs_http::Version
+use rs_tokio::time
+use rs_tokio::time::Duration
+use rs_tokio::time::Instant
+
+use pkg::Url
+use pkg::body::Body
+use pkg::body::Chunks
+use pkg::charset
+use pkg::error
+use pkg::error::BoxError
+use pkg::error::Error
+use pkg::error::Reason
+use pkg::error::TimedOut
+
+/// A response. Its body is read as it is asked for, and dropping it ends that.
+pub struct Response {
+    pub(package) status: StatusCode
+    pub(package) version: Version
+    pub(package) reason: Option<Reason>
+    pub(package) headers: HeaderMap
+    pub(package) extensions: Extensions
+    pub(package) url: Box<Url>
+    pub(package) remote: Option<SocketAddr>
+    pub(package) body: Body
+    /// Of `blocking`: how long each reading method may take.
+    pub(package) each: Option<Duration>
+    /// What `Read` has not given yet.
+    pub(package) rest: Bytes
+}
+
+impl Response {
+    pub fn status(&self) -> StatusCode {
+        self.status
+    }
+    pub fn version(&self) -> Version {
+        self.version
+    }
+    pub fn headers(&self) -> &HeaderMap {
+        &self.headers
+    }
+    pub fn headers_mut(&mut self) -> &mut HeaderMap {
+        &mut self.headers
+    }
+    /// The size of what is left of the body, if it is known: not of one that was compressed.
+    pub fn content_length(&self) -> Option<u64> {
+        self.body.length()
+    }
+    /// Where it is from, after the redirects.
+    pub fn url(&self) -> &Url {
+        &self.url
+    }
+    pub fn remote_addr(&self) -> Option<SocketAddr> {
+        self.remote
+    }
+    pub fn extensions(&self) -> &Extensions {
+        &self.extensions
+    }
+    pub fn extensions_mut(&mut self) -> &mut Extensions {
+        &mut self.extensions
+    }
+    fn limited<F, T>(each: Option<Duration>, f: F) -> Result<
+        T,
+        Error,
+    > where F: FnOnce() -> Result<T, Error> {
+        match each {
+            None => f()
+            Some(limit) => time::timeout(limit, f).unwrap_or_else(
+                fn(_) { Err(error::decode(TimedOut)) },
+            )
+        }
+    }
+    /// All of the body as text, in the charset the content type says, else UTF-8.
+    pub fn text(self) -> Result<String, Error> {
+        if cfg(feature = "charset") {
+            return self.text_with_charset("utf-8")
+        }
+        Ok(String::from_utf8_lossy(&self.bytes()?))
+    }
+    /// The same, with `default_encoding` instead of UTF-8.
+    pub fn text_with_charset(self, default_encoding: &str) -> Result<String, Error> {
+        let said = self.headers.get(rs_http::header::CONTENT_TYPE).and_then(
+            fn(value) { value.to_str().ok() },
+        ).and_then(charset::of_type)
+        let name = said.unwrap_or(default_encoding.to_string())
+        let bytes = self.bytes()?
+        charset::decode(&bytes, &name).ok_or_else(
+            fn() { error::decode(format("the charset {name:?} cannot be read here")) },
+        )
+    }
+    #[cfg(feature = "json")]
+    pub fn json<T>(self) -> Result<T, Error> where T: Deserialize {
+        std::json::from_slice(&self.bytes()?).map_err(error::decode)
+    }
+    /// All of the body.
+    pub fn bytes(self) -> Result<Bytes, Error> {
+        let mut this = self
+        let each = this.each
+        Response::limited(
+            each,
+            fn() {
+                let mut first = std::mem::take(&mut this.rest)
+                let mut all: Vec<u8> = Vec::new()
+                while let Some(part) = this.chunk()? {
+                    if first.is_empty() && all.is_empty() {
+                        first = part
+                        continue
+                    }
+                    if all.is_empty() {
+                        all = first.to_vec()
+                    }
+                    all.extend_from_slice(&part)
+                }
+                Ok(
+                    if all.is_empty() {
+                        first
+                    } else {
+                        Bytes::from(all)
+                    },
+                )
+            },
+        )
+    }
+    /// The next part of the body; `None` at the end.
+    pub fn chunk(&mut self) -> Result<Option<Bytes>, Error> {
+        match self.body.next() {
+            Some(part) => part.map(Some).map_err(error::decode)
+            None => Ok(None)
+        }
+    }
+    /// The body as a stream of its parts.
+    #[cfg(feature = "stream")]
+    pub fn bytes_stream(self) -> BytesStream {
+        BytesStream { body: self.body }
+    }
+    /// Writes the body to `to`, and says how much it was. Of `blocking::Response`.
+    #[cfg(feature = "blocking")]
+    pub fn copy_to<W>(&mut self, to: &mut W) -> Result<u64, Error> where W: ?Sized + io::Write {
+        let mut total = 0u64
+        loop {
+            let part = if self.rest.is_empty() {
+                let each = self.each
+                Response::limited(each, fn() { self.chunk() })?
+            } else {
+                Some(std::mem::take(&mut self.rest))
+            }
+            let Some(part) = part else {
+                return Ok(total)
+            }
+            to.write_all(&part).map_err(error::decode)?
+            total += part.len() as u64
+        }
+    }
+    /// It, or an error if its status is from 400 to 599.
+    pub fn error_for_status(self) -> Result<Response, Error> {
+        match self.failure() {
+            Some(e) => Err(e)
+            None => Ok(self)
+        }
+    }
+    pub fn error_for_status_ref(&self) -> Result<&Response, Error> {
+        match self.failure() {
+            Some(e) => Err(e)
+            None => Ok(self)
+        }
+    }
+    fn failure(&self) -> Option<Error> {
+        (self.status.is_client_error() || self.status.is_server_error()).then(
+            fn() { error::status_code((*self.url).clone(), self.status, self.reason.clone()) },
+        )
+    }
+}
+
+impl io::Read for Response {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        while self.rest.is_empty() {
+            let each = self.each
+            match Response::limited(each, fn() { self.chunk() }) {
+                Ok(Some(part)) => self.rest = part
+                Ok(None) => return Ok(0)
+                Err(e) => return Err(e.into_io())
+            }
+        }
+        let count = self.rest.len().min(buffer.len())
+        buffer[..count].copy_from_slice(&self.rest[..count])
+        let _ = self.rest.split_to(count)
+        Ok(count)
+    }
+}
+
+impl fmt::Debug for Response {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.debug_struct("Response").field("url", &self.url.as_str()).field(
+            "status",
+            &self.status,
+        ).field("headers", &self.headers).finish()
+    }
+}
+
+/// What `bytes_stream` gives.
+pub struct BytesStream { body: Body }
+
+impl Stream for BytesStream {
+    type Item = Result<Bytes, Error>
+    fn wait_next(&mut self) -> Option<Result<Bytes, Error>> {
+        self.body.next().map(fn(part) { part.map_err(error::decode) })
+    }
+}
+
+impl From<Response> for Body {
+    fn from(response: Response) -> Body {
+        response.body
+    }
+}
+
+impl<T> From<rs_http::Response<T>> for Response where T: Into<Body> {
+    fn from(response: rs_http::Response<T>) -> Response {
+        let (parts, body) = response.into_parts()
+        Response {
+            status: parts.status,
+            version: parts.version,
+            reason: None,
+            headers: parts.headers,
+            extensions: parts.extensions,
+            url: Box::new(Url::parse("http://no.url.provided.local").expect("it is a URL")),
+            remote: None,
+            body: body.into(),
+            each: None,
+            rest: Bytes::new(),
+        }
+    }
+}
+
+impl From<Response> for rs_http::Response<Body> {
+    fn from(response: Response) -> rs_http::Response<Body> {
+        let mut out = rs_http::Response::new(response.body)
+        *out.status_mut() = response.status
+        *out.version_mut() = response.version
+        *out.headers_mut() = response.headers
+        *out.extensions_mut() = response.extensions
+        out
+    }
+}
+
+/// A body whose parts have to come in time.
+pub(package) struct Timed {
+    pub(package) inner: Body
+    /// When all of it has to be there.
+    pub(package) deadline: Option<Instant>
+    /// How long each part may take.
+    pub(package) read: Option<Duration>
+}
+
+impl Chunks for Timed {
+    fn wait_chunk(&mut self) -> Option<Result<Bytes, BoxError>> {
+        let late = fn() -> BoxError { Box::new(error::body(TimedOut)) }
+        let wrap = fn(e: BoxError) -> BoxError { Box::new(error::body(e)) }
+        let read = self.read
+        let mut next = fn() {
+            match read {
+                None => self.inner.next()
+                Some(limit) => match time::timeout(limit, fn() { self.inner.next() }) {
+                    Ok(part) => part.map(fn(part) { part.map_err(wrap) })
+                    Err(_) => Some(Err(late()))
+                }
+            }
+        }
+        match self.deadline {
+            None => next()
+            Some(deadline) => {
+                if Instant::now() >= deadline {
+                    return Some(Err(late()))
+                }
+                match time::timeout_at(deadline, next) {
+                    Ok(part) => part.map(fn(part) { part.map_err(wrap) })
+                    Err(_) => Some(Err(late()))
+                }
+            }
+        }
+    }
+    fn length(&self) -> Option<u64> {
+        self.inner.length()
+    }
+}

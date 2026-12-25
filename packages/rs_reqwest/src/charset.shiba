@@ -1,0 +1,96 @@
+//! Text in the charset its content type says.
+/// What the bytes 0x80 to 0x9f are in windows-1252.
+const HIGH: [char; 32] = [
+    '\u{20ac}', '\u{81}', '\u{201a}', '\u{192}', '\u{201e}', '\u{2026}', '\u{2020}', '\u{2021}',
+    '\u{2c6}', '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '\u{8d}', '\u{17d}', '\u{8f}',
+    '\u{90}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '\u{2022}', '\u{2013}', '\u{2014}',
+    '\u{2dc}', '\u{2122}', '\u{161}', '\u{203a}', '\u{153}', '\u{9d}', '\u{17e}', '\u{178}',
+]
+
+/// The other charsets browsers know, by the start of their names.
+const UNKNOWN: [&str; 20] = [
+    "ibm866",
+    "cp866",
+    "866",
+    "iso-8859-",
+    "iso8859-",
+    "iso_8859-",
+    "latin",
+    "l2",
+    "koi8",
+    "koi",
+    "macintosh",
+    "windows-",
+    "cp125",
+    "x-",
+    "gb",
+    "big5",
+    "euc-",
+    "shift",
+    "sjis",
+    "iso-2022-",
+]
+
+/// `bytes` as text, or `None` of a charset that is not known here.
+pub(package) fn decode(bytes: &[u8], charset: &str) -> Option<String> {
+    // A mark at the start says more than the charset.
+    if let Some(rest) = bytes.strip_prefix(b"\xef\xbb\xbf") {
+        return Some(String::from_utf8_lossy(rest))
+    }
+    if let Some(rest) = bytes.strip_prefix(b"\xff\xfe") {
+        return Some(utf16(rest, u16::from_le_bytes))
+    }
+    if let Some(rest) = bytes.strip_prefix(b"\xfe\xff") {
+        return Some(utf16(rest, u16::from_be_bytes))
+    }
+    let charset = charset.trim().to_ascii_lowercase()
+    match charset.as_str() {
+        "iso-8859-1" | "iso8859-1" | "iso88591" | "iso_8859-1" | "latin1" | "l1" | "windows-1252" | "cp1252" | "x-cp1252" | "us-ascii" | "ascii" => {
+            Some(
+                bytes.iter().map(
+                    fn(b) {
+                        if *b >= 128 && *b < 160 {
+                            HIGH[*b as usize - 128]
+                        } else {
+                            *b as char
+                        }
+                    },
+                ).collect(),
+            )
+        }
+        "utf-16" | "utf-16le" | "unicode" | "ucs-2" => Some(utf16(bytes, u16::from_le_bytes))
+        "utf-16be" => Some(utf16(bytes, u16::from_be_bytes))
+        "x-unicode20utf8" => Some(String::from_utf8_lossy(bytes))
+        other if UNKNOWN.iter().any(fn(start) { other.starts_with(*start) }) => None
+        _ => Some(String::from_utf8_lossy(bytes))
+    }
+}
+
+fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> String {
+    let units: Vec<u16> = bytes.chunks_exact(2).map(fn(pair) { unit([pair[0], pair[1]]) }).collect()
+    let mut text = String::from_utf16_lossy(&units)
+    if bytes.len() % 2 == 1 {
+        text.push('\u{fffd}')
+    }
+    text
+}
+
+/// The `charset` a content type says.
+pub(package) fn of_type(text: &str) -> Option<String> {
+    let mut rest = text
+    while let Some(at) = rest.find(';') {
+        rest = rest[at + 1..].trim_start()
+        let Some((name, value)) = rest.split_once('=') else {
+            return None
+        }
+        let value = if let Some(quoted) = value.strip_prefix('"') {
+            quoted.split('"').next().unwrap_or("")
+        } else {
+            value.split(';').next().unwrap_or("").trim()
+        }
+        if name.trim().eq_ignore_ascii_case("charset") {
+            return Some(value.to_string())
+        }
+    }
+    None
+}

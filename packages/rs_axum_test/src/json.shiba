@@ -1,0 +1,383 @@
+//! JSON values that should be equal, and forms.
+use std::json::Number
+use std::json::Object
+use std::json::Value
+
+use rs_form_urlencoded::Serializer
+
+/// `value` with the keys of its objects in order.
+pub(package) fn sorted(value: &Value) -> Value {
+    match value {
+        Value::Array(items) => Value::Array(items.iter().map(sorted).collect())
+        Value::Object(members) => {
+            let mut out = Object::new()
+            for (name, value) in members.iter() {
+                let _ = out.insert(name.clone(), sorted(value))
+            }
+            out.sort_keys()
+            Value::Object(out)
+        }
+        _ => value.clone()
+    }
+}
+
+/// The first difference. With `partly`, an object may have more keys than `expected` says.
+pub(package) fn compare(received: &Value, expected: &Value, partly: bool) -> Result<(), String> {
+    let mut path = "root".to_string()
+    check(&mut path, &sorted(received), &sorted(expected), partly).map_err(fn(e) { e.text })
+}
+
+struct Difference {
+    text: String
+    /// What an array around adds: the start of the text, and the two values.
+    values: Option<(String, String, String)>
+}
+
+fn plain(text: String) -> Result<(), Difference> {
+    Err(Difference { text, values: None })
+}
+
+/// Two values that are not equal.
+fn unequal(start: String, received: String, expected: String) -> Result<(), Difference> {
+    Err(
+        Difference {
+            text: format("{start}:\n    expected {expected}\n    received {received}"),
+            values: Some((start, received, expected)),
+        },
+    )
+}
+
+fn is_float(number: &Number) -> bool {
+    number.is_f64()
+}
+
+pub(package) fn kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null"
+        Value::String(_) => "string"
+        Value::Number(n) if is_float(n) => "float"
+        Value::Number(_) => "integer"
+        Value::Bool(_) => "boolean"
+        Value::Array(_) => "array"
+        Value::Object(_) => "object"
+    }
+}
+
+/// The value after its type.
+pub(package) fn typed(value: &Value) -> String {
+    if value.is_null() {
+        return "null"
+    }
+    format("{} {}", kind(value), show(value))
+}
+
+fn check(path: &mut String, received: &Value, expected: &Value, partly: bool) -> Result<
+    (),
+    Difference,
+> {
+    match (received, expected) {
+        (Value::Null, Value::Null) => Ok(())
+        (_, Value::Null) => {
+            plain(
+                format(
+                    "Json is not null at {path}, expected null:\n    expected null\n    received {}",
+                    typed(received),
+                ),
+            )
+        }
+        (Value::Null, _) => {
+            plain(
+                format(
+                    "Json null received at {path}, expected not null:\n    expected {}\n    received null",
+                    typed(expected),
+                ),
+            )
+        }
+        (Value::Array(a), Value::Array(b)) => check_arrays(path, a, b, partly)
+        (Value::Object(a), Value::Object(b)) => check_objects(path, a, b, partly)
+        _ => {
+            let what = kind(expected)
+            if kind(received) != what {
+                let what = match (received, expected) {
+                    (Value::Number(_), Value::Number(_)) => "numbers"
+                    _ => "values"
+                }
+                return unequal(
+                    format("Json {what} at {path} are different types"),
+                    typed(received),
+                    typed(expected),
+                )
+            }
+            if received == expected {
+                return Ok(())
+            }
+            unequal(format("Json {what}s at {path} are not equal"), show(received), show(expected))
+        }
+    }
+}
+
+fn check_objects(path: &mut String, received: &Object, expected: &Object, partly: bool) -> Result<
+    (),
+    Difference,
+> {
+    if !partly && received.len() != expected.len() {
+        let both = format(
+            "    expected {}\n    received {}",
+            show_object(expected, 4),
+            show_object(received, 4),
+        )
+        let more: Vec<&String> = received.keys().filter(
+            fn(key) { !expected.contains_key(key) },
+        ).collect()
+        if received.len() == expected.len() + 1 {
+            return plain(format("Json object at {path} has extra field \"{}\":\n{both}", more[0]))
+        }
+        if received.len() > expected.len() {
+            let mut text = format(
+                "Json object at {path} has many extra fields over expected:\n{both}",
+            )
+            text.push_str("\n\n    extra fields in received:\n")
+            for name in more {
+                if is_identifier(name) {
+                    text.push_str(&format("        {name},\n"))
+                } else {
+                    text.push_str(&format("        \"{name}\",\n"))
+                }
+            }
+            return plain(text)
+        }
+        return unequal(
+            format("Json objects at {path} are not equal"),
+            show_object(received, 4),
+            show_object(expected, 4),
+        )
+    }
+    for (name, value) in expected.iter() {
+        let Some(found) = received.get(name) else {
+            let start = if partly {
+                format("Json object at {path} is missing key for object")
+            } else {
+                format("Json objects at {path} are not equal")
+            }
+            return plain(format("{start}:\n    expected field '{name}',\n    but it was not found"))
+        }
+        let length = path.len()
+        if is_identifier(name) {
+            path.push_str(&format(".{name}"))
+        } else {
+            path.push_str(&format(".\"{name}\""))
+        }
+        check(path, found, value, partly)?
+        path.truncate(length)
+    }
+    Ok(())
+}
+
+fn check_arrays(
+    path: &mut String,
+    received: &Vec<Value>,
+    expected: &Vec<Value>,
+    partly: bool,
+) -> Result<(), Difference> {
+    let (a, b) = (show_array(received, 4, false), show_array(expected, 4, false))
+    let start = format("Json arrays at {path} are not equal")
+    let both = format("    expected {b}\n    received {a}")
+    if expected.len() != received.len() {
+        let (few, many, word) = if expected.len() > received.len() {
+            (received, expected, "missing")
+        } else {
+            (expected, received, "extra")
+        }
+        let count = many.len() - few.len()
+        let items = if count == 1 {
+            "item"
+        } else {
+            "items"
+        }
+        let (rest, place) = if many.starts_with(few) {
+            (&many[few.len()..], "at the end")
+        } else if many.ends_with(few) {
+            let place = if word == "missing" {
+                "from the start"
+            } else {
+                "at the start"
+            }
+            (&many[..count], place)
+        } else {
+            return plain(format("{start}:\n{both}"))
+        }
+        let rest = show_array(&rest.to_vec(), 4, false)
+        return plain(
+            if word == "missing" {
+                format("{start}, missing {count} {items} {place}:\n{both}\n     missing {rest}")
+            } else {
+                format(
+                    "{start}, received {count} extra {items} {place}:\n{both}\n       extra {rest}",
+                )
+            },
+        )
+    }
+    for (index, value) in expected.iter().enumerate() {
+        let length = path.len()
+        path.push_str(&format("[{index}]"))
+        if let Err(e) = check(path, &received[index], value, partly) {
+            let same_place = is_of_element(&received[index], value, partly)
+            let Some((start, one, other)) = e.values.clone().filter(fn(_) { same_place }) else {
+                return Err(e)
+            }
+            let start = if start.ends_with("are different types") {
+                format("Json arrays at {path} contain different types")
+            } else {
+                start
+            }
+            return plain(
+                format(
+                    "{start}:\n    expected {other}\n        full array {b}\n    received {one}\n        full array {a}",
+                ),
+            )
+        }
+        path.truncate(length)
+    }
+    Ok(())
+}
+
+/// Whether a difference of two elements is their own, not of something in them.
+fn is_of_element(received: &Value, expected: &Value, partly: bool) -> bool {
+    match (received, expected) {
+        (Value::Array(_), Value::Array(_)) => false
+        (Value::Object(a), Value::Object(b)) => !partly && a.len() < b.len()
+        _ => true
+    }
+}
+
+fn is_identifier(name: &str) -> bool {
+    !name.starts_with(fn(c: char) { c.is_ascii_digit() }) && !name.is_empty() &&
+        name.chars().all(fn(c) { c == '_' || c.is_ascii_alphanumeric() })
+}
+
+fn show(value: &Value) -> String {
+    show_at(value, 4, false)
+}
+
+/// `inside`: it is in an object, where the crate gives each array lines of its own.
+fn show_at(value: &Value, indent: usize, inside: bool) -> String {
+    match value {
+        Value::String(text) => format("\"{text}\"")
+        Value::Number(number) if is_float(number) => {
+            let float = number.as_f64()
+            let text = float.to_string()
+            if text.contains(".") {
+                text
+            } else {
+                format("{float:.1}")
+            }
+        }
+        Value::Array(items) => show_array(items, indent, inside)
+        Value::Object(members) => show_object(members, indent)
+        _ => value.to_string()
+    }
+}
+
+fn is_nested(value: &Value, inside: bool) -> bool {
+    match value {
+        Value::Array(items) => {
+            inside || items.first().is_some_and(fn(item) { is_nested(item, false) })
+        }
+        Value::Object(_) => true
+        _ => false
+    }
+}
+
+fn new_line(indent: usize) -> String {
+    format("\n{}", " ".repeat(indent))
+}
+
+fn show_array(items: &Vec<Value>, indent: usize, inside: bool) -> String {
+    let mut out = "[".to_string()
+    for (index, item) in items.iter().enumerate() {
+        let nested = is_nested(item, inside)
+        let deeper = if nested {
+            indent + 4
+        } else {
+            indent
+        }
+        if nested {
+            if index == 0 {
+                out.push_str(&new_line(deeper))
+            } else {
+                out.push_str("    ")
+            }
+        }
+        out.push_str(&show_at(item, deeper, inside))
+        if let Some(next) = items.get(index + 1) {
+            out.push(',')
+            if !is_nested(next, inside) {
+                out.push(' ')
+            }
+        }
+        if nested {
+            out.push_str(&new_line(indent))
+        }
+    }
+    out.push(']')
+    out
+}
+
+fn show_object(members: &Object, indent: usize) -> String {
+    let mut out = "{".to_string()
+    for (index, (name, value)) in members.iter().enumerate() {
+        if index > 0 {
+            out.push(',')
+        }
+        out.push_str(&new_line(indent + 4))
+        out.push_str(&format("\"{name}\": {}", show_at(value, indent + 4, true)))
+    }
+    if !members.is_empty() {
+        out.push_str(&new_line(indent))
+    }
+    out.push('}')
+    out
+}
+
+/// `value` as `serde_urlencoded` writes it.
+pub(package) fn form(value: &Value) -> Result<String, String> {
+    let mut out = Serializer::new(String::new())
+    match value {
+        Value::Object(members) => {
+            for (name, value) in members.iter() {
+                if let Some(value) = form_value(value)? {
+                    out.append_pair(name, &value)
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                match item.as_array().map(fn(pair) { pair.as_slice() }) {
+                    Some([name, value]) => {
+                        let Some(name) = form_value(name)? else {
+                            return Err("unsupported key")
+                        }
+                        if let Some(value) = form_value(value)? {
+                            out.append_pair(&name, &value)
+                        }
+                    }
+                    _ => return Err("unsupported pair")
+                }
+            }
+        }
+        Value::Null => {}
+        _ => return Err("top-level serializer supports only maps and structs")
+    }
+    Ok(out.finish())
+}
+
+fn form_value(value: &Value) -> Result<Option<String>, String> {
+    Ok(
+        match value {
+            Value::Null => None
+            Value::String(text) => Some(text.clone())
+            Value::Bool(_) | Value::Number(_) => Some(value.to_string())
+            _ => return Err("unsupported value")
+        },
+    )
+}

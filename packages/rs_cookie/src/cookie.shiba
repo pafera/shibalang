@@ -1,0 +1,353 @@
+//! `Cookie`.
+use std::borrow::Cow
+use std::marker::PhantomData
+use std::str::FromStr
+use std::time::Duration
+use std::time::SystemTime
+
+use pkg::builder::CookieBuilder
+use pkg::expiration
+use pkg::expiration::Expiration
+use pkg::parse
+use pkg::parse::ParseError
+use pkg::same_site::SameSite
+
+#[derive(Debug, Clone, Default)]
+pub(package) struct Parts {
+    pub(package) name: String
+    pub(package) value: String
+    pub(package) expires: Option<Expiration>
+    pub(package) max_age: Option<Duration>
+    pub(package) domain: Option<String>
+    pub(package) path: Option<String>
+    pub(package) secure: Option<bool>
+    pub(package) http_only: Option<bool>
+    pub(package) same_site: Option<SameSite>
+    pub(package) partitioned: Option<bool>
+}
+
+/// A name, a value and what limits its use. It has copies of its texts.
+#[derive(Clone)]
+pub struct Cookie<'c> {
+    pub(package) parts: Parts
+    pub(package) marker: PhantomData<&'c ()>
+}
+
+/// Up to what would end the attribute.
+fn attribute(text: Cow<'_, str>) -> String {
+    let end = text.find(fn(c: char) { c == ';' || c.is_ascii_control() }).unwrap_or(text.len())
+    text[..end].to_string()
+}
+
+impl<'c> Cookie<'c> {
+    pub fn new<N, V>(
+        name: N,
+        value: V,
+    ) -> Cookie<'c> where N: Into<Cow<'c, str>>, V: Into<Cow<'c, str>> {
+        let (name, value) = (name.into().into_owned(), value.into().into_owned())
+        Cookie { parts: Parts { name, value, ..Parts::default() }, marker: PhantomData }
+    }
+    pub fn named<N>(name: N) -> Cookie<'c> where N: Into<Cow<'c, str>> {
+        Cookie::new(name, "")
+    }
+    pub fn build<C>(base: C) -> CookieBuilder<'c> where C: Into<Cookie<'c>> {
+        CookieBuilder::from(base.into())
+    }
+    /// The cookie of a `Set-Cookie` header, or one of a `Cookie` header.
+    pub fn parse<S>(text: S) -> Result<Cookie<'c>, ParseError> where S: Into<Cow<'c, str>> {
+        parse::cookie(&text.into(), false)
+    }
+    #[cfg(feature = "percent-encode")]
+    pub fn parse_encoded<S>(text: S) -> Result<Cookie<'c>, ParseError> where S: Into<Cow<'c, str>> {
+        parse::cookie(&text.into(), true)
+    }
+    /// The cookies of a `Cookie` header.
+    pub fn split_parse<S>(text: S) -> SplitCookies<'c> where S: Into<Cow<'c, str>> {
+        SplitCookies { text: text.into(), last: 0, decode: false }
+    }
+    #[cfg(feature = "percent-encode")]
+    pub fn split_parse_encoded<S>(text: S) -> SplitCookies<'c> where S: Into<Cow<'c, str>> {
+        SplitCookies { text: text.into(), last: 0, decode: true }
+    }
+    pub fn into_owned(self) -> Cookie<'static> {
+        Cookie { parts: self.parts, marker: PhantomData }
+    }
+    pub fn name(&self) -> &str {
+        &self.parts.name
+    }
+    pub fn value(&self) -> &str {
+        &self.parts.value
+    }
+    /// The value without a pair of quotes around it.
+    pub fn value_trimmed(&self) -> &str {
+        let value = self.value()
+        value.strip_prefix("\"").and_then(fn(rest) { rest.strip_suffix("\"") }).unwrap_or(value)
+    }
+    pub fn name_value(&self) -> (&str, &str) {
+        (self.name(), self.value())
+    }
+    pub fn name_value_trimmed(&self) -> (&str, &str) {
+        (self.name(), self.value_trimmed())
+    }
+    pub fn http_only(&self) -> Option<bool> {
+        self.parts.http_only
+    }
+    pub fn secure(&self) -> Option<bool> {
+        self.parts.secure
+    }
+    pub fn same_site(&self) -> Option<SameSite> {
+        self.parts.same_site
+    }
+    pub fn partitioned(&self) -> Option<bool> {
+        self.parts.partitioned
+    }
+    pub fn max_age(&self) -> Option<Duration> {
+        self.parts.max_age
+    }
+    pub fn path(&self) -> Option<&str> {
+        self.parts.path.as_deref()
+    }
+    /// Without a dot at its start.
+    pub fn domain(&self) -> Option<&str> {
+        let domain = self.parts.domain.as_deref()?
+        Some(domain.strip_prefix(".").unwrap_or(domain))
+    }
+    pub fn expires(&self) -> Option<Expiration> {
+        self.parts.expires
+    }
+    pub fn expires_datetime(&self) -> Option<SystemTime> {
+        self.parts.expires?.datetime()
+    }
+    pub fn set_name<N>(&mut self, name: N) where N: Into<Cow<'c, str>> {
+        self.parts.name = name.into().into_owned()
+    }
+    pub fn set_value<V>(&mut self, value: V) where V: Into<Cow<'c, str>> {
+        self.parts.value = value.into().into_owned()
+    }
+    pub fn set_http_only<T>(&mut self, value: T) where T: Into<Option<bool>> {
+        self.parts.http_only = value.into()
+    }
+    pub fn set_secure<T>(&mut self, value: T) where T: Into<Option<bool>> {
+        self.parts.secure = value.into()
+    }
+    pub fn set_same_site<T>(&mut self, value: T) where T: Into<Option<SameSite>> {
+        self.parts.same_site = value.into()
+    }
+    pub fn set_partitioned<T>(&mut self, value: T) where T: Into<Option<bool>> {
+        self.parts.partitioned = value.into()
+    }
+    pub fn set_max_age<D>(&mut self, value: D) where D: Into<Option<Duration>> {
+        self.parts.max_age = value.into()
+    }
+    pub fn set_path<P>(&mut self, path: P) where P: Into<Cow<'c, str>> {
+        self.parts.path = Some(attribute(path.into()))
+    }
+    pub fn unset_path(&mut self) {
+        self.parts.path = None
+    }
+    pub fn set_domain<D>(&mut self, domain: D) where D: Into<Cow<'c, str>> {
+        self.parts.domain = Some(attribute(domain.into()))
+    }
+    pub fn unset_domain(&mut self) {
+        self.parts.domain = None
+    }
+    pub fn set_expires<T>(&mut self, time: T) where T: Into<Expiration> {
+        let time: Expiration = time.into()
+        self.parts.expires = Some(time.map(expiration::within_reach))
+    }
+    pub fn unset_expires(&mut self) {
+        self.parts.expires = None
+    }
+    /// It ends in twenty years.
+    pub fn make_permanent(&mut self) {
+        let twenty_years = Duration::from_secs(86400 * 365 * 20)
+        self.set_max_age(twenty_years)
+        self.set_expires(SystemTime::now() + twenty_years)
+    }
+    /// It has no value and has ended.
+    pub fn make_removal(&mut self) {
+        self.set_value("")
+        self.set_max_age(Duration::ZERO)
+        self.set_expires(SystemTime::now() - Duration::from_secs(86400 * 365))
+    }
+    #[cfg(feature = "percent-encode")]
+    pub fn encoded<'a>(&'a self) -> Display<'a> {
+        Display { cookie: self, encode: true, strip: false }
+    }
+    /// Only its name and value.
+    pub fn stripped<'a>(&'a self) -> Display<'a> {
+        Display { cookie: self, encode: false, strip: true }
+    }
+    fn write_limits(&self, f: &mut std::fmt::Formatter) {
+        if self.http_only() == Some(true) {
+            f.write_str("; HttpOnly")
+        }
+        if let Some(site) = self.same_site() {
+            f.write_str(&format("; SameSite={site}"))
+        }
+        if self.partitioned() == Some(true) {
+            f.write_str("; Partitioned")
+        }
+        if self.secure() == Some(true) || self.partitioned() == Some(true) ||
+            (self.secure().is_none() && self.same_site() == Some(SameSite::None)) {
+            f.write_str("; Secure")
+        }
+        if let Some(path) = self.path() {
+            f.write_str(&format("; Path={path}"))
+        }
+        if let Some(domain) = self.domain() {
+            f.write_str(&format("; Domain={domain}"))
+        }
+        if let Some(age) = self.max_age() {
+            f.write_str(&format("; Max-Age={}", age.as_secs()))
+        }
+        if let Some(time) = self.expires_datetime() {
+            f.write_str(&format("; Expires={}", expiration::text(time)))
+        }
+    }
+}
+
+impl std::fmt::Display for Cookie<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.write_str(&format("{}={}", self.name(), self.value()))
+        self.write_limits(f)
+    }
+}
+
+impl std::fmt::Debug for Cookie<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        let parts = &self.parts
+        f.debug_struct("Cookie").field("name", &parts.name).field("value", &parts.value).field(
+            "expires",
+            &parts.expires,
+        ).field("max_age", &parts.max_age).field("domain", &parts.domain).field(
+            "path",
+            &parts.path,
+        ).field("secure", &parts.secure).field("http_only", &parts.http_only).field(
+            "same_site",
+            &parts.same_site,
+        ).field("partitioned", &parts.partitioned).finish()
+    }
+}
+
+impl FromStr for Cookie<'static> {
+    type Err = ParseError
+    fn from_str(text: &str) -> Result<Cookie<'static>, ParseError> {
+        parse::cookie(text, false)
+    }
+}
+
+fn same(a: Option<&str>, b: Option<&str>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b)
+        (None, None) => true
+        _ => false
+    }
+}
+
+impl<'a, 'b> PartialEq<Cookie<'b>> for Cookie<'a> {
+    // As in the crate, `same_site` does not count.
+    fn eq(&self, other: &Cookie<'b>) -> bool {
+        let (one, two) = (&self.parts, &other.parts)
+        one.name == two.name && one.value == two.value && one.http_only == two.http_only &&
+            one.secure == two.secure &&
+            one.partitioned == two.partitioned &&
+            one.max_age == two.max_age &&
+            one.expires == two.expires &&
+            same(self.path(), other.path()) &&
+            same(self.domain(), other.domain())
+    }
+}
+
+impl<'c> From<&'c str> for Cookie<'c> {
+    fn from(name: &'c str) -> Cookie<'c> {
+        Cookie::new(name, "")
+    }
+}
+
+impl From<String> for Cookie<'static> {
+    fn from(name: String) -> Cookie<'static> {
+        Cookie::new(name, "")
+    }
+}
+
+impl<'c> From<Cow<'c, str>> for Cookie<'c> {
+    fn from(name: Cow<'c, str>) -> Cookie<'c> {
+        Cookie::new(name, "")
+    }
+}
+
+impl<'c, N, V> From<(N, V)> for Cookie<'c> where N: Into<Cow<'c, str>>, V: Into<Cow<'c, str>> {
+    fn from(pair: (N, V)) -> Cookie<'c> {
+        Cookie::new(pair.0, pair.1)
+    }
+}
+
+/// The cookies of a `Cookie` header, one after the other.
+pub struct SplitCookies<'c> {
+    text: Cow<'c, str>
+    last: usize
+    decode: bool
+}
+
+impl<'c> Iterator for SplitCookies<'c> {
+    type Item = Result<Cookie<'c>, ParseError>
+    fn next(&mut self) -> Option<Result<Cookie<'c>, ParseError>> {
+        while self.last < self.text.len() {
+            let rest = &self.text[self.last..]
+            let part = rest.split(';').next().unwrap_or(rest)
+            self.last += part.len() + 1
+            if part.trim().is_empty() {
+                continue
+            }
+            return Some(parse::trim_name(part).and_then(fn(s) { parse::cookie(s, self.decode) }))
+        }
+        None
+    }
+}
+
+/// Another way to write a cookie.
+pub struct Display<'a> {
+    cookie: &'a Cookie<'a>
+    encode: bool
+    strip: bool
+}
+
+impl<'a> Display<'a> {
+    #[cfg(feature = "percent-encode")]
+    pub fn encoded(self) -> Display<'a> {
+        Display { encode: true, ..self }
+    }
+    pub fn stripped(self) -> Display<'a> {
+        Display { strip: true, ..self }
+    }
+}
+
+#[cfg(feature = "percent-encode")]
+fn encode(text: &str) -> String {
+    let set = rs_percent_encoding::CONTROLS.add(b' ').add(b'"').add(b'<').add(b'>').add(b'`').add(
+        b'#',
+    ).add(b'?').add(b'{').add(b'}').add(b'/').add(b':').add(b';').add(b'=').add(b'@').add(b'[').add(
+        b'\\',
+    ).add(b']').add(b'^').add(b'|').add(b'%').add(b'(').add(b')').add(b',')
+    rs_percent_encoding::utf8_percent_encode(text, &set).to_string()
+}
+
+#[cfg(not(feature = "percent-encode"))]
+fn encode(text: &str) -> String {
+    text.to_string()
+}
+
+impl std::fmt::Display for Display<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        let (name, value) = self.cookie.name_value()
+        if self.encode {
+            f.write_str(&format("{}={}", encode(name), encode(value)))
+        } else {
+            f.write_str(&format("{name}={value}"))
+        }
+        if !self.strip {
+            self.cookie.write_limits(f)
+        }
+    }
+}

@@ -1,0 +1,312 @@
+//! `TestRequest`.
+use std::fmt::Debug
+use std::fmt::Display
+use std::json::Serialize
+use std::path::AsPath
+use std::sync::Arc
+use std::time::SystemTime
+
+use rs_anyhow::Context
+use rs_anyhow::Error
+use rs_anyhow::Result
+use rs_axum::body
+use rs_axum::body::Body
+use rs_bytes::Bytes
+use rs_cookie::Cookie
+use rs_cookie::CookieJar
+use rs_http::HeaderName
+use rs_http::HeaderValue
+use rs_http::Method
+use rs_http::Request
+use rs_http::header
+use rs_tokio::WaitTask
+use rs_url::Url
+
+use pkg::cookies::SharedJar
+use pkg::fail
+use pkg::multipart::MultipartForm
+use pkg::query::QueryParams
+use pkg::response::TestResponse
+use pkg::server
+use pkg::transport_layer::TransportLayer
+
+/// What the status of the response must be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(package) enum Expected {
+    Success
+    Failure
+}
+
+/// A request that is sent when it is waited for: `wait_task`.
+#[must_use]
+pub struct TestRequest {
+    transport: Arc<dyn TransportLayer>
+    jar: Arc<SharedJar>
+    is_saving: bool
+    cookies: CookieJar
+    method: Method
+    url: Url
+    query: QueryParams
+    headers: Vec<(HeaderName, HeaderValue)>
+    content_type: Option<String>
+    body: Option<Body>
+    expected: Option<Expected>
+}
+
+fn read<T>(path: &std::path::Path, result: Result<T, std::io::Error>) -> T {
+    fail::or_error(result, &format("Failed to read from file '{}'", path.display()))
+}
+
+impl TestRequest {
+    pub(package) fn new(
+        transport: Arc<dyn TransportLayer>,
+        jar: Arc<SharedJar>,
+        method: Method,
+        url: Url,
+        query: QueryParams,
+        headers: Vec<(HeaderName, HeaderValue)>,
+        content_type: Option<String>,
+        expected: Option<Expected>,
+    ) -> TestRequest {
+        let (is_saving, cookies) = (jar.is_saving(), jar.copy())
+        TestRequest {
+            transport,
+            jar,
+            is_saving,
+            cookies,
+            method,
+            url,
+            query,
+            headers,
+            content_type,
+            body: None,
+            expected,
+        }
+    }
+    /// The body is `body` as JSON.
+    pub fn json<J>(self, body: &J) -> TestRequest where J: ?Sized + Serialize {
+        self.bytes(Bytes::from(std::json::to_string(body))).content_type("application/json")
+    }
+    pub fn json_from_file<P>(self, path: P) -> TestRequest where P: AsPath {
+        let path = path.as_path()
+        let text = read(path, std::fs::read(path))
+        let value: std::json::Value = fail::or_error(
+            std::json::from_slice(&text),
+            &format("Failed to deserialize file '{}' as Json", path.display()),
+        )
+        self.json(&value)
+    }
+    /// The body is `body` as a URL-encoded form.
+    pub fn form<F>(self, body: &F) -> TestRequest where F: ?Sized + Serialize {
+        let text = pkg::json::form(&body.to_json()).expect(
+            "It should serialize the content into a Form",
+        )
+        self.bytes(Bytes::from(text)).content_type("application/x-www-form-urlencoded")
+    }
+    pub fn multipart(mut self, multipart: MultipartForm) -> TestRequest {
+        self.content_type = Some(multipart.content_type())
+        self.body = Some(multipart.into())
+        self
+    }
+    pub fn text<T>(self, raw_text: T) -> TestRequest where T: Display {
+        self.bytes(Bytes::from(raw_text.to_string())).content_type("text/plain")
+    }
+    pub fn text_from_file<P>(self, path: P) -> TestRequest where P: AsPath {
+        let path = path.as_path()
+        self.text(read(path, std::fs::read_to_string(path)))
+    }
+    /// The body, without a content type.
+    pub fn bytes(mut self, body_bytes: Bytes) -> TestRequest {
+        self.body = Some(Body::from(body_bytes))
+        self
+    }
+    pub fn bytes_from_file<P>(self, path: P) -> TestRequest where P: AsPath {
+        let path = path.as_path()
+        self.bytes(Bytes::from(read(path, std::fs::read(path))))
+    }
+    pub fn content_type(mut self, content_type: &str) -> TestRequest {
+        self.content_type = Some(content_type.to_string())
+        self
+    }
+    pub fn add_cookie(mut self, cookie: Cookie<'_>) -> TestRequest {
+        self.cookies.add(cookie.into_owned())
+        self
+    }
+    pub fn add_cookies(mut self, cookies: CookieJar) -> TestRequest {
+        for cookie in cookies.iter() {
+            self.cookies.add(cookie.clone())
+        }
+        self
+    }
+    pub fn clear_cookies(mut self) -> TestRequest {
+        self.cookies = CookieJar::new()
+        self
+    }
+    /// The server keeps the cookies of the response.
+    pub fn save_cookies(mut self) -> TestRequest {
+        self.is_saving = true
+        self
+    }
+    pub fn do_not_save_cookies(mut self) -> TestRequest {
+        self.is_saving = false
+        self
+    }
+    pub fn add_query_param<V>(mut self, key: &str, value: V) -> TestRequest where V: Serialize {
+        let result = self.query.add_pair(key, value)
+        self.checked(result)
+    }
+    pub fn add_query_params<V>(mut self, query_params: V) -> TestRequest where V: Serialize {
+        let result = self.query.add(query_params)
+        self.checked(result)
+    }
+    fn checked(self, result: Result<(), String>) -> TestRequest {
+        if let Err(e) = result {
+            let what = "It should serialize query parameters"
+            panic(&format("{}", fail::text(what, Some(&self.name()), Some(&e), None)))
+        }
+        self
+    }
+    /// Add a piece of a query that is encoded already.
+    pub fn add_raw_query_param(mut self, query_param: &str) -> TestRequest {
+        self.query.add_raw(query_param)
+        self
+    }
+    pub fn clear_query_params(mut self) -> TestRequest {
+        self.query.clear()
+        self
+    }
+    pub fn add_header<N, V>(
+        mut self,
+        name: N,
+        value: V,
+    ) -> TestRequest where N: TryInto<HeaderName>, N::Error: Debug, V: TryInto<HeaderValue>,
+        V::Error: Debug {
+        self.headers.push(server::header(name, value))
+        self
+    }
+    pub fn authorization<T>(self, authorization_header: T) -> TestRequest where T: Display {
+        let value = HeaderValue::from_str(&authorization_header.to_string()).expect(
+            "Cannot build Authorization HeaderValue from token",
+        )
+        self.add_header(header::AUTHORIZATION, value)
+    }
+    pub fn authorization_bearer<T>(
+        self,
+        authorization_bearer_token: T,
+    ) -> TestRequest where T: Display {
+        self.authorization(format("Bearer {authorization_bearer_token}"))
+    }
+    pub fn clear_headers(mut self) -> TestRequest {
+        self.headers.clear()
+        self
+    }
+    /// A response outside 200 to 299 is a failure.
+    pub fn expect_success(mut self) -> TestRequest {
+        self.expected = Some(Expected::Success)
+        self
+    }
+    /// A response within 200 to 299 is a failure.
+    pub fn expect_failure(mut self) -> TestRequest {
+        self.expected = Some(Expected::Failure)
+        self
+    }
+    /// It as a future, for `join_all`.
+    pub fn into_future(self) -> Box<dyn FnOnce() -> TestResponse + Send> {
+        Box::new(move fn() { self.wait_task() })
+    }
+    fn name(&self) -> String {
+        self.query.name(&self.method, &self.url)
+    }
+    fn send(self) -> Result<TestResponse> {
+        let (transport, jar) = (self.transport.clone(), self.jar.clone())
+        let (is_saving, expected) = (self.is_saving, self.expected)
+        let method = self.method.clone()
+        let url = self.query.put_on(self.url.clone())
+        let mut response = transport.send(self.try_into()?)?
+        #[cfg(feature = "ws")]
+        let web_socket = pkg::web_socket::Opened::of(
+            &mut response,
+            transport.transport_layer_type(),
+        )
+        #[cfg(not(feature = "ws"))]
+        let web_socket = ()
+        let (parts, body) = response.into_parts()
+        let bytes = body::to_bytes(body, usize::MAX)?
+        if is_saving {
+            jar.add_all(&parts.headers)?
+        }
+        let response = TestResponse::new(method, url, parts, bytes, web_socket)
+        match expected {
+            Some(Expected::Success) => {
+                response.assert_status_success()
+            }
+            Some(Expected::Failure) => {
+                response.assert_status_failure()
+            }
+            None => {}
+        }
+        Ok(response)
+    }
+}
+
+impl TryFrom<TestRequest> for Request<Body> {
+    type Error = Error
+    /// The request as it would be sent.
+    fn try_from(test: TestRequest) -> Result<Request<Body>> {
+        let name = test.name()
+        let url = test.query.put_on(test.url)
+        let mut request = Request::builder().uri(url.as_str()).method(test.method)
+        if let Some(content_type) = test.content_type {
+            let value = HeaderValue::from_str(&content_type).with_context(
+                fn() {
+                    format(
+                        "Failed to store header content type '{content_type}', for request {name}",
+                    )
+                },
+            )?
+            request = request.header(header::CONTENT_TYPE, value)
+        }
+        let now = SystemTime::now()
+        for cookie in test.cookies.iter() {
+            if cookie.expires_datetime().is_none_or(fn(end) { end > now }) {
+                let value = HeaderValue::from_str(&cookie.stripped().to_string())?
+                request = request.header(header::COOKIE, value)
+            }
+        }
+        for (name, value) in test.headers {
+            request = request.header(name, value)
+        }
+        request.body(test.body.unwrap_or(Body::empty())).with_context(
+            fn() { format("Expect valid hyper Request to be built, for request {name}") },
+        )
+    }
+}
+
+impl WaitTask for TestRequest {
+    type Output = TestResponse
+    fn wait_task(self) -> TestResponse {
+        let name = self.name()
+        match self.send() {
+            Ok(response) => response
+            Err(e) => {
+                let texts: Vec<String> = e.chain().take(3).map(
+                    fn(one) { one.to_string() },
+                ).collect()
+                let what = format("Sending request failed, for request {name}")
+                panic(&format("{}", fail::text(&what, None, Some(&texts.join("\n    ")), None)))
+            }
+        }
+    }
+}
+
+impl Debug for TestRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.debug_struct("TestRequest").field("method", &self.method).field("url", &self.url).field(
+            "query",
+            &self.query,
+        ).field("headers", &self.headers).field(
+            "content_type",
+            &self.content_type,
+        ).finish_non_exhaustive()
+    }
+}

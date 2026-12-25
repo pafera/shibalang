@@ -98,6 +98,30 @@ fn works_as_a_dependency(name: &str, package: &Path) {
     assert!(ok, "{name} has errors as a dependency:\n{text}");
 }
 
+/// The tests of `package` behind its features.
+fn green_with(package: &str, features: &str) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../packages")
+        .join(package);
+    let (ok, text) = shibac(&dir, &["test", "--features", features]);
+    assert!(ok, "{package} fails its tests:\n{text}");
+}
+
+#[test]
+fn rs_reqwest_with_its_features_is_green() {
+    green_with("rs_reqwest", "blocking,deflate,gzip,json,multipart,stream");
+}
+
+#[test]
+fn rs_axum_test_with_web_sockets_is_green() {
+    green_with("rs_axum_test", "ws");
+}
+
+#[test]
+fn rs_cookie_with_percent_encoding_is_green() {
+    green_with("rs_cookie", "percent-encode");
+}
+
 /// One test per package, so the runner spreads them over the cores.
 macro_rules! every_package {
     ($($name:ident),* $(,)?) => {
@@ -140,12 +164,14 @@ every_package!(
     rs_apple_native_keyring_store,
     rs_argon2,
     rs_axum,
+    rs_axum_test,
     rs_base64,
     rs_bytes,
     rs_calamine,
     rs_chacha20poly1305,
     rs_chrono,
     rs_chrono_tz,
+    rs_cookie,
     rs_deadpool_redis,
     rs_dirs,
     rs_fancy_regex,
@@ -160,6 +186,7 @@ every_package!(
     rs_maud,
     rs_md_5,
     rs_memchr,
+    rs_mockito,
     rs_percent_encoding,
     rs_plist,
     rs_portable_pty,
@@ -167,6 +194,7 @@ every_package!(
     rs_rand,
     rs_redis,
     rs_regex,
+    rs_reqwest,
     rs_ring,
     rs_rusqlite,
     rs_rust_decimal,

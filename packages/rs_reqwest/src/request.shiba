@@ -1,0 +1,345 @@
+//! `Request` and its builder.
+use std::fmt
+use std::fmt::Display
+use std::json::Serialize
+use std::time::Duration
+
+use rs_http::Extensions
+use rs_http::HeaderMap
+use rs_http::HeaderName
+use rs_http::HeaderValue
+use rs_http::Method
+use rs_http::Version
+use rs_http::header
+use rs_http::header::IntoValue
+
+use pkg::Url
+use pkg::body::Body
+use pkg::client::Client
+use pkg::error
+use pkg::error::Error
+use pkg::response::Response
+use pkg::util
+
+/// A request that can be given to `Client::execute`.
+pub struct Request {
+    pub(package) method: Method
+    pub(package) url: Url
+    pub(package) headers: HeaderMap
+    pub(package) body: Option<Body>
+    pub(package) version: Version
+    pub(package) timeout: Option<Duration>
+    pub(package) extensions: Extensions
+}
+
+impl Request {
+    pub fn new(method: Method, url: Url) -> Request {
+        Request {
+            method,
+            url,
+            headers: HeaderMap::new(),
+            body: None,
+            version: Version::HTTP_11,
+            timeout: None,
+            extensions: Extensions::new(),
+        }
+    }
+    pub fn method(&self) -> &Method {
+        &self.method
+    }
+    pub fn method_mut(&mut self) -> &mut Method {
+        &mut self.method
+    }
+    pub fn url(&self) -> &Url {
+        &self.url
+    }
+    pub fn url_mut(&mut self) -> &mut Url {
+        &mut self.url
+    }
+    pub fn headers(&self) -> &HeaderMap {
+        &self.headers
+    }
+    pub fn headers_mut(&mut self) -> &mut HeaderMap {
+        &mut self.headers
+    }
+    pub fn body(&self) -> Option<&Body> {
+        self.body.as_ref()
+    }
+    pub fn body_mut(&mut self) -> &mut Option<Body> {
+        &mut self.body
+    }
+    pub fn timeout(&self) -> Option<&Duration> {
+        self.timeout.as_ref()
+    }
+    pub fn timeout_mut(&mut self) -> &mut Option<Duration> {
+        &mut self.timeout
+    }
+    pub fn version(&self) -> Version {
+        self.version
+    }
+    pub fn version_mut(&mut self) -> &mut Version {
+        &mut self.version
+    }
+    /// A copy; `None` if the body is a stream.
+    pub fn try_clone(&self) -> Option<Request> {
+        let body = match &self.body {
+            Some(body) => Some(body.try_clone()?)
+            None => None
+        }
+        Some(
+            Request {
+                method: self.method.clone(),
+                url: self.url.clone(),
+                headers: self.headers.clone(),
+                body,
+                version: self.version,
+                timeout: self.timeout,
+                extensions: self.extensions.clone(),
+            },
+        )
+    }
+}
+
+impl fmt::Debug for Request {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.debug_struct("Request").field("method", &self.method).field("url", &self.url).field(
+            "headers",
+            &self.headers,
+        ).finish()
+    }
+}
+
+impl<T> TryFrom<rs_http::Request<T>> for Request where T: Into<Body> {
+    type Error = Error
+    fn try_from(request: rs_http::Request<T>) -> Result<Request, Error> {
+        let (parts, body) = request.into_parts()
+        let url = Url::parse(&parts.uri.to_string()).map_err(error::builder)?
+        Ok(
+            Request {
+                method: parts.method,
+                url,
+                headers: parts.headers,
+                body: Some(body.into()),
+                version: parts.version,
+                timeout: None,
+                extensions: parts.extensions,
+            },
+        )
+    }
+}
+
+impl TryFrom<Request> for rs_http::Request<Body> {
+    type Error = Error
+    fn try_from(request: Request) -> Result<rs_http::Request<Body>, Error> {
+        let mut out = rs_http::Request::builder().version(request.version).method(
+            request.method,
+        ).uri(request.url.as_str()).body(request.body.unwrap_or_default()).map_err(error::builder)?
+        *out.headers_mut() = request.headers
+        *out.extensions_mut() = request.extensions
+        Ok(out)
+    }
+}
+
+/// Builds a request. What goes wrong meanwhile is the result of `send` or `build`.
+#[must_use(must_use = "RequestBuilder does nothing until you 'send' it")]
+pub struct RequestBuilder {
+    client: Client
+    request: Result<Request, Error>
+}
+
+impl RequestBuilder {
+    pub(package) fn new(client: Client, request: Result<Request, Error>) -> RequestBuilder {
+        let mut request = request
+        let login = request.as_mut().ok().and_then(fn(request) { take_login(&mut request.url) })
+        let builder = RequestBuilder { client, request }
+        match login {
+            Some((name, password)) => builder.basic_auth(name, password)
+            None => builder
+        }
+    }
+    pub fn from_parts<C>(client: C, request: Request) -> RequestBuilder where C: Into<Client> {
+        RequestBuilder { client: client.into(), request: Ok(request) }
+    }
+    /// It, changed by `change` unless something went wrong before.
+    fn with<F>(
+        mut self,
+        change: F,
+    ) -> RequestBuilder where F: FnOnce(&mut Request) -> Result<(), Error> {
+        if let Ok(request) = &mut self.request {
+            if let Err(e) = change(request) {
+                self.request = Err(e)
+            }
+        }
+        self
+    }
+    /// Adds a header, also when there is one of the name.
+    pub fn header<K, V>(
+        self,
+        key: K,
+        value: V,
+    ) -> RequestBuilder where K: AsRef<str>, V: IntoValue {
+        self.add_header(key.as_ref(), value.into_value(), false)
+    }
+    fn add_header(
+        self,
+        name: &str,
+        value: Result<HeaderValue, rs_http::Error>,
+        sensitive: bool,
+    ) -> RequestBuilder {
+        self.with(
+            fn(request) {
+                let name = HeaderName::from_bytes(name.as_bytes()).map_err(error::builder)?
+                let mut value = value.map_err(error::builder)?
+                if sensitive {
+                    value.set_sensitive(true)
+                }
+                request.headers.append(name, value)
+                Ok(())
+            },
+        )
+    }
+    /// Adds headers, which replace those of the same names.
+    pub fn headers(self, headers: HeaderMap) -> RequestBuilder {
+        self.with(
+            fn(request) {
+                util::replace_headers(&mut request.headers, &headers)
+                Ok(())
+            },
+        )
+    }
+    pub fn basic_auth<U, P>(
+        self,
+        username: U,
+        password: Option<P>,
+    ) -> RequestBuilder where U: Display, P: Display {
+        self.add_header("authorization", Ok(util::basic_auth(username, password)), true)
+    }
+    pub fn bearer_auth<T>(self, token: T) -> RequestBuilder where T: Display {
+        self.add_header("authorization", format("Bearer {token}").into_value(), true)
+    }
+    pub fn body<T>(self, body: T) -> RequestBuilder where T: Into<Body> {
+        self.with(
+            fn(request) {
+                request.body = Some(body.into())
+                Ok(())
+            },
+        )
+    }
+    /// The time for all of it, instead of the client's.
+    pub fn timeout(self, timeout: Duration) -> RequestBuilder {
+        self.with(
+            fn(request) {
+                request.timeout = Some(timeout)
+                Ok(())
+            },
+        )
+    }
+    #[cfg(feature = "multipart")]
+    pub fn multipart(self, form: pkg::multipart::Form) -> RequestBuilder {
+        let kind = format("multipart/form-data; boundary={}", form.boundary())
+        let mut builder = self.header(header::CONTENT_TYPE, kind)
+        if let Some(length) = form.compute_length() {
+            builder = builder.header(header::CONTENT_LENGTH, length)
+        }
+        builder.with(
+            fn(request) {
+                request.body = Some(form.into_body())
+                Ok(())
+            },
+        )
+    }
+    /// Adds what `query` has to the URL's query.
+    pub fn query<T>(self, query: &T) -> RequestBuilder where T: ?Sized + Serialize {
+        self.with(
+            fn(request) {
+                let pairs = util::form_pairs(&std::json::to_value(query))
+                let _ = request.url.query_pairs_mut().extend_pairs(
+                    pairs.as_ref().unwrap_or(&Vec::new()),
+                )
+                if request.url.query() == Some("") {
+                    request.url.set_query(None)
+                }
+                pairs.map(fn(_) {}).map_err(error::builder)
+            },
+        )
+    }
+    pub fn version(self, version: Version) -> RequestBuilder {
+        self.with(
+            fn(request) {
+                request.version = version
+                Ok(())
+            },
+        )
+    }
+    /// A URL-encoded form as the body.
+    pub fn form<T>(self, form: &T) -> RequestBuilder where T: ?Sized + Serialize {
+        self.with(
+            fn(request) {
+                let pairs = util::form_pairs(&std::json::to_value(form)).map_err(error::builder)?
+                request.headers.entry(header::CONTENT_TYPE).or_insert(
+                    HeaderValue::from_static("application/x-www-form-urlencoded"),
+                )
+                request.body = Some(util::form_text(&pairs).into())
+                Ok(())
+            },
+        )
+    }
+    #[cfg(feature = "json")]
+    pub fn json<T>(self, json: &T) -> RequestBuilder where T: ?Sized + Serialize {
+        self.with(
+            fn(request) {
+                request.headers.entry(header::CONTENT_TYPE).or_insert(
+                    HeaderValue::from_static("application/json"),
+                )
+                request.body = Some(std::json::to_string(json).into())
+                Ok(())
+            },
+        )
+    }
+    pub fn build(self) -> Result<Request, Error> {
+        self.request
+    }
+    pub fn build_split(self) -> (Client, Result<Request, Error>) {
+        (self.client, self.request)
+    }
+    /// Sends it and waits for the head of the response.
+    pub fn send(self) -> Result<Response, Error> {
+        self.client.execute(self.request?)
+    }
+    /// A copy; `None` if something went wrong or the body is a stream.
+    pub fn try_clone(&self) -> Option<RequestBuilder> {
+        let request = self.request.as_ref().ok()?.try_clone()?
+        Some(RequestBuilder { client: self.client.clone(), request: Ok(request) })
+    }
+}
+
+impl fmt::Debug for RequestBuilder {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        let mut out = f.debug_struct("RequestBuilder")
+        match &self.request {
+            Ok(request) => {
+                out.field("method", &request.method).field("url", &request.url).field(
+                    "headers",
+                    &request.headers,
+                ).finish()
+            }
+            Err(e) => out.field("error", e).finish()
+        }
+    }
+}
+
+/// Takes the login out of `url`.
+fn take_login(url: &mut Url) -> Option<(String, Option<String>)> {
+    if !url.has_authority() {
+        return None
+    }
+    let read = std::encoding::percent::decode
+    let name = read(url.username()).ok()?
+    let password = url.password().and_then(fn(text) { read(text).ok() })
+    if name.is_empty() && password.is_none() {
+        return None
+    }
+    let _ = url.set_username("")
+    let _ = url.set_password(None)
+    Some((name, password))
+}

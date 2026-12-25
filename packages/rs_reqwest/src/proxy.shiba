@@ -1,0 +1,252 @@
+//! Proxies.
+use std::fmt
+use std::sync::LazyLock
+
+use http::proxy::NoProxy as List
+use http::proxy::SystemProxies
+use rs_http::HeaderMap
+use rs_http::HeaderValue
+
+use pkg::Error
+use pkg::Url
+use pkg::error
+use pkg::util::basic_auth
+
+/// A proxy, and for which requests it is.
+#[derive(Clone)]
+pub struct Proxy {
+    rule: Rule
+    auth: Option<HeaderValue>
+    headers: Option<HeaderMap>
+    no_proxy: Option<NoProxy>
+}
+
+#[derive(Clone)]
+enum Rule {
+    All(Url)
+    Http(Url)
+    Https(Url)
+    Custom(std::sync::Arc<dyn Fn(&Url) -> Option<Result<Url, Error>> + Send + Sync>)
+    /// What the environment and the system say.
+    System {
+        http: Option<Url>
+        https: Option<Url>
+    }
+}
+
+/// Hosts that are reached without the proxy.
+#[derive(Clone)]
+pub struct NoProxy { list: List }
+
+impl NoProxy {
+    /// From `NO_PROXY`.
+    pub fn from_env() -> Option<NoProxy> {
+        let text = variable("NO_PROXY")
+        (!text.is_empty()).then(fn() { NoProxy { list: List::from_string(&text) } })
+    }
+    /// From a list as in `NO_PROXY`.
+    pub fn from_string(list: &str) -> Option<NoProxy> {
+        Some(NoProxy { list: List::from_string(list) })
+    }
+}
+
+impl fmt::Debug for NoProxy {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("NoProxy")
+    }
+}
+
+/// What says where a proxy is: a URL, or its text.
+pub trait IntoProxy {
+    fn into_proxy(self) -> Result<Url, Error>
+}
+
+impl IntoProxy for Url {
+    fn into_proxy(self) -> Result<Url, Error> {
+        check(self)
+    }
+}
+
+impl IntoProxy for &str {
+    fn into_proxy(self) -> Result<Url, Error> {
+        let url = if self.contains("://") {
+            Url::parse(self)
+        } else {
+            Url::parse(&format("http://{}", self))
+        }
+        check(url.map_err(error::builder)?)
+    }
+}
+
+impl IntoProxy for String {
+    fn into_proxy(self) -> Result<Url, Error> {
+        self.as_str().into_proxy()
+    }
+}
+
+impl IntoProxy for &String {
+    fn into_proxy(self) -> Result<Url, Error> {
+        self.as_str().into_proxy()
+    }
+}
+
+fn check(url: Url) -> Result<Url, Error> {
+    if url.scheme() != "http" && url.scheme() != "https" {
+        return Err(error::builder(format("no proxies of the scheme `{}` here", url.scheme())))
+    }
+    Ok(url)
+}
+
+impl Proxy {
+    /// For requests to `http` URLs.
+    pub fn http<U>(proxy: U) -> Result<Proxy, Error> where U: IntoProxy {
+        Ok(Proxy::of(Rule::Http(proxy.into_proxy()?)))
+    }
+    /// For requests to `https` URLs.
+    pub fn https<U>(proxy: U) -> Result<Proxy, Error> where U: IntoProxy {
+        Ok(Proxy::of(Rule::Https(proxy.into_proxy()?)))
+    }
+    pub fn all<U>(proxy: U) -> Result<Proxy, Error> where U: IntoProxy {
+        Ok(Proxy::of(Rule::All(proxy.into_proxy()?)))
+    }
+    /// For what `choose` gives a proxy.
+    pub fn custom<F, U>(
+        choose: F,
+    ) -> Proxy where F: Fn(&Url) -> Option<U> + Send + Sync + 'static, U: IntoProxy {
+        let rule = move fn(url: &Url) -> Option<Result<Url, Error>> {
+            choose(url).map(fn(proxy) { proxy.into_proxy() })
+        }
+        Proxy::of(Rule::Custom(std::sync::Arc::new(rule)))
+    }
+    fn of(rule: Rule) -> Proxy {
+        Proxy { rule, auth: None, headers: None, no_proxy: None }
+    }
+    pub fn basic_auth(self, username: &str, password: &str) -> Proxy {
+        self.custom_http_auth(basic_auth(username, Some(password)))
+    }
+    pub fn custom_http_auth(mut self, value: HeaderValue) -> Proxy {
+        self.auth = Some(value)
+        self
+    }
+    /// Headers for the proxy.
+    pub fn headers(mut self, headers: HeaderMap) -> Proxy {
+        self.headers = Some(headers)
+        self
+    }
+    pub fn no_proxy(mut self, hosts: Option<NoProxy>) -> Proxy {
+        self.no_proxy = hosts
+        self
+    }
+    /// What `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` say, then the system.
+    pub(package) fn system() -> Option<Proxy> {
+        if std::env::var("REQUEST_METHOD").is_ok() {
+            return None
+        }
+        let found: &SystemProxies = &SYSTEM
+        let read = fn(name: &str, other: &Option<String>) -> Option<Url> {
+            let text = variable(name)
+            let text = if text.is_empty() {
+                other.as_deref()?
+            } else {
+                text.as_str()
+            }
+            // An unusable one is kept: requests then fail instead of going around it.
+            if text.contains("://") {
+                Url::parse(text).ok()
+            } else {
+                Url::parse(&format("http://{text}")).ok()
+            }
+        }
+        let all = read("ALL_PROXY", &found.all)
+        let http = read("HTTP_PROXY", &found.http).or(all.clone())
+        let https = read("HTTPS_PROXY", &found.https).or(all)
+        if http.is_none() && https.is_none() {
+            return None
+        }
+        let mut hosts = variable("NO_PROXY")
+        if hosts.is_empty() {
+            hosts = found.no_proxy.clone().unwrap_or_default()
+        }
+        Some(Proxy::of(Rule::System { http, https }).no_proxy(NoProxy::from_string(&hosts)))
+    }
+    /// The server a request to `to` goes through.
+    pub(package) fn server(&self, to: &Url) -> Option<Result<Server, Error>> {
+        let host = to.host_str()?
+        let port = to.port_or_known_default()?
+        if self.no_proxy.as_ref().is_some_and(fn(hosts) { hosts.list.contains(host, port) }) {
+            return None
+        }
+        let secure = to.scheme() == "https"
+        let url = match &self.rule {
+            Rule::All(url) => url.clone()
+            Rule::Http(url) if !secure => url.clone()
+            Rule::Https(url) if secure => url.clone()
+            Rule::Custom(choose) => {
+                match choose(to)? {
+                    Ok(url) => url
+                    Err(e) => return Some(Err(e))
+                }
+            }
+            Rule::System { http, .. } if !secure => http.clone()?
+            Rule::System { https, .. } => https.clone()?
+            _ => return None
+        }
+        let url = match check(url) {
+            Ok(url) => url
+            Err(e) => return Some(Err(e))
+        }
+        let login = !url.username().is_empty() || url.password().is_some()
+        let auth = self.auth.clone().or_else(
+            fn() {
+                let open = std::encoding::percent::decode_lossy
+                login.then(
+                    fn() { basic_auth(open(url.username()), url.password().map(fn(p) { open(p) })) },
+                )
+            },
+        )
+        Some(
+            Ok(
+                Server {
+                    secure: url.scheme() == "https",
+                    host: url.host_str().unwrap_or("").to_string(),
+                    port: url.port_or_known_default().unwrap_or(80),
+                    auth,
+                    headers: self.headers.clone().unwrap_or_default(),
+                },
+            ),
+        )
+    }
+}
+
+static SYSTEM: LazyLock<SystemProxies> = LazyLock::new(
+    fn() {
+        if cfg(feature = "system-proxy") {
+            http::sysproxy::system_proxies()
+        } else {
+            SystemProxies::none()
+        }
+    },
+)
+
+/// The variable `name`, or that in lower case.
+fn variable(name: &str) -> String {
+    std::env::var(name).or_else(
+        fn(_) { std::env::var(&name.to_ascii_lowercase()) },
+    ).unwrap_or_default()
+}
+
+impl fmt::Debug for Proxy {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("Proxy")
+    }
+}
+
+/// A proxy a request goes through.
+#[derive(Clone)]
+pub(package) struct Server {
+    pub(package) secure: bool
+    pub(package) host: String
+    pub(package) port: u16
+    pub(package) auth: Option<HeaderValue>
+    pub(package) headers: HeaderMap
+}

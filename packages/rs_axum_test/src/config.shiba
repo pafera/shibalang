@@ -1,0 +1,117 @@
+//! How a `TestServer` is made.
+use std::net::IpAddr
+
+use rs_anyhow::Result
+
+use pkg::fail
+use pkg::server::TestServer
+use pkg::transport_layer::IntoTransportLayer
+
+/// How requests get to the app.
+#[derive(Default, Debug, Copy, Clone, Eq, PartialEq)]
+pub enum Transport {
+    /// By a call, without a port.
+    #[default]
+    MockHttp
+    HttpRandomPort
+    HttpIpPort {
+        ip: Option<IpAddr>
+        port: Option<u16>
+    }
+}
+
+#[derive(Default, Debug, Clone, Eq, PartialEq)]
+pub struct TestServerConfig {
+    /// `None` is `MockHttp`, except for an app that needs a connection.
+    pub transport: Option<Transport>
+    pub save_cookies: bool
+    pub expect_success_by_default: bool
+    /// Whether an absolute URL has to be the server's.
+    pub restrict_requests_with_http_scheme: bool
+    pub default_content_type: Option<String>
+}
+
+impl TestServerConfig {
+    pub fn new() -> TestServerConfig {
+        TestServerConfig::default()
+    }
+    pub fn build<A>(self, app: A) -> TestServer where A: IntoTransportLayer {
+        fail::or_error(self.try_build(app), "Failed to build TestServer")
+    }
+    pub fn try_build<A>(self, app: A) -> Result<TestServer> where A: IntoTransportLayer {
+        TestServer::try_new_with_config(app, self)
+    }
+}
+
+impl From<TestServerBuilder> for TestServerConfig {
+    fn from(builder: TestServerBuilder) -> TestServerConfig {
+        builder.config
+    }
+}
+
+#[derive(Default, Debug, Clone)]
+pub struct TestServerBuilder { config: TestServerConfig }
+
+impl TestServerBuilder {
+    pub fn new() -> TestServerBuilder {
+        TestServerBuilder::default()
+    }
+    pub fn from_config(config: TestServerConfig) -> TestServerBuilder {
+        TestServerBuilder { config }
+    }
+    /// Serve on a free port of this computer.
+    pub fn http_transport(self) -> TestServerBuilder {
+        self.transport(Transport::HttpRandomPort)
+    }
+    pub fn http_transport_with_ip_port(
+        self,
+        ip: Option<IpAddr>,
+        port: Option<u16>,
+    ) -> TestServerBuilder {
+        self.transport(Transport::HttpIpPort { ip, port })
+    }
+    pub fn mock_transport(self) -> TestServerBuilder {
+        self.transport(Transport::MockHttp)
+    }
+    pub fn transport(mut self, transport: Transport) -> TestServerBuilder {
+        self.config.transport = Some(transport)
+        self
+    }
+    /// Send the cookies of the responses with later requests.
+    pub fn save_cookies(mut self) -> TestServerBuilder {
+        self.config.save_cookies = true
+        self
+    }
+    pub fn do_not_save_cookies(mut self) -> TestServerBuilder {
+        self.config.save_cookies = false
+        self
+    }
+    pub fn default_content_type(mut self, content_type: &str) -> TestServerBuilder {
+        self.config.default_content_type = Some(content_type.to_string())
+        self
+    }
+    /// A response outside 200 to 299 is a failure, unless the request says otherwise.
+    pub fn expect_success_by_default(mut self) -> TestServerBuilder {
+        self.config.expect_success_by_default = true
+        self
+    }
+    pub fn restrict_requests_with_http_scheme(mut self) -> TestServerBuilder {
+        self.config.restrict_requests_with_http_scheme = true
+        self
+    }
+    pub fn build<A>(self, app: A) -> TestServer where A: IntoTransportLayer {
+        self.config.build(app)
+    }
+    pub fn try_build<A>(self, app: A) -> Result<TestServer> where A: IntoTransportLayer {
+        self.config.try_build(app)
+    }
+    pub fn into_config(self) -> TestServerConfig {
+        self.config
+    }
+}
+
+impl From<TestServerConfig> for TestServerBuilder {
+    fn from(config: TestServerConfig) -> TestServerBuilder {
+        TestServerBuilder { config }
+    }
+}

@@ -1,0 +1,12 @@
+//! An HTTP server for tests with the API of the Rust crate `mockito` 1.7: it answers what
+//! its mocks say, and tells which requests came.
+pub use pkg::error::Error
+pub use pkg::error::ErrorKind
+pub use pkg::matcher::BinaryBody
+pub use pkg::matcher::Matcher
+pub use pkg::mock::IntoHeaderName
+pub use pkg::mock::Mock
+pub use pkg::pool::ServerGuard
+pub use pkg::request::Request
+pub use pkg::server::Server
+pub use pkg::server::ServerOpts

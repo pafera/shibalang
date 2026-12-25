@@ -1,0 +1,26 @@
+[package]
+name = "rs_mockito"
+version = "0.1.0"
+description = "the API of the Rust crate mockito 1.7 on threads, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[features]
+default = ["color"]
+# Colors in the difference a failed `assert` shows, on a terminal.
+color = []
+
+[dependencies]
+diff = { path = "../diff" }
+rs_axum = { path = "../rs_axum" }
+rs_bytes = { path = "../rs_bytes" }
+rs_form_urlencoded = { path = "../rs_form_urlencoded" }
+rs_futures = { path = "../rs_futures" }
+rs_http = { path = "../rs_http" }
+rs_regex = { path = "../rs_regex" }
+rs_tokio = { path = "../rs_tokio" }
+
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"

@@ -1,0 +1,86 @@
+//! `CookieBuilder`.
+use std::borrow::Cow
+use std::time::Duration
+
+use pkg::cookie::Cookie
+use pkg::expiration::Expiration
+use pkg::same_site::SameSite
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CookieBuilder<'c> { cookie: Cookie<'c> }
+
+impl<'c> CookieBuilder<'c> {
+    pub fn new<N, V>(
+        name: N,
+        value: V,
+    ) -> CookieBuilder<'c> where N: Into<Cow<'c, str>>, V: Into<Cow<'c, str>> {
+        CookieBuilder { cookie: Cookie::new(name, value) }
+    }
+    pub fn expires<E>(self, when: E) -> CookieBuilder<'c> where E: Into<Expiration> {
+        self.with(fn(cookie) { cookie.set_expires(when) })
+    }
+    pub fn max_age(self, value: Duration) -> CookieBuilder<'c> {
+        self.with(fn(cookie) { cookie.set_max_age(value) })
+    }
+    pub fn domain<D>(self, value: D) -> CookieBuilder<'c> where D: Into<Cow<'c, str>> {
+        self.with(fn(cookie) { cookie.set_domain(value) })
+    }
+    pub fn path<P>(self, path: P) -> CookieBuilder<'c> where P: Into<Cow<'c, str>> {
+        self.with(fn(cookie) { cookie.set_path(path) })
+    }
+    pub fn secure(self, value: bool) -> CookieBuilder<'c> {
+        self.with(fn(cookie) { cookie.set_secure(value) })
+    }
+    pub fn http_only(self, value: bool) -> CookieBuilder<'c> {
+        self.with(fn(cookie) { cookie.set_http_only(value) })
+    }
+    pub fn same_site(self, value: SameSite) -> CookieBuilder<'c> {
+        self.with(fn(cookie) { cookie.set_same_site(value) })
+    }
+    pub fn partitioned(self, value: bool) -> CookieBuilder<'c> {
+        self.with(fn(cookie) { cookie.set_partitioned(value) })
+    }
+    /// It ends in twenty years.
+    pub fn permanent(self) -> CookieBuilder<'c> {
+        self.with(fn(cookie) { cookie.make_permanent() })
+    }
+    /// It has ended.
+    pub fn removal(self) -> CookieBuilder<'c> {
+        self.with(fn(cookie) { cookie.make_removal() })
+    }
+    pub fn inner(&self) -> &Cookie<'c> {
+        &self.cookie
+    }
+    pub fn inner_mut(&mut self) -> &mut Cookie<'c> {
+        &mut self.cookie
+    }
+    pub fn build(self) -> Cookie<'c> {
+        self.cookie
+    }
+    pub fn finish(self) -> Cookie<'c> {
+        self.cookie
+    }
+    fn with<F>(self, f: F) -> CookieBuilder<'c> where F: FnOnce(&mut Cookie<'c>) {
+        let mut cookie = self.cookie
+        f(&mut cookie)
+        CookieBuilder { cookie }
+    }
+}
+
+impl std::fmt::Display for CookieBuilder<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        std::fmt::Display::fmt(&self.cookie, f)
+    }
+}
+
+impl<'c> From<Cookie<'c>> for CookieBuilder<'c> {
+    fn from(cookie: Cookie<'c>) -> CookieBuilder<'c> {
+        CookieBuilder { cookie }
+    }
+}
+
+impl<'c> From<CookieBuilder<'c>> for Cookie<'c> {
+    fn from(builder: CookieBuilder<'c>) -> Cookie<'c> {
+        builder.cookie
+    }
+}

@@ -1,0 +1,255 @@
+//! Bodies in `gzip` and `deflate`, decoded as they come.
+use std::collections::VecDeque
+use std::io
+
+use flate::Inflater
+use flate::Status
+use flate::crc32::Crc32
+use rs_bytes::Bytes
+
+use pkg::body::Body
+use pkg::body::Chunks
+use pkg::error::BoxError
+
+/// How far back a compressed text may refer.
+const WINDOW: usize = 32768
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(package) enum Coding {
+    Gzip
+    Deflate
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Start
+    Data
+    End
+    Done
+}
+
+pub(package) struct Decoded {
+    inner: Body
+    coding: Coding
+    stage: Stage
+    /// What is not decoded yet.
+    input: Vec<u8>
+    inflater: Inflater
+    /// Whether the data is wrapped as zlib does.
+    wrapped: bool
+    /// How much the inflater was given, and the last of it.
+    pushed: usize
+    recent: VecDeque<u8>
+    window: Vec<u8>
+    crc: Crc32
+    size: u32
+    ended: bool
+}
+
+fn bad(why: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, why)
+}
+
+impl Decoded {
+    pub(package) fn new(inner: Body, coding: Coding) -> Decoded {
+        Decoded {
+            inner,
+            coding,
+            stage: Stage::Start,
+            input: Vec::new(),
+            inflater: Inflater::new(usize::MAX),
+            wrapped: true,
+            pushed: 0,
+            recent: VecDeque::new(),
+            window: Vec::new(),
+            crc: Crc32::new(),
+            size: 0,
+            ended: false,
+        }
+    }
+    /// Decodes what is there; `None` if it takes more.
+    fn step(&mut self) -> Result<Option<Bytes>, io::Error> {
+        loop {
+            match self.stage {
+                Stage::Start => {
+                    let Some(size) = self.header()? else {
+                        return Ok(None)
+                    }
+                    let _ = self.input.drain(..size)
+                    self.inflater = Inflater::new(usize::MAX)
+                    self.pushed = 0
+                    self.recent.clear()
+                    self.window.clear()
+                    self.crc = Crc32::new()
+                    self.size = 0
+                    self.stage = Stage::Data
+                }
+                Stage::Data => {
+                    if self.input.is_empty() && !self.ended {
+                        return Ok(None)
+                    }
+                    let before = self.window.len()
+                    let input = std::mem::take(&mut self.input)
+                    let done = if input.is_empty() {
+                        self.inflater.finish(&mut self.window)
+                    } else {
+                        self.inflater.push(&input, &mut self.window)
+                    }
+                    let done = match done {
+                        Ok(done) => done
+                        // The data ends too early.
+                        Err(_) if input.is_empty() => return Err(cut())
+                        Err(_) => return Err(bad("deflate decompression error"))
+                    }
+                    self.pushed += input.len()
+                    self.recent.extend(input.iter().copied())
+                    if let Status::Done = done {
+                        // What follows the data is not the inflater's.
+                        let left = self.pushed - self.inflater.consumed()
+                        let skip = self.recent.len() - left.min(self.recent.len())
+                        self.input = self.recent.iter().copied().skip(skip).collect()
+                        self.stage = Stage::End
+                    } else if input.is_empty() {
+                        return Err(cut())
+                    }
+                    let extra = self.recent.len().saturating_sub(16)
+                    let _ = self.recent.drain(..extra)
+                    let part = Bytes::copy_from_slice(&self.window[before..])
+                    if self.window.len() > 4 * WINDOW {
+                        let extra = self.window.len() - WINDOW
+                        let _ = self.window.drain(..extra)
+                    }
+                    if self.coding == Coding::Gzip {
+                        self.crc.update(&part)
+                        self.size = self.size.wrapping_add(u32::saturating_from(part.len()))
+                    }
+                    if !part.is_empty() {
+                        return Ok(Some(part))
+                    }
+                }
+                Stage::End => {
+                    let size = match self.coding {
+                        Coding::Gzip => 8
+                        Coding::Deflate if self.wrapped => 4
+                        Coding::Deflate => 0
+                    }
+                    if self.input.len() < size {
+                        return Ok(None)
+                    }
+                    if self.coding == Coding::Gzip {
+                        let sum = std::mem::replace(&mut self.crc, Crc32::new()).finish()
+                        let word = fn(at: usize) {
+                            let part = &self.input[at..at + 4]
+                            u32::from_le_bytes([part[0], part[1], part[2], part[3]])
+                        }
+                        if word(0) != sum || word(4) != self.size {
+                            return Err(bad("CRC computed does not match"))
+                        }
+                    }
+                    let _ = self.input.drain(..size)
+                    self.stage = Stage::Done
+                }
+                Stage::Done => {
+                    if self.input.is_empty() {
+                        return Ok(None)
+                    }
+                    // As tower-http, which stops after the first part of a gzip file.
+                    return Err(
+                        io::Error::other("there are extra bytes after body has been decompressed"),
+                    )
+                }
+            }
+        }
+    }
+    /// The size of the header, once all of it is there.
+    fn header(&mut self) -> Result<Option<usize>, io::Error> {
+        let bytes = &self.input
+        if self.coding == Coding::Deflate {
+            if bytes.len() < 2 {
+                return Ok(None)
+            }
+            let head = bytes[0] as u32 * 256 + bytes[1] as u32
+            // Some servers leave zlib's wrapping out.
+            self.wrapped = (bytes[0] & 15) == 8 && head % 31 == 0
+            return Ok(
+                Some(
+                    if self.wrapped {
+                        2
+                    } else {
+                        0
+                    },
+                ),
+            )
+        }
+        let magic = [31u8, 139, 8]
+        let count = bytes.len().min(3)
+        if bytes[..count] != magic[..count] {
+            return Err(bad("Invalid gzip header"))
+        }
+        if bytes.len() < 10 {
+            return Ok(None)
+        }
+        let flags = bytes[3]
+        let mut at = 10usize
+        if (flags & 4) != 0 {
+            if bytes.len() < at + 2 {
+                return Ok(None)
+            }
+            at += 2 + bytes[at] as usize + bytes[at + 1] as usize * 256
+        }
+        // The name and the comment end with a zero.
+        for flag in [8u8, 16] {
+            if (flags & flag) != 0 {
+                if at > bytes.len() {
+                    return Ok(None)
+                }
+                let Some(end) = bytes[at..].iter().position(fn(b) { *b == 0 }) else {
+                    return Ok(None)
+                }
+                at += end + 1
+            }
+        }
+        if (flags & 2) != 0 {
+            at += 2
+        }
+        Ok((bytes.len() >= at).then_some(at))
+    }
+}
+
+fn cut() -> io::Error {
+    io::Error::new(io::ErrorKind::UnexpectedEof, "unexpected end of file")
+}
+
+impl Chunks for Decoded {
+    fn wait_chunk(&mut self) -> Option<Result<Bytes, BoxError>> {
+        loop {
+            match self.step() {
+                Ok(Some(part)) => return Some(Ok(part))
+                Ok(None) => {}
+                Err(e) => {
+                    self.stage = Stage::Done
+                    self.input.clear()
+                    self.ended = true
+                    return Some(Err(Box::new(e)))
+                }
+            }
+            if self.ended {
+                if self.stage == Stage::Done {
+                    return None
+                }
+                let empty = self.stage == Stage::Start && self.input.is_empty() && self.pushed == 0
+                self.stage = Stage::Done
+                self.input.clear()
+                if empty {
+                    return None
+                }
+                return Some(Err(Box::new(cut())))
+            }
+            match self.inner.next() {
+                Some(Ok(part)) => self.input.extend_from_slice(&part)
+                Some(Err(e)) => return Some(Err(e))
+                None => self.ended = true
+            }
+        }
+    }
+}

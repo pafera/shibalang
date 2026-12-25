@@ -54,12 +54,16 @@ impl State {
     /// only Linux has that on the other side of a local socket at once.
     fn socket_ready_soon(&self) -> bool {
         let start = Instant::now()
+        let mut looks = 0
         loop {
             if self.socket_ready() {
                 return true
             }
+            looks += 1
+            // On a busy machine the time may pass without a turn for who delivers the data, so
+            // sleeps count, too.
             if self.sockets.is_empty() || cfg(target_os = "linux") ||
-                start.elapsed() >= Duration::from_millis(5) {
+                (looks > 50 && start.elapsed() >= Duration::from_millis(5)) {
                 return false
             }
             std::thread::sleep(Duration::from_micros(100))

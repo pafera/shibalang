@@ -1,0 +1,550 @@
+//! Connections: sockets, TLS over them, and the pool of idle ones.
+use std::collections::HashMap
+use std::io
+use std::net::SocketAddr
+use std::net::ToSocketAddrs
+use std::sync::Arc
+use std::sync::Mutex
+use std::time::Duration
+use std::time::Instant
+
+use rs_http::HeaderValue
+use rs_tokio::net::TcpStream
+use rs_tokio::raw
+use rs_tokio::raw::Interest
+use rs_tokio::raw::Look
+use rs_tokio::sync::oneshot
+use rs_tokio::time
+use tls::TlsOverStream
+
+use pkg::error::BoxError
+use pkg::error::ClientError
+use pkg::error::ClientKind
+use pkg::error::ConnectError
+use pkg::error::TimedOut
+use pkg::error::TunnelError
+use pkg::error::Wire
+use pkg::h1
+use pkg::proxy::Server
+
+/// What came in while a write had to wait.
+struct Early {
+    bytes: Vec<u8>
+    end: bool
+    /// Whether a read only takes what is here.
+    no_wait: bool
+}
+
+/// A socket. While a write waits it also takes in what comes, so that both sides cannot
+/// wait for each other.
+struct Socket {
+    stream: Arc<TcpStream>
+    early: Arc<Mutex<Early>>
+}
+
+impl io::Read for Socket {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        {
+            let mut early = self.early.lock()
+            if !early.bytes.is_empty() {
+                let count = early.bytes.len().min(buffer.len())
+                buffer[..count].copy_from_slice(&early.bytes[..count])
+                let _ = early.bytes.drain(..count)
+                return Ok(count)
+            }
+            if early.end {
+                return Ok(0)
+            }
+            if early.no_wait {
+                return self.stream.try_read(buffer)
+            }
+        }
+        raw::until(
+            Interest::Read(self.stream.fd()),
+            fn(_) {
+                match self.stream.try_read(buffer) {
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => None
+                    done => Some(done)
+                }
+            },
+        )
+    }
+}
+
+impl io::Write for Socket {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        match self.stream.try_write(buffer) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                // A drop must not wait.
+                if std::panic::cancelling() || std::thread::panicking() {
+                    return Err(e)
+                }
+            }
+            done => return done
+        }
+        raw::until(
+            Interest::Write(self.stream.fd()),
+            fn(_) {
+                match self.stream.try_write(buffer) {
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => None
+                    done => Some(done)
+                }
+            },
+        )
+    }
+    fn flush(&mut self) -> Result<(), io::Error> {
+        Ok(())
+    }
+}
+
+enum Io {
+    Plain(Socket)
+    Tls(Box<TlsOverStream<Io>>)
+}
+
+impl io::Read for Io {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        match self {
+            Io::Plain(socket) => socket.read(buffer)
+            Io::Tls(stream) => stream.read(buffer)
+        }
+    }
+}
+
+impl io::Write for Io {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        match self {
+            Io::Plain(socket) => socket.write(buffer)
+            Io::Tls(stream) => stream.write(buffer)
+        }
+    }
+    fn flush(&mut self) -> Result<(), io::Error> {
+        Ok(())
+    }
+}
+
+/// Where a request goes.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(package) struct Target {
+    pub(package) secure: bool
+    /// Without the brackets of an IPv6 address.
+    pub(package) host: String
+    pub(package) port: u16
+}
+
+/// How a client connects.
+pub(package) struct Connector {
+    pub(package) timeout: Option<Duration>
+    pub(package) nodelay: bool
+    /// Addresses of hosts, instead of what DNS says.
+    pub(package) known: HashMap<String, Vec<SocketAddr>>
+    pub(package) user_agent: Option<HeaderValue>
+}
+
+/// A connection.
+pub(package) struct Conn {
+    io: Io
+    stream: Arc<TcpStream>
+    early: Arc<Mutex<Early>>
+    /// What was read and not yet used, from `at`.
+    buffer: Vec<u8>
+    at: usize
+    pub(package) remote: Option<SocketAddr>
+    /// Whether it had a request before.
+    pub(package) reused: bool
+    /// Whether requests to other hosts go through it in full.
+    pub(package) proxied: bool
+}
+
+impl Connector {
+    pub(package) fn connect(&self, to: &Target, through: Option<&Server>) -> Result<
+        Conn,
+        ClientError,
+    > {
+        let made = match self.timeout {
+            None => self.open(to, through)
+            // A little more, so that the address that did not answer can be named.
+            Some(limit) => match time::timeout(
+                limit + Duration::from_millis(20),
+                fn() { self.open(to, through) },
+            ) {
+                Ok(made) => made
+                Err(_) => Err(Box::new(TimedOut))
+            }
+        }
+        made.map_err(fn(e) { ClientError::new(ClientKind::Connect, e) })
+    }
+    fn open(&self, to: &Target, through: Option<&Server>) -> Result<Conn, BoxError> {
+        let Some(proxy) = through else {
+            let mut conn = self.tcp(&to.host, to.port)?
+            if to.secure {
+                conn = conn.with_tls(&to.host)?
+            }
+            return Ok(conn)
+        }
+        let mut conn = self.tcp(&proxy.host, proxy.port)?
+        if proxy.secure {
+            conn = conn.with_tls(&proxy.host)?
+        }
+        if to.secure {
+            self.tunnel(&mut conn, to, proxy)?
+            conn = conn.with_tls(&to.host)?
+        } else {
+            conn.proxied = true
+        }
+        Ok(conn)
+    }
+    fn tcp(&self, host: &str, port: u16) -> Result<Conn, BoxError> {
+        let addresses = self.look_up(host, port)?
+        // The time to connect is divided between the addresses, so that each has a turn.
+        let limit = self.timeout.map(
+            fn(limit) { limit / u32::saturating_from(addresses.len().max(1)) },
+        )
+        let mut last: Option<ConnectError> = None
+        // The first kind of address gets a head start when there are both.
+        let mixed = addresses.iter().any(fn(a) { is_v6(a) != is_v6(&addresses[0]) })
+        for round in 0..2 {
+            for address in &addresses {
+                let short = round == 0 && mixed && is_v6(address) == is_v6(&addresses[0])
+                if round == 1 && !(mixed && is_v6(address) == is_v6(&addresses[0])) {
+                    continue
+                }
+                let made = if short {
+                    match time::timeout(
+                        Duration::from_millis(300),
+                        fn() { TcpStream::connect(*address) },
+                    ) {
+                        Ok(made) => made
+                        Err(_) => continue
+                    }
+                } else {
+                    match limit {
+                        None => TcpStream::connect(*address)
+                        Some(limit) => {
+                            match time::timeout(limit, fn() { TcpStream::connect(*address) }) {
+                                Ok(made) => made
+                                Err(_) => {
+                                    last = Some(ConnectError::late(*address))
+                                    continue
+                                }
+                            }
+                        }
+                    }
+                }
+                match made {
+                    Ok(stream) => {
+                        let _ = stream.set_nodelay(self.nodelay)
+                        return Ok(Conn::over(stream))
+                    }
+                    Err(e) => last = Some(ConnectError::tcp(*address, e))
+                }
+            }
+            if last.is_some() {
+                break
+            }
+        }
+        match last {
+            Some(e) => Err(Box::new(e))
+            None => {
+                let e = io::Error::new(io::ErrorKind::NotConnected, "no address answered")
+                Err(Box::new(ConnectError::dns(e)))
+            }
+        }
+    }
+    fn look_up(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, BoxError> {
+        if let Some(known) = self.known.get(host) {
+            return Ok(
+                known.iter().map(
+                    fn(a) {
+                        if a.port() == 0 {
+                            SocketAddr::new(a.ip(), port)
+                        } else {
+                            *a
+                        }
+                    },
+                ).collect(),
+            )
+        }
+        let found = if std::net::IpAddr::parse(host).is_some() || host == "localhost" {
+            (host, port).to_socket_addrs()
+        } else {
+            // On a thread of its own: a timeout cannot end a lookup, only the wait for it.
+            let (sender, receiver) = oneshot::channel()
+            let host = host.to_string()
+            let _ = std::thread::spawn(
+                move fn() {
+                    let _ = sender.send((host.as_str(), port).to_socket_addrs())
+                },
+            )
+            match receiver.wait_task() {
+                Ok(found) => found
+                Err(_) => Err(io::Error::other("the lookup ended"))
+            }
+        }
+        match found {
+            Ok(found) => {
+                let list: Vec<SocketAddr> = found.collect()
+                if list.is_empty() {
+                    return Err(
+                        Box::new(ConnectError::dns(io::Error::other("the host has no address"))),
+                    )
+                }
+                Ok(list)
+            }
+            Err(e) => Err(Box::new(ConnectError::dns(e)))
+        }
+    }
+    /// Has `proxy` connect `conn` to `to`.
+    fn tunnel(&self, conn: &mut Conn, to: &Target, proxy: &Server) -> Result<(), BoxError> {
+        let host = if to.host.contains(':') {
+            format("[{}]", to.host)
+        } else {
+            to.host.clone()
+        }
+        let place = format("{host}:{}", to.port)
+        let mut head = format("CONNECT {place} HTTP/1.1\r\nHost: {place}\r\n").into_bytes()
+        let mut add = fn(name: &str, value: &HeaderValue) {
+            head.extend_from_slice(name.as_bytes())
+            head.extend_from_slice(b": ")
+            head.extend_from_slice(value.as_bytes())
+            head.extend_from_slice(b"\r\n")
+        }
+        if let Some(auth) = &proxy.auth {
+            add("Proxy-Authorization", auth)
+        }
+        if let Some(agent) = &self.user_agent {
+            add("User-Agent", agent)
+        }
+        for (name, value) in proxy.headers.iter() {
+            add(name.as_str(), value)
+        }
+        head.extend_from_slice(b"\r\n")
+        conn.write_all(&head).map_err(fn(e) { TunnelError::Io(Box::new(e)) })?
+        let answer = h1::read_head(conn).map_err(
+            fn(e) {
+                if e.is(Wire::Incomplete) {
+                    TunnelError::TunnelUnexpectedEof
+                } else if e.is(Wire::Io) {
+                    TunnelError::Io(Box::new(e))
+                } else {
+                    TunnelError::TunnelUnsuccessful
+                }
+            },
+        )?
+        match answer.status.as_u16() {
+            200 => Ok(())
+            407 => Err(Box::new(TunnelError::ProxyAuthRequired))
+            _ => Err(Box::new(TunnelError::TunnelUnsuccessful))
+        }
+    }
+}
+
+fn is_v6(address: &SocketAddr) -> bool {
+    match address.ip() {
+        std::net::IpAddr::V6(_) => true
+        _ => false
+    }
+}
+
+impl Conn {
+    fn over(stream: TcpStream) -> Conn {
+        let remote = stream.peer_addr().ok()
+        let stream = Arc::new(stream)
+        let early = Arc::new(Mutex::new(Early { bytes: Vec::new(), end: false, no_wait: false }))
+        Conn {
+            io: Io::Plain(Socket { stream: stream.clone(), early: early.clone() }),
+            stream,
+            early,
+            buffer: Vec::new(),
+            at: 0,
+            remote,
+            reused: false,
+            proxied: false,
+        }
+    }
+    /// TLS over it, with the certificate checked for `host`.
+    fn with_tls(self, host: &str) -> Result<Conn, BoxError> {
+        self.with_session(fn(io) { TlsOverStream::connect_verified(io, host) })
+    }
+    fn with_session<F>(self, open: F) -> Result<
+        Conn,
+        BoxError,
+    > where F: FnOnce(Io) -> Result<TlsOverStream<Io>, String> {
+        let Conn { io, stream, early, remote, .. } = self
+        let mut session = open(io)?
+        // Bodies have a length or an end of their own; one that has none may be cut short,
+        // which hyper reports only for a session that ends without saying so.
+        session.allow_unclean_eof(false)
+        Ok(
+            Conn {
+                io: Io::Tls(Box::new(session)),
+                stream,
+                early,
+                buffer: Vec::new(),
+                at: 0,
+                remote,
+                reused: false,
+                proxied: false,
+            },
+        )
+    }
+    /// What is read and not yet used.
+    pub(package) fn ready(&self) -> &[u8] {
+        &self.buffer[self.at..]
+    }
+    pub(package) fn used(&mut self, count: usize) {
+        self.at += count
+        if self.at == self.buffer.len() {
+            self.buffer.clear()
+            self.at = 0
+        }
+    }
+    /// Reads more; `0` at the end.
+    pub(package) fn fill(&mut self) -> Result<usize, io::Error> {
+        if self.at > 0 {
+            let _ = self.buffer.drain(..self.at)
+            self.at = 0
+        }
+        let mut part = vec![0u8; 16384]
+        let count = io::Read::read(&mut self.io, &mut part)?
+        self.buffer.extend_from_slice(&part[..count])
+        Ok(count)
+    }
+    pub(package) fn write_all(&mut self, bytes: &[u8]) -> Result<(), io::Error> {
+        let mut done = 0
+        while done < bytes.len() {
+            let count = io::Write::write(&mut self.io, &bytes[done..])?
+            if count == 0 {
+                return Err(io::Error::new(io::ErrorKind::WriteZero, "failed to write whole buffer"))
+            }
+            done += count
+        }
+        Ok(())
+    }
+    /// Runs `send`, which writes to it; `None` if the server refused the rest: it answered
+    /// with an error, or hung up. What else comes in meanwhile is kept.
+    pub(package) fn unless_refused<F, T>(
+        &mut self,
+        send: F,
+    ) -> Option<T> where F: FnOnce(&mut Conn) -> T {
+        let stream = self.stream.clone()
+        let early = self.early.clone()
+        let plain = match self.io {
+            Io::Plain(_) => true
+            _ => false
+        }
+        let look = move fn() -> Look {
+            let mut part = vec![0u8; 16384]
+            match stream.try_read(&mut part) {
+                Ok(0) => {
+                    early.lock().end = true
+                    Look::Gone
+                }
+                Ok(count) => {
+                    let mut early = early.lock()
+                    early.bytes.extend_from_slice(&part[..count])
+                    if plain && is_refusal(&early.bytes) {
+                        Look::Gone
+                    } else {
+                        Look::Again
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => Look::Again
+                // The write says so.
+                Err(_) => Look::Enough
+            }
+        }
+        raw::unless_gone(self.stream.fd(), look, fn() { send(self) })
+    }
+    /// Whether it can have another request: it is open, and there is nothing in it, which
+    /// would be taken for the next answer.
+    pub(package) fn is_alive(&mut self) -> bool {
+        if !self.ready().is_empty() {
+            return false
+        }
+        self.early.lock().no_wait = true
+        let mut one = [0u8; 1]
+        // Through TLS, so that what the session holds counts, and its own messages do not.
+        let read = io::Read::read(&mut self.io, &mut one)
+        self.early.lock().no_wait = false
+        read.is_err_and(fn(e) { e.kind() == io::ErrorKind::WouldBlock })
+    }
+}
+
+/// Whether `bytes` start with the head of an answer of a status from 300.
+fn is_refusal(bytes: &[u8]) -> bool {
+    bytes.len() > 12 && bytes.starts_with(b"HTTP/1.") && (b'3'..=b'5').contains(&bytes[9]) &&
+        bytes.windows(4).any(fn(part) { part == b"\r\n\r\n" })
+}
+
+/// Idle connections, each for one place.
+pub(package) struct Pool {
+    idle: Mutex<HashMap<Target, Vec<(Conn, Instant)>>>
+    pub(package) timeout: Option<Duration>
+    pub(package) max_idle: usize
+}
+
+impl Pool {
+    pub(package) fn new(timeout: Option<Duration>, max_idle: usize) -> Pool {
+        Pool { idle: Mutex::new(HashMap::new()), timeout, max_idle }
+    }
+    /// A live connection to `to`.
+    pub(package) fn take(&self, to: &Target) -> Option<Conn> {
+        loop {
+            let (mut conn, since) = self.idle.lock().get_mut(to)?.pop()?
+            if self.is_fresh(since) && conn.is_alive() {
+                conn.reused = true
+                return Some(conn)
+            }
+        }
+    }
+    pub(package) fn give(&self, to: &Target, conn: Conn) {
+        let mut conn = conn
+        if self.max_idle == 0 || !conn.is_alive() {
+            return
+        }
+        let mut idle = self.idle.lock()
+        for list in idle.values_mut() {
+            list.retain(fn(one) { self.is_fresh(one.1) })
+        }
+        idle.retain(fn(_, list) { !list.is_empty() })
+        let list = idle.entry(to.clone()).or_default()
+        if list.len() < self.max_idle {
+            list.push((conn, Instant::now()))
+        }
+    }
+    fn is_fresh(&self, since: Instant) -> bool {
+        self.timeout.is_none_or(fn(limit) { since.elapsed() < limit })
+    }
+}
+
+/// Two answers in one, of which only the first was asked for.
+#[test]
+fn what_a_tls_session_holds_makes_it_unusable() {
+    let (cert, key) = tls::generate(&["localhost"]).unwrap()
+    let context = tls::TlsContext::new(&cert, &key).unwrap()
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap()
+    let address = listener.local_addr().unwrap()
+    let (sender, receiver) = std::sync::mpsc::channel::<&'static str>()
+    let server = std::thread::spawn(
+        move fn() {
+            let (stream, _) = listener.accept().unwrap()
+            let mut stream = context.accept(stream).unwrap()
+            while let Ok(text) = receiver.recv() {
+                io::Write::write_all(&mut stream, text.as_bytes()).unwrap()
+            }
+        },
+    )
+    let mut conn = Conn::over(TcpStream::connect(address).unwrap()).with_session(
+        fn(io) { TlsOverStream::connect_unverified(io, "localhost") },
+    ).unwrap()
+    // The tickets a session gets are no answer.
+    std::thread::sleep(Duration::from_millis(50))
+    assert(conn.is_alive())
+    sender.send("onetwo").unwrap()
+    let mut part = [0u8; 3]
+    assert_eq(io::Read::read(&mut conn.io, &mut part).unwrap(), 3)
+    assert(!conn.is_alive())
+    drop(sender)
+    server.join().unwrap()
+}

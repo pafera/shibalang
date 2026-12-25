@@ -83,12 +83,14 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_apple_native_keyring_store`](rs_apple_native_keyring_store/README.md) | the macOS keychain, as `apple-native-keyring-store` 1 |
 | [`rs_argon2`](rs_argon2/README.md) | password hashing, as `argon2` 0.5 |
 | [`rs_axum`](rs_axum/README.md) | a web server, as `axum` 0.8 |
+| [`rs_axum_test`](rs_axum_test/README.md) | requests to a web app in a test, as `axum-test` 20 |
 | [`rs_base64`](rs_base64/README.md) | base64 engines, as `base64` |
 | [`rs_bytes`](rs_bytes/README.md) | buffers that are cheap to share and cut, as `bytes` 1 |
 | [`rs_calamine`](rs_calamine/README.md) | reading xlsx files, as `calamine` 0.40 |
 | [`rs_chacha20poly1305`](rs_chacha20poly1305/README.md) | ChaCha20-Poly1305, as `chacha20poly1305` |
 | [`rs_chrono_tz`](rs_chrono_tz/README.md) | the zones of the tz database, as `chrono-tz` 0.10 |
 | [`rs_chrono`](rs_chrono/README.md) | dates, times and time zones, as `chrono` 0.4 |
+| [`rs_cookie`](rs_cookie/README.md) | cookies, as `cookie` 0.18 |
 | [`rs_deadpool_redis`](rs_deadpool_redis/README.md) | a pool of Redis connections, as `deadpool-redis` 0.18 |
 | [`rs_dirs`](rs_dirs/README.md) | the user's directories, as `dirs` 6 |
 | [`rs_fancy_regex`](rs_fancy_regex/README.md) | regular expressions with look-around, as `fancy-regex` |
@@ -103,6 +105,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_maud`](rs_maud/README.md) | HTML templates, as `maud` 0.27 |
 | [`rs_md_5`](rs_md_5/README.md) | MD5, as `md-5` 0.10 |
 | [`rs_memchr`](rs_memchr/README.md) | byte and substring search, as `memchr` 2 |
+| [`rs_mockito`](rs_mockito/README.md) | an HTTP server for tests, as `mockito` 1.7 |
 | [`rs_percent_encoding`](rs_percent_encoding/README.md) | percent-encoding, as `percent-encoding` 2 |
 | [`rs_plist`](rs_plist/README.md) | property lists, as `plist` |
 | [`rs_portable_pty`](rs_portable_pty/README.md) | programs in a terminal, as `portable-pty` |
@@ -110,6 +113,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_rand`](rs_rand/README.md) | the common part of `rand` 0.9 |
 | [`rs_redis`](rs_redis/README.md) | Redis client, as `redis` 0.27 |
 | [`rs_regex`](rs_regex/README.md) | regular expressions, as `regex` |
+| [`rs_reqwest`](rs_reqwest/README.md) | an HTTP client, as `reqwest` 0.12 |
 | [`rs_ring`](rs_ring/README.md) | ECDSA, ECDH, HKDF and AEAD through OpenSSL, as `ring` 0.17 |
 | [`rs_rusqlite`](rs_rusqlite/README.md) | SQLite, as `rusqlite` |
 | [`rs_rust_decimal`](rs_rust_decimal/README.md) | decimal numbers, as `rust_decimal` 1.43 |
