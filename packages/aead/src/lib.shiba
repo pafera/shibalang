@@ -1,10 +1,11 @@
-// ! Authenticated encryption: AES-256-GCM, ChaCha20-Poly1305 and encrypted cookies.
+// ! Authenticated encryption: AES-256-GCM, (X)ChaCha20-Poly1305 and encrypted cookies.
 // !
 // ! `seal`/`open` take a 32-byte key and a 12-byte nonce that must never
 // ! repeat under one key; `Aes256Gcm::seal_random` draws it from
 // ! `std::random::fill`. `cookie::encrypt`/`cookie::decrypt` read and write
 // ! the values of the Rust `cookie` crate's private jar.
 pub use pkg::chacha::ChaCha20Poly1305
+pub use pkg::chacha::XChaCha20Poly1305
 pub use pkg::gcm::Aes256Gcm
 pub use pkg::gcm::Error
 pub use pkg::gcm::NONCE_LEN

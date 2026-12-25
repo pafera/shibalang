@@ -1,6 +1,12 @@
 use pkg::ChaCha20Poly1305
+use pkg::Key
+use pkg::Nonce
+use pkg::XChaCha20Poly1305
+use pkg::XNonce
 use pkg::aead::Aead
+use pkg::aead::AeadCore
 use pkg::aead::KeyInit
+use pkg::aead::OsRng
 use pkg::aead::Payload
 
 #[test]
@@ -25,8 +31,92 @@ fn a_message_opens_only_with_its_nonce_and_data() {
         },
     )
     assert(opened.unwrap() == body)
-    assert(cipher.decrypt(&nonce, sealed.as_slice()).is_err())
-    let plain = cipher.encrypt(&nonce, &body).unwrap()
-    assert(cipher.decrypt(&nonce, &plain).unwrap() == body)
-    assert(cipher.decrypt(&[2; 12], &plain).is_err())
+    assert(cipher.decrypt(&nonce.into(), sealed.as_slice()).is_err())
+    let plain = cipher.encrypt(&nonce.into(), &body).unwrap()
+    assert(cipher.decrypt(&nonce.into(), &plain).unwrap() == body)
+    assert(cipher.decrypt(&[2; 12].into(), &plain).is_err())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(fn(b) { format("{b:02x}") }).collect()
+}
+
+/// draft-irtf-cfrg-xchacha-03, section A.3.1.
+#[test]
+fn the_long_nonce_gives_the_drafts_example() {
+    let key: Vec<u8> = (0x80u8..0xa0).collect()
+    let iv: Vec<u8> = (0x40u8..0x58).collect()
+    let nonce = XNonce::from_slice(&iv)
+    let aad = [0x50u8, 0x51, 0x52, 0x53, 0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7]
+    let text = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+    let cipher = XChaCha20Poly1305::new_from_slice(&key).unwrap()
+    let sealed = cipher.encrypt(
+        nonce,
+        Payload {
+            msg: text.as_bytes(),
+            aad: &aad,
+        },
+    ).unwrap()
+    assert(hex(&sealed).starts_with("bd6d179d3e83d43b9576579493c0e939572a1700252bfaccbed2902c"))
+    assert(hex(&sealed).ends_with("c0875924c1c7987947deafd8780acf49"))
+    let opened = cipher.decrypt(
+        nonce,
+        Payload {
+            msg: &sealed,
+            aad: &aad,
+        },
+    )
+    assert(opened.unwrap() == text.as_bytes())
+    assert_eq(cipher.decrypt(nonce, sealed.as_slice()).unwrap_err().to_string(), "aead::Error")
+    assert(cipher.decrypt(nonce, &sealed[..5]).is_err())
+    let wrong = XChaCha20Poly1305::new_from_slice(&key[1..])
+    assert_eq(wrong.err().unwrap().to_string(), "Invalid Length")
+}
+
+struct Held([u8; 32])
+
+/// The numbers are those of `chacha20poly1305` 0.10.1.
+#[test]
+fn every_length_gives_what_the_crate_gives() {
+    let held = Held([7; 32])
+    let cipher = XChaCha20Poly1305::new(held.0.as_ref().into())
+    let mut nonce = [0u8; 24]
+    let mut total = 0u64
+    for n in 0usize..200 {
+        nonce[n % 24] ^= n as u8
+        let text: Vec<u8> = (0..n * 3).map(fn(i) { (i * 7 + n) as u8 }).collect()
+        let sealed = cipher.encrypt(&nonce.into(), text.as_slice()).unwrap()
+        for byte in &sealed {
+            total = total.rotate_left(5) ^ *byte as u64
+        }
+        nonce[(n + 5) % 24] ^= sealed[sealed.len() - 1]
+    }
+    assert_eq(total, 18353026447585647335)
+    let short = ChaCha20Poly1305::new(Key::from_slice(b"an example very very secret key."))
+    let sealed = short.encrypt(
+        Nonce::from_slice(b"unique nonce"),
+        b"plaintext message".as_ref(),
+    ).unwrap()
+    assert_eq(
+        hex(&sealed).as_str(),
+        "98faf2b75bd182a04fe3da1f808721cb0f7ba7cf953b34549c5e7446996000232b",
+    )
+}
+
+#[test]
+fn keys_and_nonces_are_bytes() {
+    let key = ChaCha20Poly1305::generate_key(&mut OsRng)
+    let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng)
+    assert(key.len() == 32 && nonce.as_slice().len() == 24)
+    assert(nonce != XChaCha20Poly1305::generate_nonce(&mut OsRng))
+    assert_eq(format("{:?}", Nonce::from([3u8; 12])), "[3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]")
+    let back: [u8; 24] = XNonce::from([3u8; 24]).into()
+    assert_eq(back, [3; 24])
+}
+
+#[test]
+#[should_panic]
+fn a_nonce_of_another_length_panics() {
+    let nonce = XNonce::from_slice(&[0u8; 12])
+    println("{nonce:?}")
 }
