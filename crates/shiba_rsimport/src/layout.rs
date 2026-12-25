@@ -1087,7 +1087,7 @@ impl<'a> Files<'a> {
         for placed in &plan.modules {
             if let Ok(text) = tree::read(self.source, &placed.module.rust) {
                 let file = tree::parse(&text, syn::parse_file).ok();
-                files.push((placed.module.path.as_slice(), text, file));
+                files.push((placed, text, file));
             }
         }
         let words: BTreeSet<&str> = (files.iter())
@@ -1095,7 +1095,7 @@ impl<'a> Files<'a> {
             .collect();
         // Those the root holds as `mod name { .. }`.
         let held: BTreeSet<String> = (files.iter())
-            .filter(|(path, ..)| path.is_empty())
+            .filter(|(placed, ..)| placed.module.path.is_empty())
             .flat_map(|(_, _, file)| file.iter().flat_map(|file| &file.items))
             .filter_map(|item| match item {
                 syn::Item::Mod(item) => Some(item.ident.to_string()),
@@ -1135,10 +1135,11 @@ impl<'a> Files<'a> {
             }
             crates.crates.insert(head, dep.package.clone());
         }
-        for (path, text, file) in &files {
+        for (placed, text, file) in &files {
             if let Some(file) = file {
+                crates.note(placed.walk, &placed.module.path, file);
                 // One in the root is seen in every file.
-                let root = path.is_empty();
+                let root = placed.module.path.is_empty();
                 for (name, alias, _) in deps::extern_crates(file).into_iter().filter(|_| root) {
                     if let (Some(alias), Some(package)) = (alias, crates.crates.get(&name)) {
                         crates.crates.insert(alias, package.clone());
@@ -1274,7 +1275,11 @@ impl<'a> Files<'a> {
         rules::count(&mut summary.rules, maud::RULE, html);
         let (seen, unsure) = (tree::parse(&text, syn::parse_file).ok())
             .filter(|_| package.edition >= 2018)
-            .map_or((None, Vec::new()), |file| known.crates.seen_from(&file));
+            .map_or((None, Vec::new()), |file| {
+                known
+                    .crates
+                    .seen_from(placed.walk, &placed.module.path, &file)
+            });
         for written in crate::names::paths(text.parse().unwrap_or_default(), &[]) {
             let head = &written.parts[0].0;
             if unsure.contains(head) && written.parts.len() > 1 {

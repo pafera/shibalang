@@ -288,6 +288,8 @@ pub struct Crate {
     pub outers: BTreeMap<String, Vec<Held>>,
     /// What each function gives.
     pub gives: BTreeMap<String, Vec<Held>>,
+    /// What each module holds, by its crate root and path.
+    pub levels: BTreeMap<(usize, Vec<String>), Level>,
     /// Whether it names a lock.
     pub locks: bool,
     /// Whether a `use ..::*` is of a crate with locks of its own.
@@ -355,46 +357,153 @@ impl Crate {
                 .any(|words| words.contains(word))
     }
 
-    /// The crate as `file` sees it, when that differs: `mod config` of the project hides the
-    /// crate `config` only where it is declared or imported.
+    /// Notes what the modules of `file`, which is `path` in the crate root `walk`, hold.
+    pub fn note(&mut self, walk: usize, path: &[String], file: &syn::File) {
+        self.level(&(walk, path.to_vec()), &file.items);
+    }
+
+    fn level(&mut self, place: &(usize, Vec<String>), items: &[syn::Item]) {
+        let mut level = Level::default();
+        for item in items {
+            if let Some((name, vis)) = defined(item) {
+                let open = !matches!(vis, syn::Visibility::Inherited);
+                *level.names.entry(name.to_string()).or_default() |= open;
+            }
+            match item {
+                syn::Item::Enum(item) => {
+                    level.enums.insert(item.ident.to_string());
+                }
+                syn::Item::Use(item) => {
+                    let open = !matches!(item.vis, syn::Visibility::Inherited);
+                    let mut leaves = Vec::new();
+                    flatten(&item.tree, &mut Vec::new(), &mut leaves);
+                    for leaf in leaves {
+                        if leaf.glob {
+                            level.globs.push((leaf.path, open));
+                        } else {
+                            let name = leaf.local().to_string();
+                            *level.names.entry(name).or_default() |= open;
+                        }
+                    }
+                }
+                syn::Item::Mod(item) => {
+                    if let Some((_, items)) = &item.content {
+                        let mut inner = place.clone();
+                        inner.1.push(item.ident.to_string());
+                        self.level(&inner, items);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.levels.insert(place.clone(), level);
+    }
+
+    /// Whether the module `at` has `name`, by its own items or a `use`; `None` when a glob
+    /// may bring it in. `from` is the module that asks.
+    fn holds(
+        &self,
+        at: &(usize, Vec<String>),
+        from: &[String],
+        name: &str,
+        seen: &mut Vec<Vec<String>>,
+    ) -> Option<bool> {
+        if seen.contains(&at.1) {
+            return Some(false);
+        }
+        seen.push(at.1.clone());
+        let level = self.levels.get(at)?;
+        // What is private is seen by the module and those in it.
+        let within = from.starts_with(&at.1);
+        if level.names.get(name).is_some_and(|open| *open || within) {
+            return Some(true);
+        }
+        let globs = level.globs.iter().filter(|(_, open)| *open || within);
+        let mut sure = true;
+        for (path, _) in globs {
+            match self.glob(at, path, name, seen) {
+                Some(true) => return Some(true),
+                Some(false) => {}
+                None => sure = false,
+            }
+        }
+        sure.then_some(false)
+    }
+
+    /// Whether `use path::*` in the module `at` brings in `name`.
+    fn glob(
+        &self,
+        at: &(usize, Vec<String>),
+        path: &[String],
+        name: &str,
+        seen: &mut Vec<Vec<String>>,
+    ) -> Option<bool> {
+        let mut to = at.clone();
+        for (index, part) in path.iter().enumerate() {
+            match part.as_str() {
+                "std" | "core" | "alloc" if index == 0 => return Some(false),
+                "crate" => to.1.clear(),
+                "self" => {}
+                "super" => {
+                    to.1.pop()?;
+                }
+                _ => {
+                    // The variants of an enum are no modules.
+                    let level = self.levels.get(&to)?;
+                    if index + 1 == path.len() && level.enums.contains(part) {
+                        return Some(false);
+                    }
+                    to.1.push(part.clone());
+                }
+            }
+        }
+        self.levels.contains_key(&to).then_some(())?;
+        self.holds(&to, &at.1, name, seen)
+    }
+
+    /// The crate as `file`, the module `path` of the crate root `walk`, sees it, when that
+    /// differs: `mod config` of the project hides the crate `config` only where it is
+    /// declared or imported.
     ///
     /// With it are the crates that stay hidden though the file may mean them.
-    pub fn seen_from(&self, file: &syn::File) -> (Option<Crate>, Vec<String>) {
+    pub fn seen_from(
+        &self,
+        walk: usize,
+        path: &[String],
+        file: &syn::File,
+    ) -> (Option<Crate>, Vec<String>) {
         let hidden: Vec<&String> = (self.crates.keys())
             .filter(|head| self.defined.contains(*head) && self.package(head).is_none())
             .collect();
         if hidden.is_empty() {
             return (None, Vec::new());
         }
-        let mut brought = Brought::default();
+        let mut parts = Parts {
+            place: (walk, path.to_vec()),
+            ..Parts::default()
+        };
         Defined {
-            names: &mut brought.inner,
+            names: &mut parts.names,
             parameters: true,
         }
         .visit_file(file);
-        for item in &file.items {
-            if let syn::Item::Enum(item) = item {
-                brought.enums.insert(item.ident.to_string());
-            }
-            if let Some(name) = defined(item) {
-                brought.names.insert(name.to_string());
-            }
-        }
-        brought.visit_file(file);
-        let unsure = |head: &&&String| brought.others || brought.inner.contains(**head);
-        let unsure = (hidden.iter().filter(|head| !brought.names.contains(**head)))
-            .filter(unsure)
-            .map(ToString::to_string)
-            .collect();
-        if brought.others {
-            return (None, unsure);
-        }
-        brought.names.append(&mut brought.inner);
+        parts.visit_file(file);
         let mut own = self.clone();
-        for head in hidden
-            .into_iter()
-            .filter(|head| !brought.names.contains(*head))
-        {
+        let mut unsure = Vec::new();
+        for head in hidden {
+            let holds = |at: &(usize, Vec<String>)| self.holds(at, &at.1, head, &mut Vec::new());
+            let whole = holds(&(walk, path.to_vec()));
+            if whole == Some(true) {
+                continue;
+            }
+            let part = parts.names.contains(head)
+                || parts.modules.iter().any(|at| holds(at) != Some(false))
+                || (parts.globs.iter())
+                    .any(|(at, path)| self.glob(at, path, head, &mut Vec::new()) != Some(false));
+            if whole.is_none() || part {
+                unsure.push(head.clone());
+                continue;
+            }
             own.defined.remove(head);
             own.imported.remove(head);
         }
@@ -635,44 +744,51 @@ pub fn defined_in(file: &syn::File) -> BTreeSet<String> {
     names
 }
 
-/// The names that the `use`s of a file bring in.
-#[derive(Default)]
-struct Brought {
-    names: BTreeSet<String>,
-    /// Those of a part of it: a `mod name { .. }` or a block.
-    inner: BTreeSet<String>,
+/// What a module holds.
+#[derive(Debug, Clone, Default)]
+pub struct Level {
+    /// The types, modules and imports, and whether others see them.
+    names: BTreeMap<String, bool>,
     enums: BTreeSet<String>,
-    /// Whether a `use ..::*` may bring in others, of another file.
-    others: bool,
-    /// How many `mod name { .. }` are around.
-    depth: usize,
+    /// The path of each `use ..::*`, and whether others see what it brings in.
+    globs: Vec<(Vec<String>, bool)>,
+}
+
+/// What only a part of a file sees: a `mod name { .. }` or a block.
+#[derive(Default)]
+struct Parts {
+    /// The module that the walk is in.
+    place: (usize, Vec<String>),
+    names: BTreeSet<String>,
+    modules: Vec<(usize, Vec<String>)>,
+    /// The path of each `use ..::*` in a block, and its module.
+    globs: Vec<((usize, Vec<String>), Vec<String>)>,
     blocks: usize,
 }
 
-impl<'ast> Visit<'ast> for Brought {
+impl<'ast> Visit<'ast> for Parts {
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        if self.blocks == 0 {
+            return;
+        }
         let mut leaves = Vec::new();
         flatten(&item.tree, &mut Vec::new(), &mut leaves);
         for leaf in leaves {
-            let up = leaf.path.iter().take_while(|part| *part == "super").count();
-            if !leaf.glob {
-                let names = match self.depth + self.blocks {
-                    0 => &mut self.names,
-                    _ => &mut self.inner,
-                };
-                names.insert(leaf.local().to_string());
-            } else if matches!(leaf.path.as_slice(), [name] if self.enums.contains(name)) {
-                // Its variants.
-            } else if up == 0 || up > self.depth || up < leaf.path.len() {
-                self.others = true;
+            if leaf.glob {
+                self.globs.push((self.place.clone(), leaf.path));
+            } else {
+                self.names.insert(leaf.local().to_string());
             }
         }
     }
 
     fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
-        self.depth += 1;
-        visit::visit_item_mod(self, item);
-        self.depth -= 1;
+        if item.content.is_some() {
+            self.place.1.push(item.ident.to_string());
+            self.modules.push(self.place.clone());
+            visit::visit_item_mod(self, item);
+            self.place.1.pop();
+        }
     }
 
     fn visit_block(&mut self, block: &'ast syn::Block) {
@@ -682,16 +798,16 @@ impl<'ast> Visit<'ast> for Brought {
     }
 }
 
-/// The name of the type or module `item` defines.
-fn defined(item: &syn::Item) -> Option<&syn::Ident> {
+/// The name of the type or module `item` defines, and who sees it.
+fn defined(item: &syn::Item) -> Option<(&syn::Ident, &syn::Visibility)> {
     Some(match item {
-        syn::Item::Struct(item) => &item.ident,
-        syn::Item::Enum(item) => &item.ident,
-        syn::Item::Union(item) => &item.ident,
-        syn::Item::Trait(item) => &item.ident,
-        syn::Item::TraitAlias(item) => &item.ident,
-        syn::Item::Type(item) => &item.ident,
-        syn::Item::Mod(item) => &item.ident,
+        syn::Item::Struct(item) => (&item.ident, &item.vis),
+        syn::Item::Enum(item) => (&item.ident, &item.vis),
+        syn::Item::Union(item) => (&item.ident, &item.vis),
+        syn::Item::Trait(item) => (&item.ident, &item.vis),
+        syn::Item::TraitAlias(item) => (&item.ident, &item.vis),
+        syn::Item::Type(item) => (&item.ident, &item.vis),
+        syn::Item::Mod(item) => (&item.ident, &item.vis),
         _ => return None,
     })
 }
@@ -704,7 +820,7 @@ struct Defined<'a> {
 
 impl<'ast> Visit<'ast> for Defined<'_> {
     fn visit_item(&mut self, item: &'ast syn::Item) {
-        if let Some(name) = defined(item) {
+        if let Some((name, _)) = defined(item) {
             self.names.insert(name.to_string());
         }
         visit::visit_item(self, item);

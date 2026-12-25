@@ -2761,7 +2761,7 @@ fn a_renamed_crate_takes_no_name() {
         ),
         (
             "rs/src/config.rs",
-            "use Kind::*;\nmod inner { pub mod config_crate2 {} }\nenum Kind { A }\npub fn len() -> usize { let _ = A; config::Config::builder().build().map_or(9, |_| 1) }\n",
+            "use Kind::*;\nuse super::other::*;\nmod inner { pub mod config_crate2 {} }\nenum Kind { A }\npub fn len() -> usize { let _ = A; config::Config::builder().build().map_or(9, |_| 1) }\n",
         ),
         (
             "rs/src/config_crate.rs",
@@ -2777,12 +2777,11 @@ fn a_renamed_crate_takes_no_name() {
         ),
     ]);
     let (data, _) = import(&dir);
+    let found = findings(&data);
+    let sure = !found.iter().any(|text| text.starts_with("src/other.rs"));
+    assert!(sure, "`use super::*` brings in the module: {found:?}");
     has(
-        &findings(&data),
-        "src/other.rs:2 `config::` is taken for the module `config` of the project",
-    );
-    has(
-        &findings(&data),
+        &found,
         "src/part.rs:2 `config::` is taken for the module `config` of the project",
     );
     let (_, _, all) = shibac(&dir.path().join("out"), &["run"]);
