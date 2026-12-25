@@ -427,8 +427,8 @@ const INNER: &str = "the value this block ends with holds a lock or a borrow, wh
                      at the end of the block, not of the statement it is in";
 const KEPT: &str =
     "a `thread_local!` value of the main thread is not dropped when the program ends";
-const FALLBACK: &str = "what this `let .. else` takes apart is held while the `else` runs";
-const SCRUTINEE: &str = "what this `if let` looks at, such as a lock, is held through the `else`";
+const SCRUTINEE: &str =
+    "what this `if let` looks at, such as a lock, is let go before the `else`, not after";
 
 /// Crates whose functions run things beside each other.
 const BESIDE: [&str; 8] = [
@@ -919,9 +919,6 @@ impl<'ast> Visit<'ast> for Finder<'_> {
     }
 
     fn visit_local(&mut self, local: &'ast syn::Local) {
-        if elses::held(local, self.crates) == Some(elses::Held::Part) {
-            self.say(local, FALLBACK);
-        }
         // The value does not see the name.
         if let Some(init) = &local.init {
             if takes_apart(&local.pat) {
@@ -971,17 +968,11 @@ impl<'ast> Visit<'ast> for Finder<'_> {
     }
 
     fn visit_expr_if(&mut self, branch: &'ast syn::ExprIf) {
-        if branch.else_branch.is_some() {
-            let mut sides = Vec::new();
-            elses::sides(&branch.cond, &mut sides);
-            // Only edition 2024 has chains.
-            let drops = self.edition >= 2024 || sides.len() > 1;
-            let held = drops
-                && sides.iter().any(|side| {
-                    matches!(side, syn::Expr::Let(head)
-                    if guards(&head.expr) || elses::passes(head, self.crates))
-                });
-            if held {
+        if let (syn::Expr::Let(head), true) = (
+            bare(&branch.cond),
+            branch.else_branch.is_some() && self.edition < 2024,
+        ) {
+            if guards(&head.expr) || elses::passes(head, self.crates) {
                 self.say(branch, SCRUTINEE);
             }
         }
