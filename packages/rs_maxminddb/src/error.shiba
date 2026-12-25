@@ -78,7 +78,7 @@ impl Display for MaxMindDbError {
 }
 
 impl Error for MaxMindDbError {
-    fn source(&self) -> Option<&dyn Error> {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             MaxMindDbError::Io(error) => Some(error)
             MaxMindDbError::InvalidNetwork(error) => Some(error)
