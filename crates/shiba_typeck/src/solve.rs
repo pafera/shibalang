@@ -3756,8 +3756,9 @@ fn may_impl(ctxt: &GlobalCtxt<'_>, trait_: DefId, ty: Ty, depth: u32) -> bool {
 }
 
 /// Whether `goal`, which still names parameters, may hold for some choice of
-/// them: an impl's header unifies, trait arguments included, and so on for
-/// its bounds, `depth` levels down. Anything not decided here may hold.
+/// them: an impl's header meets it, trait arguments included, and so on for
+/// its bounds, `depth` levels down. Each mention of a parameter may be any
+/// type, so what is refused here holds for none; the rest may hold.
 fn may_hold(ctxt: &GlobalCtxt<'_>, goal: &TraitRef, depth: u32) -> bool {
     let tcx = ctxt.tcx();
     // `unify_pattern` reads these as types of their own.
@@ -3788,7 +3789,6 @@ fn may_hold(ctxt: &GlobalCtxt<'_>, goal: &TraitRef, depth: u32) -> bool {
     {
         return true;
     }
-    let (self_ty, args) = shifted_header(ctxt, goal);
     probe::impls(ctxt).iter().any(|&candidate| {
         let Some(reference) = ctxt.impl_trait_ref(candidate) else {
             return false;
@@ -3796,18 +3796,40 @@ fn may_hold(ctxt: &GlobalCtxt<'_>, goal: &TraitRef, depth: u32) -> bool {
         if reference.trait_ != goal.trait_ {
             return false;
         }
-        if open(&reference) {
+        if open(reference) {
             return true;
         }
         let mut bindings = FxHashMap::default();
-        let declared: Vec<Ty> = reference.substs.tys().collect();
-        unify_pattern(ctxt, reference.self_ty, self_ty, &mut bindings)
-            && declared.len() == args.len()
-            && (declared.into_iter().zip(&args))
-                .all(|(a, &b)| unify_pattern(ctxt, a, b, &mut bindings))
+        meets(tcx, reference.self_ty, goal.self_ty, &mut bindings)
+            && (reference.substs.tys().zip(goal.substs.tys()))
+                .all(|(pattern, ty)| meets(tcx, pattern, ty, &mut bindings))
             && (ctxt.predicates_of(candidate).iter())
                 .all(|bound| may_hold(ctxt, &subst_predicate(ctxt, bound, 0, &bindings), depth - 1))
     })
+}
+
+/// Whether `pattern` and `ty` agree where neither is a parameter. `bindings`
+/// gets the first type each parameter of `pattern` stands for.
+fn meets(tcx: &TyCtxt<'_>, pattern: Ty, ty: Ty, bindings: &mut FxHashMap<u32, Ty>) -> bool {
+    let mut all = |xs: Vec<Ty>, ys: Vec<Ty>| {
+        xs.len() == ys.len() && (xs.into_iter().zip(ys)).all(|(x, y)| meets(tcx, x, y, bindings))
+    };
+    match (tcx.kind(pattern), tcx.kind(ty)) {
+        (TyKind::Param(index, _), _) => {
+            bindings.entry(index).or_insert(ty);
+            true
+        }
+        (_, TyKind::Param(..)) => true,
+        (TyKind::Adt(x, xs), TyKind::Adt(y, ys)) => {
+            x == y && all(xs.tys().collect(), ys.tys().collect())
+        }
+        (TyKind::Tuple(xs), TyKind::Tuple(ys)) => all(xs, ys),
+        (TyKind::Array(x, n), TyKind::Array(y, m)) => all(vec![x, n], vec![y, m]),
+        (TyKind::Slice(x), TyKind::Slice(y)) => all(vec![x], vec![y]),
+        (TyKind::Ref(_, a, x), TyKind::Ref(_, b, y)) => a == b && all(vec![x], vec![y]),
+        (TyKind::Ptr(a, x), TyKind::Ptr(b, y)) => a == b && all(vec![x], vec![y]),
+        (x, y) => std::mem::discriminant(&x) == std::mem::discriminant(&y),
+    }
 }
 
 /// The offset that keeps the right impl's parameters apart from the left's.

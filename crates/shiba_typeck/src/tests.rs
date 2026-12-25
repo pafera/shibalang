@@ -1283,6 +1283,38 @@ impl Show for S {}
     assert!(!has_code(&sink, "E0724"), "{:#?}", sink.diagnostics());
 }
 
+// The bound on `T` names parameters after the overlap binds it, and holds for
+// some choice of them.
+#[test]
+fn a_bound_that_may_hold_does_not_part_two_impls() {
+    let traits = "\
+struct V<T>(T)
+struct W<T>(T)
+
+trait P<A> {}
+
+impl<X> P<X> for V<X> {}
+
+impl<A, B> P<(A, B)> for W<(B, A)> {}
+
+trait Q {}
+
+";
+    for pair in [
+        "impl<T, U> Q for (T, U) where T: P<U> {}\n\nimpl<U> Q for (V<U>, U) {}\n",
+        "impl<U, T> Q for (T, U) where T: P<U> {}\n\nimpl<U> Q for (V<U>, U) {}\n",
+        "impl<T> Q for T where T: P<(i32, i32)> {}\n\nimpl<B> Q for W<(B, B)> {}\n",
+        "impl<T, U> Q for (T, U) where T: P<U> {}\n\nimpl<A, B> Q for (W<(B, A)>, (A, B)) {}\n",
+        "impl<T, U> Q for (T, U) where T: P<U> {}\n\nimpl<A, B> Q for (V<A>, B) {}\n",
+    ] {
+        let (_, sink) = compile(&format!("{traits}{pair}"));
+        assert!(has_code(&sink, "E0119"), "{pair}{:#?}", sink.diagnostics());
+    }
+    let apart = "impl<T> Q for T where T: P<i32> {}\n\nimpl<B> Q for W<(B, B)> {}\n";
+    let (_, sink) = compile(&format!("{traits}{apart}"));
+    assert!(!has_code(&sink, "E0119"), "{:#?}", sink.diagnostics());
+}
+
 // An orphan overlap (`Default for Option<S>`, `From<Vec<S>> for
 // Vec<S>`) is E0117, not E0119; those need std's impls, so they live in
 // `tests/ui/coherence_codes.shiba`, which the driver harness checks.
