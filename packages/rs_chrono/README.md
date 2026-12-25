@@ -36,7 +36,6 @@ fn main() {
   southern hemisphere.
 - `TimeDelta::from_std` and the `days` and `checked_days` of `NaiveWeek` are not `const`,
   and `const D: NaiveDate = ...unwrap()` is no constant in shiba: use a `match`.
-- `a.signed_duration_since(&b)` does not compile: leave the `&` out.
 - Dates, times and weekdays are not keys of a map in JSON.
 - `ts_nanoseconds` panics when it writes a time that does not fit in an `i64`.
 - Iterators over days and weeks have no `nth_back`.

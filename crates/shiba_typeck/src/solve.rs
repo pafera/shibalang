@@ -443,8 +443,66 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                     .collect(),
             ),
         };
-        match self.select(&open, param_env).ok()? {
-            ImplSource::Impl(id, substs) => {
+        self.args_of_source(&self.select(&open, param_env).ok()?, trait_, self_ty)
+    }
+
+    /// The same where the arguments that are partly known decide between impls:
+    /// `&Set<i32>: Borrow<Set<_>>` is `Borrow<T> for &T`, not `Borrow<T> for T`.
+    pub(crate) fn trait_args_fitting(
+        &self,
+        predicate: &TraitRef,
+        self_ty: Ty,
+        param_env: &[TraitRef],
+    ) -> Option<Vec<Ty>> {
+        let source = self.select(predicate, param_env).ok()?;
+        if let ImplSource::Impl(chosen, _) = source {
+            let others = self.ctxt.impls_of_trait(predicate.trait_);
+            let open =
+                |&id: &DefId| id != chosen && self.may_apply(id, predicate, self_ty, param_env, 4);
+            if others.iter().any(open) {
+                return None;
+            }
+        }
+        self.args_of_source(&source, predicate.trait_, self_ty)
+    }
+
+    /// Whether impl `id` fits as far as is known. `select` passes over one with a
+    /// `where` that more than one impl can meet. A `where` deeper than `depth`
+    /// counts as met.
+    fn may_apply(
+        &self,
+        id: DefId,
+        predicate: &TraitRef,
+        self_ty: Ty,
+        param_env: &[TraitRef],
+        depth: usize,
+    ) -> bool {
+        let Some(reference) = self.ctxt.impl_trait_ref(id) else {
+            return false;
+        };
+        let Some(substs) = self.match_impl(id, reference, predicate, self_ty, param_env) else {
+            return false;
+        };
+        self.ctxt.predicates_of(id).iter().all(|bound| {
+            let bound = self.substitute(bound, &substs);
+            match self.select(&bound, param_env) {
+                Err(SelectionError::NotImplemented) => {}
+                _ => return true,
+            }
+            // An impl that meets it may itself have such a `where`.
+            let self_ty = self.normalize(self.infcx.resolve(bound.self_ty), param_env);
+            let bound = TraitRef { self_ty, ..bound };
+            depth == 0
+                || (self.ctxt.impls_of_trait(bound.trait_).iter())
+                    .any(|&id| self.may_apply(id, &bound, self_ty, param_env, depth - 1))
+        })
+    }
+
+    /// The trait arguments `source` gives `self_ty: trait_`.
+    fn args_of_source(&self, source: &ImplSource, trait_: DefId, self_ty: Ty) -> Option<Vec<Ty>> {
+        let tcx = self.tcx();
+        match *source {
+            ImplSource::Impl(id, ref substs) => {
                 let reference = self.ctxt.impl_trait_ref(id)?;
                 Some(
                     reference
