@@ -8,45 +8,82 @@ pub struct StatusCode { code: u16 }
 impl StatusCode {
     pub const CONTINUE: StatusCode = StatusCode { code: 100 }
     pub const SWITCHING_PROTOCOLS: StatusCode = StatusCode { code: 101 }
+    pub const PROCESSING: StatusCode = StatusCode { code: 102 }
+    pub const EARLY_HINTS: StatusCode = StatusCode { code: 103 }
     pub const OK: StatusCode = StatusCode { code: 200 }
     pub const CREATED: StatusCode = StatusCode { code: 201 }
     pub const ACCEPTED: StatusCode = StatusCode { code: 202 }
+    pub const NON_AUTHORITATIVE_INFORMATION: StatusCode = StatusCode { code: 203 }
     pub const NO_CONTENT: StatusCode = StatusCode { code: 204 }
+    pub const RESET_CONTENT: StatusCode = StatusCode { code: 205 }
     pub const PARTIAL_CONTENT: StatusCode = StatusCode { code: 206 }
+    pub const MULTI_STATUS: StatusCode = StatusCode { code: 207 }
+    pub const ALREADY_REPORTED: StatusCode = StatusCode { code: 208 }
+    pub const IM_USED: StatusCode = StatusCode { code: 226 }
+    pub const MULTIPLE_CHOICES: StatusCode = StatusCode { code: 300 }
     pub const MOVED_PERMANENTLY: StatusCode = StatusCode { code: 301 }
     pub const FOUND: StatusCode = StatusCode { code: 302 }
     pub const SEE_OTHER: StatusCode = StatusCode { code: 303 }
     pub const NOT_MODIFIED: StatusCode = StatusCode { code: 304 }
+    pub const USE_PROXY: StatusCode = StatusCode { code: 305 }
     pub const TEMPORARY_REDIRECT: StatusCode = StatusCode { code: 307 }
     pub const PERMANENT_REDIRECT: StatusCode = StatusCode { code: 308 }
     pub const BAD_REQUEST: StatusCode = StatusCode { code: 400 }
     pub const UNAUTHORIZED: StatusCode = StatusCode { code: 401 }
+    pub const PAYMENT_REQUIRED: StatusCode = StatusCode { code: 402 }
     pub const FORBIDDEN: StatusCode = StatusCode { code: 403 }
     pub const NOT_FOUND: StatusCode = StatusCode { code: 404 }
     pub const METHOD_NOT_ALLOWED: StatusCode = StatusCode { code: 405 }
     pub const NOT_ACCEPTABLE: StatusCode = StatusCode { code: 406 }
+    pub const PROXY_AUTHENTICATION_REQUIRED: StatusCode = StatusCode { code: 407 }
     pub const REQUEST_TIMEOUT: StatusCode = StatusCode { code: 408 }
     pub const CONFLICT: StatusCode = StatusCode { code: 409 }
     pub const GONE: StatusCode = StatusCode { code: 410 }
     pub const LENGTH_REQUIRED: StatusCode = StatusCode { code: 411 }
     pub const PRECONDITION_FAILED: StatusCode = StatusCode { code: 412 }
     pub const PAYLOAD_TOO_LARGE: StatusCode = StatusCode { code: 413 }
+    pub const URI_TOO_LONG: StatusCode = StatusCode { code: 414 }
     pub const UNSUPPORTED_MEDIA_TYPE: StatusCode = StatusCode { code: 415 }
     pub const RANGE_NOT_SATISFIABLE: StatusCode = StatusCode { code: 416 }
+    pub const EXPECTATION_FAILED: StatusCode = StatusCode { code: 417 }
+    pub const IM_A_TEAPOT: StatusCode = StatusCode { code: 418 }
+    pub const MISDIRECTED_REQUEST: StatusCode = StatusCode { code: 421 }
     pub const UNPROCESSABLE_ENTITY: StatusCode = StatusCode { code: 422 }
+    pub const LOCKED: StatusCode = StatusCode { code: 423 }
+    pub const FAILED_DEPENDENCY: StatusCode = StatusCode { code: 424 }
+    pub const TOO_EARLY: StatusCode = StatusCode { code: 425 }
     pub const UPGRADE_REQUIRED: StatusCode = StatusCode { code: 426 }
+    pub const PRECONDITION_REQUIRED: StatusCode = StatusCode { code: 428 }
     pub const TOO_MANY_REQUESTS: StatusCode = StatusCode { code: 429 }
+    pub const REQUEST_HEADER_FIELDS_TOO_LARGE: StatusCode = StatusCode { code: 431 }
+    pub const UNAVAILABLE_FOR_LEGAL_REASONS: StatusCode = StatusCode { code: 451 }
     pub const INTERNAL_SERVER_ERROR: StatusCode = StatusCode { code: 500 }
     pub const NOT_IMPLEMENTED: StatusCode = StatusCode { code: 501 }
     pub const BAD_GATEWAY: StatusCode = StatusCode { code: 502 }
     pub const SERVICE_UNAVAILABLE: StatusCode = StatusCode { code: 503 }
     pub const GATEWAY_TIMEOUT: StatusCode = StatusCode { code: 504 }
     pub const HTTP_VERSION_NOT_SUPPORTED: StatusCode = StatusCode { code: 505 }
+    pub const VARIANT_ALSO_NEGOTIATES: StatusCode = StatusCode { code: 506 }
+    pub const INSUFFICIENT_STORAGE: StatusCode = StatusCode { code: 507 }
+    pub const LOOP_DETECTED: StatusCode = StatusCode { code: 508 }
+    pub const NOT_EXTENDED: StatusCode = StatusCode { code: 510 }
+    pub const NETWORK_AUTHENTICATION_REQUIRED: StatusCode = StatusCode { code: 511 }
     pub fn from_u16(code: u16) -> Result<StatusCode, Error> {
         if code < 100 || code > 999 {
             return Err(Error::of("invalid status code"))
         }
         Ok(StatusCode { code })
+    }
+    /// From three digits.
+    pub fn from_bytes(text: &[u8]) -> Result<StatusCode, Error> {
+        if text.len() != 3 || !text.iter().all(fn(b) { b.is_ascii_digit() }) {
+            return Err(Error::of("invalid status code"))
+        }
+        let digit = fn(at: usize) { u16::from(text[at] - b'0') }
+        StatusCode::from_u16(digit(0) * 100 + digit(1) * 10 + digit(2))
+    }
+    pub fn as_str(&self) -> String {
+        self.code.to_string()
     }
     pub fn as_u16(&self) -> u16 {
         self.code
@@ -66,45 +103,71 @@ impl StatusCode {
     pub fn is_server_error(&self) -> bool {
         self.code / 100 == 5
     }
-    /// The phrase that goes with the code, for the common ones.
+    /// The phrase that goes with the code.
     pub fn canonical_reason(&self) -> Option<&'static str> {
         match self.code {
             100 => Some("Continue")
             101 => Some("Switching Protocols")
+            102 => Some("Processing")
+            103 => Some("Early Hints")
             200 => Some("OK")
             201 => Some("Created")
             202 => Some("Accepted")
+            203 => Some("Non Authoritative Information")
             204 => Some("No Content")
+            205 => Some("Reset Content")
             206 => Some("Partial Content")
+            207 => Some("Multi-Status")
+            208 => Some("Already Reported")
+            226 => Some("IM Used")
+            300 => Some("Multiple Choices")
             301 => Some("Moved Permanently")
             302 => Some("Found")
             303 => Some("See Other")
             304 => Some("Not Modified")
+            305 => Some("Use Proxy")
             307 => Some("Temporary Redirect")
             308 => Some("Permanent Redirect")
             400 => Some("Bad Request")
             401 => Some("Unauthorized")
+            402 => Some("Payment Required")
             403 => Some("Forbidden")
             404 => Some("Not Found")
             405 => Some("Method Not Allowed")
             406 => Some("Not Acceptable")
+            407 => Some("Proxy Authentication Required")
             408 => Some("Request Timeout")
             409 => Some("Conflict")
             410 => Some("Gone")
             411 => Some("Length Required")
             412 => Some("Precondition Failed")
             413 => Some("Payload Too Large")
+            414 => Some("URI Too Long")
             415 => Some("Unsupported Media Type")
             416 => Some("Range Not Satisfiable")
+            417 => Some("Expectation Failed")
+            418 => Some("I'm a teapot")
+            421 => Some("Misdirected Request")
             422 => Some("Unprocessable Entity")
+            423 => Some("Locked")
+            424 => Some("Failed Dependency")
+            425 => Some("Too Early")
             426 => Some("Upgrade Required")
+            428 => Some("Precondition Required")
             429 => Some("Too Many Requests")
+            431 => Some("Request Header Fields Too Large")
+            451 => Some("Unavailable For Legal Reasons")
             500 => Some("Internal Server Error")
             501 => Some("Not Implemented")
             502 => Some("Bad Gateway")
             503 => Some("Service Unavailable")
             504 => Some("Gateway Timeout")
             505 => Some("HTTP Version Not Supported")
+            506 => Some("Variant Also Negotiates")
+            507 => Some("Insufficient Storage")
+            508 => Some("Loop Detected")
+            510 => Some("Not Extended")
+            511 => Some("Network Authentication Required")
             _ => None
         }
     }
@@ -127,6 +190,32 @@ impl std::fmt::Display for StatusCode {
 impl std::fmt::Debug for StatusCode {
     fn fmt(&self, formatter: &mut std::fmt::Formatter) {
         formatter.write_str(&self.code.to_string())
+    }
+}
+
+impl std::str::FromStr for StatusCode {
+    type Err = Error
+    fn from_str(text: &str) -> Result<StatusCode, Error> {
+        StatusCode::from_bytes(text.as_bytes())
+    }
+}
+
+impl TryFrom<u16> for StatusCode {
+    type Error = Error
+    fn try_from(code: u16) -> Result<StatusCode, Error> {
+        StatusCode::from_u16(code)
+    }
+}
+
+impl From<StatusCode> for u16 {
+    fn from(status: StatusCode) -> u16 {
+        status.code
+    }
+}
+
+impl PartialEq<StatusCode> for u16 {
+    fn eq(&self, other: &StatusCode) -> bool {
+        *self == other.code
     }
 }
 

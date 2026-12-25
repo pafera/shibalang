@@ -2,42 +2,83 @@
 use std::convert::AsRef
 
 use pkg::Error
+use pkg::Extensions
 use pkg::HeaderMap
 use pkg::StatusCode
+use pkg::Version
 use pkg::header::HeaderName
 use pkg::header::IntoValue
 use pkg::status::IntoStatus
 
 /// A response with a body of type `T`.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Response<T> {
-    status: StatusCode
-    headers: HeaderMap
+    head: Parts
     body: T
+}
+
+/// A response without its body.
+#[derive(Clone, Default)]
+pub struct Parts {
+    pub status: StatusCode
+    pub version: Version
+    pub headers: HeaderMap
+    pub extensions: Extensions
+}
+
+impl std::fmt::Debug for Parts {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.debug_struct("Parts").field("status", &self.status).field(
+            "version",
+            &self.version,
+        ).field("headers", &self.headers).finish()
+    }
 }
 
 impl Response<()> {
     pub fn builder() -> Builder {
-        Builder { status: StatusCode::OK, headers: HeaderMap::new(), error: None }
+        Builder::new()
     }
 }
 
 impl<T> Response<T> {
     /// A `200 OK`.
     pub fn new(body: T) -> Response<T> {
-        Response { status: StatusCode::OK, headers: HeaderMap::new(), body }
+        Response { head: Parts::default(), body }
+    }
+    pub fn from_parts(head: Parts, body: T) -> Response<T> {
+        Response { head, body }
+    }
+    pub fn into_parts(self) -> (Parts, T) {
+        (self.head, self.body)
+    }
+    /// The response with another body.
+    pub fn map<F, U>(self, f: F) -> Response<U> where F: FnOnce(T) -> U {
+        Response { head: self.head, body: f(self.body) }
     }
     pub fn status(&self) -> StatusCode {
-        self.status
+        self.head.status
     }
     pub fn status_mut(&mut self) -> &mut StatusCode {
-        &mut self.status
+        &mut self.head.status
+    }
+    pub fn version(&self) -> Version {
+        self.head.version
+    }
+    pub fn version_mut(&mut self) -> &mut Version {
+        &mut self.head.version
     }
     pub fn headers(&self) -> &HeaderMap {
-        &self.headers
+        &self.head.headers
     }
     pub fn headers_mut(&mut self) -> &mut HeaderMap {
-        &mut self.headers
+        &mut self.head.headers
+    }
+    pub fn extensions(&self) -> &Extensions {
+        &self.head.extensions
+    }
+    pub fn extensions_mut(&mut self) -> &mut Extensions {
+        &mut self.head.extensions
     }
     pub fn body(&self) -> &T {
         &self.body
@@ -50,35 +91,73 @@ impl<T> Response<T> {
     }
 }
 
+impl<T> std::fmt::Debug for Response<T> where T: std::fmt::Debug {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.debug_struct("Response").field("status", &self.head.status).field(
+            "version",
+            &self.head.version,
+        ).field("headers", &self.head.headers).field("body", &self.body).finish()
+    }
+}
+
 /// Makes a `Response`; the first bad part is what `body` returns.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Builder {
-    status: StatusCode
-    headers: HeaderMap
+    head: Parts
     error: Option<Error>
 }
 
 impl Builder {
+    pub fn new() -> Builder {
+        Builder { head: Parts::default(), error: None }
+    }
     pub fn status<S>(self, status: S) -> Builder where S: IntoStatus {
         let mut this = self
         match status.into_status() {
-            Ok(status) => {
-                this.status = status
-            }
+            Ok(status) => this.head.status = status
             Err(e) => this.fail(e)
         }
+        this
+    }
+    pub fn version(self, version: Version) -> Builder {
+        let mut this = self
+        this.head.version = version
         this
     }
     pub fn header<K, V>(self, name: K, value: V) -> Builder where K: AsRef<str>, V: IntoValue {
         let mut this = self
         match (name.as_ref().parse::<HeaderName>(), value.into_value()) {
             (Ok(name), Ok(value)) => {
-                this.headers.append(&name, value)
+                this.head.headers.append(&name, value)
             }
             (Err(e), _) => this.fail(e)
             (_, Err(e)) => this.fail(e)
         }
         this
+    }
+    pub fn extension<T>(self, value: T) -> Builder where T: Clone + Send + Sync + 'static {
+        let mut this = self
+        this.head.extensions.insert(value)
+        this
+    }
+    /// The headers so far, unless a part was bad.
+    pub fn headers_mut(&mut self) -> Option<&mut HeaderMap> {
+        if self.error.is_some() {
+            return None
+        }
+        Some(&mut self.head.headers)
+    }
+    pub fn headers_ref(&self) -> Option<&HeaderMap> {
+        if self.error.is_some() {
+            return None
+        }
+        Some(&self.head.headers)
+    }
+    pub fn extensions_mut(&mut self) -> Option<&mut Extensions> {
+        if self.error.is_some() {
+            return None
+        }
+        Some(&mut self.head.extensions)
     }
     fn fail(&mut self, error: Error) {
         if self.error.is_none() {
@@ -89,6 +168,6 @@ impl Builder {
         if let Some(error) = self.error {
             return Err(error)
         }
-        Ok(Response { status: self.status, headers: self.headers, body })
+        Ok(Response { head: self.head, body })
     }
 }

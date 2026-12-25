@@ -1,0 +1,178 @@
+//! Header names, values and the map of them.
+use std::convert::AsRef
+
+pub use map::Drain
+pub use map::Entry
+pub use map::GetAll
+pub use map::HeaderMap
+pub use map::IntoIter
+pub use map::OccupiedEntry
+pub use map::VacantEntry
+pub use names::*
+pub use value::HeaderValue
+pub use value::IntoValue
+pub use value::ToStrError
+
+use pkg::Error
+
+pub type InvalidHeaderName = Error
+
+pub type InvalidHeaderValue = Error
+
+/// A header's name, in lower case.
+#[derive(Clone)]
+pub struct HeaderName { text: Text }
+
+#[derive(Clone)]
+enum Text {
+    Known(&'static str)
+    Own(String)
+}
+
+impl HeaderName {
+    /// A name known to be valid and in lower case.
+    pub(package) const fn known(name: &'static str) -> HeaderName {
+        HeaderName { text: Text::Known(name) }
+    }
+    /// Panics if `name` is not a valid name in lower case.
+    pub const fn from_static(name: &'static str) -> HeaderName {
+        let bytes = name.as_bytes()
+        let mut at = 0
+        while at < bytes.len() {
+            if !is_token(bytes[at]) || (bytes[at] >= b'A' && bytes[at] <= b'Z') {
+                panic("HeaderName::from_static with invalid bytes")
+            }
+            at += 1
+        }
+        if at == 0 {
+            panic("HeaderName::from_static with invalid bytes")
+        }
+        HeaderName { text: Text::Known(name) }
+    }
+    pub fn from_bytes(name: &[u8]) -> Result<HeaderName, Error> {
+        if name.is_empty() || name.len() > 65535 || !name.iter().all(fn(b) { is_token(*b) }) {
+            return Err(Error::of("invalid HTTP header name"))
+        }
+        let text = String::from_utf8_lossy(name).to_ascii_lowercase()
+        Ok(HeaderName { text: Text::Own(text) })
+    }
+    pub fn as_str(&self) -> &str {
+        match &self.text {
+            Text::Known(text) => text
+            Text::Own(text) => text
+        }
+    }
+}
+
+impl PartialEq for HeaderName {
+    fn eq(&self, other: &HeaderName) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for HeaderName {}
+
+impl PartialOrd for HeaderName {
+    fn partial_cmp(&self, other: &HeaderName) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for HeaderName {
+    fn cmp(&self, other: &HeaderName) -> std::cmp::Ordering {
+        self.as_str().cmp(other.as_str())
+    }
+}
+
+impl std::hash::Hash for HeaderName {
+    fn hash<H>(&self, state: &mut H) where H: std::hash::Hasher {
+        self.as_str().hash(state)
+    }
+}
+
+impl PartialEq<str> for HeaderName {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str().eq_ignore_ascii_case(other)
+    }
+}
+
+impl PartialEq<&str> for HeaderName {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str().eq_ignore_ascii_case(other)
+    }
+}
+
+impl std::str::FromStr for HeaderName {
+    type Err = Error
+    fn from_str(name: &str) -> Result<HeaderName, Error> {
+        HeaderName::from_bytes(name.as_bytes())
+    }
+}
+
+impl TryFrom<HeaderName> for HeaderName {
+    type Error = std::convert::Infallible
+    fn try_from(same: HeaderName) -> Result<HeaderName, std::convert::Infallible> {
+        Ok(same)
+    }
+}
+
+impl TryFrom<&str> for HeaderName {
+    type Error = Error
+    fn try_from(name: &str) -> Result<HeaderName, Error> {
+        HeaderName::from_bytes(name.as_bytes())
+    }
+}
+
+impl TryFrom<&String> for HeaderName {
+    type Error = Error
+    fn try_from(name: &String) -> Result<HeaderName, Error> {
+        HeaderName::from_bytes(name.as_bytes())
+    }
+}
+
+impl TryFrom<String> for HeaderName {
+    type Error = Error
+    fn try_from(name: String) -> Result<HeaderName, Error> {
+        HeaderName::from_bytes(name.as_bytes())
+    }
+}
+
+impl TryFrom<&[u8]> for HeaderName {
+    type Error = Error
+    fn try_from(name: &[u8]) -> Result<HeaderName, Error> {
+        HeaderName::from_bytes(name)
+    }
+}
+
+impl From<&HeaderName> for HeaderName {
+    fn from(name: &HeaderName) -> HeaderName {
+        name.clone()
+    }
+}
+
+impl std::fmt::Display for HeaderName {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl std::fmt::Debug for HeaderName {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_debug(self.as_str())
+    }
+}
+
+impl AsRef<str> for HeaderName {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+/// A byte of RFC 9110's `token`.
+pub(package) const fn is_token(b: u8) -> bool {
+    match b {
+        b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' => true
+        b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~' => true
+        _ => false
+    }
+}

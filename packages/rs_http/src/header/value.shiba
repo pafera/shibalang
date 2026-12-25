@@ -1,0 +1,358 @@
+//! `HeaderValue`.
+use std::convert::AsRef
+
+use pkg::Error
+use pkg::header::HeaderName
+
+/// A header's value: bytes that are visible, a space or a tab.
+#[derive(Clone)]
+pub struct HeaderValue {
+    bytes: Held
+    sensitive: bool
+}
+
+#[derive(Clone)]
+enum Held {
+    Static(&'static [u8])
+    Own(Vec<u8>)
+}
+
+/// A value with bytes `to_str` does not give out.
+#[derive(Debug)]
+pub struct ToStrError { unused: () }
+
+impl std::fmt::Display for ToStrError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str("failed to convert header to a str")
+    }
+}
+
+impl std::error::Error for ToStrError {}
+
+const fn is_visible(b: u8) -> bool {
+    (b >= b' ' && b < 127) || b == b'\t'
+}
+
+fn is_valid(b: u8) -> bool {
+    is_visible(b) || b >= 128
+}
+
+impl HeaderValue {
+    /// Panics if `value` holds a byte `to_str` does not give out.
+    pub const fn from_static(value: &'static str) -> HeaderValue {
+        let bytes = value.as_bytes()
+        for at in 0..bytes.len() {
+            if !is_visible(bytes[at]) {
+                panic("HeaderValue::from_static with invalid bytes")
+            }
+        }
+        HeaderValue { bytes: Held::Static(bytes), sensitive: false }
+    }
+    /// Text of ASCII; `from_bytes` takes other bytes too.
+    pub fn from_str(value: &str) -> Result<HeaderValue, Error> {
+        if !value.is_ascii() {
+            return Err(Error::of("failed to parse header value"))
+        }
+        HeaderValue::from_bytes(value.as_bytes())
+    }
+    pub fn from_name(name: HeaderName) -> HeaderValue {
+        HeaderValue::own(name.as_str().as_bytes().to_vec())
+    }
+    pub fn from_bytes(value: &[u8]) -> Result<HeaderValue, Error> {
+        HeaderValue::from_vec(value.to_vec())
+    }
+    fn from_vec(value: Vec<u8>) -> Result<HeaderValue, Error> {
+        if !value.iter().all(fn(b) { is_valid(*b) }) {
+            return Err(Error::of("failed to parse header value"))
+        }
+        Ok(HeaderValue::own(value))
+    }
+    pub fn from_maybe_shared<T>(value: T) -> Result<HeaderValue, Error> where T: AsRef<[u8]> {
+        HeaderValue::from_bytes(value.as_ref())
+    }
+    fn own(bytes: Vec<u8>) -> HeaderValue {
+        HeaderValue { bytes: Held::Own(bytes), sensitive: false }
+    }
+    /// The text, if every byte is visible ASCII, a space or a tab.
+    pub fn to_str(&self) -> Result<&str, ToStrError> {
+        let bytes = self.as_bytes()
+        if !bytes.iter().all(fn(b) { is_visible(*b) }) {
+            return Err(ToStrError { unused: () })
+        }
+        std::str::from_utf8(bytes).map_err(fn(_) { ToStrError { unused: () } })
+    }
+    pub fn as_bytes(&self) -> &[u8] {
+        match &self.bytes {
+            Held::Static(bytes) => bytes
+            Held::Own(bytes) => bytes
+        }
+    }
+    pub fn len(&self) -> usize {
+        self.as_bytes().len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.as_bytes().is_empty()
+    }
+    /// Whether `Debug` hides it.
+    pub fn set_sensitive(&mut self, on: bool) {
+        self.sensitive = on
+    }
+    pub fn is_sensitive(&self) -> bool {
+        self.sensitive
+    }
+}
+
+impl std::str::FromStr for HeaderValue {
+    type Err = Error
+    fn from_str(value: &str) -> Result<HeaderValue, Error> {
+        HeaderValue::from_bytes(value.as_bytes())
+    }
+}
+
+impl TryFrom<HeaderValue> for HeaderValue {
+    type Error = std::convert::Infallible
+    fn try_from(same: HeaderValue) -> Result<HeaderValue, std::convert::Infallible> {
+        Ok(same)
+    }
+}
+
+impl TryFrom<&str> for HeaderValue {
+    type Error = Error
+    fn try_from(value: &str) -> Result<HeaderValue, Error> {
+        HeaderValue::from_str(value)
+    }
+}
+
+impl TryFrom<&String> for HeaderValue {
+    type Error = Error
+    fn try_from(value: &String) -> Result<HeaderValue, Error> {
+        HeaderValue::from_str(value)
+    }
+}
+
+impl TryFrom<String> for HeaderValue {
+    type Error = Error
+    fn try_from(value: String) -> Result<HeaderValue, Error> {
+        HeaderValue::from_str(&value)
+    }
+}
+
+impl TryFrom<&[u8]> for HeaderValue {
+    type Error = Error
+    fn try_from(value: &[u8]) -> Result<HeaderValue, Error> {
+        HeaderValue::from_bytes(value)
+    }
+}
+
+impl TryFrom<Vec<u8>> for HeaderValue {
+    type Error = Error
+    fn try_from(value: Vec<u8>) -> Result<HeaderValue, Error> {
+        HeaderValue::from_vec(value)
+    }
+}
+
+impl From<&HeaderValue> for HeaderValue {
+    fn from(value: &HeaderValue) -> HeaderValue {
+        value.clone()
+    }
+}
+
+impl From<HeaderName> for HeaderValue {
+    fn from(name: HeaderName) -> HeaderValue {
+        HeaderValue::from_name(name)
+    }
+}
+
+impl From<u16> for HeaderValue {
+    fn from(value: u16) -> HeaderValue {
+        HeaderValue::own(value.to_string().into_bytes())
+    }
+}
+
+impl From<u32> for HeaderValue {
+    fn from(value: u32) -> HeaderValue {
+        HeaderValue::own(value.to_string().into_bytes())
+    }
+}
+
+impl From<u64> for HeaderValue {
+    fn from(value: u64) -> HeaderValue {
+        HeaderValue::own(value.to_string().into_bytes())
+    }
+}
+
+impl From<usize> for HeaderValue {
+    fn from(value: usize) -> HeaderValue {
+        HeaderValue::own(value.to_string().into_bytes())
+    }
+}
+
+impl From<i32> for HeaderValue {
+    fn from(value: i32) -> HeaderValue {
+        HeaderValue::own(value.to_string().into_bytes())
+    }
+}
+
+impl From<i64> for HeaderValue {
+    fn from(value: i64) -> HeaderValue {
+        HeaderValue::own(value.to_string().into_bytes())
+    }
+}
+
+impl AsRef<[u8]> for HeaderValue {
+    fn as_ref(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
+impl std::fmt::Debug for HeaderValue {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        if self.sensitive {
+            return formatter.write_str("Sensitive")
+        }
+        formatter.write_str("\"")
+        for &b in self.as_bytes() {
+            if b == b'"' {
+                formatter.write_str("\\\"")
+            } else if is_visible(b) && b != b'\t' {
+                formatter.write_str(&char::from(b).to_string())
+            } else {
+                formatter.write_str(&format("\\x{b:x}"))
+            }
+        }
+        formatter.write_str("\"")
+    }
+}
+
+impl PartialEq for HeaderValue {
+    fn eq(&self, other: &HeaderValue) -> bool {
+        self.as_bytes() == other.as_bytes()
+    }
+}
+
+impl Eq for HeaderValue {}
+
+impl PartialOrd for HeaderValue {
+    fn partial_cmp(&self, other: &HeaderValue) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for HeaderValue {
+    fn cmp(&self, other: &HeaderValue) -> std::cmp::Ordering {
+        self.as_bytes().cmp(other.as_bytes())
+    }
+}
+
+impl std::hash::Hash for HeaderValue {
+    fn hash<H>(&self, state: &mut H) where H: std::hash::Hasher {
+        self.as_bytes().hash(state)
+    }
+}
+
+impl PartialEq<str> for HeaderValue {
+    fn eq(&self, other: &str) -> bool {
+        self.as_bytes() == other.as_bytes()
+    }
+}
+
+impl PartialEq<&str> for HeaderValue {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_bytes() == other.as_bytes()
+    }
+}
+
+impl PartialEq<String> for HeaderValue {
+    fn eq(&self, other: &String) -> bool {
+        self.as_bytes() == other.as_bytes()
+    }
+}
+
+impl PartialEq<[u8]> for HeaderValue {
+    fn eq(&self, other: &[u8]) -> bool {
+        self.as_bytes() == other
+    }
+}
+
+/// What a header value can be made from.
+pub trait IntoValue {
+    fn into_value(self) -> Result<HeaderValue, Error>
+}
+
+impl IntoValue for HeaderValue {
+    fn into_value(self) -> Result<HeaderValue, Error> {
+        Ok(self)
+    }
+}
+
+impl IntoValue for &HeaderValue {
+    fn into_value(self) -> Result<HeaderValue, Error> {
+        Ok(self.clone())
+    }
+}
+
+impl IntoValue for &str {
+    fn into_value(self) -> Result<HeaderValue, Error> {
+        HeaderValue::from_str(self)
+    }
+}
+
+impl IntoValue for String {
+    fn into_value(self) -> Result<HeaderValue, Error> {
+        HeaderValue::from_vec(self.into_bytes())
+    }
+}
+
+impl IntoValue for &String {
+    fn into_value(self) -> Result<HeaderValue, Error> {
+        HeaderValue::from_str(self)
+    }
+}
+
+impl IntoValue for &[u8] {
+    fn into_value(self) -> Result<HeaderValue, Error> {
+        HeaderValue::from_bytes(self)
+    }
+}
+
+impl IntoValue for Vec<u8> {
+    fn into_value(self) -> Result<HeaderValue, Error> {
+        HeaderValue::from_vec(self)
+    }
+}
+
+impl IntoValue for u16 {
+    fn into_value(self) -> Result<HeaderValue, Error> {
+        Ok(HeaderValue::from(self))
+    }
+}
+
+impl IntoValue for u32 {
+    fn into_value(self) -> Result<HeaderValue, Error> {
+        Ok(HeaderValue::from(self))
+    }
+}
+
+impl IntoValue for u64 {
+    fn into_value(self) -> Result<HeaderValue, Error> {
+        Ok(HeaderValue::from(self))
+    }
+}
+
+impl IntoValue for usize {
+    fn into_value(self) -> Result<HeaderValue, Error> {
+        Ok(HeaderValue::from(self))
+    }
+}
+
+impl IntoValue for i32 {
+    fn into_value(self) -> Result<HeaderValue, Error> {
+        Ok(HeaderValue::from(self))
+    }
+}
+
+impl IntoValue for i64 {
+    fn into_value(self) -> Result<HeaderValue, Error> {
+        Ok(HeaderValue::from(self))
+    }
+}

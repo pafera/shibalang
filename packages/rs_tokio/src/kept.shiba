@@ -263,3 +263,9 @@ pub fn task_scope<'env, F, R>(f: F) -> R where F: FnOnce(&TaskScope<'env>) -> R 
     let _end = EndAll(&scope.tasks)
     f(&scope)
 }
+
+/// Keep `f`, which borrows nothing, to be waited for; its value ends it.
+pub fn keep<F, T>(f: F) -> KeptTask<T> where F: FnOnce() -> T + Send + 'static, T: Send + 'static {
+    let scope: TaskScope<'static> = TaskScope { tasks: RefCell::new(Vec::new()), env: PhantomData }
+    scope.task(f)
+}

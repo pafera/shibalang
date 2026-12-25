@@ -52,6 +52,7 @@ The program needs `panic = "unwind"` in its profile, which `shibac import` write
 - `net`: `TcpListener`, `TcpStream` and its owned halves. `io`: `AsyncReadExt` and
   `AsyncWriteExt`.
 - `runtime`: `Runtime`, `Builder`, `Handle`.
+- `raw`: what a package needs to make waits of its own; tokio has none of it.
 
 ## Stopping
 
