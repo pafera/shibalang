@@ -1,0 +1,5 @@
+[package]
+name = "rs_ndarray"
+version = "0.1.0"
+description = "vectors of numbers, with a part of the API of the Rust crate ndarray, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md

@@ -194,6 +194,7 @@ every_package!(
     rs_miniserde,
     rs_mockito,
     rs_moka,
+    rs_ndarray,
     rs_opentelemetry,
     rs_opentelemetry_otlp,
     rs_opentelemetry_sdk,

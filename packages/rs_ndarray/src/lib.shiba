@@ -1,0 +1,274 @@
+//! Vectors of numbers, with a part of the API of the Rust crate `ndarray`.
+use std::ops::{Add, Index, Mul}
+use std::slice::Iter
+
+/// A number that `dot` takes.
+pub trait LinalgScalar: Copy + Add<Output = Self> + Mul<Output = Self> {
+    fn zero() -> Self
+}
+
+impl LinalgScalar for f32 {
+    fn zero() -> f32 {
+        0.0
+    }
+}
+
+impl LinalgScalar for f64 {
+    fn zero() -> f64 {
+        0.0
+    }
+}
+
+impl LinalgScalar for i8 {
+    fn zero() -> i8 {
+        0
+    }
+}
+
+impl LinalgScalar for i16 {
+    fn zero() -> i16 {
+        0
+    }
+}
+
+impl LinalgScalar for i32 {
+    fn zero() -> i32 {
+        0
+    }
+}
+
+impl LinalgScalar for i64 {
+    fn zero() -> i64 {
+        0
+    }
+}
+
+impl LinalgScalar for i128 {
+    fn zero() -> i128 {
+        0
+    }
+}
+
+impl LinalgScalar for isize {
+    fn zero() -> isize {
+        0
+    }
+}
+
+impl LinalgScalar for u8 {
+    fn zero() -> u8 {
+        0
+    }
+}
+
+impl LinalgScalar for u16 {
+    fn zero() -> u16 {
+        0
+    }
+}
+
+impl LinalgScalar for u32 {
+    fn zero() -> u32 {
+        0
+    }
+}
+
+impl LinalgScalar for u64 {
+    fn zero() -> u64 {
+        0
+    }
+}
+
+impl LinalgScalar for u128 {
+    fn zero() -> u128 {
+        0
+    }
+}
+
+impl LinalgScalar for usize {
+    fn zero() -> usize {
+        0
+    }
+}
+
+/// A vector.
+#[derive(Clone, PartialEq)]
+pub struct Array1<A> { items: Vec<A> }
+
+/// A vector that another value holds.
+#[derive(PartialEq)]
+pub struct ArrayView1<'a, A> { items: &'a [A] }
+
+impl<'a, A> Clone for ArrayView1<'a, A> {
+    fn clone(&self) -> ArrayView1<'a, A> {
+        ArrayView1 { items: self.items }
+    }
+}
+
+impl<'a, A> Copy for ArrayView1<'a, A> {}
+
+/// Adds eight sums side by side, then those, then what is left: the order of `ndarray`, which
+/// decides the last bits of a sum of floats.
+fn unrolled<A>(len: usize, item: impl Fn(usize) -> A) -> A where A: LinalgScalar {
+    let mut parts = [A::zero(); 8]
+    let whole = len / 8 * 8
+    let mut at = 0
+    while at < whole {
+        for lane in 0..8 {
+            parts[lane] = parts[lane] + item(at + lane)
+        }
+        at += 8
+    }
+    let mut sum = A::zero()
+    for lane in 0..4 {
+        sum = sum + (parts[lane] + parts[lane + 4])
+    }
+    for index in whole..len {
+        sum = sum + item(index)
+    }
+    sum
+}
+
+fn dot<A>(a: &[A], b: &[A]) -> A where A: LinalgScalar {
+    assert(a.len() == b.len(), "assertion failed: self.len() == rhs.len()")
+    unrolled(a.len(), fn(index) { a[index] * b[index] })
+}
+
+fn sum<A>(items: &[A]) -> A where A: LinalgScalar {
+    unrolled(items.len(), fn(index) { items[index] })
+}
+
+impl<A> Array1<A> {
+    pub fn from_vec(items: Vec<A>) -> Array1<A> {
+        Array1 { items }
+    }
+    pub fn zeros(len: usize) -> Array1<A> where A: LinalgScalar {
+        Array1 { items: vec![A::zero(); len] }
+    }
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+    pub fn iter(&self) -> Iter<'_, A> {
+        self.items.iter()
+    }
+    pub fn get(&self, index: usize) -> Option<&A> {
+        self.items.get(index)
+    }
+    /// Always there: the vector is in one piece.
+    pub fn as_slice(&self) -> Option<&[A]> {
+        Some(self.items.as_slice())
+    }
+    pub fn view(&self) -> ArrayView1<'_, A> {
+        ArrayView1 { items: self.items.as_slice() }
+    }
+    pub fn to_vec(&self) -> Vec<A> where A: Clone {
+        self.items.to_vec()
+    }
+    /// The sum of the products.
+    ///
+    /// # Panics
+    /// When the lengths differ.
+    pub fn dot<R>(&self, rhs: &R) -> A where A: LinalgScalar, R: AsRef<[A]> {
+        dot(self.items.as_slice(), rhs.as_ref())
+    }
+    pub fn sum(&self) -> A where A: LinalgScalar {
+        sum(self.items.as_slice())
+    }
+}
+
+impl<'a, A> ArrayView1<'a, A> {
+    pub fn to_owned(&self) -> Array1<A> where A: Clone {
+        Array1 { items: self.items.to_vec() }
+    }
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+    pub fn iter(&self) -> Iter<'_, A> {
+        self.items.iter()
+    }
+    pub fn get(&self, index: usize) -> Option<&A> {
+        self.items.get(index)
+    }
+    /// Always there: the vector is in one piece.
+    pub fn as_slice(&self) -> Option<&[A]> {
+        Some(self.items)
+    }
+    pub fn view(&self) -> ArrayView1<'_, A> {
+        ArrayView1 { items: self.items }
+    }
+    pub fn to_vec(&self) -> Vec<A> where A: Clone {
+        self.items.to_vec()
+    }
+    /// The sum of the products.
+    ///
+    /// # Panics
+    /// When the lengths differ.
+    pub fn dot<R>(&self, rhs: &R) -> A where A: LinalgScalar, R: AsRef<[A]> {
+        dot(self.items, rhs.as_ref())
+    }
+    pub fn sum(&self) -> A where A: LinalgScalar {
+        sum(self.items)
+    }
+}
+
+impl<A> AsRef<[A]> for Array1<A> {
+    fn as_ref(&self) -> &[A] {
+        self.items.as_slice()
+    }
+}
+
+impl<'a, A> AsRef<[A]> for ArrayView1<'a, A> {
+    fn as_ref(&self) -> &[A] {
+        self.items
+    }
+}
+
+impl<A> Index<usize> for Array1<A> {
+    type Output = A
+    fn index(&self, index: usize) -> &A {
+        &self.items[index]
+    }
+}
+
+impl<'a, A> Index<usize> for ArrayView1<'a, A> {
+    type Output = A
+    fn index(&self, index: usize) -> &A {
+        &self.items[index]
+    }
+}
+
+impl<A> From<Vec<A>> for Array1<A> {
+    fn from(items: Vec<A>) -> Array1<A> {
+        Array1 { items }
+    }
+}
+
+impl<'a, A> From<&'a [A]> for ArrayView1<'a, A> {
+    fn from(items: &'a [A]) -> ArrayView1<'a, A> {
+        ArrayView1 { items }
+    }
+}
+
+impl<'a, A> From<&'a Vec<A>> for ArrayView1<'a, A> {
+    fn from(items: &'a Vec<A>) -> ArrayView1<'a, A> {
+        ArrayView1 { items: items.as_slice() }
+    }
+}
+
+impl<'a, A, const N: usize> From<&'a [A; N]> for ArrayView1<'a, A> {
+    fn from(items: &'a [A; N]) -> ArrayView1<'a, A> {
+        ArrayView1 { items }
+    }
+}
+
+impl<'a, A> From<&'a Array1<A>> for ArrayView1<'a, A> {
+    fn from(array: &'a Array1<A>) -> ArrayView1<'a, A> {
+        array.view()
+    }
+}

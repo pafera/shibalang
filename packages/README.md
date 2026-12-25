@@ -113,6 +113,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_miniserde`](rs_miniserde/README.md) | JSON, as `miniserde` 0.1 |
 | [`rs_mockito`](rs_mockito/README.md) | an HTTP server for tests, as `mockito` 1.7 |
 | [`rs_moka`](rs_moka/README.md) | caches that evict and expire, as `moka` 0.12 |
+| [`rs_ndarray`](rs_ndarray/README.md) | vectors of numbers, as `ndarray` 0.17 |
 | [`rs_opentelemetry`](rs_opentelemetry/README.md) | traces and contexts, as `opentelemetry` 0.31 |
 | [`rs_opentelemetry_otlp`](rs_opentelemetry_otlp/README.md) | spans sent over HTTP, as `opentelemetry-otlp` 0.31 |
 | [`rs_opentelemetry_sdk`](rs_opentelemetry_sdk/README.md) | recording and exporting spans, as `opentelemetry_sdk` 0.31 |

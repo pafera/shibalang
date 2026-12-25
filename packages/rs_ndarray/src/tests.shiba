@@ -1,0 +1,55 @@
+use pkg::{Array1, ArrayView1}
+
+/// `count` numbers that take every bit of an `f32`.
+fn numbers(state: &mut u32, count: usize) -> Vec<f32> {
+    let mut all = Vec::new()
+    for _ in 0..count {
+        *state = state.wrapping_mul(1664525).wrapping_add(1013904223)
+        all.push((*state >> 8) as f32 / 1000000.0 - 8.0)
+    }
+    all
+}
+
+/// The bits are those that `ndarray` 0.17.1 gives.
+#[test]
+fn sums_have_the_bits_of_the_rust_crate() {
+    let known: [(usize, u32, u32); 7] = [
+        (0, 0x00000000, 0x00000000),
+        (1, 0x426c8ae1, 0xc0f50be1),
+        (7, 0xc268794b, 0xc12242d0),
+        (8, 0x424a072b, 0xc10f1091),
+        (9, 0xc158c49e, 0xc0de19c2),
+        (31, 0x43117c19, 0x417f77cb),
+        (384, 0xc3be3774, 0x434681f4),
+    ]
+    for (count, dot, sum) in known {
+        let mut state = 12345u32
+        let a = numbers(&mut state, count)
+        let b = Array1::from(numbers(&mut state, count))
+        let a = ArrayView1::from(&a)
+        assert_eq(a.dot(&b).to_bits(), dot, "dot of {count}")
+        assert_eq(b.dot(&a).to_bits(), dot, "dot of {count}")
+        assert_eq(a.sum().to_bits(), sum, "sum of {count}")
+    }
+}
+
+#[test]
+fn an_array_is_read_like_a_slice() {
+    let items = vec![3, 4, 5]
+    let part = ArrayView1::from(&items[1..])
+    assert_eq((part.len(), part[0], part.get(2)), (2, 4, None))
+    let own = part.to_owned()
+    assert_eq(own.iter().sum::<i64>(), 9)
+    assert_eq(own.view().to_vec(), [4, 5])
+    assert_eq(own.as_slice(), Some(&items[1..]))
+    assert(own == Array1::from_vec(vec![4, 5]))
+    assert(Array1::<f64>::zeros(0).is_empty())
+    assert_eq(ArrayView1::from(&[2, 3]).dot(&own), 23)
+    assert_eq(ArrayView1::from(&own).sum(), 9)
+}
+
+#[test]
+#[should_panic(expected = "self.len() == rhs.len()")]
+fn a_dot_needs_two_of_one_length() {
+    let _ = ArrayView1::from(&[1, 2]).dot(&ArrayView1::from(&[1]))
+}
