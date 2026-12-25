@@ -26,6 +26,7 @@ mod rusqlite;
 mod selects;
 mod tracing;
 mod tree;
+mod zones;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

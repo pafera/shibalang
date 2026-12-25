@@ -11,7 +11,7 @@ use syn::visit::{self, Visit};
 use crate::edits::Edits;
 use crate::names::{self, Crate, Leaf, Use, Written};
 use crate::rules::{range, Rewritten};
-use crate::{comments, tree};
+use crate::{comments, tree, zones};
 
 /// What a crate becomes. The fields are explained in `deps.toml`.
 #[derive(Debug, Default, Deserialize)]
@@ -67,6 +67,16 @@ fn target(crates: &Crate, path: &[String]) -> Option<Target> {
         });
     }
     let package = crates.package(head)?;
+    if package == "chrono-tz" && crates.standing.contains(package) {
+        let mut new = zones::rename(path)?;
+        new[0].clone_from(crates.renamed.get(head).unwrap_or(head));
+        return Some(Target {
+            taken: path.len(),
+            path: new.join("::"),
+            macro_: false,
+            plain: false,
+        });
+    }
     let entry = table().get(package)?;
     if crates.standing.contains(package) {
         let head = crates.renamed.get(head).unwrap_or(head);
@@ -152,7 +162,9 @@ pub fn rewrite(
         own: BTreeSet::new(),
         twice: BTreeSet::new(),
         gone: Vec::new(),
+        zones: BTreeMap::new(),
     };
+    let types = names::defined_in(file);
     let mut from: BTreeMap<&str, &[String]> = BTreeMap::new();
     for leaf in uses
         .iter()
@@ -160,6 +172,14 @@ pub fn rewrite(
         .filter(|leaf| !leaf.glob)
     {
         rule.own.insert(leaf.local().to_string());
+        let package = leaf.path.first().and_then(|head| crates.package(head));
+        if package.is_some_and(|name| name == "chrono-tz" && crates.standing.contains(name)) {
+            let name = leaf.local().to_string();
+            // Another module of the file may have its own `Europe`.
+            if !types.contains(&name) {
+                rule.zones.insert(name, leaf.path.clone());
+            }
+        }
         if from
             .insert(leaf.local(), &leaf.path)
             .is_some_and(|other| other != leaf.path)
@@ -224,6 +244,8 @@ struct Rule<'a> {
     twice: BTreeSet<String>,
     /// Places already rewritten whole.
     gone: Vec<Range<usize>>,
+    /// What this file imports from `chrono-tz`, by its name here.
+    zones: BTreeMap<String, Vec<String>>,
 }
 
 impl Rule<'_> {
@@ -237,6 +259,8 @@ impl Rule<'_> {
             && !self.crates.heads.contains(new)
             && !self.crates.defined.contains(new)
             && !self.crates.defined.contains(name)
+            // `enum City { Tokyo }`: its names are in JSON, and `City::Tokyo` stays.
+            && !self.crates.variants.contains(name)
             && self.outside(name).is_some_and(|only| only == path)
     }
 
@@ -456,6 +480,7 @@ impl Rule<'_> {
         if path.global {
             return;
         }
+        self.zone(path);
         if let Some(new) = self.local.get(first).cloned().or(self.by_glob(first)) {
             self.edits.replace(place.clone(), new);
             self.count("R7 paths");
@@ -465,6 +490,28 @@ impl Rule<'_> {
             && (self.plain.contains(first) || self.plain_by_glob(first))
         {
             self.plainly(path);
+        }
+    }
+
+    /// `Europe::Berlin` after `use chrono_tz::Europe;`: what follows the first name.
+    fn zone(&mut self, path: &Written) {
+        let Some(from) = path
+            .parts
+            .first()
+            .and_then(|(name, _)| self.zones.get(name))
+        else {
+            return;
+        };
+        let mut whole = from.clone();
+        whole.extend(path.parts[1..].iter().map(|(name, _)| name.clone()));
+        let Some(new) = zones::rename(&whole) else {
+            return;
+        };
+        for ((old, place), new) in path.parts[1..].iter().zip(&new[from.len()..]) {
+            if old != new {
+                self.edits.replace(place.clone(), new.clone());
+                self.count("R7 paths");
+            }
         }
     }
 
@@ -738,7 +785,38 @@ fn json(option: &syn::Meta, text: &str) -> Option<String> {
     }
 }
 
+/// Crates whose bundled package has its `with` modules in shiba's form.
+const WITH: &[&str] = &["chrono", "rust_decimal"];
+
 impl Externs<'_, '_> {
+    /// `with = "chrono::serde::ts_seconds"`.
+    fn with(&self, option: &syn::Meta, text: &str) -> Option<String> {
+        let syn::Meta::NameValue(pair) = option else {
+            return None;
+        };
+        let syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(module),
+            ..
+        }) = &pair.value
+        else {
+            return None;
+        };
+        let module = module.value();
+        let head = module.trim_start_matches("::").split("::").next()?;
+        let crates = self.0.crates;
+        let package = crates.package(head)?;
+        let ours = pair.path.is_ident("with")
+            && WITH.contains(&package)
+            && crates.standing.contains(package)
+            && !crates.renamed.contains_key(head);
+        ours.then(|| {
+            format!(
+                "with = {}",
+                text[range(&pair.value)].replacen("\"::", "\"", 1)
+            )
+        })
+    }
+
     /// R5: what `#[json(..)]` has goes there; the rest stays and is reported.
     fn serde(&mut self, attribute: &syn::Attribute) {
         let Ok(list) = attribute.parse_args_with(
@@ -755,7 +833,8 @@ impl Externs<'_, '_> {
             // `#[json(..)]` renames an enum's variants, not one's fields.
             let lacks = content && option.path().is_ident("tag")
                 || self.1 && option.path().is_ident("rename_all");
-            match json(option, text).filter(|_| !lacks) {
+            let new_form = json(option, text).or_else(|| self.with(option, text));
+            match new_form.filter(|_| !lacks) {
                 Some(option) => new.push(option),
                 None => kept.push(text[range(option)].to_string()),
             }

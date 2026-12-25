@@ -434,7 +434,7 @@ fn fresh(name: &str, words: &BTreeSet<String>) -> String {
 }
 
 /// `actp_name` and `NominalKey` as `ACTP_NAME` and `NOMINAL_KEY`.
-fn upper(name: &str) -> String {
+pub fn upper(name: &str) -> String {
     let mut out = String::new();
     let bare = name.trim_start_matches('_');
     let chars: Vec<char> = bare.chars().collect();

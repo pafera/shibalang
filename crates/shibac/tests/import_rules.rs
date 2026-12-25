@@ -1329,3 +1329,98 @@ true
 "#;
     assert_eq!(all.get(..wanted.len()), Some(wanted), "{all}");
 }
+
+/// Zones have other names in shiba, and `with` names a module of the package.
+#[test]
+#[cfg(unix)]
+fn dates_zones_and_decimals_do_what_their_crates_do() {
+    let source = r#"
+use chrono::{DateTime, TimeZone, Utc};
+use chrono_tz::America::New_York;
+use chrono_tz::Europe;
+use chrono_tz::{Tz, UTC};
+
+const HOME: Tz = chrono_tz::Asia::Tokyo;
+
+fn name(tz: Tz) -> &'static str {
+    match tz {
+        Tz::Europe__Berlin => "berlin",
+        chrono_tz::US::Pacific => "pacific",
+        _ => tz.name(),
+    }
+}
+
+mod inner {
+    use chrono_tz::{America, Tz};
+    pub fn zones() -> Vec<Tz> {
+        vec![America::Argentina::Buenos_Aires, America::New_York, Tz::America__PortauPrince, Tz::EST5EDT, chrono_tz::GBEire]
+    }
+    pub fn read(name: &str) -> Option<Tz> {
+        use std::str::FromStr;
+        Tz::from_str(name).ok()
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug)]
+struct Row {
+    #[serde(with = "chrono::serde::ts_seconds")]
+    at: DateTime<Utc>,
+    #[serde(default, with = "chrono::serde::ts_milliseconds_option")]
+    end: Option<DateTime<Utc>>,
+    #[serde(with = "rust_decimal::serde::str")]
+    price: rust_decimal::Decimal,
+    zone: Tz,
+}
+
+/// `Tz` is a type of any zone here, and that of `chrono-tz` elsewhere.
+fn day<Tz: TimeZone>(t: &DateTime<Tz>) -> String {
+    t.date_naive().to_string()
+}
+
+/// Named as the zones that `main` has.
+#[derive(serde::Serialize, serde::Deserialize, Debug)]
+enum City {
+    London,
+    Rome,
+}
+
+fn main() {
+    use chrono_tz::Europe::London;
+    let cities: Vec<City> = serde_json::from_str("[\"London\",\"Rome\"]").unwrap();
+    println!("{} {:?} {}", serde_json::to_string(&cities).unwrap(), City::London, London);
+    println!("{:?} {:?}", inner::zones(), inner::read("Asia/Tokyo"));
+    let row = Row { at: Utc.timestamp_opt(5, 0).unwrap(), end: None, price: rust_decimal::Decimal::new(150, 2), zone: Europe::Berlin };
+    let text = serde_json::to_string(&row).unwrap();
+    println!("{} {:?}", text, serde_json::from_str::<Row>(&text).unwrap());
+    let t = Utc.with_ymd_and_hms(2024, 7, 1, 12, 0, 0).unwrap();
+    let b: DateTime<Tz> = t.with_timezone(&New_York);
+    println!("{} {}", b, t.with_timezone(&Europe::Berlin));
+    println!("{} {} {}", name(Europe::Berlin), name(HOME), name(UTC));
+    println!("{}", t.with_timezone(&chrono_tz::Etc::GMTPlus5));
+    println!("{}", t.with_timezone(&Tz::Asia__Kolkata));
+    println!("{}", day(&t.with_timezone(&Tz::Pacific__Auckland)));
+}
+"#;
+    let cargo = manifest_with(
+        "chrono = { version = \"0.4\", features = [\"serde\"] }\n\
+         chrono-tz = { version = \"0.10\", features = [\"serde\"] }\n\
+         rust_decimal = { version = \"1\", features = [\"serde-with-str\"] }\n\
+         serde = { version = \"1\", features = [\"derive\"] }\nserde_json = \"1\"\n",
+    );
+    let dir = tree(&[("rs/Cargo.toml", &cargo), ("rs/src/main.rs", source)]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}\n{}", files["src/main.shiba"]);
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    // What the crates print.
+    let wanted = r#"["London","Rome"] London Europe/London
+[America/Argentina/Buenos_Aires, America/New_York, America/Port-au-Prince, EST5EDT, GB-Eire] Some(Asia/Tokyo)
+{"at":5,"end":null,"price":"1.50","zone":"Europe/Berlin"} Row { at: 1970-01-01T00:00:05Z, end: None, price: 1.50, zone: Europe/Berlin }
+2024-07-01 08:00:00 EDT 2024-07-01 14:00:00 CEST
+berlin Asia/Tokyo UTC
+2024-07-01 07:00:00 -05
+2024-07-01 17:30:00 IST
+2024-07-02
+"#;
+    assert_eq!(all.get(..wanted.len()), Some(wanted), "{all}");
+}
