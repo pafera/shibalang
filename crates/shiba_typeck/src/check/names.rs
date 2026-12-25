@@ -856,16 +856,26 @@ impl Checker<'_, '_> {
 
     /// Settle the calls whose result is in `ty` and that wait no more.
     pub(super) fn settle_ready_result(&mut self, ty: Ty) {
+        if self.waiting_calls.is_empty() {
+            return;
+        }
+        let mut waiting = Vec::new();
+        self.settle_ready(ty, &mut waiting);
+        self.waiting_calls.append(&mut waiting);
+    }
+
+    /// The same; those that still wait go to `waiting`, so each is looked at once.
+    fn settle_ready(&mut self, ty: Ty, waiting: &mut Vec<(HirExpr, Ty, Ty)>) {
         for var in self.open_vars(ty) {
             let Some(call) = self.take_waiting(var) else {
                 continue;
             };
             for arg in self.waiting_args(&call) {
-                self.settle_ready_result(arg);
+                self.settle_ready(arg, waiting);
             }
             let known = self.normalize(call.1);
             if self.awaits_argument(call.0.span, known) {
-                self.waiting_calls.push(call);
+                waiting.push(call);
             } else {
                 self.settle_waiting_call(call);
             }
@@ -924,7 +934,9 @@ impl Checker<'_, '_> {
         let mut stack = vec![self.infcx.resolve(ty)];
         while let Some(ty) = stack.pop() {
             if matches!(self.tcx().kind(ty), TyKind::Infer(_)) {
-                found.push(ty);
+                if !found.contains(&ty) {
+                    found.push(ty);
+                }
             } else {
                 stack.extend(ty.walk(self.tcx()));
             }

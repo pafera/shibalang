@@ -6,6 +6,8 @@
 //! 5 5 2 Some(5)
 //! 20
 //! ["u8", "u8"] 1
+//! 1 1
+//! 2 1
 //! exit: 0
 // The result of a call whose impl waits for a literal is used as what it turns out to be.
 trait P<T> {
@@ -99,4 +101,13 @@ fn main() {
     let r: Vec<_> = vec![n, 2].into_iter().map(fn(x) { i32::o(x) }).collect()
     let k: u8 = n
     println("{r:?} {k}")
+    // What is needed is only linked to the call: by a bound, or in a box.
+    let m = 1
+    let q: Vec<_> = vec![m, 2].into_iter().map(fn(x) { i64::o(x) }).collect()
+    let k: u8 = m
+    println("{} {k}", q[0].len())
+    let j = 1
+    let b = Box::new(i64::o(j))
+    let k: i64 = j
+    println("{} {k}", b.len())
 }
