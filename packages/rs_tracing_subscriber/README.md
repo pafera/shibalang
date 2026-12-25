@@ -23,7 +23,23 @@ gives an `io::Write`; `fmt::writer::MakeWriterExt` joins two with `and`.
 `EnvFilter` has `new`, `try_new`, `from_default_env` and `try_from_default_env`,
 and reads `RUST_LOG`.
 
-Differences from Rust: a filter's directives name targets only, so one for a span
-or a field (`[span]=info`) is an error.
+The same as layers, which work on a function that returns
+`impl Subscriber + LookupSpan`:
 
-Left out: layers, the registry, the JSON, compact and pretty formats, and timers.
+```shiba
+use rs_tracing_subscriber::layer::SubscriberExt
+use rs_tracing_subscriber::util::SubscriberInitExt
+
+fn main() {
+    let filter = rs_tracing_subscriber::EnvFilter::new("info")
+    let lines = rs_tracing_subscriber::fmt::layer().with_writer(std::io::stderr)
+    rs_tracing_subscriber::registry().with(filter).with(lines).init()
+}
+```
+
+Differences from Rust: `MakeWriter` has no lifetime, so an `impl` of it is
+`impl MakeWriter for W`. A filter's directives name targets only, so one for a
+span or a field (`[span]=info`) is an error.
+
+Left out: a filter for one layer (`with_filter`), `LevelFilter`, `reload`, the
+JSON, compact and pretty formats, timers, and what a `Registry` knows of spans.
