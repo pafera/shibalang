@@ -1,0 +1,191 @@
+// Only the bounds of the parameter's own associated type give it items.
+trait A {
+    fn f() -> i64
+}
+
+trait B {
+    fn f() -> i64
+}
+
+trait Has {
+    type Out: A + B
+}
+
+trait Free {
+    type Out
+}
+
+fn two<T>() -> i64 where T: Has {
+    T::Out::f()
+//~ E0724 19:5
+}
+
+fn none<T>() -> i64 where T: Has {
+    T::Out::g()
+//~ E0409 24:13
+}
+
+fn unbounded<T>() -> T::Out where T: Free {
+    T::Out::default()
+//~ E0409 29:13
+}
+
+fn other<T, U>() -> T::Out where U::Out: Default, T: Free, U: Free {
+    T::Out::default()
+//~ E0409 34:13
+}
+
+// A trait with arguments has several impls for one type.
+trait Wide<X> {
+    const W: i64
+}
+
+struct Many
+
+impl Wide<u8> for Many {
+    const W: i64 = 1
+}
+
+impl Wide<i64> for Many {
+    const W: i64 = 2
+}
+
+trait Of {
+    type Out
+    fn w() -> i64
+}
+
+struct Holds
+
+impl Of for Holds {
+    type Out = Many
+    fn w() -> i64 {
+        Self::Out::W
+//~ E0409 63:20
+    }
+}
+
+fn main() {}
+
+struct G<T>(T)
+
+impl<T> Free for G<T> where T: A {
+    type Out = T
+}
+
+impl<T> Has2 for G<T> where T: Default {
+    type Out = T
+    fn get() -> T {
+        Self::Out::missing()
+//~ E0409 79:20
+    }
+}
+
+trait Has2 {
+    type Out
+    fn get() -> Self::Out
+}
+
+struct S
+
+struct Both
+
+impl A for Both {
+    fn f() -> i64 {
+        1
+    }
+}
+
+impl B for Both {
+    fn f() -> i64 {
+        2
+    }
+}
+
+// Two traits give `Both` an `f`.
+impl Has2 for S {
+    type Out = Both
+    fn get() -> Both {
+        Self::Out::f()
+//~ E0409 109:20
+        Both
+    }
+}
+
+trait Up: Has2 {
+    fn up() -> i64
+}
+
+struct N<T>(T)
+
+impl Has2 for N<u8> {
+    type Out = u8
+    fn get() -> u8 {
+        0
+    }
+}
+
+impl Has2 for N<i64> {
+    type Out = i64
+    fn get() -> i64 {
+        0
+    }
+}
+
+// `Out` may be the one of `N<u8>`.
+impl Up for N<i64> {
+    fn up() -> i64 {
+        Self::Out::BITS as i64
+//~ E0409 138:20
+    }
+}
+
+trait Also {
+    type Out: A
+}
+
+fn either<T>() -> i64 where T: Has + Also {
+    T::Out::f()
+//~ E0409 148:13
+}
+
+struct X<T>(T)
+
+trait Mk {
+    const N: i64 = 7
+}
+
+impl Mk for X<u8> {
+    const N: i64 = 1
+}
+
+impl Mk for X<u16> {}
+
+struct Q
+
+// The consts are those of `X<u8>` and `X<u16>`.
+impl Has2 for Q {
+    type Out = X<i64>
+    fn get() -> X<i64> {
+        let _ = Self::Out::N
+//~ E0409 170:28
+        X(0)
+    }
+}
+
+struct M<T>(T)
+
+impl<T> Has2 for M<T> {
+    type Out = Vec<T>
+    fn get() -> Vec<T> {
+        Self::Out::new()
+    }
+}
+
+// `Out` is said with the other impl's parameter.
+impl<V> Up for M<Vec<V>> {
+    fn up() -> i64 {
+        Self::Out::new().len() as i64
+//~ E0409 188:20
+    }
+}
