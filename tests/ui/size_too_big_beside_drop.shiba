@@ -1,0 +1,34 @@
+//! In a library every public body is looked at for its size, a `drop` too. That
+//! of a type with a lifetime is one body, however it is reached, and so is the
+//! closure in it.
+use std::cell::Cell
+
+pub struct Counts<'a>(&'a Cell<i32>)
+
+impl Drop for Counts<'_> {
+    fn drop(&mut self) {
+        let add = fn(n: i32) { self.0.get() + n }
+        self.0.set(add(1))
+    }
+}
+
+pub fn once() -> i32 {
+    let count = Cell::new(0)
+    {
+        let _counts = Counts(&count)
+    }
+    count.get()
+}
+
+struct Wide<const N: usize>
+
+/// No value of this type is large.
+pub fn fits() -> usize {
+    let _wide: Wide<{ 1 << 61 }> = Wide
+    std::mem::size_of::<Wide<{ 1 << 61 }>>()
+}
+
+pub fn too_big() -> usize {
+    std::mem::size_of::<[u64; 1 << 61]>()
+    //~ E1021 32:5
+}

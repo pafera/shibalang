@@ -6,7 +6,7 @@ use rustc_hash::FxHasher;
 use shiba_ast::Lit;
 use shiba_hir::DefId;
 use shiba_typeck::GlobalCtxt;
-use shiba_types::{GenericArg, Substs, Ty};
+use shiba_types::{Substs, Ty};
 
 /// The symbol `def` instantiated at `substs` is emitted under: `_S`, the
 /// package name, the `::` path and a hash of the type arguments.
@@ -163,16 +163,14 @@ fn anonymous(ctxt: &GlobalCtxt<'_>, def: DefId) -> Option<String> {
     })
 }
 
-/// The 16 hex digits that stand for one set of type arguments. Regions are
-/// erased, since v0.1 codegen treats every lifetime alike.
+/// The 16 hex digits that stand for one set of type arguments. Regions are left
+/// out: codegen treats every lifetime alike, and `impl Drop for P<'_>` has none
+/// where `P` has one.
 pub fn hash(ctxt: &GlobalCtxt<'_>, substs: &Substs) -> String {
     let mut text = String::new();
-    for arg in &substs.0 {
+    for ty in substs.tys() {
         text.push(',');
-        match arg {
-            GenericArg::Ty(ty) => text.push_str(&type_key(ctxt, *ty)),
-            GenericArg::Region(_) => text.push('_'),
-        }
+        text.push_str(&type_key(ctxt, ty));
     }
     hash_text(&text)
 }
