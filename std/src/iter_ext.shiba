@@ -300,7 +300,7 @@ impl<A, E, C> FromIterator<Result<A, E>> for Result<C, E> where C: FromIterator<
     }
     fn from_source<S>(source: S) -> Self where S: IterExt<Result<A, E>> {
         let mut error = None
-        let out = C::from_source(&mut Oks { source, error: &mut error })
+        let out = C::from_source(Oks { source, error: &mut error })
         match error {
             Some(error) => Err(error)
             None => Ok(out)
@@ -315,7 +315,7 @@ impl<A, C> FromIterator<Option<A>> for Option<C> where C: FromIterator<A> {
     }
     fn from_source<S>(source: S) -> Self where S: IterExt<Option<A>> {
         let mut ended = false
-        let out = C::from_source(&mut Somes { source, ended: &mut ended })
+        let out = C::from_source(Somes { source, ended: &mut ended })
         if ended {
             None
         } else {
