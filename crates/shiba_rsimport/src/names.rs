@@ -401,6 +401,18 @@ impl Crate {
                 _ => {}
             }
         }
+        // Two of one path are under a `#[cfg]` each: only one of them is there.
+        if let Some(other) = self.levels.remove(place) {
+            level.enums.extend(other.enums);
+            level.globs.extend(other.globs);
+            for (name, seen) in other.names {
+                level.names.entry(name).or_default().extend(seen);
+            }
+            let names = level.names.values_mut().flatten();
+            for seen in names.chain(level.globs.iter_mut().map(|(_, seen)| seen)) {
+                seen.sure = false;
+            }
+        }
         self.levels.insert(place.clone(), level);
     }
 

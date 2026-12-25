@@ -2855,6 +2855,10 @@ fn a_glob_brings_in_only_what_its_file_sees() {
             "use crate::a::*;\n",
         ),
         ("pub struct K;\n", "#[cfg(test)]\nuse crate::config;\n"),
+        (
+            "#[cfg(not(windows))]\nmod imp { pub(crate) use crate::config; }\n#[cfg(windows)]\nmod imp { pub struct K; }\npub(crate) use imp::*;\n",
+            "use crate::a::*;\n",
+        ),
     ] {
         let z = format!("{z}pub fn go() -> usize {{ config::len() }}\n");
         let dir = tree(&[
