@@ -572,7 +572,7 @@ pub struct SplitWhitespace<'a> {
 impl<'a> Iterator for SplitWhitespace<'a> {
     type Item = &'a str
     fn next(&mut self) -> Option<&'a str> {
-        let length = self.text.len()
+        let length = self.end
         let bytes = self.text.as_bytes()
         // A local index stays in a register; `index < length` bounds the adds.
         let mut index = self.index
@@ -647,6 +647,38 @@ impl<'a> DoubleEndedIterator for SplitWhitespace<'a> {
         }
         self.end = end
         Some(self.text.slice_unchecked(end, last))
+    }
+}
+
+/// The words between runs of ASCII white space; see `str::split_ascii_whitespace`.
+pub struct SplitAsciiWhitespace<'a> { text: &'a str }
+
+impl<'a> Iterator for SplitAsciiWhitespace<'a> {
+    type Item = &'a str
+    fn next(&mut self) -> Option<&'a str> {
+        let bytes = self.text.as_bytes()
+        let begin = bytes.iter().position(fn(byte) { !byte.is_ascii_whitespace() })?
+        let mut end = begin
+        while end < bytes.len() && !bytes[end].is_ascii_whitespace() {
+            end += 1
+        }
+        let word = self.text.slice_unchecked(begin, end)
+        self.text = self.text.slice_from(end)
+        Some(word)
+    }
+}
+
+impl<'a> DoubleEndedIterator for SplitAsciiWhitespace<'a> {
+    fn next_back(&mut self) -> Option<&'a str> {
+        let bytes = self.text.as_bytes()
+        let last = bytes.iter().rposition(fn(byte) { !byte.is_ascii_whitespace() })?
+        let mut begin = last
+        while begin > 0 && !bytes[begin - 1].is_ascii_whitespace() {
+            begin -= 1
+        }
+        let word = self.text.slice_unchecked(begin, last + 1)
+        self.text = self.text.slice_unchecked(0, begin)
+        Some(word)
     }
 }
 
@@ -1795,9 +1827,10 @@ impl str {
         }
         true
     }
-    /// The parts between runs of ASCII whitespace.
-    pub fn split_ascii_whitespace(&self) -> SplitWhitespace {
-        self.split_whitespace()
+    /// The words between runs of ASCII white space. Other spaces, such as a no-break
+    /// space, stay in the words.
+    pub fn split_ascii_whitespace(&self) -> SplitAsciiWhitespace {
+        SplitAsciiWhitespace { text: self }
     }
     /// The string with its first `count` matches of `from` replaced by `to`.
     pub fn replacen<P>(&self, from: P, to: &str, count: usize) -> String where P: Pattern {

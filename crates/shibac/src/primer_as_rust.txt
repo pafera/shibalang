@@ -135,6 +135,7 @@ struct Split
 struct Lines
 struct RSplit
 struct SplitWhitespace
+struct SplitAsciiWhitespace
 struct CharIndices
 struct Bytes
 fn str::contains
