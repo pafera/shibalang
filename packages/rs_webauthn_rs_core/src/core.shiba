@@ -1,0 +1,559 @@
+//! The two ceremonies: making a credential and signing in with one.
+use std::time::Duration
+
+use rs_url::{Host, Origin, Url}
+use rs_webauthn_rs_proto::{AllowCredentials, AttestationConveyancePreference, AttestationFormat, AuthenticationExtensions, AuthenticatorAttachment, AuthenticatorSelectionCriteria, COSEAlgorithm, CreationChallengeResponse, ExtnState, PubKeyCredParams, PublicKeyCredential, PublicKeyCredentialCreationOptions, PublicKeyCredentialDescriptor, PublicKeyCredentialHints, PublicKeyCredentialRequestOptions, RegisterPublicKeyCredential, RegisteredExtensions, RelyingParty, RequestAuthenticationExtensions, RequestChallengeResponse, RequestRegistrationExtensions, ResidentKeyRequirement, User, UserVerificationPolicy}
+
+use pkg::attestation
+use pkg::crypto::compute_sha256
+use pkg::data::{Attested, AuthenticatorData, Registered, client_data}
+use pkg::error::{WebauthnError, WebauthnResult}
+use pkg::interface::{AttestationMetadata, AuthenticationResult, AuthenticationState, COSEKey, Credential, CredentialID, ParsedAttestation, ParsedAttestationData, RegistrationState}
+
+/// A server and the origins it answers to.
+#[derive(Clone, Debug)]
+pub struct WebauthnCore {
+    rp_name: String
+    rp_id: String
+    rp_id_hash: [u8; 32]
+    allowed_origins: Vec<Url>
+    authenticator_timeout: Duration
+    allow_subdomains_origin: bool
+    allow_any_port: bool
+}
+
+/// What a registration will ask for.
+pub struct ChallengeRegisterBuilder {
+    user: User
+    attestation: AttestationConveyancePreference
+    policy: UserVerificationPolicy
+    exclude_credentials: Option<Vec<CredentialID>>
+    extensions: Option<RequestRegistrationExtensions>
+    credential_algorithms: Vec<COSEAlgorithm>
+    require_resident_key: bool
+    authenticator_attachment: Option<AuthenticatorAttachment>
+    attestation_formats: Option<Vec<AttestationFormat>>
+    reject_synchronised_authenticators: bool
+    hints: Option<Vec<PublicKeyCredentialHints>>
+}
+
+/// What a sign-in will ask for.
+#[derive(Debug)]
+pub struct ChallengeAuthenticateBuilder {
+    creds: Vec<Credential>
+    policy: UserVerificationPolicy
+    extensions: Option<RequestAuthenticationExtensions>
+    allow_backup_eligible_upgrade: bool
+    hints: Option<Vec<PublicKeyCredentialHints>>
+}
+
+impl ChallengeRegisterBuilder {
+    pub fn attestation(
+        mut self,
+        value: AttestationConveyancePreference,
+    ) -> ChallengeRegisterBuilder {
+        self.attestation = value
+        self
+    }
+    pub fn user_verification_policy(
+        mut self,
+        value: UserVerificationPolicy,
+    ) -> ChallengeRegisterBuilder {
+        self.policy = value
+        self
+    }
+    pub fn exclude_credentials(
+        mut self,
+        value: Option<Vec<CredentialID>>,
+    ) -> ChallengeRegisterBuilder {
+        self.exclude_credentials = value
+        self
+    }
+    pub fn extensions(
+        mut self,
+        value: Option<RequestRegistrationExtensions>,
+    ) -> ChallengeRegisterBuilder {
+        self.extensions = value
+        self
+    }
+    pub fn credential_algorithms(mut self, value: Vec<COSEAlgorithm>) -> ChallengeRegisterBuilder {
+        self.credential_algorithms = value
+        self
+    }
+    pub fn require_resident_key(mut self, value: bool) -> ChallengeRegisterBuilder {
+        self.require_resident_key = value
+        self
+    }
+    pub fn authenticator_attachment(
+        mut self,
+        value: Option<AuthenticatorAttachment>,
+    ) -> ChallengeRegisterBuilder {
+        self.authenticator_attachment = value
+        self
+    }
+    pub fn reject_synchronised_authenticators(mut self, value: bool) -> ChallengeRegisterBuilder {
+        self.reject_synchronised_authenticators = value
+        self
+    }
+    pub fn hints(
+        mut self,
+        hints: Option<Vec<PublicKeyCredentialHints>>,
+    ) -> ChallengeRegisterBuilder {
+        self.hints = hints
+        self
+    }
+    pub fn attestation_formats(
+        mut self,
+        attestation_formats: Option<Vec<AttestationFormat>>,
+    ) -> ChallengeRegisterBuilder {
+        self.attestation_formats = attestation_formats
+        self
+    }
+}
+
+impl ChallengeAuthenticateBuilder {
+    pub fn extensions(
+        mut self,
+        value: Option<RequestAuthenticationExtensions>,
+    ) -> ChallengeAuthenticateBuilder {
+        self.extensions = value
+        self
+    }
+    /// Whether a credential may say that it can be backed up when it could not before.
+    pub fn allow_backup_eligible_upgrade(mut self, value: bool) -> ChallengeAuthenticateBuilder {
+        self.allow_backup_eligible_upgrade = value
+        self
+    }
+    pub fn hints(
+        mut self,
+        hints: Option<Vec<PublicKeyCredentialHints>>,
+    ) -> ChallengeAuthenticateBuilder {
+        self.hints = hints
+        self
+    }
+}
+
+fn new_challenge() -> Vec<u8> {
+    let mut bytes = [0u8; 32]
+    std::random::fill(&mut bytes)
+    bytes.to_vec()
+}
+
+fn public_key() -> String {
+    "public-key".to_string()
+}
+
+impl WebauthnCore {
+    /// Nothing is checked here: use the builder of `rs_webauthn_rs`.
+    pub fn new_unsafe_experts_only(
+        rp_name: &str,
+        rp_id: &str,
+        allowed_origins: Vec<Url>,
+        authenticator_timeout: Duration,
+        allow_subdomains_origin: Option<bool>,
+        allow_any_port: Option<bool>,
+    ) -> WebauthnCore {
+        WebauthnCore {
+            rp_name: rp_name.to_string(),
+            rp_id: rp_id.to_string(),
+            rp_id_hash: compute_sha256(rp_id.as_bytes()),
+            allowed_origins,
+            authenticator_timeout,
+            allow_subdomains_origin: allow_subdomains_origin.unwrap_or(false),
+            allow_any_port: allow_any_port.unwrap_or(false),
+        }
+    }
+    pub fn get_allowed_origins(&self) -> &[Url] {
+        self.allowed_origins.as_slice()
+    }
+    pub fn rp_name(&self) -> &str {
+        self.rp_name.as_str()
+    }
+    fn timeout(&self) -> Option<u32> {
+        Some(u32::try_from(self.authenticator_timeout.as_millis()).expect("Timeout too large"))
+    }
+    pub fn new_challenge_register_builder(
+        &self,
+        user_unique_id: &[u8],
+        user_name: &str,
+        user_display_name: &str,
+    ) -> WebauthnResult<ChallengeRegisterBuilder> {
+        if user_unique_id.is_empty() || user_display_name.is_empty() || user_name.is_empty() {
+            return Err(WebauthnError::InvalidUsername)
+        }
+        Ok(
+            ChallengeRegisterBuilder {
+                user: User {
+                    id: user_unique_id.into(),
+                    name: user_name.to_string(),
+                    display_name: user_display_name.to_string(),
+                },
+                attestation: AttestationConveyancePreference::None,
+                policy: UserVerificationPolicy::Preferred,
+                exclude_credentials: None,
+                extensions: None,
+                credential_algorithms: COSEAlgorithm::secure_algs(),
+                require_resident_key: false,
+                authenticator_attachment: None,
+                attestation_formats: None,
+                reject_synchronised_authenticators: false,
+                hints: None,
+            },
+        )
+    }
+    /// The challenge for the browser, and the state to keep for its answer.
+    pub fn generate_challenge_register(
+        &self,
+        challenge_builder: ChallengeRegisterBuilder,
+    ) -> WebauthnResult<(CreationChallengeResponse, RegistrationState)> {
+        let asked = challenge_builder
+        let challenge = new_challenge()
+        let resident_key = if asked.require_resident_key {
+            ResidentKeyRequirement::Required
+        } else {
+            ResidentKeyRequirement::Discouraged
+        }
+        let excluded = asked.exclude_credentials.as_ref().map(
+            fn(ids) {
+                ids.iter().map(
+                    fn(id) {
+                        PublicKeyCredentialDescriptor {
+                            type_: public_key(),
+                            id: id.clone().into(),
+                            transports: None,
+                        }
+                    },
+                ).collect()
+            },
+        )
+        let options = PublicKeyCredentialCreationOptions {
+            rp: RelyingParty { name: self.rp_name.clone(), id: self.rp_id.clone() },
+            user: asked.user,
+            challenge: challenge.clone().into(),
+            pub_key_cred_params: asked.credential_algorithms.iter().map(
+                fn(alg) { PubKeyCredParams { type_: public_key(), alg: *alg as i64 } },
+            ).collect(),
+            timeout: self.timeout(),
+            exclude_credentials: excluded,
+            authenticator_selection: Some(
+                AuthenticatorSelectionCriteria {
+                    authenticator_attachment: asked.authenticator_attachment,
+                    resident_key: Some(resident_key),
+                    require_resident_key: asked.require_resident_key,
+                    user_verification: asked.policy,
+                },
+            ),
+            hints: asked.hints,
+            attestation: Some(asked.attestation),
+            attestation_formats: asked.attestation_formats,
+            extensions: asked.extensions.clone(),
+        }
+        let state = RegistrationState {
+            policy: asked.policy,
+            exclude_credentials: asked.exclude_credentials.unwrap_or_default(),
+            challenge: challenge.into(),
+            credential_algorithms: asked.credential_algorithms,
+            require_resident_key: asked.require_resident_key,
+            authenticator_attachment: asked.authenticator_attachment,
+            extensions: asked.extensions.unwrap_or_default(),
+            allow_synchronised_authenticators: !asked.reject_synchronised_authenticators,
+        }
+        Ok((CreationChallengeResponse { public_key: options }, state))
+    }
+    /// The new credential in the answer to the challenge of `state`.
+    pub fn register_credential(
+        &self,
+        reg: &RegisterPublicKeyCredential,
+        state: &RegistrationState,
+    ) -> WebauthnResult<Credential> {
+        let answer = Registered::read(&reg.response)?
+        let client = &answer.client
+        if client.type_ != "webauthn.create" {
+            return Err(WebauthnError::InvalidClientDataType)
+        }
+        if client.challenge.as_slice() != state.challenge.as_slice() {
+            return Err(WebauthnError::MismatchedChallenge)
+        }
+        self.check_origin(&client.origin)?
+        if client.cross_origin == Some(true) {
+            return Err(WebauthnError::CredentialCrossOrigin)
+        }
+        let hash = compute_sha256(reg.response.client_data_json.as_slice())
+        let data = &answer.data
+        if data.rp_id_hash != self.rp_id_hash {
+            return Err(WebauthnError::InvalidRPIDHash)
+        }
+        if !data.user_present {
+            return Err(WebauthnError::UserNotPresent)
+        }
+        if state.policy == UserVerificationPolicy::Required && !data.user_verified {
+            return Err(WebauthnError::UserNotVerified)
+        }
+        let format = AttestationFormat::try_from(answer.format.as_str()).map_err(
+            fn(_) { WebauthnError::AttestationNotSupported },
+        )?
+        let acd = data.acd.as_ref().ok_or(WebauthnError::MissingAttestationCredentialData)?
+        let (proof, metadata) = match format {
+            AttestationFormat::FIDOU2F => attestation::fido_u2f(acd, &answer, &hash)?
+            AttestationFormat::Packed => attestation::packed(acd, &answer, &hash)?
+            AttestationFormat::Tpm => attestation::tpm(acd, &answer)?
+            AttestationFormat::AppleAnonymous => attestation::apple(acd, &answer, &hash)?
+            AttestationFormat::AndroidKey => attestation::android_key(acd, &answer, &hash)?
+            AttestationFormat::AndroidSafetyNet => {
+                return Err(WebauthnError::AttestationNotSupported)
+            }
+            AttestationFormat::None => (ParsedAttestationData::None, AttestationMetadata::None)
+        }
+        let transports = match format {
+            AttestationFormat::Packed | AttestationFormat::Tpm => reg.response.transports.clone()
+            _ => None
+        }
+        let credential = Credential {
+            cred_id: acd.credential_id.clone(),
+            cred: COSEKey::from_cbor(&acd.key)?,
+            counter: data.counter,
+            transports,
+            user_verified: data.user_verified,
+            backup_eligible: data.backup_eligible,
+            backup_state: data.backup_state,
+            registration_policy: state.policy,
+            extensions: registered_extensions(data, reg, &state.extensions),
+            attestation: ParsedAttestation { data: proof, metadata },
+            attestation_format: format,
+        }
+        if !state.credential_algorithms.contains(&credential.cred.type_) {
+            return Err(WebauthnError::CredentialAlteredAlgFromRequest)
+        }
+        if !state.allow_synchronised_authenticators && credential.backup_eligible {
+            return Err(WebauthnError::CredentialMayNotBeHardwareBound)
+        }
+        if credential.backup_state && !credential.backup_eligible {
+            return Err(WebauthnError::CredentialMayNotBeHardwareBound)
+        }
+        if state.exclude_credentials.contains(&credential.cred_id) {
+            return Err(WebauthnError::CredentialAlteredAlgFromRequest)
+        }
+        Ok(credential)
+    }
+    /// `policy` is by default the one that all of `creds` were registered with.
+    pub fn new_challenge_authenticate_builder(
+        &self,
+        creds: Vec<Credential>,
+        policy: Option<UserVerificationPolicy>,
+    ) -> WebauthnResult<ChallengeAuthenticateBuilder> {
+        let policy = match policy {
+            Some(policy) => policy
+            None => {
+                let policy = creds.first().ok_or(
+                    WebauthnError::CredentialNotFound,
+                )?.registration_policy
+                if creds.iter().any(fn(cred) { cred.registration_policy != policy }) {
+                    return Err(WebauthnError::InconsistentUserVerificationPolicy)
+                }
+                policy
+            }
+        }
+        Ok(
+            ChallengeAuthenticateBuilder {
+                creds,
+                policy,
+                extensions: None,
+                allow_backup_eligible_upgrade: false,
+                hints: None,
+            },
+        )
+    }
+    /// The challenge for the browser, and the state to keep for its answer.
+    pub fn generate_challenge_authenticate(
+        &self,
+        challenge_builder: ChallengeAuthenticateBuilder,
+    ) -> WebauthnResult<(RequestChallengeResponse, AuthenticationState)> {
+        let asked = challenge_builder
+        let challenge = new_challenge()
+        let appid = asked.extensions.as_ref().and_then(fn(all) { all.appid.clone() })
+        let options = PublicKeyCredentialRequestOptions {
+            challenge: challenge.clone().into(),
+            timeout: self.timeout(),
+            rp_id: self.rp_id.clone(),
+            allow_credentials: asked.creds.iter().map(
+                fn(cred) {
+                    AllowCredentials {
+                        type_: public_key(),
+                        id: cred.cred_id.clone().into(),
+                        transports: cred.transports.clone(),
+                    }
+                },
+            ).collect(),
+            user_verification: asked.policy,
+            hints: asked.hints,
+            extensions: asked.extensions,
+        }
+        let state = AuthenticationState {
+            credentials: asked.creds,
+            policy: asked.policy,
+            challenge: challenge.into(),
+            appid,
+            allow_backup_eligible_upgrade: asked.allow_backup_eligible_upgrade,
+        }
+        Ok((RequestChallengeResponse { public_key: options, mediation: None }, state))
+    }
+    /// Checks the answer to the challenge of `state`.
+    pub fn authenticate_credential(
+        &self,
+        rsp: &PublicKeyCredential,
+        state: &AuthenticationState,
+    ) -> WebauthnResult<AuthenticationResult> {
+        let cred = state.credentials.iter().find(
+            fn(cred) { cred.cred_id.as_slice() == rsp.raw_id.as_slice() },
+        ).ok_or(WebauthnError::CredentialNotFound)?
+        let data = self.verify_credential(rsp, state, cred)?
+        // Both are 0 for an authenticator that does not count.
+        if (data.counter > 0 || cred.counter > 0) && data.counter <= cred.counter {
+            return Err(WebauthnError::CredentialPossibleCompromise)
+        }
+        Ok(
+            AuthenticationResult {
+                cred_id: cred.cred_id.clone(),
+                needs_update: data.backup_state != cred.backup_state ||
+                    data.backup_eligible != cred.backup_eligible ||
+                    data.counter > cred.counter,
+                user_verified: data.user_verified,
+                backup_state: data.backup_state,
+                backup_eligible: data.backup_eligible,
+                counter: data.counter,
+                extensions: AuthenticationExtensions {},
+            },
+        )
+    }
+    fn verify_credential(
+        &self,
+        rsp: &PublicKeyCredential,
+        state: &AuthenticationState,
+        cred: &Credential,
+    ) -> WebauthnResult<AuthenticatorData> {
+        let signed = rsp.response.authenticator_data.as_slice()
+        let json = rsp.response.client_data_json.as_slice()
+        let data = AuthenticatorData::read(signed, false)?
+        let client = client_data(json)?
+        if client.type_ != "webauthn.get" {
+            return Err(WebauthnError::InvalidClientDataType)
+        }
+        if client.challenge.as_slice() != state.challenge.as_slice() {
+            return Err(WebauthnError::MismatchedChallenge)
+        }
+        self.check_origin(&client.origin)?
+        let is_app = match &state.appid {
+            Some(appid) if rsp.extensions.appid == Some(true) => {
+                data.rp_id_hash == compute_sha256(appid.as_bytes())
+            }
+            _ => false
+        }
+        if data.rp_id_hash != self.rp_id_hash && !is_app {
+            return Err(WebauthnError::InvalidRPIDHash)
+        }
+        if !data.user_present {
+            return Err(WebauthnError::UserNotPresent)
+        }
+        // One that was verified when it was asked to be must stay so.
+        let must_verify = state.policy == UserVerificationPolicy::Required ||
+            match cred.registration_policy {
+                UserVerificationPolicy::Required => true
+                UserVerificationPolicy::Preferred => cred.user_verified
+                UserVerificationPolicy::DiscouragedDONOTUSE => false
+            }
+        if must_verify && !data.user_verified {
+            return Err(WebauthnError::UserNotVerified)
+        }
+        let upgraded = data.backup_eligible && state.allow_backup_eligible_upgrade
+        if data.backup_eligible != cred.backup_eligible && !upgraded {
+            return Err(WebauthnError::CredentialBackupEligibilityInconsistent)
+        }
+        // As in Rust, an upgrade and the first backup cannot come in one sign-in.
+        if data.backup_state && !cred.backup_eligible {
+            return Err(WebauthnError::CredentialMayNotBeHardwareBound)
+        }
+        let message = [signed, compute_sha256(json).as_slice()].concat()
+        if !cred.cred.verify_signature(rsp.response.signature.as_slice(), &message)? {
+            return Err(WebauthnError::AuthenticationFailure)
+        }
+        Ok(data)
+    }
+    fn check_origin(&self, origin: &Url) -> WebauthnResult<()> {
+        let allowed = self.allowed_origins.iter().any(
+            fn(allowed) {
+                WebauthnCore::origins_match(
+                    self.allow_subdomains_origin,
+                    self.allow_any_port,
+                    origin,
+                    allowed,
+                )
+            },
+        )
+        if allowed {
+            Ok(())
+        } else {
+            Err(WebauthnError::InvalidRPOrigin)
+        }
+    }
+    /// Whether an answer from `request_origin` is one from `allowed_origin`.
+    pub fn origins_match(
+        allow_subdomains_origin: bool,
+        allow_any_port: bool,
+        request_origin: &Url,
+        allowed_origin: &Url,
+    ) -> bool {
+        if allowed_origin == request_origin {
+            return true
+        }
+        if allowed_origin.scheme() != request_origin.scheme() {
+            return false
+        }
+        match (allowed_origin.origin(), request_origin.origin()) {
+            (
+                Origin::Tuple(scheme, host, port),
+                Origin::Tuple(request_scheme, request_host, request_port),
+            ) => {
+                if scheme != request_scheme || (!allow_any_port && port != request_port) {
+                    return false
+                }
+                match (host, request_host) {
+                    (Host::Domain(domain), Host::Domain(request)) => {
+                        request == domain ||
+                            (allow_subdomains_origin && request.ends_with(&format(".{domain}")))
+                    }
+                    (host, request) => host == request
+                }
+            }
+            _ => false
+        }
+    }
+}
+
+fn state_of<T>(signed: Option<T>, asked: bool) -> ExtnState<T> where T: Clone + std::fmt::Debug {
+    match (signed, asked) {
+        (Some(value), true) => ExtnState::Set(value)
+        (Some(value), false) => ExtnState::Unsolicited(value)
+        (None, true) => ExtnState::Ignored
+        (None, false) => ExtnState::NotRequested
+    }
+}
+
+fn registered_extensions(
+    data: &AuthenticatorData,
+    reg: &RegisterPublicKeyCredential,
+    asked: &RequestRegistrationExtensions,
+) -> RegisteredExtensions {
+    let policy = data.extensions.cred_protect.and_then(fn(policy) { policy.try_into().ok() })
+    RegisteredExtensions {
+        cred_protect: state_of(policy, asked.cred_protect.is_some()),
+        hmac_create_secret: state_of(
+            data.extensions.hmac_secret,
+            asked.hmac_create_secret.is_some(),
+        ),
+        appid: ExtnState::NotRequested,
+        cred_props: match &reg.extensions.cred_props {
+            Some(props) => ExtnState::Unsigned(props.clone())
+            None => state_of(None, asked.cred_props.is_some())
+        },
+    }
+}

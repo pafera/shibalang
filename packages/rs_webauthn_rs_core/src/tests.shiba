@@ -1,0 +1,134 @@
+use pkg::cbor
+use pkg::cbor::Value
+use pkg::error::WebauthnError
+use pkg::x509::{Certificate, Der, X509, is_authority}
+
+fn read(data: &[u8]) -> Option<Value> {
+    cbor::first(data).ok().map(fn(found) { found.0 })
+}
+
+#[test]
+fn cbor_numbers_and_texts() {
+    assert_eq(read(b"\x17"), Some(Value::Integer(23)))
+    assert_eq(read(b"\x38\xff"), Some(Value::Integer(-256)))
+    assert_eq(read(b"\x3b\xff\xff\xff\xff\xff\xff\xff\xff"), Some(Value::Integer(-1i128 << 64)))
+    assert_eq(read(b"\x61a"), Some(Value::Text("a".to_string())))
+    assert_eq(read(b"\x7f\x61a\x61b\xff"), Some(Value::Text("ab".to_string())))
+    assert_eq(read(b"\xc1\x9f\x01\xff"), Some(Value::Array(vec![Value::Integer(1)])))
+    assert_eq(cbor::first(b"\xf5\x01").unwrap().1, b"\x01")
+}
+
+#[test]
+fn cbor_that_is_wrong() {
+    for data in [
+        b"",
+        b"\x18",
+        b"\x1c",
+        b"\x1f",
+        b"\x61",
+        b"\x61\xff",
+        b"\x7f\x41a\xff",
+        b"\x7f\x7f\xff\xff",
+        b"\x81",
+        b"\xa1\x01",
+        b"\xbf\x01\xff",
+        b"\xf8\x18",
+        b"\xff",
+        b"\x9b\xff\xff\xff\xff\xff\xff\xff\xff",
+        b"\x5b\xff\xff\xff\xff\xff\xff\xff\xff",
+        b"\xbb\xff\xff\xff\xff\xff\xff\xff\xff\x01\x01",
+    ] {
+        assert(read(data).is_none(), &format("{data:?}"))
+    }
+}
+
+#[test]
+fn cbor_is_not_read_deeper_than_127() {
+    for open in [b"\x81", b"\xc1", b"\xa1\x01", b"\x9f"] {
+        for (depth, good) in [(127, true), (128, false), (1_000_000, false)] {
+            let mut data = open.repeat(depth)
+            data.push(1)
+            data.resize(data.len() + depth, 0xff)
+            assert_eq(cbor::first(&data).is_ok(), good, "{open:?} {depth}")
+        }
+    }
+}
+
+#[test]
+fn an_attestation_object_has_each_field_once() {
+    let good = b"\xa3\x63fmt\x64none\x67attStmt\xa0\x68authData\x41\x07"
+    let object = cbor::attestation(good).unwrap()
+    assert_eq(object.format, "none")
+    assert_eq(object.auth_data, b"\x07")
+    for data in [
+        b"\xa2\x63fmt\x64none\x67attStmt\xa0",
+        b"\xa4\x63fmt\x64none\x67attStmt\xa0\x68authData\x41\x07\x63fmt\x64none",
+        b"\xa3\x63fmt\x64none\x67attStmt\xa0\x68authData\x41\x07\x00",
+        b"\xa3\x63fmt\x01\x67attStmt\xa0\x68authData\x41\x07",
+    ] {
+        assert(cbor::attestation(data).is_err(), &format("{data:?}"))
+    }
+}
+
+#[test]
+fn der_that_is_wrong() {
+    for data in [b"", b"\x30", b"\x30\x01", b"\x30\x80\x00\x00", b"\x30\x85\x00\x00\x00\x00\x00"] {
+        assert(Der::new(data).next().is_err(), &format("{data:?}"))
+    }
+    for data in [
+        b"\x02\x00",
+        b"\x02\x02\x00\x01",
+        b"\x02\x01\xff",
+        b"\x22\x01\x01",
+        b"\x82\x01\x01",
+    ] {
+        assert(Der::new(data).u32().is_err(), &format("{data:?}"))
+    }
+    assert_eq(Der::new(b"\x02\x05\x00\xff\xff\xff\xff").u32().unwrap(), u32::MAX)
+}
+
+#[test]
+fn authorities_by_their_basic_constraints() {
+    assert(!is_authority(b"\x30\x00").unwrap())
+    assert(is_authority(b"\x30\x03\x01\x01\xff").unwrap())
+    assert(is_authority(b"\x30\x06\x01\x01\xff\x02\x01\x00").unwrap())
+    for data in [b"", b"\x31\x00", b"\x30\x03\x01\x01\x01", b"\x30\x02\x05\x00"] {
+        assert(is_authority(data).is_err(), &format("{data:?}"))
+    }
+}
+
+/// The parsers end, with an answer or an error, for anything.
+#[test]
+fn random_changes_do_not_panic() {
+    let object = b"\xa3\x63fmt\x64none\x67attStmt\xa1\x63x5c\x81\x43abc\x68authData\x41\x07"
+    let der = b"\x30\x1b\x30\x0d\xa0\x03\x02\x01\x02\x02\x02\x12\x34\x30\x02\x06\x00\x30\x05\x06\x03\x2a\x03\x04\x03\x03\x00\x01\x02"
+    let mut seed = 0x2545_f491_4f6c_dd1du64
+    let mut next = fn(below: usize) -> usize {
+        seed ^= seed << 13
+        seed ^= seed >> 7
+        seed ^= seed << 17
+        ((seed >> 11) % below as u64) as usize
+    }
+    for _ in 0..20_000 {
+        for start in [object, der] {
+            let mut data = start.to_vec()
+            for _ in 0..=next(3) {
+                let at = next(data.len())
+                data[at] = next(256) as u8
+            }
+            data.truncate(next(data.len()) + 1)
+            let _ = cbor::attestation(&data)
+            let _ = cbor::first(&data).map(fn(found) { cbor::extensions(&found.0, true).is_ok() })
+            let _ = Certificate::read(&data).is_ok()
+            let _ = X509::from_der(&data).is_ok()
+        }
+    }
+}
+
+#[test]
+fn errors_say_what_the_rust_crate_says() {
+    assert_eq(
+        WebauthnError::MismatchedChallenge.to_string(),
+        "The client response challenge differs from the latest challenge issued to the userId",
+    )
+}

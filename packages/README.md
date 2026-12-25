@@ -98,6 +98,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_http`](rs_http/README.md) | the types of `http` 1 |
 | [`rs_keyring_core`](rs_keyring_core/README.md) | passwords, as `keyring-core` 1 |
 | [`rs_libc`](rs_libc/README.md) | process, user and clock calls of `libc` |
+| [`rs_md_5`](rs_md_5/README.md) | MD5, as `md-5` 0.10 |
 | [`rs_memchr`](rs_memchr/README.md) | byte and substring search, as `memchr` 2 |
 | [`rs_mockito`](rs_mockito/README.md) | an HTTP server for tests, as `mockito` 1.7 |
 | [`rs_percent_encoding`](rs_percent_encoding/README.md) | percent-encoding, as `percent-encoding` 2 |
@@ -132,6 +133,10 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_tracing_subscriber`](rs_tracing_subscriber/README.md) | events as text, as `tracing-subscriber` 0.3 |
 | [`rs_tungstenite`](rs_tungstenite/README.md) | WebSockets, as `tungstenite` 0.27 |
 | [`rs_url`](rs_url/README.md) | URLs, as `url` 2 |
+| [`rs_uuid`](rs_uuid/README.md) | UUIDs, as `uuid` 1 |
+| [`rs_webauthn_rs`](rs_webauthn_rs/README.md) | passkeys for a server, as `webauthn-rs` 0.5 |
+| [`rs_webauthn_rs_core`](rs_webauthn_rs_core/README.md) | the part of `webauthn-rs-core` 0.5 that passkeys need |
+| [`rs_webauthn_rs_proto`](rs_webauthn_rs_proto/README.md) | the types of `webauthn-rs-proto` 0.5 |
 | [`rs_zip`](rs_zip/README.md) | ZIP archives, as `zip` |
 
 ## Working on a package

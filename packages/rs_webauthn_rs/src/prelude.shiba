@@ -1,0 +1,15 @@
+//! What most programs need.
+pub use rs_url::Url
+pub use rs_uuid::Uuid
+pub use rs_webauthn_rs_core::error::{WebauthnError, WebauthnResult}
+pub use rs_webauthn_rs_core::interface::{AttestationMetadata, AuthenticationResult, AuthenticationState, COSEEC2Key, COSEKey, COSEKeyType, COSEOKPKey, COSERSAKey, CredentialID, ECDSACurve, EDDSACurve, ParsedAttestation, ParsedAttestationData}
+pub use rs_webauthn_rs_proto::attest::{CreationChallengeResponse, RegisterPublicKeyCredential}
+pub use rs_webauthn_rs_proto::auth::{PublicKeyCredential, RequestChallengeResponse}
+pub use rs_webauthn_rs_proto::base64urlsafedata::Base64UrlSafeData
+pub use rs_webauthn_rs_proto::cose::COSEAlgorithm
+pub use rs_webauthn_rs_proto::options::{AttestationFormat, AuthenticatorAttachment}
+
+// Each name is taken from the module that has it: a glob import does not see a name
+// that comes through a glob of another package.
+pub use pkg::interface::*
+pub use pkg::{Webauthn, WebauthnBuilder}

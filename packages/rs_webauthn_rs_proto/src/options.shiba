@@ -1,0 +1,254 @@
+//! How an authenticator may work with the server.
+use std::collections::BTreeMap
+use std::convert::AsRef
+use std::fmt::{Display, Formatter}
+use std::json::{Deserialize, JsonError, Serialize, Value}
+use std::str::FromStr
+
+use rs_url::Url
+
+use pkg::base64urlsafedata::Base64UrlSafeData
+
+/// The variant that `names` gives for a JSON text: a derive has no aliases.
+pub(package) fn named<T>(value: &Value, names: &[(&str, T)]) -> Result<
+    T,
+    JsonError,
+> where T: Clone {
+    let Some(text) = value.as_str() else {
+        return Err(std::json::wrong_type(value, "a variant name"))
+    }
+    match names.iter().find(fn(known) { known.0 == text }) {
+        Some((_, variant)) => Ok(variant.clone())
+        None => {
+            let known: Vec<&str> = names.iter().map(fn(known) { known.0 }).collect()
+            Err(std::json::unknown_variant(text, &known))
+        }
+    }
+}
+
+/// Whether the authenticator must check who the user is.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub enum UserVerificationPolicy {
+    #[default]
+    #[json(rename = "required")]
+    Required
+    /// The server cannot tell whether the authenticator did.
+    #[json(rename = "preferred")]
+    Preferred
+    #[json(rename = "discouraged")]
+    DiscouragedDONOTUSE
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RelyingParty {
+    pub name: String
+    pub id: String
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[json(rename_all = "camelCase")]
+pub struct User {
+    pub id: Base64UrlSafeData
+    pub name: String
+    pub display_name: String
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PubKeyCredParams {
+    #[json(rename = "type")]
+    pub type_: String
+    /// See [`pkg::COSEAlgorithm`].
+    pub alg: i64
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[json(rename_all = "lowercase")]
+pub enum AttestationConveyancePreference {
+    #[default]
+    None
+    Indirect
+    Direct
+}
+
+/// How a browser reaches an authenticator.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[json(rename_all = "lowercase")]
+pub enum AuthenticatorTransport {
+    Usb
+    Nfc
+    Ble
+    Internal
+    Hybrid
+    Test
+    #[json(other)]
+    Unknown
+}
+
+impl FromStr for AuthenticatorTransport {
+    type Err = ()
+    fn from_str(s: &str) -> Result<AuthenticatorTransport, ()> {
+        Ok(
+            match s.to_ascii_lowercase().as_str() {
+                "usb" => AuthenticatorTransport::Usb
+                "nfc" => AuthenticatorTransport::Nfc
+                "ble" => AuthenticatorTransport::Ble
+                "internal" => AuthenticatorTransport::Internal
+                "test" => AuthenticatorTransport::Test
+                "hybrid" => AuthenticatorTransport::Hybrid
+                _ => return Err(())
+            },
+        )
+    }
+}
+
+impl AsRef<str> for AuthenticatorTransport {
+    fn as_ref(&self) -> &str {
+        match self {
+            AuthenticatorTransport::Usb => "usb"
+            AuthenticatorTransport::Nfc => "nfc"
+            AuthenticatorTransport::Ble => "ble"
+            AuthenticatorTransport::Internal => "internal"
+            AuthenticatorTransport::Test => "test"
+            AuthenticatorTransport::Hybrid => "hybrid"
+            AuthenticatorTransport::Unknown => "unknown"
+        }
+    }
+}
+
+impl Display for AuthenticatorTransport {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(self.as_ref())
+    }
+}
+
+/// How an authenticator proves its make.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
+pub enum AttestationFormat {
+    #[json(rename = "packed")]
+    Packed
+    #[json(rename = "tpm")]
+    Tpm
+    #[json(rename = "android-key")]
+    AndroidKey
+    #[json(rename = "android-safetynet")]
+    AndroidSafetyNet
+    #[json(rename = "fido-u2f")]
+    FIDOU2F
+    #[json(rename = "apple")]
+    AppleAnonymous
+    #[json(rename = "none")]
+    None
+}
+
+const FORMATS: &[(&str, AttestationFormat)] = &[
+    ("packed", AttestationFormat::Packed),
+    ("tpm", AttestationFormat::Tpm),
+    ("android-key", AttestationFormat::AndroidKey),
+    ("android-safetynet", AttestationFormat::AndroidSafetyNet),
+    ("fido-u2f", AttestationFormat::FIDOU2F),
+    ("apple", AttestationFormat::AppleAnonymous),
+    ("none", AttestationFormat::None),
+]
+
+/// Names that older rows have.
+const OLD_FORMATS: &[(&str, AttestationFormat)] = &[
+    ("Packed", AttestationFormat::Packed),
+    ("Tpm", AttestationFormat::Tpm),
+    ("TPM", AttestationFormat::Tpm),
+    ("AndroidKey", AttestationFormat::AndroidKey),
+    ("AndroidSafetyNet", AttestationFormat::AndroidSafetyNet),
+    ("AndroidSafetynet", AttestationFormat::AndroidSafetyNet),
+    ("FIDOU2F", AttestationFormat::FIDOU2F),
+    ("AppleAnonymous", AttestationFormat::AppleAnonymous),
+    ("None", AttestationFormat::None),
+]
+
+impl Deserialize for AttestationFormat {
+    fn from_json(value: &Value) -> Result<AttestationFormat, JsonError> {
+        named(value, OLD_FORMATS).or_else(fn(_) { named(value, FORMATS) })
+    }
+}
+
+impl TryFrom<&str> for AttestationFormat {
+    type Error = ()
+    fn try_from(a: &str) -> Result<AttestationFormat, ()> {
+        FORMATS.iter().find(fn(known) { known.0 == a }).map(fn(known) { known.1.clone() }).ok_or(())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PublicKeyCredentialDescriptor {
+    #[json(rename = "type")]
+    pub type_: String
+    pub id: Base64UrlSafeData
+    #[json(skip_if_none)]
+    pub transports: Option<Vec<AuthenticatorTransport>>
+}
+
+/// Whether the authenticator is a part of the device.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum AuthenticatorAttachment {
+    #[json(rename = "platform")]
+    Platform
+    #[json(rename = "cross-platform")]
+    CrossPlatform
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[json(rename_all = "kebab-case")]
+pub enum PublicKeyCredentialHints {
+    SecurityKey
+    ClientDevice
+    Hybrid
+}
+
+/// Whether the authenticator keeps the credential, so that a sign-in can start without
+/// a user name. A server cannot check it.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[json(rename_all = "lowercase")]
+pub enum ResidentKeyRequirement {
+    Discouraged
+    Preferred
+    Required
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[json(rename_all = "camelCase")]
+pub struct AuthenticatorSelectionCriteria {
+    #[json(skip_if_none)]
+    pub authenticator_attachment: Option<AuthenticatorAttachment>
+    #[json(skip_if_none)]
+    pub resident_key: Option<ResidentKeyRequirement>
+    pub require_resident_key: bool
+    pub user_verification: UserVerificationPolicy
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AllowCredentials {
+    #[json(rename = "type")]
+    pub type_: String
+    pub id: Base64UrlSafeData
+    #[json(skip_if_none)]
+    pub transports: Option<Vec<AuthenticatorTransport>>
+}
+
+/// What the browser says about the ceremony; the authenticator signs its hash.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CollectedClientData {
+    #[json(rename = "type")]
+    pub type_: String
+    pub challenge: Base64UrlSafeData
+    pub origin: Url
+    #[json(rename = "crossOrigin", skip_if_none)]
+    pub cross_origin: Option<bool>
+    #[json(rename = "tokenBinding")]
+    pub token_binding: Option<TokenBinding>
+    #[json(flatten)]
+    pub unknown_keys: BTreeMap<String, Value>
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TokenBinding {
+    pub status: String
+    pub id: Option<String>
+}

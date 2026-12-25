@@ -1,0 +1,75 @@
+//! Names of algorithms from CBOR Object Signing and Encryption.
+use std::json::{Deserialize, JsonError, Serialize, Value}
+
+/// An algorithm, whose number is the one of COSE.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[repr(i32)]
+pub enum COSEAlgorithm {
+    ES256 = -7
+    ES384 = -35
+    ES512 = -36
+    RS256 = -257
+    RS384 = -258
+    RS512 = -259
+    PS256 = -37
+    PS384 = -38
+    PS512 = -39
+    EDDSA = -8
+    INSECURE_RS1 = -65535
+    PinUvProtocol = -65534
+}
+
+const NAMES: &[(&str, COSEAlgorithm)] = &[
+    ("ES256", COSEAlgorithm::ES256),
+    ("ECDSA_SHA256", COSEAlgorithm::ES256),
+    ("ES384", COSEAlgorithm::ES384),
+    ("ECDSA_SHA384", COSEAlgorithm::ES384),
+    ("ES512", COSEAlgorithm::ES512),
+    ("ECDSA_SHA512", COSEAlgorithm::ES512),
+    ("RS256", COSEAlgorithm::RS256),
+    ("RS384", COSEAlgorithm::RS384),
+    ("RS512", COSEAlgorithm::RS512),
+    ("PS256", COSEAlgorithm::PS256),
+    ("PS384", COSEAlgorithm::PS384),
+    ("PS512", COSEAlgorithm::PS512),
+    ("EDDSA", COSEAlgorithm::EDDSA),
+    ("INSECURE_RS1", COSEAlgorithm::INSECURE_RS1),
+    ("PinUvProtocol", COSEAlgorithm::PinUvProtocol),
+]
+
+impl Deserialize for COSEAlgorithm {
+    fn from_json(value: &Value) -> Result<COSEAlgorithm, JsonError> {
+        pkg::options::named(value, NAMES)
+    }
+}
+
+impl COSEAlgorithm {
+    /// What a registration asks for.
+    pub fn secure_algs() -> Vec<COSEAlgorithm> {
+        vec![COSEAlgorithm::ES256, COSEAlgorithm::RS256]
+    }
+    pub fn all_possible_algs() -> Vec<COSEAlgorithm> {
+        vec![
+            COSEAlgorithm::ES256,
+            COSEAlgorithm::ES384,
+            COSEAlgorithm::ES512,
+            COSEAlgorithm::RS256,
+            COSEAlgorithm::RS384,
+            COSEAlgorithm::RS512,
+            COSEAlgorithm::PS256,
+            COSEAlgorithm::PS384,
+            COSEAlgorithm::PS512,
+            COSEAlgorithm::EDDSA,
+            COSEAlgorithm::INSECURE_RS1,
+        ]
+    }
+}
+
+impl TryFrom<i128> for COSEAlgorithm {
+    type Error = ()
+    fn try_from(i: i128) -> Result<COSEAlgorithm, ()> {
+        COSEAlgorithm::all_possible_algs().into_iter().find(
+            fn(known) { *known as i128 == i },
+        ).ok_or(())
+    }
+}

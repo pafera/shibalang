@@ -1,0 +1,75 @@
+//! Passkeys and the states of ceremonies. All can be stored as JSON.
+use std::json::{Deserialize, Serialize}
+
+use rs_webauthn_rs_core::proto::{AuthenticationResult, AuthenticationState, COSEAlgorithm, COSEKey, Credential, CredentialID, RegistrationState}
+
+/// A registration that waits for its answer. Never give it to the client.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PasskeyRegistration { pub(package) rs: RegistrationState }
+
+/// A sign-in that waits for its answer. Never give it to the client.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PasskeyAuthentication { pub(package) ast: AuthenticationState }
+
+/// A sign-in of a user who is not known yet. Never give it to the client.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DiscoverableAuthentication { pub(package) ast: AuthenticationState }
+
+/// The public part of a user's passkey. Two are equal when their ids are.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Passkey { pub(package) cred: Credential }
+
+impl Passkey {
+    pub fn cred_id(&self) -> &CredentialID {
+        &self.cred.cred_id
+    }
+    pub fn cred_algorithm(&self) -> &COSEAlgorithm {
+        &self.cred.cred.type_
+    }
+    pub fn get_public_key(&self) -> &COSEKey {
+        &self.cred.cred
+    }
+    /// Takes in what a sign-in says. `None` if it was not with this passkey, and else
+    /// whether the passkey changed and must be stored again.
+    pub fn update_credential(&mut self, res: &AuthenticationResult) -> Option<bool> {
+        if res.cred_id() != self.cred_id() {
+            return None
+        }
+        let mut changed = false
+        if res.counter() > self.cred.counter {
+            self.cred.counter = res.counter()
+            changed = true
+        }
+        if res.backup_state() != self.cred.backup_state {
+            self.cred.backup_state = res.backup_state()
+            changed = true
+        }
+        if res.backup_eligible() && !self.cred.backup_eligible {
+            self.cred.backup_eligible = true
+            changed = true
+        }
+        Some(changed)
+    }
+}
+
+impl PartialEq for Passkey {
+    fn eq(&self, other: &Passkey) -> bool {
+        self.cred.cred_id == other.cred.cred_id
+    }
+}
+
+/// A key for a sign-in that starts without a user name.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DiscoverableKey { pub(package) cred: Credential }
+
+impl From<Passkey> for DiscoverableKey {
+    fn from(key: Passkey) -> DiscoverableKey {
+        DiscoverableKey { cred: key.cred }
+    }
+}
+
+impl From<&Passkey> for DiscoverableKey {
+    fn from(key: &Passkey) -> DiscoverableKey {
+        DiscoverableKey { cred: key.cred.clone() }
+    }
+}

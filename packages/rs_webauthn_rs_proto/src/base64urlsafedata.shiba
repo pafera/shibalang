@@ -1,0 +1,320 @@
+//! Bytes that are base64 in JSON, as in the crate `base64urlsafedata`.
+use std::borrow::Borrow
+use std::convert::{AsBytes, AsMut, AsRef}
+use std::json::{Deserialize, JsonError, Serialize, Value}
+use std::ops::{Deref, DerefMut}
+
+use rs_base64::Engine
+use rs_base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD}
+
+/// Bytes, written as base64 for URLs without padding. All four usual forms of base64
+/// and an array of numbers can be read.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Base64UrlSafeData(Vec<u8>)
+
+/// The same in JSON; the crate has both.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct HumanBinaryData(Vec<u8>)
+
+fn read(value: &Value) -> Result<Vec<u8>, JsonError> {
+    if let Some(text) = value.as_str() {
+        // An engine of `rs_base64` reads both alphabets, even in one text.
+        let mixed = text.contains(['-', '_']) && text.contains(['+', '/'])
+        for engine in [URL_SAFE_NO_PAD, URL_SAFE, STANDARD, STANDARD_NO_PAD] {
+            if mixed {
+                break
+            }
+            if let Ok(bytes) = engine.decode(text) {
+                return Ok(bytes)
+            }
+        }
+        return Err(
+            JsonError::of(
+                &format(
+                    "invalid value: string {text:?}, expected a url-safe base64-encoded string, bytes, or sequence of integers",
+                ),
+            ),
+        )
+    }
+    if value.is_array() {
+        return Vec::<u8>::from_json(value)
+    }
+    Err(
+        std::json::wrong_type(
+            value,
+            "a url-safe base64-encoded string, bytes, or sequence of integers",
+        ),
+    )
+}
+
+impl Base64UrlSafeData {
+    pub const fn new() -> Base64UrlSafeData {
+        Base64UrlSafeData(Vec::new())
+    }
+    pub fn with_capacity(capacity: usize) -> Base64UrlSafeData {
+        Base64UrlSafeData(Vec::with_capacity(capacity))
+    }
+}
+
+impl HumanBinaryData {
+    pub const fn new() -> HumanBinaryData {
+        HumanBinaryData(Vec::new())
+    }
+    pub fn with_capacity(capacity: usize) -> HumanBinaryData {
+        HumanBinaryData(Vec::with_capacity(capacity))
+    }
+}
+
+impl From<HumanBinaryData> for Base64UrlSafeData {
+    fn from(value: HumanBinaryData) -> Base64UrlSafeData {
+        Base64UrlSafeData(value.0)
+    }
+}
+
+impl From<Base64UrlSafeData> for HumanBinaryData {
+    fn from(value: Base64UrlSafeData) -> HumanBinaryData {
+        HumanBinaryData(value.0)
+    }
+}
+
+impl PartialEq<HumanBinaryData> for Base64UrlSafeData {
+    fn eq(&self, other: &HumanBinaryData) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl PartialEq<Base64UrlSafeData> for HumanBinaryData {
+    fn eq(&self, other: &Base64UrlSafeData) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl Serialize for Base64UrlSafeData {
+    fn to_json(&self) -> Value {
+        Value::String(URL_SAFE_NO_PAD.encode(&self.0))
+    }
+}
+
+impl Deserialize for Base64UrlSafeData {
+    fn from_json(value: &Value) -> Result<Base64UrlSafeData, JsonError> {
+        Ok(Base64UrlSafeData(read(value)?))
+    }
+}
+
+impl Deref for Base64UrlSafeData {
+    type Target = Vec<u8>
+    fn deref(&self) -> &Vec<u8> {
+        &self.0
+    }
+}
+
+impl DerefMut for Base64UrlSafeData {
+    fn deref_mut(&mut self) -> &mut Vec<u8> {
+        &mut self.0
+    }
+}
+
+impl Borrow<[u8]> for Base64UrlSafeData {
+    fn borrow(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
+
+impl AsRef<[u8]> for Base64UrlSafeData {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
+
+impl AsMut<[u8]> for Base64UrlSafeData {
+    fn as_mut(&mut self) -> &mut [u8] {
+        self.0.as_mut_slice()
+    }
+}
+
+impl AsBytes for Base64UrlSafeData {
+    fn byte_slice(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
+
+impl AsBytes for &Base64UrlSafeData {
+    fn byte_slice(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
+
+impl From<Vec<u8>> for Base64UrlSafeData {
+    fn from(value: Vec<u8>) -> Base64UrlSafeData {
+        Base64UrlSafeData(value)
+    }
+}
+
+impl<const N: usize> From<[u8; N]> for Base64UrlSafeData {
+    fn from(value: [u8; N]) -> Base64UrlSafeData {
+        Base64UrlSafeData(value.to_vec())
+    }
+}
+
+impl From<&[u8]> for Base64UrlSafeData {
+    fn from(value: &[u8]) -> Base64UrlSafeData {
+        Base64UrlSafeData(value.to_vec())
+    }
+}
+
+impl<const N: usize> From<&[u8; N]> for Base64UrlSafeData {
+    fn from(value: &[u8; N]) -> Base64UrlSafeData {
+        Base64UrlSafeData(value.to_vec())
+    }
+}
+
+impl From<Base64UrlSafeData> for Vec<u8> {
+    fn from(value: Base64UrlSafeData) -> Vec<u8> {
+        value.0
+    }
+}
+
+impl PartialEq<Vec<u8>> for Base64UrlSafeData {
+    fn eq(&self, other: &Vec<u8>) -> bool {
+        self.0 == *other
+    }
+}
+
+impl PartialEq<Base64UrlSafeData> for Vec<u8> {
+    fn eq(&self, other: &Base64UrlSafeData) -> bool {
+        *self == other.0
+    }
+}
+
+impl PartialEq<[u8]> for Base64UrlSafeData {
+    fn eq(&self, other: &[u8]) -> bool {
+        self.0.as_slice() == other
+    }
+}
+
+impl PartialEq<&[u8]> for Base64UrlSafeData {
+    fn eq(&self, other: &&[u8]) -> bool {
+        self.0.as_slice() == *other
+    }
+}
+
+impl<const N: usize> PartialEq<[u8; N]> for Base64UrlSafeData {
+    fn eq(&self, other: &[u8; N]) -> bool {
+        self.0.as_slice() == other.as_slice()
+    }
+}
+
+impl Serialize for HumanBinaryData {
+    fn to_json(&self) -> Value {
+        Value::String(URL_SAFE_NO_PAD.encode(&self.0))
+    }
+}
+
+impl Deserialize for HumanBinaryData {
+    fn from_json(value: &Value) -> Result<HumanBinaryData, JsonError> {
+        Ok(HumanBinaryData(read(value)?))
+    }
+}
+
+impl Deref for HumanBinaryData {
+    type Target = Vec<u8>
+    fn deref(&self) -> &Vec<u8> {
+        &self.0
+    }
+}
+
+impl DerefMut for HumanBinaryData {
+    fn deref_mut(&mut self) -> &mut Vec<u8> {
+        &mut self.0
+    }
+}
+
+impl Borrow<[u8]> for HumanBinaryData {
+    fn borrow(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
+
+impl AsRef<[u8]> for HumanBinaryData {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
+
+impl AsMut<[u8]> for HumanBinaryData {
+    fn as_mut(&mut self) -> &mut [u8] {
+        self.0.as_mut_slice()
+    }
+}
+
+impl AsBytes for HumanBinaryData {
+    fn byte_slice(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
+
+impl AsBytes for &HumanBinaryData {
+    fn byte_slice(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
+
+impl From<Vec<u8>> for HumanBinaryData {
+    fn from(value: Vec<u8>) -> HumanBinaryData {
+        HumanBinaryData(value)
+    }
+}
+
+impl<const N: usize> From<[u8; N]> for HumanBinaryData {
+    fn from(value: [u8; N]) -> HumanBinaryData {
+        HumanBinaryData(value.to_vec())
+    }
+}
+
+impl From<&[u8]> for HumanBinaryData {
+    fn from(value: &[u8]) -> HumanBinaryData {
+        HumanBinaryData(value.to_vec())
+    }
+}
+
+impl<const N: usize> From<&[u8; N]> for HumanBinaryData {
+    fn from(value: &[u8; N]) -> HumanBinaryData {
+        HumanBinaryData(value.to_vec())
+    }
+}
+
+impl From<HumanBinaryData> for Vec<u8> {
+    fn from(value: HumanBinaryData) -> Vec<u8> {
+        value.0
+    }
+}
+
+impl PartialEq<Vec<u8>> for HumanBinaryData {
+    fn eq(&self, other: &Vec<u8>) -> bool {
+        self.0 == *other
+    }
+}
+
+impl PartialEq<HumanBinaryData> for Vec<u8> {
+    fn eq(&self, other: &HumanBinaryData) -> bool {
+        *self == other.0
+    }
+}
+
+impl PartialEq<[u8]> for HumanBinaryData {
+    fn eq(&self, other: &[u8]) -> bool {
+        self.0.as_slice() == other
+    }
+}
+
+impl PartialEq<&[u8]> for HumanBinaryData {
+    fn eq(&self, other: &&[u8]) -> bool {
+        self.0.as_slice() == *other
+    }
+}
+
+impl<const N: usize> PartialEq<[u8; N]> for HumanBinaryData {
+    fn eq(&self, other: &[u8; N]) -> bool {
+        self.0.as_slice() == other.as_slice()
+    }
+}

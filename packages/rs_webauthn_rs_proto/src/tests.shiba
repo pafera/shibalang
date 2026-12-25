@@ -1,0 +1,55 @@
+use std::json
+use std::json::{Deserialize, Serialize}
+
+use pkg::*
+use pkg::base64urlsafedata::Base64UrlSafeData
+
+fn again<T>(text: &str) -> Option<String> where T: Deserialize + Serialize {
+    json::from_str::<T>(text).ok().map(fn(value) { json::to_string(&value) })
+}
+
+#[test]
+fn bytes_are_read_in_any_form_and_written_in_one() {
+    for (text, bytes) in [
+        ("\"-_8\"", b"\xfb\xff"),
+        ("\"-_8=\"", b"\xfb\xff"),
+        ("\"+/8=\"", b"\xfb\xff"),
+        ("\"+/8\"", b"\xfb\xff"),
+        ("[251,255]", b"\xfb\xff"),
+        ("\"\"", b""),
+    ] {
+        let data: Base64UrlSafeData = json::from_str(text).unwrap()
+        assert_eq(data.as_ref(), bytes, "{text}")
+    }
+    let data = Base64UrlSafeData::from(vec![251u8, 255])
+    assert_eq(json::to_string(&data), "\"-_8\"")
+    for text in ["\"-/8\"", "\"-_9\"", "\"A\"", "\"-_8==\"", "\" -_8\"", "[256]", "null", "1"] {
+        assert(json::from_str::<Base64UrlSafeData>(text).is_err(), &format("{text}"))
+    }
+}
+
+#[test]
+fn a_transport_that_is_not_known_is_kept_as_unknown() {
+    let text = "{\"id\":\"x\",\"rawId\":\"AA\",\"response\":{\"attestationObject\":\"AA\",\"clientDataJSON\":\"AA\",\"transports\":[\"usb\",\"new\"]},\"type\":\"public-key\"}"
+    let answer: RegisterPublicKeyCredential = json::from_str(text).unwrap()
+    let transports = answer.response.transports.unwrap()
+    assert_eq(transports[0], AuthenticatorTransport::Usb)
+    assert_eq(transports[1], AuthenticatorTransport::Unknown)
+}
+
+#[test]
+fn a_sign_in_has_the_user_and_the_credential() {
+    let text = "{\"id\":\"x\",\"rawId\":\"AQI\",\"response\":{\"authenticatorData\":\"AA\",\"clientDataJSON\":\"AA\",\"signature\":\"AA\",\"userHandle\":\"Aw\"},\"extensions\":{},\"type\":\"public-key\"}"
+    let answer: PublicKeyCredential = json::from_str(text).unwrap()
+    assert_eq(answer.get_credential_id(), b"\x01\x02")
+    assert_eq(answer.get_user_unique_id(), Some(b"\x03"))
+    assert(json::from_str::<PublicKeyCredential>(&text.replace("\"rawId\":\"AQI\",", "")).is_err())
+    assert(json::from_str::<PublicKeyCredential>(&text.replace("AQI", "A*I")).is_err())
+}
+
+#[test]
+fn extensions_that_are_not_asked_for_are_not_written() {
+    assert_eq(again::<RequestRegistrationExtensions>("{}").as_deref(), Some("{}"))
+    let text = "{\"credentialProtectionPolicy\":\"userVerificationOptional\",\"uvm\":true}"
+    assert_eq(again::<RequestRegistrationExtensions>(text).as_deref(), Some(text))
+}

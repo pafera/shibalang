@@ -1,0 +1,185 @@
+//! What some authenticators can do besides signing.
+use std::fmt::Debug
+use std::json::{Deserialize, JsonError, Serialize, Value}
+
+use pkg::base64urlsafedata::Base64UrlSafeData
+
+/// When an authenticator may use or name a credential.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[json(rename_all = "camelCase")]
+#[repr(u8)]
+pub enum CredentialProtectionPolicy {
+    UserVerificationOptional = 1
+    UserVerificationOptionalWithCredentialIDList = 2
+    UserVerificationRequired = 3
+}
+
+impl TryFrom<u8> for CredentialProtectionPolicy {
+    type Error = &'static str
+    fn try_from(v: u8) -> Result<CredentialProtectionPolicy, &'static str> {
+        match v {
+            1 => Ok(CredentialProtectionPolicy::UserVerificationOptional)
+            2 => Ok(CredentialProtectionPolicy::UserVerificationOptionalWithCredentialIDList)
+            3 => Ok(CredentialProtectionPolicy::UserVerificationRequired)
+            _ => Err("Invalid policy number")
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[json(rename_all = "camelCase")]
+pub struct CredProtect {
+    pub credential_protection_policy: CredentialProtectionPolicy
+    /// Whether to fail rather than make a credential without the policy.
+    #[json(skip_if_none)]
+    pub enforce_credential_protection_policy: Option<bool>
+}
+
+/// What a registration asks for.
+#[derive(Clone, Debug, Serialize)]
+#[json(rename_all = "camelCase")]
+pub struct RequestRegistrationExtensions {
+    #[json(flatten)]
+    pub cred_protect: Option<CredProtect>
+    #[json(skip_if_none)]
+    pub uvm: Option<bool>
+    #[json(skip_if_none)]
+    pub cred_props: Option<bool>
+    #[json(skip_if_none)]
+    pub min_pin_length: Option<bool>
+    #[json(skip_if_none)]
+    pub hmac_create_secret: Option<bool>
+}
+
+#[derive(Deserialize)]
+#[json(rename_all = "camelCase")]
+struct Others {
+    uvm: Option<bool>
+    cred_props: Option<bool>
+    min_pin_length: Option<bool>
+    hmac_create_secret: Option<bool>
+}
+
+impl Deserialize for RequestRegistrationExtensions {
+    fn from_json(value: &Value) -> Result<RequestRegistrationExtensions, JsonError> {
+        let others = Others::from_json(value)?
+        Ok(
+            RequestRegistrationExtensions {
+                // As serde, a flattened `Option` that cannot be read is `None`.
+                cred_protect: CredProtect::from_json(value).ok(),
+                uvm: others.uvm,
+                cred_props: others.cred_props,
+                min_pin_length: others.min_pin_length,
+                hmac_create_secret: others.hmac_create_secret,
+            },
+        )
+    }
+}
+
+impl Default for RequestRegistrationExtensions {
+    fn default() -> RequestRegistrationExtensions {
+        RequestRegistrationExtensions {
+            cred_protect: None,
+            uvm: Some(true),
+            cred_props: Some(true),
+            min_pin_length: None,
+            hmac_create_secret: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HmacGetSecretInput {
+    pub output1: Base64UrlSafeData
+    pub output2: Option<Base64UrlSafeData>
+}
+
+/// What a sign-in asks for.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[json(rename_all = "camelCase")]
+pub struct RequestAuthenticationExtensions {
+    #[json(skip_if_none)]
+    pub appid: Option<String>
+    #[json(skip_if_none)]
+    pub uvm: Option<bool>
+    #[json(skip_if_none)]
+    pub hmac_get_secret: Option<HmacGetSecretInput>
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HmacGetSecretOutput {
+    pub output1: Base64UrlSafeData
+    pub output2: Option<Base64UrlSafeData>
+}
+
+/// What the browser answers to them. Nothing here is signed.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct AuthenticationExtensionsClientOutputs {
+    pub appid: Option<bool>
+    pub hmac_get_secret: Option<HmacGetSecretOutput>
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CredProps {
+    /// Whether the browser thinks that the authenticator kept the credential.
+    pub rk: Option<bool>
+}
+
+/// What the browser answers to a registration's. Nothing here is signed.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[json(rename_all = "camelCase")]
+pub struct RegistrationExtensionsClientOutputs {
+    #[json(skip_if_none)]
+    pub appid: Option<bool>
+    #[json(skip_if_none)]
+    pub cred_props: Option<CredProps>
+    #[json(skip_if_none)]
+    pub hmac_secret: Option<bool>
+    #[json(skip_if_none)]
+    pub cred_protect: Option<CredentialProtectionPolicy>
+    #[json(skip_if_none)]
+    pub min_pin_length: Option<u32>
+}
+
+/// What became of an extension.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum ExtnState<T> where T: Clone + Debug {
+    NotRequested
+    /// Asked for, and not done.
+    Ignored
+    /// Asked for and done.
+    Set(T)
+    /// Not asked for, and in the answer all the same.
+    Unsolicited(T)
+    /// Not signed: do not trust it.
+    Unsigned(T)
+}
+
+impl<T> Default for ExtnState<T> where T: Clone + Debug {
+    fn default() -> ExtnState<T> {
+        ExtnState::NotRequested
+    }
+}
+
+/// The extensions a credential was made with.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct RegisteredExtensions {
+    #[json(default)]
+    pub cred_protect: ExtnState<CredentialProtectionPolicy>
+    #[json(default)]
+    pub hmac_create_secret: ExtnState<bool>
+    #[json(default)]
+    pub appid: ExtnState<bool>
+    #[json(default)]
+    pub cred_props: ExtnState<CredProps>
+}
+
+impl RegisteredExtensions {
+    pub fn none() -> RegisteredExtensions {
+        RegisteredExtensions::default()
+    }
+}
+
+/// The extensions of a sign-in: there are none yet.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AuthenticationExtensions {}

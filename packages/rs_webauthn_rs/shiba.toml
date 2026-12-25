@@ -1,0 +1,23 @@
+[package]
+name = "rs_webauthn_rs"
+version = "0.1.0"
+description = "passkeys with the API of the Rust crate webauthn-rs 0.5, for programs made by `shibac import`"
+license = "GPL-3.0-or-later AND MPL-2.0" # GPL with the exception in RUNTIME-EXCEPTION.md; see NOTICE
+
+# What these add is always there.
+[features]
+danger-allow-state-serialisation = []
+resident-key-support = []
+conditional-ui = []
+
+[dependencies]
+rs_url = { path = "../rs_url" }
+rs_uuid = { path = "../rs_uuid" }
+rs_webauthn_rs_core = { path = "../rs_webauthn_rs_core" }
+rs_webauthn_rs_proto = { path = "../rs_webauthn_rs_proto" }
+
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"
