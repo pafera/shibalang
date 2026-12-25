@@ -523,9 +523,14 @@ impl LoanChecker<'_, '_> {
             return false;
         }
         let constant = |operand: &Operand| match operand {
+            // What a parameter decides has no value yet, so no read-only copy.
             Operand::Const(constant) => !matches!(
                 constant.kind,
-                ConstKind::Static(_) | ConstKind::FnItem(..) | ConstKind::VtableMethod(..)
+                ConstKind::Static(_)
+                    | ConstKind::FnItem(..)
+                    | ConstKind::VtableMethod(..)
+                    | ConstKind::AssocConst(..)
+                    | ConstKind::Param(_)
             ),
             // `&&()` — the outer borrow's operand is a read of the
             // inner promoted temporary, which is a constant too.

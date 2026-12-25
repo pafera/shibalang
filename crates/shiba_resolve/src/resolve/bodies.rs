@@ -1555,7 +1555,33 @@ impl<'r, 'a> Lowering<'r, 'a> {
         }
         let res = self.r.path_res(&self.ctx, path, true);
         let res = self.ambiguous_pat_const(path, res);
+        let res = self.param_pat_const(path, res);
         hir::PatKind::Res(res)
+    }
+
+    /// `T::K`, or `Self::K` in a trait, as a pattern: no one value (rustc E0158).
+    pub(super) fn param_pat_const(&mut self, path: &ast::Path, res: Res) -> Res {
+        let [head, .., last] = path.segments.as_slice() else {
+            return res;
+        };
+        let pkg = &self.r.package;
+        let of = |id: DefId| pkg.def(id).kind;
+        let in_trait = res.def().is_some_and(|id| {
+            of(id) == DefKind::AssocConst
+                && (pkg.def(id).parent).is_some_and(|parent| of(parent) == DefKind::Trait)
+        });
+        let open = self.ctx.generics.iter().any(|(name, _)| *name == head.name)
+            || head.name.as_str() == "Self"
+                && (self.ctx.self_ty).is_some_and(|id| of(id) == DefKind::Trait);
+        if !(in_trait && open) {
+            return res;
+        }
+        let message = format!(
+            "the value of `{}::{}` depends on a type parameter, so it is not a pattern; compare with `==` in a guard",
+            head.name, last.name
+        );
+        (self.r.sink).emit(Diagnostic::error(codes::E0710, path.span, message));
+        Res::Err
     }
 
     /// `H::S` as a pattern where two traits in scope give `H` a const

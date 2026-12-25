@@ -494,7 +494,7 @@ struct Unrun {
 struct Held {
     calls: Vec<Key>,
     drops: Vec<Ty>,
-    errors: Vec<(String, Span)>,
+    errors: Vec<(shiba_diag::Code, String, Span)>,
 }
 
 /// The instances a body was reached through, innermost first.
@@ -655,9 +655,9 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
                 let chain = Chain::push(&self.chain, key.0);
                 self.unrun.chains.insert(key.clone(), chain);
                 stack.extend(held.calls);
-                for (message, span) in held.errors {
+                for (code, message, span) in held.errors {
                     let site = self.user_site(key.0, span);
-                    self.emit_big(message, site);
+                    self.emit_big(code, message, site);
                 }
                 // The uses are recorded already.
                 let uses = std::mem::take(&mut self.current);
@@ -676,11 +676,16 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
 
     /// `E1021` saying `message` at `span` in `def`, held while nothing runs it.
     fn report_big(&mut self, def: DefId, message: String, span: Span) {
+        self.report_run(def, codes::E1021, message, span);
+    }
+
+    /// [`Self::report_big`] for the error `code`.
+    fn report_run(&mut self, def: DefId, code: shiba_diag::Code, message: String, span: Span) {
         if let Some(held) = self.visiting_held() {
-            held.errors.push((message, span));
+            held.errors.push((code, message, span));
         } else {
             let site = self.user_site(def, span);
-            self.emit_big(message, site);
+            self.emit_big(code, message, site);
         }
     }
 
@@ -712,10 +717,9 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
         }
     }
 
-    fn emit_big(&mut self, message: String, span: Span) {
+    fn emit_big(&mut self, code: shiba_diag::Code, message: String, span: Span) {
         if self.reported_big.insert(span) {
-            self.sink
-                .emit(Diagnostic::error(codes::E1021, span, message));
+            self.sink.emit(Diagnostic::error(code, span, message));
         }
     }
 
@@ -1005,8 +1009,10 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
     /// The first type `body` needs the layout of, though no local has
     /// it, that is too big: one a field or element is read out of through a
     /// pointer, or the argument of an intrinsic that reads its layout.
+    /// Or a constant's error at this instance's types.
     fn check_layouts(&mut self, def: DefId, body: &Body) {
         let ctxt = self.ctxt;
+        let big = |message: String| (codes::E1021, message);
         let place = |place: &Place| {
             (place.proj.windows(2).enumerate())
                 .filter(|(_, pair)| pair[0] == Proj::Deref && pair[1] != Proj::Deref)
@@ -1015,7 +1021,7 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
                         local: place.local,
                         proj: place.proj[..=at].to_vec(),
                     };
-                    sized_part(ctxt, base.ty(body, ctxt))
+                    sized_part(ctxt, base.ty(body, ctxt)).map(big)
                 })
         };
         let operand = |operand: &Operand| match operand {
@@ -1023,13 +1029,13 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
             Operand::Const(Const {
                 kind: ConstKind::AssocConst(def, substs),
                 ..
-            }) => assoc_source(ctxt, *def, substs)
-                .and_then(|source| shiba_typeck::eval_const(ctxt, source).err())
-                .filter(|error| error.code == codes::E1021)
-                .map(|error| error.message),
+            }) => assoc_value(ctxt, *def, substs)
+                .and_then(Result::err)
+                .filter(|error| !error.message.is_empty())
+                .map(|error| (error.code, error.message)),
             Operand::Const(constant) => match (&constant.kind, ctxt.tcx().kind(constant.ty)) {
                 (ConstKind::ConstData(_) | ConstKind::Promoted(_), TyKind::Ptr(_, inner)) => {
-                    sized_part(ctxt, inner)
+                    sized_part(ctxt, inner).map(big)
                 }
                 _ => None,
             },
@@ -1047,7 +1053,7 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
                     | Rvalue::Cast(_, one, _) => operand(one),
                     Rvalue::BinOp(op, left, right) => (*op == BinOp::Offset)
                         .then(|| match ctxt.tcx().kind(operand_ty(left, body, ctxt)) {
-                            TyKind::Ptr(_, inner) => sized_part(ctxt, inner),
+                            TyKind::Ptr(_, inner) => sized_part(ctxt, inner).map(big),
                             _ => None,
                         })
                         .flatten()
@@ -1074,7 +1080,7 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
                     }) if is_intrinsic(ctxt, *callee)
                         && reads_layout(ctxt.pkg().def(*callee).name.as_str()) =>
                     {
-                        substs.ty(0).and_then(|ty| sized_part(ctxt, ty))
+                        substs.ty(0).and_then(|ty| sized_part(ctxt, ty)).map(big)
                     }
                     _ => None,
                 }
@@ -1092,8 +1098,8 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
                 break;
             }
         }
-        if let Some((message, span)) = found {
-            self.report_big(def, message, span);
+        if let Some(((code, message), span)) = found {
+            self.report_run(def, code, message, span);
         }
     }
 
@@ -3005,60 +3011,38 @@ impl Folder for Substituter<'_, '_> {
     }
 }
 
-/// The value of the trait const `def` at `substs`: the impl's, or the
-/// trait's default when the impl keeps it. `None` while `Self` is unknown.
-fn assoc_const(ctxt: &GlobalCtxt<'_>, def: DefId, substs: &Substs) -> Option<ConstKind> {
-    const_value(ctxt, assoc_source(ctxt, def, substs)?)
-}
-
-/// The const [`assoc_const`] reads.
-fn assoc_source(ctxt: &GlobalCtxt<'_>, def: DefId, substs: &Substs) -> Option<DefId> {
+/// The value of the associated const `def` at `substs`: for a trait's, the
+/// impl's, or the default when the impl keeps it. `None` while they are open.
+fn assoc_value(
+    ctxt: &GlobalCtxt<'_>,
+    def: DefId,
+    substs: &Substs,
+) -> Option<Result<shiba_typeck::ConstValue, shiba_typeck::ConstError>> {
     let tcx = ctxt.tcx();
-    let data = ctxt.pkg().def(def);
-    let parent = data.parent?;
-    // An inherent const is not selected through a trait -- typeck
-    // records it here only so the region check can relate its impl's
-    // lifetimes -- so its value is its own.
-    if ctxt.pkg().def(parent).kind == DefKind::Impl {
-        return Some(def);
-    }
-    let trait_ = parent;
-    let own = ctxt.generics_of(trait_).params.len();
-    let tys: Vec<Ty> = substs.tys().collect();
-    let self_ty = *tys.get(own)?;
-    if self_ty.has_params(tcx) {
+    if substs.tys().any(|ty| shiba_typeck::is_open(tcx, ty)) {
         return None;
     }
-    let reference = TraitRef {
-        trait_,
-        self_ty,
-        substs: Substs::new(tys.iter().take(own).map(|&ty| GenericArg::Ty(ty)).collect()),
-    };
-    let source = match select(ctxt, &reference) {
-        Ok(ImplSource::Impl(impl_id, _)) => ctxt
-            .pkg()
-            .children(impl_id)
-            .iter()
-            .copied()
-            .find(|&child| {
-                let item = ctxt.pkg().def(child);
-                item.kind == DefKind::AssocConst && item.name == data.name
+    let substs = Substs::new(
+        (substs.0.iter())
+            .map(|arg| match arg {
+                GenericArg::Ty(ty) => GenericArg::Ty(normalize(ctxt, *ty)),
+                region @ GenericArg::Region(_) => *region,
             })
-            .unwrap_or(def),
-        _ => def,
-    };
-    Some(source)
+            .collect(),
+    );
+    Some(shiba_typeck::eval_const_at(ctxt, def, &substs))
 }
 
-/// What a `const` item evaluates to, for mono's `ConstKind`.
-fn const_value(ctxt: &GlobalCtxt<'_>, def: DefId) -> Option<ConstKind> {
+/// [`assoc_value`], for mono's `ConstKind`.
+fn assoc_const(ctxt: &GlobalCtxt<'_>, def: DefId, substs: &Substs) -> Option<ConstKind> {
     use shiba_typeck::ConstValue;
-    Some(match shiba_typeck::eval_const(ctxt, def).ok()? {
+    Some(match assoc_value(ctxt, def, substs)?.ok()? {
         ConstValue::Int(bits) => ConstKind::Int(bits),
         ConstValue::Float(value) => ConstKind::Float(value.to_bits()),
         ConstValue::Bool(value) => ConstKind::Bool(value),
         ConstValue::Char(value) => ConstKind::Char(value),
         ConstValue::Str(text) => ConstKind::Str(text),
+        ConstValue::Bytes(text) => ConstKind::Bytes(text),
         _ => return None,
     })
 }

@@ -249,7 +249,16 @@ fn check_const_value(ctxt: &GlobalCtxt<'_>, def: DefId, sink: &mut ErrorSink) {
             sink.emit(Diagnostic::error(error.code, error.span, error.message));
             return;
         }
-        match crate::consts::eval_const(ctxt, def) {
+        match crate::consts::eval_declared(ctxt, def) {
+            // Mono has its value at each type.
+            Err(error)
+                if error.waits
+                    && unused
+                    && crate::consts::is_scalar(ctxt.tcx(), ty)
+                    && (ctxt.pkg().def(def).parent).is_some_and(|parent| {
+                        crate::consts::in_trait(ctxt, def)
+                            || !ctxt.generics_of(parent).params.is_empty()
+                    }) => {}
             // A callee's errors are reported where it is checked.
             Err(error) if !(error.message.is_empty() || unused && error.code == codes::E1021) => {
                 let mut diag = Diagnostic::error(error.code, error.span, error.message);
@@ -410,6 +419,8 @@ struct Checker<'a, 'pkg> {
     /// `Object::from(x)` retargeted to the trait (see
     /// [`Self::overlapping_impl_item`]): its obligation, for the ambiguity error.
     overlap_calls: Vec<(TraitRef, Span)>,
+    /// The reads [`Self::settle_generic_consts`] settles.
+    generic_consts: Vec<(shiba_ast::NodeId, bool)>,
     /// Calls whose argument was an `E0710`: an unconstrained variable inside
     /// one is that error's follow-on, not its own `E0722`.
     mismatched_calls: Vec<Span>,
@@ -868,6 +879,7 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
             user_paths: Vec::new(),
             open_methods: Vec::new(),
             overlap_calls: Vec::new(),
+            generic_consts: Vec::new(),
             mismatched_calls: Vec::new(),
             formats: Vec::new(),
         }
@@ -947,6 +959,7 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
         }
         self.settle_closures();
         self.check_overlap_calls();
+        self.settle_generic_consts();
         self.infcx.finalize(self.sink, &self.mismatched_calls);
         self.check_continued_tails();
         for (arms, ty, span) in std::mem::take(&mut self.open_matches) {

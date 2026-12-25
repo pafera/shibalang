@@ -13,7 +13,7 @@ use shiba_ast::{AssignOp, BinOp, Lit, Mutability, Symbol, UnOp};
 use shiba_diag::{codes, Code};
 use shiba_hir::{DefId, DefKind, ExprKind, HirExpr, HirId, ItemKind, PrimTy, Res};
 use shiba_span::Span;
-use shiba_types::{FloatTy, Folder, IntTy, Region, Substs, Ty, TyKind, UintTy};
+use shiba_types::{FloatTy, Folder, GenericArg, IntTy, Region, Substs, Ty, TyCtxt, TyKind, UintTy};
 
 use crate::global::AdtKind;
 use crate::infer::TypeckResults;
@@ -177,6 +177,8 @@ pub struct ConstError {
     pub span: Span,
     pub message: String,
     pub note: Option<&'static str>,
+    /// It has one at each type of its impl or trait, but none of its own.
+    pub waits: bool,
 }
 
 /// Where a value built at run time goes.
@@ -187,7 +189,8 @@ pub(crate) const LAZY_NOTE: &str =
 /// per context.
 #[derive(Default)]
 pub(crate) struct Cache {
-    values: Mutex<FxHashMap<DefId, Result<ConstValue, ConstError>>>,
+    /// With the arguments of the impl or trait it is read at, if any.
+    values: Mutex<FxHashMap<(DefId, Substs), Result<ConstValue, ConstError>>>,
     pub(crate) bodies: Mutex<FxHashMap<DefId, Option<Arc<TypeckResults>>>>,
     /// By first variant.
     pub(crate) tags: Mutex<FxHashMap<DefId, Arc<crate::discr::Tags>>>,
@@ -195,7 +198,7 @@ pub(crate) struct Cache {
 
 thread_local! {
     /// The constants being evaluated on this thread, innermost last.
-    static EVALUATING: RefCell<Vec<DefId>> = const { RefCell::new(Vec::new()) };
+    static EVALUATING: RefCell<Vec<(DefId, Substs)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Whether this thread is evaluating a constant.
@@ -204,25 +207,184 @@ pub(crate) fn evaluating() -> bool {
 }
 
 /// The value of the `const` or `static` `def`.
+///
+/// # Errors
+/// When it has none. A trait's const has none of its own: see [`eval_const_at`].
 pub fn eval_const(ctxt: &GlobalCtxt<'_>, def: DefId) -> Result<ConstValue, ConstError> {
+    if in_trait(ctxt, def) {
+        return Err(waits(ctxt.pkg().def(def).span));
+    }
+    eval_declared(ctxt, def)
+}
+
+/// The value of the constant `def` as declared, a trait's default included.
+///
+/// # Errors
+/// When it has none, or it depends on a parameter of its impl or trait.
+pub fn eval_declared(ctxt: &GlobalCtxt<'_>, def: DefId) -> Result<ConstValue, ConstError> {
+    eval(ctxt, def, Substs::empty())
+}
+
+/// The value of the associated const `def` read at `substs`, the arguments of
+/// its impl, or of its trait and then `Self`, whose impl gives the value.
+///
+/// # Errors
+/// When it has none, or `substs` do not settle it.
+pub fn eval_const_at(
+    ctxt: &GlobalCtxt<'_>,
+    def: DefId,
+    substs: &Substs,
+) -> Result<ConstValue, ConstError> {
+    let (def, substs) = if in_trait(ctxt, def) {
+        select_const(ctxt, def, substs)?
+    } else {
+        (def, substs.clone())
+    };
+    match eval_declared(ctxt, def) {
+        Err(error) if error.waits => eval(ctxt, def, substs),
+        value => value,
+    }
+}
+
+/// Whether the constant `def` waits for its types and is more than a read of
+/// another, so that some types may give it an error.
+#[must_use]
+pub fn may_fail_at(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
+    let Some(ItemKind::Const(item)) = ctxt.pkg().item(def) else {
+        return false;
+    };
+    (item.value.as_ref()).is_some_and(|value| !matches!(value.kind, ExprKind::Res(..)))
+        && eval_declared(ctxt, def).is_err_and(|error| error.waits)
+}
+
+/// The const the trait's const `def` at `substs` is, and its own arguments:
+/// the impl's, or the trait's when the impl keeps the default.
+fn select_const(
+    ctxt: &GlobalCtxt<'_>,
+    def: DefId,
+    substs: &Substs,
+) -> Result<(DefId, Substs), ConstError> {
+    let (tcx, pkg) = (ctxt.tcx(), ctxt.pkg());
+    let data = pkg.def(def);
+    let infcx = crate::infer::InferCtxt::new(tcx);
+    let closures = FxHashMap::default();
+    let solver = crate::solve::Solver::new(ctxt, &infcx, &closures);
+    let substs = Substs::new(
+        (substs.0.iter())
+            .map(|arg| match arg {
+                GenericArg::Ty(ty) => GenericArg::Ty(solver.normalize(*ty, &[])),
+                region @ GenericArg::Region(_) => *region,
+            })
+            .collect(),
+    );
+    let trait_ = data.parent.expect("a trait's const");
+    let own = ctxt.generics_of(trait_).params.len();
+    let tys: Vec<Ty> = substs.tys().collect();
+    let Some(&self_ty) = tys.get(own) else {
+        return Err(waits(data.span));
+    };
+    let reference = shiba_types::TraitRef {
+        trait_,
+        self_ty,
+        substs: Substs::new(tys[..own].iter().map(|&ty| GenericArg::Ty(ty)).collect()),
+    };
+    match solver.select(&reference, &[]) {
+        Ok(crate::solve::ImplSource::Impl(imp, args)) => {
+            let given = (pkg.children(imp).iter().copied()).find(|&child| {
+                let item = pkg.def(child);
+                item.kind == DefKind::AssocConst && item.name == data.name
+            });
+            Ok(given.map_or((def, substs), |given| (given, args)))
+        }
+        _ if tys.iter().any(|&ty| is_open(tcx, ty)) => Err(waits(data.span)),
+        _ => Ok((def, substs)),
+    }
+}
+
+/// Whether `ty` names a type or const parameter. A `dyn`'s own `Self` is one
+/// to [`Ty::has_params`], but nothing outside decides it.
+#[must_use]
+pub fn is_open(tcx: &TyCtxt, ty: Ty) -> bool {
+    let any = |tys: &[Ty]| tys.iter().any(|&ty| is_open(tcx, ty));
+    if !ty.has_params(tcx) {
+        return false;
+    }
+    match tcx.kind(ty) {
+        TyKind::Adt(_, args)
+        | TyKind::FnDef(_, args)
+        | TyKind::Closure(_, args)
+        | TyKind::Opaque(_, args)
+        | TyKind::Projection { substs: args, .. } => args.tys().any(|ty| is_open(tcx, ty)),
+        TyKind::Tuple(items) => any(&items),
+        TyKind::Array(inner, len) => is_open(tcx, inner) || is_open(tcx, len),
+        TyKind::Slice(inner) | TyKind::Ptr(_, inner) | TyKind::Ref(_, _, inner) => {
+            is_open(tcx, inner)
+        }
+        TyKind::FnPtr(inputs, output) => any(&inputs) || is_open(tcx, output),
+        TyKind::Dyn(refs, bindings, _) => {
+            (refs.iter()).any(|one| one.substs.tys().any(|ty| is_open(tcx, ty)))
+                || bindings.iter().any(|&(_, ty)| is_open(tcx, ty))
+        }
+        _ => true,
+    }
+}
+
+/// Whether `def` is a trait's associated const.
+pub(crate) fn in_trait(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
+    let data = ctxt.pkg().def(def);
+    data.kind == DefKind::AssocConst
+        && (data.parent).is_some_and(|parent| ctxt.pkg().def(parent).kind == DefKind::Trait)
+}
+
+/// Whether mono can give a constant of type `ty` its value: a number, `bool`,
+/// `char` or `&str`.
+#[must_use]
+pub fn is_scalar(tcx: &TyCtxt, ty: Ty) -> bool {
+    match tcx.kind(ty) {
+        TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char => true,
+        TyKind::Ref(_, _, inner) => matches!(tcx.kind(inner), TyKind::Str),
+        _ => false,
+    }
+}
+
+/// The error of a constant that a type parameter decides.
+pub(crate) fn waits(span: Span) -> ConstError {
+    ConstError {
+        waits: true,
+        ..error(
+            codes::E0729,
+            span,
+            "the value of this constant depends on a type parameter, which is not known here",
+        )
+    }
+}
+
+fn eval(ctxt: &GlobalCtxt<'_>, def: DefId, substs: Substs) -> Result<ConstValue, ConstError> {
+    let key = (def, substs);
     let cached = ctxt
         .consts
         .values
         .lock()
         .ok()
-        .and_then(|values| values.get(&def).cloned());
+        .and_then(|values| values.get(&key).cloned());
     if let Some(found) = cached {
         return found;
     }
     let span = ctxt.pkg().def(def).span;
+    let mut deep = false;
     let cycle = EVALUATING.with(|stack| {
         let mut stack = stack.borrow_mut();
-        let cycle = stack.contains(&def) || stack.len() > 64;
-        if !cycle {
-            stack.push(def);
+        let cycle = stack.contains(&key);
+        deep = stack.len() > 64;
+        if !cycle && !deep {
+            stack.push(key.clone());
         }
         cycle
     });
+    if deep && !cycle {
+        let message = "this constant reads others more than 64 deep";
+        return Err(error(codes::E0729, span, message));
+    }
     if cycle {
         return Err(error(
             codes::E0729,
@@ -230,14 +392,20 @@ pub fn eval_const(ctxt: &GlobalCtxt<'_>, def: DefId) -> Result<ConstValue, Const
             "this constant is defined in terms of itself",
         ));
     }
-    let result = match (Eval { ctxt, depth: 0 }.item(def, span)) {
+    let value = if key.1 .0.is_empty() {
+        Eval::new(ctxt).item(def, span)
+    } else {
+        let ty = ctxt.type_of(def).ok_or_else(|| unsupported(span));
+        ty.and_then(|ty| crate::interp::eval_initializer(ctxt, def, ty, key.1.clone()))
+    };
+    let result = match value {
         // Constants that repeat one another multiply.
         Ok(value) if value.held() > ELEMENT_LIMIT => Err(error(codes::E0729, span, TOO_LONG)),
         other => other,
     };
     EVALUATING.with(|stack| stack.borrow_mut().pop());
     if let Ok(mut values) = ctxt.consts.values.lock() {
-        values.insert(def, result.clone());
+        values.insert(key, result.clone());
     }
     result
 }
@@ -245,8 +413,19 @@ pub fn eval_const(ctxt: &GlobalCtxt<'_>, def: DefId) -> Result<ConstValue, Const
 /// The value of `expr` read as a constant of type `ty`, for a temporary
 /// promoted to `'static` (`&[1, 2, 3]`, `&(1, "a")`). An expression with a
 /// call in it, or one that is no constant, has none.
-pub fn eval_expr(ctxt: &GlobalCtxt<'_>, expr: &HirExpr, ty: Ty) -> Result<ConstValue, ConstError> {
-    Eval { ctxt, depth: 0 }.value(expr, ty)
+///
+/// # Errors
+/// When it has no value.
+pub fn eval_expr(
+    ctxt: &GlobalCtxt<'_>,
+    owner: DefId,
+    results: &TypeckResults,
+    expr: &HirExpr,
+    ty: Ty,
+) -> Result<ConstValue, ConstError> {
+    let mut eval = Eval::new(ctxt);
+    eval.body = Some((owner, results));
+    eval.value(expr, ty)
 }
 
 /// Rust's `arithmetic_overflow` and `unconditional_panic`: `E0759` for an
@@ -310,13 +489,32 @@ impl Arith<'_, '_> {
         let pkg = self.ctxt.pkg();
         let data = pkg.def(def);
         // What a trait's const is at a type parameter, mono knows.
-        let in_trait = (data.parent).is_some_and(|parent| pkg.def(parent).kind == DefKind::Trait);
-        if data.kind != DefKind::AssocConst || in_trait {
+        if data.kind != DefKind::AssocConst || in_trait(self.ctxt, def) {
             return;
         }
         if let Err(error) = eval_const(self.ctxt, def) {
             if error.code == codes::E1021 {
                 self.found.push((codes::E1021, span, error.message));
+            }
+        }
+    }
+
+    /// A const that fails at the types it is read at here, unless one is open:
+    /// mono knows those. One that waits for no type is reported where declared.
+    fn check_read(&mut self, expr: &HirExpr) {
+        let tcx = self.ctxt.tcx();
+        let key = HirId::new(self.def, expr.id);
+        let Some((def, substs)) = self.results.trait_consts.get(&key) else {
+            return;
+        };
+        if substs.tys().any(|ty| is_open(tcx, ty))
+            || eval_const(self.ctxt, *def).map_or_else(|error| !error.waits, |_| true)
+        {
+            return;
+        }
+        if let Err(error) = eval_const_at(self.ctxt, *def, substs) {
+            if !error.waits && !error.message.is_empty() {
+                self.found.push((error.code, expr.span, error.message));
             }
         }
     }
@@ -348,10 +546,8 @@ impl Arith<'_, '_> {
             TyKind::Int(_) | TyKind::Uint(_) => 64,
             _ => return,
         };
-        let mut eval = Eval {
-            ctxt: self.ctxt,
-            depth: 0,
-        };
+        let mut eval = Eval::new(self.ctxt);
+        eval.body = Some((self.def, self.results));
         let value = match eval.int(count, count_ty) {
             Ok(Int::Signed(value)) => value,
             Ok(Int::Wide(value)) => i128::try_from(value).unwrap_or(i128::MAX),
@@ -390,10 +586,8 @@ impl Arith<'_, '_> {
         if !matches!(tcx.kind(ty), TyKind::Int(_) | TyKind::Uint(_)) {
             return false;
         }
-        let mut eval = Eval {
-            ctxt: self.ctxt,
-            depth: 0,
-        };
+        let mut eval = Eval::new(self.ctxt);
+        eval.body = Some((self.def, self.results));
         let by_zero = "this operation divides by zero: it panics every time it runs";
         match eval.int(expr, ty) {
             Ok(_) => return true,
@@ -452,6 +646,7 @@ impl<'h, 'pkg: 'h> shiba_hir::visit::Visitor<'h> for Arith<'_, 'pkg> {
     fn walk_expr(&mut self, expr: &'h HirExpr) {
         if let ExprKind::Res(Res::Def(def), _) = &expr.kind {
             self.check_assoc(expr.span, *def);
+            self.check_read(expr);
         }
         if !self.check(expr) {
             shiba_hir::visit::walk::expr(self, expr);
@@ -472,7 +667,7 @@ pub(crate) fn one_nan(value: f64) -> f64 {
 /// The value of the integer or `char` constant `def` at `ty`, as patterns
 /// compare it; a `u128` above `i128::MAX` saturates.
 pub(crate) fn const_int(ctxt: &GlobalCtxt<'_>, def: DefId, ty: Ty) -> Option<i128> {
-    match (eval_const(ctxt, def).ok()?, ctxt.tcx().kind(ty)) {
+    match (eval_declared(ctxt, def).ok()?, ctxt.tcx().kind(ty)) {
         (ConstValue::Int(bits), TyKind::Int(_)) => {
             let shift = 128 - mask(ctxt, ctxt.tcx().kind(ty)).count_ones();
             Some(((bits << shift) as i128) >> shift)
@@ -512,9 +707,19 @@ enum Int {
 struct Eval<'a, 'pkg> {
     ctxt: &'a GlobalCtxt<'pkg>,
     depth: u32,
+    /// The checked body the expression is in, if not a constant's.
+    body: Option<(DefId, &'a TypeckResults)>,
 }
 
-impl Eval<'_, '_> {
+impl<'a, 'pkg> Eval<'a, 'pkg> {
+    fn new(ctxt: &'a GlobalCtxt<'pkg>) -> Eval<'a, 'pkg> {
+        Eval {
+            ctxt,
+            depth: 0,
+            body: None,
+        }
+    }
+
     fn item(&mut self, def: DefId, span: Span) -> Result<ConstValue, ConstError> {
         let value = match self.ctxt.pkg().item(def) {
             Some(ItemKind::Const(data)) => data.value.as_ref(),
@@ -531,7 +736,7 @@ impl Eval<'_, '_> {
             || crate::interp::has_call(self.ctxt, value)
             || crate::interp::has_block_statements(value)
         {
-            return crate::interp::eval_initializer(self.ctxt, def, ty);
+            return crate::interp::eval_initializer(self.ctxt, def, ty, Substs::empty());
         }
         self.depth += 1;
         if self.depth > 64 {
@@ -554,7 +759,7 @@ impl Eval<'_, '_> {
                 kind,
                 DefKind::Variant | DefKind::Struct | DefKind::Fn | DefKind::AssocFn
             ) {
-                return self.named(*def, ty, expr.span);
+                return self.named(*def, ty, expr);
             }
         }
         if let ExprKind::Call(callee, _) = &expr.kind {
@@ -752,7 +957,7 @@ impl Eval<'_, '_> {
                 if found != element {
                     return Err(self.mismatch(element, found, inner.span));
                 }
-                match self.named(*def, array.unwrap_or(slice), inner.span)? {
+                match self.named(*def, array.unwrap_or(slice), inner)? {
                     ConstValue::Array(items) => Ok(items),
                     ConstValue::Repeat(item, len) => elements_of(*item, len, inner.span),
                     _ => Err(unsupported(inner.span)),
@@ -872,7 +1077,7 @@ impl Eval<'_, '_> {
     /// array indexed by a constant, which must have the type expected here.
     fn operand(&mut self, expr: &HirExpr, ty: Ty) -> Result<ConstValue, ConstError> {
         if let ExprKind::Res(Res::Def(def), _) = &expr.kind {
-            return self.named(*def, ty, expr.span);
+            return self.named(*def, ty, expr);
         }
         let (value, found) = self.place(expr)?;
         if !self.same(found, ty) {
@@ -891,7 +1096,7 @@ impl Eval<'_, '_> {
                     .ctxt
                     .type_of(*def)
                     .ok_or_else(|| unsupported(expr.span))?;
-                Ok((self.named(*def, ty, expr.span)?, ty))
+                Ok((self.named(*def, ty, expr)?, ty))
             }
             ExprKind::Field(base, name) => {
                 let (value, ty) = self.place(base)?;
@@ -967,7 +1172,11 @@ impl Eval<'_, '_> {
     }
 
     /// Another constant, which must have the type expected here.
-    fn named(&mut self, def: DefId, ty: Ty, span: Span) -> Result<ConstValue, ConstError> {
+    fn named(&mut self, def: DefId, ty: Ty, expr: &HirExpr) -> Result<ConstValue, ConstError> {
+        let span = expr.span;
+        let read = (self.body)
+            .and_then(|(owner, results)| results.trait_consts.get(&HirId::new(owner, expr.id)));
+        let def = read.map_or(def, |(def, _)| *def);
         let Some(found) = self.ctxt.type_of(def) else {
             return Err(unsupported(span));
         };
@@ -980,7 +1189,16 @@ impl Eval<'_, '_> {
         if !self.same(found, ty) {
             return Err(self.mismatch(ty, found, span));
         }
-        self.item(def, span)
+        match read {
+            Some((_, substs)) => {
+                expand(eval_const_at(self.ctxt, def, substs)?, span).map_err(|mut error| {
+                    error.span = span;
+                    error
+                })
+            }
+            None if in_trait(self.ctxt, def) => Err(waits(span)),
+            None => self.item(def, span),
+        }
     }
 
     /// Whether `a` and `b` are one type, lifetimes aside.
@@ -1283,6 +1501,7 @@ pub(crate) fn error(code: Code, span: Span, message: impl Into<String>) -> Const
         span,
         message: message.into(),
         note: None,
+        waits: false,
     }
 }
 

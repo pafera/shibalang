@@ -354,12 +354,21 @@ impl Lowerer<'_, '_> {
         false
     }
 
+    /// Whether the types the const `def` is read at decide its value, or whose
+    /// value it is.
+    fn typed_const(&self, expr: &HirExpr, def: DefId) -> bool {
+        let key = HirId::new(self.hir_owner, expr.id);
+        (self.results.trait_consts.get(&key)).is_some_and(|&(read, _)| {
+            read != def || shiba_typeck::eval_const(self.ctxt, def).is_err_and(|error| error.waits)
+        })
+    }
+
     /// Rust's promotion of `&CONST` and `&[]` to `'static`: a `const`
     /// item's read-only copy, and an empty array reached through a raw
     /// pointer (it has no bytes, so any address holds it).
     pub(super) fn promoted(&mut self, inner: &HirExpr) -> Option<Place> {
         match &inner.kind {
-            ExprKind::Res(Res::Def(def), _) => {
+            ExprKind::Res(Res::Def(def), _) if !self.typed_const(inner, *def) => {
                 let pkg = self.ctxt.pkg();
                 let data = pkg.def(*def);
                 let in_trait = data
@@ -398,7 +407,9 @@ impl Lowerer<'_, '_> {
                 {
                     return None;
                 }
-                let value = shiba_typeck::eval_expr(self.ctxt, inner, ty).ok()?;
+                let value =
+                    shiba_typeck::eval_expr(self.ctxt, self.hir_owner, self.results, inner, ty)
+                        .ok()?;
                 Some(self.promoted_place(ty, value))
             }
         }

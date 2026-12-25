@@ -1,0 +1,19 @@
+// A constant that fails at the types a function names is an error though
+// nothing calls the function.
+trait Num {
+    const K: usize = 1
+}
+
+struct D
+
+impl Num for D {}
+
+struct H<T> { t: T }
+
+impl<T> H<T> where T: Num {
+    const LESS: usize = T::K - 2
+}
+
+pub fn unused() -> usize {
+    H::<D>::LESS //~ E0729 18:5
+}

@@ -1,0 +1,139 @@
+//! stdout:
+//! 5 1 9 59
+//! 11 3 51
+//! S default
+//! 10 2 true false
+//! [5, 1] [5, 9] 5
+//! one
+//! 1 2 2 [1, 2]
+//! 8 4 6
+// A constant reads the value of the impl at its types, not the trait's default.
+trait Num {
+    const K: usize = 1
+    const NEXT: usize = double(Self::K)
+}
+
+const fn double(x: usize) -> usize {
+    x * 2
+}
+
+struct S
+
+struct D
+
+struct G<T> { t: T }
+
+impl Num for S {
+    const K: usize = 5
+}
+
+impl Num for D {}
+
+impl<T> Num for G<T> {
+    const K: usize = 9
+}
+
+trait Named {
+    const NAME: &'static str = "default"
+}
+
+impl Named for S {
+    const NAME: &'static str = "S"
+}
+
+impl Named for D {}
+
+const fn pair<A, B>() -> usize where A: Num, B: Num {
+    A::K * 10 + <B as Num>::K
+}
+
+const IMPL: usize = <S as Num>::K
+
+const DEFAULT: usize = <D as Num>::K
+
+const GENERIC: usize = <G<u8> as Num>::K
+
+const PAIR: usize = pair::<S, G<u8>>()
+
+const BOTH: [usize; 2] = [<S as Num>::K, <D as Num>::K]
+
+static NAME: &str = <S as Named>::NAME
+
+struct H<T> { t: T }
+
+impl<T> H<T> where T: Num {
+    const OWN: usize = T::K
+    const MORE: usize = Self::OWN * 2 + 1
+    const BIG: bool = T::K > 3
+}
+
+const OUTSIDE: usize = H::<S>::OWN * 10 + H::<D>::OWN
+
+fn kept() -> &'static [usize] {
+    &[H::<S>::OWN, <G<u8> as Num>::K]
+}
+
+struct Two<T> { t: T }
+
+impl Two<u8> {
+    const N: usize = 1
+}
+
+impl<T> Two<Vec<T>> {
+    const N: usize = 2
+}
+
+trait Event {
+    fn name(&self) -> &str
+}
+
+trait Handler<E> {
+    const ID: u32 = 3
+}
+
+impl Handler<Box<dyn Event>> for S {
+    const ID: u32 = 8
+}
+
+impl Handler<u8> for Box<dyn Fn(i32) -> i32> {
+    const ID: u32 = 4
+}
+
+fn id<X, E>() -> u32 where X: Handler<E> {
+    X::ID
+}
+
+struct Hold<A, B> {
+    a: A
+    b: B
+}
+
+impl<A, B> Hold<A, B> where B: Num {
+    const N: usize = B::K + 1
+}
+
+fn main() {
+    println("{IMPL} {DEFAULT} {GENERIC} {PAIR}")
+    println("{} {} {OUTSIDE}", H::<S>::MORE, H::<D>::MORE)
+    println("{NAME} {}", <D as Named>::NAME)
+    println("{} {} {} {}", <S as Num>::NEXT, D::NEXT, H::<S>::BIG, H::<D>::BIG)
+    let one: &'static usize = &<S as Num>::K
+    println("{BOTH:?} {:?} {one}", kept())
+    println(
+        "{}",
+        match 5_usize {
+            DEFAULT => "default"
+            IMPL => "one"
+            _ => "none"
+        },
+    )
+    let second: &'static usize = &Two::<Vec<u8>>::N
+    let both: &'static [usize] = &[Two::<u8>::N, Two::<Vec<u8>>::N]
+    println("{} {} {second} {both:?}", Two::<u8>::N, Two::<Vec<u8>>::N)
+    println(
+        "{} {} {}",
+        id::<S, Box<dyn Event>>(),
+        id::<Box<dyn Fn(i32) -> i32>, u8>(),
+        Hold::<Box<dyn Event>, S>::N,
+    )
+}

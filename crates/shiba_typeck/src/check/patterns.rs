@@ -869,7 +869,15 @@ impl Checker<'_, '_> {
                     return self.error_ty();
                 }
                 let aggregate = matches!(self.tcx().kind(ty), TyKind::Tuple(_) | TyKind::Adt(..));
-                let value = crate::consts::eval_const(self.ctxt, id);
+                let value = crate::consts::eval_declared(self.ctxt, id);
+                if value.as_ref().is_err_and(|error| error.waits) {
+                    let message = format!(
+                        "the value of `{}` depends on the type it is read through, so it is not a pattern; read it in a `const` item and match that, or compare with `==` in a guard",
+                        data.name
+                    );
+                    self.emit(codes::E0710, span, message);
+                    return self.error_ty();
+                }
                 if aggregate && value.is_ok_and(|value| !crate::consts::pattern_value(&value)) {
                     let message = format!(
                         "`{}` holds a slice, array or `fn` pointer, which is not a pattern; match its variant or fields",

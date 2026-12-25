@@ -386,7 +386,10 @@ impl Checker<'_, '_> {
 
     /// `item`, another inherent impl's const: record it as the
     /// inherent path does, so mono and the interpreter read its value.
-    pub(super) fn picked_item_ty(&mut self, expr: &HirExpr, item: DefId) -> Ty {
+    pub(super) fn picked_item_ty(&mut self, expr: &HirExpr, item: DefId, args: &[HirType]) -> Ty {
+        if self.generic_const_impl(item).is_some() {
+            return self.generic_const_ty(expr, item, &Some(args.to_vec()));
+        }
         let span = expr.span;
         let imp = self.ctxt.pkg().def(item).parent.expect("an impl's const");
         let generics = self.ctxt.generics_of(imp).clone();
@@ -484,6 +487,90 @@ impl Checker<'_, '_> {
         named(declared).then_some(imp)
     }
 
+    /// The impl with type parameters the const `id` belongs to: they may
+    /// decide its value.
+    pub(super) fn generic_const_impl(&self, id: DefId) -> Option<DefId> {
+        let pkg = self.ctxt.pkg();
+        let data = pkg.def(id);
+        let imp = data.parent.filter(|_| data.kind == DefKind::AssocConst)?;
+        (pkg.def(imp).kind == DefKind::Impl
+            && !self.ctxt.generics_of(imp).params.is_empty()
+            && (self.ctxt.type_of(id)).is_some_and(|ty| crate::consts::is_scalar(self.tcx(), ty)))
+        .then_some(imp)
+    }
+
+    /// `H::<T>::S` for a const of [`Self::generic_const_impl`]: records the
+    /// arguments it is read at.
+    pub(super) fn generic_const_ty(
+        &mut self,
+        expr: &HirExpr,
+        id: DefId,
+        args: &Option<Vec<HirType>>,
+    ) -> Ty {
+        self.check_deprecated(id, expr.span);
+        let tcx = self.tcx();
+        let imp = self.generic_const_impl(id).expect("checked by the caller");
+        let generics = self.ctxt.generics_of(imp);
+        let (lifetimes, params) = (generics.lifetimes.len(), generics.params.len());
+        let mut substs = vec![GenericArg::Region(Region::Erased); lifetimes];
+        substs.extend(
+            (0..params).map(|_| GenericArg::Ty(self.infcx.var_at(VarKind::General, expr.span))),
+        );
+        let substs = Substs::new(substs);
+        let alias = args.iter().flatten().find_map(|arg| match &arg.kind {
+            shiba_hir::TypeKind::Candidates(alias, _) => alias.as_deref(),
+            _ => None,
+        });
+        let written = match Self::split_turbofish(args).0.map(|through| &through.kind) {
+            Some(shiba_hir::TypeKind::Qualifier(inner) | shiba_hir::TypeKind::QSelf(inner, _)) => {
+                Some(&**inner)
+            }
+            Some(_) => Self::split_turbofish(args).0,
+            None => alias,
+        };
+        if let (Some(written), Some(self_ty)) = (written, self.ctxt.type_of(imp)) {
+            let written = self.lower(written);
+            self.infcx.unify(substs.subst(tcx, self_ty), written);
+        }
+        // The resolver may have named another impl's.
+        let named = matches!(&expr.kind, ExprKind::Res(Res::Def(named), _) if *named == id);
+        self.generic_consts.push((expr.id, named));
+        self.results
+            .trait_consts
+            .insert(self.hir(expr.id), (id, substs));
+        self.ctxt.type_of(id).unwrap_or_else(|| self.error_ty())
+    }
+
+    /// Forget the types a const is read at when they do not decide its value:
+    /// they may stay open then.
+    pub(super) fn settle_generic_consts(&mut self) {
+        let tcx = self.tcx();
+        for (id, named) in std::mem::take(&mut self.generic_consts) {
+            let key = self.hir(id);
+            let Some((def, substs)) = self.results.trait_consts.get(&key).cloned() else {
+                continue;
+            };
+            if crate::consts::eval_declared(self.ctxt, def).is_err_and(|error| error.waits) {
+                continue;
+            }
+            let open: Vec<Ty> = substs.tys().collect();
+            self.results.trait_consts.remove(&key);
+            if !named {
+                let read = (def, Substs::empty());
+                self.results.trait_consts.insert(key, read);
+            }
+            let mut stack = open;
+            while let Some(ty) = stack.pop() {
+                let ty = self.infcx.resolve(ty);
+                if let TyKind::Infer(_) = tcx.kind(ty) {
+                    self.infcx.bind_error(ty);
+                } else {
+                    stack.extend(ty.walk(tcx));
+                }
+            }
+        }
+    }
+
     /// `H::<'b>::S` for an inherent const of `impl<'b> H<'b>`: the impl's
     /// lifetimes from the path, then its type parameters.
     pub(super) fn inherent_const_ty(
@@ -572,15 +659,7 @@ impl Checker<'_, '_> {
         let Some(declared) = self.ctxt.type_of(id) else {
             return self.error_ty();
         };
-        let tcx = self.tcx();
-        let scalar = |ty: Ty| match tcx.kind(ty) {
-            TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char => {
-                true
-            }
-            TyKind::Ref(_, _, inner) => matches!(tcx.kind(inner), TyKind::Str),
-            _ => false,
-        };
-        if !scalar(declared) {
+        if !crate::consts::is_scalar(self.tcx(), declared) {
             let message = format!(
                 "`{}` is a trait's associated const of a type other than a number, `bool`, `char` or `&str`, which is not readable through a type parameter or `Self` yet; name the implementing type",
                 self.ctxt.pkg().def(id).name
