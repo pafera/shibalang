@@ -43,6 +43,7 @@ These choices can look like mistakes or gaps. They are deliberate. Each entry gi
 
 - **`panic = "abort"` is the default, but a panicking thread always unwinds.** A server can then lose one worker and continue. On the main thread nobody is left to use the values.
 - **`catch_unwind` catches only with `panic = "unwind"`.** With `abort` there is nothing to clean up the skipped functions.
+- **A call moves its arguments once all of them are computed,** and so do a struct literal, a tuple and an array. Rust moves each one as it is reached; only one that is converted on the way, as to a `Box<dyn Trait>`, moves then here too. So `f(v, v.len())` compiles here, and if a later argument panics, the values named before it are dropped with their variables, not first.
 - **`catch_unwind` returns a `Panic`, not `Box<dyn Any>`.** A panic always carries text, so there is nothing to downcast.
 
 ## Modules and packages
