@@ -460,6 +460,7 @@ impl<'r, 'a> Lowering<'r, 'a> {
                     self.r.unsure_self(path);
                     res = Res::Err;
                 }
+                res = self.scoped_fn(path, res);
                 let mut args = self.turbofish(path, turbofish.as_deref());
                 let own = self.ctx.self_ty.and_then(|id| self.r.impl_adt(id));
                 let through_self = path.segments[0].name.as_str() == "Self"
@@ -1110,6 +1111,51 @@ impl<'r, 'a> Lowering<'r, 'a> {
         Some(through)
     }
 
+    /// The trait of the impl around, which a fn's path has in scope.
+    fn trait_around(&self, kind: DefKind) -> Option<DefId> {
+        let imp = self.ctx.self_ty.filter(|_| kind == DefKind::AssocFn)?;
+        self.r.impl_trait(imp)
+    }
+
+    /// `H::f` found by its name in an impl whose trait is not in scope: the `f` of the
+    /// one trait in scope that gives `H` one. The trait of the impl around is in scope.
+    fn scoped_fn(&mut self, path: &ast::Path, res: Res) -> Res {
+        let (Res::Def(id), [prefix @ .., last]) = (res, &path.segments[..]) else {
+            return res;
+        };
+        let (Some(first), Some(end)) = (prefix.first(), prefix.last()) else {
+            return res;
+        };
+        if self.r.package.def(id).kind != DefKind::AssocFn || first.name.as_str() == "Self" {
+            return res;
+        }
+        let module = self.ctx.module;
+        let of = (self.r.package.def(id).parent).and_then(|imp| self.r.impl_trait(imp));
+        let around = self.trait_around(DefKind::AssocFn);
+        if of.is_none_or(|of| around == Some(of) || self.r.trait_in_scope(module, of)) {
+            return res;
+        }
+        let prefix = ast::Path::new(prefix.to_vec(), first.span.merge(end.span));
+        let head = match self.quiet_type_res(&prefix) {
+            Res::Prim(prim) => ImplHead::Prim(prim),
+            Res::Def(ty) => match self.r.alias_head(ty) {
+                Some(head) => head,
+                None => ImplHead::Def(ty),
+            },
+            _ => return res,
+        };
+        let traits = (self.r).assoc_traits(module, around, head, last.name, DefKind::AssocFn);
+        // Of two, typeck picks: `assoc_candidates`.
+        let [of] = traits[..] else {
+            return res;
+        };
+        let impls = self.r.impls.get(&head).into_iter().flatten();
+        let item = (impls.filter(|&&imp| self.r.impl_trait(imp) == Some(of)))
+            .find_map(|&imp| self.r.child(imp, last.name))
+            .or_else(|| self.r.child(of, last.name));
+        item.map_or(res, Res::Def)
+    }
+
     /// `H::S` where a trait in scope gives `H` a const `S` (one too):
     /// those traits go last in the arguments, for typeck to keep the ones
     /// whose impl applies at the path's type.
@@ -1224,7 +1270,8 @@ impl<'r, 'a> Lowering<'r, 'a> {
             return args;
         }
         // One trait too, for typeck to pick the impl that applies.
-        let traits = self.r.assoc_traits(self.ctx.module, head, name, kind);
+        let around = self.trait_around(kind);
+        let traits = (self.r).assoc_traits(self.ctx.module, around, head, name, kind);
         // Typeck reads one trait's fn through the resolver's item.
         let fewest = if kind == DefKind::AssocFn { 2 } else { 1 };
         // An inherent const with no trait beside it still goes to
@@ -1737,7 +1784,7 @@ impl<'r, 'a> Lowering<'r, 'a> {
         if matches!(head, ImplHead::Def(ty) if generic(ty)) {
             return res;
         }
-        let traits = (self.r).assoc_traits(self.ctx.module, head, name, DefKind::AssocConst);
+        let traits = (self.r).assoc_traits(self.ctx.module, None, head, name, DefKind::AssocConst);
         let certain_impl = |trait_: DefId| {
             (self.r.impls.get(&head).into_iter().flatten())
                 .copied()

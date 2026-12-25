@@ -306,6 +306,18 @@ impl Checker<'_, '_> {
             self.emit(codes::E0715, span, message);
             return Pick::Ambiguous;
         }
+        if let ([(trait_, _)], DefKind::AssocFn) = (&applies[..], kind) {
+            // The resolver's fn is of a trait that is not in scope, or not of this type.
+            let of = parent.map(|at| self.ctxt.impl_trait_ref(at).map_or(at, |of| of.trait_));
+            if of != Some(*trait_) {
+                let trait_ = pkg.def(*trait_).name;
+                let message = format!(
+                    "`{name}` is the one of `{trait_}` here; write `<Type as {trait_}>::{name}` to call it"
+                );
+                self.emit(codes::E0724, span, message);
+                return Pick::Ambiguous;
+            }
+        }
         if applies.len() < 2 {
             return Pick::Keep;
         }

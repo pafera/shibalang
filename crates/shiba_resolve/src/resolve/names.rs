@@ -223,6 +223,7 @@ impl Resolver<'_> {
     pub(super) fn assoc_traits(
         &self,
         module: DefId,
+        around: Option<DefId>,
         head: ImplHead,
         name: Symbol,
         kind: DefKind,
@@ -247,7 +248,7 @@ impl Resolver<'_> {
             let declared = self.child(trait_, name);
             if traits.contains(&trait_)
                 || !declared.is_some_and(|item| self.package.def(item).kind == kind)
-                || !self.trait_in_scope(module, trait_)
+                || !(around == Some(trait_) || self.trait_in_scope(module, trait_))
             {
                 continue;
             }
@@ -268,13 +269,23 @@ impl Resolver<'_> {
     /// Whether `trait_` is in scope at `module` under any name (`as Z`,
     /// `as _`, a block's `use`), as rustc's trait candidates.
     pub(super) fn trait_in_scope(&self, module: DefId, trait_: DefId) -> bool {
-        if self.item_in_scope(module, self.package.def(trait_).name, true) == Some(trait_)
+        self.trait_named(module, trait_) || self.in_rust_prelude(trait_)
+    }
+
+    /// [`Self::trait_in_scope`] with no trait of Rust's prelude that std's lacks.
+    fn trait_named(&self, module: DefId, trait_: DefId) -> bool {
+        let data = self.package.def(trait_);
+        if self.item_in_scope(module, data.name, true) == Some(trait_)
             || self.block_uses.iter().any(|&(_, id, _)| id == trait_)
         {
             return true;
         }
         let mut at = Some(module);
         while let Some(module) = at {
+            // The module's own trait, whose name an item of a block may hide.
+            if data.parent == Some(module) {
+                return true;
+            }
             if (self.imports.get(&module)).is_some_and(|names| {
                 names
                     .type_ns
@@ -287,6 +298,22 @@ impl Resolver<'_> {
             at = self.around_block(module);
         }
         false
+    }
+
+    /// Whether `trait_` is one that Rust's prelude has and std's does not.
+    fn in_rust_prelude(&self, trait_: DefId) -> bool {
+        let data = self.package.def(trait_);
+        matches!(
+            data.name.as_str(),
+            "AsMut"
+                | "AsRef"
+                | "DoubleEndedIterator"
+                | "ExactSizeIterator"
+                | "Extend"
+                | "FromIterator"
+                | "ToOwned"
+        ) && (data.parent)
+            .is_some_and(|at| self.package.def(self.package_of(at)).name.as_str() == "std")
     }
 
     /// The traits with a method `name` that `module` imports by a `use` of
@@ -340,7 +367,7 @@ impl Resolver<'_> {
                 .collect()
         });
         (marked.iter().copied())
-            .filter(|&id| self.child(id, name).is_some() && self.trait_in_scope(module, id))
+            .filter(|&id| self.child(id, name).is_some() && self.trait_named(module, id))
             .collect()
     }
 
@@ -448,8 +475,8 @@ impl Resolver<'_> {
         let mut found = of(None);
         let mut trait_ = None;
         if found.is_empty() {
-            let mut traits = self.assoc_traits(module, head, name, DefKind::AssocFn);
-            traits.extend(self.assoc_traits(module, head, name, DefKind::AssocConst));
+            let mut traits = self.assoc_traits(module, None, head, name, DefKind::AssocFn);
+            traits.extend(self.assoc_traits(module, None, head, name, DefKind::AssocConst));
             let [only] = traits[..] else {
                 return None;
             };
@@ -572,7 +599,7 @@ impl Resolver<'_> {
         }
     }
 
-    fn impl_trait(&self, imp: DefId) -> Option<DefId> {
+    pub(super) fn impl_trait(&self, imp: DefId) -> Option<DefId> {
         Some(self.impl_decl(imp)?.trait_ref.as_ref()?.trait_)
     }
 
@@ -991,7 +1018,7 @@ impl Resolver<'_> {
         // An impl further on in the file has no header yet, and may be the one meant.
         if self.in_len && maybe.is_empty() && !self.unlowered_const(name).is_empty() {
             // Typeck, which knows them all, picks among the traits in scope.
-            let traits = self.assoc_traits(module, head, name, DefKind::AssocConst);
+            let traits = self.assoc_traits(module, None, head, name, DefKind::AssocConst);
             let item = traits.first().and_then(|&trait_| self.child(trait_, name));
             self.unsure_inherent =
                 item.is_none() && !self.other_trait_consts(module, imp, head, name).is_empty();

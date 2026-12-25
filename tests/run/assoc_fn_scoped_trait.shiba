@@ -1,0 +1,66 @@
+//! stdout:
+//! 20 20 21 22
+//! 20 22
+//! 10 11
+//! exit: 0
+// A path's fn is of the trait in scope, not of the first impl with the name.
+mod m {
+    pub trait Hidden {
+        fn only() -> i64
+    }
+
+    pub trait Hidden2 {
+        fn only() -> i64
+    }
+
+    impl Hidden for u8 {
+        fn only() -> i64 {
+            10
+        }
+    }
+
+    impl Hidden2 for u8 {
+        fn only() -> i64 {
+            20
+        }
+    }
+
+    pub struct S
+
+    pub struct G<T> { v: Option<T> }
+
+    impl Hidden for S {
+        fn only() -> i64 {
+            11
+        }
+    }
+
+    impl Hidden2 for S {
+        fn only() -> i64 {
+            21
+        }
+    }
+
+    impl Hidden for G<u8> {
+        fn only() -> i64 {
+            12
+        }
+    }
+
+    impl<T> Hidden2 for G<T> {
+        fn only() -> i64 {
+            22
+        }
+    }
+}
+
+use m::{G, Hidden2, S}
+
+type B = u8
+
+fn main() {
+    println("{} {} {} {}", u8::only(), B::only(), S::only(), G::<u8>::only())
+    let f: fn() -> i64 = u8::only
+    println("{} {}", f(), G::<i8>::only())
+    println("{} {}", <u8 as m::Hidden>::only(), <S as m::Hidden>::only())
+}
