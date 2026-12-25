@@ -1,0 +1,255 @@
+//! Commands, events and files without a window. `smoke_tests` has the window.
+use std::json
+use std::json::Value
+use std::sync::Mutex
+use std::sync::mpsc
+use std::time::Duration
+
+use pkg::app::AppHandle
+use pkg::app::Builder
+use pkg::app::Emitter
+use pkg::app::Manager
+use pkg::config::Context
+use pkg::ipc
+use pkg::ipc::Answer
+use pkg::ipc::Call
+use pkg::ipc::Command
+use pkg::ipc::Invoke
+use pkg::page
+use pkg::plugin::TauriPlugin
+
+const CONFIG: &str = "{\"productName\": \"Demo\", \"identifier\": \"com.example.demo\", \"app\": {\"windows\": [{\"title\": \"T\"}], \"security\": {\"csp\": {\"default-src\": \"'self'\", \"img-src\": [\"'self'\", \"data:\"]}}}}"
+
+const CAPABILITY: &str = "{\"windows\": [\"main\"], \"permissions\": [\"core:default\", \"files:default\"]}"
+
+fn context() -> Context {
+    Context::new(
+        CONFIG,
+        "1.2.3",
+        vec![("index.html", b"<p>first"), ("a b.js", b"1"), ("docs/index.html", b"<p>docs")],
+        vec![CAPABILITY],
+    )
+}
+
+struct Count(Mutex<i32>)
+
+fn add(call: &Invoke) -> Result<Value, Value> {
+    let count = call.state::<Count>()?
+    let by: i32 = call.arg("by")?
+    let times: Option<i32> = call.arg("howOften")?
+    let mut now = count.0.lock()
+    *now += by * times.unwrap_or(1)
+    Ok(json::to_value(&*now))
+}
+
+fn fail(_call: &Invoke) -> Result<Value, Value> {
+    Err("no".to_json())
+}
+
+fn unmanaged(call: &Invoke) -> Result<Value, Value> {
+    let _ = call.state::<String>()?
+    Ok(Value::Null)
+}
+
+fn where_am_i(call: &Invoke) -> Result<Value, Value> {
+    let thread = std::thread::current().id()
+    Ok(json::to_value(&(call.window().label().to_string(), thread)))
+}
+
+fn breaks(_call: &Invoke) -> Result<Value, Value> {
+    panic("this command breaks")
+}
+
+fn commands() -> Vec<Command> {
+    vec![
+        Command::new("add", add),
+        Command::new_async("add_later", add),
+        Command::new("fail", fail),
+        Command::new("unmanaged", unmanaged),
+        Command::new("where_am_i", where_am_i),
+        Command::new_async("where_am_i_later", where_am_i),
+        Command::new_async("breaks", breaks),
+    ]
+}
+
+fn app() -> AppHandle {
+    let files = TauriPlugin::new("files").commands(
+        vec![Command::new("open", fail), Command::new("erase", fail)],
+    ).default_permission(&["open"]).setup(
+        fn(app) {
+            app.manage(7u8)
+            Ok(())
+        },
+    )
+    Builder::default().manage(Count(Mutex::new(0))).invoke_handler(commands()).plugin(
+        files,
+    ).start_plugins(context(), None).unwrap()
+}
+
+fn send(app: &AppHandle, call: &Call<'_>) -> Option<Answer> {
+    let (tx, rx) = mpsc::channel()
+    ipc::answer(
+        app,
+        call,
+        move fn(answer) {
+            let _ = tx.send(answer)
+        },
+    )
+    rx.recv_timeout(Duration::from_secs(20)).ok()
+}
+
+fn call_from<'a>(label: &'a str, path: &'a str, body: &'a str) -> Call<'a> {
+    Call {
+        label,
+        method: "POST",
+        path,
+        origin: Some(ipc::ORIGIN),
+        content_type: "application/json",
+        body: body.as_bytes(),
+    }
+}
+
+fn invoke(app: &AppHandle, path: &str, body: &str) -> String {
+    let answer = send(app, &call_from("main", path, body)).unwrap()
+    let word = answer.headers.iter().find(fn(one) { one.0 == "tauri-response" }).unwrap().1.clone()
+    format("{} {word} {}", answer.status, String::from_utf8_lossy(&answer.body))
+}
+
+#[test]
+fn commands_get_their_arguments() {
+    let app = app()
+    assert_eq(invoke(&app, "/add", "{\"by\": 2}"), "200 ok 2")
+    assert_eq(invoke(&app, "/add", "{\"by\": 2, \"howOften\": 3}"), "200 ok 8")
+    assert_eq(invoke(&app, "/add_later", "{\"by\": 1, \"howOften\": null}"), "200 ok 9")
+    assert_eq(*app.state::<Count>().0.lock(), 9)
+    assert_eq(
+        invoke(&app, "/add", "{}"),
+        "200 error \"invalid args `by` for command `add`: command add missing required key by\"",
+    )
+    assert(
+        invoke(&app, "/add", "{\"by\": \"x\"}").starts_with(
+            "200 error \"invalid args `by` for command `add`: ",
+        ),
+    )
+    assert_eq(invoke(&app, "/fail", ""), "200 error \"no\"")
+    let here = std::thread::current().id()
+    assert_eq(invoke(&app, "/where_am_i", "{}"), format("200 ok [\"main\",{here}]"))
+    assert_ne(invoke(&app, "/where_am_i_later", "{}"), format("200 ok [\"main\",{here}]"))
+}
+
+#[test]
+fn a_command_that_cannot_run_is_an_error() {
+    let app = app()
+    assert_eq(invoke(&app, "/nothing", "{}"), "200 error \"Command nothing not found\"")
+    assert(invoke(&app, "/unmanaged", "{}").contains("state not managed for command `unmanaged`"))
+    // The page gets no answer from a task that breaks: the request is dropped.
+    assert(send(&app, &call_from("main", "/breaks", "{}")).is_none())
+}
+
+#[test]
+fn only_the_own_page_may_call() {
+    let app = app()
+    for origin in [None, Some("null"), Some("https://example.com"), Some("tauri://localhost/")] {
+        let mut call = call_from("main", "/add", "{\"by\": 5}")
+        call.origin = origin
+        let answer = send(&app, &call).unwrap()
+        assert_eq(answer.status, 403)
+        assert(!answer.headers.iter().any(fn(one) { one.0 == "access-control-allow-origin" }))
+    }
+    assert_eq(*app.state::<Count>().0.lock(), 0)
+}
+
+#[test]
+fn a_browser_may_ask_first() {
+    let app = app()
+    let mut call = call_from("main", "/add", "")
+    call.method = "OPTIONS"
+    let answer = send(&app, &call).unwrap()
+    assert_eq(answer.status, 200)
+    for wanted in ["access-control-allow-origin", "access-control-allow-headers"] {
+        assert(answer.headers.iter().any(fn(one) { one.0 == wanted }), wanted)
+    }
+    call.method = "GET"
+    assert_eq(send(&app, &call).unwrap().status, 405)
+    call.method = "POST"
+    call.body = b"{"
+    assert_eq(send(&app, &call).unwrap().status, 500)
+}
+
+#[test]
+fn a_plugins_command_needs_a_permission() {
+    let app = app()
+    assert_eq(app.try_state::<u8>().map(fn(n) { *n }), Some(7))
+    assert_eq(invoke(&app, "/plugin%3Afiles%7Copen", "{}"), "200 error \"no\"")
+    assert_eq(
+        invoke(&app, "/plugin%3Afiles%7Cerase", "{}"),
+        "200 error \"Command plugin:files|erase not allowed by ACL\"",
+    )
+    let other = send(&app, &call_from("side", "/plugin%3Afiles%7Copen", "{}")).unwrap()
+    assert(String::from_utf8_lossy(&other.body).contains("not allowed by ACL"))
+}
+
+#[test]
+fn the_first_value_of_a_type_stays() {
+    let app = app()
+    assert(app.manage("one".to_string()))
+    let first = app.state::<String>()
+    assert(!app.manage("two".to_string()))
+    assert_eq(first.as_str(), "one")
+    assert(app.try_state::<i64>().is_none())
+}
+
+#[test]
+fn an_event_name_is_checked() {
+    let app = app()
+    assert(app.emit("a b", 1).is_err())
+    // Nobody listens, so nothing is sent.
+    app.emit("a-b", 1).unwrap()
+}
+
+#[test]
+fn files_are_found_as_in_tauri() {
+    let context = context()
+    let get = fn(path: &str) {
+        let answer = page::file(&context, path)
+        let kind = answer.headers[0].1.clone()
+        format("{} {kind} {}", answer.status, String::from_utf8_lossy(&answer.body))
+    }
+    assert_eq(get("/"), "200 text/html; charset=utf-8 <p>first")
+    assert_eq(get("/a%20b.js"), "200 text/javascript; charset=utf-8 1")
+    assert_eq(get("/docs"), "200 text/html; charset=utf-8 <p>docs")
+    assert_eq(get("/some/route"), "200 text/html; charset=utf-8 <p>first")
+    let policy = page::file(&context, "/").headers[1].1.clone()
+    assert_eq(
+        policy,
+        "default-src 'self'; img-src 'self' data:; connect-src 'self' ipc://localhost",
+    )
+    assert_eq(page::file(&context, "/a%20b.js").headers.len(), 1)
+    let empty = Context::new(CONFIG, "1", Vec::new(), Vec::new())
+    assert_eq(page::file(&empty, "/x").status, 404)
+}
+
+#[test]
+fn a_url_is_split() {
+    assert_eq(page::split("tauri://localhost/a/b?c#d"), ("tauri", "/a/b"))
+    assert_eq(page::split("ipc://localhost"), ("ipc", "/"))
+    assert_eq(ipc::decode("%e2%82%ac%zz%4"), "€%zz%4")
+}
+
+#[test]
+fn a_bad_configuration_is_an_error() {
+    let context = context()
+    assert_eq(context.config().identifier, "com.example.demo")
+    assert_eq(context.package_info().version, "1.2.3")
+    let bad = fn(text: &'static str) {
+        Context::new(text, "1", Vec::new(), Vec::new()).config.unwrap_err()
+    }
+    assert(bad("{").to_string().starts_with("invalid configuration: tauri.conf.json: "))
+    assert(bad("{}").to_string().contains("no `identifier`"))
+    let twice = "{\"identifier\": \"a\", \"app\": {\"windows\": [{}, {}]}}"
+    assert_eq(bad(twice).to_string(), "a window with label `main` already exists")
+    let split = "{\"identifier\": \"a\", \"app\": {\"security\": {\"csp\": \"a\\nb: c\"}}}"
+    assert(bad(split).to_string().contains("`csp` is not a policy"))
+    let named = "{\"identifier\": \"a\", \"app\": {\"security\": {\"capabilities\": \"safe\"}}}"
+    assert(bad(named).to_string().contains("`capabilities` is not a list"))
+}

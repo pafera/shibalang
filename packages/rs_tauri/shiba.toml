@@ -1,0 +1,15 @@
+[package]
+name = "rs_tauri"
+version = "0.1.0"
+description = "the API of the Rust crate tauri on the system web view, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies]
+rs_tokio = { path = "../rs_tokio" }
+webview = { path = "../webview" }
+
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"

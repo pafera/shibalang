@@ -185,6 +185,8 @@ fn dialog_answers_split_and_join_back() {
     assert_eq(dialog::extensions_text(&open_spec(&["png", "jpg"])), "png,jpg")
     let buttons: Vec<String> = vec![String::from("Save"), String::from("Cancel")]
     assert_eq(dialog::buttons_text(&buttons), "Save\nCancel")
+    assert_eq(dialog::buttons_text(&[String::from("Save\nall")]), "Save all")
+    assert_eq(dialog::extensions_text(&open_spec(&["png", "*"])), "")
     assert_eq(dialog::pressed_label(&buttons, 0), Some(String::from("Save")))
     assert_eq(dialog::pressed_label(&buttons, 1), Some(String::from("Cancel")))
     assert_eq(dialog::pressed_label(&buttons, -1), None)

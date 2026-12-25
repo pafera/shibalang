@@ -1458,10 +1458,17 @@ fn a_self_signed_server_on_a_non_loopback_address_is_not_trusted() {
                 !seen.lock().contains(&LoadPhase::Finished),
                 "an untrusted host never finishes a load",
             )
-            let url = ask(&d, addr, fn(p) -> Option<String> { p.url() })
+            // Until the load has failed, the pane may name the page it asks for.
+            wait_until(
+                "the pane to give up the untrusted page",
+                fn() {
+                    let url = ask(&d, addr, fn(p) -> Option<String> { p.url() })
+                    !url.unwrap_or_default().starts_with("https:")
+                },
+            )
             assert(
-                !url.unwrap_or_default().starts_with("https:"),
-                "the pane never committed the untrusted page",
+                !seen.lock().contains(&LoadPhase::Finished),
+                "an untrusted host never finishes a load",
             )
         },
     )

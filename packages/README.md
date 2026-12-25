@@ -70,7 +70,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`term`](term/README.md) | text user interfaces |
 | [`usernotify`](usernotify/README.md) | notifications; macOS only |
 | [`vt`](vt/README.md) | turns terminal output into a screen |
-| [`webview`](webview/README.md) | a window with a web page; macOS and Windows |
+| [`webview`](webview/README.md) | a window with a web page; macOS, Windows and Linux |
 
 ## For imported Rust programs
 
@@ -100,6 +100,13 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_sha2`](rs_sha2/README.md) | SHA-256 and SHA-512, as `sha2` |
 | [`rs_sqlparser`](rs_sqlparser/README.md) | SQL to a syntax tree, as `sqlparser` 0.63 |
 | [`rs_sysinfo`](rs_sysinfo/README.md) | processes and the system, as `sysinfo` |
+| [`rs_tauri`](rs_tauri/README.md) | desktop programs with a web page, as `tauri` 2 |
+| [`rs_tauri_plugin_dialog`](rs_tauri_plugin_dialog/README.md) | file dialogs and messages, as `tauri-plugin-dialog` 2 |
+| [`rs_tauri_plugin_notification`](rs_tauri_plugin_notification/README.md) | messages in the notification area, as `tauri-plugin-notification` 2 |
+| [`rs_tauri_plugin_opener`](rs_tauri_plugin_opener/README.md) | open links and files in the system's programs, as `tauri-plugin-opener` 2 |
+| [`rs_tauri_plugin_process`](rs_tauri_plugin_process/README.md) | the page ends or restarts its program, as `tauri-plugin-process` 2 |
+| [`rs_tauri_plugin_single_instance`](rs_tauri_plugin_single_instance/README.md) | one running copy of a program, as `tauri-plugin-single-instance` 2 |
+| [`rs_tauri_specta`](rs_tauri_specta/README.md) | the commands of a program, as `tauri-specta` 2 |
 | [`rs_tokio`](rs_tokio/README.md) | tasks, time, sync and TCP on threads, as `tokio` 1 |
 | [`rs_tokio_postgres`](rs_tokio_postgres/README.md) | PostgreSQL client, as `tokio-postgres` 0.7 |
 | [`rs_tokio_util`](rs_tokio_util/README.md) | the codecs of `tokio-util` 0.7 |

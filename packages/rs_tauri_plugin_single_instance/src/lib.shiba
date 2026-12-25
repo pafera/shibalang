@@ -1,0 +1,382 @@
+//! `tauri-plugin-single-instance`: a second start of the program gives its
+//! arguments to the first and ends.
+//!
+//! The first holds a lock on a file in a folder of the user's own. Next to it is
+//! a file with a port of this computer and a secret, which only the user can read.
+use std::env
+use std::error
+use std::fs
+use std::fs::File
+use std::io
+use std::io::Read
+use std::io::Write
+use std::json
+use std::json::Deserialize
+use std::json::Serialize
+use std::net::TcpListener
+use std::net::TcpStream
+use std::path::PathBuf
+use std::process
+use std::sync::Arc
+use std::sync::Mutex
+use std::sync::atomic::AtomicUsize
+use std::thread
+use std::time::Duration
+use std::time::Instant
+
+use rs_tauri::AppHandle
+use rs_tauri::Manager
+use rs_tauri::TauriPlugin
+
+type Callback = Box<dyn FnMut(&AppHandle, Vec<String>, String) + Send>
+
+/// The most one start may send.
+const LIMIT: usize = 4 << 20
+
+/// How long one start waits for the other.
+const WAIT: Duration = Duration::from_secs(3)
+
+/// The most starts that are heard at the same time.
+const HEARD: usize = 16
+
+/// `again` runs on the main thread of the first start for each later one, with
+/// that one's arguments (the program first) and its folder. The later start ends
+/// in `Builder::build`.
+pub fn init<F>(
+    again: F,
+) -> TauriPlugin where F: FnMut(&AppHandle, Vec<String>, String) + Send + 'static {
+    let again: Callback = Box::new(again)
+    TauriPlugin::new("single-instance").setup(
+        move fn(app) {
+            let place = Place::of(&app.config().identifier)?
+            match place.enter()? {
+                Entry::First(lock, listener, secret) => {
+                    app.manage(Held(Mutex::new(Some((lock, place)))))
+                    serve(app.clone(), listener, secret, again)
+                }
+                Entry::Later => process::exit(0)
+                // The first does not answer, so this one is of more use.
+                Entry::Silent => {}
+            }
+            Ok(())
+        },
+    ).on_exit(fn(app) { destroy(app) })
+}
+
+/// Let another start be the first, before this one ends.
+pub fn destroy<M>(app: &M) where M: Manager {
+    let Some(held) = app.try_state::<Held>() else {
+        return
+    }
+    // Once: later the files may be another start's.
+    if let Some((lock, place)) = held.0.lock().take() {
+        let _ = fs::remove_file(&place.port)
+        let _ = lock.unlock()
+    }
+}
+
+struct Held(Mutex<Option<(File, Place)>>)
+
+struct Place {
+    lock: PathBuf
+    port: PathBuf
+}
+
+/// What the first start leaves for the others.
+#[derive(Serialize, Deserialize)]
+struct Door {
+    port: u16
+    secret: String
+}
+
+/// What a later start says.
+#[derive(Serialize, Deserialize)]
+struct Hello {
+    secret: String
+    args: Vec<String>
+    folder: String
+}
+
+enum Entry {
+    First(File, TcpListener, String)
+    Later
+    Silent
+}
+
+impl Place {
+    fn of(identifier: &str) -> Result<Place, io::Error> {
+        let folder = own_folder()?
+        let name: String = identifier.chars().map(
+            fn(c) {
+                if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
+                    c.to_string()
+                } else {
+                    format("_{:x}_", c as u32)
+                }
+            },
+        ).collect()
+        Ok(
+            Place {
+                lock: folder.join(format("{name}.lock")),
+                port: folder.join(format("{name}.port")),
+            },
+        )
+    }
+    fn enter(&self) -> Result<Entry, io::Error> {
+        let mut options = fs::OpenOptions::new()
+        let lock = options.create(true).write(true).truncate(false).open(&self.lock)?
+        let start = Instant::now()
+        while start.elapsed() < WAIT {
+            if lock.try_lock().is_ok() {
+                let listener = TcpListener::bind("127.0.0.1:0")?
+                let secret = secret()?
+                let door = Door { port: listener.local_addr()?.port(), secret: secret.clone() }
+                write_private(&self.port, &json::to_string(&door))?
+                return Ok(Entry::First(lock, listener, secret))
+            }
+            match self.tell() {
+                Ok(()) => return Ok(Entry::Later)
+                // It took the call but says nothing: do not call it again.
+                Err(why) if why.kind() == io::ErrorKind::WouldBlock ||
+                    why.kind() == io::ErrorKind::TimedOut => {
+                    break
+                }
+                // The first is still at its start, or at its end.
+                Err(_) => {}
+            }
+            thread::sleep(Duration::from_millis(100))
+        }
+        Ok(Entry::Silent)
+    }
+    /// Give the first start this one's arguments.
+    fn tell(&self) -> Result<(), io::Error> {
+        let door: Door = json::from_str(&fs::read_to_string(&self.port)?).map_err(bad)?
+        let mut stream = TcpStream::connect(("127.0.0.1", door.port))?
+        stream.set_read_timeout(Some(WAIT))?
+        let folder = env::current_dir().map(fn(path) { path.to_string_lossy() })
+        let hello = Hello {
+            secret: door.secret,
+            args: env::args(),
+            folder: folder.unwrap_or_default(),
+        }
+        stream.write_all(json::to_string(&hello).as_bytes())?
+        stream.shutdown(std::net::Shutdown::Write)?
+        let mut answer = [0u8; 2]
+        stream.read_exact(&mut answer)?
+        if &answer == b"ok" {
+            Ok(())
+        } else {
+            Err(io::Error::other("another program has this port"))
+        }
+    }
+}
+
+/// A folder that others cannot write to.
+fn own_folder() -> Result<PathBuf, io::Error> {
+    let folder = if cfg(target_os = "linux") {
+        match env::var("XDG_RUNTIME_DIR") {
+            Ok(folder) if !folder.is_empty() => PathBuf::from(folder)
+            _ => env::home_dir().ok_or_else(fn() { io::Error::other("no home folder") })?.join(
+                ".cache",
+            )
+        }
+    } else if cfg(target_os = "macos") {
+        // The temporary folder is everyone's when `TMPDIR` is not set.
+        env::home_dir().ok_or_else(fn() { io::Error::other("no home folder") })?.join(
+            "Library/Caches",
+        )
+    } else {
+        // The user's own on Windows.
+        env::temp_dir()
+    }
+    fs::create_dir_all(&folder)?
+    Ok(folder)
+}
+
+fn bad(why: json::JsonError) -> io::Error {
+    io::Error::other(&why.to_string())
+}
+
+fn secret() -> Result<String, io::Error> {
+    let mut bytes = [0u8; 32]
+    std::random::fill(&mut bytes)
+    Ok(bytes.iter().map(fn(byte) { format("{byte:02x}") }).collect())
+}
+
+/// Write a file that only the user can read, in one step for its readers.
+fn write_private(path: &PathBuf, text: &str) -> Result<(), io::Error> {
+    let new = path.with_extension("new")
+    // One left by a start that was killed; it may be readable by others.
+    let _ = fs::remove_file(&new)
+    let mut options = fs::OpenOptions::new()
+    let mut file = options.write(true).create_new(true).mode(0o600).open(&new)?
+    file.write_all(text.as_bytes())?
+    drop(file)
+    fs::rename(&new, path)
+}
+
+/// Answer the later starts, on a thread of its own.
+fn serve(app: AppHandle, listener: TcpListener, secret: String, again: Callback) {
+    let again = Arc::new(Mutex::new(again))
+    let hellos = Arc::new(Mutex::new(Vec::new()))
+    let heard = Arc::new(AtomicUsize::new(0))
+    let _ = thread::spawn(
+        move fn() {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else {
+                    // Out of files, for one: do not spin.
+                    thread::sleep(Duration::from_millis(100))
+                    continue
+                }
+                if heard.load() >= HEARD {
+                    continue
+                }
+                heard.fetch_add(1)
+                let heard = heard.clone()
+                let app = app.clone()
+                let again = again.clone()
+                let hellos = hellos.clone()
+                let secret = secret.clone()
+                let _ = thread::spawn(
+                    move fn() {
+                        let hello = hear(stream, &secret)
+                        heard.fetch_sub(1)
+                        let Ok(hello) = hello else {
+                            return
+                        }
+                        let handle = app.clone()
+                        let _ = app.run_on_main_thread(
+                            move fn() {
+                                hellos.lock().push(hello)
+                                // Busy: it shows a dialog, and takes this one after it.
+                                let Some(mut again) = again.try_lock() else {
+                                    return
+                                }
+                                while let Some(hello) = first(&hellos) {
+                                    (*again)(&handle, hello.args, hello.folder)
+                                }
+                            },
+                        )
+                    },
+                )
+            }
+        },
+    )
+}
+
+fn first(hellos: &Mutex<Vec<Hello>>) -> Option<Hello> {
+    let mut hellos = hellos.lock()
+    if hellos.is_empty() {
+        None
+    } else {
+        Some(hellos.remove(0))
+    }
+}
+
+fn hear(mut stream: TcpStream, secret: &str) -> Result<Hello, io::Error> {
+    stream.set_read_timeout(Some(WAIT))?
+    let mut text = Vec::new()
+    let mut part = [0u8; 4096]
+    let start = Instant::now()
+    loop {
+        if start.elapsed() > WAIT {
+            return Err(io::Error::other("too slow"))
+        }
+        let count = stream.read(&mut part)?
+        if count == 0 {
+            break
+        }
+        text.extend_from_slice(&part[..count])
+        if text.len() > LIMIT {
+            return Err(io::Error::other("too much"))
+        }
+    }
+    let hello: Hello = json::from_slice(&text).map_err(bad)?
+    if hello.secret != secret {
+        return Err(io::Error::other("not a start of this program"))
+    }
+    stream.write_all(b"ok")?
+    Ok(hello)
+}
+
+#[cfg(test)]
+mod tests {
+    use pkg::*
+
+    fn place(name: &str) -> Place {
+        let folder = env::temp_dir().join(format("{name}{}", process::id()))
+        fs::create_dir_all(&folder).unwrap()
+        Place { lock: folder.join("a.lock"), port: folder.join("a.port") }
+    }
+
+    fn matches_later(entry: &Entry) -> bool {
+        match entry {
+            Entry::Later => true
+            _ => false
+        }
+    }
+
+    #[test]
+    fn a_later_start_reaches_the_first() {
+        let place = place("later")
+        let Ok(Entry::First(lock, listener, secret)) = place.enter() else {
+            panic("not the first")
+        }
+        assert_eq(secret.len(), 64)
+        let first = thread::spawn(
+            move fn() {
+                let (stream, _) = listener.accept().unwrap()
+                hear(stream, &secret).unwrap()
+            },
+        )
+        assert(matches_later(&place.enter().unwrap()))
+        let hello = first.join().unwrap()
+        assert_eq(hello.args, env::args())
+        assert(!hello.folder.is_empty())
+        lock.unlock().unwrap()
+        assert(!matches_later(&place.enter().unwrap()))
+        fs::remove_dir_all(place.lock.parent().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_first_that_says_nothing_is_left_alone() {
+        let place = place("silent")
+        let Ok(Entry::First(_lock, listener, _)) = place.enter() else {
+            panic("not the first")
+        }
+        let start = Instant::now()
+        assert(
+            match place.enter().unwrap() {
+                Entry::Silent => true
+                _ => false
+            },
+        )
+        assert(start.elapsed() < WAIT * 2)
+        listener.set_nonblocking(true).unwrap()
+        assert(listener.accept().is_ok() && listener.accept().is_err(), "it was called once")
+        fs::remove_dir_all(place.lock.parent().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_wrong_secret_is_not_heard() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+        let port = listener.local_addr().unwrap().port()
+        let first = thread::spawn(
+            move fn() { hear(listener.accept().unwrap().0, "right").is_err() },
+        )
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap()
+        stream.write_all(b"{\"secret\": \"wrong\", \"args\": [], \"folder\": \"\"}").unwrap()
+        stream.shutdown(std::net::Shutdown::Write).unwrap()
+        assert(first.join().unwrap())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn others_cannot_read_the_secret() {
+        let place = place("secret")
+        let _first = place.enter().unwrap()
+        let mode = fs::metadata(&place.port).unwrap().permissions().mode()
+        assert_eq(mode & 0o777, 0o600)
+        fs::remove_dir_all(place.lock.parent().unwrap()).unwrap()
+    }
+}

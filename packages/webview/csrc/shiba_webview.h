@@ -106,6 +106,68 @@ int32_t shiba_wv_app_dispatch(int64_t app, void *ctx, void (*run)(void *));
 int64_t shiba_wv_window_new(int64_t app, const char *title, int32_t width,
                             int32_t height, char *err, int32_t err_cap);
 
+/* ---- the program's own schemes ------------------------------------------ */
+
+/* The URL schemes this program answers itself, separated by ' ': lower-case
+ * names that the engine does not already handle. Once per process, before the
+ * first window, since WebKit fixes them when a view is made. 1, or 0 with `err`
+ * filled. Main thread only. */
+int32_t shiba_wv_app_schemes(int64_t app, const char *schemes, char *err,
+                             int32_t err_cap);
+
+/* Like `shiba_wv_window_new`, for a page of the program's own. `init_script`
+ * runs before the scripts of every page in the main frame, a foreign one too;
+ * NULL for none.
+ *
+ * `body_origin` is the one origin whose requests' bodies are read, such as
+ * "app://localhost"; NULL or "" for none. A request with another origin, or
+ * without one, gets to `on_request` with no body.
+ *
+ * `on_request` gets each request for one of the program's schemes, on the main
+ * thread. `headers` is a "name: value\n" line for each, the names in lower
+ * case. `origin` among them is the asking page's, set by the engine: a page
+ * cannot choose it, but a FOREIGN page can send a request without one, as the
+ * program's own page does to its own origin. A foreign page cannot read the
+ * answer unless a CORS header allows it, but what the program did is done: act
+ * only on the exact `origin` of its own page, on a scheme other than the
+ * page's. The pointers live until the callback returns;
+ * `request` until it is answered, or its page or window is gone.
+ *
+ * A body is read only when `origin` is exactly `body_origin`; for any other, for
+ * none, and for a `body_origin` of NULL or "", `body_len` is 0 and `body` may be
+ * NULL. A body over 64 MiB is answered with 413 and never gets here. One made of
+ * a Blob or a File is empty on macOS, and crashes WebKitGTK (seen with 2.54):
+ * have the page send text or an ArrayBuffer. */
+int64_t shiba_wv_window_new_own(int64_t app, const char *title, int32_t width,
+                                int32_t height, const char *init_script,
+                                const char *body_origin, void *ctx,
+                                void (*on_request)(void *ctx, int64_t request,
+                                                   const char *method,
+                                                   const char *url,
+                                                   const char *headers,
+                                                   const uint8_t *body,
+                                                   size_t body_len),
+                                char *err, int32_t err_cap);
+
+/* Answer `request`, from any thread. The bytes are copied before this returns
+ * and sent on the main thread. `headers` as above, each name once; NULL for
+ * none. 1 when
+ * accepted, which is not yet delivered: the page may go first. 0 when it was
+ * answered already, is gone, `status` is not in 200..599, or the application's
+ * loop has ended. */
+int32_t shiba_wv_request_answer(int64_t request, int32_t status,
+                                const char *headers, const uint8_t *body,
+                                size_t body_len);
+
+/* Requests not answered yet, for tests. */
+int64_t shiba_wv_request_pending(void);
+
+/* Run `js` in the window's main frame, as `shiba_wv_child_eval` does in a
+ * pane's. On Linux the text of kind 2 is the value's JavaScript string. */
+int32_t shiba_wv_window_eval(int64_t win, const char *js, void *ctx,
+                             void (*done)(void *, int32_t kind, const char *text,
+                                          int32_t len));
+
 /* Load `url`, which may be any scheme WKWebView accepts (http, https, file,
  * about). A caller with inline HTML uses `shiba_wv_window_load_html`.
  *
@@ -119,7 +181,8 @@ int32_t shiba_wv_window_navigate(int64_t win, const char *url, char *err,
 void shiba_wv_window_load_html(int64_t win, const char *html, const char *base);
 
 /* Ask `allow(ctx, url)` before every main-frame navigation: a non-zero answer
- * proceeds, 0 cancels. A subframe navigation never asks. */
+ * proceeds, 0 cancels. A subframe navigation asks only on
+ * Linux, where WebKitGTK does not say which frame it is for. */
 void shiba_wv_window_set_navigation(int64_t win, void *ctx,
                                     int32_t (*allow)(void *, const char *));
 
@@ -157,6 +220,11 @@ int32_t shiba_wv_window_set_title(int64_t win, const char *title, char *err,
 /* Unminimize, order front and activate the application. Returns 1 when it ran,
  * 0 when the window is closed or this is not the main thread. */
 int32_t shiba_wv_window_focus(int64_t win);
+
+/* Take the window off the screen; it stays open, and `focus` shows it again.
+ * Returns 1 when it ran, 0 when the window is closed or this is not the main
+ * thread. */
+int32_t shiba_wv_window_hide(int64_t win);
 
 /* The window's frame in screen coordinates, and its size. Returns 1 when the
  * pointers were filled, 0 when the window is closed (they are left alone). */

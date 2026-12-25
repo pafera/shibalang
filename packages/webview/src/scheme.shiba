@@ -1,0 +1,192 @@
+//! URL schemes that the program answers itself.
+//!
+//! `App::own_schemes` names them, once, before the first window. A page in a
+//! `Window::new_own` can then load `app://localhost/index.html` and `fetch` from
+//! such a scheme, and the program gets a `Request` for each.
+//!
+//! A request from a foreign page or frame in the window gets here too. The page
+//! cannot read an answer that lacks a CORS header, but whatever the program did
+//! for the request is done. So give commands a scheme of their own, beside the
+//! page's, and act only when `Request::origin` is exactly the page's origin.
+use std::option::Option
+use std::string::String
+use std::vec::Vec
+
+/// One request for a scheme of the program. Answer it from any thread; dropped
+/// without an answer, it is answered with status 500.
+pub struct Request {
+    id: i64
+    /// `GET`, `POST` and so on.
+    pub method: String
+    pub url: String
+    /// The names in lower case.
+    pub headers: Vec<(String, String)>
+    /// Read only when `origin` is the `body_origin` of `Window::new_own`; empty
+    /// otherwise. Never have that page send a `Blob`, a `File` or a form with a
+    /// file: on macOS the body is then empty, and on Linux the program crashes. An
+    /// `ArrayBuffer` works.
+    pub body: Vec<u8>
+}
+
+impl Request {
+    /// The value of a header; `name` in lower case.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        for (key, value) in self.headers.iter() {
+            if key.as_str() == name {
+                return Some(value.as_str())
+            }
+        }
+        None
+    }
+    /// The origin of the page that asks, which the engine sets and a page cannot
+    /// choose. `None` tells nothing: a page load has no origin, nor has a request
+    /// to the page's own origin, nor a foreign page's image or `no-cors` POST.
+    pub fn origin(&self) -> Option<&str> {
+        self.header("origin")
+    }
+    /// Send the answer. `true` when it was accepted; the page may still go before
+    /// it arrives. `false` when the page or the window is gone, `status` is not
+    /// in 200 to 599, the application's loop has ended, or a header has a line
+    /// break, a name that is not one, or the name of one before it.
+    pub fn answer(self, status: u16, headers: &[(&str, &str)], body: &[u8]) -> bool {
+        let Some(lines) = header_lines(headers) else {
+            return false
+        }
+        send(self.id, status, &lines, body)
+    }
+}
+
+impl Drop for Request {
+    fn drop(&mut self) {
+        // Refused when it was answered.
+        let _ = send(self.id, 500, "", &[])
+    }
+}
+
+/// `name: value` lines, or `None` when one would not read back as it is.
+fn header_lines(headers: &[(&str, &str)]) -> Option<String> {
+    let mut lines = String::new()
+    for (at, (name, value)) in headers.iter().enumerate() {
+        // The engine would keep only the last.
+        if headers[..at].iter().any(fn(other) { other.0.eq_ignore_ascii_case(name) }) {
+            return None
+        }
+        let good = !name.is_empty() &&
+            name.bytes().all(fn(b) { b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b) })
+        if !good || value.contains('\n') || value.contains('\r') || value.contains('\0') {
+            return None
+        }
+        lines.push_str(name)
+        lines.push_str(": ")
+        lines.push_str(value)
+        lines.push('\n')
+    }
+    Some(lines)
+}
+
+/// The lines of `header_lines`, read back.
+fn read_lines(lines: &str) -> Vec<(String, String)> {
+    let mut found = Vec::new()
+    for line in lines.lines() {
+        if let Some((name, value)) = line.split_once(": ") {
+            found.push((name.to_string(), value.to_string()))
+        }
+    }
+    found
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+fn send(id: i64, status: u16, lines: &str, body: &[u8]) -> bool {
+    let lines = pkg::cstring(lines)
+    unsafe {
+        pkg::ffi::shiba_wv_request_answer(
+            id,
+            status as i32,
+            lines.as_ptr(),
+            body.as_ptr(),
+            body.len() as u64,
+        ) != 0
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+fn send(_id: i64, _status: u16, _lines: &str, _body: &[u8]) -> bool {
+    false
+}
+
+/// How many requests wait for an answer, for tests.
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+pub(package) fn pending() -> i64 {
+    unsafe {
+        pkg::ffi::shiba_wv_request_pending()
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+pub(package) fn pending() -> i64 {
+    0
+}
+
+/// The C strings and bytes of one request, copied.
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+pub(package) fn read(
+    id: i64,
+    method: *const u8,
+    url: *const u8,
+    headers: *const u8,
+    body: *const u8,
+    len: usize,
+) -> Request {
+    let text = fn(at: *const u8) -> String {
+        if at.is_null() {
+            return String::new()
+        }
+        String::from_utf8_lossy(
+            unsafe {
+                std::ffi::CStr::from_ptr(at)
+            }.as_bytes(),
+        ).to_string()
+    }
+    let body = if body.is_null() || len == 0 {
+        Vec::new()
+    } else {
+        unsafe {
+            std::slice::from_raw_parts(body, len)
+        }.to_vec()
+    }
+    Request { id, method: text(method), url: text(url), headers: read_lines(&text(headers)), body }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::header_lines
+    use super::read_lines
+
+    #[test]
+    fn headers_read_back() {
+        let lines = header_lines(&[("content-type", "text/html"), ("x-a", "b: c")]).unwrap()
+        assert_eq(lines, "content-type: text/html\nx-a: b: c\n")
+        let back = read_lines(&lines)
+        assert_eq(back.len(), 2)
+        assert_eq(back[1], ("x-a".to_string(), "b: c".to_string()))
+    }
+
+    #[test]
+    fn a_header_comes_once() {
+        assert(header_lines(&[("x-a", "1"), ("X-A", "2")]).is_none())
+    }
+
+    #[test]
+    fn a_header_cannot_make_another() {
+        for (name, value) in [
+            ("a", "b\nset-cookie: c"),
+            ("a", "b\r"),
+            ("a", "b\0"),
+            ("", "b"),
+            ("a: b", "c"),
+            ("a\nb", "c"),
+        ] {
+            assert(header_lines(&[(name, value)]).is_none(), format("{name:?} {value:?}"))
+        }
+    }
+}

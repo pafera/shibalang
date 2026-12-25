@@ -283,12 +283,12 @@ fn a_closed_window_takes_no_navigation() {
     // C side marks the state closed and `free` poisons the handle outright, so
     // a later `navigate` is an `Err` rather than a write into a dead window.
     // This needs a real window, so it asserts its shape off macOS and the
-    // ignored smoke test drives the live case on a Mac. On Windows it opens a
-    // real window and WebView2 process, so it runs only when SHIBA_WEBVIEW_SMOKE
+    // ignored smoke test drives the live case on a Mac. On Windows and Linux it
+    // opens a real window and a web process, so it runs only when SHIBA_WEBVIEW_SMOKE
     // is set (step 8's acceptance suite is the ignored smoke tests).
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     if std::env::var("SHIBA_WEBVIEW_SMOKE").unwrap_or_default() != "1" {
-        println("windows: skipping a real window; set SHIBA_WEBVIEW_SMOKE=1 to run it")
+        println("skipping a real window; set SHIBA_WEBVIEW_SMOKE=1 to run it")
         return
     }
     match pkg::App::new("ShibaCode") {

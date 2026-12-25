@@ -137,6 +137,8 @@ fn the_window_opens_navigates_and_closes() {
     )
     println("load_html: an inline page is showing")
     assert(window.focus(), "an open window can be brought forward")
+    assert(window.hide() && !window.visible_probe(), "a hidden window is not on the screen")
+    assert(window.focus() && window.visible_probe(), "focus shows a hidden window again")
     match window.navigate("about:blank") {
         Ok(()) => println("navigate: about:blank")
         Err(text) => assert(false, format("navigate on an open window failed: {text}"))
@@ -150,11 +152,17 @@ fn the_window_opens_navigates_and_closes() {
     // which `dispatch` returned true must not be lost.
     let last_turn = Arc::new(AtomicBool::new(false))
     let queued_last = last_turn.clone()
+    let visited = navigations.clone()
     let timer = thread::spawn(
         move fn() {
             thread::sleep(Duration::from_millis(200))
             main.dispatch(move fn() { println("dispatch: the main thread has the loop") })
             thread::sleep(Duration::from_secs_f64(0.001 * VISIBLE_MS as f64))
+            // A busy machine takes longer to load the pages.
+            let start = std::time::Instant::now()
+            while visited.load() < 2 && start.elapsed() < Duration::from_millis(CEILING_MS) {
+                thread::sleep(Duration::from_millis(20))
+            }
             println("timer: queueing one last job, then stopping the loop")
             let ran = queued_last.clone()
             let took = dispatcher.dispatch(
@@ -204,6 +212,10 @@ fn the_window_opens_navigates_and_closes() {
     println("window.open: the UIDelegate carries the callback = {open_wired}")
     assert(open_wired, "a window.open reaches the new-window callback")
     assert_eq(opened.load(), 0)
+    if cfg(target_os = "linux") {
+        println("smoke: Linux reports no file drops yet")
+        return
+    }
     // The drag path is wired: the probe fires one Over through the same C
     // function a real drag reaches, and answers whether the web view carries
     // the state the four AppKit drag methods read.
@@ -455,15 +467,15 @@ fn the_custom_menu_title_and_close_veto_work() {
             ],
         },
     ]
-    // Menus are macOS-only: on Windows `set_menu` answers
-    // `Err` ("menus are not available on Windows yet") and the probe `None`.
+    // Menus are macOS-only: elsewhere `set_menu` answers `Err` and the probe
+    // `None`.
     // The veto half below is what this test proves there.
-    if cfg(target_os = "windows") {
+    if !cfg(target_os = "macos") {
         match app.set_menu(menus) {
-            Ok(()) => assert(false, "menus are not available on Windows yet")
-            Err(text) => println("menu: refused on Windows with: {text}")
+            Ok(()) => assert(false, "menus are macOS-only")
+            Err(text) => println("menu: refused with: {text}")
         }
-        println("menu: Windows keeps the veto half only")
+        println("menu: only the veto half is left")
     } else {
         match app.set_menu(menus) {
             Ok(()) => println("menu: custom menu queued")
@@ -504,7 +516,7 @@ fn the_custom_menu_title_and_close_veto_work() {
     // after `run` drained the queued build — a refused spec would leave
     // the previous (edit/quit) menu's 2 items and its "ShibaCode" title
     // would still match, so the count is the proof: 3 top-level items.
-    if !cfg(target_os = "windows") {
+    if cfg(target_os = "macos") {
         match app.menu_probe(1) {
             Some((count, title)) => {
                 println("menu: probe count={count} item1={title}")
@@ -533,4 +545,83 @@ fn the_custom_menu_title_and_close_veto_work() {
     app.run()
     let _ = timer.join()
     println("menu: loop drained the queued build")
+}
+
+/// A quit from another thread cancels the open dialog and ends the loop.
+fn quit_during(kind: &'static str) {
+    let app = App::new("ShibaCode").unwrap()
+    let ended = Arc::new(AtomicBool::new(false))
+    let watch = ended.clone()
+    let quitter = app.dispatcher()
+    let _ = thread::spawn(
+        move fn() {
+            thread::sleep(Duration::from_secs(2))
+            quitter.quit()
+            thread::sleep(Duration::from_millis(CEILING_MS))
+            if !watch.load() {
+                println("{kind}: the loop did not end")
+                process::exit(1)
+            }
+        },
+    )
+    let asker = app.dispatcher()
+    let asked = thread::spawn(
+        move fn() {
+            let asker = asker.app()
+            match kind {
+                "message" => asker.message_dialog("t", "m", &["OK".to_string()], 0).unwrap()
+                "save" => asker.save_dialog(None, None, None).unwrap()
+                _ => {
+                    let spec = pkg::dialog::OpenDialogSpec {
+                        title: None,
+                        directory: None,
+                        can_choose_files: true,
+                        can_choose_directories: false,
+                        allows_multiple_selection: false,
+                        file_extensions: Vec::new(),
+                    }
+                    asker.open_dialog(&spec).unwrap().map(fn(_) { "a file".to_string() })
+                }
+            }
+        },
+    )
+    app.run()
+    ended.store(true)
+    assert_eq(asked.join().unwrap(), None, "{kind}: a quit cancels the dialog")
+    println("{kind}: ended")
+}
+
+#[ignore]
+#[test]
+fn a_quit_ends_the_loop_during_a_message() {
+    quit_during("message")
+}
+
+#[ignore]
+#[test]
+fn a_quit_ends_the_loop_during_an_open_dialog() {
+    quit_during("open")
+}
+
+#[ignore]
+#[test]
+fn a_quit_ends_the_loop_during_a_save_dialog() {
+    quit_during("save")
+}
+
+#[ignore]
+#[test]
+fn a_quit_before_the_loop_ends_it_and_no_dialog_opens_after() {
+    let app = App::new("ShibaCode").unwrap()
+    let _ = thread::spawn(
+        fn() {
+            thread::sleep(Duration::from_millis(CEILING_MS))
+            println("a dialog or the loop goes on")
+            process::exit(1)
+        },
+    )
+    app.dispatcher().quit()
+    assert_eq(app.message_dialog("t", "m", &["OK".to_string()], 0).unwrap(), None)
+    assert_eq(app.save_dialog(None, None, None).unwrap(), None)
+    app.run()
 }

@@ -1,0 +1,23 @@
+//! The API of the Rust crate `tauri`, for programs made by `shibac import`: a
+//! window with the program's own page in it, whose scripts call the program's
+//! commands.
+pub use app::App
+pub use app::AppHandle
+pub use app::Builder
+pub use app::Emitter
+pub use app::ExitRequestApi
+pub use app::Manager
+pub use app::RunEvent
+pub use app::Wry
+pub use config::Config
+pub use config::Context
+pub use config::PackageInfo
+pub use error::Error
+pub use error::Result
+pub use event::EventTarget
+pub use ipc::Command
+pub use ipc::Invoke
+pub use plugin::TauriPlugin
+pub use state::State
+pub use window::WebviewWindow
+pub use window::WebviewWindow as Window

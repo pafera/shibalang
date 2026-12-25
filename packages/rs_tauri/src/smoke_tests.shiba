@@ -1,0 +1,315 @@
+//! A program with a real window. `#[ignore]`d, for it needs a desktop, and in a
+//! process of its own, for that has one main loop:
+//!
+//! ```sh
+//! SHIBA_TEST_FORK=0 shibac test --ignored a_page_calls
+//! ```
+use std::json::Value
+use std::sync::Arc
+use std::sync::Mutex
+use std::thread
+use std::time::Duration
+
+use pkg::app::AppHandle
+use pkg::app::Builder
+use pkg::app::Emitter
+use pkg::app::Manager
+use pkg::app::RunEvent
+use pkg::config::Context
+use pkg::ipc::Command
+use pkg::ipc::Invoke
+
+/// What `@tauri-apps/api` does, by hand.
+const PAGE: &str = r#"<!doctype html><title>t</title><script src="/a.js"></script>"#
+
+const SCRIPT: &str = r#"
+const tauri = window.__TAURI_INTERNALS__
+const { invoke } = tauri
+const say = (text) => invoke('say', { text })
+const failed = (why) => typeof why === 'string' ? why : 'other: ' + why
+const listen = (event, handler, target = { kind: 'Any' }) => invoke('plugin:event|listen', {
+  event, target, handler: tauri.transformCallback(handler)
+}).then((id) => async () => {
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener(event, id)
+  await invoke('plugin:event|unlisten', { event, eventId: id })
+})
+;(async () => {
+  await say(`label ${tauri.metadata.currentWindow.label} ${window.isTauri}`)
+  await say('double ' + await invoke('double', { n: 21 }))
+  await say('slow ' + JSON.stringify(await invoke('slow', { text: 'é"</script>' })))
+  await say('missing: ' + await invoke('double').catch(failed))
+  await say('unknown: ' + await invoke('nothing').catch(failed))
+  await say('denied: ' + await invoke('plugin:window|close').catch(failed))
+  await say('bytes: ' + await invoke('size', new Uint8Array([1, 2, 3])).catch(failed))
+  const inline = document.createElement('script')
+  inline.textContent = 'window.inlineRan = true'
+  document.head.append(inline)
+  await say('inline script ' + (window.inlineRan === true))
+  let count = 0
+  const heard = new Promise((done) => {
+    listen('tick', async ({ event, payload }) => {
+      count += 1
+      if (count === 1) await done(`${event} ${JSON.stringify(payload)}`)
+    }).then(async (stop) => {
+      await invoke('tick')
+      await heard
+      await stop()
+      await invoke('tick')
+      await say('ticks ' + count)
+      await invoke('finish')
+    })
+  })
+  await say('event ' + await heard)
+})().catch((why) => say('broken: ' + why))
+"#
+
+const CONFIG: &str = r#"{"productName": "Smoke", "identifier": "com.example.smoke", "app": {
+  "windows": [{"title": "Smoke", "width": 320, "height": 200}],
+  "security": {"csp": "default-src 'self'"}}}"#
+
+const CAPABILITY: &str = r#"{"windows": ["main"], "permissions": ["core:default"]}"#
+
+struct Said(Arc<Mutex<Vec<String>>>)
+
+fn say(call: &Invoke) -> Result<Value, Value> {
+    let text: String = call.arg("text")?
+    call.state::<Said>()?.0.lock().push(text)
+    Ok(Value::Null)
+}
+
+fn double(call: &Invoke) -> Result<Value, Value> {
+    let n: i64 = call.arg("n")?
+    Ok(std::json::to_value(&(n * 2)))
+}
+
+fn slow(call: &Invoke) -> Result<Value, Value> {
+    let text: String = call.arg("text")?
+    thread::sleep(Duration::from_millis(50))
+    Ok(Value::String(text))
+}
+
+fn size(call: &Invoke) -> Result<Value, Value> {
+    // The bytes are no arguments by name.
+    call.arg::<i64>("n").map(fn(n) { std::json::to_value(&n) })
+}
+
+fn tick(call: &Invoke) -> Result<Value, Value> {
+    call.app().emit("tick", vec!["</script>", "é"]).map_err(
+        fn(why) { Value::String(why.to_string()) },
+    )?
+    Ok(Value::Null)
+}
+
+fn finish(call: &Invoke) -> Result<Value, Value> {
+    call.app().exit(3)
+    Ok(Value::Null)
+}
+
+#[ignore]
+#[test]
+fn a_page_calls_the_program() {
+    let said = Arc::new(Mutex::new(Vec::new()))
+    let context = Context::new(
+        CONFIG,
+        "1.0.0",
+        vec![("index.html", PAGE.as_bytes()), ("a.js", SCRIPT.as_bytes())],
+        vec![CAPABILITY],
+    )
+    let app = Builder::default().manage(Said(said.clone())).invoke_handler(
+        vec![
+            Command::new("say", say),
+            Command::new("double", double),
+            Command::new_async("slow", slow),
+            Command::new("size", size),
+            Command::new_async("tick", tick),
+            Command::new("finish", finish),
+        ],
+    ).setup(
+        fn(app) {
+            let handle = app.handle().clone()
+            assert(app.get_webview_window("main").is_some())
+            let _ = thread::spawn(
+                move fn() {
+                    thread::sleep(Duration::from_secs(20))
+                    handle.exit(9)
+                },
+            )
+            Ok(())
+        },
+    ).build(context).unwrap()
+    let events = Arc::new(Mutex::new(Vec::new()))
+    let seen = events.clone()
+    let code = app.run_loop(move fn(_app, event) { seen.lock().push(format("{event:?}")) })
+    for line in said.lock().iter() {
+        println("{line}")
+    }
+    assert_eq(
+        *said.lock(),
+        [
+            "label main true",
+            "double 42",
+            "slow \"é\\\"</script>\"",
+            "missing: invalid args `n` for command `double`: command double missing required key n",
+            "unknown: Command nothing not found",
+            "denied: Command plugin:window|close not allowed by ACL",
+            "bytes: invalid args `n` for command `size`: command size expected a value for key n but the IPC call used a bytes payload",
+            "inline script false",
+            "event tick [\"</script>\",\"é\"]",
+            "ticks 1",
+        ].iter().map(fn(s) { s.to_string() }).collect::<Vec<String>>(),
+    )
+    assert_eq(code, 3)
+    assert_eq(
+        *events.lock(),
+        ["Ready", "ExitRequested { code: Some(3), api: ExitRequestApi }", "Exit"],
+    )
+}
+
+#[ignore]
+#[test]
+fn an_exit_waits_for_the_handler_of_another() {
+    let context = Context::new(
+        CONFIG,
+        "1.0.0",
+        vec![("index.html", "<p>hi".as_bytes())],
+        vec![CAPABILITY],
+    )
+    let app = Builder::default().setup(
+        fn(app) {
+            let handle = app.handle().clone()
+            let _ = thread::spawn(
+                move fn() {
+                    thread::sleep(Duration::from_secs(1))
+                    handle.exit(3)
+                    thread::sleep(Duration::from_secs(1))
+                    handle.exit(4)
+                    thread::sleep(Duration::from_secs(1))
+                    // Cancels the dialog.
+                    handle.webview_app().unwrap().dispatcher().quit()
+                    thread::sleep(Duration::from_secs(30))
+                    std::process::exit(9)
+                },
+            )
+            Ok(())
+        },
+    ).build(context).unwrap()
+    let asked = Arc::new(Mutex::new(0))
+    let count = asked.clone()
+    let code = app.run_loop(
+        move fn(app, event) {
+            if let RunEvent::ExitRequested { .. } = event {
+                *count.lock() += 1
+                let ui = app.webview_app().unwrap()
+                let pressed = ui.message_dialog("t", "Quit?", &["OK".to_string()], 0)
+                assert_eq(pressed.unwrap(), None)
+            }
+        },
+    )
+    assert_eq((code, *asked.lock()), (3, 1))
+}
+
+#[ignore]
+#[test]
+fn a_restart_outlives_an_exit_that_was_prevented() {
+    let context = Context::new(
+        CONFIG,
+        "1.0.0",
+        vec![("index.html", "<p>hi".as_bytes())],
+        vec![CAPABILITY],
+    )
+    let app = Builder::default().setup(
+        fn(app) {
+            let handle = app.handle().clone()
+            let _ = thread::spawn(
+                move fn() {
+                    thread::sleep(Duration::from_secs(1))
+                    handle.exit(3)
+                    thread::sleep(Duration::from_secs(1))
+                    // While the handler of the first exit shows its dialog.
+                    handle.request_restart()
+                    handle.exit(4)
+                    thread::sleep(Duration::from_secs(1))
+                    handle.webview_app().unwrap().dispatcher().quit()
+                    thread::sleep(Duration::from_secs(30))
+                    std::process::exit(9)
+                },
+            )
+            Ok(())
+        },
+    ).build(context).unwrap()
+    let handle = app.handle().clone()
+    let asked = Arc::new(Mutex::new(Vec::new()))
+    let seen = asked.clone()
+    let code = app.run_loop(
+        move fn(app, event) {
+            if let RunEvent::ExitRequested { code, api } = event {
+                seen.lock().push(code)
+                if code == Some(3) {
+                    let ui = app.webview_app().unwrap()
+                    let _ = ui.message_dialog("t", "Quit?", &["OK".to_string()], 0)
+                    api.prevent_exit()
+                }
+            }
+        },
+    )
+    assert_eq(*asked.lock(), [Some(3), Some(0)])
+    assert_eq((code, handle.starts_again()), (0, true))
+}
+
+/// The exits asked about, the exit code and whether the program starts again,
+/// when `during` runs in the handler of `exit(3)`, which lets the exit go on.
+fn restart_during_an_exit(during: fn(&AppHandle)) -> (Vec<Option<i32>>, i32, bool) {
+    let context = Context::new(
+        CONFIG,
+        "1.0.0",
+        vec![("index.html", "<p>hi".as_bytes())],
+        vec![CAPABILITY],
+    )
+    let app = Builder::default().setup(
+        fn(app) {
+            app.handle().exit(3)
+            Ok(())
+        },
+    ).build(context).unwrap()
+    let handle = app.handle().clone()
+    let asked = Arc::new(Mutex::new(Vec::new()))
+    let seen = asked.clone()
+    let code = app.run_loop(
+        move fn(app, event) {
+            if let RunEvent::ExitRequested { code, .. } = event {
+                seen.lock().push(code)
+                during(app)
+            }
+        },
+    )
+    let asked = asked.lock().clone()
+    (asked, code, handle.starts_again())
+}
+
+#[ignore]
+#[test]
+fn a_restart_asked_for_by_the_handler_of_an_exit_counts() {
+    let got = restart_during_an_exit(fn(app) { app.request_restart() })
+    assert_eq(got, (vec![Some(3)], 3, true))
+}
+
+#[ignore]
+#[test]
+fn a_restart_during_the_dialog_of_an_exit_counts() {
+    let got = restart_during_an_exit(
+        fn(app) {
+            let handle = app.clone()
+            let _ = thread::spawn(
+                move fn() {
+                    thread::sleep(Duration::from_secs(1))
+                    handle.request_restart()
+                    thread::sleep(Duration::from_secs(1))
+                    handle.webview_app().unwrap().dispatcher().quit()
+                },
+            )
+            let ui = app.webview_app().unwrap()
+            let _ = ui.message_dialog("t", "Quit?", &["OK".to_string()], 0)
+        },
+    )
+    assert_eq(got, (vec![Some(3)], 3, true))
+}

@@ -1,0 +1,22 @@
+//! `tauri-plugin-process`: a page ends or restarts its program.
+use std::json::Value
+
+use rs_tauri::Command
+use rs_tauri::Invoke
+use rs_tauri::TauriPlugin
+
+pub fn init() -> TauriPlugin {
+    TauriPlugin::new("process").commands(
+        vec![Command::new("exit", exit), Command::new("restart", restart)],
+    ).default_permission(&["exit", "restart"])
+}
+
+fn exit(call: &Invoke) -> Result<Value, Value> {
+    call.app().exit(call.arg("code")?)
+    Ok(Value::Null)
+}
+
+fn restart(call: &Invoke) -> Result<Value, Value> {
+    call.app().request_restart()
+    Ok(Value::Null)
+}

@@ -1,0 +1,193 @@
+//! Events, which the program sends to its pages, and the pages to each other.
+use std::collections::Map
+use std::fmt::Debug
+use std::json
+use std::json::Deserialize
+use std::json::JsonError
+use std::json::Value
+use std::sync::Mutex
+
+use pkg::error::Error
+use pkg::error::Result
+
+/// Who gets an event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EventTarget {
+    Any
+    /// Whatever has this label.
+    AnyLabel { label: String }
+    App
+    Window { label: String }
+    Webview { label: String }
+    WebviewWindow { label: String }
+}
+
+impl EventTarget {
+    /// Any window or web view with this label.
+    pub fn labeled(label: &str) -> EventTarget {
+        EventTarget::AnyLabel { label: label.to_string() }
+    }
+    /// Whether an event for `self` is one for a listener with the target `of`.
+    fn reaches(&self, of: &EventTarget) -> bool {
+        match (self, of) {
+            (EventTarget::Any, _) | (_, EventTarget::Any) => true
+            (EventTarget::AnyLabel { label }, _) => of.label() == Some(label.as_str())
+            (_, EventTarget::AnyLabel { label }) => self.label() == Some(label.as_str())
+            _ => self == of
+        }
+    }
+    fn label(&self) -> Option<&str> {
+        match self {
+            EventTarget::Any | EventTarget::App => None
+            EventTarget::AnyLabel { label } => Some(label)
+            EventTarget::Window { label } => Some(label)
+            EventTarget::Webview { label } => Some(label)
+            EventTarget::WebviewWindow { label } => Some(label)
+        }
+    }
+}
+
+impl From<&str> for EventTarget {
+    fn from(label: &str) -> EventTarget {
+        EventTarget::labeled(label)
+    }
+}
+
+impl From<String> for EventTarget {
+    fn from(label: String) -> EventTarget {
+        EventTarget::AnyLabel { label }
+    }
+}
+
+/// `{"kind": "Window", "label": "main"}`, as `@tauri-apps/api` writes it.
+impl Deserialize for EventTarget {
+    fn from_json(value: &Value) -> std::result::Result<EventTarget, JsonError> {
+        let label = value.get_str("label").map(fn(s) { s.to_string() })
+        let target = match (value.get_str("kind").unwrap_or(""), label) {
+            ("Any", _) => EventTarget::Any
+            ("App", _) => EventTarget::App
+            ("AnyLabel", Some(label)) => EventTarget::AnyLabel { label }
+            ("Window", Some(label)) => EventTarget::Window { label }
+            ("Webview", Some(label)) => EventTarget::Webview { label }
+            ("WebviewWindow", Some(label)) => EventTarget::WebviewWindow { label }
+            _ => return Err(JsonError::custom("not an event target"))
+        }
+        Ok(target)
+    }
+}
+
+/// `name`, if it can be an event's.
+pub(package) fn check_name(name: &str) -> Result<&str> {
+    if name.chars().all(fn(c) { c.is_alphanumeric() || matches_mark(c) }) {
+        return Ok(name)
+    }
+    Err(Error::IllegalEventName(name.to_string()))
+}
+
+fn matches_mark(c: char) -> bool {
+    c == '-' || c == '/' || c == ':' || c == '_'
+}
+
+/// A script in a page that waits for an event.
+struct Listener {
+    id: u32
+    page: String
+    event: String
+    target: EventTarget
+}
+
+pub(package) struct Listeners { all: Mutex<(u32, Vec<Listener>)> }
+
+impl Listeners {
+    pub(package) fn new() -> Listeners {
+        Listeners { all: Mutex::new((0, Vec::new())) }
+    }
+    pub(package) fn add(&self, page: &str, event: &str, target: EventTarget) -> u32 {
+        let mut all = self.all.lock()
+        all.0 += 1
+        let id = all.0
+        all.1.push(Listener { id, page: page.to_string(), event: event.to_string(), target })
+        id
+    }
+    pub(package) fn remove(&self, page: &str, id: u32) {
+        self.all.lock().1.retain(fn(one) { one.id != id || one.page != page })
+    }
+    pub(package) fn remove_page(&self, page: &str) {
+        self.all.lock().1.retain(fn(one) { one.page != page })
+    }
+    /// The script each page has to run for this event.
+    pub(package) fn scripts(&self, event: &str, target: &EventTarget, payload: &Value) -> Vec<(
+        String,
+        String,
+    )> {
+        let mut pages: Map<String, Vec<u32>> = Map::new()
+        for one in self.all.lock().1.iter() {
+            if one.event == event && target.reaches(&one.target) {
+                pages.entry(one.page.clone()).or_insert_with(Vec::new).push(one.id)
+            }
+        }
+        if pages.is_empty() {
+            return Vec::new()
+        }
+        let event = json::to_string(event)
+        let payload = json::to_string(payload)
+        pages.into_iter().map(
+            fn(item) {
+                let (page, ids) = item
+                let script = format(
+                    "window.__SHIBA_EVENTS__?.emit({event}, {payload}, {})",
+                    json::to_string(&ids),
+                )
+                (page, script)
+            },
+        ).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pkg::event::*
+
+    #[test]
+    fn an_event_reaches_its_listeners() {
+        let all = Listeners::new()
+        let first = all.add("main", "tick", EventTarget::Any)
+        let second = all.add("side", "tick", EventTarget::Window { label: "side".to_string() })
+        let _ = all.add("main", "tock", EventTarget::Any)
+        let to = fn(target: EventTarget) -> Vec<String> {
+            let mut pages: Vec<String> = all.scripts("tick", &target, &Value::Null).into_iter().map(
+                fn(one) { one.0 },
+            ).collect()
+            pages.sort()
+            pages
+        }
+        assert_eq(to(EventTarget::Any), ["main", "side"])
+        assert_eq(to("side".into()), ["main", "side"])
+        assert_eq(to("other".into()), ["main"])
+        assert_eq(to(EventTarget::Webview { label: "side".to_string() }), ["main"])
+        assert_ne(first, second)
+        all.remove("other", first)
+        all.remove("main", first)
+        assert_eq(to(EventTarget::Any), ["side"])
+        all.remove_page("side")
+        assert(to(EventTarget::Any).is_empty())
+    }
+
+    #[test]
+    fn a_script_holds_its_payload_as_json() {
+        let all = Listeners::new()
+        let id = all.add("main", "a:b/c-d_1", EventTarget::Any)
+        let found = all.scripts("a:b/c-d_1", &EventTarget::Any, &"\"</script>".to_json())
+        assert_eq(
+            found[0].1,
+            format("window.__SHIBA_EVENTS__?.emit(\"a:b/c-d_1\", \"\\\"</script>\", [{id}])"),
+        )
+    }
+
+    #[test]
+    fn a_name_has_no_other_characters() {
+        assert(check_name("tauri://drag-drop").is_ok())
+        let why = check_name("a b").unwrap_err().to_string()
+        assert_eq(why, "only alphanumeric, '-', '/', ':', '_' permitted for event names: \"a b\"")
+    }
+}
