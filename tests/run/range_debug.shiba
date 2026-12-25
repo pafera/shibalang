@@ -1,6 +1,6 @@
 //! stdout:
 //! 1..=2 1.. ..3 ..=4 .. Some(1..=2)
-//! 2..=2exhausted 'a'..='b'
+//! 2..=2 (exhausted) 'a'..='b'
 //! exit: 0
 // Every range prints as it is written.
 fn main() {

@@ -49,7 +49,7 @@ impl<T> Debug for RangeInclusive<T> where T: Debug {
         f.write_str("..=")
         Debug::fmt(&self.end, f)
         if self.exhausted {
-            f.write_str("exhausted")
+            f.write_str(" (exhausted)")
         }
     }
 }
