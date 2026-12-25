@@ -1,0 +1,90 @@
+//! stdout:
+//! 2 20
+//! 1 2
+//! 5 1000
+//! 3 7
+//! 43
+//! exit: 0
+// A fn in a block names the items of the blocks around it, the innermost
+// first, and none of a block that is closed.
+fn twice() -> i64 {
+    1000
+}
+
+fn main() {
+    let a = {
+        fn g(n: i64) -> i64 {
+            if n == 0 {
+                0
+            } else {
+                1 + g(n - 1)
+            }
+        }
+        g(2)
+    }
+    let b = {
+        fn g(n: i64) -> i64 {
+            if n == 0 {
+                0
+            } else {
+                10 + g(n - 1)
+            }
+        }
+        g(2)
+    }
+    println("{a} {b}")
+    let c = {
+        const C: i64 = 1
+        fn h() -> i64 {
+            C
+        }
+        h()
+    }
+    let d = {
+        const C: i64 = 2
+        fn h() -> i64 {
+            C
+        }
+        h()
+    }
+    println("{c} {d}")
+    // A closed block's item leaves the outer one in sight.
+    let e = {
+        fn twice() -> i64 {
+            5
+        }
+        twice()
+    }
+    fn after() -> i64 {
+        twice()
+    }
+    println("{e} {}", after())
+    // An inner item hides an outer `let`, for its own body too.
+    let f = 3
+    let k = {
+        fn f(n: i64) -> i64 {
+            if n == 0 {
+                7
+            } else {
+                f(n - 1)
+            }
+        }
+        f(4)
+    }
+    println("{f} {k}")
+    // Two fns deep, a fn still sees the items around both.
+    const D: i64 = 40
+    fn out() -> i64 {
+        fn far() -> i64 {
+            D + 2
+        }
+        {
+            const D: i64 = 1
+            fn near() -> i64 {
+                D
+            }
+            near() + far()
+        }
+    }
+    println("{}", out())
+}

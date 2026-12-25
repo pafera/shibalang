@@ -1,0 +1,23 @@
+// An item of a closed block is out of scope for the fns after it, and a
+// nested fn reads no local.
+fn main() {
+    {
+        fn g() -> i64 {
+            1
+        }
+        println("{}", g())
+    }
+    fn h() -> i64 {
+        g()
+        //~^ E0409
+    }
+    let v = 1
+    {
+        fn w() -> i64 {
+            v
+            //~^ E0409
+        }
+        println("{}", w())
+    }
+    println("{}", h())
+}
