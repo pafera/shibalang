@@ -544,9 +544,12 @@ impl Patterns<'_> {
                 edits.replace(from..until, "");
             }
             let all: Vec<String> = (conditions.iter().enumerate())
-                .map(|(at, condition)| match is_on(at) {
-                    true => condition.clone(),
-                    false => format!("not({condition})"),
+                .map(|(at, condition)| {
+                    if is_on(at) {
+                        condition.clone()
+                    } else {
+                        format!("not({condition})")
+                    }
                 })
                 .collect();
             let all = match all.as_slice() {

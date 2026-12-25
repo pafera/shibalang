@@ -10,18 +10,7 @@
 //! Text("01") On(true)
 //! unknown variant `01`, expected `Dev` or `Unknown` Unknown Dev
 //! field `rest.size`: invalid type: string "7", expected u8
-//! exit: 0
-//! wasm: skip no catch point on wasm32-wasip1 (a panic ends the process)
-//! stdout:
-//! Outer { port: 80, name: "7", on: true, level: Info, ratio: 2.0, more: [Item(3), Item(4)] }
-//! field `port`: integer out of range for u16
-//! field `port`: invalid type: string "x", expected an integer
-//! field `level`: unknown variant
-//! field `port`: invalid type: string "80", expected an integer
-//! Text("01") On(true)
-//! unknown variant Unknown Dev
-//! field `rest.size`: invalid type: string "7", expected an integer
-//! true invalid type: string "8", expected an integer
+//! true invalid type: string "8", expected u8
 // `from_value_fitted` asks for another value where one has the wrong kind, and only while it runs.
 use std::json
 use std::json::Wanted
