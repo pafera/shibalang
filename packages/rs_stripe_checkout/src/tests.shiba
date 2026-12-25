@@ -1,0 +1,14 @@
+use rs_stripe_client_core::StripeRequest
+
+use pkg::CreateCheckoutSession
+use pkg::ListLineItemsCheckoutSession
+
+#[test]
+fn a_request_has_the_path_and_form_of_the_crate() {
+    let request = CreateCheckoutSession::new().success_url("https://x.test/a b").build()
+    assert_eq(request.path, "/checkout/sessions")
+    assert_eq(request.body.unwrap(), "success_url=https://x.test/a+b")
+    let request = ListLineItemsCheckoutSession::new("cs_1").limit(2).build()
+    assert_eq(request.path, "/checkout/sessions/cs_1/line_items")
+    assert_eq(request.query.unwrap(), "limit=2")
+}

@@ -1,0 +1,19 @@
+[package]
+name = "rs_stripe_checkout"
+version = "0.1.0"
+description = "Checkout Sessions as the Rust crate async-stripe-checkout 1.0.0-rc.8 has them, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[features]
+checkout_session = []
+
+[dependencies]
+rs_stripe_client_core = { path = "../rs_stripe_client_core" }
+rs_stripe_shared = { path = "../rs_stripe_shared" }
+rs_stripe_types = { path = "../rs_stripe_types" }
+
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"
