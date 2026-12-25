@@ -562,7 +562,7 @@ impl std::fmt::Display for Kind {
 }
 
 impl std::error::Error for Kind {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    fn source(&self) -> Option<&dyn std::error::Error + 'static> {
         match self {
             Kind::StreamReadFailed(e) => Some(e)
             _ => None
@@ -577,7 +577,7 @@ impl std::fmt::Display for MultipartError {
 }
 
 impl std::error::Error for MultipartError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    fn source(&self) -> Option<&dyn std::error::Error + 'static> {
         Some(&self.source)
     }
 }

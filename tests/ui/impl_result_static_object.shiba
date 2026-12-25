@@ -18,7 +18,7 @@ impl<'a> fmt::Display for Text<'a> {
 impl<'a> Error for Text<'a> {}
 
 impl<'a> Give for Text<'a> {
-    fn give(&self) -> Option<&dyn Error> { //~ E0805
+    fn give(&self) -> Option<&dyn Error> { //~ E0805 21:5
         Some(self)
     }
 }
@@ -38,9 +38,31 @@ impl<'a> fmt::Display for Outer<'a> {
 }
 
 impl<'a> Error for Outer<'a> {
-    fn source(&self) -> Option<&dyn Error> { //~ E0805
+    fn source(&self) -> Option<&dyn Error> { //~ E0805 41:5
         Some(&self.0)
     }
+}
+
+trait Take {
+    fn plain(&self, error: &dyn Error)
+    fn boxed(&self, call: Box<dyn Fn() + '_>)
+    fn change(&self, items: &mut dyn Iterator<Item = i32>)
+}
+
+struct Strict
+
+impl Take for Strict {
+    fn plain(&self, _error: &(dyn Error + 'static)) {} //~ E0805 55:5
+    fn boxed(&self, _call: Box<dyn Fn()>) {} //~ E0805 56:5
+    fn change(&self, _items: &mut (dyn Iterator<Item = i32> + 'static)) {} //~ E0805 57:5
+}
+
+struct Open
+
+impl Take for Open {
+    fn plain(&self, _error: &dyn Error) {}
+    fn boxed(&self, _call: Box<dyn Fn() + '_>) {}
+    fn change(&self, _items: &mut dyn Iterator<Item = i32>) {}
 }
 
 fn main() {}

@@ -190,7 +190,7 @@ impl std::error::Error for ParseError {}
 impl std::error::Error for XrefError {}
 
 impl std::error::Error for Error {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    fn source(&self) -> Option<&dyn std::error::Error + 'static> {
         match self {
             Error::Decompress(why) => Some(why)
             Error::Parse(why) => Some(why)

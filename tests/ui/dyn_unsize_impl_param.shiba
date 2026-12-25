@@ -56,7 +56,7 @@ trait Loose {
 
 impl Loose for H {
     type A = dyn Both
-    fn get(&self) -> &dyn Both {
+    fn get(&self) -> &(dyn Both + 'static) {
         &*self.b
     }
 }

@@ -8489,10 +8489,10 @@ fn a_list_of_strings_compares_with_literals() {
 
 #[test]
 fn chunk_by_splits_where_neighbours_differ() {
-    let runs: Vec<&[i32]> = [1, 1, 2, 3, 3].chunk_by(fn(a, b) { a == b }).collect()
+    let runs: Vec<&[i32]> = [1, 1, 2, 3, 3].chunk_by(fn(a, b) { *a == *b }).collect()
     assert_eq(format("{runs:?}").as_str(), "[[1, 1], [2], [3, 3]]")
     let none: [i32; 0] = []
-    assert(none.chunk_by(fn(a, b) { a == b }).next().is_none())
+    assert(none.chunk_by(fn(a, b) { *a == *b }).next().is_none())
 }
 
 #[test]

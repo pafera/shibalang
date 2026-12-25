@@ -403,7 +403,7 @@ impl std::fmt::Display for LengthLimitError {
 }
 
 impl std::error::Error for LengthLimitError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    fn source(&self) -> Option<&dyn std::error::Error + 'static> {
         Some(&self.0)
     }
 }
@@ -438,7 +438,7 @@ impl std::fmt::Display for UnknownBodyError {
 }
 
 impl std::error::Error for UnknownBodyError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    fn source(&self) -> Option<&dyn std::error::Error + 'static> {
         Some(&self.0)
     }
 }
@@ -473,7 +473,7 @@ impl std::fmt::Display for InvalidUtf8 {
 }
 
 impl std::error::Error for InvalidUtf8 {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    fn source(&self) -> Option<&dyn std::error::Error + 'static> {
         Some(&self.0)
     }
 }
@@ -508,7 +508,7 @@ impl std::fmt::Display for JsonDataError {
 }
 
 impl std::error::Error for JsonDataError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    fn source(&self) -> Option<&dyn std::error::Error + 'static> {
         Some(&self.0)
     }
 }
@@ -543,7 +543,7 @@ impl std::fmt::Display for JsonSyntaxError {
 }
 
 impl std::error::Error for JsonSyntaxError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    fn source(&self) -> Option<&dyn std::error::Error + 'static> {
         Some(&self.0)
     }
 }
@@ -578,7 +578,7 @@ impl std::fmt::Display for MissingExtension {
 }
 
 impl std::error::Error for MissingExtension {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    fn source(&self) -> Option<&dyn std::error::Error + 'static> {
         Some(&self.0)
     }
 }
@@ -613,7 +613,7 @@ impl std::fmt::Display for FailedToDeserializeForm {
 }
 
 impl std::error::Error for FailedToDeserializeForm {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    fn source(&self) -> Option<&dyn std::error::Error + 'static> {
         Some(&self.0)
     }
 }
@@ -648,7 +648,7 @@ impl std::fmt::Display for FailedToDeserializeFormBody {
 }
 
 impl std::error::Error for FailedToDeserializeFormBody {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    fn source(&self) -> Option<&dyn std::error::Error + 'static> {
         Some(&self.0)
     }
 }
@@ -683,7 +683,7 @@ impl std::fmt::Display for FailedToDeserializeQueryString {
 }
 
 impl std::error::Error for FailedToDeserializeQueryString {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    fn source(&self) -> Option<&dyn std::error::Error + 'static> {
         Some(&self.0)
     }
 }
@@ -725,7 +725,7 @@ impl std::fmt::Display for FailedToBufferBody {
 }
 
 impl std::error::Error for FailedToBufferBody {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    fn source(&self) -> Option<&dyn std::error::Error + 'static> {
         match self {
             FailedToBufferBody::LengthLimitError(inner) => inner.source()
             FailedToBufferBody::UnknownBodyError(inner) => inner.source()
@@ -781,7 +781,7 @@ impl std::fmt::Display for BytesRejection {
 }
 
 impl std::error::Error for BytesRejection {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    fn source(&self) -> Option<&dyn std::error::Error + 'static> {
         match self {
             BytesRejection::FailedToBufferBody(inner) => inner.source()
         }
@@ -833,7 +833,7 @@ impl std::fmt::Display for StringRejection {
 }
 
 impl std::error::Error for StringRejection {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    fn source(&self) -> Option<&dyn std::error::Error + 'static> {
         match self {
             StringRejection::FailedToBufferBody(inner) => inner.source()
             StringRejection::InvalidUtf8(inner) => inner.source()
@@ -889,7 +889,7 @@ impl std::fmt::Display for QueryRejection {
 }
 
 impl std::error::Error for QueryRejection {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    fn source(&self) -> Option<&dyn std::error::Error + 'static> {
         match self {
             QueryRejection::FailedToDeserializeQueryString(inner) => inner.source()
         }
@@ -949,7 +949,7 @@ impl std::fmt::Display for FormRejection {
 }
 
 impl std::error::Error for FormRejection {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    fn source(&self) -> Option<&dyn std::error::Error + 'static> {
         match self {
             FormRejection::InvalidFormContentType(inner) => inner.source()
             FormRejection::FailedToDeserializeForm(inner) => inner.source()
@@ -1025,7 +1025,7 @@ impl std::fmt::Display for RawFormRejection {
 }
 
 impl std::error::Error for RawFormRejection {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    fn source(&self) -> Option<&dyn std::error::Error + 'static> {
         match self {
             RawFormRejection::InvalidFormContentType(inner) => inner.source()
             RawFormRejection::BytesRejection(inner) => inner.source()
@@ -1093,7 +1093,7 @@ impl std::fmt::Display for JsonRejection {
 }
 
 impl std::error::Error for JsonRejection {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    fn source(&self) -> Option<&dyn std::error::Error + 'static> {
         match self {
             JsonRejection::JsonDataError(inner) => inner.source()
             JsonRejection::JsonSyntaxError(inner) => inner.source()
@@ -1165,7 +1165,7 @@ impl std::fmt::Display for ExtensionRejection {
 }
 
 impl std::error::Error for ExtensionRejection {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    fn source(&self) -> Option<&dyn std::error::Error + 'static> {
         match self {
             ExtensionRejection::MissingExtension(inner) => inner.source()
         }
@@ -1217,7 +1217,7 @@ impl std::fmt::Display for PathRejection {
 }
 
 impl std::error::Error for PathRejection {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    fn source(&self) -> Option<&dyn std::error::Error + 'static> {
         match self {
             PathRejection::FailedToDeserializePathParams(inner) => inner.source()
             PathRejection::MissingPathParams(inner) => inner.source()
@@ -1277,7 +1277,7 @@ impl std::fmt::Display for RawPathParamsRejection {
 }
 
 impl std::error::Error for RawPathParamsRejection {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    fn source(&self) -> Option<&dyn std::error::Error + 'static> {
         match self {
             RawPathParamsRejection::InvalidUtf8InPathParam(inner) => inner.source()
             RawPathParamsRejection::MissingPathParams(inner) => inner.source()
@@ -1333,7 +1333,7 @@ impl std::fmt::Display for MatchedPathRejection {
 }
 
 impl std::error::Error for MatchedPathRejection {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    fn source(&self) -> Option<&dyn std::error::Error + 'static> {
         match self {
             MatchedPathRejection::MatchedPathMissing(inner) => inner.source()
         }
@@ -1381,7 +1381,7 @@ impl std::fmt::Display for MultipartRejection {
 }
 
 impl std::error::Error for MultipartRejection {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    fn source(&self) -> Option<&dyn std::error::Error + 'static> {
         match self {
             MultipartRejection::InvalidBoundary(inner) => inner.source()
         }
@@ -1453,7 +1453,7 @@ impl std::fmt::Display for WebSocketUpgradeRejection {
 }
 
 impl std::error::Error for WebSocketUpgradeRejection {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    fn source(&self) -> Option<&dyn std::error::Error + 'static> {
         match self {
             WebSocketUpgradeRejection::MethodNotGet(inner) => inner.source()
             WebSocketUpgradeRejection::MethodNotConnect(inner) => inner.source()

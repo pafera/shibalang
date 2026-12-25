@@ -1,3 +1,4 @@
+//! wasm: skip no catch point on wasm32-wasip1 (a panic ends the process)
 //! panic: unwind
 //! stdout:
 //! clone 1

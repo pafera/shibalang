@@ -88,6 +88,9 @@ pub(crate) struct Regions<'a, 'pkg> {
     /// The trait's and the impl's lifetime of the reference right around, which an
     /// object without one has too.
     within: Option<[Region; 2]>,
+    /// While a callable is compared: an object without a lifetime in a closure's
+    /// signature has one that is still inferred.
+    inferred: bool,
 }
 
 /// What the lifetimes without a name are in a result.
@@ -155,6 +158,7 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
             met: Default::default(),
             result: None,
             within: None,
+            inferred: false,
         }
     }
 
@@ -190,10 +194,15 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
         }
         let from = self.bind(from, true, !flip);
         let to = self.bind(to, false, flip);
+        let outside = (
+            self.within.take(),
+            std::mem::replace(&mut self.inferred, true),
+        );
         for (&a, &b) in from.0.iter().zip(&to.0) {
             self.relate(a, b, !flip);
         }
         self.relate(from.1, to.1, flip);
+        (self.within, self.inferred) = outside;
     }
 
     /// Marks the lifetimes a `fn` type binds; an elided one of its result is
@@ -282,6 +291,7 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
                     (Some(_), _) if x == Region::Erased && y == Region::Erased => None,
                     (Some(within), _) => Some(within),
                     (None, Some(result)) => Some(result.elided),
+                    (None, None) if self.inferred => None,
                     (None, None) => Some([self.mark(false), self.mark(true)]),
                 };
                 if let Some([theirs, ours]) = elided {
@@ -808,6 +818,7 @@ fn fits(
         met: Default::default(),
         result: None,
         within: None,
+        inferred: false,
     };
     regions.callable(have, want, false);
     regions.hold()
