@@ -5,5 +5,5 @@ impl<'c> std::ops::Deref for Local<'c> {
     type Target = Tx<'c, i32>
     fn deref(&self) -> &Self::Target { &self.inner }
 }
-impl<'c> std::ops::DerefMut for Local<'c> { fn deref_mut(&mut self) -> &mut Tx<'static, i32> { loop {} } } //~ E0805
+impl<'c> std::ops::DerefMut for Local<'c> { fn deref_mut(&mut self) -> &mut Tx<'static, i32> { loop {} } } //~ E0805 8:45
 fn main() { }

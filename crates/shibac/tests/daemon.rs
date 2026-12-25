@@ -172,8 +172,17 @@ impl Fixture {
         run.json()["data"].clone()
     }
 
+    /// A daemon that is still busy answers without `builds`.
     fn builds(&self) -> u64 {
-        self.status()["builds"].as_u64().unwrap_or(0)
+        for _ in 0..60 {
+            let status = self.status();
+            assert_eq!(status["running"], true, "{status}");
+            if let Some(builds) = status["builds"].as_u64() {
+                return builds;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        panic!("the daemon stayed busy")
     }
 
     fn start(&self) {

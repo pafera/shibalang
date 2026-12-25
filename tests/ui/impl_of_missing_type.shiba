@@ -7,8 +7,8 @@ struct Mine { pub n: i32 }
 impl From<A> for Mine {
     fn from(_a: A) -> Self { Mine { n: 1 } }
 }
-impl From<Missing> for Mine { //~ E0409
-    fn from(_a: Missing) -> Self { Mine { n: 2 } } //~ E0409
+impl From<Missing> for Mine { //~ E0409 10:11
+    fn from(_a: Missing) -> Self { Mine { n: 2 } } //~ E0409 11:17
 }
 impl From<B> for Mine {
     fn from(_b: B) -> Self { Mine { n: 3 } }

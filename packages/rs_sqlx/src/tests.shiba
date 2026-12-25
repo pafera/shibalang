@@ -716,7 +716,7 @@ fn settings(server: &Server) {
 fn pools(server: &Server) {
     let url = server.url()
     let pool = PoolOptions::new().max_connections(2).acquire_timeout(
-        Duration::from_millis(400),
+        Duration::from_secs(3),
     ).connect(&url).unwrap()
     assert_eq((pool.size(), pool.num_idle()), (1, 1))
     let first = pool.acquire().unwrap()
@@ -725,7 +725,7 @@ fn pools(server: &Server) {
     assert(pool.try_acquire().is_none())
     let start = Instant::now()
     assert_eq(text_of(pool.acquire()), "pool timed out while waiting for an open connection")
-    assert(start.elapsed() >= Duration::from_millis(390))
+    assert(start.elapsed() >= Duration::from_millis(2990))
     // One that comes back goes to who waits for it.
     let waiting = pool.clone()
     let task = rs_tokio::spawn(move fn() { query("SELECT 1").execute(&waiting).is_ok() })

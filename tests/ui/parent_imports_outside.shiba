@@ -3,13 +3,13 @@
 mod page {
     pub mod place {
         pub struct Place {
-            pub n: i32,
+            pub n: i32
         }
         pub fn two() -> i32 {
             2
         }
     }
-    use pkg::page::place::Place;
+    use pkg::page::place::Place
 
     pub fn make() -> Place {
         Place { n: 1 }
@@ -17,15 +17,15 @@ mod page {
 }
 
 mod other {
-    use pkg::page::Place; //~ E0405
-    use pkg::page::place::{two, three}; //~ E0405
+    use pkg::page::Place //~ E0405 20:5
+    use pkg::page::place::{two, three} //~ E0405 21:33
 
     pub fn sum() -> i32 {
-        two() + three() //~ E0409
+        two() + three() //~ E0409 24:17
     }
 }
 
 fn main() {
-    println!("{} {}", page::make().n, other::sum());
-    let _p: pkg::page::Place = page::make(); //~ E0409
+    println("{} {}", page::make().n, other::sum())
+    let _p: pkg::page::Place = page::make() //~ E0409 30:24
 }
