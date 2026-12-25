@@ -1,0 +1,32 @@
+//! Random bytes of the operating system.
+use std::fmt::Debug
+
+use pkg::error::Unspecified
+
+/// A source of random bytes; [`SystemRandom`] is the only one.
+pub trait SecureRandom: Debug {
+    fn fill(&self, dest: &mut [u8]) -> Result<(), Unspecified>
+}
+
+/// The random numbers of the operating system.
+#[derive(Clone, Debug)]
+pub struct SystemRandom(())
+
+impl SystemRandom {
+    pub fn new() -> SystemRandom {
+        SystemRandom(())
+    }
+}
+
+impl Default for SystemRandom {
+    fn default() -> SystemRandom {
+        SystemRandom::new()
+    }
+}
+
+impl SecureRandom for SystemRandom {
+    fn fill(&self, dest: &mut [u8]) -> Result<(), Unspecified> {
+        std::random::fill(dest)
+        Ok(())
+    }
+}

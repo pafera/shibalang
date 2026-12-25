@@ -1,0 +1,387 @@
+use pkg::*
+use pkg::password_hash::errors::Error as HashError
+use pkg::password_hash::errors::{B64Error, InvalidValue}
+use pkg::password_hash::rand_core::CryptoRngCore
+use pkg::password_hash::rand_core::OsRng
+use pkg::password_hash::{Encoding, Ident, Output, ParamsString, SaltString, Value}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(fn(byte) { format("{byte:02x}") }).collect()
+}
+
+/// The reference implementation's vectors, with a secret and associated data;
+/// those of version 0x13 are in RFC 9106, section 5.
+#[test]
+fn known_answers() {
+    let params = ParamsBuilder::new().m_cost(32).t_cost(3).p_cost(4).data(
+        AssociatedData::new(&[4; 12]).unwrap(),
+    ).build().unwrap()
+    let rows = [
+        (
+            Algorithm::Argon2d,
+            Version::V0x10,
+            "96a9d4e5a1734092c85e29f410a45914a5dd1f5cbf08b2670da68a0285abf32b",
+        ),
+        (
+            Algorithm::Argon2i,
+            Version::V0x10,
+            "87aeedd6517ab830cd9765cd8231abb2e647a5dee08f7c05e02fcb763335d0fd",
+        ),
+        (
+            Algorithm::Argon2id,
+            Version::V0x10,
+            "b64615f07789b66b645b67ee9ed3b377ae350b6bfcbb0fc95141ea8f322613c0",
+        ),
+        (
+            Algorithm::Argon2d,
+            Version::V0x13,
+            "512b391b6f1162975371d30919734294f868e3be3984f3c1a13a4db9fabe4acb",
+        ),
+        (
+            Algorithm::Argon2i,
+            Version::V0x13,
+            "c814d9d1dc7f37aa13f0d77f2494bda1c8de6b016dd388d29952a4c4672b6ce8",
+        ),
+        (
+            Algorithm::Argon2id,
+            Version::V0x13,
+            "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659",
+        ),
+    ]
+    for (algorithm, version, tag) in rows {
+        let argon2 = Argon2::new_with_secret(&[3; 8], algorithm, version, params.clone()).unwrap()
+        let mut out = [0u8; 32]
+        argon2.hash_password_into(&[1; 32], &[2; 16], &mut out).unwrap()
+        assert_eq(hex(&out), tag)
+    }
+}
+
+/// The reference implementation's own tests, all but one of those that take 64 MiB or more left out.
+#[test]
+fn reference_hashes() {
+    let rows: [(&str, &[u8], &[u8], &str); 7] = [
+        (
+            "$argon2i$v=16$m=256,t=2,p=1$c29tZXNhbHQ$/U3YPXYsSb3q9XxHvc0MLxur+GP960kN9j7emXX8zwY",
+            b"password",
+            b"somesalt",
+            "fd4dd83d762c49bdeaf57c47bdcd0c2f1babf863fdeb490df63ede9975fccf06",
+        ),
+        (
+            "$argon2i$v=16$m=256,t=2,p=2$c29tZXNhbHQ$tsEVYKap1h6scGt5ovl9aLRGOqOth+AMB+KwHpDFZPs",
+            b"password",
+            b"somesalt",
+            "b6c11560a6a9d61eac706b79a2f97d68b4463aa3ad87e00c07e2b01e90c564fb",
+        ),
+        (
+            "$argon2i$v=19$m=256,t=2,p=1$c29tZXNhbHQ$iekCn0Y3spW+sCcFanM2xBT63UP2sghkUoHLIUpWRS8",
+            b"password",
+            b"somesalt",
+            "89e9029f4637b295beb027056a7336c414fadd43f6b208645281cb214a56452f",
+        ),
+        (
+            "$argon2i$v=19$m=256,t=2,p=2$c29tZXNhbHQ$T/XOJ2mh1/TIpJHfCdQan76Q5esCFVoT5MAeIM1Oq2E",
+            b"password",
+            b"somesalt",
+            "4ff5ce2769a1d7f4c8a491df09d41a9fbe90e5eb02155a13e4c01e20cd4eab61",
+        ),
+        (
+            "$argon2id$v=19$m=256,t=2,p=1$c29tZXNhbHQ$nf65EOgLrQMR/uIPnA4rEsF5h7TKyQwu9U1bMCHGi/4",
+            b"password",
+            b"somesalt",
+            "9dfeb910e80bad0311fee20f9c0e2b12c17987b4cac90c2ef54d5b3021c68bfe",
+        ),
+        (
+            "$argon2id$v=19$m=256,t=2,p=2$c29tZXNhbHQ$bQk8UB/VmZZF4Oo79iDXuL5/0ttZwg2f/5U52iv1cDc",
+            b"password",
+            b"somesalt",
+            "6d093c501fd5999645e0ea3bf620d7b8be7fd2db59c20d9fff9539da2bf57037",
+        ),
+        (
+            "$argon2id$v=19$m=65536,t=1,p=1$c29tZXNhbHQ$9qWtwbpyPd3vm1rB1GThgPzZ3/ydHL92zKL+15XZypg",
+            b"password",
+            b"somesalt",
+            "f6a5adc1ba723dddef9b5ac1d464e180fcd9dffc9d1cbf76cca2fed795d9ca98",
+        ),
+    ]
+    for (text, password, salt, raw) in rows {
+        let hash = PasswordHash::new(text).unwrap()
+        assert_eq(hash.to_string(), text)
+        assert_eq(hex(hash.hash.unwrap().as_bytes()), raw)
+        assert_eq(Argon2::default().verify_password(password, &hash), Ok(()))
+        let algorithm = Algorithm::try_from(hash.algorithm).unwrap()
+        let version = Version::try_from(hash.version.unwrap()).unwrap()
+        let argon2 = Argon2::new(algorithm, version, Params::try_from(&hash).unwrap())
+        let salt = SaltString::encode_b64(salt).unwrap()
+        assert_eq(argon2.hash_password(password, &salt).unwrap().to_string(), text)
+    }
+    // The hash of "passwore".
+    let other = "$argon2i$v=19$m=65536,t=2,p=1$c29tZXNhbHQ$8iIuixkI73Js3G1uMbezQXD0b8LG4SXGsOwoQkdAQIM"
+    let other = PasswordHash::new(other).unwrap()
+    assert_eq(Argon2::default().verify_password(b"password", &other), Err(HashError::Password))
+}
+
+#[test]
+fn hashes_with_a_key_id_and_data() {
+    let rows = [
+        "$argon2d$v=16$m=32,t=2,p=3,data=Dw8PDw8P$AAAAAAAAAAA$KnH4gniiaFnDvlA1xev3yovC4cnrrI6tnHOYtmja90o",
+        "$argon2d$v=16$m=32,t=2,p=3,keyid=8PDw8A,data=Dw8PDw8P$AAAAAAAAAAA$KnH4gniiaFnDvlA1xev3yovC4cnrrI6tnHOYtmja90o",
+    ]
+    for text in rows {
+        let hash = PasswordHash::new(text).unwrap()
+        assert_eq(Argon2::default().verify_password(b"password", &hash), Ok(()))
+        assert(Argon2::default().verify_password(b"sassword", &hash).is_err(), &format("{text}"))
+    }
+    let params = ParamsBuilder::new().m_cost(32).t_cost(2).p_cost(3).data(
+        AssociatedData::new(&[0x0f; 6]).unwrap(),
+    ).keyid(KeyId::new(&[0xf0; 4]).unwrap()).build().unwrap()
+    let argon2 = Argon2::new(Algorithm::Argon2d, Version::V0x10, params)
+    let salt = SaltString::encode_b64(&[0; 8]).unwrap()
+    let last = rows[rows.len() - 1]
+    assert_eq(argon2.hash_password(b"password", &salt).unwrap().to_string(), last)
+}
+
+#[test]
+fn bad_parameters_are_told_apart() {
+    let rows = [
+        (
+            HashError::Version,
+            "$argon2i$v=42$m=65536,t=2,p=1$c29tZXNhbHQ$9sTbSlTio3Biev89thdrlKKiCaYsjjYVJxGAL3swxpQ",
+        ),
+        (
+            HashError::ParamValueInvalid(InvalidValue::InvalidChar('d')),
+            "$argon2i$m=dummy,t=2,p=1$c29tZXNhbHQ$9sTbSlTio3Biev89thdrlKKiCaYsjjYVJxGAL3swxpQ",
+        ),
+        (
+            HashError::ParamValueInvalid(InvalidValue::TooShort),
+            "$argon2i$m=0,t=2,p=1$c29tZXNhbHQ$9sTbSlTio3Biev89thdrlKKiCaYsjjYVJxGAL3swxpQ",
+        ),
+        (
+            HashError::ParamValueInvalid(InvalidValue::InvalidFormat),
+            "$argon2i$m=4294967296,t=2,p=1$c29tZXNhbHQ$9sTbSlTio3Biev89thdrlKKiCaYsjjYVJxGAL3swxpQ",
+        ),
+        (
+            HashError::ParamValueInvalid(InvalidValue::InvalidChar('d')),
+            "$argon2i$m=65536,t=dummy,p=1$c29tZXNhbHQ$9sTbSlTio3Biev89thdrlKKiCaYsjjYVJxGAL3swxpQ",
+        ),
+        (
+            HashError::ParamValueInvalid(InvalidValue::TooShort),
+            "$argon2i$m=65536,t=0,p=1$c29tZXNhbHQ$9sTbSlTio3Biev89thdrlKKiCaYsjjYVJxGAL3swxpQ",
+        ),
+        (
+            HashError::ParamValueInvalid(InvalidValue::InvalidFormat),
+            "$argon2i$m=65536,t=4294967296,p=1$c29tZXNhbHQ$9sTbSlTio3Biev89thdrlKKiCaYsjjYVJxGAL3swxpQ",
+        ),
+        (
+            HashError::ParamValueInvalid(InvalidValue::InvalidChar('d')),
+            "$argon2i$m=65536,t=2,p=dummy$c29tZXNhbHQ$9sTbSlTio3Biev89thdrlKKiCaYsjjYVJxGAL3swxpQ",
+        ),
+        (
+            HashError::ParamValueInvalid(InvalidValue::TooShort),
+            "$argon2i$m=65536,t=2,p=0$c29tZXNhbHQ$9sTbSlTio3Biev89thdrlKKiCaYsjjYVJxGAL3swxpQ",
+        ),
+        (
+            HashError::B64Encoding(B64Error::InvalidEncoding),
+            "$argon2i$m=65536,t=2,p=1,keyid=dummy$c29tZXNhbHQ$9sTbSlTio3Biev89thdrlKKiCaYsjjYVJxGAL3swxpQ",
+        ),
+        (
+            HashError::B64Encoding(B64Error::InvalidEncoding),
+            "$argon2i$m=65536,t=2,p=1,data=dummy$c29tZXNhbHQ$9sTbSlTio3Biev89thdrlKKiCaYsjjYVJxGAL3swxpQ",
+        ),
+    ]
+    for (error, text) in rows {
+        let hash = PasswordHash::new(text).unwrap()
+        assert_eq(Argon2::default().verify_password(b"password", &hash), Err(error))
+    }
+}
+
+#[test]
+fn lengths_are_checked() {
+    let argon2 = Argon2::default()
+    assert_eq(
+        argon2.hash_password_into(b"password", &[0; 7], &mut [0; 32]),
+        Err(Error::SaltTooShort),
+    )
+    assert_eq(
+        argon2.hash_password_into(b"password", b"diffsalt", &mut [0; 3]),
+        Err(Error::OutputTooShort),
+    )
+    let sized = Argon2::from(Params::new(32, 1, 1, Some(16)).unwrap())
+    assert_eq(sized.hash_password_into(b"p", &[0; 8], &mut [0; 15]), Err(Error::OutputTooShort))
+    assert_eq(sized.hash_password_into(b"p", &[0; 8], &mut [0; 17]), Err(Error::OutputTooLong))
+    assert_eq(sized.hash_password_into(b"p", &[0; 8], &mut [0; 16]), Ok(()))
+    assert_eq(Params::new(7, 1, 1, None), Err(Error::MemoryTooLittle))
+    assert_eq(Params::new(31, 1, 4, None), Err(Error::MemoryTooLittle))
+    assert_eq(Params::new(32, 0, 4, None), Err(Error::TimeTooSmall))
+    assert_eq(Params::new(32, 1, 0, None), Err(Error::ThreadsTooFew))
+    assert_eq(Params::new(32, 1, 4, Some(3)), Err(Error::OutputTooShort))
+}
+
+/// A salt of the operating system's random numbers, as programs store it.
+#[test]
+fn a_new_salt_for_each_hash() {
+    let salt = SaltString::generate(&mut OsRng)
+    assert_eq(salt.len(), 22)
+    assert(salt != SaltString::generate(OsRng), "two salts are equal")
+    let argon2 = Argon2::from(Params::new(64, 1, 1, None).unwrap())
+    let text = argon2.hash_password(b"correct horse", &salt).unwrap().to_string()
+    let hash = PasswordHash::new(&text).unwrap()
+    assert_eq(Argon2::default().verify_password(b"correct horse", &hash), Ok(()))
+    assert_eq(Argon2::default().verify_password(b"wrong horse", &hash), Err(HashError::Password))
+}
+
+#[test]
+fn hash_strings_round_trip() {
+    for text in [
+        "$argon2d",
+        "$argon2d$a=1,b=2,c=3",
+        "$argon2d$saltsaltsaltsaltsalt",
+        "$argon2d$a=1$saltsaltsaltsaltsalt",
+        "$argon2d$saltsaltsaltsaltsalt$hashhashhashhashhashhashhashhashhashhashhas",
+        "$argon2d$v=1$a=1,b=2$saltsaltsaltsaltsalt$hashhashhashhashhashhashhashhashhashhashhas",
+    ] {
+        assert_eq(PasswordHash::new(text).unwrap().to_string(), text)
+    }
+    for (text, error) in [
+        ("", HashError::PhcStringField),
+        ("argon2d", HashError::PhcStringField),
+        ("$argon2d$a", HashError::SaltInvalid(InvalidValue::TooShort)),
+        ("$argon2d$a=1,a", HashError::ParamValueInvalid(InvalidValue::Malformed)),
+    ] {
+        assert_eq(PasswordHash::new(text).err(), Some(error), "{text}")
+    }
+}
+
+#[test]
+fn all_alphabets_round_trip() {
+    let bytes = (0..64).map(fn(i) { (i * 7 % 256) as u8 }).collect::<Vec<u8>>()
+    for encoding in [Encoding::B64, Encoding::Bcrypt, Encoding::Crypt] {
+        for length in 10..=64 {
+            let output = Output::new_with_encoding(&bytes[..length], encoding).unwrap()
+            let back = Output::decode(&output.to_string(), encoding).unwrap()
+            assert_eq(back.as_bytes(), &bytes[..length])
+        }
+    }
+}
+
+/// `PasswordHash`'s own functions take any password and any verifiers.
+#[test]
+fn a_hash_makes_and_verifies_itself() {
+    let from_any = fn(rng: &mut dyn CryptoRngCore) { SaltString::generate(rng) }
+    let salt = from_any(&mut OsRng)
+    let params = Params::new(32, 1, 1, None).unwrap()
+    let argon2 = Argon2::new_with_secret(
+        b"pepper",
+        Algorithm::Argon2id,
+        Version::V0x13,
+        params.clone(),
+    ).unwrap()
+    let hash = PasswordHash::generate(argon2.clone(), "secret", &salt).unwrap()
+    let owned = "secret".to_string()
+    assert_eq(hash.verify_password(&[&argon2], "secret"), Ok(()))
+    assert_eq(hash.verify_password(&[&argon2], &owned), Ok(()))
+    assert_eq(hash.verify_password(&[&Argon2::default(), &argon2], owned.into_bytes()), Ok(()))
+    assert_eq(hash.verify_password(&[&argon2], b"Secret"), Err(HashError::Password))
+    assert_eq(hash.verify_password(&[], b"secret"), Err(HashError::Password))
+    // Without the pepper.
+    assert_eq(hash.verify_password(&[&Argon2::default()], b"secret"), Err(HashError::Password))
+    let custom = argon2.hash_password_customized(b"secret", None, None, params, &salt).unwrap()
+    assert_eq(custom, hash)
+}
+
+#[test]
+fn the_length_of_the_hash_counts() {
+    let salt = SaltString::encode_b64(b"somesalt").unwrap()
+    for length in [10, 16, 32, 33, 64] {
+        let argon2 = Argon2::from(Params::new(32, 1, 1, Some(length)).unwrap())
+        let text = argon2.hash_password(b"secret", &salt).unwrap().to_string()
+        let hash = PasswordHash::new(&text).unwrap()
+        assert_eq(hash.hash.unwrap().len(), length)
+        assert_eq(Argon2::default().verify_password(b"secret", &hash), Ok(()))
+    }
+    let bytes = [7u8; 32]
+    let long = Output::new(&bytes).unwrap()
+    assert(long != Output::new(&bytes[..31]).unwrap(), "a prefix is not equal")
+    for length in [0, 9, 65] {
+        assert(Output::new(&[0; 65][..length]).is_err(), &format("{length} bytes"))
+    }
+}
+
+#[test]
+fn limits_of_the_parameters() {
+    let most = Params::MAX_P_COST
+    assert_eq(Params::new(u32::MAX, 1, most + 1, None), Err(Error::ThreadsTooMany))
+    assert(Params::new(u32::MAX, 1, most, None).is_ok())
+    assert_eq(KeyId::new(&[0; 9]).err(), Some(Error::KeyIdTooLong))
+    assert_eq(KeyId::new(&[1; 8]).unwrap().as_bytes(), &[1u8; 8][..])
+    assert_eq(AssociatedData::new(&[0; 33]).err(), Some(Error::AdTooLong))
+    assert_eq(AssociatedData::new(&[1; 32]).unwrap().as_bytes(), &[1u8; 32][..])
+    assert_eq(Error::SaltTooShort.to_string(), "salt is too short")
+    let as_hash = fn(error: Error) -> HashError { error.into() }
+    let size = fn(provided: std::cmp::Ordering, expected: usize) -> HashError {
+        HashError::OutputSize { provided, expected }
+    }
+    assert_eq(
+        as_hash(Error::OutputTooShort),
+        size(std::cmp::Ordering::Less, Params::MIN_OUTPUT_LEN),
+    )
+    assert_eq(
+        as_hash(Error::OutputTooLong),
+        size(std::cmp::Ordering::Greater, Params::MAX_OUTPUT_LEN),
+    )
+}
+
+#[test]
+fn malformed_hash_strings_are_errors() {
+    let hash = "$argon2d$v=1$a=1$saltsaltsaltsaltsalt$hashhashhashhashhashhashhashhashhashhashhas"
+    assert_eq(
+        PasswordHash::new(&format("{hash}$more")).err(),
+        Some(HashError::PhcStringTrailingData),
+    )
+    let mut params = ParamsString::new()
+    assert_eq(params.add_decimal("a", 1), Ok(()))
+    assert_eq(params.add_decimal("a", 2), Err(HashError::ParamNameDuplicated))
+    let format_error = HashError::ParamValueInvalid(InvalidValue::InvalidFormat)
+    assert_eq(Value::new("01").unwrap().decimal(), Err(format_error))
+    assert_eq(Value::new("0").unwrap().decimal(), Ok(0))
+    // 127 characters of parameters fit, 128 do not.
+    let value = "v".repeat(60)
+    let fits = format("$argon2d$a={value},b={value},")
+    let fits = &fits[..fits.len() - 1]
+    assert(PasswordHash::new(fits).is_ok(), "125 characters")
+    assert(PasswordHash::new(&format("{fits},c=1")).is_err(), "129 characters")
+}
+
+/// Text whose last character has bits that belong to no byte, and lengths that no
+/// bytes have.
+#[test]
+fn base64_is_strict() {
+    let mut buffer = [0u8; 8]
+    assert_eq(Encoding::B64.decode("/w", &mut buffer), Ok(&[255u8][..]))
+    for bad in ["/x", "/", "//w=", "/w==", "////A", "/.", "/w\n"] {
+        assert(Encoding::B64.decode(bad, &mut buffer).is_err(), &format("{bad}"))
+    }
+    // The first and last characters of each alphabet's parts.
+    let bytes = [0u8, 16, 131, 251, 239, 190, 255]
+    for (encoding, text) in [
+        (Encoding::B64, "ABCD++++/w"),
+        (Encoding::Bcrypt, "./AB88889u"),
+        (Encoding::Crypt, "./01yyyyzk"),
+    ] {
+        assert_eq(encoding.encode(&bytes, &mut [0; 16]), Ok(text))
+        assert_eq(encoding.decode(text, &mut buffer), Ok(&bytes[..]))
+    }
+}
+
+#[test]
+fn a_bad_name_panics_with_the_crates_words() {
+    let long = "a".repeat(33)
+    for (name, words) in [
+        ("", "PHC ident string can't be empty"),
+        (&long, "PHC ident string too long"),
+        ("A", "invalid PHC string format identifier"),
+    ] {
+        let name = name.to_string()
+        let caught = std::panic::catch_unwind(fn() { Ident::new_unwrap(&name).len() })
+        assert_eq(caught.unwrap_err().message(), words)
+    }
+}

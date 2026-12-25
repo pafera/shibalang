@@ -1,0 +1,5 @@
+//! The common part of the Rust crate `ring` 0.17: random numbers, HKDF, AEAD,
+//! and ECDSA and ECDH on P-256. OpenSSL does all but HKDF.
+fn hex(bytes: &[u8]) -> String {
+    digest::to_hex(bytes)
+}

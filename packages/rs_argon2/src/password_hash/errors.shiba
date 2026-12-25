@@ -1,0 +1,143 @@
+//! Error types.
+use std::cmp::Ordering
+use std::fmt
+
+pub use pkg::b64::Error as B64Error
+
+/// Result type.
+pub type Result<T> = std::result::Result<T, Error>
+
+/// Password hashing errors.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Error {
+    /// Unsupported algorithm.
+    Algorithm
+    /// "B64" encoding error.
+    B64Encoding(B64Error)
+    /// Cryptographic error.
+    Crypto
+    /// Output size unexpected.
+    OutputSize {
+        /// Indicates why the output size is unexpected.
+        ///
+        /// - [`Ordering::Less`]: Size is too small.
+        /// - [`Ordering::Equal`]: Size is not exactly as `expected`.
+        /// - [`Ordering::Greater`]: Size is too long.
+        provided: Ordering
+        /// Expected output size in relation to `provided`.
+        ///
+        /// - [`Ordering::Less`]: Minimum size.
+        /// - [`Ordering::Equal`]: Expecrted size.
+        /// - [`Ordering::Greater`]: Maximum size.
+        expected: usize
+    }
+    /// Duplicate parameter name encountered.
+    ParamNameDuplicated
+    /// Invalid parameter name.
+    ParamNameInvalid
+    /// Invalid parameter value.
+    ParamValueInvalid(InvalidValue)
+    /// Maximum number of parameters exceeded.
+    ParamsMaxExceeded
+    /// Invalid password.
+    Password
+    /// Password hash string invalid.
+    PhcStringField
+    /// Password hash string contains trailing data.
+    PhcStringTrailingData
+    /// Salt invalid.
+    SaltInvalid(InvalidValue)
+    /// Invalid algorithm version.
+    Version
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        match self {
+            Self::Algorithm => f.write_str("unsupported algorithm")
+            Self::B64Encoding(err) => f.write_str(&format("{err}"))
+            Self::Crypto => f.write_str("cryptographic error")
+            Self::OutputSize { provided, expected } => match provided {
+                Ordering::Less => f.write_str(
+                    &format("output size too short, expected at least {expected} bytes"),
+                )
+                Ordering::Equal => f.write_str(
+                    &format("output size unexpected, expected {expected} bytes"),
+                )
+                Ordering::Greater => f.write_str(
+                    &format("output size too long, expected at most {expected} bytes"),
+                )
+            }
+            Self::ParamNameDuplicated => f.write_str("duplicate parameter")
+            Self::ParamNameInvalid => f.write_str("invalid parameter name")
+            Self::ParamValueInvalid(val_err) => f.write_str(
+                &format("invalid parameter value: {val_err}"),
+            )
+            Self::ParamsMaxExceeded => f.write_str("maximum number of parameters reached")
+            Self::Password => f.write_str("invalid password")
+            Self::PhcStringField => f.write_str("password hash string missing field")
+            Self::PhcStringTrailingData => {
+                f.write_str("password hash string contains trailing characters")
+            }
+            Self::SaltInvalid(val_err) => f.write_str(&format("salt invalid: {val_err}"))
+            Self::Version => f.write_str("invalid algorithm version")
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&dyn std::error::Error + 'static> {
+        match self {
+            Self::B64Encoding(err) => Some(err)
+            Self::ParamValueInvalid(err) => Some(err)
+            Self::SaltInvalid(err) => Some(err)
+            _ => None
+        }
+    }
+}
+
+impl From<B64Error> for Error {
+    fn from(err: B64Error) -> Error {
+        Error::B64Encoding(err)
+    }
+}
+
+/// Parse errors relating to invalid parameter values or salts.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum InvalidValue {
+    /// Character is not in the allowed set.
+    InvalidChar(char)
+    /// Format is invalid.
+    InvalidFormat
+    /// Value is malformed.
+    Malformed
+    /// Value exceeds the maximum allowed length.
+    TooLong
+    /// Value does not satisfy the minimum length.
+    TooShort
+}
+
+impl InvalidValue {
+    /// Create an [`Error::ParamValueInvalid`] which warps this error.
+    pub fn param_error(self) -> Error {
+        Error::ParamValueInvalid(self)
+    }
+    /// Create an [`Error::SaltInvalid`] which wraps this error.
+    pub fn salt_error(self) -> Error {
+        Error::SaltInvalid(self)
+    }
+}
+
+impl fmt::Display for InvalidValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        match self {
+            Self::InvalidChar(c) => f.write_str(&format("contains invalid character: '{c}'"))
+            Self::InvalidFormat => f.write_str("value format is invalid")
+            Self::Malformed => f.write_str("value malformed")
+            Self::TooLong => f.write_str("value to long")
+            Self::TooShort => f.write_str("value to short")
+        }
+    }
+}
+
+impl std::error::Error for InvalidValue {}

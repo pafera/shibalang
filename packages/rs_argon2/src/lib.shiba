@@ -1,0 +1,196 @@
+//! Argon2 password hashing, RFC 9106, with the API of the Rust crate `argon2` 0.5.
+use std::fmt
+
+use password_hash::{Decimal, Ident, ParamsString, Salt}
+
+pub use pkg::algorithm::Algorithm
+pub use pkg::algorithm::{ARGON2D_IDENT, ARGON2ID_IDENT, ARGON2I_IDENT}
+pub use pkg::error::{Error, Result}
+pub use pkg::params::{AssociatedData, KeyId, Params, ParamsBuilder}
+pub use pkg::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier}
+pub use pkg::version::Version
+
+/// Maximum password length in bytes.
+pub const MAX_PWD_LEN: usize = 0xFFFFFFFF
+
+/// Minimum salt length in bytes.
+pub const MIN_SALT_LEN: usize = 8
+
+/// Maximum salt length in bytes.
+pub const MAX_SALT_LEN: usize = 0xFFFFFFFF
+
+/// Recommended salt length for password hashing in bytes.
+pub const RECOMMENDED_SALT_LEN: usize = 16
+
+/// Maximum secret key length in bytes.
+pub const MAX_SECRET_LEN: usize = 0xFFFFFFFF
+
+/// Number of synchronization points between lanes per pass
+pub(package) const SYNC_POINTS: usize = 4
+
+/// Argon2 context.
+///
+/// This is the primary type of this crate's API, and contains the following:
+///
+/// - Argon2 [`Algorithm`] variant to be used
+/// - Argon2 [`Version`] to be used
+/// - Default set of [`Params`] to be used
+/// - (Optional) Secret key a.k.a. "pepper" to be used
+#[derive(Clone)]
+pub struct Argon2<'key> {
+    /// Algorithm to use
+    algorithm: Algorithm
+    /// Version number
+    version: Version
+    /// Algorithm parameters
+    params: Params
+    /// Key array
+    secret: Option<&'key [u8]>
+}
+
+impl Default for Argon2<'_> {
+    fn default() -> Self {
+        Self::new(Algorithm::default(), Version::default(), Params::default())
+    }
+}
+
+impl fmt::Debug for Argon2<'_> {
+    fn fmt(&self, fmt: &mut fmt::Formatter<'_>) {
+        fmt.debug_struct("Argon2").field("algorithm", &self.algorithm).field(
+            "version",
+            &self.version,
+        ).field("params", &self.params).finish_non_exhaustive()
+    }
+}
+
+impl<'key> Argon2<'key> {
+    /// Create a new Argon2 context.
+    pub fn new(algorithm: Algorithm, version: Version, params: Params) -> Self {
+        Self {
+            algorithm,
+            version,
+            params,
+            secret: None,
+        }
+    }
+    /// Create a new Argon2 context.
+    pub fn new_with_secret(
+        secret: &'key [u8],
+        algorithm: Algorithm,
+        version: Version,
+        params: Params,
+    ) -> Result<Self> {
+        if MAX_SECRET_LEN < secret.len() {
+            return Err(Error::SecretTooLong)
+        }
+        Ok(
+            Self {
+                algorithm,
+                version,
+                params,
+                secret: Some(secret),
+            },
+        )
+    }
+    /// Hash a password and associated parameters into the provided output buffer.
+    pub fn hash_password_into(&self, pwd: &[u8], salt: &[u8], out: &mut [u8]) -> Result<()> {
+        if out.len() < self.params.output_len().unwrap_or(Params::MIN_OUTPUT_LEN) {
+            return Err(Error::OutputTooShort)
+        }
+        if out.len() > self.params.output_len().unwrap_or(Params::MAX_OUTPUT_LEN) {
+            return Err(Error::OutputTooLong)
+        }
+        Self::verify_inputs(pwd, salt)?
+        let mut costs = argon2::Params::new(
+            self.params.m_cost(),
+            self.params.t_cost(),
+            self.params.p_cost(),
+            out.len(),
+        )
+        costs.ad = self.params.data().to_vec()
+        costs.secret = self.secret.unwrap_or(&[]).to_vec()
+        let variant = match self.algorithm {
+            Algorithm::Argon2d => argon2::Variant::D
+            Algorithm::Argon2i => argon2::Variant::I
+            Algorithm::Argon2id => argon2::Variant::Id
+        }
+        out.copy_from_slice(
+            &argon2::hash_raw_with_version(variant, self.version as u32, pwd, salt, &costs),
+        )
+        Ok(())
+    }
+    /// Get default configured [`Params`].
+    pub const fn params(&self) -> &Params {
+        &self.params
+    }
+    const fn verify_inputs(pwd: &[u8], salt: &[u8]) -> Result<()> {
+        if pwd.len() > MAX_PWD_LEN {
+            return Err(Error::PwdTooLong)
+        }
+        // Validate salt (required param)
+        if salt.len() < MIN_SALT_LEN {
+            return Err(Error::SaltTooShort)
+        }
+        if salt.len() > MAX_SALT_LEN {
+            return Err(Error::SaltTooLong)
+        }
+        Ok(())
+    }
+}
+
+impl PasswordHasher for Argon2<'_> {
+    type Params = Params
+    fn hash_password<'a>(
+        &self,
+        password: &[u8],
+        salt: impl Into<Salt<'a>>,
+    ) -> password_hash::Result<PasswordHash<'a>> {
+        let salt = salt.into()
+        let mut salt_arr = [0u8; 64]
+        let salt_bytes = salt.decode_b64(&mut salt_arr)?
+        let output_len = self.params.output_len().unwrap_or(Params::DEFAULT_OUTPUT_LEN)
+        let output = password_hash::Output::init_with(
+            output_len,
+            fn(out) { Ok(self.hash_password_into(password, salt_bytes, out)?) },
+        )?
+        Ok(
+            PasswordHash {
+                algorithm: self.algorithm.ident(),
+                version: Some(self.version.into()),
+                params: ParamsString::try_from(&self.params)?,
+                salt: Some(salt),
+                hash: Some(output),
+            },
+        )
+    }
+    fn hash_password_customized<'a>(
+        &self,
+        password: &[u8],
+        alg_id: Option<Ident<'a>>,
+        version: Option<Decimal>,
+        params: Params,
+        salt: impl Into<Salt<'a>>,
+    ) -> password_hash::Result<PasswordHash<'a>> {
+        let algorithm = alg_id.map(Algorithm::try_from).transpose()?.unwrap_or_default()
+        let version = version.map(Version::try_from).transpose()?.unwrap_or_default()
+        let salt = salt.into()
+        Self {
+            secret: self.secret,
+            algorithm,
+            version,
+            params,
+        }.hash_password(password, salt)
+    }
+}
+
+impl<'key> From<Params> for Argon2<'key> {
+    fn from(params: Params) -> Self {
+        Self::new(Algorithm::default(), Version::default(), params)
+    }
+}
+
+impl<'key> From<&Params> for Argon2<'key> {
+    fn from(params: &Params) -> Self {
+        Self::from(params.clone())
+    }
+}

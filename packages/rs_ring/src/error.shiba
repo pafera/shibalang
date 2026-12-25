@@ -1,0 +1,39 @@
+//! What went wrong, as little of it as `ring` says.
+use std::array::TryFromSliceError
+use std::fmt
+
+/// An error without a reason, so that none leaks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Unspecified
+
+impl fmt::Display for Unspecified {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.write_str("ring::error::Unspecified")
+    }
+}
+
+impl std::error::Error for Unspecified {}
+
+impl From<TryFromSliceError> for Unspecified {
+    fn from(_: TryFromSliceError) -> Unspecified {
+        Unspecified
+    }
+}
+
+impl From<KeyRejected> for Unspecified {
+    fn from(_: KeyRejected) -> Unspecified {
+        Unspecified
+    }
+}
+
+/// Why a key was not taken.
+#[derive(Clone, Copy, Debug)]
+pub struct KeyRejected(pub(package) &'static str)
+
+impl fmt::Display for KeyRejected {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for KeyRejected {}

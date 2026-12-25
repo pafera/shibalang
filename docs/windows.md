@@ -30,7 +30,7 @@ winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passi
 | rustup | building `shibac`; `rust-toolchain.toml` picks the Rust version |
 | Git for Windows | the repository, and `sh` for its shell scripts |
 | pkgconf | packages that find a C library through `pkg-config`; optional |
-| OpenSSL | the `tls` package; optional |
+| OpenSSL | the `tls` and `rs_ring` packages; optional |
 
 ### 2. Install LLVM 23.1
 

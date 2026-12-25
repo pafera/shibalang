@@ -1,0 +1,16 @@
+[package]
+name = "rs_totp_rs"
+version = "0.1.0"
+description = "the Rust crate totp-rs, for programs made by `shibac import`"
+license = "GPL-3.0-or-later AND MIT" # GPL with the exception in RUNTIME-EXCEPTION.md; see NOTICE
+
+[features]
+otpauth = []
+gen_secret = []
+steam = []
+
+[dependencies]
+digest = { path = "../digest" }
+rs_hmac = { path = "../rs_hmac" }
+rs_sha1 = { path = "../rs_sha1" }
+rs_sha2 = { path = "../rs_sha2" }

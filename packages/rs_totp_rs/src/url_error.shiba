@@ -1,0 +1,100 @@
+#[cfg(feature = "otpauth")]
+use pkg::ParseError
+use pkg::Rfc6238Error
+
+/// Errors returned mostly upon decoding URL.
+#[derive(Debug, Eq, PartialEq)]
+pub enum TotpUrlError {
+    /// Couldn't decode URL.
+    #[cfg(feature = "otpauth")]
+    Url(ParseError)
+    /// Invalid scheme.
+    Scheme(String)
+    /// Invalid host.
+    Host(String)
+    /// Wrong base32 input.
+    Secret(String)
+    /// Invalid secret size. (Too short?)
+    SecretSize(usize)
+    /// Unknown algorithm.
+    Algorithm(String)
+    /// Characters should only be digits.
+    Digits(String)
+    /// Digits should be between 6 and 8.
+    DigitsNumber(usize)
+    /// Couldn't decode step into a number.
+    Step(String)
+    /// Issuer contains invalid character `:`.
+    Issuer(String)
+    /// Couldn't decode issuer.
+    IssuerDecoding(String)
+    /// Issuers should be the same.
+    IssuerMistmatch(String, String)
+    /// Account name contains invalid character `:` or couldn't be decoded.
+    AccountName(String)
+    /// Couldn't parse account name.
+    AccountNameDecoding(String)
+}
+
+impl std::error::Error for TotpUrlError {}
+
+impl std::fmt::Display for TotpUrlError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) {
+        match self {
+            TotpUrlError::AccountName(name) => f.write_str(
+                &format("Account Name can't contain a colon. \"{name}\" contains a colon"),
+            )
+            TotpUrlError::AccountNameDecoding(name) => f.write_str(
+                &format("Couldn't URL decode \"{name}\""),
+            )
+            TotpUrlError::Algorithm(algo) => f.write_str(
+                &format("Algorithm can only be SHA1, SHA256 or SHA512, not \"{algo}\""),
+            )
+            TotpUrlError::Digits(digits) => f.write_str(
+                &format("Could not parse \"{digits}\" as a number."),
+            )
+            TotpUrlError::DigitsNumber(digits) => f.write_str(
+                &format(
+                    "Implementations MUST extract a 6-digit code at a minimum and possibly 7 and 8-digit code. {digits} digits is not allowed",
+                ),
+            )
+            TotpUrlError::Host(host) => f.write_str(&format("Host should be totp, not \"{host}\""))
+            TotpUrlError::Issuer(issuer) => f.write_str(
+                &format("Issuer can't contain a colon. \"{issuer}\" contains a colon"),
+            )
+            TotpUrlError::IssuerDecoding(issuer) => f.write_str(
+                &format("Couldn't URL decode \"{issuer}\""),
+            )
+            TotpUrlError::IssuerMistmatch(path_issuer, issuer) => f.write_str(
+                &format(
+                    "An issuer \"{path_issuer}\" could be retrieved from the path, but a different issuer \"{issuer}\" was found in the issuer URL parameter",
+                ),
+            )
+            TotpUrlError::Scheme(scheme) => f.write_str(
+                &format("Scheme should be otpauth, not \"{scheme}\""),
+            )
+            TotpUrlError::Secret(secret) => f.write_str(
+                &format("Secret \"{secret}\" is not a valid non-padded base32 string"),
+            )
+            TotpUrlError::SecretSize(bits) => f.write_str(
+                &format(
+                    "The length of the shared secret MUST be at least 128 bits. {bits} bits is not enough",
+                ),
+            )
+            TotpUrlError::Step(step) => f.write_str(
+                &format("Could not parse \"{step}\" as a number."),
+            )
+            #[cfg(feature = "otpauth")]
+            TotpUrlError::Url(e) => f.write_str(&format("Error parsing URL: {e}"))
+        }
+    }
+}
+
+impl From<Rfc6238Error> for TotpUrlError {
+    fn from(e: Rfc6238Error) -> Self {
+        match e {
+            Rfc6238Error::InvalidDigits(digits) => TotpUrlError::DigitsNumber(digits)
+            Rfc6238Error::SecretTooSmall(bits) => TotpUrlError::SecretSize(bits)
+        }
+    }
+}

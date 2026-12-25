@@ -1,0 +1,127 @@
+//! Base64 without padding in the three alphabets of `password_hash`, as the
+//! crate `base64ct`: no branch and no table index depends on the text.
+use std::fmt
+
+use pkg::password_hash::Encoding
+
+/// Why a text could not be decoded, or bytes not encoded.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Error {
+    InvalidEncoding
+    /// The buffer is too short.
+    InvalidLength
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.write_str(
+            match self {
+                Error::InvalidEncoding => "invalid Base64 encoding"
+                Error::InvalidLength => "invalid Base64 length"
+            },
+        )
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// The first and last character of a range, and what to add for its value plus one.
+fn ranges(encoding: Encoding) -> &'static [(i32, i32, i32)] {
+    match encoding {
+        Encoding::B64 => &[(65, 90, -64), (97, 122, -70), (48, 57, 5), (43, 43, 20), (47, 47, 17)]
+        Encoding::Bcrypt => &[(46, 47, -45), (65, 90, -62), (97, 122, -68), (48, 57, 7)]
+        Encoding::Crypt => &[(46, 57, -45), (65, 90, -52), (97, 122, -58)]
+    }
+}
+
+/// The character of 0, and what to add above each value.
+fn steps(encoding: Encoding) -> (i32, &'static [(i32, i32)]) {
+    match encoding {
+        Encoding::B64 => (65, &[(25, 6), (51, -75), (61, -15), (62, 3)])
+        Encoding::Bcrypt => (46, &[(1, 17), (27, 6), (53, -75)])
+        Encoding::Crypt => (46, &[(11, 7), (37, 6)])
+    }
+}
+
+/// The value of `character`, or -1.
+fn value(encoding: Encoding, character: u8) -> i32 {
+    let c = character as i32
+    let mut out = -1
+    for &(first, last, offset) in ranges(encoding) {
+        out += ((first - 1 - c & c - last - 1) >> 8) & c + offset
+    }
+    out
+}
+
+fn character(encoding: Encoding, value: i32) -> u8 {
+    let (first, rows) = steps(encoding)
+    let mut out = first + value
+    for &(above, offset) in rows {
+        out += (above - value >> 8) & offset
+    }
+    out as u8
+}
+
+/// The bytes of `src`, in the front of `dst`.
+pub(package) fn decode<'a>(encoding: Encoding, src: &[u8], dst: &'a mut [u8]) -> Result<
+    &'a [u8],
+    Error,
+> {
+    let length = src.len() / 4 * 3 + src.len() % 4 * 3 / 4
+    if length > dst.len() {
+        return Err(Error::InvalidLength)
+    }
+    // Negative once a character is wrong.
+    let mut wrong = 0
+    let mut held = 0
+    let mut bits = 0
+    let mut at = 0
+    for &item in src {
+        let value = value(encoding, item)
+        wrong |= value
+        held = ((held << 6) | (value & 63)) & 0xfff
+        bits += 6
+        if bits >= 8 {
+            bits -= 8
+            dst[at] = ((held >> bits) & 255) as u8
+            at += 1
+        }
+    }
+    // What is left over has to be zero and less than a character.
+    if wrong < 0 || bits >= 6 || (held & (1 << bits) - 1) != 0 {
+        return Err(Error::InvalidEncoding)
+    }
+    Ok(&dst[..length])
+}
+
+/// The text of `src`, in the front of `dst`.
+pub(package) fn encode<'a>(encoding: Encoding, src: &[u8], dst: &'a mut [u8]) -> Result<
+    &'a str,
+    Error,
+> {
+    let length = encoded_len(src)
+    if length > dst.len() {
+        return Err(Error::InvalidLength)
+    }
+    let mut held = 0
+    let mut bits = 0
+    let mut at = 0
+    for &byte in src {
+        held = ((held << 8) | byte as i32) & 0xffff
+        bits += 8
+        while bits >= 6 {
+            bits -= 6
+            dst[at] = character(encoding, (held >> bits) & 63)
+            at += 1
+        }
+    }
+    if bits > 0 {
+        dst[at] = character(encoding, (held << 6 - bits) & 63)
+    }
+    Ok(std::str::from_utf8(&dst[..length]).unwrap())
+}
+
+/// How long the text of `bytes` is, in each alphabet.
+pub(package) fn encoded_len(bytes: &[u8]) -> usize {
+    bytes.len() / 3 * 4 + (bytes.len() % 3 * 4).div_ceil(3)
+}

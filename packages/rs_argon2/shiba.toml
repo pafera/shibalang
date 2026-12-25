@@ -1,0 +1,9 @@
+[package]
+name = "rs_argon2"
+version = "0.1.0"
+description = "the Rust crate argon2 with password_hash, for programs made by `shibac import`"
+license = "GPL-3.0-or-later AND MIT" # GPL with the exception in RUNTIME-EXCEPTION.md; see NOTICE
+
+[dependencies]
+argon2 = { path = "../argon2" }
+digest = { path = "../digest" }

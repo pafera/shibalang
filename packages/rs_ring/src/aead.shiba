@@ -1,0 +1,394 @@
+//! Encryption that also authenticates: AES-GCM and ChaCha20-Poly1305.
+use std::convert::{AsBytes, AsMut, AsRef}
+use std::fmt
+use std::fmt::Debug
+use std::iter_ext::Extend
+use std::ops::RangeFrom
+
+use pkg::error::Unspecified
+use pkg::hkdf
+
+import c "shiba_ring.h" as ring_c
+
+const TAG_LEN: usize = 16
+
+/// The length of the longest tag.
+pub const MAX_TAG_LEN: usize = 16
+
+pub const NONCE_LEN: usize = 12
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Cipher {
+    AES_128_GCM = 0
+    AES_256_GCM = 1
+    CHACHA20_POLY1305 = 2
+}
+
+/// A cipher.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct Algorithm {
+    cipher: Cipher
+    key_len: usize
+}
+
+pub static AES_128_GCM: Algorithm = Algorithm { cipher: Cipher::AES_128_GCM, key_len: 16 }
+
+pub static AES_256_GCM: Algorithm = Algorithm { cipher: Cipher::AES_256_GCM, key_len: 32 }
+
+pub static CHACHA20_POLY1305: Algorithm = Algorithm {
+    cipher: Cipher::CHACHA20_POLY1305,
+    key_len: 32,
+}
+
+impl Algorithm {
+    pub fn key_len(&self) -> usize {
+        self.key_len
+    }
+    pub fn tag_len(&self) -> usize {
+        TAG_LEN
+    }
+    /// The most one call takes: the blocks that a counter of 32 bits has left.
+    fn max_len(&self) -> u64 {
+        match self.cipher {
+            Cipher::CHACHA20_POLY1305 => 0xffff_ffff * 64
+            _ => 0xffff_fffe * 16
+        }
+    }
+    pub fn nonce_len(&self) -> usize {
+        NONCE_LEN
+    }
+}
+
+impl Debug for Algorithm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        self.cipher.fmt(f)
+    }
+}
+
+impl hkdf::KeyType for &'static Algorithm {
+    fn len(&self) -> usize {
+        self.key_len
+    }
+}
+
+/// A number that a key is used with once.
+pub struct Nonce([u8; 12])
+
+impl Nonce {
+    pub fn try_assume_unique_for_key(value: &[u8]) -> Result<Nonce, Unspecified> {
+        Ok(Nonce(value.try_into()?))
+    }
+    pub fn assume_unique_for_key(value: [u8; 12]) -> Nonce {
+        Nonce(value)
+    }
+}
+
+impl AsRef<[u8; 12]> for Nonce {
+    fn as_ref(&self) -> &[u8; 12] {
+        &self.0
+    }
+}
+
+/// A nonce for each message.
+pub trait NonceSequence {
+    fn advance(&mut self) -> Result<Nonce, Unspecified>
+}
+
+/// What is authenticated and not encrypted.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Aad<A>(A)
+
+impl<A> Aad<A> where A: AsBytes {
+    pub fn from(aad: A) -> Aad<A> {
+        Aad(aad)
+    }
+}
+
+impl Aad<[u8; 0]> {
+    pub fn empty() -> Aad<[u8; 0]> {
+        Aad([])
+    }
+}
+
+impl<A> AsRef<[u8]> for Aad<A> where A: AsBytes {
+    fn as_ref(&self) -> &[u8] {
+        self.0.byte_slice()
+    }
+}
+
+/// What proves a message.
+#[derive(Clone, Copy)]
+pub struct Tag([u8; 16])
+
+impl AsBytes for Tag {
+    fn byte_slice(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl AsRef<[u8]> for Tag {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl TryFrom<&[u8]> for Tag {
+    type Error = Unspecified
+    fn try_from(value: &[u8]) -> Result<Tag, Unspecified> {
+        Ok(Tag(value.try_into()?))
+    }
+}
+
+impl From<[u8; 16]> for Tag {
+    fn from(value: [u8; 16]) -> Tag {
+        Tag(value)
+    }
+}
+
+/// A key without its nonces.
+pub struct UnboundKey { inner: LessSafeKey }
+
+impl UnboundKey {
+    /// An error if `key_bytes` has another length than the cipher's keys.
+    pub fn new(algorithm: &'static Algorithm, key_bytes: &[u8]) -> Result<UnboundKey, Unspecified> {
+        if key_bytes.len() != algorithm.key_len {
+            return Err(Unspecified)
+        }
+        Ok(UnboundKey { inner: LessSafeKey { algorithm, key: key_bytes.to_vec() } })
+    }
+    pub fn algorithm(&self) -> &'static Algorithm {
+        self.inner.algorithm
+    }
+}
+
+impl Debug for UnboundKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        show("UnboundKey", self.inner.algorithm, f)
+    }
+}
+
+impl From<hkdf::Okm<'_, &'static Algorithm>> for UnboundKey {
+    fn from(okm: hkdf::Okm<'_, &'static Algorithm>) -> UnboundKey {
+        let algorithm = *okm.len()
+        let mut key = vec![0u8; algorithm.key_len]
+        okm.fill(&mut key).unwrap()
+        UnboundKey { inner: LessSafeKey { algorithm, key } }
+    }
+}
+
+/// Never the key.
+fn show(name: &str, algorithm: &'static Algorithm, f: &mut fmt::Formatter<'_>) {
+    f.debug_struct(name).field("algorithm", algorithm).finish()
+}
+
+/// A key whose user picks each nonce.
+pub struct LessSafeKey {
+    algorithm: &'static Algorithm
+    key: Vec<u8>
+}
+
+impl Clone for LessSafeKey {
+    fn clone(&self) -> LessSafeKey {
+        LessSafeKey { algorithm: self.algorithm, key: self.key.clone() }
+    }
+}
+
+impl Debug for LessSafeKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        show("LessSafeKey", self.algorithm, f)
+    }
+}
+
+impl LessSafeKey {
+    pub fn new(key: UnboundKey) -> LessSafeKey {
+        key.inner
+    }
+    pub fn algorithm(&self) -> &'static Algorithm {
+        self.algorithm
+    }
+    /// Encrypts `in_out` and puts the tag after it.
+    pub fn seal_in_place_append_tag<A, InOut>(
+        &self,
+        nonce: Nonce,
+        aad: Aad<A>,
+        in_out: &mut InOut,
+    ) -> Result<(), Unspecified> where A: AsBytes, InOut: AsMut<[u8]> + Extend<u8> {
+        let tag = self.seal_in_place_separate_tag(nonce, aad, in_out.as_mut())?
+        in_out.extend(tag.0)
+        Ok(())
+    }
+    /// Encrypts `in_out` and returns the tag.
+    pub fn seal_in_place_separate_tag<A>(
+        &self,
+        nonce: Nonce,
+        aad: Aad<A>,
+        in_out: &mut [u8],
+    ) -> Result<Tag, Unspecified> where A: AsBytes {
+        if in_out.len() as u64 > self.algorithm.max_len() {
+            return Err(Unspecified)
+        }
+        let aad = aad.0.byte_slice()
+        let mut tag = [0u8; TAG_LEN]
+        let done = unsafe {
+            ring_c::shiba_ring_seal(
+                self.algorithm.cipher as i32,
+                self.key.as_ptr(),
+                nonce.0.as_ptr(),
+                aad.as_ptr(),
+                aad.len() as i64,
+                in_out.as_mut_ptr(),
+                in_out.len() as i64,
+                tag.as_mut_ptr(),
+            )
+        }
+        if done == 1 {
+            Ok(Tag(tag))
+        } else {
+            Err(Unspecified)
+        }
+    }
+    /// Decrypts `in_out`, whose last 16 bytes are the tag. Returns the text; on
+    /// an error, `in_out` holds none of it.
+    pub fn open_in_place<'a, A>(&self, nonce: Nonce, aad: Aad<A>, in_out: &'a mut [u8]) -> Result<
+        &'a mut [u8],
+        Unspecified,
+    > where A: AsBytes {
+        self.open_within(nonce, aad, in_out, 0..)
+    }
+    /// [`LessSafeKey::open_in_place`] of a part of `in_out`; the text is moved to
+    /// the front.
+    pub fn open_within<'a, A>(
+        &self,
+        nonce: Nonce,
+        aad: Aad<A>,
+        in_out: &'a mut [u8],
+        ciphertext_and_tag: RangeFrom<usize>,
+    ) -> Result<&'a mut [u8], Unspecified> where A: AsBytes {
+        let end = in_out.len().checked_sub(TAG_LEN).ok_or(Unspecified)?
+        let (in_out, tag) = in_out.split_at_mut(end)
+        let tag = Tag::try_from(&*tag)?
+        self.open_in_place_separate_tag(nonce, aad, tag, in_out, ciphertext_and_tag)
+    }
+    /// [`LessSafeKey::open_within`] with the tag elsewhere.
+    pub fn open_in_place_separate_tag<'a, A>(
+        &self,
+        nonce: Nonce,
+        aad: Aad<A>,
+        tag: Tag,
+        in_out: &'a mut [u8],
+        ciphertext: RangeFrom<usize>,
+    ) -> Result<&'a mut [u8], Unspecified> where A: AsBytes {
+        let start = ciphertext.start
+        if start > in_out.len() || (in_out.len() - start) as u64 > self.algorithm.max_len() {
+            return Err(Unspecified)
+        }
+        let size = in_out.len() - start
+        if start > 0 {
+            in_out.copy_within(start.., 0)
+        }
+        let text = &mut in_out[..size]
+        let aad = aad.0.byte_slice()
+        let done = unsafe {
+            ring_c::shiba_ring_open(
+                self.algorithm.cipher as i32,
+                self.key.as_ptr(),
+                nonce.0.as_ptr(),
+                aad.as_ptr(),
+                aad.len() as i64,
+                text.as_mut_ptr(),
+                size as i64,
+                tag.0.as_ptr(),
+            )
+        }
+        if done != 1 {
+            // Nobody reads a text that was not proven.
+            text.fill(0)
+            return Err(Unspecified)
+        }
+        Ok(text)
+    }
+}
+
+/// A key with its nonces.
+pub trait BoundKey<N>: Debug where N: NonceSequence {
+    fn new(key: UnboundKey, nonce_sequence: N) -> Self
+    fn algorithm(&self) -> &'static Algorithm
+}
+
+/// A key to decrypt with.
+pub struct OpeningKey<N> where N: NonceSequence {
+    key: LessSafeKey
+    nonce_sequence: N
+}
+
+impl<N> BoundKey<N> for OpeningKey<N> where N: NonceSequence {
+    fn new(key: UnboundKey, nonce_sequence: N) -> OpeningKey<N> {
+        OpeningKey { key: key.inner, nonce_sequence }
+    }
+    fn algorithm(&self) -> &'static Algorithm {
+        self.key.algorithm
+    }
+}
+
+impl<N> Debug for OpeningKey<N> where N: NonceSequence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        show("OpeningKey", self.key.algorithm, f)
+    }
+}
+
+impl<N> OpeningKey<N> where N: NonceSequence {
+    /// [`LessSafeKey::open_in_place`] with the next nonce.
+    pub fn open_in_place<'a, A>(&mut self, aad: Aad<A>, in_out: &'a mut [u8]) -> Result<
+        &'a mut [u8],
+        Unspecified,
+    > where A: AsBytes {
+        self.key.open_in_place(self.nonce_sequence.advance()?, aad, in_out)
+    }
+    /// [`LessSafeKey::open_within`] with the next nonce.
+    pub fn open_within<'a, A>(
+        &mut self,
+        aad: Aad<A>,
+        in_out: &'a mut [u8],
+        ciphertext_and_tag: RangeFrom<usize>,
+    ) -> Result<&'a mut [u8], Unspecified> where A: AsBytes {
+        self.key.open_within(self.nonce_sequence.advance()?, aad, in_out, ciphertext_and_tag)
+    }
+}
+
+/// A key to encrypt with.
+pub struct SealingKey<N> where N: NonceSequence {
+    key: LessSafeKey
+    nonce_sequence: N
+}
+
+impl<N> BoundKey<N> for SealingKey<N> where N: NonceSequence {
+    fn new(key: UnboundKey, nonce_sequence: N) -> SealingKey<N> {
+        SealingKey { key: key.inner, nonce_sequence }
+    }
+    fn algorithm(&self) -> &'static Algorithm {
+        self.key.algorithm
+    }
+}
+
+impl<N> Debug for SealingKey<N> where N: NonceSequence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        show("SealingKey", self.key.algorithm, f)
+    }
+}
+
+impl<N> SealingKey<N> where N: NonceSequence {
+    /// [`LessSafeKey::seal_in_place_append_tag`] with the next nonce.
+    pub fn seal_in_place_append_tag<A, InOut>(&mut self, aad: Aad<A>, in_out: &mut InOut) -> Result<
+        (),
+        Unspecified,
+    > where A: AsBytes, InOut: AsMut<[u8]> + Extend<u8> {
+        self.key.seal_in_place_append_tag(self.nonce_sequence.advance()?, aad, in_out)
+    }
+    /// [`LessSafeKey::seal_in_place_separate_tag`] with the next nonce.
+    pub fn seal_in_place_separate_tag<A>(&mut self, aad: Aad<A>, in_out: &mut [u8]) -> Result<
+        Tag,
+        Unspecified,
+    > where A: AsBytes {
+        self.key.seal_in_place_separate_tag(self.nonce_sequence.advance()?, aad, in_out)
+    }
+}
