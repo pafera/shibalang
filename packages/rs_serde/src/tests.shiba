@@ -1,0 +1,379 @@
+use std::fmt::Formatter
+use std::json::{Deserialize, JsonError, Serialize, Value}
+
+use pkg::de
+use pkg::de::value::Error as Plain
+use pkg::de::value::MapAccessDeserializer
+use pkg::de::{DeserializeFrom, DeserializeSeed, Deserializer, IgnoredAny, IntoDeserializer, MapAccess, SeqAccess, Unexpected, Visitor}
+use pkg::json
+use pkg::ser
+use pkg::ser::{SerializeInto, SerializeMap, SerializeSeq, SerializeStruct, SerializeStructVariant, SerializeTuple, SerializeTupleStruct, SerializeTupleVariant, Serializer}
+
+/// Says which method was called.
+struct Which
+
+impl Visitor for Which {
+    type Value = String
+    fn expecting(&self, formatter: &mut Formatter) {
+        formatter.write_str("a test")
+    }
+    fn visit_bool<E>(self, v: bool) -> Result<String, E> where E: de::Error {
+        Ok(format("bool {v}"))
+    }
+    fn visit_i64<E>(self, v: i64) -> Result<String, E> where E: de::Error {
+        Ok(format("i64 {v}"))
+    }
+    fn visit_u64<E>(self, v: u64) -> Result<String, E> where E: de::Error {
+        Ok(format("u64 {v}"))
+    }
+    fn visit_f64<E>(self, v: f64) -> Result<String, E> where E: de::Error {
+        Ok(format("f64 {v}"))
+    }
+    fn visit_str<E>(self, v: &str) -> Result<String, E> where E: de::Error {
+        Ok(format("str {v}"))
+    }
+    fn visit_none<E>(self) -> Result<String, E> where E: de::Error {
+        Ok("none".to_string())
+    }
+    fn visit_some<D>(self, deserializer: D) -> Result<String, D::Error> where D: Deserializer {
+        Ok(format("some {}", deserializer.deserialize_any(Which)?))
+    }
+    fn visit_unit<E>(self) -> Result<String, E> where E: de::Error {
+        Ok("unit".to_string())
+    }
+    fn visit_seq<A>(self, mut seq: A) -> Result<String, A::Error> where A: SeqAccess {
+        let mut count = 0
+        while seq.next_element::<IgnoredAny>()?.is_some() {
+            count += 1
+        }
+        Ok(format("seq of {count}"))
+    }
+    fn visit_map<A>(self, mut map: A) -> Result<String, A::Error> where A: MapAccess {
+        let mut keys: Vec<String> = Vec::new()
+        while let Some(key) = map.next_key::<String>()? {
+            map.next_value::<IgnoredAny>()?
+            keys.push(key)
+        }
+        Ok(format("map of {}", keys.join(" ")))
+    }
+}
+
+fn any(text: &str) -> String {
+    let value = std::json::parse(text).unwrap()
+    json::reader(&value).deserialize_any(Which).unwrap()
+}
+
+#[test]
+fn a_value_visits_what_it_is() {
+    let cases = [
+        ("null", "unit"),
+        ("true", "bool true"),
+        ("7", "u64 7"),
+        ("-7", "i64 -7"),
+        ("1.5", "f64 1.5"),
+        ("18446744073709551615", "u64 18446744073709551615"),
+        ("\"a\"", "str a"),
+        ("[1,[2]]", "seq of 2"),
+        ("{\"a\":1,\"b\":{}}", "map of a b"),
+    ]
+    for (text, expected) in cases {
+        assert_eq(any(text), expected)
+    }
+}
+
+#[test]
+fn an_option_is_none_or_some() {
+    assert_eq(json::reader(&Value::Null).deserialize_option(Which).unwrap(), "none")
+    assert_eq(json::reader(&Value::int(-1)).deserialize_option(Which).unwrap(), "some i64 -1")
+}
+
+/// Reads one item and leaves the rest.
+struct First
+
+impl Visitor for First {
+    type Value = Option<u8>
+    fn expecting(&self, formatter: &mut Formatter) {
+        formatter.write_str("one byte")
+    }
+    fn visit_seq<A>(self, mut seq: A) -> Result<Option<u8>, A::Error> where A: SeqAccess {
+        seq.next_element()
+    }
+    fn visit_map<A>(self, mut map: A) -> Result<Option<u8>, A::Error> where A: MapAccess {
+        map.next_key()
+    }
+}
+
+#[test]
+fn errors_have_the_texts_of_serde_json() {
+    let error = fn(text: &str) {
+        let value = std::json::parse(text).unwrap()
+        json::reader(&value).deserialize_any(First).unwrap_err().to_string()
+    }
+    assert_eq(error("null"), "invalid type: null, expected one byte")
+    assert_eq(error("-1"), "invalid type: integer `-1`, expected one byte")
+    assert_eq(error("1.0"), "invalid type: floating point `1.0`, expected one byte")
+    assert_eq(error("\"x\""), "invalid type: string \"x\", expected one byte")
+    assert_eq(error("[1,2]"), "invalid length 2, expected fewer elements in array")
+    assert_eq(error("{\"1\":2,\"3\":4}"), "invalid length 2, expected fewer elements in map")
+    let wrong = json::reader(&Value::Null).deserialize_map(First).unwrap_err()
+    assert_eq(wrong.to_string(), "invalid type: null, expected one byte")
+}
+
+#[test]
+fn an_error_names_what_is_known() {
+    let of = fn(known: &'static [&'static str]) {
+        <Plain as de::Error>::unknown_field("x", known).to_string()
+    }
+    assert_eq(of(&[]), "unknown field `x`, there are no fields")
+    assert_eq(of(&["a"]), "unknown field `x`, expected `a`")
+    assert_eq(of(&["a", "b"]), "unknown field `x`, expected `a` or `b`")
+    assert_eq(of(&["a", "b", "c"]), "unknown field `x`, expected one of `a`, `b`, `c`")
+    assert_eq(<Plain as de::Error>::missing_field("a").to_string(), "missing field `a`")
+    assert_eq(<Plain as de::Error>::duplicate_field("a").to_string(), "duplicate field `a`")
+    let error = <Plain as de::Error>::invalid_value(Unexpected::Float(2.0), &"less")
+    assert_eq(error.to_string(), "invalid value: floating point `2.0`, expected less")
+    let error = <Plain as de::Error>::invalid_type(Unexpected::Unit, &"more")
+    assert_eq(error.to_string(), "invalid type: unit value, expected more")
+}
+
+#[test]
+fn a_key_may_spell_a_number() {
+    struct Pairs
+    impl Visitor for Pairs {
+        type Value = Vec<(i32, bool)>
+        fn expecting(&self, formatter: &mut Formatter) {
+            formatter.write_str("pairs")
+        }
+        fn visit_map<A>(self, mut map: A) -> Result<Vec<(i32, bool)>, A::Error> where A: MapAccess {
+            let mut out: Vec<(i32, bool)> = Vec::new()
+            while let Some(pair) = map.next_entry()? {
+                out.push(pair)
+            }
+            Ok(out)
+        }
+    }
+    let read = fn(text: &str) {
+        json::reader(&std::json::parse(text).unwrap()).deserialize_map(Pairs)
+    }
+    assert_eq(read("{\"1\":true,\"-20\":false}").unwrap(), vec![(1, true), (-20, false)])
+    for wrong in [
+        "{\"01\":true}",
+        "{\"a\":true}",
+        "{\"\":true}",
+        "{\"1.5\":true}",
+        "{\"1 \":true}",
+        "{\"99999999999\":true}",
+    ] {
+        assert(read(wrong).is_err())
+    }
+}
+
+#[test]
+fn a_plain_value_is_a_deserializer() {
+    let from: Result<String, Plain> = <String as DeserializeFrom>::deserialize(
+        "a".into_deserializer(),
+    )
+    assert_eq(from.unwrap(), "a")
+    let from: Result<u8, Plain> = <u8 as DeserializeFrom>::deserialize(300.into_deserializer())
+    assert(from.is_err())
+    let from: Result<String, Plain> = "b".into_deserializer().deserialize_option(Which)
+    assert_eq(from.unwrap(), "str b")
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+struct Point {
+    x: i64
+    #[json(default)]
+    y: i64
+}
+
+#[test]
+fn a_map_reads_on_as_a_struct() {
+    struct Reads
+    impl Visitor for Reads {
+        type Value = Point
+        fn expecting(&self, formatter: &mut Formatter) {
+            formatter.write_str("a point")
+        }
+        fn visit_map<A>(self, map: A) -> Result<Point, A::Error> where A: MapAccess {
+            <Point as DeserializeFrom>::deserialize(MapAccessDeserializer::new(map))
+        }
+    }
+    let value = std::json::parse("{\"x\":1}").unwrap()
+    assert_eq(json::reader(&value).deserialize_any(Reads).unwrap(), Point { x: 1, y: 0 })
+    let error = json::reader(&std::json::parse("{\"y\":1}").unwrap()).deserialize_any(
+        Reads,
+    ).unwrap_err()
+    assert_eq(error.to_string(), "missing field `x`")
+}
+
+#[test]
+fn a_seed_reads_with_what_it_has() {
+    struct Add(i64)
+    impl DeserializeSeed for Add {
+        type Value = i64
+        fn deserialize<D>(self, deserializer: D) -> Result<i64, D::Error> where D: Deserializer {
+            Ok(<i64 as DeserializeFrom>::deserialize(deserializer)? + self.0)
+        }
+    }
+    struct Sums
+    impl Visitor for Sums {
+        type Value = Vec<i64>
+        fn expecting(&self, formatter: &mut Formatter) {
+            formatter.write_str("numbers")
+        }
+        fn visit_seq<A>(self, mut seq: A) -> Result<Vec<i64>, A::Error> where A: SeqAccess {
+            let mut out: Vec<i64> = Vec::new()
+            while let Some(sum) = seq.next_element_seed(Add(10))? {
+                out.push(sum)
+            }
+            Ok(out)
+        }
+    }
+    assert_eq(
+        json::reader(&std::json::parse("[1,2]").unwrap()).deserialize_seq(Sums).unwrap(),
+        vec![11, 12],
+    )
+}
+
+/// A deserializer that writes only what it must.
+struct Halves(i64)
+
+impl Deserializer for Halves {
+    type Error = Plain
+    fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, Plain> where V: Visitor {
+        visitor.visit_map(self)
+    }
+}
+
+impl MapAccess for Halves {
+    type Error = Plain
+    fn next_key_seed<K>(&mut self, seed: K) -> Result<
+        Option<K::Value>,
+        Plain,
+    > where K: DeserializeSeed {
+        if self.0 == 0 {
+            return Ok(None)
+        }
+        Ok(Some(seed.deserialize(format("k{}", self.0).into_deserializer())?))
+    }
+    fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Plain> where V: DeserializeSeed {
+        self.0 /= 2
+        seed.deserialize(self.0.into_deserializer())
+    }
+}
+
+#[test]
+fn a_deserializer_of_ones_own_reads_any_type() {
+    let value: Value = <Value as DeserializeFrom>::deserialize(Halves(5)).unwrap()
+    assert_eq(value.to_string(), "{\"k5\":2,\"k2\":1,\"k1\":0}")
+    assert_eq(Halves(2).deserialize_struct("S", &["a"], Which).unwrap(), "map of k2 k1")
+}
+
+fn made(write: fn(json::Serializer) -> Result<Value, JsonError>) -> String {
+    json::written(write(json::Serializer)).to_string()
+}
+
+#[test]
+fn each_shape_is_written_as_serde_json_does() {
+    assert_eq(made(fn(s) { s.serialize_f64(f64::NAN) }), "null")
+    assert_eq(made(fn(s) { s.serialize_f32(0.1) }), "0.1")
+    assert_eq(made(fn(s) { s.serialize_i128(-5) }), "-5")
+    assert_eq(made(fn(s) { s.serialize_u128(18446744073709551615) }), "18446744073709551615")
+    assert_eq(made(fn(s) { s.serialize_bytes(&[1, 2]) }), "[1,2]")
+    assert_eq(made(fn(s) { s.serialize_unit_struct("U") }), "null")
+    assert_eq(made(fn(s) { s.serialize_unit_variant("E", 0, "A") }), "\"A\"")
+    assert_eq(made(fn(s) { s.serialize_newtype_variant("E", 0, "A", &1) }), "{\"A\":1}")
+    assert_eq(made(fn(s) { s.serialize_some("x") }), "\"x\"")
+    assert_eq(made(fn(s) { s.collect_str(&1.5) }), "\"1.5\"")
+    assert_eq(made(fn(s) { s.collect_seq(vec![1, 2].iter()) }), "[1,2]")
+    assert_eq(made(fn(s) { s.collect_map([(1, true)]) }), "{\"1\":true}")
+    assert_eq(
+        made(
+            fn(s) {
+                let mut t = s.serialize_tuple(2)?
+                t.serialize_element("a")?
+                t.serialize_element(&None::<i64>)?
+                t.end()
+            },
+        ),
+        "[\"a\",null]",
+    )
+    assert_eq(
+        made(
+            fn(s) {
+                let mut t = s.serialize_tuple_struct("T", 1)?
+                t.serialize_field(&1)?
+                t.end()
+            },
+        ),
+        "[1]",
+    )
+    assert_eq(
+        made(
+            fn(s) {
+                let mut t = s.serialize_tuple_variant("E", 0, "A", 1)?
+                t.serialize_field(&1)?
+                t.end()
+            },
+        ),
+        "{\"A\":[1]}",
+    )
+    assert_eq(
+        made(
+            fn(s) {
+                let mut t = s.serialize_struct("S", 2)?
+                t.serialize_field("a", &1)?
+                t.skip_field("b")?
+                t.end()
+            },
+        ),
+        "{\"a\":1}",
+    )
+    assert_eq(
+        made(
+            fn(s) {
+                let mut t = s.serialize_struct_variant("E", 0, "A", 1)?
+                t.serialize_field("a", &1)?
+                t.end()
+            },
+        ),
+        "{\"A\":{\"a\":1}}",
+    )
+    assert_eq(
+        made(
+            fn(s) {
+                let mut t = s.serialize_seq(None)?
+                t.serialize_element(&vec!["a"])?
+                t.end()
+            },
+        ),
+        "[[\"a\"]]",
+    )
+}
+
+#[test]
+fn a_key_is_a_string_a_number_or_a_bool() {
+    let key = fn(key: Value) {
+        let mut map = json::Serializer.serialize_map(None).unwrap()
+        map.serialize_entry(&key, &1).map(fn(_) { map.end().unwrap().to_string() }).map_err(
+            fn(error) { error.to_string() },
+        )
+    }
+    assert_eq(key(Value::text("a")).unwrap(), "{\"a\":1}")
+    assert_eq(key(Value::int(-1)).unwrap(), "{\"-1\":1}")
+    assert_eq(key(true.to_json()).unwrap(), "{\"true\":1}")
+    assert_eq(key(Value::Null).unwrap_err(), "key must be a string")
+}
+
+#[test]
+#[should_panic(expected = "could not be written as JSON: no")]
+fn an_error_of_an_impl_stops_the_program() {
+    let _ = json::written(Err(<JsonError as ser::Error>::custom("no")))
+}
+
+#[test]
+fn a_value_serializes_into_any_serializer() {
+    assert_eq(vec![1, 2].serialize(json::Serializer).unwrap().to_string(), "[1,2]")
+    assert_eq("a".serialize(json::Serializer).unwrap().to_string(), "\"a\"")
+}

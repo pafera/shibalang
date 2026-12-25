@@ -32,6 +32,7 @@ mod rules;
 mod rusqlite;
 mod scopes;
 mod selects;
+mod serdes;
 mod tauri;
 mod threads;
 mod tracing;

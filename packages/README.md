@@ -99,47 +99,4 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_rand`](rs_rand/README.md) | the common part of `rand` 0.9 |
 | [`rs_regex`](rs_regex/README.md) | regular expressions, as `regex` |
 | [`rs_rusqlite`](rs_rusqlite/README.md) | SQLite, as `rusqlite` |
-| [`rs_rust_decimal`](rs_rust_decimal/README.md) | decimal numbers, as `rust_decimal` 1.43 |
-| [`rs_sha2`](rs_sha2/README.md) | SHA-256 and SHA-512, as `sha2` |
-| [`rs_sqlparser`](rs_sqlparser/README.md) | SQL to a syntax tree, as `sqlparser` 0.63 |
-| [`rs_sysinfo`](rs_sysinfo/README.md) | processes and the system, as `sysinfo` |
-| [`rs_tauri`](rs_tauri/README.md) | desktop programs with a web page, as `tauri` 2 |
-| [`rs_tauri_plugin_dialog`](rs_tauri_plugin_dialog/README.md) | file dialogs and messages, as `tauri-plugin-dialog` 2 |
-| [`rs_tauri_plugin_notification`](rs_tauri_plugin_notification/README.md) | messages in the notification area, as `tauri-plugin-notification` 2 |
-| [`rs_tauri_plugin_opener`](rs_tauri_plugin_opener/README.md) | open links and files in the system's programs, as `tauri-plugin-opener` 2 |
-| [`rs_tauri_plugin_process`](rs_tauri_plugin_process/README.md) | the page ends or restarts its program, as `tauri-plugin-process` 2 |
-| [`rs_tauri_plugin_single_instance`](rs_tauri_plugin_single_instance/README.md) | one running copy of a program, as `tauri-plugin-single-instance` 2 |
-| [`rs_tauri_specta`](rs_tauri_specta/README.md) | the commands of a program, as `tauri-specta` 2 |
-| [`rs_tempfile`](rs_tempfile/README.md) | temporary files and directories, as `tempfile` 3 |
-| [`rs_tokio`](rs_tokio/README.md) | tasks, time, sync and TCP on threads, as `tokio` 1 |
-| [`rs_tokio_postgres`](rs_tokio_postgres/README.md) | PostgreSQL client, as `tokio-postgres` 0.7 |
-| [`rs_tokio_util`](rs_tokio_util/README.md) | the codecs of `tokio-util` 0.7 |
-| [`rs_toml`](rs_toml/README.md) | TOML, as `toml` |
-| [`rs_tracing`](rs_tracing/README.md) | events and levels, as `tracing` 0.1 |
-| [`rs_tracing_subscriber`](rs_tracing_subscriber/README.md) | events as text, as `tracing-subscriber` 0.3 |
-| [`rs_tungstenite`](rs_tungstenite/README.md) | WebSockets, as `tungstenite` 0.27 |
-| [`rs_zip`](rs_zip/README.md) | ZIP archives, as `zip` |
-
-## Working on a package
-
-Run these in the package's folder:
-
-```sh
-shibac fmt --check
-shibac test
-```
-
-`cargo test --workspace` does this for every package.
-
-`scripts/package.sh` puts the packages in `dist/registry/` and in the release. They are
-also in the [public registry](https://github.com/pafera/shiba-packages), where a version
-never changes: raise the `version` of a package when you change it.
-To use another registry, set `SHIBA_REGISTRY`, or `[registries.default]` in
-`~/.shiba/config.toml`.
-
-## Licences
-
-The packages are under GPL-3.0-or-later with the
-[runtime exception](../RUNTIME-EXCEPTION.md): a program that uses one may have any
-licence. Some contain code or data from other projects. Those have a `NOTICE` file that names the project, its licence and
-the files it applies to. If you add such code, add or update the `NOTICE`.
+| [`rs_serde`](rs_serde/README.md) | hand-written `serde` impls over `std::json`, as `serde` 1 |

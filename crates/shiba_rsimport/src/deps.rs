@@ -11,7 +11,7 @@ use syn::visit::{self, Visit};
 use crate::edits::Edits;
 use crate::names::{self, Crate, Leaf, Use, Written};
 use crate::rules::{range, Rewritten};
-use crate::{comments, tree, zones};
+use crate::{comments, serdes, tree, zones};
 
 /// What a crate becomes. The fields are explained in `deps.toml`.
 #[derive(Debug, Default, Deserialize)]
@@ -25,6 +25,7 @@ pub struct Entry {
     pub differs: Option<String>,
     pub without: BTreeMap<String, String>,
     pub package: Option<String>,
+    pub beside: Option<String>,
     pub drop: Vec<String>,
     /// What of `std` replaces it, for `shibac api`.
     pub api: Vec<String>,
@@ -773,6 +774,8 @@ fn json(option: &syn::Meta, text: &str) -> Option<String> {
             let written = &text[range(&pair.value)];
             match name.as_str() {
                 "rename" | "alias" | "default" | "tag" => Some(format!("{name} = {written}")),
+                serdes::WITH => Some(format!("with = {written}")),
+                serdes::SKIP => Some(format!("skip_if = {written}")),
                 "rename_all" if CASES.contains(&value.value().as_str()) => {
                     Some(format!("{name} = {written}"))
                 }

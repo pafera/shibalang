@@ -1,0 +1,225 @@
+//! Writing: `Serializer` and what it needs.
+use std::fmt::Display
+use std::json
+pub use std::json::Serialize
+use std::json::{JsonError, Value}
+
+/// `x.serialize(s)` for every type that `std::json` writes.
+pub trait SerializeInto {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error> where S: Serializer
+}
+
+impl<T> SerializeInto for T where T: ?Sized + json::Serialize {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error> where S: Serializer {
+        serializer.__write(self.to_json())
+    }
+}
+
+/// An error a serializer reports.
+pub trait Error: Sized + std::error::Error {
+    fn custom<T>(message: T) -> Self where T: Display
+}
+
+impl Error for JsonError {
+    fn custom<T>(message: T) -> JsonError where T: Display {
+        JsonError::custom(message)
+    }
+}
+
+/// What a value is written to.
+pub trait Serializer: Sized {
+    type Ok
+    type Error: Error
+    type SerializeSeq: SerializeSeq<Ok = Self::Ok, Error = Self::Error>
+    type SerializeTuple: SerializeTuple<Ok = Self::Ok, Error = Self::Error>
+    type SerializeTupleStruct: SerializeTupleStruct<Ok = Self::Ok, Error = Self::Error>
+    type SerializeTupleVariant: SerializeTupleVariant<Ok = Self::Ok, Error = Self::Error>
+    type SerializeMap: SerializeMap<Ok = Self::Ok, Error = Self::Error>
+    type SerializeStruct: SerializeStruct<Ok = Self::Ok, Error = Self::Error>
+    type SerializeStructVariant: SerializeStructVariant<Ok = Self::Ok, Error = Self::Error>
+    fn serialize_bool(self, v: bool) -> Result<Self::Ok, Self::Error>
+    fn serialize_i8(self, v: i8) -> Result<Self::Ok, Self::Error>
+    fn serialize_i16(self, v: i16) -> Result<Self::Ok, Self::Error>
+    fn serialize_i32(self, v: i32) -> Result<Self::Ok, Self::Error>
+    fn serialize_i64(self, v: i64) -> Result<Self::Ok, Self::Error>
+    fn serialize_i128(self, v: i128) -> Result<Self::Ok, Self::Error> {
+        let _ = v
+        Err(<Self::Error as Error>::custom("i128 is not supported"))
+    }
+    fn serialize_u8(self, v: u8) -> Result<Self::Ok, Self::Error>
+    fn serialize_u16(self, v: u16) -> Result<Self::Ok, Self::Error>
+    fn serialize_u32(self, v: u32) -> Result<Self::Ok, Self::Error>
+    fn serialize_u64(self, v: u64) -> Result<Self::Ok, Self::Error>
+    fn serialize_u128(self, v: u128) -> Result<Self::Ok, Self::Error> {
+        let _ = v
+        Err(<Self::Error as Error>::custom("u128 is not supported"))
+    }
+    fn serialize_f32(self, v: f32) -> Result<Self::Ok, Self::Error>
+    fn serialize_f64(self, v: f64) -> Result<Self::Ok, Self::Error>
+    fn serialize_char(self, v: char) -> Result<Self::Ok, Self::Error>
+    fn serialize_str(self, v: &str) -> Result<Self::Ok, Self::Error>
+    fn serialize_bytes(self, v: &[u8]) -> Result<Self::Ok, Self::Error>
+    fn serialize_none(self) -> Result<Self::Ok, Self::Error>
+    fn serialize_some<T>(self, value: &T) -> Result<Self::Ok, Self::Error> where T: ?Sized +
+        json::Serialize
+    fn serialize_unit(self) -> Result<Self::Ok, Self::Error>
+    fn serialize_unit_struct(self, name: &'static str) -> Result<Self::Ok, Self::Error>
+    fn serialize_unit_variant(
+        self,
+        name: &'static str,
+        index: u32,
+        variant: &'static str,
+    ) -> Result<Self::Ok, Self::Error>
+    fn serialize_newtype_struct<T>(self, name: &'static str, value: &T) -> Result<
+        Self::Ok,
+        Self::Error,
+    > where T: ?Sized + json::Serialize
+    fn serialize_newtype_variant<T>(
+        self,
+        name: &'static str,
+        index: u32,
+        variant: &'static str,
+        value: &T,
+    ) -> Result<Self::Ok, Self::Error> where T: ?Sized + json::Serialize
+    fn serialize_seq(self, len: Option<usize>) -> Result<Self::SerializeSeq, Self::Error>
+    fn serialize_tuple(self, len: usize) -> Result<Self::SerializeTuple, Self::Error>
+    fn serialize_tuple_struct(self, name: &'static str, len: usize) -> Result<
+        Self::SerializeTupleStruct,
+        Self::Error,
+    >
+    fn serialize_tuple_variant(
+        self,
+        name: &'static str,
+        index: u32,
+        variant: &'static str,
+        len: usize,
+    ) -> Result<Self::SerializeTupleVariant, Self::Error>
+    fn serialize_map(self, len: Option<usize>) -> Result<Self::SerializeMap, Self::Error>
+    fn serialize_struct(self, name: &'static str, len: usize) -> Result<
+        Self::SerializeStruct,
+        Self::Error,
+    >
+    fn serialize_struct_variant(
+        self,
+        name: &'static str,
+        index: u32,
+        variant: &'static str,
+        len: usize,
+    ) -> Result<Self::SerializeStructVariant, Self::Error>
+    fn collect_seq<I>(self, iter: I) -> Result<Self::Ok, Self::Error> where I: IntoIterator,
+        I::Item: json::Serialize {
+        let mut out = self.serialize_seq(None)?
+        for item in iter {
+            out.serialize_element(&item)?
+        }
+        out.end()
+    }
+    fn collect_map<K, V, I>(self, iter: I) -> Result<
+        Self::Ok,
+        Self::Error,
+    > where K: json::Serialize, V: json::Serialize, I: IntoIterator<Item = (K, V)> {
+        let mut out = self.serialize_map(None)?
+        for (key, value) in iter {
+            out.serialize_entry(&key, &value)?
+        }
+        out.end()
+    }
+    fn collect_str<T>(self, value: &T) -> Result<Self::Ok, Self::Error> where T: ?Sized + Display {
+        self.serialize_str(&format("{value}"))
+    }
+    fn is_human_readable(&self) -> bool {
+        true
+    }
+    /// Write what `std::json` made of a value.
+    fn __write(self, value: Value) -> Result<Self::Ok, Self::Error> {
+        match value {
+            Value::Null => self.serialize_unit()
+            Value::Bool(flag) => self.serialize_bool(flag)
+            Value::Number(number) => match (number.as_u64(), number.as_i64()) {
+                (Some(whole), _) => self.serialize_u64(whole)
+                (_, Some(whole)) => self.serialize_i64(whole)
+                _ => self.serialize_f64(number.as_f64())
+            }
+            Value::String(text) => self.serialize_str(&text)
+            Value::Array(items) => self.collect_seq(items)
+            Value::Object(members) => self.collect_map(members)
+        }
+    }
+}
+
+pub trait SerializeSeq {
+    type Ok
+    type Error: Error
+    fn serialize_element<T>(&mut self, value: &T) -> Result<(), Self::Error> where T: ?Sized +
+        json::Serialize
+    fn end(self) -> Result<Self::Ok, Self::Error>
+}
+
+pub trait SerializeTuple {
+    type Ok
+    type Error: Error
+    fn serialize_element<T>(&mut self, value: &T) -> Result<(), Self::Error> where T: ?Sized +
+        json::Serialize
+    fn end(self) -> Result<Self::Ok, Self::Error>
+}
+
+pub trait SerializeTupleStruct {
+    type Ok
+    type Error: Error
+    fn serialize_field<T>(&mut self, value: &T) -> Result<(), Self::Error> where T: ?Sized +
+        json::Serialize
+    fn end(self) -> Result<Self::Ok, Self::Error>
+}
+
+pub trait SerializeTupleVariant {
+    type Ok
+    type Error: Error
+    fn serialize_field<T>(&mut self, value: &T) -> Result<(), Self::Error> where T: ?Sized +
+        json::Serialize
+    fn end(self) -> Result<Self::Ok, Self::Error>
+}
+
+pub trait SerializeMap {
+    type Ok
+    type Error: Error
+    fn serialize_key<T>(&mut self, key: &T) -> Result<(), Self::Error> where T: ?Sized +
+        json::Serialize
+    fn serialize_value<T>(&mut self, value: &T) -> Result<(), Self::Error> where T: ?Sized +
+        json::Serialize
+    fn serialize_entry<K, V>(&mut self, key: &K, value: &V) -> Result<
+        (),
+        Self::Error,
+    > where K: ?Sized + json::Serialize, V: ?Sized + json::Serialize {
+        self.serialize_key(key)?
+        self.serialize_value(value)
+    }
+    fn end(self) -> Result<Self::Ok, Self::Error>
+}
+
+pub trait SerializeStruct {
+    type Ok
+    type Error: Error
+    fn serialize_field<T>(&mut self, key: &'static str, value: &T) -> Result<
+        (),
+        Self::Error,
+    > where T: ?Sized + json::Serialize
+    fn skip_field(&mut self, key: &'static str) -> Result<(), Self::Error> {
+        let _ = key
+        Ok(())
+    }
+    fn end(self) -> Result<Self::Ok, Self::Error>
+}
+
+pub trait SerializeStructVariant {
+    type Ok
+    type Error: Error
+    fn serialize_field<T>(&mut self, key: &'static str, value: &T) -> Result<
+        (),
+        Self::Error,
+    > where T: ?Sized + json::Serialize
+    fn skip_field(&mut self, key: &'static str) -> Result<(), Self::Error> {
+        let _ = key
+        Ok(())
+    }
+    fn end(self) -> Result<Self::Ok, Self::Error>
+}

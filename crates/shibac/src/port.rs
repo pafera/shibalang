@@ -1232,9 +1232,15 @@ fn changed(imported: &Imported, checked: &[Checked]) -> Section {
             package.formatted
         ));
         for (name, stand_in) in &package.provided {
-            lines.push(format!(
-                "  - `{name}` is now the bundled package `{stand_in}`, with the same paths"
-            ));
+            lines.push(match shiba_rsimport::table().get(name) {
+                Some(entry) if entry.beside.is_some() => {
+                    let std = entry.to.as_deref().unwrap_or("std");
+                    format!("  - `{name}` is now `{std}`, and the bundled package `{stand_in}` has what that lacks")
+                }
+                _ => format!(
+                    "  - `{name}` is now the bundled package `{stand_in}`, with the same paths"
+                ),
+            });
         }
     }
     Section {
