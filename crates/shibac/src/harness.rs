@@ -1364,10 +1364,15 @@ fn with_entry(mut text: String, tests: &[Test], mode: Mode, shadowed: &[&str]) -
     // A root module a dependency's mount shadows is reached as `pkg::<name>`.
     let call_of = |test: &Test| {
         let first = test.call.split("::").next().unwrap_or_default();
+        // A module may be named by a keyword: `r#import`.
+        let names: Vec<_> = (test.call.split("::"))
+            .map(shiba_lexer::source_name)
+            .collect();
+        let call = names.join("::");
         if shadowed.contains(&first) {
-            format!("pkg::{}", test.call)
+            format!("pkg::{call}")
         } else {
-            test.call.clone()
+            call
         }
     };
     text.push_str(

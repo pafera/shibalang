@@ -1352,6 +1352,26 @@ fn a_tests_file_is_compiled_only_for_tests() {
     assert!(tested.stdout.contains("uses_helper"), "{}", tested.stdout);
 }
 
+/// The harness calls the tests of a module or a test named by a keyword.
+#[test]
+fn a_test_below_a_keyword_runs() {
+    let dir = package(
+        "mod r#match {\n    #[test]\n    fn r#import() {\n        assert(true)\n    }\n}\n\nfn main() {}\n",
+    );
+    fs::write(
+        dir.path().join("src/import.shiba"),
+        "#[test]\nfn of_a_file() {\n    assert(true)\n}\n",
+    )
+    .expect("import");
+    let tested = shibac(dir.path(), &["test"]);
+    assert_eq!(tested.code, 0, "{}{}", tested.stdout, tested.stderr);
+    for name in ["match::import", "import::of_a_file", "2 passed"] {
+        assert!(tested.stdout.contains(name), "{name}: {}", tested.stdout);
+    }
+    let one = shibac(dir.path(), &["test", "import::of"]);
+    assert!(one.stdout.contains("1 passed"), "{}", one.stdout);
+}
+
 /// Importing a `cfg(test)` item is no error outside tests; using it is.
 #[test]
 fn an_import_of_a_cfg_test_item_is_quiet_outside_tests() {
