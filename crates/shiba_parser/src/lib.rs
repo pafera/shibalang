@@ -2722,8 +2722,18 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        // The clause may end on the line before the body's `{`.
-        self.skip_newlines();
+        // The clause may end on the line before the body's `{`, or a `;`; without
+        // either, the line's end is no part of the item.
+        if self.at_punct_after_newlines(Punct::LBrace) || self.at_punct_after_newlines(Punct::Semi)
+        {
+            self.skip_newlines();
+        } else {
+            while (self.pos.checked_sub(1))
+                .is_some_and(|at| self.tokens[at].kind == TokenKind::Newline)
+            {
+                self.pos -= 1;
+            }
+        }
         bounds
     }
 
