@@ -116,36 +116,19 @@ fn head(m: &Mutex<Vec<i64>>) {
     if let Some(x) = m.lock().unwrap().first() {
         println!(\"{x}\");
     }
-    let 1 = m.lock().unwrap()[0] else {
-        println!(\"{}\", m.lock().unwrap().len());
-        return;
-    };
 }
 fn main() {}
 ";
     let old = check("2021", "", text);
-    assert_eq!(lines(&old, "takes apart is held"), [23], "{old:#?}");
     assert_eq!(lines(&old, "the value a block ends with"), [4], "{old:#?}");
-    assert_eq!(lines(&old, "through the `else`"), [0; 0], "{old:#?}");
+    assert_eq!(lines(&old, "before the `else`"), [15], "{old:#?}");
     let new = check("2024", "", text);
     assert_eq!(
         lines(&new, "the value a block ends with"),
         [0; 0],
         "{new:#?}"
     );
-    assert_eq!(lines(&new, "through the `else`"), [15], "{new:#?}");
-    let chain = "use std::sync::Mutex;
-fn f(m: &Mutex<Vec<i64>>, n: i64) -> i64 {
-    if let Some(x) = m.lock().unwrap().first() && *x > n {
-        *x
-    } else {
-        n
-    }
-}
-fn main() {}
-";
-    let new = check("2024", "", chain);
-    assert_eq!(lines(&new, "through the `else`"), [3], "{new:#?}");
+    assert_eq!(lines(&new, "before the `else`"), [0; 0], "{new:#?}");
 }
 
 #[test]

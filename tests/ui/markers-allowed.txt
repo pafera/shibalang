@@ -152,3 +152,5 @@ copied_items E0805 let mut i = t.iter().copied()
 dyn_static_closure_result_borrow E0805 pushes(
 # The fixture's closure lost an annotation that said nothing; the marker is still there.
 rust_spelling_param_ref W0006 let sizes = words.iter().map(|ref s: &&str| s.len())
+# rustc accepts it: a `let` keeps the guard that `&*` borrows from.
+deref_borrows E0805 let r = &*outer.lock()

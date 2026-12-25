@@ -91,6 +91,8 @@ struct Name {
     fixed: Option<usize>,
     /// Whether it is declared a `&` or `&mut`.
     refers: bool,
+    /// Whether its type is written.
+    typed: bool,
     /// Whether it is a closure that has values of its own, which go when it was awaited.
     owns: bool,
 }
@@ -604,6 +606,7 @@ impl Futures<'_> {
         let bound = self.scopes.last_mut();
         if let Some(bound) = bound.and_then(|scope| scope.get_mut(&name.ident.to_string())) {
             bound.refers = matches!(ty, Type::Reference(_));
+            bound.typed = true;
         }
     }
 
@@ -620,6 +623,7 @@ impl Futures<'_> {
                     ty,
                     fixed,
                     refers,
+                    typed: false,
                     owns: false,
                 },
             );
@@ -1208,7 +1212,9 @@ impl Futures<'_> {
                 work if clock.is_some() && self.listens(work) => self.listen(given),
                 Expr::Call(_) | Expr::MethodCall(_) if clock.is_some() => {
                     self.mapped = mapped;
+                    self.joined = self.clock(bare(given)).is_some();
                     self.future(given, place);
+                    self.joined = false;
                     self.mapped = false;
                 }
                 Expr::Path(_) | Expr::Field(_) | Expr::Reference(_)
@@ -1271,13 +1277,33 @@ impl Futures<'_> {
 
     /// Whether the closure for `made`, a future, may own something that its work only borrows.
     fn owns(&self, made: &Expr) -> bool {
-        match made {
+        let last = tail(made);
+        // It is a `once` already.
+        if matches!(last, Expr::Call(call) if call.func.to_token_stream().to_string() == "Box :: pin")
+        {
+            return false;
+        }
+        // What a block gives may own what the block made.
+        if !std::ptr::eq(last, made) {
+            return true;
+        }
+        match last {
             Expr::Async(work) => {
                 let mut words = BTreeSet::new();
                 names::words(work.block.to_token_stream(), &mut words);
-                work.capture.is_some() && words.iter().any(|word| self.find(word).is_some())
+                let own = |word: &String| word == "self" && self.owned || self.find(word).is_some();
+                work.capture.is_some() && words.iter().any(own)
             }
             Expr::MethodCall(call) => is_made(root(&call.receiver)),
+            // Of a closure, or of a function that a value holds.
+            Expr::Call(call) => match bare(&call.func) {
+                Expr::Path(path) => (path.path.get_ident())
+                    .is_some_and(|name| self.find(&name.to_string()).is_some()),
+                _ => true,
+            },
+            Expr::Path(_) => ident(last)
+                .and_then(|name| self.find(&name))
+                .is_some_and(|name| name.owns),
             _ => false,
         }
     }
@@ -1639,7 +1665,9 @@ impl<'ast> Visit<'ast> for Futures<'_> {
             let made = bare(&init.expr);
             kind = self.kind(made);
             ty = self.type_of(made);
-            let work = if self.is_work(made) {
+            // A `sleep` or `timeout` that is awaited later runs out from now.
+            let timed = self.waited.contains(&range(local).start) && self.clock(made).is_some();
+            let work = if self.is_work(made) || timed {
                 true
             } else {
                 // Only a future is awaited by name, unless it is a task.
@@ -1651,6 +1679,7 @@ impl<'ast> Visit<'ast> for Futures<'_> {
             };
             if work && init.diverge.is_none() {
                 kind = Kind::Future;
+                self.joined = timed;
                 self.call(made, Place::Here);
                 // A closure that changes what it holds is called through `mut`.
                 if let (Pat::Ident(name), true) = (&local.pat, self.changes(made)) {
@@ -1775,8 +1804,10 @@ impl<'ast> Visit<'ast> for Futures<'_> {
         // `true` calls the closure; `false` waits for a task.
         let runs = match base {
             Expr::Async(_) => {
-                self.edits.before(range(&*wait.base).start, "(");
-                self.edits.after(end, ")");
+                if !self.owns(base) {
+                    self.edits.before(range(&*wait.base).start, "(");
+                    self.edits.after(end, ")");
+                }
                 true
             }
             Expr::Call(_) | Expr::MethodCall(_) => {
@@ -1799,7 +1830,14 @@ impl<'ast> Visit<'ast> for Futures<'_> {
         };
         if runs {
             // A call only borrows the closure, and an `.await` takes the future.
-            if ident(base).is_some_and(|name| self.find(&name).is_some_and(|name| name.owns)) {
+            let once = match base {
+                // Of a closure of the function: another gives what a call takes.
+                Expr::Call(call) => (ident(&call.func).and_then(|name| self.find(&name)))
+                    .is_some_and(|name| !name.typed),
+                Expr::MethodCall(_) => false,
+                base => self.owns(base),
+            };
+            if once {
                 self.edits.before(range(&*wait.base).start, "tokio::once(");
                 self.edits.after(end, ")");
             }
@@ -2126,15 +2164,40 @@ mod tests {
             ("let a = async move { 1 };\n    a.await;", "let a = move || { 1 };\n    a();"),
             ("let a = async move { s.stop(1).await };\n    a.await;", "let a = move || { s.stop(1) };\n    tokio::once(a)();"),
             ("let a = async { s.stop(1).await };\n    a.await;", "let a = || { s.stop(1) };\n    a();"),
+            ("let a = { let s = s.b(); async move { s.stop(1).await } };\n    a.await;",
+             "let a = { let s = s.b(); move || { s.stop(1) } };\n    tokio::once(a)();"),
+            ("let a = async move { s.stop(1).await };\n    let b = a;\n    b.await;",
+             "let a = move || { s.stop(1) };\n    let b = a;\n    tokio::once(b)();"),
+            ("let row = |q| async move { q };\n    let a = row(1);\n    a.await;",
+             "let row = |q| move || { q };\n    let a = row(1);\n    tokio::once(a)();"),
             ("let a = live().stop(1);\n    a.await;", "let a = { let (a0, a1) = (live(), 1); move || a0.stop(a1) };\n    tokio::once(a)();"),
+            ("let a = { b(); Box::pin(async { 1 }) };\n    a.await;",
+             "let a = { b(); Box::new(tokio::once(|| { 1 })) };\n    a();"),
             ("let a = async { g().await? }.await;", "let a = (|| { g()? })();"),
             ("let row = |q| {\n        let q = q.a();\n        async move { q }\n    };\n    row(1).await;",
-             "let row = |q| {\n        let q = q.a();\n        move || { q }\n    };\n    row(1)();"),
+             "let row = |q| {\n        let q = q.a();\n        move || { q }\n    };\n    tokio::once(row(1))();"),
+            ("let a = async move { s.stop(1).await }.await;", "let a = tokio::once(move || { s.stop(1) })();"),
             ("made().await;", "made()();"),
             ("g().await;", "g();"),
             ("work(s, 1).await;", "work(s, 1);"),
         ] {
             assert_eq!(body(old), wanted, "{old}");
+        }
+    }
+
+    #[test]
+    fn a_block_may_own_self() {
+        for (own, wanted) in [
+            ("self: Arc<Self>", "tokio::once(a)()"),
+            ("self", "tokio::once(a)()"),
+            ("&self", "a()"),
+        ] {
+            let text = |body: &str| format!("struct S;\nimpl S {{\n    {body}\n    }}\n}}\n");
+            let old = format!(
+                "async fn f({own}) {{\n        let a = async move {{ self.n }};\n        a.await;"
+            );
+            let new = new(&text(&old));
+            assert!(new.contains(wanted), "{new}");
         }
     }
 
@@ -2530,7 +2593,7 @@ mod tests {
             ),
             (
                 "let one = |n| A.start(n);\n        let f = one(1);\n        f.await;",
-                "let one = |n| A.start(n);\n        let f = || one(1);\n        f();",
+                "let one = |n| A.start(n);\n        let f = || one(1);\n        tokio::once(f)();",
             ),
         ] {
             let out = new(&own.replace("AT", old));
@@ -2623,8 +2686,11 @@ mod tests {
         for (old, wanted) in [
             // Another type's method of that name.
             ("let _ = out.run_all(1);", "let _ = out.run_all(1);"),
-            // These count and listen from here on: a compile error, not a late start.
-            ("let a = tokio::time::sleep(d);\n    a.await;", "let a = tokio::time::sleep(d);\n    a.wait_task();"),
+            ("let a = tokio::time::sleep(d);\n    a.await;",
+             "let a = { let a0 = tokio::time::after(d); move || tokio::time::sleep_until(a0) };\n    a();"),
+            ("let a = tokio::time::timeout(d, tokio::time::sleep(e));\n    a.await;",
+             "let a = { let (a0, a1) = (tokio::time::after(d), { let a0 = tokio::time::after(e); move || tokio::time::sleep_until(a0) }); move || tokio::time::timeout_at(a0, a1) };\n    a();"),
+            // It listens from here on: a compile error, not a late start.
             ("let a = n.notified();\n    a.await;", "let a = n.listen();\n    a.wait_task();"),
             // An argument is made here, not when the work starts.
             ("let a = work(c.clone(), 1);\n    c.set(2);\n    a.await;",
@@ -2729,7 +2795,7 @@ mod tests {
     #[test]
     fn a_local_hides_a_function_only_after_it() {
         let text = "async fn run(a: u8) {}\nfn f() {\n    let run = |op| async move { run(op).await };\n    run(1).await;\n}\n";
-        let wanted = "fn run(a: u8) {}\nfn f() {\n    let run = |op| move || { run(op) };\n    run(1)();\n}\n";
+        let wanted = "fn run(a: u8) {}\nfn f() {\n    let run = |op| move || { run(op) };\n    tokio::once(run(1))();\n}\n";
         assert_eq!(new(text), wanted);
     }
 }

@@ -87,11 +87,18 @@ fn tail_temporary_escapes() {
     let k = n.len()
 }
 
-// `&*outer.lock()` extends nothing: the guard dies with the statement.
-fn guard_not_extended() {
+// `&*outer.lock()` keeps the guard to the end of the block, as in Rust; an
+// argument's guard dies with the statement.
+fn guard_extended() {
     let outer = Mutex::new(7)
-    let r = &*outer.lock() //~ E0805 93:13
+    let r = &*outer.lock()
     let k = *r
+    let s = same(&*outer.lock()) //~ E0805 96:18
+    let k = *s
+}
+
+fn same(value: &i32) -> &i32 {
+    value
 }
 
 // A `Box` deref is builtin, and a guard bound to a local first is not a

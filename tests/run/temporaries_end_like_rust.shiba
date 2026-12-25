@@ -1,0 +1,271 @@
+//! stdout:
+//! drop lhs
+//! rhs
+//! true
+//! drop l2
+//! drop r2
+//! end
+//! true
+//! drop l3
+//! drop r3
+//! x
+//! true
+//! drop le
+//! else 4
+//! 4
+//! drop le2
+//! else2
+//! drop le3
+//! got 5
+//! drop le4
+//! else4
+//! a 0
+//! drop tup
+//! drop tup
+//! skip 1
+//! a 2
+//! drop tup
+//! then 1
+//! drop if
+//! drop if2
+//! else
+//! drop c1
+//! drop c2
+//! drop c3
+//! last
+//! drop v
+//! drop w
+//! 4
+//! 1
+//! 9
+//! true
+//! 1!
+//! drop f
+//! ("f 1", Some(1))
+//! drop wl
+//! drop wl
+//! drop wl
+//! 3
+//! drop blk
+//! 2
+//! drop blk
+//! 1
+//! drop blk
+//! drop q
+//! drop q
+//! Ok(4) Err(1)
+//! drop m
+//! after m
+//! true
+//! 2
+//! true
+//! 7
+//! drop ch
+//! ch 7
+//! end
+//! exit: 0
+// What a condition, an operand of `&&` and `||`, a `format` call and the test of
+// an `if let` or `let .. else` make ends where it does in Rust 2024.
+use std::cell::RefCell
+use std::sync::Mutex
+
+struct D(&'static str)
+
+impl Drop for D {
+    fn drop(&mut self) {
+        println("drop {}", self.0)
+    }
+}
+
+impl D {
+    fn no(&self) -> bool {
+        false
+    }
+    fn yes(&self) -> bool {
+        true
+    }
+    fn get(&self) -> Option<i32> {
+        Some(1)
+    }
+    fn none(&self) -> Option<i32> {
+        None
+    }
+    fn name(&self) -> &str {
+        self.0
+    }
+    fn res(self, ok: bool) -> Result<i32, D> {
+        if ok {
+            Ok(5)
+        } else {
+            Err(self)
+        }
+    }
+    fn n(&self) -> i32 {
+        3
+    }
+}
+
+fn g(s: &'static str) -> D {
+    D(s)
+}
+
+fn say(s: &str) -> bool {
+    println("{s}")
+    true
+}
+
+fn le(k: i32) -> i32 {
+    let Some(x) = g("le").none() else {
+        println("else {k}")
+        return k
+    }
+    x
+}
+
+fn le2() -> i32 {
+    let Ok(x) = g("le2").res(false) else {
+        println("else2")
+        return 2
+    }
+    x
+}
+
+fn le3() -> i32 {
+    let Ok(x) = g("le3").res(true) else {
+        println("else3")
+        return 2
+    }
+    println("got {x}")
+    x
+}
+
+fn le4() {
+    let 2 = g("le4").n() else {
+        println("else4")
+        return
+    }
+}
+
+fn le5() {
+    for i in 0..3 {
+        let (Some(a), _d) = (
+            if i == 1 {
+                None
+            } else {
+                Some(i)
+            },
+            D("tup"),
+        ) else {
+            println("skip {i}")
+            continue
+        }
+        println("a {a}")
+    }
+}
+
+fn tail(m: &Mutex<Vec<i32>>) -> usize {
+    if let Some(x) = m.lock().first() {
+        usize::saturating_from(*x)
+    } else {
+        m.lock().push(9)
+        m.lock().len()
+    }
+}
+
+fn q(ok: bool) -> Result<i32, i32> {
+    let v = if let Some(x) = g("q").none() {
+        x
+    } else {
+        if ok {
+            4
+        } else {
+            return Err(1)
+        }
+    }
+    Ok(v)
+}
+
+fn main() {
+    let d = g("lhs").no() || say("rhs")
+    println("{d}")
+    let d = g("l2").yes() && g("r2").yes() && say("end")
+    println("{d}")
+    let e = !(g("l3").no() || g("r3").no()) && say("x")
+    println("{e}")
+    println("{}", le(4))
+    le2()
+    le3()
+    le4()
+    le5()
+    if let Some(x) = g("if").get() {
+        println("then {x}")
+    } else {
+        println("no")
+    }
+    if let Some(x) = g("if2").none() {
+        println("then {x}")
+    } else {
+        println("else")
+    }
+    if let Some(x) = g("c1").none() {
+        println("then {x}")
+    } else if let Ok(x) = g("c2").res(false) {
+        println("{x}")
+    } else if g("c3").no() {} else {
+        println("last")
+    }
+    let s = if let Some(x) = g("v").get() {
+        x
+    } else {
+        0
+    } +
+        g("w").n()
+    println("{s}")
+    let m = Mutex::new(Vec::new())
+    println("{}", tail(&m))
+    println("{}", tail(&m))
+    let e = !m.lock().is_empty() && m.lock().len() == 1
+    println("{e}")
+    fn add(m: &Mutex<Vec<i32>>, s: String) {
+        m.lock().push(i32::saturating_from(s.len()))
+        println("{s}")
+    }
+    add(&m, format("{}!", m.lock().len()))
+    let c = RefCell::new(vec![1])
+    let t = (format("{} {}", g("f").name(), c.borrow().len()), c.borrow_mut().pop())
+    println("{t:?}")
+    let mut n = 0
+    while let Some(x) = g("wl").get() {
+        n += x
+        if n > 2 {
+            break
+        }
+    }
+    println("{n}")
+    let mut v = vec![1, 2]
+    while let Some(x) = {
+        let z = g("blk")
+        v.pop()
+    } {
+        println("{x}")
+    }
+    println("{:?} {:?}", q(true), q(false))
+    let z = match g("m").res(false) {
+        Ok(_) => true
+        _ => false
+    } ||
+        say("after m")
+    println("{z}")
+    let b = RefCell::new(vec![7, 8])
+    let r = &*b.borrow()
+    println("{}", r.len())
+    println("{}", b.try_borrow_mut().is_err())
+    let r2 = &(&*b.borrow())[0]
+    println("{r2}")
+    if let Some(x) = b.borrow().first() && g("ch").yes() {
+        println("ch {x}")
+    } else {
+        println("nope")
+    }
+    println("end")
+}

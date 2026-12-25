@@ -245,7 +245,7 @@ impl Lowerer<'_, '_> {
         rhs: &HirExpr,
         dest: Place,
     ) {
-        let left = self.expr(lhs);
+        let left = self.condition(lhs);
         let right_block = self.new_block();
         let short_block = self.new_block();
         let join = self.new_block();
@@ -269,10 +269,21 @@ impl Lowerer<'_, '_> {
         self.assign(dest.clone(), Rvalue::Use(short));
         self.goto(join);
         self.start(right_block);
-        let right = self.expr(rhs);
+        let right = self.condition(rhs);
         self.assign(dest, Rvalue::Use(right));
         self.goto(join);
         self.start(join);
+    }
+
+    /// The `bool` a condition or an operand of `&&` and `||` gives, whose
+    /// temporaries die with it.
+    pub(super) fn condition(&mut self, expr: &HirExpr) -> Operand {
+        let flag = Place::new(self.temp(self.tcx().bool()));
+        self.enter_temps();
+        let value = self.expr(expr);
+        self.assign(flag.clone(), Rvalue::Use(value));
+        self.exit_scope();
+        Operand::Copy(flag)
     }
 
     pub(super) fn assign_op_into(

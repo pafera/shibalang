@@ -508,7 +508,10 @@ fn unrelated(
     let declared = owner
         .map(|def| ctxt.declared_outlives(def))
         .unwrap_or_default();
-    let flow = sig_flow(tcx, &tys, body.local(Local::RETURN).ty, false, &declared);
+    let mut flow = sig_flow(tcx, &tys, body.local(Local::RETURN).ty, false, &declared);
+    if let Some(def) = owner {
+        bound_sinks(ctxt, def, &tys, &mut flow);
+    }
     let mut out = Vec::new();
     let mut given: FxHashMap<usize, u32> = FxHashMap::default();
     for (sink, &ty) in tys.iter().enumerate() {

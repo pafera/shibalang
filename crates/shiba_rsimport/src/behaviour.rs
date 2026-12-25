@@ -423,10 +423,12 @@ const VALUE: &str =
     "an `async fn` given as a value: a call of it runs to its end, not when it is awaited";
 const TAIL: &str = "the value a block ends with holds a lock or a borrow, which is let go before \
                     the block's locals, not after";
+const INNER: &str = "the value this block ends with holds a lock or a borrow, which is let go \
+                     at the end of the block, not of the statement it is in";
 const KEPT: &str =
     "a `thread_local!` value of the main thread is not dropped when the program ends";
-const FALLBACK: &str = "what this `let .. else` takes apart is held while the `else` runs";
-const SCRUTINEE: &str = "what this `if let` looks at, such as a lock, is held through the `else`";
+const SCRUTINEE: &str =
+    "what this `if let` looks at, such as a lock, is let go before the `else`, not after";
 
 /// Crates whose functions run things beside each other.
 const BESIDE: [&str; 8] = [
@@ -451,6 +453,7 @@ pub fn find(text: &str, crates: &Crate, here: Here<'_>, edition: u16) -> (Found,
         edition,
         awaited: BTreeSet::new(),
         discarded: BTreeSet::new(),
+        ends: BTreeSet::new(),
         locals: BTreeMap::new(),
         callees: BTreeSet::new(),
         used: BTreeSet::new(),
@@ -501,6 +504,8 @@ struct Finder<'a> {
     awaited: BTreeSet<(usize, usize)>,
     /// The calls that are statements.
     discarded: BTreeSet<(usize, usize)>,
+    /// The values that end where the block in them does.
+    ends: BTreeSet<(usize, usize)>,
     /// The names that the function binds.
     locals: BTreeMap<String, Ty>,
     /// The paths that are called.
@@ -514,6 +519,11 @@ struct Finder<'a> {
 impl Finder<'_> {
     fn say(&mut self, at: &impl Spanned, text: &str) {
         self.found.push((at.span().start().line, text.to_string()));
+    }
+
+    fn ends(&mut self, value: &syn::Expr) {
+        let place = value.span().byte_range();
+        self.ends.insert((place.start, place.end));
     }
 
     fn awaited(&self, whole: &impl Spanned) -> bool {
@@ -691,7 +701,29 @@ impl<'ast> Visit<'ast> for Finder<'_> {
         visit::visit_macro(self, call);
     }
 
+    fn visit_expr(&mut self, value: &'ast syn::Expr) {
+        let block = match value {
+            syn::Expr::Block(value) => Some(&value.block),
+            syn::Expr::Unsafe(value) => Some(&value.block),
+            _ => None,
+        };
+        // `visit_block` tells of one with locals.
+        if let (Some([before @ .., syn::Stmt::Expr(tail, None)]), true) =
+            (block.map(|block| &*block.stmts), self.edition < 2024)
+        {
+            let place = value.span().byte_range();
+            let locals = (before.iter()).any(|stmt| matches!(stmt, syn::Stmt::Local(_)));
+            if !locals && guards(tail) && !self.ends.contains(&(place.start, place.end)) {
+                self.say(tail, INNER);
+            }
+        }
+        visit::visit_expr(self, value);
+    }
+
     fn visit_stmt(&mut self, stmt: &'ast syn::Stmt) {
+        if let syn::Stmt::Expr(value, _) = stmt {
+            self.ends(value);
+        }
         if let syn::Stmt::Expr(value, Some(_)) = stmt {
             let place = value.span().byte_range();
             self.discarded.insert((place.start, place.end));
@@ -887,14 +919,12 @@ impl<'ast> Visit<'ast> for Finder<'_> {
     }
 
     fn visit_local(&mut self, local: &'ast syn::Local) {
-        if elses::held(local, self.crates) == Some(elses::Held::Part) {
-            self.say(local, FALLBACK);
-        }
         // The value does not see the name.
         if let Some(init) = &local.init {
             if takes_apart(&local.pat) {
                 self.uses(&init.expr);
             }
+            self.ends(&init.expr);
             self.visit_local_init(init);
         }
         let ty = local
@@ -909,6 +939,7 @@ impl<'ast> Visit<'ast> for Finder<'_> {
     }
 
     fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {
+        self.ends(&closure.body);
         self.within(|finder| visit::visit_expr_closure(finder, closure));
     }
 
@@ -922,6 +953,7 @@ impl<'ast> Visit<'ast> for Finder<'_> {
     }
 
     fn visit_arm(&mut self, arm: &'ast syn::Arm) {
+        self.ends(&arm.body);
         self.within(|finder| visit::visit_arm(finder, arm));
     }
 
@@ -936,17 +968,11 @@ impl<'ast> Visit<'ast> for Finder<'_> {
     }
 
     fn visit_expr_if(&mut self, branch: &'ast syn::ExprIf) {
-        if branch.else_branch.is_some() {
-            let mut sides = Vec::new();
-            elses::sides(&branch.cond, &mut sides);
-            // Only edition 2024 has chains.
-            let drops = self.edition >= 2024 || sides.len() > 1;
-            let held = drops
-                && sides.iter().any(|side| {
-                    matches!(side, syn::Expr::Let(head)
-                    if guards(&head.expr) || elses::passes(head, self.crates))
-                });
-            if held {
+        if let (syn::Expr::Let(head), true) = (
+            bare(&branch.cond),
+            branch.else_branch.is_some() && self.edition < 2024,
+        ) {
+            if guards(&head.expr) || elses::passes(head, self.crates) {
                 self.say(branch, SCRUTINEE);
             }
         }
@@ -956,6 +982,7 @@ impl<'ast> Visit<'ast> for Finder<'_> {
             finder.visit_block(&branch.then_branch);
         });
         if let Some((_, other)) = &branch.else_branch {
+            self.ends(other);
             self.visit_expr(other);
         }
     }
@@ -1058,6 +1085,30 @@ mod tests {
             "x.save(1);",
         ] {
             assert_eq!(found(body), [], "{body}");
+        }
+    }
+
+    #[test]
+    fn a_block_in_a_statement_lets_go_earlier() {
+        let found = |body: &str, edition: u16| {
+            let text = format!("fn f() {{ {body} }}\n");
+            let calls = Calls::default();
+            let here = Here::new(&calls, (0, Vec::new()));
+            !find(&text, &Crate::default(), here, edition).0.is_empty()
+        };
+        for body in [
+            "match { m.lock().unwrap().pop() } { _ => g() }",
+            "g(unsafe { m.lock().unwrap().len() }, 1);",
+        ] {
+            assert!(found(body, 2021) && !found(body, 2024), "{body}");
+        }
+        for body in [
+            "let a = { m.lock().unwrap().len() };",
+            "let a = || { m.lock().unwrap().len() };",
+            "let a = if b { m.lock().unwrap().len() } else { m.lock().unwrap().len() };",
+            "{ m.lock().unwrap().len() }",
+        ] {
+            assert!(!found(body, 2021), "{body}");
         }
     }
 
