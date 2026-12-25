@@ -1,0 +1,268 @@
+//! Hosts: domains and the addresses the URL Standard reads from them.
+use std::convert::AsRef
+use std::fmt::Formatter
+use std::net::Ipv4Addr
+use std::net::Ipv6Addr
+
+use pkg::ParseError
+use pkg::encode::Set
+use pkg::encode::decode
+use pkg::encode::encode
+
+/// A URL's host.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub enum Host<S = String> {
+    Domain(S)
+    Ipv4(Ipv4Addr)
+    Ipv6(Ipv6Addr)
+}
+
+impl Host<String> {
+    /// A domain or an address; an IPv6 address has brackets.
+    pub fn parse(input: &str) -> Result<Host<String>, ParseError> {
+        if input.starts_with("[") {
+            return bracketed(input)
+        }
+        let Ok(domain) = String::from_utf8(decode(input.as_bytes())) else {
+            return Err(ParseError::IdnaError)
+        }
+        let allowed = fn(b: u8) -> bool { b > b' ' && b < 0x7f && !b"%#/:<>?@[\\]^|".contains(&b) }
+        if !domain.bytes().all(allowed) {
+            return Err(ParseError::IdnaError)
+        }
+        let domain = domain.to_ascii_lowercase()
+        if domain.is_empty() {
+            return Err(ParseError::EmptyHost)
+        }
+        if ends_in_a_number(&domain) {
+            return Ok(Host::Ipv4(ipv4(&domain)?))
+        }
+        Ok(Host::Domain(domain))
+    }
+    /// The host of a URL whose scheme is not special.
+    pub fn parse_opaque(input: &str) -> Result<Host<String>, ParseError> {
+        if input.starts_with("[") {
+            return bracketed(input)
+        }
+        if input.bytes().any(fn(b) { b"\0\t\n\r #/:<>?@[\\]^|".contains(&b) }) {
+            return Err(ParseError::InvalidDomainCharacter)
+        }
+        let mut text = String::new()
+        encode(&mut text, input, Set::Controls)
+        Ok(Host::Domain(text))
+    }
+}
+
+impl<S> std::fmt::Debug for Host<S> where S: std::fmt::Debug {
+    fn fmt(&self, f: &mut Formatter) {
+        match self {
+            Host::Domain(name) => f.debug_tuple("Domain").field(name).finish()
+            Host::Ipv4(address) => f.debug_tuple("Ipv4").field(&Shown(address.to_string())).finish()
+            Host::Ipv6(address) => f.debug_tuple("Ipv6").field(&Shown(address.to_string())).finish()
+        }
+    }
+}
+
+/// An address, which Rust's `{:?}` shows as its `{}`.
+struct Shown(String)
+
+impl std::fmt::Debug for Shown {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(&self.0)
+    }
+}
+
+impl<S> std::fmt::Display for Host<S> where S: AsRef<str> {
+    fn fmt(&self, f: &mut Formatter) {
+        match self {
+            Host::Domain(domain) => f.write_str(domain.as_ref())
+            Host::Ipv4(address) => f.write_str(&address.to_string())
+            Host::Ipv6(address) => {
+                f.write_str("[")
+                f.write_str(&ipv6_text(address))
+                f.write_str("]")
+            }
+        }
+    }
+}
+
+fn bracketed(input: &str) -> Result<Host<String>, ParseError> {
+    match input[1..].strip_suffix("]") {
+        Some(address) => Ok(Host::Ipv6(ipv6(address)?))
+        None => Err(ParseError::InvalidIpv6Address)
+    }
+}
+
+/// The address as the URL Standard writes it, which has no dotted form.
+fn ipv6_text(address: &Ipv6Addr) -> String {
+    let pieces = address.segments()
+    // The first of the longest runs of zeros, if it has two or more.
+    let mut best = 8
+    let mut length = 1
+    let mut i = 0
+    while i < 8 {
+        let mut end = i
+        while end < 8 && pieces[end] == 0 {
+            end += 1
+        }
+        if end - i > length {
+            best = i
+            length = end - i
+        }
+        i = end + 1
+    }
+    let mut text = String::new()
+    let mut i = 0
+    while i < 8 {
+        if i == best {
+            text.push_str("::")
+            i += length
+            continue
+        }
+        if i > 0 && !text.ends_with(":") {
+            text.push(':')
+        }
+        text.push_str(&format("{:x}", pieces[i]))
+        i += 1
+    }
+    text
+}
+
+fn ends_in_a_number(domain: &str) -> bool {
+    let trimmed = domain.strip_suffix(".").unwrap_or(domain)
+    let last = trimmed.rsplit('.').next().unwrap_or("")
+    if !last.is_empty() && last.bytes().all(fn(b) { b.is_ascii_digit() }) {
+        return true
+    }
+    ipv4_number(last).is_some()
+}
+
+/// A decimal, octal (`0`) or hexadecimal (`0x`) number; `Some(None)` is one that is too big.
+fn ipv4_number(text: &str) -> Option<Option<u32>> {
+    if text.is_empty() {
+        return None
+    }
+    let (digits, radix) = if text.starts_with("0x") || text.starts_with("0X") {
+        (&text[2..], 16u64)
+    } else if text.len() >= 2 && text.starts_with("0") {
+        (&text[1..], 8u64)
+    } else {
+        (text, 10u64)
+    }
+    let mut value = 0u64
+    for c in digits.chars() {
+        let digit = c.to_digit(radix as u32)?
+        value = (value * radix + digit as u64).min(1 << 40)
+    }
+    Some(
+        if value > u32::MAX as u64 {
+            None
+        } else {
+            Some(value as u32)
+        },
+    )
+}
+
+fn ipv4(domain: &str) -> Result<Ipv4Addr, ParseError> {
+    let trimmed = domain.strip_suffix(".").unwrap_or(domain)
+    let mut numbers: Vec<u32> = Vec::new()
+    for part in trimmed.split('.') {
+        match ipv4_number(part) {
+            Some(Some(number)) if numbers.len() < 4 => numbers.push(number)
+            _ => return Err(ParseError::InvalidIpv4Address)
+        }
+    }
+    // The last number fills all the bytes that are left.
+    let last = numbers.pop().unwrap() as u64
+    if last >= (1u64 << 8 * (4 - numbers.len())) || numbers.iter().any(fn(n) { *n > 255 }) {
+        return Err(ParseError::InvalidIpv4Address)
+    }
+    let mut address = last
+    for (i, number) in numbers.iter().enumerate() {
+        address += (*number as u64) << 8 * (3 - i)
+    }
+    Ok(
+        Ipv4Addr::new(
+            (address >> 24) as u8,
+            ((address >> 16) & 255) as u8,
+            ((address >> 8) & 255) as u8,
+            (address & 255) as u8,
+        ),
+    )
+}
+
+fn ipv6(text: &str) -> Result<Ipv6Addr, ParseError> {
+    ipv6_pieces(text).map(fn(pieces) { Ipv6Addr::new(pieces.try_into().unwrap()) }).ok_or(
+        ParseError::InvalidIpv6Address,
+    )
+}
+
+/// The pieces between single `:`, the last of which may be a dotted address.
+fn half(text: &str, dotted: bool) -> Option<Vec<u16>> {
+    let mut pieces: Vec<u16> = Vec::new()
+    if text.is_empty() {
+        return Some(pieces)
+    }
+    let count = text.split(':').count()
+    for (i, piece) in text.split(':').enumerate() {
+        if dotted && i + 1 == count && piece.contains(".") {
+            let bytes = dotted_bytes(piece)?
+            pieces.push(bytes[0] * 256 + bytes[1])
+            pieces.push(bytes[2] * 256 + bytes[3])
+            continue
+        }
+        if piece.is_empty() || piece.len() > 4 {
+            return None
+        }
+        let mut value = 0u16
+        for c in piece.chars() {
+            value = value * 16 + c.to_digit(16)? as u16
+        }
+        pieces.push(value)
+    }
+    Some(pieces)
+}
+
+/// Four decimal numbers without leading zeros.
+fn dotted_bytes(text: &str) -> Option<Vec<u16>> {
+    let mut bytes: Vec<u16> = Vec::new()
+    for part in text.split('.') {
+        let digits = part.bytes().all(fn(b) { b.is_ascii_digit() })
+        if part.is_empty() || part.len() > 3 || !digits ||
+            (part.len() > 1 && part.starts_with("0")) {
+            return None
+        }
+        let value = part.parse::<u16>().ok()?
+        if value > 255 {
+            return None
+        }
+        bytes.push(value)
+    }
+    if bytes.len() == 4 {
+        Some(bytes)
+    } else {
+        None
+    }
+}
+
+fn ipv6_pieces(text: &str) -> Option<Vec<u16>> {
+    let Some((before, after)) = text.split_once("::") else {
+        let pieces = half(text, true)?
+        return if pieces.len() == 8 {
+            Some(pieces)
+        } else {
+            None
+        }
+    }
+    let mut pieces = half(before, false)?
+    let after = half(after, true)?
+    // `::` stands for one zero or more.
+    if pieces.len() + after.len() > 7 {
+        return None
+    }
+    while pieces.len() + after.len() < 8 {
+        pieces.push(0)
+    }
+    pieces.extend(after)
+    Some(pieces)
+}

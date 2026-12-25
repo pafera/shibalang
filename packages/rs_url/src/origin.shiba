@@ -1,0 +1,63 @@
+//! The origin of a URL: what the same-origin rule of browsers compares.
+use std::sync::atomic::AtomicUsize
+
+use pkg::Host
+use pkg::Url
+use pkg::parser::default_port
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum Origin {
+    /// One that equals only itself and its clones.
+    Opaque(OpaqueOrigin)
+    Tuple(String, Host<String>, u16)
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct OpaqueOrigin(usize)
+
+static NEXT: AtomicUsize = AtomicUsize::new(0)
+
+impl Origin {
+    pub fn new_opaque() -> Origin {
+        Origin::Opaque(OpaqueOrigin(NEXT.fetch_add(1)))
+    }
+    pub fn is_tuple(&self) -> bool {
+        match self {
+            Origin::Tuple(_, _, _) => {
+                true
+            }
+            _ => {
+                false
+            }
+        }
+    }
+    pub fn ascii_serialization(&self) -> String {
+        match self {
+            Origin::Opaque(_) => "null"
+            Origin::Tuple(scheme, host, port) => {
+                if default_port(scheme) == Some(*port) {
+                    format("{scheme}://{host}")
+                } else {
+                    format("{scheme}://{host}:{port}")
+                }
+            }
+        }
+    }
+}
+
+pub(package) fn of(url: &Url) -> Origin {
+    if url.scheme() == "blob" {
+        return match Url::parse(url.path()) {
+            Ok(inner) if ["http", "https", "file"].contains(&inner.scheme()) => of(&inner)
+            _ => Origin::new_opaque()
+        }
+    }
+    match (&url.parts.host, url.port_or_known_default()) {
+        (Some(host), Some(port)) if url.is_special() => Origin::Tuple(
+            url.scheme().to_string(),
+            host.clone(),
+            port,
+        )
+        _ => Origin::new_opaque()
+    }
+}
