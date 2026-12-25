@@ -1,5 +1,7 @@
 //! The HTML5 tokenizer: a port of html5ever 0.38's `tokenizer/mod.rs`, with the
 //! same control flow, so `Characters` runs split where html5ever splits them.
+use std::collections::HashSet
+
 use pkg::atoms_table::ATOMS
 use pkg::atoms_table::ATOM_NAMES
 use pkg::atoms_table::Atom
@@ -172,6 +174,7 @@ pub struct Tokenizer<S> {
     current_tag_name: String
     current_tag_self_closing: bool
     current_tag_attrs: Vec<Attribute>
+    current_tag_names: HashSet<String>
     current_attr_name: String
     current_attr_value: String
     current_comment: String
@@ -204,6 +207,7 @@ impl<S> Tokenizer<S> where S: TokenSink {
             current_tag_name: String::new(),
             current_tag_self_closing: false,
             current_tag_attrs: Vec::new(),
+            current_tag_names: HashSet::new(),
             current_attr_name: String::new(),
             current_attr_value: String::new(),
             current_comment: String::new(),
@@ -474,14 +478,7 @@ impl<S> Tokenizer<S> where S: TokenSink {
         if self.current_attr_name.is_empty() {
             return
         }
-        let mut dup = false
-        for a in &self.current_tag_attrs {
-            if a.name == self.current_attr_name {
-                dup = true
-                break
-            }
-        }
-        if dup {
+        if self.is_attribute_known() {
             self.emit_error("Duplicate attribute")
             self.current_attr_name.clear()
             self.current_attr_value.clear()
@@ -490,6 +487,19 @@ impl<S> Tokenizer<S> where S: TokenSink {
             let value = std::mem::replace(&mut self.current_attr_value, String::new())
             self.current_tag_attrs.push(Attribute { name, value })
         }
+    }
+    /// Whether the tag has an attribute of the current name. A tag with many has a set of
+    /// their names.
+    fn is_attribute_known(&mut self) -> bool {
+        let attrs = &self.current_tag_attrs
+        if attrs.len() < 32 {
+            self.current_tag_names.clear()
+            return attrs.iter().any(fn(attr) { attr.name == self.current_attr_name })
+        }
+        if self.current_tag_names.is_empty() {
+            self.current_tag_names.extend(attrs.iter().map(fn(attr) { attr.name.clone() }))
+        }
+        !self.current_tag_names.insert(self.current_attr_name.clone())
     }
     fn emit_current_doctype(&mut self) {
         let d = std::mem::replace(&mut self.current_doctype, Doctype::new())

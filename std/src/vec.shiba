@@ -1,6 +1,7 @@
 use std::alloc
 use std::convert::From
 use std::convert::Into
+use std::hint::black_box
 use std::intrinsics
 use std::libc
 use std::mem
@@ -530,73 +531,25 @@ impl<T> Vec<T> {
     }
     /// Keep the elements for which `keep` returns true.
     pub fn retain<F>(&mut self, mut keep: F) where F: FnMut(&T) -> bool {
-        let mut index = 0
-        while index < self.len {
-            let element: &T = unsafe {
-                &*intrinsics::ptr_offset(self.pointer, index as isize)
-            }
-            if keep(element) {
-                index += 1
-            } else {
-                let removed = self.remove(index)
-            }
-        }
+        self.retain_mut(fn(element) { keep(&*element) })
     }
     /// Drop every element equal to the one before it.
     pub fn dedup(&mut self) where T: PartialEq<T> {
-        if self.len < 2 {
-            return
-        }
-        // A duplicate is moved into `dead` rather than dropped in place: while
-        // the loop runs the array is a mix of kept and stale elements, and a
-        // `Drop` that panicked there would be run again by `Vec`'s own drop.
-        // `dead` drops at the end, once `len` covers only the kept ones.
-        let mut dead: Vec<T> = Vec::new()
-        // `eq` may panic too: with `len` 0 the elements leak, not drop twice.
-        let count = self.len
-        self.len = 0
-        let mut write = 1
-        let mut read = 1
-        while read < count {
-            let same = {
-                let a: &T = unsafe {
-                    &*intrinsics::ptr_offset(self.pointer, (write - 1) as isize)
-                }
-                let b: &T = unsafe {
-                    &*intrinsics::ptr_offset(self.pointer, read as isize)
-                }
-                a.eq(b)
-            }
-            let at = unsafe {
-                intrinsics::ptr_offset(self.pointer as *const T, read as isize) as *mut T
-            }
-            if same {
-                dead.push(
-                    unsafe {
-                        ptr::read(at as *const T)
-                    },
-                )
-            } else {
-                if write != read {
-                    let to = unsafe {
-                        intrinsics::ptr_offset(self.pointer as *const T, write as isize) as *mut T
-                    }
-                    unsafe {
-                        ptr::copy_nonoverlapping(at as *const T, to, 1)
-                    }
-                }
-                write += 1
-            }
-            read += 1
-        }
-        self.len = write
+        self.dedup_by(fn(element, kept) { (*element).eq(&*kept) })
     }
     /// Move every element of `other` to the end, leaving it empty.
     pub fn append(&mut self, other: &mut Vec<T>) {
-        while other.len > 0 {
-            let value = other.remove(0)
-            self.push(value)
+        let count = other.len
+        self.reserve(count)
+        unsafe {
+            ptr::copy_nonoverlapping(
+                other.pointer as *const T,
+                intrinsics::ptr_offset(self.pointer as *const T, self.len as isize) as *mut T,
+                count,
+            )
         }
+        other.len = 0
+        self.len += count
     }
     /// Split off the elements from `at` on into a new vector.
     #[track_caller]
@@ -960,52 +913,110 @@ impl<T> Vec<T> {
     }
     /// Keep the elements for which `keep` returns true; it may change them.
     pub fn retain_mut<F>(&mut self, mut keep: F) where F: FnMut(&mut T) -> bool {
-        let mut index = 0
-        while index < self.len {
-            let element: &mut T = unsafe {
-                &mut *(intrinsics::ptr_offset(self.pointer, index as isize) as *mut T)
-            }
-            if keep(element) {
-                index += 1
-            } else {
-                let removed = self.remove(index)
-            }
+        let mut sieve = Sieve::new(self, 0)
+        while let Some(element) = sieve.next() {
+            sieve.sort(
+                keep(
+                    unsafe {
+                        &mut *element
+                    },
+                ),
+            )
         }
     }
     /// Drop every element for which `same(element, kept)` holds against the
     /// last one kept.
     pub fn dedup_by<F>(&mut self, mut same: F) where F: FnMut(&mut T, &mut T) -> bool {
-        let mut index = 1
-        while index < self.len {
-            let kept: &mut T = unsafe {
-                &mut *(intrinsics::ptr_offset(self.pointer, (index - 1) as isize) as *mut T)
-            }
-            let element: &mut T = unsafe {
-                &mut *(intrinsics::ptr_offset(self.pointer, index as isize) as *mut T)
-            }
-            if same(element, kept) {
-                let removed = self.remove(index)
-            } else {
-                index += 1
-            }
+        let mut sieve = Sieve::new(self, 1)
+        while let Some(element) = sieve.next() {
+            let kept = sieve.at(sieve.write - 1)
+            sieve.sort(
+                !same(
+                    unsafe {
+                        &mut *element
+                    },
+                    unsafe {
+                        &mut *kept
+                    },
+                ),
+            )
         }
     }
     /// Drop every element whose key equals the key of the one before it.
     pub fn dedup_by_key<K, F>(&mut self, mut key: F) where K: PartialEq<K>, F: FnMut(&mut T) -> K {
-        let mut index = 1
-        while index < self.len {
-            let kept: &mut T = unsafe {
-                &mut *(intrinsics::ptr_offset(self.pointer, (index - 1) as isize) as *mut T)
+        self.dedup_by(fn(element, kept) { key(element) == key(kept) })
+    }
+}
+
+/// A vector while some of its elements are taken out. Those before `write` stay, those from
+/// `read` on are not looked at yet, and there is nothing between. The length covers only what
+/// is there and whole at any time, for a panic may skip this drop.
+struct Sieve<'a, T> {
+    vec: &'a mut Vec<T>
+    read: usize
+    write: usize
+    count: usize
+}
+
+impl<'a, T> Sieve<'a, T> {
+    /// The first `kept` elements stay.
+    fn new(vec: &'a mut Vec<T>, kept: usize) -> Sieve<'a, T> {
+        let count = vec.len
+        let kept = if kept < count {
+            kept
+        } else {
+            count
+        }
+        Sieve { vec, read: kept, write: kept, count }
+    }
+    fn at(&self, index: usize) -> *mut T {
+        unsafe {
+            intrinsics::ptr_offset(self.vec.pointer as *const T, index as isize) as *mut T
+        }
+    }
+    /// The element to look at.
+    fn next(&self) -> Option<*mut T> {
+        if self.read < self.count {
+            Some(self.at(self.read))
+        } else {
+            None
+        }
+    }
+    /// Keep or drop that element.
+    fn sort(&mut self, keep: bool) {
+        let from = self.at(self.read)
+        let to = self.at(self.write)
+        self.read += 1
+        if !keep {
+            if self.vec.len == self.count {
+                // Where a panic drops nothing (`panic = "abort"` in a thread, and LLVM's code
+                // on Windows) the vector stays this short, and the rest leaks.
+                self.vec.len = self.write
+                let _ = black_box(&self.vec.len)
             }
-            let element: &mut T = unsafe {
-                &mut *(intrinsics::ptr_offset(self.pointer, index as isize) as *mut T)
+            unsafe {
+                ptr::drop_in_place(from)
             }
-            if key(element) == key(kept) {
-                let removed = self.remove(index)
-            } else {
-                index += 1
+            return
+        }
+        if self.write + 1 != self.read {
+            unsafe {
+                ptr::copy_nonoverlapping(from as *const T, to, 1)
             }
         }
+        self.write += 1
+    }
+}
+
+impl<'a, T> Drop for Sieve<'a, T> {
+    fn drop(&mut self) {
+        let left = self.count - self.read
+        if self.write != self.read {
+            unsafe {
+                ptr::copy(self.at(self.read) as *const T, self.at(self.write), left)
+            }
+        }
+        self.vec.len = self.write + left
     }
 }
 

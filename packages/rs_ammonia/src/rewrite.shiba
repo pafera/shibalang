@@ -1,0 +1,106 @@
+//! What decides about relative URLs and about attributes.
+use std::borrow::Cow
+use std::fmt
+
+use rs_url::Url
+
+/// Policy for relative URLs, that is, URLs that do not specify the scheme in full.
+pub enum UrlRelative<'a> {
+    /// Relative URLs will be completely stripped from the document.
+    Deny
+    /// Relative URLs will be passed through unchanged.
+    PassThrough
+    /// Relative URLs will be changed into absolute URLs, based on this base URL.
+    RewriteWithBase(Url)
+    /// Force absolute and relative paths into a particular directory.
+    RewriteWithRoot {
+        /// The URL that is treated as the root by the resolver.
+        root: Url
+        /// The "current path" used to resolve relative paths.
+        path: String
+    }
+    /// Rewrite URLs with a custom function.
+    Custom(Box<dyn UrlRelativeEvaluate<'a>>)
+}
+
+impl<'a> UrlRelative<'a> {
+    pub(package) fn evaluate(&self, url: &str) -> Option<String> {
+        match self {
+            UrlRelative::RewriteWithBase(ref url_base) => url_base.join(url).ok().and_then(
+                fn(x) { Some(x.as_str().to_string()) },
+            )
+            UrlRelative::RewriteWithRoot { root: ref root, path: ref path } => {
+                match url.as_bytes() {
+                    // Scheme-relative URL
+                    [b'/', b'/', ..] => root.join(url)
+                    // Path-absolute URL
+                    b"/" => root.join(".")
+                    [b'/', ..] => root.join(&url[1..])
+                    // Path-relative URL
+                    _ => root.join(path).and_then(fn(r) { r.join(url) })
+                }.ok().and_then(fn(x) { Some(x.as_str().to_string()) })
+            }
+            UrlRelative::Custom(ref evaluate) => evaluate.evaluate(url).as_ref().map(
+                Cow::as_ref,
+            ).map(fn(s) { s.to_string() })
+            UrlRelative::PassThrough => Some(url.to_string())
+            UrlRelative::Deny => None
+        }
+    }
+}
+
+impl<'a> fmt::Debug for UrlRelative<'a> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        match *self {
+            UrlRelative::Deny => f.write_str("UrlRelative::Deny")
+            UrlRelative::PassThrough => f.write_str("UrlRelative::PassThrough")
+            UrlRelative::RewriteWithBase(ref base) => {
+                f.write_str(&format("UrlRelative::RewriteWithBase({base})"))
+            }
+            UrlRelative::RewriteWithRoot { root: ref root, path: ref path } => {
+                f.write_str(
+                    &format("UrlRelative::RewriteWithRoot {{ root: {root}, path: {path} }}"),
+                )
+            }
+            UrlRelative::Custom(_) => f.write_str("UrlRelative::Custom")
+        }
+    }
+}
+
+/// Types that implement this trait can be used to convert a relative URL into an absolute URL.
+pub trait UrlRelativeEvaluate<'a>: Send + Sync + 'a {
+    /// Return `None` to remove the attribute. Return `Some(str)` to replace it with a new string.
+    fn evaluate<'url>(&self, _: &'url str) -> Option<Cow<'url, str>>
+}
+
+impl<'a, T> UrlRelativeEvaluate<'a> for T where T: Fn(&str) -> Option<Cow<'_, str>> + Send + Sync +
+    'a {
+    fn evaluate<'url>(&self, url: &'url str) -> Option<Cow<'url, str>> {
+        self(url)
+    }
+}
+
+impl fmt::Debug for dyn AttributeFilter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.write_str("AttributeFilter")
+    }
+}
+
+/// Types that implement this trait can be used to remove or rewrite arbitrary attributes.
+pub trait AttributeFilter: Send + Sync {
+    /// Return `None` to remove the attribute. Return `Some(str)` to replace it with a new string.
+    fn filter<'a>(&self, element: &'a str, attribute: &'a str, value: &'a str) -> Option<Cow<
+        'a,
+        str,
+    >>
+}
+
+impl<T> AttributeFilter for T where T: Fn(&str, &str, &str) -> Option<Cow<'_, str>> + Send + Sync +
+    'static {
+    fn filter<'a>(&self, element: &'a str, attribute: &'a str, value: &'a str) -> Option<Cow<
+        'a,
+        str,
+    >> {
+        self(element, attribute, value)
+    }
+}

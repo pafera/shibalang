@@ -4,7 +4,7 @@
 name = "html"
 version = "0.1.0"
 source = "path+../html"
-checksum = "sha256:e619896fbddfd2afc9d2e8d4ab45d395c7642db5ba21ec021fceb7439c5c5a4a"
+checksum = "sha256:00984894de7af04e25b96652917bfd77bdf32ba9688ebc15c7d5e2dd9c67ae9a"
 
 [[package]]
 name = "unicode_width"

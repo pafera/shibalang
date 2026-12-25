@@ -160,6 +160,7 @@ every_package!(
     pdf,
     regex,
     rs_aho_corasick,
+    rs_ammonia,
     rs_anyhow,
     rs_apple_native_keyring_store,
     rs_argon2,

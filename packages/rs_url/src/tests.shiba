@@ -140,3 +140,41 @@ fn json_holds_it_as_text() {
     assert_eq(std::json::from_str::<Url>(&text).unwrap(), url)
     assert(std::json::from_str::<Url>("\"a\"").is_err())
 }
+
+#[test]
+fn encoded_domains_are_checked() {
+    let is_read = fn(host: &str) { Host::parse(host).is_ok() }
+    // bücher, пример, 例え, שלום, مثال, हिन्दी
+    for host in &[
+        "xn--bcher-kva.example",
+        "xn--e1afmkfd",
+        "xn--r8jz45g.jp",
+        "www.xn--9dbne9b",
+        "xn--mgbh0fb",
+        "xn--j2bd4cyac6f",
+    ] {
+        assert(is_read(host), &format("{host}"))
+    }
+    // Nothing, no code, a bad digit, a refused letter, a capital letter, a mark at the start,
+    // a letter and its mark apart, both directions, a digit before a right-to-left label.
+    for host in &[
+        "xn--",
+        "xn--a",
+        "a.xn--0",
+        "xn--a-ecp.ru",
+        "xn--javascript-",
+        "xn--lsa",
+        "xn--dca",
+        "xn--e-xbb",
+        "xn--a-0hc",
+        "1.xn--9dbne9b",
+    ] {
+        assert(!is_read(host), &format("{host}"))
+    }
+}
+
+#[test]
+fn a_long_way_up_is_quick() {
+    let url = format("https://h/{}{}", "a/".repeat(80000), "../".repeat(80000))
+    assert_eq(Url::parse(&url).unwrap().as_str(), "https://h/")
+}

@@ -70,25 +70,20 @@ impl TbTag {
     fn is_end(&self) -> bool {
         self.kind == TagKind::EndTag
     }
-    /// `equiv_modulo_attr_order` (names are unique per tag, so a multiset test).
+    /// `equiv_modulo_attr_order`: names are unique in a tag.
     fn equiv(&self, other: &TbTag) -> bool {
         if self.kind != other.kind || self.name != other.name ||
             self.attrs.len() != other.attrs.len() {
             return false
         }
-        for a in &self.attrs {
-            let mut found = false
-            for b in &other.attrs {
-                if a.name == b.name && a.value == b.value {
-                    found = true
-                    break
-                }
-            }
-            if !found {
-                return false
-            }
+        let sorted = fn(tag: &TbTag) {
+            let mut attrs: Vec<(&str, &str)> = tag.attrs.iter().map(
+                fn(a) { (a.name.local.as_str(), a.value.as_str()) },
+            ).collect()
+            attrs.sort()
+            attrs
         }
-        true
+        self.attrs.is_empty() || sorted(self) == sorted(other)
     }
     /// The value of the first no-namespace attribute called `name`.
     fn get_attribute(&self, name: &str) -> Option<&String> {
@@ -337,6 +332,8 @@ pub struct TreeBuilder {
     frameset_ok: bool
     ignore_lf: bool
     foster_parenting: bool
+    /// It parses what goes into a `<div>`, by html5ever 0.40 with scripting on.
+    fragment: bool
     /// Steps per insertion mode (index 21: foreign content), for the coverage test.
     pub(package) mode_hits: Vec<u64>
 }
@@ -358,8 +355,17 @@ impl TreeBuilder {
             frameset_ok: true,
             ignore_lf: false,
             foster_parenting: false,
+            fragment: false,
             mode_hits: vec![0; 22],
         }
+    }
+    /// For the content of a `<div>`.
+    pub(package) fn new_for_fragment() -> TreeBuilder {
+        let mut builder = TreeBuilder::new()
+        builder.fragment = true
+        builder.create_root(Vec::new())
+        builder.mode = InsertionMode::InBody
+        builder
     }
     pub fn into_dom(self) -> Dom {
         self.dom
@@ -983,6 +989,9 @@ impl TreeBuilder {
         while i > 0 {
             i -= 1
             let last = i == 0
+            if last && self.fragment {
+                break
+            }
             let (ns, a) = self.dom.ns_atom(self.open_elems[i])
             if ns != Ns::Html {
                 continue
@@ -1379,8 +1388,8 @@ impl TreeBuilder {
                 }
                 Atom::Title => return self.parse_raw_data(tag, RawKind::Rcdata)
                 Atom::Noframes | Atom::Style | Atom::Noscript => {
-                    // Scripting is off: `<noscript>` holds markup.
-                    if tag.atom == Atom::Noscript {
+                    // With scripting off, `<noscript>` holds markup.
+                    if tag.atom == Atom::Noscript && !self.fragment {
                         self.insert_element_for(tag)
                         self.mode = InsertionMode::InHeadNoscript
                         return ProcessResult::Done
@@ -1797,8 +1806,18 @@ impl TreeBuilder {
                 self.insert_element_for(tag)
                 ProcessResult::Done
             }
-            Atom::Math => self.enter_foreign(tag, Ns::MathMl)
-            Atom::Svg => self.enter_foreign(tag, Ns::Svg)
+            Atom::Math | Atom::Svg => {
+                if self.fragment {
+                    self.reconstruct_active_formatting_elements()
+                }
+                let ns = if tag.atom == Atom::Svg {
+                    Ns::Svg
+                } else {
+                    Ns::MathMl
+                }
+                self.enter_foreign(tag, ns)
+            }
+            Atom::Noscript if self.fragment => self.parse_raw_data(tag, RawKind::Rawtext)
             Atom::Caption | Atom::Col | Atom::Colgroup | Atom::Frame | Atom::Head | Atom::Tbody | Atom::Td | Atom::Tfoot | Atom::Th | Atom::Thead | Atom::Tr => ProcessResult::Done
             _ => {
                 self.reconstruct_active_formatting_elements()
@@ -2313,7 +2332,9 @@ impl TreeBuilder {
                     if tag.is_start() {
                         return self.step(InsertionMode::InBody, TbToken::Tag(tag))
                     }
-                    self.mode = InsertionMode::AfterAfterBody
+                    if !self.fragment {
+                        self.mode = InsertionMode::AfterAfterBody
+                    }
                     return ProcessResult::Done
                 }
                 ProcessResult::Reprocess(InsertionMode::InBody, TbToken::Tag(tag))
@@ -2349,7 +2370,7 @@ impl TreeBuilder {
         } else {
             if tag.atom == Atom::Frameset && self.open_elems.len() != 1 {
                 self.pop()
-                if !self.current_node_named(Atom::Frameset) {
+                if !self.fragment && !self.current_node_named(Atom::Frameset) {
                     self.mode = InsertionMode::AfterFrameset
                 }
             }
