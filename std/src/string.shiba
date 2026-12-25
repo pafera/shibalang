@@ -568,6 +568,12 @@ impl Default for &str {
     }
 }
 
+impl<'a, T> Default for &'a [T] {
+    fn default() -> &'a [T] {
+        &[]
+    }
+}
+
 impl fmt::Write for String {
     fn write_str(&mut self, text: &str) -> fmt::Result {
         self.push_str(text)

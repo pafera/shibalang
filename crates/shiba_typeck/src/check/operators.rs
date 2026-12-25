@@ -158,7 +158,15 @@ impl Checker<'_, '_> {
         };
         // `Vec`, `[T]` and `[T; N]` compare with one element type.
         if matches!(op, BinOp::Eq | BinOp::Ne) {
-            if let (Some(a), Some(b)) = (self.sequence_item(left), self.sequence_item(right)) {
+            let items = |on: &Self| Some((on.sequence_item(left)?, on.sequence_item(right)?));
+            if let Some((mut a, mut b)) = items(self) {
+                let open = |ty| self.infcx.var_kind_of(ty) == Some(VarKind::General);
+                // What made the list may say what is in it: `it.collect::<Vec<_>>()`.
+                if open(a) != open(b) {
+                    self.solve_open_bounds();
+                    self.solve_open_selves();
+                    (a, b) = items(self).unwrap_or((a, b));
+                }
                 if self.could_unify(a, b) {
                     self.infcx.unify(a, b);
                 }
@@ -175,7 +183,7 @@ impl Checker<'_, '_> {
         if self.infcx.var_kind_of(resolved) == Some(VarKind::General) && self.overloadable(right) {
             self.infcx.unify(resolved, right);
         }
-        let foreign = !comparison && self.primitive_takes(op, resolved, right);
+        let foreign = self.primitive_takes(op, resolved, right);
         let resolved = self.infcx.resolve(resolved);
         if self.is_primitive(resolved) && !foreign {
             if !self.infcx.unify(left, right) {

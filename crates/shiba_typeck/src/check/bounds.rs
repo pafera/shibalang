@@ -960,6 +960,7 @@ impl Checker<'_, '_> {
             ) {
                 continue;
             }
+            let obligation = self.compared_items(obligation);
             let self_ty = self.normalize(self.infcx.resolve(obligation.self_ty));
             let args: Vec<Ty> = obligation
                 .substs
@@ -974,7 +975,7 @@ impl Checker<'_, '_> {
                 );
                 if compares
                     && self.only_literal_vars(self_ty)
-                    && matches!(tcx.kind(*arg), TyKind::Infer(_))
+                    && (matches!(tcx.kind(*arg), TyKind::Infer(_)) || self.is_numeric(*arg))
                     && self.could_unify(*arg, self_ty)
                 {
                     self.infcx.unify(*arg, self_ty);
@@ -1055,6 +1056,46 @@ impl Checker<'_, '_> {
                 }
             }
         }
+    }
+
+    /// `Vec<u8>: PartialEq<[{integer}; 2]>` is `u8: PartialEq<{integer}>`:
+    /// sequences compare as their items do.
+    fn compared_items(&self, mut obligation: TraitRef) -> TraitRef {
+        if !matches!(
+            self.ctxt.lang_name(obligation.trait_),
+            Some("PartialEq" | "PartialOrd")
+        ) {
+            return obligation;
+        }
+        let tcx = self.tcx();
+        loop {
+            let Some(other) = obligation.substs.ty(0) else {
+                break;
+            };
+            let mut sides = (
+                self.infcx.resolve(obligation.self_ty),
+                self.infcx.resolve(other),
+            );
+            if !sides.0.has_infer(tcx) && !sides.1.has_infer(tcx) {
+                break;
+            }
+            while let (TyKind::Ref(_, _, left), TyKind::Ref(_, _, right)) =
+                (tcx.kind(sides.0), tcx.kind(sides.1))
+            {
+                sides = (self.infcx.resolve(left), self.infcx.resolve(right));
+            }
+            if let (Some(left), Some(right)) =
+                (self.sequence_item(sides.0), self.sequence_item(sides.1))
+            {
+                sides = (left, right);
+            }
+            if sides.0 == self.infcx.resolve(obligation.self_ty) {
+                break;
+            }
+            obligation.self_ty = sides.0;
+            obligation.substs = Substs::new(vec![GenericArg::Ty(sides.1)]);
+        }
+        obligation
     }
 
     /// The trait arguments of the one impl `obligation` selects as it

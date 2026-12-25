@@ -207,7 +207,10 @@ pub fn assert<M>(condition: bool, message: M) where M: AsRef<str> {
 /// Stop the program when `left` and `right` differ. Both are borrowed, as
 /// Rust's `assert_eq!` borrows them: `assert_eq(s, "x")` leaves `s` usable.
 #[track_caller]
-pub fn assert_eq<A, B>(left: &A, right: &B) where A: PartialEq<B> + Debug, B: Debug {
+pub fn assert_eq<A, B>(
+    left: &A,
+    right: &B,
+) where A: ?Sized + PartialEq<B> + Debug, B: ?Sized + Debug {
     if !left.eq(right) {
         panic_with("P0005", &format("assert_eq: left={left:?} right={right:?}"))
     }
@@ -215,7 +218,10 @@ pub fn assert_eq<A, B>(left: &A, right: &B) where A: PartialEq<B> + Debug, B: De
 
 /// Stop the program when `left` and `right` are equal; both are borrowed.
 #[track_caller]
-pub fn assert_ne<A, B>(left: &A, right: &B) where A: PartialEq<B> + Debug, B: Debug {
+pub fn assert_ne<A, B>(
+    left: &A,
+    right: &B,
+) where A: ?Sized + PartialEq<B> + Debug, B: ?Sized + Debug {
     if left.eq(right) {
         panic_with("P0005", &format("assert_ne: left={left:?} right={right:?}"))
     }

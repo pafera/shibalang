@@ -1,0 +1,23 @@
+//! stdout:
+//! true true true true
+//! true true true true false
+//! true true false
+//! true true true true
+//! true true true true
+//! 3 "a" true
+// Sequences compare when their items do, and JSON values with plain ones.
+use std::json
+
+fn main() {
+    let f: Vec<u8> = vec![0xAA, 0x31, 7]
+    println("{} {} {} {}", f[0..2] == [0xAA, 0x31], &f[0..2] == &[0xAA, 0x31], &f[0..2] == [0xAA, 0x31], f == [0xAA, 0x31, 7])
+    let w: Vec<String> = vec!["a".to_string(), "b".to_string()]
+    println("{} {} {} {} {}", w == ["a", "b"], w == vec!["a", "b"], w[..] == ["a", "b"], w.as_slice() == ["a", "b"], w == ["a", "c"])
+    let r: Vec<&String> = w.iter().collect()
+    println("{} {} {}", r == ["a", "b"], r == vec!["a", "b"], r == ["a"])
+    let v = json!({ "n": 3, "s": "a", "f": 1.5, "b": true })
+    println("{} {} {} {}", v["n"] == 3, v["s"] == "a", v["f"] == 1.5, v["b"] == true)
+    println("{} {} {} {}", 3 == v["n"], "a" == v["s"], v["n"] != 4, v["n"] != "3")
+    let o = v.as_object().unwrap()
+    println("{} {} {}", o["n"], o["s"], v["f"].is_f64())
+}

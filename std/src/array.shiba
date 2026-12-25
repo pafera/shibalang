@@ -90,10 +90,10 @@ impl<T, const N: usize> Debug for [T; N] where T: Debug {
     }
 }
 
-impl<T, const N: usize> PartialEq<[T; N]> for [T; N] where T: PartialEq<T> {
-    fn eq(&self, other: &[T; N]) -> bool {
+impl<T, U, const N: usize> PartialEq<[U; N]> for [T; N] where T: PartialEq<U> {
+    fn eq(&self, other: &[U; N]) -> bool {
         let left: &[T] = self
-        let right: &[T] = other
+        let right: &[U] = other
         left == right
     }
 }

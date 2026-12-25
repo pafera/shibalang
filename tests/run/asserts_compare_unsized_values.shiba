@@ -1,0 +1,47 @@
+//! stdout:
+//! ok
+// `assert_eq` compares slices and texts by value, and infers the items of a `Vec<_>`.
+struct Hit { line: String }
+
+struct Got { hits: Vec<Hit> }
+
+fn hits(_n: i64) -> Result<Got, String> {
+    Ok(Got { hits: vec![Hit { line: "b".to_string() }, Hit { line: "a".to_string() }] })
+}
+
+fn main() {
+    let v = vec!["a".to_string(), "b".to_string()]
+    let w = [("a", 1), ("b", 2)]
+    assert_eq(v[..], ["a", "b"])
+    assert_eq(w[1..], [("b", 2)])
+    assert_ne(v[..1], ["b"], "message {}", 3)
+    assert_eq(*"abc", *"abc")
+    let lines: Vec<_> = v.into_iter().map(fn(s) { s }).collect()
+    assert_eq(lines, ["a", "b"], "x")
+    let mut e = Vec::new()
+    e.push(3)
+    assert_eq(e, [3u8], "x")
+    assert_eq(v2()[..], [1, 2])
+    found()
+    println("ok")
+}
+
+fn v2() -> Vec<u8> {
+    vec![1, 2]
+}
+
+fn found() {
+    let one = hits(1).unwrap()
+    let lines: Vec<_> = one.hits.iter().map(fn(h) { h.line.as_str() }).collect()
+    assert_eq(lines, ["b", "a"])
+    for regex in [false, true] {
+        let got = if regex {
+            hits(1)
+        } else {
+            hits(2)
+        }
+        let mut lines: Vec<_> = got.unwrap().hits.into_iter().map(fn(h) { h.line }).collect()
+        lines.sort()
+        assert_eq(lines, ["a", "b"], "regex={regex}")
+    }
+}

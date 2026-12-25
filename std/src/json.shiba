@@ -38,15 +38,15 @@ use std::vec::Vec
 
 extern "c" {
     /// `value` as `d.ddde<n>`: the shortest digits that read back as the same
-    /// `f64` (`places` all ones) or `f32` (all ones but the last bit).
+    /// `f64` or `f32` (`SHORT_F64`, `SHORT_F32`).
     fn shiba_rt_fmt_f64_exp(value: f64, places: usize, out: *mut u8, cap: usize) -> usize
 }
 
-/// `places` for the shortest `f64` text.
-const SHORT_F64: usize = usize::MAX
+/// `places` for the shortest `f64` text, a tie going to the even digit.
+const SHORT_F64: usize = usize::MAX - 2
 
-/// `places` for the shortest `f32` text.
-const SHORT_F32: usize = usize::MAX - 1
+/// `places` for the shortest `f32` text, a tie going to the even digit.
+const SHORT_F32: usize = usize::MAX - 3
 
 /// How deep arrays and objects may nest before `parse` gives up.
 const MAX_DEPTH: usize = 128
@@ -862,6 +862,18 @@ impl Value {
     pub fn is_object(&self) -> bool {
         self.as_object().is_some()
     }
+    /// Whether this is an integer that fits an `i64`.
+    pub fn is_i64(&self) -> bool {
+        self.as_number().is_some_and(fn(number) { number.is_i64() })
+    }
+    /// Whether this is an integer that fits a `u64`.
+    pub fn is_u64(&self) -> bool {
+        self.as_number().is_some_and(fn(number) { number.is_u64() })
+    }
+    /// Whether this is a number written as a float.
+    pub fn is_f64(&self) -> bool {
+        self.as_number().is_some_and(fn(number) { number.is_f64() })
+    }
     /// The boolean, when the value is one.
     pub fn as_bool(&self) -> Option<bool> {
         match self {
@@ -1161,6 +1173,17 @@ impl Value {
 const NULL_VALUE: Value = Value::Null
 
 /// `value["key"]`: the member, or `null` when there is none.
+/// Panics where the member is missing.
+impl Index<&str> for Object {
+    type Output = Value
+    fn index(&self, key: &str) -> &Value {
+        match self.get(key) {
+            Some(found) => found
+            None => panic(&format("no member {key:?} in this JSON object"))
+        }
+    }
+}
+
 impl Index<&str> for Value {
     type Output = Value
     fn index(&self, key: &str) -> &Value {
@@ -1464,6 +1487,199 @@ impl Value {
     /// The object `members`.
     pub fn object(members: Object) -> Value {
         Value::Object(members)
+    }
+}
+
+// A JSON value compares with a plain one, on either side, as serde_json's does.
+impl PartialEq<str> for Value {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == Some(other)
+    }
+}
+
+impl PartialEq<&str> for Value {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == Some(*other)
+    }
+}
+
+impl PartialEq<String> for Value {
+    fn eq(&self, other: &String) -> bool {
+        self.as_str() == Some(other.as_str())
+    }
+}
+
+impl PartialEq<Value> for str {
+    fn eq(&self, other: &Value) -> bool {
+        *other == *self
+    }
+}
+
+impl PartialEq<Value> for &str {
+    fn eq(&self, other: &Value) -> bool {
+        *other == *self
+    }
+}
+
+impl PartialEq<Value> for String {
+    fn eq(&self, other: &Value) -> bool {
+        *other == *self
+    }
+}
+
+impl PartialEq<i8> for Value {
+    fn eq(&self, other: &i8) -> bool {
+        self.as_i64() == Some(*other as i64)
+    }
+}
+
+impl PartialEq<Value> for i8 {
+    fn eq(&self, other: &Value) -> bool {
+        *other == *self
+    }
+}
+
+impl PartialEq<i16> for Value {
+    fn eq(&self, other: &i16) -> bool {
+        self.as_i64() == Some(*other as i64)
+    }
+}
+
+impl PartialEq<Value> for i16 {
+    fn eq(&self, other: &Value) -> bool {
+        *other == *self
+    }
+}
+
+impl PartialEq<i32> for Value {
+    fn eq(&self, other: &i32) -> bool {
+        self.as_i64() == Some(*other as i64)
+    }
+}
+
+impl PartialEq<Value> for i32 {
+    fn eq(&self, other: &Value) -> bool {
+        *other == *self
+    }
+}
+
+impl PartialEq<i64> for Value {
+    fn eq(&self, other: &i64) -> bool {
+        self.as_i64() == Some(*other)
+    }
+}
+
+impl PartialEq<Value> for i64 {
+    fn eq(&self, other: &Value) -> bool {
+        *other == *self
+    }
+}
+
+impl PartialEq<isize> for Value {
+    fn eq(&self, other: &isize) -> bool {
+        self.as_i64() == Some(*other as i64)
+    }
+}
+
+impl PartialEq<Value> for isize {
+    fn eq(&self, other: &Value) -> bool {
+        *other == *self
+    }
+}
+
+impl PartialEq<u8> for Value {
+    fn eq(&self, other: &u8) -> bool {
+        self.as_u64() == Some(*other as u64)
+    }
+}
+
+impl PartialEq<Value> for u8 {
+    fn eq(&self, other: &Value) -> bool {
+        *other == *self
+    }
+}
+
+impl PartialEq<u16> for Value {
+    fn eq(&self, other: &u16) -> bool {
+        self.as_u64() == Some(*other as u64)
+    }
+}
+
+impl PartialEq<Value> for u16 {
+    fn eq(&self, other: &Value) -> bool {
+        *other == *self
+    }
+}
+
+impl PartialEq<u32> for Value {
+    fn eq(&self, other: &u32) -> bool {
+        self.as_u64() == Some(*other as u64)
+    }
+}
+
+impl PartialEq<Value> for u32 {
+    fn eq(&self, other: &Value) -> bool {
+        *other == *self
+    }
+}
+
+impl PartialEq<u64> for Value {
+    fn eq(&self, other: &u64) -> bool {
+        self.as_u64() == Some(*other)
+    }
+}
+
+impl PartialEq<Value> for u64 {
+    fn eq(&self, other: &Value) -> bool {
+        *other == *self
+    }
+}
+
+impl PartialEq<usize> for Value {
+    fn eq(&self, other: &usize) -> bool {
+        self.as_u64() == Some(*other as u64)
+    }
+}
+
+impl PartialEq<Value> for usize {
+    fn eq(&self, other: &Value) -> bool {
+        *other == *self
+    }
+}
+
+impl PartialEq<f32> for Value {
+    fn eq(&self, other: &f32) -> bool {
+        self.as_f64().is_some_and(fn(number) { number as f32 == *other })
+    }
+}
+
+impl PartialEq<Value> for f32 {
+    fn eq(&self, other: &Value) -> bool {
+        *other == *self
+    }
+}
+
+impl PartialEq<f64> for Value {
+    fn eq(&self, other: &f64) -> bool {
+        self.as_f64() == Some(*other)
+    }
+}
+
+impl PartialEq<Value> for f64 {
+    fn eq(&self, other: &Value) -> bool {
+        *other == *self
+    }
+}
+
+impl PartialEq<bool> for Value {
+    fn eq(&self, other: &bool) -> bool {
+        self.as_bool() == Some(*other)
+    }
+}
+
+impl PartialEq<Value> for bool {
+    fn eq(&self, other: &Value) -> bool {
+        *other == *self
     }
 }
 

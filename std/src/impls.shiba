@@ -176,8 +176,8 @@ impl<T> Default for Vec<T> {
     }
 }
 
-impl<T> PartialEq<Vec<T>> for Vec<T> where T: PartialEq<T> {
-    fn eq(&self, other: &Vec<T>) -> bool {
+impl<T, U> PartialEq<Vec<U>> for Vec<T> where T: PartialEq<U> {
+    fn eq(&self, other: &Vec<U>) -> bool {
         if self.len() != other.len() {
             return false
         }
@@ -194,8 +194,8 @@ impl<T> PartialEq<Vec<T>> for Vec<T> where T: PartialEq<T> {
 
 impl<T> Eq for Vec<T> where T: PartialEq<T> {}
 
-impl<T> PartialEq<[T]> for [T] where T: PartialEq<T> {
-    fn eq(&self, other: &[T]) -> bool {
+impl<T, U> PartialEq<[U]> for [T] where T: PartialEq<U> {
+    fn eq(&self, other: &[U]) -> bool {
         if self.len() != other.len() {
             return false
         }
@@ -214,114 +214,114 @@ impl<T> Eq for [T] where T: PartialEq<T> {}
 
 // Rust's slice-equality family between `Vec<T>`, `[T]`, `[T; N]` and
 // their references.
-impl<T> PartialEq<[T]> for Vec<T> where T: PartialEq<T> {
-    fn eq(&self, other: &[T]) -> bool {
+impl<T, U> PartialEq<[U]> for Vec<T> where T: PartialEq<U> {
+    fn eq(&self, other: &[U]) -> bool {
         let left: &[T] = self.as_slice()
-        let right: &[T] = other
+        let right: &[U] = other
         left == right
     }
 }
 
-impl<T> PartialEq<Vec<T>> for [T] where T: PartialEq<T> {
-    fn eq(&self, other: &Vec<T>) -> bool {
+impl<T, U> PartialEq<Vec<U>> for [T] where T: PartialEq<U> {
+    fn eq(&self, other: &Vec<U>) -> bool {
         let left: &[T] = self
-        let right: &[T] = other.as_slice()
+        let right: &[U] = other.as_slice()
         left == right
     }
 }
 
-impl<T> PartialEq<&[T]> for Vec<T> where T: PartialEq<T> {
-    fn eq(&self, other: &&[T]) -> bool {
+impl<T, U> PartialEq<&[U]> for Vec<T> where T: PartialEq<U> {
+    fn eq(&self, other: &&[U]) -> bool {
         let left: &[T] = self.as_slice()
-        let right: &[T] = *other
+        let right: &[U] = *other
         left == right
     }
 }
 
-impl<T> PartialEq<Vec<T>> for &[T] where T: PartialEq<T> {
-    fn eq(&self, other: &Vec<T>) -> bool {
+impl<T, U> PartialEq<Vec<U>> for &[T] where T: PartialEq<U> {
+    fn eq(&self, other: &Vec<U>) -> bool {
         let left: &[T] = *self
-        let right: &[T] = other.as_slice()
+        let right: &[U] = other.as_slice()
         left == right
     }
 }
 
-impl<T> PartialEq<&mut [T]> for Vec<T> where T: PartialEq<T> {
-    fn eq(&self, other: &&mut [T]) -> bool {
+impl<T, U> PartialEq<&mut [U]> for Vec<T> where T: PartialEq<U> {
+    fn eq(&self, other: &&mut [U]) -> bool {
         let left: &[T] = self.as_slice()
-        let right: &[T] = *other
+        let right: &[U] = *other
         left == right
     }
 }
 
-impl<T> PartialEq<Vec<T>> for &mut [T] where T: PartialEq<T> {
-    fn eq(&self, other: &Vec<T>) -> bool {
+impl<T, U> PartialEq<Vec<U>> for &mut [T] where T: PartialEq<U> {
+    fn eq(&self, other: &Vec<U>) -> bool {
         let left: &[T] = *self
-        let right: &[T] = other.as_slice()
+        let right: &[U] = other.as_slice()
         left == right
     }
 }
 
-impl<T, const N: usize> PartialEq<[T; N]> for Vec<T> where T: PartialEq<T> {
-    fn eq(&self, other: &[T; N]) -> bool {
+impl<T, U, const N: usize> PartialEq<[U; N]> for Vec<T> where T: PartialEq<U> {
+    fn eq(&self, other: &[U; N]) -> bool {
         let left: &[T] = self.as_slice()
-        let right: &[T] = other
+        let right: &[U] = other
         left == right
     }
 }
 
-impl<T, const N: usize> PartialEq<&[T; N]> for Vec<T> where T: PartialEq<T> {
-    fn eq(&self, other: &&[T; N]) -> bool {
+impl<T, U, const N: usize> PartialEq<&[U; N]> for Vec<T> where T: PartialEq<U> {
+    fn eq(&self, other: &&[U; N]) -> bool {
         let left: &[T] = self.as_slice()
-        let right: &[T] = *other
+        let right: &[U] = *other
         left == right
     }
 }
 
-impl<T, const N: usize> PartialEq<[T]> for [T; N] where T: PartialEq<T> {
-    fn eq(&self, other: &[T]) -> bool {
+impl<T, U, const N: usize> PartialEq<[U]> for [T; N] where T: PartialEq<U> {
+    fn eq(&self, other: &[U]) -> bool {
         let left: &[T] = self
-        let right: &[T] = other
+        let right: &[U] = other
         left == right
     }
 }
 
-impl<T, const N: usize> PartialEq<[T; N]> for [T] where T: PartialEq<T> {
-    fn eq(&self, other: &[T; N]) -> bool {
+impl<T, U, const N: usize> PartialEq<[U; N]> for [T] where T: PartialEq<U> {
+    fn eq(&self, other: &[U; N]) -> bool {
         let left: &[T] = self
-        let right: &[T] = other
+        let right: &[U] = other
         left == right
     }
 }
 
-impl<T, const N: usize> PartialEq<&[T]> for [T; N] where T: PartialEq<T> {
-    fn eq(&self, other: &&[T]) -> bool {
+impl<T, U, const N: usize> PartialEq<&[U]> for [T; N] where T: PartialEq<U> {
+    fn eq(&self, other: &&[U]) -> bool {
         let left: &[T] = self
-        let right: &[T] = *other
+        let right: &[U] = *other
         left == right
     }
 }
 
-impl<T, const N: usize> PartialEq<[T; N]> for &[T] where T: PartialEq<T> {
-    fn eq(&self, other: &[T; N]) -> bool {
+impl<T, U, const N: usize> PartialEq<[U; N]> for &[T] where T: PartialEq<U> {
+    fn eq(&self, other: &[U; N]) -> bool {
         let left: &[T] = *self
-        let right: &[T] = other
+        let right: &[U] = other
         left == right
     }
 }
 
-impl<T, const N: usize> PartialEq<&mut [T]> for [T; N] where T: PartialEq<T> {
-    fn eq(&self, other: &&mut [T]) -> bool {
+impl<T, U, const N: usize> PartialEq<&mut [U]> for [T; N] where T: PartialEq<U> {
+    fn eq(&self, other: &&mut [U]) -> bool {
         let left: &[T] = self
-        let right: &[T] = *other
+        let right: &[U] = *other
         left == right
     }
 }
 
-impl<T, const N: usize> PartialEq<[T; N]> for &mut [T] where T: PartialEq<T> {
-    fn eq(&self, other: &[T; N]) -> bool {
+impl<T, U, const N: usize> PartialEq<[U; N]> for &mut [T] where T: PartialEq<U> {
+    fn eq(&self, other: &[U; N]) -> bool {
         let left: &[T] = *self
-        let right: &[T] = other
+        let right: &[U] = other
         left == right
     }
 }
@@ -517,52 +517,4 @@ impl<T> Hash for [T] where T: Hash {
             index += 1
         }
     }
-}
-
-// A `Vec<String>` beside literals: `names == ["a", "b"]`. Rust has these from
-// `impl PartialEq<Vec<U>> for Vec<T>`.
-impl<'a> PartialEq<Vec<&'a str>> for Vec<String> {
-    fn eq(&self, other: &Vec<&'a str>) -> bool {
-        same_texts(self.as_slice(), other.as_slice())
-    }
-}
-
-impl<'a> PartialEq<Vec<String>> for Vec<&'a str> {
-    fn eq(&self, other: &Vec<String>) -> bool {
-        same_texts(other.as_slice(), self.as_slice())
-    }
-}
-
-impl<'a> PartialEq<[&'a str]> for Vec<String> {
-    fn eq(&self, other: &[&'a str]) -> bool {
-        same_texts(self.as_slice(), other)
-    }
-}
-
-impl<'a, 'b> PartialEq<&'b [&'a str]> for Vec<String> {
-    fn eq(&self, other: &&'b [&'a str]) -> bool {
-        same_texts(self.as_slice(), *other)
-    }
-}
-
-impl<'a, const N: usize> PartialEq<[&'a str; N]> for Vec<String> {
-    fn eq(&self, other: &[&'a str; N]) -> bool {
-        same_texts(self.as_slice(), other)
-    }
-}
-
-impl<'a, 'b, const N: usize> PartialEq<&'b [&'a str; N]> for Vec<String> {
-    fn eq(&self, other: &&'b [&'a str; N]) -> bool {
-        same_texts(self.as_slice(), *other)
-    }
-}
-
-fn same_texts(owned: &[String], borrowed: &[&str]) -> bool {
-    owned.len() == borrowed.len() &&
-        owned.iter().zip(borrowed).all(
-            fn(item) {
-                let (a, b) = item
-                a.as_str() == *b
-            },
-        )
 }
