@@ -221,10 +221,11 @@ impl Session {
         // build records its scripts again (the reuse check is one stat).
         self.build_scripts.clear();
         self.scripts_run.clear();
-        let mut roots = vec![self.options.root.clone()];
+        let own = self.options.config.features.clone();
+        let mut roots = vec![(self.options.root.clone(), own)];
         roots.extend(self.options.build_scripts.iter().cloned());
-        for root in roots {
-            self.run_build_script(&root);
+        for (root, features) in roots {
+            self.run_build_script(&root, &features);
         }
     }
 
@@ -232,8 +233,12 @@ impl Session {
     /// once, as `run_build_script` dedups), with the `SHIBA_TARGET` and
     /// `SHIBA_PROFILE` each is given.
     pub(super) fn build_script_specs(&self) -> Vec<(PathBuf, String, String)> {
-        let roots = std::iter::once(self.options.root.clone())
-            .chain(self.options.build_scripts.iter().cloned());
+        let roots = std::iter::once(self.options.root.clone()).chain(
+            self.options
+                .build_scripts
+                .iter()
+                .map(|(root, _)| root.clone()),
+        );
         let target = self.options.target.to_string();
         let profile = profile_name(self.options.profile).to_string();
         let mut seen: Vec<PathBuf> = Vec::new();
@@ -293,7 +298,7 @@ impl Session {
 
     /// Compile and run `<package_root>/build.shiba`, recording the link
     /// directives it prints (SPEC §12.4).
-    pub(super) fn run_build_script(&mut self, package_root: &Path) {
+    pub(super) fn run_build_script(&mut self, package_root: &Path, features: &[String]) {
         let script = package_root.join(BUILD_SCRIPT);
         if !script.is_file() {
             return;
@@ -306,13 +311,15 @@ impl Session {
         let _ = fs::create_dir_all(&dir);
         let stamp = dir.join("stamp");
         let record = dir.join("directives.txt");
-        if let Some(directives) = self.reuse_build_script(package_root, &stamp, &record) {
+        // The record's first line: other features may make other directives.
+        let given = format!("features={}", features.join(","));
+        if let Some(directives) = self.reuse_build_script(package_root, &given, &stamp, &record) {
             self.note_build_script(package_root, &script, &directives);
             self.apply_build_directives(package_root, &directives);
             return;
         }
         let span = Span::dummy();
-        let Some(binary) = self.compile_build_script(&script, &dir) else {
+        let Some(binary) = self.compile_build_script(&script, features, &dir) else {
             return;
         };
         let out_dir = dir.join("out");
@@ -351,7 +358,7 @@ impl Session {
                     .filter(|line| line.starts_with("shiba:"))
                     .map(str::to_string)
                     .collect();
-                let _ = fs::write(&record, directives.join("\n"));
+                let _ = fs::write(&record, format!("{given}\n{}", directives.join("\n")));
                 // The mtime is set, not left to the write: truncating an empty
                 // file does not touch it on Windows (POSIX's O_TRUNC does).
                 let _ = fs::File::create(&stamp)
@@ -378,18 +385,24 @@ impl Session {
         }
     }
 
-    /// The directives a previous run recorded, when no file it named changed.
+    /// The directives a previous run recorded, when it had the same features
+    /// and no file it named changed.
     ///
     /// A script that names nothing runs on every build, as cargo's does.
     pub(super) fn reuse_build_script(
         &self,
         package_root: &Path,
+        given: &str,
         stamp: &Path,
         record: &Path,
     ) -> Option<Vec<String>> {
         let text = fs::read_to_string(record).ok()?;
         let stamp_time = fs::metadata(stamp).and_then(|meta| meta.modified()).ok()?;
-        let directives: Vec<String> = text.lines().map(str::to_string).collect();
+        let mut lines = text.lines();
+        if lines.next() != Some(given) {
+            return None;
+        }
+        let directives: Vec<String> = lines.map(str::to_string).collect();
         let named: Vec<&str> = directives
             .iter()
             .filter_map(|line| line.strip_prefix("shiba:rerun-if-changed="))
@@ -440,7 +453,12 @@ impl Session {
     }
 
     /// Build `build.shiba` as its own package, in `<dir>/script`.
-    pub(super) fn compile_build_script(&mut self, script: &Path, dir: &Path) -> Option<PathBuf> {
+    pub(super) fn compile_build_script(
+        &mut self,
+        script: &Path,
+        features: &[String],
+        dir: &Path,
+    ) -> Option<PathBuf> {
         let span = Span::dummy();
         let root = dir.join("script");
         let _ = fs::remove_dir_all(&root);
@@ -484,6 +502,8 @@ impl Session {
         options.config.target_os = host.target_os;
         options.config.target_arch = host.target_arch;
         options.config.target_pointer_width = host.target_pointer_width;
+        options.config.features = features.to_vec();
+        options.config.dep_features.clear();
         options.c_deps = Vec::new();
         options.build_scripts = Vec::new();
         options.go_deps = Vec::new();

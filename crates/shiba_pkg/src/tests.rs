@@ -185,10 +185,13 @@ fn a_registry_dependency_is_a_version_requirement() {
     );
     let (manifest, codes) = parsed(&text);
     let manifest = manifest.expect("a registry dependency");
-    assert_eq!(codes, ["W0002"]);
+    assert!(codes.is_empty(), "{codes:?}");
     match &manifest.dependencies[0].spec {
-        crate::DepSpec::Registry { registry, .. } => {
+        crate::DepSpec::Registry {
+            registry, features, ..
+        } => {
             assert_eq!(registry.as_deref(), Some("local"));
+            assert_eq!(features, &["x"]);
         }
         other => panic!("{other:?}"),
     }
@@ -414,13 +417,18 @@ fn an_unknown_profile_or_key_names_the_nearest_valid_one() {
 }
 
 #[test]
-fn a_feature_reference_is_a_warning() {
-    let text =
-        format!("{HEADER}\n[dependencies]\nleft = {{ path = \"left\", features = [\"std\"] }}\n");
+fn a_dependency_names_the_features_it_wants() {
+    let text = format!(
+        "{HEADER}\n[dependencies]\nleft = {{ path = \"left\", features = [\"std\"] }}\n\
+         right = {{ path = \"right\", default-features = false }}\n"
+    );
     let (manifest, codes) = parsed(&text);
-    let manifest = manifest.expect("a manifest with a warning");
-    assert_eq!(codes, ["W0002"]);
-    assert_eq!(manifest.dependencies.len(), 1);
+    let manifest = manifest.expect("a manifest");
+    assert!(codes.is_empty(), "{codes:?}");
+    let found: Vec<(&[String], bool)> = (manifest.dependencies.iter())
+        .map(|dep| (dep.features(), dep.default_features))
+        .collect();
+    assert_eq!(found, [(&["std".to_string()][..], true), (&[][..], false)]);
 }
 
 #[test]
@@ -1366,7 +1374,7 @@ fn offline_reads_a_directory_and_refuses_the_network() {
 fn features_default_and_turn_each_other_on() {
     let text = format!(
         "{HEADER}\n[features]\ndefault = [\"fast\"]\nfast = [\"turbo\", \"dep/x\"]\n\
-         turbo = []\ntls = []\n"
+         turbo = []\ntls = []\n\n[dependencies]\ndep = {{ path = \"dep\" }}\n"
     );
     let (manifest, sink) = Manifest::parse(&text, FileId(0));
     let manifest = manifest.unwrap_or_else(|| panic!("{:?}", codes(&sink)));
@@ -1389,14 +1397,147 @@ fn features_default_and_turn_each_other_on() {
         ])
     );
     assert_eq!(on(&["nope"], false), Err("nope".to_string()));
+
+    let (manifest, _) = Manifest::parse(&format!("{HEADER}\n[features]\nx = []\n"), FileId(0));
+    let asked = ["default".to_string()];
+    let without = manifest
+        .expect("a manifest")
+        .enabled_features(&asked, false);
+    assert_eq!(without, Err("default".to_string()));
+}
+
+#[test]
+fn a_feature_name_is_not_empty_and_has_no_slash() {
+    for name in ["", "a/b"] {
+        let text = format!("{HEADER}\n[features]\n\"{name}\" = []\n");
+        let (manifest, sink) = Manifest::parse(&text, FileId(0));
+        assert!(manifest.is_none());
+        assert_eq!(codes(&sink), vec!["E1004"]);
+    }
 }
 
 #[test]
 fn a_feature_naming_an_undefined_one_is_e1004() {
-    let text = format!("{HEADER}\n[features]\nfast = [\"turbo\"]\n");
-    let (manifest, sink) = Manifest::parse(&text, FileId(0));
-    assert!(manifest.is_none());
-    assert_eq!(codes(&sink), vec!["E1004"]);
+    for other in ["turbo", "dep/turbo"] {
+        let text = format!("{HEADER}\n[features]\nfast = [\"{other}\"]\n");
+        let (manifest, sink) = Manifest::parse(&text, FileId(0));
+        assert!(manifest.is_none());
+        assert_eq!(codes(&sink), vec!["E1004"]);
+    }
+}
+
+/// A graph of path packages: each name with the rest of its manifest, the
+/// root first.
+fn graph(packages: &[(&str, &str)]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for (name, rest) in packages {
+        let at = dir.path().join(name);
+        std::fs::create_dir_all(&at).expect("a package directory");
+        let text = format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n{rest}");
+        std::fs::write(at.join("shiba.toml"), text).expect("a manifest");
+    }
+    dir
+}
+
+/// `name: features` of every package of `packages`, in name order.
+fn features_of(packages: &[(&str, &str)], requested: &[&str], no_default: bool) -> Vec<String> {
+    let dir = graph(packages);
+    let mut sink = ErrorSink::new();
+    let mut found = crate::resolve(&dir.path().join(packages[0].0), &mut sink)
+        .unwrap_or_else(|| panic!("{:?}", codes(&sink)));
+    let requested: Vec<String> = requested.iter().map(ToString::to_string).collect();
+    crate::enable_features(&mut found, &requested, no_default).expect("known features");
+    let mut lines: Vec<String> = (found.iter())
+        .map(|package| {
+            format!(
+                "{}: {}",
+                package.manifest.package.name,
+                package.features.join(" ")
+            )
+        })
+        .collect();
+    lines.sort();
+    lines
+}
+
+#[test]
+fn a_package_has_what_all_its_dependents_ask_for() {
+    let leaf = (
+        "leaf",
+        "[features]\ndefault = [\"std\"]\nstd = []\na = [\"b\"]\nb = []\nc = []\n",
+    );
+    let app = |left: &str, right: &str| -> Vec<String> {
+        let entry = |more: &str| format!("[dependencies]\nleaf = {{ path = \"../leaf\"{more} }}\n");
+        let (left, right) = (entry(left), entry(right));
+        let packages = [
+            // The root's features of the same names are its own.
+            (
+                "app",
+                "[features]\na = []\nc = []\n[dependencies]\n\
+                 left = { path = \"../left\" }\nright = { path = \"../right\" }\n",
+            ),
+            ("left", left.as_str()),
+            ("right", right.as_str()),
+            leaf,
+        ];
+        features_of(&packages, &["c"], false)
+    };
+    let own = |leaf: &str| -> Vec<String> {
+        (["app: c", leaf, "left: ", "right: "].iter())
+            .map(ToString::to_string)
+            .collect()
+    };
+    let off = ", default-features = false";
+    let ask = |name: &str| format!(", default-features = false, features = [\"{name}\"]");
+    assert_eq!(app("", ""), own("leaf: std"));
+    assert_eq!(app(off, off), own("leaf: "));
+    assert_eq!(app(off, ""), own("leaf: std"));
+    assert_eq!(app(&ask("a"), off), own("leaf: a b"));
+    assert_eq!(app(&ask("a"), &ask("c")), own("leaf: a b c"));
+    assert_eq!(app(off, &ask("default")), own("leaf: std"));
+}
+
+#[test]
+fn a_feature_turns_one_on_in_another_package() {
+    let packages = [
+        (
+            "app",
+            "[features]\ndefault = [\"net\"]\nnet = [\"web/tls\"]\n[dependencies]\n\
+             web = { path = \"../left\", package = \"left\", default-features = false }\n",
+        ),
+        (
+            "left",
+            "[features]\ntls = [\"leaf/x\"]\n[dependencies]\nleaf = { path = \"../leaf\" }\n",
+        ),
+        ("leaf", "[features]\nx = []\n"),
+    ];
+    assert_eq!(
+        features_of(&packages, &[], false),
+        ["app: net", "leaf: x", "left: tls"]
+    );
+    assert_eq!(
+        features_of(&packages, &[], true),
+        ["app: ", "leaf: ", "left: "]
+    );
+}
+
+#[test]
+fn asking_for_an_undefined_feature_names_both_packages() {
+    let leaf = ("leaf", "[features]\nx = []\n");
+    let entry = "[dependencies]\nleaf = { path = \"../leaf\"";
+    for rest in [
+        format!("{entry}, features = [\"nope\"] }}\n"),
+        format!("{entry} }}\n[features]\nunused = [\"leaf/nope\"]\n"),
+    ] {
+        let dir = graph(&[("app", &rest), leaf]);
+        let mut sink = ErrorSink::new();
+        assert!(crate::resolve(&dir.path().join("app"), &mut sink).is_none());
+        assert_eq!(codes(&sink), ["E1004"]);
+        assert_eq!(
+            sink.take()[0].message,
+            "`app` asks for feature `nope` of `leaf`, whose `[features]` defines x"
+        );
+    }
 }
 
 #[test]

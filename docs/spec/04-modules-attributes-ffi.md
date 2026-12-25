@@ -43,7 +43,7 @@ An unknown attribute is `E0501`.
 
 **`cfg`.** A `#[cfg(...)]` predicate is `test`, `debug_assertions`, `panic = "..."`, `target_os = "..."`, `target_arch = "..."`, `target_pointer_width = "64"` or `"32"`, `feature = "..."`, or a combination of them with `all(...)`, `any(...)` and `not(...)`. `unix`, `windows` and `target_family = "…"` (`unix`, `windows`, `wasm`) follow `target_os`. An unknown predicate is `E0506`.
 
-- `feature = "x"` is true when `--features x` (repeatable, or comma-separated) names it (§12.2).
+- `feature = "x"` is true when the package has its feature `x` on (§12.2).
 - A false `#[cfg]` drops the item, impl member, field, enum variant, match arm or statement before name resolution, so the names it would define do not exist.
 - `#[test]` implies `#[cfg(test)]`: a test function is not part of a normal build.
 - `cfg(pred)` is the same predicate as a value: a `bool` known at compile time. It drops no code, so both branches of an `if` around it are type-checked. Rust's `cfg!(..)` is its `W0006` spelling, and the fix deletes the `!`.

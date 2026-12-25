@@ -2,6 +2,6 @@
 name = "app"
 version = "0.1.0"
 
-# //~ W0002
+# //~ E1004
 [dependencies]
 left = { path = "left", features = ["std"] }

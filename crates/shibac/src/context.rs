@@ -8,7 +8,9 @@ use std::str::FromStr;
 
 use shiba_diag::{codes, Diagnostic, ErrorSink};
 use shiba_driver::{Artifacts, Emit, Options, PackageSource, Profile, Resident, Session};
-use shiba_pkg::{resolve_in, sync_lockfile, Locked, Package, ResolveOptions, MANIFEST};
+use shiba_pkg::{
+    enable_features, resolve_in, sync_lockfile, Locked, Package, ResolveOptions, MANIFEST,
+};
 use shiba_span::{SourceMap, Span};
 use target_lexicon::Triple;
 
@@ -34,9 +36,6 @@ pub struct Context {
     /// The file a script-mode command named: the package is implicit, and
     /// this one file is its whole source.
     pub script: Option<PathBuf>,
-    /// The features this build has on: the manifest's `default` unless
-    /// `--no-default-features`, `--features`, and what those turn on.
-    pub features: Vec<String>,
     /// The `[[bin]]` being compiled; the package's own program when `None`.
     pub bin: RefCell<Option<shiba_pkg::BinTarget>>,
     /// A check also records each own body's digest (`fix`).
@@ -197,7 +196,7 @@ impl Context {
             locked: Locked::read(&root),
             offline: globals.offline || offline_env(),
         };
-        let Some(packages) = resolve_in(&root, &mut sink, &mut sources, &options) else {
+        let Some(mut packages) = resolve_in(&root, &mut sink, &mut sources, &options) else {
             let mut report = Report {
                 status: Status::Errors,
                 ..Report::new()
@@ -220,25 +219,26 @@ impl Context {
             return Err(report);
         }
         let profile = if globals.release { "release" } else { "debug" };
+        let enabled = enable_features(
+            &mut packages,
+            &globals.features,
+            globals.no_default_features,
+        );
         let manifest = &packages
             .last()
             .expect("resolve returns the root package last")
             .manifest;
-        let features =
-            match manifest.enabled_features(&globals.features, globals.no_default_features) {
-                Ok(features) => features,
-                Err(name) => {
-                    return Err(Report::usage(format!(
-                        "`{name}` is not a feature of `{}`: `[features]` defines {}",
-                        manifest.package.name,
-                        if manifest.features.is_empty() {
-                            "none".to_string()
-                        } else {
-                            manifest.features.join(", ")
-                        }
-                    )))
+        if let Err(name) = enabled {
+            return Err(Report::usage(format!(
+                "`{name}` is not a feature of `{}`: `[features]` defines {}",
+                manifest.package.name,
+                if manifest.features.is_empty() {
+                    "none".to_string()
+                } else {
+                    manifest.features.join(", ")
                 }
-            };
+            )));
+        }
         let target_dir = target_base(&globals, &root);
         Ok(Context {
             out_dir: if shiba_link::is_host(&target) {
@@ -264,7 +264,6 @@ impl Context {
             check_tests: RefCell::new(None),
             child: None,
             script: None,
-            features,
             bin: RefCell::new(None),
             digests: std::cell::Cell::new(false),
             synced: std::cell::Cell::new(false),
@@ -404,7 +403,6 @@ impl Context {
             resident: RefCell::new(resident),
             check_tests: RefCell::new(None),
             script: self.script.clone(),
-            features: self.features.clone(),
             bin: RefCell::new(bin),
             digests: std::cell::Cell::new(self.digests.get()),
             synced: std::cell::Cell::new(self.synced.get()),
@@ -594,17 +592,14 @@ impl Context {
         self.session_config(emit, out_dir, self.globals.error_limit, false, true)
     }
 
-    /// The root's `[dependencies.c]` under its features, then each
-    /// dependency's under its defaults with paths made absolute, so a
-    /// library's C shim reaches the final link.
+    /// The root's `[dependencies.c]`, then each dependency's with paths made
+    /// absolute, so a library's C shim reaches the final link; each under its
+    /// package's features.
     fn c_deps(&self) -> Vec<shiba_pkg::CDep> {
-        let mut deps = self.root_package().manifest.c_deps_for(&self.features);
+        let root = self.root_package();
+        let mut deps = root.manifest.c_deps_for(&root.features);
         for package in &self.packages[..self.packages.len() - 1] {
-            let features = package
-                .manifest
-                .enabled_features(&[], false)
-                .unwrap_or_default();
-            for mut dep in package.manifest.c_deps_for(&features) {
+            for mut dep in package.manifest.c_deps_for(&package.features) {
                 let root = &package.root;
                 dep.header = root.join(&dep.header).display().to_string();
                 for path in dep
@@ -630,10 +625,10 @@ impl Context {
     /// one's `build.shiba` with the root's, so a dependency's link
     /// directives reach the final link. The root's own script is at
     /// `root`, so it is not repeated here.
-    fn build_scripts(&self) -> Vec<PathBuf> {
+    fn build_scripts(&self) -> Vec<(PathBuf, Vec<String>)> {
         self.packages[..self.packages.len() - 1]
             .iter()
-            .map(|package| package.root.clone())
+            .map(|package| (package.root.clone(), package.features.clone()))
             .collect()
     }
 
@@ -665,7 +660,12 @@ impl Context {
                 .pointer_width()
                 .map_or(64, target_lexicon::PointerWidth::bits)
                 .to_string(),
-            features: self.features.clone(),
+            features: self.root_package().features.clone(),
+            dep_features: (self.mounts().into_iter().zip(&self.packages))
+                .take(self.packages.len() - 1)
+                .filter(|(_, package)| !package.features.is_empty())
+                .map(|(mount, package)| (mount, package.features.clone()))
+                .collect(),
             in_std: false,
         }
     }

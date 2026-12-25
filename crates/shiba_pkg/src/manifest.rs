@@ -59,6 +59,9 @@ pub struct Dependency {
     /// `package = "…"`: the dependency's own name when the key renames it.
     pub package: Option<String>,
     pub spec: DepSpec,
+    /// Whether this package asks for the dependency's `default` features:
+    /// `default-features = false` does not.
+    pub default_features: bool,
     /// The dependency's key in the manifest.
     pub span: Span,
 }
@@ -68,6 +71,16 @@ impl Dependency {
     #[must_use]
     pub fn package_name(&self) -> &str {
         self.package.as_deref().unwrap_or(&self.name)
+    }
+
+    /// The features of the dependency its entry asks for.
+    #[must_use]
+    pub fn features(&self) -> &[String] {
+        match &self.spec {
+            DepSpec::Path { features, .. }
+            | DepSpec::Git { features, .. }
+            | DepSpec::Registry { features, .. } => features,
+        }
     }
 }
 
@@ -210,6 +223,20 @@ impl Manifest {
         requested: &[String],
         no_default: bool,
     ) -> Result<Vec<String>, String> {
+        let (mut on, _) = self.feature_closure(requested, no_default)?;
+        on.retain(|name| name != "default");
+        on.sort();
+        Ok(on)
+    }
+
+    /// [`Manifest::enabled_features`] with `default` itself, and each
+    /// `dep/feature` they turn on.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn feature_closure(
+        &self,
+        requested: &[String],
+        no_default: bool,
+    ) -> Result<(Vec<String>, Vec<(&str, &str)>), String> {
         let mut pending: Vec<&str> = Vec::new();
         if !no_default && self.feature_sets.contains_key("default") {
             pending.push("default");
@@ -221,23 +248,20 @@ impl Manifest {
             pending.push(name);
         }
         let mut on: Vec<String> = Vec::new();
+        let mut others = Vec::new();
         while let Some(name) = pending.pop() {
             if on.iter().any(|known| known == name) {
                 continue;
             }
             on.push(name.to_string());
-            // `dep/feature` names another package's feature, which is not
-            // one of this package's.
-            let implied = self.feature_sets.get(name).into_iter().flatten();
-            pending.extend(
-                implied
-                    .filter(|implied| self.feature_sets.contains_key(*implied))
-                    .map(String::as_str),
-            );
+            for implied in self.feature_sets.get(name).into_iter().flatten() {
+                match implied.split_once('/') {
+                    Some(other) => others.push(other),
+                    None => pending.push(implied),
+                }
+            }
         }
-        on.retain(|name| name != "default");
-        on.sort();
-        Ok(on)
+        Ok((on, others))
     }
 
     /// The C libraries a build with `features` on links.
@@ -368,6 +392,10 @@ impl Manifest {
                 RawDep::Detailed(detail) => detail.package.clone(),
                 RawDep::Version(_) => None,
             };
+            let default_features = match &raw_dep {
+                RawDep::Detailed(detail) => detail.default_features.unwrap_or(true),
+                RawDep::Version(_) => true,
+            };
             if let Some(bad) = package.as_ref().filter(|package| !is_valid_name(package)) {
                 sink.emit(Diagnostic::error(
                     codes::E1004,
@@ -381,6 +409,7 @@ impl Manifest {
                     name,
                     package,
                     spec,
+                    default_features,
                     span,
                 });
             }
@@ -518,11 +547,28 @@ impl Manifest {
             });
         }
         profiles.sort_by(|left, right| left.name.cmp(&right.name));
-        // A feature turns on features of this package; `dep/feature` is
-        // another package's and is not checked here.
+        // A feature turns on features of this package, or of a dependency:
+        // whether that one defines `dep/feature` is seen in `resolve`.
         for (name, implied) in &raw.features {
+            if name.is_empty() || name.contains('/') {
+                sink.emit(Diagnostic::error(
+                    codes::E1004,
+                    find_quoted(text, id, name),
+                    format!("`{name}` is not a feature name: it is empty or has a `/`"),
+                ));
+            }
             for other in implied {
-                if !other.contains('/') && !raw.features.contains_key(other) {
+                if let Some((dep, _)) = other.split_once('/') {
+                    if !dependencies.iter().any(|known| known.name == dep) {
+                        sink.emit(Diagnostic::error(
+                            codes::E1004,
+                            find_quoted(text, id, other),
+                            format!(
+                                "feature `{name}` turns on `{other}`, but `[dependencies]` has no `{dep}`"
+                            ),
+                        ));
+                    }
+                } else if !raw.features.contains_key(other) {
                     sink.emit(Diagnostic::error(
                         codes::E1004,
                         find_quoted(text, id, other),
@@ -743,6 +789,7 @@ fn dependency(name: &str, raw: RawDep, span: Span, sink: &mut ErrorSink) -> Opti
         registry,
         features,
         package: _,
+        default_features: _,
     } = detail;
     if git.is_some() && path.is_some() {
         sink.emit(Diagnostic::error(
@@ -764,13 +811,6 @@ fn dependency(name: &str, raw: RawDep, span: Span, sink: &mut ErrorSink) -> Opti
                 format!("`{name}` names more than one of `rev`, `tag` and `branch`; name one"),
             ));
             return None;
-        }
-        for feature in &features {
-            sink.emit(Diagnostic::warning(
-                codes::W0002,
-                span,
-                format!("`{name}`'s feature `{feature}` is ignored in v0.1"),
-            ));
         }
         return Some(DepSpec::Git {
             url,
@@ -797,13 +837,6 @@ fn dependency(name: &str, raw: RawDep, span: Span, sink: &mut ErrorSink) -> Opti
             ));
             return None;
         };
-        for feature in &features {
-            sink.emit(Diagnostic::warning(
-                codes::W0002,
-                span,
-                format!("`{name}`'s feature `{feature}` is ignored in v0.5"),
-            ));
-        }
         return Some(DepSpec::Registry {
             version: req,
             registry,
@@ -817,13 +850,6 @@ fn dependency(name: &str, raw: RawDep, span: Span, sink: &mut ErrorSink) -> Opti
             format!("`{name}` names both `path` and `registry`; a dependency has one source"),
         ));
         return None;
-    }
-    for feature in &features {
-        sink.emit(Diagnostic::warning(
-            codes::W0002,
-            span,
-            format!("`{name}`'s feature `{feature}` is ignored in v0.1"),
-        ));
     }
     Some(DepSpec::Path {
         path: PathBuf::from(path),
@@ -1213,6 +1239,8 @@ struct RawDepDetail {
     registry: Option<String>,
     #[serde(default)]
     features: Vec<String>,
+    #[serde(default, rename = "default-features", alias = "default_features")]
+    default_features: Option<bool>,
     #[serde(default)]
     package: Option<String>,
 }

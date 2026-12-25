@@ -26,7 +26,8 @@ pub use manifest::{
 };
 pub use plan::{BuildPlan, Profile, ProfileName, Unit, UnitKind};
 pub use resolve::{
-    resolve, resolve_in, resolve_with, Locked, Package, Pinned, ResolveOptions, Source,
+    enable_features, resolve, resolve_in, resolve_with, Locked, Package, Pinned, ResolveOptions,
+    Source,
 };
 pub use semver::{Version, VersionReq};
 

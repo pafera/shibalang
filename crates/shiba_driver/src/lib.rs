@@ -203,8 +203,9 @@ pub struct Options {
     /// last excluded: each one's `shiba:link-lib`/`link-search`
     /// directives reach this build's link, as a dependency's
     /// `[dependencies.c]` does. The root package's own script is at
-    /// `root`; a script here need not exist.
-    pub build_scripts: Vec<PathBuf>,
+    /// `root`; a script here need not exist. With each, the features its
+    /// package has on, which are the script's too.
+    pub build_scripts: Vec<(PathBuf, Vec<String>)>,
     /// The `[profile.<name>]` table for the profile in use, whose `backend`
     /// and `lto` say which code generator to run and how to optimize it.
     pub profile_spec: Option<shiba_pkg::ProfileSpec>,
@@ -279,7 +280,7 @@ impl Options {
             || self
                 .build_scripts
                 .iter()
-                .any(|root| root.join(BUILD_SCRIPT).is_file())
+                .any(|(root, _)| root.join(BUILD_SCRIPT).is_file())
     }
 }
 
@@ -1168,9 +1169,9 @@ pub struct Session {
     /// The `lazy::std_key` `select_std` hashed, for `measure_std`.
     std_key: Option<u64>,
     /// The first module segments of packages not under test (deps,
-    /// std): `cfg(test)` is off for their files, as rustc sets it only for
-    /// the crate under test.
-    untested: FxHashSet<ast::Symbol>,
+    /// std), with their features: `cfg(test)` is off for their files, as rustc
+    /// sets it only for the crate under test.
+    dep_features: FxHashMap<ast::Symbol, Vec<String>>,
     /// The HIR and global context of the last build, for tests.
     #[cfg(test)]
     front_digest: Option<(String, String)>,
@@ -1687,7 +1688,7 @@ impl Session {
             std_front_on: std::env::var_os("SHIBA_STD_FRONT").is_none_or(|flag| flag != "0"),
             verify_std_front: std::env::var_os("SHIBA_STD_FRONT_VERIFY").is_some_and(|f| f != "0"),
             std_key: None,
-            untested: FxHashSet::default(),
+            dep_features: FxHashMap::default(),
             #[cfg(test)]
             front_digest: None,
             #[cfg(test)]
@@ -2360,11 +2361,15 @@ impl Session {
         // cannot describe a write this build has not seen.
         self.build_started = SystemTime::now();
         // By tree name: a mount a root module shares sits under a synthetic one.
-        self.untested = (pkg.deps.iter())
+        self.dep_features = (pkg.deps.iter())
             .filter(|dep| **dep != pkg.name)
             .map(|dep| {
                 let tree = pkg.trees.iter().find(|(mount, _)| mount == dep);
-                ast::Symbol::intern(tree.map_or(dep, |(_, tree)| tree))
+                let features = self.options.config.dep_features.get(dep);
+                (
+                    ast::Symbol::intern(tree.map_or(dep, |(_, tree)| tree)),
+                    features.cloned().unwrap_or_default(),
+                )
             })
             .collect();
         // A `*_tests.shiba` module is a `#[cfg(test)]` one, so a build
@@ -3460,7 +3465,7 @@ impl Session {
             // A rerun `build.shiba` may have rewritten a library it links.
             let mut read = c_objects.clone();
             read.push(self.options.out_dir.join("build").join("stamp"));
-            for script in &self.options.build_scripts {
+            for (script, _) in &self.options.build_scripts {
                 read.push(self.build_dir_for(script).join("stamp"));
             }
             incremental::link_stamp(
@@ -4230,15 +4235,21 @@ impl Session {
         let mut config = self.options.config.clone();
         config.in_std = in_std(module);
         config.test &= self.under_test(module);
+        config.dep_features.clear();
+        if let Some(features) = self.dependency(module) {
+            config.features.clone_from(features);
+        }
         config
     }
 
     /// Whether `module` belongs to the package under test.
     fn under_test(&self, module: &ModulePath) -> bool {
-        module
-            .0
-            .first()
-            .is_none_or(|first| !self.untested.contains(first))
+        self.dependency(module).is_none()
+    }
+
+    /// The features of the dependency that holds `module`, if one does.
+    fn dependency(&self, module: &ModulePath) -> Option<&Vec<String>> {
+        self.dep_features.get(module.0.first()?)
     }
 
     /// The `cfg` filter and derive expansion of a resident session: a file

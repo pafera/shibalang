@@ -67,7 +67,7 @@ overflow-checks = true
 strip = true
 ```
 
-`[dev-dependencies]` takes the same entries as `[dependencies]`. `dev_dependencies` is an alias.
+`[dev-dependencies]` takes the same entries as `[dependencies]`, and every build has both, so the features that a dev-dependency asks for are always on. `dev_dependencies` is an alias.
 
 `[lints]` takes `idioms` and `spellings`, each `allow` (the default: hidden, but counted), `warn` or `deny` (§11.3). A key or profile name that the manifest does not define is `E1003`, which names the nearest valid one.
 
@@ -97,7 +97,16 @@ A `[dependencies]` key is a package name (`[a-z][a-z0-9_]*`); any other key is `
 - A dependency may have the same name as a top module of the root (`src/audio` beside a dependency `audio`). The bare name is the dependency, and the root's module is `pkg::<name>`. A `use` binding of that name at the root still shadows the dependency.
 - A dependency's name that is `std`, `pkg`, a top-level module of `std` or another package's name is `E1012`.
 
-`[features]` names the package's features and what each turns on. A build has `default` on unless `--no-default-features`, plus every `--features` name (one the table does not define is a usage error) and, transitively, what those turn on. `#[cfg(feature = "…")]` asks about that set. A name that a feature lists must be defined (`E1004`), except `dep/feature`, which names another package's.
+`[features]` names the package's features and what each turns on. A build has `default` on unless `--no-default-features`, plus every `--features` name (one the table does not define is a usage error) and, transitively, what those turn on. `default` is only the name of that list: `cfg(feature = "default")` is always false. `#[cfg(feature = "…")]` asks about that set. A name that a feature lists must be defined (`E1004`). `dep/feature` names a feature of the dependency `dep`.
+
+Each package has its own features, as in Cargo. `#[cfg(feature = "…")]` in a dependency asks about that dependency's set only:
+
+- It is everything the packages that depend on it ask for, with `features = ["…"]` in their entry or through a `dep/feature` that is on, and what those turn on.
+- `default` is added unless every one of them says `default-features = false`.
+- A feature that the dependency does not define is `E1004`.
+- `--features` and `--no-default-features` are for the package being built, and `--features` takes no `dep/feature`. A feature of the same name in a dependency stays as it is.
+
+A dependency has no `optional` key: it is always part of the build.
 
 Each `[[bin]]` is one more executable. Its `path` is that program's root module in place of `src/main.shiba`. The default is, as in Cargo, `src/main.shiba` for the package's own name, then `src/bin/<name>.shiba`, then `src/bin/<name>/main.shiba`. The package's other modules are shared as `pkg::…`, and a `[[bin]]` file is a module of no other program.
 
@@ -118,7 +127,7 @@ A `[dependencies.c]` entry has these keys:
 | `link` | system libraries |
 | `pkg-config` | a `pkg-config` package whose flags are added |
 
-A dependency's `[dependencies.c]` entries (under its default features, with paths relative to its own manifest) are compiled, linked and bound like the root's. So a library's C shim reaches the program that depends on it. `shibac publish` includes the files they name.
+A dependency's `[dependencies.c]` entries (under its features, with paths relative to its own manifest) are compiled, linked and bound like the root's. So a library's C shim reaches the program that depends on it. `shibac publish` includes the files they name.
 
 ### 12.3 Resolution
 
@@ -163,7 +172,8 @@ shiba:rerun-if-changed=vendor/version.txt
 
 - `link-lib` adds `-l<name>` to the link. Its value is a library name (`[A-Za-z0-9_.+-]+`, no leading `-`), `-l<name>` or `-framework <name>`.
 - `link-search` adds `-L<dir>`, relative to the package. Its value is a path with no leading `-`, passed as one argument, spaces included.
-- `rerun-if-changed` names a file whose later change runs the script again. Editing `build.shiba` always does, and a script that names no file runs on every build.
+- `cfg(feature = "…")` in the script asks about its package's features.
+- `rerun-if-changed` names a file whose later change runs the script again. Editing `build.shiba` or other features always do, and a script that names no file runs on every build.
 
 Any other value of the first two is `E1014`.
 

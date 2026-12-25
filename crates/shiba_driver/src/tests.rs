@@ -3004,7 +3004,8 @@ fn fallback_build(
         std_path: Some(std_path),
         ..options(dir.path())
     };
-    options.config.features = vec![feature.to_string()];
+    let features = vec![feature.to_string()];
+    (options.config.dep_features).insert("std".to_string(), features.clone());
     if let Some(bad) = plant {
         // `measure_std`'s key, for the package without test-only files.
         let mut pkg = package.clone();
@@ -3019,6 +3020,8 @@ fn fallback_build(
             })
             .collect();
         let config = shiba_resolve::cfg::Config {
+            features,
+            dep_features: std::collections::BTreeMap::new(),
             in_std: true,
             ..options.config.clone()
         };

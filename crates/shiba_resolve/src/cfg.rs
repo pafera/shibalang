@@ -4,6 +4,8 @@
 //! leaves no `DefId` behind: a `#[test]` function is not in a `shibac build`,
 //! and a `#[cfg(windows)]` module is not resolved on macOS.
 
+use std::collections::BTreeMap;
+
 use rustc_hash::FxHashSet;
 use shiba_ast::cfgscope;
 use shiba_ast::{
@@ -27,8 +29,11 @@ pub struct Config {
     pub target_arch: String,
     /// `cfg(target_pointer_width = "...")`: `"64"` or `"32"`.
     pub target_pointer_width: String,
-    /// `cfg(feature = "...")`, from the manifest's `[features]`.
+    /// `cfg(feature = "...")`: the features the package has on.
     pub features: Vec<String>,
+    /// The features of each dependency that has any, by its name in the build.
+    /// A file's own configuration has its package's in `features`, and none here.
+    pub dep_features: BTreeMap<String, Vec<String>>,
     /// Whether the file being filtered belongs to `std`, whose items alone
     /// may carry `#[may_dangle]` and `#[not_prelude]`.
     pub in_std: bool,
@@ -44,6 +49,7 @@ impl Default for Config {
             target_arch: std::env::consts::ARCH.to_string(),
             target_pointer_width: usize::BITS.to_string(),
             features: Vec::new(),
+            dep_features: BTreeMap::new(),
             in_std: false,
         }
     }
@@ -68,16 +74,19 @@ pub fn filter(file: &mut File, config: &Config, sink: &mut ErrorSink) {
     }
 }
 
+/// Whether [`filter`] leaves `item` in its file.
+#[must_use]
+pub fn kept(item: &Item, config: &Config) -> bool {
+    (item.attrs.iter())
+        .filter(|attr| attr.name.name.as_str() == "cfg")
+        .all(|attr| enabled(attr, config, &mut ErrorSink::new()) != Some(false))
+}
+
 /// The names of `items` that a `cfg(test)` build alone keeps.
 fn test_only(items: &[Item], config: &Config) -> Vec<Symbol> {
     let test = Config {
         test: true,
         ..config.clone()
-    };
-    let kept = |item: &Item, config: &Config| {
-        (item.attrs.iter())
-            .filter(|attr| attr.name.name.as_str() == "cfg")
-            .all(|attr| enabled(attr, config, &mut ErrorSink::new()) != Some(false))
     };
     items
         .iter()
