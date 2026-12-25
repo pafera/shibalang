@@ -1,0 +1,9 @@
+//! panic: unwind
+//! stdout:
+//! explicit panic
+//! exit: 0
+// `panic!()` says what it says in Rust.
+fn main() {
+    let told = std::panic::catch_unwind(fn() { panic("explicit panic") })
+    println("{}", told.unwrap_err().downcast_ref::<&'static str>().unwrap())
+}

@@ -749,7 +749,10 @@ impl Resolver<'_> {
     pub(super) fn lower_init(&mut self, ctx: &Ctx, id: DefId, expr: &ast::Expr) -> HirExpr {
         let (value, locals) = {
             let mut lowering = Lowering::seeded(self, ctx.clone(), id, false);
+            // A block's constant may name the items beside it.
+            lowering.push_scope();
             let value = lowering.expr(expr);
+            lowering.pop_scope();
             let scoped = std::mem::take(&mut lowering.scoped);
             (value, (std::mem::take(&mut lowering.locals), scoped))
         };

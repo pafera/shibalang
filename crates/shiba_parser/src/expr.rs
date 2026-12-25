@@ -1201,8 +1201,19 @@ impl Parser<'_> {
         let whole = self.span_from(lo);
         let plain = args.len() == 1
             && matches!(&args[0].kind, ExprKind::Lit(Lit::Str(text)) if !text.contains(['{', '}']));
+        if args.is_empty() {
+            const SAYS: &str = "explicit panic";
+            self.rust_spelling(
+                "macro",
+                bang,
+                "shiba has no macros; `panic` takes a `&str`",
+                vec![Fix::replace(whole, format!("panic(\"{SAYS}\")"))],
+            );
+            let says = self.expr(lo, ExprKind::Lit(Lit::Str(SAYS.to_string())));
+            return Some(self.call_path(lo, path, vec![says]));
+        }
         // A brace is a template's: `panic!("{{")` prints `{`.
-        if args.is_empty() || plain {
+        if plain {
             self.rust_spelling(
                 "macro",
                 bang,
@@ -1513,7 +1524,10 @@ impl Parser<'_> {
             path.push("Array");
             return Some(self.named_call(lo, whole, &path, vec![call]));
         }
-        if self.text_of(at) == "null" && close(self.peek_n(1)) {
+        let next = (1..)
+            .map(|ahead| self.peek_n(ahead))
+            .find(|kind| *kind != TokenKind::Newline);
+        if self.text_of(at) == "null" && next.is_some_and(close) {
             self.bump();
             let whole = span(self);
             let mut idents: Vec<Ident> = VALUE.iter().map(|n| Ident::new(n, whole)).collect();

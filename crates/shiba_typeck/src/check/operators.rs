@@ -123,6 +123,8 @@ impl Checker<'_, '_> {
         }
         // `nth(0)` is `Option<<Chars as Iterator>::Item>`: compare `Option<char>`.
         let left = self.check_expr(lhs, None);
+        // `once(f)() == "a"`: what `f` gives, and not the other side, says the type.
+        self.settle_open_bounds(left);
         let left = self.normalize(self.infcx.resolve(left));
         // An operand that is not a primitive may meet a different right-hand
         // type (`String == &str`); only a same-shaped one is unified.

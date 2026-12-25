@@ -1,0 +1,39 @@
+//! stdout:
+//! 8001 32000 16000 6
+//! 5 7
+//! exit: 0
+// A constant of a block may name the constants, the statics' types and the functions beside it.
+const RATE: u32 = 1
+
+const fn twice(n: u32) -> u32 {
+    n * 2
+}
+
+fn sums() -> (u32, u32, u32, usize) {
+    const BOTH: [u32; 2] = [HALF, RATE]
+    const RATE: u32 = 16_000
+    const HALF: u32 = RATE / 2
+    static HELD: u32 = RATE
+    let inner = {
+        const RATE: u32 = 1
+        const SUM: u32 = RATE + HALF
+        SUM
+    }
+    const fn thrice(n: usize) -> usize {
+        n * 3
+    }
+    const SIX: usize = thrice(2)
+    let six = [0u8; SIX]
+    (inner, BOTH[0] * 2 + twice(HALF), HELD, six.len())
+}
+
+fn main() {
+    let (a, b, c, d) = sums()
+    println("{a} {b} {c} {d}")
+    let shut = fn() {
+        const A: i64 = 5
+        const B: i64 = A + 2
+        (A, B)
+    }
+    println("{} {}", shut().0, shut().1)
+}

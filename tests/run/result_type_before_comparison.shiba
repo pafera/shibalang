@@ -1,0 +1,16 @@
+//! stdout:
+//! true false
+//! true
+//! exit: 0
+// What a call gives says the type of its comparison, and not the other side.
+fn once<F, T>(f: F) -> impl FnOnce() -> T where F: FnOnce() -> T {
+    f
+}
+
+fn main() {
+    let daily = fn() { fn() { "daily".to_string() } }
+    println("{} {}", once(daily())() == "daily", once(daily())() != "daily")
+    assert_eq(once(daily())(), "daily")
+    let words = fn() { fn() { vec!["a".to_string()] } }
+    println("{}", once(words())() == ["a"])
+}
