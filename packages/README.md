@@ -101,6 +101,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_moka`](rs_moka/README.md) | caches that evict and expire, as `moka` 0.12 |
 | [`rs_plist`](rs_plist/README.md) | property lists, as `plist` |
 | [`rs_portable_pty`](rs_portable_pty/README.md) | programs in a terminal, as `portable-pty` |
+| [`rs_qrcode`](rs_qrcode/README.md) | QR codes as SVG or text, as `qrcode` 0.14 |
 | [`rs_rand`](rs_rand/README.md) | the common part of `rand` 0.9 |
 | [`rs_regex`](rs_regex/README.md) | regular expressions, as `regex` |
 | [`rs_ring`](rs_ring/README.md) | ECDSA, ECDH, HKDF and AEAD through OpenSSL, as `ring` 0.17 |

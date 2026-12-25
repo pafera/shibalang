@@ -1,0 +1,51 @@
+//! SVG output: `code.render::<svg::Color>().build()`.
+use std::fmt::Write
+use std::marker::PhantomData
+
+use pkg::render::Canvas as RenderCanvas
+use pkg::render::{Pixel}
+use pkg::types::Color as ModuleColor
+
+/// An SVG color.
+#[derive(Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Color<'a>(pub &'a str)
+
+impl<'a> Pixel for Color<'a> {
+    type Canvas = Canvas<'a>
+    type Image = String
+    fn default_color(color: ModuleColor) -> Self {
+        Color(color.select("#000", "#fff"))
+    }
+}
+
+pub struct Canvas<'a> {
+    svg: String
+    marker: PhantomData<Color<'a>>
+}
+
+impl<'a> RenderCanvas for Canvas<'a> {
+    type Pixel = Color<'a>
+    type Image = String
+    fn new(width: u32, height: u32, dark_pixel: Color<'a>, light_pixel: Color<'a>) -> Self {
+        Canvas {
+            svg: format(
+                "<?xml version=\"1.0\" standalone=\"yes\"?><svg xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\" width=\"{0}\" height=\"{1}\" viewBox=\"0 0 {0} {1}\" shape-rendering=\"crispEdges\"><rect x=\"0\" y=\"0\" width=\"{0}\" height=\"{1}\" fill=\"{3}\"/><path fill=\"{2}\" d=\"",
+                width,
+                height,
+                dark_pixel.0,
+                light_pixel.0,
+            ),
+            marker: PhantomData,
+        }
+    }
+    fn draw_dark_pixel(&mut self, x: u32, y: u32) {
+        self.draw_dark_rect(x, y, 1, 1)
+    }
+    fn draw_dark_rect(&mut self, left: u32, top: u32, width: u32, height: u32) {
+        self.svg.write_fmt(&format("M{left} {top}h{width}v{height}H{left}V{top}")).unwrap()
+    }
+    fn into_image(mut self) -> String {
+        self.svg.push_str(r#""/></svg>"#)
+        self.svg
+    }
+}

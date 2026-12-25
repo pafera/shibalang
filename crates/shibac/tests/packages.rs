@@ -158,6 +158,7 @@ every_package!(
     rs_moka,
     rs_plist,
     rs_portable_pty,
+    rs_qrcode,
     rs_rand,
     rs_regex,
     rs_ring,
