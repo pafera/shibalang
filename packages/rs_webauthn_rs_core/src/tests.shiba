@@ -1,6 +1,8 @@
 use pkg::cbor
 use pkg::cbor::Value
 use pkg::error::WebauthnError
+use pkg::interface::{COSEEC2Key, COSEKey, COSEKeyType, COSEOKPKey, COSERSAKey, ECDSACurve, EDDSACurve}
+use pkg::proto::COSEAlgorithm
 use pkg::x509::{Certificate, Der, X509, is_authority}
 
 fn read(data: &[u8]) -> Option<Value> {
@@ -131,4 +133,69 @@ fn errors_say_what_the_rust_crate_says() {
         WebauthnError::MismatchedChallenge.to_string(),
         "The client response challenge differs from the latest challenge issued to the userId",
     )
+}
+
+// The signatures of "the data" that OpenSSL made with these keys.
+const EC_X: &str = "e1f2e0bb81744665e6c3c606095ae7d186b0fcb752a4a8343475db2a025f1b33"
+
+const EC_Y: &str = "81d39e7506c2eb8bdb1b524d6db1a089b09a26a2c287a97604987fa2612d6dc0"
+
+const EC_SIGNATURE: &str = "3045022100e937e981aa94de24359567a8e3184d048b401ee8f33b4d178c2ceb43f071fbb30220770e3b1fb2942fbeb144e32001d76ec47ab09b83ca02a7864fb9aa8fe13db0ee"
+
+const RSA_N: &str = "c1585b10d6f22b1b5815f1e415f77cf5bda3193495c33cad5187a9ab53c3efdaae0df5ed81af1d356cd5c0188a3b3459bd0a118806ba12c6a92c22d81949552832d4085e714ee3ba552cc9ea310915ff1d7fabb132cea977b85367e4f597fa341aa7447f3be3975e5d1bbd0a358f8f985628ddcaa3d97a50921fc582b0d95e55cee20a5f052c9bd8f5a2c492b8fe1b2fb21a47874f9421b0e0f3eb643a4341e4481aa4513096ccb563ad7efa34460c0cba0b0d5f3903779f772d6a5fa1e60a6bae39365c4d028f4c51a3f92123cbc4c1b68f40eb88b157072357c0a81119b387d6ce88b90e15b432173cf0e5394c2de0972a37fcfd4d87fad45feb5958fb8ed9"
+
+const RSA_SIGNATURE: &str = "71a24129def3031fb3ae7833e7a153ccbb73319c1fea49baeb7b52d9bac60d4178f06e07267cd13cdf0456c5b286468b0c61d0d909a3f42617e5cca28bb0971d983cd96c25a9bfcf27f0bc854d4d94dd1249a27fb8d943bc72b51e1703e13777943175dd8d5601ba0e4f07a50bd3d5c8a30400ac429fb61ef06129f1328847595b1bb696d1e4f171a724816e8e0c106d36715a42483ad59f4147cf7c33efbc0e07366048042e09b01ac1660b34b5366a43bcb4860556f31e6949df1c3557d0d6c3a3aedf70a2eec12217e39c62df2212d5a68e4f7cc52e6fb237a551063fd92a1161d1d7875fcc06fdb879711f6b3c161bbf23d7bd8370eb58b953253ef8c8d6"
+
+const ED_X: &str = "f3ce60d0f893bc149233586e7a12e743c21c5251118812f814d6493d53d3c8fa"
+
+const ED_SIGNATURE: &str = "5a76f643ee28c43636a33efa1fc367e9ee43521fd9d4d9b862b30d60537565cb7e19e91662c2f72c69efa13ce2406fef2f0e5bfc8a767b350984efbfd3c72c02"
+
+fn hex(text: &str) -> Vec<u8> {
+    (0..text.len() / 2).map(
+        fn(at) { u8::from_str_radix(&text[at * 2..at * 2 + 2], 16).unwrap() },
+    ).collect()
+}
+
+fn signers() -> Vec<(COSEKey, Vec<u8>)> {
+    let ec = COSEEC2Key { curve: ECDSACurve::SECP256R1, x: hex(EC_X).into(), y: hex(EC_Y).into() }
+    let rsa = COSERSAKey { n: hex(RSA_N).into(), e: [1, 0, 1] }
+    let ed = COSEOKPKey { curve: EDDSACurve::ED25519, x: hex(ED_X).into() }
+    vec![
+        (COSEKey { type_: COSEAlgorithm::ES256, key: COSEKeyType::EC_EC2(ec) }, hex(EC_SIGNATURE)),
+        (COSEKey { type_: COSEAlgorithm::RS256, key: COSEKeyType::RSA(rsa) }, hex(RSA_SIGNATURE)),
+        (COSEKey { type_: COSEAlgorithm::EDDSA, key: COSEKeyType::EC_OKP(ed) }, hex(ED_SIGNATURE)),
+    ]
+}
+
+/// The same with OpenSSL 3 and 4.
+#[test]
+fn a_wrong_signature_is_no_failure_of_openssl() {
+    for (key, good) in signers() {
+        let answer = fn(signature: &[u8]) { key.verify_signature(signature, b"the data").unwrap() }
+        assert(answer(&good), &format("{key:?}"))
+        assert(!key.verify_signature(&good, b"The data").unwrap(), &format("{key:?}"))
+        // The last bit leaves the numbers of an EC signature readable.
+        let mut changed = good.clone()
+        let last = changed.len() - 1
+        changed[last] ^= 1
+        assert(!answer(&changed), &format("{key:?}"))
+        assert(!answer(b""), &format("{key:?}"))
+        for (other, theirs) in signers() {
+            if other != key && key.type_ != COSEAlgorithm::ES256 {
+                assert(!answer(&theirs), &format("{key:?}"))
+            }
+        }
+    }
+}
+
+/// OpenSSL cannot read these, which the Rust crate reports as its error.
+#[test]
+fn an_ec_signature_that_is_not_der_is_an_error() {
+    let (key, good) = signers().remove(0)
+    let cut = &good[..good.len() - 1]
+    let longer = [&good[..], &[0]].concat()
+    for signature in [cut, &longer, &good[..1], &[0; 64], &[0xff; 70]] {
+        let error = key.verify_signature(signature, b"the data").unwrap_err()
+        assert_eq(error.to_string(), "An OpenSSL Error has occurred", "{signature:?}")
+    }
 }
