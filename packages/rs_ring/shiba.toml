@@ -1,0 +1,11 @@
+[package]
+name = "rs_ring"
+version = "0.1.0"
+description = "the common part of the Rust crate ring over OpenSSL 3, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies]
+digest = { path = "../digest" }
+
+[dependencies.c]
+shiba_ring = { header = "csrc/shiba_ring.h", sources = ["csrc/shiba_ring.c"], include = ["csrc"], pkg-config = "openssl" }

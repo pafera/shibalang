@@ -9,6 +9,7 @@ use pkg::to_hex
 const IV: [u32; 5] = [1732584193, 4023233417, 2562383102, 271733878, 3285377520]
 
 /// A streaming SHA-1.
+#[derive(Clone)]
 pub struct Sha1 {
     state: [u32; 5]
     buffer: [u8; 64]

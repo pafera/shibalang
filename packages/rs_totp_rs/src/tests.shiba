@@ -1,0 +1,136 @@
+use pkg::*
+
+#[cfg(feature = "otpauth")]
+fn totp(algorithm: Algorithm, digits: usize, secret: Vec<u8>) -> TOTP {
+    TOTP::new(
+        algorithm,
+        digits,
+        1,
+        30,
+        secret,
+        Some("Shop".to_string()),
+        "me@example.com".to_string(),
+    ).unwrap()
+}
+
+#[cfg(not(feature = "otpauth"))]
+fn totp(algorithm: Algorithm, digits: usize, secret: Vec<u8>) -> TOTP {
+    TOTP::new(algorithm, digits, 1, 30, secret).unwrap()
+}
+
+/// Appendix B of RFC 6238; each algorithm has a key as long as its hash.
+#[test]
+fn rfc6238_vectors() {
+    let key = fn(length: usize) -> Vec<u8> { b"1234567890".repeat(7)[..length].to_vec() }
+    let rows: [(u64, &str, &str, &str); 6] = [
+        (59, "94287082", "46119246", "90693936"),
+        (1111111109, "07081804", "68084774", "25091201"),
+        (1111111111, "14050471", "67062674", "99943326"),
+        (1234567890, "89005924", "91819424", "93441116"),
+        (2000000000, "69279037", "90698825", "38618901"),
+        (20000000000, "65353130", "77737706", "47863826"),
+    ]
+    for (time, sha1, sha256, sha512) in rows {
+        assert_eq(totp(Algorithm::SHA1, 8, key(20)).generate(time), sha1)
+        assert_eq(totp(Algorithm::SHA256, 8, key(32)).generate(time), sha256)
+        assert_eq(totp(Algorithm::SHA512, 8, key(64)).generate(time), sha512)
+    }
+}
+
+#[test]
+fn check_allows_one_step_each_way() {
+    let totp = totp(Algorithm::SHA1, 6, vec![7; 20])
+    let code = totp.generate(3000)
+    assert_eq(
+        [2969, 2970, 3000, 3059, 3060].map(fn(time) { totp.check(&code, time) }),
+        [false, true, true, true, false],
+    )
+    assert(!totp.check(&code[..5], 3000))
+    // The step before 1970.
+    assert(totp.check(&totp.generate(0), 0))
+    assert_eq(totp.next_step(3000), 3030)
+}
+
+/// Section 10 of RFC 4648, without the padding.
+#[test]
+fn base32() {
+    let rows = [
+        ("", ""),
+        ("f", "MY"),
+        ("fo", "MZXQ"),
+        ("foo", "MZXW6"),
+        ("foob", "MZXW6YQ"),
+        ("fooba", "MZXW6YTB"),
+        ("foobar", "MZXW6YTBOI"),
+    ]
+    for (plain, coded) in rows {
+        let raw = Secret::Raw(plain.as_bytes().to_vec())
+        assert_eq(raw.to_encoded().to_string(), coded)
+        assert_eq(Secret::Encoded(coded.to_string()).to_bytes(), Ok(plain.as_bytes().to_vec()))
+        assert_eq(raw, Secret::Encoded(coded.to_string()))
+    }
+    for wrong in ["MY======", "my", "M1", "M Y", "é"] {
+        assert_eq(Secret::Encoded(wrong.to_string()).to_bytes(), Err(SecretParseError::ParseBase32))
+    }
+}
+
+#[test]
+fn refuses_short_keys_and_odd_lengths() {
+    let mut rfc = Rfc6238::with_defaults(vec![1; 16]).unwrap()
+    assert_eq(rfc.digits(9), Err(Rfc6238Error::InvalidDigits(9)))
+    rfc.digits(8).unwrap()
+    assert_eq(TOTP::from_rfc6238(rfc).unwrap().digits, 8)
+    assert_eq(Rfc6238::with_defaults(vec![1; 15]).unwrap_err(), Rfc6238Error::SecretTooSmall(120))
+}
+
+#[cfg(feature = "otpauth")]
+#[test]
+fn urls() {
+    let mine = totp(Algorithm::SHA256, 8, b"TestSecretSuperSecret".to_vec())
+    let url = "otpauth://totp/Shop:me%40example.com?secret=KRSXG5CTMVRXEZLUKN2XAZLSKNSWG4TFOQ&digits=8&algorithm=SHA256&issuer=Shop"
+    assert_eq(mine.get_url(), url)
+    let read = TOTP::from_url(url).unwrap()
+    assert_eq(read, mine)
+    assert_eq(
+        (read.issuer, read.account_name),
+        (Some("Shop".to_string()), "me@example.com".to_string()),
+    )
+    let error = fn(url: &str) -> TotpUrlError { TOTP::from_url(url).unwrap_err() }
+    assert_eq(error("https://totp/x"), TotpUrlError::Scheme("https".to_string()))
+    assert_eq(error("otpauth://hotp/x"), TotpUrlError::Host("hotp".to_string()))
+    assert_eq(error("otpauth:x"), TotpUrlError::Host(String::new()))
+    assert_eq(error("totp"), TotpUrlError::Url(ParseError::RelativeUrlWithoutBase))
+    assert_eq(
+        error("otpauth://totp/a:b?secret=MY&issuer=c"),
+        TotpUrlError::IssuerMistmatch("a".to_string(), "c".to_string()),
+    )
+    assert_eq(error("otpauth://totp/a?secret=MY"), TotpUrlError::SecretSize(8))
+    assert_eq(error("otpauth://[0:0::1]/"), TotpUrlError::Host("[::1]".to_string()))
+    assert_eq(error("otpauth://[1:0:0:2::A]/"), TotpUrlError::Host("[1:0:0:2::a]".to_string()))
+    assert_eq(
+        error("otpauth://[::ffff:1.2.3.4]/"),
+        TotpUrlError::Host("[::ffff:102:304]".to_string()),
+    )
+    // As in the crate `url`, `..` does not remove what looks like a drive letter.
+    let drive = TOTP::from_url_unchecked("otpauth://totp/a:/..?secret=KRSXG5A").unwrap()
+    assert_eq((drive.issuer, drive.account_name), (Some("a".to_string()), "/".to_string()))
+}
+
+#[cfg(feature = "steam")]
+#[test]
+fn steam() {
+    let algorithm = Algorithm::Steam
+    assert_eq(algorithm.to_string(), "SHA1")
+    let totp = totp(Algorithm::SHA1, 6, b"TestSecretSuperSecret".to_vec())
+    let steam = TOTP { algorithm, digits: 5, ..totp }
+    assert(steam.generate(1000).chars().all(fn(c) { "23456789BCDFGHJKMNPQRTVWXY".contains(c) }))
+    assert_eq(steam.generate(1000).len(), 5)
+}
+
+#[test]
+fn the_step_after_the_last_wraps() {
+    let totp = totp(Algorithm::SHA1, 6, b"TestSecretSuperSecret".to_vec())
+    assert_eq(totp.next_step(59), 60)
+    assert_eq(totp.next_step(60), 90)
+    assert_eq(totp.next_step(u64::MAX), 14)
+}

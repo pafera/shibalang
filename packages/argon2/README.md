@@ -1,6 +1,6 @@
 # argon2
 
-Argon2 password hashing (RFC 9106, version 0x13) in pure shiba. It supports
+Argon2 password hashing (RFC 9106, versions 0x13 and 0x10) in pure shiba. It supports
 Argon2d, Argon2i and Argon2id.
 
 ```toml
@@ -23,6 +23,7 @@ fn main() {
 |---|---|
 | `hash_encoded(password, salt, &params) -> String` | an Argon2id hash as a PHC string |
 | `hash_raw(variant, password, salt, &params) -> Vec<u8>` | the raw tag; `variant` is `Variant::D`, `I` or `Id` |
+| `hash_raw_with_version(variant, version, ..) -> Vec<u8>` | the same for version 0x10 or 0x13 |
 | `verify_encoded(encoded, password) -> Result<bool, Error>` | `Err` if the string is not valid |
 | `verify_encoded_limited(encoded, password, max_memory_kib)` | the same, with your own memory limit |
 | `verify_encoded_with(encoded, password, &Limits)` | the same, with your own limits for memory, passes and lanes |

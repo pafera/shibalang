@@ -1,0 +1,46 @@
+//! What `password_hash::rand_core` gives: random bytes for a salt.
+/// A source of random bits.
+pub trait RngCore {
+    fn next_u32(&mut self) -> u32
+    fn next_u64(&mut self) -> u64
+    fn fill_bytes(&mut self, dest: &mut [u8])
+}
+
+/// A source whose bits cannot be guessed.
+pub trait CryptoRng {}
+
+pub trait CryptoRngCore: CryptoRng + RngCore {}
+
+impl<T> CryptoRngCore for T where T: CryptoRng + RngCore {}
+
+/// The random numbers of the operating system.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct OsRng
+
+impl CryptoRng for OsRng {}
+
+impl RngCore for OsRng {
+    fn next_u32(&mut self) -> u32 {
+        std::random::u32()
+    }
+    fn next_u64(&mut self) -> u64 {
+        std::random::u64()
+    }
+    fn fill_bytes(&mut self, dest: &mut [u8]) {
+        std::random::fill(dest)
+    }
+}
+
+impl<R> CryptoRng for &mut R where R: ?Sized + CryptoRng {}
+
+impl<R> RngCore for &mut R where R: ?Sized + RngCore {
+    fn next_u32(&mut self) -> u32 {
+        (**self).next_u32()
+    }
+    fn next_u64(&mut self) -> u64 {
+        (**self).next_u64()
+    }
+    fn fill_bytes(&mut self, dest: &mut [u8]) {
+        (**self).fill_bytes(dest)
+    }
+}

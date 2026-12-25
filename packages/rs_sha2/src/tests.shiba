@@ -23,3 +23,17 @@ fn the_standards_examples_hash_as_they_should() {
     key[..32].copy_from_slice(&Sha256::digest(&parts))
     assert(key[..32] == Sha256::digest(whole)[..])
 }
+
+#[derive(Debug, Default)]
+struct Upload { hasher: Sha256 }
+
+#[test]
+fn a_hasher_in_a_struct() {
+    let mut upload = Upload::default()
+    std::io::copy(&mut std::io::Cursor::new(b"hello".to_vec()), &mut upload.hasher).unwrap()
+    assert_eq(format("{upload:?}"), "Upload { hasher: Sha256 { .. } }")
+    assert_eq(upload.hasher.finalize(), Sha256::digest("hello"))
+    let mut long = Sha512::default()
+    long.write_all(b"hello").unwrap()
+    assert_eq(long.finalize(), Sha512::digest("hello"))
+}

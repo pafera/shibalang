@@ -1,0 +1,149 @@
+//! Diffie-Hellman key agreement on P-256.
+use std::convert::{AsBytes, AsRef}
+use std::fmt
+
+use pkg::error::Unspecified
+use pkg::hex
+use pkg::p256::Pair
+use pkg::rand::SecureRandom
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Curve {
+    P256
+}
+
+/// A way to agree on a key.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Algorithm { curve: Curve }
+
+pub static ECDH_P256: Algorithm = Algorithm { curve: Curve::P256 }
+
+/// A private key for one agreement.
+pub struct EphemeralPrivateKey {
+    pair: Pair
+    algorithm: &'static Algorithm
+}
+
+impl fmt::Debug for EphemeralPrivateKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.debug_struct("EphemeralPrivateKey").field("algorithm", &self.algorithm).finish()
+    }
+}
+
+impl EphemeralPrivateKey {
+    pub fn generate(alg: &'static Algorithm, rng: &dyn SecureRandom) -> Result<
+        EphemeralPrivateKey,
+        Unspecified,
+    > {
+        Ok(EphemeralPrivateKey { pair: Pair::generate(rng)?, algorithm: alg })
+    }
+    pub fn compute_public_key(&self) -> Result<PublicKey, Unspecified> {
+        Ok(PublicKey { algorithm: self.algorithm, bytes: self.pair.public })
+    }
+    pub fn algorithm(&self) -> &'static Algorithm {
+        self.algorithm
+    }
+    #[cfg(test)]
+    pub(package) fn known(algorithm: &'static Algorithm, bytes: &[u8]) -> EphemeralPrivateKey {
+        EphemeralPrivateKey { pair: Pair::from_private(bytes).unwrap(), algorithm }
+    }
+}
+
+/// The public half, an uncompressed point.
+pub struct PublicKey {
+    algorithm: &'static Algorithm
+    bytes: [u8; 65]
+}
+
+impl Clone for PublicKey {
+    fn clone(&self) -> PublicKey {
+        PublicKey { algorithm: self.algorithm, bytes: self.bytes }
+    }
+}
+
+impl PublicKey {
+    pub fn algorithm(&self) -> &'static Algorithm {
+        self.algorithm
+    }
+}
+
+impl AsBytes for PublicKey {
+    fn byte_slice(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl AsBytes for &PublicKey {
+    fn byte_slice(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl AsRef<[u8]> for PublicKey {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl fmt::Debug for PublicKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.debug_struct("PublicKey").field("algorithm", &self.algorithm).field(
+            "bytes",
+            &hex(&self.bytes),
+        ).finish()
+    }
+}
+
+/// The other side's key, checked when it is used.
+pub struct UnparsedPublicKey<B> {
+    algorithm: &'static Algorithm
+    bytes: B
+}
+
+impl<B> Clone for UnparsedPublicKey<B> where B: Clone {
+    fn clone(&self) -> UnparsedPublicKey<B> {
+        UnparsedPublicKey { algorithm: self.algorithm, bytes: self.bytes.clone() }
+    }
+}
+
+impl<B> Copy for UnparsedPublicKey<B> where B: Copy {}
+
+impl<B> UnparsedPublicKey<B> {
+    pub fn new(algorithm: &'static Algorithm, bytes: B) -> UnparsedPublicKey<B> {
+        UnparsedPublicKey { algorithm, bytes }
+    }
+    pub fn algorithm(&self) -> &'static Algorithm {
+        self.algorithm
+    }
+    pub fn bytes(&self) -> &B {
+        &self.bytes
+    }
+}
+
+impl<B> AsRef<[u8]> for UnparsedPublicKey<B> where B: AsBytes {
+    fn as_ref(&self) -> &[u8] {
+        self.bytes.byte_slice()
+    }
+}
+
+impl<B> fmt::Debug for UnparsedPublicKey<B> where B: AsBytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.debug_struct("UnparsedPublicKey").field("algorithm", &self.algorithm).field(
+            "bytes",
+            &hex(self.bytes.byte_slice()),
+        ).finish()
+    }
+}
+
+/// Gives `kdf` the secret that both sides share.
+pub fn agree_ephemeral<B, R, F>(
+    my_private_key: EphemeralPrivateKey,
+    peer_public_key: &UnparsedPublicKey<B>,
+    kdf: F,
+) -> Result<R, Unspecified> where B: AsBytes, F: FnOnce(&[u8]) -> R {
+    if peer_public_key.algorithm != my_private_key.algorithm {
+        return Err(Unspecified)
+    }
+    let shared = my_private_key.pair.agree(peer_public_key.bytes.byte_slice())?
+    Ok(kdf(&shared))
+}

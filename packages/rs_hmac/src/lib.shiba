@@ -1,0 +1,189 @@
+//! HMAC, RFC 2104, with the API of the Rust crate `hmac` 0.12.
+use std::convert::AsBytes
+use std::convert::AsRef
+use std::error::Error
+use std::fmt::{Debug, Display, Formatter}
+use std::io::Write
+
+use digest::ct_eq
+pub use rs_sha2::Digest
+
+/// A key of a length the function does not take. HMAC takes any.
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+pub struct InvalidLength
+
+impl Display for InvalidLength {
+    fn fmt(&self, f: &mut Formatter<'_>) {
+        f.write_str("Invalid Length")
+    }
+}
+
+impl Error for InvalidLength {}
+
+/// The code does not belong to the message.
+#[derive(Copy, Clone, Eq, PartialEq, Debug, Default)]
+pub struct MacError
+
+impl Display for MacError {
+    fn fmt(&self, f: &mut Formatter<'_>) {
+        f.write_str("MAC tag mismatch")
+    }
+}
+
+impl Error for MacError {}
+
+/// A code. `==` takes the same time wherever two of them differ;
+/// `into_bytes` gives bytes that are compared like any others.
+#[derive(Clone)]
+pub struct CtOutput<T> { bytes: T }
+
+impl<T> CtOutput<T> where T: AsRef<[u8]> {
+    pub fn new(bytes: T) -> CtOutput<T> {
+        CtOutput { bytes }
+    }
+    pub fn into_bytes(self) -> T {
+        self.bytes
+    }
+}
+
+impl<T> PartialEq for CtOutput<T> where T: AsRef<[u8]> {
+    fn eq(&self, other: &CtOutput<T>) -> bool {
+        ct_eq(self.bytes.as_ref(), other.bytes.as_ref())
+    }
+}
+
+impl<T> Eq for CtOutput<T> where T: AsRef<[u8]> {}
+
+/// A message authentication code and its state.
+pub trait Mac: Sized {
+    /// The bytes of a code.
+    type Output: AsRef<[u8]>
+    /// The length of a code.
+    fn output_size() -> usize
+    fn new_from_slice(key: &[u8]) -> Result<Self, InvalidLength>
+    /// Take in more bytes.
+    fn update(&mut self, data: &[u8])
+    /// The code of everything taken in.
+    fn finalize(self) -> CtOutput<Self::Output>
+    /// Forgets what was taken in, not the key.
+    fn reset(&mut self)
+    /// The code, and a state with only the key again.
+    fn finalize_reset(&mut self) -> CtOutput<Self::Output>
+    /// [`Mac::update`] for a chain of calls.
+    fn chain_update<T>(self, data: T) -> Self where T: AsBytes {
+        let mut mac = self
+        mac.update(data.byte_slice())
+        mac
+    }
+    /// Whether `tag` is the code, in a time that does not depend on where they differ.
+    fn verify(self, tag: &Self::Output) -> Result<(), MacError> {
+        self.verify_slice(tag.as_ref())
+    }
+    fn verify_reset(&mut self, tag: &Self::Output) -> Result<(), MacError> {
+        self.verify_slice_reset(tag.as_ref())
+    }
+    /// [`Mac::verify`] for a slice; one of another length is not the code.
+    fn verify_slice(self, tag: &[u8]) -> Result<(), MacError> {
+        same(self.finalize().bytes.as_ref(), tag)
+    }
+    /// [`Mac::verify_slice`]; a tag of another length does not reset the state.
+    fn verify_slice_reset(&mut self, tag: &[u8]) -> Result<(), MacError> {
+        if tag.len() != Self::output_size() {
+            return Err(MacError)
+        }
+        same(self.finalize_reset().bytes.as_ref(), tag)
+    }
+    /// Whether the code starts with `tag`, which is not empty.
+    fn verify_truncated_left(self, tag: &[u8]) -> Result<(), MacError> {
+        let code = self.finalize()
+        let code = code.bytes.as_ref()
+        if tag.is_empty() || tag.len() > code.len() {
+            return Err(MacError)
+        }
+        same(&code[..tag.len()], tag)
+    }
+    /// Whether the code ends with `tag`, which is not empty.
+    fn verify_truncated_right(self, tag: &[u8]) -> Result<(), MacError> {
+        let code = self.finalize()
+        let code = code.bytes.as_ref()
+        if tag.is_empty() || tag.len() > code.len() {
+            return Err(MacError)
+        }
+        same(&code[code.len() - tag.len()..], tag)
+    }
+}
+
+fn same(code: &[u8], tag: &[u8]) -> Result<(), MacError> {
+    if ct_eq(code, tag) {
+        Ok(())
+    } else {
+        Err(MacError)
+    }
+}
+
+/// HMAC over the hash function `D`.
+#[derive(Clone)]
+pub struct Hmac<D> where D: Digest {
+    /// The states after the two forms of the key.
+    keyed: D
+    outer: D
+    inner: D
+}
+
+/// Rust's HMAC for hash functions without its block interface; here the same.
+pub type SimpleHmac<D> = Hmac<D>
+
+impl<D> Mac for Hmac<D> where D: Digest {
+    type Output = D::Output
+    fn output_size() -> usize {
+        D::output_size()
+    }
+    fn new_from_slice(key: &[u8]) -> Result<Hmac<D>, InvalidLength> {
+        let size = D::block_size()
+        let mut block: Vec<u8> = Vec::with_capacity(size)
+        if key.len() <= size {
+            block.extend_from_slice(key)
+        } else {
+            block.extend_from_slice(D::digest(key).as_ref())
+        }
+        block.resize(size, 0)
+        let mut keyed = D::new()
+        let inner: Vec<u8> = block.iter().map(fn(b) { *b ^ 0x36 }).collect()
+        keyed.update(&inner)
+        let mut outer = D::new()
+        let padded: Vec<u8> = block.iter().map(fn(b) { *b ^ 0x5c }).collect()
+        outer.update(&padded)
+        Ok(Hmac { inner: keyed.clone(), keyed, outer })
+    }
+    fn update(&mut self, data: &[u8]) {
+        self.inner.update(data)
+    }
+    fn finalize(self) -> CtOutput<D::Output> {
+        let mut outer = self.outer
+        outer.update(self.inner.finalize().as_ref())
+        CtOutput { bytes: outer.finalize() }
+    }
+    fn reset(&mut self) {
+        self.inner = self.keyed.clone()
+    }
+    fn finalize_reset(&mut self) -> CtOutput<D::Output> {
+        let code = self.clone().finalize()
+        self.reset()
+        code
+    }
+}
+
+/// Takes in what is written.
+impl<D> Write for Hmac<D> where D: Digest {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, std::io::Error> {
+        self.update(buffer)
+        Ok(buffer.len())
+    }
+}
+
+/// Shows no part of the key.
+impl<D> Debug for Hmac<D> where D: Digest {
+    fn fmt(&self, f: &mut Formatter<'_>) {
+        f.write_str("Hmac { .. }")
+    }
+}

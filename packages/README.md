@@ -81,6 +81,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_aho_corasick`](rs_aho_corasick/README.md) | many strings found at once, as `aho-corasick` 1 |
 | [`rs_anyhow`](rs_anyhow/README.md) | one error type with context, as `anyhow` 1 |
 | [`rs_apple_native_keyring_store`](rs_apple_native_keyring_store/README.md) | the macOS keychain, as `apple-native-keyring-store` 1 |
+| [`rs_argon2`](rs_argon2/README.md) | password hashing, as `argon2` 0.5 |
 | [`rs_axum`](rs_axum/README.md) | a web server, as `axum` 0.8 |
 | [`rs_base64`](rs_base64/README.md) | base64 engines, as `base64` |
 | [`rs_bytes`](rs_bytes/README.md) | buffers that are cheap to share and cut, as `bytes` 1 |
@@ -93,6 +94,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_form_urlencoded`](rs_form_urlencoded/README.md) | form and query text, as `form_urlencoded` 1 |
 | [`rs_futures`](rs_futures/README.md) | streams, sinks and `join_all` on threads, as `futures` 0.3 |
 | [`rs_getrandom`](rs_getrandom/README.md) | random bytes, as `getrandom` |
+| [`rs_hmac`](rs_hmac/README.md) | HMAC over SHA-1 and SHA-2, as `hmac` |
 | [`rs_http`](rs_http/README.md) | the types of `http` 1 |
 | [`rs_keyring_core`](rs_keyring_core/README.md) | passwords, as `keyring-core` 1 |
 | [`rs_libc`](rs_libc/README.md) | process, user and clock calls of `libc` |
@@ -104,9 +106,11 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_pulldown_cmark`](rs_pulldown_cmark/README.md) | Markdown to events and HTML, as `pulldown-cmark` 0.12 |
 | [`rs_rand`](rs_rand/README.md) | the common part of `rand` 0.9 |
 | [`rs_regex`](rs_regex/README.md) | regular expressions, as `regex` |
+| [`rs_ring`](rs_ring/README.md) | ECDSA, ECDH, HKDF and AEAD through OpenSSL, as `ring` 0.17 |
 | [`rs_rusqlite`](rs_rusqlite/README.md) | SQLite, as `rusqlite` |
 | [`rs_rust_decimal`](rs_rust_decimal/README.md) | decimal numbers, as `rust_decimal` 1.43 |
 | [`rs_serde`](rs_serde/README.md) | hand-written `serde` impls over `std::json`, as `serde` 1 |
+| [`rs_sha1`](rs_sha1/README.md) | SHA-1, as `sha1` |
 | [`rs_sha2`](rs_sha2/README.md) | SHA-256 and SHA-512, as `sha2` |
 | [`rs_sqlparser`](rs_sqlparser/README.md) | SQL to a syntax tree, as `sqlparser` 0.63 |
 | [`rs_sqlx`](rs_sqlx/README.md) | PostgreSQL client and pool, as `sqlx` 0.9 |
@@ -123,8 +127,9 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_tokio_postgres`](rs_tokio_postgres/README.md) | PostgreSQL client, as `tokio-postgres` 0.7 |
 | [`rs_tokio_util`](rs_tokio_util/README.md) | the codecs of `tokio-util` 0.7 |
 | [`rs_toml`](rs_toml/README.md) | TOML, as `toml` |
-| [`rs_tower`](rs_tower/README.md) | services and layers, as `tower` 0.5 |
+| [`rs_totp_rs`](rs_totp_rs/README.md) | the codes of authenticator apps, as `totp-rs` |
 | [`rs_tower_http`](rs_tower_http/README.md) | layers for HTTP and files served, as `tower-http` 0.6 |
+| [`rs_tower`](rs_tower/README.md) | services and layers, as `tower` 0.5 |
 | [`rs_tracing`](rs_tracing/README.md) | events and levels, as `tracing` 0.1 |
 | [`rs_tracing_subscriber`](rs_tracing_subscriber/README.md) | events as text, as `tracing-subscriber` 0.3 |
 | [`rs_tungstenite`](rs_tungstenite/README.md) | WebSockets, as `tungstenite` 0.27 |

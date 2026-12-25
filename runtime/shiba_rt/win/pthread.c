@@ -2,6 +2,7 @@
 // Declarations: win/include/pthread.h, time.h and sched.h.
 
 #define WIN32_LEAN_AND_MEAN
+#include <limits.h>
 #include <windows.h>
 #include <process.h>
 
@@ -120,6 +121,10 @@ int pthread_attr_destroy(pthread_attr_t *attr) {
 }
 
 int pthread_attr_setstacksize(pthread_attr_t *attr, size_t size) {
+  // `_beginthreadex` takes 32 bits.
+  if (size > UINT_MAX) {
+    return EINVAL;
+  }
   attr->stack_size = size;
   return 0;
 }

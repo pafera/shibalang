@@ -243,6 +243,10 @@ impl Chars {
 
 impl Iterator for Chars {
     type Item = char
+    /// The last value, from the end.
+    fn last(mut self) -> Option<char> {
+        self.next_back()
+    }
     fn size_hint(&self) -> (usize, Option<usize>) {
         let bytes = self.length - self.index
         ((bytes + 3) / 4, Some(bytes))
@@ -710,6 +714,10 @@ pub struct CharIndices<'a> {
 
 impl<'a> Iterator for CharIndices<'a> {
     type Item = (usize, char)
+    /// The last value, from the end.
+    fn last(mut self) -> Option<(usize, char)> {
+        self.next_back()
+    }
     fn size_hint(&self) -> (usize, Option<usize>) {
         let bytes = self.back - self.front
         ((bytes + 3) / 4, Some(bytes))
@@ -748,6 +756,10 @@ pub struct Bytes<'a> {
 
 impl<'a> Iterator for Bytes<'a> {
     type Item = u8
+    /// The last value, from the end.
+    fn last(mut self) -> Option<u8> {
+        self.next_back()
+    }
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
         let len = self.len()

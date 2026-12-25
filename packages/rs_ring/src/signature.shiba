@@ -1,0 +1,183 @@
+//! ECDSA on P-256 with SHA-256, a signature being r and s of 32 bytes each.
+use std::convert::{AsBytes, AsRef}
+use std::fmt
+use std::fmt::Debug
+
+use pkg::error::{KeyRejected, Unspecified}
+use pkg::hex
+use pkg::p256
+use pkg::p256::Pair
+use pkg::pkcs8
+use pkg::rand::SecureRandom
+
+/// A signature.
+#[derive(Clone, Copy)]
+pub struct Signature { value: [u8; 64] }
+
+impl AsBytes for Signature {
+    fn byte_slice(&self) -> &[u8] {
+        &self.value
+    }
+}
+
+impl AsRef<[u8]> for Signature {
+    fn as_ref(&self) -> &[u8] {
+        &self.value
+    }
+}
+
+/// A private key that can say its public one.
+pub trait KeyPair: Debug + Send + Sync {
+    type PublicKey: AsRef<[u8]> + Debug + Clone + Send + Sync
+    fn public_key(&self) -> &Self::PublicKey
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct EcdsaSigningAlgorithm(())
+
+pub static ECDSA_P256_SHA256_FIXED_SIGNING: EcdsaSigningAlgorithm = EcdsaSigningAlgorithm(())
+
+impl Debug for EcdsaSigningAlgorithm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.write_str("ECDSA_P256_SHA256_FIXED_SIGNING")
+    }
+}
+
+/// A key to sign with.
+pub struct EcdsaKeyPair {
+    pair: Pair
+    public_key: PublicKey
+}
+
+impl Debug for EcdsaKeyPair {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.debug_struct("EcdsaKeyPair").field("public_key", &self.public_key).finish()
+    }
+}
+
+impl EcdsaKeyPair {
+    /// A new key, to be stored.
+    pub fn generate_pkcs8(alg: &'static EcdsaSigningAlgorithm, rng: &dyn SecureRandom) -> Result<
+        pkcs8::Document,
+        Unspecified,
+    > {
+        Ok(pkcs8::wrap(&Pair::generate(rng)?))
+    }
+    pub fn from_pkcs8(
+        alg: &'static EcdsaSigningAlgorithm,
+        pkcs8: &[u8],
+        rng: &dyn SecureRandom,
+    ) -> Result<EcdsaKeyPair, KeyRejected> {
+        let (private_key, public_key) = pkg::pkcs8::unwrap(pkcs8)?
+        EcdsaKeyPair::from_private_key_and_public_key(alg, private_key, public_key, rng)
+    }
+    pub fn from_private_key_and_public_key(
+        alg: &'static EcdsaSigningAlgorithm,
+        private_key: &[u8],
+        public_key: &[u8],
+        rng: &dyn SecureRandom,
+    ) -> Result<EcdsaKeyPair, KeyRejected> {
+        let pair = Pair::from_private(private_key).map_err(
+            fn(_) { KeyRejected("InvalidComponent") },
+        )?
+        if public_key != &pair.public[..] {
+            return Err(KeyRejected("InconsistentComponents"))
+        }
+        Ok(EcdsaKeyPair { public_key: PublicKey(pair.public), pair })
+    }
+    /// Signs `message`. The nonce is OpenSSL's, from its own generator, the key
+    /// and the message; `rng` is not asked.
+    pub fn sign(&self, rng: &dyn SecureRandom, message: &[u8]) -> Result<Signature, Unspecified> {
+        Ok(Signature { value: self.pair.sign(message)? })
+    }
+}
+
+impl KeyPair for EcdsaKeyPair {
+    type PublicKey = PublicKey
+    fn public_key(&self) -> &PublicKey {
+        &self.public_key
+    }
+}
+
+/// A public key, an uncompressed point.
+#[derive(Clone, Copy)]
+pub struct PublicKey([u8; 65])
+
+impl AsBytes for PublicKey {
+    fn byte_slice(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl AsBytes for &PublicKey {
+    fn byte_slice(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl AsRef<[u8]> for PublicKey {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Debug for PublicKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.debug_tuple("PublicKey").field(&hex(&self.0)).finish()
+    }
+}
+
+/// A way to check signatures.
+pub trait VerificationAlgorithm: Debug + Send + Sync {
+    fn verify(&self, public_key: &[u8], msg: &[u8], signature: &[u8]) -> Result<(), Unspecified>
+}
+
+pub struct EcdsaVerificationAlgorithm(())
+
+pub static ECDSA_P256_SHA256_FIXED: EcdsaVerificationAlgorithm = EcdsaVerificationAlgorithm(())
+
+impl Debug for EcdsaVerificationAlgorithm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.write_str("ECDSA_P256_SHA256_FIXED")
+    }
+}
+
+impl VerificationAlgorithm for EcdsaVerificationAlgorithm {
+    fn verify(&self, public_key: &[u8], msg: &[u8], signature: &[u8]) -> Result<(), Unspecified> {
+        p256::verify(public_key, msg, signature)
+    }
+}
+
+/// A public key that is checked with each signature.
+#[derive(Clone, Copy)]
+pub struct UnparsedPublicKey<B> {
+    algorithm: &'static dyn VerificationAlgorithm
+    bytes: B
+}
+
+impl<B> UnparsedPublicKey<B> {
+    pub fn new(algorithm: &'static dyn VerificationAlgorithm, bytes: B) -> UnparsedPublicKey<B> {
+        UnparsedPublicKey { algorithm, bytes }
+    }
+}
+
+impl<B> UnparsedPublicKey<B> where B: AsBytes {
+    pub fn verify(&self, message: &[u8], signature: &[u8]) -> Result<(), Unspecified> {
+        self.algorithm.verify(self.bytes.byte_slice(), message, signature)
+    }
+}
+
+impl<B> AsRef<[u8]> for UnparsedPublicKey<B> where B: AsBytes {
+    fn as_ref(&self) -> &[u8] {
+        self.bytes.byte_slice()
+    }
+}
+
+impl<B> Debug for UnparsedPublicKey<B> where B: AsBytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.debug_struct("UnparsedPublicKey").field("algorithm", &self.algorithm).field(
+            "bytes",
+            &hex(self.bytes.byte_slice()),
+        ).finish()
+    }
+}

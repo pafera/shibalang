@@ -1,0 +1,177 @@
+use rs_sha1::Sha1
+use rs_sha2::{Sha256, Sha512}
+
+use pkg::*
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(fn(b) { format("{b:02x}") }).collect()
+}
+
+fn code<M>(key: &[u8], message: &[u8]) -> String where M: Mac {
+    let mut mac = M::new_from_slice(key).unwrap()
+    for part in message.chunks(7) {
+        mac.update(part)
+    }
+    hex(mac.finalize_reset().into_bytes().as_ref())
+}
+
+/// The cases of RFC 2202 for SHA-1, without the truncated one.
+#[test]
+fn rfc2202_sha1() {
+    assert_eq(
+        code::<Hmac<Sha1>>(&[0x0b; 20], b"Hi There"),
+        "b617318655057264e28bc0b6fb378c8ef146be00",
+    )
+    assert_eq(
+        code::<Hmac<Sha1>>(b"Jefe", b"what do ya want for nothing?"),
+        "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79",
+    )
+    assert_eq(
+        code::<Hmac<Sha1>>(&[0xaa; 20], &[0xdd; 50]),
+        "125d7342b9ac11cd91a39af48aa17b4f63f175d3",
+    )
+    assert_eq(
+        code::<Hmac<Sha1>>(
+            &[
+                0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
+                0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19,
+            ],
+            &[0xcd; 50],
+        ),
+        "4c9007f4026250c6bc8414f9bf50c86c2d7235da",
+    )
+    assert_eq(
+        code::<Hmac<Sha1>>(&[0xaa; 80], b"Test Using Larger Than Block-Size Key - Hash Key First"),
+        "aa4ae5e15272d00e95705637ce8a3b55ed402112",
+    )
+    assert_eq(
+        code::<Hmac<Sha1>>(
+            &[0xaa; 80],
+            b"Test Using Larger Than Block-Size Key and Larger Than One Block-Size Data",
+        ),
+        "e8e99d0f45237d786d6bbaa7965c7808bbff1a91",
+    )
+}
+
+/// The cases of RFC 4231 but the truncated one.
+#[test]
+fn rfc4231_sha2() {
+    assert_eq(
+        code::<Hmac<Sha256>>(&[0x0b; 20], b"Hi There"),
+        "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7",
+    )
+    assert_eq(
+        code::<Hmac<Sha512>>(&[0x0b; 20], b"Hi There"),
+        "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854",
+    )
+    assert_eq(
+        code::<Hmac<Sha256>>(b"Jefe", b"what do ya want for nothing?"),
+        "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
+    )
+    assert_eq(
+        code::<Hmac<Sha512>>(b"Jefe", b"what do ya want for nothing?"),
+        "164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737",
+    )
+    assert_eq(
+        code::<Hmac<Sha256>>(&[0xaa; 20], &[0xdd; 50]),
+        "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe",
+    )
+    assert_eq(
+        code::<Hmac<Sha512>>(&[0xaa; 20], &[0xdd; 50]),
+        "fa73b0089d56a284efb0f0756c890be9b1b5dbdd8ee81a3655f83e33b2279d39bf3e848279a722c806b485a47e67c807b946a337bee8942674278859e13292fb",
+    )
+    assert_eq(
+        code::<Hmac<Sha256>>(
+            &[
+                0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
+                0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19,
+            ],
+            &[0xcd; 50],
+        ),
+        "82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b",
+    )
+    assert_eq(
+        code::<Hmac<Sha512>>(
+            &[
+                0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
+                0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19,
+            ],
+            &[0xcd; 50],
+        ),
+        "b0ba465637458c6990e5a8c5f61d4af7e576d97ff94b872de76f8050361ee3dba91ca5c11aa25eb4d679275cc5788063a5f19741120c4f2de2adebeb10a298dd",
+    )
+    assert_eq(
+        code::<Hmac<Sha256>>(
+            &[0xaa; 131],
+            b"Test Using Larger Than Block-Size Key - Hash Key First",
+        ),
+        "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54",
+    )
+    assert_eq(
+        code::<Hmac<Sha512>>(
+            &[0xaa; 131],
+            b"Test Using Larger Than Block-Size Key - Hash Key First",
+        ),
+        "80b24263c7c1a3ebb71493c1dd7be8b49b46d1f41b4aeec1121b013783f8f3526b56d037e05f2598bd0fd2215d6a1e5295e64f73f63f0aec8b915a985d786598",
+    )
+    assert_eq(
+        code::<Hmac<Sha256>>(
+            &[0xaa; 131],
+            b"This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm.",
+        ),
+        "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2",
+    )
+    assert_eq(
+        code::<Hmac<Sha512>>(
+            &[0xaa; 131],
+            b"This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm.",
+        ),
+        "e37b6a775dc87dbaa4dfa9f96e5e3ffddebd71f8867289865df5a32d20cdc944b6022cac3c4982b10d5eeb55c3e4de15134676fb6de0446065c97440fa8c6a58",
+    )
+}
+
+#[test]
+fn verifies_only_the_code() {
+    let mut mac = Hmac::<Sha256>::new_from_slice(b"key").unwrap().chain_update("message")
+    let code = mac.clone().finalize().into_bytes()
+    let again = mac.clone()
+    assert_eq(again.clone().verify(&code), Ok(()))
+    assert_eq(again.clone().verify_slice(&code), Ok(()))
+    assert_eq(again.clone().verify_slice(&code[..31]), Err(MacError))
+    assert_eq(again.clone().verify_truncated_left(&code[..10]), Ok(()))
+    assert_eq(again.clone().verify_truncated_left(&code[1..10]), Err(MacError))
+    assert_eq(again.clone().verify_truncated_right(&code[22..]), Ok(()))
+    assert_eq(again.clone().verify_truncated_right(&[]), Err(MacError))
+    for at in 0..32 {
+        let mut wrong = code
+        wrong[at] ^= 1
+        assert_eq(again.clone().verify_slice(&wrong), Err(MacError))
+        assert(CtOutput::new(wrong) != CtOutput::new(code))
+    }
+    assert_eq(mac.verify_slice_reset(&code), Ok(()))
+    // Only the key is left.
+    mac.update(b"message")
+    assert_eq(mac.verify_reset(&code), Ok(()))
+    assert_eq(format("{mac:?}"), "Hmac { .. }")
+}
+
+/// As in Rust, only a tag of the right length ends the message.
+#[test]
+fn a_tag_of_another_length_resets_nothing() {
+    let mut mac = Hmac::<Sha256>::new_from_slice(b"k").unwrap()
+    mac.update(b"msg")
+    let tag = mac.clone().finalize().into_bytes()
+    assert_eq(mac.verify_slice_reset(&tag[..31]), Err(MacError))
+    assert_eq(mac.verify_slice_reset(b""), Err(MacError))
+    assert_eq(mac.verify_slice_reset(&tag), Ok(()))
+    assert_eq(mac.verify_slice_reset(&tag), Err(MacError))
+}
+
+#[test]
+fn written_bytes_are_taken_in() {
+    let mut mac = Hmac::<Sha1>::new_from_slice(b"k").unwrap()
+    let mut wanted = mac.clone()
+    std::io::copy(&mut std::io::Cursor::new(b"some text".to_vec()), &mut mac).unwrap()
+    wanted.update(b"some text")
+    assert(mac.finalize() == wanted.finalize(), "another code")
+}

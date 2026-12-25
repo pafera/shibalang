@@ -1,0 +1,288 @@
+//! What `totp-rs` takes from the crates `url` and `urlencoding`.
+use std::net::Ipv6Addr
+
+fn digit(byte: Option<&u8>) -> Option<u8> {
+    match *byte? {
+        b @ b'0'..=b'9' => Some(b - b'0')
+        b @ b'a'..=b'f' => Some(b - b'a' + 10)
+        b @ b'A'..=b'F' => Some(b - b'A' + 10)
+        _ => None
+    }
+}
+
+/// `text` with each `%41` as its byte, and `+` as a space if `plus`.
+fn percent_decode(text: &[u8], plus: bool) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::with_capacity(text.len())
+    let mut at = 0
+    while at < text.len() {
+        let pair = if text[at] == b'%' {
+            digit(text.get(at + 1)).zip(digit(text.get(at + 2)))
+        } else {
+            None
+        }
+        if let Some((high, low)) = pair {
+            out.push(high * 16 + low)
+            at += 3
+        } else {
+            out.push(
+                if plus && text[at] == b'+' {
+                    b' '
+                } else {
+                    text[at]
+                },
+            )
+            at += 1
+        }
+    }
+    out
+}
+
+/// `text` percent-decoded, or `None` if that is not UTF-8.
+pub(package) fn url_decode(text: &str) -> Option<String> {
+    String::from_utf8(percent_decode(text.as_bytes(), false)).ok()
+}
+
+/// `text` with all but letters, digits and `-._~` percent-encoded.
+pub(package) fn url_encode(text: &str) -> String {
+    escape(
+        text,
+        fn(b) {
+            !b.is_ascii_alphanumeric() &&
+                !match b {
+                    b'-' | b'.' | b'_' | b'~' => {
+                        true
+                    }
+                    _ => {
+                        false
+                    }
+                }
+        },
+    )
+}
+
+fn escape(text: &str, which: fn(u8) -> bool) -> String {
+    let mut out: Vec<u8> = Vec::with_capacity(text.len())
+    for &byte in text.as_bytes() {
+        if which(byte) {
+            out.extend_from_slice(format("%{byte:02X}").as_bytes())
+        } else {
+            out.push(byte)
+        }
+    }
+    String::from_utf8(out).unwrap()
+}
+
+/// Why a text is no URL.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParseError {
+    EmptyHost
+    InvalidPort
+    InvalidIpv6Address
+    InvalidDomainCharacter
+    RelativeUrlWithoutBase
+}
+
+impl std::fmt::Display for ParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) {
+        f.write_str(
+            match self {
+                ParseError::EmptyHost => "empty host"
+                ParseError::InvalidPort => "invalid port number"
+                ParseError::InvalidIpv6Address => "invalid IPv6 address"
+                ParseError::InvalidDomainCharacter => "invalid domain character"
+                ParseError::RelativeUrlWithoutBase => "relative URL without a base"
+            },
+        )
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+/// The parts of an `otpauth:` URL that a key is made of.
+pub(package) struct Link {
+    pub(package) scheme: String
+    /// Empty without one.
+    pub(package) host: String
+    pub(package) path: String
+    pub(package) query: String
+}
+
+impl Link {
+    /// Takes `text` apart as the URL standard does. Of another scheme only the name counts.
+    pub(package) fn parse(text: &str) -> Result<Link, ParseError> {
+        let text: String = text.trim_matches(fn(c: char) { c <= ' ' }).chars().filter(
+            fn(c) {
+                !match c {
+                    '\t' | '\n' | '\r' => {
+                        true
+                    }
+                    _ => {
+                        false
+                    }
+                }
+            },
+        ).collect()
+        let colon = text.find(':').ok_or(ParseError::RelativeUrlWithoutBase)?
+        let scheme = text[..colon].to_ascii_lowercase()
+        let first = scheme.as_bytes().first().is_some_and(fn(b) { b.is_ascii_alphabetic() })
+        if !first ||
+            !scheme.bytes().all(
+                fn(b) {
+                    b.is_ascii_alphanumeric() ||
+                        match b {
+                            b'+' | b'-' | b'.' => {
+                                true
+                            }
+                            _ => {
+                                false
+                            }
+                        }
+                },
+            ) {
+            return Err(ParseError::RelativeUrlWithoutBase)
+        }
+        if scheme != "otpauth" {
+            return Ok(
+                Link { scheme, host: String::new(), path: String::new(), query: String::new() },
+            )
+        }
+        let rest = &text[colon + 1..]
+        let rest = rest.split('#').next().unwrap()
+        let (rest, query) = rest.split_once('?').unwrap_or((rest, ""))
+        let (host, path) = match rest.strip_prefix("//") {
+            Some(rest) => {
+                let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()))
+                (parse_host(authority)?, path)
+            }
+            None => (String::new(), rest)
+        }
+        Ok(
+            Link {
+                scheme,
+                host,
+                path: parse_path(path),
+                query: query.to_string(),
+            },
+        )
+    }
+    /// The names and values of the query.
+    pub(package) fn pairs(&self) -> Vec<(String, String)> {
+        let decode = fn(text: &str) -> String {
+            String::from_utf8_lossy(&percent_decode(text.as_bytes(), true))
+        }
+        self.query.split('&').filter(fn(pair) { !pair.is_empty() }).map(
+            fn(pair) {
+                let (name, value) = pair.split_once('=').unwrap_or((pair, ""))
+                (decode(name), decode(value))
+            },
+        ).collect()
+    }
+}
+
+/// The host of `user:password@host:port`.
+fn parse_host(authority: &str) -> Result<String, ParseError> {
+    let (user, host) = match authority.rsplit_once('@') {
+        Some((_, host)) => (true, host)
+        None => (false, authority)
+    }
+    let end = if host.starts_with('[') {
+        host.find(']').ok_or(ParseError::InvalidIpv6Address)? + 1
+    } else {
+        host.find(':').unwrap_or(host.len())
+    }
+    let (host, port) = host.split_at(end)
+    let mut text = escape(host, fn(b) { b < 0x20 || b > 0x7e })
+    if host.is_empty() && (user || !port.is_empty()) {
+        return Err(ParseError::EmptyHost)
+    }
+    if host.starts_with('[') {
+        let address = host[1..end - 1].parse::<Ipv6Addr>().map_err(
+            fn(_) { ParseError::InvalidIpv6Address },
+        )?
+        if !(port.is_empty() || port.starts_with(':')) {
+            return Err(ParseError::InvalidIpv6Address)
+        }
+        text = ipv6(address)
+    } else if host.contains(fn(c: char) -> bool { "\0 #/:<>?@[\\]^|".contains(c) }) {
+        return Err(ParseError::InvalidDomainCharacter)
+    }
+    if let Some(port) = port.strip_prefix(':') {
+        if !port.is_empty() &&
+            (!port.bytes().all(fn(b) { b.is_ascii_digit() }) || port.parse::<u16>().is_err()) {
+            return Err(ParseError::InvalidPort)
+        }
+    }
+    Ok(text)
+}
+
+/// `address` in brackets, with `::` for the first of its longest runs of zeros.
+fn ipv6(address: Ipv6Addr) -> String {
+    let parts = address.segments()
+    let (mut start, mut length) = (0, 1)
+    for at in 0..8 {
+        let zeros = parts[at..].iter().take_while(fn(part) { **part == 0 }).count()
+        if zeros > length {
+            start = at
+            length = zeros
+        }
+    }
+    let join = fn(parts: &[u16]) -> String {
+        parts.iter().map(fn(part) { format("{part:x}") }).collect::<Vec<String>>().join(":")
+    }
+    if length < 2 {
+        return format("[{}]", join(&parts))
+    }
+    format("[{}::{}]", join(&parts[..start]), join(&parts[start + length..]))
+}
+
+/// Whether `part` is like `C:` or `C|`, which the crate `url` lets no `..` remove.
+fn drive_letter(part: &str) -> bool {
+    match part.as_bytes() {
+        [letter, b':' | b'|'] | [letter, b':' | b'|', b'\\', ..] => letter.is_ascii_alphabetic()
+        _ => false
+    }
+}
+
+/// `path` without `.` and `..`, with what a URL cannot hold percent-encoded.
+fn parse_path(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new()
+    let Some(rest) = path.strip_prefix('/') else {
+        return encode_path(path)
+    }
+    let count = rest.split('/').count()
+    for (at, part) in rest.split('/').enumerate() {
+        let last = at + 1 == count
+        match part.to_ascii_lowercase().replace("%2e", ".").as_str() {
+            "." => if last {
+                parts.push("")
+            }
+            ".." => {
+                if !parts.last().is_some_and(fn(part) { drive_letter(part) }) {
+                    parts.pop()
+                }
+                if last {
+                    parts.push("")
+                }
+            }
+            _ => parts.push(part)
+        }
+    }
+    "/".to_string() + &encode_path(&parts.join("/"))
+}
+
+fn encode_path(path: &str) -> String {
+    escape(
+        path,
+        fn(b) {
+            b <= 0x20 || b > 0x7e ||
+                match b {
+                    b'"' | b'#' | b'<' | b'>' | b'?' | b'^' | b'`' | b'{' | b'}' => {
+                        true
+                    }
+                    _ => {
+                        false
+                    }
+                }
+        },
+    )
+}
