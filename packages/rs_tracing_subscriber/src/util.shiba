@@ -3,12 +3,17 @@ use std::marker::Static
 
 use rs_tracing::SetGlobalDefaultError
 use rs_tracing::Subscriber
+use rs_tracing::subscriber::DefaultGuard
 
 /// `init`, on every subscriber.
 pub trait SubscriberInitExt: Subscriber + Sized + Static {
     /// Receive every event from now on, or fail when something already does.
     fn try_init(self) -> Result<(), SetGlobalDefaultError> {
         rs_tracing::set_global_default(Box::new(self))
+    }
+    /// Receive what this thread does until the guard is dropped.
+    fn set_default(self) -> DefaultGuard {
+        rs_tracing::subscriber::set_default(self)
     }
     /// `try_init`, or panic.
     fn init(self) {

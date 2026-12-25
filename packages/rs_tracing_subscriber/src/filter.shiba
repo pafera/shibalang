@@ -4,6 +4,7 @@ use std::env
 use std::fmt::Formatter
 
 use rs_tracing::Level
+pub use rs_tracing::level_filters::LevelFilter
 
 /// Directives by target: `info`, `warn,db=debug`, `net=off`.
 #[derive(Debug, Clone)]
@@ -60,6 +61,15 @@ impl EnvFilter {
     /// The filter in the variable `RUST_LOG`; only errors pass without one.
     pub fn from_default_env() -> EnvFilter {
         EnvFilter::new(env::var("RUST_LOG").unwrap_or_default())
+    }
+    /// The last level that passes for any target.
+    pub(package) fn last(&self) -> LevelFilter {
+        if self.directives.is_empty() {
+            return LevelFilter::ERROR
+        }
+        self.directives.iter().map(
+            fn(directive) { LevelFilter::from(directive.1) },
+        ).max().unwrap_or(LevelFilter::OFF)
     }
     /// The longest directive that starts `target` decides.
     pub(package) fn passes(&self, level: Level, target: &str) -> bool {

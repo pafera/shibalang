@@ -1,0 +1,293 @@
+//! Levels, and what does not change about a span or an event.
+use std::cmp::Ordering
+use std::fmt::Formatter
+use std::hash::DefaultHasher
+use std::hash::Hash
+use std::hash::Hasher
+use std::str::FromStr
+use std::sync::RwLock
+
+pub use pkg::Level
+use pkg::field::FieldSet
+
+/// The last level that passes. `OFF` lets none through.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LevelFilter { rank: u8 }
+
+impl LevelFilter {
+    pub const OFF: LevelFilter = LevelFilter { rank: 0 }
+    pub const ERROR: LevelFilter = LevelFilter { rank: 1 }
+    pub const WARN: LevelFilter = LevelFilter { rank: 2 }
+    pub const INFO: LevelFilter = LevelFilter { rank: 3 }
+    pub const DEBUG: LevelFilter = LevelFilter { rank: 4 }
+    pub const TRACE: LevelFilter = LevelFilter { rank: 5 }
+    pub fn from_level(level: Level) -> LevelFilter {
+        LevelFilter { rank: level.rank }
+    }
+    pub fn into_level(self) -> Option<Level> {
+        (self.rank > 0).then_some(Level { rank: self.rank })
+    }
+    /// The one that this thread's subscriber gave, or `TRACE`.
+    pub fn current() -> LevelFilter {
+        pkg::dispatcher::get_default(fn(to) { to.max_level() })
+    }
+    fn name(&self) -> &'static str {
+        match self.rank {
+            0 => "off"
+            1 => "error"
+            2 => "warn"
+            3 => "info"
+            4 => "debug"
+            _ => "trace"
+        }
+    }
+}
+
+impl Display for LevelFilter {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.pad(self.name())
+    }
+}
+
+impl Debug for LevelFilter {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.pad(&format("LevelFilter::{}", self.name().to_uppercase()))
+    }
+}
+
+impl From<Level> for LevelFilter {
+    fn from(level: Level) -> LevelFilter {
+        LevelFilter::from_level(level)
+    }
+}
+
+impl From<Option<Level>> for LevelFilter {
+    fn from(level: Option<Level>) -> LevelFilter {
+        level.map_or(LevelFilter::OFF, LevelFilter::from_level)
+    }
+}
+
+impl From<LevelFilter> for Option<Level> {
+    fn from(filter: LevelFilter) -> Option<Level> {
+        filter.into_level()
+    }
+}
+
+impl PartialEq<LevelFilter> for Level {
+    fn eq(&self, other: &LevelFilter) -> bool {
+        self.rank == other.rank
+    }
+}
+
+impl PartialOrd<LevelFilter> for Level {
+    fn partial_cmp(&self, other: &LevelFilter) -> Option<Ordering> {
+        self.rank.partial_cmp(&other.rank)
+    }
+}
+
+impl PartialEq<Level> for LevelFilter {
+    fn eq(&self, other: &Level) -> bool {
+        self.rank == other.rank
+    }
+}
+
+impl PartialOrd<Level> for LevelFilter {
+    fn partial_cmp(&self, other: &Level) -> Option<Ordering> {
+        self.rank.partial_cmp(&other.rank)
+    }
+}
+
+/// A text names no level.
+#[derive(Debug)]
+pub struct ParseLevelError {}
+
+impl Display for ParseLevelError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.pad(
+            "error parsing level: expected one of \"error\", \"warn\", \"info\", \"debug\", \"trace\", or a number 1-5",
+        )
+    }
+}
+
+impl std::error::Error for ParseLevelError {}
+
+impl FromStr for Level {
+    type Err = ParseLevelError
+    fn from_str(text: &str) -> Result<Level, ParseLevelError> {
+        let rank = match text.parse::<u8>() {
+            Ok(rank) => rank
+            Err(_) => return Level::parse(text).ok_or(ParseLevelError {})
+        }
+        if (1..=5).contains(&rank) {
+            Ok(Level { rank })
+        } else {
+            Err(ParseLevelError {})
+        }
+    }
+}
+
+/// A text names no filter.
+#[derive(Debug)]
+pub struct ParseLevelFilterError {}
+
+impl Display for ParseLevelFilterError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.pad(
+            "error parsing level filter: expected one of \"off\", \"error\", \"warn\", \"info\", \"debug\", \"trace\", or a number 0-5",
+        )
+    }
+}
+
+impl std::error::Error for ParseLevelFilterError {}
+
+impl FromStr for LevelFilter {
+    type Err = ParseLevelFilterError
+    fn from_str(text: &str) -> Result<LevelFilter, ParseLevelFilterError> {
+        if text.is_empty() {
+            return Ok(LevelFilter::ERROR)
+        }
+        if text == "0" || text.eq_ignore_ascii_case("off") {
+            return Ok(LevelFilter::OFF)
+        }
+        match text.parse::<Level>() {
+            Ok(level) => Ok(LevelFilter::from_level(level))
+            Err(_) => Err(ParseLevelFilterError {})
+        }
+    }
+}
+
+/// What does not change about a span or an event.
+#[derive(Clone, PartialEq)]
+pub struct Metadata<'a> {
+    name: &'static str
+    target: &'a str
+    level: Level
+    file: Option<&'static str>
+    line: Option<u32>
+    module_path: Option<&'static str>
+    fields: FieldSet
+    event: bool
+}
+
+impl<'a> Metadata<'a> {
+    /// Of a span `name`; its fields are those it is made with.
+    pub fn new(
+        name: &'static str,
+        target: &'a str,
+        level: Level,
+        file: Option<&'static str>,
+        line: Option<u32>,
+        module_path: Option<&'static str>,
+    ) -> Metadata<'a> {
+        Metadata {
+            name,
+            target,
+            level,
+            file,
+            line,
+            module_path,
+            fields: FieldSet::default(),
+            event: false,
+        }
+    }
+    pub(package) fn of_event(level: Level, target: &'a str, fields: FieldSet) -> Metadata<'a> {
+        Metadata {
+            name: "event",
+            target,
+            level,
+            file: None,
+            line: None,
+            module_path: None,
+            fields,
+            event: true,
+        }
+    }
+    /// For good, with these fields. Spans of one place in the source share it.
+    pub(package) fn kept(self, fields: FieldSet) -> &'static Metadata<'static> {
+        let mut hasher = DefaultHasher::new()
+        self.name.hash(&mut hasher)
+        self.target.hash(&mut hasher)
+        self.line.hash(&mut hasher)
+        fields.hash(&mut hasher)
+        let key = hasher.finish()
+        let same = fn(known: &&'static Metadata<'static>) -> bool {
+            known.name == self.name && known.target == self.target && known.level == self.level &&
+                known.line == self.line &&
+                known.file == self.file &&
+                known.module_path == self.module_path &&
+                known.fields == fields
+        }
+        let found = SITES.read().iter().find(fn(site) { site.0 == key && same(&site.1) }).map(
+            fn(site) { site.1 },
+        )
+        if let Some(found) = found {
+            return found
+        }
+        let target: &'static str = Box::leak(Box::new(String::from(self.target))).as_str()
+        let kept: &'static Metadata<'static> = Box::leak(
+            Box::new(
+                Metadata {
+                    name: self.name,
+                    target,
+                    level: self.level,
+                    file: self.file,
+                    line: self.line,
+                    module_path: self.module_path,
+                    fields,
+                    event: false,
+                },
+            ),
+        )
+        SITES.write().push((key, kept))
+        kept
+    }
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+    pub fn target(&self) -> &'a str {
+        self.target
+    }
+    pub fn level(&self) -> &Level {
+        &self.level
+    }
+    pub fn file(&self) -> Option<&'static str> {
+        self.file
+    }
+    pub fn line(&self) -> Option<u32> {
+        self.line
+    }
+    pub fn module_path(&self) -> Option<&'static str> {
+        self.module_path
+    }
+    pub fn fields(&self) -> &FieldSet {
+        &self.fields
+    }
+    pub fn is_event(&self) -> bool {
+        self.event
+    }
+    pub fn is_span(&self) -> bool {
+        !self.event
+    }
+}
+
+impl<'a> Debug for Metadata<'a> {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let mut out = formatter.debug_struct("Metadata")
+        out.field("name", &self.name)
+        out.field("target", &self.target)
+        out.field("level", &self.level)
+        if let Some(path) = &self.module_path {
+            out.field("module_path", path)
+        }
+        if let Some(file) = &self.file {
+            out.field("file", file)
+        }
+        if let Some(line) = &self.line {
+            out.field("line", line)
+        }
+        out.field("fields", &pkg::field::display(&self.fields))
+        out.finish()
+    }
+}
+
+static SITES: RwLock<Vec<(u64, &'static Metadata<'static>)>> = RwLock::new(Vec::new())

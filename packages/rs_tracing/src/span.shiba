@@ -1,0 +1,421 @@
+//! Spans: what a program is busy with, from the first `enter` to the last handle.
+use std::fmt
+use std::marker::PhantomData
+use std::ops::Deref
+
+use pkg::dispatcher
+use pkg::dispatcher::Dispatch
+use pkg::field
+use pkg::field::Field
+use pkg::field::FieldSet
+use pkg::field::FieldValue
+use pkg::field::Value
+use pkg::field::Visit
+pub use pkg::metadata::Metadata
+
+/// Which span; the subscriber gives it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Id(u64)
+
+impl Id {
+    /// Panics for 0, as in Rust.
+    pub fn from_u64(id: u64) -> Id {
+        assert(id != 0, "span IDs must be > 0")
+        Id(id)
+    }
+    pub fn into_u64(&self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Clone)]
+enum Parent {
+    Current
+    Root
+    Of(Id)
+}
+
+/// A new span, as a subscriber sees it.
+pub struct Attributes<'a> {
+    metadata: &'static Metadata<'static>
+    values: &'a [(&'static str, FieldValue)]
+    parent: Parent
+}
+
+impl<'a> Attributes<'a> {
+    pub fn metadata(&self) -> &'static Metadata<'static> {
+        self.metadata
+    }
+    pub fn fields(&self) -> &FieldSet {
+        self.metadata.fields()
+    }
+    /// Show `visitor` each field that has a value.
+    pub fn record(&self, visitor: &mut dyn Visit) {
+        field::visit(self.metadata.fields(), self.values, visitor)
+    }
+    /// Whether `field` has a value.
+    pub fn contains(&self, field: &Field) -> bool {
+        holds(self.values, field)
+    }
+    /// Whether no field has a value.
+    pub fn is_empty(&self) -> bool {
+        self.values.iter().all(fn(value) { value.1 == FieldValue::Empty })
+    }
+    /// Each field and its value, `Empty` ones too.
+    pub fn __values(&self) -> &[(&'static str, FieldValue)] {
+        self.values
+    }
+    /// The parent it was given.
+    pub fn parent(&self) -> Option<&Id> {
+        match &self.parent {
+            Parent::Of(id) => Some(id)
+            _ => None
+        }
+    }
+    /// Whether the span its thread is in is the parent.
+    pub fn is_contextual(&self) -> bool {
+        match self.parent {
+            Parent::Current => {
+                true
+            }
+            _ => {
+                false
+            }
+        }
+    }
+    pub fn is_root(&self) -> bool {
+        match self.parent {
+            Parent::Root => {
+                true
+            }
+            _ => {
+                false
+            }
+        }
+    }
+}
+
+impl<'a> fmt::Debug for Attributes<'a> {
+    fn fmt(&self, formatter: &mut fmt::Formatter) {
+        formatter.debug_struct("Attributes").field("metadata", self.metadata).field(
+            "values",
+            &self.values,
+        ).finish()
+    }
+}
+
+fn holds(values: &[(&'static str, FieldValue)], field: &Field) -> bool {
+    values.iter().any(fn(value) { value.0 == field.name() && value.1 != FieldValue::Empty })
+}
+
+/// Values recorded on a span after it was made.
+pub struct Record<'a> {
+    known: &'a FieldSet
+    values: &'a [(&'static str, FieldValue)]
+}
+
+impl<'a> Record<'a> {
+    /// Show `visitor` each value.
+    pub fn record(&self, visitor: &mut dyn Visit) {
+        field::visit(self.known, self.values, visitor)
+    }
+    pub fn contains(&self, field: &Field) -> bool {
+        holds(self.values, field)
+    }
+    pub fn len(&self) -> usize {
+        self.values.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+    pub fn __values(&self) -> &[(&'static str, FieldValue)] {
+        self.values
+    }
+}
+
+impl<'a> fmt::Debug for Record<'a> {
+    fn fmt(&self, formatter: &mut fmt::Formatter) {
+        formatter.debug_struct("Record").field("values", &self.values).finish()
+    }
+}
+
+/// What a subscriber knows of the span its thread is in.
+#[derive(Clone, Debug)]
+pub struct Current {
+    known: bool
+    span: Option<(Id, &'static Metadata<'static>)>
+}
+
+impl Current {
+    pub fn new(id: Id, metadata: &'static Metadata<'static>) -> Current {
+        Current { known: true, span: Some((id, metadata)) }
+    }
+    /// The thread is in no span.
+    pub fn none() -> Current {
+        Current { known: true, span: None }
+    }
+    /// The subscriber does not keep track.
+    pub(package) fn unknown() -> Current {
+        Current { known: false, span: None }
+    }
+    pub fn is_known(&self) -> bool {
+        self.known
+    }
+    pub fn into_inner(self) -> Option<(Id, &'static Metadata<'static>)> {
+        self.span
+    }
+    pub fn id(&self) -> Option<&Id> {
+        self.span.as_ref().map(fn(span) { &span.0 })
+    }
+    pub fn metadata(&self) -> Option<&'static Metadata<'static>> {
+        self.span.as_ref().map(fn(span) { span.1 })
+    }
+}
+
+struct Inner {
+    id: Id
+    to: Dispatch
+}
+
+/// A handle of a span. It closes when the last handle is dropped, and the spans in it have.
+#[derive(Default)]
+pub struct Span {
+    /// `None` when nothing records it.
+    inner: Option<Inner>
+    metadata: Option<&'static Metadata<'static>>
+}
+
+impl Span {
+    /// One in the span this thread is in, or `none` when it is not wanted.
+    /// `info_span!("name", a = 1, b = %x, c = Empty)` is `Span::new(Metadata::new("name", ..),
+    /// &[("a", field::of(1)), ("b", field::of(field::display(x))), ("c", field::of(Empty))])`.
+    pub fn new(metadata: Metadata, values: &[(&'static str, FieldValue)]) -> Span {
+        Span::make(metadata, values, Parent::Current)
+    }
+    /// One without a parent.
+    pub fn new_root(metadata: Metadata, values: &[(&'static str, FieldValue)]) -> Span {
+        Span::make(metadata, values, Parent::Root)
+    }
+    /// One in `parent`, or without a parent for `None`.
+    pub fn child_of(
+        parent: Option<Id>,
+        metadata: Metadata,
+        values: &[(&'static str, FieldValue)],
+    ) -> Span {
+        Span::make(metadata, values, parent.map_or(Parent::Root, Parent::Of))
+    }
+    fn make(metadata: Metadata, values: &[(&'static str, FieldValue)], parent: Parent) -> Span {
+        let names = values.iter().map(fn(value) { value.0 }).collect()
+        let metadata = metadata.kept(FieldSet::of(names))
+        dispatcher::get_default(
+            fn(to) {
+                if !to.enabled(metadata) {
+                    return Span::none()
+                }
+                let id = to.new_span(&Attributes { metadata, values, parent })
+                Span { inner: Some(Inner { id, to: to.clone() }), metadata: Some(metadata) }
+            },
+        )
+    }
+    /// One that is no span.
+    pub fn none() -> Span {
+        Span { inner: None, metadata: None }
+    }
+    /// The one this thread is in.
+    pub fn current() -> Span {
+        dispatcher::get_default(
+            fn(to) {
+                let Some((id, metadata)) = to.current_span().into_inner() else {
+                    return Span::none()
+                }
+                let id = to.clone_span(&id)
+                Span { inner: Some(Inner { id, to: to.clone() }), metadata: Some(metadata) }
+            },
+        )
+    }
+    pub fn is_none(&self) -> bool {
+        self.inner.is_none() && self.metadata.is_none()
+    }
+    /// Whether nothing records it.
+    pub fn is_disabled(&self) -> bool {
+        self.inner.is_none()
+    }
+    pub fn id(&self) -> Option<Id> {
+        self.inner.as_ref().map(fn(inner) { inner.id.clone() })
+    }
+    pub fn metadata(&self) -> Option<&'static Metadata<'static>> {
+        self.metadata
+    }
+    /// The field `name`, if it was made with one.
+    pub fn field(&self, name: &str) -> Option<Field> {
+        self.metadata?.fields().field(name)
+    }
+    pub fn has_field(&self, name: &str) -> bool {
+        self.field(name).is_some()
+    }
+    /// Set a field it was made with; another one is ignored.
+    pub fn record<V>(&self, field: &str, value: V) -> &Span where V: Value {
+        if let (Some(inner), Some(metadata)) = (&self.inner, self.metadata) {
+            if let Some(known) = metadata.fields().field(field) {
+                let values = [(known.name(), value.__field_value())]
+                inner.to.record(&inner.id, &Record { known: metadata.fields(), values: &values })
+            }
+        }
+        self
+    }
+    /// Say that `from` led to this one.
+    pub fn follows_from(&self, from: impl Into<Option<Id>>) -> &Span {
+        if let (Some(inner), Some(from)) = (&self.inner, from.into()) {
+            inner.to.record_follows_from(&inner.id, &from)
+        }
+        self
+    }
+    /// This thread is in the span until the guard is dropped.
+    pub fn enter(&self) -> Entered<'_> {
+        if let Some(inner) = &self.inner {
+            inner.to.enter(&inner.id)
+        }
+        Entered { span: self, stays: PhantomData }
+    }
+    /// This thread is in the span until the guard is dropped.
+    pub fn entered(self) -> EnteredSpan {
+        if let Some(inner) = &self.inner {
+            inner.to.enter(&inner.id)
+        }
+        EnteredSpan { span: self, stays: PhantomData }
+    }
+    /// Runs `f` in the span.
+    pub fn in_scope<F, T>(&self, f: F) -> T where F: FnOnce() -> T {
+        let _entered = self.enter()
+        f()
+    }
+    /// This one, or the current one if nothing records this.
+    pub fn or_current(self) -> Span {
+        if self.is_disabled() {
+            Span::current()
+        } else {
+            self
+        }
+    }
+    /// `f` of the span's id and what records it.
+    pub fn with_subscriber<F, T>(&self, f: F) -> Option<T> where F: FnOnce((&Id, &Dispatch)) -> T {
+        self.inner.as_ref().map(fn(inner) { f((&inner.id, &inner.to)) })
+    }
+}
+
+impl Clone for Span {
+    fn clone(&self) -> Span {
+        let inner = self.inner.as_ref().map(
+            fn(inner) { Inner { id: inner.to.clone_span(&inner.id), to: inner.to.clone() } },
+        )
+        Span { inner, metadata: self.metadata }
+    }
+}
+
+impl Drop for Span {
+    fn drop(&mut self) {
+        if let Some(inner) = &self.inner {
+            inner.to.try_close(inner.id.clone())
+        }
+    }
+}
+
+/// Handles of one span are equal, and so are those of none.
+impl PartialEq for Span {
+    fn eq(&self, other: &Span) -> bool {
+        match (&self.metadata, &other.metadata) {
+            (Some(mine), Some(theirs)) => mine == theirs && self.id() == other.id()
+            _ => false
+        }
+    }
+}
+
+impl fmt::Debug for Span {
+    fn fmt(&self, formatter: &mut fmt::Formatter) {
+        let mut out = formatter.debug_struct("Span")
+        let Some(metadata) = self.metadata else {
+            out.field("none", &true)
+            out.finish()
+            return
+        }
+        out.field("name", &metadata.name())
+        out.field("level", metadata.level())
+        out.field("target", &metadata.target())
+        match &self.inner {
+            Some(inner) => {
+                out.field("id", &inner.id)
+            }
+            None => {
+                out.field("disabled", &true)
+            }
+        }
+        if let Some(path) = &metadata.module_path() {
+            out.field("module_path", path)
+        }
+        if let Some(line) = &metadata.line() {
+            out.field("line", line)
+        }
+        if let Some(file) = &metadata.file() {
+            out.field("file", file)
+        }
+        out.finish()
+    }
+}
+
+impl From<&Span> for Option<Id> {
+    fn from(span: &Span) -> Option<Id> {
+        span.id()
+    }
+}
+
+impl From<Span> for Option<Id> {
+    fn from(span: Span) -> Option<Id> {
+        span.id()
+    }
+}
+
+fn leave(span: &Span) {
+    if let Some(inner) = &span.inner {
+        inner.to.exit(&inner.id)
+    }
+}
+
+/// What `Span::enter` gives: the thread leaves the span when it is dropped.
+pub struct Entered<'a> {
+    span: &'a Span
+    stays: PhantomData<*const u8>
+}
+
+impl<'a> Drop for Entered<'a> {
+    fn drop(&mut self) {
+        leave(self.span)
+    }
+}
+
+/// What `Span::entered` gives: `Entered` that owns the span.
+pub struct EnteredSpan {
+    span: Span
+    stays: PhantomData<*const u8>
+}
+
+impl EnteredSpan {
+    /// Leave the span, and have its handle back.
+    pub fn exit(mut self) -> Span {
+        let span = std::mem::take(&mut self.span)
+        leave(&span)
+        span
+    }
+}
+
+impl Deref for EnteredSpan {
+    type Target = Span
+    fn deref(&self) -> &Span {
+        &self.span
+    }
+}
+
+impl Drop for EnteredSpan {
+    fn drop(&mut self) {
+        leave(&self.span)
+    }
+}

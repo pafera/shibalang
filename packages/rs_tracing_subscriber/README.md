@@ -37,9 +37,32 @@ fn main() {
 }
 ```
 
-Differences from Rust: `MakeWriter` has no lifetime, so an `impl` of it is
-`impl MakeWriter for W`. A filter's directives name targets only, so one for a
-span or a field (`[span]=info`) is an error.
+A layer of your own is an `impl Layer<S>`, with Rust's methods. `ctx.span(id)` gives the
+span with its `extensions_mut()`, where `S: LookupSpan`:
 
-Left out: a filter for one layer (`with_filter`), `LevelFilter`, `reload`, the
-JSON, compact and pretty formats, timers, and what a `Registry` knows of spans.
+```shiba
+use rs_tracing::span::Attributes
+use rs_tracing::span::Id
+use rs_tracing_subscriber::layer::Context
+use rs_tracing_subscriber::layer::Layer
+use rs_tracing_subscriber::registry::LookupSpan
+
+struct Names
+
+impl<S> Layer<S> for Names where S: LookupSpan {
+    fn on_new_span(&self, attrs: &Attributes, id: &Id, ctx: Context<S>) {
+        println("{}", ctx.span(id).unwrap().name())
+    }
+}
+```
+
+Differences from Rust:
+
+- `MakeWriter` has no lifetime, so an `impl` of it is `impl MakeWriter for W`.
+- A filter's directives name targets only, so one for a span or a field (`[span]=info`) is
+  an error.
+- `LookupSpan` cannot be implemented: a stack must start at `registry()` or `fmt()`.
+- A layer's `register_callsite` is never called.
+
+Left out: a filter for one layer (`with_filter`), `and_then`, `reload`, the JSON, compact
+and pretty formats, timers, and lines for a span's start and end (`with_span_events`).

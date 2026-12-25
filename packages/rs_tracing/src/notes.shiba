@@ -1,0 +1,129 @@
+//! What a field held before it became text, for subscribers that send values on.
+//!
+//! `event` takes each field as text. `value` notes the text it made with the value
+//! it made it from, and `event` looks there.
+use std::any
+use std::cell::RefCell
+use std::thread::LocalKey
+
+use pkg::field::FieldValue
+
+struct Note {
+    /// Where the text is.
+    at: usize
+    text: String
+    value: FieldValue
+}
+
+/// The most notes a thread holds, if it makes values and sends no event.
+const MOST: usize = 64
+
+fn none() -> RefCell<Vec<Note>> {
+    RefCell::new(Vec::new())
+}
+
+static NOTES: LocalKey<RefCell<Vec<Note>>> = LocalKey::new(none)
+
+/// Remember that `text`, which `Debug` wrote, is a `T`.
+pub(package) fn note<T>(text: &String) where T: ?Sized {
+    let Some(value) = read(any::type_name::<T>(), text) else {
+        return
+    }
+    NOTES.with(
+        fn(notes) {
+            let mut notes = notes.borrow_mut()
+            if notes.len() == MOST {
+                notes.remove(0)
+            }
+            notes.push(Note { at: text.as_ptr() as usize, text: text.clone(), value })
+        },
+    )
+}
+
+/// The value `text` was made from; one that `value` did not make is text.
+pub(package) fn of(text: &String) -> FieldValue {
+    let at = text.as_ptr() as usize
+    let found = NOTES.with(
+        fn(notes) {
+            notes.borrow().iter().rev().find(fn(note) { note.at == at && note.text == *text }).map(
+                fn(note) { note.value.clone() },
+            )
+        },
+    )
+    found.unwrap_or_else(fn() { FieldValue::Text(text.clone()) })
+}
+
+/// Forget those of `fields`.
+pub(package) fn forget(fields: &[(&'static str, String)]) {
+    NOTES.with(
+        fn(notes) {
+            let mut notes = notes.borrow_mut()
+            if !notes.is_empty() {
+                notes.retain(
+                    fn(note) {
+                        !fields.iter().any(fn(field) { field.1.as_ptr() as usize == note.at })
+                    },
+                )
+            }
+        },
+    )
+}
+
+/// The value of type `name` that `Debug` wrote as `text`; `None` if text is all it is.
+fn read(name: &str, text: &str) -> Option<FieldValue> {
+    if let Some(name) = name.strip_prefix("&") {
+        let name = name.strip_prefix("'static ").unwrap_or(name)
+        return read(name.strip_prefix("mut ").unwrap_or(name), text)
+    }
+    if let Some(inner) = name.strip_prefix("Option<").and_then(
+        fn(rest) { rest.strip_suffix(">") },
+    ) {
+        return match text.strip_prefix("Some(").and_then(fn(rest) { rest.strip_suffix(")") }) {
+            Some(held) => {
+                Some(
+                    read(inner, held).unwrap_or_else(fn() { FieldValue::Text(String::from(held)) }),
+                )
+            }
+            None => Some(FieldValue::Empty)
+        }
+    }
+    match name {
+        "bool" => Some(FieldValue::Bool(text == "true"))
+        "i8" | "i16" | "i32" | "i64" | "isize" => text.parse::<i64>().ok().map(FieldValue::I64)
+        "u8" | "u16" | "u32" | "u64" | "usize" => text.parse::<u64>().ok().map(FieldValue::U64)
+        "i128" => text.parse::<i128>().ok().map(FieldValue::I128)
+        "u128" => text.parse::<u128>().ok().map(FieldValue::U128)
+        "f32" | "f64" => text.parse::<f64>().ok().map(FieldValue::F64)
+        "str" | "String" => Some(FieldValue::Str(unquoted(text)))
+        _ => None
+    }
+}
+
+/// The string that `Debug` wrote as `text`.
+fn unquoted(text: &str) -> String {
+    let inner = text.strip_prefix("\"").and_then(fn(rest) { rest.strip_suffix("\"") })
+    let inner = inner.unwrap_or(text)
+    let mut out = String::with_capacity(inner.len())
+    let mut chars = inner.chars()
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c)
+            continue
+        }
+        match chars.next() {
+            Some('n') => out.push('\n')
+            Some('r') => out.push('\r')
+            Some('t') => out.push('\t')
+            Some('0') => out.push('\0')
+            Some('u') => {
+                let code: String = chars.by_ref().skip(1).take_while(fn(c) { *c != '}' }).collect()
+                if let Some(c) = u32::from_str_radix(&code, 16).ok().and_then(char::from_u32) {
+                    out.push(c)
+                }
+            }
+            Some(c) => out.push(c)
+            None => {}
+        }
+    }
+    out
+}

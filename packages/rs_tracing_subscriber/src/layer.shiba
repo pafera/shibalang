@@ -1,65 +1,360 @@
 //! Subscribers made of layers.
+use std::any::Any
+use std::any::TypeId
+
 use filter::EnvFilter
 use registry::LookupSpan
+use registry::Registry
+use registry::Scope
+use registry::SpanRef
 use rs_tracing::Event
-use rs_tracing::Level
+use rs_tracing::Metadata
 use rs_tracing::Subscriber
+use rs_tracing::level_filters::LevelFilter
+use rs_tracing::span::Attributes
+use rs_tracing::span::Current
+use rs_tracing::span::Id
+use rs_tracing::span::Record
+use rs_tracing::subscriber::Interest
 
-/// Part of a subscriber `S`: it filters events, or does something with them.
+/// Part of a subscriber `S`: it filters events and spans, or does something with them.
 pub trait Layer<S>: Send + Sync {
-    /// Whether the event may go on, to the other layers too.
-    fn enabled(&self, level: Level, target: &str) -> bool {
+    /// It is about to be put around `subscriber`.
+    fn on_layer(&mut self, subscriber: &mut S) {}
+    /// Never called: `enabled` is asked each time.
+    fn register_callsite(&self, metadata: &'static Metadata<'static>) -> Interest {
+        Interest::always()
+    }
+    /// Whether the event or span may go on, to the other layers too.
+    fn enabled(&self, metadata: &Metadata, ctx: Context<S>) -> bool {
         true
     }
-    fn on_event(&self, event: &Event) {}
+    /// Nothing above this level is asked about.
+    fn max_level_hint(&self) -> Option<LevelFilter> {
+        None
+    }
+    /// Whether an event may go on, now that its fields are known.
+    fn event_enabled(&self, event: &Event, ctx: Context<S>) -> bool {
+        true
+    }
+    fn on_event(&self, event: &Event, ctx: Context<S>) {}
+    fn on_new_span(&self, attrs: &Attributes, id: &Id, ctx: Context<S>) {}
+    fn on_record(&self, id: &Id, values: &Record, ctx: Context<S>) {}
+    fn on_follows_from(&self, id: &Id, follows: &Id, ctx: Context<S>) {}
+    fn on_enter(&self, id: &Id, ctx: Context<S>) {}
+    fn on_exit(&self, id: &Id, ctx: Context<S>) {}
+    /// The span's last handle is gone. It is kept until every layer was told.
+    fn on_close(&self, id: Id, ctx: Context<S>) {}
+    /// The subscriber gave a clone of a span another id.
+    fn on_id_change(&self, old: &Id, new: &Id, ctx: Context<S>) {}
+    /// `None` in place of a layer.
+    fn __is_none(&self) -> bool {
+        false
+    }
+}
+
+/// What a layer can ask the subscriber below it.
+pub struct Context<'a, S> { below: &'a S }
+
+impl<'a, S> Clone for Context<'a, S> {
+    fn clone(&self) -> Context<'a, S> {
+        Context { below: self.below }
+    }
+}
+
+impl<'a, S> Context<'a, S> {
+    pub(package) fn new(below: &'a S) -> Context<'a, S> {
+        Context { below }
+    }
+}
+
+impl<'a, S> Context<'a, S> where S: Subscriber {
+    /// Whether the subscriber below wants it.
+    pub fn enabled(&self, metadata: &Metadata) -> bool {
+        self.below.enabled(metadata)
+    }
+    /// Send `event` to the subscriber below.
+    pub fn event(&self, event: &Event) {
+        self.below.event(event)
+    }
+    /// What is known of the span this thread is in.
+    pub fn current_span(&self) -> Current {
+        self.below.current_span()
+    }
+}
+
+impl<'a, S> Context<'a, S> where S: LookupSpan {
+    pub fn metadata(&self, id: &Id) -> Option<&'static Metadata<'static>> {
+        Some(self.span(id)?.metadata())
+    }
+    /// The span, while it is open.
+    pub fn span(&self, id: &Id) -> Option<SpanRef> {
+        self.below.span(id)
+    }
+    /// The span this thread is in.
+    pub fn lookup_current(&self) -> Option<SpanRef> {
+        let registry = self.below.__registry()
+        registry.span(registry.current_span().id()?)
+    }
+    pub fn exists(&self, id: &Id) -> bool {
+        self.span(id).is_some()
+    }
+    /// The span and those it is in.
+    pub fn span_scope(&self, id: &Id) -> Option<Scope> {
+        Some(self.span(id)?.scope())
+    }
+    /// The span an event is in.
+    pub fn event_span(&self, event: &Event) -> Option<SpanRef> {
+        self.lookup_current()
+    }
+    /// The spans an event is in.
+    pub fn event_scope(&self, event: &Event) -> Option<Scope> {
+        Some(self.event_span(event)?.scope())
+    }
 }
 
 /// `layer` around `inner`; see `SubscriberExt::with`.
 pub struct Layered<L, S> {
     layer: L
     inner: S
+    /// There are no layers below, so this one's hint is the hint.
+    first: bool
 }
+
+/// What `__part` gives for a stack in which a layer is `None`.
+struct Missing
+
+static MISSING: Missing = Missing
 
 /// `with`, on every subscriber.
 pub trait SubscriberExt: Subscriber + Sized {
     /// Add `layer`, which sees an event after those before it.
-    fn with<L>(self, layer: L) -> Layered<L, Self> where L: Layer<Self> {
-        Layered { layer, inner: self }
+    fn with<L>(mut self, mut layer: L) -> Layered<L, Self> where L: Layer<Self>, Self: 'static {
+        layer.on_layer(&mut self)
+        Layered { layer, inner: self, first: TypeId::of::<Self>() == TypeId::of::<Registry>() }
     }
 }
 
 impl<S> SubscriberExt for S where S: Subscriber {}
 
-impl<L, S> Subscriber for Layered<L, S> where L: Layer<S>, S: Subscriber {
-    fn enabled(&self, level: Level, target: &str) -> bool {
-        self.layer.enabled(level, target) && self.inner.enabled(level, target)
-    }
-    fn event(&self, event: &Event) {
-        self.inner.event(event)
-        self.layer.on_event(event)
+impl<L, S> Layered<L, S> where S: Subscriber {
+    fn below(&self) -> Context<'_, S> {
+        Context::new(&self.inner)
     }
 }
 
-impl<L, S> LookupSpan for Layered<L, S> where S: LookupSpan {}
+impl<L, S> Subscriber for Layered<L, S> where L: Layer<S> + 'static, S: Subscriber {
+    fn enabled(&self, metadata: &Metadata) -> bool {
+        self.layer.enabled(metadata, self.below()) && self.inner.enabled(metadata)
+    }
+    fn max_level_hint(&self) -> Option<LevelFilter> {
+        let own = self.layer.max_level_hint()
+        if self.first {
+            return own
+        }
+        let inner = self.inner.max_level_hint()
+        if self.layer.__is_none() {
+            inner
+        } else if self.inner.__part(TypeId::of::<Missing>()).is_some() {
+            own
+        } else {
+            own.max(inner)
+        }
+    }
+    fn event_enabled(&self, event: &Event) -> bool {
+        self.layer.event_enabled(event, self.below()) && self.inner.event_enabled(event)
+    }
+    fn event(&self, event: &Event) {
+        self.inner.event(event)
+        self.layer.on_event(event, self.below())
+    }
+    fn new_span(&self, span: &Attributes) -> Id {
+        let id = self.inner.new_span(span)
+        self.layer.on_new_span(span, &id, self.below())
+        id
+    }
+    fn record(&self, span: &Id, values: &Record) {
+        self.inner.record(span, values)
+        self.layer.on_record(span, values, self.below())
+    }
+    fn record_follows_from(&self, span: &Id, follows: &Id) {
+        self.inner.record_follows_from(span, follows)
+        self.layer.on_follows_from(span, follows, self.below())
+    }
+    fn enter(&self, span: &Id) {
+        self.inner.enter(span)
+        self.layer.on_enter(span, self.below())
+    }
+    fn exit(&self, span: &Id) {
+        self.inner.exit(span)
+        self.layer.on_exit(span, self.below())
+    }
+    fn clone_span(&self, span: &Id) -> Id {
+        let new = self.inner.clone_span(span)
+        if new != *span {
+            self.layer.on_id_change(span, &new, self.below())
+        }
+        new
+    }
+    fn try_close(&self, span: Id) -> bool {
+        let closed = self.inner.try_close(span.clone())
+        if closed {
+            self.layer.on_close(span, self.below())
+        }
+        closed
+    }
+    fn __closed(&self, span: Id) -> Option<Id> {
+        self.inner.__closed(span)
+    }
+    fn current_span(&self) -> Current {
+        self.inner.current_span()
+    }
+    fn __part(&self, asked: TypeId) -> Option<&dyn Any + 'static> {
+        if asked == TypeId::of::<L>() {
+            return Some(&self.layer)
+        }
+        if asked == TypeId::of::<Missing>() && self.layer.__is_none() {
+            return Some(&MISSING)
+        }
+        self.inner.__part(asked)
+    }
+}
+
+impl<L, S> LookupSpan for Layered<L, S> where S: LookupSpan {
+    fn __registry(&self) -> &Registry {
+        self.inner.__registry()
+    }
+}
 
 /// A filter for the whole stack.
 impl<S> Layer<S> for EnvFilter {
-    fn enabled(&self, level: Level, target: &str) -> bool {
-        self.passes(level, target)
+    fn enabled(&self, metadata: &Metadata, ctx: Context<S>) -> bool {
+        self.passes(*metadata.level(), metadata.target())
+    }
+    fn max_level_hint(&self) -> Option<LevelFilter> {
+        Some(self.last())
+    }
+}
+
+/// A filter for the whole stack.
+impl<S> Layer<S> for LevelFilter {
+    fn enabled(&self, metadata: &Metadata, ctx: Context<S>) -> bool {
+        *metadata.level() <= *self
+    }
+    fn max_level_hint(&self) -> Option<LevelFilter> {
+        Some(*self)
     }
 }
 
 /// `None` does nothing.
 impl<L, S> Layer<S> for Option<L> where L: Layer<S> {
-    fn enabled(&self, level: Level, target: &str) -> bool {
+    fn on_layer(&mut self, subscriber: &mut S) {
+        if let Some(layer) = self {
+            layer.on_layer(subscriber)
+        }
+    }
+    fn enabled(&self, metadata: &Metadata, ctx: Context<S>) -> bool {
         match self {
-            Some(layer) => layer.enabled(level, target)
+            Some(layer) => layer.enabled(metadata, ctx)
             None => true
         }
     }
-    fn on_event(&self, event: &Event) {
-        if let Some(layer) = self {
-            layer.on_event(event)
+    /// As in Rust, `None` alone on a registry lets nothing through.
+    fn max_level_hint(&self) -> Option<LevelFilter> {
+        match self {
+            Some(layer) => layer.max_level_hint()
+            None => Some(LevelFilter::OFF)
         }
+    }
+    fn event_enabled(&self, event: &Event, ctx: Context<S>) -> bool {
+        match self {
+            Some(layer) => layer.event_enabled(event, ctx)
+            None => true
+        }
+    }
+    fn __is_none(&self) -> bool {
+        self.as_ref().is_none_or(fn(layer) { layer.__is_none() })
+    }
+    fn on_event(&self, event: &Event, ctx: Context<S>) {
+        if let Some(layer) = self {
+            layer.on_event(event, ctx)
+        }
+    }
+    fn on_new_span(&self, attrs: &Attributes, id: &Id, ctx: Context<S>) {
+        if let Some(layer) = self {
+            layer.on_new_span(attrs, id, ctx)
+        }
+    }
+    fn on_record(&self, id: &Id, values: &Record, ctx: Context<S>) {
+        if let Some(layer) = self {
+            layer.on_record(id, values, ctx)
+        }
+    }
+    fn on_follows_from(&self, id: &Id, follows: &Id, ctx: Context<S>) {
+        if let Some(layer) = self {
+            layer.on_follows_from(id, follows, ctx)
+        }
+    }
+    fn on_enter(&self, id: &Id, ctx: Context<S>) {
+        if let Some(layer) = self {
+            layer.on_enter(id, ctx)
+        }
+    }
+    fn on_exit(&self, id: &Id, ctx: Context<S>) {
+        if let Some(layer) = self {
+            layer.on_exit(id, ctx)
+        }
+    }
+    fn on_close(&self, id: Id, ctx: Context<S>) {
+        if let Some(layer) = self {
+            layer.on_close(id, ctx)
+        }
+    }
+    fn on_id_change(&self, old: &Id, new: &Id, ctx: Context<S>) {
+        if let Some(layer) = self {
+            layer.on_id_change(old, new, ctx)
+        }
+    }
+}
+
+impl<L, S> Layer<S> for Box<L> where L: ?Sized + Layer<S> {
+    fn on_layer(&mut self, subscriber: &mut S) {
+        (**self).on_layer(subscriber)
+    }
+    fn enabled(&self, metadata: &Metadata, ctx: Context<S>) -> bool {
+        (**self).enabled(metadata, ctx)
+    }
+    fn max_level_hint(&self) -> Option<LevelFilter> {
+        (**self).max_level_hint()
+    }
+    fn event_enabled(&self, event: &Event, ctx: Context<S>) -> bool {
+        (**self).event_enabled(event, ctx)
+    }
+    fn __is_none(&self) -> bool {
+        (**self).__is_none()
+    }
+    fn on_event(&self, event: &Event, ctx: Context<S>) {
+        (**self).on_event(event, ctx)
+    }
+    fn on_new_span(&self, attrs: &Attributes, id: &Id, ctx: Context<S>) {
+        (**self).on_new_span(attrs, id, ctx)
+    }
+    fn on_record(&self, id: &Id, values: &Record, ctx: Context<S>) {
+        (**self).on_record(id, values, ctx)
+    }
+    fn on_follows_from(&self, id: &Id, follows: &Id, ctx: Context<S>) {
+        (**self).on_follows_from(id, follows, ctx)
+    }
+    fn on_enter(&self, id: &Id, ctx: Context<S>) {
+        (**self).on_enter(id, ctx)
+    }
+    fn on_exit(&self, id: &Id, ctx: Context<S>) {
+        (**self).on_exit(id, ctx)
+    }
+    fn on_close(&self, id: Id, ctx: Context<S>) {
+        (**self).on_close(id, ctx)
+    }
+    fn on_id_change(&self, old: &Id, new: &Id, ctx: Context<S>) {
+        (**self).on_id_change(old, new, ctx)
     }
 }

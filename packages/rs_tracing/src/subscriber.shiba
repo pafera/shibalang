@@ -1,0 +1,183 @@
+//! Choosing the subscriber of a program or a thread.
+use std::any::Any
+use std::any::TypeId
+use std::marker::Static
+use std::sync::Arc
+
+use pkg::Event
+pub use pkg::SetGlobalDefaultError
+pub use pkg::Subscriber
+pub use pkg::dispatcher::DefaultGuard
+use pkg::dispatcher::Dispatch
+use pkg::metadata::LevelFilter
+use pkg::metadata::Metadata
+use pkg::span::Attributes
+use pkg::span::Current
+use pkg::span::Id
+use pkg::span::Record
+
+/// Send every span and event to `subscriber` from now on. Only the first call does.
+pub fn set_global_default<S>(subscriber: S) -> Result<
+    (),
+    SetGlobalDefaultError,
+> where S: Subscriber + Static {
+    pkg::dispatcher::set_global_default(Dispatch::new(subscriber))
+}
+
+/// Send what this thread does to `subscriber` until the guard is dropped.
+pub fn set_default<S>(subscriber: S) -> DefaultGuard where S: Subscriber + Static {
+    pkg::dispatcher::set_default(&Dispatch::new(subscriber))
+}
+
+/// Send what this thread does in `f` to `subscriber`.
+pub fn with_default<S, F, T>(
+    subscriber: S,
+    f: F,
+) -> T where S: Subscriber + Static, F: FnOnce() -> T {
+    pkg::dispatcher::with_default(&Dispatch::new(subscriber), f)
+}
+
+/// What `register_callsite` gives. Nothing calls that here, so nothing asks for it.
+#[derive(Clone, Debug)]
+pub struct Interest { rank: u8 }
+
+impl Interest {
+    pub fn never() -> Interest {
+        Interest { rank: 0 }
+    }
+    pub fn sometimes() -> Interest {
+        Interest { rank: 1 }
+    }
+    pub fn always() -> Interest {
+        Interest { rank: 2 }
+    }
+    pub fn is_never(&self) -> bool {
+        self.rank == 0
+    }
+    pub fn is_sometimes(&self) -> bool {
+        self.rank == 1
+    }
+    pub fn is_always(&self) -> bool {
+        self.rank == 2
+    }
+}
+
+/// Drops everything.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoSubscriber
+
+impl NoSubscriber {
+    pub const fn new() -> NoSubscriber {
+        NoSubscriber
+    }
+}
+
+impl Subscriber for NoSubscriber {
+    fn enabled(&self, metadata: &Metadata) -> bool {
+        false
+    }
+    fn new_span(&self, span: &Attributes) -> Id {
+        Id::from_u64(0xDEAD)
+    }
+    fn record(&self, span: &Id, values: &Record) {}
+    fn record_follows_from(&self, span: &Id, follows: &Id) {}
+    fn event(&self, event: &Event) {}
+    fn enter(&self, span: &Id) {}
+    fn exit(&self, span: &Id) {}
+}
+
+impl<S> Subscriber for Box<S> where S: ?Sized + Subscriber {
+    fn register_callsite(&self, metadata: &'static Metadata<'static>) -> Interest {
+        (**self).register_callsite(metadata)
+    }
+    fn enabled(&self, metadata: &Metadata) -> bool {
+        (**self).enabled(metadata)
+    }
+    fn max_level_hint(&self) -> Option<LevelFilter> {
+        (**self).max_level_hint()
+    }
+    fn new_span(&self, span: &Attributes) -> Id {
+        (**self).new_span(span)
+    }
+    fn record(&self, span: &Id, values: &Record) {
+        (**self).record(span, values)
+    }
+    fn record_follows_from(&self, span: &Id, follows: &Id) {
+        (**self).record_follows_from(span, follows)
+    }
+    fn event_enabled(&self, event: &Event) -> bool {
+        (**self).event_enabled(event)
+    }
+    fn event(&self, event: &Event) {
+        (**self).event(event)
+    }
+    fn enter(&self, span: &Id) {
+        (**self).enter(span)
+    }
+    fn exit(&self, span: &Id) {
+        (**self).exit(span)
+    }
+    fn clone_span(&self, span: &Id) -> Id {
+        (**self).clone_span(span)
+    }
+    fn try_close(&self, span: Id) -> bool {
+        (**self).try_close(span)
+    }
+    fn __closed(&self, span: Id) -> Option<Id> {
+        (**self).__closed(span)
+    }
+    fn current_span(&self) -> Current {
+        (**self).current_span()
+    }
+    fn __part(&self, asked: TypeId) -> Option<&dyn Any + 'static> {
+        (**self).__part(asked)
+    }
+}
+
+impl<S> Subscriber for Arc<S> where S: ?Sized + Subscriber {
+    fn register_callsite(&self, metadata: &'static Metadata<'static>) -> Interest {
+        (**self).register_callsite(metadata)
+    }
+    fn enabled(&self, metadata: &Metadata) -> bool {
+        (**self).enabled(metadata)
+    }
+    fn max_level_hint(&self) -> Option<LevelFilter> {
+        (**self).max_level_hint()
+    }
+    fn new_span(&self, span: &Attributes) -> Id {
+        (**self).new_span(span)
+    }
+    fn record(&self, span: &Id, values: &Record) {
+        (**self).record(span, values)
+    }
+    fn record_follows_from(&self, span: &Id, follows: &Id) {
+        (**self).record_follows_from(span, follows)
+    }
+    fn event_enabled(&self, event: &Event) -> bool {
+        (**self).event_enabled(event)
+    }
+    fn event(&self, event: &Event) {
+        (**self).event(event)
+    }
+    fn enter(&self, span: &Id) {
+        (**self).enter(span)
+    }
+    fn exit(&self, span: &Id) {
+        (**self).exit(span)
+    }
+    fn clone_span(&self, span: &Id) -> Id {
+        (**self).clone_span(span)
+    }
+    fn try_close(&self, span: Id) -> bool {
+        (**self).try_close(span)
+    }
+    fn __closed(&self, span: Id) -> Option<Id> {
+        (**self).__closed(span)
+    }
+    fn current_span(&self) -> Current {
+        (**self).current_span()
+    }
+    fn __part(&self, asked: TypeId) -> Option<&dyn Any + 'static> {
+        (**self).__part(asked)
+    }
+}
