@@ -1,0 +1,48 @@
+//! stdout:
+//! idle false
+//! ready 100 of 100
+//! dropped wakers 0
+//! exit: 0
+//! wasm: skip networking (std::net is a P0007 stub on wasm32-wasip1)
+// A look at a `net::Poller` that does not wait: what is ready is found although another
+// descriptor was watched and removed before. Windows still reports the removed one.
+// And a `Waker` that is dropped is no event.
+use std::io::Write
+use std::net::Poller
+use std::net::TcpListener
+use std::net::TcpStream
+use std::time::Duration
+
+fn main() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap()
+    let (server, _) = listener.accept().unwrap()
+    client.write_all(b"x").unwrap()
+    // It has arrived.
+    assert_eq(server.peek(&mut [0u8]).unwrap(), 1)
+    let look = fn(poller: &Poller, fd: i32) {
+        poller.add(fd, 1, true, false).unwrap()
+        let found = poller.wait_one(Some(Duration::ZERO)).unwrap().is_some()
+        poller.remove(fd).unwrap()
+        found
+    }
+    println("idle {}", look(&Poller::new().unwrap(), client.fd()))
+    let mut found = 0
+    for _ in 0..100 {
+        let poller = Poller::new().unwrap()
+        let _ = look(&poller, client.fd())
+        if look(&poller, server.fd()) {
+            found += 1
+        }
+    }
+    println("ready {found} of 100")
+    let mut events = 0
+    for _ in 0..100 {
+        let poller = Poller::new().unwrap()
+        drop(poller.waker(2).unwrap())
+        if poller.wait_one(Some(Duration::from_millis(1))).unwrap().is_some() {
+            events += 1
+        }
+    }
+    println("dropped wakers {events}")
+}
