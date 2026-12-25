@@ -657,11 +657,12 @@ impl Manifest {
 }
 
 /// The top-level modules of `std`, which no dependency may be named.
-pub(crate) const STD_MODULES: [&str; 81] = [
+pub(crate) const STD_MODULES: [&str; 82] = [
     "alloc",
     "any",
     "any_tests",
     "array",
+    "ascii",
     "backtrace",
     "bench_tests",
     "borrow",

@@ -4541,7 +4541,9 @@ fn pids_of_exe(exe: &str) -> Vec<(i32, i32)> {
             let pgid: i32 = fields.next()?.parse().ok()?;
             // argv0 is the first token after pid/pgid; the build's linker
             // also names the binary (its -o path) but is not it.
-            if fields.next() == Some(exe) {
+            // A run starts its own link `app.run-<id>` to the program.
+            let name = fields.next().and_then(|name| name.strip_prefix(exe));
+            if name.is_some_and(|rest| rest.is_empty() || rest.starts_with(".run-")) {
                 Some((pid, pgid))
             } else {
                 None

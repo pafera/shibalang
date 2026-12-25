@@ -643,6 +643,13 @@ impl Rule<'_> {
                 Some(TokenTree::Ident(word)) if word == "env" || word == "option_env" => {
                     crate::tree::one_literal(&group.stream()).map(|(name, _)| (word, name))
                 }
+                // Its file is found from the source file: see `Names::includes`.
+                Some(TokenTree::Ident(word))
+                    if word.to_string().starts_with("include")
+                        && crate::tree::below_manifest(&group.stream()).is_some() =>
+                {
+                    continue;
+                }
                 _ => None,
             };
             let Some((word, name)) = name.filter(|(_, name)| name.starts_with("CARGO_")) else {

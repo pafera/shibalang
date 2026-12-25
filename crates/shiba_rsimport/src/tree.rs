@@ -473,6 +473,8 @@ pub struct Include {
     pub line: usize,
     /// The literal's value and place; `None` when it is not one literal.
     pub literal: Option<(String, Range<usize>)>,
+    /// The value is below the package's directory; the place is that of the `concat!`.
+    pub below_package: bool,
 }
 
 /// Look through every token of `text`, macro arguments too. `None` if it does not lex.
@@ -534,10 +536,12 @@ fn scan(tokens: TokenStream, names: &mut Names) {
                     continue;
                 }
                 if let Some(TokenTree::Group(group)) = tokens.get(at + 2) {
+                    let below = below_manifest(&group.stream());
                     names.includes.push(Include {
                         name: text,
                         line: word.span().start().line,
-                        literal: one_literal(&group.stream()),
+                        below_package: below.is_some(),
+                        literal: below.or_else(|| one_literal(&group.stream())),
                     });
                 }
             }
@@ -563,6 +567,37 @@ fn is_test(attribute: &TokenStream) -> bool {
         }
     }
     last.as_deref() == Some("test")
+}
+
+/// The file `concat!(env!("CARGO_MANIFEST_DIR"), "/a", "/b.txt")` names below that directory,
+/// and the place of the `concat!`.
+pub fn below_manifest(tokens: &TokenStream) -> Option<(String, Range<usize>)> {
+    use syn::{parse::Parser, punctuated::Punctuated, Expr, Lit, Token};
+    let list = Punctuated::<Expr, Token![,]>::parse_terminated;
+    let call = |expr: &Expr, name: &str| match expr {
+        Expr::Macro(call) if call.mac.path.segments.last()?.ident == name => {
+            list.parse2(call.mac.tokens.clone()).ok()
+        }
+        _ => None,
+    };
+    let text = |expr: &Expr| match expr {
+        Expr::Lit(of) => match &of.lit {
+            Lit::Str(text) => Some(text.value()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let whole = list.parse2(tokens.clone()).ok()?;
+    let parts = call(whole.first().filter(|_| whole.len() == 1)?, "concat")?;
+    let mut parts = parts.iter();
+    if text(call(parts.next()?, "env")?.first()?)? != "CARGO_MANIFEST_DIR" {
+        return None;
+    }
+    let value = parts.map(text).collect::<Option<String>>()?;
+    let value = value.strip_prefix('/')?.to_string();
+    let spans: Vec<_> = tokens.clone().into_iter().map(|one| one.span()).collect();
+    let place = spans.first()?.byte_range().start..spans.last()?.byte_range().end;
+    Some((value, place))
 }
 
 pub fn one_literal(tokens: &TokenStream) -> Option<(String, Range<usize>)> {

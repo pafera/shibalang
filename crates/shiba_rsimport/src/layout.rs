@@ -1418,12 +1418,18 @@ impl<'a> Files<'a> {
                 );
                 continue;
             };
+            let value = if include.below_package {
+                let dir = rust.parent().unwrap_or(Path::new(""));
+                paths::relative(dir, &package.dir.join(value))
+            } else {
+                value
+            };
             let Some(target) = self.included(plan, rust, include.line, &what, &value) else {
                 continue;
             };
             let from = out.parent().unwrap_or(Path::new(""));
             let path = paths::relative(from, &target);
-            if path != value {
+            if path != value || include.below_package {
                 edits.replace(range, format!("{path:?}"));
             }
         }

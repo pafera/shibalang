@@ -1476,9 +1476,9 @@ impl Futures<'_> {
     /// Whether `call` gives a request of `axum-test`, which has yet to be waited for: what waits
     /// for a body takes no arguments.
     fn is_request(&self, call: &syn::ExprMethodCall) -> bool {
-        (["bytes", "json", "text"].iter()).any(|name| call.method == name) && !call.args.is_empty()
-            || REQUESTS.iter().any(|name| call.method == name)
-                && self.crates.standing.contains("axum-test")
+        let is = |names: &[&str]| names.iter().any(|name| call.method == name);
+        self.crates.standing.contains("axum-test")
+            && (is(&["bytes", "json", "text"]) && !call.args.is_empty() || is(&REQUESTS))
     }
 
     /// Whether a method `name` that is not the project's is one of `axum`, `tower`, `mockito` or
@@ -3271,6 +3271,18 @@ mod tests {
         ] {
             assert!(out.contains(wanted), "{out}");
         }
+    }
+
+    #[test]
+    fn a_request_is_of_axum_test_only() {
+        let text = "struct A;\nimpl A {\n    async fn json(&self, a: u8) {}\n}\n\
+                    async fn f() {\n    for (b, n) in all() {\n        b.json(n).await;\n    }\n}\n";
+        let mut crates = Crate::default();
+        crates.standing.insert("tokio".into());
+        crates.asyncs.add(&syn::parse_file(text).expect("Rust"));
+        let out = rewrite(text, &crates).expect("Rust");
+        let out = out.expect("rewritten").text;
+        assert!(out.contains("b.json(n);"), "{out}");
     }
 
     #[test]

@@ -178,3 +178,6 @@ impl_supertrait_lifetimes E0805 impl Calls for Keep {
 
 # `Self::Out::BITS` is the constant of the type that `Out` names in the impl, so it compiles.
 assoc_type_item_miss E0409 Self::Out::BITS as i64
+
+# std has Rust's path `std::collections::btree_map::Entry` now.
+std_path_elsewhere E0405 use std::collections::btree_map::Entry

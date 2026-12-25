@@ -354,7 +354,8 @@ fn import_copies_what_a_string_names() {
         (
             "rs/app/src/lib.rs",
             "pub const A: &str = include_str!(\"../data/a.txt\");\n\
-             #[test]\nfn reads() {\n    let read = |name: &str| std::fs::read_to_string(name).unwrap();\n    \
+             const Y: &str = include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/tests/\", \"b/d.txt\",));\n\
+             #[test]\nfn reads() {\n    assert_eq!(Y, \"d\");\n    let read = |name: &str| std::fs::read_to_string(name).unwrap();\n    \
              assert_eq!(read(\"data/a.txt\"), A);\n    \
              assert_eq!(read(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/tests/b/c.json\")), \"{}\");\n    \
              let up = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).parent().unwrap();\n    \
@@ -365,6 +366,7 @@ fn import_copies_what_a_string_names() {
         ),
         ("rs/app/data/a.txt", "asset\n"),
         ("rs/app/tests/b/c.json", "{}"),
+        ("rs/app/tests/b/d.txt", "d"),
         ("rs/app/.env", "KEY=1"),
         ("rs/web/x/y.css", "y"),
         ("rs/web/x/.key", "no"),

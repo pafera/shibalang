@@ -188,7 +188,7 @@ fn hex_digit(byte: u8) -> u32 {
 }
 
 /// An IPv4 address.
-#[derive(Debug, Copy)]
+#[derive(Copy)]
 pub struct Ipv4Addr { octets: [u8; 4] }
 
 impl Clone for Ipv4Addr {
@@ -370,6 +370,12 @@ impl Ipv4Addr {
     }
 }
 
+impl Debug for Ipv4Addr {
+    fn fmt(&self, formatter: &mut Formatter) {
+        Display::fmt(self, formatter)
+    }
+}
+
 impl Display for Ipv4Addr {
     fn fmt(&self, formatter: &mut Formatter) {
         formatter.pad(
@@ -379,7 +385,7 @@ impl Display for Ipv4Addr {
 }
 
 /// An IPv6 address.
-#[derive(Debug, Copy)]
+#[derive(Copy)]
 pub struct Ipv6Addr { segments: [u16; 8] }
 
 impl Clone for Ipv6Addr {
@@ -681,6 +687,12 @@ impl Ipv6Addr {
     }
 }
 
+impl Debug for Ipv6Addr {
+    fn fmt(&self, formatter: &mut Formatter) {
+        Display::fmt(self, formatter)
+    }
+}
+
 impl Display for Ipv6Addr {
     fn fmt(&self, formatter: &mut Formatter) {
         match self.to_ipv4_mapped() {
@@ -766,7 +778,7 @@ impl Display for Ipv6Addr {
 /// An IPv4 or IPv6 address.
 ///
 /// The variants are Rust's `V4` and `V6` (they were `VFour`/`VSix`).
-#[derive(Debug, Copy)]
+#[derive(Copy)]
 pub enum IpAddr {
     /// An IPv4 address.
     V4(Ipv4Addr)
@@ -931,6 +943,12 @@ impl Hash for IpAddr {
                 v6.hash(state)
             }
         }
+    }
+}
+
+impl Debug for IpAddr {
+    fn fmt(&self, formatter: &mut Formatter) {
+        Display::fmt(self, formatter)
     }
 }
 

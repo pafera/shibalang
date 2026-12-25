@@ -27,7 +27,7 @@ fn main() {
     // The array's length and `port` say which types the numbers are.
     let port: u16 = 8080
     let local = SocketAddr::from(([127, 0, 0, 1], port))
-    println("{local} {}", local.ip() == IpAddr::from([127, 0, 0, 1]))
+    println("{}:{} {}", local.ip(), local.port(), local.ip() == IpAddr::from([127, 0, 0, 1]))
     println("{}", SocketAddrV6::new(Ipv6Addr::LOCALHOST, port, 0, 3))
     let mut words = BTreeMap::new()
     for word in ["b", "a", "b"] {

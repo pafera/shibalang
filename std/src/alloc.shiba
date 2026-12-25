@@ -158,7 +158,8 @@ impl Layout {
             self.align
         }
         let offset = self.size + next.align - 1 & !(next.align - 1)
-        if next.size > isize::MAX as usize - offset {
+        let most = isize::MAX as usize
+        if offset > most || next.size > most - offset {
             return Err(LayoutError {})
         }
         match Layout::from_size_align(offset + next.size, align) {

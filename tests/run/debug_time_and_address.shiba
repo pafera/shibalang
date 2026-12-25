@@ -1,0 +1,40 @@
+//! stdout:
+//! 1.5s 2s 1.5s 1.50s 1.500000000000s [        1.5s] [+1.5s    ]
+//! 999.9996ms 1000ms 1000.0ms 1000.00ms 999.999600000000ms [    1000.0ms] [+999.9996ms]
+//! 2.5s 2s 2.5s 2.50s 2.500000000000s [        2.5s] [+2.5s    ]
+//! 3.5s 4s 3.5s 3.50s 3.500000000000s [        3.5s] [+3.5s    ]
+//! 1.125s 1s 1.1s 1.12s 1.125000000000s [        1.1s] [+1.125s  ]
+//! 2.05µs 2µs 2.0µs 2.05µs 2.050000000000µs [       2.0µs] [+2.05µs  ]
+//! 7ns 7ns 7.0ns 7.00ns 7.000000000000ns [       7.0ns] [+7ns     ]
+//! 18446744073709551615.999999999s 18446744073709551616s 18446744073709551616.0s 18446744073709551616.00s 18446744073709551615.999999999000s [18446744073709551616.0s] [+18446744073709551615.999999999s]
+//! 0ns 0ns 0.0ns 0.00ns 0.000000000000ns [       0.0ns] [+0ns     ]
+//! 10.0.0.1 10.0.0.1 [    10.0.0.1]
+//! Some(::1) ::2
+//! true true
+//! exit: 0
+// `{:?}` of a time and of an address, as in Rust.
+use std::alloc::Layout
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr}
+use std::time::Duration
+
+fn main() {
+    let times = [
+        Duration::from_millis(1500),
+        Duration::new(0, 999_999_600),
+        Duration::new(2, 500_000_000),
+        Duration::new(3, 500_000_000),
+        Duration::new(1, 125_000_000),
+        Duration::from_nanos(2_050),
+        Duration::from_nanos(7),
+        Duration::new(u64::MAX, 999_999_999),
+        Duration::ZERO,
+    ]
+    for t in times {
+        println("{:?} {:.0?} {:.1?} {:.2?} {:.12?} [{:>12.1?}] [{:<+9?}]", t, t, t, t, t, t, t)
+    }
+    let v4 = Ipv4Addr::new(10, 0, 0, 1)
+    println("{:?} {:?} [{:>12?}]", v4, IpAddr::from(v4), v4)
+    println("{:?} {:?}", Some(Ipv6Addr::LOCALHOST), IpAddr::from([0u16, 0, 0, 0, 0, 0, 0, 2]))
+    let huge = Layout::from_size_align(isize::MAX as usize, 1).unwrap()
+    println("{} {}", huge.extend(Layout::new::<u64>()).is_err(), huge.extend(huge).is_err())
+}

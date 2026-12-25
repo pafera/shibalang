@@ -1812,8 +1812,9 @@ mod tests {
             }
             for scan in scans {
                 for declared in scan.types.iter().chain(&scan.traits) {
-                    // Rust's `rc::Weak` and `sync::Weak`; no lang lookup names `Weak`.
-                    if *declared == "Weak" {
+                    // Rust's `rc::Weak` and `sync::Weak`, and the `Iter`s of `path` and `sync`: no
+                    // lang lookup names `Weak`, and that of `Iter` names its module too.
+                    if matches!(*declared, "Weak" | "Iter") {
                         continue;
                     }
                     let owners = &owners[declared];

@@ -348,8 +348,8 @@ pub trait Sum<A = Self> {
     }
     /// The sum of what is left in `source`: what the iterator's `sum` calls.
     #[track_caller]
-    fn sum_source<S>(source: &mut S) -> Self where S: ?Sized + IterExt<A> {
-        Self::sum_items(source.drain_all())
+    fn sum_source<S>(source: S) -> Self where S: IterExt<A> {
+        Self::sum_items(source.into_items())
     }
 }
 
@@ -368,8 +368,8 @@ pub trait Product<A = Self> {
     }
     /// The product of what is left in `source`.
     #[track_caller]
-    fn product_source<S>(source: &mut S) -> Self where S: ?Sized + IterExt<A> {
-        Self::product_items(source.drain_all())
+    fn product_source<S>(source: S) -> Self where S: IterExt<A> {
+        Self::product_items(source.into_items())
     }
 }
 
@@ -381,7 +381,7 @@ impl<A, C, E> Sum<Result<A, E>> for Result<C, E> where C: Sum<A> {
         Ok(C::sum_items(values?))
     }
     #[track_caller]
-    fn sum_source<S>(source: &mut S) -> Result<C, E> where S: ?Sized + IterExt<Result<A, E>> {
+    fn sum_source<S>(source: S) -> Result<C, E> where S: IterExt<Result<A, E>> {
         let values: Result<Vec<A>, E> = FromIterator::from_source(source)
         Ok(C::sum_items(values?))
     }
@@ -395,7 +395,7 @@ impl<A, C> Sum<Option<A>> for Option<C> where C: Sum<A> {
         Some(C::sum_items(values?))
     }
     #[track_caller]
-    fn sum_source<S>(source: &mut S) -> Option<C> where S: ?Sized + IterExt<Option<A>> {
+    fn sum_source<S>(source: S) -> Option<C> where S: IterExt<Option<A>> {
         let values: Option<Vec<A>> = FromIterator::from_source(source)
         Some(C::sum_items(values?))
     }
@@ -409,7 +409,7 @@ impl<A, C, E> Product<Result<A, E>> for Result<C, E> where C: Product<A> {
         Ok(C::product_items(values?))
     }
     #[track_caller]
-    fn product_source<S>(source: &mut S) -> Result<C, E> where S: ?Sized + IterExt<Result<A, E>> {
+    fn product_source<S>(source: S) -> Result<C, E> where S: IterExt<Result<A, E>> {
         let values: Result<Vec<A>, E> = FromIterator::from_source(source)
         Ok(C::product_items(values?))
     }
@@ -423,7 +423,7 @@ impl<A, C> Product<Option<A>> for Option<C> where C: Product<A> {
         Some(C::product_items(values?))
     }
     #[track_caller]
-    fn product_source<S>(source: &mut S) -> Option<C> where S: ?Sized + IterExt<Option<A>> {
+    fn product_source<S>(source: S) -> Option<C> where S: IterExt<Option<A>> {
         let values: Option<Vec<A>> = FromIterator::from_source(source)
         Some(C::product_items(values?))
     }
@@ -822,15 +822,13 @@ pub trait IterExt<T> {
     }
     /// The sum of the values.
     #[track_caller]
-    fn sum<S>(self) -> S where S: Sum<T> {
-        let mut iter = self
-        S::sum_source(&mut iter)
+    fn sum<S>(self) -> S where S: Sum<T>, Self: Sized {
+        S::sum_source(self)
     }
     /// The product of the values.
     #[track_caller]
-    fn product<S>(self) -> S where S: Product<T> {
-        let mut iter = self
-        S::product_source(&mut iter)
+    fn product<S>(self) -> S where S: Product<T>, Self: Sized {
+        S::product_source(self)
     }
     /// The first value for which `predicate` holds.
     fn find<P>(&mut self, mut predicate: P) -> Option<T> where P: FnMut(&T) -> bool {

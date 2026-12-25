@@ -213,6 +213,21 @@ impl Formatter {
         }
         self.pad_around(text, "", "", padding, 1)
     }
+    /// `pad` of all of `text`, whatever the precision, with the sign of `{:+}`.
+    pub(package) fn pad_whole(&mut self, text: &str) {
+        let sign = if self.plus {
+            "+"
+        } else {
+            ""
+        }
+        let columns = char_count(text) + sign.len()
+        let padding = if self.width > columns {
+            self.width - columns
+        } else {
+            0
+        }
+        self.pad_around(text, sign, "", padding, 1)
+    }
     /// Append a number's text, which may start with `-`: the sign and base
     /// prefix the hole asks for, zero fill after them, right-aligned.
     pub fn write_number(&mut self, text: &str) {
