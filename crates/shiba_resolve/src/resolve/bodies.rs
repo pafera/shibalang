@@ -66,8 +66,10 @@ impl<'r, 'a> Lowering<'r, 'a> {
         // declared among; inner blocks push their own.
         if self.scopes.len() == 1 {
             for &(name, id) in &self.seeds {
-                // The fn's own `const N` parameter hides an outer `N`.
-                if !self.ctx.generics.iter().any(|(own, _)| *own == name) {
+                // The fn's own `const N` parameter hides an outer `N`; a
+                // type parameter is no value.
+                let hides = |&(own, id): &(Symbol, DefId)| own == name && self.r.is_const_param(id);
+                if !self.ctx.generics.iter().any(hides) {
                     self.scopes[0].insert(name, Binding::Item(id));
                 }
             }

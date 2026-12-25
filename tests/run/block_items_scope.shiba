@@ -5,6 +5,7 @@
 //! 3 7
 //! 43
 //! 3 4 9 9
+//! 6 13
 //! exit: 0
 // A fn in a block names the items of the blocks around it, the innermost
 // first, and none of a block that is closed.
@@ -103,4 +104,15 @@ fn main() {
         f()
     }
     println("{} {} {SIZE} {N}", used::<3>(), beside::<4>())
+    // A type parameter hides neither.
+    const T: i64 = 5
+    static K: i64 = 8
+    fn typed<T>(_x: T) -> i64 {
+        T + 1
+    }
+    fn closed<K, V>(_k: K, _v: V) -> i64 where K: Copy {
+        let f = fn() -> i64 { K + T }
+        f()
+    }
+    println("{} {}", typed("a"), closed(1, "b"))
 }
