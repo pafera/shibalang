@@ -423,6 +423,16 @@ impl Hash for Ipv6Addr {
 }
 
 impl Ipv6Addr {
+    /// The 16 bytes, most significant first.
+    pub fn octets(&self) -> [u8; 16] {
+        let mut out = [0u8; 16]
+        for at in 0..8 {
+            let pair = self.segments[at].to_be_bytes()
+            out[at * 2] = pair[0]
+            out[at * 2 + 1] = pair[1]
+        }
+        out
+    }
     /// `::1`.
     pub const LOCALHOST: Ipv6Addr = Ipv6Addr { segments: [0, 0, 0, 0, 0, 0, 0, 1] }
     /// `::`.
@@ -2745,6 +2755,27 @@ impl FromStr for SocketAddr {
             Ok(address) => Ok(address)
             Err(_) => Err(AddrParseError::socket())
         }
+    }
+}
+
+// Shifts, not `u128` methods: those load only where a package names `u128`.
+impl From<u128> for Ipv6Addr {
+    fn from(number: u128) -> Ipv6Addr {
+        let mut segments = [0u16; 8]
+        for at in 0..8 {
+            segments[at] = (number >> 112 - 16 * at) as u16
+        }
+        Ipv6Addr::new(segments)
+    }
+}
+
+impl From<Ipv6Addr> for u128 {
+    fn from(address: Ipv6Addr) -> u128 {
+        let mut number: u128 = 0
+        for at in 0..8 {
+            number = (number << 16) | address.segments[at] as u128
+        }
+        number
     }
 }
 

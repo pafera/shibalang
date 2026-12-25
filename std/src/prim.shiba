@@ -4212,6 +4212,15 @@ impl f32 {
         }
         value as f32
     }
+    /// The nearest integer, halves to the even one.
+    pub fn round_ties_even(self) -> f32 {
+        let rounded = self.round()
+        if (rounded - self).abs() == 0.5 && rounded % 2.0 != 0.0 {
+            let one: f32 = 1.0
+            return (rounded - one.copysign(self)).copysign(self)
+        }
+        rounded
+    }
     /// The smaller of the two; a NaN yields the other.
     pub fn min(self, other: f32) -> f32 {
         if self.is_nan() {
@@ -4444,6 +4453,15 @@ impl f64 {
             libc::round(self as f64)
         }
         value as f64
+    }
+    /// The nearest integer, halves to the even one.
+    pub fn round_ties_even(self) -> f64 {
+        let rounded = self.round()
+        if (rounded - self).abs() == 0.5 && rounded % 2.0 != 0.0 {
+            let one: f64 = 1.0
+            return (rounded - one.copysign(self)).copysign(self)
+        }
+        rounded
     }
     /// The smaller of the two; a NaN yields the other.
     pub fn min(self, other: f64) -> f64 {

@@ -338,8 +338,9 @@ impl Error {
         }
     }
     /// A failure of kind `Other` described by `message`.
-    pub fn other(message: &str) -> Error {
-        Error::new(ErrorKind::Other, message)
+    pub fn other<E>(error: E) -> Error where E: Into<Box<dyn std::error::Error + Send + Sync>> {
+        let boxed: Box<dyn std::error::Error + Send + Sync> = error.into()
+        Error::new(ErrorKind::Other, &boxed.to_string())
     }
     /// The failure the positive errno `code` names, with the OS text.
     pub fn from_raw_os_error(code: i32) -> Error {
@@ -1547,6 +1548,8 @@ impl<R> Read for BufReader<R> where R: Read {
         }
         // Rust's bypass, without which a capacity of 0 reads nothing.
         if self.position >= self.buffer.len() && buffer.len() >= self.capacity {
+            self.buffer.clear()
+            self.position = 0
             return self.inner.read(buffer)
         }
         let take = {
@@ -1852,5 +1855,36 @@ impl BufRead for StdinLock {
                 return Ok(total)
             }
         }
+    }
+}
+
+impl<R> BufReader<R> where R: Read + Seek {
+    /// Move by `offset`, keeping the buffer when the target is inside it.
+    pub fn seek_relative(&mut self, offset: i64) -> Result<(), Error> {
+        if offset < 0 {
+            let back = offset.unsigned_abs()
+            if back <= self.position as u64 {
+                self.position -= back as usize
+                return Ok(())
+            }
+        } else if offset as u64 <= (self.buffer.len() - self.position) as u64 {
+            self.position += offset as usize
+            return Ok(())
+        }
+        let left = (self.buffer.len() - self.position) as i64
+        match offset.checked_sub(left) {
+            Some(by) => {
+                self.inner.seek(SeekFrom::Current(by))?
+            }
+            None => {
+                self.inner.seek(SeekFrom::Current(0 - left))?
+                self.buffer.clear()
+                self.position = 0
+                self.inner.seek(SeekFrom::Current(offset))?
+            }
+        }
+        self.buffer.clear()
+        self.position = 0
+        Ok(())
     }
 }

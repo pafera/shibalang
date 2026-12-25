@@ -1,6 +1,13 @@
 //! panic: unwind
 //! stdout:
 //! true
+//! Some("lit")
+//! Some("lit")
+//! Some("fmt 3")
+//! Some("lit") true
+//! Some("fmt 3") true
+//! Some("in thread") false
+//! true
 //! exit: 0
 //! wasm: skip no catch point on wasm32-wasip1 (a panic ends the process)
 // `panic::catch` catches a panic from a plain fn value (a seam) and from a
@@ -14,4 +21,32 @@ fn main() {
     let by_value = std::panic::catch(boom)
     let by_closure = std::panic::catch(fn() { boom() })
     println("{}", by_value.is_err() && by_closure.is_err())
+    payloads()
+    missing_key()
+}
+
+// `Panic` payloads read as `&str` or `String`.
+fn payloads() {
+    std::panic::set_hook(Box::new(fn(_) {}))
+    let a = std::panic::catch_unwind(fn() { panic("lit") }).unwrap_err()
+    println("{:?}", a.downcast_ref::<&str>())
+    println("{:?}", a.downcast_ref::<&str>())
+    let k = 3
+    let b = std::panic::catch_unwind(move fn() { panic(&format("fmt {k}")) }).unwrap_err()
+    println("{:?}", b.downcast_ref::<String>())
+    for p in [a, b] {
+        let text = p.downcast_ref::<&str>().map(fn(s) { s.to_string() }).or_else(
+            fn() { p.downcast_ref::<String>().cloned() },
+        )
+        println("{text:?} {}", p.downcast_ref::<i32>().is_none())
+    }
+    let t = std::thread::spawn(fn() { panic("in thread") }).join().unwrap_err()
+    println("{:?} {}", t.downcast_ref::<&str>(), t.is::<i32>())
+}
+
+// `object[key] = v` panics on a missing member.
+fn missing_key() {
+    let mut object = std::json::Object::new()
+    let r = std::panic::catch(fn() { object["missing"] = std::json::Value::Null })
+    println("{}", r.is_err())
 }

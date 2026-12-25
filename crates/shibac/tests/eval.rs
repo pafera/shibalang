@@ -331,7 +331,7 @@ fn indexed(full: &str, code: &str, index: &[(&str, Vec<&str>)], name: &str) -> b
 
 /// The lean context's measured size in bytes. A model reads it on every task,
 /// so raise this only when it grows on purpose.
-const LEAN_BUDGET: usize = 13_633;
+const LEAN_BUDGET: usize = 14_310;
 
 #[test]
 fn lean_context_is_smaller_than_spec_and_keeps_the_std_surface() {

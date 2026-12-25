@@ -171,6 +171,13 @@ impl From<String> for Box<dyn Error + Send + Sync> {
     }
 }
 
+// Not in Rust; keeps `io::Error::other(&text)` working.
+impl From<&String> for Box<dyn Error + Send + Sync> {
+    fn from(value: &String) -> Box<dyn Error + Send + Sync> {
+        Box::new(Message { text: value.clone() })
+    }
+}
+
 /// What the compiler has a `main` that returned `Err` print before the
 /// process exits with 1.
 pub fn report_main<T, E>(result: &Result<T, E>) where E: Debug {

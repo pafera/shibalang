@@ -688,6 +688,10 @@ impl<'a> Path<'a> {
     pub fn new(text: &'a str) -> Path<'a> {
         Path { text }
     }
+    /// An owned copy, Rust's `Path::to_owned`.
+    pub fn to_owned(&self) -> PathBuf {
+        PathBuf::from(self.text)
+    }
     /// The path as text.
     pub fn as_str(&self) -> &'a str {
         self.text
@@ -737,11 +741,13 @@ impl<'a> Path<'a> {
         extension_of(self.text)
     }
     /// The path with the last component's extension replaced.
-    pub fn with_extension(&self, extension: &str) -> PathBuf {
+    pub fn with_extension<S>(&self, extension: S) -> PathBuf where S: AsPath {
+        let extension = extension.as_path().as_str()
         PathBuf::from(&with_extension_of(self.text, extension))
     }
     /// The path with its file name replaced by `name`.
-    pub fn with_file_name(&self, name: &str) -> PathBuf {
+    pub fn with_file_name<S>(&self, name: S) -> PathBuf where S: AsPath {
+        let name = name.as_path().as_str()
         PathBuf::from(&with_file_name_of(self.text, name))
     }
     /// The path with `other` appended; an absolute `other` replaces it.
@@ -981,14 +987,16 @@ impl PathBuf {
         extension_of(&self.text)
     }
     /// The path with the last component's extension replaced.
-    pub fn with_extension(&self, extension: &str) -> PathBuf {
+    pub fn with_extension<S>(&self, extension: S) -> PathBuf where S: AsPath {
+        let extension = extension.as_path().as_str()
         PathBuf {
             text: with_extension_of(&self.text, extension),
             os: Vec::new(),
         }
     }
     /// The path with its file name replaced by `name`.
-    pub fn with_file_name(&self, name: &str) -> PathBuf {
+    pub fn with_file_name<S>(&self, name: S) -> PathBuf where S: AsPath {
+        let name = name.as_path().as_str()
         PathBuf::from(&with_file_name_of(&self.text, name))
     }
     /// The path with `other` appended.

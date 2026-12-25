@@ -1472,6 +1472,42 @@ impl str {
         }
         index == self.len() || !self.is_continuation(index)
     }
+    /// The closest character boundary at or before `index`.
+    pub fn floor_char_boundary(&self, index: usize) -> usize {
+        if index >= self.len() {
+            return self.len()
+        }
+        let mut at = index
+        while !self.is_char_boundary(at) {
+            at -= 1
+        }
+        at
+    }
+    /// The closest character boundary at or after `index`, at most `len()`.
+    pub fn ceil_char_boundary(&self, index: usize) -> usize {
+        if index >= self.len() {
+            return self.len()
+        }
+        let mut at = index
+        while !self.is_char_boundary(at) {
+            at += 1
+        }
+        at
+    }
+    /// `get`, mutably.
+    pub fn get_mut<R>(&mut self, range: R) -> Option<&mut str> where R: SliceRange {
+        match range.try_bounds(self.len()) {
+            Some((start, end)) => {
+                if !self.is_char_boundary(start) || !self.is_char_boundary(end) {
+                    return None
+                }
+                Some(self.slice_range_mut(start, end))
+            }
+            None => {
+                None
+            }
+        }
+    }
     /// The bytes in `range`, when both ends are character boundaries and the
     /// range fits (`"hea lo".get(1..3)`; a bad range is `None`, not a panic).
     /// Rust's `str::get`: `None` for an out-of-bounds or reversed range and for
