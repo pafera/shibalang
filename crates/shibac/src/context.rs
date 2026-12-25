@@ -849,7 +849,16 @@ impl Context {
         self.compile_cfg(emit, error_limit, last, false)
     }
 
+    /// Whether `emit` needs the build directory to itself. A check deletes nothing, so it
+    /// waits for no build; but a `build.shiba` runs in one place.
+    pub fn builds_alone(&self, emit: Emit) -> bool {
+        let script =
+            |package: &shiba_pkg::Package| package.root.join(shiba_driver::BUILD_SCRIPT).is_file();
+        emit != Emit::Check || self.packages.iter().any(script)
+    }
+
     fn compile_cfg(&self, emit: Emit, error_limit: usize, last: bool, is_test: bool) -> Report {
+        let building = (self.builds_alone(emit)).then(|| crate::target_lock::hold(&self.out_dir));
         // Read beside the lockfile and the source list (a daemon holds its own).
         if self.resident.borrow().is_none() && !self.globals.in_process {
             shiba_driver::read_manifest_ahead(&self.build_dir());
@@ -911,7 +920,13 @@ impl Context {
                     let temp =
                         named.with_file_name(format!(".{}.{}", bin.name, std::process::id()));
                     let copied = std::fs::copy(&built, &temp)
-                        .and_then(|_| std::fs::rename(&temp, &named))
+                        .and_then(|_| {
+                            std::fs::rename(&temp, &named).or_else(|_| {
+                                // Windows does not rename over a program that runs.
+                                shiba_driver::make_way(&named);
+                                std::fs::rename(&temp, &named)
+                            })
+                        })
                         .inspect_err(|_| {
                             let _ = std::fs::remove_file(&temp);
                         });
@@ -938,7 +953,11 @@ impl Context {
         report.test_code = session.incremental_stats().test_code;
         shiba_driver::mark("report copy");
         crate::report::note_std_errors(&mut report, self.std_path.as_deref());
-        if let Some(resident) = session.take_resident() {
+        if let Some(mut resident) = session.take_resident() {
+            if building.is_some() {
+                // What it left to do deletes objects.
+                resident.flush_tail();
+            }
             resident.bury(session);
             *self.resident.borrow_mut() = Some(resident);
         } else if exits {

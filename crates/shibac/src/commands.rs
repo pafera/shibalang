@@ -95,6 +95,7 @@ pub fn build(ctx: &Context, lib_type: Option<&str>, bin: Option<&str>, sizes: bo
         && ctx.script.is_none()
         && !src.join("main.shiba").is_file()
         && src.join("lib.shiba").is_file();
+    let _building = (emit != Emit::Check).then(|| crate::target_lock::hold(&ctx.out_dir));
     let reports = programs_in_parallel(ctx, targets, |ctx, last| {
         let emit = if lib_only && ctx.bin.borrow().is_none() {
             Emit::Object

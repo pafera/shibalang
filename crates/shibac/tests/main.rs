@@ -65,6 +65,7 @@ mod progress;
 mod run_diag_stderr;
 mod rv_likely_fixes;
 mod target_dir;
+mod target_lock;
 mod test_changed;
 mod treekey;
 

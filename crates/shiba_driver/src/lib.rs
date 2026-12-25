@@ -1465,6 +1465,27 @@ impl Drop for Timing {
     }
 }
 
+/// Take a program away before a new one is written, so that one which runs stays as it is.
+/// Windows does not delete that one, so it gets another name until a later build.
+pub fn make_way(output: &Path) {
+    let aside = |n: u32| {
+        let mut name = output.as_os_str().to_owned();
+        name.push(format!(".old{n}"));
+        PathBuf::from(name)
+    };
+    if cfg!(windows) {
+        for n in 0..16 {
+            let _ = fs::remove_file(aside(n));
+        }
+    }
+    let there = || fs::symlink_metadata(output).is_ok_and(|meta| !meta.is_dir());
+    if there() && fs::remove_file(output).is_err() && cfg!(windows) {
+        if let Some(free) = (0..16).map(aside).find(|path| !path.exists()) {
+            let _ = fs::rename(output, free);
+        }
+    }
+}
+
 /// Start reading the incremental manifest under `out_dir` on a thread, for
 /// the session a build there makes next.
 pub fn read_manifest_ahead(out_dir: &Path) {
@@ -3521,6 +3542,7 @@ impl Session {
             let started = std::time::Instant::now();
             let linked = {
                 let _timing = Timing::start("link");
+                make_way(&output);
                 link(&objects, &output, kind, &c_libs, &self.options.target)
             };
             self.link_time = started.elapsed();

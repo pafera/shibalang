@@ -74,6 +74,7 @@ Build output goes to `target/` in the package root:
 | `target/shiba/debug/`, `target/shiba/release/` | programs and libraries |
 | `target/shiba/<triple>/<profile>/` | output for another platform |
 | `target/shiba/<profile>/incremental/` | the incremental cache |
+| `target/shiba/<profile>.lock` | held by the command that builds there; another one waits |
 | `target/doc/` | `shibac doc` output |
 
 `--target-dir <dir>` replaces `target`, and so does `SHIBA_TARGET_DIR`; the option

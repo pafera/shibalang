@@ -150,6 +150,7 @@ pub fn run(
     let mut keys = Vec::new();
     let build_started = std::time::Instant::now();
     let mut link_time = std::time::Duration::ZERO;
+    let building = crate::target_lock::hold(&ctx.out_dir);
     for (at, target) in targets.into_iter().enumerate() {
         let bin = target.as_ref().map(|bin| bin.name.clone());
         *ctx.bin.borrow_mut() = target;
@@ -180,6 +181,21 @@ pub fn run(
         return Report::usage(format!("no test matches the {noun} `{names}`"));
     }
     let out_dir = ctx.out_dir.join("tests");
+    let mut programs = crate::target_lock::Programs::new(&out_dir);
+    if let Some(programs) = &mut programs {
+        let mut kept: Vec<(PathBuf, PathBuf)> = Vec::new();
+        for test in &mut tests {
+            let known = kept.iter().find(|(built, _)| *built == test.binary);
+            let name = known.map(|(_, name)| name.clone()).unwrap_or_else(|| {
+                let name = programs.keep(&test.binary);
+                kept.push((test.binary.clone(), name.clone()));
+                name
+            });
+            test.binary = name;
+        }
+    }
+    // The tests may build this package themselves.
+    drop(building);
     if mode == Mode::Bench {
         let started = std::time::Instant::now();
         let mut report = run_binary(ctx, &tests, mode, &[], options).0;
@@ -611,7 +627,8 @@ fn build(
         report.diagnostics = session.diagnostics().to_vec();
         report.sources = session.sources().clone();
         crate::report::note_std_errors(&mut report, ctx.std_path.as_deref());
-        if let Some(resident) = session.take_resident() {
+        if let Some(mut resident) = session.take_resident() {
+            resident.flush_tail();
             resident.bury(session);
             *ctx.resident.borrow_mut() = Some(resident);
         }
@@ -621,7 +638,9 @@ fn build(
     let reach = session.reach().unwrap_or_default();
     let link_time = session.link_time();
     // A daemon keeps the test build's front end for the next one.
-    if let Some(resident) = session.take_resident() {
+    if let Some(mut resident) = session.take_resident() {
+        // Before the build directory is given back: it deletes objects.
+        resident.flush_tail();
         resident.bury(session);
         *ctx.resident.borrow_mut() = Some(resident);
     }
