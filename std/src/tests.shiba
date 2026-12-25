@@ -6412,9 +6412,17 @@ fn pty_available() -> bool {
 /// What the terminal has to say, read until its end or `limit` of silence: a
 /// child that never writes cannot hang the test.
 fn pty_output(master: &mut std::process::Pty, limit: i32) -> String {
+    pty_output_until(master, limit, None)
+}
+
+/// [`pty_output`], but no more once it ends with `end`.
+fn pty_output_until(master: &mut std::process::Pty, limit: i32, end: Option<&str>) -> String {
     let mut out: Vec<u8> = Vec::new()
     let mut buffer = vec![0u8; 4096]
     loop {
+        if end.is_some_and(fn(end) { out.ends_with(end.as_bytes()) }) {
+            break
+        }
         if unsafe {
             shiba_rt_poll_read(master.fd(), limit)
         } <= 0 {
@@ -6601,14 +6609,16 @@ fn pty_master_writes_and_clones() {
     let mut pty = std::process::Command::new("cat").spawn_pty(24, 80).unwrap()
     let mut writer = pty.master.try_clone().unwrap()
     writer.write_all(b"hello\n").unwrap()
-    // The end-of-file character, so `cat` finishes on its own.
+    // The line discipline echoes the input, then `cat` writes the line back. The
+    // end-of-file character waits for that: its own echo (`^D` and two backspaces, on
+    // macOS) could come before or after `cat`'s line.
+    let line = "hello\r\nhello\r\n"
+    let text = pty_output_until(&mut pty.master, 5000, Some(line))
+    assert(text == line, &format("the echo and cat's copy: {text:?}"))
+    // So that `cat` finishes on its own.
     writer.write_all(b"\u{4}").unwrap()
-    let text = pty_output(&mut pty.master, 5000)
+    pty_output(&mut pty.master, 5000)
     assert(pty.child.wait().unwrap().success(), "exit")
-    // The line discipline echoes the input (the end-of-file character as
-    // `^D` and two backspaces), then `cat` writes the line back.
-    assert(text.starts_with("hello\r\n"), &format("the echo: {text:?}"))
-    assert(text.ends_with("hello\r\n"), &format("cat's copy: {text:?}"))
 }
 
 // `current_dir`, `env` and `env_clear` reach a pty child too.
