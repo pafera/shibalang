@@ -1,0 +1,125 @@
+//! panic: unwind
+//! stdout:
+//! clone 1
+//! clone 2
+//! 3 23
+//! clone 11
+//! clone 12
+//! 43
+//! drop 1
+//! drop 2
+//! first gone
+//! drop 21
+//! drop 22
+//! drop 11
+//! drop 12
+//! 3 3
+//! clone 4
+//! 10 20
+//! clone 7
+//! drop 17
+//! drop 7
+//! clone 20
+//! clone 21
+//! 20 2 s 2 3 c 1.5
+//! 21 2 t 4
+//! 30 2 s 2 3 c 1.5
+//! 31 2 t 4
+//! 8 8
+//! clone 31
+//! drop 41
+//! true 96
+//! drop 31
+//! drop 32
+//! drop 33
+//! drop 30
+//! drop 31
+//! drop 20
+//! drop 21
+//! drop 14
+//! drop 4
+//! drop 5
+//! drop 3
+// Cloning a closure clones each capture once, in order; what is borrowed is not cloned.
+// All is dropped once, also after a panic in the middle. rustc prints the same.
+use std::panic
+use std::sync::atomic::AtomicI64
+
+static CLONES: AtomicI64 = AtomicI64::new(0)
+
+static DROPS: AtomicI64 = AtomicI64::new(0)
+
+struct Loud(i64)
+
+impl Clone for Loud {
+    fn clone(&self) -> Loud {
+        if self.0 == 32 {
+            panic("no")
+        }
+        println("clone {}", self.0)
+        let _ = CLONES.fetch_add(1)
+        Loud(self.0 + 10)
+    }
+}
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println("drop {}", self.0)
+        let _ = DROPS.fetch_add(1)
+    }
+}
+
+impl Loud {
+    fn get(&self) -> i64 {
+        self.0
+    }
+}
+
+struct Pair {
+    a: Loud
+    b: Loud
+    n: i64
+}
+
+fn main() {
+    let (one, two) = (Loud(1), Loud(2))
+    {
+        let f = move fn() { one.get() + two.get() }
+        let g = f.clone()
+        println("{} {}", f(), g())
+        let nested = move fn() { g() }
+        let h = nested.clone()
+        println("{}", h())
+        drop(f)
+        println("first gone")
+    }
+    // Borrowed captures are not cloned.
+    let three = Loud(3)
+    let f = fn() { three.get() }
+    let g = f.clone()
+    println("{} {}", f(), g())
+    // A field alone.
+    let pair = Pair { a: Loud(4), b: Loud(5), n: 6 }
+    let f = move fn() { pair.a.get() + pair.n }
+    let g = f.clone()
+    println("{} {}", f(), g())
+    let once = Loud(7)
+    let f = move fn() { drop(once) }
+    let g = f.clone()
+    g()
+    f()
+    let (a, b, c, d, e, h, i) = (Loud(20), 2, "s".to_string(), [1, 2], Some(3), 'c', 1.5)
+    let (j, k, l, m) = (Loud(21), 2, "t".to_string(), [3, 4])
+    let f = move fn() {
+        println("{} {b} {c} {} {} {h} {i}", a.get(), d[1], e.unwrap())
+        println("{} {k} {l} {}", j.get(), m[1])
+    }
+    let g = f.clone()
+    f()
+    g()
+    println("{} {}", CLONES.load(), DROPS.load())
+    let (one, two, three) = (Loud(31), Loud(32), Loud(33))
+    let f = move fn() { one.get() + two.get() + three.get() }
+    let failed = panic::catch(fn() { drop(f.clone()) }).is_err()
+    println("{failed} {}", f())
+}
