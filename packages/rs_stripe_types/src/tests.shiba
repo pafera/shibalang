@@ -1,0 +1,26 @@
+use std::json::Value
+
+use pkg::Currency
+use pkg::Mode
+use pkg::Read
+
+fn value(text: &str) -> Value {
+    std::json::from_str(text).unwrap()
+}
+
+#[test]
+fn a_bad_element_refuses_the_document_only_when_of_the_wrong_type() {
+    let mut mode = Mode::strict()
+    assert_eq(Vec::<i64>::read(&value("[1,2]"), &mut mode), Some(vec![1, 2]))
+    assert(!mode.broken)
+    let _ = Vec::<i64>::read(&value("[1,1.5]"), &mut mode)
+    assert(mode.broken)
+    assert_eq(Option::<i64>::read(&value("\"a\""), &mut Mode::loose()), Some(None))
+}
+
+#[test]
+fn a_currency_it_does_not_know_is_kept() {
+    assert_eq("usd".parse::<Currency>().unwrap(), Currency::USD)
+    assert_eq("usd".parse::<Currency>().unwrap().to_string(), "usd")
+    assert_eq("qqq".parse::<Currency>().unwrap().as_str(), "qqq")
+}

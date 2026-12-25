@@ -1,0 +1,97 @@
+//! Every item of a list, page by page.
+use std::collections::VecDeque
+use std::json::Serialize
+use std::json::Value
+
+use rs_futures::stream
+use rs_futures::stream::BoxStream
+use rs_futures::stream::StreamExt
+use rs_stripe_types::Cursor
+use rs_stripe_types::List
+use rs_stripe_types::Object
+use rs_stripe_types::Read
+
+use pkg::request::RequestBuilder
+use pkg::request::StripeClient
+use pkg::request::StripeMethod
+
+pub struct ListPaginator<T> {
+    page: List<T>
+    params: Value
+}
+
+struct Pages<T, C> {
+    items: VecDeque<T>
+    has_more: bool
+    url: String
+    params: Value
+    client: C
+}
+
+impl<T> ListPaginator<T> {
+    pub fn new_list<U, P>(
+        url: U,
+        params: &P,
+    ) -> ListPaginator<T> where U: Into<String>, P: Serialize {
+        ListPaginator {
+            page: List { data: Vec::new(), has_more: true, url: url.into() },
+            params: params.to_json(),
+        }
+    }
+}
+
+impl<T> ListPaginator<T> where T: Object + Read + Send + 'static {
+    /// The items in order; an error is the last one.
+    pub fn stream<C>(self, client: &C) -> BoxStream<
+        'static,
+        Result<T, C::Err>,
+    > where C: StripeClient + Clone + Send + 'static, C::Err: Send + 'static {
+        let ListPaginator { page, params } = self
+        let List { data, has_more, url } = page
+        let pages = Pages {
+            items: VecDeque::from(data),
+            has_more,
+            url,
+            params,
+            client: client.clone(),
+        }
+        stream::unfold(Some(pages), fn(state) { step(state) }).boxed()
+    }
+}
+
+fn step<T, C>(state: Option<Pages<T, C>>) -> Option<(
+    Result<T, C::Err>,
+    Option<Pages<T, C>>,
+)> where T: Object + Read, C: StripeClient {
+    let mut pages = state?
+    if let Some(item) = pages.items.pop_front() {
+        return Some((Ok(item), Some(pages)))
+    }
+    if !pages.has_more {
+        return None
+    }
+    // The crate keeps the parameters as a `serde_json` map, which sorts its keys.
+    let mut params = pages.params.clone()
+    if let Value::Object(members) = &mut params {
+        members.sort_keys()
+    }
+    let path = pages.url.strip_prefix("/v1").unwrap_or(&pages.url)
+    let request = RequestBuilder::new(StripeMethod::Get, path).query(&params)
+    match request.customize::<List<T>>().send(&pages.client) {
+        Ok(next) => {
+            if let Some(last) = next.data.last() {
+                if let Some(cursor) = last.id().cursor() {
+                    if let Value::Object(members) = &mut pages.params {
+                        let _ = members.insert("starting_after".to_string(), cursor.to_json())
+                    }
+                }
+            }
+            pages.has_more = next.has_more && next.data.last().is_some()
+            pages.url = next.url
+            pages.items = VecDeque::from(next.data)
+            let item = pages.items.pop_front()?
+            Some((Ok(item), Some(pages)))
+        }
+        Err(e) => Some((Err(e), None))
+    }
+}

@@ -1,0 +1,17 @@
+//! The client of the Rust crate `async-stripe` 1.0.0-rc.8. A request waits where the
+//! crate is awaited.
+pub use rs_stripe_client_core::CustomizedStripeRequest
+pub use rs_stripe_client_core::IdempotencyKey
+pub use rs_stripe_client_core::IdempotentKeyError
+pub use rs_stripe_client_core::ListPaginator
+pub use rs_stripe_client_core::RequestStrategy
+pub use rs_stripe_client_core::StripeRequest
+pub use rs_stripe_shared::AccountId
+pub use rs_stripe_shared::ApiErrors
+pub use rs_stripe_shared::ApiErrorsCode
+pub use rs_stripe_shared::ApiErrorsType
+pub use rs_stripe_shared::ApplicationId
+
+pub use pkg::client::Client
+pub use pkg::client::ClientBuilder
+pub use pkg::error::StripeError

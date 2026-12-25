@@ -59,6 +59,10 @@ impl Resolver<'_> {
         // rustc's two passes do.
         let none: FxHashMap<DefId, Vec<Symbol>> = FxHashMap::default();
         let mut waiting = globs.clone();
+        // A resolved glob runs again while its target may still gain a re-export
+        // (`pub use dep::E`, where `dep` has `E` from a glob).
+        let mut done: Vec<(DefId, hir::Import)> = Vec::new();
+        let mut told = FxHashSet::default();
         // A `Waiting` import waits on a name another import binds —
         // here, one the globs just supplied (`use pkg::mid::sub`, then
         // `use sub::inner`) — so it is retried until no retry binds
@@ -66,17 +70,16 @@ impl Resolver<'_> {
         let mut rest = failures;
         loop {
             // A glob's path may start at a name another glob gives.
-            let mut ready = Vec::new();
             waiting.retain(|(module, import)| {
                 let Ok(target) = self.walk(*module, &import.path, &none) else {
                     return true;
                 };
                 let exported = matches!(import.vis, Vis::Public | Vis::Package);
                 state.links.push((*module, target, exported));
-                ready.push((*module, import.clone()));
+                done.push((*module, import.clone()));
                 false
             });
-            self.resolve_globs(&ready, &globs, &pending_names);
+            self.resolve_globs(&done, &globs, &pending_names, &mut told);
             let mut progress = self.inherit_globs(&mut state, &rest);
             let mut next: Vec<(DefId, hir::Import, Reason)> = Vec::new();
             for (module, import, reason) in rest {
@@ -101,7 +104,7 @@ impl Resolver<'_> {
                 break;
             }
         }
-        self.resolve_globs(&waiting, &globs, &pending_names);
+        self.resolve_globs(&waiting, &globs, &pending_names, &mut told);
         for (module, import, reason) in rest {
             // An import of a `cfg(test)` item is unused outside tests;
             // a non-test use of the name still fails where it is used.
@@ -452,6 +455,7 @@ impl Resolver<'_> {
         globs: &[(DefId, hir::Import)],
         all: &[(DefId, hir::Import)],
         explicit: &FxHashMap<DefId, Vec<Symbol>>,
+        told: &mut FxHashSet<(shiba_span::Span, Symbol)>,
     ) {
         let none: FxHashMap<DefId, Vec<Symbol>> = FxHashMap::default();
         // A glob sees what its target re-exports, transitively — `mid`'s
@@ -629,6 +633,9 @@ impl Resolver<'_> {
                 }
             }
             for name in conflicts {
+                if !told.insert((import.span, name)) {
+                    continue;
+                }
                 let diag = Diagnostic::error(
                     codes::E0404,
                     import.span,

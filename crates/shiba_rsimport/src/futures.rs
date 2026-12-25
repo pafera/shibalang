@@ -268,7 +268,10 @@ const TAKES: [&str; 39] = [
 
 /// Crates whose own functions wait, apart from `SPAWNS` and `TAKES`. A method that the project
 /// may have put on their types is not one.
-const WAITING: [&str; 18] = [
+const WAITING: [&str; 21] = [
+    "async-stripe",
+    "async-stripe-checkout",
+    "async-stripe-client-core",
     "axum",
     "axum-core",
     "tower",

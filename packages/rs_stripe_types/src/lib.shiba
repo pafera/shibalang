@@ -1,0 +1,422 @@
+//! The types of the Rust crate `async-stripe-types` 1.0.0-rc.8.
+//!
+//! [`Read`] takes a value from JSON as the crate's `miniserde` impls do. A value of
+//! the wrong type refuses the whole document. An object that lacks a required member
+//! only gives `None`: it is left out of an `Option`, a `Vec` or a `HashMap`. Where the
+//! crate reads from a value it already parsed (`loose`), an optional member of the
+//! wrong type is `None` too, and `Vec` and `HashMap` leave nothing out.
+use std::collections::HashMap
+use std::fmt::Debug
+use std::json::Deserialize
+use std::json::JsonError
+use std::json::Object as Members
+use std::json::Serialize
+use std::json::Value
+
+pub use pkg::currency::Currency
+
+/// Seconds since the Unix epoch.
+pub type Timestamp = i64
+
+/// How a document is being read.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Mode {
+    pub loose: bool
+    /// A value of the wrong type was met.
+    pub broken: bool
+}
+
+impl Mode {
+    pub fn strict() -> Mode {
+        Mode { loose: false, broken: false }
+    }
+    pub fn loose() -> Mode {
+        Mode { loose: true, broken: false }
+    }
+    pub fn refuse<T>(&mut self) -> Option<T> {
+        self.broken = true
+        None
+    }
+}
+
+pub trait Read: Sized {
+    fn read(v: &Value, m: &mut Mode) -> Option<Self>
+    /// What a member that is not there gives.
+    fn missing() -> Option<Self> {
+        None
+    }
+}
+
+/// The member `name` of `o`.
+pub fn field<T>(o: &Members, name: &str, m: &mut Mode) -> Option<T> where T: Read {
+    match o.get(name) {
+        Some(v) => T::read(v, m)
+        None => T::missing()
+    }
+}
+
+/// The `object` member, which says what an object is.
+pub fn tag(v: &Value) -> Option<&str> {
+    let Value::Object(o) = v else {
+        return None
+    }
+    match o.get("object") {
+        Some(Value::String(name)) => Some(name.as_str())
+        _ => None
+    }
+}
+
+/// [`Read`] as a `from_json` of `std::json`.
+pub fn parsed<T>(v: &Value) -> Result<T, JsonError> where T: Read {
+    let mut m = Mode::strict()
+    match T::read(v, &mut m) {
+        Some(out) if !m.broken => Ok(out)
+        _ => Err(JsonError::of("error deserializing request data"))
+    }
+}
+
+impl Read for Value {
+    fn read(v: &Value, _m: &mut Mode) -> Option<Value> {
+        Some(v.clone())
+    }
+}
+
+impl Serialize for Currency {
+    fn to_json(&self) -> Value {
+        self.as_str().to_json()
+    }
+}
+
+impl Read for Currency {
+    fn read(v: &Value, m: &mut Mode) -> Option<Currency> {
+        match v {
+            Value::String(s) => s.parse::<Currency>().ok()
+            _ => m.refuse()
+        }
+    }
+}
+
+impl Read for bool {
+    fn read(v: &Value, m: &mut Mode) -> Option<bool> {
+        match v {
+            Value::Bool(b) => Some(*b)
+            _ => m.refuse()
+        }
+    }
+}
+
+impl Read for String {
+    fn read(v: &Value, m: &mut Mode) -> Option<String> {
+        match v {
+            Value::String(s) => Some(s.clone())
+            _ => m.refuse()
+        }
+    }
+}
+
+impl Read for i64 {
+    fn read(v: &Value, m: &mut Mode) -> Option<i64> {
+        if let Value::Number(n) = v {
+            if !n.is_f64() {
+                if let Some(out) = n.as_i64() {
+                    return Some(out)
+                }
+                if m.loose {
+                    return n.as_u64().map(fn(u) { u as i64 })
+                }
+            }
+        }
+        m.refuse()
+    }
+}
+
+impl Read for u64 {
+    fn read(v: &Value, m: &mut Mode) -> Option<u64> {
+        if let Value::Number(n) = v {
+            if !n.is_f64() {
+                if let Some(out) = n.as_u64() {
+                    return Some(out)
+                }
+            }
+        }
+        m.refuse()
+    }
+}
+
+impl Read for u32 {
+    fn read(v: &Value, m: &mut Mode) -> Option<u32> {
+        let n = u64::read(v, m)?
+        if n > 4294967295 {
+            m.refuse()
+        } else {
+            Some(n as u32)
+        }
+    }
+}
+
+impl Read for u8 {
+    fn read(v: &Value, m: &mut Mode) -> Option<u8> {
+        let n = u64::read(v, m)?
+        if n > 255 {
+            m.refuse()
+        } else {
+            Some(n as u8)
+        }
+    }
+}
+
+impl Read for f64 {
+    fn read(v: &Value, m: &mut Mode) -> Option<f64> {
+        match v {
+            Value::Number(n) => Some(n.as_f64())
+            _ => m.refuse()
+        }
+    }
+}
+
+impl<T> Read for Option<T> where T: Read {
+    fn read(v: &Value, m: &mut Mode) -> Option<Option<T>> {
+        match v {
+            Value::Null => Some(None)
+            other => Some(T::read(other, m))
+        }
+    }
+    fn missing() -> Option<Option<T>> {
+        Some(None)
+    }
+}
+
+/// The crate panics where a boxed object is incomplete; this refuses the document.
+impl<T> Read for Box<T> where T: Read {
+    fn read(v: &Value, m: &mut Mode) -> Option<Box<T>> {
+        match T::read(v, m) {
+            Some(out) => Some(Box::new(out))
+            None => m.refuse()
+        }
+    }
+}
+
+impl<T> Read for Vec<T> where T: Read {
+    fn read(v: &Value, m: &mut Mode) -> Option<Vec<T>> {
+        let Value::Array(items) = v else {
+            return m.refuse()
+        }
+        let mut out = Vec::with_capacity(items.len())
+        for item in items {
+            match T::read(item, m) {
+                Some(item) => out.push(item)
+                None if m.loose => return None
+                None => {}
+            }
+        }
+        Some(out)
+    }
+}
+
+impl<V> Read for HashMap<String, V> where V: Read {
+    fn read(v: &Value, m: &mut Mode) -> Option<HashMap<String, V>> {
+        let Value::Object(o) = v else {
+            return m.refuse()
+        }
+        let mut out = HashMap::new()
+        for (key, value) in o {
+            match V::read(value, m) {
+                Some(value) => {
+                    let _ = out.insert(key.clone(), value)
+                }
+                None if m.loose => return None
+                None => {}
+            }
+        }
+        Some(out)
+    }
+}
+
+impl<V> Read for HashMap<Currency, V> where V: Read {
+    fn read(v: &Value, m: &mut Mode) -> Option<HashMap<Currency, V>> {
+        let Value::Object(o) = v else {
+            return m.refuse()
+        }
+        let mut out = HashMap::new()
+        for (key, value) in o {
+            let key = key.parse::<Currency>().ok()?
+            match V::read(value, m) {
+                Some(value) => {
+                    let _ = out.insert(key, value)
+                }
+                None if m.loose => return None
+                None => {}
+            }
+        }
+        Some(out)
+    }
+}
+
+/// The place of an id in a list.
+pub trait Cursor {
+    fn cursor(&self) -> Option<&str>
+}
+
+impl Cursor for String {
+    fn cursor(&self) -> Option<&str> {
+        Some(self.as_str())
+    }
+}
+
+impl<T> Cursor for Option<T> where T: Cursor {
+    fn cursor(&self) -> Option<&str> {
+        self.as_ref()?.cursor()
+    }
+}
+
+/// An object with an id.
+pub trait Object {
+    type Id: Read + Cursor + Clone + Debug
+    fn id(&self) -> &Self::Id
+    fn into_id(self) -> Self::Id
+}
+
+/// An id, or the whole object where the request asked for it with `expand`.
+#[derive(Debug, Clone)]
+pub enum Expandable<T> where T: Object {
+    Id(T::Id)
+    Object(Box<T>)
+}
+
+impl<T> Expandable<T> where T: Object {
+    pub fn is_object(&self) -> bool {
+        match self {
+            Expandable::Id(_) => false
+            Expandable::Object(_) => true
+        }
+    }
+    pub fn as_object(&self) -> Option<&T> {
+        match self {
+            Expandable::Id(_) => None
+            Expandable::Object(object) => Some(object.as_ref())
+        }
+    }
+    pub fn into_object(self) -> Option<T> {
+        match self {
+            Expandable::Id(_) => None
+            Expandable::Object(object) => Some(*object)
+        }
+    }
+    pub fn into_id(self) -> T::Id {
+        match self {
+            Expandable::Id(id) => id
+            Expandable::Object(object) => (*object).into_id()
+        }
+    }
+    pub fn id(&self) -> &T::Id {
+        match self {
+            Expandable::Id(id) => id
+            Expandable::Object(object) => object.id()
+        }
+    }
+}
+
+impl<T> Read for Expandable<T> where T: Object + Read {
+    fn read(v: &Value, m: &mut Mode) -> Option<Expandable<T>> {
+        match v {
+            Value::String(_) => Some(Expandable::Id(read_id::<T::Id>(v, m)?))
+            Value::Object(_) => match T::read(v, m) {
+                Some(object) => Some(Expandable::Object(Box::new(object)))
+                None => m.refuse()
+            }
+            _ => m.refuse()
+        }
+    }
+}
+
+fn read_id<T>(v: &Value, m: &mut Mode) -> Option<T> where T: Read {
+    T::read(v, m)
+}
+
+/// A page of a list.
+#[derive(Debug, Clone)]
+pub struct List<T> {
+    pub data: Vec<T>
+    pub has_more: bool
+    pub url: String
+}
+
+impl<T> Read for List<T> where T: Read {
+    fn read(v: &Value, m: &mut Mode) -> Option<List<T>> {
+        let Value::Object(o) = v else {
+            return m.refuse()
+        }
+        let data = field(o, "data", m)
+        let has_more = field(o, "has_more", m)
+        let url = field(o, "url", m)
+        match (data, has_more, url) {
+            (Some(data), Some(has_more), Some(url)) => Some(List { data, has_more, url })
+            _ => m.refuse()
+        }
+    }
+}
+
+impl<T> Deserialize for List<T> where T: Read {
+    fn from_json(value: &Value) -> Result<List<T>, JsonError> {
+        parsed(value)
+    }
+}
+
+/// Bounds on a time, for the filter of a list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RangeBoundsTs {
+    pub gt: Option<Timestamp>
+    pub gte: Option<Timestamp>
+    pub lt: Option<Timestamp>
+    pub lte: Option<Timestamp>
+}
+
+impl Serialize for RangeBoundsTs {
+    fn to_json(&self) -> Value {
+        let mut out = Members::new()
+        for (name, bound) in [
+            ("gt", self.gt),
+            ("gte", self.gte),
+            ("lt", self.lt),
+            ("lte", self.lte),
+        ] {
+            if let Some(time) = bound {
+                let _ = out.insert(name.to_string(), Value::from(time))
+            }
+        }
+        Value::Object(out)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RangeQueryTs {
+    Exact(Timestamp)
+    Bounds(RangeBoundsTs)
+}
+
+impl RangeQueryTs {
+    pub fn eq(value: Timestamp) -> RangeQueryTs {
+        RangeQueryTs::Exact(value)
+    }
+    pub fn gt(value: Timestamp) -> RangeQueryTs {
+        RangeQueryTs::Bounds(RangeBoundsTs { gt: Some(value), ..Default::default() })
+    }
+    pub fn gte(value: Timestamp) -> RangeQueryTs {
+        RangeQueryTs::Bounds(RangeBoundsTs { gte: Some(value), ..Default::default() })
+    }
+    pub fn lt(value: Timestamp) -> RangeQueryTs {
+        RangeQueryTs::Bounds(RangeBoundsTs { lt: Some(value), ..Default::default() })
+    }
+    pub fn lte(value: Timestamp) -> RangeQueryTs {
+        RangeQueryTs::Bounds(RangeBoundsTs { lte: Some(value), ..Default::default() })
+    }
+}
+
+impl Serialize for RangeQueryTs {
+    fn to_json(&self) -> Value {
+        match self {
+            RangeQueryTs::Exact(time) => Value::from(*time)
+            RangeQueryTs::Bounds(bounds) => bounds.to_json()
+        }
+    }
+}

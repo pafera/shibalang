@@ -1,0 +1,173 @@
+//! The signature of a delivery, and the event it holds.
+use std::fmt::Debug
+use std::json::Value
+use std::time::SystemTime
+
+use digest::ct_eq
+use digest::hmac::hmac_sha256
+use rs_stripe_shared::ApiVersion
+use rs_stripe_shared::Event as RawEvent
+use rs_stripe_shared::EventId
+use rs_stripe_shared::EventType
+use rs_stripe_shared::NotificationEventRequest
+use rs_stripe_types::Mode
+use rs_stripe_types::Read
+use rs_stripe_types::Timestamp
+
+use pkg::error::WebhookError
+use pkg::objects::EventObject
+
+/// The seconds a delivery's time may be off.
+const TOLERANCE: i64 = 300
+
+#[derive(Debug, Clone)]
+pub struct Event {
+    /// The connected account the event is from.
+    pub account: Option<String>
+    pub api_version: Option<ApiVersion>
+    pub created: Timestamp
+    pub data: EventData
+    pub id: EventId
+    pub livemode: bool
+    pub object: EventObjectType
+    pub pending_webhooks: i64
+    pub request: Option<NotificationEventRequest>
+    pub type_: EventType
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EventObjectType {
+    Event
+}
+
+#[derive(Debug, Clone)]
+pub struct EventData {
+    pub object: EventObject
+    pub previous_attributes: Option<Value>
+}
+
+#[derive(Debug)]
+pub struct Webhook { current_timestamp: i64 }
+
+fn now() -> i64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(
+        fn(d) { i64::saturating_from(d.as_secs()) },
+    ).unwrap_or(0)
+}
+
+impl Webhook {
+    /// A `Stripe-Signature` header for `payload`, for tests.
+    pub fn generate_test_header(payload: &str, secret: &str, timestamp: Option<i64>) -> String {
+        let timestamp = timestamp.unwrap_or(now())
+        let signed = format("{timestamp}.{payload}")
+        let code = hmac_sha256(secret.as_bytes(), signed.as_bytes())
+        format("t={timestamp},v1={}", digest::to_hex(&code))
+    }
+    /// The event of a delivery whose `sig`, the `Stripe-Signature` header, is right
+    /// for `secret` and no more than five minutes old.
+    pub fn construct_event(payload: &str, sig: &str, secret: &str) -> Result<Event, WebhookError> {
+        Webhook { current_timestamp: now() }.verified(payload, sig, secret)
+    }
+    pub fn construct_event_with_timestamp(
+        payload: &str,
+        sig: &str,
+        secret: &str,
+        timestamp: i64,
+    ) -> Result<Event, WebhookError> {
+        Webhook { current_timestamp: timestamp }.verified(payload, sig, secret)
+    }
+    fn verified(self, payload: &str, sig: &str, secret: &str) -> Result<Event, WebhookError> {
+        let (t, v1) = signature(sig)?
+        let signed = format("{t}.{payload}")
+        let code = hmac_sha256(secret.as_bytes(), signed.as_bytes())
+        let Some(given) = hex(v1) else {
+            return Err(WebhookError::BadSignature)
+        }
+        // Takes the same time wherever the two differ.
+        if !ct_eq(&code, &given) {
+            return Err(WebhookError::BadSignature)
+        }
+        if self.current_timestamp.saturating_sub(t).saturating_abs() > TOLERANCE {
+            return Err(WebhookError::BadTimestamp(t))
+        }
+        parse(payload)
+    }
+}
+
+/// `t` and `v1` of `t=..,v1=..`; the last of each counts, other names are passed by.
+fn signature(raw: &str) -> Result<(i64, &str), WebhookError> {
+    let mut t: Option<i64> = None
+    let mut v1: Option<&str> = None
+    for pair in raw.split(',') {
+        let Some((key, value)) = pair.split_once('=') else {
+            return Err(WebhookError::BadSignature)
+        }
+        match key {
+            "t" => t = Some(value.parse::<i64>()?)
+            "v1" => v1 = Some(value)
+            _ => {}
+        }
+    }
+    let (Some(t), Some(v1)) = (t, v1) else {
+        return Err(WebhookError::BadSignature)
+    }
+    Ok((t, v1))
+}
+
+fn hex(text: &str) -> Option<Vec<u8>> {
+    let bytes = text.as_bytes()
+    if bytes.len() % 2 != 0 {
+        return None
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 2)
+    let mut at = 0
+    while at < bytes.len() {
+        out.push(digit(bytes[at])? * 16 + digit(bytes[at + 1])?)
+        at += 2
+    }
+    Some(out)
+}
+
+fn digit(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0')
+        b'a'..=b'f' => Some(b - b'a' + 10)
+        b'A'..=b'F' => Some(b - b'A' + 10)
+        _ => None
+    }
+}
+
+fn parse(payload: &str) -> Result<Event, WebhookError> {
+    let raw: Option<RawEvent> = match std::json::from_str::<Value>(payload) {
+        Ok(value) => {
+            let mut m = Mode::strict()
+            let out = Read::read(&value, &mut m)
+            if m.broken {
+                None
+            } else {
+                out
+            }
+        }
+        Err(_) => None
+    }
+    let Some(raw) = raw else {
+        return Err(WebhookError::BadParse("could not deserialize webhook event".to_string()))
+    }
+    let Some(object) = EventObject::from_raw_data(raw.type_.as_str(), raw.data.object) else {
+        return Err(WebhookError::BadParse("could not parse event object".to_string()))
+    }
+    Ok(
+        Event {
+            account: raw.account,
+            api_version: raw.api_version.and_then(fn(v) { v.parse::<ApiVersion>().ok() }),
+            created: raw.created,
+            data: EventData { object, previous_attributes: raw.data.previous_attributes },
+            id: raw.id,
+            livemode: raw.livemode,
+            object: EventObjectType::Event,
+            pending_webhooks: raw.pending_webhooks,
+            request: raw.request,
+            type_: raw.type_,
+        },
+    )
+}

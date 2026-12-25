@@ -307,9 +307,7 @@ fn items(
     for (plan, own) in plans.iter().zip(&roots) {
         let package = &packages[plan.cargo];
         let names = package.deps.iter().filter(|dep| dep.path.is_none());
-        items
-            .functions
-            .outer(names.map(|dep| dep.key.replace('-', "_")));
+        items.functions.outer(names.map(head));
         let mut links: Vec<(String, usize)> = Vec::new();
         if let (Some(lib), Some(root)) = (&package.lib, library.get(package.dir.as_path())) {
             links.push((lib.name.clone(), *root));
@@ -853,7 +851,11 @@ pub fn stand_in(name: &str, bundled: &[PathBuf]) -> Option<(String, PathBuf)> {
     if deps::table().get(name).is_some_and(|e| e.to.is_some()) {
         return None;
     }
-    let own = format!("rs_{}", name.to_lowercase().replace('-', "_"));
+    let lib = deps::table().get(name).and_then(|e| e.lib.as_deref());
+    let own = format!(
+        "rs_{}",
+        lib.unwrap_or(name).to_lowercase().replace('-', "_")
+    );
     if !shiba_pkg::is_valid_name(&own) {
         return None;
     }
@@ -861,6 +863,17 @@ pub fn stand_in(name: &str, bundled: &[PathBuf]) -> Option<(String, PathBuf)> {
         .map(|dir| dir.join(&own))
         .find(|dir| dir.join(shiba_pkg::MANIFEST).is_file())?;
     Some((own, dir))
+}
+
+/// The name the code calls `dep` by.
+fn head(dep: &Dep) -> String {
+    let lib = deps::table()
+        .get(&dep.package)
+        .and_then(|e| e.lib.as_deref());
+    match lib {
+        Some(lib) if !dep.renamed => lib.to_string(),
+        _ => dep.key.replace('-', "_"),
+    }
 }
 
 /// The bundled package beside `std` for the Cargo package `name`, and its place.
@@ -902,7 +915,7 @@ fn stand_ins(
         // By the name the code uses.
         let mut deps: BTreeMap<String, DepOut> = BTreeMap::new();
         for dep in (package.deps.iter()).filter(|dep| dep.path.is_none() && dep.package == *name) {
-            let key = dep.key.replace('-', "_");
+            let key = head(dep);
             let key = crates.renamed.get(&key).cloned().unwrap_or(key);
             if !mounts(&key) {
                 continue;
@@ -1071,7 +1084,7 @@ impl<'a> Files<'a> {
             ..Crate::default()
         };
         for dep in package.deps.iter().filter(|dep| dep.path.is_none()) {
-            let head = dep.key.replace('-', "_");
+            let head = head(dep);
             let stands = stand_in(&dep.package, bundled).is_some();
             if stands {
                 crates.standing.insert(dep.package.clone());
@@ -1084,7 +1097,7 @@ impl<'a> Files<'a> {
                 (bundled.iter()).any(|dir| dir.join(&head).join(shiba_pkg::MANIFEST).is_file());
             if stands && (own || !mounts(&head)) {
                 let new = format!("{}_crate", head.to_lowercase());
-                let used = (package.deps.iter()).any(|dep| dep.key.replace('-', "_") == new);
+                let used = (package.deps.iter()).any(|dep| self::head(dep) == new);
                 if mounts(&new) && !used {
                     crates.renamed.insert(head.clone(), new);
                 }

@@ -244,3 +244,23 @@ differs = "`cookie`: `max_age` is a `std::time::Duration` and dates are `SystemT
 
 [tower-http]
 differs = "`tower-http`: no `deflate` or `zstd` compression, and only `gzip` request bodies are decompressed; what `CatchPanicLayer` gives a handler is always a `String`; no span is recorded"
+
+# The library's name is not the package's: the bundled package is named after it.
+[async-stripe]
+lib = "stripe"
+differs = "`async-stripe`: HTTP/1.1; certificates are checked with the system's roots; a `timeout` or `select` of tokio does not end a request that waits; `Debug` of a client prints no settings"
+
+[async-stripe-types]
+lib = "stripe_types"
+
+[async-stripe-shared]
+lib = "stripe_shared"
+
+[async-stripe-client-core]
+lib = "stripe_client_core"
+
+[async-stripe-checkout]
+lib = "stripe_checkout"
+
+[async-stripe-webhook]
+lib = "stripe_webhook"

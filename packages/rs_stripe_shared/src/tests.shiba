@@ -1,0 +1,15 @@
+use pkg::CheckoutSession
+
+const SESSION: &str = r#"{"id":"cs_1","mode":"payment","payment_status":"brand_new","livemode":false,"created":1,"expires_at":2,"payment_method_types":["card"],"shipping_options":[],"custom_fields":[],"automatic_tax":{"enabled":false},"custom_text":{},"new_member":1}"#
+
+#[test]
+fn a_session_is_read_as_the_crate_reads_it() {
+    let session = std::json::from_str::<CheckoutSession>(SESSION).unwrap()
+    assert_eq(session.id.as_str(), "cs_1")
+    assert_eq(session.payment_status.as_str(), "brand_new")
+    assert(session.url.is_none())
+    let missing = SESSION.replace("\"created\":1,", "")
+    assert(std::json::from_str::<CheckoutSession>(&missing).is_err())
+    let wrong = SESSION.replace("\"created\":1,", "\"created\":\"1\",")
+    assert(std::json::from_str::<CheckoutSession>(&wrong).is_err())
+}

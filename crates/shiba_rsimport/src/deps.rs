@@ -27,6 +27,8 @@ pub struct Entry {
     pub differs: Option<String>,
     pub without: BTreeMap<String, String>,
     pub package: Option<String>,
+    /// The crate's name in code, when its package's name is another one.
+    pub lib: Option<String>,
     pub beside: Option<String>,
     pub drop: Vec<String>,
     /// What of `std` replaces it, for `shibac api`.

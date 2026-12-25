@@ -1,0 +1,26 @@
+use std::json::Value
+
+use pkg::IdempotencyKey
+use pkg::Outcome
+use pkg::RequestStrategy
+use pkg::to_qs
+
+#[test]
+fn a_form_is_written_as_serde_qs_writes_it() {
+    let value = std::json::from_str::<Value>(
+        r#"{"a":{"b c":"d e&f"},"l":[1],"e":[],"n":null}"#,
+    ).unwrap()
+    assert_eq(to_qs(&value), "a[b+c]=d+e%26f&l[0]=1&e=&n")
+}
+
+#[test]
+fn only_a_status_worth_it_is_tried_again() {
+    let strategy = RequestStrategy::Retry(2)
+    assert_eq(strategy.test(Some(500), None, 1), Outcome::Continue(None))
+    assert_eq(strategy.test(Some(500), None, 2), Outcome::Stop)
+    assert_eq(strategy.test(Some(400), Some(true), 1), Outcome::Stop)
+    assert_eq(strategy.test(Some(500), Some(false), 1), Outcome::Stop)
+    assert(strategy.get_key().is_none())
+    assert(IdempotencyKey::new("").is_err())
+    assert(IdempotencyKey::new("a".repeat(256)).is_err())
+}

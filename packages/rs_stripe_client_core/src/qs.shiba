@@ -1,0 +1,83 @@
+//! Query and form text as `serde_qs` 1 writes it by default: `a[b]=c&d[0]=e`.
+use std::json::Value
+
+/// `value` as `serde_qs::to_string` gives it: a `None` is a key with no `=`, and an
+/// empty list or map is `key=`.
+pub fn to_qs(value: &Value) -> String {
+    let mut out = String::new()
+    let mut first = true
+    write(&mut out, &mut first, "", value)
+    out
+}
+
+fn write(out: &mut String, first: &mut bool, key: &str, value: &Value) {
+    match value {
+        Value::Array(items) => {
+            if items.is_empty() {
+                pair(out, first, key, Some(""))
+            }
+            for (at, item) in items.iter().enumerate() {
+                write(out, first, &nested(key, &at.to_string()), item)
+            }
+        }
+        Value::Object(members) => {
+            if members.is_empty() && !key.is_empty() {
+                pair(out, first, key, Some(""))
+            }
+            for (name, item) in members {
+                write(out, first, &nested(key, name), item)
+            }
+        }
+        Value::Null => pair(out, first, key, None)
+        Value::Bool(b) => pair(out, first, key, Some(&b.to_string()))
+        Value::Number(_) => pair(out, first, key, Some(&value.to_string()))
+        Value::String(text) => pair(out, first, key, Some(text))
+    }
+}
+
+fn nested(key: &str, name: &str) -> String {
+    let plain = name.bytes().all(
+        fn(b) { b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' },
+    )
+    let mut segment = String::new()
+    if plain {
+        segment.push_str(name)
+    } else {
+        encode(&mut segment, name)
+    }
+    if key.is_empty() {
+        segment
+    } else {
+        format("{key}[{segment}]")
+    }
+}
+
+fn pair(out: &mut String, first: &mut bool, key: &str, value: Option<&str>) {
+    if key.is_empty() {
+        return
+    }
+    if !*first {
+        out.push('&')
+    }
+    *first = false
+    out.push_str(key)
+    if let Some(value) = value {
+        out.push('=')
+        encode(out, value)
+    }
+}
+
+fn encode(out: &mut String, text: &str) {
+    let hex = b"0123456789ABCDEF"
+    for b in text.bytes() {
+        if b == b' ' {
+            out.push('+')
+        } else if b < b' ' || b >= 127 || b"\"#<>%+[]=&".contains(&b) {
+            out.push('%')
+            out.push(hex[(b >> 4) as usize] as char)
+            out.push(hex[(b & 15) as usize] as char)
+        } else {
+            out.push(b as char)
+        }
+    }
+}

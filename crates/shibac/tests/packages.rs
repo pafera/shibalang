@@ -206,6 +206,12 @@ every_package!(
     rs_sha2,
     rs_sqlparser,
     rs_sqlx,
+    rs_stripe,
+    rs_stripe_checkout,
+    rs_stripe_client_core,
+    rs_stripe_shared,
+    rs_stripe_types,
+    rs_stripe_webhook,
     rs_sysinfo,
     rs_tauri,
     rs_tauri_plugin_dialog,
@@ -586,6 +592,40 @@ fn a_value_of_rs_sqlx_does_not_borrow_its_row() {
 
 /// What is `pub(package)` or in a private module of a dependency is refused, however it is
 /// reached: a method, a field, a pattern, a re-export or a `use` through a module.
+/// A name goes on through a glob, a `use` and a glob again, across three packages.
+#[test]
+fn a_name_passes_through_the_globs_of_dependencies() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let write = |path: &str, text: &str| {
+        let path = dir.path().join(path);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        std::fs::write(path, text).expect("write");
+    };
+    let manifest = |name: &str, needs: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n{needs}")
+    };
+    write("low/shiba.toml", &manifest("low", ""));
+    write("low/src/lib.shiba", "pub use pkg::m::*\n");
+    write("low/src/m.shiba", "pub enum E {\n    X\n}\n");
+    write(
+        "mid/shiba.toml",
+        &manifest("mid", "low = { path = \"../low\" }\n"),
+    );
+    write("mid/src/lib.shiba", "pub use pkg::re::*\n");
+    write("mid/src/re.shiba", "pub use low::E\n");
+    write("shiba.toml", &manifest("app", "mid = { path = \"mid\" }\n"));
+    for (head, name) in [
+        ("", "mid::E"),
+        ("use mid::E\n\n", "E"),
+        ("use mid::*\n\n", "E"),
+    ] {
+        let text = format!("{head}fn main() {{\n    let _x = {name}::X\n}}\n");
+        write("src/main.shiba", &text);
+        let (ok, out) = shibac(dir.path(), &["check"]);
+        assert!(ok, "{text}{out}");
+    }
+}
+
 #[test]
 fn a_dependency_keeps_its_package_items() {
     let dir = tempfile::tempdir().expect("tempdir");

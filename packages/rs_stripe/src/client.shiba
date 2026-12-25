@@ -1,0 +1,317 @@
+//! `Client`: the headers, the retries and the errors of the crate over `http`.
+use std::fmt::Debug
+use std::fmt::Formatter
+use std::sync::CancelToken
+use std::time::Duration
+
+use http::ErrorKind
+use http::HttpError
+use http::Request
+use http::TimeoutKind
+use http::v2
+use rs_stripe_client_core::CustomizedStripeRequest
+use rs_stripe_client_core::Outcome
+use rs_stripe_client_core::RequestBuilder
+use rs_stripe_client_core::RequestStrategy
+use rs_stripe_client_core::StripeClient
+use rs_stripe_client_core::StripeMethod
+use rs_stripe_client_core::VERSION
+use rs_stripe_shared::AccountId
+use rs_stripe_shared::ApplicationId
+use rs_stripe_shared::Error as ErrorBody
+
+use pkg::error::StripeError
+use pkg::uri
+
+const USER_AGENT: &str = "Stripe/v1 RustBindings/1.0.0-rc.8"
+
+/// The largest response read.
+const BODY_CAP: usize = 67108864
+
+#[derive(Clone)]
+pub struct Client { config: Config }
+
+#[derive(Clone)]
+struct Config {
+    api_base: String
+    secret: String
+    user_agent: String
+    client_id: Option<String>
+    account_id: Option<String>
+    request_strategy: RequestStrategy
+    timeout: Option<Duration>
+}
+
+/// Without the secret key.
+impl Debug for Client {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str("Client { .. }")
+    }
+}
+
+#[derive(Clone)]
+pub struct ClientBuilder {
+    secret: String
+    app_info: Option<String>
+    client_id: Option<ApplicationId>
+    account_id: Option<AccountId>
+    request_strategy: Option<RequestStrategy>
+    api_base: Option<String>
+    timeout: Option<Duration>
+}
+
+/// Without the secret key.
+impl Debug for ClientBuilder {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str("ClientBuilder { .. }")
+    }
+}
+
+impl ClientBuilder {
+    pub fn new<S>(secret: S) -> ClientBuilder where S: Into<String> {
+        ClientBuilder {
+            secret: secret.into(),
+            app_info: None,
+            client_id: None,
+            account_id: None,
+            request_strategy: None,
+            api_base: None,
+            timeout: None,
+        }
+    }
+    pub fn client_id(mut self, client_id: ApplicationId) -> ClientBuilder {
+        self.client_id = Some(client_id)
+        self
+    }
+    pub fn account_id(mut self, account_id: AccountId) -> ClientBuilder {
+        self.account_id = Some(account_id)
+        self
+    }
+    pub fn request_strategy(mut self, strategy: RequestStrategy) -> ClientBuilder {
+        self.request_strategy = Some(strategy)
+        self
+    }
+    pub fn url<S>(mut self, url: S) -> ClientBuilder where S: Into<String> {
+        self.api_base = Some(url.into())
+        self
+    }
+    /// The limit of each attempt.
+    pub fn timeout(mut self, timeout: Duration) -> ClientBuilder {
+        self.timeout = Some(timeout)
+        self
+    }
+    pub fn app_info<S>(
+        mut self,
+        name: S,
+        version: Option<String>,
+        url: Option<String>,
+    ) -> ClientBuilder where S: Into<String> {
+        let name: String = name.into()
+        self.app_info = Some(
+            match (version, url) {
+                (Some(a), Some(b)) => format("{name}/{a} ({b})")
+                (Some(a), None) => format("{name}/{a}")
+                (None, Some(b)) => format("{name} ({b})")
+                (None, None) => name
+            },
+        )
+        self
+    }
+    pub fn build(self) -> Result<Client, StripeError> {
+        let api_base = match self.api_base {
+            Some(url) => uri::base(&url).map_err(
+                fn(why) {
+                    StripeError::ConfigError(format("user-provided Stripe url is invalid: {why}"))
+                },
+            )?
+            None => "https://api.stripe.com/".to_string()
+        }
+        let user_agent = match self.app_info {
+            Some(app) => header(format("{USER_AGENT} {app}"), "app_info")?
+            None => USER_AGENT.to_string()
+        }
+        let secret = header(format("Bearer {}", self.secret), "secret")?
+        let client_id = match self.client_id {
+            Some(id) => Some(header(id.to_string(), "client_id")?)
+            None => None
+        }
+        let account_id = match self.account_id {
+            Some(id) => Some(header(id.to_string(), "account_id")?)
+            None => None
+        }
+        Ok(
+            Client { config: Config {
+                api_base,
+                secret,
+                user_agent,
+                client_id,
+                account_id,
+                request_strategy: self.request_strategy.unwrap_or(RequestStrategy::Once),
+                timeout: self.timeout,
+            } },
+        )
+    }
+}
+
+/// `value` as a header value: no control characters but the tab.
+fn header(value: String, name: &str) -> Result<String, StripeError> {
+    if uri::is_header(&value) {
+        Ok(value)
+    } else {
+        Err(StripeError::ClientError(format("`{name}` can only include visible ASCII characters")))
+    }
+}
+
+/// One answer.
+struct Answer {
+    status: u16
+    should_retry: Option<bool>
+    body: Vec<u8>
+}
+
+impl Client {
+    pub fn new<S>(secret_key: S) -> Client where S: Into<String> {
+        ClientBuilder::new(secret_key).build().expect("invalid secret provided")
+    }
+    fn request(
+        &self,
+        req: &RequestBuilder,
+        account_id: Option<AccountId>,
+        strategy: &RequestStrategy,
+        timeout: Option<Duration>,
+    ) -> Result<Request, StripeError> {
+        let account = match account_id {
+            Some(id) => {
+                if !uri::is_ascii_header(id.as_str()) {
+                    return Err(
+                        StripeError::ConfigError(
+                            "invalid account id set in customizations".to_string(),
+                        ),
+                    )
+                }
+                Some(id.to_string())
+            }
+            None => self.config.account_id.clone()
+        }
+        let mut url = format("{}v1{}", self.config.api_base, req.path)
+        if let Some(query) = &req.query {
+            url.push('?')
+            url.push_str(query)
+        }
+        if let Err(why) = uri::check(&url) {
+            return Err(StripeError::ClientError(why.to_string()))
+        }
+        let method = match req.method {
+            StripeMethod::Get => "GET"
+            StripeMethod::Post => "POST"
+            StripeMethod::Delete => "DELETE"
+        }
+        let mut request = Request::new(method, &url).sensitive_header(
+            "authorization",
+            &self.config.secret,
+        ).header("user-agent", &self.config.user_agent).header("stripe-version", VERSION)
+        if let Some(client_id) = &self.config.client_id {
+            request = request.header("client-id", client_id)
+        }
+        if let Some(account) = &account {
+            request = request.header("stripe-account", account)
+        }
+        if req.body.is_some() {
+            request = request.header("content-type", "application/x-www-form-urlencoded")
+        }
+        if let Some(key) = strategy.get_key() {
+            if !uri::is_ascii_header(key.as_str()) {
+                return Err(StripeError::ClientError("failed to parse header value".to_string()))
+            }
+            request = request.header("idempotency-key", key.as_str())
+        }
+        if let Some(body) = &req.body {
+            request = request.body(body.as_bytes().to_vec())
+        }
+        request = request.no_connect_timeout().no_first_byte_timeout().no_idle_timeout().no_total_timeout()
+        if let Some(limit) = timeout {
+            request = request.total_timeout(limit)
+        }
+        Ok(request)
+    }
+}
+
+/// One attempt on a connection of its own, as the crate makes it.
+fn attempt(request: &Request) -> Result<Answer, StripeError> {
+    let client = v2::Client::builder().decode(false).max_redirects(0).build()
+    let mut response = client.send(request, &CancelToken::new()).map_err(
+        fn(e) { failed(&e, false) },
+    )?
+    let should_retry = match response.headers.get("stripe-should-retry") {
+        Some("true") => Some(true)
+        Some("false") => Some(false)
+        _ => None
+    }
+    let body = response.body.read_all(BODY_CAP).map_err(fn(e) { failed(&e, true) })?
+    Ok(Answer { status: response.status, should_retry, body })
+}
+
+/// The texts of `hyper`.
+fn failed(error: &HttpError, in_body: bool) -> StripeError {
+    match error.kind {
+        ErrorKind::Timeout(_) => StripeError::Timeout
+        ErrorKind::Dns | ErrorKind::Connect | ErrorKind::Tls => {
+            StripeError::ClientError("client error (Connect)".to_string())
+        }
+        _ => {
+            if in_body {
+                StripeError::ClientError("error reading a body from connection".to_string())
+            } else {
+                StripeError::ClientError("client error (SendRequest)".to_string())
+            }
+        }
+    }
+}
+
+impl StripeClient for Client {
+    type Err = StripeError
+    fn execute(&self, request: CustomizedStripeRequest) -> Result<Vec<u8>, StripeError> {
+        let (req, config) = request.into_pieces()
+        let strategy = match config.request_strategy {
+            Some(own) => own
+            None => self.config.request_strategy.clone()
+        }
+        let timeout = config.timeout.or(self.config.timeout)
+        let request = self.request(&req, config.account_id, &strategy, timeout)?
+        let mut tries: u32 = 0
+        let mut last_status: Option<u16> = None
+        let mut last_retry: Option<bool> = None
+        let mut last_error = StripeError::ClientError("invalid strategy".to_string())
+        loop {
+            let Outcome::Continue(wait) = strategy.test(last_status, last_retry, tries) else {
+                return Err(last_error)
+            }
+            if let Some(wait) = wait {
+                std::thread::sleep(wait)
+            }
+            let answer = match attempt(&request) {
+                Ok(answer) => answer
+                Err(e) => {
+                    last_error = e
+                    tries += 1
+                    continue
+                }
+            }
+            if answer.status >= 200 && answer.status < 300 {
+                return Ok(answer.body)
+            }
+            tries += 1
+            let Ok(text) = String::from_utf8(answer.body) else {
+                return Err(StripeError::JSONDeserialize("Response was not valid UTF-8".to_string()))
+            }
+            last_error = match std::json::from_str::<ErrorBody>(&text) {
+                Ok(body) => StripeError::Stripe(body.error, answer.status)
+                Err(_) => StripeError::JSONDeserialize(
+                    "error deserializing Stripe error".to_string(),
+                )
+            }
+            last_status = Some(answer.status)
+            last_retry = answer.should_retry
+        }
+    }
+}

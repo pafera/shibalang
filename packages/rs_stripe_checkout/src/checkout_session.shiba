@@ -1,0 +1,487 @@
+//! The requests on Checkout Sessions.
+use std::collections::HashMap
+use std::convert::Infallible
+use std::fmt::Debug
+use std::fmt::Display
+use std::fmt::Formatter
+use std::json::Serialize
+use std::json::Value
+use std::str::FromStr
+
+use rs_stripe_client_core::ListPaginator
+use rs_stripe_client_core::RequestBuilder
+use rs_stripe_client_core::StripeClient
+use rs_stripe_client_core::StripeMethod
+use rs_stripe_client_core::StripeRequest
+use rs_stripe_shared::CheckoutSession
+use rs_stripe_shared::CheckoutSessionId
+use rs_stripe_shared::CheckoutSessionItem
+use rs_stripe_shared::CheckoutSessionMode
+use rs_stripe_types::Currency
+use rs_stripe_types::List
+use rs_stripe_types::Timestamp
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ProductData {
+    #[json(skip_if_none)]
+    pub description: Option<String>
+    #[json(skip_if_none)]
+    pub images: Option<Vec<String>>
+    #[json(skip_if_none)]
+    pub metadata: Option<HashMap<String, String>>
+    pub name: String
+    #[json(skip_if_none)]
+    pub tax_code: Option<String>
+    #[json(skip_if_none)]
+    pub unit_label: Option<String>
+}
+
+impl ProductData {
+    pub fn new<S>(name: S) -> ProductData where S: Into<String> {
+        ProductData {
+            description: None,
+            images: None,
+            metadata: None,
+            name: name.into(),
+            tax_code: None,
+            unit_label: None,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum CreateCheckoutSessionLineItemsPriceDataRecurringInterval {
+    Day
+    Month
+    Week
+    Year
+    Unknown(String)
+}
+
+impl CreateCheckoutSessionLineItemsPriceDataRecurringInterval {
+    pub fn as_str(&self) -> &str {
+        match self {
+            CreateCheckoutSessionLineItemsPriceDataRecurringInterval::Day => "day"
+            CreateCheckoutSessionLineItemsPriceDataRecurringInterval::Month => "month"
+            CreateCheckoutSessionLineItemsPriceDataRecurringInterval::Week => "week"
+            CreateCheckoutSessionLineItemsPriceDataRecurringInterval::Year => "year"
+            CreateCheckoutSessionLineItemsPriceDataRecurringInterval::Unknown(v) => v.as_str()
+        }
+    }
+}
+
+impl FromStr for CreateCheckoutSessionLineItemsPriceDataRecurringInterval {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<
+        CreateCheckoutSessionLineItemsPriceDataRecurringInterval,
+        Infallible,
+    > {
+        Ok(
+            match s {
+                "day" => CreateCheckoutSessionLineItemsPriceDataRecurringInterval::Day
+                "month" => CreateCheckoutSessionLineItemsPriceDataRecurringInterval::Month
+                "week" => CreateCheckoutSessionLineItemsPriceDataRecurringInterval::Week
+                "year" => CreateCheckoutSessionLineItemsPriceDataRecurringInterval::Year
+                other => CreateCheckoutSessionLineItemsPriceDataRecurringInterval::Unknown(
+                    other.to_string(),
+                )
+            },
+        )
+    }
+}
+
+impl Display for CreateCheckoutSessionLineItemsPriceDataRecurringInterval {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Debug for CreateCheckoutSessionLineItemsPriceDataRecurringInterval {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Serialize for CreateCheckoutSessionLineItemsPriceDataRecurringInterval {
+    fn to_json(&self) -> Value {
+        self.as_str().to_json()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum CreateCheckoutSessionLineItemsPriceDataTaxBehavior {
+    Exclusive
+    Inclusive
+    Unspecified
+    Unknown(String)
+}
+
+impl CreateCheckoutSessionLineItemsPriceDataTaxBehavior {
+    pub fn as_str(&self) -> &str {
+        match self {
+            CreateCheckoutSessionLineItemsPriceDataTaxBehavior::Exclusive => "exclusive"
+            CreateCheckoutSessionLineItemsPriceDataTaxBehavior::Inclusive => "inclusive"
+            CreateCheckoutSessionLineItemsPriceDataTaxBehavior::Unspecified => "unspecified"
+            CreateCheckoutSessionLineItemsPriceDataTaxBehavior::Unknown(v) => v.as_str()
+        }
+    }
+}
+
+impl FromStr for CreateCheckoutSessionLineItemsPriceDataTaxBehavior {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<CreateCheckoutSessionLineItemsPriceDataTaxBehavior, Infallible> {
+        Ok(
+            match s {
+                "exclusive" => CreateCheckoutSessionLineItemsPriceDataTaxBehavior::Exclusive
+                "inclusive" => CreateCheckoutSessionLineItemsPriceDataTaxBehavior::Inclusive
+                "unspecified" => CreateCheckoutSessionLineItemsPriceDataTaxBehavior::Unspecified
+                other => CreateCheckoutSessionLineItemsPriceDataTaxBehavior::Unknown(
+                    other.to_string(),
+                )
+            },
+        )
+    }
+}
+
+impl Display for CreateCheckoutSessionLineItemsPriceDataTaxBehavior {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Debug for CreateCheckoutSessionLineItemsPriceDataTaxBehavior {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Serialize for CreateCheckoutSessionLineItemsPriceDataTaxBehavior {
+    fn to_json(&self) -> Value {
+        self.as_str().to_json()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CreateCheckoutSessionLineItemsPriceDataRecurring {
+    pub interval: CreateCheckoutSessionLineItemsPriceDataRecurringInterval
+    #[json(skip_if_none)]
+    pub interval_count: Option<u64>
+}
+
+impl CreateCheckoutSessionLineItemsPriceDataRecurring {
+    pub fn new<I>(
+        interval: I,
+    ) -> CreateCheckoutSessionLineItemsPriceDataRecurring where I: Into<CreateCheckoutSessionLineItemsPriceDataRecurringInterval> {
+        CreateCheckoutSessionLineItemsPriceDataRecurring {
+            interval: interval.into(),
+            interval_count: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CreateCheckoutSessionLineItemsPriceData {
+    pub currency: Currency
+    #[json(skip_if_none)]
+    pub product: Option<String>
+    #[json(skip_if_none)]
+    pub product_data: Option<ProductData>
+    #[json(skip_if_none)]
+    pub recurring: Option<CreateCheckoutSessionLineItemsPriceDataRecurring>
+    #[json(skip_if_none)]
+    pub tax_behavior: Option<CreateCheckoutSessionLineItemsPriceDataTaxBehavior>
+    #[json(skip_if_none)]
+    pub unit_amount: Option<i64>
+    #[json(skip_if_none)]
+    pub unit_amount_decimal: Option<String>
+}
+
+impl CreateCheckoutSessionLineItemsPriceData {
+    pub fn new<C>(currency: C) -> CreateCheckoutSessionLineItemsPriceData where C: Into<Currency> {
+        CreateCheckoutSessionLineItemsPriceData {
+            currency: currency.into(),
+            product: None,
+            product_data: None,
+            recurring: None,
+            tax_behavior: None,
+            unit_amount: None,
+            unit_amount_decimal: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct CreateCheckoutSessionLineItemsAdjustableQuantity {
+    pub enabled: bool
+    #[json(skip_if_none)]
+    pub maximum: Option<i64>
+    #[json(skip_if_none)]
+    pub minimum: Option<i64>
+}
+
+impl CreateCheckoutSessionLineItemsAdjustableQuantity {
+    pub fn new<B>(
+        enabled: B,
+    ) -> CreateCheckoutSessionLineItemsAdjustableQuantity where B: Into<bool> {
+        CreateCheckoutSessionLineItemsAdjustableQuantity {
+            enabled: enabled.into(),
+            maximum: None,
+            minimum: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+pub struct CreateCheckoutSessionLineItems {
+    #[json(skip_if_none)]
+    pub adjustable_quantity: Option<CreateCheckoutSessionLineItemsAdjustableQuantity>
+    #[json(skip_if_none)]
+    pub metadata: Option<HashMap<String, String>>
+    #[json(skip_if_none)]
+    pub price: Option<String>
+    #[json(skip_if_none)]
+    pub price_data: Option<CreateCheckoutSessionLineItemsPriceData>
+    #[json(skip_if_none)]
+    pub quantity: Option<u64>
+    #[json(skip_if_none)]
+    pub tax_rates: Option<Vec<String>>
+}
+
+impl CreateCheckoutSessionLineItems {
+    pub fn new() -> CreateCheckoutSessionLineItems {
+        Default::default()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+struct CreateBuilder {
+    #[json(skip_if_none)]
+    cancel_url: Option<String>
+    #[json(skip_if_none)]
+    client_reference_id: Option<String>
+    #[json(skip_if_none)]
+    currency: Option<Currency>
+    #[json(skip_if_none)]
+    customer: Option<String>
+    #[json(skip_if_none)]
+    customer_email: Option<String>
+    #[json(skip_if_none)]
+    expand: Option<Vec<String>>
+    #[json(skip_if_none)]
+    expires_at: Option<Timestamp>
+    #[json(skip_if_none)]
+    line_items: Option<Vec<CreateCheckoutSessionLineItems>>
+    #[json(skip_if_none)]
+    metadata: Option<HashMap<String, String>>
+    #[json(skip_if_none)]
+    mode: Option<CheckoutSessionMode>
+    #[json(skip_if_none)]
+    success_url: Option<String>
+}
+
+/// `POST /checkout/sessions`.
+#[derive(Debug, Clone, Default)]
+pub struct CreateCheckoutSession { inner: CreateBuilder }
+
+impl CreateCheckoutSession {
+    pub fn new() -> CreateCheckoutSession {
+        Default::default()
+    }
+    pub fn cancel_url<S>(mut self, cancel_url: S) -> CreateCheckoutSession where S: Into<String> {
+        self.inner.cancel_url = Some(cancel_url.into())
+        self
+    }
+    pub fn client_reference_id<S>(mut self, id: S) -> CreateCheckoutSession where S: Into<String> {
+        self.inner.client_reference_id = Some(id.into())
+        self
+    }
+    pub fn currency<C>(mut self, currency: C) -> CreateCheckoutSession where C: Into<Currency> {
+        self.inner.currency = Some(currency.into())
+        self
+    }
+    pub fn customer<S>(mut self, customer: S) -> CreateCheckoutSession where S: Into<String> {
+        self.inner.customer = Some(customer.into())
+        self
+    }
+    pub fn customer_email<S>(mut self, email: S) -> CreateCheckoutSession where S: Into<String> {
+        self.inner.customer_email = Some(email.into())
+        self
+    }
+    pub fn expand<V>(mut self, expand: V) -> CreateCheckoutSession where V: Into<Vec<String>> {
+        self.inner.expand = Some(expand.into())
+        self
+    }
+    pub fn expires_at<T>(
+        mut self,
+        expires_at: T,
+    ) -> CreateCheckoutSession where T: Into<Timestamp> {
+        self.inner.expires_at = Some(expires_at.into())
+        self
+    }
+    pub fn line_items<V>(
+        mut self,
+        line_items: V,
+    ) -> CreateCheckoutSession where V: Into<Vec<CreateCheckoutSessionLineItems>> {
+        self.inner.line_items = Some(line_items.into())
+        self
+    }
+    pub fn metadata<M>(
+        mut self,
+        metadata: M,
+    ) -> CreateCheckoutSession where M: Into<HashMap<String, String>> {
+        self.inner.metadata = Some(metadata.into())
+        self
+    }
+    pub fn mode<M>(mut self, mode: M) -> CreateCheckoutSession where M: Into<CheckoutSessionMode> {
+        self.inner.mode = Some(mode.into())
+        self
+    }
+    pub fn success_url<S>(mut self, success_url: S) -> CreateCheckoutSession where S: Into<String> {
+        self.inner.success_url = Some(success_url.into())
+        self
+    }
+    pub fn send<C>(&self, client: &C) -> Result<CheckoutSession, C::Err> where C: StripeClient {
+        self.customize().send(client)
+    }
+}
+
+impl StripeRequest for CreateCheckoutSession {
+    type Output = CheckoutSession
+    fn build(&self) -> RequestBuilder {
+        RequestBuilder::new(StripeMethod::Post, "/checkout/sessions").form(&self.inner)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+struct ExpandBuilder {
+    #[json(skip_if_none)]
+    expand: Option<Vec<String>>
+}
+
+/// `GET /checkout/sessions/{session}`.
+#[derive(Debug, Clone)]
+pub struct RetrieveCheckoutSession {
+    session: CheckoutSessionId
+    inner: ExpandBuilder
+}
+
+impl RetrieveCheckoutSession {
+    pub fn new<I>(session: I) -> RetrieveCheckoutSession where I: Into<CheckoutSessionId> {
+        RetrieveCheckoutSession { session: session.into(), inner: Default::default() }
+    }
+    pub fn expand<V>(mut self, expand: V) -> RetrieveCheckoutSession where V: Into<Vec<String>> {
+        self.inner.expand = Some(expand.into())
+        self
+    }
+    pub fn send<C>(&self, client: &C) -> Result<CheckoutSession, C::Err> where C: StripeClient {
+        self.customize().send(client)
+    }
+}
+
+impl StripeRequest for RetrieveCheckoutSession {
+    type Output = CheckoutSession
+    fn build(&self) -> RequestBuilder {
+        let session = &self.session
+        RequestBuilder::new(StripeMethod::Get, format("/checkout/sessions/{session}")).query(
+            &self.inner,
+        )
+    }
+}
+
+/// `POST /checkout/sessions/{session}/expire`.
+#[derive(Debug, Clone)]
+pub struct ExpireCheckoutSession {
+    session: CheckoutSessionId
+    inner: ExpandBuilder
+}
+
+impl ExpireCheckoutSession {
+    pub fn new<I>(session: I) -> ExpireCheckoutSession where I: Into<CheckoutSessionId> {
+        ExpireCheckoutSession { session: session.into(), inner: Default::default() }
+    }
+    pub fn expand<V>(mut self, expand: V) -> ExpireCheckoutSession where V: Into<Vec<String>> {
+        self.inner.expand = Some(expand.into())
+        self
+    }
+    pub fn send<C>(&self, client: &C) -> Result<CheckoutSession, C::Err> where C: StripeClient {
+        self.customize().send(client)
+    }
+}
+
+impl StripeRequest for ExpireCheckoutSession {
+    type Output = CheckoutSession
+    fn build(&self) -> RequestBuilder {
+        let session = &self.session
+        RequestBuilder::new(StripeMethod::Post, format("/checkout/sessions/{session}/expire")).form(
+            &self.inner,
+        )
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+struct LineItemsBuilder {
+    #[json(skip_if_none)]
+    ending_before: Option<String>
+    #[json(skip_if_none)]
+    expand: Option<Vec<String>>
+    #[json(skip_if_none)]
+    limit: Option<i64>
+    #[json(skip_if_none)]
+    starting_after: Option<String>
+}
+
+/// `GET /checkout/sessions/{session}/line_items`.
+#[derive(Debug, Clone)]
+pub struct ListLineItemsCheckoutSession {
+    session: CheckoutSessionId
+    inner: LineItemsBuilder
+}
+
+impl ListLineItemsCheckoutSession {
+    pub fn new<I>(session: I) -> ListLineItemsCheckoutSession where I: Into<CheckoutSessionId> {
+        ListLineItemsCheckoutSession { session: session.into(), inner: Default::default() }
+    }
+    pub fn ending_before<S>(mut self, id: S) -> ListLineItemsCheckoutSession where S: Into<String> {
+        self.inner.ending_before = Some(id.into())
+        self
+    }
+    pub fn expand<V>(
+        mut self,
+        expand: V,
+    ) -> ListLineItemsCheckoutSession where V: Into<Vec<String>> {
+        self.inner.expand = Some(expand.into())
+        self
+    }
+    pub fn limit<L>(mut self, limit: L) -> ListLineItemsCheckoutSession where L: Into<i64> {
+        self.inner.limit = Some(limit.into())
+        self
+    }
+    pub fn starting_after<S>(
+        mut self,
+        id: S,
+    ) -> ListLineItemsCheckoutSession where S: Into<String> {
+        self.inner.starting_after = Some(id.into())
+        self
+    }
+    pub fn send<C>(&self, client: &C) -> Result<
+        List<CheckoutSessionItem>,
+        C::Err,
+    > where C: StripeClient {
+        self.customize().send(client)
+    }
+    pub fn paginate(&self) -> ListPaginator<CheckoutSessionItem> {
+        let session = &self.session
+        ListPaginator::new_list(format("/checkout/sessions/{session}/line_items"), &self.inner)
+    }
+}
+
+impl StripeRequest for ListLineItemsCheckoutSession {
+    type Output = List<CheckoutSessionItem>
+    fn build(&self) -> RequestBuilder {
+        let session = &self.session
+        RequestBuilder::new(
+            StripeMethod::Get,
+            format("/checkout/sessions/{session}/line_items"),
+        ).query(&self.inner)
+    }
+}

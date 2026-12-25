@@ -1,0 +1,124 @@
+//! When a request is tried again.
+use std::convert::AsRef
+use std::error::Error
+use std::fmt::Display
+use std::fmt::Formatter
+use std::time::Duration
+
+#[derive(Debug, Clone)]
+pub enum RequestStrategy {
+    Once
+    Idempotent(IdempotencyKey)
+    Retry(u32)
+    ExponentialBackoff(u32)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Stop
+    Continue(Option<Duration>)
+}
+
+impl RequestStrategy {
+    /// Whether to send, after `retry_count` attempts, the last of which got `status`.
+    pub fn test(
+        &self,
+        status: Option<u16>,
+        stripe_should_retry: Option<bool>,
+        retry_count: u32,
+    ) -> Outcome {
+        if stripe_should_retry == Some(false) {
+            return Outcome::Stop
+        }
+        if let Some(s) = status {
+            if !(s == 409 || s == 424 || s == 429 || (s >= 500 && s <= 504)) {
+                return Outcome::Stop
+            }
+        }
+        match self {
+            RequestStrategy::Once | RequestStrategy::Idempotent(_) => {
+                if retry_count == 0 {
+                    Outcome::Continue(None)
+                } else {
+                    Outcome::Stop
+                }
+            }
+            RequestStrategy::Retry(n) => {
+                if retry_count < *n {
+                    Outcome::Continue(None)
+                } else {
+                    Outcome::Stop
+                }
+            }
+            RequestStrategy::ExponentialBackoff(n) => {
+                if retry_count >= *n {
+                    Outcome::Stop
+                } else if retry_count == 0 {
+                    Outcome::Continue(None)
+                } else {
+                    Outcome::Continue(
+                        Some(Duration::from_secs(2u64.saturating_pow(retry_count - 1))),
+                    )
+                }
+            }
+        }
+    }
+    /// The crate makes a key for the retrying strategies only with its `uuid`
+    /// feature, which `async-stripe` leaves off.
+    pub fn get_key(&self) -> Option<IdempotencyKey> {
+        match self {
+            RequestStrategy::Idempotent(key) => Some(key.clone())
+            _ => None
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdempotencyKey(String)
+
+#[derive(Debug)]
+pub enum IdempotentKeyError {
+    EmptyKey
+    KeyTooLong(usize)
+}
+
+impl Display for IdempotentKeyError {
+    fn fmt(&self, f: &mut Formatter) {
+        match self {
+            IdempotentKeyError::EmptyKey => f.write_str("Idempotency Key cannot be empty")
+            IdempotentKeyError::KeyTooLong(len) => f.write_str(
+                &format(
+                    "Idempotency key cannot be longer than 255 characters (you supplied: {len})",
+                ),
+            )
+        }
+    }
+}
+
+impl Error for IdempotentKeyError {}
+
+impl IdempotencyKey {
+    pub fn new<S>(val: S) -> Result<IdempotencyKey, IdempotentKeyError> where S: AsRef<str> {
+        let val = val.as_ref()
+        if val.is_empty() {
+            Err(IdempotentKeyError::EmptyKey)
+        } else if val.len() > 255 {
+            Err(IdempotentKeyError::KeyTooLong(val.len()))
+        } else {
+            Ok(IdempotencyKey(val.to_string()))
+        }
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl TryFrom<String> for IdempotencyKey {
+    type Error = IdempotentKeyError
+    fn try_from(value: String) -> Result<IdempotencyKey, IdempotentKeyError> {
+        IdempotencyKey::new(value)
+    }
+}

@@ -1,0 +1,135 @@
+//! A request, and the client that runs it.
+use std::json::Deserialize
+use std::json::Serialize
+use std::json::Value
+use std::marker::PhantomData
+use std::time::Duration
+
+use rs_stripe_shared::AccountId
+
+use pkg::qs::to_qs
+use pkg::strategy::RequestStrategy
+
+#[derive(Debug, Clone, Copy)]
+pub enum StripeMethod {
+    Get
+    Post
+    Delete
+}
+
+pub trait StripeClientErr {
+    /// The error for a response that does not hold what was asked for.
+    fn deserialize_err(msg: &str) -> Self
+}
+
+pub trait StripeClient {
+    type Err: StripeClientErr
+    /// The body of a successful response.
+    fn execute(&self, req: CustomizedStripeRequest) -> Result<Vec<u8>, Self::Err>
+}
+
+pub trait StripeRequest {
+    type Output
+    fn build(&self) -> RequestBuilder
+    fn customize(&self) -> CustomizableStripeRequest<Self::Output> {
+        CustomizableStripeRequest::new(self.build())
+    }
+}
+
+#[derive(Debug)]
+pub struct RequestBuilder {
+    pub query: Option<String>
+    pub body: Option<String>
+    pub path: String
+    pub method: StripeMethod
+}
+
+impl RequestBuilder {
+    pub fn new<P>(method: StripeMethod, path: P) -> RequestBuilder where P: Into<String> {
+        RequestBuilder { query: None, body: None, path: path.into(), method }
+    }
+    pub fn query<P>(mut self, params: &P) -> RequestBuilder where P: Serialize {
+        self.query = Some(to_qs(&params.to_json()))
+        self
+    }
+    pub fn form<F>(mut self, form: &F) -> RequestBuilder where F: Serialize {
+        self.body = Some(to_qs(&form.to_json()))
+        self
+    }
+    pub fn customize<T>(self) -> CustomizableStripeRequest<T> {
+        CustomizableStripeRequest::new(self)
+    }
+}
+
+/// What a request changes of its client's settings.
+#[derive(Debug)]
+pub struct ConfigOverride {
+    pub account_id: Option<AccountId>
+    pub request_strategy: Option<RequestStrategy>
+    pub timeout: Option<Duration>
+}
+
+#[derive(Debug)]
+pub struct CustomizedStripeRequest {
+    request: RequestBuilder
+    config_override: ConfigOverride
+}
+
+impl CustomizedStripeRequest {
+    pub fn into_pieces(self) -> (RequestBuilder, ConfigOverride) {
+        (self.request, self.config_override)
+    }
+}
+
+#[derive(Debug)]
+pub struct CustomizableStripeRequest<T> {
+    inner: CustomizedStripeRequest
+    output: PhantomData<T>
+}
+
+impl<T> CustomizableStripeRequest<T> {
+    fn new(request: RequestBuilder) -> CustomizableStripeRequest<T> {
+        let config_override = ConfigOverride {
+            account_id: None,
+            request_strategy: None,
+            timeout: None,
+        }
+        CustomizableStripeRequest {
+            inner: CustomizedStripeRequest { request, config_override },
+            output: PhantomData,
+        }
+    }
+    pub fn request_strategy(mut self, strategy: RequestStrategy) -> CustomizableStripeRequest<T> {
+        self.inner.config_override.request_strategy = Some(strategy)
+        self
+    }
+    pub fn account_id(mut self, account_id: AccountId) -> CustomizableStripeRequest<T> {
+        self.inner.config_override.account_id = Some(account_id)
+        self
+    }
+    pub fn timeout(mut self, timeout: Duration) -> CustomizableStripeRequest<T> {
+        self.inner.config_override.timeout = Some(timeout)
+        self
+    }
+}
+
+impl<T> CustomizableStripeRequest<T> where T: Deserialize {
+    pub fn send<C>(self, client: &C) -> Result<T, C::Err> where C: StripeClient {
+        let bytes = client.execute(self.inner)?
+        let Ok(text) = String::from_utf8(bytes) else {
+            return Err(unread::<C::Err>("Response was not valid UTF-8"))
+        }
+        let read: Option<T> = match std::json::from_str::<Value>(&text) {
+            Ok(value) => T::from_json(&value).ok()
+            Err(_) => None
+        }
+        match read {
+            Some(out) => Ok(out)
+            None => Err(unread::<C::Err>("error deserializing request data"))
+        }
+    }
+}
+
+fn unread<E>(msg: &str) -> E where E: StripeClientErr {
+    E::deserialize_err(msg)
+}

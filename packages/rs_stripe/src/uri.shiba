@@ -1,0 +1,79 @@
+//! What `http` 1 takes as a URI and as a header value.
+/// Visible bytes, spaces, tabs and bytes from 128.
+pub(package) fn is_header(value: &str) -> bool {
+    value.bytes().all(fn(b) { b == b'\t' || (b >= b' ' && b != 127) })
+}
+
+/// The same without the bytes from 128.
+pub(package) fn is_ascii_header(value: &str) -> bool {
+    is_header(value) && value.is_ascii()
+}
+
+/// Why `url` cannot be a request's URI, in the words of `http`. A request cannot
+/// be moved to another host or ended early by what an id holds.
+pub(package) fn check(url: &str) -> Result<(), &'static str> {
+    let bytes = url.as_bytes()
+    let rest = if url.starts_with("http://") {
+        7
+    } else if url.starts_with("https://") {
+        8
+    } else {
+        return Err("invalid format")
+    }
+    let mut at = rest
+    while at < bytes.len() && bytes[at] != b'/' && bytes[at] != b'?' && bytes[at] != b'#' {
+        let b = bytes[at]
+        if !(b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@[]%".contains(&b)) {
+            return Err("invalid uri character")
+        }
+        at += 1
+    }
+    if at == rest {
+        return Err("invalid format")
+    }
+    let mut query = false
+    while at < bytes.len() {
+        let b = bytes[at]
+        if b == b'#' {
+            break
+        }
+        let valid = b == 0x21 || (b >= 0x24 && b <= 0x3B) || b == 0x3D ||
+            (b >= 0x40 && b <= 0x5F) ||
+            (b >= 0x61 && b <= 0x7A) ||
+            b == 0x7C ||
+            b == 0x7E ||
+            b >= 0x80
+        if query {
+            if !(valid || b == b'?' || (b >= 0x3F && b <= 0x7E)) {
+                return Err("invalid uri character")
+            }
+        } else if b == b'?' {
+            query = true
+        } else if !(valid || b == b'"' || b == b'{' || b == b'}') {
+            return Err("invalid uri character")
+        }
+        at += 1
+    }
+    Ok(())
+}
+
+/// A base URL as `http::Uri` prints it: with a path.
+pub(package) fn base(url: &str) -> Result<String, &'static str> {
+    if url.is_empty() {
+        return Err("empty string")
+    }
+    check(url)?
+    let start = if url.starts_with("https://") {
+        8
+    } else {
+        7
+    }
+    let mut out = String::from(&url[..url.find('#').unwrap_or(url.len())])
+    if !out[start..].contains('/') {
+        match out.find('?') {
+            Some(at) => out.insert(at, '/')
+            None => out.push('/')
+        }
+    }
+    Ok(out)
+}

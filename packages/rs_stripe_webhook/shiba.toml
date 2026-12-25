@@ -1,0 +1,16 @@
+[package]
+name = "rs_stripe_webhook"
+version = "0.1.0"
+description = "webhook events as the Rust crate async-stripe-webhook 1.0.0-rc.8 reads them, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies]
+digest = { path = "../digest" }
+rs_stripe_shared = { path = "../rs_stripe_shared" }
+rs_stripe_types = { path = "../rs_stripe_types" }
+
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"
