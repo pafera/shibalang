@@ -182,6 +182,12 @@ pub(crate) fn solve(
             if loans.killed(loc, index) {
                 continue;
             }
+            let ends = |old: Local| {
+                !(holding.iter()).any(|&local| local != old && live.is_live(local, loc))
+            };
+            if !escapes && live.renewed(loc).is_some_and(ends) {
+                continue;
+            }
             if loc.stmt < body.block(loc.block).stmts.len() {
                 stack.push(Location {
                     block: loc.block,
