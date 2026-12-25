@@ -19,6 +19,7 @@ use std::option::Option
 use std::ptr
 use std::result::Result
 use std::string::String
+use std::sync::OnceLock
 use std::sync::atomic::AtomicUsize
 
 /// The runtime's panic entry point.
@@ -602,6 +603,8 @@ pub struct Panic {
     message: String
     /// Raised by [`cancel`].
     cancelled: bool
+    /// The message leaked once, for `downcast_ref::<&str>`.
+    leaked: OnceLock<&'static str>
 }
 
 impl Panic {
@@ -611,6 +614,7 @@ impl Panic {
             code: String::from(code),
             message: String::from(message),
             cancelled: false,
+            leaked: OnceLock::new(),
         }
     }
     /// The panic code, such as `P0007`.
@@ -621,6 +625,45 @@ impl Panic {
     pub fn message(&self) -> &str {
         &self.message
     }
+    /// Whether `downcast_ref::<T>` succeeds. Only the text is kept, so both
+    /// `&str` and `String` do, where Rust's payload is one of them.
+    pub fn is<T>(&self) -> bool {
+        is_string::<T>() || is_str::<T>()
+    }
+    /// The payload as a `&str` or `String`.
+    pub fn downcast_ref<T>(&self) -> Option<&T> {
+        if is_string::<T>() {
+            return Some(
+                unsafe {
+                    &*(&self.message as *const String as *const T)
+                },
+            )
+        }
+        if !is_str::<T>() {
+            return None
+        }
+        let text = self.leaked.get_or_init(
+            fn() { Box::leak(Box::new(String::from(&self.message))).as_str() },
+        )
+        Some(
+            unsafe {
+                &*(text as *const &'static str as *const T)
+            },
+        )
+    }
+}
+
+fn ref_key<U>() -> &'static str where U: ?Sized {
+    intrinsics::type_key::<&U>()
+}
+
+// Not `TypeId`: `T` may be `&str` with a lifetime that is not `'static`.
+fn is_string<T>() -> bool {
+    intrinsics::type_key::<T>() == intrinsics::type_key::<String>()
+}
+
+fn is_str<T>() -> bool {
+    intrinsics::type_key::<T>() == ref_key::<str>()
 }
 
 impl Display for Panic {
@@ -639,7 +682,7 @@ impl error::Error for Panic {}
 
 /// A panic from its code and message.
 pub(package) fn panic_of(code: String, message: String) -> Panic {
-    Panic { code, message, cancelled: false }
+    Panic { code, message, cancelled: false, leaked: OnceLock::new() }
 }
 
 /// A call `catch_contained` runs.
@@ -670,6 +713,7 @@ pub(package) fn catch_contained(call: &mut Contained) -> Option<Panic> {
             code: String::from(raw_text(raw_code, code_len)),
             message: String::from(raw_text(raw_message, message_len)),
             cancelled,
+            leaked: OnceLock::new(),
         },
     )
 }
