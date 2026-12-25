@@ -98,6 +98,15 @@ impl Checker<'_, '_> {
         (pointee, pointee)
     }
 
+    /// `Some(x)`: a call of an enum's variant.
+    fn is_ctor_call(&self, expr: &HirExpr) -> bool {
+        let ExprKind::Call(callee, _) = &expr.kind else {
+            return false;
+        };
+        matches!(&callee.kind, ExprKind::Res(res, _)
+            if res.def().is_some_and(|id| self.ctxt.pkg().def(id).kind == DefKind::Variant))
+    }
+
     pub(super) fn binary(&mut self, expr: &HirExpr, op: BinOp, lhs: &HirExpr, rhs: &HirExpr) -> Ty {
         let span = expr.span;
         let comparison = matches!(
@@ -127,7 +136,13 @@ impl Checker<'_, '_> {
             let found = self.check_expr(rhs, None);
             self.normalize(self.infcx.resolve(found))
         } else {
-            let found = self.check_expr(rhs, None);
+            // `text == Some(&string)`: the argument coerces, as in Rust.
+            let some = comparison
+                && matches!(rhs.kind, ExprKind::Call(..))
+                && matches!(self.tcx().kind(left), TyKind::Adt(id, _)
+                    if self.ctxt.is_lang(id, "Option") || self.ctxt.is_lang(id, "Result"))
+                && self.is_ctor_call(rhs);
+            let found = self.check_expr(rhs, some.then_some(left));
             let found = self.normalize(self.infcx.resolve(found));
             // Two distinct parameters are not one type: what the operator
             // asks for is `A: PartialEq<B>`, not `A == B`.

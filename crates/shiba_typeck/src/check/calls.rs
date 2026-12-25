@@ -1385,6 +1385,7 @@ impl Checker<'_, '_> {
         let declared = inputs.remove(0);
         self.check_receiver(receiver, receiver_ty, declared, name);
         let args = self.atomic_ordering_args(args, inputs.len());
+        let wanted = expected;
         if inputs.len() != args.len() {
             self.arity(inputs.len(), args.len(), name.span);
         }
@@ -1394,6 +1395,7 @@ impl Checker<'_, '_> {
                 .copied()
                 .unwrap_or_else(|| self.error_ty());
             let Some(tys) = &prechecked else {
+                self.slice_result(output, wanted, expected, arg);
                 let actual = self.check_expr(arg, Some(expected));
                 self.unify_expect(expected, actual, arg.span);
                 continue;
@@ -1408,6 +1410,25 @@ impl Checker<'_, '_> {
             }
         }
         output
+    }
+
+    /// `o.map_or(&[], f)` where a `&[T]` is wanted: the array literal is that slice, not
+    /// an array the other results must be too.
+    fn slice_result(&mut self, output: Ty, wanted: Option<Ty>, param: Ty, arg: &HirExpr) {
+        let is_array = matches!(&arg.kind, ExprKind::Ref(_, inner)
+            if matches!(inner.kind, ExprKind::Array(_) | ExprKind::ArrayRepeat(..)));
+        let (output, param) = (self.infcx.resolve(output), self.infcx.resolve(param));
+        let open = matches!(self.tcx().kind(output), TyKind::Infer(_));
+        let Some(wanted) = wanted.filter(|_| is_array && open && output == param) else {
+            return;
+        };
+        let wanted = self.infcx.resolve(wanted);
+        if let TyKind::Ref(_, _, inner) = self.tcx().kind(wanted) {
+            let inner = self.infcx.resolve(inner);
+            if matches!(self.tcx().kind(inner), TyKind::Slice(_)) {
+                self.infcx.unify(output, wanted);
+            }
+        }
     }
 
     /// `W0006`: the `Ordering` arguments Rust's atomics end with. Every
