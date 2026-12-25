@@ -1,0 +1,43 @@
+//! `StripeError`.
+use std::error::Error
+use std::fmt::Display
+use std::fmt::Formatter
+
+use rs_stripe_client_core::StripeClientErr
+use rs_stripe_shared::ApiErrors
+
+#[derive(Debug)]
+pub enum StripeError {
+    /// Stripe returned an error.
+    Stripe(Box<ApiErrors>, u16)
+    /// The response could not be read.
+    JSONDeserialize(String)
+    /// The request could not be made.
+    ClientError(String)
+    /// The client's settings are invalid.
+    ConfigError(String)
+    Timeout
+}
+
+impl Display for StripeError {
+    fn fmt(&self, f: &mut Formatter) {
+        let text = match self {
+            StripeError::Stripe(errors, status) => {
+                format("error reported by stripe: {errors:#?}, status code: {status}")
+            }
+            StripeError::JSONDeserialize(why) => format("error deserializing a request: {why}")
+            StripeError::ClientError(why) => format("error communicating with stripe: {why}")
+            StripeError::ConfigError(why) => format("configuration error: {why}")
+            StripeError::Timeout => "timeout communicating with stripe".to_string()
+        }
+        f.write_str(&text)
+    }
+}
+
+impl Error for StripeError {}
+
+impl StripeClientErr for StripeError {
+    fn deserialize_err(msg: &str) -> StripeError {
+        StripeError::JSONDeserialize(msg.to_string())
+    }
+}

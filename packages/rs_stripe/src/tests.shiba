@@ -1,0 +1,47 @@
+use std::io::Read
+use std::io::Write
+use std::net::TcpListener
+use std::thread
+
+use rs_stripe_client_core::RequestBuilder
+use rs_stripe_client_core::StripeMethod
+
+use pkg::ClientBuilder
+use pkg::StripeError
+
+#[test]
+fn the_key_is_sent_and_never_printed() {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap()
+    let url = format("http://{}/", server.local_addr().unwrap())
+    let answered = thread::spawn(
+        move fn() {
+            let (mut stream, _) = server.accept().unwrap()
+            let mut head = [0u8; 4096]
+            let length = stream.read(&mut head).unwrap()
+            stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+            ).unwrap()
+            String::from_utf8_lossy(&head[..length]).to_string()
+        },
+    )
+    let client = ClientBuilder::new("sk_test_hidden").url(url).build().unwrap()
+    assert(!format("{client:?}").contains("hidden"))
+    let got = RequestBuilder::new(StripeMethod::Get, "/x").customize::<String>().send(&client)
+    assert(
+        match got {
+            Err(StripeError::JSONDeserialize(_)) => true
+            _ => false
+        },
+        "assertion failed: matches!(got, Err(StripeError::JSONDeserialize(_)))",
+    )
+    let head = answered.join().unwrap().to_ascii_lowercase()
+    assert(head.starts_with("get /v1/x http/1.1"), &format("{head}"))
+    assert(head.contains("authorization: bearer sk_test_hidden"))
+    assert(head.contains("stripe-version: 2026-07-29.dahlia"))
+}
+
+#[test]
+fn a_header_cannot_be_split() {
+    let error = ClientBuilder::new("sk\r\nX: 1").build().unwrap_err()
+    assert(!format("{error:?} {error}").contains("sk\r"))
+}
