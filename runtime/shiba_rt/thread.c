@@ -275,8 +275,128 @@ int shiba_rt_mutex_poisoned(void *slot) {
 
 // ---- reader-writer locks --------------------------------------------------
 
+#ifdef __APPLE__
+/// Apple's lock refuses reads while a write waits, also to a thread that
+/// already reads: the write waits for that thread, and it for the write. So
+/// this one lets every read in unless one writes; `wait_rwlock` holds back the
+/// reads that a waiting write should come before.
 typedef struct {
-  pthread_rwlock_t lock;
+  /// How many read, or -1 while one writes.
+  int state;
+  /// How many threads wait in `native_lock`.
+  int waiting;
+  pthread_mutex_t mutex;
+  pthread_cond_t freed;
+  /// How many of the waiting threads want to read. Under `mutex`.
+  int readers;
+  /// Changes when those have been let in. Under `mutex`.
+  unsigned turn;
+} native_rwlock;
+
+static void native_init(native_rwlock *n) {
+  n->state = 0;
+  n->waiting = 0;
+  n->readers = 0;
+  n->turn = 0;
+  pthread_mutex_init(&n->mutex, NULL);
+  pthread_cond_init(&n->freed, NULL);
+}
+
+static void native_destroy(native_rwlock *n) {
+  pthread_mutex_destroy(&n->mutex);
+  pthread_cond_destroy(&n->freed);
+}
+
+static int native_try(native_rwlock *n, int write) {
+  int have = __atomic_load_n(&n->state, __ATOMIC_SEQ_CST);
+  while (write ? have == 0 : have >= 0) {
+    if (__atomic_compare_exchange_n(&n->state, &have, write ? -1 : have + 1, 1,
+                                    __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+      return 0;
+    }
+  }
+  return EBUSY;
+}
+
+static int native_lock(native_rwlock *n, int write) {
+  if (native_try(n, write) == 0) {
+    return 0;
+  }
+  pthread_mutex_lock(&n->mutex);
+  // Counted before the next look at `state`: an unlock after that look sees it.
+  __atomic_fetch_add(&n->waiting, 1, __ATOMIC_SEQ_CST);
+  if (write) {
+    while (native_try(n, 1) != 0) {
+      pthread_cond_wait(&n->freed, &n->mutex);
+    }
+  } else if (native_try(n, 0) != 0) {
+    unsigned turn = n->turn;
+    n->readers++;
+    while (n->turn == turn) {
+      pthread_cond_wait(&n->freed, &n->mutex);
+    }
+  }
+  __atomic_fetch_sub(&n->waiting, 1, __ATOMIC_SEQ_CST);
+  pthread_mutex_unlock(&n->mutex);
+  return 0;
+}
+
+/// The end of a write counts the waiting reads in `state` itself. Woken only
+/// to try again, they would lose to a thread that writes in a loop.
+static void native_unlock(native_rwlock *n) {
+  int writes = __atomic_load_n(&n->state, __ATOMIC_RELAXED) < 0;
+  if (writes && __atomic_load_n(&n->waiting, __ATOMIC_SEQ_CST) == 0) {
+    __atomic_store_n(&n->state, 0, __ATOMIC_SEQ_CST);
+    writes = 0;
+  } else if (!writes &&
+             __atomic_sub_fetch(&n->state, 1, __ATOMIC_SEQ_CST) != 0) {
+    return;
+  }
+  // `n` may be freed from here on by a thread that did not borrow it, which
+  // no safe code does.
+  if (!writes && __atomic_load_n(&n->waiting, __ATOMIC_SEQ_CST) == 0) {
+    return;
+  }
+  pthread_mutex_lock(&n->mutex);
+  int let_in = 1;
+  if (writes) {
+    __atomic_store_n(&n->state, n->readers, __ATOMIC_SEQ_CST);
+  } else {
+    int have = __atomic_load_n(&n->state, __ATOMIC_SEQ_CST);
+    do {
+      // Another writes already, and lets them in when it is done.
+      let_in = have >= 0;
+    } while (let_in && !__atomic_compare_exchange_n(
+                           &n->state, &have, have + n->readers, 1,
+                           __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST));
+  }
+  if (let_in && n->readers != 0) {
+    n->readers = 0;
+    n->turn++;
+  }
+  pthread_cond_broadcast(&n->freed);
+  pthread_mutex_unlock(&n->mutex);
+}
+#else
+typedef pthread_rwlock_t native_rwlock;
+
+static void native_init(native_rwlock *n) { pthread_rwlock_init(n, NULL); }
+
+static void native_destroy(native_rwlock *n) { pthread_rwlock_destroy(n); }
+
+static int native_try(native_rwlock *n, int write) {
+  return write ? pthread_rwlock_trywrlock(n) : pthread_rwlock_tryrdlock(n);
+}
+
+static int native_lock(native_rwlock *n, int write) {
+  return write ? pthread_rwlock_wrlock(n) : pthread_rwlock_rdlock(n);
+}
+
+static void native_unlock(native_rwlock *n) { pthread_rwlock_unlock(n); }
+#endif
+
+typedef struct {
+  native_rwlock lock;
   /// Held by a writer until it has `lock`.
   pthread_mutex_t gate;
   /// How many writers wait.
@@ -289,7 +409,7 @@ void *shiba_rt_rwlock_new(void) {
   if (l == NULL) {
     return NULL;
   }
-  pthread_rwlock_init(&l->lock, NULL);
+  native_init(&l->lock);
   pthread_mutex_init(&l->gate, NULL);
   l->writers = 0;
   l->poisoned = 0;
@@ -301,14 +421,14 @@ void shiba_rt_rwlock_free(void *raw) {
   if (l == NULL) {
     return;
   }
-  pthread_rwlock_destroy(&l->lock);
+  native_destroy(&l->lock);
   pthread_mutex_destroy(&l->gate);
   free(l);
 }
 
 /// Whether a read by this thread has to let a waiting writer go first. glibc's
-/// lock lets readers in while a writer waits, so it could wait forever. A
-/// thread that already reads goes on: the writer waits for it.
+/// lock and the one for macOS let readers in while a writer waits, so it could
+/// wait forever. A thread that already reads goes on: the writer waits for it.
 static int yields_to_writer(shiba_rwlock *l) {
   return __atomic_load_n(&l->writers, __ATOMIC_SEQ_CST) != 0 &&
          !holds(l, 1u << HELD_READ);
@@ -321,11 +441,11 @@ static int wait_rwlock(shiba_rwlock *l, int write) {
       pthread_mutex_lock(&l->gate);
       pthread_mutex_unlock(&l->gate);
     }
-    return pthread_rwlock_rdlock(&l->lock);
+    return native_lock(&l->lock, 0);
   }
   __atomic_fetch_add(&l->writers, 1, __ATOMIC_SEQ_CST);
   pthread_mutex_lock(&l->gate);
-  int failed = pthread_rwlock_wrlock(&l->lock);
+  int failed = native_lock(&l->lock, 1);
   __atomic_fetch_sub(&l->writers, 1, __ATOMIC_SEQ_CST);
   pthread_mutex_unlock(&l->gate);
   return failed;
@@ -334,9 +454,9 @@ static int wait_rwlock(shiba_rwlock *l, int write) {
 /// Lock `l` if that takes no wait; an error number if not.
 static int try_rwlock(shiba_rwlock *l, int write) {
   if (write) {
-    return pthread_rwlock_trywrlock(&l->lock);
+    return native_try(&l->lock, 1);
   }
-  return yields_to_writer(l) ? EBUSY : pthread_rwlock_tryrdlock(&l->lock);
+  return yields_to_writer(l) ? EBUSY : native_try(&l->lock, 0);
 }
 
 /// Lock for reading (`write` 0) or writing (1). Returns 1, unlocked again,
@@ -369,7 +489,7 @@ int shiba_rt_rwlock_lock(void *slot, int write, int try) {
     return -1;
   }
   if (__atomic_load_n(&l->poisoned, __ATOMIC_SEQ_CST)) {
-    pthread_rwlock_unlock(&l->lock);
+    native_unlock(&l->lock);
     return 1;
   }
   hold(l, write ? HELD_WRITE : HELD_READ);
@@ -416,7 +536,7 @@ void shiba_rt_rwlock_unlock(void *slot, int write) {
   if (release(l, write ? HELD_WRITE : HELD_READ) && write) {
     __atomic_store_n(&l->poisoned, 1, __ATOMIC_SEQ_CST);
   }
-  pthread_rwlock_unlock(&l->lock);
+  native_unlock(&l->lock);
 }
 
 // ---- condition variables --------------------------------------------------
@@ -738,11 +858,11 @@ void shiba_rt_thread_unwind(void) {
       if (!cancelling) {
         __atomic_store_n(&l->poisoned, 1, __ATOMIC_SEQ_CST);
       }
-      pthread_rwlock_unlock(&l->lock);
+      native_unlock(&l->lock);
       break;
     }
     case HELD_READ:
-      pthread_rwlock_unlock(&((shiba_rwlock *)entry.lock)->lock);
+      native_unlock(&((shiba_rwlock *)entry.lock)->lock);
       break;
     default:
       __atomic_store_n((uint32_t *)entry.lock, ONCE_POISONED,
