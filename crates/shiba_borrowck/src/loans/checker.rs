@@ -107,6 +107,15 @@ impl LoanChecker<'_, '_> {
                 self.check_point(Location { block, stmt });
             }
         }
+        // Last, for a borrow with another fault: one that must outlive a lifetime
+        // counts as held by each value whose type names that lifetime.
+        if !self.unwinding.is_empty() {
+            for block in self.body.reverse_postorder() {
+                for stmt in 0..=self.body.block(block).stmts.len() {
+                    self.unwound(Location { block, stmt });
+                }
+            }
+        }
     }
 
     pub(super) fn check_point(&mut self, loc: Location) {
@@ -1952,6 +1961,121 @@ impl LoanChecker<'_, '_> {
             self.outlives(index, loc);
             return;
         }
+    }
+
+    /// A panic at `loc` drops the locals in the order their scopes end, whatever the
+    /// code after `loc` moves. None may die after a value whose drop it reads.
+    fn unwound(&mut self, loc: Location) {
+        let Some(holders) = self.unwinding.get(&loc) else {
+            return;
+        };
+        let suspects = match self.suspects.take() {
+            Some(suspects) => suspects,
+            None => self.suspects(),
+        };
+        let mut after = None;
+        for holder in holders {
+            let Some(early) = suspects.get(holder) else {
+                continue;
+            };
+            let at = (loc.block.index(), loc.stmt);
+            let Some(state) = self.before.get(at.0).and_then(|block| block.get(at.1)) else {
+                break;
+            };
+            // What the call that panics stores before it does is dropped too.
+            let after = after.get_or_insert_with(|| {
+                let mut after = state.clone();
+                if loc.stmt == self.body.block(loc.block).stmts.len() {
+                    transfer(self.body, self.paths, self.loans, loc, &mut after);
+                }
+                after
+            });
+            let known = path_loans(self.paths, self.loans, after, self.paths.root(*holder));
+            let mut held = known.clone();
+            if let Some(nll) = &self.nll {
+                let live = nll.live.get(at.0).and_then(|block| block.get(at.1));
+                let shows = matches!(nll.holds.get(holder.index()), Some(Some(_)));
+                if let Some(live) = live.filter(|_| shows) {
+                    held.union(live);
+                }
+            }
+            let mut found = early.iter().filter(|&index| held.contains(index));
+            if let Some(index) = found.find(|index| !self.reported.contains(index)) {
+                self.reported.push(index);
+                self.dropped_before(index, (*holder, known.contains(index)), loc);
+            }
+        }
+        self.suspects = Some(suspects);
+    }
+
+    /// Per local that some panic drops, the loans it may hold of locals that a panic
+    /// drops before it. Most functions have none.
+    fn suspects(&self) -> FxHashMap<Local, BitSet> {
+        let mut deaths = vec![usize::MAX; self.body.locals.len()];
+        let rest = (0..deaths.len() as u32).rev().map(Local);
+        for (at, local) in self.body.deaths.iter().copied().chain(rest).enumerate() {
+            let place = &mut deaths[local.index()];
+            *place = at.min(*place);
+        }
+        let lent: Vec<(u32, usize)> = (0..self.loans.len() as u32)
+            .filter_map(|index| {
+                let loan = self.loans.get(index);
+                let local = loan.place.local;
+                (self.owned_or_param(loan)
+                    && (loan.mutable || !self.promoted(local))
+                    && crate::drops::needs_drop(self.ctxt, self.body.local(local).ty))
+                .then(|| (index, deaths[local.index()]))
+            })
+            .collect();
+        let mut out: FxHashMap<Local, BitSet> = FxHashMap::default();
+        let mut seen = vec![false; deaths.len()];
+        for &holder in self.unwinding.values().flatten() {
+            if std::mem::replace(&mut seen[holder.index()], true) {
+                continue;
+            }
+            let holds = self
+                .nll
+                .as_ref()
+                .and_then(|nll| nll.holds.get(holder.index()));
+            let holds = holds.and_then(Option::as_ref);
+            let mut early = BitSet::new(self.loans.len());
+            for &(index, _) in lent.iter().filter(|&&(index, dies)| {
+                dies < deaths[holder.index()] && holds.is_none_or(|holds| holds.contains(index))
+            }) {
+                early.insert(index);
+            }
+            if !early.is_empty() {
+                out.insert(holder, early);
+            }
+        }
+        out
+    }
+
+    fn dropped_before(&mut self, index: u32, (holder, known): (Local, bool), loc: Location) {
+        let loan = self.loans.get(index);
+        let of = |local: Local| {
+            if self.body.local(local).name.is_none() && !crate::places::is_env(self.body, local) {
+                "a temporary value".to_string()
+            } else {
+                self.name(local)
+            }
+        };
+        let (name, holder) = (of(loan.place.local), of(holder));
+        let diag = Diagnostic::error(
+            codes::E0805,
+            loan.origin.span(self.body),
+            format!("{name} does not live long enough"),
+        )
+        .with_label(if known {
+            format!("borrowed here and held by {holder}")
+        } else {
+            format!("borrowed here, and {holder} may hold it")
+        })
+        .with_span(
+            loc.span(self.body),
+            format!("a panic here drops {name} before {holder}, whose drop may use the borrow"),
+        );
+        self.sink.emit(diag);
     }
 
     /// At a return, an argument that holds a `&mut` must not have taken a

@@ -1,5 +1,7 @@
 //! Move checking: the initialisation analyses and the `E08` diagnostics.
 
+use std::rc::Rc;
+
 use rustc_hash::FxHashMap;
 use shiba_ast::Mutability;
 use shiba_diag::{codes, Diagnostic, ErrorSink, Fix};
@@ -9,8 +11,9 @@ use shiba_span::Span;
 use shiba_typeck::{is_copy, GlobalCtxt};
 use shiba_types::{Ty, TyCtxt, TyKind};
 
-use crate::bitset::BitSet;
+use crate::bitset::{BitRow, BitSet};
 use crate::dataflow::{analyze, Analysis, Direction, Location, Results};
+use crate::liveness::{Held, Unwinding};
 use crate::places::{MovePathIndex, MovePaths};
 
 /// The repair for an assignment through an immutable parameter, which has no
@@ -32,7 +35,7 @@ pub struct MoveData {
     paths: MovePaths,
     moves: Vec<Vec<MoveOut>>,
     uninit: Results,
-    init: Results,
+    init: Rc<Results>,
 }
 
 impl MoveData {
@@ -139,7 +142,27 @@ fn check_inner(
             })
         })
         .collect();
-    let live = crate::liveness::liveness_dropping(body, drops.clone());
+    let unwinding = unwinding(ctxt, body, &paths, &init, &drops);
+    let init = Rc::new(init);
+    let holders: FxHashMap<Local, Vec<u32>> = (0..body.locals.len() as u32)
+        .map(Local)
+        .filter(|local| drops[local.index()])
+        .filter_map(|local| {
+            let all = paths.subtree(paths.root(local)?);
+            Some((local, all.map(|path| path.0).collect()))
+        })
+        .collect();
+    let of_init = Rc::clone(&init);
+    let held = || {
+        (!holders.is_empty()).then(|| Held {
+            init: Rc::clone(&of_init),
+            paths: holders.clone(),
+        })
+    };
+    let live = {
+        let moved = rustc_hash::FxHashSet::default();
+        crate::liveness::liveness_unmoved(body, drops.clone(), moved, &unwinding, held())
+    };
     let mut checker = Checker {
         ctxt,
         body,
@@ -176,13 +199,13 @@ fn check_inner(
                 }
             }
         }
-        crate::liveness::liveness_unmoved(body, drops, moved)
+        crate::liveness::liveness_unmoved(body, drops, moved, &unwinding, held())
     };
     let (mut sink, regions, deferred) = crate::loans::check(
         body,
         ctxt,
         &checker.paths,
-        (&live, Some(&unmoved)),
+        (&live, Some(&unmoved), &unwinding),
         (owner, closure),
         hr,
         facts,
@@ -208,6 +231,87 @@ fn check_inner(
         init: checker.init,
     };
     (data, sink, regions, deferred)
+}
+
+/// Per point that may panic, the locals of `drops` that may hold a value there, but for
+/// what a call takes: a panic drops them. A call and an `Assert` may panic, and so may
+/// a destructor, which runs where a scope ends and where a value is replaced.
+fn unwinding(
+    ctxt: &GlobalCtxt<'_>,
+    body: &Body,
+    paths: &MovePaths,
+    init: &Results,
+    drops: &[bool],
+) -> Unwinding {
+    let mut out = Unwinding::default();
+    let held: Vec<(Local, MovePathIndex)> = (0..body.locals.len() as u32)
+        .map(Local)
+        .filter(|local| drops[local.index()])
+        .filter_map(|local| Some((local, paths.root(local)?)))
+        .collect();
+    if held.is_empty() {
+        return out;
+    }
+    let mut runs: FxHashMap<_, bool> = FxHashMap::default();
+    let mut runs_code = |place: &Place, before: BitRow<'_>| {
+        paths
+            .path_of(place)
+            .is_none_or(|path| paths.subtree(path).any(|path| before.contains(path.0)))
+            && *(runs.entry(place.ty(body, ctxt)))
+                .or_insert_with_key(|&ty| crate::drops::drop_uses(ctxt, ty))
+    };
+    let analysis = Init {
+        paths,
+        uninit: false,
+    };
+    for block in body.reverse_postorder() {
+        let data = body.block(block);
+        for stmt in 0..=data.stmts.len() {
+            let loc = Location { block, stmt };
+            let Some(before) = init.before(loc) else {
+                continue;
+            };
+            let mut state = before.to_set();
+            let panics = match data.stmts.get(stmt) {
+                Some(Stmt::StorageDead(local)) => {
+                    let place = Place::new(*local);
+                    let panics = runs_code(&place, before);
+                    if let Some(root) = paths.root(*local) {
+                        analysis.make_uninit(&mut state, root);
+                    }
+                    panics
+                }
+                Some(Stmt::Assign(dest, rvalue)) => {
+                    let panics = runs_code(dest, before);
+                    analysis.rvalue(&mut state, rvalue);
+                    panics
+                }
+                Some(_) => false,
+                None => match &data.term {
+                    Terminator::Call { func, args, .. } => {
+                        analysis.operand(&mut state, func);
+                        for arg in args {
+                            analysis.operand(&mut state, arg);
+                        }
+                        true
+                    }
+                    Terminator::Assert { .. } => true,
+                    _ => false,
+                },
+            };
+            if !panics {
+                continue;
+            }
+            let locals: Vec<Local> = (held.iter())
+                .filter(|(_, root)| paths.subtree(*root).any(|path| state.contains(path.0)))
+                .map(|&(local, _)| local)
+                .collect();
+            if !locals.is_empty() {
+                out.insert(loc, locals);
+            }
+        }
+    }
+    out
 }
 
 /// The `MaybeUninit` analysis, and its dual `MaybeInit`.
@@ -362,7 +466,7 @@ struct Checker<'a, 'pkg> {
     body: &'a Body,
     paths: MovePaths,
     uninit: Results,
-    init: Results,
+    init: Rc<Results>,
     moves: Vec<Vec<MoveOut>>,
     /// Where each path was first moved, for the "value moved here" label.
     sites: FxHashMap<MovePathIndex, Location>,

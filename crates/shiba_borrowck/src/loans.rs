@@ -14,7 +14,7 @@ use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyCtxt, TyKind, Uint
 
 use crate::bitset::BitSet;
 use crate::dataflow::Location;
-use crate::liveness::Liveness;
+use crate::liveness::{Liveness, Unwinding};
 use crate::places::{MovePathIndex, MovePaths};
 
 /// The loans held by each move path at one point of the body.
@@ -3711,7 +3711,8 @@ pub(crate) fn check(
     ctxt: &GlobalCtxt<'_>,
     paths: &MovePaths,
     // Dropping liveness, then liveness as NLL sees it.
-    (live, unmoved): (&Liveness, Option<&Liveness>),
+    // And what a panic drops where.
+    (live, unmoved, unwinding): (&Liveness, Option<&Liveness>, &Unwinding),
     // The item's own body, or the closure's whose body it is.
     (owner, closure): (Option<DefId>, Option<DefId>),
     hr: Option<&[Vec<Ty>]>,
@@ -3744,6 +3745,8 @@ pub(crate) fn check(
         owner,
         closure,
         nll,
+        unwinding,
+        suspects: None,
         sink: ErrorSink::new(),
     };
     checker.run();
@@ -3791,6 +3794,8 @@ pub(crate) fn escaping_at(body: &Body, ctxt: &GlobalCtxt<'_>, loc: Location) -> 
         owner: None,
         closure: None,
         nll: None,
+        unwinding: &Unwinding::default(),
+        suspects: None,
         sink: ErrorSink::new(),
     };
     checker.escaping_loans(loc).iter().count()
@@ -4408,6 +4413,12 @@ fn copy_fields(
             for path in paths.subtree(path) {
                 state.remove(&path);
             }
+        }
+    }
+    // What the old value borrowed goes with it.
+    if let Some(path) = paths.path_of(dest) {
+        for path in paths.subtree(path) {
+            state.remove(&path);
         }
     }
     for ((field, _), held) in pairs.iter().zip(&held) {
@@ -5097,6 +5108,9 @@ struct LoanChecker<'a, 'pkg> {
     /// The closure whose body this is.
     closure: Option<DefId>,
     nll: Option<crate::regions::Solved>,
+    unwinding: &'a Unwinding,
+    /// What `LoanChecker::suspects` found, once asked.
+    suspects: Option<FxHashMap<Local, BitSet>>,
     sink: ErrorSink,
 }
 

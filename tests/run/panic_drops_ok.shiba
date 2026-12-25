@@ -1,0 +1,231 @@
+//! panic: unwind
+//! stdout:
+//! drop no_drop
+//! 0 true
+//! no_drop
+//! drop no_drop
+//! drop boxed
+//! 1 true
+//! boxed
+//! drop boxed
+//! number
+//! 2 true
+//! number
+//! reads in_a_loop
+//! drop in_a_loop
+//! reads in_a_loop
+//! drop in_a_loop
+//! 3 true
+//! reads in_a_loop
+//! drop in_a_loop
+//! reads in_a_loop
+//! drop in_a_loop
+//! reads in_an_argument
+//! drop in_an_argument
+//! 4 true
+//! reads in_an_argument
+//! drop in_an_argument
+//! reads dropped_first
+//! drop changed
+//! 5 true
+//! reads dropped_first
+//! drop dropped_first
+//! drop not_held_yet
+//! 6 true
+//! reads not_held_yet
+//! drop not_held_yet
+//! reads replaced
+//! drop changed
+//! 7 true
+//! reads replaced
+//! reads changed
+//! reads changed
+//! reads changed
+//! 2
+//! 2
+//! drop again
+//! reads branch
+//! drop branch
+//! 8 true
+//! reads branch
+//! reads other
+//! reads free
+//! none
+//! drop none
+//! reads free
+//! drop free
+//! exit: 0
+//! wasm: skip no catch point on wasm32-wasip1 (a panic ends the process)
+// The accepted neighbours of tests/ui/panic_drops_before.shiba: what a panic drops
+// last reads no borrow, or borrows what has no drop or dies later.
+use std::panic
+
+struct Text { s: String }
+
+impl Drop for Text {
+    fn drop(&mut self) {
+        println("drop {}", self.s)
+    }
+}
+
+struct Reads<'a> { text: &'a Text }
+
+impl Drop for Reads<'_> {
+    fn drop(&mut self) {
+        println("reads {}", self.text.s)
+    }
+}
+
+struct Plain<'a> { text: &'a Text }
+
+struct Number<'a> { n: &'a i32 }
+
+impl Drop for Number<'_> {
+    fn drop(&mut self) {
+        println("number")
+    }
+}
+
+fn make(s: &str) -> Text {
+    Text { s: s.to_string() }
+}
+
+fn check(stop: bool) -> i32 {
+    if stop {
+        panic("stop")
+    }
+    1
+}
+
+fn both(reads: Reads<'_>, n: i32) {}
+
+fn no_drop(stop: bool) {
+    let x
+    let text = make("no_drop")
+    x = Plain { text: &text }
+    check(stop)
+    println("{}", x.text.s)
+}
+
+fn boxed(stop: bool) {
+    let x
+    let text = make("boxed")
+    x = vec![Box::new(Plain { text: &text })]
+    check(stop)
+    println("{}", x[0].text.s)
+}
+
+fn of_a_number(stop: bool) {
+    let x
+    let n = 5
+    x = Number { n: &n }
+    check(stop)
+    drop(x)
+}
+
+fn in_a_loop(stop: bool) {
+    for i in 0..2 {
+        let text = make("in_a_loop")
+        let x
+        x = Reads { text: &text }
+        check(stop && i == 1)
+        drop(x)
+    }
+}
+
+fn in_an_argument(stop: bool) {
+    let text = make("in_an_argument")
+    both(Reads { text: &text }, check(stop))
+}
+
+fn dropped_first(stop: bool) {
+    let mut text = make("dropped_first")
+    let x = Reads { text: &text }
+    if stop {
+        drop(x)
+        text.s = "changed".to_string()
+        panic("stop")
+    }
+    drop(x)
+}
+
+fn not_held_yet(stop: bool) {
+    let x
+    let text = make("not_held_yet")
+    check(stop)
+    x = Reads { text: &text }
+    drop(x)
+}
+
+// The value `x` had ends its borrow where another takes its place.
+fn replaced(stop: bool) {
+    let mut text = make("replaced")
+    let mut x = Some(Reads { text: &text })
+    x = None
+    text.s = "changed".to_string()
+    check(stop)
+    x = Some(Reads { text: &text })
+    x = None
+    let mut pair = (Some(Reads { text: &text }), 1)
+    let mut row = [Some(Reads { text: &text })]
+    pair = (None, 2)
+    row = [None]
+    text.s = "again".to_string()
+    println("{}", pair.1)
+    let mut all = vec!["a".to_string()]
+    let mut line = Some(Line { out: &mut all })
+    line = None
+    println("{}", all.len())
+}
+
+// A branch that moves the value out ends its borrow, whatever comes after.
+fn moved_in_a_branch(stop: bool) {
+    let mut text = make("branch")
+    let mut x = Reads { text: &text }
+    if !stop {
+        drop(x)
+        text.s = "free".to_string()
+        x = Reads { text: &text }
+    }
+    check(stop)
+    let mut y = Some(Reads { text: &text })
+    let mut other = make("other")
+    let mut z = Reads { text: &other }
+    if text.s.len() == 4 {
+        drop(z)
+        other.s = "none".to_string()
+    }
+    check(stop)
+    y = None
+    println("{}", other.s)
+    let mut last = make("last")
+    let from = &last
+    let w
+    if stop { w = Reads { text: from } } else { last.s = "set".to_string() }
+}
+
+struct Line<'a> { out: &'a mut Vec<String> }
+
+impl Drop for Line<'_> {
+    fn drop(&mut self) {
+        self.out.push("end".to_string())
+    }
+}
+
+fn main() {
+    let all: [fn(bool); 9] = [
+        no_drop,
+        boxed,
+        of_a_number,
+        in_a_loop,
+        in_an_argument,
+        dropped_first,
+        not_held_yet,
+        replaced,
+        moved_in_a_branch,
+    ]
+    for (at, run) in all.into_iter().enumerate() {
+        println("{at} {}", panic::catch(fn() { run(true) }).is_err())
+        run(false)
+    }
+}

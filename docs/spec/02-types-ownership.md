@@ -183,7 +183,7 @@ Primitives, references `&T`, raw pointers, tuples and arrays of `Copy` types, an
 
 ### 4.4 Drop
 
-`impl Drop for T { fn drop(&mut self) }`. Values drop in reverse order of declaration within a scope, and fields in the order of declaration within a struct. Dropping a value runs its `Drop::drop`, if it has one, and then drops its fields in order (for an enum, the fields of its active variant), as in Rust. A type that releases its own storage keeps it behind raw pointers, which have no drop.
+`impl Drop for T { fn drop(&mut self) }`. Values drop in reverse order of declaration within a scope, and fields in the order of declaration within a struct. Dropping a value runs its `Drop::drop`, if it has one, and then drops its fields in order (for an enum, the fields of its active variant), as in Rust. A type that releases its own storage keeps it behind raw pointers, which have no drop. A panic drops a frame's values in the same order, so if anything can panic while a value whose drop may read a borrow holds one, it must be declared after what it borrows, unless that has no drop (`E0805`).
 
 An assignment drops the value its place held, after the new value is computed and before it is written. This holds for a local or its field, for a place behind a reference or a `Box` (`*slot = v`, `self.field = v`) and for an element (`items[0] = v`). The one exception is a place reached through a raw pointer: `*p = v` writes without dropping, because the memory may be uninitialized.
 

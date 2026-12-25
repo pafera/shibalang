@@ -351,6 +351,11 @@ pub(crate) struct BitRow<'a> {
 }
 
 impl<'a> BitRow<'a> {
+    /// The set, to change.
+    pub(crate) fn to_set(self) -> BitSet {
+        self.set.clone()
+    }
+
     /// Whether `index` is a member.
     pub(crate) fn contains(self, index: u32) -> bool {
         let index = index as usize;
