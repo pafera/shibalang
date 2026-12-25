@@ -1,0 +1,96 @@
+use std::borrow::Cow
+use std::fmt::Formatter
+use std::fmt::Write
+use std::sync::Arc
+
+use pkg::DOCTYPE
+use pkg::Escaper
+use pkg::Markup
+use pkg::PreEscaped
+use pkg::Render
+use pkg::ViaDisplay
+use pkg::ViaRender
+use pkg::display
+use pkg::splice
+
+fn shows(made: Markup, wanted: &str) {
+    assert_eq(made.into_string().as_str(), wanted)
+}
+
+#[test]
+fn four_characters_are_escaped() {
+    shows(
+        "<a href=\"x\">'&amp;' é\0</a>".render(),
+        "&lt;a href=&quot;x&quot;&gt;'&amp;amp;' é\0&lt;/a&gt;",
+    )
+    shows("".render(), "")
+    shows("&&".render(), "&amp;&amp;")
+    let mut out = "<".to_string()
+    Escaper::new(&mut out).write_fmt(&format("{}>{}", 1, "\"")).unwrap()
+    assert_eq(out.as_str(), "<1&gt;&quot;")
+}
+
+#[test]
+fn values_and_what_holds_them_render() {
+    shows((-5i8).render(), "-5")
+    shows(u128::MAX.render(), "340282366920938463463374607431768211455")
+    shows(1.0.render(), "1")
+    shows('<'.render(), "&lt;")
+    let text = "<b>".to_string()
+    let wanted = "&lt;b&gt;"
+    shows(text.render(), wanted)
+    shows((&&text).render(), wanted)
+    shows(Cow::Borrowed("<b>").render(), wanted)
+    shows(Arc::new(text.clone()).render(), wanted)
+    let boxed: Box<dyn Render> = Box::new(text)
+    shows(boxed.render(), wanted)
+    shows(display("<b>").render(), wanted)
+}
+
+#[test]
+fn escaped_text_stays() {
+    shows(DOCTYPE.render(), "<!DOCTYPE html>")
+    shows(PreEscaped("<b>").render(), "<b>")
+    let empty: Markup = Default::default()
+    let text: String = empty.into()
+    assert(text.is_empty())
+}
+
+struct Bold(&'static str)
+
+impl Render for Bold {
+    fn render(&self) -> Markup {
+        PreEscaped("<b>{}</b>".replace("{}", self.0))
+    }
+}
+
+/// It has a `Display` too, which a template does not use.
+impl Display for Bold {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str("display")
+    }
+}
+
+struct Shown
+
+impl Display for Shown {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str("<shown>")
+    }
+}
+
+fn generic<T>(value: T, out: &mut String) where T: Display {
+    (&&splice(&value)).put(out)
+}
+
+#[test]
+fn a_splice_takes_render_before_display() {
+    let mut out = String::new()
+    (&&splice(&Bold("x"))).put(&mut out)
+    (&&splice(&Shown)).put(&mut out)
+    (&&splice(&&Shown)).put(&mut out)
+    (&&splice("&")).put(&mut out)
+    (&&splice(&7)).put(&mut out)
+    generic("<", &mut out)
+    assert_eq(out.as_str(), "<b>x</b>&lt;shown&gt;&lt;shown&gt;&amp;7&lt;")
+}

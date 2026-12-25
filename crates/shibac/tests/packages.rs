@@ -130,6 +130,7 @@ every_package!(
     rs_http,
     rs_keyring_core,
     rs_libc,
+    rs_maud,
     rs_plist,
     rs_portable_pty,
     rs_rand,

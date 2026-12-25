@@ -1,0 +1,264 @@
+//! The API of the Rust crate `maud`: HTML from templates.
+//!
+//! shiba has no macros. `shibac import` writes a template, `html! { p { (name) } }`,
+//! as the calls it stands for: `push_str` for what is fixed and `splice` for the rest.
+use std::borrow::Cow
+use std::convert::AsRef
+use std::fmt
+use std::sync::Arc
+
+/// Writes into a `String`, with `&`, `<`, `>` and `"` escaped.
+pub struct Escaper<'a>(&'a mut String)
+
+impl<'a> Escaper<'a> {
+    pub fn new(buffer: &'a mut String) -> Escaper<'a> {
+        Escaper(buffer)
+    }
+}
+
+impl<'a> fmt::Write for Escaper<'a> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        escape(s, self.0)
+        Ok(())
+    }
+}
+
+fn escape(text: &str, out: &mut String) {
+    let mut done = 0
+    for (at, byte) in text.bytes().enumerate() {
+        let name = match byte {
+            b'&' => "&amp;"
+            b'<' => "&lt;"
+            b'>' => "&gt;"
+            b'"' => "&quot;"
+            _ => continue
+        }
+        out.push_str(&text[done..at])
+        out.push_str(name)
+        done = at + 1
+    }
+    out.push_str(&text[done..])
+}
+
+/// What a template can hold. Write one of the two methods: each has the other
+/// as its default.
+pub trait Render {
+    /// `self` as HTML.
+    fn render(&self) -> Markup {
+        let mut buffer = String::new()
+        self.render_to(&mut buffer)
+        PreEscaped(buffer)
+    }
+    /// The same, added to `buffer`.
+    fn render_to(&self, buffer: &mut String) {
+        buffer.push_str(&self.render().into_string())
+    }
+}
+
+impl Render for str {
+    fn render_to(&self, buffer: &mut String) {
+        escape(self, buffer)
+    }
+}
+
+impl Render for String {
+    fn render_to(&self, buffer: &mut String) {
+        escape(self, buffer)
+    }
+}
+
+impl<'a> Render for Cow<'a, str> {
+    fn render_to(&self, buffer: &mut String) {
+        escape(self, buffer)
+    }
+}
+
+impl<T> Render for &T where T: ?Sized + Render {
+    fn render_to(&self, buffer: &mut String) {
+        T::render_to(*self, buffer)
+    }
+}
+
+impl<T> Render for &mut T where T: ?Sized + Render {
+    fn render_to(&self, buffer: &mut String) {
+        T::render_to(*self, buffer)
+    }
+}
+
+impl<T> Render for Box<T> where T: ?Sized + Render {
+    fn render_to(&self, buffer: &mut String) {
+        T::render_to(self, buffer)
+    }
+}
+
+impl<T> Render for Arc<T> where T: ?Sized + Render {
+    fn render_to(&self, buffer: &mut String) {
+        T::render_to(self, buffer)
+    }
+}
+
+impl Render for char {
+    fn render_to(&self, buffer: &mut String) {
+        escape(&self.to_string(), buffer)
+    }
+}
+
+impl Render for f32 {
+    fn render_to(&self, buffer: &mut String) {
+        escape(&self.to_string(), buffer)
+    }
+}
+
+impl Render for f64 {
+    fn render_to(&self, buffer: &mut String) {
+        escape(&self.to_string(), buffer)
+    }
+}
+
+impl Render for i8 {
+    fn render_to(&self, buffer: &mut String) {
+        escape(&self.to_string(), buffer)
+    }
+}
+
+impl Render for i16 {
+    fn render_to(&self, buffer: &mut String) {
+        escape(&self.to_string(), buffer)
+    }
+}
+
+impl Render for i32 {
+    fn render_to(&self, buffer: &mut String) {
+        escape(&self.to_string(), buffer)
+    }
+}
+
+impl Render for i64 {
+    fn render_to(&self, buffer: &mut String) {
+        escape(&self.to_string(), buffer)
+    }
+}
+
+impl Render for i128 {
+    fn render_to(&self, buffer: &mut String) {
+        escape(&self.to_string(), buffer)
+    }
+}
+
+impl Render for isize {
+    fn render_to(&self, buffer: &mut String) {
+        escape(&self.to_string(), buffer)
+    }
+}
+
+impl Render for u8 {
+    fn render_to(&self, buffer: &mut String) {
+        escape(&self.to_string(), buffer)
+    }
+}
+
+impl Render for u16 {
+    fn render_to(&self, buffer: &mut String) {
+        escape(&self.to_string(), buffer)
+    }
+}
+
+impl Render for u32 {
+    fn render_to(&self, buffer: &mut String) {
+        escape(&self.to_string(), buffer)
+    }
+}
+
+impl Render for u64 {
+    fn render_to(&self, buffer: &mut String) {
+        escape(&self.to_string(), buffer)
+    }
+}
+
+impl Render for u128 {
+    fn render_to(&self, buffer: &mut String) {
+        escape(&self.to_string(), buffer)
+    }
+}
+
+impl Render for usize {
+    fn render_to(&self, buffer: &mut String) {
+        escape(&self.to_string(), buffer)
+    }
+}
+
+struct DisplayWrapper<T>(T)
+
+impl<T> Render for DisplayWrapper<T> where T: Display {
+    fn render_to(&self, buffer: &mut String) {
+        escape(&self.0.to_string(), buffer)
+    }
+}
+
+/// A value as its `Display` prints it, escaped.
+pub fn display(value: impl Display) -> impl Render {
+    DisplayWrapper(value)
+}
+
+/// Text that is HTML already, and goes in as it is.
+#[derive(Debug, Clone, Copy)]
+pub struct PreEscaped<T>(pub T)
+
+impl<T> Render for PreEscaped<T> where T: AsRef<str> {
+    fn render_to(&self, buffer: &mut String) {
+        buffer.push_str(self.0.as_ref())
+    }
+}
+
+/// What a template makes.
+pub type Markup = PreEscaped<String>
+
+impl<T> PreEscaped<T> where T: Into<String> {
+    pub fn into_string(self) -> String {
+        self.0.into()
+    }
+}
+
+impl<T> From<PreEscaped<T>> for String where T: Into<String> {
+    fn from(value: PreEscaped<T>) -> String {
+        value.into_string()
+    }
+}
+
+impl<T> Default for PreEscaped<T> where T: Default {
+    fn default() -> PreEscaped<T> {
+        PreEscaped(T::default())
+    }
+}
+
+/// `<!DOCTYPE html>`
+pub const DOCTYPE: PreEscaped<&'static str> = PreEscaped("<!DOCTYPE html>")
+
+/// The `(value)` of a template: `(&&splice(&value)).put(&mut buffer)` with both
+/// traits below in scope adds a value by its `Render`, or else by its `Display`.
+pub fn splice<T>(value: &T) -> Splice<'_, T> where T: ?Sized {
+    Splice(value)
+}
+
+pub struct Splice<'a, T>(&'a T) where T: ?Sized
+
+/// Found first, one `&` further out than [`ViaDisplay`].
+pub trait ViaRender {
+    fn put(&self, buffer: &mut String)
+}
+
+pub trait ViaDisplay {
+    fn put(&self, buffer: &mut String)
+}
+
+impl<'a, 'b, T> ViaRender for &'b Splice<'a, T> where T: ?Sized + Render {
+    fn put(&self, buffer: &mut String) {
+        self.0.render_to(buffer)
+    }
+}
+
+impl<'a, T> ViaDisplay for Splice<'a, T> where T: ?Sized + Display {
+    fn put(&self, buffer: &mut String) {
+        escape(&self.0.to_string(), buffer)
+    }
+}
