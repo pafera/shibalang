@@ -230,7 +230,7 @@ fn a_macro_of_a_crate_counts_for_the_crate() {
         ("rs/Cargo.toml", &app),
         (
             "rs/src/main.rs",
-            "use futures::pin_mut;\nmacro_rules! own { () => {} }\n\nfn main() {\n    \
+            "use futures::pin_mut;\nmacro_rules! own { ($($t:tt)*) => { ${count($t)} } }\n\nfn main() {\n    \
              tokio::join!(1);\n    pin_mut!(b);\n    own!();\n}\n",
         ),
     ]);

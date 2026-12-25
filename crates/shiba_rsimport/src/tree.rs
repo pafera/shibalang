@@ -45,6 +45,9 @@ pub struct Root {
 /// Text as the importer reads it: no BOM, no shebang line, and `\r\n` as
 /// `\n`, which is how Rust reads it even inside a string.
 pub fn read(source: &Path, file: &Path) -> Result<String, String> {
+    if let Some(expanded) = crate::expand::overlaid(&source.join(file)) {
+        return Ok(expanded.text.clone());
+    }
     let bytes = std::fs::read(source.join(file)).map_err(|why| why.to_string())?;
     let text = String::from_utf8(bytes).map_err(|_| "it is not UTF-8".to_string())?;
     let text = text.replace("\r\n", "\n");

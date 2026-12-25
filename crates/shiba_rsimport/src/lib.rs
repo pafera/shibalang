@@ -4,6 +4,7 @@
 mod absent;
 mod anyhow;
 mod behaviour;
+mod blocks;
 mod calls;
 mod cargo;
 mod comments;
@@ -12,6 +13,7 @@ mod deps;
 mod edits;
 mod elses;
 mod errors;
+mod expand;
 mod foreign;
 mod forms;
 mod futures;
@@ -191,5 +193,21 @@ pub enum Error {
 pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     let mut findings = Vec::new();
     let project = cargo::read(source, &options.members, &mut findings).map_err(Error::Project)?;
-    layout::build(source, &project, options, findings)
+    let expanded = expand::expand(source, &project.packages, &mut findings);
+    let _overlay = expand::Overlay::new(expanded);
+    let mut imported = layout::build(source, &project, options, findings)?;
+    // Lines are those of the files as they are, not as expanded.
+    let line = |finding: &mut Finding| {
+        if let Some(expanded) = expand::overlaid(&source.join(&finding.file)) {
+            let at = finding.line.checked_sub(1);
+            if let Some(&line) = at.and_then(|at| expanded.lines.get(at)) {
+                finding.line = line;
+            }
+        }
+    };
+    imported.findings.iter_mut().for_each(line);
+    (imported.extensions.iter_mut())
+        .map(|extension| &mut extension.finding)
+        .for_each(line);
+    Ok(imported)
 }

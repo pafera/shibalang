@@ -444,14 +444,94 @@ fn a_word_only_shiba_reserves_is_still_a_name() {
     );
 }
 
-/// R10: a macro of one's own goes, and every use of it is named.
+/// R32: a macro of one's own is written out where it is called.
+#[test]
+fn macros_are_expanded_as_rust_does() {
+    same(
+        r#"
+macro_rules! double { ($x:expr) => { $x * 2 }; }
+macro_rules! or_zero {
+    ($e:expr) => { match $e { Ok(v) => v, Err(r) => { println!("no: {r}"); return 0 } } };
+}
+macro_rules! codes {
+    ($(#[$m:meta])* $vis:vis enum $name:ident { $($(#[$vm:meta])* $v:ident => $s:literal),+ $(,)? }) => {
+        $(#[$m])* #[derive(Clone, Copy)]
+        $vis enum $name { $($(#[$vm])* $v),+ }
+        impl $name {
+            const ALL: [$name; [$(stringify!($v)),+].len()] = [$($name::$v),+];
+            fn code(self) -> &'static str { match self { $($name::$v => $s),+ } }
+            fn parse(code: &str) -> Option<$name> { match code { $($s => Some($name::$v),)+ _ => None } }
+        }
+    };
+}
+macro_rules! part { ($p:literal) => { concat!("x = ", $p) }; }
+macro_rules! whole { () => { concat!("where ", part!("$1"), " and ", part!("$2")) }; }
+macro_rules! largest {
+    ($x:expr) => { $x };
+    ($x:expr, $($r:expr),+ $(,)?) => {{ let a = $x; let b = largest!($($r),+); if a > b { a } else { b } }};
+}
+macro_rules! getter {
+    ($name:ident -> $t:ty = $value:expr) => { fn $name() -> $t { $value } };
+}
+macro_rules! map {
+    ($($k:expr => $v:expr),* $(,)?) => {{
+        let mut m = std::collections::BTreeMap::new();
+        $(m.insert($k, $v);)*
+        m
+    }};
+}
+macro_rules! show { ($($t:tt)*) => { println!("{}", stringify!($($t)*)) }; }
+macro_rules! declare { ($n:ident) => { let $n = 5; let hidden = 7; println!("{}", $n + hidden); }; }
+
+codes! {
+    /// The kinds.
+    pub enum Kind {
+        /// First.
+        First => "first",
+        Second => "second",
+    }
+}
+
+getter!(limit -> Vec<i64> = vec![double!(1 + 2), 10 - double!(1 + 2)]);
+
+fn parse(text: &str) -> i64 {
+    let r = 1;
+    let n: i64 = or_zero!(text.parse::<i64>().map_err(|v| v.to_string()));
+    n + r
+}
+
+mod inner {
+    pub fn f(a: i32, b: i32) -> i32 { largest!(a, b, a + b - 1) }
+}
+
+fn main() {
+    println!("{:?} {} {}", limit(), parse("41"), parse("x"));
+    for kind in Kind::ALL { print!("{} {} ", kind.code(), Kind::parse(kind.code()).is_some()); }
+    println!("{} {}", Kind::parse("third").is_none(), whole!());
+    let (a, b) = (3, 4);
+    println!("{} {}", largest!(b, a, a * b, 2), inner::f(5, 1));
+    let m = 2;
+    println!("{:?}", map! { "k" => m, "j" => m + 1, });
+    show!(word);
+    let hidden = 100;
+    declare!(shown);
+    println!("{shown} {hidden}");
+    macro_rules! local { () => { hidden + 1 }; }
+    println!("{}", local!());
+    if double!(m) == 4 { println!("four") }
+}
+"#,
+    );
+}
+
+/// R10: a macro that cannot be expanded goes, and every use of it is named.
 #[test]
 fn a_macro_is_commented_out_and_its_uses_listed() {
     let dir = tree(&[
         MANIFEST,
         (
             "rs/src/main.rs",
-            "mod a;\n/// Twice.\nmacro_rules! twice {\n    ($e:expr) => {\n        $e * 2 /* x */\n    };\n}\n\
+            "mod a;\n/// Twice.\nmacro_rules! twice {\n    ($e:stmt) => {\n        $e * 2 /* x */\n    };\n}\n\
              fn main() {\n    println!(\"{}\", twice!(4));\n    a::f();\n}\n",
         ),
         ("rs/src/a.rs", "pub fn f() {\n    twice!(1);\n}\n"),
@@ -668,7 +748,7 @@ fn a_crate_macro_is_not_the_projects() {
             "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nlog = \"0.4\"\n",
         ),
         ("rs/src/lib.rs", "#[macro_use]\nmod mac;\nfn go() {\n    log::info!(\"a\");\n}\n"),
-        ("rs/src/mac.rs", "macro_rules! info {\n    () => {};\n}\nfn own() {\n    info!();\n}\n"),
+        ("rs/src/mac.rs", "macro_rules! info {\n    ($s:stmt) => {};\n}\nfn own() {\n    info!(1);\n}\n"),
     ]);
     let (data, _) = import(&dir);
     let found = findings(&data);

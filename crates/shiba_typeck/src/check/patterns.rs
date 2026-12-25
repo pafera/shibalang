@@ -56,7 +56,9 @@ impl Checker<'_, '_> {
             );
             return;
         }
-        if !self.pat_irrefutable(pat, expected) {
+        // A type that has its own error says nothing of its patterns.
+        let unknown = self.infcx.resolve(expected).has_error(self.tcx());
+        if !unknown && !self.pat_irrefutable(pat, expected) {
             let message = format!("this {context} pattern can fail to match; use `match` instead");
             self.emit(codes::E0336, pat.span, message);
         }

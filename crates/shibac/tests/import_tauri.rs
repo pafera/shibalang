@@ -151,10 +151,27 @@ fn commands_and_files_of_a_tauri_program() {
         ("rs/dist/assets/a.js", "1\n"),
         ("rs/Cargo.toml", "[workspace]\nmembers = [\"app\"]\n"),
     ]);
+    // The packages beside std are the bundled ones, so std goes beside the stand-in.
+    let std = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    let std = std.canonicalize().expect("std");
+    let beside = dir.path().join("home/std");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(std, &beside).expect("link");
+    // A symlink needs Developer Mode on Windows.
+    #[cfg(windows)]
+    assert!(std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(&beside)
+        .arg(std.to_string_lossy().trim_start_matches(r"\\?\"))
+        .status()
+        .expect("mklink")
+        .success());
     let shibac = |at: &str, args: &[&str]| {
         let output = crate::shibac_cmd()
             .current_dir(dir.path().join(at))
             .env("SHIBA_HOME", dir.path().join("home"))
+            .arg("--std-path")
+            .arg(&beside)
             .args(args)
             .output()
             .expect("run shibac");

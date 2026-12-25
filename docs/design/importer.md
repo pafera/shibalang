@@ -20,7 +20,7 @@ Two rules always hold:
 - A rewrite keeps the program's behaviour. Where it cannot, or cannot prove that it does, `PORT.md` names the file and line. Code that compiles and quietly behaves differently is worse than an error.
 - Soundness is separate. A program that shiba accepts and miscompiles is a compiler bug.
 
-The importer does not expand macros, port front ends (TypeScript, HTML), or keep the two projects in sync later.
+The importer does not run procedural macros, port front ends (TypeScript, HTML), or keep the two projects in sync later.
 
 ## 2. Differences that shape the design
 
@@ -63,7 +63,8 @@ The importer copies the files a crate root reaches and the assets named by a lit
 | `layout.rs` | decides which shiba packages a Cargo package becomes |
 | `manifest.rs` | writes `shiba.toml` |
 | `names.rs` | resolves names to the paths they were imported from |
-| `rules.rs`, `comments.rs`, `consts.rs`, `json.rs`, `forms.rs` | the rewrites of §5.4 |
+| `expand.rs` | expands the project's macros (R32) |
+| `rules.rs`, `blocks.rs`, `comments.rs`, `consts.rs`, `json.rs`, `forms.rs` | the rewrites of §5.4 |
 | `deps.rs`, `deps.toml` | the crate table of §6 |
 | `behaviour.rs` | finds the changes of §7 |
 | `oracle.rs` | checks that Rust and shiba read the same statements |
@@ -133,6 +134,8 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R29 | write `std::thread::Scope<'scope, 'env>` as `Scope<'env>`; a helper whose threads borrow data for `'scope` does not compile until that is `'env` |
 | R30 | put a value in a block of its own: that of an object in a `json!`, where Rust drops what it leaves, such as a lock, at the end of the value; and `e` in `let P: T = e else { D }`, as shiba does not read that type |
 | R31 | make a function that only tests use, and that needs a crate with no form here, panic with the name of that crate, so that the other tests run |
+| R32 | write out each call of the project's own `macro_rules!`, and drop the definitions; the macro's locals keep apart from the caller's names. This runs before every other rule. A call that cannot be written out stays, and `PORT.md` names it (R10) |
+| R33 | `const _: () = check` is a test, or a statement in a function; `const { x }` is `x`; `pub(in path)` is `pub(crate)`; a raw byte string gets escapes; `LazyLock::new(Default::default)` gets a closure |
 
 R22, R23, R24, R26, R27 and R28 need the package. Without it that code stays, and `PORT.md` explains the shiba form.
 

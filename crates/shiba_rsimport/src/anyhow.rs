@@ -24,7 +24,7 @@ pub fn rewrite(
     if !crates.standing.contains("anyhow") {
         return;
     }
-    let mut calls = Calls { edits, out };
+    let mut calls = Calls { text, edits, out };
     for found in calls::of(text, file, crates, "anyhow") {
         match &found.given {
             Some(group) if MACROS.contains(&found.name.as_str()) => {
@@ -41,6 +41,7 @@ pub fn rewrite(
 }
 
 struct Calls<'a> {
+    text: &'a str,
     edits: &'a mut Edits,
     out: &'a mut Rewritten,
 }
@@ -57,11 +58,22 @@ impl Calls<'_> {
             let Ok(list) = parse.parse2(message.clone()) else {
                 return;
             };
-            let Some(place) = list
-                .pairs()
-                .next()
-                .and_then(|pair| Some(range(*pair.punct()?)))
-            else {
+            let place = (list.pairs().next()).and_then(|pair| Some(range(*pair.punct()?)));
+            let Some(place) = place.filter(|_| list.len() > 1) else {
+                let Some(asked) = list.first() else { return };
+                let shown = range(asked);
+                let shown = self.text[shown].split_whitespace().collect::<Vec<_>>();
+                let message = format!("Condition failed: `{}`", shown.join(" "));
+                if matches!(asked, Expr::Binary(_)) {
+                    self.out.differ.push((
+                        group.span_open().start().line,
+                        "`ensure!` without a message no longer shows the values it compared".into(),
+                    ));
+                }
+                self.edits.replace(start..open.end, "if !(");
+                let made = format!(") {{ return Err({head}::Error::msg({message:?})) }}");
+                self.edits.replace(close, made);
+                count(&mut self.out.counts, RULE, 1);
                 return;
             };
             message = (message.into_iter())
@@ -129,6 +141,10 @@ mod tests {
                 "fn f() { if !(a::<b, c>() < 1) { return Err(anyhow::Error::msg(format!( \"{}\", d))) }; g() }\n",
             ),
             (
+                "fn f() { ensure!(a ==\n b); }\n",
+                "fn f() { if !(a ==\n b) { return Err(anyhow::Error::msg(\"Condition failed: `a == b`\")) }; }\n",
+            ),
+            (
                 "fn f() { h(anyhow!(e)); anyhow::Ok(()) }\n",
                 "fn f() { h(anyhow::Error::msg(e)); Ok::<_, anyhow::Error>(()) }\n",
             ),
@@ -146,7 +162,6 @@ mod tests {
         for text in [
             "use other::bail;\nfn f() { bail!(\"a\"); }\n",
             "fn f() { bail!(\"a\"); x.anyhow; }\n",
-            "use anyhow::ensure;\nfn f() { ensure!(a == b); }\n",
         ] {
             assert_eq!(after(text), text);
         }
