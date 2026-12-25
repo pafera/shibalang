@@ -404,7 +404,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             self.infer_from_predicates(id, &mut bindings, param_env);
             let substs = self.substs_of(id, &bindings);
             if (self.ctxt.predicates_of(id).iter())
-                .any(|bound| self.arity_differs(&self.substitute(bound, &substs), param_env))
+                .any(|bound| self.call_differs(&self.substitute(bound, &substs), param_env))
             {
                 continue;
             }
@@ -1174,7 +1174,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             let mut satisfied = true;
             for predicate in self.ctxt.predicates_of(id) {
                 let predicate = self.substitute(predicate, &substs);
-                if self.arity_differs(&predicate, param_env) {
+                if self.call_differs(&predicate, param_env) {
                     satisfied = false;
                     break;
                 }
@@ -1216,8 +1216,10 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
     }
 
     /// Whether `bound` is an `Fn`-family one with another number of arguments than its
-    /// callable takes. It parts `impl<F: Fn(A)> T<(A,)> for F` from the one of `Fn(A, B)`.
-    fn arity_differs(&self, bound: &TraitRef, param_env: &[TraitRef]) -> bool {
+    /// callable takes, or another kind of result than it gives. The first parts
+    /// `impl<F: Fn(A)> T<(A,)> for F` from the one of `Fn(A, B)`; selection itself lets a
+    /// result with an unknown part pass, as in `F: Fn(A) -> Result<T, E>`.
+    fn call_differs(&self, bound: &TraitRef, param_env: &[TraitRef]) -> bool {
         let is_fn = |trait_| {
             let name = self.ctxt.lang_name(trait_);
             matches!(name, Some("Fn" | "FnMut" | "FnOnce"))
@@ -1235,7 +1237,14 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         let wanted = count(bound.substs.tys().next().as_ref());
         let callable = self.infcx.resolve(bound.self_ty);
         let taken = match self.callable_sig(callable) {
-            Some(sig) => count(sig.first()),
+            Some(sig) => {
+                if let (Some(wanted), Some(&given)) = (bound.substs.tys().nth(1), sig.get(1)) {
+                    if self.heads_differ(self.infcx.resolve(wanted), given) {
+                        return true;
+                    }
+                }
+                count(sig.first())
+            }
             // A parameter or an `impl Fn(..)` has a bound instead.
             None => (self.opaque_env(callable).iter())
                 .chain(
@@ -1289,6 +1298,35 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                         erased(found) == erased(value)
                     })
             })
+    }
+
+    /// Whether `a` and `b`, not known in full, are of two kinds or two named types whatever
+    /// the rest is: an `i32` or a closure is no `Result<_, _>`.
+    fn heads_differ(&self, a: Ty, b: Ty) -> bool {
+        let known = |kind: &TyKind| {
+            matches!(
+                kind,
+                TyKind::Adt(..)
+                    | TyKind::Closure(..)
+                    | TyKind::Int(_)
+                    | TyKind::Uint(_)
+                    | TyKind::Float(_)
+                    | TyKind::Bool
+                    | TyKind::Char
+                    | TyKind::Str
+                    | TyKind::Unit
+                    | TyKind::Tuple(_)
+                    | TyKind::Ref(..)
+                    | TyKind::Slice(_)
+                    | TyKind::Array(..)
+            )
+        };
+        match (self.tcx().kind(a), self.tcx().kind(b)) {
+            (TyKind::Adt(a, _), TyKind::Adt(b, _)) => a != b,
+            (a, b) => {
+                known(&a) && known(&b) && std::mem::discriminant(&a) != std::mem::discriminant(&b)
+            }
+        }
     }
 
     /// Whether `predicate` holds with its unbound literal variables at their
