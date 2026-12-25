@@ -1,0 +1,53 @@
+//! stdout:
+//! longest
+//! [("ab", "cde"), ("cde", "f")]
+//! [(2, 5), (1, 6)]
+//! "abcdef"
+//! [1, 2, 3] 3
+//! 4 4
+//! exit: 0
+// A returned `impl Iterator` is an argument of the adapters that take any
+// `IntoIterator`, and what a closure of `flat_map` gives.
+fn words<'a>(s: &'a str) -> impl Iterator<Item = &'a str> {
+    s.split(' ')
+}
+
+fn back(n: i64) -> impl DoubleEndedIterator<Item = i64> {
+    vec![n, n + 1].into_iter()
+}
+
+fn longest<'a>(s: &'a str, t: &'a str) -> &'a str {
+    words(s).chain(words(t)).max_by_key(fn(w) { w.len() }).unwrap()
+}
+
+fn pairs<'a>(s: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> {
+    words(s).zip(words(s).skip(1))
+}
+
+struct L { rows: Vec<Vec<i64>> }
+
+impl L {
+    fn row(&self, n: usize) -> impl Iterator<Item = &i64> {
+        self.rows[n].iter()
+    }
+    fn all(&self) -> impl Iterator<Item = &i64> {
+        self.rows.iter().flat_map(fn(r) { ints(r) })
+    }
+}
+
+fn ints(row: &Vec<i64>) -> impl Iterator<Item = &i64> {
+    row.iter()
+}
+
+fn main() {
+    let s = "ab cde f".to_string()
+    let t = "longest one".to_string()
+    println("{}", longest(&s, &t))
+    println("{:?}", pairs(&s).collect::<Vec<_>>())
+    println("{:?}", back(1).rev().zip(back(5)).collect::<Vec<_>>())
+    println("{:?}", words(&s).flat_map(fn(w) { w.chars() }).collect::<String>())
+    let l = L { rows: vec![vec![1, 2], vec![3]] }
+    println("{:?} {}", l.all().collect::<Vec<_>>(), l.all().zip(words(&s)).count())
+    let both = words("x y").flat_map(fn(_) { words(&s).take(2) })
+    println("{} {}", both.count(), vec![1, 2].into_iter().flat_map(fn(n) { back(n) }).count())
+}

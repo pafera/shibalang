@@ -169,6 +169,9 @@ pub fn match_ty(
         (TyKind::Adt(a, sa), TyKind::Adt(b, sb)) => {
             a == b && match_substs(ctxt, &sa, &sb, bindings)
         }
+        (TyKind::Opaque(a, i, sa), TyKind::Opaque(b, j, sb)) => {
+            (a, i) == (b, j) && match_substs(ctxt, &sa, &sb, bindings)
+        }
         (TyKind::Tuple(xs), TyKind::Tuple(ys)) => match_tys(ctxt, &xs, &ys, bindings),
         (TyKind::Array(x, n), TyKind::Array(y, m)) => {
             match_ty(ctxt, n, m, bindings) && match_ty(ctxt, x, y, bindings)
@@ -325,12 +328,7 @@ fn bind_region(bindings: &mut [Option<Region>], index: u32, region: Region) -> b
 /// Whether two types are equal when lifetimes are ignored: selection looks at
 /// types, and an elided lifetime is not `'static`.
 fn same_ignoring_regions(ctxt: &GlobalCtxt<'_>, a: Ty, b: Ty) -> bool {
-    struct Erase;
-    impl Folder for Erase {
-        fn fold_region(&mut self, _tcx: &TyCtxt, _region: Region) -> Region {
-            Region::Erased
-        }
-    }
+    use crate::impls::Erase;
     let tcx = ctxt.tcx();
     // A variable still to be inferred (`&1`'s integer) matches anything.
     let open = |ty: Ty| matches!(tcx.kind(ty), TyKind::Infer(_) | TyKind::Error);

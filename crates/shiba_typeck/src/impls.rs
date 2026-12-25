@@ -739,4 +739,16 @@ impl Folder for Erase {
     fn fold_region(&mut self, _tcx: &TyCtxt, _region: Region) -> Region {
         Region::Erased
     }
+
+    fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+        let ty = shiba_types::fold_ty(self, tcx, ty);
+        // An `impl Trait` is written with its lifetimes or without.
+        match tcx.kind(ty) {
+            TyKind::Opaque(def, index, mut substs) if substs.region(0).is_some() => {
+                (substs.0).retain(|arg| matches!(arg, shiba_types::GenericArg::Ty(_)));
+                tcx.intern(TyKind::Opaque(def, index, substs))
+            }
+            _ => ty,
+        }
+    }
 }

@@ -1,0 +1,36 @@
+// What a returned `impl Iterator` borrows stays borrowed in an adapter that
+// takes it as an `IntoIterator`.
+fn words<'a>(s: &'a str) -> impl Iterator<Item = &'a str> {
+    s.split(' ')
+}
+
+fn zipped() {
+    let v: Vec<(&str, &str)>
+    {
+        let s = "a b".to_string()
+        v = words("x y").zip(words(&s)).collect()
+//~ E0805 11:36
+    }
+    println("{v:?}")
+}
+
+fn other<'a, 'b>(s: &'a str, t: &'b str) -> &'a str {
+    words(s).chain(words(t)).last().unwrap()
+//~ E0805 18:5
+}
+
+fn mapped() {
+    let mut s = "a b".to_string()
+    let all = words("x y").flat_map(fn(_) { words(&s) })
+    s.push('c')
+//~ E0802 25:5
+    println("{}", all.count())
+}
+
+fn returned() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let s = "a".to_string()
+    words("q").zip(words(&s))
+//~ E0805 32:26
+}
+
+fn main() {}
