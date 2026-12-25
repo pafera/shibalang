@@ -1,0 +1,47 @@
+// A `dyn` implements its trait and the supertraits of it by itself, so no impl can, at
+// other arguments either: they may turn out to be the same.
+trait Put<A> {
+    fn put(&self, value: A) -> i32
+}
+
+trait Two: Put<i32> {}
+
+trait Other<A> {
+    fn other(&self) -> i32
+}
+
+impl Put<i32> for dyn Two {
+    fn put(&self, value: i32) -> i32 {
+        1
+    }
+}
+
+impl Put<String> for dyn Put<i32> {
+    fn put(&self, value: String) -> i32 {
+        1
+    }
+}
+
+impl<A> Put<String> for dyn Put<A> {
+    fn put(&self, value: String) -> i32 {
+        1
+    }
+}
+
+impl<A> Put<A> for Box<dyn Put<A>> {
+    fn put(&self, value: A) -> i32 {
+        1
+    }
+}
+
+impl<A> Other<A> for dyn Put<A> {
+    fn other(&self) -> i32 {
+        1
+    }
+}
+
+fn main() {}
+//~ E0119 13:1
+//~ E0119 19:1
+//~ E0119 25:1
+//~ E0119 25:1

@@ -1,0 +1,132 @@
+//! stdout:
+//! 5 s5 (1, 2) [5, 1] 11 12
+//! 5 s5 (1, 2) [5, 1] 11 12
+//! s5 11
+//! s5 ("s5", "s5")
+//! 5 (5, 5)
+//! ([5, 1], [5, 1])
+//! 200 (1, 2)
+//! Some("o") s9 13
+//! (Some("o"), Some("o"))
+//! drop 9
+//! drop 5
+//! exit: 0
+// A trait that a `dyn` has at two arguments has the methods of both in its vtable, and
+// each upcast goes to its own: `trait Two: Put<i32> + Put<String>`.
+trait Put<A> {
+    fn put(&self) -> A
+    fn twice(&self) -> (A, A) {
+        (self.put(), self.put())
+    }
+}
+
+trait Two: Put<i32> + Put<String> {
+    fn own(&self) -> i32
+}
+
+trait Three: Two + Put<u8> + Put<Vec<i32>> {
+    fn more(&self) -> i32
+}
+
+trait Gen<T>: Put<T> + Put<Option<T>> {
+    fn gen(&self) -> i32
+}
+
+struct F(i32)
+
+impl Put<i32> for F {
+    fn put(&self) -> i32 {
+        self.0
+    }
+}
+
+impl Put<String> for F {
+    fn put(&self) -> String {
+        format("s{}", self.0)
+    }
+}
+
+impl Put<u8> for F {
+    fn put(&self) -> u8 {
+        200
+    }
+    fn twice(&self) -> (u8, u8) {
+        (1, 2)
+    }
+}
+
+impl Put<Vec<i32>> for F {
+    fn put(&self) -> Vec<i32> {
+        vec![self.0, 1]
+    }
+}
+
+impl Put<Option<String>> for F {
+    fn put(&self) -> Option<String> {
+        Some("o".to_string())
+    }
+}
+
+impl Two for F {
+    fn own(&self) -> i32 {
+        11
+    }
+}
+
+impl Three for F {
+    fn more(&self) -> i32 {
+        12
+    }
+}
+
+impl Gen<String> for F {
+    fn gen(&self) -> i32 {
+        13
+    }
+}
+
+impl Drop for F {
+    fn drop(&mut self) {
+        println("drop {}", self.0)
+    }
+}
+
+fn get<A, T>(t: &T) -> A where T: ?Sized + Put<A> {
+    t.put()
+}
+
+fn both<A, T>(t: &T) -> (A, A) where T: ?Sized + Put<A> {
+    t.twice()
+}
+
+fn via<T>(t: &T) -> String where T: ?Sized + Three {
+    let a: i32 = get(t)
+    let b: String = get(t)
+    let c: (u8, u8) = both(t)
+    let d: Vec<i32> = get(t)
+    format("{a} {b} {c:?} {d:?} {} {}", t.own(), t.more())
+}
+
+fn main() {
+    let f = F(5)
+    let three: &dyn Three = &f
+    println("{}", via(three))
+    println("{}", via(&f))
+    let two: &dyn Two = three
+    let s: String = get(two)
+    println("{s} {}", two.own())
+    let ps: &dyn Put<String> = two
+    println("{} {:?}", ps.put(), ps.twice())
+    let pi: &dyn Put<i32> = two
+    println("{} {:?}", pi.put(), pi.twice())
+    let pv: &dyn Put<Vec<i32>> = three
+    println("{:?}", pv.twice())
+    let pu: &dyn Put<u8> = three
+    println("{} {:?}", pu.put(), pu.twice())
+    let g: Box<dyn Gen<String>> = Box::new(F(9))
+    let x: Option<String> = get(&*g)
+    let y: String = get(&*g)
+    println("{x:?} {y} {}", g.gen())
+    let po: Box<dyn Put<Option<String>>> = g
+    println("{:?}", po.twice())
+}
