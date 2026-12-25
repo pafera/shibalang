@@ -625,6 +625,7 @@ fn compile_c(
         return Ok(object.to_path_buf());
     }
     let _ = fs::remove_file(&stamp);
+    let started = resident::write_time();
     // Else the shared cache's, else compiled and shared.
     let job = ccache::Job {
         program: &program,
@@ -636,7 +637,14 @@ fn compile_c(
     };
     match ccache::compile(&job) {
         Ok(()) => {
-            let _ = fs::write(&stamp, &command);
+            // As old as what it was made of: an input saved meanwhile is newer.
+            let dated = fs::File::options()
+                .write(true)
+                .open(object)
+                .and_then(|file| file.set_modified(started));
+            if dated.is_ok() {
+                let _ = fs::write(&stamp, &command);
+            }
             Ok(object.to_path_buf())
         }
         Err(ccache::Failed::Refused(text)) => Err(format!(
@@ -2406,6 +2414,8 @@ impl Session {
             self.count_reads();
             return Ok(artifacts);
         }
+        // Before anything but sources is read: see `changed_since`.
+        resident::pass_tick(self.build_started);
         // Only the std modules the program reaches.
         mark("fast path, replay");
         self.take_shared_texts(pkg);

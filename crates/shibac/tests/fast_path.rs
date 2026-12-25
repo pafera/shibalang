@@ -73,6 +73,63 @@ fn a_c_source_edit_is_not_fast_pathed() {
     }
 }
 
+/// A C source saved while a build runs, after the compiler read it, is compiled
+/// by the next build: neither the object nor the replay record hides it.
+#[cfg(unix)]
+#[test]
+fn a_c_source_saved_during_the_build_is_compiled_by_the_next() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = tmp.path();
+    fs::create_dir_all(dir.join("src")).expect("src");
+    fs::create_dir_all(dir.join("c")).expect("c");
+    fs::write(dir.join("c/v.h"), "long cval(void);\n").expect("header");
+    fs::write(dir.join("c/v.c"), "long cval(void) { return 1; }\n").expect("source");
+    fs::write(
+        dir.join("shiba.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies.c]\nv = { header = \"c/v.h\", sources = [\"c/v.c\"] }\n",
+    )
+    .expect("manifest");
+    fs::write(
+        dir.join("src/main.shiba"),
+        "import c \"v.h\" as v\n\nfn main() {\n    println(\"{}\", unsafe { v::cval() })\n}\n",
+    )
+    .expect("main");
+    // Compiles, then saves the source once, as an editor might.
+    let cc = dir.join("cc.sh");
+    fs::write(
+        &cc,
+        "#!/bin/sh\ncc \"$@\" || exit\ncase \" $* \" in *v.c*)\n  if [ ! -e \"$SAVED\" ]; then\n    echo 'long cval(void) { return 2; }' > \"$SOURCE\"\n    : > \"$SAVED\"\n  fi\nesac\n",
+    )
+    .expect("wrapper");
+    fs::set_permissions(&cc, fs::Permissions::from_mode(0o755)).expect("chmod");
+    age_tree(dir);
+    let run = || {
+        let output = crate::shibac_cmd()
+            .current_dir(dir)
+            .args(["run", "--no-daemon"])
+            .env("SHIBA_CC", &cc)
+            .env("SHIBA_HOME", dir.join("home"))
+            .env("SAVED", dir.join("saved"))
+            .env("SOURCE", dir.join("c/v.c"))
+            .output()
+            .expect("run shibac");
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        (
+            String::from_utf8_lossy(&output.stdout).trim().to_string(),
+            stderr,
+        )
+    };
+    let first = run();
+    assert_eq!(first.0, "1", "{}", first.1);
+    assert!(dir.join("saved").exists(), "the wrapper saved nothing");
+    let second = run();
+    assert_eq!(second.0, "2", "{}", second.1);
+    let third = run();
+    assert_eq!(third.0, "2", "{}", third.1);
+}
+
 /// Replace `from` by `to`, of the same length, in `path` and put its mtime back.
 fn edit_unseen(path: &Path, from: &str, to: &str) {
     assert_eq!(from.len(), to.len());

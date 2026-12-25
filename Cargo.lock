@@ -923,6 +923,7 @@ dependencies = [
 name = "shiba_driver"
 version = "0.2.3"
 dependencies = [
+ "libc",
  "postcard",
  "rustc-hash",
  "serde",

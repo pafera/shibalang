@@ -3277,3 +3277,25 @@ fn a_file_saved_during_a_build_leaves_no_tree_stamp() {
     assert!(stamp(started).is_none());
     assert!(stamp(std::time::SystemTime::now()).is_some());
 }
+
+/// A file saved since a build began may not hold what the build read of it.
+#[cfg(unix)]
+#[test]
+fn a_file_saved_since_a_build_began_counts_as_changed() {
+    use crate::resident::{changed_since, pass_tick};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("data.txt");
+    for _ in 0..100 {
+        std::fs::write(&path, "one").expect("save");
+        let started = std::time::SystemTime::now();
+        assert!(!changed_since(&path, started), "saved before the build");
+        pass_tick(started);
+        std::fs::write(&path, "two").expect("save");
+        assert!(changed_since(&path, started), "saved after its first tick");
+    }
+    assert!(changed_since(
+        &dir.path().join("absent"),
+        std::time::SystemTime::now()
+    ));
+}

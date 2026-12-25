@@ -459,6 +459,13 @@ impl Session {
             inputs[at] = found;
         }
         let inputs: Vec<(PathBuf, incremental::Key)> = inputs.into_iter().flatten().collect();
+        // They were hashed just now, after the build read them: one that changed
+        // since the build began may hold what it did not see.
+        let start = self.build_started;
+        if (inputs.iter()).any(|(path, _)| resident::changed_since(path, start)) {
+            incremental::Replay::forget(&dir, &emit);
+            return;
+        }
         // A text `load` took from the replay check keeps the hash made there,
         // and one the resident already read keeps the hash its probe made:
         // only a file neither has read is hashed here.

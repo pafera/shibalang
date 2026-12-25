@@ -352,10 +352,10 @@ impl Session {
                     .map(str::to_string)
                     .collect();
                 let _ = fs::write(&record, directives.join("\n"));
-                // The mtime is set, not left to the write: truncating an empty
-                // file does not touch it on Windows (POSIX's O_TRUNC does).
-                let _ = fs::File::create(&stamp)
-                    .and_then(|file| file.set_modified(std::time::SystemTime::now()));
+                // The time the build began: a file the script named that was
+                // saved while it ran is newer.
+                let _ =
+                    fs::File::create(&stamp).and_then(|file| file.set_modified(self.build_started));
                 self.note_build_script(package_root, &script, &directives);
                 self.apply_build_directives(package_root, &directives);
             }
