@@ -106,13 +106,26 @@ pub(crate) fn scalar_layout(ctxt: &GlobalCtxt<'_>, ty: Ty) -> Option<(Option<u64
 
 /// Whether `def` is std's inherent `len` of a slice or `str`.
 fn sequence_len(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
+    std_method(ctxt, def, "len", |kind| {
+        matches!(kind, TyKind::Slice(_) | TyKind::Str)
+    })
+}
+
+/// Whether `def` is std's `str::as_bytes`.
+fn str_as_bytes(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
+    std_method(ctxt, def, "as_bytes", |kind| matches!(kind, TyKind::Str))
+}
+
+/// Whether `def` is std's inherent method `name` of a type that is `of`.
+fn std_method(ctxt: &GlobalCtxt<'_>, def: DefId, name: &str, of: impl Fn(TyKind) -> bool) -> bool {
     let pkg = ctxt.pkg();
     let data = pkg.def(def);
-    data.name.as_str() == "len"
+    data.name.as_str() == name
         && crate::solve::in_std(ctxt, def)
         && (data.parent).is_some_and(|parent| match pkg.item(parent) {
-            Some(ItemKind::Impl(imp)) if imp.trait_ref.is_none() => (ctxt.type_of(parent))
-                .is_some_and(|ty| matches!(ctxt.tcx().kind(ty), TyKind::Slice(_) | TyKind::Str)),
+            Some(ItemKind::Impl(imp)) if imp.trait_ref.is_none() => {
+                (ctxt.type_of(parent)).is_some_and(|ty| of(ctxt.tcx().kind(ty)))
+            }
             _ => false,
         })
 }
@@ -1264,6 +1277,16 @@ impl<'pkg> Interp<'_, 'pkg> {
             };
             return Ok(Val::C(ConstValue::Int(len as u128)));
         }
+        if str_as_bytes(self.ctxt, resolution.def) {
+            let value = self.expr(receiver)?;
+            return match self.value(value)? {
+                ConstValue::Str(text) => Ok(Val::C(ConstValue::Bytes(Arc::from(
+                    text.as_str().as_bytes(),
+                )))),
+                bytes @ ConstValue::Bytes(_) => Ok(Val::C(bytes)),
+                _ => Err(Stop::Err(unsupported(span))),
+            };
+        }
         let substs = self.subst_substs(&resolution.substs);
         let tcx = self.ctxt.tcx();
         let by_mut = self
@@ -2177,6 +2200,7 @@ impl BodyCheck<'_, '_> {
             || is_const_fn(ctxt, def)
             || is_panic(ctxt, def)
             || sequence_len(ctxt, def)
+            || str_as_bytes(ctxt, def)
         {
             return;
         }

@@ -2,7 +2,7 @@
 //! 0 0 7 [] None 3
 //! 5 9 7 [1] Some(2) 4
 //! 0 0 7 [] None 0
-//! expected an object
+//! invalid type: sequence, expected struct Loose
 //! 0 2 x
 //! 0 x
 //! {"size":5,"count":9,"tries":7,"tags":[1],"note":2,"code":"4"}

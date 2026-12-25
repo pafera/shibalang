@@ -1,3 +1,4 @@
+use std::cell::Cell
 use std::clone::Clone
 use std::cmp::Ordering
 use std::cmp::PartialEq
@@ -33,7 +34,9 @@ use std::option::Option
 use std::path::Path
 use std::path::PathBuf
 use std::result::Result
+use std::str::FromStr
 use std::string::String
+use std::thread::LocalKey
 use std::vec::Vec
 
 extern "c" {
@@ -2313,16 +2316,103 @@ fn mismatch(value: &Value, expected: &str) -> JsonError {
     JsonError::of(&format("invalid type: {found}, expected {expected}"))
 }
 
+/// The error of a derived `from_json` for a value that is not `expected`.
+pub fn wrong_type(value: &Value, expected: &str) -> JsonError {
+    mismatch(value, expected)
+}
+
+/// The error of a derived `from_json` for a name that is none of `known`.
+pub fn unknown_variant(name: &str, known: &[&str]) -> JsonError {
+    let quoted: Vec<String> = known.iter().map(fn(name) { format("`{name}`") }).collect()
+    let expected = match quoted.len() {
+        1 => quoted[0].clone()
+        2 => format("{} or {}", quoted[0], quoted[1])
+        _ => format("one of {}", quoted.join(", "))
+    }
+    JsonError::of(&format("unknown variant `{name}`, expected {expected}"))
+}
+
+/// How [`from_texts`] words that a text, the first argument, is not the type named by
+/// the second, for the reason given as the third.
+type Explain = fn(&str, &str, &str) -> String
+
+/// Set while [`from_texts`] reads on this thread.
+static TEXTS: LocalKey<Cell<Option<Explain>>> = LocalKey::new(no_texts)
+
+fn no_texts() -> Cell<Option<Explain>> {
+    Cell::new(None)
+}
+
+/// Puts back how texts were read before.
+struct TextsBefore(Option<Explain>)
+
+impl Drop for TextsBefore {
+    fn drop(&mut self) {
+        TEXTS.set(self.0)
+    }
+}
+
+/// Read `value` as a `T` where a string may also be the text of a number or a `bool`, as
+/// in a form or a URL. `explain` words the error when it is not.
+pub fn from_texts<T>(value: &Value, explain: fn(&str, &str, &str) -> String) -> Result<
+    T,
+    JsonError,
+> where T: Deserialize {
+    let _before = TextsBefore(TEXTS.replace(Some(explain)))
+    Deserialize::from_json(value)
+}
+
+/// A string read as an `N` for [`from_texts`]; `None` anywhere else.
+fn text_as<N, E>(value: &Value, type_name: &str) -> Option<Result<
+    N,
+    JsonError,
+>> where N: FromStr<Err = E>, E: Display {
+    let Value::String(text) = value else {
+        return None
+    }
+    let explain = TEXTS.get()?
+    match text.parse::<N>() {
+        Ok(read) => Some(Ok(read))
+        Err(why) => Some(Err(JsonError::of(&explain(text, type_name, &why.to_string()))))
+    }
+}
+
+/// What `text` says about a number outside of its type.
+fn text_range(value: &Value, type_name: &str, low: bool) -> Option<JsonError> {
+    let Value::String(text) = value else {
+        return None
+    }
+    let explain = TEXTS.get()?
+    let why = if low {
+        "number too small to fit in target type"
+    } else {
+        "number too large to fit in target type"
+    }
+    Some(JsonError::of(&explain(text, type_name, why)))
+}
+
+/// serde's wording for a number outside of its type.
+fn out_of_range(value: &Value, type_name: &str) -> JsonError {
+    JsonError::of(&format("invalid value: integer `{}`, expected {type_name}", value.to_string()))
+}
+
 /// `value` as an integer between `low` and `high`, named `type_name`.
 fn integer(value: &Value, low: i64, high: i64, type_name: &str) -> Result<i64, JsonError> {
     let Some(number) = value.as_i64() else {
-        if value.as_u64().is_some() {
-            return Err(JsonError::of(&format("integer out of range for {type_name}")))
+        if let Some(read) = text_as::<i64, _>(value, type_name) {
+            let number = read?
+            if number < low || number > high {
+                return Err(text_range(value, type_name, number < low).unwrap())
+            }
+            return Ok(number)
         }
-        return Err(mismatch(value, "an integer"))
+        if value.as_u64().is_some() {
+            return Err(out_of_range(value, type_name))
+        }
+        return Err(mismatch(value, type_name))
     }
     if number < low || number > high {
-        return Err(JsonError::of(&format("integer out of range for {type_name}")))
+        return Err(out_of_range(value, type_name))
     }
     Ok(number)
 }
@@ -2330,16 +2420,23 @@ fn integer(value: &Value, low: i64, high: i64, type_name: &str) -> Result<i64, J
 /// `value` as an unsigned integer at most `high`, named `type_name`.
 fn unsigned(value: &Value, high: u64, type_name: &str) -> Result<u64, JsonError> {
     let Some(number) = value.as_u64() else {
+        if let Some(read) = text_as::<u64, _>(value, type_name) {
+            let number = read?
+            if number > high {
+                return Err(text_range(value, type_name, false).unwrap())
+            }
+            return Ok(number)
+        }
         if value.as_i64().is_some() {
-            return Err(JsonError::of(&format("integer out of range for {type_name}")))
+            return Err(out_of_range(value, type_name))
         }
         if value.is_number() && !value.as_number().unwrap().is_f64() {
-            return Err(JsonError::of(&format("integer out of range for {type_name}")))
+            return Err(out_of_range(value, type_name))
         }
-        return Err(mismatch(value, "an integer"))
+        return Err(mismatch(value, type_name))
     }
     if number > high {
-        return Err(JsonError::of(&format("integer out of range for {type_name}")))
+        return Err(out_of_range(value, type_name))
     }
     Ok(number)
 }
@@ -2434,7 +2531,9 @@ impl Deserialize for bool {
                 Ok(flag)
             }
             None => {
-                Err(mismatch(value, "a boolean"))
+                text_as::<bool, _>(value, "bool").unwrap_or_else(
+                    fn() { Err(mismatch(value, "a boolean")) },
+                )
             }
         }
     }
@@ -2458,6 +2557,11 @@ impl Deserialize for char {
                     return Ok(c)
                 }
             }
+        }
+        if let Some(text) = value.as_str() {
+            return Err(
+                JsonError::of(&format("invalid value: string {text:?}, expected a character")),
+            )
         }
         Err(mismatch(value, "a character"))
     }
@@ -2526,7 +2630,7 @@ impl Deserialize for f64 {
                 Ok(number)
             }
             None => {
-                Err(mismatch(value, "a number"))
+                text_as::<f64, _>(value, "f64").unwrap_or_else(fn() { Err(mismatch(value, "f64")) })
             }
         }
     }
@@ -2545,7 +2649,7 @@ impl Deserialize for f32 {
                 Ok(number as f32)
             }
             None => {
-                Err(mismatch(value, "a number"))
+                text_as::<f32, _>(value, "f32").unwrap_or_else(fn() { Err(mismatch(value, "f32")) })
             }
         }
     }
@@ -2696,7 +2800,7 @@ impl<T> Serialize for [T] where T: Serialize {
 
 impl<T> Deserialize for Vec<T> where T: Deserialize {
     fn from_json(value: &Value) -> Result<Vec<T>, JsonError> {
-        let items = value.as_array().ok_or_else(fn() { mismatch(value, "an array") })?
+        let items = value.as_array().ok_or_else(fn() { mismatch(value, "a sequence") })?
         let mut out: Vec<T> = Vec::new()
         for item in items.iter() {
             out.push(Deserialize::from_json(item)?)

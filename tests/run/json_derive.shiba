@@ -5,8 +5,8 @@
 //! "Empty"
 //! {"Circle":1.5}
 //! missing field `y`
-//! field `y`: invalid type: string "two", expected an integer
-//! unknown variant
+//! field `y`: invalid type: string "two", expected i64
+//! unknown variant `Triangle`, expected one of `Empty`, `Circle`, `Rect`
 //! {"Circle":2.5}
 //! exit: 0
 // `Serialize`/`Deserialize` are derived: a struct is an object keyed by field

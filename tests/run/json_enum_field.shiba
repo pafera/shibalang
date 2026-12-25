@@ -5,7 +5,7 @@
 //! c deletion
 //! d restore
 //! e deletion
-//! unknown variant
+//! unknown variant `maybe`, expected `On` or `Off`
 //! exit: 0
 // An enum field with the tolerance of a hand-written reader: `#[default]`
 // for an absent member, `#[json(other)]` for an unknown name.

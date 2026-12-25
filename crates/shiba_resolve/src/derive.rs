@@ -1790,12 +1790,17 @@ fn encoded(field: &FieldRef, place: &str) -> String {
 /// `let members = match value.as_object() { ... }`, returning early when the
 /// value is not an object.
 fn object_binding(out: &mut Out) {
+    object_or(out, "std::json::JsonError::of(\"expected an object\")");
+}
+
+/// [`object_binding`] with the error `otherwise`.
+fn object_or(out: &mut Out, otherwise: &str) {
     out.line("let members = match value.as_object() {");
     out.line("std::option::Option::Some(members) => {");
     out.line("members");
     out.line("}");
     out.line("std::option::Option::None => {");
-    out.line("return std::result::Result::Err(std::json::JsonError::of(\"expected an object\"))");
+    out.line(&format!("return std::result::Result::Err({otherwise})"));
     out.line("}");
     out.line("}");
 }
@@ -2105,7 +2110,10 @@ fn deserialize_struct(out: &mut Out, target: &Target) {
         newtype_read(out, &variant.fields[0]);
         vec![String::from("f0")]
     } else {
-        object_binding(out);
+        object_or(
+            out,
+            &format!("std::json::wrong_type(value, \"struct {}\")", target.name),
+        );
         unknown_check(out, target, variant);
         if let Some(path) = &target.json.default {
             let path = path.as_deref().unwrap_or("std::default::Default::default");
@@ -2177,9 +2185,15 @@ fn deserialize_external(out: &mut Out, target: &Target) {
                 "return std::result::Result::Ok({})",
                 path_of(target, other)
             )),
-            None => out.line(
-                "return std::result::Result::Err(std::json::JsonError::of(\"unknown variant\"))",
-            ),
+            None => {
+                let names: Vec<String> = (target.variants.iter())
+                    .map(|variant| format!("\"{}\"", target.variant_name(variant)))
+                    .collect();
+                out.line(&format!(
+                    "return std::result::Result::Err(std::json::unknown_variant(name, &[{}]))",
+                    names.join(", ")
+                ));
+            }
         }
         out.line("}");
         out.line("std::option::Option::None => {}");

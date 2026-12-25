@@ -2,7 +2,7 @@
 //! {"userName":"ada","id":7,"email":"ada@example.com","level":3,"role":"admin"}
 //! {"userName":"ada","id":7,"email":"ada@example.com","level":3,"role":"admin","note":"hi"}
 //! 0 admin true true
-//! field `inner.count`: invalid type: string "x", expected an integer
+//! field `inner.count`: invalid type: string "x", expected i64
 //! unknown field `nope`
 //! true
 //! {"name":"bo","street":"1 Main","city":"Springfield"}

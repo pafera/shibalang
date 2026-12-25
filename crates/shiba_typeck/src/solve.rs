@@ -427,23 +427,36 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         if matches!(self.ctxt.lang_name(trait_), Some("Fn" | "FnMut" | "FnOnce")) {
             return self.callable_args(self_ty);
         }
-        // Any arguments: an error type matches whatever an impl declares.
-        let open = TraitRef {
+        // An error type matches whatever an impl declares.
+        let any = |keep: bool| TraitRef {
             trait_,
             self_ty,
             substs: Substs::new(
-                predicate
-                    .substs
-                    .0
-                    .iter()
+                (predicate.substs.0.iter())
                     .map(|arg| match arg {
-                        GenericArg::Ty(_) => GenericArg::Ty(tcx.error()),
+                        GenericArg::Ty(ty) => {
+                            let ty = self.infcx.resolve(*ty);
+                            GenericArg::Ty(if keep && !ty.has_infer(tcx) {
+                                ty
+                            } else {
+                                tcx.error()
+                            })
+                        }
                         GenericArg::Region(region) => GenericArg::Region(*region),
                     })
                     .collect(),
             ),
         };
-        match self.select(&open, param_env).ok()? {
+        let open = any(false);
+        // Where several impls may do, the arguments that are known can decide.
+        let found = self.select(&open, param_env).or_else(|_| {
+            let known = any(true);
+            if known == open {
+                return Err(SelectionError::Ambiguous);
+            }
+            self.select(&known, param_env)
+        });
+        match found.ok()? {
             ImplSource::Impl(id, substs) => {
                 let reference = self.ctxt.impl_trait_ref(id)?;
                 Some(
@@ -486,6 +499,19 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         bindings: &mut [Option<Ty>],
         param_env: &[TraitRef],
     ) {
+        /// Puts what `to` says in the place of each projection of `known` types.
+        struct Settle<'a> {
+            known: &'a dyn Fn(Ty) -> bool,
+            to: &'a dyn Fn(Ty) -> Ty,
+        }
+        impl Folder for Settle<'_> {
+            fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+                if matches!(tcx.kind(ty), TyKind::Projection { .. }) && (self.known)(ty) {
+                    return (self.to)(ty);
+                }
+                shiba_types::fold_ty(self, tcx, ty)
+            }
+        }
         let tcx = self.tcx();
         let open = |ty: Ty, bindings: &[Option<Ty>]| {
             let mut stack = vec![ty];
@@ -510,19 +536,30 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 {
                     continue;
                 }
-                let self_ty = self.substs_of(id, bindings).subst(tcx, predicate.self_ty);
-                let Some(actual) = self.trait_args_of(predicate, self_ty, param_env) else {
+                let substs = self.substs_of(id, bindings);
+                let goal = self.substitute(predicate, &substs);
+                let Some(actual) = self.trait_args_of(&goal, goal.self_ty, param_env) else {
                     continue;
                 };
-                let pattern: Vec<Ty> = predicate.substs.tys().collect();
-                // An impl for any argument (`impl<N> Shl<N> for i64`) decides none.
-                if pattern.len() != actual.len() || actual.iter().any(|ty| ty.has_error(tcx)) {
+                // `S::Item` in `F: FnMut(S::Item) -> T` is what the known `S` makes it.
+                let mut settle = Settle {
+                    known: &|ty| !open(ty, bindings),
+                    to: &|ty| self.normalize(substs.subst(tcx, ty), param_env),
+                };
+                let pattern: Vec<Ty> = (predicate.substs.tys())
+                    .map(|ty| settle.fold_ty(tcx, ty))
+                    .collect();
+                if pattern.len() != actual.len() {
                     continue;
                 }
                 let mut trial = bindings.to_vec();
-                if pattern.into_iter().zip(actual).all(|(pattern, actual)| {
-                    probe::match_ty(self.ctxt, pattern, actual, &mut trial)
-                }) {
+                // An impl for any argument (`impl<N> Shl<N> for i64`) does not decide that.
+                if (pattern.into_iter().zip(actual))
+                    .filter(|(_, actual)| !actual.has_error(tcx))
+                    .all(|(pattern, actual)| {
+                        probe::match_ty(self.ctxt, pattern, actual, &mut trial)
+                    })
+                {
                     progress |= trial.iter().flatten().count() > bindings.iter().flatten().count();
                     bindings.copy_from_slice(&trial);
                 }
@@ -549,7 +586,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 else {
                     continue;
                 };
-                let actual = self.infcx.resolve(actual);
+                let actual = self.normalize(self.infcx.resolve(actual), param_env);
                 if actual.has_error(tcx) {
                     continue;
                 }
@@ -755,7 +792,18 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             "Copy" => Some(builtin_if(self.is_copy(self_ty), BuiltinImpl::Copy)),
             // Every built-in `Copy` type is a built-in `Clone` type, and no
             // other type is: an ADT needs an impl either way.
-            "Clone" => Some(builtin_if(self.is_copy(self_ty), BuiltinImpl::Clone)),
+            "Clone" => {
+                // A closure is what it captured.
+                let captured = match kind {
+                    TyKind::Closure(_, substs) if !self.is_copy(self_ty) => substs.ty(0),
+                    _ => None,
+                };
+                let holds = match captured {
+                    Some(env) => self.holds(obligation.trait_, env, param_env),
+                    None => self.is_copy(self_ty),
+                };
+                Some(builtin_if(holds, BuiltinImpl::Clone))
+            }
             "Send" | "Sync" | "Static" => {
                 let kind = match name {
                     "Send" => BuiltinImpl::Send,
@@ -1078,6 +1126,10 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             let mut satisfied = true;
             for predicate in self.ctxt.predicates_of(id) {
                 let predicate = self.substitute(predicate, &substs);
+                if self.arity_differs(&predicate) {
+                    satisfied = false;
+                    break;
+                }
                 match self.select(&predicate, param_env) {
                     Ok(_) => {}
                     Err(SelectionError::Overflow) => return Err(SelectionError::Overflow),
@@ -1113,6 +1165,27 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             found = Some(ImplSource::Impl(id, substs));
         }
         found.ok_or(SelectionError::NotImplemented)
+    }
+
+    /// Whether `bound` is an `Fn`-family one with another number of arguments than its
+    /// callable takes. It parts `impl<F: Fn(A)> T<(A,)> for F` from the one of `Fn(A, B)`.
+    fn arity_differs(&self, bound: &TraitRef) -> bool {
+        if !matches!(
+            self.ctxt.lang_name(bound.trait_),
+            Some("Fn" | "FnMut" | "FnOnce")
+        ) {
+            return false;
+        }
+        let count = |args: Option<&Ty>| {
+            args.and_then(|&args| match self.tcx().kind(self.infcx.resolve(args)) {
+                TyKind::Tuple(items) => Some(items.len()),
+                TyKind::Unit => Some(0),
+                _ => None,
+            })
+        };
+        let wanted = count(bound.substs.tys().next().as_ref());
+        let taken = count(self.callable_sig(bound.self_ty).unwrap_or_default().first());
+        matches!((wanted, taken), (Some(wanted), Some(taken)) if wanted != taken)
     }
 
     /// Whether the associated types that impl `id`'s where-clauses bind are

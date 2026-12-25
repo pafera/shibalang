@@ -1,0 +1,90 @@
+//! stdout:
+//! 100!
+//! 4
+//! 4
+// A boxed adapter whose associated type is that of the service inside it.
+trait Svc<R> {
+    type Out
+    fn call(&mut self, r: R) -> Self::Out
+}
+
+struct FnSvc<F> { f: F }
+
+impl<F, R, O> Svc<R> for FnSvc<F> where F: FnMut(R) -> O {
+    type Out = O
+    fn call(&mut self, r: R) -> O {
+        (self.f)(r)
+    }
+}
+
+impl<F> Clone for FnSvc<F> where F: Clone {
+    fn clone(&self) -> FnSvc<F> {
+        FnSvc { f: self.f.clone() }
+    }
+}
+
+struct Map<S, F> {
+    inner: S
+    f: F
+}
+
+impl<S, F> Clone for Map<S, F> where S: Clone, F: Clone {
+    fn clone(&self) -> Map<S, F> {
+        Map { inner: self.inner.clone(), f: self.f.clone() }
+    }
+}
+
+impl<S, F, R, T> Svc<R> for Map<S, F> where S: Svc<R>, F: FnOnce(S::Out) -> T + Clone {
+    type Out = T
+    fn call(&mut self, r: R) -> T {
+        self.f.clone()(self.inner.call(r))
+    }
+}
+
+struct Before<S, F> {
+    inner: S
+    f: F
+}
+
+impl<S, F> Clone for Before<S, F> where S: Clone, F: Clone {
+    fn clone(&self) -> Before<S, F> {
+        Before { inner: self.inner.clone(), f: self.f.clone() }
+    }
+}
+
+impl<S, F, R, T> Svc<T> for Before<S, F> where S: Svc<R>, F: FnMut(T) -> R {
+    type Out = S::Out
+    fn call(&mut self, r: T) -> S::Out {
+        self.inner.call((self.f)(r))
+    }
+}
+
+trait CloneSvc<T, O> {
+    fn copy(&self) -> Box<dyn CloneSvc<T, O>>
+    fn call_now(&mut self, r: T) -> O
+}
+
+impl<S, T, O> CloneSvc<T, O> for S where S: Svc<T, Out = O> + Clone + 'static {
+    fn copy(&self) -> Box<dyn CloneSvc<T, O>> {
+        Box::new(self.clone())
+    }
+    fn call_now(&mut self, r: T) -> O {
+        self.call(r)
+    }
+}
+
+fn go<S, T, O>(s: S, r: T) -> O where S: Svc<T, Out = O> {
+    let mut s = s
+    s.call(r)
+}
+
+fn main() {
+    let a = FnSvc { f: fn(n: String) { n + "!" } }
+    let b = Before { inner: a, f: fn(n: i64) { n.to_string() } }
+    let mut x: Box<dyn CloneSvc<i64, String>> = Box::new(b.clone())
+    println("{}", x.call_now(100))
+    let c = Map { inner: b, f: fn(t: String) { t.len() } }
+    println("{}", go(c.clone(), 200))
+    let mut b: Box<dyn CloneSvc<i64, usize>> = Box::new(c.clone())
+    println("{}", b.call_now(100))
+}
