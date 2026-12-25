@@ -98,8 +98,10 @@ static int32_t verify(EVP_PKEY *key, int32_t algorithm, const uint8_t *signature
     if (key && ctx && algorithm >= 1 && algorithm <= 3 &&
         EVP_DigestVerifyInit(ctx, &options, hash, NULL, key) == 1 &&
         (algorithm != 2 || EVP_PKEY_CTX_set_rsa_padding(options, RSA_PKCS1_PADDING) > 0)) {
-        int answer = EVP_DigestVerify(ctx, signature, (size_t)signature_len, data,
-                                      (size_t)data_len);
+        /* An empty signature is a wrong one, which OpenSSL 3 cannot read for ES256. */
+        int answer = signature_len <= 0 ? 0
+                                        : EVP_DigestVerify(ctx, signature, (size_t)signature_len,
+                                                           data, (size_t)data_len);
         result = answer == 1 ? 1 : answer == 0 ? 0 : -1;
     }
     EVP_MD_CTX_free(ctx);
