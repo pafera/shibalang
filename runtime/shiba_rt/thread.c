@@ -275,8 +275,8 @@ int shiba_rt_mutex_poisoned(void *slot) {
 
 // ---- reader-writer locks --------------------------------------------------
 
-#ifdef __APPLE__
-/// Apple's lock refuses reads while a write waits, also to a thread that
+#if defined(__APPLE__) || defined(_WIN32)
+/// Apple's lock and Windows' refuse reads while a write waits, also to a thread that
 /// already reads: the write waits for that thread, and it for the write. So
 /// this one lets every read in unless one writes; `wait_rwlock` holds back the
 /// reads that a waiting write should come before.
