@@ -1,0 +1,91 @@
+//! The JSON form, as with rust_decimal's features `serde` and `serde-with-str`.
+use std::json::{Deserialize, JsonError, Serialize, Value}
+use std::str::FromStr
+
+use pkg::Decimal
+use pkg::num::FromPrimitive
+
+const EXPECTED: &str = "a Decimal type representing a fixed-point number"
+
+impl Serialize for Decimal {
+    fn to_json(&self) -> Value {
+        Value::from(self.to_string())
+    }
+}
+
+impl Deserialize for Decimal {
+    fn from_json(value: &Value) -> Result<Decimal, JsonError> {
+        let wrong = fn(kind: &str, found: &str) {
+            JsonError::of(&format("invalid {kind}: {found}, expected {EXPECTED}"))
+        }
+        match value {
+            Value::Null => Err(wrong("type", "null"))
+            Value::Bool(b) => Err(wrong("type", &format("boolean `{b}`")))
+            Value::Array(_) => Err(wrong("type", "sequence"))
+            Value::Object(_) => Err(wrong("type", "map"))
+            Value::Number(number) => {
+                if let Some(n) = number.as_i64() {
+                    return Ok(Decimal::from(n))
+                }
+                if let Some(n) = number.as_u64() {
+                    return Ok(Decimal::from(n))
+                }
+                let text = number.as_f64().to_string()
+                Decimal::from_str(&text).map_err(
+                    fn(_) { wrong("value", &format("floating point `{number}`")) },
+                )
+            }
+            Value::String(text) => {
+                Decimal::from_str(text).or_else(fn(_) { Decimal::from_scientific(text) }).map_err(
+                    fn(_) { wrong("value", &format("string {text:?}")) },
+                )
+            }
+        }
+    }
+}
+
+/// A number, which `Decimal` reads too, is an error here.
+fn text_only(value: &Value) -> Result<Decimal, JsonError> {
+    if let Value::Number(number) = value {
+        let kind = if number.is_f64() {
+            "floating point"
+        } else {
+            "integer"
+        }
+        return Err(JsonError::of(&format("invalid type: {kind} `{number}`, expected {EXPECTED}")))
+    }
+    Decimal::from_json(value)
+}
+
+/// For `#[json(with = "rs_rust_decimal::serde::str")]`: a string only.
+pub mod str {
+    use std::json::{Deserialize, JsonError, Serialize, Value}
+
+    use pkg::Decimal
+
+    pub fn to_json(value: &Decimal) -> Value {
+        value.to_json()
+    }
+
+    pub fn from_json(value: &Value) -> Result<Decimal, JsonError> {
+        pkg::serde::text_only(value)
+    }
+}
+
+/// The same for an `Option<Decimal>`.
+pub mod str_option {
+    use std::json::{Deserialize, JsonError, Serialize, Value}
+
+    use pkg::Decimal
+
+    pub fn to_json(value: &Option<Decimal>) -> Value {
+        value.to_json()
+    }
+
+    pub fn from_json(value: &Value) -> Result<Option<Decimal>, JsonError> {
+        if value.is_null() {
+            return Ok(None)
+        }
+        pkg::serde::text_only(value).map(Some)
+    }
+}

@@ -1,0 +1,15 @@
+//! Decimal numbers of 96 bits, with the API of the Rust crate rust_decimal.
+pub use decimal::{Decimal, RoundingStrategy}
+pub use error::Error
+
+/// A convenience module appropriate for glob imports (`use rust_decimal::prelude::*;`).
+pub mod prelude {
+    pub use std::str::FromStr
+
+    pub use pkg::num::{FromPrimitive, One, Signed, ToPrimitive, Zero}
+    pub use pkg::{Decimal, RoundingStrategy}
+}
+
+/// Shortcut for `core::result::Result<T, rust_decimal::Error>`. Useful to distinguish
+/// between `rust_decimal` and `std` types.
+pub type Result<T> = std::result::Result<T, Error>

@@ -1,0 +1,244 @@
+use std::ops::{Add, Div, Mul, Rem, Sub}
+
+use pkg::Decimal
+use pkg::decimal::CalculationResult
+use pkg::ops::add::{add_impl, sub_impl}
+use pkg::ops::div::div_impl
+use pkg::ops::mul::mul_impl
+use pkg::ops::rem::rem_impl
+
+impl Decimal {
+    /// The result, or `None` where the operator panics.
+    pub fn checked_add(self, other: Decimal) -> Option<Decimal> {
+        match add_impl(&self, &other) {
+            CalculationResult::Ok(result) => Some(result)
+            _ => None
+        }
+    }
+    /// The result, or the nearest end of the range.
+    pub fn saturating_add(self, other: Decimal) -> Decimal {
+        if let Some(elem) = self.checked_add(other) {
+            elem
+        } else {
+            if_a_is_positive_then_max(&self, &other)
+        }
+    }
+    /// The result, or `None` where the operator panics.
+    pub fn checked_mul(self, other: Decimal) -> Option<Decimal> {
+        match mul_impl(&self, &other) {
+            CalculationResult::Ok(result) => Some(result)
+            _ => None
+        }
+    }
+    /// The result, or the nearest end of the range.
+    pub fn saturating_mul(self, other: Decimal) -> Decimal {
+        if let Some(elem) = self.checked_mul(other) {
+            elem
+        } else {
+            if_xnor_then_max(&self, &other)
+        }
+    }
+    /// The result, or `None` where the operator panics.
+    pub fn checked_sub(self, other: Decimal) -> Option<Decimal> {
+        match sub_impl(&self, &other) {
+            CalculationResult::Ok(result) => Some(result)
+            _ => None
+        }
+    }
+    /// The result, or the nearest end of the range.
+    pub fn saturating_sub(self, other: Decimal) -> Decimal {
+        if let Some(elem) = self.checked_sub(other) {
+            elem
+        } else {
+            if_a_is_positive_then_max(&self, &other)
+        }
+    }
+    /// The result, or `None` where the operator panics.
+    pub fn checked_div(self, other: Decimal) -> Option<Decimal> {
+        match div_impl(&self, &other) {
+            CalculationResult::Ok(result) => Some(result)
+            _ => None
+        }
+    }
+    /// The result, or `None` where the operator panics.
+    pub fn checked_rem(self, other: Decimal) -> Option<Decimal> {
+        match rem_impl(&self, &other) {
+            CalculationResult::Ok(result) => Some(result)
+            _ => None
+        }
+    }
+}
+
+impl Add<Decimal> for Decimal {
+    type Output = Decimal
+    fn add(self, other: Decimal) -> Decimal {
+        (&self).add(&other)
+    }
+}
+
+impl Add<Decimal> for &Decimal {
+    type Output = Decimal
+    fn add(self, other: Decimal) -> Decimal {
+        self.add(&other)
+    }
+}
+
+impl Add<&Decimal> for Decimal {
+    type Output = Decimal
+    fn add(self, other: &Decimal) -> Decimal {
+        (&self).add(other)
+    }
+}
+
+impl Add<&Decimal> for &Decimal {
+    type Output = Decimal
+    fn add(self, other: &Decimal) -> Decimal {
+        let CalculationResult::Ok(sum) = add_impl(self, other) else {
+            panic("Addition overflowed")
+        }
+        sum
+    }
+}
+
+impl Div<Decimal> for Decimal {
+    type Output = Decimal
+    fn div(self, other: Decimal) -> Decimal {
+        (&self).div(&other)
+    }
+}
+
+impl Div<Decimal> for &Decimal {
+    type Output = Decimal
+    fn div(self, other: Decimal) -> Decimal {
+        self.div(&other)
+    }
+}
+
+impl Div<&Decimal> for Decimal {
+    type Output = Decimal
+    fn div(self, other: &Decimal) -> Decimal {
+        (&self).div(other)
+    }
+}
+
+impl Div<&Decimal> for &Decimal {
+    type Output = Decimal
+    fn div(self, other: &Decimal) -> Decimal {
+        match div_impl(self, other) {
+            CalculationResult::Ok(quot) => quot
+            CalculationResult::Overflow => panic("Division overflowed")
+            CalculationResult::DivByZero => panic("Division by zero")
+        }
+    }
+}
+
+impl Mul<Decimal> for Decimal {
+    type Output = Decimal
+    fn mul(self, other: Decimal) -> Decimal {
+        (&self).mul(&other)
+    }
+}
+
+impl Mul<Decimal> for &Decimal {
+    type Output = Decimal
+    fn mul(self, other: Decimal) -> Decimal {
+        self.mul(&other)
+    }
+}
+
+impl Mul<&Decimal> for Decimal {
+    type Output = Decimal
+    fn mul(self, other: &Decimal) -> Decimal {
+        (&self).mul(other)
+    }
+}
+
+impl Mul<&Decimal> for &Decimal {
+    type Output = Decimal
+    fn mul(self, other: &Decimal) -> Decimal {
+        let CalculationResult::Ok(prod) = mul_impl(self, other) else {
+            panic("Multiplication overflowed")
+        }
+        prod
+    }
+}
+
+impl Rem<Decimal> for Decimal {
+    type Output = Decimal
+    fn rem(self, other: Decimal) -> Decimal {
+        (&self).rem(&other)
+    }
+}
+
+impl Rem<Decimal> for &Decimal {
+    type Output = Decimal
+    fn rem(self, other: Decimal) -> Decimal {
+        self.rem(&other)
+    }
+}
+
+impl Rem<&Decimal> for Decimal {
+    type Output = Decimal
+    fn rem(self, other: &Decimal) -> Decimal {
+        (&self).rem(other)
+    }
+}
+
+impl Rem<&Decimal> for &Decimal {
+    type Output = Decimal
+    fn rem(self, other: &Decimal) -> Decimal {
+        match rem_impl(self, other) {
+            CalculationResult::Ok(rem) => rem
+            CalculationResult::Overflow => panic("Division overflowed")
+            CalculationResult::DivByZero => panic("Division by zero")
+        }
+    }
+}
+
+impl Sub<Decimal> for Decimal {
+    type Output = Decimal
+    fn sub(self, other: Decimal) -> Decimal {
+        (&self).sub(&other)
+    }
+}
+
+impl Sub<Decimal> for &Decimal {
+    type Output = Decimal
+    fn sub(self, other: Decimal) -> Decimal {
+        self.sub(&other)
+    }
+}
+
+impl Sub<&Decimal> for Decimal {
+    type Output = Decimal
+    fn sub(self, other: &Decimal) -> Decimal {
+        (&self).sub(other)
+    }
+}
+
+impl Sub<&Decimal> for &Decimal {
+    type Output = Decimal
+    fn sub(self, other: &Decimal) -> Decimal {
+        let CalculationResult::Ok(sum) = sub_impl(self, other) else {
+            panic("Subtraction overflowed")
+        }
+        sum
+    }
+}
+
+const fn if_a_is_positive_then_max(a: &Decimal, _b: &Decimal) -> Decimal {
+    if a.is_sign_positive() {
+        Decimal::MAX
+    } else {
+        Decimal::MIN
+    }
+}
+
+const fn if_xnor_then_max(a: &Decimal, b: &Decimal) -> Decimal {
+    match (a.is_sign_positive(), b.is_sign_positive()) {
+        (true, true) => Decimal::MAX
+        (true, false) => Decimal::MIN
+        (false, true) => Decimal::MIN
+        (false, false) => Decimal::MAX
+    }
+}
