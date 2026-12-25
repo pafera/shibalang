@@ -183,10 +183,7 @@ pub fn sync(out: &mut Writer) -> Result<(), io::Error> {
 }
 
 /// The values of a row: where each is in the body, `None` for a null.
-pub fn values(body: &Bytes, wanted: usize) -> Result<
-    Vec<Option<(usize, usize)>>,
-    io::Error,
-> {
+pub fn values(body: &Bytes, wanted: usize) -> Result<Vec<Option<(usize, usize)>>, io::Error> {
     let mut reader = Reader::new(body)
     let count = reader.count()?
     if count != wanted {
