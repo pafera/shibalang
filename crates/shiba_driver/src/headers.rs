@@ -21,11 +21,17 @@ impl Session {
         let mut errors = Vec::new();
         let mut warnings = Vec::new();
         for item in loaded.iter() {
+            let config = self.cfg_of(&item.module);
             for declaration in &item.file.items {
                 let ast::ItemKind::Import(decl) = &declaration.kind else {
                     continue;
                 };
                 self.saw_import = true;
+                // The filter runs later; what it drops may name a header or a
+                // module that is not there.
+                if !shiba_resolve::cfg::kept(declaration, &config) {
+                    continue;
+                }
                 // A declaration that already holds an error (an unknown
                 // import option, say) is not imported, so it does not cascade.
                 if self.diagnostics().iter().any(|diag| {

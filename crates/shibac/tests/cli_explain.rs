@@ -21,7 +21,7 @@ const NO_EXAMPLE: &[&str] = &["E0009", "E1009", "E1010"];
 /// `E10` code is one: `E1021` is a source error.
 const MANIFEST: &[&str] = &[
     "E1001", "E1002", "E1003", "E1004", "E1005", "E1006", "E1007", "E1008", "E1011", "E1012",
-    "E1013", "E1014", "E1019", "W0002",
+    "E1013", "E1014", "E1019",
 ];
 
 /// The indented block that follows `header` in `page`.

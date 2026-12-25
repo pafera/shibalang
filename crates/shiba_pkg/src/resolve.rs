@@ -22,6 +22,8 @@ pub struct Package {
     pub deps: Vec<usize>,
     /// Where the package came from.
     pub source: Source,
+    /// The features it has on, sorted; none before [`enable_features`].
+    pub features: Vec<String>,
 }
 
 /// Where a package of the graph was found.
@@ -201,6 +203,9 @@ pub fn resolve_in(
             continue;
         }
         *sources = scratch_sources;
+        if found.is_some() && !scratch.has_errors() {
+            undefined_features(&packages, &mut scratch);
+        }
         let failed = scratch.has_errors();
         sink.extend(scratch.take());
         if found.is_none() || failed {
@@ -209,6 +214,78 @@ pub fn resolve_in(
         return Some(packages);
     }
     None
+}
+
+/// Report each feature a package asks of a dependency that does not define it.
+fn undefined_features(packages: &[Package], sink: &mut ErrorSink) {
+    for package in packages {
+        let by = &package.manifest.package.name;
+        for (dependency, &index) in package.manifest.dependencies.iter().zip(&package.deps) {
+            let target = &packages[index].manifest;
+            let mut asked: Vec<&str> = (dependency.features().iter().map(String::as_str))
+                .chain(
+                    (package.manifest.feature_sets.values().flatten())
+                        .filter_map(|other| other.split_once('/'))
+                        .filter(|(dep, _)| *dep == dependency.name)
+                        .map(|(_, feature)| feature),
+                )
+                .filter(|feature| !target.feature_sets.contains_key(*feature))
+                .collect();
+            asked.sort_unstable();
+            asked.dedup();
+            for feature in asked {
+                let defined = if target.features.is_empty() {
+                    "none".to_string()
+                } else {
+                    target.features.join(", ")
+                };
+                sink.emit(Diagnostic::error(
+                    codes::E1004,
+                    dependency.span,
+                    format!(
+                        "`{by}` asks for feature `{feature}` of `{}`, whose `[features]` defines {defined}",
+                        target.package.name
+                    ),
+                ));
+            }
+        }
+    }
+}
+
+/// Set each package's features, as Cargo does: the root's from `requested` and
+/// `no_default`, any other's from what all its dependents ask for, with its
+/// `default` unless each of them says `default-features = false`.
+///
+/// `Err` names a requested feature the root does not define.
+pub fn enable_features(
+    packages: &mut [Package],
+    requested: &[String],
+    no_default: bool,
+) -> Result<(), String> {
+    let mut asked: Vec<Vec<String>> = vec![Vec::new(); packages.len()];
+    let mut defaults = vec![false; packages.len()];
+    if let Some(root) = packages.len().checked_sub(1) {
+        asked[root] = requested.to_vec();
+        defaults[root] = !no_default;
+    }
+    // A package comes after its dependencies, so all that depend on it have
+    // had their turn before it.
+    for at in (0..packages.len()).rev() {
+        let package = &packages[at];
+        let (mut on, others) = package
+            .manifest
+            .feature_closure(&asked[at], !defaults[at])?;
+        for (dependency, &index) in package.manifest.dependencies.iter().zip(&package.deps) {
+            defaults[index] |= dependency.default_features;
+            asked[index].extend_from_slice(dependency.features());
+            let turned_on = others.iter().filter(|(dep, _)| *dep == dependency.name);
+            asked[index].extend(turned_on.map(|(_, feature)| (*feature).to_string()));
+        }
+        on.retain(|name| name != "default");
+        on.sort();
+        packages[at].features = on;
+    }
+    Ok(())
 }
 
 /// Every registry requirement on a package, by registry URL and name.
@@ -346,6 +423,7 @@ impl Resolver<'_> {
             root: root.clone(),
             deps,
             source,
+            features: Vec::new(),
         });
         self.done.insert(root, index);
         Some(index)

@@ -2356,12 +2356,157 @@ fn default_features_and_a_feature_gated_c_dependency() {
         run(&["run", "--no-default-features", "--features", "native"]),
         "0 3"
     );
+    // Without the feature its header need not be there.
+    fs::remove_file(csrc.join("adder.h")).expect("remove");
+    assert_eq!(run(&["run"]), "1 1003");
     let unknown = shibac(dir.path(), &["run", "--features", "nope"]);
     assert_eq!(unknown.code, 2, "{}{}", unknown.stdout, unknown.stderr);
     assert!(
         (unknown.stdout + &unknown.stderr).contains("`nope` is not a feature"),
         "an unknown feature is named"
     );
+}
+
+/// A dependency's `cfg(feature)` sees what its dependents ask for: not the
+/// root's feature of the same name, and anew when only a manifest changed.
+#[test]
+fn each_package_has_its_own_features() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let write = |path: &str, text: &str| {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+        fs::write(path, text).expect("write");
+    };
+    let app = |left: &str| {
+        write(
+            "app/shiba.toml",
+            &format!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[features]\nloud = []\n\n\
+                 [dependencies]\nleft = {{ path = \"../left\"{left} }}\nleaf = {{ path = \"../leaf\" }}\n"
+            ),
+        );
+    };
+    let said = |feature: &str| {
+        format!(
+            "#[cfg(feature = \"{feature}\")]\npub fn {feature}() -> i32 {{\n    1\n}}\n\n\
+             #[cfg(not(feature = \"{feature}\"))]\npub fn {feature}() -> i32 {{\n    0\n}}\n\n"
+        )
+    };
+    app("");
+    write(
+        "app/src/main.shiba",
+        &(said("loud")
+            + "fn main() {\n    println(\"{} {} {}\", loud(), left::state(), leaf::state())\n}\n"),
+    );
+    write(
+        "left/shiba.toml",
+        "[package]\nname = \"left\"\nversion = \"0.1.0\"\n\n[features]\nloud = [\"leaf/fast\"]\n\n\
+         [dependencies]\nleaf = { path = \"../leaf\", default-features = false }\n",
+    );
+    write(
+        "left/src/lib.shiba",
+        &(said("loud") + "pub fn state() -> String {\n    format(\"left={}\", loud())\n}\n"),
+    );
+    write(
+        "leaf/shiba.toml",
+        "[package]\nname = \"leaf\"\nversion = \"0.1.0\"\n\n[features]\ndefault = [\"std\"]\n\
+         std = []\nfast = []\nloud = []\nnative = []\n\n[dependencies.c]\n\
+         three = { header = \"csrc/three.h\", sources = [\"csrc/three.c\"], include = [\"csrc\"], \
+         feature = \"fast\" }\n",
+    );
+    write("leaf/csrc/three.h", "int three(void);\n");
+    write(
+        "leaf/csrc/three.c",
+        "#include \"three.h\"\nint three(void) { return 3; }\n",
+    );
+    write(
+        "leaf/src/lib.shiba",
+        &(said("std")
+            + &said("loud")
+            + "#[cfg(feature = \"fast\")]\nimport c \"csrc/three.h\"\n\n\
+               #[cfg(feature = \"fast\")]\nfn fast() -> i32 {\n    unsafe { three::three() }\n}\n\n\
+               #[cfg(not(feature = \"fast\"))]\nfn fast() -> i32 {\n    0\n}\n\n\
+               pub fn state() -> String {\n    format(\"leaf={}{}{}\", std(), loud(), fast())\n}\n"),
+    );
+    let run = |args: &[&str]| {
+        let run = shibac(&dir.path().join("app"), args);
+        assert_eq!(run.code, 0, "{args:?}: {}{}", run.stdout, run.stderr);
+        run.stdout.trim().to_string()
+    };
+    for _ in 0..2 {
+        assert_eq!(run(&["run"]), "0 left=0 leaf=100");
+        assert_eq!(run(&["run", "--features", "loud"]), "1 left=0 leaf=100");
+        // Only the manifest changes, to and fro.
+        app(", features = [\"loud\"]");
+        assert_eq!(run(&["run"]), "0 left=1 leaf=103");
+        app("");
+    }
+    app(", features = [\"nope\"]");
+    let unknown = shibac(&dir.path().join("app"), &["check"]);
+    assert_eq!(unknown.code, 1, "{}{}", unknown.stdout, unknown.stderr);
+    let text = unknown.stdout + &unknown.stderr;
+    assert!(
+        text.contains("`app` asks for feature `nope` of `left`"),
+        "{text}"
+    );
+}
+
+/// A `build.shiba` sees its own package's features, and runs again when they
+/// change, though no file it names did.
+#[test]
+fn a_build_script_has_its_packages_features() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let write = |path: &str, text: &str| {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+        fs::write(path, text).expect("write");
+    };
+    let script = "fn main() {\n    println(\"shiba:rerun-if-changed=build.shiba\")\n    \
+         let (loud, soft) = (cfg!(feature = \"loud\"), cfg!(feature = \"soft\"))\n    \
+         println(\"shiba:link-search=loud-{loud}-soft-{soft}\")\n}\n";
+    let features = "\n[features]\nloud = []\nsoft = []\n";
+    write(
+        "app/shiba.toml",
+        &format!(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n{features}\n[dependencies]\n\
+             leaf = {{ path = \"../leaf\", features = [\"soft\"] }}\n"
+        ),
+    );
+    write("app/src/main.shiba", "fn main() {}\n");
+    write("app/build.shiba", script);
+    write(
+        "leaf/shiba.toml",
+        &format!("[package]\nname = \"leaf\"\nversion = \"0.1.0\"\n{features}"),
+    );
+    write("leaf/src/lib.shiba", "pub fn leaf() {}\n");
+    write("leaf/build.shiba", script);
+    let build = dir.path().join("app/target/shiba/debug/build");
+    let printed = |args: &[&str]| {
+        let run = shibac_script(&dir.path().join("app"), args);
+        assert_eq!(run.code, 0, "{args:?}: {}{}", run.stdout, run.stderr);
+        let leaf = (fs::read_dir(&build).expect("the build directory"))
+            .map(|entry| entry.expect("an entry").path())
+            .find(|path| {
+                path.file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with("leaf-"))
+            })
+            .expect("the dependency's directory");
+        [build.clone(), leaf].map(|dir| {
+            let text = fs::read_to_string(dir.join("directives.txt")).expect("the directives");
+            let (_, found) = text.split_once("link-search=").expect("a directive");
+            found.trim().to_string()
+        })
+    };
+    for _ in 0..2 {
+        assert_eq!(
+            printed(&["check"]),
+            ["loud-false-soft-false", "loud-false-soft-true"]
+        );
+        assert_eq!(
+            printed(&["check", "--features", "loud"]),
+            ["loud-true-soft-false", "loud-false-soft-true"]
+        );
+    }
 }
 
 /// Each `[[bin]]` is its own executable, sharing the package's modules.
