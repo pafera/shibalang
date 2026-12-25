@@ -98,6 +98,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_keyring_core`](rs_keyring_core/README.md) | passwords, as `keyring-core` 1 |
 | [`rs_libc`](rs_libc/README.md) | process, user and clock calls of `libc` |
 | [`rs_md_5`](rs_md_5/README.md) | MD5, as `md-5` 0.10 |
+| [`rs_miniserde`](rs_miniserde/README.md) | JSON, as `miniserde` 0.1 |
 | [`rs_moka`](rs_moka/README.md) | caches that evict and expire, as `moka` 0.12 |
 | [`rs_plist`](rs_plist/README.md) | property lists, as `plist` |
 | [`rs_portable_pty`](rs_portable_pty/README.md) | programs in a terminal, as `portable-pty` |

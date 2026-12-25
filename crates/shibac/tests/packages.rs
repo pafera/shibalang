@@ -155,6 +155,7 @@ every_package!(
     rs_keyring_core,
     rs_libc,
     rs_md_5,
+    rs_miniserde,
     rs_moka,
     rs_plist,
     rs_portable_pty,

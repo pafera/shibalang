@@ -1,0 +1,22 @@
+//! Reading and writing JSON.
+use std::json
+pub use std::json::Number
+pub use std::json::Object
+pub use std::json::Value
+
+use crate::Error
+
+pub type Array = Vec<Value>
+
+/// Read `text` as a `T`. Arrays and objects may be 128 deep.
+pub fn from_str<T>(text: &str) -> crate::Result<T> where T: json::Deserialize {
+    let value = parse::document(text)?
+    json::from_value(&value).map_err(fn(_) { Error })
+}
+
+/// `value` as JSON; a float that is no number is `null`.
+pub fn to_string<T>(value: &T) -> String where T: ?Sized + json::Serialize {
+    let mut out = String::new()
+    write::write(&value.to_json(), &mut out)
+    out
+}

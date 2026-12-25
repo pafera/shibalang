@@ -1,0 +1,55 @@
+use std::json::Value
+
+pub(package) fn write(value: &Value, out: &mut String) {
+    match value {
+        Value::Null => out.push_str("null")
+        Value::Bool(flag) => out.push_str(
+            if *flag {
+                "true"
+            } else {
+                "false"
+            },
+        )
+        Value::Number(number) => {
+            if let Some(whole) = number.as_u64() {
+                out.push_str(&whole.to_string())
+            } else if let Some(whole) = number.as_i64() {
+                out.push_str(&whole.to_string())
+            } else {
+                // An `f32` too is written with the digits of an `f64`.
+                float(number.as_f64(), out)
+            }
+        }
+        Value::String(text) => string(text, out)
+        Value::Array(items) => {
+            out.push('[')
+            for (at, item) in items.iter().enumerate() {
+                if at > 0 {
+                    out.push(',')
+                }
+                write(item, out)
+            }
+            out.push(']')
+        }
+        Value::Object(members) => {
+            out.push('{')
+            for (at, (name, member)) in members.iter().enumerate() {
+                if at > 0 {
+                    out.push(',')
+                }
+                string(name, out)
+                out.push(':')
+                write(member, out)
+            }
+            out.push('}')
+        }
+    }
+}
+
+pub(package) fn float(number: f64, out: &mut String) {
+    out.push_str(&std::json::to_string(&number))
+}
+
+fn string(text: &str, out: &mut String) {
+    out.push_str(&std::json::to_string(text))
+}

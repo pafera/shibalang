@@ -107,7 +107,7 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R2 | turn block comments into line comments |
 | R3 | drop attributes that shiba refuses and that do not change behaviour |
 | R4 | rename constants and statics to `UPPER_CASE` in the whole project |
-| R5 | turn `serde` derives and attributes into `std::json` ones |
+| R5 | turn the derives and attributes of `serde` and `miniserde` into `std::json` ones |
 | R6 | write a module with a `cfg` inline in its parent |
 | R7 | replace crate paths by the table of §6 |
 | R8 | turn `lock().unwrap_or_else(\|e\| e.into_inner())` into `lock_ignore_poison()`, and the same for `read` and `write` |

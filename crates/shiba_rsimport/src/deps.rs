@@ -704,7 +704,7 @@ impl<'ast> Visit<'ast> for Externs<'_, '_> {
             let serde = |path: &syn::Path| {
                 let parts: Vec<_> = path.segments.iter().collect();
                 matches!(parts.as_slice(), [head, name]
-                    if self.0.crates.package(&head.ident.to_string()) == Some("serde")
+                    if matches!(self.0.crates.package(&head.ident.to_string()), Some("serde" | "miniserde"))
                         && (name.ident == "Serialize" || name.ident == "Deserialize"))
             };
             if gone.is_empty() && !kept.iter().any(|path| serde(path)) {
@@ -717,16 +717,21 @@ impl<'ast> Visit<'ast> for Externs<'_, '_> {
                 let place = crate::rules::whole_line(text, range(attribute));
                 self.0.edits.replace(place, "");
             } else {
-                let kept: Vec<&str> = kept
+                let mut names: Vec<&str> = kept
                     .into_iter()
                     .map(|path| match path.segments.last() {
                         Some(name) if serde(path) => &text[range(&name.ident)],
                         _ => &text[range(path)],
                     })
                     .collect();
-                self.0.edits.replace(range(&list), kept.join(", "));
+                // `serde::Serialize, miniserde::Serialize` is one derive here.
+                let mut seen = std::collections::HashSet::new();
+                names.retain(|name| seen.insert(*name));
+                self.0.edits.replace(range(&list), names.join(", "));
             }
-        } else if path.is_ident("serde") && self.0.crates.package("serde") == Some("serde") {
+        } else if path.is_ident("serde")
+            && (["serde", "miniserde"].iter()).any(|name| self.0.crates.package(name) == Some(name))
+        {
             self.serde(attribute);
         } else if self.dropped(path).is_some() {
             self.lost(path);
