@@ -41,6 +41,7 @@ mod scopes;
 mod selects;
 mod serdes;
 mod sqlx;
+mod stds;
 mod tauri;
 mod threads;
 mod tokios;

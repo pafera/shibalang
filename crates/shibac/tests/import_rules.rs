@@ -2879,3 +2879,100 @@ fn a_glob_brings_in_only_what_its_file_sees() {
         );
     }
 }
+
+#[test]
+fn std_items_are_found() {
+    same_but(
+        r#"
+use std::alloc::{alloc, dealloc, Layout};
+use std::collections::btree_map::Entry;
+use std::collections::hash_map::RandomState;
+use std::collections::{BTreeMap, HashMap};
+use std::hash::{BuildHasherDefault, DefaultHasher};
+use std::io::{self, BufRead, Read, Result, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4};
+use std::num::{NonZero, NonZeroU8, Wrapping};
+use std::process::ExitCode;
+use std::time::{Duration, SystemTime};
+
+#[derive(Debug, Clone, Eq)]
+struct Name(String);
+impl PartialEq for Name {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.eq_ignore_ascii_case(&other.0)
+    }
+}
+impl std::fmt::Display for Name {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("N").field("is", &format_args!("<{}>", self.0)).finish()
+    }
+}
+impl std::error::Error for Name {}
+fn told(text: std::fmt::Arguments<'_>) {
+    io::stdout().write_fmt(text).unwrap();
+}
+type Random = HashMap<u8, u8, RandomState>;
+type Own = HashMap<u8, u8, BuildHasherDefault<DefaultHasher>>;
+
+fn text(mut from: impl Read) -> Result<String> {
+    let mut all = String::new();
+    from.by_ref().take(3).read_to_string(&mut all)?;
+    all.push('|');
+    from.read_to_string(&mut all)?;
+    Ok(all)
+}
+#[cfg(target_endian = "little")]
+fn order() -> &'static str {
+    "little"
+}
+#[cfg(target_endian = "big")]
+fn order() -> &'static str {
+    "big"
+}
+fn since(old: SystemTime, new: SystemTime) -> std::result::Result<Duration, Box<dyn std::error::Error>> {
+    Ok(new.duration_since(old)?)
+}
+
+fn main() -> ExitCode {
+    let port: u16 = 80;
+    println!("{}", SocketAddr::from(([127, 0, 0, 1], port)));
+    println!("{}", SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)));
+    println!("{}", IpAddr::V6(Ipv6Addr::new(1, 0, 0, 0, 0, 0, 0, 2)));
+    println!("{} {}", Name("a".into()) == Name("A".into()), order());
+    println!("{:?}", text(&b"abcdef"[..]).unwrap());
+    let mut m = BTreeMap::new();
+    for word in ["a", "b", "a"] {
+        match m.entry(word) {
+            Entry::Vacant(slot) => { slot.insert(1); }
+            Entry::Occupied(mut slot) => *slot.get_mut() += 1,
+        }
+    }
+    println!("{m:?} {} {}", Random::default().len(), Own::default().len());
+    println!("{:?} {:?}", NonZero::<u32>::new(0), NonZero::new(port).map(NonZero::get));
+    println!("{:?}", NonZeroU8::new(200).and_then(|n| n.checked_add(100)));
+    println!("{}", (Wrapping(250u8) + Wrapping(10)).0);
+    let layout = Layout::array::<u32>(4).unwrap();
+    unsafe {
+        let p = alloc(layout) as *mut u32;
+        p.add(3).write(7);
+        println!("{} {} {}", *p.add(3), layout.size(), size_of_val(&layout.size()));
+        dealloc(p as *mut u8, layout);
+    }
+    let now = SystemTime::UNIX_EPOCH;
+    let later = now + Duration::from_millis(1500);
+    println!("{:?} {}", since(now, later).unwrap(), since(later, now).is_err());
+    let lines: Vec<String> = io::Cursor::new("x\ny\r\nz").lines().map(|l| l.unwrap()).collect();
+    println!("{lines:?} {:?}", <[u8; 2]>::try_from(&[1u8, 2][..]).unwrap());
+    let e = io::Error::new(io::ErrorKind::NotFound, Name("b".into()));
+    told(format_args!("{e} {:?}\n", e.kind()));
+    println!("{:?}", e.get_ref().and_then(|e| e.downcast_ref::<Name>()));
+    io::stdout().write_all(b"done\n").unwrap();
+    ExitCode::SUCCESS
+}
+"#,
+        &[
+            "iterate in the order of insertion",
+            "a map or set here has a hasher of its own",
+        ],
+    );
+}

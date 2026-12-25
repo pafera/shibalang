@@ -422,13 +422,9 @@ impl Patterns<'_> {
             ("strip_prefix", 1) => self
                 .edits
                 .after(end, ".map(std::path::Path::new).ok_or(())"),
-            ("duration_since", 1) if self.outside(&name) => self.edits.after(end, ".ok_or(())"),
-            ("elapsed", 0) if self.outside(&name) => {
-                let now = "std::time::SystemTime::now().duration_since_epoch().checked_sub(";
-                self.edits.before(range(value).start, now);
-                let method = range(&call.method).start..end;
+            ("duration_since", 1) if self.outside(&name) => {
                 self.edits
-                    .replace(method, "duration_since_epoch()).ok_or(())");
+                    .replace(range(&call.method), "try_duration_since");
             }
             _ => return,
         }
@@ -442,6 +438,26 @@ impl Patterns<'_> {
             .strip_suffix(name)
             .and_then(|head| head.strip_suffix("::")))
         .is_some_and(|head| self.failures.contains(head))
+    }
+
+    /// Whether `value` is surely of a type of the project, or what its function gives.
+    fn is_own(&self, value: &Expr) -> bool {
+        let path = match value {
+            Expr::Struct(value) => &value.path,
+            Expr::Call(call) => match &*call.func {
+                Expr::Path(path) if path.qself.is_none() => &path.path,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        let parts: Vec<String> = (path.segments.iter())
+            .map(|part| part.ident.to_string())
+            .collect();
+        (parts.iter().rev().take(2)).any(|part| {
+            part.starts_with(char::is_uppercase)
+                && self.crates.defined.contains(part)
+                && !self.crates.imported.contains_key(part)
+        })
     }
 
     /// What an `io::Error` is made from: here it is a `&str`.
@@ -645,7 +661,12 @@ impl<'ast> Visit<'ast> for Patterns<'_> {
             _ => false,
         };
         if let Some(value) = call.args.last().filter(|_| made) {
-            self.failure(value);
+            if !self.is_own(value) {
+                self.failure(value);
+            } else if let (2, Some(new)) = (call.args.len(), path.path.segments.last()) {
+                self.edits.replace(range(&new.ident), "from_cause");
+                count(&mut self.out.counts, RULE, 1);
+            }
         }
         for argument in &call.args {
             self.visit_expr(argument);
@@ -677,6 +698,14 @@ impl<'ast> Visit<'ast> for Patterns<'_> {
         visit::visit_local(self, local);
     }
 
+    fn visit_expr_try(&mut self, tried: &'ast syn::ExprTry) {
+        // An `Instant`'s gives no `Result`.
+        if matches!(&*tried.expr, Expr::MethodCall(call) if call.method == "duration_since") {
+            self.result(&tried.expr);
+        }
+        visit::visit_expr_try(self, tried);
+    }
+
     fn visit_expr_match(&mut self, choice: &'ast syn::ExprMatch) {
         if choice.arms.iter().any(|arm| is_ok_of(&arm.pat)) {
             self.result(&choice.expr);
@@ -687,7 +716,7 @@ impl<'ast> Visit<'ast> for Patterns<'_> {
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
         if matches!(
             call.method.to_string().as_str(),
-            "ok" | "map_err" | "is_ok" | "is_err"
+            "ok" | "map_err" | "is_ok" | "is_err" | "unwrap_err"
         ) {
             self.result(&call.receiver);
         }

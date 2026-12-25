@@ -17,7 +17,7 @@ use crate::names::Crate;
 use crate::scopes::Here;
 use crate::{
     absent, anyhow, axum, blocks, bounds, comments, deps, elses, errors, foreign, forms, futures,
-    guards, hashes, json, locals, maxmind, rusqlite, selects, serdes, sqlx, tauri, threads,
+    guards, hashes, json, locals, maxmind, rusqlite, selects, serdes, sqlx, stds, tauri, threads,
     tracing, tree,
 };
 
@@ -64,7 +64,7 @@ pub fn rewrite_in(
 ) -> Option<Result<Rewritten, &'static str>> {
     let mut out = Rewritten::default();
     let mut text = text.to_string();
-    let passes: [&Pass<'_>; 29] = [
+    let passes: [&Pass<'_>; 30] = [
         &blocks::rewrite,
         &|text, file, edits, out| bounds::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| serdes::rewrite(text, file, crates, edits, out),
@@ -95,6 +95,7 @@ pub fn rewrite_in(
         &|text, file, edits, out| deps::rewrite(text, file, crates, edits, out),
         // Where no rule looks for a `let` any more.
         &|text, file, edits, out| elses::rewrite(text, file, crates, edits, out),
+        &|text, file, edits, out| stds::rewrite(text, file, crates, edits, out),
         &block_comments,
         &breaks,
         &values,
@@ -1972,6 +1973,59 @@ mod tests {
             "#[test]\nfn a() { tokio::time::paused(|| {\n    b(); ()\n})\n}\n"
         );
         assert!(new.findings.is_empty());
+    }
+
+    #[test]
+    fn std_spellings() {
+        let cases = [
+            (
+                "#[cfg(all(unix, target_endian = \"big\"))]\nfn a() {}\n",
+                "#[cfg(all(unix, any()))]\nfn a() {}\n",
+            ),
+            (
+                "use std::io::{self, Result};\nfn a() -> Result<u8> { b() }\n",
+                "use std::io::{self};\nfn a() -> std::io::Result<u8> { b() }\n",
+            ),
+            (
+                "use std::alloc::{alloc, Layout};\nfn a(l: Layout) { alloc(l); }\n",
+                "use std::alloc::{alloc_layout, Layout};\nfn a(l: Layout) { alloc_layout(l); }\n",
+            ),
+            (
+                "#[derive(Debug, Eq)]\nstruct A<T>(T);\n",
+                "#[derive(Debug)]\nstruct A<T>(T);\n\nimpl< T : Eq > Eq for A< T >  {}\n",
+            ),
+            (
+                "use std::process::ExitCode;\nfn main() -> ExitCode { b() }\n",
+                "use std::process::ExitCode;\nfn main_code() -> ExitCode { b() }\n\n\
+                 fn main() {\n    main_code().exit_process();\n}\n",
+            ),
+        ];
+        for (rust, wanted) in cases {
+            assert_eq!(whole(rust), wanted, "from {rust}");
+        }
+        check(&[
+            (
+                "let a = NonZero::<u32>::new(1);",
+                "let a = std::num::NonZeroU32::new(1);",
+            ),
+            ("let a = NonZero::new(b);", "let a = std::num::nonzero(b);"),
+            ("size_of_val(&a);", "std::mem::size_of_val(&a);"),
+            (
+                "a.write_fmt(format_args!(\"b\"));",
+                "a.write_fmt(&format!(\"b\"));",
+            ),
+            (
+                "a.field(\"b\", &format_args!(\"c\"));",
+                "a.field(\"b\", &{ let text = format!(\"c\"); \
+                 std::fmt::from_fn(move |f| f.write_str(&text)) });",
+            ),
+            ("SocketAddr::V4(a);", "SocketAddr::from_v4(a);"),
+            ("a.map(<[u8]>::len);", "a.map(|it| it.len());"),
+            (
+                "let a = <[u8; 2]>::try_from(b);",
+                "let a = <[u8; 2] as TryFrom<_>>::try_from(b);",
+            ),
+        ]);
     }
 
     #[test]
