@@ -1139,6 +1139,11 @@ impl<'r, 'a> Lowering<'r, 'a> {
                 let ty = self.r.unaliased(ty);
                 match self.r.package.def(ty).kind {
                     DefKind::Struct | DefKind::Enum => ImplHead::Def(ty),
+                    // `type C = i64`: as `i64::f`.
+                    DefKind::TypeAlias => match self.r.alias_head(ty) {
+                        Some(head @ ImplHead::Prim(_)) => head,
+                        _ => return args,
+                    },
                     _ => return args,
                 }
             }
@@ -1161,6 +1166,11 @@ impl<'r, 'a> Lowering<'r, 'a> {
             }
             _ => return args,
         };
+        // A primitive's own item wins over every trait's (rustc), and is in one impl.
+        let own = (self.r.package.def(id).parent).is_some_and(|imp| self.r.inherent(imp));
+        if own && matches!(head, ImplHead::Prim(_)) {
+            return args;
+        }
         // One trait too, for typeck to pick the impl that applies.
         let traits = self.r.assoc_traits(self.ctx.module, head, name, kind);
         // Typeck reads one trait's fn through the resolver's item.

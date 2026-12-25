@@ -1,0 +1,55 @@
+// An alias of a primitive with two traits' `mk` is as ambiguous as the type itself.
+trait Mk {
+    const N: i64
+    fn mk() -> i64
+}
+
+trait Mk2 {
+    const N: i64
+    fn mk() -> i64
+}
+
+impl Mk for i64 {
+    const N: i64 = 1
+    fn mk() -> i64 {
+        1
+    }
+}
+
+impl Mk2 for i64 {
+    const N: i64 = 2
+    fn mk() -> i64 {
+        2
+    }
+}
+
+type C = i64
+
+type D = C
+
+fn direct() -> i64 {
+    i64::mk()
+//~ E0724 31:5
+}
+
+fn alias() -> i64 {
+    C::mk()
+//~ E0724 36:5
+}
+
+fn chain() -> i64 {
+    D::mk() + D::N
+//~ E0724 41:5
+//~ E0724 41:15
+}
+
+mod other {
+    pub type E = i64
+}
+
+fn path() -> i64 {
+    other::E::mk()
+//~ E0724 51:5
+}
+
+fn main() {}
