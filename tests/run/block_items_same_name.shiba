@@ -1,0 +1,79 @@
+//! stdout:
+//! 110 220
+//! 1 2
+//! 12
+//! 2 3
+//! 7 8
+//! exit: 0
+// Two blocks of a function may each have items of one name.
+fn pick(first: bool) -> i64 {
+    if first {
+        fn g<T>(_t: T) -> i64 {
+            10
+        }
+        const C: i64 = 100
+        g('a') + C
+    } else {
+        fn g<T>(_t: T) -> i64 {
+            20
+        }
+        const C: i64 = 200
+        g('a') + C
+    }
+}
+
+fn main() {
+    println("{} {}", pick(true), pick(false))
+    let one = fn() {
+        fn g() -> i64 {
+            1
+        }
+        g()
+    }
+    let two = {
+        fn g() -> i64 {
+            2
+        }
+        g
+    }
+    println("{} {}", one(), two())
+    // One within the other.
+    fn sum(n: i64) -> i64 {
+        if n == 0 {
+            return 0
+        }
+        let twice = {
+            fn sum(n: i64) -> i64 {
+                n * 2
+            }
+            sum(n)
+        }
+        twice + sum(n - 1)
+    }
+    println("{}", sum(3))
+    // Their closures and statics too.
+    let a = {
+        fn add() -> i64 {
+            let k = fn(n: i64) { n + 1 }
+            k(1)
+        }
+        add()
+    }
+    let b = {
+        fn add() -> i64 {
+            let k = fn(n: i64) { n + 2 }
+            k(1)
+        }
+        add()
+    }
+    println("{a} {b}")
+    let s = {
+        static S: i64 = 7
+        S
+    }
+    let t = {
+        static S: i64 = 8
+        S
+    }
+    println("{s} {t}")
+}

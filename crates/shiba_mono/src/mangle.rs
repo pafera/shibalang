@@ -116,12 +116,36 @@ pub fn path(ctxt: &GlobalCtxt<'_>, def: DefId) -> String {
                 parts.push(name);
             }
         } else {
-            parts.push(data.name.as_str().to_string());
+            let name = data.name.as_str();
+            parts.push(match earlier_of_name(ctxt, id) {
+                0 => name.to_string(),
+                nth => format!("{name}#{nth}"),
+            });
         }
         current = data.parent;
     }
     parts.reverse();
     parts.join("::")
+}
+
+/// How many items of `def`'s name come before it in the body it is in: two blocks
+/// of one function may each have a `fn g`.
+fn earlier_of_name(ctxt: &GlobalCtxt<'_>, def: DefId) -> usize {
+    use shiba_hir::DefKind;
+    let pkg = ctxt.pkg();
+    let data = pkg.def(def);
+    let item = |kind| matches!(kind, DefKind::Fn | DefKind::Const | DefKind::Static);
+    let Some(parent) = data.parent.filter(|_| item(data.kind)) else {
+        return 0;
+    };
+    // The names of a module's own items differ.
+    if pkg.def(parent).kind == DefKind::Mod {
+        return 0;
+    }
+    (pkg.children(parent).iter())
+        .take_while(|&&kid| kid != def)
+        .filter(|&&kid| item(pkg.def(kid).kind) && pkg.def(kid).name == data.name)
+        .count()
 }
 
 /// How a definition with no name of its own is spelled in a path: an impl
