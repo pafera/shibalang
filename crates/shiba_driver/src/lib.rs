@@ -5287,7 +5287,8 @@ impl Session {
     /// computes, so that `check` rejects what `build` does: mono from what
     /// rustc compiles, `main` and the tests or, of a library, its public
     /// functions too. Only a large length or const argument makes such a type,
-    /// so without one nothing is collected.
+    /// so without one nothing is collected. `E0729` too, for a constant that
+    /// fails at the types it is read at.
     fn size_errors(
         &self,
         ctxt: &GlobalCtxt<'_>,
@@ -5295,11 +5296,16 @@ impl Session {
         bodies: &FxHashMap<DefId, Body>,
     ) -> ErrorSink {
         let mut sink = ErrorSink::new();
-        if !wide(ctxt) {
+        let file = |def: DefId| package.def(def).span.file;
+        let waits = |(def, data): (DefId, &shiba_hir::DefData)| {
+            data.kind == DefKind::AssocConst
+                && !self.std_files.contains(&file(def))
+                && shiba_typeck::may_fail_at(ctxt, def)
+        };
+        if !wide(ctxt) && !package.iter_defs().any(waits) {
             return sink;
         }
         let _timing = Timing::start("sizes");
-        let file = |def: DefId| package.def(def).span.file;
         for (def, data) in package.iter_defs() {
             let ty = match package.item(def) {
                 Some(shiba_hir::ItemKind::Const(item)) if data.kind == DefKind::Const => &item.ty,
@@ -5349,7 +5355,7 @@ impl Session {
         let mut found =
             collect_recording(ctxt, &seeds, bodies, &self.kept_closures, &provide, None);
         for diag in found.sink.take() {
-            if diag.code == codes::E1021 {
+            if matches!(diag.code, codes::E1021 | codes::E0729) {
                 sink.emit(diag);
             }
         }

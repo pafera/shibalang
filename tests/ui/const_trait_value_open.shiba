@@ -1,0 +1,30 @@
+// What a type parameter decides is no pattern and no array.
+trait Num {
+    const K: usize = 1
+    fn is(x: usize) -> bool {
+        match x {
+            Self::K => true //~ E0710 6:13
+            _ => false
+        }
+    }
+}
+
+fn is<T>(x: usize) -> bool where T: Num {
+    match x {
+        T::K => true //~ E0710 14:9
+        _ => false
+    }
+}
+
+pub struct H<T> { t: T }
+
+impl<T> H<T> where T: Num {
+    const OWN: usize = T::K
+    const ARRAY: [usize; 1] = [T::K] //~ E0729 23:32
+    fn is(x: usize) -> bool {
+        match x {
+            Self::OWN => true //~ E0710 26:13
+            _ => false
+        }
+    }
+}

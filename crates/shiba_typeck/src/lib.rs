@@ -34,7 +34,10 @@ pub use check::{
     deep_env, elaborate, idiom_contract, late_bound, param_env, trait_where, typeck_body,
     upcast_refs, IdiomContract,
 };
-pub use consts::{eval_const, eval_expr, too_big_message, ConstError, ConstValue, LONG_STR};
+pub use consts::{
+    eval_const, eval_const_at, eval_declared, eval_expr, is_open, is_scalar, may_fail_at,
+    too_big_message, ConstError, ConstValue, LONG_STR,
+};
 pub use export::{body_digest, in_std};
 pub use format::{parse_template, Align, Count, Format, Kind, Piece, Spec};
 pub use global::{

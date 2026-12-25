@@ -637,7 +637,7 @@ impl Lowerer<'_, '_> {
                 written: None,
             });
         }
-        let kind = match shiba_typeck::eval_const(self.ctxt, id) {
+        let kind = match shiba_typeck::eval_declared(self.ctxt, id) {
             Ok(value) => const_kind(&value),
             // Reported by typeck already.
             Err(_) => return zero_sized,

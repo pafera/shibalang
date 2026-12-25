@@ -735,7 +735,7 @@ impl Checker<'_, '_> {
                 Pick::Keep => {}
                 Pick::Ambiguous => return self.error_ty(),
                 Pick::Through(item, through) => return self.picked_const_ty(expr, item, through),
-                Pick::Item(item) => return self.picked_item_ty(expr, item),
+                Pick::Item(item) => return self.picked_item_ty(expr, item, args),
             }
         }
         match &expr.kind {
@@ -752,6 +752,9 @@ impl Checker<'_, '_> {
             }
             ExprKind::Res(Res::Def(id), args) if self.inherent_const_impl(*id).is_some() => {
                 self.inherent_const_ty(expr, *id, args)
+            }
+            ExprKind::Res(Res::Def(id), args) if self.generic_const_impl(*id).is_some() => {
+                self.generic_const_ty(expr, *id, args)
             }
             ExprKind::Res(res, args) => {
                 self.qualified.clear();

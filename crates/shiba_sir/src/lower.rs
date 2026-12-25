@@ -54,7 +54,7 @@ pub fn lower_body(ctxt: &GlobalCtxt<'_>, def: DefId, results: &TypeckResults) ->
     // A constant with a value is evaluated, never run: its `&[..]` is static.
     let kind = ctxt.pkg().def(def).kind;
     let valued = matches!(kind, DefKind::Const | DefKind::AssocConst | DefKind::Static)
-        && shiba_typeck::eval_const(ctxt, def).is_ok();
+        && shiba_typeck::eval_declared(ctxt, def).map_or_else(|error| error.waits, |_| true);
     if valued
         && !(ctxt.pkg().children(def).iter())
             .any(|&child| ctxt.pkg().def(child).kind == DefKind::Closure)

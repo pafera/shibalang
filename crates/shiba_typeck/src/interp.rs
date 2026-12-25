@@ -8,15 +8,15 @@ use std::sync::Arc;
 use shiba_ast::{AssignOp, BinOp, ByRef, Lit, Mutability, Symbol, UnOp};
 use shiba_diag::codes;
 use shiba_hir::{
-    Body, CondPart, DefId, DefKind, ExprKind, HirBlock, HirExpr, HirId, HirPat, HirType, ItemKind,
-    LocalId, Package, PatKind, Res, StmtKind, TypeKind,
+    Body, CondPart, DefId, DefKind, ExprKind, HirBlock, HirExpr, HirId, HirPat, ItemKind, LocalId,
+    Package, PatKind, Res, StmtKind, TypeKind,
 };
 use shiba_span::Span;
-use shiba_types::{FloatTy, GenericArg, Substs, TraitRef, Ty, TyKind, UintTy};
+use shiba_types::{FloatTy, GenericArg, Substs, Ty, TyKind, UintTy};
 
 use crate::consts::{error, lazy, sext, ConstError, ConstValue, LONG_STR};
 use crate::infer::{InferCtxt, MethodKind, TypeckResults};
-use crate::solve::{ImplSource, Solver};
+use crate::solve::Solver;
 use crate::GlobalCtxt;
 
 /// The most expressions and loop turns one constant may evaluate.
@@ -168,16 +168,8 @@ pub(crate) fn has_block_statements(expr: &HirExpr) -> bool {
     finder.0
 }
 
-/// The resolver listed traits for this `H::S`; typeck picked one.
-fn picked(args: &[HirType]) -> bool {
-    matches!(
-        args.last().map(|arg| &arg.kind),
-        Some(TypeKind::Candidates(..))
-    )
-}
-
 /// Whether `expr` calls a function anywhere (a constructor is not a call),
-/// or reads `H::S` whose impl typeck picks.
+/// or reads an associated const whose value typeck's types decide.
 pub(crate) fn has_call(ctxt: &GlobalCtxt<'_>, expr: &HirExpr) -> bool {
     struct Finder<'a, 'pkg> {
         ctxt: &'a GlobalCtxt<'pkg>,
@@ -191,7 +183,12 @@ pub(crate) fn has_call(ctxt: &GlobalCtxt<'_>, expr: &HirExpr) -> bool {
         fn walk_expr(&mut self, expr: &'h HirExpr) {
             match &expr.kind {
                 ExprKind::MethodCall(..) => self.found = true,
-                ExprKind::Res(_, Some(args)) if picked(args) => self.found = true,
+                ExprKind::Res(Res::Def(def), args) => {
+                    let candidates = (args.iter().flatten())
+                        .any(|arg| matches!(arg.kind, TypeKind::Candidates(..)));
+                    self.found |= self.ctxt.pkg().def(*def).kind == DefKind::AssocConst
+                        && (candidates || crate::consts::eval_const(self.ctxt, *def).is_err());
+                }
                 ExprKind::Call(callee, _) => {
                     let ctor = matches!(&callee.kind, ExprKind::Res(Res::Def(def), _)
                         if matches!(self.ctxt.pkg().def(*def).kind, DefKind::Variant | DefKind::Struct));
@@ -212,11 +209,12 @@ pub(crate) fn has_call(ctxt: &GlobalCtxt<'_>, expr: &HirExpr) -> bool {
 }
 
 /// The value of the initializer of the `const` or `static` `def`, of type
-/// `ty`, which calls a `const fn`.
+/// `ty`, read at the arguments `substs` of its impl or trait, if any.
 pub(crate) fn eval_initializer(
     ctxt: &GlobalCtxt<'_>,
     def: DefId,
     ty: Ty,
+    substs: Substs,
 ) -> Result<ConstValue, ConstError> {
     let span = ctxt.pkg().def(def).span;
     let Some(body) = ctxt.pkg().bodies.get(&def) else {
@@ -228,7 +226,7 @@ pub(crate) fn eval_initializer(
         frames: vec![Frame {
             def,
             results,
-            substs: Substs::empty(),
+            substs,
             body,
             locals: vec![None; body.locals.len()],
         }],
@@ -399,30 +397,7 @@ impl<'pkg> Interp<'_, 'pkg> {
         }
         impl Search<'_, '_> {
             fn ty(&self, ty: Ty) -> bool {
-                let tcx = self.ctxt.tcx();
-                let any = |tys: &[Ty]| tys.iter().any(|&ty| self.ty(ty));
-                if !ty.has_params(tcx) {
-                    return false;
-                }
-                match tcx.kind(ty) {
-                    TyKind::Adt(_, args)
-                    | TyKind::FnDef(_, args)
-                    | TyKind::Closure(_, args)
-                    | TyKind::Opaque(_, _, args)
-                    | TyKind::Projection { substs: args, .. } => self.substs(&args),
-                    TyKind::Tuple(items) => any(&items),
-                    TyKind::Array(inner, len) => self.ty(inner) || self.ty(len),
-                    TyKind::Slice(inner) | TyKind::Ptr(_, inner) | TyKind::Ref(_, _, inner) => {
-                        self.ty(inner)
-                    }
-                    TyKind::FnPtr(inputs, output) => any(&inputs) || self.ty(output),
-                    // Its own `Self` is a parameter too, but not one from outside.
-                    TyKind::Dyn(refs, bindings, _) => {
-                        refs.iter().any(|one| self.substs(&one.substs))
-                            || bindings.iter().any(|&(_, ty)| self.ty(ty))
-                    }
-                    _ => true,
-                }
+                crate::consts::is_open(self.ctxt.tcx(), ty)
             }
             fn signature(&self, def: DefId) -> bool {
                 (self.results.closure_sigs.get(&def)).is_some_and(|(params, output)| {
@@ -430,10 +405,7 @@ impl<'pkg> Interp<'_, 'pkg> {
                 })
             }
             fn substs(&self, substs: &Substs) -> bool {
-                substs.0.iter().any(|arg| match arg {
-                    GenericArg::Ty(ty) => self.ty(*ty),
-                    GenericArg::Region(_) => false,
-                })
+                substs.tys().any(|ty| self.ty(ty))
             }
         }
         impl<'hir, 'pkg: 'hir> shiba_hir::visit::Visitor<'hir> for Search<'_, 'pkg> {
@@ -700,10 +672,6 @@ impl<'pkg> Interp<'_, 'pkg> {
                 let local = self.self_local(span)?;
                 let frame = self.frames.len() - 1;
                 Ok(self.local_val(frame, local, span)?.clone())
-            }
-            ExprKind::Res(Res::Def(def), Some(args)) if picked(args) => {
-                let def = self.picked_const(expr).unwrap_or(*def);
-                self.named(def, expr)
             }
             ExprKind::Res(Res::Def(def), _) => self.named(*def, expr),
             ExprKind::Res(..) => Err(Stop::Err(unsupported(span))),
@@ -1091,48 +1059,28 @@ impl<'pkg> Interp<'_, 'pkg> {
         Ok(Val::C(unit()))
     }
 
-    /// The const of the impl that applies where typeck read `H::S`
-    /// through a trait; mono's selection.
-    fn picked_const(&self, expr: &HirExpr) -> Option<DefId> {
-        let frame = self.frame();
-        let (item, substs) = (frame.results.trait_consts).get(&HirId::new(frame.def, expr.id))?;
-        let substs = self.subst_substs(substs);
-        let pkg = self.ctxt.pkg();
-        let trait_ = pkg.def(*item).parent?;
-        // Typeck picked the impl's own already.
-        if pkg.def(trait_).kind == DefKind::Impl {
-            return Some(*item);
-        }
-        let own = self.ctxt.generics_of(trait_).params.len();
-        let tys: Vec<Ty> = substs.tys().collect();
-        let reference = TraitRef {
-            trait_,
-            self_ty: *tys.get(own)?,
-            substs: Substs::new(tys.iter().take(own).map(|&ty| GenericArg::Ty(ty)).collect()),
-        };
-        let infcx = InferCtxt::new(self.ctxt.tcx());
-        let closures = rustc_hash::FxHashMap::default();
-        let found = match Solver::new(self.ctxt, &infcx, &closures).select(&reference, &[]) {
-            Ok(ImplSource::Impl(imp, _)) => pkg.children(imp).iter().copied().find(|&child| {
-                let data = pkg.def(child);
-                data.kind == DefKind::AssocConst && data.name == pkg.def(*item).name
-            }),
-            _ => None,
-        };
-        Some(found.unwrap_or(*item))
-    }
-
     /// A named constant, function, unit struct or unit variant.
     fn named(&mut self, def: DefId, expr: &HirExpr) -> Eval<Val> {
         let data = self.ctxt.pkg().def(def);
         match data.kind {
-            DefKind::Const | DefKind::AssocConst => crate::consts::eval_const(self.ctxt, def)
-                .and_then(|value| crate::consts::expand(value, expr.span))
-                .map(Val::C)
-                .map_err(|mut error| {
-                    error.span = expr.span;
-                    Stop::Err(error)
-                }),
+            DefKind::Const | DefKind::AssocConst => {
+                let frame = self.frame();
+                let read = (frame.results.trait_consts).get(&HirId::new(frame.def, expr.id));
+                let value = match read {
+                    Some((item, substs)) => {
+                        let substs = self.subst_substs(substs);
+                        crate::consts::eval_const_at(self.ctxt, *item, &substs)
+                    }
+                    None => crate::consts::eval_const(self.ctxt, def),
+                };
+                value
+                    .and_then(|value| crate::consts::expand(value, expr.span))
+                    .map(Val::C)
+                    .map_err(|mut error| {
+                        error.span = expr.span;
+                        Stop::Err(error)
+                    })
+            }
             // A const parameter of the `const fn` being run.
             DefKind::ConstParam => {
                 let tcx = self.ctxt.tcx();
@@ -1590,7 +1538,7 @@ impl<'pkg> Interp<'_, 'pkg> {
                         )
                     }
                     DefKind::Const | DefKind::AssocConst => {
-                        let want = crate::consts::eval_const(self.ctxt, *def)?;
+                        let want = crate::consts::eval_declared(self.ctxt, *def)?;
                         Ok(self.value(value.clone())? == want)
                     }
                     _ => Err(Stop::Err(unsupported(span))),
@@ -1742,7 +1690,7 @@ impl<'pkg> Interp<'_, 'pkg> {
     fn pattern_bound(&self, pat: &HirPat, ty: Ty) -> Eval<ConstValue> {
         match &pat.kind {
             PatKind::Lit(lit) => self.pattern_lit(lit, ty, pat.span),
-            PatKind::Res(Res::Def(def)) => Ok(crate::consts::eval_const(self.ctxt, *def)?),
+            PatKind::Res(Res::Def(def)) => Ok(crate::consts::eval_declared(self.ctxt, *def)?),
             _ => Err(Stop::Err(unsupported(pat.span))),
         }
     }

@@ -1,0 +1,16 @@
+// The value waits for the type, so there is no `'static` copy to point to.
+trait Num {
+    const K: usize = 1
+}
+
+fn one<T>() -> &'static usize where T: Num {
+    &T::K //~ E0805 7:5
+}
+
+fn many<T>() -> &'static [usize] where T: Num {
+    &[T::K] //~ E0805 11:5
+}
+
+fn size<const N: usize>() -> &'static usize {
+    &N //~ E0805 15:5
+}

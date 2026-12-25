@@ -18,7 +18,7 @@ use shiba_hir::{DefId, DefKind, HirPat, PatKind};
 use shiba_span::Span;
 use shiba_types::{IntTy, Ty, TyKind, UintTy};
 
-use crate::consts::{const_int, eval_const, ConstValue};
+use crate::consts::{const_int, eval_declared, ConstValue};
 use crate::global::{AdtKind, GlobalCtxt};
 
 /// The most witnesses `E0330` lists.
@@ -375,7 +375,7 @@ fn bound_value(ctxt: &GlobalCtxt, pat: &HirPat, ty: Ty) -> Option<i128> {
 fn bound_key(ctxt: &GlobalCtxt, pat: &HirPat) -> Option<String> {
     match &pat.kind {
         PatKind::Lit(lit) => Some(key(lit)),
-        PatKind::Res(res) => match eval_const(ctxt, res.def()?).ok()? {
+        PatKind::Res(res) => match eval_declared(ctxt, res.def()?).ok()? {
             ConstValue::Float(value) => Some(format!("{value:?}")),
             _ => None,
         },

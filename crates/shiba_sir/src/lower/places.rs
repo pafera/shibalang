@@ -358,17 +358,7 @@ impl Lowerer<'_, '_> {
     /// number, `bool`, `char` or `&str`. Anything else must not be emitted as
     /// `AssocConst`, which codegen cannot resolve.
     pub(super) fn scalar_const(&self, def: DefId) -> bool {
-        let tcx = self.tcx();
-        let Some(ty) = self.ctxt.type_of(def) else {
-            return false;
-        };
-        match tcx.kind(ty) {
-            TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char => {
-                true
-            }
-            TyKind::Ref(_, _, inner) => matches!(tcx.kind(inner), TyKind::Str),
-            _ => false,
-        }
+        (self.ctxt.type_of(def)).is_some_and(|ty| shiba_typeck::is_scalar(self.tcx(), ty))
     }
 
     pub(super) fn const_data(&self, def: DefId) -> bool {

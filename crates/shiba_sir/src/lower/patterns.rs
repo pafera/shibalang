@@ -210,7 +210,9 @@ impl Lowerer<'_, '_> {
                     )
                 }) =>
             {
-                let value = res.def().map(|id| shiba_typeck::eval_const(self.ctxt, id));
+                let value = res
+                    .def()
+                    .map(|id| shiba_typeck::eval_declared(self.ctxt, id));
                 // A `&str` constant compares as a string literal does.
                 if let Some(Ok(value @ ConstValue::Str(_))) = value {
                     self.test_str_const(&value, place, success, failure);
@@ -578,7 +580,7 @@ impl Lowerer<'_, '_> {
                 self.ctxt.pkg().def(id).kind,
                 DefKind::Const | DefKind::AssocConst
             ) && matches!(
-                shiba_typeck::eval_const(self.ctxt, id),
+                shiba_typeck::eval_declared(self.ctxt, id),
                 Ok(ConstValue::Str(_))
             )
         })

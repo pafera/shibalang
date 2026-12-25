@@ -1,0 +1,26 @@
+// An impl's constant that fails at one type is an error where that type reads it.
+trait Num {
+    const K: usize = 1
+}
+
+struct S
+struct D
+
+impl Num for S {
+    const K: usize = 5
+}
+
+impl Num for D {}
+
+struct H<T> { t: T }
+
+impl<T> H<T> where T: Num {
+    const LESS: usize = T::K - 2
+    fn less(&self) -> usize {
+        Self::LESS //~ E0729 20:9
+    }
+}
+
+fn main() {
+    println("{} {}", H { t: S }.less(), H { t: D }.less())
+}
