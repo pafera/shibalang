@@ -140,6 +140,7 @@ every_package!(
     rs_rand,
     rs_regex,
     rs_rusqlite,
+    rs_serde,
     rs_sha2,
     rs_sqlparser,
     rs_sysinfo,

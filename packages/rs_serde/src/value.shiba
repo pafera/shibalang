@@ -1,0 +1,582 @@
+//! Deserializers over a `std::json` value.
+use std::fmt::{Debug, Display, Formatter}
+use std::json
+use std::json::{IntoValue, Object, ObjectIter, Value}
+use std::marker::PhantomData
+
+use pkg::de
+use pkg::de::{Deserializer, DeserializeSeed, EnumAccess, IntoDeserializer, MapAccess, SeqAccess, Unexpected, VariantAccess, Visitor}
+
+/// Reads a value as `serde_json` reads its text.
+pub struct ValueDeserializer<'a, E> {
+    value: &'a Value
+    error: PhantomData<E>
+}
+
+impl<'a, E> ValueDeserializer<'a, E> {
+    pub fn new(value: &'a Value) -> ValueDeserializer<'a, E> {
+        ValueDeserializer { value, error: PhantomData }
+    }
+}
+
+fn unexpected(value: &Value) -> Unexpected {
+    match value {
+        Value::Null => Unexpected::Unit
+        Value::Bool(flag) => Unexpected::Bool(*flag)
+        Value::Number(number) => match (number.as_u64(), number.as_i64()) {
+            (Some(whole), _) => Unexpected::Unsigned(whole)
+            (_, Some(whole)) => Unexpected::Signed(whole)
+            _ => Unexpected::Float(number.as_f64())
+        }
+        Value::String(text) => Unexpected::Str(text)
+        Value::Array(_) => Unexpected::Seq
+        Value::Object(_) => Unexpected::Map
+    }
+}
+
+fn visit_array<V, E>(items: &Vec<Value>, visitor: V) -> Result<V::Value, E> where V: Visitor,
+    E: de::Error {
+    let mut left: Items<E> = Items { items, at: 0, error: PhantomData }
+    let made = visitor.visit_seq(&mut left)?
+    if left.at < items.len() {
+        return Err(E::invalid_length(items.len(), &"fewer elements in array"))
+    }
+    Ok(made)
+}
+
+fn visit_object<V, E>(members: &Object, visitor: V) -> Result<V::Value, E> where V: Visitor,
+    E: de::Error {
+    let mut left: Members<E> = Members {
+        members: members.iter(),
+        left: members.len(),
+        value: None,
+        error: PhantomData,
+    }
+    let made = visitor.visit_map(&mut left)?
+    if left.left > 0 {
+        return Err(E::invalid_length(members.len(), &"fewer elements in map"))
+    }
+    Ok(made)
+}
+
+impl<'a, E> ValueDeserializer<'a, E> where E: de::Error {
+    fn wrong<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        Err(E::invalid_type(unexpected(self.value), &visitor))
+    }
+    fn number<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        if self.value.is_number() {
+            self.deserialize_any(visitor)
+        } else {
+            self.wrong(visitor)
+        }
+    }
+}
+
+impl<'a, E> Deserializer for ValueDeserializer<'a, E> where E: de::Error {
+    type Error = E
+    fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        match self.value {
+            Value::Null => visitor.visit_unit()
+            Value::Bool(flag) => visitor.visit_bool(*flag)
+            Value::Number(number) => match (number.as_u64(), number.as_i64()) {
+                (Some(whole), _) => visitor.visit_u64(whole)
+                (_, Some(whole)) => visitor.visit_i64(whole)
+                _ => visitor.visit_f64(number.as_f64())
+            }
+            Value::String(text) => visitor.visit_str(text)
+            Value::Array(items) => visit_array(items, visitor)
+            Value::Object(members) => visit_object(members, visitor)
+        }
+    }
+    fn deserialize_i8<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        self.number(visitor)
+    }
+    fn deserialize_i16<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        self.number(visitor)
+    }
+    fn deserialize_i32<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        self.number(visitor)
+    }
+    fn deserialize_i64<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        self.number(visitor)
+    }
+    fn deserialize_i128<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        self.number(visitor)
+    }
+    fn deserialize_u8<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        self.number(visitor)
+    }
+    fn deserialize_u16<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        self.number(visitor)
+    }
+    fn deserialize_u32<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        self.number(visitor)
+    }
+    fn deserialize_u64<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        self.number(visitor)
+    }
+    fn deserialize_u128<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        self.number(visitor)
+    }
+    fn deserialize_f32<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        self.number(visitor)
+    }
+    fn deserialize_f64<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        self.number(visitor)
+    }
+    fn deserialize_bool<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        if self.value.is_bool() {
+            self.deserialize_any(visitor)
+        } else {
+            self.wrong(visitor)
+        }
+    }
+    fn deserialize_char<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        self.deserialize_str(visitor)
+    }
+    fn deserialize_str<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        if self.value.is_string() {
+            self.deserialize_any(visitor)
+        } else {
+            self.wrong(visitor)
+        }
+    }
+    fn deserialize_string<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        self.deserialize_str(visitor)
+    }
+    fn deserialize_identifier<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        self.deserialize_str(visitor)
+    }
+    fn deserialize_bytes<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        match self.value {
+            Value::String(text) => visitor.visit_bytes(text.as_bytes())
+            Value::Array(items) => visit_array(items, visitor)
+            _ => self.wrong(visitor)
+        }
+    }
+    fn deserialize_byte_buf<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        self.deserialize_bytes(visitor)
+    }
+    fn deserialize_option<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        if self.value.is_null() {
+            visitor.visit_none()
+        } else {
+            visitor.visit_some(self)
+        }
+    }
+    fn deserialize_unit<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        if self.value.is_null() {
+            visitor.visit_unit()
+        } else {
+            self.wrong(visitor)
+        }
+    }
+    fn deserialize_unit_struct<V>(self, name: &'static str, visitor: V) -> Result<
+        V::Value,
+        E,
+    > where V: Visitor {
+        let _ = name
+        self.deserialize_unit(visitor)
+    }
+    fn deserialize_newtype_struct<V>(self, name: &'static str, visitor: V) -> Result<
+        V::Value,
+        E,
+    > where V: Visitor {
+        let _ = name
+        visitor.visit_newtype_struct(self)
+    }
+    fn deserialize_seq<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        if self.value.is_array() {
+            self.deserialize_any(visitor)
+        } else {
+            self.wrong(visitor)
+        }
+    }
+    fn deserialize_tuple<V>(self, len: usize, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        let _ = len
+        self.deserialize_seq(visitor)
+    }
+    fn deserialize_tuple_struct<V>(self, name: &'static str, len: usize, visitor: V) -> Result<
+        V::Value,
+        E,
+    > where V: Visitor {
+        let _ = (name, len)
+        self.deserialize_seq(visitor)
+    }
+    fn deserialize_map<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        if self.value.is_object() {
+            self.deserialize_any(visitor)
+        } else {
+            self.wrong(visitor)
+        }
+    }
+    fn deserialize_struct<V>(
+        self,
+        name: &'static str,
+        fields: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, E> where V: Visitor {
+        let _ = (name, fields)
+        if self.value.is_array() || self.value.is_object() {
+            self.deserialize_any(visitor)
+        } else {
+            self.wrong(visitor)
+        }
+    }
+    fn deserialize_enum<V>(
+        self,
+        name: &'static str,
+        variants: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, E> where V: Visitor {
+        let _ = (name, variants)
+        match self.value {
+            Value::String(name) => visitor.visit_enum(
+                Variant { name, value: None, error: PhantomData },
+            )
+            Value::Object(members) => match members.iter().next() {
+                Some((name, value)) if members.len() == 1 => {
+                    visitor.visit_enum(Variant { name, value: Some(value), error: PhantomData })
+                }
+                _ => Err(E::invalid_value(Unexpected::Map, &"map with a single key"))
+            }
+            other => Err(E::invalid_type(unexpected(other), &"string or map"))
+        }
+    }
+    fn deserialize_ignored_any<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        visitor.visit_unit()
+    }
+    fn __value(self) -> Result<Value, E> {
+        Ok(self.value.clone())
+    }
+    fn __read<T>(self) -> Result<T, E> where T: json::Deserialize {
+        T::from_json(self.value).map_err(fn(error) { E::custom(error) })
+    }
+}
+
+struct Items<'a, E> {
+    items: &'a Vec<Value>
+    at: usize
+    error: PhantomData<E>
+}
+
+impl<'a, E> SeqAccess for Items<'a, E> where E: de::Error {
+    type Error = E
+    fn next_element_seed<T>(&mut self, seed: T) -> Result<
+        Option<T::Value>,
+        E,
+    > where T: DeserializeSeed {
+        let Some(item) = self.items.get(self.at) else {
+            return Ok(None)
+        }
+        self.at += 1
+        let from: ValueDeserializer<E> = ValueDeserializer::new(item)
+        Ok(Some(seed.deserialize(from)?))
+    }
+    fn size_hint(&self) -> Option<usize> {
+        Some(self.items.len() - self.at)
+    }
+}
+
+struct Members<'a, E> {
+    members: ObjectIter<'a>
+    left: usize
+    value: Option<&'a Value>
+    error: PhantomData<E>
+}
+
+impl<'a, E> MapAccess for Members<'a, E> where E: de::Error {
+    type Error = E
+    fn next_key_seed<K>(&mut self, seed: K) -> Result<
+        Option<K::Value>,
+        E,
+    > where K: DeserializeSeed {
+        let Some((key, value)) = self.members.next() else {
+            return Ok(None)
+        }
+        self.left -= 1
+        self.value = Some(value)
+        let from: KeyDeserializer<E> = KeyDeserializer { key, error: PhantomData }
+        Ok(Some(seed.deserialize(from)?))
+    }
+    fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, E> where V: DeserializeSeed {
+        let Some(value) = self.value.take() else {
+            return Err(E::custom("value is missing"))
+        }
+        let from: ValueDeserializer<E> = ValueDeserializer::new(value)
+        seed.deserialize(from)
+    }
+    fn size_hint(&self) -> Option<usize> {
+        Some(self.left)
+    }
+}
+
+/// Reads an object's key: a string, which may hold a number or a `bool`.
+struct KeyDeserializer<'a, E> {
+    key: &'a str
+    error: PhantomData<E>
+}
+
+/// The number or `bool` that `key` spells.
+fn spelled(key: &str) -> Option<Value> {
+    if key == "true" || key == "false" {
+        return Some((key == "true").to_json())
+    }
+    if !key.starts_with(fn(ch: char) { ch == '-' || ch.is_ascii_digit() }) ||
+        !key.ends_with(fn(ch: char) { ch.is_ascii_digit() }) {
+        return None
+    }
+    json::parse(key).ok()
+}
+
+impl<'a, E> KeyDeserializer<'a, E> where E: de::Error {
+    fn number<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        match spelled(self.key) {
+            Some(Value::Number(number)) => {
+                let value = Value::Number(number)
+                let from: ValueDeserializer<E> = ValueDeserializer::new(&value)
+                from.deserialize_any(visitor)
+            }
+            _ => Err(E::custom("invalid value: expected key to be a number in quotes"))
+        }
+    }
+}
+
+impl<'a, E> Deserializer for KeyDeserializer<'a, E> where E: de::Error {
+    type Error = E
+    fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        visitor.visit_str(self.key)
+    }
+    fn deserialize_i8<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        self.number(visitor)
+    }
+    fn deserialize_i16<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        self.number(visitor)
+    }
+    fn deserialize_i32<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        self.number(visitor)
+    }
+    fn deserialize_i64<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        self.number(visitor)
+    }
+    fn deserialize_i128<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        self.number(visitor)
+    }
+    fn deserialize_u8<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        self.number(visitor)
+    }
+    fn deserialize_u16<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        self.number(visitor)
+    }
+    fn deserialize_u32<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        self.number(visitor)
+    }
+    fn deserialize_u64<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        self.number(visitor)
+    }
+    fn deserialize_u128<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        self.number(visitor)
+    }
+    fn deserialize_f32<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        self.number(visitor)
+    }
+    fn deserialize_f64<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        self.number(visitor)
+    }
+    fn deserialize_bool<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        match self.key {
+            "true" => visitor.visit_bool(true)
+            "false" => visitor.visit_bool(false)
+            _ => Err(E::invalid_type(Unexpected::Str(self.key), &visitor))
+        }
+    }
+    fn deserialize_option<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        visitor.visit_some(self)
+    }
+    fn deserialize_newtype_struct<V>(self, name: &'static str, visitor: V) -> Result<
+        V::Value,
+        E,
+    > where V: Visitor {
+        let _ = name
+        visitor.visit_newtype_struct(self)
+    }
+    fn deserialize_enum<V>(
+        self,
+        name: &'static str,
+        variants: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, E> where V: Visitor {
+        let _ = (name, variants)
+        visitor.visit_enum(Variant { name: self.key, value: None, error: PhantomData })
+    }
+    fn __value(self) -> Result<Value, E> {
+        Ok(Value::text(self.key))
+    }
+    fn __read<T>(self) -> Result<T, E> where T: json::Deserialize {
+        T::from_json(&Value::text(self.key)).or_else(
+            fn(error) {
+                // A type that takes no string may take what the string spells.
+                let typed = error.message().starts_with("invalid type: string")
+                match spelled(self.key).filter(fn(_) { typed }) {
+                    Some(value) => T::from_json(&value).map_err(fn(error) { E::custom(error) })
+                    None => Err(E::custom(error))
+                }
+            },
+        )
+    }
+}
+
+struct Variant<'a, E> {
+    name: &'a str
+    value: Option<&'a Value>
+    error: PhantomData<E>
+}
+
+impl<'a, E> EnumAccess for Variant<'a, E> where E: de::Error {
+    type Error = E
+    type Variant = Variant<'a, E>
+    fn variant_seed<V>(self, seed: V) -> Result<
+        (V::Value, Variant<'a, E>),
+        E,
+    > where V: DeserializeSeed {
+        let from: OwnedDeserializer<E> = OwnedDeserializer {
+            value: Value::text(self.name),
+            error: PhantomData,
+        }
+        Ok((seed.deserialize(from)?, self))
+    }
+}
+
+impl<'a, E> VariantAccess for Variant<'a, E> where E: de::Error {
+    type Error = E
+    fn unit_variant(self) -> Result<(), E> {
+        match self.value {
+            None | Some(Value::Null) => Ok(())
+            Some(other) => Err(E::invalid_type(unexpected(other), &"unit"))
+        }
+    }
+    fn newtype_variant_seed<T>(self, seed: T) -> Result<T::Value, E> where T: DeserializeSeed {
+        match self.value {
+            Some(value) => {
+                let from: ValueDeserializer<E> = ValueDeserializer::new(value)
+                seed.deserialize(from)
+            }
+            None => Err(E::invalid_type(Unexpected::UnitVariant, &"newtype variant"))
+        }
+    }
+    fn tuple_variant<V>(self, len: usize, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        let _ = len
+        match self.value {
+            Some(Value::Array(items)) if items.is_empty() => visitor.visit_unit()
+            Some(Value::Array(items)) => visit_array(items, visitor)
+            Some(other) => Err(E::invalid_type(unexpected(other), &"tuple variant"))
+            None => Err(E::invalid_type(Unexpected::UnitVariant, &"tuple variant"))
+        }
+    }
+    fn struct_variant<V>(self, fields: &'static [&'static str], visitor: V) -> Result<
+        V::Value,
+        E,
+    > where V: Visitor {
+        let _ = fields
+        match self.value {
+            Some(Value::Object(members)) => visit_object(members, visitor)
+            Some(other) => Err(E::invalid_type(unexpected(other), &"struct variant"))
+            None => Err(E::invalid_type(Unexpected::UnitVariant, &"struct variant"))
+        }
+    }
+}
+
+/// A value of its own. As serde's, it visits what it is whatever was asked for.
+pub struct OwnedDeserializer<E> {
+    value: Value
+    error: PhantomData<E>
+}
+
+impl<E> Deserializer for OwnedDeserializer<E> where E: de::Error {
+    type Error = E
+    fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, E> where V: Visitor {
+        let from: ValueDeserializer<E> = ValueDeserializer::new(&self.value)
+        from.deserialize_any(visitor)
+    }
+    fn deserialize_enum<V>(
+        self,
+        name: &'static str,
+        variants: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, E> where V: Visitor {
+        let from: ValueDeserializer<E> = ValueDeserializer::new(&self.value)
+        from.deserialize_enum(name, variants, visitor)
+    }
+    fn __value(self) -> Result<Value, E> {
+        Ok(self.value)
+    }
+}
+
+impl<T, E> IntoDeserializer<E> for T where T: IntoValue, E: de::Error {
+    type Deserializer = OwnedDeserializer<E>
+    fn into_deserializer(self) -> OwnedDeserializer<E> {
+        OwnedDeserializer { value: self.into_value(), error: PhantomData }
+    }
+}
+
+/// Reads on from the members a visitor was given.
+pub struct MapAccessDeserializer<A> { map: A }
+
+impl<A> MapAccessDeserializer<A> {
+    pub fn new(map: A) -> MapAccessDeserializer<A> {
+        MapAccessDeserializer { map }
+    }
+}
+
+impl<A> Deserializer for MapAccessDeserializer<A> where A: MapAccess {
+    type Error = A::Error
+    fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, A::Error> where V: Visitor {
+        visitor.visit_map(self.map)
+    }
+}
+
+/// Reads on from the items a visitor was given.
+pub struct SeqAccessDeserializer<A> { seq: A }
+
+impl<A> SeqAccessDeserializer<A> {
+    pub fn new(seq: A) -> SeqAccessDeserializer<A> {
+        SeqAccessDeserializer { seq }
+    }
+}
+
+impl<A> Deserializer for SeqAccessDeserializer<A> where A: SeqAccess {
+    type Error = A::Error
+    fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, A::Error> where V: Visitor {
+        visitor.visit_seq(self.seq)
+    }
+}
+
+/// An error that is only a text.
+#[derive(Clone, PartialEq)]
+pub struct Error { message: String }
+
+impl Display for Error {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl Debug for Error {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&format("Error({:?})", self.message))
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl de::Error for Error {
+    fn custom<T>(message: T) -> Error where T: Display {
+        Error { message: message.to_string() }
+    }
+}
+
+impl pkg::ser::Error for Error {
+    fn custom<T>(message: T) -> Error where T: Display {
+        Error { message: message.to_string() }
+    }
+}
