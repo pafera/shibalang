@@ -116,12 +116,41 @@ pub fn path(ctxt: &GlobalCtxt<'_>, def: DefId) -> String {
                 parts.push(name);
             }
         } else {
-            parts.push(data.name.as_str().to_string());
+            let nth = twins(ctxt, id);
+            let name = data.name.as_str();
+            parts.push(if nth == 0 {
+                name.to_string()
+            } else {
+                format!("{name}#{nth}")
+            });
         }
         current = data.parent;
     }
     parts.reverse();
     parts.join("::")
+}
+
+/// How many items of `def`'s name come before it in its function: two blocks
+/// of one body may each have a `const N` or a `fn f`.
+fn twins(ctxt: &GlobalCtxt<'_>, def: DefId) -> usize {
+    use shiba_hir::DefKind::{AssocFn, Closure, Const, Fn, Static};
+    let pkg = ctxt.pkg();
+    let data = pkg.def(def);
+    let Some(parent) = data.parent else {
+        return 0;
+    };
+    if !matches!(data.kind, Const | Fn | Static)
+        || !matches!(
+            pkg.def(parent).kind,
+            AssocFn | Closure | Const | Fn | Static
+        )
+    {
+        return 0;
+    }
+    (pkg.children(parent).iter())
+        .take_while(|&&kid| kid != def)
+        .filter(|&&kid| pkg.def(kid).name == data.name)
+        .count()
 }
 
 /// How a definition with no name of its own is spelled in a path: an impl

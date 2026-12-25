@@ -476,7 +476,25 @@ impl Lowerer<'_, '_> {
         );
     }
 
+    /// The constant a path names: of two inherent impls' (`B::<i32>::Q`,
+    /// `B::<u8>::Q`) the one typeck picked, not the one its name found.
+    pub(super) fn picked_const(&self, def: shiba_hir::DefId, expr: &HirExpr) -> shiba_hir::DefId {
+        let key = HirId::new(self.hir_owner, expr.id);
+        let pkg = self.ctxt.pkg();
+        let of_impl = |id: shiba_hir::DefId| {
+            (pkg.def(id).parent).is_some_and(|parent| pkg.def(parent).kind == DefKind::Impl)
+        };
+        match self.results.trait_consts.get(&key) {
+            Some(&(picked, _)) if of_impl(def) && of_impl(picked) => picked,
+            _ => def,
+        }
+    }
+
     pub(super) fn res_into(&mut self, res: &Res, expr: &HirExpr, dest: Place) {
+        let res = &match res {
+            Res::Def(def) => Res::Def(self.picked_const(*def, expr)),
+            res => *res,
+        };
         // `T::N`: mono reads the impl's value.
         let key = HirId::new(self.hir_owner, expr.id);
         // Typeck also records an inherent const's impl arguments here, so

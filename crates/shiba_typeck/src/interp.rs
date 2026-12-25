@@ -980,6 +980,10 @@ impl<'pkg> Interp<'_, 'pkg> {
         let substs = self.subst_substs(substs);
         let pkg = self.ctxt.pkg();
         let trait_ = pkg.def(*item).parent?;
+        // Typeck picked the impl's own already.
+        if pkg.def(trait_).kind == DefKind::Impl {
+            return Some(*item);
+        }
         let own = self.ctxt.generics_of(trait_).params.len();
         let tys: Vec<Ty> = substs.tys().collect();
         let reference = TraitRef {

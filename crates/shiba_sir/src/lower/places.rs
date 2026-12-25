@@ -144,8 +144,10 @@ impl Lowerer<'_, '_> {
             {
                 Some(self.static_place(*def, expr))
             }
-            ExprKind::Res(Res::Def(def), _) if !self.mutable_place && self.const_data(*def) => {
-                let place = self.const_data_place(*def, expr);
+            ExprKind::Res(Res::Def(def), _)
+                if !self.mutable_place && self.const_data(self.picked_const(*def, expr)) =>
+            {
+                let place = self.const_data_place(self.picked_const(*def, expr), expr);
                 // A value with interior mutability is a fresh copy at
                 // each use, as Rust's `const`, never the read-only object.
                 let ty = self.ty_of(expr);

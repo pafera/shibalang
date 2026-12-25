@@ -360,8 +360,9 @@ impl Lowerer<'_, '_> {
     pub(super) fn promoted(&mut self, inner: &HirExpr) -> Option<Place> {
         match &inner.kind {
             ExprKind::Res(Res::Def(def), _) => {
+                let def = self.picked_const(*def, inner);
                 let pkg = self.ctxt.pkg();
-                let data = pkg.def(*def);
+                let data = pkg.def(def);
                 let in_trait = data
                     .parent
                     .is_some_and(|parent| pkg.def(parent).kind == DefKind::Trait);
@@ -374,7 +375,7 @@ impl Lowerer<'_, '_> {
                     && !ty.has_error(self.tcx())
                     && shiba_typeck::frozen(self.ctxt, ty)
                     && !self.has_destructor(ty);
-                plain.then(|| self.const_data_place(*def, inner))
+                plain.then(|| self.const_data_place(def, inner))
             }
             ExprKind::Array(items) if items.is_empty() => {
                 let ty = self.ty_of(inner);

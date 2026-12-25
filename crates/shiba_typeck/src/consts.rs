@@ -242,10 +242,52 @@ pub fn eval_const(ctxt: &GlobalCtxt<'_>, def: DefId) -> Result<ConstValue, Const
     result
 }
 
+/// Whether `expr` names a constant that another impl of the type has too
+/// (`B::<i32>::N`, `B::<u8>::N`): only typeck knows which one is meant.
+fn names_rival(ctxt: &GlobalCtxt<'_>, expr: &HirExpr) -> bool {
+    struct Rivals<'a, 'pkg>(&'a GlobalCtxt<'pkg>, bool);
+    impl<'hir> shiba_hir::visit::Visitor<'hir> for Rivals<'_, '_> {
+        fn walk_expr(&mut self, expr: &'hir HirExpr) {
+            if let ExprKind::Res(Res::Def(def), _) = &expr.kind {
+                self.1 |= has_rival(self.0, *def);
+            }
+            shiba_hir::visit::walk::expr(self, expr);
+        }
+    }
+    let mut rivals = Rivals(ctxt, false);
+    shiba_hir::visit::Visitor::walk_expr(&mut rivals, expr);
+    rivals.1
+}
+
+fn has_rival(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
+    let pkg = ctxt.pkg();
+    let data = pkg.def(def);
+    let Some(own) = data.parent.filter(|&parent| {
+        data.kind == DefKind::AssocConst && pkg.def(parent).kind == DefKind::Impl
+    }) else {
+        return false;
+    };
+    let Some(TyKind::Adt(adt, _)) = ctxt.type_of(own).map(|ty| ctxt.tcx().kind(ty)) else {
+        return false;
+    };
+    let named = |&imp: &DefId| {
+        imp != own && (pkg.children(imp).iter()).any(|&child| pkg.def(child).name == data.name)
+    };
+    ctxt.inherent_impls_of(adt).iter().any(named)
+        || ctxt.impl_trait_ref(own).is_some_and(|reference| {
+            ctxt.impls_of_trait_for(reference.trait_, adt)
+                .iter()
+                .any(named)
+        })
+}
+
 /// The value of `expr` read as a constant of type `ty`, for a temporary
 /// promoted to `'static` (`&[1, 2, 3]`, `&(1, "a")`). An expression with a
 /// call in it, or one that is no constant, has none.
 pub fn eval_expr(ctxt: &GlobalCtxt<'_>, expr: &HirExpr, ty: Ty) -> Result<ConstValue, ConstError> {
+    if names_rival(ctxt, expr) {
+        return Err(unsupported(expr.span));
+    }
     Eval { ctxt, depth: 0 }.value(expr, ty)
 }
 
@@ -530,6 +572,7 @@ impl Eval<'_, '_> {
         if closures
             || crate::interp::has_call(self.ctxt, value)
             || crate::interp::has_block_statements(value)
+            || names_rival(self.ctxt, value)
         {
             return crate::interp::eval_initializer(self.ctxt, def, ty);
         }
