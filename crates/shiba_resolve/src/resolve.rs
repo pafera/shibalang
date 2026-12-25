@@ -1072,7 +1072,7 @@ struct Resolver<'a> {
     lone_name: bool,
     /// The names `use` binds in the enclosing blocks, innermost last.
     block_uses: Vec<(Symbol, DefId)>,
-    /// The constants of the enclosing blocks, each with the length `block_uses`
+    /// The constants, statics and fns of the enclosing blocks, each with the length `block_uses`
     /// had: what comes after is further in.
     block_consts: Vec<(DefId, usize)>,
     /// What [`Lowering`] seeds a body's outermost scope with; see

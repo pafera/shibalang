@@ -1524,10 +1524,11 @@ impl Parser<'_> {
             path.push("Array");
             return Some(self.named_call(lo, whole, &path, vec![call]));
         }
-        let next = (1..)
-            .map(|ahead| self.peek_n(ahead))
-            .find(|kind| *kind != TokenKind::Newline);
-        if self.text_of(at) == "null" && next.is_some_and(close) {
+        let mut ahead = 1;
+        while self.peek_n(ahead) == TokenKind::Newline {
+            ahead += 1;
+        }
+        if self.text_of(at) == "null" && close(self.peek_n(ahead)) {
             self.bump();
             let whole = span(self);
             let mut idents: Vec<Ident> = VALUE.iter().map(|n| Ident::new(n, whole)).collect();

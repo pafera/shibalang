@@ -78,6 +78,13 @@ impl<'r, 'a> Lowering<'r, 'a> {
         self.use_marks.push(marks);
     }
 
+    /// Name an item of the blocks around in the innermost scope.
+    pub(super) fn bind_item(&mut self, name: Symbol, id: DefId) {
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(name, Binding::Item(id));
+        }
+    }
+
     pub(super) fn pop_scope(&mut self) {
         self.scopes.pop();
         if let Some((uses, consts)) = self.use_marks.pop() {
@@ -224,10 +231,8 @@ impl<'r, 'a> Lowering<'r, 'a> {
                 if plain {
                     if let Some(id) = self.r.alloc_item(self.owner, item) {
                         self.local_items.insert(item.id, id);
-                        if matches!(item.kind, ast::ItemKind::Const(_)) {
-                            let uses = self.r.block_uses.len();
-                            self.r.block_consts.push((id, uses));
-                        }
+                        let uses = self.r.block_uses.len();
+                        self.r.block_consts.push((id, uses));
                         let name = self.r.package.def(id).name;
                         if let Some(scope) = self.scopes.last_mut() {
                             scope.insert(name, Binding::Item(id));

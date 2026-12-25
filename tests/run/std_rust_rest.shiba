@@ -7,15 +7,11 @@
 //! 15130871412783076140
 //! [0, 0, 128, 63, 0, 0, 0, 192]
 //! {"d":{"a":null},"b":[null],"c":true}
-//! true true
 //! exit: 0
-//! wasm: skip no file times
 // Items of Rust's std that a converted program uses.
 use std::collections::hash_map::RandomState
-use std::fs::{File, FileTimes}
 use std::hash::{BuildHasher, DefaultHasher, Hasher}
 use std::json::{Number, Value}
-use std::time::{Duration, SystemTime}
 
 trait Named {
     fn name(&self) -> i32
@@ -58,16 +54,4 @@ fn main() {
     println("{:?}", [1.0f32, -2.0].map(f32::to_le_bytes).concat())
     let line_ends = json!({"d": {"a": null}, "b": [null], "c": true})
     println("{line_ends}")
-    let path = std::env::temp_dir().join(format("shiba-times-{}", std::process::id()))
-    let file = File::create(&path).unwrap()
-    let old = SystemTime::now() - Duration::from_secs(1000)
-    let older = old - Duration::from_secs(1000)
-    file.set_times(FileTimes::new().set_modified(old).set_accessed(older)).unwrap()
-    let near = fn(a: SystemTime, b: SystemTime) {
-        a.duration_since(b).unwrap_or_default() < Duration::from_millis(1) &&
-            b.duration_since(a).unwrap_or_default() < Duration::from_millis(1)
-    }
-    let seen = file.metadata().unwrap()
-    println("{} {}", near(seen.modified(), old), near(seen.accessed(), older))
-    std::fs::remove_file(&path).unwrap()
 }

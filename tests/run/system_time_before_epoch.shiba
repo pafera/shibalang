@@ -7,6 +7,7 @@
 //! 1969-12-31T23:59:54.999999999Z true
 //! -6 999999999 0ns
 //! true -6
+//! true true true
 //! exit: 0
 // A time before 1970 is a time, not a wrapped one.
 use std::fs
@@ -24,6 +25,19 @@ fn main() {
     fs::write(&path, "x").unwrap()
     fs::set_modified(&path, b).unwrap()
     let m = fs::metadata(&path).unwrap()
-    fs::remove_file(&path).unwrap()
     println("{} {}", m.modified() == b, m.mtime())
+    // Each time by itself, then both.
+    let (old, older) = (b + Duration::from_secs(100), b + Duration::from_secs(50))
+    let file = fs::File::options().write(true).open(&path).unwrap()
+    let times = fn() {
+        let m = file.metadata().unwrap()
+        (m.accessed(), m.modified())
+    }
+    file.set_times(fs::FileTimes::new().set_accessed(older)).unwrap()
+    let first = times() == (older, b)
+    file.set_times(fs::FileTimes::new().set_modified(old)).unwrap()
+    let second = times() == (older, old)
+    file.set_times(fs::FileTimes::new().set_accessed(b).set_modified(older)).unwrap()
+    println("{first} {second} {}", times() == (b, older))
+    fs::remove_file(&path).unwrap()
 }

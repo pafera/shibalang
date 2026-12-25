@@ -300,13 +300,56 @@ impl Resolver<'_> {
             self.item_in_scope(ctx.module, only.name, type_ns)
                 .or_else(|| self.item_in_scope(self.root(), only.name, type_ns))
         };
+        let of_block = self
+            .block_values(ctx)
+            .into_iter()
+            .rfind(|(name, _)| *name == only.name);
         find(true).is_none()
-            && find(false).is_some_and(|id| self.package.def(id).kind == DefKind::Const)
+            && (of_block.map(|(_, id)| id).or_else(|| find(false)))
+                .is_some_and(|id| self.package.def(id).kind == DefKind::Const)
     }
 
     pub(super) fn const_expr(&mut self, ctx: &Ctx, expr: &ast::Expr) -> HirExpr {
-        let mut lowering = Lowering::seeded(self, ctx.clone(), ctx.owner, false);
-        lowering.expr(expr)
+        let values = self.block_values(ctx);
+        let mut lowering = Lowering::new(self, ctx.clone(), ctx.owner, false);
+        lowering.push_scope();
+        for (name, id) in values {
+            lowering.bind_item(name, id);
+        }
+        let value = lowering.expr(expr);
+        lowering.pop_scope();
+        value
+    }
+
+    /// The constants, statics and fns that the enclosing blocks name, the innermost last.
+    fn block_values(&self, ctx: &Ctx) -> Vec<(Symbol, DefId)> {
+        let mut own = self.block_consts.iter().peekable();
+        let mut all = Vec::new();
+        for at in 0..=self.block_uses.len() {
+            while let Some((id, _)) = own.next_if(|(_, from)| *from == at) {
+                all.push((self.package.def(*id).name, *id));
+            }
+            all.extend(self.block_uses.get(at));
+        }
+        all.retain(|&(name, id)| {
+            let value = matches!(
+                self.package.def(id).kind,
+                DefKind::Const | DefKind::Static | DefKind::Fn
+            );
+            value && !self.param_hides(ctx, name, id)
+        });
+        all
+    }
+
+    /// Whether a const parameter `name` hides `id`, an item of a block: that of a fn further
+    /// in does, and that of the fn the block is in does not.
+    fn param_hides(&self, ctx: &Ctx, name: Symbol, id: DefId) -> bool {
+        let param = (ctx.generics.iter())
+            .find(|&&(own, param)| own == name && self.is_const_param(param))
+            .and_then(|&(_, param)| self.package.def(param).parent);
+        param.is_some_and(|of| {
+            !std::iter::successors(Some(id), |&at| self.package.def(at).parent).any(|at| at == of)
+        })
     }
 
     pub(super) fn static_bound(&self, path: &ast::Path) -> Option<DefId> {

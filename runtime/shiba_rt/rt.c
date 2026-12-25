@@ -4595,15 +4595,15 @@ int shiba_rt_utimens(const char *path, size_t len, int64_t atime_s,
   return rc == 0 ? 0 : -errno;
 }
 
-/// Set the times of the open file `fd`; `atime_ns == -1` leaves the access
-/// time alone. Returns 0, or `-errno`.
+/// Set the times of the open file `fd`; nanoseconds of -1 leave that time
+/// alone. Returns 0, or `-errno`.
 int shiba_rt_futimens(int fd, int64_t atime_s, int64_t atime_ns, int64_t mtime_s,
                       int64_t mtime_ns) {
   struct timespec times[2];
   times[0].tv_sec = (time_t)atime_s;
   times[0].tv_nsec = atime_ns == -1 ? UTIME_OMIT : (long)atime_ns;
   times[1].tv_sec = (time_t)mtime_s;
-  times[1].tv_nsec = (long)mtime_ns;
+  times[1].tv_nsec = mtime_ns == -1 ? UTIME_OMIT : (long)mtime_ns;
   return futimens(fd, times) == 0 ? 0 : -errno;
 }
 
