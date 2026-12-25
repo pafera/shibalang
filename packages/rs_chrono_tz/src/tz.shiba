@@ -1,0 +1,2404 @@
+//! The list of zones; made by tools/generate.py.
+/// The version of the time zone database the zones are from.
+pub const IANA_TZDB_VERSION: &str = "2025b"
+
+/// The time zones of the tz database.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Tz {
+    /// Africa/Abidjan
+    AfricaAbidjan
+    /// Africa/Accra
+    AfricaAccra
+    /// Africa/Addis_Ababa
+    AfricaAddisAbaba
+    /// Africa/Algiers
+    AfricaAlgiers
+    /// Africa/Asmara
+    AfricaAsmara
+    /// Africa/Asmera
+    AfricaAsmera
+    /// Africa/Bamako
+    AfricaBamako
+    /// Africa/Bangui
+    AfricaBangui
+    /// Africa/Banjul
+    AfricaBanjul
+    /// Africa/Bissau
+    AfricaBissau
+    /// Africa/Blantyre
+    AfricaBlantyre
+    /// Africa/Brazzaville
+    AfricaBrazzaville
+    /// Africa/Bujumbura
+    AfricaBujumbura
+    /// Africa/Cairo
+    AfricaCairo
+    /// Africa/Casablanca
+    AfricaCasablanca
+    /// Africa/Ceuta
+    AfricaCeuta
+    /// Africa/Conakry
+    AfricaConakry
+    /// Africa/Dakar
+    AfricaDakar
+    /// Africa/Dar_es_Salaam
+    AfricaDarEsSalaam
+    /// Africa/Djibouti
+    AfricaDjibouti
+    /// Africa/Douala
+    AfricaDouala
+    /// Africa/El_Aaiun
+    AfricaElAaiun
+    /// Africa/Freetown
+    AfricaFreetown
+    /// Africa/Gaborone
+    AfricaGaborone
+    /// Africa/Harare
+    AfricaHarare
+    /// Africa/Johannesburg
+    AfricaJohannesburg
+    /// Africa/Juba
+    AfricaJuba
+    /// Africa/Kampala
+    AfricaKampala
+    /// Africa/Khartoum
+    AfricaKhartoum
+    /// Africa/Kigali
+    AfricaKigali
+    /// Africa/Kinshasa
+    AfricaKinshasa
+    /// Africa/Lagos
+    AfricaLagos
+    /// Africa/Libreville
+    AfricaLibreville
+    /// Africa/Lome
+    AfricaLome
+    /// Africa/Luanda
+    AfricaLuanda
+    /// Africa/Lubumbashi
+    AfricaLubumbashi
+    /// Africa/Lusaka
+    AfricaLusaka
+    /// Africa/Malabo
+    AfricaMalabo
+    /// Africa/Maputo
+    AfricaMaputo
+    /// Africa/Maseru
+    AfricaMaseru
+    /// Africa/Mbabane
+    AfricaMbabane
+    /// Africa/Mogadishu
+    AfricaMogadishu
+    /// Africa/Monrovia
+    AfricaMonrovia
+    /// Africa/Nairobi
+    AfricaNairobi
+    /// Africa/Ndjamena
+    AfricaNdjamena
+    /// Africa/Niamey
+    AfricaNiamey
+    /// Africa/Nouakchott
+    AfricaNouakchott
+    /// Africa/Ouagadougou
+    AfricaOuagadougou
+    /// Africa/Porto-Novo
+    AfricaPortoNovo
+    /// Africa/Sao_Tome
+    AfricaSaoTome
+    /// Africa/Timbuktu
+    AfricaTimbuktu
+    /// Africa/Tripoli
+    AfricaTripoli
+    /// Africa/Tunis
+    AfricaTunis
+    /// Africa/Windhoek
+    AfricaWindhoek
+    /// America/Adak
+    AmericaAdak
+    /// America/Anchorage
+    AmericaAnchorage
+    /// America/Anguilla
+    AmericaAnguilla
+    /// America/Antigua
+    AmericaAntigua
+    /// America/Araguaina
+    AmericaAraguaina
+    /// America/Argentina/Buenos_Aires
+    AmericaArgentinaBuenosAires
+    /// America/Argentina/Catamarca
+    AmericaArgentinaCatamarca
+    /// America/Argentina/ComodRivadavia
+    AmericaArgentinaComodRivadavia
+    /// America/Argentina/Cordoba
+    AmericaArgentinaCordoba
+    /// America/Argentina/Jujuy
+    AmericaArgentinaJujuy
+    /// America/Argentina/La_Rioja
+    AmericaArgentinaLaRioja
+    /// America/Argentina/Mendoza
+    AmericaArgentinaMendoza
+    /// America/Argentina/Rio_Gallegos
+    AmericaArgentinaRioGallegos
+    /// America/Argentina/Salta
+    AmericaArgentinaSalta
+    /// America/Argentina/San_Juan
+    AmericaArgentinaSanJuan
+    /// America/Argentina/San_Luis
+    AmericaArgentinaSanLuis
+    /// America/Argentina/Tucuman
+    AmericaArgentinaTucuman
+    /// America/Argentina/Ushuaia
+    AmericaArgentinaUshuaia
+    /// America/Aruba
+    AmericaAruba
+    /// America/Asuncion
+    AmericaAsuncion
+    /// America/Atikokan
+    AmericaAtikokan
+    /// America/Atka
+    AmericaAtka
+    /// America/Bahia
+    AmericaBahia
+    /// America/Bahia_Banderas
+    AmericaBahiaBanderas
+    /// America/Barbados
+    AmericaBarbados
+    /// America/Belem
+    AmericaBelem
+    /// America/Belize
+    AmericaBelize
+    /// America/Blanc-Sablon
+    AmericaBlancSablon
+    /// America/Boa_Vista
+    AmericaBoaVista
+    /// America/Bogota
+    AmericaBogota
+    /// America/Boise
+    AmericaBoise
+    /// America/Buenos_Aires
+    AmericaBuenosAires
+    /// America/Cambridge_Bay
+    AmericaCambridgeBay
+    /// America/Campo_Grande
+    AmericaCampoGrande
+    /// America/Cancun
+    AmericaCancun
+    /// America/Caracas
+    AmericaCaracas
+    /// America/Catamarca
+    AmericaCatamarca
+    /// America/Cayenne
+    AmericaCayenne
+    /// America/Cayman
+    AmericaCayman
+    /// America/Chicago
+    AmericaChicago
+    /// America/Chihuahua
+    AmericaChihuahua
+    /// America/Ciudad_Juarez
+    AmericaCiudadJuarez
+    /// America/Coral_Harbour
+    AmericaCoralHarbour
+    /// America/Cordoba
+    AmericaCordoba
+    /// America/Costa_Rica
+    AmericaCostaRica
+    /// America/Coyhaique
+    AmericaCoyhaique
+    /// America/Creston
+    AmericaCreston
+    /// America/Cuiaba
+    AmericaCuiaba
+    /// America/Curacao
+    AmericaCuracao
+    /// America/Danmarkshavn
+    AmericaDanmarkshavn
+    /// America/Dawson
+    AmericaDawson
+    /// America/Dawson_Creek
+    AmericaDawsonCreek
+    /// America/Denver
+    AmericaDenver
+    /// America/Detroit
+    AmericaDetroit
+    /// America/Dominica
+    AmericaDominica
+    /// America/Edmonton
+    AmericaEdmonton
+    /// America/Eirunepe
+    AmericaEirunepe
+    /// America/El_Salvador
+    AmericaElSalvador
+    /// America/Ensenada
+    AmericaEnsenada
+    /// America/Fort_Nelson
+    AmericaFortNelson
+    /// America/Fort_Wayne
+    AmericaFortWayne
+    /// America/Fortaleza
+    AmericaFortaleza
+    /// America/Glace_Bay
+    AmericaGlaceBay
+    /// America/Godthab
+    AmericaGodthab
+    /// America/Goose_Bay
+    AmericaGooseBay
+    /// America/Grand_Turk
+    AmericaGrandTurk
+    /// America/Grenada
+    AmericaGrenada
+    /// America/Guadeloupe
+    AmericaGuadeloupe
+    /// America/Guatemala
+    AmericaGuatemala
+    /// America/Guayaquil
+    AmericaGuayaquil
+    /// America/Guyana
+    AmericaGuyana
+    /// America/Halifax
+    AmericaHalifax
+    /// America/Havana
+    AmericaHavana
+    /// America/Hermosillo
+    AmericaHermosillo
+    /// America/Indiana/Indianapolis
+    AmericaIndianaIndianapolis
+    /// America/Indiana/Knox
+    AmericaIndianaKnox
+    /// America/Indiana/Marengo
+    AmericaIndianaMarengo
+    /// America/Indiana/Petersburg
+    AmericaIndianaPetersburg
+    /// America/Indiana/Tell_City
+    AmericaIndianaTellCity
+    /// America/Indiana/Vevay
+    AmericaIndianaVevay
+    /// America/Indiana/Vincennes
+    AmericaIndianaVincennes
+    /// America/Indiana/Winamac
+    AmericaIndianaWinamac
+    /// America/Indianapolis
+    AmericaIndianapolis
+    /// America/Inuvik
+    AmericaInuvik
+    /// America/Iqaluit
+    AmericaIqaluit
+    /// America/Jamaica
+    AmericaJamaica
+    /// America/Jujuy
+    AmericaJujuy
+    /// America/Juneau
+    AmericaJuneau
+    /// America/Kentucky/Louisville
+    AmericaKentuckyLouisville
+    /// America/Kentucky/Monticello
+    AmericaKentuckyMonticello
+    /// America/Knox_IN
+    AmericaKnoxIN
+    /// America/Kralendijk
+    AmericaKralendijk
+    /// America/La_Paz
+    AmericaLaPaz
+    /// America/Lima
+    AmericaLima
+    /// America/Los_Angeles
+    AmericaLosAngeles
+    /// America/Louisville
+    AmericaLouisville
+    /// America/Lower_Princes
+    AmericaLowerPrinces
+    /// America/Maceio
+    AmericaMaceio
+    /// America/Managua
+    AmericaManagua
+    /// America/Manaus
+    AmericaManaus
+    /// America/Marigot
+    AmericaMarigot
+    /// America/Martinique
+    AmericaMartinique
+    /// America/Matamoros
+    AmericaMatamoros
+    /// America/Mazatlan
+    AmericaMazatlan
+    /// America/Mendoza
+    AmericaMendoza
+    /// America/Menominee
+    AmericaMenominee
+    /// America/Merida
+    AmericaMerida
+    /// America/Metlakatla
+    AmericaMetlakatla
+    /// America/Mexico_City
+    AmericaMexicoCity
+    /// America/Miquelon
+    AmericaMiquelon
+    /// America/Moncton
+    AmericaMoncton
+    /// America/Monterrey
+    AmericaMonterrey
+    /// America/Montevideo
+    AmericaMontevideo
+    /// America/Montreal
+    AmericaMontreal
+    /// America/Montserrat
+    AmericaMontserrat
+    /// America/Nassau
+    AmericaNassau
+    /// America/New_York
+    AmericaNewYork
+    /// America/Nipigon
+    AmericaNipigon
+    /// America/Nome
+    AmericaNome
+    /// America/Noronha
+    AmericaNoronha
+    /// America/North_Dakota/Beulah
+    AmericaNorthDakotaBeulah
+    /// America/North_Dakota/Center
+    AmericaNorthDakotaCenter
+    /// America/North_Dakota/New_Salem
+    AmericaNorthDakotaNewSalem
+    /// America/Nuuk
+    AmericaNuuk
+    /// America/Ojinaga
+    AmericaOjinaga
+    /// America/Panama
+    AmericaPanama
+    /// America/Pangnirtung
+    AmericaPangnirtung
+    /// America/Paramaribo
+    AmericaParamaribo
+    /// America/Phoenix
+    AmericaPhoenix
+    /// America/Port-au-Prince
+    AmericaPortauPrince
+    /// America/Port_of_Spain
+    AmericaPortOfSpain
+    /// America/Porto_Acre
+    AmericaPortoAcre
+    /// America/Porto_Velho
+    AmericaPortoVelho
+    /// America/Puerto_Rico
+    AmericaPuertoRico
+    /// America/Punta_Arenas
+    AmericaPuntaArenas
+    /// America/Rainy_River
+    AmericaRainyRiver
+    /// America/Rankin_Inlet
+    AmericaRankinInlet
+    /// America/Recife
+    AmericaRecife
+    /// America/Regina
+    AmericaRegina
+    /// America/Resolute
+    AmericaResolute
+    /// America/Rio_Branco
+    AmericaRioBranco
+    /// America/Rosario
+    AmericaRosario
+    /// America/Santa_Isabel
+    AmericaSantaIsabel
+    /// America/Santarem
+    AmericaSantarem
+    /// America/Santiago
+    AmericaSantiago
+    /// America/Santo_Domingo
+    AmericaSantoDomingo
+    /// America/Sao_Paulo
+    AmericaSaoPaulo
+    /// America/Scoresbysund
+    AmericaScoresbysund
+    /// America/Shiprock
+    AmericaShiprock
+    /// America/Sitka
+    AmericaSitka
+    /// America/St_Barthelemy
+    AmericaStBarthelemy
+    /// America/St_Johns
+    AmericaStJohns
+    /// America/St_Kitts
+    AmericaStKitts
+    /// America/St_Lucia
+    AmericaStLucia
+    /// America/St_Thomas
+    AmericaStThomas
+    /// America/St_Vincent
+    AmericaStVincent
+    /// America/Swift_Current
+    AmericaSwiftCurrent
+    /// America/Tegucigalpa
+    AmericaTegucigalpa
+    /// America/Thule
+    AmericaThule
+    /// America/Thunder_Bay
+    AmericaThunderBay
+    /// America/Tijuana
+    AmericaTijuana
+    /// America/Toronto
+    AmericaToronto
+    /// America/Tortola
+    AmericaTortola
+    /// America/Vancouver
+    AmericaVancouver
+    /// America/Virgin
+    AmericaVirgin
+    /// America/Whitehorse
+    AmericaWhitehorse
+    /// America/Winnipeg
+    AmericaWinnipeg
+    /// America/Yakutat
+    AmericaYakutat
+    /// America/Yellowknife
+    AmericaYellowknife
+    /// Antarctica/Casey
+    AntarcticaCasey
+    /// Antarctica/Davis
+    AntarcticaDavis
+    /// Antarctica/DumontDUrville
+    AntarcticaDumontDUrville
+    /// Antarctica/Macquarie
+    AntarcticaMacquarie
+    /// Antarctica/Mawson
+    AntarcticaMawson
+    /// Antarctica/McMurdo
+    AntarcticaMcMurdo
+    /// Antarctica/Palmer
+    AntarcticaPalmer
+    /// Antarctica/Rothera
+    AntarcticaRothera
+    /// Antarctica/South_Pole
+    AntarcticaSouthPole
+    /// Antarctica/Syowa
+    AntarcticaSyowa
+    /// Antarctica/Troll
+    AntarcticaTroll
+    /// Antarctica/Vostok
+    AntarcticaVostok
+    /// Arctic/Longyearbyen
+    ArcticLongyearbyen
+    /// Asia/Aden
+    AsiaAden
+    /// Asia/Almaty
+    AsiaAlmaty
+    /// Asia/Amman
+    AsiaAmman
+    /// Asia/Anadyr
+    AsiaAnadyr
+    /// Asia/Aqtau
+    AsiaAqtau
+    /// Asia/Aqtobe
+    AsiaAqtobe
+    /// Asia/Ashgabat
+    AsiaAshgabat
+    /// Asia/Ashkhabad
+    AsiaAshkhabad
+    /// Asia/Atyrau
+    AsiaAtyrau
+    /// Asia/Baghdad
+    AsiaBaghdad
+    /// Asia/Bahrain
+    AsiaBahrain
+    /// Asia/Baku
+    AsiaBaku
+    /// Asia/Bangkok
+    AsiaBangkok
+    /// Asia/Barnaul
+    AsiaBarnaul
+    /// Asia/Beirut
+    AsiaBeirut
+    /// Asia/Bishkek
+    AsiaBishkek
+    /// Asia/Brunei
+    AsiaBrunei
+    /// Asia/Calcutta
+    AsiaCalcutta
+    /// Asia/Chita
+    AsiaChita
+    /// Asia/Choibalsan
+    AsiaChoibalsan
+    /// Asia/Chongqing
+    AsiaChongqing
+    /// Asia/Chungking
+    AsiaChungking
+    /// Asia/Colombo
+    AsiaColombo
+    /// Asia/Dacca
+    AsiaDacca
+    /// Asia/Damascus
+    AsiaDamascus
+    /// Asia/Dhaka
+    AsiaDhaka
+    /// Asia/Dili
+    AsiaDili
+    /// Asia/Dubai
+    AsiaDubai
+    /// Asia/Dushanbe
+    AsiaDushanbe
+    /// Asia/Famagusta
+    AsiaFamagusta
+    /// Asia/Gaza
+    AsiaGaza
+    /// Asia/Harbin
+    AsiaHarbin
+    /// Asia/Hebron
+    AsiaHebron
+    /// Asia/Ho_Chi_Minh
+    AsiaHoChiMinh
+    /// Asia/Hong_Kong
+    AsiaHongKong
+    /// Asia/Hovd
+    AsiaHovd
+    /// Asia/Irkutsk
+    AsiaIrkutsk
+    /// Asia/Istanbul
+    AsiaIstanbul
+    /// Asia/Jakarta
+    AsiaJakarta
+    /// Asia/Jayapura
+    AsiaJayapura
+    /// Asia/Jerusalem
+    AsiaJerusalem
+    /// Asia/Kabul
+    AsiaKabul
+    /// Asia/Kamchatka
+    AsiaKamchatka
+    /// Asia/Karachi
+    AsiaKarachi
+    /// Asia/Kashgar
+    AsiaKashgar
+    /// Asia/Kathmandu
+    AsiaKathmandu
+    /// Asia/Katmandu
+    AsiaKatmandu
+    /// Asia/Khandyga
+    AsiaKhandyga
+    /// Asia/Kolkata
+    AsiaKolkata
+    /// Asia/Krasnoyarsk
+    AsiaKrasnoyarsk
+    /// Asia/Kuala_Lumpur
+    AsiaKualaLumpur
+    /// Asia/Kuching
+    AsiaKuching
+    /// Asia/Kuwait
+    AsiaKuwait
+    /// Asia/Macao
+    AsiaMacao
+    /// Asia/Macau
+    AsiaMacau
+    /// Asia/Magadan
+    AsiaMagadan
+    /// Asia/Makassar
+    AsiaMakassar
+    /// Asia/Manila
+    AsiaManila
+    /// Asia/Muscat
+    AsiaMuscat
+    /// Asia/Nicosia
+    AsiaNicosia
+    /// Asia/Novokuznetsk
+    AsiaNovokuznetsk
+    /// Asia/Novosibirsk
+    AsiaNovosibirsk
+    /// Asia/Omsk
+    AsiaOmsk
+    /// Asia/Oral
+    AsiaOral
+    /// Asia/Phnom_Penh
+    AsiaPhnomPenh
+    /// Asia/Pontianak
+    AsiaPontianak
+    /// Asia/Pyongyang
+    AsiaPyongyang
+    /// Asia/Qatar
+    AsiaQatar
+    /// Asia/Qostanay
+    AsiaQostanay
+    /// Asia/Qyzylorda
+    AsiaQyzylorda
+    /// Asia/Rangoon
+    AsiaRangoon
+    /// Asia/Riyadh
+    AsiaRiyadh
+    /// Asia/Saigon
+    AsiaSaigon
+    /// Asia/Sakhalin
+    AsiaSakhalin
+    /// Asia/Samarkand
+    AsiaSamarkand
+    /// Asia/Seoul
+    AsiaSeoul
+    /// Asia/Shanghai
+    AsiaShanghai
+    /// Asia/Singapore
+    AsiaSingapore
+    /// Asia/Srednekolymsk
+    AsiaSrednekolymsk
+    /// Asia/Taipei
+    AsiaTaipei
+    /// Asia/Tashkent
+    AsiaTashkent
+    /// Asia/Tbilisi
+    AsiaTbilisi
+    /// Asia/Tehran
+    AsiaTehran
+    /// Asia/Tel_Aviv
+    AsiaTelAviv
+    /// Asia/Thimbu
+    AsiaThimbu
+    /// Asia/Thimphu
+    AsiaThimphu
+    /// Asia/Tokyo
+    AsiaTokyo
+    /// Asia/Tomsk
+    AsiaTomsk
+    /// Asia/Ujung_Pandang
+    AsiaUjungPandang
+    /// Asia/Ulaanbaatar
+    AsiaUlaanbaatar
+    /// Asia/Ulan_Bator
+    AsiaUlanBator
+    /// Asia/Urumqi
+    AsiaUrumqi
+    /// Asia/Ust-Nera
+    AsiaUstNera
+    /// Asia/Vientiane
+    AsiaVientiane
+    /// Asia/Vladivostok
+    AsiaVladivostok
+    /// Asia/Yakutsk
+    AsiaYakutsk
+    /// Asia/Yangon
+    AsiaYangon
+    /// Asia/Yekaterinburg
+    AsiaYekaterinburg
+    /// Asia/Yerevan
+    AsiaYerevan
+    /// Atlantic/Azores
+    AtlanticAzores
+    /// Atlantic/Bermuda
+    AtlanticBermuda
+    /// Atlantic/Canary
+    AtlanticCanary
+    /// Atlantic/Cape_Verde
+    AtlanticCapeVerde
+    /// Atlantic/Faeroe
+    AtlanticFaeroe
+    /// Atlantic/Faroe
+    AtlanticFaroe
+    /// Atlantic/Jan_Mayen
+    AtlanticJanMayen
+    /// Atlantic/Madeira
+    AtlanticMadeira
+    /// Atlantic/Reykjavik
+    AtlanticReykjavik
+    /// Atlantic/South_Georgia
+    AtlanticSouthGeorgia
+    /// Atlantic/St_Helena
+    AtlanticStHelena
+    /// Atlantic/Stanley
+    AtlanticStanley
+    /// Australia/ACT
+    AustraliaACT
+    /// Australia/Adelaide
+    AustraliaAdelaide
+    /// Australia/Brisbane
+    AustraliaBrisbane
+    /// Australia/Broken_Hill
+    AustraliaBrokenHill
+    /// Australia/Canberra
+    AustraliaCanberra
+    /// Australia/Currie
+    AustraliaCurrie
+    /// Australia/Darwin
+    AustraliaDarwin
+    /// Australia/Eucla
+    AustraliaEucla
+    /// Australia/Hobart
+    AustraliaHobart
+    /// Australia/LHI
+    AustraliaLHI
+    /// Australia/Lindeman
+    AustraliaLindeman
+    /// Australia/Lord_Howe
+    AustraliaLordHowe
+    /// Australia/Melbourne
+    AustraliaMelbourne
+    /// Australia/NSW
+    AustraliaNSW
+    /// Australia/North
+    AustraliaNorth
+    /// Australia/Perth
+    AustraliaPerth
+    /// Australia/Queensland
+    AustraliaQueensland
+    /// Australia/South
+    AustraliaSouth
+    /// Australia/Sydney
+    AustraliaSydney
+    /// Australia/Tasmania
+    AustraliaTasmania
+    /// Australia/Victoria
+    AustraliaVictoria
+    /// Australia/West
+    AustraliaWest
+    /// Australia/Yancowinna
+    AustraliaYancowinna
+    /// Brazil/Acre
+    BrazilAcre
+    /// Brazil/DeNoronha
+    BrazilDeNoronha
+    /// Brazil/East
+    BrazilEast
+    /// Brazil/West
+    BrazilWest
+    /// CET
+    CET
+    /// CST6CDT
+    CST6CDT
+    /// Canada/Atlantic
+    CanadaAtlantic
+    /// Canada/Central
+    CanadaCentral
+    /// Canada/Eastern
+    CanadaEastern
+    /// Canada/Mountain
+    CanadaMountain
+    /// Canada/Newfoundland
+    CanadaNewfoundland
+    /// Canada/Pacific
+    CanadaPacific
+    /// Canada/Saskatchewan
+    CanadaSaskatchewan
+    /// Canada/Yukon
+    CanadaYukon
+    /// Chile/Continental
+    ChileContinental
+    /// Chile/EasterIsland
+    ChileEasterIsland
+    /// Cuba
+    Cuba
+    /// EET
+    EET
+    /// EST
+    EST
+    /// EST5EDT
+    EST5EDT
+    /// Egypt
+    Egypt
+    /// Eire
+    Eire
+    /// Etc/GMT
+    EtcGMT
+    /// Etc/GMT+0
+    EtcGMTPlus0
+    /// Etc/GMT+1
+    EtcGMTPlus1
+    /// Etc/GMT+10
+    EtcGMTPlus10
+    /// Etc/GMT+11
+    EtcGMTPlus11
+    /// Etc/GMT+12
+    EtcGMTPlus12
+    /// Etc/GMT+2
+    EtcGMTPlus2
+    /// Etc/GMT+3
+    EtcGMTPlus3
+    /// Etc/GMT+4
+    EtcGMTPlus4
+    /// Etc/GMT+5
+    EtcGMTPlus5
+    /// Etc/GMT+6
+    EtcGMTPlus6
+    /// Etc/GMT+7
+    EtcGMTPlus7
+    /// Etc/GMT+8
+    EtcGMTPlus8
+    /// Etc/GMT+9
+    EtcGMTPlus9
+    /// Etc/GMT-0
+    EtcGMTMinus0
+    /// Etc/GMT-1
+    EtcGMTMinus1
+    /// Etc/GMT-10
+    EtcGMTMinus10
+    /// Etc/GMT-11
+    EtcGMTMinus11
+    /// Etc/GMT-12
+    EtcGMTMinus12
+    /// Etc/GMT-13
+    EtcGMTMinus13
+    /// Etc/GMT-14
+    EtcGMTMinus14
+    /// Etc/GMT-2
+    EtcGMTMinus2
+    /// Etc/GMT-3
+    EtcGMTMinus3
+    /// Etc/GMT-4
+    EtcGMTMinus4
+    /// Etc/GMT-5
+    EtcGMTMinus5
+    /// Etc/GMT-6
+    EtcGMTMinus6
+    /// Etc/GMT-7
+    EtcGMTMinus7
+    /// Etc/GMT-8
+    EtcGMTMinus8
+    /// Etc/GMT-9
+    EtcGMTMinus9
+    /// Etc/GMT0
+    EtcGMT0
+    /// Etc/Greenwich
+    EtcGreenwich
+    /// Etc/UCT
+    EtcUCT
+    /// Etc/UTC
+    EtcUTC
+    /// Etc/Universal
+    EtcUniversal
+    /// Etc/Zulu
+    EtcZulu
+    /// Europe/Amsterdam
+    EuropeAmsterdam
+    /// Europe/Andorra
+    EuropeAndorra
+    /// Europe/Astrakhan
+    EuropeAstrakhan
+    /// Europe/Athens
+    EuropeAthens
+    /// Europe/Belfast
+    EuropeBelfast
+    /// Europe/Belgrade
+    EuropeBelgrade
+    /// Europe/Berlin
+    EuropeBerlin
+    /// Europe/Bratislava
+    EuropeBratislava
+    /// Europe/Brussels
+    EuropeBrussels
+    /// Europe/Bucharest
+    EuropeBucharest
+    /// Europe/Budapest
+    EuropeBudapest
+    /// Europe/Busingen
+    EuropeBusingen
+    /// Europe/Chisinau
+    EuropeChisinau
+    /// Europe/Copenhagen
+    EuropeCopenhagen
+    /// Europe/Dublin
+    EuropeDublin
+    /// Europe/Gibraltar
+    EuropeGibraltar
+    /// Europe/Guernsey
+    EuropeGuernsey
+    /// Europe/Helsinki
+    EuropeHelsinki
+    /// Europe/Isle_of_Man
+    EuropeIsleOfMan
+    /// Europe/Istanbul
+    EuropeIstanbul
+    /// Europe/Jersey
+    EuropeJersey
+    /// Europe/Kaliningrad
+    EuropeKaliningrad
+    /// Europe/Kiev
+    EuropeKiev
+    /// Europe/Kirov
+    EuropeKirov
+    /// Europe/Kyiv
+    EuropeKyiv
+    /// Europe/Lisbon
+    EuropeLisbon
+    /// Europe/Ljubljana
+    EuropeLjubljana
+    /// Europe/London
+    EuropeLondon
+    /// Europe/Luxembourg
+    EuropeLuxembourg
+    /// Europe/Madrid
+    EuropeMadrid
+    /// Europe/Malta
+    EuropeMalta
+    /// Europe/Mariehamn
+    EuropeMariehamn
+    /// Europe/Minsk
+    EuropeMinsk
+    /// Europe/Monaco
+    EuropeMonaco
+    /// Europe/Moscow
+    EuropeMoscow
+    /// Europe/Nicosia
+    EuropeNicosia
+    /// Europe/Oslo
+    EuropeOslo
+    /// Europe/Paris
+    EuropeParis
+    /// Europe/Podgorica
+    EuropePodgorica
+    /// Europe/Prague
+    EuropePrague
+    /// Europe/Riga
+    EuropeRiga
+    /// Europe/Rome
+    EuropeRome
+    /// Europe/Samara
+    EuropeSamara
+    /// Europe/San_Marino
+    EuropeSanMarino
+    /// Europe/Sarajevo
+    EuropeSarajevo
+    /// Europe/Saratov
+    EuropeSaratov
+    /// Europe/Simferopol
+    EuropeSimferopol
+    /// Europe/Skopje
+    EuropeSkopje
+    /// Europe/Sofia
+    EuropeSofia
+    /// Europe/Stockholm
+    EuropeStockholm
+    /// Europe/Tallinn
+    EuropeTallinn
+    /// Europe/Tirane
+    EuropeTirane
+    /// Europe/Tiraspol
+    EuropeTiraspol
+    /// Europe/Ulyanovsk
+    EuropeUlyanovsk
+    /// Europe/Uzhgorod
+    EuropeUzhgorod
+    /// Europe/Vaduz
+    EuropeVaduz
+    /// Europe/Vatican
+    EuropeVatican
+    /// Europe/Vienna
+    EuropeVienna
+    /// Europe/Vilnius
+    EuropeVilnius
+    /// Europe/Volgograd
+    EuropeVolgograd
+    /// Europe/Warsaw
+    EuropeWarsaw
+    /// Europe/Zagreb
+    EuropeZagreb
+    /// Europe/Zaporozhye
+    EuropeZaporozhye
+    /// Europe/Zurich
+    EuropeZurich
+    /// GB
+    GB
+    /// GB-Eire
+    GBEire
+    /// GMT
+    GMT
+    /// GMT+0
+    GMTPlus0
+    /// GMT-0
+    GMTMinus0
+    /// GMT0
+    GMT0
+    /// Greenwich
+    Greenwich
+    /// HST
+    HST
+    /// Hongkong
+    Hongkong
+    /// Iceland
+    Iceland
+    /// Indian/Antananarivo
+    IndianAntananarivo
+    /// Indian/Chagos
+    IndianChagos
+    /// Indian/Christmas
+    IndianChristmas
+    /// Indian/Cocos
+    IndianCocos
+    /// Indian/Comoro
+    IndianComoro
+    /// Indian/Kerguelen
+    IndianKerguelen
+    /// Indian/Mahe
+    IndianMahe
+    /// Indian/Maldives
+    IndianMaldives
+    /// Indian/Mauritius
+    IndianMauritius
+    /// Indian/Mayotte
+    IndianMayotte
+    /// Indian/Reunion
+    IndianReunion
+    /// Iran
+    Iran
+    /// Israel
+    Israel
+    /// Jamaica
+    Jamaica
+    /// Japan
+    Japan
+    /// Kwajalein
+    Kwajalein
+    /// Libya
+    Libya
+    /// MET
+    MET
+    /// MST
+    MST
+    /// MST7MDT
+    MST7MDT
+    /// Mexico/BajaNorte
+    MexicoBajaNorte
+    /// Mexico/BajaSur
+    MexicoBajaSur
+    /// Mexico/General
+    MexicoGeneral
+    /// NZ
+    NZ
+    /// NZ-CHAT
+    NZCHAT
+    /// Navajo
+    Navajo
+    /// PRC
+    PRC
+    /// PST8PDT
+    PST8PDT
+    /// Pacific/Apia
+    PacificApia
+    /// Pacific/Auckland
+    PacificAuckland
+    /// Pacific/Bougainville
+    PacificBougainville
+    /// Pacific/Chatham
+    PacificChatham
+    /// Pacific/Chuuk
+    PacificChuuk
+    /// Pacific/Easter
+    PacificEaster
+    /// Pacific/Efate
+    PacificEfate
+    /// Pacific/Enderbury
+    PacificEnderbury
+    /// Pacific/Fakaofo
+    PacificFakaofo
+    /// Pacific/Fiji
+    PacificFiji
+    /// Pacific/Funafuti
+    PacificFunafuti
+    /// Pacific/Galapagos
+    PacificGalapagos
+    /// Pacific/Gambier
+    PacificGambier
+    /// Pacific/Guadalcanal
+    PacificGuadalcanal
+    /// Pacific/Guam
+    PacificGuam
+    /// Pacific/Honolulu
+    PacificHonolulu
+    /// Pacific/Johnston
+    PacificJohnston
+    /// Pacific/Kanton
+    PacificKanton
+    /// Pacific/Kiritimati
+    PacificKiritimati
+    /// Pacific/Kosrae
+    PacificKosrae
+    /// Pacific/Kwajalein
+    PacificKwajalein
+    /// Pacific/Majuro
+    PacificMajuro
+    /// Pacific/Marquesas
+    PacificMarquesas
+    /// Pacific/Midway
+    PacificMidway
+    /// Pacific/Nauru
+    PacificNauru
+    /// Pacific/Niue
+    PacificNiue
+    /// Pacific/Norfolk
+    PacificNorfolk
+    /// Pacific/Noumea
+    PacificNoumea
+    /// Pacific/Pago_Pago
+    PacificPagoPago
+    /// Pacific/Palau
+    PacificPalau
+    /// Pacific/Pitcairn
+    PacificPitcairn
+    /// Pacific/Pohnpei
+    PacificPohnpei
+    /// Pacific/Ponape
+    PacificPonape
+    /// Pacific/Port_Moresby
+    PacificPortMoresby
+    /// Pacific/Rarotonga
+    PacificRarotonga
+    /// Pacific/Saipan
+    PacificSaipan
+    /// Pacific/Samoa
+    PacificSamoa
+    /// Pacific/Tahiti
+    PacificTahiti
+    /// Pacific/Tarawa
+    PacificTarawa
+    /// Pacific/Tongatapu
+    PacificTongatapu
+    /// Pacific/Truk
+    PacificTruk
+    /// Pacific/Wake
+    PacificWake
+    /// Pacific/Wallis
+    PacificWallis
+    /// Pacific/Yap
+    PacificYap
+    /// Poland
+    Poland
+    /// Portugal
+    Portugal
+    /// ROC
+    ROC
+    /// ROK
+    ROK
+    /// Singapore
+    Singapore
+    /// Turkey
+    Turkey
+    /// UCT
+    UCT
+    /// US/Alaska
+    USAlaska
+    /// US/Aleutian
+    USAleutian
+    /// US/Arizona
+    USArizona
+    /// US/Central
+    USCentral
+    /// US/East-Indiana
+    USEastIndiana
+    /// US/Eastern
+    USEastern
+    /// US/Hawaii
+    USHawaii
+    /// US/Indiana-Starke
+    USIndianaStarke
+    /// US/Michigan
+    USMichigan
+    /// US/Mountain
+    USMountain
+    /// US/Pacific
+    USPacific
+    /// US/Samoa
+    USSamoa
+    /// UTC
+    UTC
+    /// Universal
+    Universal
+    /// W-SU
+    WSU
+    /// WET
+    WET
+    /// Zulu
+    Zulu
+}
+
+/// Every zone.
+pub static TZ_VARIANTS: [Tz; 597] = [
+    Tz::AfricaAbidjan,
+    Tz::AfricaAccra,
+    Tz::AfricaAddisAbaba,
+    Tz::AfricaAlgiers,
+    Tz::AfricaAsmara,
+    Tz::AfricaAsmera,
+    Tz::AfricaBamako,
+    Tz::AfricaBangui,
+    Tz::AfricaBanjul,
+    Tz::AfricaBissau,
+    Tz::AfricaBlantyre,
+    Tz::AfricaBrazzaville,
+    Tz::AfricaBujumbura,
+    Tz::AfricaCairo,
+    Tz::AfricaCasablanca,
+    Tz::AfricaCeuta,
+    Tz::AfricaConakry,
+    Tz::AfricaDakar,
+    Tz::AfricaDarEsSalaam,
+    Tz::AfricaDjibouti,
+    Tz::AfricaDouala,
+    Tz::AfricaElAaiun,
+    Tz::AfricaFreetown,
+    Tz::AfricaGaborone,
+    Tz::AfricaHarare,
+    Tz::AfricaJohannesburg,
+    Tz::AfricaJuba,
+    Tz::AfricaKampala,
+    Tz::AfricaKhartoum,
+    Tz::AfricaKigali,
+    Tz::AfricaKinshasa,
+    Tz::AfricaLagos,
+    Tz::AfricaLibreville,
+    Tz::AfricaLome,
+    Tz::AfricaLuanda,
+    Tz::AfricaLubumbashi,
+    Tz::AfricaLusaka,
+    Tz::AfricaMalabo,
+    Tz::AfricaMaputo,
+    Tz::AfricaMaseru,
+    Tz::AfricaMbabane,
+    Tz::AfricaMogadishu,
+    Tz::AfricaMonrovia,
+    Tz::AfricaNairobi,
+    Tz::AfricaNdjamena,
+    Tz::AfricaNiamey,
+    Tz::AfricaNouakchott,
+    Tz::AfricaOuagadougou,
+    Tz::AfricaPortoNovo,
+    Tz::AfricaSaoTome,
+    Tz::AfricaTimbuktu,
+    Tz::AfricaTripoli,
+    Tz::AfricaTunis,
+    Tz::AfricaWindhoek,
+    Tz::AmericaAdak,
+    Tz::AmericaAnchorage,
+    Tz::AmericaAnguilla,
+    Tz::AmericaAntigua,
+    Tz::AmericaAraguaina,
+    Tz::AmericaArgentinaBuenosAires,
+    Tz::AmericaArgentinaCatamarca,
+    Tz::AmericaArgentinaComodRivadavia,
+    Tz::AmericaArgentinaCordoba,
+    Tz::AmericaArgentinaJujuy,
+    Tz::AmericaArgentinaLaRioja,
+    Tz::AmericaArgentinaMendoza,
+    Tz::AmericaArgentinaRioGallegos,
+    Tz::AmericaArgentinaSalta,
+    Tz::AmericaArgentinaSanJuan,
+    Tz::AmericaArgentinaSanLuis,
+    Tz::AmericaArgentinaTucuman,
+    Tz::AmericaArgentinaUshuaia,
+    Tz::AmericaAruba,
+    Tz::AmericaAsuncion,
+    Tz::AmericaAtikokan,
+    Tz::AmericaAtka,
+    Tz::AmericaBahia,
+    Tz::AmericaBahiaBanderas,
+    Tz::AmericaBarbados,
+    Tz::AmericaBelem,
+    Tz::AmericaBelize,
+    Tz::AmericaBlancSablon,
+    Tz::AmericaBoaVista,
+    Tz::AmericaBogota,
+    Tz::AmericaBoise,
+    Tz::AmericaBuenosAires,
+    Tz::AmericaCambridgeBay,
+    Tz::AmericaCampoGrande,
+    Tz::AmericaCancun,
+    Tz::AmericaCaracas,
+    Tz::AmericaCatamarca,
+    Tz::AmericaCayenne,
+    Tz::AmericaCayman,
+    Tz::AmericaChicago,
+    Tz::AmericaChihuahua,
+    Tz::AmericaCiudadJuarez,
+    Tz::AmericaCoralHarbour,
+    Tz::AmericaCordoba,
+    Tz::AmericaCostaRica,
+    Tz::AmericaCoyhaique,
+    Tz::AmericaCreston,
+    Tz::AmericaCuiaba,
+    Tz::AmericaCuracao,
+    Tz::AmericaDanmarkshavn,
+    Tz::AmericaDawson,
+    Tz::AmericaDawsonCreek,
+    Tz::AmericaDenver,
+    Tz::AmericaDetroit,
+    Tz::AmericaDominica,
+    Tz::AmericaEdmonton,
+    Tz::AmericaEirunepe,
+    Tz::AmericaElSalvador,
+    Tz::AmericaEnsenada,
+    Tz::AmericaFortNelson,
+    Tz::AmericaFortWayne,
+    Tz::AmericaFortaleza,
+    Tz::AmericaGlaceBay,
+    Tz::AmericaGodthab,
+    Tz::AmericaGooseBay,
+    Tz::AmericaGrandTurk,
+    Tz::AmericaGrenada,
+    Tz::AmericaGuadeloupe,
+    Tz::AmericaGuatemala,
+    Tz::AmericaGuayaquil,
+    Tz::AmericaGuyana,
+    Tz::AmericaHalifax,
+    Tz::AmericaHavana,
+    Tz::AmericaHermosillo,
+    Tz::AmericaIndianaIndianapolis,
+    Tz::AmericaIndianaKnox,
+    Tz::AmericaIndianaMarengo,
+    Tz::AmericaIndianaPetersburg,
+    Tz::AmericaIndianaTellCity,
+    Tz::AmericaIndianaVevay,
+    Tz::AmericaIndianaVincennes,
+    Tz::AmericaIndianaWinamac,
+    Tz::AmericaIndianapolis,
+    Tz::AmericaInuvik,
+    Tz::AmericaIqaluit,
+    Tz::AmericaJamaica,
+    Tz::AmericaJujuy,
+    Tz::AmericaJuneau,
+    Tz::AmericaKentuckyLouisville,
+    Tz::AmericaKentuckyMonticello,
+    Tz::AmericaKnoxIN,
+    Tz::AmericaKralendijk,
+    Tz::AmericaLaPaz,
+    Tz::AmericaLima,
+    Tz::AmericaLosAngeles,
+    Tz::AmericaLouisville,
+    Tz::AmericaLowerPrinces,
+    Tz::AmericaMaceio,
+    Tz::AmericaManagua,
+    Tz::AmericaManaus,
+    Tz::AmericaMarigot,
+    Tz::AmericaMartinique,
+    Tz::AmericaMatamoros,
+    Tz::AmericaMazatlan,
+    Tz::AmericaMendoza,
+    Tz::AmericaMenominee,
+    Tz::AmericaMerida,
+    Tz::AmericaMetlakatla,
+    Tz::AmericaMexicoCity,
+    Tz::AmericaMiquelon,
+    Tz::AmericaMoncton,
+    Tz::AmericaMonterrey,
+    Tz::AmericaMontevideo,
+    Tz::AmericaMontreal,
+    Tz::AmericaMontserrat,
+    Tz::AmericaNassau,
+    Tz::AmericaNewYork,
+    Tz::AmericaNipigon,
+    Tz::AmericaNome,
+    Tz::AmericaNoronha,
+    Tz::AmericaNorthDakotaBeulah,
+    Tz::AmericaNorthDakotaCenter,
+    Tz::AmericaNorthDakotaNewSalem,
+    Tz::AmericaNuuk,
+    Tz::AmericaOjinaga,
+    Tz::AmericaPanama,
+    Tz::AmericaPangnirtung,
+    Tz::AmericaParamaribo,
+    Tz::AmericaPhoenix,
+    Tz::AmericaPortauPrince,
+    Tz::AmericaPortOfSpain,
+    Tz::AmericaPortoAcre,
+    Tz::AmericaPortoVelho,
+    Tz::AmericaPuertoRico,
+    Tz::AmericaPuntaArenas,
+    Tz::AmericaRainyRiver,
+    Tz::AmericaRankinInlet,
+    Tz::AmericaRecife,
+    Tz::AmericaRegina,
+    Tz::AmericaResolute,
+    Tz::AmericaRioBranco,
+    Tz::AmericaRosario,
+    Tz::AmericaSantaIsabel,
+    Tz::AmericaSantarem,
+    Tz::AmericaSantiago,
+    Tz::AmericaSantoDomingo,
+    Tz::AmericaSaoPaulo,
+    Tz::AmericaScoresbysund,
+    Tz::AmericaShiprock,
+    Tz::AmericaSitka,
+    Tz::AmericaStBarthelemy,
+    Tz::AmericaStJohns,
+    Tz::AmericaStKitts,
+    Tz::AmericaStLucia,
+    Tz::AmericaStThomas,
+    Tz::AmericaStVincent,
+    Tz::AmericaSwiftCurrent,
+    Tz::AmericaTegucigalpa,
+    Tz::AmericaThule,
+    Tz::AmericaThunderBay,
+    Tz::AmericaTijuana,
+    Tz::AmericaToronto,
+    Tz::AmericaTortola,
+    Tz::AmericaVancouver,
+    Tz::AmericaVirgin,
+    Tz::AmericaWhitehorse,
+    Tz::AmericaWinnipeg,
+    Tz::AmericaYakutat,
+    Tz::AmericaYellowknife,
+    Tz::AntarcticaCasey,
+    Tz::AntarcticaDavis,
+    Tz::AntarcticaDumontDUrville,
+    Tz::AntarcticaMacquarie,
+    Tz::AntarcticaMawson,
+    Tz::AntarcticaMcMurdo,
+    Tz::AntarcticaPalmer,
+    Tz::AntarcticaRothera,
+    Tz::AntarcticaSouthPole,
+    Tz::AntarcticaSyowa,
+    Tz::AntarcticaTroll,
+    Tz::AntarcticaVostok,
+    Tz::ArcticLongyearbyen,
+    Tz::AsiaAden,
+    Tz::AsiaAlmaty,
+    Tz::AsiaAmman,
+    Tz::AsiaAnadyr,
+    Tz::AsiaAqtau,
+    Tz::AsiaAqtobe,
+    Tz::AsiaAshgabat,
+    Tz::AsiaAshkhabad,
+    Tz::AsiaAtyrau,
+    Tz::AsiaBaghdad,
+    Tz::AsiaBahrain,
+    Tz::AsiaBaku,
+    Tz::AsiaBangkok,
+    Tz::AsiaBarnaul,
+    Tz::AsiaBeirut,
+    Tz::AsiaBishkek,
+    Tz::AsiaBrunei,
+    Tz::AsiaCalcutta,
+    Tz::AsiaChita,
+    Tz::AsiaChoibalsan,
+    Tz::AsiaChongqing,
+    Tz::AsiaChungking,
+    Tz::AsiaColombo,
+    Tz::AsiaDacca,
+    Tz::AsiaDamascus,
+    Tz::AsiaDhaka,
+    Tz::AsiaDili,
+    Tz::AsiaDubai,
+    Tz::AsiaDushanbe,
+    Tz::AsiaFamagusta,
+    Tz::AsiaGaza,
+    Tz::AsiaHarbin,
+    Tz::AsiaHebron,
+    Tz::AsiaHoChiMinh,
+    Tz::AsiaHongKong,
+    Tz::AsiaHovd,
+    Tz::AsiaIrkutsk,
+    Tz::AsiaIstanbul,
+    Tz::AsiaJakarta,
+    Tz::AsiaJayapura,
+    Tz::AsiaJerusalem,
+    Tz::AsiaKabul,
+    Tz::AsiaKamchatka,
+    Tz::AsiaKarachi,
+    Tz::AsiaKashgar,
+    Tz::AsiaKathmandu,
+    Tz::AsiaKatmandu,
+    Tz::AsiaKhandyga,
+    Tz::AsiaKolkata,
+    Tz::AsiaKrasnoyarsk,
+    Tz::AsiaKualaLumpur,
+    Tz::AsiaKuching,
+    Tz::AsiaKuwait,
+    Tz::AsiaMacao,
+    Tz::AsiaMacau,
+    Tz::AsiaMagadan,
+    Tz::AsiaMakassar,
+    Tz::AsiaManila,
+    Tz::AsiaMuscat,
+    Tz::AsiaNicosia,
+    Tz::AsiaNovokuznetsk,
+    Tz::AsiaNovosibirsk,
+    Tz::AsiaOmsk,
+    Tz::AsiaOral,
+    Tz::AsiaPhnomPenh,
+    Tz::AsiaPontianak,
+    Tz::AsiaPyongyang,
+    Tz::AsiaQatar,
+    Tz::AsiaQostanay,
+    Tz::AsiaQyzylorda,
+    Tz::AsiaRangoon,
+    Tz::AsiaRiyadh,
+    Tz::AsiaSaigon,
+    Tz::AsiaSakhalin,
+    Tz::AsiaSamarkand,
+    Tz::AsiaSeoul,
+    Tz::AsiaShanghai,
+    Tz::AsiaSingapore,
+    Tz::AsiaSrednekolymsk,
+    Tz::AsiaTaipei,
+    Tz::AsiaTashkent,
+    Tz::AsiaTbilisi,
+    Tz::AsiaTehran,
+    Tz::AsiaTelAviv,
+    Tz::AsiaThimbu,
+    Tz::AsiaThimphu,
+    Tz::AsiaTokyo,
+    Tz::AsiaTomsk,
+    Tz::AsiaUjungPandang,
+    Tz::AsiaUlaanbaatar,
+    Tz::AsiaUlanBator,
+    Tz::AsiaUrumqi,
+    Tz::AsiaUstNera,
+    Tz::AsiaVientiane,
+    Tz::AsiaVladivostok,
+    Tz::AsiaYakutsk,
+    Tz::AsiaYangon,
+    Tz::AsiaYekaterinburg,
+    Tz::AsiaYerevan,
+    Tz::AtlanticAzores,
+    Tz::AtlanticBermuda,
+    Tz::AtlanticCanary,
+    Tz::AtlanticCapeVerde,
+    Tz::AtlanticFaeroe,
+    Tz::AtlanticFaroe,
+    Tz::AtlanticJanMayen,
+    Tz::AtlanticMadeira,
+    Tz::AtlanticReykjavik,
+    Tz::AtlanticSouthGeorgia,
+    Tz::AtlanticStHelena,
+    Tz::AtlanticStanley,
+    Tz::AustraliaACT,
+    Tz::AustraliaAdelaide,
+    Tz::AustraliaBrisbane,
+    Tz::AustraliaBrokenHill,
+    Tz::AustraliaCanberra,
+    Tz::AustraliaCurrie,
+    Tz::AustraliaDarwin,
+    Tz::AustraliaEucla,
+    Tz::AustraliaHobart,
+    Tz::AustraliaLHI,
+    Tz::AustraliaLindeman,
+    Tz::AustraliaLordHowe,
+    Tz::AustraliaMelbourne,
+    Tz::AustraliaNSW,
+    Tz::AustraliaNorth,
+    Tz::AustraliaPerth,
+    Tz::AustraliaQueensland,
+    Tz::AustraliaSouth,
+    Tz::AustraliaSydney,
+    Tz::AustraliaTasmania,
+    Tz::AustraliaVictoria,
+    Tz::AustraliaWest,
+    Tz::AustraliaYancowinna,
+    Tz::BrazilAcre,
+    Tz::BrazilDeNoronha,
+    Tz::BrazilEast,
+    Tz::BrazilWest,
+    Tz::CET,
+    Tz::CST6CDT,
+    Tz::CanadaAtlantic,
+    Tz::CanadaCentral,
+    Tz::CanadaEastern,
+    Tz::CanadaMountain,
+    Tz::CanadaNewfoundland,
+    Tz::CanadaPacific,
+    Tz::CanadaSaskatchewan,
+    Tz::CanadaYukon,
+    Tz::ChileContinental,
+    Tz::ChileEasterIsland,
+    Tz::Cuba,
+    Tz::EET,
+    Tz::EST,
+    Tz::EST5EDT,
+    Tz::Egypt,
+    Tz::Eire,
+    Tz::EtcGMT,
+    Tz::EtcGMTPlus0,
+    Tz::EtcGMTPlus1,
+    Tz::EtcGMTPlus10,
+    Tz::EtcGMTPlus11,
+    Tz::EtcGMTPlus12,
+    Tz::EtcGMTPlus2,
+    Tz::EtcGMTPlus3,
+    Tz::EtcGMTPlus4,
+    Tz::EtcGMTPlus5,
+    Tz::EtcGMTPlus6,
+    Tz::EtcGMTPlus7,
+    Tz::EtcGMTPlus8,
+    Tz::EtcGMTPlus9,
+    Tz::EtcGMTMinus0,
+    Tz::EtcGMTMinus1,
+    Tz::EtcGMTMinus10,
+    Tz::EtcGMTMinus11,
+    Tz::EtcGMTMinus12,
+    Tz::EtcGMTMinus13,
+    Tz::EtcGMTMinus14,
+    Tz::EtcGMTMinus2,
+    Tz::EtcGMTMinus3,
+    Tz::EtcGMTMinus4,
+    Tz::EtcGMTMinus5,
+    Tz::EtcGMTMinus6,
+    Tz::EtcGMTMinus7,
+    Tz::EtcGMTMinus8,
+    Tz::EtcGMTMinus9,
+    Tz::EtcGMT0,
+    Tz::EtcGreenwich,
+    Tz::EtcUCT,
+    Tz::EtcUTC,
+    Tz::EtcUniversal,
+    Tz::EtcZulu,
+    Tz::EuropeAmsterdam,
+    Tz::EuropeAndorra,
+    Tz::EuropeAstrakhan,
+    Tz::EuropeAthens,
+    Tz::EuropeBelfast,
+    Tz::EuropeBelgrade,
+    Tz::EuropeBerlin,
+    Tz::EuropeBratislava,
+    Tz::EuropeBrussels,
+    Tz::EuropeBucharest,
+    Tz::EuropeBudapest,
+    Tz::EuropeBusingen,
+    Tz::EuropeChisinau,
+    Tz::EuropeCopenhagen,
+    Tz::EuropeDublin,
+    Tz::EuropeGibraltar,
+    Tz::EuropeGuernsey,
+    Tz::EuropeHelsinki,
+    Tz::EuropeIsleOfMan,
+    Tz::EuropeIstanbul,
+    Tz::EuropeJersey,
+    Tz::EuropeKaliningrad,
+    Tz::EuropeKiev,
+    Tz::EuropeKirov,
+    Tz::EuropeKyiv,
+    Tz::EuropeLisbon,
+    Tz::EuropeLjubljana,
+    Tz::EuropeLondon,
+    Tz::EuropeLuxembourg,
+    Tz::EuropeMadrid,
+    Tz::EuropeMalta,
+    Tz::EuropeMariehamn,
+    Tz::EuropeMinsk,
+    Tz::EuropeMonaco,
+    Tz::EuropeMoscow,
+    Tz::EuropeNicosia,
+    Tz::EuropeOslo,
+    Tz::EuropeParis,
+    Tz::EuropePodgorica,
+    Tz::EuropePrague,
+    Tz::EuropeRiga,
+    Tz::EuropeRome,
+    Tz::EuropeSamara,
+    Tz::EuropeSanMarino,
+    Tz::EuropeSarajevo,
+    Tz::EuropeSaratov,
+    Tz::EuropeSimferopol,
+    Tz::EuropeSkopje,
+    Tz::EuropeSofia,
+    Tz::EuropeStockholm,
+    Tz::EuropeTallinn,
+    Tz::EuropeTirane,
+    Tz::EuropeTiraspol,
+    Tz::EuropeUlyanovsk,
+    Tz::EuropeUzhgorod,
+    Tz::EuropeVaduz,
+    Tz::EuropeVatican,
+    Tz::EuropeVienna,
+    Tz::EuropeVilnius,
+    Tz::EuropeVolgograd,
+    Tz::EuropeWarsaw,
+    Tz::EuropeZagreb,
+    Tz::EuropeZaporozhye,
+    Tz::EuropeZurich,
+    Tz::GB,
+    Tz::GBEire,
+    Tz::GMT,
+    Tz::GMTPlus0,
+    Tz::GMTMinus0,
+    Tz::GMT0,
+    Tz::Greenwich,
+    Tz::HST,
+    Tz::Hongkong,
+    Tz::Iceland,
+    Tz::IndianAntananarivo,
+    Tz::IndianChagos,
+    Tz::IndianChristmas,
+    Tz::IndianCocos,
+    Tz::IndianComoro,
+    Tz::IndianKerguelen,
+    Tz::IndianMahe,
+    Tz::IndianMaldives,
+    Tz::IndianMauritius,
+    Tz::IndianMayotte,
+    Tz::IndianReunion,
+    Tz::Iran,
+    Tz::Israel,
+    Tz::Jamaica,
+    Tz::Japan,
+    Tz::Kwajalein,
+    Tz::Libya,
+    Tz::MET,
+    Tz::MST,
+    Tz::MST7MDT,
+    Tz::MexicoBajaNorte,
+    Tz::MexicoBajaSur,
+    Tz::MexicoGeneral,
+    Tz::NZ,
+    Tz::NZCHAT,
+    Tz::Navajo,
+    Tz::PRC,
+    Tz::PST8PDT,
+    Tz::PacificApia,
+    Tz::PacificAuckland,
+    Tz::PacificBougainville,
+    Tz::PacificChatham,
+    Tz::PacificChuuk,
+    Tz::PacificEaster,
+    Tz::PacificEfate,
+    Tz::PacificEnderbury,
+    Tz::PacificFakaofo,
+    Tz::PacificFiji,
+    Tz::PacificFunafuti,
+    Tz::PacificGalapagos,
+    Tz::PacificGambier,
+    Tz::PacificGuadalcanal,
+    Tz::PacificGuam,
+    Tz::PacificHonolulu,
+    Tz::PacificJohnston,
+    Tz::PacificKanton,
+    Tz::PacificKiritimati,
+    Tz::PacificKosrae,
+    Tz::PacificKwajalein,
+    Tz::PacificMajuro,
+    Tz::PacificMarquesas,
+    Tz::PacificMidway,
+    Tz::PacificNauru,
+    Tz::PacificNiue,
+    Tz::PacificNorfolk,
+    Tz::PacificNoumea,
+    Tz::PacificPagoPago,
+    Tz::PacificPalau,
+    Tz::PacificPitcairn,
+    Tz::PacificPohnpei,
+    Tz::PacificPonape,
+    Tz::PacificPortMoresby,
+    Tz::PacificRarotonga,
+    Tz::PacificSaipan,
+    Tz::PacificSamoa,
+    Tz::PacificTahiti,
+    Tz::PacificTarawa,
+    Tz::PacificTongatapu,
+    Tz::PacificTruk,
+    Tz::PacificWake,
+    Tz::PacificWallis,
+    Tz::PacificYap,
+    Tz::Poland,
+    Tz::Portugal,
+    Tz::ROC,
+    Tz::ROK,
+    Tz::Singapore,
+    Tz::Turkey,
+    Tz::UCT,
+    Tz::USAlaska,
+    Tz::USAleutian,
+    Tz::USArizona,
+    Tz::USCentral,
+    Tz::USEastIndiana,
+    Tz::USEastern,
+    Tz::USHawaii,
+    Tz::USIndianaStarke,
+    Tz::USMichigan,
+    Tz::USMountain,
+    Tz::USPacific,
+    Tz::USSamoa,
+    Tz::UTC,
+    Tz::Universal,
+    Tz::WSU,
+    Tz::WET,
+    Tz::Zulu,
+]
+
+/// The names, in the same order, and the line of zones.txt with the changes.
+pub(package) static NAMES: [(&str, u16); 597] = [
+    ("Africa/Abidjan", 0),
+    ("Africa/Accra", 0),
+    ("Africa/Addis_Ababa", 1),
+    ("Africa/Algiers", 2),
+    ("Africa/Asmara", 1),
+    ("Africa/Asmera", 1),
+    ("Africa/Bamako", 0),
+    ("Africa/Bangui", 3),
+    ("Africa/Banjul", 0),
+    ("Africa/Bissau", 4),
+    ("Africa/Blantyre", 5),
+    ("Africa/Brazzaville", 3),
+    ("Africa/Bujumbura", 5),
+    ("Africa/Cairo", 6),
+    ("Africa/Casablanca", 7),
+    ("Africa/Ceuta", 8),
+    ("Africa/Conakry", 0),
+    ("Africa/Dakar", 0),
+    ("Africa/Dar_es_Salaam", 1),
+    ("Africa/Djibouti", 1),
+    ("Africa/Douala", 3),
+    ("Africa/El_Aaiun", 9),
+    ("Africa/Freetown", 0),
+    ("Africa/Gaborone", 5),
+    ("Africa/Harare", 5),
+    ("Africa/Johannesburg", 10),
+    ("Africa/Juba", 11),
+    ("Africa/Kampala", 1),
+    ("Africa/Khartoum", 12),
+    ("Africa/Kigali", 5),
+    ("Africa/Kinshasa", 3),
+    ("Africa/Lagos", 3),
+    ("Africa/Libreville", 3),
+    ("Africa/Lome", 0),
+    ("Africa/Luanda", 3),
+    ("Africa/Lubumbashi", 5),
+    ("Africa/Lusaka", 5),
+    ("Africa/Malabo", 3),
+    ("Africa/Maputo", 5),
+    ("Africa/Maseru", 10),
+    ("Africa/Mbabane", 10),
+    ("Africa/Mogadishu", 1),
+    ("Africa/Monrovia", 13),
+    ("Africa/Nairobi", 1),
+    ("Africa/Ndjamena", 14),
+    ("Africa/Niamey", 3),
+    ("Africa/Nouakchott", 0),
+    ("Africa/Ouagadougou", 0),
+    ("Africa/Porto-Novo", 3),
+    ("Africa/Sao_Tome", 15),
+    ("Africa/Timbuktu", 0),
+    ("Africa/Tripoli", 16),
+    ("Africa/Tunis", 17),
+    ("Africa/Windhoek", 18),
+    ("America/Adak", 19),
+    ("America/Anchorage", 20),
+    ("America/Anguilla", 21),
+    ("America/Antigua", 21),
+    ("America/Araguaina", 22),
+    ("America/Argentina/Buenos_Aires", 23),
+    ("America/Argentina/Catamarca", 24),
+    ("America/Argentina/ComodRivadavia", 24),
+    ("America/Argentina/Cordoba", 25),
+    ("America/Argentina/Jujuy", 26),
+    ("America/Argentina/La_Rioja", 27),
+    ("America/Argentina/Mendoza", 28),
+    ("America/Argentina/Rio_Gallegos", 29),
+    ("America/Argentina/Salta", 30),
+    ("America/Argentina/San_Juan", 31),
+    ("America/Argentina/San_Luis", 32),
+    ("America/Argentina/Tucuman", 33),
+    ("America/Argentina/Ushuaia", 34),
+    ("America/Aruba", 21),
+    ("America/Asuncion", 35),
+    ("America/Atikokan", 36),
+    ("America/Atka", 19),
+    ("America/Bahia", 37),
+    ("America/Bahia_Banderas", 38),
+    ("America/Barbados", 39),
+    ("America/Belem", 40),
+    ("America/Belize", 41),
+    ("America/Blanc-Sablon", 21),
+    ("America/Boa_Vista", 42),
+    ("America/Bogota", 43),
+    ("America/Boise", 44),
+    ("America/Buenos_Aires", 23),
+    ("America/Cambridge_Bay", 45),
+    ("America/Campo_Grande", 46),
+    ("America/Cancun", 47),
+    ("America/Caracas", 48),
+    ("America/Catamarca", 24),
+    ("America/Cayenne", 49),
+    ("America/Cayman", 36),
+    ("America/Chicago", 50),
+    ("America/Chihuahua", 51),
+    ("America/Ciudad_Juarez", 52),
+    ("America/Coral_Harbour", 36),
+    ("America/Cordoba", 25),
+    ("America/Costa_Rica", 53),
+    ("America/Coyhaique", 54),
+    ("America/Creston", 55),
+    ("America/Cuiaba", 56),
+    ("America/Curacao", 21),
+    ("America/Danmarkshavn", 57),
+    ("America/Dawson", 58),
+    ("America/Dawson_Creek", 59),
+    ("America/Denver", 60),
+    ("America/Detroit", 61),
+    ("America/Dominica", 21),
+    ("America/Edmonton", 62),
+    ("America/Eirunepe", 63),
+    ("America/El_Salvador", 64),
+    ("America/Ensenada", 65),
+    ("America/Fort_Nelson", 66),
+    ("America/Fort_Wayne", 67),
+    ("America/Fortaleza", 68),
+    ("America/Glace_Bay", 69),
+    ("America/Godthab", 70),
+    ("America/Goose_Bay", 71),
+    ("America/Grand_Turk", 72),
+    ("America/Grenada", 21),
+    ("America/Guadeloupe", 21),
+    ("America/Guatemala", 73),
+    ("America/Guayaquil", 74),
+    ("America/Guyana", 75),
+    ("America/Halifax", 76),
+    ("America/Havana", 77),
+    ("America/Hermosillo", 78),
+    ("America/Indiana/Indianapolis", 67),
+    ("America/Indiana/Knox", 79),
+    ("America/Indiana/Marengo", 80),
+    ("America/Indiana/Petersburg", 81),
+    ("America/Indiana/Tell_City", 82),
+    ("America/Indiana/Vevay", 83),
+    ("America/Indiana/Vincennes", 84),
+    ("America/Indiana/Winamac", 85),
+    ("America/Indianapolis", 67),
+    ("America/Inuvik", 86),
+    ("America/Iqaluit", 87),
+    ("America/Jamaica", 88),
+    ("America/Jujuy", 26),
+    ("America/Juneau", 89),
+    ("America/Kentucky/Louisville", 90),
+    ("America/Kentucky/Monticello", 91),
+    ("America/Knox_IN", 79),
+    ("America/Kralendijk", 21),
+    ("America/La_Paz", 92),
+    ("America/Lima", 93),
+    ("America/Los_Angeles", 94),
+    ("America/Louisville", 90),
+    ("America/Lower_Princes", 21),
+    ("America/Maceio", 95),
+    ("America/Managua", 96),
+    ("America/Manaus", 97),
+    ("America/Marigot", 21),
+    ("America/Martinique", 98),
+    ("America/Matamoros", 99),
+    ("America/Mazatlan", 100),
+    ("America/Mendoza", 28),
+    ("America/Menominee", 101),
+    ("America/Merida", 102),
+    ("America/Metlakatla", 103),
+    ("America/Mexico_City", 104),
+    ("America/Miquelon", 105),
+    ("America/Moncton", 106),
+    ("America/Monterrey", 107),
+    ("America/Montevideo", 108),
+    ("America/Montreal", 109),
+    ("America/Montserrat", 21),
+    ("America/Nassau", 109),
+    ("America/New_York", 110),
+    ("America/Nipigon", 109),
+    ("America/Nome", 111),
+    ("America/Noronha", 112),
+    ("America/North_Dakota/Beulah", 113),
+    ("America/North_Dakota/Center", 114),
+    ("America/North_Dakota/New_Salem", 115),
+    ("America/Nuuk", 70),
+    ("America/Ojinaga", 116),
+    ("America/Panama", 36),
+    ("America/Pangnirtung", 87),
+    ("America/Paramaribo", 117),
+    ("America/Phoenix", 55),
+    ("America/Port-au-Prince", 118),
+    ("America/Port_of_Spain", 21),
+    ("America/Porto_Acre", 119),
+    ("America/Porto_Velho", 120),
+    ("America/Puerto_Rico", 21),
+    ("America/Punta_Arenas", 121),
+    ("America/Rainy_River", 122),
+    ("America/Rankin_Inlet", 123),
+    ("America/Recife", 124),
+    ("America/Regina", 125),
+    ("America/Resolute", 126),
+    ("America/Rio_Branco", 119),
+    ("America/Rosario", 25),
+    ("America/Santa_Isabel", 65),
+    ("America/Santarem", 127),
+    ("America/Santiago", 128),
+    ("America/Santo_Domingo", 129),
+    ("America/Sao_Paulo", 130),
+    ("America/Scoresbysund", 131),
+    ("America/Shiprock", 60),
+    ("America/Sitka", 132),
+    ("America/St_Barthelemy", 21),
+    ("America/St_Johns", 133),
+    ("America/St_Kitts", 21),
+    ("America/St_Lucia", 21),
+    ("America/St_Thomas", 21),
+    ("America/St_Vincent", 21),
+    ("America/Swift_Current", 134),
+    ("America/Tegucigalpa", 135),
+    ("America/Thule", 136),
+    ("America/Thunder_Bay", 109),
+    ("America/Tijuana", 65),
+    ("America/Toronto", 109),
+    ("America/Tortola", 21),
+    ("America/Vancouver", 137),
+    ("America/Virgin", 21),
+    ("America/Whitehorse", 138),
+    ("America/Winnipeg", 122),
+    ("America/Yakutat", 139),
+    ("America/Yellowknife", 62),
+    ("Antarctica/Casey", 140),
+    ("Antarctica/Davis", 141),
+    ("Antarctica/DumontDUrville", 142),
+    ("Antarctica/Macquarie", 143),
+    ("Antarctica/Mawson", 144),
+    ("Antarctica/McMurdo", 145),
+    ("Antarctica/Palmer", 146),
+    ("Antarctica/Rothera", 147),
+    ("Antarctica/South_Pole", 145),
+    ("Antarctica/Syowa", 148),
+    ("Antarctica/Troll", 149),
+    ("Antarctica/Vostok", 150),
+    ("Arctic/Longyearbyen", 151),
+    ("Asia/Aden", 148),
+    ("Asia/Almaty", 152),
+    ("Asia/Amman", 153),
+    ("Asia/Anadyr", 154),
+    ("Asia/Aqtau", 155),
+    ("Asia/Aqtobe", 156),
+    ("Asia/Ashgabat", 157),
+    ("Asia/Ashkhabad", 157),
+    ("Asia/Atyrau", 158),
+    ("Asia/Baghdad", 159),
+    ("Asia/Bahrain", 160),
+    ("Asia/Baku", 161),
+    ("Asia/Bangkok", 162),
+    ("Asia/Barnaul", 163),
+    ("Asia/Beirut", 164),
+    ("Asia/Bishkek", 165),
+    ("Asia/Brunei", 166),
+    ("Asia/Calcutta", 167),
+    ("Asia/Chita", 168),
+    ("Asia/Choibalsan", 169),
+    ("Asia/Chongqing", 170),
+    ("Asia/Chungking", 170),
+    ("Asia/Colombo", 171),
+    ("Asia/Dacca", 172),
+    ("Asia/Damascus", 173),
+    ("Asia/Dhaka", 172),
+    ("Asia/Dili", 174),
+    ("Asia/Dubai", 175),
+    ("Asia/Dushanbe", 176),
+    ("Asia/Famagusta", 177),
+    ("Asia/Gaza", 178),
+    ("Asia/Harbin", 170),
+    ("Asia/Hebron", 179),
+    ("Asia/Ho_Chi_Minh", 180),
+    ("Asia/Hong_Kong", 181),
+    ("Asia/Hovd", 182),
+    ("Asia/Irkutsk", 183),
+    ("Asia/Istanbul", 184),
+    ("Asia/Jakarta", 185),
+    ("Asia/Jayapura", 186),
+    ("Asia/Jerusalem", 187),
+    ("Asia/Kabul", 188),
+    ("Asia/Kamchatka", 189),
+    ("Asia/Karachi", 190),
+    ("Asia/Kashgar", 191),
+    ("Asia/Kathmandu", 192),
+    ("Asia/Katmandu", 192),
+    ("Asia/Khandyga", 193),
+    ("Asia/Kolkata", 167),
+    ("Asia/Krasnoyarsk", 194),
+    ("Asia/Kuala_Lumpur", 195),
+    ("Asia/Kuching", 166),
+    ("Asia/Kuwait", 148),
+    ("Asia/Macao", 196),
+    ("Asia/Macau", 196),
+    ("Asia/Magadan", 197),
+    ("Asia/Makassar", 198),
+    ("Asia/Manila", 199),
+    ("Asia/Muscat", 175),
+    ("Asia/Nicosia", 200),
+    ("Asia/Novokuznetsk", 201),
+    ("Asia/Novosibirsk", 202),
+    ("Asia/Omsk", 203),
+    ("Asia/Oral", 204),
+    ("Asia/Phnom_Penh", 162),
+    ("Asia/Pontianak", 205),
+    ("Asia/Pyongyang", 206),
+    ("Asia/Qatar", 160),
+    ("Asia/Qostanay", 207),
+    ("Asia/Qyzylorda", 208),
+    ("Asia/Rangoon", 209),
+    ("Asia/Riyadh", 148),
+    ("Asia/Saigon", 180),
+    ("Asia/Sakhalin", 210),
+    ("Asia/Samarkand", 211),
+    ("Asia/Seoul", 212),
+    ("Asia/Shanghai", 170),
+    ("Asia/Singapore", 195),
+    ("Asia/Srednekolymsk", 213),
+    ("Asia/Taipei", 214),
+    ("Asia/Tashkent", 215),
+    ("Asia/Tbilisi", 216),
+    ("Asia/Tehran", 217),
+    ("Asia/Tel_Aviv", 187),
+    ("Asia/Thimbu", 218),
+    ("Asia/Thimphu", 218),
+    ("Asia/Tokyo", 219),
+    ("Asia/Tomsk", 220),
+    ("Asia/Ujung_Pandang", 198),
+    ("Asia/Ulaanbaatar", 169),
+    ("Asia/Ulan_Bator", 169),
+    ("Asia/Urumqi", 191),
+    ("Asia/Ust-Nera", 221),
+    ("Asia/Vientiane", 162),
+    ("Asia/Vladivostok", 222),
+    ("Asia/Yakutsk", 223),
+    ("Asia/Yangon", 209),
+    ("Asia/Yekaterinburg", 224),
+    ("Asia/Yerevan", 225),
+    ("Atlantic/Azores", 226),
+    ("Atlantic/Bermuda", 227),
+    ("Atlantic/Canary", 228),
+    ("Atlantic/Cape_Verde", 229),
+    ("Atlantic/Faeroe", 230),
+    ("Atlantic/Faroe", 230),
+    ("Atlantic/Jan_Mayen", 151),
+    ("Atlantic/Madeira", 231),
+    ("Atlantic/Reykjavik", 0),
+    ("Atlantic/South_Georgia", 232),
+    ("Atlantic/St_Helena", 0),
+    ("Atlantic/Stanley", 233),
+    ("Australia/ACT", 234),
+    ("Australia/Adelaide", 235),
+    ("Australia/Brisbane", 236),
+    ("Australia/Broken_Hill", 237),
+    ("Australia/Canberra", 234),
+    ("Australia/Currie", 238),
+    ("Australia/Darwin", 239),
+    ("Australia/Eucla", 240),
+    ("Australia/Hobart", 238),
+    ("Australia/LHI", 241),
+    ("Australia/Lindeman", 242),
+    ("Australia/Lord_Howe", 241),
+    ("Australia/Melbourne", 243),
+    ("Australia/NSW", 234),
+    ("Australia/North", 239),
+    ("Australia/Perth", 244),
+    ("Australia/Queensland", 236),
+    ("Australia/South", 235),
+    ("Australia/Sydney", 234),
+    ("Australia/Tasmania", 238),
+    ("Australia/Victoria", 243),
+    ("Australia/West", 244),
+    ("Australia/Yancowinna", 237),
+    ("Brazil/Acre", 119),
+    ("Brazil/DeNoronha", 112),
+    ("Brazil/East", 130),
+    ("Brazil/West", 97),
+    ("CET", 245),
+    ("CST6CDT", 50),
+    ("Canada/Atlantic", 76),
+    ("Canada/Central", 122),
+    ("Canada/Eastern", 109),
+    ("Canada/Mountain", 62),
+    ("Canada/Newfoundland", 133),
+    ("Canada/Pacific", 137),
+    ("Canada/Saskatchewan", 125),
+    ("Canada/Yukon", 138),
+    ("Chile/Continental", 128),
+    ("Chile/EasterIsland", 246),
+    ("Cuba", 77),
+    ("EET", 247),
+    ("EST", 36),
+    ("EST5EDT", 110),
+    ("Egypt", 6),
+    ("Eire", 248),
+    ("Etc/GMT", 249),
+    ("Etc/GMT+0", 249),
+    ("Etc/GMT+1", 250),
+    ("Etc/GMT+10", 251),
+    ("Etc/GMT+11", 252),
+    ("Etc/GMT+12", 253),
+    ("Etc/GMT+2", 254),
+    ("Etc/GMT+3", 255),
+    ("Etc/GMT+4", 256),
+    ("Etc/GMT+5", 257),
+    ("Etc/GMT+6", 258),
+    ("Etc/GMT+7", 259),
+    ("Etc/GMT+8", 260),
+    ("Etc/GMT+9", 261),
+    ("Etc/GMT-0", 249),
+    ("Etc/GMT-1", 262),
+    ("Etc/GMT-10", 263),
+    ("Etc/GMT-11", 264),
+    ("Etc/GMT-12", 265),
+    ("Etc/GMT-13", 266),
+    ("Etc/GMT-14", 267),
+    ("Etc/GMT-2", 268),
+    ("Etc/GMT-3", 269),
+    ("Etc/GMT-4", 270),
+    ("Etc/GMT-5", 271),
+    ("Etc/GMT-6", 272),
+    ("Etc/GMT-7", 273),
+    ("Etc/GMT-8", 274),
+    ("Etc/GMT-9", 275),
+    ("Etc/GMT0", 249),
+    ("Etc/Greenwich", 249),
+    ("Etc/UCT", 276),
+    ("Etc/UTC", 276),
+    ("Etc/Universal", 276),
+    ("Etc/Zulu", 276),
+    ("Europe/Amsterdam", 245),
+    ("Europe/Andorra", 277),
+    ("Europe/Astrakhan", 278),
+    ("Europe/Athens", 247),
+    ("Europe/Belfast", 279),
+    ("Europe/Belgrade", 280),
+    ("Europe/Berlin", 151),
+    ("Europe/Bratislava", 281),
+    ("Europe/Brussels", 245),
+    ("Europe/Bucharest", 282),
+    ("Europe/Budapest", 283),
+    ("Europe/Busingen", 284),
+    ("Europe/Chisinau", 285),
+    ("Europe/Copenhagen", 151),
+    ("Europe/Dublin", 248),
+    ("Europe/Gibraltar", 286),
+    ("Europe/Guernsey", 279),
+    ("Europe/Helsinki", 287),
+    ("Europe/Isle_of_Man", 279),
+    ("Europe/Istanbul", 184),
+    ("Europe/Jersey", 279),
+    ("Europe/Kaliningrad", 288),
+    ("Europe/Kiev", 289),
+    ("Europe/Kirov", 290),
+    ("Europe/Kyiv", 289),
+    ("Europe/Lisbon", 291),
+    ("Europe/Ljubljana", 280),
+    ("Europe/London", 279),
+    ("Europe/Luxembourg", 245),
+    ("Europe/Madrid", 292),
+    ("Europe/Malta", 293),
+    ("Europe/Mariehamn", 287),
+    ("Europe/Minsk", 294),
+    ("Europe/Monaco", 295),
+    ("Europe/Moscow", 296),
+    ("Europe/Nicosia", 200),
+    ("Europe/Oslo", 151),
+    ("Europe/Paris", 295),
+    ("Europe/Podgorica", 280),
+    ("Europe/Prague", 281),
+    ("Europe/Riga", 297),
+    ("Europe/Rome", 298),
+    ("Europe/Samara", 299),
+    ("Europe/San_Marino", 298),
+    ("Europe/Sarajevo", 280),
+    ("Europe/Saratov", 300),
+    ("Europe/Simferopol", 301),
+    ("Europe/Skopje", 280),
+    ("Europe/Sofia", 302),
+    ("Europe/Stockholm", 151),
+    ("Europe/Tallinn", 303),
+    ("Europe/Tirane", 304),
+    ("Europe/Tiraspol", 285),
+    ("Europe/Ulyanovsk", 305),
+    ("Europe/Uzhgorod", 289),
+    ("Europe/Vaduz", 284),
+    ("Europe/Vatican", 298),
+    ("Europe/Vienna", 306),
+    ("Europe/Vilnius", 307),
+    ("Europe/Volgograd", 308),
+    ("Europe/Warsaw", 309),
+    ("Europe/Zagreb", 280),
+    ("Europe/Zaporozhye", 289),
+    ("Europe/Zurich", 284),
+    ("GB", 279),
+    ("GB-Eire", 279),
+    ("GMT", 249),
+    ("GMT+0", 249),
+    ("GMT-0", 249),
+    ("GMT0", 249),
+    ("Greenwich", 249),
+    ("HST", 310),
+    ("Hongkong", 181),
+    ("Iceland", 0),
+    ("Indian/Antananarivo", 1),
+    ("Indian/Chagos", 311),
+    ("Indian/Christmas", 162),
+    ("Indian/Cocos", 209),
+    ("Indian/Comoro", 1),
+    ("Indian/Kerguelen", 312),
+    ("Indian/Mahe", 175),
+    ("Indian/Maldives", 312),
+    ("Indian/Mauritius", 313),
+    ("Indian/Mayotte", 1),
+    ("Indian/Reunion", 175),
+    ("Iran", 217),
+    ("Israel", 187),
+    ("Jamaica", 88),
+    ("Japan", 219),
+    ("Kwajalein", 314),
+    ("Libya", 16),
+    ("MET", 245),
+    ("MST", 55),
+    ("MST7MDT", 60),
+    ("Mexico/BajaNorte", 65),
+    ("Mexico/BajaSur", 100),
+    ("Mexico/General", 104),
+    ("NZ", 145),
+    ("NZ-CHAT", 315),
+    ("Navajo", 60),
+    ("PRC", 170),
+    ("PST8PDT", 94),
+    ("Pacific/Apia", 316),
+    ("Pacific/Auckland", 145),
+    ("Pacific/Bougainville", 317),
+    ("Pacific/Chatham", 315),
+    ("Pacific/Chuuk", 142),
+    ("Pacific/Easter", 246),
+    ("Pacific/Efate", 318),
+    ("Pacific/Enderbury", 319),
+    ("Pacific/Fakaofo", 320),
+    ("Pacific/Fiji", 321),
+    ("Pacific/Funafuti", 322),
+    ("Pacific/Galapagos", 323),
+    ("Pacific/Gambier", 324),
+    ("Pacific/Guadalcanal", 325),
+    ("Pacific/Guam", 326),
+    ("Pacific/Honolulu", 310),
+    ("Pacific/Johnston", 310),
+    ("Pacific/Kanton", 319),
+    ("Pacific/Kiritimati", 327),
+    ("Pacific/Kosrae", 328),
+    ("Pacific/Kwajalein", 314),
+    ("Pacific/Majuro", 322),
+    ("Pacific/Marquesas", 329),
+    ("Pacific/Midway", 330),
+    ("Pacific/Nauru", 331),
+    ("Pacific/Niue", 332),
+    ("Pacific/Norfolk", 333),
+    ("Pacific/Noumea", 334),
+    ("Pacific/Pago_Pago", 330),
+    ("Pacific/Palau", 335),
+    ("Pacific/Pitcairn", 336),
+    ("Pacific/Pohnpei", 325),
+    ("Pacific/Ponape", 325),
+    ("Pacific/Port_Moresby", 142),
+    ("Pacific/Rarotonga", 337),
+    ("Pacific/Saipan", 326),
+    ("Pacific/Samoa", 330),
+    ("Pacific/Tahiti", 338),
+    ("Pacific/Tarawa", 322),
+    ("Pacific/Tongatapu", 339),
+    ("Pacific/Truk", 142),
+    ("Pacific/Wake", 322),
+    ("Pacific/Wallis", 322),
+    ("Pacific/Yap", 142),
+    ("Poland", 309),
+    ("Portugal", 291),
+    ("ROC", 214),
+    ("ROK", 212),
+    ("Singapore", 195),
+    ("Turkey", 184),
+    ("UCT", 276),
+    ("US/Alaska", 20),
+    ("US/Aleutian", 19),
+    ("US/Arizona", 55),
+    ("US/Central", 50),
+    ("US/East-Indiana", 67),
+    ("US/Eastern", 110),
+    ("US/Hawaii", 310),
+    ("US/Indiana-Starke", 79),
+    ("US/Michigan", 61),
+    ("US/Mountain", 60),
+    ("US/Pacific", 94),
+    ("US/Samoa", 330),
+    ("UTC", 276),
+    ("Universal", 276),
+    ("W-SU", 296),
+    ("WET", 291),
+    ("Zulu", 276),
+]

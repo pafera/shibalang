@@ -1,0 +1,200 @@
+//! The zones of `Asia`; made by tools/generate.py.
+use pkg::Tz
+
+pub const ADEN: Tz = Tz::AsiaAden
+
+pub const ALMATY: Tz = Tz::AsiaAlmaty
+
+pub const AMMAN: Tz = Tz::AsiaAmman
+
+pub const ANADYR: Tz = Tz::AsiaAnadyr
+
+pub const AQTAU: Tz = Tz::AsiaAqtau
+
+pub const AQTOBE: Tz = Tz::AsiaAqtobe
+
+pub const ASHGABAT: Tz = Tz::AsiaAshgabat
+
+pub const ASHKHABAD: Tz = Tz::AsiaAshkhabad
+
+pub const ATYRAU: Tz = Tz::AsiaAtyrau
+
+pub const BAGHDAD: Tz = Tz::AsiaBaghdad
+
+pub const BAHRAIN: Tz = Tz::AsiaBahrain
+
+pub const BAKU: Tz = Tz::AsiaBaku
+
+pub const BANGKOK: Tz = Tz::AsiaBangkok
+
+pub const BARNAUL: Tz = Tz::AsiaBarnaul
+
+pub const BEIRUT: Tz = Tz::AsiaBeirut
+
+pub const BISHKEK: Tz = Tz::AsiaBishkek
+
+pub const BRUNEI: Tz = Tz::AsiaBrunei
+
+pub const CALCUTTA: Tz = Tz::AsiaCalcutta
+
+pub const CHITA: Tz = Tz::AsiaChita
+
+pub const CHOIBALSAN: Tz = Tz::AsiaChoibalsan
+
+pub const CHONGQING: Tz = Tz::AsiaChongqing
+
+pub const CHUNGKING: Tz = Tz::AsiaChungking
+
+pub const COLOMBO: Tz = Tz::AsiaColombo
+
+pub const DACCA: Tz = Tz::AsiaDacca
+
+pub const DAMASCUS: Tz = Tz::AsiaDamascus
+
+pub const DHAKA: Tz = Tz::AsiaDhaka
+
+pub const DILI: Tz = Tz::AsiaDili
+
+pub const DUBAI: Tz = Tz::AsiaDubai
+
+pub const DUSHANBE: Tz = Tz::AsiaDushanbe
+
+pub const FAMAGUSTA: Tz = Tz::AsiaFamagusta
+
+pub const GAZA: Tz = Tz::AsiaGaza
+
+pub const HARBIN: Tz = Tz::AsiaHarbin
+
+pub const HEBRON: Tz = Tz::AsiaHebron
+
+pub const HO_CHI_MINH: Tz = Tz::AsiaHoChiMinh
+
+pub const HONG_KONG: Tz = Tz::AsiaHongKong
+
+pub const HOVD: Tz = Tz::AsiaHovd
+
+pub const IRKUTSK: Tz = Tz::AsiaIrkutsk
+
+pub const ISTANBUL: Tz = Tz::AsiaIstanbul
+
+pub const JAKARTA: Tz = Tz::AsiaJakarta
+
+pub const JAYAPURA: Tz = Tz::AsiaJayapura
+
+pub const JERUSALEM: Tz = Tz::AsiaJerusalem
+
+pub const KABUL: Tz = Tz::AsiaKabul
+
+pub const KAMCHATKA: Tz = Tz::AsiaKamchatka
+
+pub const KARACHI: Tz = Tz::AsiaKarachi
+
+pub const KASHGAR: Tz = Tz::AsiaKashgar
+
+pub const KATHMANDU: Tz = Tz::AsiaKathmandu
+
+pub const KATMANDU: Tz = Tz::AsiaKatmandu
+
+pub const KHANDYGA: Tz = Tz::AsiaKhandyga
+
+pub const KOLKATA: Tz = Tz::AsiaKolkata
+
+pub const KRASNOYARSK: Tz = Tz::AsiaKrasnoyarsk
+
+pub const KUALA_LUMPUR: Tz = Tz::AsiaKualaLumpur
+
+pub const KUCHING: Tz = Tz::AsiaKuching
+
+pub const KUWAIT: Tz = Tz::AsiaKuwait
+
+pub const MACAO: Tz = Tz::AsiaMacao
+
+pub const MACAU: Tz = Tz::AsiaMacau
+
+pub const MAGADAN: Tz = Tz::AsiaMagadan
+
+pub const MAKASSAR: Tz = Tz::AsiaMakassar
+
+pub const MANILA: Tz = Tz::AsiaManila
+
+pub const MUSCAT: Tz = Tz::AsiaMuscat
+
+pub const NICOSIA: Tz = Tz::AsiaNicosia
+
+pub const NOVOKUZNETSK: Tz = Tz::AsiaNovokuznetsk
+
+pub const NOVOSIBIRSK: Tz = Tz::AsiaNovosibirsk
+
+pub const OMSK: Tz = Tz::AsiaOmsk
+
+pub const ORAL: Tz = Tz::AsiaOral
+
+pub const PHNOM_PENH: Tz = Tz::AsiaPhnomPenh
+
+pub const PONTIANAK: Tz = Tz::AsiaPontianak
+
+pub const PYONGYANG: Tz = Tz::AsiaPyongyang
+
+pub const QATAR: Tz = Tz::AsiaQatar
+
+pub const QOSTANAY: Tz = Tz::AsiaQostanay
+
+pub const QYZYLORDA: Tz = Tz::AsiaQyzylorda
+
+pub const RANGOON: Tz = Tz::AsiaRangoon
+
+pub const RIYADH: Tz = Tz::AsiaRiyadh
+
+pub const SAIGON: Tz = Tz::AsiaSaigon
+
+pub const SAKHALIN: Tz = Tz::AsiaSakhalin
+
+pub const SAMARKAND: Tz = Tz::AsiaSamarkand
+
+pub const SEOUL: Tz = Tz::AsiaSeoul
+
+pub const SHANGHAI: Tz = Tz::AsiaShanghai
+
+pub const SINGAPORE: Tz = Tz::AsiaSingapore
+
+pub const SREDNEKOLYMSK: Tz = Tz::AsiaSrednekolymsk
+
+pub const TAIPEI: Tz = Tz::AsiaTaipei
+
+pub const TASHKENT: Tz = Tz::AsiaTashkent
+
+pub const TBILISI: Tz = Tz::AsiaTbilisi
+
+pub const TEHRAN: Tz = Tz::AsiaTehran
+
+pub const TEL_AVIV: Tz = Tz::AsiaTelAviv
+
+pub const THIMBU: Tz = Tz::AsiaThimbu
+
+pub const THIMPHU: Tz = Tz::AsiaThimphu
+
+pub const TOKYO: Tz = Tz::AsiaTokyo
+
+pub const TOMSK: Tz = Tz::AsiaTomsk
+
+pub const UJUNG_PANDANG: Tz = Tz::AsiaUjungPandang
+
+pub const ULAANBAATAR: Tz = Tz::AsiaUlaanbaatar
+
+pub const ULAN_BATOR: Tz = Tz::AsiaUlanBator
+
+pub const URUMQI: Tz = Tz::AsiaUrumqi
+
+pub const UST_NERA: Tz = Tz::AsiaUstNera
+
+pub const VIENTIANE: Tz = Tz::AsiaVientiane
+
+pub const VLADIVOSTOK: Tz = Tz::AsiaVladivostok
+
+pub const YAKUTSK: Tz = Tz::AsiaYakutsk
+
+pub const YANGON: Tz = Tz::AsiaYangon
+
+pub const YEKATERINBURG: Tz = Tz::AsiaYekaterinburg
+
+pub const YEREVAN: Tz = Tz::AsiaYerevan

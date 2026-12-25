@@ -1,0 +1,18 @@
+//! The zones of `Canada`; made by tools/generate.py.
+use pkg::Tz
+
+pub const ATLANTIC: Tz = Tz::CanadaAtlantic
+
+pub const CENTRAL: Tz = Tz::CanadaCentral
+
+pub const EASTERN: Tz = Tz::CanadaEastern
+
+pub const MOUNTAIN: Tz = Tz::CanadaMountain
+
+pub const NEWFOUNDLAND: Tz = Tz::CanadaNewfoundland
+
+pub const PACIFIC: Tz = Tz::CanadaPacific
+
+pub const SASKATCHEWAN: Tz = Tz::CanadaSaskatchewan
+
+pub const YUKON: Tz = Tz::CanadaYukon

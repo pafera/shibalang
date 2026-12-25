@@ -105,6 +105,7 @@ every_package!(
     rs_calamine,
     rs_chacha20poly1305,
     rs_chrono,
+    rs_chrono_tz,
     rs_dirs,
     rs_fancy_regex,
     rs_futures,

@@ -1,0 +1,72 @@
+//! The zones of `Etc`; made by tools/generate.py.
+use pkg::Tz
+
+pub const GMT: Tz = Tz::EtcGMT
+
+pub const GMT_PLUS0: Tz = Tz::EtcGMTPlus0
+
+pub const GMT_PLUS1: Tz = Tz::EtcGMTPlus1
+
+pub const GMT_PLUS10: Tz = Tz::EtcGMTPlus10
+
+pub const GMT_PLUS11: Tz = Tz::EtcGMTPlus11
+
+pub const GMT_PLUS12: Tz = Tz::EtcGMTPlus12
+
+pub const GMT_PLUS2: Tz = Tz::EtcGMTPlus2
+
+pub const GMT_PLUS3: Tz = Tz::EtcGMTPlus3
+
+pub const GMT_PLUS4: Tz = Tz::EtcGMTPlus4
+
+pub const GMT_PLUS5: Tz = Tz::EtcGMTPlus5
+
+pub const GMT_PLUS6: Tz = Tz::EtcGMTPlus6
+
+pub const GMT_PLUS7: Tz = Tz::EtcGMTPlus7
+
+pub const GMT_PLUS8: Tz = Tz::EtcGMTPlus8
+
+pub const GMT_PLUS9: Tz = Tz::EtcGMTPlus9
+
+pub const GMT_MINUS0: Tz = Tz::EtcGMTMinus0
+
+pub const GMT_MINUS1: Tz = Tz::EtcGMTMinus1
+
+pub const GMT_MINUS10: Tz = Tz::EtcGMTMinus10
+
+pub const GMT_MINUS11: Tz = Tz::EtcGMTMinus11
+
+pub const GMT_MINUS12: Tz = Tz::EtcGMTMinus12
+
+pub const GMT_MINUS13: Tz = Tz::EtcGMTMinus13
+
+pub const GMT_MINUS14: Tz = Tz::EtcGMTMinus14
+
+pub const GMT_MINUS2: Tz = Tz::EtcGMTMinus2
+
+pub const GMT_MINUS3: Tz = Tz::EtcGMTMinus3
+
+pub const GMT_MINUS4: Tz = Tz::EtcGMTMinus4
+
+pub const GMT_MINUS5: Tz = Tz::EtcGMTMinus5
+
+pub const GMT_MINUS6: Tz = Tz::EtcGMTMinus6
+
+pub const GMT_MINUS7: Tz = Tz::EtcGMTMinus7
+
+pub const GMT_MINUS8: Tz = Tz::EtcGMTMinus8
+
+pub const GMT_MINUS9: Tz = Tz::EtcGMTMinus9
+
+pub const GMT0: Tz = Tz::EtcGMT0
+
+pub const GREENWICH: Tz = Tz::EtcGreenwich
+
+pub const UCT: Tz = Tz::EtcUCT
+
+pub const UTC: Tz = Tz::EtcUTC
+
+pub const UNIVERSAL: Tz = Tz::EtcUniversal
+
+pub const ZULU: Tz = Tz::EtcZulu

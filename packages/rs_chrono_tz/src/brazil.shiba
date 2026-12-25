@@ -1,0 +1,10 @@
+//! The zones of `Brazil`; made by tools/generate.py.
+use pkg::Tz
+
+pub const ACRE: Tz = Tz::BrazilAcre
+
+pub const DE_NORONHA: Tz = Tz::BrazilDeNoronha
+
+pub const EAST: Tz = Tz::BrazilEast
+
+pub const WEST: Tz = Tz::BrazilWest

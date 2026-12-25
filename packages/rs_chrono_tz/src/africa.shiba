@@ -1,0 +1,110 @@
+//! The zones of `Africa`; made by tools/generate.py.
+use pkg::Tz
+
+pub const ABIDJAN: Tz = Tz::AfricaAbidjan
+
+pub const ACCRA: Tz = Tz::AfricaAccra
+
+pub const ADDIS_ABABA: Tz = Tz::AfricaAddisAbaba
+
+pub const ALGIERS: Tz = Tz::AfricaAlgiers
+
+pub const ASMARA: Tz = Tz::AfricaAsmara
+
+pub const ASMERA: Tz = Tz::AfricaAsmera
+
+pub const BAMAKO: Tz = Tz::AfricaBamako
+
+pub const BANGUI: Tz = Tz::AfricaBangui
+
+pub const BANJUL: Tz = Tz::AfricaBanjul
+
+pub const BISSAU: Tz = Tz::AfricaBissau
+
+pub const BLANTYRE: Tz = Tz::AfricaBlantyre
+
+pub const BRAZZAVILLE: Tz = Tz::AfricaBrazzaville
+
+pub const BUJUMBURA: Tz = Tz::AfricaBujumbura
+
+pub const CAIRO: Tz = Tz::AfricaCairo
+
+pub const CASABLANCA: Tz = Tz::AfricaCasablanca
+
+pub const CEUTA: Tz = Tz::AfricaCeuta
+
+pub const CONAKRY: Tz = Tz::AfricaConakry
+
+pub const DAKAR: Tz = Tz::AfricaDakar
+
+pub const DAR_ES_SALAAM: Tz = Tz::AfricaDarEsSalaam
+
+pub const DJIBOUTI: Tz = Tz::AfricaDjibouti
+
+pub const DOUALA: Tz = Tz::AfricaDouala
+
+pub const EL_AAIUN: Tz = Tz::AfricaElAaiun
+
+pub const FREETOWN: Tz = Tz::AfricaFreetown
+
+pub const GABORONE: Tz = Tz::AfricaGaborone
+
+pub const HARARE: Tz = Tz::AfricaHarare
+
+pub const JOHANNESBURG: Tz = Tz::AfricaJohannesburg
+
+pub const JUBA: Tz = Tz::AfricaJuba
+
+pub const KAMPALA: Tz = Tz::AfricaKampala
+
+pub const KHARTOUM: Tz = Tz::AfricaKhartoum
+
+pub const KIGALI: Tz = Tz::AfricaKigali
+
+pub const KINSHASA: Tz = Tz::AfricaKinshasa
+
+pub const LAGOS: Tz = Tz::AfricaLagos
+
+pub const LIBREVILLE: Tz = Tz::AfricaLibreville
+
+pub const LOME: Tz = Tz::AfricaLome
+
+pub const LUANDA: Tz = Tz::AfricaLuanda
+
+pub const LUBUMBASHI: Tz = Tz::AfricaLubumbashi
+
+pub const LUSAKA: Tz = Tz::AfricaLusaka
+
+pub const MALABO: Tz = Tz::AfricaMalabo
+
+pub const MAPUTO: Tz = Tz::AfricaMaputo
+
+pub const MASERU: Tz = Tz::AfricaMaseru
+
+pub const MBABANE: Tz = Tz::AfricaMbabane
+
+pub const MOGADISHU: Tz = Tz::AfricaMogadishu
+
+pub const MONROVIA: Tz = Tz::AfricaMonrovia
+
+pub const NAIROBI: Tz = Tz::AfricaNairobi
+
+pub const NDJAMENA: Tz = Tz::AfricaNdjamena
+
+pub const NIAMEY: Tz = Tz::AfricaNiamey
+
+pub const NOUAKCHOTT: Tz = Tz::AfricaNouakchott
+
+pub const OUAGADOUGOU: Tz = Tz::AfricaOuagadougou
+
+pub const PORTO_NOVO: Tz = Tz::AfricaPortoNovo
+
+pub const SAO_TOME: Tz = Tz::AfricaSaoTome
+
+pub const TIMBUKTU: Tz = Tz::AfricaTimbuktu
+
+pub const TRIPOLI: Tz = Tz::AfricaTripoli
+
+pub const TUNIS: Tz = Tz::AfricaTunis
+
+pub const WINDHOEK: Tz = Tz::AfricaWindhoek

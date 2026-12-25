@@ -1,0 +1,26 @@
+//! The zones of `Antarctica`; made by tools/generate.py.
+use pkg::Tz
+
+pub const CASEY: Tz = Tz::AntarcticaCasey
+
+pub const DAVIS: Tz = Tz::AntarcticaDavis
+
+pub const DUMONT_D_URVILLE: Tz = Tz::AntarcticaDumontDUrville
+
+pub const MACQUARIE: Tz = Tz::AntarcticaMacquarie
+
+pub const MAWSON: Tz = Tz::AntarcticaMawson
+
+pub const MC_MURDO: Tz = Tz::AntarcticaMcMurdo
+
+pub const PALMER: Tz = Tz::AntarcticaPalmer
+
+pub const ROTHERA: Tz = Tz::AntarcticaRothera
+
+pub const SOUTH_POLE: Tz = Tz::AntarcticaSouthPole
+
+pub const SYOWA: Tz = Tz::AntarcticaSyowa
+
+pub const TROLL: Tz = Tz::AntarcticaTroll
+
+pub const VOSTOK: Tz = Tz::AntarcticaVostok
