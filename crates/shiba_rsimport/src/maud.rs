@@ -799,6 +799,10 @@ mod tests {
     fn imports_that_lead_nowhere_end() {
         let new = after("use a::b as a;\nuse a::html;\nuse c::*;\nfn f() { html! { p; } }");
         assert!(new.contains("a::b as a"), "{new}");
+        let many: String = (0..4)
+            .map(|n| format!("#[cfg(feature = \"f{n}\")] use p::q{n} as p;\n"))
+            .collect();
+        after(&format!("{many}fn f() {{ p::html! {{ p; }} }}"));
     }
 
     #[test]

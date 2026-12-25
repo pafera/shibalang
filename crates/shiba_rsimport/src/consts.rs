@@ -5,7 +5,7 @@
 //! and a local cannot share its name, so scopes alone decide.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -196,8 +196,9 @@ impl Items {
     ) -> (bool, bool) {
         let (mut leads, mut own) = (false, false);
         let mut seen = BTreeSet::new();
-        let mut open = vec![(at.clone(), path.to_vec())];
-        while let Some((at, path)) = open.pop() {
+        // The shortest ways first: the walk ends after a number of steps.
+        let mut open = VecDeque::from([(at.clone(), path.to_vec())]);
+        while let Some((at, path)) = open.pop_front().filter(|_| seen.len() < 256) {
             if wanted(&path) {
                 leads = true;
                 continue;
@@ -233,7 +234,8 @@ impl Items {
                 let globs = scope.uses.iter().filter(|leaf| leaf.glob);
                 found.extend(globs.map(|leaf| [&leaf.path[..], &path[len..]].concat()));
             }
-            // `use a::b as a` of a name that is no module does not end either.
+            // `use a::b as a` of a name that is no module grows for ever too, and
+            // more than one of it (under `cfg`) branches at each step.
             found.retain(|path| path.len() <= 16);
             open.extend(found.into_iter().map(|path| (module.clone(), path)));
         }
