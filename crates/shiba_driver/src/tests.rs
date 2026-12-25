@@ -2021,15 +2021,18 @@ fn a_record_rejects_another_builds_diagnostics() {
     assert_eq!(again, quiet);
 }
 
-/// A depfile's inputs, with a continued line and a space in a name.
+/// A depfile's inputs, with a continued line and a space, `#` and `$` in a name.
 #[test]
 fn a_depfile_lists_what_the_compile_read() {
-    let text = "out/a.o: \\\n  src/a.c \\\n  inc/my\\ dir/a.h /usr/include/x.h\n";
+    let text = "out/a.o: \\\n  src/a.c \\\n  inc/my\\ dir/a.h c\\#/$$a.h /usr/include/x.h\n";
     let inputs: Vec<String> = crate::depfile_inputs(text)
         .iter()
         .map(|path| path.display().to_string())
         .collect();
-    assert_eq!(inputs, ["src/a.c", "inc/my dir/a.h", "/usr/include/x.h"]);
+    assert_eq!(
+        inputs,
+        ["src/a.c", "inc/my dir/a.h", "c#/$a.h", "/usr/include/x.h"]
+    );
     assert!(crate::depfile_inputs("no target here").is_empty());
 }
 

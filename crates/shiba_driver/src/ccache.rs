@@ -308,9 +308,12 @@ fn checksum(bytes: &[u8]) -> String {
     format!("{} {}", bytes.len(), hex(&Sha256::digest(bytes)))
 }
 
-/// A path in a depfile: a space written `\ `.
+/// A path in a depfile, as `depfile_inputs` reads it.
 fn escape(path: &Path) -> String {
-    path.display().to_string().replace(' ', "\\ ")
+    (path.display().to_string())
+        .replace(' ', "\\ ")
+        .replace('#', "\\#")
+        .replace('$', "$$")
 }
 
 #[cfg(test)]

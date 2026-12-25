@@ -625,8 +625,8 @@ fn compile_c(
         return Ok(object.to_path_buf());
     }
     let _ = fs::remove_file(&stamp);
-    // Just before any file saved from here on.
-    let started = resident::write_time() - std::time::Duration::from_nanos(1);
+    // Just before any file saved from here on; Windows counts in 100 ns.
+    let started = resident::write_time() - std::time::Duration::from_micros(1);
     // Else the shared cache's, else compiled and shared.
     let job = ccache::Job {
         program: &program,
@@ -679,7 +679,8 @@ fn c_inputs_older(object: &Path, deps: &Path) -> bool {
 }
 
 /// The files a Makefile-style depfile lists after its target: separated by
-/// spaces, continued with `\`-newline, a space in a name written `\ `.
+/// spaces, continued with `\`-newline, and in a name a space is written `\ `, a
+/// `#` `\#` and a `$` `$$`.
 fn depfile_inputs(text: &str) -> Vec<PathBuf> {
     let Some((_, list)) = text.split_once(": ") else {
         return Vec::new();
@@ -689,10 +690,10 @@ fn depfile_inputs(text: &str) -> Vec<PathBuf> {
     let mut chars = list.chars().peekable();
     while let Some(ch) = chars.next() {
         match ch {
-            '\\' if chars.peek() == Some(&' ') => {
-                chars.next();
-                current.push(' ');
+            '\\' if matches!(chars.peek(), Some(' ' | '#')) => {
+                current.extend(chars.next());
             }
+            '$' if chars.peek() == Some(&'$') => current.extend(chars.next()),
             '\\' if matches!(chars.peek(), Some('\n' | '\r')) => {}
             ' ' | '\n' | '\r' | '\t' => {
                 if !current.is_empty() {
@@ -3547,15 +3548,19 @@ impl Session {
         Ok(artifacts)
     }
 
+    /// Whether this build links, and so compiles its C dependencies.
+    fn links(&self) -> bool {
+        !matches!(
+            self.options.emit,
+            Emit::Check | Emit::Ast | Emit::Sir | Emit::Object
+        )
+    }
+
     /// Start compiling the C dependencies a linking build will link in
     /// [`Session::c_objects`].
     fn ask_pkg_config(&mut self) {
         self.c_ahead = None;
-        if matches!(
-            self.options.emit,
-            Emit::Check | Emit::Ast | Emit::Sir | Emit::Object
-        ) || self.options.c_deps.is_empty()
-        {
+        if !self.links() || self.options.c_deps.is_empty() {
             return;
         }
         let (root, out_dir) = (self.options.root.clone(), self.options.out_dir.clone());

@@ -79,17 +79,25 @@ fn a_c_source_edit_is_not_fast_pathed() {
 #[cfg(unix)]
 #[test]
 fn a_c_file_saved_during_the_build_is_compiled_by_the_next() {
-    saved_during_the_build("c/v.c", "long cval(void) { return N; }");
-    saved_during_the_build("c/n.h", "#define N 2");
+    saved_during_the_build("c/v.c", Some("long cval(void) { return N; }"));
+    saved_during_the_build("c/n.h", Some("#define N 2"));
+}
+
+/// A header deleted while a build runs, after the compiler read it, fails the next.
+#[cfg(unix)]
+#[test]
+fn a_header_deleted_during_the_build_fails_the_next() {
+    saved_during_the_build("c/n.h", None);
 }
 
 /// Builds, runs and builds again a program whose C answers 1, where `saved` gets
-/// `text` as soon as it was compiled, which makes it answer 2.
+/// `text` as soon as it was compiled, which makes it answer 2. Without a text it is
+/// moved away, and the next build must fail.
 #[cfg(unix)]
-fn saved_during_the_build(saved: &str, text: &str) {
+fn saved_during_the_build(saved: &str, text: Option<&str>) {
     use std::os::unix::fs::PermissionsExt;
 
-    let text = text.replace("return N", "return 2");
+    let text = text.unwrap_or_default().replace("return N", "return 2");
     let tmp = tempfile::tempdir().expect("tempdir");
     let dir = tmp.path();
     fs::create_dir_all(dir.join("src")).expect("src");
@@ -115,7 +123,7 @@ fn saved_during_the_build(saved: &str, text: &str) {
     let cc = dir.join("cc.sh");
     fs::write(
         &cc,
-        "#!/bin/sh\ncc \"$@\" || exit\ncase \" $* \" in *v.c*)\n  if [ ! -e \"$SAVED\" ]; then\n    echo \"$TEXT\" > \"$SOURCE\"\n    : > \"$SAVED\"\n  fi\nesac\n",
+        "#!/bin/sh\ncc \"$@\" || exit\ncase \" $* \" in *v.c*)\n  if [ ! -e \"$SAVED\" ]; then\n    if [ \"$TEXT\" ]; then echo \"$TEXT\" > \"$SOURCE\"; else mv \"$SOURCE\" \"$SOURCE.gone\"; fi\n    : > \"$SAVED\"\n  fi\nesac\n",
     )
     .expect("wrapper");
     fs::set_permissions(&cc, fs::Permissions::from_mode(0o755)).expect("chmod");
@@ -141,6 +149,11 @@ fn saved_during_the_build(saved: &str, text: &str) {
     assert_eq!(first.0, "1", "{}", first.1);
     assert!(dir.join("saved").exists(), "the wrapper saved nothing");
     let second = run();
+    if text.is_empty() {
+        assert_eq!(second.0, "", "a program ran without its header");
+        assert!(second.1.contains("n.h"), "{}", second.1);
+        return;
+    }
     assert_eq!(second.0, "2", "{}", second.1);
     let third = run();
     assert_eq!(third.0, "2", "{}", third.1);
@@ -175,6 +188,25 @@ fn an_edit_to_a_nested_c_header_rebuilds() {
     assert_eq!(run(dir).trim(), "2 1");
     fs::write(dir.join("c/size.h"), "#define SIZE_OF_IT 2\n").expect("edit");
     assert_eq!(run(dir).trim(), "2 2");
+    // `check` compiles no C, so a header only an older object read does not count.
+    fs::write(dir.join("c/v.c"), "long cval(void) { return 3; }\n").expect("edit");
+    fs::remove_file(dir.join("c/n.h")).expect("remove");
+    let check = || {
+        let output = crate::shibac_cmd()
+            .current_dir(dir)
+            .args(["check", "--no-daemon"])
+            .env("SHIBA_TIMINGS", "1")
+            .output()
+            .expect("run shibac");
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    check();
+    let again = check();
+    assert!(
+        again.contains("replay:") || again.contains("fast-path"),
+        "{again}"
+    );
 }
 
 /// A build script that names a file it writes itself runs once.
@@ -195,7 +227,7 @@ fn a_build_script_that_names_what_it_writes_runs_once() {
         fs::write(dir.join(file), text).expect("write");
     }
     let runs = || {
-        let output = crate::shibac_cmd()
+        let output = crate::shibac_build_cmd()
             .current_dir(dir)
             .args(["build", "--no-daemon"])
             .output()

@@ -2,8 +2,8 @@
 
 use super::{
     ast, ccache, codes, cxx_runtime, fs, in_std, incremental, parse_file, python, real_dir,
-    tokenize, within, Aborted, Arc, Diagnostic, ErrorSink, Hash, Hasher, Loaded, ModulePath,
-    PackageSource, Path, PathBuf, Session, Severity, Span,
+    resident, tokenize, within, Aborted, Arc, Diagnostic, ErrorSink, Hash, Hasher, Loaded,
+    ModulePath, PackageSource, Path, PathBuf, Session, Severity, Span, SystemTime,
 };
 
 impl Session {
@@ -374,6 +374,9 @@ impl Session {
                 return Ok((kept, read));
             }
         }
+        // What is saved from here on is newer than `started`.
+        let started = SystemTime::now();
+        resident::pass_tick(started);
         let made = shiba_cimport::generate(header, includes, shiba_cimport::Lang::C)?;
         let skipped: Vec<String> = made.skipped.into_iter().map(|skip| skip.name).collect();
         let _ = fs::create_dir_all(&dir);
@@ -382,7 +385,7 @@ impl Session {
                 &path,
                 key,
                 &made.inputs,
-                self.build_started,
+                started,
                 &made.source,
                 skipped.clone(),
             );

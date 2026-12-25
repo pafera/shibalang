@@ -404,12 +404,11 @@ impl Session {
             // What the script wrote in its own directory is older than the record,
             // which is written once it is done.
             let own = record.with_file_name("out");
-            let since = if path.starts_with(own) {
-                done
-            } else {
-                stamp_time
-            };
-            crate::resident::changed_since(&path, since)
+            if path.starts_with(own) {
+                let made = fs::metadata(&path).and_then(|meta| meta.modified());
+                return made.map_or(true, |made| made > done);
+            }
+            crate::resident::changed_since(&path, stamp_time)
         });
         (!stale).then_some(directives)
     }
