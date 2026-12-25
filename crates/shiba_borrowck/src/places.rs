@@ -75,27 +75,38 @@ impl MovePaths {
                 _ => None,
             })
             .collect();
+        // By place, the fields of it that are paths.
+        let mut fields: FxHashMap<Place, Vec<Proj>> = FxHashMap::default();
+        let mut seen: FxHashSet<Place> = FxHashSet::default();
+        let mut new = 0;
         for _ in 0..4 {
-            let mut added = Vec::new();
-            for (dest, src) in &copies {
-                for place in &places {
-                    let Some(rest) = place.proj.strip_prefix(&src.proj[..]) else {
-                        continue;
+            for place in &places[new..] {
+                let Some((last @ (Proj::Field(_) | Proj::ConstIndex(_)), rest)) =
+                    place.proj.split_last()
+                else {
+                    continue;
+                };
+                if seen.insert(place.clone()) {
+                    let whole = Place {
+                        local: place.local,
+                        proj: rest.to_vec(),
                     };
-                    if place.local != src.local
-                        || !matches!(rest, [Proj::Field(_) | Proj::ConstIndex(_)])
-                    {
-                        continue;
-                    }
-                    let mut field = dest.clone();
-                    field.proj.extend_from_slice(rest);
-                    added.push(field);
+                    fields.entry(whole).or_default().push(*last);
                 }
             }
-            if added.is_empty() {
+            new = places.len();
+            for (dest, src) in &copies {
+                for last in fields.get(src).into_iter().flatten() {
+                    let mut field = dest.clone();
+                    field.proj.push(*last);
+                    if !seen.contains(&field) {
+                        places.push(field);
+                    }
+                }
+            }
+            if places.len() == new {
                 break;
             }
-            places.append(&mut added);
         }
         // A closure body's capture read only through its reference
         // (`&(*env.0)`) still gets a path, which holds its seeds.
