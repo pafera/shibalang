@@ -321,7 +321,21 @@ impl<'a, 'ctx, 'pkg> BodyLower<'a, 'ctx, 'pkg> {
         else {
             return;
         };
+        let known = |operand: &Operand| match operand {
+            Operand::Copy(place) if place.proj.is_empty() => bits
+                .get(place.local.index())
+                .and_then(|&bit| state.get(bit).copied().flatten()),
+            _ => None,
+        };
         state[bit] = match value {
+            // How a flag for what is left of an enum is set (`shiba_borrowck::drops`).
+            Rvalue::BinOp(BinOp::BitOr, a, b) if place.proj.is_empty() => {
+                match (known(a), known(b)) {
+                    (Some(true), _) | (_, Some(true)) => Some(true),
+                    (Some(false), Some(false)) => Some(false),
+                    _ => None,
+                }
+            }
             Rvalue::Use(Operand::Const(Const {
                 kind: ConstKind::Bool(value),
                 ..
