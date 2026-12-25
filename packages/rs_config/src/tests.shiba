@@ -1,0 +1,153 @@
+use crate::Config
+use crate::Environment
+use crate::File
+use crate::FileFormat
+use crate::Map
+use crate::Source
+use crate::Value
+use crate::ValueKind
+
+#[derive(Debug, Deserialize)]
+struct Settings {
+    server: Server
+    debug: bool
+    level: Option<Level>
+}
+
+#[derive(Debug, Deserialize)]
+struct Server {
+    host: String
+    port: u16
+    #[json(default)]
+    tags: Vec<String>
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+enum Level {
+    Info
+    At(u8)
+}
+
+fn variables(all: &[(&str, &str)]) -> Option<Map<String, String>> {
+    Some(
+        all.iter().map(
+            fn(item) {
+                let (name, text) = item
+                (name.to_string(), text.to_string())
+            },
+        ).collect(),
+    )
+}
+
+fn json(text: &str) -> Result<Config, crate::ConfigError> {
+    Config::builder().add_source(File::from_str(text, FileFormat::Json)).build()
+}
+
+#[test]
+fn a_later_source_goes_over_an_earlier_one() {
+    let toml = "debug = false\n[Server]\nhost = \"localhost\"\nport = 80\n"
+    let env = Environment::with_prefix("APP").prefix_separator("_").separator("__").try_parsing(
+        true,
+    ).list_separator(",").with_list_parse_key("server.tags").source(
+        variables(
+            &[
+                ("APP_SERVER__PORT", "8080"),
+                ("APP_SERVER__TAGS", "a,b"),
+                ("APP_LEVEL", "info"),
+                ("X", "1"),
+            ],
+        ),
+    )
+    let config = Config::builder().set_default("server.host", "none").unwrap().set_default(
+        "rest",
+        7,
+    ).unwrap().add_source(File::from_str(toml, FileFormat::Toml)).add_source(env).set_override(
+        "debug",
+        "yes",
+    ).unwrap().build().unwrap()
+    assert_eq(config.get_int("rest").unwrap(), 7)
+    assert_eq(config.get_string("Server.Port").unwrap(), "8080")
+    let settings: Settings = config.try_deserialize().unwrap()
+    assert_eq(settings.server.host, "localhost")
+    assert_eq(settings.server.port, 8080)
+    assert_eq(settings.server.tags, ["a", "b"])
+    assert(settings.debug)
+    assert_eq(settings.level, Some(Level::Info))
+}
+
+#[test]
+fn an_error_names_the_key() {
+    for (text, error) in [
+        (
+            r#"{"server":{"host":"h","port":"x"},"debug":1}"#,
+            "invalid type: string \"x\", expected an integer for key `server.port`",
+        ),
+        (
+            r#"{"server":{"host":"h","port":70000},"debug":1}"#,
+            "invalid type: 64-bit unsigned integer `70000`, expected an unsigned 16 bit integer for key `server.port`",
+        ),
+        (r#"{"server":{"host":"h"},"debug":1}"#, "missing field `port`"),
+        ("[]", "invalid type: sequence, expected a map"),
+    ] {
+        let read = json(text).and_then(fn(config) { config.try_deserialize::<Settings>() })
+        assert_eq(read.unwrap_err().to_string(), error)
+    }
+    let config = json(r#"{"a":[1,{"b":"on"}]}"#).unwrap()
+    assert(config.get_bool("a[1].b").unwrap())
+    assert(config.get::<bool>("a[-1].b").unwrap())
+    assert_eq(
+        config.get_int("a[2]").unwrap_err().to_string(),
+        "configuration property \"a[2]\" not found",
+    )
+    assert_eq(config.get_int("a[").unwrap_err().to_string(), "Digit")
+}
+
+#[test]
+fn a_type_is_read_by_the_rules_of_its_kind() {
+    let config = json(
+        r#"{"server":{"host":12,"port":"80","tags":[true,2.5]},"debug":"0","level":{"At":"3"}}"#,
+    ).unwrap()
+    let settings: Settings = config.try_deserialize().unwrap()
+    assert_eq(settings.server.host, "12")
+    assert_eq(settings.server.port, 80)
+    assert_eq(settings.server.tags, ["true", "2.5"])
+    assert(!settings.debug)
+    assert_eq(settings.level, Some(Level::At(3)))
+}
+
+#[test]
+fn ini_and_yaml_are_read() {
+    let ini = Config::builder().add_source(
+        File::from_str("top=1\n[a]\nx = \"y z\" # w\n", FileFormat::Ini),
+    ).build()
+    let ini = ini.unwrap()
+    assert_eq(ini.get_string("a.x").unwrap(), "y z # w")
+    assert_eq(ini.get_int("top").unwrap(), 1)
+    let yaml = Config::builder().add_source(
+        File::from_str("a:\n  - 1\n  - b\n", FileFormat::Yaml),
+    ).build().unwrap()
+    assert_eq(yaml.get_array("a").unwrap().len(), 2)
+}
+
+#[test]
+fn a_file_may_be_missing() {
+    let missing = Config::builder().add_source(File::with_name("no/such")).build()
+    assert_eq(missing.unwrap_err().to_string(), "configuration file \"no/such\" not found")
+    assert(Config::builder().add_source(File::with_name("no/such").required(false)).build().is_ok())
+}
+
+#[test]
+fn a_value_says_where_it_is_from() {
+    let source = Environment::default().source(variables(&[("A", "x")]))
+    let found = source.collect().unwrap()
+    assert_eq(found.get("a").and_then(fn(value) { value.origin() }), Some("the environment"))
+    let value: Value = vec!["a", "b"].into()
+    assert_eq(value.to_string(), "\"a, b, \"")
+    assert(
+        match value.kind {
+            ValueKind::Array(_) => true
+            _ => false
+        },
+        "an array",
+    )
+}

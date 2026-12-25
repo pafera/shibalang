@@ -1,0 +1,9 @@
+[package]
+name = "rs_config"
+version = "0.1.0"
+description = "layered configuration with the API of the Rust crate config, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies]
+rs_toml = { path = "../rs_toml" }
+yaml = { path = "../yaml" }

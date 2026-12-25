@@ -1,0 +1,410 @@
+use std::json
+
+use crate::ConfigError
+use crate::Map
+use crate::Unexpected
+use crate::fit
+
+/// A value of a configuration, and where it was read.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Value {
+    pub(package) origin: Option<String>
+    pub kind: ValueKind
+}
+
+/// What a value is.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum ValueKind {
+    #[default]
+    Nil
+    Boolean(bool)
+    I64(i64)
+    I128(i128)
+    U64(u64)
+    U128(u128)
+    Float(f64)
+    String(String)
+    Table(Map<String, Value>)
+    Array(Vec<Value>)
+}
+
+impl<T> From<Option<T>> for ValueKind where T: Into<ValueKind> {
+    fn from(value: Option<T>) -> ValueKind {
+        match value {
+            Some(value) => value.into()
+            None => ValueKind::Nil
+        }
+    }
+}
+
+impl From<String> for ValueKind {
+    fn from(value: String) -> ValueKind {
+        ValueKind::String(value)
+    }
+}
+
+impl From<&str> for ValueKind {
+    fn from(value: &str) -> ValueKind {
+        ValueKind::String(value.to_string())
+    }
+}
+
+impl From<i8> for ValueKind {
+    fn from(value: i8) -> ValueKind {
+        ValueKind::I64(value as i64)
+    }
+}
+
+impl From<i16> for ValueKind {
+    fn from(value: i16) -> ValueKind {
+        ValueKind::I64(value as i64)
+    }
+}
+
+impl From<i32> for ValueKind {
+    fn from(value: i32) -> ValueKind {
+        ValueKind::I64(value as i64)
+    }
+}
+
+impl From<i64> for ValueKind {
+    fn from(value: i64) -> ValueKind {
+        ValueKind::I64(value)
+    }
+}
+
+impl From<i128> for ValueKind {
+    fn from(value: i128) -> ValueKind {
+        ValueKind::I128(value)
+    }
+}
+
+impl From<u8> for ValueKind {
+    fn from(value: u8) -> ValueKind {
+        ValueKind::U64(value as u64)
+    }
+}
+
+impl From<u16> for ValueKind {
+    fn from(value: u16) -> ValueKind {
+        ValueKind::U64(value as u64)
+    }
+}
+
+impl From<u32> for ValueKind {
+    fn from(value: u32) -> ValueKind {
+        ValueKind::U64(value as u64)
+    }
+}
+
+impl From<u64> for ValueKind {
+    fn from(value: u64) -> ValueKind {
+        ValueKind::U64(value)
+    }
+}
+
+impl From<u128> for ValueKind {
+    fn from(value: u128) -> ValueKind {
+        ValueKind::U128(value)
+    }
+}
+
+impl From<f64> for ValueKind {
+    fn from(value: f64) -> ValueKind {
+        ValueKind::Float(value)
+    }
+}
+
+impl From<bool> for ValueKind {
+    fn from(value: bool) -> ValueKind {
+        ValueKind::Boolean(value)
+    }
+}
+
+impl<T> From<Map<String, T>> for ValueKind where T: Into<Value> {
+    fn from(values: Map<String, T>) -> ValueKind {
+        ValueKind::Table(
+            values.into_iter().map(
+                fn(item) {
+                    let (name, value) = item
+                    (name, value.into())
+                },
+            ).collect(),
+        )
+    }
+}
+
+impl<T> From<Vec<T>> for ValueKind where T: Into<Value> {
+    fn from(values: Vec<T>) -> ValueKind {
+        ValueKind::Array(values.into_iter().map(fn(value) { value.into() }).collect())
+    }
+}
+
+impl Display for ValueKind {
+    fn fmt(&self, f: &mut Formatter) {
+        let text = match self {
+            ValueKind::Nil => "nil".to_string()
+            ValueKind::Boolean(value) => value.to_string()
+            ValueKind::I64(value) => value.to_string()
+            ValueKind::I128(value) => value.to_string()
+            ValueKind::U64(value) => value.to_string()
+            ValueKind::U128(value) => value.to_string()
+            ValueKind::Float(value) => value.to_string()
+            ValueKind::String(value) => value.clone()
+            ValueKind::Table(table) => {
+                let mut text = String::new()
+                for (name, value) in table {
+                    text.push_str(&format("{name} => {value}, "))
+                }
+                format("{{ {text} }}")
+            }
+            ValueKind::Array(items) => {
+                let mut text = String::new()
+                for value in items {
+                    text.push_str(&format("{value}, "))
+                }
+                format("{text:?}")
+            }
+        }
+        f.write_str(&text)
+    }
+}
+
+impl<T> From<T> for Value where T: Into<ValueKind> {
+    fn from(value: T) -> Value {
+        Value { origin: None, kind: value.into() }
+    }
+}
+
+impl Display for Value {
+    fn fmt(&self, f: &mut Formatter) {
+        self.kind.fmt(f)
+    }
+}
+
+impl Value {
+    pub fn new<V>(origin: Option<&String>, kind: V) -> Value where V: Into<ValueKind> {
+        Value { origin: origin.cloned(), kind: kind.into() }
+    }
+    /// The file it is from, or `the environment`.
+    pub fn origin(&self) -> Option<&str> {
+        self.origin.as_deref()
+    }
+    /// This as a `T`, whose numbers, switches and texts are also read from each other.
+    pub fn try_deserialize<T>(self) -> Result<T, ConfigError> where T: json::Deserialize {
+        fit::read(&self)
+    }
+    fn wrong(&self, expected: &'static str) -> ConfigError {
+        ConfigError::Type {
+            origin: self.origin.clone(),
+            unexpected: self.unexpected(),
+            expected,
+            key: None,
+        }
+    }
+    pub(package) fn unexpected(&self) -> Unexpected {
+        match &self.kind {
+            ValueKind::Nil => Unexpected::Unit
+            ValueKind::Boolean(value) => Unexpected::Bool(*value)
+            ValueKind::I64(value) => Unexpected::I64(*value)
+            ValueKind::I128(value) => Unexpected::I128(*value)
+            ValueKind::U64(value) => Unexpected::U64(*value)
+            ValueKind::U128(value) => Unexpected::U128(*value)
+            ValueKind::Float(value) => Unexpected::Float(*value)
+            ValueKind::String(value) => Unexpected::Str(value.clone())
+            ValueKind::Table(_) => Unexpected::Map
+            ValueKind::Array(_) => Unexpected::Seq
+        }
+    }
+    pub fn into_bool(self) -> Result<bool, ConfigError> {
+        match &self.kind {
+            ValueKind::Boolean(value) => Ok(*value)
+            ValueKind::I64(value) => Ok(*value != 0)
+            ValueKind::I128(value) => Ok(*value != 0)
+            ValueKind::U64(value) => Ok(*value != 0)
+            ValueKind::U128(value) => Ok(*value != 0)
+            ValueKind::Float(value) => Ok(*value != 0.0)
+            ValueKind::String(text) => {
+                let text = text.to_lowercase()
+                match text.as_str() {
+                    "1" => Ok(true)
+                    "0" => Ok(false)
+                    word => {
+                        switch(word).ok_or_else(
+                            fn() {
+                                Value { origin: self.origin.clone(), kind: word.into() }.wrong(
+                                    "a boolean",
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+            _ => Err(self.wrong("a boolean"))
+        }
+    }
+    pub fn into_int(self) -> Result<i64, ConfigError> {
+        self.whole("an signed 64 bit or less integer", fn(value) { value.round() as i64 })
+    }
+    pub fn into_int128(self) -> Result<i128, ConfigError> {
+        self.whole("an signed 128 bit integer", fn(value) { value.round() as i128 })
+    }
+    pub fn into_uint(self) -> Result<u64, ConfigError> {
+        self.whole("an unsigned 64 bit or less integer", fn(value) { value.round() as u64 })
+    }
+    pub fn into_uint128(self) -> Result<u128, ConfigError> {
+        self.whole("an unsigned 128 bit or less integer", fn(value) { value.round() as u128 })
+    }
+    fn whole<N>(self, range: &'static str, round: fn(f64) -> N) -> Result<
+        N,
+        ConfigError,
+    > where N: TryFrom<i128> + TryFrom<u128> + FromStr {
+        let number = match &self.kind {
+            ValueKind::I64(value) => N::try_from(*value as i128).ok()
+            ValueKind::I128(value) => N::try_from(*value).ok()
+            ValueKind::U64(value) => N::try_from(*value as u128).ok()
+            ValueKind::U128(value) => N::try_from(*value).ok()
+            ValueKind::Boolean(value) => N::try_from(*value as i128).ok()
+            ValueKind::Float(value) => Some(round(*value))
+            ValueKind::String(text) => {
+                let number = match switch(&text.to_lowercase()) {
+                    Some(on) => N::try_from(on as i128).ok()
+                    None => text.parse::<N>().ok()
+                }
+                return number.ok_or_else(fn() { self.wrong("an integer") })
+            }
+            _ => return Err(self.wrong("an integer"))
+        }
+        number.ok_or_else(fn() { self.wrong(range) })
+    }
+    pub fn into_float(self) -> Result<f64, ConfigError> {
+        match &self.kind {
+            ValueKind::Float(value) => Ok(*value)
+            ValueKind::I64(value) => Ok(*value as f64)
+            ValueKind::I128(value) => Ok(*value as f64)
+            ValueKind::U64(value) => Ok(*value as f64)
+            ValueKind::U128(value) => Ok(*value as f64)
+            ValueKind::Boolean(value) => Ok(
+                if *value {
+                    1.0
+                } else {
+                    0.0
+                },
+            )
+            ValueKind::String(text) => {
+                match switch(&text.to_lowercase()) {
+                    Some(on) => Ok(
+                        if on {
+                            1.0
+                        } else {
+                            0.0
+                        },
+                    )
+                    None => text.parse::<f64>().map_err(fn(_) { self.wrong("a floating point") })
+                }
+            }
+            _ => Err(self.wrong("a floating point"))
+        }
+    }
+    pub fn into_string(self) -> Result<String, ConfigError> {
+        match &self.kind {
+            ValueKind::Nil | ValueKind::Table(_) | ValueKind::Array(_) => Err(
+                self.wrong("a string"),
+            )
+            kind => Ok(kind.to_string())
+        }
+    }
+    pub fn into_array(self) -> Result<Vec<Value>, ConfigError> {
+        match self.kind {
+            ValueKind::Array(items) => Ok(items)
+            kind => Err(Value { origin: self.origin, kind }.wrong("an array"))
+        }
+    }
+    pub fn into_table(self) -> Result<Map<String, Value>, ConfigError> {
+        match self.kind {
+            ValueKind::Table(table) => Ok(table)
+            kind => Err(Value { origin: self.origin, kind }.wrong("a map"))
+        }
+    }
+}
+
+/// What the words for a switch mean.
+pub(package) fn switch(word: &str) -> Option<bool> {
+    match word {
+        "true" | "on" | "yes" => Some(true)
+        "false" | "off" | "no" => Some(false)
+        _ => None
+    }
+}
+
+impl json::Serialize for Value {
+    fn to_json(&self) -> json::Value {
+        let whole = fn(small: Option<i64>, large: Option<u64>, text: String) {
+            match (small, large) {
+                (Some(number), _) => json::Value::int(number)
+                (None, Some(number)) => json::Value::uint(number)
+                _ => json::Value::text(&text)
+            }
+        }
+        match &self.kind {
+            ValueKind::Nil => json::Value::Null
+            ValueKind::Boolean(value) => json::Value::Bool(*value)
+            ValueKind::I64(value) => json::Value::int(*value)
+            ValueKind::U64(value) => json::Value::uint(*value)
+            ValueKind::I128(value) => {
+                whole(i64::try_from(*value).ok(), u64::try_from(*value).ok(), value.to_string())
+            }
+            ValueKind::U128(value) => {
+                whole(i64::try_from(*value).ok(), u64::try_from(*value).ok(), value.to_string())
+            }
+            ValueKind::Float(value) => json::Value::float(*value)
+            ValueKind::String(text) => json::Value::text(text)
+            ValueKind::Table(table) => {
+                let mut members = json::Object::new()
+                for (name, value) in table {
+                    members.insert(name.clone(), value.to_json())
+                }
+                json::Value::Object(members)
+            }
+            ValueKind::Array(items) => {
+                json::Value::Array(items.iter().map(fn(item) { item.to_json() }).collect())
+            }
+        }
+    }
+}
+
+impl json::Deserialize for Value {
+    fn from_json(value: &json::Value) -> Result<Value, json::JsonError> {
+        Ok(Value::from_value(None, value))
+    }
+}
+
+impl Value {
+    /// A value of JSON; a whole number above `i64::MAX` is a float.
+    pub(package) fn from_value(origin: Option<&String>, value: &json::Value) -> Value {
+        let kind = match value {
+            json::Value::Null => ValueKind::Nil
+            json::Value::Bool(flag) => ValueKind::Boolean(*flag)
+            json::Value::Number(number) => {
+                match number.as_i64() {
+                    Some(number) => ValueKind::I64(number)
+                    None => ValueKind::Float(number.as_f64())
+                }
+            }
+            json::Value::String(text) => ValueKind::String(text.clone())
+            json::Value::Array(items) => {
+                ValueKind::Array(
+                    items.iter().map(fn(item) { Value::from_value(origin, item) }).collect(),
+                )
+            }
+            json::Value::Object(members) => {
+                let mut table = Map::new()
+                for (name, member) in members.iter() {
+                    table.insert(name.clone(), Value::from_value(origin, member))
+                }
+                ValueKind::Table(table)
+            }
+        }
+        Value { origin: origin.cloned(), kind }
+    }
+}

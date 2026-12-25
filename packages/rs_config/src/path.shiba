@@ -1,0 +1,173 @@
+//! The path to a value: `server.ports[0]`.
+use crate::ConfigError
+use crate::Map
+use crate::PathErrorKind
+use crate::Value
+use crate::ValueKind
+
+/// The steps from the root, never none, the first a key.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(package) struct Expression { steps: Vec<Step> }
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Step {
+    Key(String)
+    /// From the end when negative.
+    Index(isize)
+}
+
+fn is_word(char: char) -> bool {
+    char.is_ascii_alphanumeric() || char == ' ' || char == '_' || char == '-'
+}
+
+impl FromStr for Expression {
+    type Err = ConfigError
+    fn from_str(text: &str) -> Result<Expression, ConfigError> {
+        parse(text).map_err(fn(kind) { ConfigError::PathParse(kind) })
+    }
+}
+
+fn parse(text: &str) -> Result<Expression, PathErrorKind> {
+    let (first, mut rest) = word(text).ok_or(PathErrorKind::IsA)?
+    let mut steps = vec![Step::Key(first.to_string())]
+    while !rest.is_empty() {
+        if let Some((name, after)) = rest.strip_prefix(".").and_then(fn(rest) { word(rest) }) {
+            steps.push(Step::Key(name.to_string()))
+            rest = after
+            continue
+        }
+        let inside = rest.strip_prefix("[").ok_or(PathErrorKind::Char)?.trim_start_matches(
+            &[' ', '\t'][..],
+        )
+        let sign = if inside.starts_with("-") {
+            1
+        } else {
+            0
+        }
+        let digits = inside[sign..].bytes().take_while(fn(byte) { byte.is_ascii_digit() }).count()
+        if digits == 0 {
+            return Err(PathErrorKind::Digit)
+        }
+        let (number, after) = inside.split_at(sign + digits)
+        steps.push(Step::Index(number.parse::<isize>().map_err(fn(_) { PathErrorKind::MapRes })?))
+        rest = after.trim_start_matches(&[' ', '\t'][..]).strip_prefix("]").ok_or(
+            PathErrorKind::Char,
+        )?
+    }
+    Ok(Expression { steps })
+}
+
+/// The word `text` starts with, and what follows it.
+fn word(text: &str) -> Option<(&str, &str)> {
+    let end = text.find(fn(char: char) { !is_word(char) }).unwrap_or(text.len())
+    if end == 0 {
+        None
+    } else {
+        Some(text.split_at(end))
+    }
+}
+
+/// The element that `index` names of `length`.
+fn place(index: isize, length: usize) -> Option<usize> {
+    if index >= 0 {
+        Some(index as usize)
+    } else {
+        length.checked_sub(index.unsigned_abs())
+    }
+}
+
+impl Expression {
+    /// One key, whatever is in it.
+    pub(package) fn key(name: &str) -> Expression {
+        Expression { steps: vec![Step::Key(name.to_string())] }
+    }
+    pub(package) fn get<'a>(&self, root: &'a Value) -> Option<&'a Value> {
+        let mut value = root
+        for step in &self.steps {
+            value = match (step, &value.kind) {
+                (Step::Key(name), ValueKind::Table(table)) => table.get(name)?
+                (Step::Index(index), ValueKind::Array(items)) => items.get(
+                    place(*index, items.len())?,
+                )?
+                _ => return None
+            }
+        }
+        Some(value)
+    }
+    /// Put `new` here. What is on the way and does not fit is replaced; a table is merged
+    /// into the one that is here. Keys become lower case.
+    pub(package) fn set(&self, root: &mut Value, new: Value) {
+        let mut value = root
+        let (last, before) = self.steps.split_last().expect("a path has a step")
+        for step in before {
+            value = match step {
+                Step::Key(name) => {
+                    value.table_mut().entry(name.to_lowercase()).or_insert_with(
+                        fn() { Value::from(ValueKind::Nil) },
+                    )
+                }
+                Step::Index(index) => value.element(*index)
+            }
+        }
+        match last {
+            Step::Key(name) => value.put(name, new)
+            Step::Index(index) => *value.element(*index) = new
+        }
+    }
+}
+
+impl Value {
+    /// The table this is, or becomes.
+    fn table_mut(&mut self) -> &mut Map<String, Value> {
+        let is_table = match &self.kind {
+            ValueKind::Table(_) => true
+            _ => false
+        }
+        if !is_table {
+            *self = Value::from(ValueKind::Table(Map::new()))
+        }
+        match &mut self.kind {
+            ValueKind::Table(table) => table
+            _ => unreachable()
+        }
+    }
+    /// The element at `index` of the array this is, or becomes.
+    fn element(&mut self, index: isize) -> &mut Value {
+        let is_array = match &self.kind {
+            ValueKind::Array(_) => true
+            _ => false
+        }
+        if !is_array {
+            *self = Value::from(ValueKind::Array(Vec::new()))
+        }
+        match &mut self.kind {
+            ValueKind::Array(items) => {
+                let at = place(index, items.len()).expect("an index before the start of an array")
+                // At once, so that a huge index fails before it fills the memory.
+                items.reserve((at + 1).saturating_sub(items.len()))
+                while items.len() <= at {
+                    items.push(Value::from(ValueKind::Nil))
+                }
+                &mut items[at]
+            }
+            _ => unreachable()
+        }
+    }
+    fn put(&mut self, name: &str, new: Value) {
+        let name = name.to_lowercase()
+        let table = self.table_mut()
+        match new.kind {
+            ValueKind::Table(members) => {
+                let target = table.entry(name).or_insert_with(
+                    fn() { Value::from(ValueKind::Table(Map::new())) },
+                )
+                for (name, value) in members {
+                    target.put(&name, value)
+                }
+            }
+            kind => {
+                table.insert(name, Value { origin: new.origin, kind })
+            }
+        }
+    }
+}

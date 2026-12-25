@@ -1,0 +1,23 @@
+//! Layered configuration, with the API of the Rust crate `config` 0.14: defaults, files, the
+//! environment and overrides become one tree, which is read as a type.
+use std::collections::HashMap
+
+pub use builder::ConfigBuilder
+pub use config::Config
+pub use env::Environment
+pub use error::ConfigError
+pub use error::PathErrorKind
+pub use error::Unexpected
+pub use file::File
+pub use file::FileFormat
+pub use file::FileSource
+pub use file::FileSourceFile
+pub use file::FileSourceResult
+pub use file::FileSourceString
+pub use file::FileStoredFormat
+pub use file::Format
+pub use source::Source
+pub use value::Value
+pub use value::ValueKind
+
+pub type Map<K, V> = HashMap<K, V>

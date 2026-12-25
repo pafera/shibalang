@@ -208,6 +208,12 @@ pub const LEAN_OMIT: &[&str] = &[
     "fn keys_through",
     "fn read_adjacent",
     "fn check_length",
+    "fn is_fitted",
+    "fn read_as_written",
+    "fn read_other_variant",
+    // For a package that reads settings; `shibac api std::json` lists them.
+    "enum Wanted",
+    "fn from_value_fitted",
     // `Deserializer::into_iter` steps by it.
     "fn Deserializer<'a>::next_value",
     // The types of a lock's `_result` calls.

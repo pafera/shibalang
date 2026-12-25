@@ -91,6 +91,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_chacha20poly1305`](rs_chacha20poly1305/README.md) | ChaCha20-Poly1305, as `chacha20poly1305` |
 | [`rs_chrono`](rs_chrono/README.md) | dates, times and time zones, as `chrono` 0.4 |
 | [`rs_chrono_tz`](rs_chrono_tz/README.md) | the zones of the tz database, as `chrono-tz` 0.10 |
+| [`rs_config`](rs_config/README.md) | layered configuration, as `config` 0.14 |
 | [`rs_cookie`](rs_cookie/README.md) | cookies, as `cookie` 0.18 |
 | [`rs_deadpool_redis`](rs_deadpool_redis/README.md) | a pool of Redis connections, as `deadpool-redis` 0.18 |
 | [`rs_directories`](rs_directories/README.md) | the user's directories, as `directories` 5 |

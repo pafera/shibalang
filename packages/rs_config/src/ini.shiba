@@ -1,0 +1,187 @@
+//! INI as the crate `rust-ini` 0.20 reads it.
+use std::error::Error
+
+use crate::Map
+use crate::Value
+use crate::ValueKind
+
+/// The place and the reason of an error, `3:1 missing key`.
+#[derive(Debug)]
+pub(package) struct IniError {
+    line: usize
+    col: usize
+    text: String
+}
+
+impl Display for IniError {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(&format("{}:{} {}", self.line, self.col, self.text))
+    }
+}
+
+impl Error for IniError {}
+
+struct Reader {
+    chars: Vec<char>
+    /// The place of the next character.
+    at: usize
+    line: usize
+    col: usize
+}
+
+/// The sections as tables; the keys before the first section are at the top.
+pub(package) fn parse(uri: Option<&String>, text: &str) -> Result<Map<String, Value>, IniError> {
+    let mut from = Reader { chars: text.chars().collect(), at: 0, line: 0, col: 0 }
+    from.count()
+    let mut top: Map<String, Value> = Map::new()
+    let mut sections: Vec<(String, Map<String, Value>)> = Vec::new()
+    let mut key = String::new()
+    from.skip_space()
+    while let Some(char) = from.char() {
+        match char {
+            ';' | '#' => {
+                if from.col > 1 {
+                    return Err(from.error("doesn't support inline comment"))
+                }
+                while from.char().is_some_and(fn(char) { char != '\n' }) {
+                    from.bump()
+                }
+                from.bump()
+            }
+            '[' => {
+                from.bump()
+                let name = from.until(&[Some(']')])?
+                from.bump()
+                sections.push((name.trim().to_string(), Map::new()))
+            }
+            '=' | ':' => {
+                if key.is_empty() {
+                    return Err(from.error("missing key"))
+                }
+                let text = from.value()?
+                let value = Value::new(uri, ValueKind::String(text.trim().to_string()))
+                let name = std::mem::take(&mut key)
+                match sections.last_mut() {
+                    Some((_, members)) => {
+                        members.insert(name, value)
+                    }
+                    None => {
+                        top.insert(name, value)
+                    }
+                }
+            }
+            _ => key = from.until(&[Some('='), Some(':')])?.trim().to_string()
+        }
+        from.skip_space()
+    }
+    // A section that comes again takes the place of the one before.
+    for (name, members) in sections {
+        top.insert(name, Value::new(uri, ValueKind::Table(members)))
+    }
+    Ok(top)
+}
+
+impl Reader {
+    fn char(&self) -> Option<char> {
+        self.chars.get(self.at).copied()
+    }
+    /// Count the character that is now here.
+    fn count(&mut self) {
+        match self.char() {
+            Some('\n') => {
+                self.line += 1
+                self.col = 0
+            }
+            Some(_) => self.col += 1
+            None => {}
+        }
+    }
+    fn bump(&mut self) {
+        if self.at < self.chars.len() {
+            self.at += 1
+            self.count()
+        }
+    }
+    fn error<M>(&self, text: M) -> IniError where M: Into<String> {
+        IniError { line: self.line + 1, col: self.col + 1, text: text.into() }
+    }
+    fn skip_space(&mut self) {
+        while self.char().is_some_and(fn(char) { char.is_whitespace() }) {
+            self.bump()
+        }
+    }
+    /// The text up to one of `ends`, with its escapes read.
+    fn until(&mut self, ends: &[Option<char>]) -> Result<String, IniError> {
+        let mut text = String::new()
+        let cut = fn(from: &Reader) { from.error(format("expecting \"{ends:?}\" but found EOF.")) }
+        while !ends.contains(&self.char()) {
+            let Some(char) = self.char() else {
+                return Err(cut(self))
+            }
+            if char != '\\' {
+                text.push(char)
+                self.bump()
+                continue
+            }
+            self.bump()
+            let Some(escaped) = self.char() else {
+                return Err(cut(self))
+            }
+            match escaped {
+                '0' => text.push('\0')
+                'a' => text.push('\x07')
+                'b' => text.push('\x08')
+                't' => text.push('\t')
+                'r' => text.push('\r')
+                'n' => text.push('\n')
+                '\n' => {}
+                'x' => {
+                    let mut code = String::new()
+                    for _ in 0..4 {
+                        self.bump()
+                        if self.char() == Some('\\') {
+                            self.bump()
+                            if self.char() != Some('\n') {
+                                let found = self.char()
+                                return Err(
+                                    self.error(
+                                        format("expecting \"\\\\n\" but found \"{found:?}\"."),
+                                    ),
+                                )
+                            }
+                        }
+                        let Some(digit) = self.char() else {
+                            return Err(cut(self))
+                        }
+                        code.push(digit)
+                    }
+                    let char = u32::from_str_radix(&code, 16).ok().and_then(char::from_u32)
+                    text.push(
+                        char.ok_or_else(fn() { self.error("unknown character in \\xHH form") })?,
+                    )
+                }
+                other => text.push(other)
+            }
+            self.bump()
+        }
+        Ok(text)
+    }
+    /// The value after the `=` here.
+    fn value(&mut self) -> Result<String, IniError> {
+        self.bump()
+        while self.char().is_some_and(
+            fn(char) { char.is_whitespace() && char != '\n' && char != '\r' },
+        ) {
+            self.bump()
+        }
+        let mut text = String::new()
+        if let Some(quote) = self.char() {
+            if quote == '"' || quote == '\'' {
+                self.bump()
+                text = self.until(&[Some(quote)])?
+                self.bump()
+            }
+        }
+        Ok(text + &self.until(&[Some('\n'), Some('\r'), None])?)
+    }
+}

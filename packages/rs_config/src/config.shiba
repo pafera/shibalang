@@ -1,0 +1,113 @@
+use std::json
+
+use crate::ConfigBuilder
+use crate::ConfigError
+use crate::Map
+use crate::Source
+use crate::Value
+use crate::ValueKind
+use crate::builder::DefaultState
+use crate::fit
+use crate::path::Expression
+
+/// A configuration that is read.
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// The whole tree.
+    pub cache: Value
+}
+
+impl Default for Config {
+    fn default() -> Config {
+        Config { cache: Value::from(ValueKind::Table(Map::new())) }
+    }
+}
+
+impl Config {
+    pub fn builder() -> ConfigBuilder<DefaultState> {
+        ConfigBuilder::default()
+    }
+    fn find(&self, key: &str) -> Result<&Value, ConfigError> {
+        let key = key.to_lowercase()
+        let path = key.parse::<Expression>()?
+        path.get(&self.cache).ok_or(ConfigError::NotFound(key))
+    }
+    /// The value at `key`, such as `server.ports[0]`, in any case of letters.
+    pub fn get<T>(&self, key: &str) -> Result<T, ConfigError> where T: json::Deserialize {
+        fit::read::<T>(self.find(key)?).map_err(fn(error) { error.with_key(key) })
+    }
+    pub fn get_string(&self, key: &str) -> Result<String, ConfigError> {
+        self.take(key, fn(value) { value.into_string() })
+    }
+    pub fn get_int(&self, key: &str) -> Result<i64, ConfigError> {
+        self.take(key, fn(value) { value.into_int() })
+    }
+    pub fn get_float(&self, key: &str) -> Result<f64, ConfigError> {
+        self.take(key, fn(value) { value.into_float() })
+    }
+    pub fn get_bool(&self, key: &str) -> Result<bool, ConfigError> {
+        self.take(key, fn(value) { value.into_bool() })
+    }
+    pub fn get_table(&self, key: &str) -> Result<Map<String, Value>, ConfigError> {
+        self.take(key, fn(value) { value.into_table() })
+    }
+    pub fn get_array(&self, key: &str) -> Result<Vec<Value>, ConfigError> {
+        self.take(key, fn(value) { value.into_array() })
+    }
+    fn take<T>(&self, key: &str, read: fn(Value) -> Result<T, ConfigError>) -> Result<
+        T,
+        ConfigError,
+    > {
+        read(self.find(key)?.clone()).map_err(fn(error) { error.with_key(key) })
+    }
+    /// The whole configuration as a `T`.
+    pub fn try_deserialize<T>(self) -> Result<T, ConfigError> where T: json::Deserialize {
+        fit::read(&self.cache)
+    }
+    /// The configuration that a value would be read from, for defaults held in a type.
+    pub fn try_from<T>(from: &T) -> Result<Config, ConfigError> where T: json::Serialize {
+        let mut config = Config::default()
+        let json::Value::Object(members) = from.to_json() else {
+            return Err(ConfigError::Message("top level is not a struct".to_string()))
+        }
+        for (name, value) in members.iter() {
+            config.spread(name, value)?
+        }
+        Ok(config)
+    }
+    /// Set each value of `value` that holds no other at its own path.
+    fn spread(&mut self, path: &str, value: &json::Value) -> Result<(), ConfigError> {
+        match value {
+            json::Value::Object(members) => {
+                for (name, member) in members.iter() {
+                    self.spread(&format("{path}.{name}"), member)?
+                }
+            }
+            json::Value::Array(items) => {
+                for (at, item) in items.iter().enumerate() {
+                    self.spread(&format("{path}[{at}]"), item)?
+                }
+            }
+            value => {
+                if let (None, Some(large)) = (value.as_i64(), value.as_u64()) {
+                    let most = i64::MAX
+                    return Err(
+                        ConfigError::Message(format("value {large} is greater than the max {most}")),
+                    )
+                }
+                let path = path.to_lowercase().parse::<Expression>()?
+                path.set(&mut self.cache, Value::from_value(None, value))
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Source for Config {
+    fn clone_into_box(&self) -> Box<dyn Source + Send + Sync> {
+        Box::new(self.clone())
+    }
+    fn collect(&self) -> Result<Map<String, Value>, ConfigError> {
+        self.cache.clone().into_table()
+    }
+}

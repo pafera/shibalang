@@ -2193,6 +2193,11 @@ fn newtype_read(out: &mut Out, field: &FieldRef) {
 
 /// The body of a derived `from_json` for an enum.
 fn deserialize_enum(out: &mut Out, target: &Target) {
+    if target.json.tag.is_some() || target.json.untagged {
+        out.line("if std::json::is_fitted() {");
+        out.line("return std::json::read_as_written(value)");
+        out.line("}");
+    }
     if let (Some(tag), Some(content)) = (&target.json.tag, &target.json.content) {
         deserialize_adjacent(out, target, tag, content);
         return;
@@ -2230,19 +2235,17 @@ fn deserialize_external(out: &mut Out, target: &Target) {
             ));
             out.line("}");
         }
-        if let Some(other) = units.iter().find(|variant| variant.json.other) {
-            out.line(&format!(
-                "return std::result::Result::Ok({})",
-                path_of(target, other)
-            ));
-        } else {
-            let names: Vec<String> = (target.variants.iter())
-                .map(|variant| format!("\"{}\"", target.variant_name(variant)))
-                .collect();
-            out.line(&format!(
-                "return std::result::Result::Err(std::json::unknown_variant(name, &[{}]))",
-                names.join(", ")
-            ));
+        match units.iter().find(|variant| variant.json.other) {
+            Some(other) => {
+                out.line("if !std::json::is_fitted() {");
+                out.line(&format!(
+                    "return std::result::Result::Ok({})",
+                    path_of(target, other)
+                ));
+                out.line("}");
+                other_variant(out, target, "expected a known variant");
+            }
+            None => other_variant(out, target, "expected a known variant"),
         }
         out.line("}");
         out.line("std::option::Option::None => {}");
@@ -2280,9 +2283,18 @@ fn deserialize_external(out: &mut Out, target: &Target) {
         out.line("}");
     }
     out.line("}");
-    out.line(
-        "return std::result::Result::Err(std::json::JsonError::of(\"expected a known variant\"))",
-    );
+    other_variant(out, target, "expected a known variant");
+}
+
+/// The end for a value that names no variant.
+fn other_variant(out: &mut Out, target: &Target, error: &str) {
+    let names: Vec<String> = (target.variants.iter())
+        .map(|variant| format!("\"{}\"", target.variant_name(variant)))
+        .collect();
+    out.line(&format!(
+        "return std::json::read_other_variant(value, &[{}], \"{error}\")",
+        names.join(", ")
+    ));
 }
 
 /// Refuse `source` unless it is `null`.

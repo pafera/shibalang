@@ -172,6 +172,7 @@ every_package!(
     rs_chacha20poly1305,
     rs_chrono,
     rs_chrono_tz,
+    rs_config,
     rs_cookie,
     rs_deadpool_redis,
     rs_directories,

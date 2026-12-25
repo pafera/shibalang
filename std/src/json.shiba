@@ -41,6 +41,8 @@ use std::ops::Index
 use std::ops::IndexMut
 use std::ops::Range
 use std::option::Option
+use std::panic
+use std::panic::AssertUnwindSafe
 use std::path::Path
 use std::path::PathBuf
 use std::result::Result
@@ -2317,7 +2319,9 @@ pub fn unread(value: &Value, known: &[&str]) -> Value {
 /// members, an enum the first that names a variant.
 pub fn read_flat<T>(rest: &mut Value, name: &str) -> Result<T, JsonError> where T: Deserialize {
     let Some((keys, one)) = T::__json_keys() else {
-        return T::from_json(rest).map_err(fn(error: JsonError) { JsonError::at(name, error) })
+        return read_as_written::<T>(rest).map_err(
+            fn(error: JsonError) { JsonError::at(name, error) },
+        )
     }
     let mut own = Object::new()
     let mut other = Object::new()
@@ -2331,7 +2335,9 @@ pub fn read_flat<T>(rest: &mut Value, name: &str) -> Result<T, JsonError> where 
         }
     }
     *rest = Value::Object(other)
-    T::from_json(&Value::Object(own)).map_err(fn(error: JsonError) { JsonError::at(name, error) })
+    read_as_written::<T>(&Value::Object(own)).map_err(
+        fn(error: JsonError) { JsonError::at(name, error) },
+    )
 }
 
 /// The `__json_keys` of a newtype's field, named by its constructor.
@@ -2483,6 +2489,8 @@ fn out_of_range(value: &Value, type_name: &str) -> JsonError {
 
 /// `value` as an integer between `low` and `high`, named `type_name`.
 fn integer(value: &Value, low: i64, high: i64, type_name: &str) -> Result<i64, JsonError> {
+    let fitted = fit(value, value.as_i64().is_some(), &Wanted::Signed)
+    let value = fitted.as_ref().unwrap_or(value)
     let Some(number) = value.as_i64() else {
         if let Some(read) = text_as::<i64, _>(value, type_name) {
             let number = read?
@@ -2504,6 +2512,8 @@ fn integer(value: &Value, low: i64, high: i64, type_name: &str) -> Result<i64, J
 
 /// `value` as an unsigned integer at most `high`, named `type_name`.
 fn unsigned(value: &Value, high: u64, type_name: &str) -> Result<u64, JsonError> {
+    let fitted = fit(value, value.as_u64().is_some(), &Wanted::Unsigned)
+    let value = fitted.as_ref().unwrap_or(value)
     let Some(number) = value.as_u64() else {
         if let Some(read) = text_as::<u64, _>(value, type_name) {
             let number = read?
@@ -2611,6 +2621,8 @@ impl Serialize for bool {
 
 impl Deserialize for bool {
     fn from_json(value: &Value) -> Result<bool, JsonError> {
+        let fitted = fit(value, value.is_bool(), &Wanted::Bool)
+        let value = fitted.as_ref().unwrap_or(value)
         match value.as_bool() {
             Some(flag) => {
                 Ok(flag)
@@ -2691,6 +2703,8 @@ impl<'a, T> Serialize for &'a T where T: ?Sized + Serialize {
 
 impl Deserialize for String {
     fn from_json(value: &Value) -> Result<String, JsonError> {
+        let fitted = fit(value, value.is_string(), &Wanted::Text)
+        let value = fitted.as_ref().unwrap_or(value)
         match value.as_str() {
             Some(text) => {
                 Ok(String::from(text))
@@ -2710,6 +2724,8 @@ impl Serialize for f64 {
 
 impl Deserialize for f64 {
     fn from_json(value: &Value) -> Result<f64, JsonError> {
+        let fitted = fit(value, value.is_number(), &Wanted::Float)
+        let value = fitted.as_ref().unwrap_or(value)
         match value.as_f64() {
             Some(number) => {
                 Ok(number)
@@ -2729,6 +2745,8 @@ impl Serialize for f32 {
 
 impl Deserialize for f32 {
     fn from_json(value: &Value) -> Result<f32, JsonError> {
+        let fitted = fit(value, value.is_number(), &Wanted::Float)
+        let value = fitted.as_ref().unwrap_or(value)
         match value.as_f64() {
             Some(number) => {
                 Ok(number as f32)
@@ -4100,10 +4118,7 @@ impl Serialize for PathBuf {
 
 impl Deserialize for PathBuf {
     fn from_json(value: &Value) -> Result<PathBuf, JsonError> {
-        match value.as_str() {
-            Some(text) => Ok(PathBuf::from(text))
-            None => Err(mismatch(value, "a string"))
-        }
+        Ok(PathBuf::from(String::from_json(value)?))
     }
 }
 
@@ -4305,6 +4320,96 @@ pub fn from_str<T>(text: &str) -> Result<T, JsonError> where T: Deserialize {
 /// Read a parsed document as a `T`.
 pub fn from_value<T>(value: &Value) -> Result<T, JsonError> where T: Deserialize {
     Deserialize::from_json(value)
+}
+
+/// What a reader wants where the document has another kind of value.
+pub enum Wanted<'a> {
+    Bool
+    Signed
+    Unsigned
+    Float
+    Text
+    /// A variant of an enum; these are their names. A value that `fit` gives no name for is an
+    /// error, also in an enum with an `other`.
+    Variant(&'a [&'a str])
+}
+
+/// What to read in place of a value of the wrong kind; `None` leaves the error.
+type Fit = fn(&Value, &Wanted) -> Option<Value>
+
+/// The `Fit` of the [`from_value_fitted`] that runs.
+static FIT: LocalKey<Cell<Option<Fit>>> = LocalKey::new(no_fit)
+
+fn no_fit() -> Cell<Option<Fit>> {
+    Cell::new(None)
+}
+
+/// [`from_value`], where `fit` may give another value for one of the wrong kind, such as the
+/// number for the text `"80"`.
+pub fn from_value_fitted<T>(value: &Value, fit: fn(&Value, &Wanted) -> Option<Value>) -> Result<
+    T,
+    JsonError,
+> where T: Deserialize {
+    read_with(Some(fit), value)
+}
+
+/// Read `value` while `fit` is the one in use.
+fn read_with<T>(fit: Option<Fit>, value: &Value) -> Result<T, JsonError> where T: Deserialize {
+    let before = FIT.with(fn(now) { now.replace(fit) })
+    // A guard would not do: LLVM's code on Windows drops nothing when a panic unwinds.
+    let read = panic::catch_unwind(AssertUnwindSafe(fn() { T::from_json(value) }))
+    FIT.with(fn(now) { now.set(before) })
+    match read {
+        Ok(read) => read
+        Err(panic) => panic::resume_unwind(panic)
+    }
+}
+
+/// For derived code: whether a [`from_value_fitted`] runs.
+pub fn is_fitted() -> bool {
+    FIT.with(fn(now) { now.get() }).is_some()
+}
+
+/// For derived code: `value` without the `fit` of [`from_value_fitted`]. An enum that is told by
+/// its content, and a `flatten`, take values as they are, as serde's do.
+pub fn read_as_written<T>(value: &Value) -> Result<T, JsonError> where T: Deserialize {
+    if is_fitted() {
+        return read_with(None, value)
+    }
+    T::from_json(value)
+}
+
+fn fit(value: &Value, fits: bool, wanted: &Wanted) -> Option<Value> {
+    if fits {
+        return None
+    }
+    let fit = FIT.with(fn(now) { now.get() })?
+    fit(value, wanted)
+}
+
+/// For derived code: the enum that `value`, which has none of the names, is after
+/// [`from_value_fitted`]'s `fit`, or `error`.
+pub fn read_other_variant<T>(value: &Value, names: &[&str], error: &str) -> Result<
+    T,
+    JsonError,
+> where T: Deserialize {
+    let is_known = fn(value: &Value) {
+        match value {
+            Value::String(name) => names.contains(&name.as_str())
+            Value::Object(members) => members.keys().any(
+                fn(name) { names.contains(&name.as_str()) },
+            )
+            _ => false
+        }
+    }
+    // One with a known name was read already, so this ends.
+    match fit(value, is_known(value), &Wanted::Variant(names)) {
+        Some(other) if is_known(&other) => Deserialize::from_json(&other)
+        _ => match value {
+            Value::String(name) => Err(unknown_variant(name, names))
+            _ => Err(JsonError::of(error))
+        }
+    }
 }
 
 /// `value` as a `Value` tree — the dual of [`from_value`]. A struct that

@@ -1,0 +1,130 @@
+//! panic: unwind
+//! exit: 0
+//! wasm: skip no catch point on wasm32-wasip1 (a panic ends the process)
+//! stdout:
+//! Outer { port: 80, name: "7", on: true, level: Info, ratio: 2.0, more: [Item(3), Item(4)] }
+//! field `port`: integer out of range for u16
+//! field `port`: invalid type: string "x", expected an integer
+//! field `level`: unknown variant
+//! field `port`: invalid type: string "80", expected an integer
+//! Text("01") On(true)
+//! unknown variant Unknown Dev
+//! field `rest.size`: invalid type: string "7", expected an integer
+//! true invalid type: string "8", expected an integer
+// `from_value_fitted` asks for another value where one has the wrong kind, and only while it runs.
+use std::json
+use std::json::Wanted
+
+#[derive(Debug, Deserialize)]
+struct Outer {
+    port: u16
+    name: String
+    on: bool
+    level: Level
+    ratio: f64
+    more: Vec<Level>
+}
+
+#[derive(Debug, Deserialize)]
+enum Level {
+    Info
+    Item(u8)
+}
+
+// An enum told by its content, and a `flatten`, take values as they are.
+#[derive(Debug, Deserialize)]
+#[json(untagged)]
+enum Either {
+    On(bool)
+    Count(i64)
+    Text(String)
+}
+
+#[derive(Debug, Deserialize)]
+enum Mode {
+    Dev
+    #[json(other)]
+    Unknown
+}
+
+#[derive(Debug, Deserialize)]
+struct Rest { size: u8 }
+
+#[derive(Debug, Deserialize)]
+struct Flat {
+    #[json(flatten)]
+    rest: Rest
+}
+
+#[derive(Debug)]
+struct Stops
+
+impl json::Deserialize for Stops {
+    fn from_json(_: &json::Value) -> Result<Stops, json::JsonError> {
+        panic("stop")
+    }
+}
+
+fn fit(value: &json::Value, wanted: &Wanted) -> Option<json::Value> {
+    match (wanted, value) {
+        (Wanted::Signed | Wanted::Unsigned, json::Value::String(text)) => {
+            Some(json::Value::int(text.parse::<i64>().ok()?))
+        }
+        (Wanted::Bool, json::Value::Number(number)) => Some(
+            json::Value::Bool(number.as_f64() != 0.0),
+        )
+        (Wanted::Float, json::Value::String(text)) => Some(
+            json::Value::float(text.parse::<f64>().ok()?),
+        )
+        (Wanted::Text, json::Value::Number(number)) => {
+            Some(json::Value::text(&json::Value::Number(number.clone()).to_string()))
+        }
+        (Wanted::Variant(names), json::Value::String(text)) => {
+            names.iter().find(fn(name) { name.eq_ignore_ascii_case(text) }).map(
+                fn(name) { json::Value::text(name) },
+            )
+        }
+        (Wanted::Variant(names), json::Value::Object(members)) => {
+            let (name, inner) = members.iter().next()?
+            let name = names.iter().find(fn(one) { one.eq_ignore_ascii_case(name) })?
+            let mut renamed = json::Object::new()
+            renamed.insert(name.to_string(), inner.clone())
+            Some(json::Value::Object(renamed))
+        }
+        _ => None
+    }
+}
+
+fn main() {
+    let text = fn(port: &str, level: &str) {
+        json::parse(
+            &format(
+                "{{\"port\":\"{port}\",\"name\":7,\"on\":1,\"level\":\"{level}\",\"ratio\":\"2\",\"more\":[{{\"ITEM\":\"3\"}},{{\"Item\":4}}]}}",
+            ),
+        ).unwrap()
+    }
+    println("{:?}", json::from_value_fitted::<Outer>(&text("80", "info"), fit).unwrap())
+    for value in [text("70000", "info"), text("x", "info"), text("80", "loud")] {
+        println("{}", json::from_value_fitted::<Outer>(&value, fit).unwrap_err().message())
+    }
+    println("{}", json::from_value::<Outer>(&text("80", "Info")).unwrap_err().message())
+    let one = json::parse("\"01\"").unwrap()
+    let on = json::parse("true").unwrap()
+    println(
+        "{:?} {:?}",
+        json::from_value_fitted::<Either>(&one, fit).unwrap(),
+        json::from_value_fitted::<Either>(&on, fit).unwrap(),
+    )
+    println(
+        "{} {:?} {:?}",
+        json::from_value_fitted::<Mode>(&one, fit).unwrap_err().message(),
+        json::from_value::<Mode>(&one).unwrap(),
+        json::from_value_fitted::<Mode>(&json::parse("\"DEV\"").unwrap(), fit).unwrap(),
+    )
+    let flat = json::parse("{\"size\":\"7\"}").unwrap()
+    println("{}", json::from_value_fitted::<Flat>(&flat, fit).unwrap_err().message())
+    // A panic ends it too.
+    let stopped = std::panic::catch(fn() { json::from_value_fitted::<Stops>(&one, fit).is_ok() })
+    let eight = json::from_str::<u8>("\"8\"").unwrap_err()
+    println("{} {}", stopped.is_err(), eight.message())
+}

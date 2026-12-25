@@ -1,0 +1,115 @@
+use std::error::Error
+
+/// The value found where another was expected.
+#[derive(Debug)]
+pub enum Unexpected {
+    Bool(bool)
+    I64(i64)
+    I128(i128)
+    U64(u64)
+    U128(u128)
+    Float(f64)
+    Str(String)
+    Unit
+    Seq
+    Map
+}
+
+impl Display for Unexpected {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(
+            &match self {
+                Unexpected::Bool(value) => format("boolean `{value}`")
+                Unexpected::I64(value) => format("64-bit integer `{value}`")
+                Unexpected::I128(value) => format("128-bit integer `{value}`")
+                Unexpected::U64(value) => format("64-bit unsigned integer `{value}`")
+                Unexpected::U128(value) => format("128-bit unsigned integer `{value}`")
+                Unexpected::Float(value) => format("floating point `{value}`")
+                Unexpected::Str(value) => format("string {value:?}")
+                Unexpected::Unit => "unit value".to_string()
+                Unexpected::Seq => "sequence".to_string()
+                Unexpected::Map => "map".to_string()
+            },
+        )
+    }
+}
+
+/// Where the reading of a path stopped, by the names of the crate `nom`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathErrorKind {
+    /// No key.
+    IsA
+    /// Something other than `.key` or `[index]`.
+    Char
+    /// No number in `[]`.
+    Digit
+    /// A number too large.
+    MapRes
+}
+
+/// Why a configuration cannot be made or read.
+pub enum ConfigError {
+    Frozen
+    NotFound(String)
+    PathParse(PathErrorKind)
+    FileParse {
+        uri: Option<String>
+        cause: Box<dyn Error + Send + Sync>
+    }
+    Type {
+        origin: Option<String>
+        unexpected: Unexpected
+        expected: &'static str
+        key: Option<String>
+    }
+    Message(String)
+    Foreign(Box<dyn Error + Send + Sync>)
+}
+
+impl ConfigError {
+    pub(package) fn with_key(self, name: &str) -> ConfigError {
+        match self {
+            ConfigError::Type { origin, unexpected, expected, .. } => {
+                ConfigError::Type { origin, unexpected, expected, key: Some(name.to_string()) }
+            }
+            error => error
+        }
+    }
+}
+
+impl Debug for ConfigError {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(&self.to_string())
+    }
+}
+
+impl Display for ConfigError {
+    fn fmt(&self, f: &mut Formatter) {
+        let within = fn(place: &Option<String>) {
+            place.as_ref().map(fn(place) { format(" in {place}") }).unwrap_or_default()
+        }
+        f.write_str(
+            &match self {
+                ConfigError::Frozen => "configuration is frozen".to_string()
+                ConfigError::PathParse(kind) => {
+                    match kind {
+                        PathErrorKind::MapRes => "Map on Result".to_string()
+                        kind => format("{kind:?}")
+                    }
+                }
+                ConfigError::Message(text) => text.clone()
+                ConfigError::Foreign(cause) => cause.to_string()
+                ConfigError::NotFound(key) => format("configuration property {key:?} not found")
+                ConfigError::Type { origin, unexpected, expected, key } => {
+                    let key = key.as_ref().map(
+                        fn(key) { format(" for key `{key}`") },
+                    ).unwrap_or_default()
+                    format("invalid type: {unexpected}, expected {expected}{key}{}", within(origin))
+                }
+                ConfigError::FileParse { uri, cause } => format("{cause}{}", within(uri))
+            },
+        )
+    }
+}
+
+impl Error for ConfigError {}
