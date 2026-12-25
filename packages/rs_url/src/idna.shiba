@@ -1,0 +1,212 @@
+//! The check of a domain's `xn--` labels, by UTS #46 as the crate `idna` 1.1 does it.
+use std::normalize::nfc
+
+/// What a character is to a domain: whether it is allowed, its class of the Unicode
+/// Bidirectional Algorithm, and whether it is a mark.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Class {
+    Refused
+    Left
+    LeftMark
+    Right
+    ArabicNumber
+    Number
+    Mark
+    Other
+    OtherMark
+}
+
+/// The classes of all characters from U+0080, by runs: a letter from `A` for the class, and the
+/// length of the run in base 36 when it is more than one. Those past the end are refused.
+/// Unicode 17, made with the crates `idna` and `icu_properties`.
+const CLASSES: &str = "AxH7AHAH2AHAH2A4H2A3HA3HAnHA7BoHB8ABABABABABABABABABABABABABABABABABABABABABABABABABA3BAB2ABABABA3BABABABA2BABABABABABABABABABABABABABABABABABABABABABABA2BABABABA2BABA2BA3B2A4BA2BA3B3A2BA2BABABA2BAB2ABA2BA3BABA2B3AB7AaBABABABABABABAB2ABABABABABABABABAB2A4BA3BABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB7A2BA2B2ABA4BABABABAB2pA9H2B7HeB2H6A6H2A5H9BHhG1sA2GA3G9AGwABABAHABA3B3AiBArBzA8BABABABABABABABABABABABABA3BA2HABA2B2A1fB1cABABABABABABABABABABABABABABABABAB2G7ABABABABABABABABABABABABABABABABABABABABABABABABABABABA2BABABABABABAB2ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABA15B1aAB2HA2H3AG19DGDG2DG2DGA8DrA4D6AhH2DH2DHDH2GbDAD1aGlEaHE2D3GD4A4D2lG7AHG6D2G2HG4D2FaDkA2DGDuGrA2D2hGbDAeD17G9D2H4DA2GDoG4DG9DG3DG5A2DfADpG3A2DADbA5DwA7G9D16GoAGwCB1iGCGBC3G8C4GC2BG7A8B2G2BtGC2AB8A2B2A2BmAB7ABA3B4A2GBC3G4A2C2A2C2GBA8CA8B2G2A2BcH2B7HB2GA2G2CAB6A4B2A2BmAB7ABA2BA2B2A2GAC3G2A4G2A2G3A3GAaBA9BaG2B3GBAaG2CAB9AB3ABmAB7AB2AB5A2GBC3G5AG2CAC2GA2BAfB2G2A2BbHA7BG6AGC2AB8A2B2A2BmAB7AB2AB5A2GBCGCG4A2C2A2C2GA7G2CA7B3G2A2BiAaGBAB6A3B3AB4A3B2ABAB2A3B2A3B3A3BcA4C2GC2A3C3AC3GA2BA6CAeBdH8A5GC3GB8AB3ABnABgA2GBG3C4AG3AG4A7G2AB3AB2A2B2G2A2BaA7BH7B2GC2B9AB3ABnABaAB5A2GBC7AC3AC2G2A7C2A5B3AB2G2A2BaAB2CAcG2C2B9AB3AB15G2BC3G4AC3AC3GB2A4B3CBaG2A2BqAGC2ABiA3BoAB9ABA2B7A3GA4C3G3AGAC8A6BaA2C2BAcB1cGBAG7A4HB7G8BdA11B2ABAB5ABoABABaGBAG9BA2B5ABAG7ABaA4B2AwBcABbG2BrGBGBGH4C2B3AB4AB4AB4AB4AB4ABcAB3A4G2AGA5G5CGAG3BG2B5G6AG4AG4AG4AG4AG4AGcAG3AB8GB6ABdA11B17C2G4CG6CG2C2G2BnC2G2B4G3BC3B2C7B3G4BdGC2G2C6GBCBaC3GB2A1cB18AB2qA2B6gAB4A2B7ABAB4A2B15AB4A2BxAB4A2B7ABAB4A2BfAB1lAB4A2B1vA2G3BtA3BgHaA6B2eAaHBhrABqH2A3B2hA7BiG3CA9BjG2CB2A9BiG2AcBdAB3AG2AcB1gA2CG7C8GC2GbB7HBGA2BaA6HaA6HbA5BaA6B2hA7B5G2ByGBA5B1yAaBvAG3C4G2C3A4C2GC6G3A4HA3H2B14A2B5AbB18A4BqA6BbA3HyBnG2C2GA2B1jCGCG7AGCGC2G8C6GaA2GBaA6BaA6BeA2G1aA2GcAkG4CB1bGCG4CbB8ABtG9BcG2CBuCG4C2G2CG3B1kGCG2C3GCG3C2A8B14C8G8C2G2A3BfA3B1fAaBA1hB8A8G3BGdCG7B4GB6GB2CG2BA5B18A3BAbBAiBAsBdAByA11G1sABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB5A2B2ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB9A8B6AaB8A8B8A8B6AaB8A8B8A8BABABABABABABA1fB2A4BAfBA9B3A3B2A8B3AB4AeBApHAH5AHcA3HA8H3A2HA2H4AHAH8A3HdAH7A1tH8AHpAeGxAjHA3HAbHA2H2A5H2A3HAHAHAHA4HAbHA6H4A5H4B2A1cB3AB5AH2A4H4cA2HA2H6wA2HbB1xHqBH44AmHbA4gHchBH9fB74H7gAH2vA3H2tAH47A2H3uA1cB1cABA3B2ABABABA4BAB2AB6A5BABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB2H6ABABG3ABA5H7B12ABA5BA2B1kA8BAeGBnA9B7AB7AB7AB7AB7AB7AB7AB7AGwH2mAyHqAH4AH2bA7iHAH2B3HpB9G4C2HB5AHA3B2H3AB2eA2G2A2B2AHB2iHB3A6B17A2oB2AeBwH12AaBgA20B8A1bBAaoB534H1sBh3hA3H1jA9B8tH3BsAlBABABABABABABABABABABABABABABABABABABABABABAB2G4HGaH2ABABABABABABABABABABABABABABA2G2B28G2B6A8HyABABABABABABAB3ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB8ABABA2BABABABABHB2ABAB2ABAB3ABABABABABABABABABABA5BA5BABABABABABABABA4BABA2BABABABABABABABAqB2A2B8GB3GB4GBnC2G2CH4GA3B8H2A6B1gH4A8C2B1eCgG2A8BcA6GiBdGB12G8BpGbC2AbBuA3G3CB1bGC2G4C2G2C3BdABbA4B7GBpAB15G6C2G2C2G2A9B3GB8GCA2BaA2BvCGCB1eGBG3B2G2B5G2BGBAoBgCG2C2B5CGAaB6A2B6A2B6A9B7AB7AB18A4B9AH2A2cBzC2GC2GC2BCGA2BaA6B8mcAcBnA4B1dA6qaB2ABAB2AaBABAB2A2B3A6sGA43DhHgAa3HiA1sH2A1iH8A19H3AwGgAlH2A18DAb0BcABqABjAB2ABfA2BeAyB3fA5BHBA4B19A3B9H25B2AHdA3HA1bB19GA3mBtA3B1dAfGFrA4B10A9BuA5B12G5A5BuAB11A4BeA2aB3aA2BaA1aB10A4B14A8B1gAbBA13BbABfAB7AB2A3B1gAcB8nA9BmAaB8AoBA3jD6A2DAD18AD2A3DA2DnAD20A8D9A1cDjAD2A5DxA3HDqA5DrA12D1kA4DkA2D1bG3AG2A5G4D4AD3ADtA2G3A4GD9A7D9A7D1sAwD11G2A4DcA9D1iA3H7DmA2DrA5DqA7D4AcD7A28D21A3bD1fA7D16G4A8EaA6EaD6ApG5HDnA8D2A5sEvAD16AG2DA2D2AgD6A8H9AxG6D14A8DmGbD9AmDiG4D4A12DsAkDnA9CGCB1hGfB7A4HkBaGB2G2BA9G3CB19C3G4C2G2B2AB4GAdBpA7BaA6G3B10G5CG8ABfC2BA8BzGB3A9G2CB1cC3G9C2B8G4BCGBgABkAbBiABpC3G3C2GCG2B6GB2GA1qB7ABAB4ABfABbA6B1bGC3G8A5BaA6G2C2AB8A2B2A2BmAB7AB2AB5AG2BC2GC4A2C2A2C3A2BA6CA5B5C2A2G7A3G5AbBaABA2BAB12ABC3G6ACA2CAC4AC2GCGBGB3AB2A8G2AtB1hC3G8C2G3CGBlABGB3AuB1cC3G6CGC4G2CG2B4A8BaA4mB1bC3G4A2C4G2CG2BrG2AyB1cC3G8C2GCG2B4AbBaA6HdAjB17GCGC2G6CGB2A6BaA6BkAsBrA2GCGC2G4CG5A4BnA55B18C3G9CG2BA3oB1fAcB8A2BA2B8AB2ABoC6AC2A2G2CGBCBCGB3A9BaA1yB8A2B13C3G4A2G2C4GB3CArBG6C2G2B14G6CBG4B8GA8BG6C2G3B1aGdCG2B9AdB21A7BaA2eGCG3CGCA2gByAeBaA6B9AB11CG7AG6C2B6AaBtA3BwA2GmACG7CG2CG2A21B7AB2AB12G6A3GAG2AG7BGA8BaA6B6AB2ABwC5AG2AC2GCGBA7BaA6B18A4BaA6uBjG2C2B2A7G2BCBdAByC2G5A3C2GCGBnGA2dBAfBlHtAdBpnA2uB33AB5AbB5gA218B2rAdBtsAgGB6GfAaB32zA5Bg7A5a1BuGcC3G3BaA1c6BftA7BvABaA4B29ABaA6BuA2G5BAaB1cG7BfAaBaAB7ABlA5BjAc0B1mA6eB1nAwBpA18B23A4GBC1jA7G4BdA1sB2HBGAbC2B5A9B5p2A15BwA2pB37A6ppB4AB7AB2AB83AfBAtB3A2BAeB4A8Bb0A1s4B2zA5BdA3B9A7BaA2BG2BA31cH5yA10H3A3Hc4A6HnAfHhAfG1aA2GnA9B38A1oB6uAaB13A2B1hA7C2G3B3C6A8G8B2G7BuG4BdA6B14H2AlH1uG3HA3eBkAcBkAcH2fA9BpAw7Be8G1jB4G1eB8GBeGB7AfG5AGfAuoBvA6B6A5xG7AGhA2G7AG2AG5A2sGA34B19A3G7B7A2BaA4B2A8wBuGAhB18G4BaA5HAcwBsG4BaA5yBuG2BbA4BA5cBvAB3GB2GB7G2B5GA8B2A68B7AB4AB2ABfAD5hA2D9G7A23DyG7DA4DaA4D2AltD1wA24D1pAc2H2A7iH18A4H2sAcHfA2HfAHfAH11AlH5AvHAwBqA3H3BwABsHA1kBqA2oH6A4aHrdA3HhA3HdA3H62A6HcA4HAfHcA4H1kA8HaA6H14A8HuA2HcA4H2AeH9A13H9kA8HeA2HdA3HbA3H1lAHA4HgA2HcA4HaA7H43AH2kAaHAslBwyoAwB3dqA2B4geA2B5rlAfBhaA3heB3t7A5B6ju"
+
+/// Whether each `xn--` label of `domain`, which is lower-case ASCII, stands for a text that a
+/// browser would write that way.
+pub(package) fn is_valid(domain: &str) -> bool {
+    if !domain.split('.').any(fn(label) { label.starts_with("xn--") }) {
+        return true
+    }
+    let mut labels: Vec<Vec<(char, Class)>> = Vec::new()
+    for label in domain.split('.') {
+        let chars = match label.strip_prefix("xn--") {
+            Some(code) => {
+                match unicode(code) {
+                    Some(chars) => chars
+                    None => return false
+                }
+            }
+            None => label.chars().collect()
+        }
+        labels.push(chars.into_iter().map(fn(char) { (char, Class::Refused) }).collect())
+    }
+    classify(&mut labels)
+    let refused = fn(label: &Vec<(char, Class)>) {
+        label.iter().any(
+            fn(item) {
+                let (_, class) = item
+                *class == Class::Refused
+            },
+        ) ||
+            label.first().is_some_and(
+                fn(item) {
+                    let (_, class) = item
+                    [Class::LeftMark, Class::Mark, Class::OtherMark].contains(class)
+                },
+            )
+    }
+    if labels.iter().any(refused) {
+        return false
+    }
+    let from_right = labels.iter().flatten().any(
+        fn(item) {
+            let (_, class) = item
+            *class == Class::Right || *class == Class::ArabicNumber
+        },
+    )
+    !from_right || labels.iter().all(fn(label) { has_one_direction(label) })
+}
+
+/// The text of the label `xn--` and `code`.
+fn unicode(code: &str) -> Option<Vec<char>> {
+    if code.is_empty() || code.ends_with("-") || code.len() > 2000 {
+        return None
+    }
+    let (mut chars, digits) = match code.rfind('-') {
+        Some(at) if at > 0 => (code[..at].chars().collect::<Vec<char>>(), &code[at + 1..])
+        _ => (Vec::new(), code)
+    }
+    let mut point = 128u32
+    let mut bias = 72u32
+    let mut at = 0u32
+    let mut digits = digits.chars()
+    while let Some(first) = digits.next() {
+        let before = at
+        let mut weight = 1u32
+        let mut step = 36u32
+        let mut char = first
+        loop {
+            let digit = match char {
+                'a'..='z' => char as u32 - 'a' as u32
+                '0'..='9' => char as u32 - '0' as u32 + 26
+                _ => return None
+            }
+            at = at.checked_add(digit.checked_mul(weight)?)?
+            let least = if step <= bias {
+                1
+            } else {
+                (step - bias).min(26)
+            }
+            if digit < least {
+                break
+            }
+            weight = weight.checked_mul(36 - least)?
+            step += 36
+            char = digits.next()?
+        }
+        let count = chars.len() as u32 + 1
+        let mut delta = (at - before) /
+            if before == 0 {
+                700
+            } else {
+                2
+            }
+        delta += delta / count
+        bias = 0
+        while delta > 455 {
+            delta /= 35
+            bias += 36
+        }
+        bias += 36 * delta / (delta + 38)
+        point = point.checked_add(at / count)?
+        at %= count
+        chars.insert(at as usize, char::from_u32(point)?)
+        at += 1
+    }
+    let text = chars.iter().collect::<String>()
+    if chars.len() > 1000 || nfc(&text) != text {
+        None
+    } else {
+        Some(chars)
+    }
+}
+
+/// Fill in the classes, in one walk over the table.
+fn classify(labels: &mut Vec<Vec<(char, Class)>>) {
+    let mut left: Vec<&mut (char, Class)> = labels.iter_mut().flatten().collect()
+    left.sort_by_key(fn(one) { one.0 })
+    let mut left = left.into_iter().peekable()
+    while let Some(one) = left.next_if(fn(one) { one.0.is_ascii() }) {
+        one.1 = match one.0 {
+            'a'..='z' => Class::Left
+            '0'..='9' => Class::Number
+            _ => Class::Other
+        }
+    }
+    let table = CLASSES.as_bytes()
+    let mut end = 128u32
+    let mut at = 0
+    while at < table.len() && left.peek().is_some() {
+        let class = match table[at] {
+            b'B' => Class::Left
+            b'C' => Class::LeftMark
+            b'D' => Class::Right
+            b'E' => Class::ArabicNumber
+            b'F' => Class::Number
+            b'G' => Class::Mark
+            b'H' => Class::Other
+            b'I' => Class::OtherMark
+            _ => Class::Refused
+        }
+        at += 1
+        let mut length = 0u32
+        while at < table.len() && !table[at].is_ascii_uppercase() {
+            length = length * 36 + (table[at] as char).to_digit(36).unwrap()
+            at += 1
+        }
+        end += length.max(1)
+        while let Some(one) = left.next_if(fn(one) { (one.0 as u32) < end }) {
+            one.1 = class
+        }
+    }
+}
+
+/// The Bidi Rule of RFC 5893, for a label of a domain with letters written from the right.
+fn has_one_direction(label: &[(char, Class)]) -> bool {
+    let Some((_, first)) = label.first() else {
+        return true
+    }
+    let mut rest = &label[1..]
+    while let Some((_, Class::Mark)) = rest.last() {
+        rest = &rest[..rest.len() - 1]
+    }
+    let ends = fn(allowed: &[Class]) {
+        rest.last().is_none_or(
+            fn(item) {
+                let (_, class) = item
+                allowed.contains(class)
+            },
+        )
+    }
+    let has = fn(wanted: Class) {
+        rest.iter().any(
+            fn(item) {
+                let (_, class) = item
+                *class == wanted
+            },
+        )
+    }
+    match first {
+        Class::Left => {
+            ends(&[Class::Left, Class::LeftMark, Class::Number]) && !has(Class::Right) &&
+                !has(Class::ArabicNumber)
+        }
+        Class::Right => {
+            ends(&[Class::Right, Class::Number, Class::ArabicNumber]) &&
+                !(has(Class::Number) && has(Class::ArabicNumber)) &&
+                !has(Class::Left) &&
+                !has(Class::LeftMark)
+        }
+        _ => false
+    }
+}

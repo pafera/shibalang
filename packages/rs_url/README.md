@@ -19,9 +19,12 @@ The package has `Url`, `Host`, `Origin`, `ParseError` and `form_urlencoded`. Res
 and messages are the same as in Rust, except:
 
 - A domain with letters outside ASCII is an `IdnaError`: write its `xn--` form.
-  That form is not checked.
+  An `xn--` label with a zero width joiner or non-joiner, or a character newer than
+  Unicode 17, is an `IdnaError` too.
 - After `set_path("//a")` a URL without a host is `foo:/.//a`, which parses to the same
   URL again. Rust writes `foo://a`, where `a` is a host.
+- A tab or line end after the drive letter of a `file:` URL does not end the letter:
+  `file:C:\t%` is `file:///C:%`, and `file:///C:/%` in Rust.
 - `set_path("?a/b")` on such a URL is `foo:///%3Fa/b`, where Rust leaves the path empty.
 
 Left out: `Position` and slices by it, `make_relative`, `options`, `socket_addrs`,

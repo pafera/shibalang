@@ -8,6 +8,7 @@ use pkg::ParseError
 use pkg::encode::Set
 use pkg::encode::decode
 use pkg::encode::encode
+use pkg::idna::is_valid
 
 /// A URL's host.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -33,6 +34,9 @@ impl Host<String> {
         let domain = domain.to_ascii_lowercase()
         if domain.is_empty() {
             return Err(ParseError::EmptyHost)
+        }
+        if !is_valid(&domain) {
+            return Err(ParseError::IdnaError)
         }
         if ends_in_a_number(&domain) {
             return Ok(Host::Ipv4(ipv4(&domain)?))
