@@ -1,0 +1,78 @@
+// More than one impl's const may be meant: no length is taken.
+struct A
+
+struct B
+
+struct G<T> { v: Option<T> }
+
+impl G<A> {
+    const S: usize = 2
+}
+
+impl G<B> {
+    const S: usize = 3
+}
+
+type J<T> = G<T>
+
+trait Tr<X> {
+    const Z: usize
+}
+
+impl Tr<u8> for A {
+    const Z: usize = 2
+}
+
+impl Tr<i8> for A {
+    const Z: usize = 3
+}
+
+trait Own {
+    const S: usize
+}
+
+trait Mark {}
+
+impl Own for A {
+    const S: usize = 2
+}
+
+impl<U> Own for U where U: Mark {
+    const S: usize = 7
+}
+
+// `A` is a `T`, and its `S` is not the only one that is left for any `T`.
+fn any<T>() -> usize where T: Own {
+    let a = [0u8; T::S]
+//~ E0703 46:19
+    a.len()
+}
+
+trait Of<X> {
+    const Y: usize
+}
+
+impl<T> Of<u8> for T {
+    const Y: usize = 1
+}
+
+impl Of<i8> for A {
+    const Y: usize = 2
+}
+
+// Which `Of<X>`'s the `Y` of a `T` is, its bound says.
+fn some<T>() -> usize where T: Of<i8> {
+    let a = [0u8; T::Y]
+//~ E0703 65:19
+    a.len()
+}
+
+fn main() {
+    let a = [0u8; G::S]
+//~ E0703 71:19
+    let b = [0u8; J::S]
+//~ E0703 73:19
+    let c = [0u8; A::Z]
+//~ E0703 75:19
+    println("{}", any::<A>() + some::<A>())
+}

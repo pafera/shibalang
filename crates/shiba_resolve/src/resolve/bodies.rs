@@ -474,7 +474,10 @@ impl<'r, 'a> Lowering<'r, 'a> {
                 }
                 // `Self::S` reads an impl's const through `Self`, as `H::<'a>::S`.
                 let args = match (args, res) {
-                    (None, Res::Def(id)) if self.self_impl_item(path, id, DefKind::AssocConst) => {
+                    (None, Res::Def(id))
+                        if self.self_impl_item(path, id, DefKind::AssocConst)
+                            || self.self_trait_const(path, id) =>
+                    {
                         Some(vec![self.self_qualifier(expr, path)])
                     }
                     // `Self::f::<A>` keeps the impl's own arguments too.
@@ -1311,6 +1314,20 @@ impl<'r, 'a> Lowering<'r, 'a> {
             && data
                 .parent
                 .is_some_and(|p| pkg.def(p).kind == DefKind::Impl)
+    }
+
+    /// `Self::C` in an impl's header, where typeck is to find the impl that has the trait's
+    /// const `id`.
+    fn self_trait_const(&self, path: &ast::Path, id: DefId) -> bool {
+        let pkg = &self.r.package;
+        let data = pkg.def(id);
+        let of = |id: Option<DefId>| id.map(|id| pkg.def(id).kind);
+        self.r.in_len
+            && path.segments.len() == 2
+            && path.segments[0].name.as_str() == "Self"
+            && data.kind == DefKind::AssocConst
+            && of(data.parent) == Some(DefKind::Trait)
+            && of(self.ctx.self_ty) == Some(DefKind::Impl)
     }
 
     /// `Self` as the type a constructor's path goes through.

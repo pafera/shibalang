@@ -1,0 +1,78 @@
+//! stdout:
+//! 7 7
+//! 4 4
+//! 5
+//! 1
+//! exit: 0
+// A header's length sees the impls further on in the file.
+struct A
+
+struct G<T> { v: Option<T> }
+
+mod m {
+    pub trait V {
+        const K: usize
+    }
+
+    impl V for pkg::A {
+        const K: usize = 9
+    }
+
+    impl V for u8 {
+        const K: usize = 9
+    }
+}
+
+trait Mark {}
+
+impl<T> G<T> where T: Mark {
+    const S: usize = 1
+}
+
+struct C<T> { v: Option<T> }
+
+impl<T> C<T> where T: Copy {
+    const S: usize = 1
+}
+
+struct F { a: [u8; G::<A>::S] }
+
+struct E { a: [u8; A::K] }
+
+fn takes(x: [u8; u8::K]) -> usize {
+    x.len()
+}
+
+// `()` is `Copy`.
+struct Unit { a: [u8; C::<()>::S] }
+
+trait Tr {
+    const S: usize
+}
+
+impl<T> Tr for G<T> {
+    const S: usize = 7
+}
+
+impl<T> Tr for C<T> {
+    const S: usize = 8
+}
+
+trait U {
+    const K: usize
+}
+
+impl U for A {
+    const K: usize = 4
+}
+
+impl U for u8 {
+    const K: usize = 5
+}
+
+fn main() {
+    println("{} {}", size_of::<F>(), G::<A>::S)
+    println("{} {}", size_of::<E>(), A::K)
+    println("{}", takes([0; 5]))
+    println("{}", size_of::<Unit>())
+}

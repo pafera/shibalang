@@ -253,6 +253,15 @@ impl Resolver<'_> {
             }
             traits.push(trait_);
         }
+        // In a header, an impl further on in the file is not here yet, so any trait may
+        // have one: typeck, which knows them all, drops those that do not apply.
+        if (!self.bodies || self.in_len) && kind == DefKind::AssocConst {
+            for id in self.unlowered_const(name) {
+                if !traits.contains(&id) && self.trait_in_scope(module, id) {
+                    traits.push(id);
+                }
+            }
+        }
         traits
     }
 
@@ -978,6 +987,15 @@ impl Resolver<'_> {
         if !self.in_len && !self.in_pat {
             return None;
         }
+        // An impl further on in the file has no header yet, and may be the one meant.
+        if self.in_len && maybe.is_empty() && !self.unlowered_const(name).is_empty() {
+            // Typeck, which knows them all, picks among the traits in scope.
+            let traits = self.assoc_traits(module, head, name, DefKind::AssocConst);
+            let item = traits.first().and_then(|&trait_| self.child(trait_, name));
+            self.unsure_inherent =
+                item.is_none() && !self.other_trait_consts(module, imp, head, name).is_empty();
+            return item;
+        }
         // Another trait's, if the type has none of its own. One that may fit is taken
         // when it is the only one, but a length has nobody to check that it does.
         let others = self.other_trait_consts(module, imp, head, name);
@@ -988,6 +1006,32 @@ impl Resolver<'_> {
             _ => self.unsure_inherent = true,
         }
         None
+    }
+
+    /// The traits that declare a const `name`, when an impl that is not lowered yet may be
+    /// of one of them.
+    fn unlowered_const(&self, name: Symbol) -> Vec<DefId> {
+        let mut at = self.lowered_impls.get();
+        while (self.trait_impls.get(at)).is_some_and(|&id| self.package.item(id).is_some()) {
+            at += 1;
+        }
+        self.lowered_impls.set(at);
+        if at == self.trait_impls.len() {
+            return Vec::new();
+        }
+        let mut known = self.const_traits.borrow_mut();
+        let known = known.get_or_insert_with(|| {
+            let mut found: FxHashMap<Symbol, Vec<DefId>> = FxHashMap::default();
+            for (_, data) in self.package.iter_defs() {
+                let of = data.parent.filter(|_| data.kind == DefKind::AssocConst);
+                let of = of.filter(|&of| self.package.def(of).kind == DefKind::Trait);
+                if let Some(trait_) = of {
+                    found.entry(data.name).or_default().push(trait_);
+                }
+            }
+            found
+        });
+        known.get(&name).cloned().unwrap_or_default()
     }
 
     /// The consts `name` that other traits give the type of the impl `imp`, by the impls

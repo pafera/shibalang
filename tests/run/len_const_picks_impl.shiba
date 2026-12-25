@@ -1,0 +1,280 @@
+//! stdout:
+//! 3 2 3
+//! 2 3 3 2
+//! 3 2 3
+//! 3 3 4
+//! 9 2 4
+//! 3 4 5 7
+//! 10 4
+//! 2 32
+//! 5
+//! 1 2 3 2 1
+//! 8 8 2 9 2
+//! 1 1 4
+//! 1 1 1
+//! exit: 0
+// An array length reads the const of the impl for the type its path writes.
+struct A
+
+struct B
+
+struct G<T> { v: Option<T> }
+
+impl G<A> {
+    const S: usize = 2
+    const D: usize = Self::S * 2
+    fn own() -> usize {
+        [0u8; Self::S].len()
+    }
+}
+
+impl G<B> {
+    const S: usize = 3
+    const D: usize = Self::S * 2 + G::<A>::D
+    fn both() -> usize {
+        [0u8; Self::S].len() * 10 + [0u8; G::<A>::S].len()
+    }
+}
+
+type J = G<B>
+
+type Of<T> = G<T>
+
+struct Fields {
+    a: [u8; G::<A>::S]
+    b: [u8; J::S]
+}
+
+fn takes(x: [u8; Of::<B>::S]) -> usize {
+    x.len()
+}
+
+fn gives() -> [u8; G::<A>::S] {
+    [1; G::<A>::S]
+}
+
+// Arguments left out are the defaults.
+struct D<T, U = B> {
+    a: Option<T>
+    b: Option<U>
+}
+
+impl D<A, A> {
+    const S: usize = 2
+}
+
+impl D<A, B> {
+    const S: usize = 3
+}
+
+type Dd<T, U = A> = D<T, U>
+
+struct N<const K: usize>
+
+impl N<1> {
+    const S: usize = 2
+}
+
+impl N<2> {
+    const S: usize = 3
+}
+
+type M = N<2>
+
+// The type's own const comes before a trait's, when it is for that type.
+trait Tr {
+    const S: usize = 9
+}
+
+struct T<X> { v: Option<X> }
+
+impl Tr for T<A> {}
+
+impl Tr for T<B> {
+    const S: usize = 2
+}
+
+impl Tr for T<i64> {
+    const S: usize = 3
+}
+
+impl T<i64> {
+    const S: usize = 4
+}
+
+struct W<X> { v: Option<X> }
+
+impl W<&'static B> {
+    const S: usize = 3
+}
+
+impl W<&'static mut B> {
+    const S: usize = 4
+}
+
+impl W<(A, B)> {
+    const S: usize = 5
+}
+
+impl W<[A; 2]> {
+    const S: usize = 6
+}
+
+impl W<[A; 3]> {
+    const S: usize = 7
+}
+
+struct C<X> { v: Option<X> }
+
+impl<X> C<X> where X: Copy {
+    const S: usize = 5
+}
+
+// A bound that no impl can meet rules the const out, one that is met does not.
+trait Mark {}
+
+impl Mark for A {}
+
+impl<X> Mark for Vec<X> {}
+
+struct L<X> { v: Option<X> }
+
+impl<X> L<X> where X: Mark {
+    const S: usize = 1
+}
+
+impl Tr for L<B> {
+    const S: usize = 2
+}
+
+impl Tr for L<A> {
+    const S: usize = 4
+}
+
+impl Tr for L<Option<A>> {
+    const S: usize = 3
+}
+
+type Bs = B
+
+// A trait's const by the trait: its impl's, else the default.
+trait Sizes {
+    const BITS: u32
+    const O: usize = 9
+    fn lens() -> (usize, usize)
+}
+
+impl Sizes for u8 {
+    const BITS: u32 = 2
+    fn lens() -> (usize, usize) {
+        ([0u8; Self::BITS as usize].len(), [0u8; <Self as Sizes>::BITS as usize].len())
+    }
+}
+
+trait Below {
+    const LOW: usize = 8
+}
+
+impl Below for A {}
+
+trait Uses {
+    fn low() -> usize
+}
+
+impl Uses for A {
+    fn low() -> usize {
+        [0u8; Self::LOW].len()
+    }
+}
+
+// What a parameter is outside its impl: `?Sized`, twice the same, in an alias's array.
+struct U<X> where X: ?Sized { v: Option<Box<X>> }
+
+impl<X> Tr for U<X> where X: ?Sized {}
+
+impl<X> U<X> {
+    const S: usize = 1
+}
+
+fn unsized_<X>() -> usize where X: ?Sized {
+    [0u8; U::<Box<X>>::S].len()
+}
+
+struct P2<X, Y> {
+    x: Option<X>
+    y: Option<Y>
+}
+
+impl<X> P2<X, X> {
+    const S: usize = 1
+    fn own() -> usize {
+        [0u8; Self::S].len()
+    }
+}
+
+struct R1<X> { v: Option<X> }
+
+impl<X> R1<X> {
+    const S: usize = 4
+}
+
+type Three<X> = R1<[X; 3]>
+
+// Bounds of the fn around the path.
+struct Late<X> where X: ?Sized { v: Option<Box<X>> }
+
+impl<X> Late<X> where X: ?Sized {
+    fn len() -> usize where X: Sized {
+        [0u8; U::<X>::S].len()
+    }
+}
+
+struct Cp<X> { v: Option<X> }
+
+impl<X> Tr for Cp<X> {}
+
+impl<X> Cp<X> where X: Copy {
+    const S: usize = 1
+}
+
+fn copies<X>() -> usize where X: Copy {
+    [0u8; Cp::<X>::S].len()
+}
+
+fn main() {
+    let x: [u8; J::S] = [0; G::<B>::S]
+    let y = [0u8; G::<A>::S]
+    println("{} {} {}", x.len(), y.len(), takes([0; 3]))
+    let f = Fields { a: [0; 2], b: [0; 3] }
+    println("{} {} {} {}", f.a.len(), f.b.len(), Of::<B>::S, gives().len())
+    println("{} {} {}", [0u8; D::<A>::S].len(), [0u8; Dd::<A>::S].len(), [0u8; D::<A>::S].len())
+    println("{} {} {}", [0u8; N::<2>::S].len(), [0u8; M::S].len(), [[0u8; 4]; M::S][0].len())
+    println("{} {} {}", [0u8; T::<A>::S].len(), [0u8; T::<B>::S].len(), [0u8; T::<i64>::S].len())
+    println(
+        "{} {} {} {}",
+        [0u8; W::<&'static B>::S].len(),
+        [0u8; W::<&'static mut B>::S].len(),
+        [0u8; W::<(A, B)>::S].len(),
+        [0u8; W::<[A; 3]>::S].len(),
+    )
+    println("{} {}", [0u8; G::<B>::D].len(), [0u8; G::<A>::D].len())
+    println("{} {}", G::<A>::own(), G::<B>::both())
+    println("{}", [0u8; C::<i64>::S].len())
+    println(
+        "{} {} {} {} {}",
+        [0u8; L::<Vec<A>>::S].len(),
+        [0u8; L::<B>::S].len(),
+        [0u8; L::<Option<A>>::S].len(),
+        [0u8; L::<Bs>::S].len(),
+        [0u8; L::<A>::S].len(),
+    )
+    let (own, of_trait) = <u8 as Sizes>::lens()
+    println(
+        "{} {own} {of_trait} {} {}",
+        A::low(),
+        [0u8; <u8 as Sizes>::O].len(),
+        [0u8; <L<B> as Tr>::S].len(),
+    )
+    println("{} {} {}", unsized_::<str>(), P2::<u8, u8>::own(), [0u8; Three::<A>::S].len())
+    println("{} {} {}", Late::<u8>::len(), copies::<u8>(), [0u8; Cp::<&str>::S].len())
+}

@@ -10,7 +10,7 @@ use shiba_ast::rehome::{Move, Rehome};
 use shiba_ast::{Attr, Symbol, Vis};
 use shiba_diag::ErrorSink;
 use shiba_hir::{
-    DefData, DefId, DefKind, EnumDef, HirExpr, HirType, ItemKind, Package, PkgId, PrimTy,
+    DefData, DefId, DefKind, EnumDef, Headers, HirExpr, HirType, ItemKind, Package, PkgId, PrimTy,
     StructDef, StructKind, VariantKind,
 };
 use shiba_span::FileId;
@@ -344,6 +344,8 @@ pub struct GlobalCtxt<'pkg> {
     names_borrows: Mutex<FxHashMap<DefId, bool>>,
     /// Each trait's impls as written, for lowering, which comes before `trait_impls`.
     written_impls: OnceLock<FxHashMap<DefId, Vec<DefId>>>,
+    /// The consts and fns of the inherent impls by name, for lowering too.
+    written_items: OnceLock<FxHashMap<Symbol, Vec<DefId>>>,
     /// The impl headers lowered before their turn.
     headers: Mutex<FxHashMap<DefId, Option<TraitRef>>>,
 }
@@ -575,6 +577,7 @@ impl Detached {
             variances: Mutex::default(),
             names_borrows: Mutex::default(),
             written_impls: OnceLock::new(),
+            written_items: OnceLock::new(),
             headers: Mutex::default(),
         };
         // Only a generics span can name a moved position.
@@ -712,6 +715,26 @@ impl<'pkg> GlobalCtxt<'pkg> {
             all
         });
         all.get(&trait_).map_or(&[], Vec::as_slice)
+    }
+
+    /// The consts and fns called `name` of every inherent impl, before those are indexed.
+    pub(crate) fn written_items(&self, name: Symbol) -> &[DefId] {
+        let all = self.written_items.get_or_init(|| {
+            let mut all: FxHashMap<Symbol, Vec<DefId>> = FxHashMap::default();
+            let pkg = self.pkg();
+            for &id in &self.impls {
+                if matches!(pkg.item(id), Some(ItemKind::Impl(def)) if def.trait_ref.is_none()) {
+                    for &item in pkg.children(id) {
+                        let data = pkg.def(item);
+                        if matches!(data.kind, DefKind::AssocConst | DefKind::AssocFn) {
+                            all.entry(data.name).or_default().push(item);
+                        }
+                    }
+                }
+            }
+            all
+        });
+        all.get(&name).map_or(&[], Vec::as_slice)
     }
 
     pub(crate) fn headers(&self) -> MutexGuard<'_, FxHashMap<DefId, Option<TraitRef>>> {
@@ -960,6 +983,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
             variances: Mutex::default(),
             names_borrows: Mutex::default(),
             written_impls: OnceLock::new(),
+            written_items: OnceLock::new(),
             headers: Mutex::default(),
         }
     }
@@ -997,6 +1021,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
             variances: _,
             names_borrows: _,
             written_impls: _,
+            written_items: _,
             headers: _,
         } = self;
         Detached {
@@ -2193,5 +2218,25 @@ fn with_array_lens(ty: &HirType, init: Option<&HirExpr>) -> HirType {
         id: ty.id,
         span: ty.span,
         kind,
+    }
+}
+
+/// Matching headers before any type is lowered.
+impl Headers for GlobalCtxt<'_> {
+    fn data(&self, id: DefId) -> &DefData {
+        self.pkg().def(id)
+    }
+
+    fn kind(&self, id: DefId) -> Option<&ItemKind> {
+        self.pkg().item(id)
+    }
+
+    fn impls_of(&self, trait_: DefId) -> (&[DefId], bool) {
+        let std = self.lang_item(self.pkg().def(trait_).name.as_str()) == Some(trait_);
+        (self.written_impls(trait_), !std)
+    }
+
+    fn is_std(&self, trait_: DefId, name: &str) -> bool {
+        self.is_lang(trait_, name)
     }
 }

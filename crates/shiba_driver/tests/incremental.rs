@@ -600,6 +600,32 @@ fn a_const_initializer_edit_changes_the_output() {
     assert_eq!(outcome, clean(&text));
 }
 
+/// An array length reads the const of the impl for its type: another impl can take over.
+#[test]
+fn an_impl_edit_changes_a_length() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let main = "use kinds::*\n\nfn main() {\n    \
+                println(\"{} {}\", [0u8; G::<A>::S].len(), [0u8; G::<B>::S].len())\n}\n";
+    let kinds = "pub struct A\n\npub struct B\n\npub struct G<T> {\n    pub v: Option<T>\n}\n\n\
+                 pub trait Mark {}\n\nimpl Mark for A {}\n\npub trait Size {\n    \
+                 const S: usize\n}\n\nimpl<T> Size for G<T> {\n    const S: usize = 3\n}\n\n\
+                 impl<T: Mark> G<T> {\n    pub const S: usize = 1\n}\n";
+    let check = |kinds: &str, want: &str| {
+        let files = [("main", main), ("kinds", kinds)];
+        let (outcome, _) = build_with(dir.path(), &files, true);
+        assert_eq!(outcome.run.as_ref().map(|run| run.0.as_str()), Some(want));
+        assert_eq!(outcome, clean_with(&files, true));
+    };
+    check(kinds, "1 3\n");
+    check(&kinds.replace("S: usize = 1", "S: usize = 2"), "2 3\n");
+    check(&kinds.replace("Mark for A", "Mark for B"), "3 1\n");
+    check(&kinds.replace("impl<T: Mark>", "impl<T>"), "1 1\n");
+    check(kinds, "1 3\n");
+}
+
 /// A caller's unit holds the type behind a `-> impl Trait`, which only the
 /// callee's body names: the unit is rebuilt when that body changes it.
 #[test]

@@ -1,0 +1,119 @@
+//! stdout:
+//! 4 9
+//! 2 3
+//! 7 6
+//! 12 7
+//! 5
+//! exit: 0
+// `Self::K` in a header, with the impl that has the const above, below or elsewhere.
+struct S
+
+struct A
+
+struct B
+
+struct G<T> { v: Option<T> }
+
+mod m {
+    pub trait V {
+        const K: usize
+    }
+
+    impl V for pkg::S {
+        const K: usize = 9
+    }
+
+    pub fn of() -> usize {
+        <pkg::S as V>::K
+    }
+}
+
+trait Tr {
+    type O
+    fn size() -> usize {
+        size_of::<Self::O>()
+    }
+}
+
+// The trait in scope is the one meant, though `V` comes first.
+impl Tr for S {
+    type O = [u8; Self::K]
+}
+
+trait U {
+    const K: usize = 6
+}
+
+impl U for S {
+    const K: usize = 4
+}
+
+impl U for A {
+    const K: usize = 2
+}
+
+// An impl further on for another type changes nothing.
+impl Tr for A {
+    type O = [u8; Self::K]
+}
+
+impl Tr for B {
+    type O = [u8; Self::K]
+}
+
+impl U for B {
+    const K: usize = 3
+}
+
+impl Tr for G<A> {
+    type O = [u8; Self::K]
+}
+
+impl Tr for G<B> {
+    type O = [u8; Self::K]
+}
+
+impl U for G<A> {
+    const K: usize = 7
+}
+
+impl U for G<B> {}
+
+const fn double(n: usize) -> usize {
+    n * 2
+}
+
+struct E
+
+trait Get {
+    type Grid
+    fn get(&self) -> [u8; 7]
+}
+
+impl Get for E {
+    type Grid = [[u8; Self::K]; Self::K + 1]
+    fn get(&self) -> [u8; double(Self::K) + 1] {
+        [0; 7]
+    }
+}
+
+impl U for E {
+    const K: usize = 3
+}
+
+type Grid = <E as Get>::Grid
+
+fn main() {
+    println("{} {}", S::size(), m::of())
+    println("{} {}", A::size(), B::size())
+    println("{} {}", <G<A> as Tr>::size(), <G<B> as Tr>::size())
+    println("{} {}", size_of::<Grid>(), E.get().len())
+    struct I
+    impl Tr for I {
+        type O = [u8; Self::K]
+    }
+    impl U for I {
+        const K: usize = 5
+    }
+    println("{}", I::size())
+}

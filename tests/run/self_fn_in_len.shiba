@@ -1,0 +1,147 @@
+//! stdout:
+//! 3 3 3 3
+//! 5 12 4
+//! 6 6 2
+//! 7 9
+//! 5 8 3
+//! exit: 0
+// `Self::f` in an array length, where nothing has a type yet.
+trait Go {
+    fn go() -> usize
+}
+
+struct S
+
+impl S {
+    const Z: usize = Self::n()
+    const fn n() -> usize {
+        3
+    }
+    fn body() -> usize {
+        [0u8; Self::n()].len()
+    }
+    fn sig() -> [u8; Self::n()] {
+        [1; Self::n()]
+    }
+}
+
+impl Go for S {
+    fn go() -> usize {
+        [0u8; Self::n()].len()
+    }
+}
+
+struct T
+
+impl T {
+    const fn add(a: usize, b: usize) -> usize {
+        a + b
+    }
+    const fn times<const K: usize>(a: usize) -> usize {
+        a * K
+    }
+    const fn size<X>() -> usize {
+        std::mem::size_of::<X>()
+    }
+    // Another fn, through `Self` in turn.
+    const fn twice(a: usize) -> usize {
+        Self::add(a, a)
+    }
+    fn all() {
+        let sum = [0u8; Self::add(2, 3)]
+        let product = [0u8; Self::times::<4>(3)]
+        let size = [0u8; Self::size::<u32>()]
+        println("{} {} {}", sum.len(), product.len(), size.len())
+        let twice = [0u8; Self::twice(3)]
+        let nested = [[0u8; Self::add(1, 1)]; Self::twice(3)]
+        println("{} {} {}", twice.len(), nested.len(), nested[0].len())
+    }
+}
+
+struct G<X> { x: X }
+
+impl G<u8> {
+    const fn n() -> usize {
+        7
+    }
+}
+
+impl Go for G<u8> {
+    fn go() -> usize {
+        [0u8; Self::n()].len()
+    }
+}
+
+type J = G<i8>
+
+impl G<i8> {
+    const fn m() -> usize {
+        9
+    }
+}
+
+// The same type by another name.
+impl Go for J {
+    fn go() -> usize {
+        [0u8; Self::m()].len()
+    }
+}
+
+impl G<*const u8> {
+    const fn p() -> usize {
+        4
+    }
+}
+
+impl G<*mut u8> {
+    const fn p() -> usize {
+        5
+    }
+}
+
+// Not the first impl with a `p`.
+impl Go for G<*mut u8> {
+    fn go() -> usize {
+        [0u8; Self::p()].len()
+    }
+}
+
+impl G<[u8; CAP]> {
+    const fn q() -> usize {
+        8
+    }
+}
+
+const CAP: usize = 2
+
+impl Go for G<[u8; CAP]> {
+    fn go() -> usize {
+        [0u8; Self::q()].len()
+    }
+}
+
+struct R<'a> { s: &'a str }
+
+impl<'a> R<'a> {
+    const fn cap() -> usize {
+        3
+    }
+}
+
+impl Go for R<'_> {
+    fn go() -> usize {
+        [0u8; Self::cap()].len()
+    }
+}
+
+fn main() {
+    println("{} {} {} {}", S::body(), S::sig().len(), <S as Go>::go(), [0u8; S::Z].len())
+    T::all()
+    println("{} {}", <G<u8> as Go>::go(), <G<i8> as Go>::go())
+    println(
+        "{} {} {}",
+        <G<*mut u8> as Go>::go(),
+        <G<[u8; CAP]> as Go>::go(),
+        <R<'static> as Go>::go(),
+    )
+}

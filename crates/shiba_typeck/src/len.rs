@@ -8,11 +8,13 @@
 
 mod types;
 
+use std::borrow::Cow;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 use shiba_ast::{AssignOp, BinOp, ByRef, Lit, Mutability, Symbol, UnOp, Vis};
 use shiba_hir::{
-    DefId, DefKind, ExprKind, FloatTy, HirBlock, HirExpr, HirPat, HirType, IntTy, ItemKind,
-    LocalId, PatKind, PrimTy, Res, StmtKind, TypeKind, UintTy,
+    put_self, Applies, Around, DefId, DefKind, ExprKind, Fit, FloatTy, Headers, HirBlock, HirExpr,
+    HirPat, HirType, IntTy, ItemKind, LocalId, PatKind, PrimTy, Res, StmtKind, TypeKind, UintTy,
 };
 
 use crate::GlobalCtxt;
@@ -520,21 +522,11 @@ impl<'a> Len<'a, '_> {
             {
                 Ok(Value::Variant(*def))
             }
-            // `G::<u8>::S` and `GU::S` in a length take the impl that
-            // applies at the written type, not the resolver's first impl
-            // (typeck's `pick_const` does the same in expressions). This
-            // comes before the bare arm: a one-trait alias is `bare` too.
-            ExprKind::Res(Res::Def(def), Some(args))
-                if self.ctxt.pkg().def(*def).kind == DefKind::AssocConst
-                    && args
-                        .iter()
-                        .any(|arg| matches!(arg.kind, TypeKind::Candidates(..)))
-                    && self.picked_const(*def, args).is_some() =>
-            {
-                match self.frame.consts.get(def) {
-                    Some(value) => Ok(value.clone()),
-                    None => self.item(self.picked_const(*def, args).expect("checked above")),
-                }
+            // The resolver's own impl may not be the one that applies at the
+            // written type (typeck's `pick_const` does the same in expressions).
+            ExprKind::Res(Res::Def(def), args) if self.open_impl(*def, args) => {
+                let picked = self.picked_const(*def, args.as_deref().unwrap_or_default());
+                self.item(picked.ok_or(Stop::Fail)?)
             }
             ExprKind::Res(Res::Def(def), args) if bare(args) => match self.frame.consts.get(def) {
                 Some(value) => Ok(value.clone()),
@@ -664,7 +656,10 @@ impl<'a> Len<'a, '_> {
             ExprKind::Call(callee, args) => match &callee.kind {
                 ExprKind::Res(Res::Def(def), generics) => {
                     let args = self.exprs(args)?;
-                    self.call(*def, generics.as_deref(), args)
+                    let (def, generics) = self
+                        .picked_fn(*def, generics.as_deref())
+                        .ok_or(Stop::Fail)?;
+                    self.call(def, Some(generics), args)
                 }
                 _ => Err(Stop::Fail),
             },
@@ -863,12 +858,101 @@ impl<'a> Len<'a, '_> {
 
     // ---- items --------------------------------------------------------------
 
+    /// Whether the path to `def`, a const of an impl or trait, may mean another impl's.
+    fn open_impl(&self, def: DefId, args: &Option<Vec<HirType>>) -> bool {
+        let pkg = self.ctxt.pkg();
+        let data = pkg.def(def);
+        let (Some(args), Some(parent)) = (args.as_deref(), data.parent) else {
+            return false;
+        };
+        let through = (args.first()).is_some_and(|first| {
+            matches!(first.kind, TypeKind::Qualifier(_) | TypeKind::QSelf(..))
+        });
+        let listed =
+            (args.last()).is_some_and(|last| matches!(last.kind, TypeKind::Candidates(..)));
+        data.kind == DefKind::AssocConst
+            && match pkg.def(parent).kind {
+                DefKind::Impl => through || listed,
+                DefKind::Trait => through,
+                _ => false,
+            }
+    }
+
     /// The type `Self` is inside `def`, an item of an impl.
     fn self_ty(&self, def: DefId) -> Option<&'a HirType> {
         let pkg = self.ctxt.pkg();
         match pkg.item(pkg.def(def).parent?) {
             Some(ItemKind::Impl(imp)) => Some(&imp.self_ty),
             _ => None,
+        }
+    }
+
+    /// The fn that the path to `def` with `args` calls, and its own arguments: through
+    /// `Self` the one of the impl that applies. `None` when that is not sure.
+    fn picked_fn<'t>(
+        &self,
+        def: DefId,
+        args: Option<&'t [HirType]>,
+    ) -> Option<(DefId, &'t [HirType])> {
+        let args = args.unwrap_or(&[]);
+        let Some((TypeKind::Qualifier(through), own)) =
+            args.split_first().map(|(first, own)| (&first.kind, own))
+        else {
+            return Some((def, args));
+        };
+        if !matches!(through.kind, TypeKind::Res(Res::SelfTy, _)) {
+            return None;
+        }
+        let pkg = self.ctxt.pkg();
+        let data = pkg.def(def);
+        let imp = std::iter::successors(self.frame.owner, |&id| pkg.def(id).parent)
+            .find(|&id| pkg.def(id).kind == DefKind::Impl)?;
+        if data.parent == Some(imp) {
+            return Some((def, own));
+        }
+        let Some(ItemKind::Impl(around)) = pkg.item(imp) else {
+            return None;
+        };
+        let applies = |&item: &DefId| {
+            let data = pkg.def(item);
+            data.kind == DefKind::AssocFn
+                && self.visible(item)
+                && data.parent.is_some_and(|id| match pkg.item(id) {
+                    Some(ItemKind::Impl(of)) => {
+                        (self
+                            .ctxt
+                            .impl_applies(id, of, &around.self_ty, &self.around()))
+                        .surely()
+                    }
+                    _ => false,
+                })
+        };
+        let found = self
+            .ctxt
+            .written_items(data.name)
+            .iter()
+            .find(|item| applies(item))?;
+        Some((*found, own))
+    }
+
+    /// The bounds of the items around.
+    fn around(&self) -> Around<'a> {
+        let pkg = self.ctxt.pkg();
+        let items = std::iter::successors(self.frame.owner, |&id| pkg.def(id).parent);
+        let items = items.filter_map(|id| {
+            let clauses: &[_] = match pkg.item(id)? {
+                ItemKind::Fn(of) | ItemKind::ExternFn(of) => &of.where_,
+                ItemKind::Struct(of) => &of.where_,
+                ItemKind::Enum(of) => &of.where_,
+                ItemKind::Trait(of) => &of.where_,
+                ItemKind::Impl(of) => &of.where_,
+                _ => return None,
+            };
+            Some((id, clauses))
+        });
+        Around {
+            items: items.collect(),
+            all: true,
         }
     }
 
@@ -900,81 +984,107 @@ impl<'a> Len<'a, '_> {
         false
     }
 
-    /// The impl that applies at the type `args` writes, among the
-    /// inherent impls and the candidate traits' impls declaring `def`'s
-    /// name. The resolver's own impl, when it is the only match (or the
-    /// only one considered), keeps today's value.
+    /// The const that `def`'s name is at the type `args` writes: the one of the
+    /// inherent impl that applies there, else of a trait's. `None` when
+    /// more than one may be meant.
     fn picked_const(&self, def: DefId, args: &[HirType]) -> Option<DefId> {
         let pkg = self.ctxt.pkg();
         let data = pkg.def(def);
-        let name = data.name;
         let imp = data.parent?;
-        let Some(ItemKind::Impl(own)) = pkg.item(imp) else {
-            return None;
+        let inside =
+            std::iter::successors(self.frame.owner, |&id| pkg.def(id).parent).find_map(|id| {
+                match pkg.item(id) {
+                    Some(ItemKind::Impl(around)) => Some((id, around)),
+                    _ => None,
+                }
+            });
+        let of_trait = pkg.def(imp).kind == DefKind::Trait;
+        let mut written = match (args.first().map(|arg| &arg.kind), pkg.item(imp)?) {
+            // Of a trait with arguments, the type has more than one const.
+            (Some(TypeKind::QSelf(_, of)), _) if !of.is_empty() => return None,
+            // As the default of one.
+            (Some(TypeKind::QSelf(..)), ItemKind::Trait(of)) if !of.generics.params.is_empty() => {
+                return None
+            }
+            (Some(TypeKind::QSelf(ty, _)), _) => Cow::Borrowed(&**ty),
+            (_, ItemKind::Impl(own)) => written_type(args, &own.self_ty),
+            (Some(TypeKind::Qualifier(ty)), ItemKind::Trait(_)) => Cow::Borrowed(&**ty),
+            _ => return None,
         };
-        let mut written = written_type(args, &own.self_ty, self.ctxt)?;
-        if matches!(written.kind, TypeKind::Res(Res::SelfTy, _)) {
-            let around = std::iter::successors(self.frame.owner, |&id| pkg.def(id).parent)
-                .find(|&id| pkg.def(id).kind == DefKind::Impl)?;
-            let Some(ItemKind::Impl(around)) = pkg.item(around) else {
-                return None;
-            };
+        let child_of = |parent: DefId| {
+            (pkg.children(parent).iter().copied()).find(|&child| {
+                let item = pkg.def(child);
+                item.kind == DefKind::AssocConst && item.name == data.name
+            })
+        };
+        // `G::S` and `Alias::S` leave the arguments to inference.
+        let open = has_hole(&written);
+        if !of_trait && matches!(written.kind, TypeKind::Res(Res::SelfTy, _)) {
+            let (id, around) = inside?;
             // In a trait's impl the resolver has matched the headers.
             if around.trait_ref.is_some() {
                 return Some(def);
             }
-            written = std::borrow::Cow::Borrowed(&around.self_ty);
-        }
-        let TypeKind::Res(head, _) = &written.kind else {
-            return None;
-        };
-        let child_of = |imp: DefId| {
-            (pkg.children(imp).iter().copied()).find(|&child| {
-                let item = pkg.def(child);
-                item.kind == DefKind::AssocConst && item.name == name
-            })
-        };
-        // Every impl of the head type declaring the name: inherent ones and
-        // the candidate traits' (the `Candidates` argument lists them).
-        let mut pools: Vec<&[DefId]> = Vec::new();
-        if let Res::Def(adt) = head {
-            pools.push(self.ctxt.inherent_impls_of(*adt));
-        }
-        let mut traits: &[DefId] = &[];
-        if let Some(TypeKind::Candidates(_, list)) = args.last().map(|arg| &arg.kind) {
-            traits = list;
-        }
-        let mut pool: Vec<DefId> = pools.into_iter().flatten().copied().collect();
-        if let Res::Def(adt) = head {
-            for &trait_ in traits {
-                pool.extend(self.ctxt.impls_of_trait_for(trait_, *adt));
+            if let Some(own) = child_of(id) {
+                return Some(own);
             }
         }
-        if pool.is_empty() {
-            pool.push(imp);
+        if let Some((_, around)) = inside {
+            written = Cow::Owned(put_self(&written, &around.self_ty));
         }
-        let matches: Vec<DefId> = pool
-            .iter()
-            .filter_map(|&candidate| {
-                let Some(ItemKind::Impl(decl)) = pkg.item(candidate) else {
-                    return None;
-                };
-                // A `where` bound may rule this impl out; only an impl
-                // without one is trusted here, the resolver's aside.
-                if !decl.where_.is_empty() && candidate != imp {
-                    return None;
+        let around = self.around();
+        let fits = |imp: DefId| match pkg.item(imp) {
+            Some(ItemKind::Impl(of)) => self.ctxt.impl_applies(imp, of, &written, &around),
+            _ => Applies {
+                header: Fit::No,
+                sized: Fit::No,
+                bounds: Fit::No,
+            },
+        };
+        let may = |of: Applies| of.header.and(of.sized).and(of.bounds) != Fit::No;
+        let mut found = Vec::new();
+        let inherent = self.ctxt.written_items(data.name).iter();
+        for &item in inherent.filter(|_| !of_trait) {
+            if pkg.def(item).kind != DefKind::AssocConst || !self.visible(item) {
+                continue;
+            }
+            let applies = fits(pkg.def(item).parent?);
+            if applies.surely() {
+                return Some(item);
+            }
+            if may(applies) {
+                found.push((item, applies, around.composed()));
+            }
+        }
+        let traits = match args.last().map(|arg| &arg.kind) {
+            Some(TypeKind::Candidates(_, traits)) => traits,
+            _ if of_trait => std::slice::from_ref(&imp),
+            _ => &[],
+        };
+        for &trait_ in traits {
+            // A bound says of which `Tr<X>` a parameter's const is.
+            let several = matches!(pkg.item(trait_), Some(ItemKind::Trait(of))
+                if !of.generics.params.is_empty());
+            if several && self.ctxt.names_param(&written) {
+                return None;
+            }
+            for &imp in self.ctxt.written_impls(trait_) {
+                let applies = fits(imp);
+                if may(applies) {
+                    found.push((child_of(imp).or_else(|| child_of(trait_))?, applies, true));
                 }
-                let mut bound: FxHashMap<DefId, *const HirType> = FxHashMap::default();
-                if hir_matches(&decl.self_ty, &written, &mut bound) {
-                    Some(candidate)
-                } else {
-                    None
-                }
-            })
-            .collect();
-        match matches[..] {
-            [only] => child_of(only),
-            _ if matches.contains(&imp) => Some(def),
+            }
+        }
+        // The only one left is meant, or the path is wrong, which its header tells. But a
+        // type that names a parameter may have the const by a bound.
+        match found[..] {
+            [(only, applies, _)] if applies.surely() => Some(only),
+            [(only, applies, given)]
+                if (open || applies.header == Fit::Yes)
+                    && !(given && self.ctxt.names_param(&written)) =>
+            {
+                Some(only)
+            }
             _ => None,
         }
     }
@@ -1315,170 +1425,55 @@ fn sequence(ty: &HirType) -> bool {
     }
 }
 
-/// The type a const path's arguments write: a qualifier's inner type,
-/// an alias's type (the `Candidates` first field), or the head type with
-/// the turbofish arguments (`G::<u8>::S` writes `u8` for `G`).
-fn written_type<'t>(
-    args: &'t [HirType],
-    own_self: &'t HirType,
-    ctxt: &'t GlobalCtxt<'t>,
-) -> Option<std::borrow::Cow<'t, HirType>> {
+/// The type that a const's path with `args` goes through; `own` is the type of
+/// the impl that the resolver found the const in.
+fn written_type<'t>(args: &'t [HirType], own: &'t HirType) -> Cow<'t, HirType> {
     if let Some(TypeKind::Qualifier(inner)) = args.first().map(|arg| &arg.kind) {
-        // `GI::S`: the qualifier is the alias itself; its target is written.
-        if let TypeKind::Res(Res::Def(alias), _) = &inner.kind {
-            if let Some(ItemKind::TypeAlias(target)) = ctxt.pkg().item(*alias) {
-                if let Some(ty) = &target.ty {
-                    return Some(std::borrow::Cow::Borrowed(ty));
-                }
-            }
-        }
-        return Some(std::borrow::Cow::Borrowed(inner));
+        return Cow::Borrowed(inner);
     }
-    if let Some(TypeKind::Candidates(Some(alias), _)) = args.last().map(|arg| &arg.kind) {
-        // The alias's target with the alias's arguments substituted: the
-        // `Candidates` alias is the written alias type (`GI`), and a
-        // qualifier-headed path arrives the same way.
-        let mut written: &HirType = alias;
-        let mut first = None;
-        // An alias may name another; one that names itself is E0701 elsewhere.
-        for _ in 0..32 {
-            let TypeKind::Res(Res::Def(def), _) = &written.kind else {
-                break;
-            };
-            let Some(ItemKind::TypeAlias(target)) = ctxt.pkg().item(*def) else {
-                break;
-            };
-            let Some(ty) = &target.ty else {
-                break;
-            };
-            written = ty;
-            first.get_or_insert(written);
+    // The resolver's trait list is no argument.
+    let (alias, args) = match args {
+        [rest @ .., last] if matches!(last.kind, TypeKind::Candidates(..)) => {
+            (Some(&last.kind), rest)
         }
-        // Past the first alias only a primitive: a struct's arguments are lost on the way.
-        if !matches!(written.kind, TypeKind::Res(Res::Prim(_), _)) {
-            written = first.unwrap_or(alias);
-        }
-        return Some(std::borrow::Cow::Borrowed(written));
-    }
-    if matches!(
-        args.last().map(|arg| &arg.kind),
-        Some(TypeKind::Candidates(..))
-    ) && args.len() > 1
-    {
-        // The turbofish arguments are `own_self`'s: written with no qualifier
-        // node, they are the path head's arguments. The impl header itself
-        // is the pattern; matching it against the turbofish arguments is
-        // done by substituting them for the header's (see `turbo_args`).
-        return Some(std::borrow::Cow::Borrowed(own_self));
-    }
-    turbo_args(args)
-        .is_empty()
-        .then_some(std::borrow::Cow::Borrowed(own_self))
-}
-
-/// The turbofish type arguments of a path, without a trailing `Candidates`.
-fn turbo_args(args: &[HirType]) -> &[HirType] {
-    match args.last().map(|arg| &arg.kind) {
-        Some(TypeKind::Candidates(..)) => &args[..args.len() - 1],
-        _ => args,
-    }
-}
-
-/// Whether `pattern` (an impl header type) matches `actual` (the written
-/// type), binding a `Res::Def` type parameter of the pattern to the actual
-/// subterm it must equal every time. Structural on `TypeKind`, ignoring ids
-/// and spans; lifetimes and consts match only themselves.
-fn hir_matches(
-    pattern: &HirType,
-    actual: &HirType,
-    bound: &mut FxHashMap<DefId, *const HirType>,
-) -> bool {
-    hir_matches_inner(pattern, actual, bound)
-}
-
-fn hir_matches_inner(
-    pattern: &HirType,
-    actual: &HirType,
-    bound: &mut FxHashMap<DefId, *const HirType>,
-) -> bool {
-    match (&pattern.kind, &actual.kind) {
-        (TypeKind::Res(Res::Def(param), pargs), _) => {
-            let pkg_param = pargs.is_empty();
-            if pkg_param {
-                // A parameter of the impl header binds the whole actual type.
-                // (Heads are compared by the caller through the ADT match
-                // below; a bare parameter pattern only matches itself here
-                // unless it binds consistently.)
-                if let Some(&seen) = bound.get(param) {
-                    return std::ptr::eq(seen, actual) || hir_type_eq(unsafe { &*seen }, actual);
-                }
-                bound.insert(*param, actual);
-                return true;
-            }
-            match &actual.kind {
-                TypeKind::Res(pres, aargs) => {
-                    pres == res_of(pattern) && hir_list_matches(pargs, aargs, bound)
-                }
-                _ => false,
-            }
-        }
-        (TypeKind::Res(pres, pargs), TypeKind::Res(ares, aargs)) => {
-            pres == ares && hir_list_matches(pargs, aargs, bound)
-        }
-        (TypeKind::Ref(_, _, inner_p), TypeKind::Ref(_, _, inner_a)) => {
-            hir_matches_inner(inner_p, inner_a, bound)
-        }
-        (TypeKind::Slice(inner_p), TypeKind::Slice(inner_a))
-        | (TypeKind::ArrayInfer(inner_p), TypeKind::ArrayInfer(inner_a)) => {
-            hir_matches_inner(inner_p, inner_a, bound)
-        }
-        (TypeKind::Tuple(xs), TypeKind::Tuple(ys)) => hir_list_matches(xs, ys, bound),
-        (TypeKind::Ptr(_, inner_p), TypeKind::Ptr(_, inner_a)) => {
-            hir_matches_inner(inner_p, inner_a, bound)
-        }
-        _ => hir_type_eq(pattern, actual),
-    }
-}
-
-fn res_of(ty: &HirType) -> &Res {
-    match &ty.kind {
-        TypeKind::Res(res, _) => res,
-        _ => unreachable!(),
-    }
-}
-
-fn hir_list_matches(
-    patterns: &[HirType],
-    actuals: &[HirType],
-    bound: &mut FxHashMap<DefId, *const HirType>,
-) -> bool {
-    // As in rustc, no lifetime rules an impl out.
-    let types = |list: &[HirType]| -> Vec<usize> {
-        (0..list.len())
-            .filter(|&at| !matches!(list[at].kind, TypeKind::Lifetime(_)))
-            .collect()
+        _ => (None, args),
     };
-    let (left, right) = (types(patterns), types(actuals));
-    left.len() == right.len()
-        && (left.iter().zip(&right))
-            .all(|(&p, &a)| hir_matches_inner(&patterns[p], &actuals[a], bound))
+    if let Some(TypeKind::Candidates(Some(written), _)) = alias {
+        return Cow::Borrowed(written);
+    }
+    match &own.kind {
+        TypeKind::Res(head @ Res::Def(_), of) => {
+            let holes = || {
+                let types = (of.iter()).filter(|arg| !matches!(arg.kind, TypeKind::Lifetime(_)));
+                types.map(|arg| HirType {
+                    kind: TypeKind::Infer,
+                    ..arg.clone()
+                })
+            };
+            let args = if args.is_empty() {
+                holes().collect()
+            } else {
+                args.to_vec()
+            };
+            Cow::Owned(HirType {
+                kind: TypeKind::Res(*head, args),
+                ..own.clone()
+            })
+        }
+        _ => Cow::Borrowed(own),
+    }
 }
 
-/// Structural equality of two written types, ignoring ids and spans.
-fn hir_type_eq(a: &HirType, b: &HirType) -> bool {
-    match (&a.kind, &b.kind) {
-        (TypeKind::Res(ra, aa), TypeKind::Res(rb, ab)) => {
-            ra == rb && aa.len() == ab.len() && aa.iter().zip(ab).all(|(x, y)| hir_type_eq(x, y))
-        }
-        (TypeKind::Lifetime(x), TypeKind::Lifetime(y)) => x == y,
-        (TypeKind::Ref(_, _, x), TypeKind::Ref(_, _, y)) => hir_type_eq(x, y),
-        (TypeKind::Ptr(_, x), TypeKind::Ptr(_, y)) => hir_type_eq(x, y),
-        (TypeKind::Slice(x), TypeKind::Slice(y)) => hir_type_eq(x, y),
-        (TypeKind::ArrayInfer(x), TypeKind::ArrayInfer(y)) => hir_type_eq(x, y),
-        (TypeKind::Tuple(xs), TypeKind::Tuple(ys)) => {
-            xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| hir_type_eq(x, y))
-        }
-        (TypeKind::Infer, TypeKind::Infer) | (TypeKind::Never, TypeKind::Never) => true,
+/// Whether part of `ty` is left to inference.
+fn has_hole(ty: &HirType) -> bool {
+    match &ty.kind {
+        TypeKind::Infer => true,
+        TypeKind::Res(_, args) | TypeKind::Tuple(args) => args.iter().any(has_hole),
+        TypeKind::Ref(_, _, ty)
+        | TypeKind::Ptr(_, ty)
+        | TypeKind::Array(ty, _)
+        | TypeKind::ArrayInfer(ty)
+        | TypeKind::Slice(ty) => has_hole(ty),
         _ => false,
     }
 }
