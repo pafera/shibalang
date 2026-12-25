@@ -12,6 +12,7 @@
 use std::cell::RefCell
 use std::io
 use std::net::Poller
+use std::net::Ready
 use std::net::Waker
 use std::panic
 use std::panic::Panic
@@ -729,7 +730,7 @@ fn rest(me: &Arc<Waiter>, interest: Interest, limit: Option<Instant>) {
     }
     let clock = clock.as_deref()
     match interest {
-        Interest::Wake if watched(-1).is_some() => poll_socket(me, None, first, clock)
+        Interest::Wake if watched().is_some() => poll_socket(me, None, first, clock)
         Interest::Wake => {
             if me.polled {
                 me.give_back(false)
@@ -843,9 +844,9 @@ fn poll(me: &Waiter, fd: i32, write: bool, until: Option<Instant>, clock: Option
 /// The token of the descriptor of an `unless_gone`.
 const WATCHED: usize = 2
 
-/// The descriptor an `unless_gone` watches, if a wait for `fd` does not look at it anyway.
-fn watched(fd: i32) -> Option<i32> {
-    CONTEXT.with_borrow(fn(c) { c.watch.as_ref().map(fn(w) { w.fd }).filter(fn(w) { *w != fd }) })
+/// The descriptor an `unless_gone` watches.
+fn watched() -> Option<i32> {
+    CONTEXT.with_borrow(fn(c) { c.watch.as_ref().map(fn(w) { w.fd }) })
 }
 
 /// Wait until `me` is woken, the socket can be read or, if it says so, written, or what is
@@ -868,14 +869,18 @@ fn poll_socket(
         }
         state.polling = Some(waker.clone())
     }
-    let watch = watched(socket.map(fn(s) { s.0 }).unwrap_or(-1))
+    let same = socket.is_some_and(fn(s) { watched() == Some(s.0) })
+    // A wait to read looks at it anyway; one to write what is watched has to see both.
+    let both = same && socket.is_some_and(fn(s) { s.1 })
+    let watch = watched().filter(fn(_) { !same })
     if let Some(fd) = watch {
         let _ = poller.add(fd, WATCHED, true, false)
     }
-    if socket.is_none_or(fn(s) { poller.add(s.0, 0, !s.1, s.1).is_ok() }) {
+    if socket.is_none_or(fn(s) { poller.add(s.0, 0, !s.1 || both, s.1).is_ok() }) {
         go_idle(me, clock)
         let found = poller.wait_one(left(until, clock))
-        if found.is_ok_and(fn(found) { found.is_some_and(fn(r) { r.token == WATCHED }) }) {
+        let seen = fn(r: Ready) { r.token == WATCHED || (both && r.token == 0 && r.readable) }
+        if found.is_ok_and(fn(found) { found.is_some_and(seen) }) {
             CONTEXT.with_borrow_mut(
                 fn(c) {
                     if let Some(watch) = &mut c.watch {

@@ -2,14 +2,18 @@
 use std::io::Write
 use std::sync::Arc
 use std::sync::atomic::AtomicBool
+use std::sync::atomic::AtomicUsize
 use std::time::Duration
 
 use pkg::net::TcpListener
 use pkg::net::TcpStream
+use pkg::raw::Interest
 use pkg::raw::Look
 use pkg::raw::keep
 use pkg::raw::unless_gone
+use pkg::raw::until
 use pkg::select2
+use pkg::task
 use pkg::time
 
 /// A connection and the other side of it.
@@ -85,6 +89,55 @@ fn bytes_do_not_end_it() {
         // The watch is over.
         time::sleep(Duration::from_millis(5))
     }
+}
+
+/// Both send more than the sockets hold, and take in what comes only through the watch.
+#[test]
+fn a_wait_to_write_watches_the_same_socket() {
+    const SIZE: usize = 4_000_000
+    let send = fn(stream: TcpStream) -> usize {
+        let stream = Arc::new(stream)
+        let took = Arc::new(AtomicUsize::new(0))
+        let (from, count) = (stream.clone(), took.clone())
+        let look = move fn() -> Look {
+            let mut part = vec![0u8; 16384]
+            if let Ok(n) = from.try_read(&mut part) {
+                count.fetch_add(n)
+            }
+            Look::Again
+        }
+        let mut left = SIZE
+        let done = unless_gone(
+            stream.fd(),
+            look,
+            fn() {
+                while left > 0 {
+                    let part = vec![1u8; left.min(65536)]
+                    left -= until(
+                        Interest::Write(stream.fd()),
+                        fn(_) {
+                            match stream.try_write(&part) {
+                                Ok(n) => Some(n)
+                                Err(_) => None
+                            }
+                        },
+                    )
+                }
+                // The other side may still send.
+                while took.load() < SIZE {
+                    time::sleep(Duration::from_millis(1))
+                }
+            },
+        )
+        assert(done.is_some())
+        took.load()
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let here = TcpStream::connect(listener.local_addr().unwrap()).unwrap()
+    let there = listener.accept().unwrap().0
+    let other = task::spawn(move fn() { send(there) })
+    let (one, two) = (send(here), other.wait_task().unwrap())
+    assert_eq((one, two), (SIZE, SIZE))
 }
 
 #[test]
