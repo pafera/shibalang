@@ -95,10 +95,7 @@ fn errors_carry_the_key_path_and_position() {
         "when = \"w\"\nnote = \"n\"\nlevel = \"x\"\nproviders = []\n",
     )
     let e = bad.unwrap_err()
-    assert_eq(
-        e.message.as_str(),
-        "field `extra.level`: invalid type: string \"x\", expected i64",
-    )
+    assert_eq(e.message.as_str(), "field `extra.level`: invalid type: string \"x\", expected i64")
     // The span is the offending value's, as `toml` reports it: `level`'s
     // key sits at line 3 col 1, its string value at col 9.
     assert_eq((e.line, e.col), (3, 9))
