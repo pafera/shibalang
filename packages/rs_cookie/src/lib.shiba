@@ -1,0 +1,9 @@
+//! Cookies and jars of them, with the API of the Rust crate `cookie` 0.18.
+pub use pkg::builder::CookieBuilder
+pub use pkg::cookie::Cookie
+pub use pkg::cookie::Display
+pub use pkg::cookie::SplitCookies
+pub use pkg::expiration::Expiration
+pub use pkg::jar::CookieJar
+pub use pkg::parse::ParseError
+pub use pkg::same_site::SameSite

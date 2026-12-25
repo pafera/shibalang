@@ -1,0 +1,82 @@
+//! `CookieJar`.
+use pkg::cookie::Cookie
+
+#[derive(Debug, Clone)]
+struct Entry {
+    cookie: Cookie<'static>
+    removed: bool
+}
+
+/// Cookies by name, and which of them are changes.
+#[derive(Debug, Clone, Default)]
+pub struct CookieJar {
+    original: Vec<Entry>
+    delta: Vec<Entry>
+}
+
+fn find<'a>(entries: &'a [Entry], name: &str) -> Option<&'a Entry> {
+    entries.iter().find(fn(entry) { entry.cookie.name() == name })
+}
+
+/// In place of the one with its name.
+fn put(entries: &mut Vec<Entry>, cookie: Cookie<'static>, removed: bool) {
+    let entry = Entry { cookie, removed }
+    match entries.iter().position(fn(old) { old.cookie.name() == entry.cookie.name() }) {
+        Some(index) => entries[index] = entry
+        None => entries.push(entry)
+    }
+}
+
+impl CookieJar {
+    pub fn new() -> CookieJar {
+        CookieJar::default()
+    }
+    pub fn get(&self, name: &str) -> Option<&Cookie<'static>> {
+        let entry = find(&self.delta, name).or_else(fn() { find(&self.original, name) })?
+        (!entry.removed).then_some(&entry.cookie)
+    }
+    /// Add one that is no change.
+    pub fn add_original<C>(&mut self, cookie: C) where C: Into<Cookie<'static>> {
+        put(&mut self.original, cookie.into(), false)
+    }
+    pub fn add<C>(&mut self, cookie: C) where C: Into<Cookie<'static>> {
+        put(&mut self.delta, cookie.into(), false)
+    }
+    /// Take one out; an original one is replaced by a change that ends it.
+    pub fn remove<C>(&mut self, cookie: C) where C: Into<Cookie<'static>> {
+        let mut cookie: Cookie<'static> = cookie.into()
+        if find(&self.original, cookie.name()).is_some() {
+            cookie.make_removal()
+            put(&mut self.delta, cookie, true)
+        } else {
+            self.delta.retain(fn(entry) { entry.cookie.name() != cookie.name() })
+        }
+    }
+    /// Take one out without a trace.
+    pub fn force_remove(&mut self, name: &str) {
+        self.original.retain(fn(entry) { entry.cookie.name() != name })
+        self.delta.retain(fn(entry) { entry.cookie.name() != name })
+    }
+    pub fn reset_delta(&mut self) {
+        self.delta.clear()
+    }
+    /// The changes: what to send as `Set-Cookie` headers.
+    pub fn delta(&self) -> std::vec::IntoIter<&Cookie<'static>> {
+        self.delta.iter().map(fn(entry) { &entry.cookie }).collect::<Vec<_>>().into_iter()
+    }
+    /// The cookies in the order they were added, changed ones first.
+    pub fn iter(&self) -> std::vec::IntoIter<&Cookie<'static>> {
+        let mut all: Vec<&Cookie<'static>> = Vec::new()
+        for entry in &self.delta {
+            if !entry.removed {
+                all.push(&entry.cookie)
+            }
+        }
+        for entry in &self.original {
+            if find(&self.delta, entry.cookie.name()).is_none() {
+                all.push(&entry.cookie)
+            }
+        }
+        all.into_iter()
+    }
+}

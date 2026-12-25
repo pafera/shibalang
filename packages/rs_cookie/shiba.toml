@@ -1,0 +1,17 @@
+[package]
+name = "rs_cookie"
+version = "0.1.0"
+description = "the API of the Rust crate cookie 0.18, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[features]
+percent-encode = []
+
+[dependencies]
+rs_percent_encoding = { path = "../rs_percent_encoding" }
+
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"

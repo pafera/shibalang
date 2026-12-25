@@ -1,0 +1,210 @@
+//! When a cookie ends, and dates as cookies write them.
+use std::time::Duration
+use std::time::SystemTime
+
+const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+
+const LONG_DAYS: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+]
+
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+]
+
+/// The last second of the year 9999.
+const LAST: i64 = 253402300799
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Expiration {
+    DateTime(SystemTime)
+    /// When the browser closes.
+    Session
+}
+
+impl Expiration {
+    pub fn is_datetime(&self) -> bool {
+        self.datetime().is_some()
+    }
+    pub fn is_session(&self) -> bool {
+        self.datetime().is_none()
+    }
+    pub fn datetime(self) -> Option<SystemTime> {
+        match self {
+            Expiration::DateTime(time) => Some(time)
+            Expiration::Session => None
+        }
+    }
+    pub fn map<F>(self, f: F) -> Expiration where F: FnOnce(SystemTime) -> SystemTime {
+        match self {
+            Expiration::DateTime(time) => Expiration::DateTime(f(time))
+            Expiration::Session => Expiration::Session
+        }
+    }
+}
+
+impl From<SystemTime> for Expiration {
+    fn from(time: SystemTime) -> Expiration {
+        Expiration::DateTime(time)
+    }
+}
+
+impl From<Option<SystemTime>> for Expiration {
+    fn from(time: Option<SystemTime>) -> Expiration {
+        time.map_or(Expiration::Session, Expiration::DateTime)
+    }
+}
+
+/// Whole seconds since 1970.
+fn seconds(time: SystemTime) -> i64 {
+    match time.duration_since(SystemTime::UNIX_EPOCH) {
+        Some(since) => i64::saturating_from(since.as_secs())
+        None => {
+            let before = SystemTime::UNIX_EPOCH.duration_since(time).unwrap_or(Duration::ZERO)
+            let up = if before.subsec_nanos() > 0 {
+                1
+            } else {
+                0
+            }
+            -i64::saturating_from(before.as_secs()) - up
+        }
+    }
+}
+
+fn at(seconds: i64) -> SystemTime {
+    let size = Duration::from_secs(seconds.unsigned_abs())
+    if seconds < 0 {
+        SystemTime::UNIX_EPOCH - size
+    } else {
+        SystemTime::UNIX_EPOCH + size
+    }
+}
+
+/// No later than the year 9999.
+pub(package) fn within_reach(time: SystemTime) -> SystemTime {
+    if seconds(time) > LAST {
+        at(LAST)
+    } else {
+        time
+    }
+}
+
+/// Days since 1970 of a day of the Gregorian calendar.
+fn day_number(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 {
+        year - 1
+    } else {
+        year
+    }
+    let era = year.div_euclid(400)
+    let of_era = year - era * 400
+    let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1
+    era * 146097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719468
+}
+
+/// Year, month and day.
+fn date(day_number: i64) -> (i64, i64, i64) {
+    let days = day_number + 719468
+    let era = days.div_euclid(146097)
+    let of_era = days - era * 146097
+    let year = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146096) / 365
+    let of_year = of_era - (365 * year + year / 4 - year / 100)
+    let part = (5 * of_year + 2) / 153
+    let month = (part + 2) % 12 + 1
+    let day = of_year - (153 * part + 2) / 5 + 1
+    let next = if month <= 2 {
+        1
+    } else {
+        0
+    }
+    (year + era * 400 + next, month, day)
+}
+
+/// `Sun, 06 Nov 1994 08:49:37 GMT`.
+pub(package) fn text(time: SystemTime) -> String {
+    let seconds = seconds(time)
+    let (days, rest) = (seconds.div_euclid(86400), seconds.rem_euclid(86400))
+    let (year, month, day) = date(days)
+    let weekday = DAYS[usize::saturating_from((days + 4).rem_euclid(7))]
+    let month = MONTHS[usize::saturating_from(month - 1)]
+    let (hour, minute, second) = (rest / 3600, rest / 60 % 60, rest % 60)
+    format("{weekday}, {day:02} {month} {year} {hour:02}:{minute:02}:{second:02} GMT")
+}
+
+/// A number of `least` to `most` digits at the start of `text`, and what follows.
+fn number(text: &str, least: usize, most: usize) -> Option<(i64, &str)> {
+    let count = text.bytes().take(most).take_while(fn(b) { b.is_ascii_digit() }).count()
+    if count < least {
+        return None
+    }
+    Some((text[..count].parse().ok()?, &text[count..]))
+}
+
+fn month(text: &str) -> Option<(i64, &str)> {
+    let index = MONTHS.iter().position(fn(name) { text.starts_with(*name) })?
+    Some((index as i64 + 1, &text[3..]))
+}
+
+fn clock(text: &str) -> Option<(i64, &str)> {
+    let (hour, rest) = number(text, 2, 2)?
+    let (minute, rest) = number(rest.strip_prefix(":")?, 2, 2)?
+    let (second, rest) = number(rest.strip_prefix(":")?, 2, 2)?
+    (hour < 24 && minute < 60 && second < 60).then_some((hour * 3600 + minute * 60 + second, rest))
+}
+
+fn weekday<'a>(text: &'a str, names: &[&str; 7], after: &str) -> &'a str {
+    names.iter().find_map(fn(name) { text.strip_prefix(*name)?.strip_prefix(after) }).unwrap_or(
+        text,
+    )
+}
+
+/// `06 Nov 1994 08:49:37 GMT`, or with `-` between.
+fn usual(text: &str, between: &str) -> Option<(i64, i64, i64, i64)> {
+    let (day, rest) = number(text, 2, 2)?
+    let (month, rest) = month(rest.strip_prefix(between)?)?
+    let (year, rest) = number(rest.strip_prefix(between)?, 1, 4)?
+    let (clock, rest) = clock(rest.strip_prefix(" ")?)?
+    (rest == " GMT").then_some((year, month, day, clock))
+}
+
+/// `Nov  6 08:49:37 1994`.
+fn asctime(text: &str) -> Option<(i64, i64, i64, i64)> {
+    let (month, rest) = month(text)?
+    let rest = rest.strip_prefix(" ")?
+    let (day, rest) = match rest.strip_prefix(" ") {
+        Some(rest) => number(rest, 1, 1)?
+        None => number(rest, 2, 2)?
+    }
+    let (clock, rest) = clock(rest.strip_prefix(" ")?)?
+    let (year, rest) = number(rest.strip_prefix(" ")?, 1, 4)?
+    rest.is_empty().then_some((year, month, day, clock))
+}
+
+/// `06-Nov-94 08:49:37 GMT`, after a long weekday: the year has two digits.
+fn with_long_day(text: &str) -> Option<(i64, i64, i64, i64)> {
+    let short = weekday(text, &LONG_DAYS, ", ")
+    let found = usual(short, "-")?
+    (short.split(' ').next()?.len() == 9).then_some(found)
+}
+
+/// One of the dates cookies are sent with.
+pub(package) fn parse(text: &str) -> Option<SystemTime> {
+    let short = weekday(text, &DAYS, ", ")
+    let (year, month, day, clock) = usual(short, " ").or_else(fn() { with_long_day(text) }).or_else(
+        fn() { asctime(weekday(text, &DAYS, " ")) },
+    ).or_else(fn() { usual(short, "-") })?
+    let year = match year {
+        0..=69 => year + 2000
+        70..=99 => year + 1900
+        _ => year
+    }
+    let number = day_number(year, month, day)
+    // The 31st of February is no day.
+    (date(number) == (year, month, day)).then(fn() { at(number * 86400 + clock) })
+}

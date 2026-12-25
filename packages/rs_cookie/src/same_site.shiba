@@ -1,0 +1,31 @@
+//! `SameSite`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SameSite {
+    Strict
+    Lax
+    None
+}
+
+impl SameSite {
+    pub fn is_strict(&self) -> bool {
+        *self == SameSite::Strict
+    }
+    pub fn is_lax(&self) -> bool {
+        *self == SameSite::Lax
+    }
+    pub fn is_none(&self) -> bool {
+        *self == SameSite::None
+    }
+}
+
+impl std::fmt::Display for SameSite {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.write_str(
+            match self {
+                SameSite::Strict => "Strict"
+                SameSite::Lax => "Lax"
+                SameSite::None => "None"
+            },
+        )
+    }
+}
