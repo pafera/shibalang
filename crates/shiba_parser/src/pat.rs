@@ -279,6 +279,7 @@ impl Parser<'_> {
                 | TokenKind::TypeIdent
                 | TokenKind::ConstIdent
                 | TokenKind::Punct(Punct::Minus)
+                | TokenKind::Kw(Keyword::SelfTy)
         )
     }
 
@@ -286,9 +287,10 @@ impl Parser<'_> {
     fn range_bound(&mut self) -> Option<Pattern> {
         let lo = self.lo();
         let kind = match self.peek() {
-            TokenKind::Ident | TokenKind::TypeIdent | TokenKind::ConstIdent => {
-                PatKind::Path(self.parse_path()?)
-            }
+            TokenKind::Ident
+            | TokenKind::TypeIdent
+            | TokenKind::ConstIdent
+            | TokenKind::Kw(Keyword::SelfTy) => PatKind::Path(self.parse_path()?),
             _ => PatKind::Lit(self.pattern_literal()?),
         };
         Some(self.pattern(lo, kind))

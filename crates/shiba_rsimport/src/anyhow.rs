@@ -61,9 +61,15 @@ impl Calls<'_> {
             let place = (list.pairs().next()).and_then(|pair| Some(range(*pair.punct()?)));
             let Some(place) = place.filter(|_| list.len() > 1) else {
                 let Some(asked) = list.first() else { return };
-                let shown = range(asked);
-                let shown = self.text[shown].split_whitespace().collect::<Vec<_>>();
-                let message = format!("Condition failed: `{}`", shown.join(" "));
+                let shown = crate::expand::stringified(&self.text[range(asked)]);
+                let message = format!("Condition failed: `{shown}`");
+                if let Some(comma) = list
+                    .pairs()
+                    .next()
+                    .and_then(|pair| Some(range(*pair.punct()?)))
+                {
+                    self.edits.replace(comma, "");
+                }
                 if matches!(asked, Expr::Binary(_)) {
                     self.out.differ.push((
                         group.span_open().start().line,

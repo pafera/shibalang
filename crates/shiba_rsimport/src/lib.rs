@@ -27,6 +27,7 @@ mod manifest;
 mod names;
 mod oracle;
 mod paths;
+mod reach;
 mod rules;
 mod rusqlite;
 mod scopes;
@@ -42,7 +43,7 @@ use std::path::{Path, PathBuf};
 
 pub use cargo::Unmapped;
 pub use deps::{table, Changed, Entry};
-pub use derives::{MacroCrate, Runner, Written};
+pub use derives::{Asked, MacroCrate, Runner, User, Written};
 pub use layout::words;
 
 /// What the caller asks for.

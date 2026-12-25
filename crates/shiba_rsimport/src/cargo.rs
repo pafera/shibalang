@@ -54,6 +54,8 @@ pub struct Dep {
     pub dev: bool,
     pub optional: bool,
     pub features: Vec<String>,
+    /// Whether it takes the crate's default features.
+    pub defaults: bool,
     /// The `cfg(..)` or triple of a `[target.…]` table.
     pub target: Option<String>,
     /// Its directory, when it is in the source tree.
@@ -593,7 +595,8 @@ impl Reader<'_> {
                 ));
             }
         }
-        if path.is_some() && of("default-features").and_then(Value::as_bool) == Some(false) {
+        let defaults = of("default-features").and_then(Value::as_bool) != Some(false);
+        if path.is_some() && !defaults {
             findings.push(note(
                 dir,
                 format!("`{key}` has `default-features = false`, which shiba cannot say"),
@@ -609,6 +612,7 @@ impl Reader<'_> {
                 .and_then(Value::as_bool)
                 == Some(true),
             features,
+            defaults,
             target: None,
             path,
         })

@@ -29,8 +29,8 @@ use std::str::Pattern
 use std::str::RSplit
 use std::str::RSplitN
 use std::str::Split
-use std::str::SplitN
 use std::str::SplitAsciiWhitespace
+use std::str::SplitN
 use std::str::SplitWhitespace
 use std::string::String
 use std::vec::Vec

@@ -148,7 +148,27 @@ impl<'ast> Visit<'ast> for Bounds<'_> {
 
     fn visit_item_trait(&mut self, of: &'ast syn::ItemTrait) {
         visit::visit_item_trait(self, of);
-        self.list(&of.supertraits);
+        let unpin = |bound: &TypeParamBound| matches!(bound, TypeParamBound::Trait(bound) if is_unpin(&bound.path));
+        match &of.colon_token {
+            // `Sized` would take its `dyn` away.
+            Some(colon) if !of.supertraits.is_empty() && of.supertraits.iter().all(unpin) => {
+                let at = range(colon).start..range(&of.supertraits).end;
+                self.edits.replace(at, "");
+                self.done += 1;
+            }
+            _ => self.list(&of.supertraits),
+        }
+    }
+
+    fn visit_item_use(&mut self, of: &'ast syn::ItemUse) {
+        let whole = &self.text[range(&of.tree)];
+        if matches!(
+            whole.trim_start_matches("::"),
+            "std::marker::Unpin" | "core::marker::Unpin"
+        ) {
+            self.edits.replace(range(of), "");
+            self.done += 1;
+        }
     }
 
     fn visit_item_impl(&mut self, of: &'ast syn::ItemImpl) {
@@ -169,6 +189,16 @@ struct Strip<'a, 'b> {
 }
 
 impl<'ast> Visit<'ast> for Strip<'_, '_> {
+    /// `dyn T + 'a` in a result is tied to the arguments by `'_`.
+    fn visit_type_param_bound(&mut self, of: &'ast TypeParamBound) {
+        visit::visit_type_param_bound(self, of);
+        if let TypeParamBound::Lifetime(lifetime) = of {
+            if self.names.contains(&lifetime.ident.to_string()) {
+                self.bounds.edits.replace(range(lifetime), "'_");
+            }
+        }
+    }
+
     fn visit_type_reference(&mut self, of: &'ast syn::TypeReference) {
         visit::visit_type_reference(self, of);
         if let Some(lifetime) = &of.lifetime {
@@ -241,6 +271,14 @@ mod tests {
             (
                 "type F = for<'a> fn(&'a str) -> &'a str;\n",
                 "type F = fn(&str) -> &str;\n",
+            ),
+            (
+                "trait K: Unpin { fn k(&self); }\n",
+                "trait K { fn k(&self); }\n",
+            ),
+            (
+                "type F = Box<dyn for<'a> Fn(&'a str) -> Box<dyn G + 'a>>;\n",
+                "type F = Box<dyn Fn(&str) -> Box<dyn G + '_>>;\n",
             ),
             (
                 "fn f<T: Unpin>(t: T, u: impl Send + Unpin) {}\n",

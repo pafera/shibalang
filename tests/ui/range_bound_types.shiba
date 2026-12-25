@@ -7,8 +7,8 @@ fn f(x: bool) -> i32 {
 }
 
 fn g(x: u8) -> i32 {
-    match x {
-        1.. => 1 //~ E0330
+    match x { //~ E0330
+        1.. => 1
     }
 }
 

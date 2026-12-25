@@ -1,8 +1,8 @@
 //! R34: a derive macro of the project's own is run, when the caller allows it,
 //! and what it writes goes beside the type.
 
-use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -13,6 +13,7 @@ use syn::Token;
 use crate::cargo::{CargoPackage, Project, MACRO_CRATE};
 use crate::edits::Edits;
 use crate::expand::{files_of, imports, moved, Expanded, Spans};
+use crate::reach::used;
 use crate::rules::range;
 use crate::{tree, Finding, Kind};
 
@@ -27,10 +28,32 @@ pub struct MacroCrate<'a> {
     pub package: &'a str,
     /// Each derive's name and function.
     pub derives: BTreeMap<String, String>,
+    /// The features that the project turns on in it.
+    pub features: BTreeSet<String>,
+    pub defaults: bool,
+    /// The packages that use it.
+    pub users: Vec<User>,
 }
 
-/// Runs derives: for each `(name, item)` what it writes, or why there is none.
-pub type Runner = fn(&MacroCrate<'_>, &[(String, String)]) -> Result<Vec<Written>, String>;
+/// What a derive can see of the package that it runs for.
+#[derive(Debug)]
+pub struct User {
+    pub name: String,
+    pub version: String,
+    pub edition: u16,
+}
+
+/// One derive to run on one item.
+#[derive(Debug)]
+pub struct Asked {
+    pub derive: String,
+    pub item: String,
+    /// The place in `MacroCrate::users` of the item's package.
+    pub user: usize,
+}
+
+/// Runs derives: for each one asked what it writes, or why there is none.
+pub type Runner = fn(&MacroCrate<'_>, &[Asked]) -> Result<Vec<Written>, String>;
 
 /// What a derive wrote, or its error.
 pub type Written = Result<String, String>;
@@ -102,17 +125,35 @@ pub fn run(
             ));
             continue;
         };
+        let asking: Vec<_> = (project.packages.iter().flat_map(|package| &package.deps))
+            .filter(|dep| dep.path.as_ref() == Some(&dir))
+            .collect();
         let given = MacroCrate {
             source,
             dir: &dir,
             lib: &lib,
             package: &name,
             derives: found.derives.clone(),
+            features: (asking.iter().flat_map(|dep| dep.features.iter().cloned())).collect(),
+            defaults: asking.is_empty() || asking.iter().any(|dep| dep.defaults),
+            users: (project.packages.iter())
+                .map(|package| User {
+                    name: package.name.clone(),
+                    version: package.version.clone(),
+                    edition: package.edition,
+                })
+                .collect(),
         };
-        let asked: Vec<(String, String)> = (uses.iter().flat_map(|file| &file.items))
-            .filter(|item| !item.cfg)
-            .flat_map(|item| (item.names.iter()).map(|name| (name.clone(), item.given.clone())))
-            .collect();
+        let mut asked = Vec::new();
+        for file in &uses {
+            for item in file.items.iter().filter(|item| item.refused.is_none()) {
+                asked.extend(item.names.iter().map(|(derive, given)| Asked {
+                    derive: derive.clone(),
+                    item: given.clone(),
+                    user: file.user,
+                }));
+            }
+        }
         let made = match runner(&given, &asked) {
             Ok(made) if made.len() == asked.len() => made,
             Ok(_) => {
@@ -166,11 +207,11 @@ fn unimport(
     let traits: HashSet<&String> = (found.derives.keys())
         .filter(|name| {
             let made = format!("trait {name}");
-            texts.iter().any(|(_, text, _)| text.contains(&made))
+            texts.iter().any(|(_, text, ..)| text.contains(&made))
         })
         .collect();
-    texts.retain(|(_, text, _)| text.contains(&found.krate) || found.named(text));
-    for (file, text, lines) in texts {
+    texts.retain(|(_, text, ..)| text.contains(&found.krate) || found.named(text));
+    for (file, text, lines, _) in texts {
         let foreign = foreign(&text, packages);
         let spans = imports(&text, &|root, name| {
             root == found.krate
@@ -212,21 +253,22 @@ fn foreign(text: &str, packages: &[CargoPackage]) -> HashSet<String> {
 }
 
 /// The Rust files of the packages but `own`, as they are by now, with the old
-/// line of each line.
+/// line of each line, and the place of the package.
 fn texts(
     source: &Path,
     packages: &[CargoPackage],
     own: &Path,
     files: &HashMap<PathBuf, Rc<Expanded>>,
-) -> Vec<(PathBuf, String, Vec<usize>)> {
+) -> Vec<(PathBuf, String, Vec<usize>, usize)> {
     let mut out = Vec::new();
-    for package in packages.iter().filter(|package| package.dir != own) {
+    let others = (packages.iter().enumerate()).filter(|(_, package)| package.dir != own);
+    for (user, package) in others {
         for file in files_of(source, &package.dir) {
             if let Some(expanded) = files.get(&source.join(&file)) {
-                out.push((file, expanded.text.clone(), expanded.lines.clone()));
+                out.push((file, expanded.text.clone(), expanded.lines.clone(), user));
             } else if let Ok(text) = tree::read(source, &file) {
                 let lines = (1..=text.matches('\n').count() + 1).collect();
-                out.push((file, text, lines));
+                out.push((file, text, lines, user));
             }
         }
     }
@@ -284,15 +326,15 @@ struct FileUses {
     text: String,
     lines: Vec<usize>,
     items: Vec<Item>,
+    /// The place of its package.
+    user: usize,
 }
 
 struct Item {
-    /// The derives, in order.
-    names: Vec<String>,
-    /// Whether a `cfg` is on a part of it, which a derive does not see.
-    cfg: bool,
-    /// The item as the derive sees it.
-    given: String,
+    /// The derives, in order, and the item as each sees it.
+    names: Vec<(String, String)>,
+    /// Why they cannot be run.
+    refused: Option<&'static str>,
     /// Where its derives and helper attributes are, and what stays there.
     edits: Spans,
     end: usize,
@@ -307,23 +349,24 @@ fn uses(
     files: &HashMap<PathBuf, Rc<Expanded>>,
 ) -> Vec<FileUses> {
     let mut out = Vec::new();
-    for (file, text, lines) in texts(source, packages, own, files) {
+    let texts = texts(source, packages, own, files);
+    let own = (packages.iter())
+        .filter_map(|package| Some(package.lib.as_ref()?.name.replace('-', "_")))
+        .chain(["crate", "self", "super"].map(String::from))
+        .collect();
+    for (file, text, lines, user) in texts {
         if !found.named(&text) {
             continue;
         }
         let Ok(parsed) = tree::parse(&text, syn::parse_file) else {
             continue;
         };
-        let imported = Cell::new(false);
-        imports(&text, &|root, _| {
-            imported.set(imported.get() || root == found.krate);
-            false
-        });
         let mut items = Items {
             text: &text,
             found,
-            imported: imported.get(),
-            foreign: foreign(&text, packages),
+            own: &own,
+            everywhere: text.contains(&format!("extern crate {}", found.krate)),
+            scopes: vec![Scope::of(&parsed.items, true)],
             items: Vec::new(),
         };
         items.visit_file(&parsed);
@@ -334,32 +377,84 @@ fn uses(
                 text,
                 lines,
                 items,
+                user,
             });
         }
     }
     out
 }
 
+/// What the `use` items of one module or block bring in.
+struct Scope {
+    /// Each name, with the first and the last part of its path.
+    names: HashMap<String, (String, String)>,
+    /// The first parts of the paths of globs.
+    globs: Vec<String>,
+    module: bool,
+}
+
+impl Scope {
+    fn of<'a>(items: impl IntoIterator<Item = &'a syn::Item>, module: bool) -> Scope {
+        let mut all = Vec::new();
+        for item in items {
+            if let syn::Item::Use(item) = item {
+                used(None, &item.tree, &mut all);
+            }
+        }
+        let (globs, names): (Vec<_>, Vec<_>) = all.into_iter().partition(|used| used.last == "*");
+        Scope {
+            names: (names.into_iter())
+                .map(|used| (used.name, (used.root, used.last)))
+                .collect(),
+            globs: globs.into_iter().map(|used| used.root).collect(),
+            module,
+        }
+    }
+}
+
 struct Items<'a> {
     text: &'a str,
     found: &'a Found,
-    /// Whether the file has a `use` of the macro crate.
-    imported: bool,
-    foreign: HashSet<String>,
+    /// The first parts of paths in the project.
+    own: &'a HashSet<String>,
+    /// Whether an `extern crate` can bring the derives in.
+    everywhere: bool,
+    scopes: Vec<Scope>,
     items: Vec<Item>,
 }
 
+const UNSURE: &str = "a `use` with `*` may name it or Rust's own";
+
 impl Items<'_> {
-    /// The project's own derive that `path` names.
-    fn own(&self, path: &syn::Path) -> Option<String> {
+    /// The project's own derive that `path` names, or why that is not known.
+    fn own(&self, path: &syn::Path) -> Option<Result<String, &'static str>> {
+        let known = |name: &str| self.found.derives.contains_key(name);
         let name = path.segments.last()?.ident.to_string();
-        let ours = match path.segments.len() {
-            1 => {
-                !self.foreign.contains(&name) && (self.imported || !RUSTS.contains(&name.as_str()))
+        if path.segments.len() > 1 {
+            let ours = path.segments[0].ident == self.found.krate;
+            return (ours && known(&name)).then_some(Ok(name));
+        }
+        let mut unsure = false;
+        for scope in self.scopes.iter().rev() {
+            if let Some((root, last)) = scope.names.get(&name) {
+                let ours = self.own.contains(root) && known(last);
+                return ours.then(|| Ok(last.clone()));
             }
-            _ => path.segments[0].ident == self.found.krate,
-        };
-        (ours && self.found.derives.contains_key(&name)).then_some(name)
+            if known(&name) && scope.globs.contains(&self.found.krate) {
+                return Some(Ok(name));
+            }
+            let outer = scope.globs.iter().any(|root| root == "super");
+            unsure |= (scope.globs.iter()).any(|root| root != "super" && self.own.contains(root));
+            if scope.module && !outer {
+                break;
+            }
+        }
+        let rusts = RUSTS.contains(&name.as_str()) && !self.everywhere;
+        match known(&name) {
+            true if rusts && unsure => Some(Err(UNSURE)),
+            true if !rusts => Some(Ok(name)),
+            _ => None,
+        }
     }
 }
 
@@ -374,6 +469,24 @@ impl<'ast> Visit<'ast> for Attributes<'ast> {
 }
 
 impl<'ast> Visit<'ast> for Items<'_> {
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        if let Some((_, items)) = &module.content {
+            self.scopes.push(Scope::of(items, true));
+            visit::visit_item_mod(self, module);
+            self.scopes.pop();
+        }
+    }
+
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        let items = block.stmts.iter().filter_map(|stmt| match stmt {
+            syn::Stmt::Item(item) => Some(item),
+            _ => None,
+        });
+        self.scopes.push(Scope::of(items, false));
+        visit::visit_block(self, block);
+        self.scopes.pop();
+    }
+
     fn visit_item(&mut self, item: &'ast syn::Item) {
         visit::visit_item(self, item);
         let mut attributes = Attributes::default();
@@ -386,23 +499,35 @@ impl<'ast> Visit<'ast> for Items<'_> {
         let place = range(item);
         let mut names = Vec::new();
         let mut edits = Vec::new();
-        let mut given = Edits::default();
-        let mut cfg = false;
+        // The derives so far; one sees those that come after its own.
+        let mut gone = Vec::new();
+        let mut refused = None;
         for attribute in attributes.0 {
-            cfg |= attribute.path().is_ident("cfg") || attribute.path().is_ident("cfg_attr");
+            if attribute.path().is_ident("cfg") || attribute.path().is_ident("cfg_attr") {
+                refused = Some("a `cfg` is on this type");
+            }
             let at = range(attribute);
             let inner = at.start - place.start..at.end - place.start;
             if attribute.path().is_ident("derive") {
                 let list =
                     attribute.parse_args_with(Punctuated::<syn::Path, Token![,]>::parse_terminated);
                 let mut kept = Vec::new();
+                gone.push(inner);
+                let mut given = Edits::default();
+                for at in &gone {
+                    given.replace(at.clone(), "");
+                }
+                let given = given.apply(&self.text[place.clone()]).unwrap_or_default();
                 for path in list.into_iter().flatten() {
                     match self.own(&path) {
-                        Some(name) => names.push(name),
+                        Some(Ok(name)) => names.push((name, given.clone())),
+                        Some(Err(why)) => {
+                            refused = Some(why);
+                            names.push((self.text[range(&path)].to_string(), given.clone()));
+                        }
                         None => kept.push(self.text[range(&path)].to_string()),
                     }
                 }
-                given.replace(inner, "");
                 let kept = if kept.is_empty() {
                     String::new()
                 } else {
@@ -418,13 +543,9 @@ impl<'ast> Visit<'ast> for Items<'_> {
         if names.is_empty() {
             return;
         }
-        let Some(given) = given.apply(&self.text[place.clone()]) else {
-            return;
-        };
         self.items.push(Item {
             names,
-            cfg,
-            given,
+            refused,
             edits,
             end: place.end,
             line: self.text[..place.start].matches('\n').count(),
@@ -445,13 +566,13 @@ impl FileUses {
         let mut failed = Vec::new();
         for item in &self.items {
             let mut text = String::new();
-            let mut whole = !item.cfg;
-            if item.cfg {
-                let names = item.names.join("`, `");
-                let why = format!("the derive `{names}` was not run: a `cfg` is on this type");
+            let mut whole = item.refused.is_none();
+            if let Some(why) = item.refused {
+                let names: Vec<_> = item.names.iter().map(|(name, _)| name.as_str()).collect();
+                let why = format!("the derive `{}` was not run: {why}", names.join("`, `"));
                 failed.push((item.line, why));
             }
-            for name in item.names.iter().filter(|_| !item.cfg) {
+            for (name, _) in item.names.iter().filter(|_| item.refused.is_none()) {
                 let written = (made.next())
                     .unwrap_or_else(|| Err("no result".to_string()))
                     .and_then(|text| match syn::parse_file(&text) {

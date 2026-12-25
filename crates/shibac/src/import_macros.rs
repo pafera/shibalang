@@ -7,14 +7,14 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use shiba_rsimport::{MacroCrate, Written};
+use shiba_rsimport::{Asked, MacroCrate, Written};
 use toml::{Table, Value};
 
 /// Starts the file of a derive that panicked.
 const PANIC: &str = "!panic ";
 
-/// What each `(derive, item)` of `asked` gives.
-pub fn run(given: &MacroCrate<'_>, asked: &[(String, String)]) -> Result<Vec<Written>, String> {
+/// What each of `asked` gives.
+pub fn run(given: &MacroCrate<'_>, asked: &[Asked]) -> Result<Vec<Written>, String> {
     let dir = tempfile::Builder::new()
         .prefix("shibac-macros-")
         .tempdir()
@@ -24,9 +24,10 @@ pub fn run(given: &MacroCrate<'_>, asked: &[(String, String)]) -> Result<Vec<Wri
     let put = |path: &Path, text: &str| fs::write(path, text).map_err(|why| show(path, why));
 
     let own = given.source.join(given.dir);
+    let users: BTreeSet<usize> = asked.iter().map(|asked| asked.user).collect();
     copy(&own, &at.join("macros"))?;
     own_sources(given.source)?;
-    put(&at.join("Cargo.toml"), &workspace(given.source)?)?;
+    put(&at.join("Cargo.toml"), &workspace(given.source, &users)?)?;
     let manifest = at.join("macros/Cargo.toml");
     let text = fs::read_to_string(&manifest).map_err(|why| show(&manifest, why))?;
     let mut table: Table = text.parse().map_err(|why| format!("{why}"))?;
@@ -76,26 +77,36 @@ pub fn run(given: &MacroCrate<'_>, asked: &[(String, String)]) -> Result<Vec<Wri
     );
     put(&lib, &text)?;
 
-    let probe = at.join("probe/src");
-    fs::create_dir_all(&probe).map_err(|why| show(&probe, why))?;
     let mut dependency = Table::new();
     dependency.insert("package".into(), given.package.into());
     dependency.insert("path".into(), "../macros".into());
-    put(
-        &at.join("probe/Cargo.toml"),
-        &format!(
-            "[package]\nname = \"shibac-macros-probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n\
-             [dependencies.shibac_macros]\n{dependency}"
-        ),
-    )?;
-    let mut text = String::from("fn main() {}\n");
-    for (number, (name, item)) in asked.iter().enumerate() {
-        let _ = writeln!(
-            text,
-            "shibac_macros::__shibac_capture! {{ {number} {name} {{ {item}\n}} }}"
-        );
+    let features = given.features.iter().cloned().map(Value::from).collect();
+    dependency.insert("features".into(), Value::Array(features));
+    dependency.insert("default-features".into(), given.defaults.into());
+    // A derive can read the name and version of the package that it runs for.
+    for &place in &users {
+        let user = &given.users[place];
+        let probe = at.join(format!("probe{place}"));
+        let src = probe.join("src");
+        fs::create_dir_all(&src).map_err(|why| show(&src, why))?;
+        let mut package = Table::new();
+        package.insert("name".into(), user.name.as_str().into());
+        package.insert("version".into(), user.version.as_str().into());
+        package.insert("edition".into(), user.edition.to_string().into());
+        put(
+            &probe.join("Cargo.toml"),
+            &format!("[package]\n{package}\n[dependencies.shibac_macros]\n{dependency}"),
+        )?;
+        let mut text = String::new();
+        let own = |(_, asked): &(usize, &Asked)| asked.user == place;
+        for (number, Asked { derive, item, .. }) in asked.iter().enumerate().filter(own) {
+            let _ = writeln!(
+                text,
+                "shibac_macros::__shibac_capture! {{ {number} {derive} {{ {item}\n}} }}"
+            );
+        }
+        put(&src.join("lib.rs"), &text)?;
     }
-    put(&probe.join("main.rs"), &text)?;
 
     let out = at.join("out");
     fs::create_dir(&out).map_err(|why| show(&out, why))?;
@@ -103,7 +114,7 @@ pub fn run(given: &MacroCrate<'_>, asked: &[(String, String)]) -> Result<Vec<Wri
         let done = Command::new("cargo")
             .current_dir(at)
             .args(args)
-            .args(["--quiet", "--package", "shibac-macros-probe"])
+            .arg("--quiet")
             .env("CARGO_TARGET_DIR", at.join("target"))
             .env("SHIBAC_MACROS_OUT", &out)
             .env("RUSTFLAGS", "--cap-lints allow")
@@ -133,7 +144,7 @@ pub fn run(given: &MacroCrate<'_>, asked: &[(String, String)]) -> Result<Vec<Wri
             ),
         });
     }
-    cargo(&["check", "--offline", "--locked"])?;
+    cargo(&["check", "--workspace", "--offline", "--locked"])?;
     let read = |number: usize| {
         let text = fs::read_to_string(out.join(number.to_string()))
             .map_err(|_| "it was not run".to_string())?;
@@ -146,8 +157,8 @@ pub fn run(given: &MacroCrate<'_>, asked: &[(String, String)]) -> Result<Vec<Wri
     Ok((0..asked.len()).map(read).collect())
 }
 
-/// The root manifest's shared tables, for a workspace of the two crates.
-fn workspace(source: &Path) -> Result<String, String> {
+/// The root manifest's shared tables, for a workspace of the crates.
+fn workspace(source: &Path, users: &BTreeSet<usize>) -> Result<String, String> {
     let path = source.join("Cargo.toml");
     let text = fs::read_to_string(&path).map_err(|why| format!("`{}`: {why}", path.display()))?;
     let root: Table = text.parse().map_err(|why| format!("{why}"))?;
@@ -159,7 +170,8 @@ fn workspace(source: &Path) -> Result<String, String> {
         }
     }
     absolute(&mut table, source);
-    let members = ["macros", "probe"].map(Value::from).to_vec();
+    let probes = users.iter().map(|place| format!("probe{place}").into());
+    let members = [Value::from("macros")].into_iter().chain(probes).collect();
     table.insert("members".into(), Value::Array(members));
     let mut whole = Table::new();
     whole.insert("workspace".into(), Value::Table(table));

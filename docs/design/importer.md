@@ -65,6 +65,7 @@ The importer copies the files a crate root reaches and the assets named by a lit
 | `manifest.rs` | writes `shiba.toml` |
 | `names.rs` | resolves names to the paths they were imported from |
 | `expand.rs` | expands the project's macros (R32) |
+| `reach.rs` | where each of those macros is known, as Rust reads the crate |
 | `derives.rs` | puts in what the project's derives write (R34) |
 | `rules.rs`, `blocks.rs`, `bounds.rs`, `comments.rs`, `consts.rs`, `json.rs`, `forms.rs` | the rewrites of §5.4 |
 | `deps.rs`, `deps.toml` | the crate table of §6 |

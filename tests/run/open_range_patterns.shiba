@@ -7,6 +7,7 @@
 //! true false true false
 //! 7
 //! some
+//! low mid high
 
 const LIMIT: i32 = 10;
 #[derive(Clone, Copy)]
@@ -30,6 +31,12 @@ fn deep(q: Q) -> u32 {
 }
 fn list(v: &[i32]) -> i32 { match v { [] => 0, [(1..), ..] => 1, [.., ..=-5] => 2, [_, rest @ ..] => rest.len() as i32 + 10 } }
 fn small(n: Option<&u32>) -> bool { matches!(n, Some(..5 | 0x10000..)) }
+struct Band;
+impl Band {
+    const LO: i32 = 10;
+    const HI: i32 = 20;
+    fn at(n: i32) -> &'static str { match n { ..Self::LO => "low", Self::LO..Self::HI => "mid", Self::HI.. => "high" } }
+}
 fn main() {
     println!("{:?}", K);
     println!("{} {} {} {} {}", sign(i64::MIN), sign(-1), sign(0), sign(1), sign(i64::MAX));
@@ -41,4 +48,5 @@ fn main() {
     if let (Some(r @ 1..), ..=3) = (Some(7), 3) { println!("{r}"); }
     let n = 300_u128;
     println!("{}", match n { 1.. => "some", 0 => "none" });
+    println!("{} {} {}", Band::at(9), Band::at(10), Band::at(20));
 }

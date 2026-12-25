@@ -281,7 +281,8 @@ struct Postgres {
 
 impl Drop for Postgres {
     fn drop(&mut self) {
-        let _ = self.child.kill()
+        // SIGQUIT: killed, it would leave its shared memory behind.
+        let _ = self.child.signal(3)
         let _ = self.child.wait()
         let _ = fs::remove_dir_all(&self.dir)
     }

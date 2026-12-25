@@ -141,6 +141,25 @@ impl<'ast> Visit<'ast> for Blocks<'_> {
         self.rust += 1;
     }
 
+    /// `[const { .. }; N]` needs no `Copy`.
+    fn visit_expr_repeat(&mut self, array: &'ast syn::ExprRepeat) {
+        visit::visit_expr_repeat(self, array);
+        if !matches!(&*array.expr, Expr::Const(_)) {
+            return;
+        }
+        let (whole, one) = (range(array), range(&*array.expr));
+        let len = &self.text[range(&*array.len)];
+        let len = match &*array.len {
+            Expr::Lit(_) | Expr::Path(_) => len.to_string(),
+            _ => format!("{{ {len} }}"),
+        };
+        let head = format!("std::array::from_fn::<_, {len}, _>(|_| ");
+        self.edits.before(whole.start, head);
+        self.edits.replace(whole.start..whole.start + 1, "");
+        self.edits.replace(one.end..whole.end, ")");
+        self.rust += 1;
+    }
+
     fn visit_expr_const(&mut self, block: &'ast syn::ExprConst) {
         visit::visit_expr_const(self, block);
         // A lone macro call or expression needs no block.
@@ -256,6 +275,10 @@ mod tests {
     #[test]
     fn each_form_and_its_other_spelling() {
         for (rust, wanted) in [
+            (
+                "fn f() { let a: [V; 3] = [const { V::new() }; 3]; }\n",
+                "fn f() { let a: [V; 3] = std::array::from_fn::<_, 3, _>(|_| V::new()); }\n",
+            ),
             (
                 "pub(in crate::x) use {a::b, c::{d, e}};\n",
                 "pub(crate) use a::b;\npub(crate) use c::{d, e};\n",
