@@ -1,9 +1,18 @@
 //! `tokio::sync`.
+pub use barrier::Barrier
+pub use barrier::BarrierWaitResult
 pub use mutex::Mutex
 pub use mutex::MutexGuard
 pub use mutex::OwnedMutexGuard
 pub use mutex::TryLockError
 pub use notify::Notify
+pub use once_cell::OnceCell
+pub use once_cell::SetError
+pub use rwlock::OwnedRwLockReadGuard
+pub use rwlock::OwnedRwLockWriteGuard
+pub use rwlock::RwLock
+pub use rwlock::RwLockReadGuard
+pub use rwlock::RwLockWriteGuard
 pub use semaphore::AcquireError
 pub use semaphore::OwnedSemaphorePermit
 pub use semaphore::Semaphore

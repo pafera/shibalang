@@ -1,0 +1,242 @@
+//! Tests of `sync`, `task` and `io`.
+use std::io
+use std::time::Duration
+
+use rs_bytes::Bytes
+use rs_futures::StreamExt
+use rs_futures::stream
+use rs_tokio::Select2
+use rs_tokio::io::AsyncBufReadExt
+use rs_tokio::io::AsyncRead
+use rs_tokio::io::AsyncReadExt
+use rs_tokio::select2
+use rs_tokio::spawn
+use rs_tokio::sync::mpsc
+use rs_tokio::time
+
+use pkg::io::ReaderStream
+use pkg::io::StreamReader
+use pkg::sync::CancellationToken
+use pkg::task::TaskTracker
+
+fn ms(count: u64) -> Duration {
+    Duration::from_millis(count)
+}
+
+#[test]
+fn children_are_cancelled_with_their_parent() {
+    let root = CancellationToken::new()
+    let child = root.child_token()
+    let sibling = root.child_token()
+    let grandchild = child.child_token()
+    child.cancel()
+    assert(!root.is_cancelled() && !sibling.is_cancelled())
+    assert(child.is_cancelled() && grandchild.is_cancelled())
+    root.cancel()
+    root.cancel()
+    assert(sibling.is_cancelled() && root.child_token().is_cancelled())
+    assert_eq(format("{root:?}"), "CancellationToken { is_cancelled: true }")
+}
+
+#[test]
+fn a_grandchild_outlives_the_tokens_between() {
+    let root = CancellationToken::new()
+    let grandchild = root.child_token().child_token()
+    assert(!grandchild.is_cancelled())
+    root.cancel()
+    assert(grandchild.is_cancelled())
+}
+
+#[test]
+fn many_wait_for_one_token() {
+    let token = CancellationToken::new()
+    let tasks: Vec<_> = (0..20).map(
+        fn(n) {
+            let token = if n % 2 == 0 {
+                token.clone()
+            } else {
+                token.child_token()
+            }
+            spawn(
+                move fn() {
+                    token.cancelled()
+                    n
+                },
+            )
+        },
+    ).collect()
+    time::sleep(ms(5))
+    assert(tasks.iter().all(fn(task) { !task.is_finished() }))
+    token.clone().cancel()
+    let sum: i32 = tasks.iter().map(fn(task) { task.wait_task().unwrap() }).sum()
+    assert_eq(sum, 190)
+    token.cancelled_owned()
+}
+
+#[test]
+fn guards() {
+    let token = CancellationToken::new()
+    let same = token.clone().drop_guard().disarm()
+    assert(same == token && !token.is_cancelled() && token != token.child_token())
+    {
+        let _guard = token.drop_guard_ref()
+    }
+    assert(token.is_cancelled())
+    let token = CancellationToken::new()
+    let guard = token.clone().drop_guard()
+    let task = spawn(
+        move fn() {
+            let _guard = guard
+            rs_tokio::pending::<()>()
+        },
+    )
+    time::sleep(ms(2))
+    task.abort()
+    token.cancelled()
+}
+
+#[test]
+fn work_until_cancelled() {
+    let token = CancellationToken::new()
+    assert_eq(token.run_until_cancelled(fn() { 5 }), Some(5))
+    let (tx, mut rx) = mpsc::channel::<i32>(4)
+    let other = token.clone()
+    let canceller = spawn(
+        move fn() {
+            time::sleep(ms(5))
+            other.cancel()
+        },
+    )
+    assert_eq(token.run_until_cancelled(fn() { rx.recv() }), None)
+    canceller.wait_task().unwrap()
+    let mut ran = false
+    assert_eq(token.clone().run_until_cancelled_owned(fn() { ran = true }), None)
+    assert(!ran)
+    tx.try_send(1).unwrap()
+    assert_eq(rx.recv(), Some(1))
+}
+
+#[test]
+fn a_token_in_a_select() {
+    let token = CancellationToken::new()
+    let (tx, mut rx) = mpsc::channel(4)
+    let worker = token.clone()
+    let task = spawn(
+        move fn() {
+            let mut sum = 0
+            let mut cancelled = worker.listen()
+            loop {
+                match select2(fn() { Some((&mut cancelled).wait_task()) }, fn() { rx.recv() }) {
+                    Select2::A(()) => return sum
+                    Select2::B(n) => sum += n
+                }
+            }
+        },
+    )
+    for n in 1..=100 {
+        tx.send(n).unwrap()
+    }
+    while tx.capacity() < 4 {
+        time::sleep(ms(1))
+    }
+    time::sleep(ms(5))
+    token.cancel()
+    assert_eq(task.wait_task().unwrap(), 5050)
+}
+
+#[test]
+fn a_tracker_waits_for_all() {
+    let tracker = TaskTracker::new()
+    assert(time::timeout(ms(2), fn() { tracker.wait() }).is_err())
+    let (tx, mut rx) = mpsc::unbounded_channel()
+    for n in 0..10 {
+        let tx = tx.clone()
+        let _ = tracker.spawn(
+            move fn() {
+                time::sleep(ms(n % 3))
+                tx.send(n).unwrap()
+            },
+        )
+    }
+    let blocking = tracker.spawn_blocking(fn() { 7 })
+    let stuck = tracker.spawn(fn() { rs_tokio::pending::<()>() })
+    assert(!tracker.is_empty() && !tracker.is_closed())
+    assert(tracker.close() && !tracker.close())
+    assert(time::timeout(ms(20), fn() { tracker.wait() }).is_err())
+    assert_eq(tracker.len(), 1)
+    stuck.abort()
+    tracker.wait()
+    drop(tx)
+    let mut count = 0
+    while let Some(_) = rx.recv() {
+        count += 1
+    }
+    assert_eq((count, blocking.wait_task().unwrap()), (10, 7))
+}
+
+#[test]
+fn a_tracker_that_is_opened_again() {
+    let tracker = TaskTracker::new()
+    let token = tracker.token()
+    let second = token.clone()
+    assert_eq(second.task_tracker().len(), 2)
+    tracker.close()
+    let waiting = {
+        let tracker = tracker.clone()
+        spawn(move fn() { tracker.wait() })
+    }
+    time::sleep(ms(5))
+    drop((token, second))
+    // It was closed and empty for a moment: that is enough.
+    assert(tracker.reopen() && !tracker.reopen())
+    waiting.wait_task().unwrap()
+    assert(TaskTracker::ptr_eq(&tracker, &tracker.clone()))
+    let tracked = tracker.track_future(fn() { 3 })
+    assert_eq(tracker.len(), 1)
+    assert_eq(tracked(), 3)
+    assert(tracker.is_empty())
+}
+
+/// 10 bytes, then an error.
+struct Breaks(bool)
+
+impl AsyncRead for Breaks {
+    fn wait_read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        if self.0 {
+            return Err(io::Error::from(io::ErrorKind::ConnectionReset))
+        }
+        self.0 = true
+        buffer[..10].fill(b'a')
+        Ok(10)
+    }
+}
+
+#[test]
+fn a_reader_as_a_stream() {
+    let parts = ReaderStream::with_capacity(io::Cursor::new(b"hello world"), 4)
+    let parts: Vec<Bytes> = parts.map(fn(part) { part.unwrap() }).collect()
+    assert_eq(parts, [Bytes::from("hell"), Bytes::from("o wo"), Bytes::from("rld")])
+    let mut parts = ReaderStream::new(Breaks(false))
+    assert_eq(parts.next().unwrap().unwrap().len(), 10)
+    assert_eq(parts.next().unwrap().unwrap_err().kind(), io::ErrorKind::ConnectionReset)
+    assert(parts.next().is_none())
+}
+
+#[test]
+fn a_stream_as_a_reader() {
+    let parts = [Ok(Bytes::from("ab\nc")), Ok(Bytes::new()), Ok(Bytes::from("d\nef"))]
+    let mut reader = StreamReader::new(stream::iter(parts.into_iter().chain([Err(failure())])))
+    let mut line = String::new()
+    assert_eq(reader.read_line(&mut line).unwrap(), 3)
+    assert_eq(reader.read_line(&mut line).unwrap(), 3)
+    assert_eq(line, "ab\ncd\n")
+    let mut two = [0u8; 2]
+    let _ = reader.read_exact(&mut two).unwrap()
+    assert_eq(&two, b"ef")
+    assert_eq(reader.read(&mut two).unwrap_err().kind(), io::ErrorKind::TimedOut)
+    assert_eq(reader.read(&mut two).unwrap(), 0)
+}
+
+fn failure() -> io::Error {
+    io::Error::from(io::ErrorKind::TimedOut)
+}

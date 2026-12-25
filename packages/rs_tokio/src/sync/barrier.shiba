@@ -1,0 +1,72 @@
+//! `tokio::sync::Barrier`.
+use std::fmt
+use std::fmt::Debug
+use std::sync::Mutex
+
+use pkg::wait
+use pkg::wait::Interest
+use pkg::wait::Waiters
+
+/// Lets tasks go on once enough of them wait.
+pub struct Barrier {
+    count: usize
+    state: Mutex<State>
+}
+
+struct State {
+    arrived: usize
+    /// How often enough have come.
+    rounds: u64
+    waiters: Waiters
+}
+
+impl Barrier {
+    /// One for `count` tasks; 0 is as 1.
+    pub fn new(count: usize) -> Barrier {
+        let state = State { arrived: 0, rounds: 0, waiters: Waiters::new() }
+        Barrier { count: count.max(1), state: Mutex::new(state) }
+    }
+    /// Wait for the others. As in tokio, one whose wait is stopped still counts.
+    pub fn wait(&self) -> BarrierWaitResult {
+        let mut round = None
+        wait::until(
+            Interest::Wake,
+            fn(me) {
+                let mut state = self.state.lock()
+                match round {
+                    None => {
+                        state.arrived += 1
+                        if state.arrived == self.count {
+                            state.arrived = 0
+                            state.rounds += 1
+                            state.waiters.wake()
+                            return Some(BarrierWaitResult(true))
+                        }
+                        round = Some(state.rounds)
+                    }
+                    Some(round) if round != state.rounds => return Some(BarrierWaitResult(false))
+                    Some(_) => {}
+                }
+                state.waiters.add(me)
+                None
+            },
+        )
+    }
+}
+
+impl Debug for Barrier {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("Barrier { .. }")
+    }
+}
+
+/// What a wait at a [`Barrier`] gives.
+#[derive(Clone, Debug)]
+pub struct BarrierWaitResult(bool)
+
+impl BarrierWaitResult {
+    /// Whether this task was the last to come.
+    pub fn is_leader(&self) -> bool {
+        self.0
+    }
+}

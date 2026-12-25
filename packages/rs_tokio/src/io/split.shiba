@@ -1,0 +1,85 @@
+//! `tokio::io::split`.
+use std::fmt
+use std::fmt::Debug
+use std::io
+use std::sync::Arc
+
+use pkg::io::AsyncRead
+use pkg::io::AsyncWrite
+
+/// A stream whose directions do not wait for each other, so that two tasks can each use one:
+/// what [`split`] needs of it.
+pub trait Shared: AsyncRead + AsyncWrite {
+    fn read_shared(&self, buffer: &mut [u8]) -> Result<usize, io::Error>
+    fn write_shared(&self, buffer: &[u8]) -> Result<usize, io::Error>
+    fn flush_shared(&self) -> Result<(), io::Error> {
+        Ok(())
+    }
+    fn shutdown_shared(&self) -> Result<(), io::Error>
+}
+
+/// The two directions of `stream`, which ends when both are dropped.
+pub fn split<S>(stream: S) -> (ReadHalf<S>, WriteHalf<S>) where S: Shared {
+    let stream = Arc::new(stream)
+    (ReadHalf { stream: stream.clone() }, WriteHalf { stream })
+}
+
+/// The reading direction of an `S`.
+pub struct ReadHalf<S> { stream: Arc<S> }
+
+/// The writing direction of an `S`.
+pub struct WriteHalf<S> { stream: Arc<S> }
+
+impl<S> ReadHalf<S> {
+    pub fn is_pair_of(&self, other: &WriteHalf<S>) -> bool {
+        Arc::ptr_eq(&self.stream, &other.stream)
+    }
+    /// The stream again. Panics if `write` is of another.
+    pub fn unsplit(self, write: WriteHalf<S>) -> S {
+        assert(
+            self.is_pair_of(&write),
+            "Unrelated `split::Write` passed to `split::Read::unsplit`.",
+        )
+        drop(write)
+        let Ok(stream) = Arc::try_unwrap(self.stream) else {
+            panic("`Arc::try_unwrap` failed")
+        }
+        stream
+    }
+}
+
+impl<S> WriteHalf<S> {
+    pub fn is_pair_of(&self, other: &ReadHalf<S>) -> bool {
+        other.is_pair_of(self)
+    }
+}
+
+impl<S> AsyncRead for ReadHalf<S> where S: Shared {
+    fn wait_read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        self.stream.read_shared(buffer)
+    }
+}
+
+impl<S> AsyncWrite for WriteHalf<S> where S: Shared {
+    fn wait_write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        self.stream.write_shared(buffer)
+    }
+    fn wait_flush(&mut self) -> Result<(), io::Error> {
+        self.stream.flush_shared()
+    }
+    fn wait_shutdown(&mut self) -> Result<(), io::Error> {
+        self.stream.shutdown_shared()
+    }
+}
+
+impl<S> Debug for ReadHalf<S> {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("split::ReadHalf")
+    }
+}
+
+impl<S> Debug for WriteHalf<S> {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("split::WriteHalf")
+    }
+}

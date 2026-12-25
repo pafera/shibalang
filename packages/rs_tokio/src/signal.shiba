@@ -1,0 +1,160 @@
+//! `tokio::signal`: one thread takes the program's signals, and tells who waits for them.
+use std::io
+use std::signal
+use std::signal::Signal as StdSignal
+use std::sync::Mutex
+use std::thread
+
+use pkg::wait
+use pkg::wait::Interest
+use pkg::wait::Waiters
+
+/// What came of one kind.
+struct Heard {
+    /// Its number, as `index` gives it.
+    index: usize
+    /// How many came since it is caught.
+    count: u64
+    waiters: Waiters
+}
+
+struct Ears {
+    /// Whether the thread runs.
+    open: bool
+    all: Vec<Heard>
+}
+
+static EARS: Mutex<Ears> = Mutex::new(Ears { open: false, all: Vec::new() })
+
+fn index(kind: StdSignal) -> usize {
+    match kind {
+        StdSignal::Interrupt => 0
+        StdSignal::Terminate => 1
+        StdSignal::Hangup => 2
+        StdSignal::User1 => 3
+        StdSignal::User2 => 4
+        StdSignal::Child => 5
+        StdSignal::WindowChange => 6
+        StdSignal::Continue => 7
+    }
+}
+
+/// Catch `kind` from now on; the program does not end by it any more.
+fn listen(kind: StdSignal) -> Result<Listener, io::Error> {
+    let index = index(kind)
+    let mut ears = EARS.lock()
+    if let Some(heard) = ears.all.iter().find(fn(heard) { heard.index == index }) {
+        return Ok(Listener { index, seen: heard.count })
+    }
+    let signals = signal::catch(&[kind])?
+    ears.all.push(Heard { index, count: 0, waiters: Waiters::new() })
+    if !ears.open {
+        ears.open = true
+        let _ = thread::spawn(move fn() { hear(signals) })
+    }
+    Ok(Listener { index, seen: 0 })
+}
+
+fn hear(signals: signal::Signals) {
+    loop {
+        let index = index(signals.wait())
+        if index == 5 {
+            pkg::process::child_changed()
+        }
+        let mut ears = EARS.lock()
+        if let Some(heard) = ears.all.iter_mut().find(fn(heard) { heard.index == index }) {
+            heard.count += 1
+            heard.waiters.wake()
+        }
+    }
+}
+
+/// Have `process::child_changed` called; `false` if the system has no signal for it.
+pub(package) fn watch_children() -> bool {
+    listen(StdSignal::Child).is_ok()
+}
+
+/// What came after it was made or last asked. Several of a kind may count as one.
+#[derive(Debug)]
+struct Listener {
+    index: usize
+    seen: u64
+}
+
+impl Listener {
+    fn recv(&mut self) {
+        wait::until(
+            Interest::Wake,
+            fn(me) {
+                let mut ears = EARS.lock()
+                let heard = ears.all.iter_mut().find(fn(heard) { heard.index == self.index })?
+                if heard.count != self.seen {
+                    self.seen = heard.count
+                    return Some(())
+                }
+                heard.waiters.add(me)
+                None
+            },
+        )
+    }
+}
+
+/// Wait for Ctrl-C. From the first call on, it does not end the program.
+pub fn ctrl_c() -> Result<(), io::Error> {
+    listen(StdSignal::Interrupt)?.recv()
+    Ok(())
+}
+
+/// `tokio::signal::unix`. On Windows, `signal` fails for what the system does not have.
+pub mod unix {
+    use std::io
+    use std::signal::Signal as StdSignal
+
+    use pkg::signal::Listener
+    use pkg::signal::listen
+
+    /// Which signal.
+    #[derive(Clone, Copy, Debug)]
+    pub struct SignalKind(StdSignal)
+
+    impl SignalKind {
+        pub const fn interrupt() -> SignalKind {
+            SignalKind(StdSignal::Interrupt)
+        }
+        pub const fn terminate() -> SignalKind {
+            SignalKind(StdSignal::Terminate)
+        }
+        pub const fn hangup() -> SignalKind {
+            SignalKind(StdSignal::Hangup)
+        }
+        pub const fn user_defined1() -> SignalKind {
+            SignalKind(StdSignal::User1)
+        }
+        pub const fn user_defined2() -> SignalKind {
+            SignalKind(StdSignal::User2)
+        }
+        pub const fn child() -> SignalKind {
+            SignalKind(StdSignal::Child)
+        }
+        pub const fn window_change() -> SignalKind {
+            SignalKind(StdSignal::WindowChange)
+        }
+    }
+
+    /// Hears a signal from when it is made.
+    #[derive(Debug)]
+    pub struct Signal { listener: Listener }
+
+    /// Catch `kind`: from now on it does not do to the program what it did.
+    pub fn signal(kind: SignalKind) -> Result<Signal, io::Error> {
+        Ok(Signal { listener: listen(kind.0)? })
+    }
+
+    impl Signal {
+        /// Wait for the next; those that came since the last count as one.
+        pub fn recv(&mut self) -> Option<()> {
+            self.listener.recv()
+            Some(())
+        }
+    }
+}

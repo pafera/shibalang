@@ -13,6 +13,7 @@ use std::time::Duration
 
 use pkg::io::AsyncRead
 use pkg::io::AsyncWrite
+use pkg::io::Shared
 use pkg::wait
 use pkg::wait::Interest
 
@@ -31,6 +32,21 @@ fn ready<F, T>(interest: Interest, f: F) -> Result<
             }
         },
     )
+}
+
+/// `tokio::net::tcp`.
+pub mod tcp {
+    pub use pkg::net::OwnedReadHalf
+    pub use pkg::net::OwnedWriteHalf
+    pub use pkg::net::ReuniteError
+}
+
+/// The addresses of `host`. Nothing ends the lookup early.
+pub fn lookup_host<A>(host: A) -> Result<
+    std::vec::IntoIter<SocketAddr>,
+    io::Error,
+> where A: ToSocketAddrs {
+    Ok(wait::blocking(fn() { host.to_socket_addrs() })?.into_iter())
 }
 
 /// A socket that listens for connections.
@@ -169,6 +185,18 @@ impl AsyncWrite for TcpStream {
         self.write_some(buffer)
     }
     fn wait_shutdown(&mut self) -> Result<(), io::Error> {
+        self.inner.shutdown(Shutdown::Write)
+    }
+}
+
+impl Shared for TcpStream {
+    fn read_shared(&self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        self.read_some(buffer)
+    }
+    fn write_shared(&self, buffer: &[u8]) -> Result<usize, io::Error> {
+        self.write_some(buffer)
+    }
+    fn shutdown_shared(&self) -> Result<(), io::Error> {
         self.inner.shutdown(Shutdown::Write)
     }
 }

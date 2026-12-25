@@ -1,0 +1,215 @@
+//! Tests of `RwLock`, `OnceCell` and `Barrier`.
+use std::sync::Arc
+use std::sync::Mutex as StdMutex
+use std::sync::atomic::AtomicUsize
+use std::time::Duration
+
+use pkg::spawn
+use pkg::sync::Barrier
+use pkg::sync::OnceCell
+use pkg::sync::RwLock
+use pkg::sync::Semaphore
+use pkg::sync::SetError
+use pkg::time
+
+fn ms(count: u64) -> Duration {
+    Duration::from_millis(count)
+}
+
+#[test]
+fn readers_share_and_a_writer_is_alone() {
+    let lock = RwLock::new(1)
+    {
+        let one = lock.read()
+        let two = lock.try_read().unwrap()
+        assert_eq(*one + *two, 2)
+        assert(lock.try_write().is_err())
+        assert(time::timeout(ms(5), fn() { *lock.write() = 5 }).is_err())
+    }
+    {
+        let mut guard = lock.write()
+        *guard += 1
+        assert(lock.try_read().is_err())
+        assert_eq(format("{lock:?}"), "RwLock { data: <locked> }")
+        let guard = guard.downgrade()
+        assert_eq(*lock.try_read().unwrap(), 2)
+        assert(lock.try_write().is_err())
+        drop(guard)
+    }
+    assert_eq(format("{lock:?}"), "RwLock { data: 2 }")
+    drop(lock.try_write().unwrap())
+    let mut lock = lock
+    *lock.get_mut() = 9
+    assert_eq(lock.into_inner(), 9)
+}
+
+#[test]
+fn a_waiting_writer_goes_before_later_readers() {
+    let lock = Arc::new(RwLock::new(Vec::new()))
+    let first = lock.read()
+    let mut tasks = Vec::new()
+    let (shared, order) = (lock.clone(), Arc::new(StdMutex::new(Vec::new())))
+    let told = order.clone()
+    tasks.push(
+        spawn(
+            move fn() {
+                shared.write().push(1)
+                told.lock().push("write")
+            },
+        ),
+    )
+    time::sleep(ms(20))
+    assert(lock.try_read().is_err())
+    let (shared, told) = (lock.clone(), order.clone())
+    tasks.push(
+        spawn(
+            move fn() {
+                let seen = shared.read_owned().len()
+                told.lock().push(
+                    if seen == 1 {
+                        "read"
+                    } else {
+                        "early"
+                    },
+                )
+            },
+        ),
+    )
+    time::sleep(ms(20))
+    drop(first)
+    for task in tasks {
+        task.wait_task().unwrap()
+    }
+    assert_eq(order.lock().clone(), vec!["write", "read"])
+    // A writer that gives up lets the readers on.
+    let held = lock.clone().read_owned()
+    let shared = lock.clone()
+    let writer = spawn(move fn() { drop(shared.write()) })
+    time::sleep(ms(10))
+    let shared = lock.clone()
+    let reader = spawn(move fn() { shared.read().len() })
+    time::sleep(ms(10))
+    writer.abort()
+    assert_eq(time::timeout(ms(5000), fn() { reader.wait_task() }).unwrap().unwrap(), 1)
+    drop(held)
+}
+
+#[test]
+fn concurrent_readers_never_fail_to_try() {
+    let lock = Arc::new(RwLock::new(0))
+    let tasks: Vec<_> = (0..4).map(
+        fn(_) {
+            let lock = lock.clone()
+            spawn(
+                move fn() {
+                    for _ in 0..500 {
+                        drop(lock.read())
+                        drop(lock.try_read().unwrap())
+                    }
+                },
+            )
+        },
+    ).collect()
+    for task in tasks {
+        task.wait_task().unwrap()
+    }
+}
+
+static CELL: OnceCell<String> = OnceCell::const_new()
+
+static FULL: OnceCell<u8> = OnceCell::const_new_with(4)
+
+#[test]
+fn a_cell_is_made_once() {
+    let made = Arc::new(AtomicUsize::new(0))
+    let tasks: Vec<_> = (0..8).map(
+        fn(_) {
+            let made = made.clone()
+            spawn(
+                move fn() {
+                    CELL.get_or_init(
+                        fn() {
+                            time::sleep(ms(10))
+                            let _ = made.fetch_add(1)
+                            "value"
+                        },
+                    ).len()
+                },
+            )
+        },
+    ).collect()
+    for task in tasks {
+        assert_eq(task.wait_task().unwrap(), 5)
+    }
+    assert_eq(made.load(), 1)
+    assert_eq(FULL.get(), Some(&4))
+    assert_eq(FULL.set(5), Err(SetError::AlreadyInitializedError(5)))
+}
+
+#[test]
+fn a_cell_whose_maker_fails_stays_empty() {
+    let cell = OnceCell::new()
+    assert_eq(cell.get_or_try_init(fn() { Err::<u8, &str>("no") }), Err("no"))
+    assert(!cell.initialized())
+    let stopped = time::timeout(
+        ms(5),
+        fn() {
+            let _ = cell.get_or_init(
+                fn() {
+                    assert_eq(cell.set(1), Err(SetError::InitializingError(1)))
+                    time::sleep(ms(9000))
+                    1
+                },
+            )
+        },
+    )
+    assert(stopped.is_err())
+    assert_eq(cell.get(), None)
+    assert_eq(cell.get_or_try_init(fn() { Ok::<u8, &str>(2) }), Ok(&2))
+    assert_eq(format("{cell:?}"), "OnceCell { value: Some(2) }")
+    assert_eq(cell.clone().into_inner(), Some(2))
+    let mut cell = cell
+    assert_eq(cell.take(), Some(2))
+    assert(cell.set(3).is_ok())
+    assert_eq(cell, OnceCell::new_with(Some(3)))
+}
+
+#[test]
+fn a_barrier_has_one_leader_each_round() {
+    let barrier = Arc::new(Barrier::new(4))
+    let leaders = Arc::new(AtomicUsize::new(0))
+    let tasks: Vec<_> = (0..4).map(
+        fn(_) {
+            let (barrier, leaders) = (barrier.clone(), leaders.clone())
+            spawn(
+                move fn() {
+                    for round in 0..50 {
+                        if barrier.wait().is_leader() {
+                            let _ = leaders.fetch_add(1)
+                        }
+                        barrier.wait()
+                        assert_eq(leaders.load(), round + 1)
+                        barrier.wait()
+                    }
+                },
+            )
+        },
+    ).collect()
+    for task in tasks {
+        task.wait_task().unwrap()
+    }
+    assert_eq(leaders.load(), 50)
+    assert(Barrier::new(0).wait().is_leader())
+    assert(time::timeout(ms(5), fn() { barrier.wait() }).is_err())
+}
+
+#[test]
+fn many_owned_permits() {
+    let gate = Arc::new(Semaphore::new(5))
+    let three = gate.clone().acquire_many_owned(3).unwrap()
+    assert(gate.clone().try_acquire_many_owned(3).is_err())
+    let two = gate.clone().try_acquire_many_owned(2).unwrap()
+    assert_eq(gate.available_permits(), 0)
+    drop((two, three))
+    assert_eq(gate.available_permits(), 5)
+}

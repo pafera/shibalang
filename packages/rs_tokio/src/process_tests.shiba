@@ -1,0 +1,251 @@
+//! Tests of `process`, `signal` and `task_local`.
+use std::cell::Cell
+use std::time::Duration
+use std::time::Instant
+
+use pkg::Select2
+use pkg::io::AsyncBufReadExt
+use pkg::io::AsyncReadExt
+use pkg::io::AsyncWriteExt
+use pkg::io::BufReader
+use pkg::join2
+use pkg::process::Child
+use pkg::process::Command
+use pkg::process::Stdio
+use pkg::select2
+use pkg::spawn
+use pkg::task::LocalKey
+use pkg::task_scope
+use pkg::time
+
+fn ms(count: u64) -> Duration {
+    Duration::from_millis(count)
+}
+
+fn sh(script: &str) -> Command {
+    let mut command = Command::new("sh")
+    command.args(["-c", script])
+    command
+}
+
+/// Whether the process `id` is there, once it had some time to end.
+#[cfg(unix)]
+fn stays(id: u32) -> bool {
+    for _ in 0..500 {
+        if std::process::kill(id, 0).is_err() {
+            return false
+        }
+        time::sleep(ms(10))
+    }
+    true
+}
+
+#[cfg(unix)]
+#[test]
+fn a_child_gives_its_output_and_status() {
+    let out = sh("echo out; echo err >&2; exit 3").output().unwrap()
+    assert_eq(out.stdout, b"out\n".to_vec())
+    assert_eq(out.stderr, b"err\n".to_vec())
+    assert_eq(out.status.code(), Some(3))
+    let status = sh("test \"$A\" = b").env("A", "b").status().unwrap()
+    assert(status.success())
+    assert(Command::new("/no/such/program").spawn().is_err())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_child_echoes() {
+    let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(
+        Stdio::piped(),
+    ).spawn().unwrap()
+    let mut stdin = child.stdin.take().unwrap()
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines()
+    for n in 0..20 {
+        stdin.write_all(format("line {n}\n").as_bytes()).unwrap()
+        assert_eq(lines.next_line().unwrap(), Some(format("line {n}")))
+    }
+    // More than a pipe holds, both ways at once.
+    let big = "x".repeat(300000)
+    let (_, found) = join2(
+        move fn() {
+            stdin.write_all(big.as_bytes()).unwrap()
+            drop(stdin)
+        },
+        fn() { lines.next_line().unwrap().unwrap().len() },
+    )
+    assert_eq(found, 300000)
+    assert(child.id().is_some())
+    assert(child.wait().unwrap().success())
+    assert(child.id().is_none())
+    assert(child.wait().unwrap().success())
+    assert(child.start_kill().is_ok())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_wait_for_a_child_is_stopped() {
+    let mut child = sh("exec sleep 60").spawn().unwrap()
+    assert(time::timeout(ms(20), fn() { child.wait() }).is_err())
+    assert(child.try_wait().unwrap().is_none())
+    let won = select2(fn() { Some(child.wait()) }, fn() { Some(time::sleep(ms(5))) })
+    assert(
+        match won {
+            Select2::B(_) => true
+            _ => false
+        },
+    )
+    child.kill().unwrap()
+    assert_eq(child.wait().unwrap().signal(), Some(9))
+}
+
+#[cfg(unix)]
+#[test]
+fn a_read_from_a_child_is_stopped() {
+    let mut child = sh("sleep 0.1; printf ab; exec sleep 60").stdout(Stdio::piped()).kill_on_drop(
+        true,
+    ).spawn().unwrap()
+    let mut out = child.stdout.take().unwrap()
+    let mut buffer = [0u8; 2]
+    assert(time::timeout(ms(10), fn() { out.read(&mut buffer) }).is_err())
+    out.read_exact(&mut buffer).unwrap()
+    assert_eq(&buffer, b"ab")
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dropped_child_is_killed_if_it_was_asked() {
+    let child = sh("exec sleep 60").kill_on_drop(true).spawn().unwrap()
+    let id = child.id().unwrap()
+    drop(child)
+    assert(!stays(id))
+    // Otherwise it goes on.
+    let child = sh("exec sleep 60").spawn().unwrap()
+    let id = child.id().unwrap()
+    drop(child)
+    time::sleep(ms(30))
+    std::process::kill(id, 0).unwrap()
+    std::process::kill(id, 9).unwrap()
+    assert(!stays(id))
+}
+
+#[cfg(unix)]
+#[test]
+fn an_abort_kills_the_child_of_the_task() {
+    let (tx, rx) = pkg::sync::oneshot::channel()
+    let task = spawn(
+        move fn() {
+            let child: Child = sh("exec sleep 60").stdout(Stdio::piped()).kill_on_drop(
+                true,
+            ).spawn().unwrap()
+            tx.send(child.id().unwrap()).unwrap()
+            child.wait_with_output()
+        },
+    )
+    let id = rx.wait_task().unwrap()
+    time::sleep(ms(10))
+    let start = Instant::now()
+    task.abort()
+    assert(task.wait_task().unwrap_err().is_cancelled())
+    assert(!stays(id))
+    assert(start.elapsed() < Duration::from_secs(20))
+}
+
+#[cfg(unix)]
+#[test]
+fn many_children_end_at_once() {
+    let tasks: Vec<_> = (0..30).map(
+        fn(n) { spawn(move fn() { sh(&format("exit {n}")).status().unwrap().code() }) },
+    ).collect()
+    for (n, task) in tasks.into_iter().enumerate() {
+        assert_eq(task.wait_task().unwrap(), Some(n as i32))
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn signals_are_heard_by_all_who_listen() {
+    use pkg::signal::unix::SignalKind
+    use pkg::signal::unix::signal
+    let mut one = signal(SignalKind::user_defined1()).unwrap()
+    let mut two = signal(SignalKind::user_defined1()).unwrap()
+    assert(time::timeout(ms(10), fn() { one.recv() }).is_err())
+    let me = std::process::id() as u32
+    let sender = spawn(
+        move fn() {
+            time::sleep(ms(10))
+            std::process::kill(
+                me,
+                if cfg(target_os = "macos") {
+                    30
+                } else {
+                    10
+                },
+            ).unwrap()
+        },
+    )
+    assert_eq(one.recv(), Some(()))
+    assert_eq(two.recv(), Some(()))
+    sender.wait_task().unwrap()
+    assert(time::timeout(ms(10), fn() { two.recv() }).is_err())
+}
+
+#[cfg(unix)]
+#[test]
+fn ctrl_c_ends_a_wait() {
+    let me = std::process::id() as u32
+    // First: without someone who listens it would end the program.
+    let _heard = pkg::signal::unix::signal(pkg::signal::unix::SignalKind::interrupt()).unwrap()
+    let task = spawn(fn() { pkg::signal::ctrl_c() })
+    time::sleep(ms(30))
+    std::process::kill(me, 2).unwrap()
+    task.wait_task().unwrap().unwrap()
+}
+
+static NAME: LocalKey<String> = LocalKey::new()
+
+static COUNT: LocalKey<Cell<u32>> = LocalKey::new()
+
+#[test]
+fn a_task_local_is_there_in_its_scope() {
+    assert_eq(NAME.try_with(fn(n) { n.len() }).unwrap_err().to_string(), "task-local value not set")
+    NAME.scope(
+        "outer",
+        fn() {
+            NAME.scope("in", fn() { NAME.with(fn(n) { assert_eq(n, "in") }) })
+            assert_eq(NAME.get(), "outer")
+            // A task of its own has none.
+            assert(spawn(fn() { NAME.try_get().is_err() }).wait_task().unwrap())
+        },
+    )
+    assert(NAME.try_get().is_err())
+}
+
+#[test]
+fn the_branches_of_a_task_share_its_locals() {
+    COUNT.scope(
+        Cell::new(0),
+        fn() {
+            let add = fn() {
+                for _ in 0..10 {
+                    COUNT.with(fn(c) { c.set(c.get() + 1) })
+                    pkg::task::yield_now()
+                }
+            }
+            join2(add, add)
+            let found = task_scope(
+                fn(s) {
+                    let mut kept = s.task(fn() { COUNT.with(fn(c) { c.get() }) })
+                    kept.wait_task()
+                },
+            )
+            assert_eq(found, 20)
+        },
+    )
+    // A stop leaves the scope too.
+    let late = time::timeout(
+        ms(10),
+        fn() { COUNT.scope(Cell::new(1), fn() { time::sleep(ms(9000)) }) },
+    )
+    assert(late.is_err())
+    assert(COUNT.try_with(fn(_) { () }).is_err())
+}

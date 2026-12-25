@@ -9,6 +9,7 @@ use std::thread::LocalKey
 
 use pkg::wait
 use pkg::wait::Interest
+use pkg::wait::Local
 use pkg::wait::Polled
 use pkg::wait::Waiter
 
@@ -36,8 +37,9 @@ impl Drop for Leave<'_> {
     }
 }
 
-fn run_branch(me: &Arc<Waiter>, branch: Branch<'_>, ended: &Ended) {
+fn run_branch(me: &Arc<Waiter>, branch: Branch<'_>, ended: &Ended, locals: Vec<Local>) {
     wait::become_waiter(me.clone())
+    let _ = wait::set_locals(locals)
     me.begin()
     let result = panic::catch(
         fn() {
@@ -92,7 +94,8 @@ pub fn run(branches: Vec<Branch<'_>>, first: bool) -> Option<usize> {
                     }
                     for (index, branch) in branches.into_iter().enumerate() {
                         let (waiter, ended) = (&waiters[index], &ends[index])
-                        let _ = s.spawn(move fn() { run_branch(waiter, branch, ended) })
+                        let locals = wait::locals()
+                        let _ = s.spawn(move fn() { run_branch(waiter, branch, ended, locals) })
                         started.set(index + 1)
                     }
                     let mut left = count

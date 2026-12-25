@@ -1,0 +1,217 @@
+//! `tokio_util::sync`.
+use std::collections::HashMap
+use std::fmt
+use std::fmt::Debug
+use std::hash::Hash
+use std::hash::Hasher
+use std::sync::Mutex
+use std::sync::Weak
+use std::sync::atomic::AtomicU64
+
+use rs_tokio::Select2
+use rs_tokio::raw::Interest
+use rs_tokio::raw::Waiters
+use rs_tokio::raw::until
+use rs_tokio::select2
+
+static LAST_KEY: AtomicU64 = AtomicU64::new(0)
+
+/// Tells many tasks to end. A clone is the same token; a child is cancelled with its
+/// parent, not the parent with it.
+pub struct CancellationToken { node: Arc<Node> }
+
+struct Node {
+    key: u64
+    parent: Option<Arc<Node>>
+    state: Mutex<State>
+}
+
+struct State {
+    cancelled: bool
+    children: HashMap<u64, Weak<Node>>
+    waiters: Waiters
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        if let Some(parent) = &self.parent {
+            let _ = parent.state.lock().children.remove(&self.key)
+        }
+    }
+}
+
+fn node(parent: Option<Arc<Node>>, cancelled: bool) -> Arc<Node> {
+    let state = State { cancelled, children: HashMap::new(), waiters: Waiters::new() }
+    Arc::new(Node { key: LAST_KEY.fetch_add(1), parent, state: Mutex::new(state) })
+}
+
+impl CancellationToken {
+    pub fn new() -> CancellationToken {
+        CancellationToken { node: node(None, false) }
+    }
+    /// One that is cancelled with this one, at once if this one is already.
+    pub fn child_token(&self) -> CancellationToken {
+        let mut state = self.node.state.lock()
+        if state.cancelled {
+            drop(state)
+            return CancellationToken { node: node(None, true) }
+        }
+        let child = node(Some(self.node.clone()), false)
+        let _ = state.children.insert(child.key, Arc::downgrade(&child))
+        CancellationToken { node: child }
+    }
+    /// Cancel this one and its children.
+    pub fn cancel(&self) {
+        let mut left = [self.node.clone()].to_vec()
+        while let Some(node) = left.pop() {
+            let children = {
+                let mut state = node.state.lock()
+                if state.cancelled {
+                    continue
+                }
+                state.cancelled = true
+                state.waiters.wake()
+                std::mem::take(&mut state.children)
+            }
+            left.extend(children.into_values().filter_map(fn(child) { child.upgrade() }))
+        }
+    }
+    pub fn is_cancelled(&self) -> bool {
+        self.node.state.lock().cancelled
+    }
+    /// Wait until it is cancelled.
+    pub fn cancelled(&self) {
+        until(
+            Interest::Wake,
+            fn(me) {
+                let mut state = self.node.state.lock()
+                if state.cancelled {
+                    return Some(())
+                }
+                state.waiters.add(me)
+                None
+            },
+        )
+    }
+    /// The future that `cancelled()` is in Rust: `wait_task` waits, again and again.
+    pub fn listen(&self) -> Cancelled<'_> {
+        Cancelled { of: self }
+    }
+    /// [`CancellationToken::cancelled`] of a token given away.
+    pub fn cancelled_owned(self) {
+        self.cancelled()
+    }
+    /// Cancel it when the guard is dropped.
+    pub fn drop_guard(self) -> DropGuard {
+        DropGuard { token: Some(self) }
+    }
+    /// [`CancellationToken::drop_guard`] that borrows the token.
+    pub fn drop_guard_ref(&self) -> DropGuardRef<'_> {
+        DropGuardRef { token: Some(self) }
+    }
+    /// Run `f`; `None` if this is cancelled first, which ends `f` at its wait.
+    pub fn run_until_cancelled<F, T>(
+        &self,
+        f: F,
+    ) -> Option<T> where F: FnOnce() -> T + Send, T: Send {
+        if self.is_cancelled() {
+            return None
+        }
+        let won = rs_tokio::biased(
+            fn() { select2(fn() { Some(self.cancelled()) }, fn() { Some(f()) }) },
+        )
+        match won {
+            Select2::A(()) => None
+            Select2::B(value) => Some(value)
+        }
+    }
+    /// [`CancellationToken::run_until_cancelled`] of a token given away.
+    pub fn run_until_cancelled_owned<F, T>(
+        self,
+        f: F,
+    ) -> Option<T> where F: FnOnce() -> T + Send, T: Send {
+        self.run_until_cancelled(f)
+    }
+}
+
+/// What [`CancellationToken::listen`] gives.
+#[derive(Debug)]
+pub struct Cancelled<'a> { of: &'a CancellationToken }
+
+impl Cancelled<'_> {
+    pub fn wait_task(&mut self) {
+        self.of.cancelled()
+    }
+}
+
+impl Clone for CancellationToken {
+    fn clone(&self) -> CancellationToken {
+        CancellationToken { node: self.node.clone() }
+    }
+}
+
+impl Default for CancellationToken {
+    fn default() -> CancellationToken {
+        CancellationToken::new()
+    }
+}
+
+impl PartialEq for CancellationToken {
+    fn eq(&self, other: &CancellationToken) -> bool {
+        self.node.key == other.node.key
+    }
+}
+
+impl Eq for CancellationToken {}
+
+impl Hash for CancellationToken {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        self.node.key.hash(state)
+    }
+}
+
+impl Debug for CancellationToken {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.debug_struct("CancellationToken").field("is_cancelled", &self.is_cancelled()).finish()
+    }
+}
+
+/// Cancels its token when dropped.
+#[derive(Debug)]
+pub struct DropGuard { token: Option<CancellationToken> }
+
+impl DropGuard {
+    /// The token, which is not cancelled.
+    pub fn disarm(self) -> CancellationToken {
+        let mut guard = self
+        guard.token.take().unwrap()
+    }
+}
+
+impl Drop for DropGuard {
+    fn drop(&mut self) {
+        if let Some(token) = &self.token {
+            token.cancel()
+        }
+    }
+}
+
+/// [`DropGuard`] of a borrowed token.
+#[derive(Debug)]
+pub struct DropGuardRef<'a> { token: Option<&'a CancellationToken> }
+
+impl<'a> DropGuardRef<'a> {
+    /// The token, which is not cancelled.
+    pub fn disarm(self) -> &'a CancellationToken {
+        let mut guard = self
+        guard.token.take().unwrap()
+    }
+}
+
+impl Drop for DropGuardRef<'_> {
+    fn drop(&mut self) {
+        if let Some(token) = self.token {
+            token.cancel()
+        }
+    }
+}

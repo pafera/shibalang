@@ -1,0 +1,110 @@
+//! The pipes to and from a child.
+use std::io
+use std::io::Read
+use std::io::Write
+
+#[cfg(target_os = "windows")]
+use pkg::io::standard::Pump
+use pkg::wait
+use pkg::wait::Interest
+
+#[cfg(not(target_os = "windows"))]
+extern "c" {
+    /// Turn `O_NONBLOCK` on or off for `fd`.
+    fn shiba_rt_net_set_nonblocking(fd: i32, on: i32) -> i32
+}
+
+/// Make reads of `fd` and writes to it fail rather than wait. The child's end of the pipe
+/// is not changed.
+#[cfg(not(target_os = "windows"))]
+fn unblock(fd: i32) {
+    let _ = unsafe {
+        shiba_rt_net_set_nonblocking(fd, 1)
+    }
+}
+
+/// `f`, asked again when `interest` is met while it would have to wait.
+#[cfg(not(target_os = "windows"))]
+fn ready<F>(interest: Interest, f: F) -> Result<
+    usize,
+    io::Error,
+> where F: FnMut() -> Result<usize, io::Error> {
+    let mut f = f
+    wait::until(
+        interest,
+        fn(_) {
+            match f() {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => None
+                result => Some(result)
+            }
+        },
+    )
+}
+
+/// What a child writes.
+#[cfg(not(target_os = "windows"))]
+pub(package) struct Source {
+    pipe: Box<dyn Read + Send + Sync>
+    fd: i32
+}
+
+#[cfg(not(target_os = "windows"))]
+impl Source {
+    pub(package) fn new<R>(pipe: R, fd: i32) -> Source where R: Read + Send + Sync + 'static {
+        unblock(fd)
+        Source { pipe: Box::new(pipe), fd }
+    }
+    pub(package) fn read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        ready(Interest::Read(self.fd), fn() { self.pipe.read(buffer) })
+    }
+}
+
+/// What a child reads.
+#[cfg(not(target_os = "windows"))]
+pub(package) struct Target {
+    pipe: Box<dyn Write + Send + Sync>
+    fd: i32
+}
+
+#[cfg(not(target_os = "windows"))]
+impl Target {
+    pub(package) fn new<W>(pipe: W, fd: i32) -> Target where W: Write + Send + Sync + 'static {
+        unblock(fd)
+        Target { pipe: Box::new(pipe), fd }
+    }
+    pub(package) fn write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        if buffer.is_empty() {
+            return Ok(0)
+        }
+        ready(Interest::Write(self.fd), fn() { self.pipe.write(buffer) })
+    }
+}
+
+// Windows tells of no pipe when it is ready: a thread reads each, and a write that has
+// begun is not stopped.
+#[cfg(target_os = "windows")]
+pub(package) struct Source { pump: Pump }
+
+#[cfg(target_os = "windows")]
+impl Source {
+    pub(package) fn new<R>(pipe: R, _: i32) -> Source where R: Read + Send + Sync + 'static {
+        Source { pump: Pump::new(pipe) }
+    }
+    pub(package) fn read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        self.pump.read(buffer)
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub(package) struct Target { pipe: Box<dyn Write + Send + Sync> }
+
+#[cfg(target_os = "windows")]
+impl Target {
+    pub(package) fn new<W>(pipe: W, _: i32) -> Target where W: Write + Send + Sync + 'static {
+        Target { pipe: Box::new(pipe) }
+    }
+    pub(package) fn write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        wait::leave_if_stopped()
+        wait::outside(fn() { self.pipe.write(buffer) })
+    }
+}

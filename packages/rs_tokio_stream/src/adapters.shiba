@@ -1,0 +1,276 @@
+//! `tokio_stream::adapters`.
+use std::time::Duration
+
+use rs_futures::Stream
+pub use rs_futures::stream::Chain
+pub use rs_futures::stream::Filter
+pub use rs_futures::stream::FilterMap
+pub use rs_futures::stream::Fuse
+pub use rs_futures::stream::Map
+pub use rs_futures::stream::Skip
+pub use rs_futures::stream::Take
+pub use rs_futures::stream::TakeWhile
+use rs_tokio::Select2
+use rs_tokio::biased
+use rs_tokio::select2
+use rs_tokio::time
+use rs_tokio::time::Instant
+use rs_tokio::time::Interval
+
+use pkg::Elapsed
+
+pub struct MapWhile<S, F> {
+    pub(package) stream: S
+    pub(package) f: F
+    pub(package) done: bool
+}
+
+impl<S, F, T> Stream for MapWhile<S, F> where S: Stream, F: FnMut(S::Item) -> Option<T> {
+    type Item = T
+    fn wait_next(&mut self) -> Option<T> {
+        if self.done {
+            return None
+        }
+        let item = match self.stream.wait_next() {
+            Some(item) => (self.f)(item)
+            None => None
+        }
+        self.done = item.is_none()
+        item
+    }
+}
+
+pub struct SkipWhile<S, F> {
+    pub(package) stream: S
+    /// Until it said `false`.
+    pub(package) f: Option<F>
+}
+
+impl<S, F> Stream for SkipWhile<S, F> where S: Stream, F: FnMut(&S::Item) -> bool {
+    type Item = S::Item
+    fn wait_next(&mut self) -> Option<S::Item> {
+        loop {
+            let item = self.stream.wait_next()?
+            if let Some(f) = &mut self.f {
+                if f(&item) {
+                    continue
+                }
+                self.f = None
+            }
+            return Some(item)
+        }
+    }
+}
+
+/// Two streams as their items come.
+pub struct Merge<A, B> {
+    pub(package) a: Option<A>
+    pub(package) b: Option<B>
+    pub(package) a_first: bool
+}
+
+impl<A, B> Stream for Merge<A, B> where A: Stream + Send, B: Stream<Item = A::Item> + Send,
+    A::Item: Send {
+    type Item = A::Item
+    fn wait_next(&mut self) -> Option<A::Item> {
+        let a_first = self.a_first
+        self.a_first = !a_first
+        loop {
+            // The end of a stream wins too, then the other is asked alone.
+            let (a, b) = match (&mut self.a, &mut self.b) {
+                (Some(a), Some(b)) => (a, b)
+                (Some(a), None) => {
+                    let item = a.wait_next()
+                    if item.is_none() {
+                        self.a = None
+                    }
+                    return item
+                }
+                (None, Some(b)) => {
+                    let item = b.wait_next()
+                    if item.is_none() {
+                        self.b = None
+                    }
+                    return item
+                }
+                (None, None) => return None
+            }
+            let (from_a, item) = if a_first {
+                match biased(
+                    fn() { select2(fn() { Some(a.wait_next()) }, fn() { Some(b.wait_next()) }) },
+                ) {
+                    Select2::A(item) => (true, item)
+                    Select2::B(item) => (false, item)
+                }
+            } else {
+                match biased(
+                    fn() { select2(fn() { Some(b.wait_next()) }, fn() { Some(a.wait_next()) }) },
+                ) {
+                    Select2::A(item) => (false, item)
+                    Select2::B(item) => (true, item)
+                }
+            }
+            if item.is_some() {
+                return item
+            }
+            if from_a {
+                self.a = None
+            } else {
+                self.b = None
+            }
+        }
+    }
+}
+
+/// One whose next item can be looked at.
+pub struct Peekable<S> where S: Stream {
+    pub(package) peek: Option<S::Item>
+    pub(package) stream: Fuse<S>
+}
+
+impl<S> Peekable<S> where S: Stream {
+    /// Wait for the next item, which stays.
+    pub fn peek(&mut self) -> Option<&S::Item> {
+        if self.peek.is_none() {
+            self.peek = self.stream.wait_next()
+        }
+        self.peek.as_ref()
+    }
+}
+
+impl<S> Stream for Peekable<S> where S: Stream {
+    type Item = S::Item
+    fn wait_next(&mut self) -> Option<S::Item> {
+        match self.peek.take() {
+            Some(item) => Some(item)
+            None => self.stream.wait_next()
+        }
+    }
+}
+
+pub struct Timeout<S> {
+    pub(package) stream: Fuse<S>
+    pub(package) limit: Duration
+    /// `None` once it was missed.
+    pub(package) deadline: Option<Instant>
+}
+
+impl<S> Stream for Timeout<S> where S: Stream {
+    type Item = Result<S::Item, Elapsed>
+    fn wait_next(&mut self) -> Option<Result<S::Item, Elapsed>> {
+        let item = match self.deadline {
+            None => self.stream.wait_next()
+            Some(deadline) => match time::timeout_at(deadline, fn() { self.stream.wait_next() }) {
+                Ok(item) => item
+                Err(_) => {
+                    self.deadline = None
+                    return Some(Err(Elapsed(())))
+                }
+            }
+        }
+        if item.is_some() {
+            self.deadline = Some(time::after(self.limit))
+        }
+        item.map(Ok)
+    }
+}
+
+pub struct TimeoutRepeating<S> {
+    pub(package) stream: Fuse<S>
+    pub(package) interval: Interval
+}
+
+impl<S> Stream for TimeoutRepeating<S> where S: Stream + Send, S::Item: Send {
+    type Item = Result<S::Item, Elapsed>
+    fn wait_next(&mut self) -> Option<Result<S::Item, Elapsed>> {
+        let TimeoutRepeating { stream, interval } = self
+        let first = biased(
+            fn() { select2(fn() { Some(stream.wait_next()) }, fn() { Some(interval.tick()) }) },
+        )
+        match first {
+            Select2::A(Some(item)) => {
+                self.interval.reset()
+                Some(Ok(item))
+            }
+            Select2::A(None) => None
+            Select2::B(_) => Some(Err(Elapsed(())))
+        }
+    }
+}
+
+pub struct Throttle<S> {
+    pub(package) stream: S
+    pub(package) gap: Duration
+    /// When the next item may come.
+    pub(package) from: Option<Instant>
+}
+
+impl<S> Throttle<S> {
+    pub fn get_ref(&self) -> &S {
+        &self.stream
+    }
+    pub fn get_mut(&mut self) -> &mut S {
+        &mut self.stream
+    }
+    pub fn into_inner(self) -> S {
+        self.stream
+    }
+}
+
+impl<S> Stream for Throttle<S> where S: Stream {
+    type Item = S::Item
+    fn wait_next(&mut self) -> Option<S::Item> {
+        if let Some(from) = self.from {
+            time::sleep_until(from)
+            self.from = None
+        }
+        let item = self.stream.wait_next()
+        if item.is_some() && !self.gap.is_zero() {
+            self.from = Some(time::after(self.gap))
+        }
+        item
+    }
+}
+
+pub struct ChunksTimeout<S> where S: Stream {
+    pub(package) stream: Fuse<S>
+    pub(package) most: usize
+    pub(package) limit: Duration
+    /// When what is in `items` has to go.
+    pub(package) deadline: Option<Instant>
+    pub(package) items: Vec<S::Item>
+}
+
+impl<S> ChunksTimeout<S> where S: Stream {
+    /// The items that were not given yet.
+    pub fn into_remainder(self) -> Vec<S::Item> {
+        self.items
+    }
+}
+
+impl<S> Stream for ChunksTimeout<S> where S: Stream {
+    type Item = Vec<S::Item>
+    fn wait_next(&mut self) -> Option<Vec<S::Item>> {
+        while self.items.len() < self.most {
+            let item = match self.deadline {
+                None => self.stream.wait_next()
+                Some(at) => match time::timeout_at(at, fn() { self.stream.wait_next() }) {
+                    Ok(item) => item
+                    Err(_) => break
+                }
+            }
+            let Some(item) = item else {
+                break
+            }
+            if self.items.is_empty() {
+                self.deadline = Some(time::after(self.limit))
+            }
+            self.items.push(item)
+        }
+        self.deadline = None
+        if self.items.is_empty() {
+            return None
+        }
+        Some(std::mem::take(&mut self.items))
+    }
+}

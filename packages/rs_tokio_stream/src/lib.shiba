@@ -1,0 +1,13 @@
+//! The API of the Rust crate `tokio-stream`, on threads. The streams are those of
+//! `rs_futures`.
+pub use ext::Elapsed
+pub use ext::StreamExt
+pub use once::Once
+pub use once::once
+pub use rs_futures::Stream
+pub use rs_futures::stream::Empty
+pub use rs_futures::stream::Iter
+pub use rs_futures::stream::Pending
+pub use rs_futures::stream::empty
+pub use rs_futures::stream::iter
+pub use rs_futures::stream::pending

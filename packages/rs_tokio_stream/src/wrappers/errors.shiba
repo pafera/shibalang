@@ -1,0 +1,23 @@
+//! `tokio_stream::wrappers::errors`.
+use std::error::Error
+use std::fmt
+use std::fmt::Display
+
+/// Why a [`crate::wrappers::BroadcastStream`] has no value here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BroadcastStreamRecvError {
+    /// How many values it missed.
+    Lagged(u64)
+}
+
+impl Display for BroadcastStreamRecvError {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            BroadcastStreamRecvError::Lagged(missed) => f.write_str(
+                &format("channel lagged by {missed}"),
+            )
+        }
+    }
+}
+
+impl Error for BroadcastStreamRecvError {}

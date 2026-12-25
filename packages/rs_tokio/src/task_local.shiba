@@ -1,0 +1,109 @@
+//! `tokio::task_local!`: values a task has while a `scope` runs.
+use std::cell::UnsafeCell
+use std::error::Error
+use std::fmt
+use std::fmt::Debug
+use std::fmt::Display
+use std::marker::PhantomData
+use std::sync::Arc
+
+use pkg::wait
+use pkg::wait::Held
+use pkg::wait::Local
+
+/// A key of `task_local!`: `shibac import` writes
+/// `static NAME: tokio::task::LocalKey<T> = tokio::task::LocalKey::new()`.
+pub struct LocalKey<T> {
+    /// So that no other key has its address.
+    place: u8
+    of: PhantomData<fn(T)>
+}
+
+struct Value<T>(UnsafeCell<T>)
+
+// The branches of a task, which share it, run one at a time.
+unsafe impl<T> Send for Value<T> where T: Send {}
+
+unsafe impl<T> Sync for Value<T> where T: Send {}
+
+impl<T> Held for Value<T> where T: Send {
+    fn place(&self) -> usize {
+        self.0.get() as usize
+    }
+}
+
+/// Puts back the values of the code around.
+struct Restore(Vec<Local>)
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        drop(wait::set_locals(std::mem::take(&mut self.0)))
+    }
+}
+
+impl<T> LocalKey<T> where T: Send + 'static {
+    pub const fn new() -> LocalKey<T> {
+        LocalKey { place: 0, of: PhantomData }
+    }
+    fn number(&'static self) -> usize {
+        &self.place as *const u8 as usize
+    }
+    /// Run `f` with `value` as this key's.
+    pub fn scope<F, R>(&'static self, value: T, f: F) -> R where F: FnOnce() -> R {
+        self.sync_scope(value, f)
+    }
+    /// [`scope`](LocalKey::scope), of code that does not wait.
+    pub fn sync_scope<F, R>(&'static self, value: T, f: F) -> R where F: FnOnce() -> R {
+        let mut all = wait::locals()
+        all.push(Local { key: self.number(), value: Arc::new(Value(UnsafeCell::new(value))) })
+        let _restore = Restore(wait::set_locals(all))
+        f()
+    }
+    /// Give the value to `f`. Panics outside a `scope` of the key.
+    pub fn with<F, R>(&'static self, f: F) -> R where F: FnOnce(&T) -> R {
+        match self.try_with(f) {
+            Ok(value) => value
+            Err(_) => {
+                panic("cannot access a task-local storage value without setting it first")
+            }
+        }
+    }
+    pub fn try_with<F, R>(&'static self, f: F) -> Result<R, AccessError> where F: FnOnce(&T) -> R {
+        let Some(held) = wait::local(self.number()) else {
+            return Err(AccessError(()))
+        }
+        // Only this key's `scope` made it, with a `T`; `held` keeps it.
+        let value = unsafe {
+            &*(held.place() as *const T)
+        }
+        Ok(f(value))
+    }
+}
+
+impl<T> LocalKey<T> where T: Clone + Send + 'static {
+    /// A copy of the value. Panics outside a `scope` of the key.
+    pub fn get(&'static self) -> T {
+        self.with(fn(value) { value.clone() })
+    }
+    pub fn try_get(&'static self) -> Result<T, AccessError> {
+        self.try_with(fn(value) { value.clone() })
+    }
+}
+
+impl<T> Debug for LocalKey<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("LocalKey { .. }")
+    }
+}
+
+/// The key has no value here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AccessError(())
+
+impl Display for AccessError {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("task-local value not set")
+    }
+}
+
+impl Error for AccessError {}

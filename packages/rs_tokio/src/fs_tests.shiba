@@ -1,0 +1,200 @@
+//! Tests of `fs`.
+use std::fs
+use std::io::SeekFrom
+use std::path::PathBuf
+use std::time::Duration
+
+use pkg::Select2
+use pkg::biased
+use pkg::fs as tokio_fs
+use pkg::fs::File
+use pkg::fs::OpenOptions
+use pkg::io::AsyncReadExt
+use pkg::io::AsyncSeekExt
+use pkg::io::AsyncWriteExt
+use pkg::select2
+use pkg::spawn
+use pkg::time
+
+fn ms(count: u64) -> Duration {
+    Duration::from_millis(count)
+}
+
+struct Dir(fs::TempDir)
+
+impl Dir {
+    fn new() -> Dir {
+        Dir(fs::TempDir::new().unwrap())
+    }
+    fn at(&self, name: &str) -> PathBuf {
+        self.0.path().join(name)
+    }
+}
+
+#[test]
+fn files_are_written_read_and_removed() {
+    let dir = Dir::new()
+    let a = dir.at("a")
+    tokio_fs::write(&a, "one").unwrap()
+    assert_eq(tokio_fs::read(&a).unwrap(), b"one".to_vec())
+    assert_eq(tokio_fs::read_to_string(&a).unwrap(), "one")
+    assert_eq(tokio_fs::metadata(&a).unwrap().len(), 3)
+    assert_eq(tokio_fs::copy(&a, dir.at("b")).unwrap(), 3)
+    tokio_fs::rename(dir.at("b"), dir.at("c")).unwrap()
+    tokio_fs::hard_link(dir.at("c"), dir.at("d")).unwrap()
+    assert(tokio_fs::try_exists(dir.at("d")).unwrap())
+    assert(!tokio_fs::try_exists(dir.at("b")).unwrap())
+    tokio_fs::remove_file(&a).unwrap()
+    let e = tokio_fs::remove_file(&a).unwrap_err()
+    assert_eq(e.kind(), std::io::ErrorKind::NotFound)
+    tokio_fs::create_dir_all(dir.at("x/y/z")).unwrap()
+    tokio_fs::remove_dir(dir.at("x/y/z")).unwrap()
+    tokio_fs::remove_dir_all(dir.at("x")).unwrap()
+    assert(!tokio_fs::try_exists(dir.at("x")).unwrap())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_is_not_what_it_points_to() {
+    let dir = Dir::new()
+    tokio_fs::write(dir.at("a"), "12345").unwrap()
+    tokio_fs::symlink(dir.at("a"), dir.at("link")).unwrap()
+    assert(tokio_fs::symlink_metadata(dir.at("link")).unwrap().file_type().is_symlink())
+    assert(tokio_fs::metadata(dir.at("link")).unwrap().is_file())
+    assert_eq(tokio_fs::read_link(dir.at("link")).unwrap(), dir.at("a"))
+    let mut entries = tokio_fs::read_dir(dir.0.path()).unwrap()
+    while let Some(entry) = entries.next_entry().unwrap() {
+        let is_link = entry.file_name() == "link"
+        assert_eq(entry.file_type().unwrap().is_symlink(), is_link)
+        assert_eq(entry.metadata().unwrap().file_type().is_symlink(), is_link)
+    }
+}
+
+#[test]
+fn a_directory_is_read_entry_by_entry() {
+    let dir = Dir::new()
+    for name in ["a", "b", "c"] {
+        tokio_fs::write(dir.at(name), name).unwrap()
+    }
+    let mut entries = tokio_fs::read_dir(dir.0.path()).unwrap()
+    let mut names = Vec::new()
+    // One that was read for a wait that lost is not lost.
+    loop {
+        let found = select2(fn() { Some(entries.next_entry()) }, fn() { Some(()) })
+        if let Select2::A(entry) = found {
+            let Some(entry) = entry.unwrap() else {
+                break
+            }
+            assert_eq(entry.path(), dir.at(&names_of(&entry)))
+            names.push(names_of(&entry))
+        }
+    }
+    names.sort()
+    assert_eq(names, vec!["a", "b", "c"])
+    assert(tokio_fs::read_dir(dir.at("none")).is_err())
+}
+
+fn names_of(entry: &tokio_fs::DirEntry) -> String {
+    entry.file_name().to_string_lossy()
+}
+
+#[test]
+fn a_file_is_read_and_written_at_its_position() {
+    let dir = Dir::new()
+    let mut file = OpenOptions::new().read(true).write(true).create(true).open(dir.at("a")).unwrap()
+    file.write_all(b"hello world").unwrap()
+    file.sync_all().unwrap()
+    assert_eq(file.seek(SeekFrom::Start(6)).unwrap(), 6)
+    let mut word = [0u8; 3]
+    file.read_exact(&mut word).unwrap()
+    assert_eq(&word, b"wor")
+    assert_eq(file.stream_position().unwrap(), 9)
+    file.write_all(b"LD").unwrap()
+    file.rewind().unwrap()
+    let mut all = String::new()
+    file.read_to_string(&mut all).unwrap()
+    assert_eq(all, "hello worLD")
+    file.set_len(5).unwrap()
+    assert_eq(file.metadata().unwrap().len(), 5)
+    let mut again = OpenOptions::new().append(true).open(dir.at("a")).unwrap()
+    again.write_all(b"!").unwrap()
+    again.flush().unwrap()
+    assert_eq(tokio_fs::read_to_string(dir.at("a")).unwrap(), "hello!")
+    let e = File::create_new(dir.at("a")).unwrap_err()
+    assert_eq(e.kind(), std::io::ErrorKind::AlreadyExists)
+}
+
+#[test]
+fn a_read_that_loses_a_select_takes_nothing() {
+    let dir = Dir::new()
+    let bytes: Vec<u8> = (0..5000).map(fn(n) { (n % 251) as u8 }).collect()
+    tokio_fs::write(dir.at("a"), &bytes).unwrap()
+    let mut file = File::open(dir.at("a")).unwrap()
+    let mut all = Vec::new()
+    let mut asked = false
+    loop {
+        let mut buffer = [0u8; 100]
+        let found = select2(fn() { Some(file.read(&mut buffer)) }, fn() { Some(()) })
+        if let Select2::A(count) = found {
+            let count = count.unwrap()
+            if count == 0 {
+                break
+            }
+            all.extend_from_slice(&buffer[..count])
+        } else if all.len() == 2500 && !asked {
+            // Where it is counts what was taken only.
+            asked = true
+            assert_eq(file.stream_position().unwrap(), 2500)
+        }
+    }
+    assert(all == bytes)
+}
+
+#[test]
+fn a_stopped_task_starts_no_file_work() {
+    let dir = Dir::new()
+    let path = dir.at("a")
+    let there = path.clone()
+    let task = spawn(
+        move fn() {
+            std::thread::sleep(ms(40))
+            tokio_fs::write(there, "late").unwrap()
+        },
+    )
+    time::sleep(ms(5))
+    task.abort()
+    assert(task.wait_task().unwrap_err().is_cancelled())
+    assert(!path.exists())
+}
+
+#[test]
+fn a_timeout_counts_file_work() {
+    let late = time::timeout(
+        ms(5),
+        fn() {
+            std::thread::sleep(ms(20))
+            tokio_fs::metadata(".").unwrap()
+        },
+    )
+    assert(late.is_err())
+}
+
+#[test]
+fn other_branches_go_on_during_file_work() {
+    let dir = Dir::new()
+    tokio_fs::write(dir.at("a"), "x").unwrap()
+    let won = biased(
+        fn() {
+            select2(
+                fn() { Some(tokio_fs::read(dir.at("a")).unwrap()) },
+                fn() { Some(time::sleep(ms(5000))) },
+            )
+        },
+    )
+    assert(
+        match won {
+            Select2::A(_) => true
+            _ => false
+        },
+    )
+}

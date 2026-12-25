@@ -1,0 +1,174 @@
+//! Tests of the wrappers, and of the adapters that watch the time.
+use std::time::Duration
+
+use rs_tokio::io::AsyncBufReadExt
+use rs_tokio::io::AsyncWriteExt
+use rs_tokio::net::TcpListener
+use rs_tokio::net::TcpStream
+use rs_tokio::spawn
+use rs_tokio::sync::broadcast
+use rs_tokio::sync::mpsc
+use rs_tokio::sync::watch
+use rs_tokio::time
+
+use pkg::StreamExt
+use pkg::wrappers::BroadcastStream
+use pkg::wrappers::IntervalStream
+use pkg::wrappers::LinesStream
+use pkg::wrappers::ReceiverStream
+use pkg::wrappers::SplitStream
+use pkg::wrappers::TcpListenerStream
+use pkg::wrappers::UnboundedReceiverStream
+use pkg::wrappers::WatchStream
+use pkg::wrappers::errors::BroadcastStreamRecvError
+
+fn ms(count: u64) -> Duration {
+    Duration::from_millis(count)
+}
+
+/// `items`, each sent after its number of milliseconds.
+fn slowly(items: Vec<(u64, i64)>) -> UnboundedReceiverStream<i64> {
+    let (tx, rx) = mpsc::unbounded_channel()
+    let _ = spawn(
+        move fn() {
+            for (wait, item) in items {
+                time::sleep(Duration::from_millis(wait))
+                let _ = tx.send(item)
+            }
+        },
+    )
+    UnboundedReceiverStream::new(rx)
+}
+
+#[test]
+fn channels() {
+    let (tx, rx) = mpsc::channel(8)
+    for n in 0..5 {
+        tx.try_send(n).unwrap()
+    }
+    let mut stream = ReceiverStream::new(rx)
+    assert_eq(stream.next(), Some(0))
+    stream.close()
+    assert(tx.is_closed())
+    assert_eq(stream.collect::<Vec<i64>>(), [1, 2, 3, 4])
+    let (tx, rx) = broadcast::channel(2)
+    for n in 0..4 {
+        let _ = tx.send(n).unwrap()
+    }
+    drop(tx)
+    let all: Vec<_> = BroadcastStream::new(rx).collect()
+    assert_eq(all, [Err(BroadcastStreamRecvError::Lagged(2)), Ok(2), Ok(3)])
+    let (tx, rx) = watch::channel(1)
+    let mut changes = WatchStream::from_changes(rx.clone())
+    let mut values = WatchStream::new(rx)
+    assert_eq(values.next(), Some(1))
+    tx.send(2).unwrap()
+    assert_eq((values.next(), changes.next()), (Some(2), Some(2)))
+    drop(tx)
+    assert_eq((values.next(), changes.next()), (None, None))
+}
+
+#[test]
+fn a_stream_of_ticks() {
+    let start = time::Instant::now()
+    let ticks: Vec<time::Instant> = IntervalStream::new(time::interval_at(start, ms(4))).take(
+        3,
+    ).collect()
+    assert_eq(ticks[2].duration_since(ticks[0]), ms(8))
+    assert(start.elapsed() >= ms(8))
+}
+
+#[test]
+fn readers_and_listeners() {
+    let lines: Result<Vec<String>, std::io::Error> = LinesStream::new(
+        AsyncBufReadExt::lines(&b"a\nb\r\nc"[..]),
+    ).collect()
+    assert_eq(lines.unwrap(), ["a", "b", "c"])
+    let parts: Result<Vec<Vec<u8>>, std::io::Error> = SplitStream::new(
+        AsyncBufReadExt::split(&b"a,b,"[..], b','),
+    ).collect()
+    assert_eq(parts.unwrap(), [b"a".to_vec(), b"b".to_vec()])
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let address = listener.local_addr().unwrap()
+    let mut connections = TcpListenerStream::new(listener)
+    let client = spawn(move fn() { TcpStream::connect(address).unwrap().write_all(b"hi").unwrap() })
+    let mut text = String::new()
+    let mut found = connections.next().unwrap().unwrap()
+    let _ = rs_tokio::io::AsyncReadExt::read_to_string(&mut found, &mut text).unwrap()
+    client.wait_task().unwrap()
+    assert_eq(text, "hi")
+}
+
+#[test]
+fn plain_adapters() {
+    let all = pkg::iter([1, 2, 3, 4, 5, 1])
+    let some: Vec<i64> = all.skip_while(fn(n) { *n < 3 }).chain(pkg::once(9)).collect()
+    assert_eq(some, [3, 4, 5, 1, 9])
+    let halves = pkg::iter([2, 4, 5, 6]).map_while(fn(n) { (n % 2 == 0).then_some(n / 2) })
+    assert_eq(halves.collect::<Vec<i64>>(), [1, 2])
+    let mut all = pkg::iter(1..6)
+    assert(all.any(fn(n) { n == 2 }) && !all.all(fn(n) { n < 4 }))
+    assert_eq(all.next(), Some(5))
+    let mut results = pkg::iter([Ok(1), Err("no")])
+    assert_eq((results.try_next(), results.try_next()), (Ok(Some(1)), Err("no")))
+    assert_eq(results.try_next(), Ok(None))
+    let mut peeked = pkg::iter([7, 8]).then(fn(n) { n + 1 }).peekable()
+    assert_eq(peeked.peek(), Some(&8))
+    assert_eq(peeked.fold(0, fn(a, n) { a * 10 + n }), 89)
+    assert_eq(pkg::empty::<i64>().next(), None)
+}
+
+#[test]
+fn merged() {
+    let ready = pkg::iter([1, 2, 3]).merge(pkg::iter([10, 20, 30, 40, 50]))
+    assert_eq(ready.collect::<Vec<i64>>(), [1, 10, 2, 20, 3, 30, 40, 50])
+    time::paused(
+        fn() {
+            let both = slowly([(5, 1), (20, 2)].to_vec()).merge(slowly([(10, 3), (30, 4)].to_vec()))
+            assert_eq(both.collect::<Vec<i64>>(), [1, 3, 2, 4])
+        },
+    )
+}
+
+#[test]
+fn a_loser_takes_nothing() {
+    let (tx, rx) = mpsc::unbounded_channel()
+    let mut stream = UnboundedReceiverStream::new(rx).skip(0).take(3)
+    for n in 0..3 {
+        for _ in 0..3 {
+            assert(time::timeout(ms(1), fn() { stream.next() }).is_err())
+        }
+        tx.send(n).unwrap()
+        assert_eq(stream.next(), Some(n))
+    }
+    assert_eq(stream.next(), None)
+}
+
+#[test]
+fn late_items() {
+    time::paused(
+        fn() {
+            let slow = slowly([(5, 1), (50, 2), (5, 3)].to_vec()).timeout(ms(20))
+            let all: Vec<_> = slow.map(fn(item) { item.ok() }).collect()
+            assert_eq(all, [Some(1), None, Some(2), Some(3)])
+            let ticks = time::interval_at(time::Instant::now() + ms(20), ms(20))
+            let slow = slowly([(5, 1), (50, 2)].to_vec()).timeout_repeating(ticks)
+            let all: Vec<_> = slow.map(fn(item) { item.ok() }).collect()
+            assert_eq(all, [Some(1), None, None, Some(2)])
+        },
+    )
+}
+
+#[test]
+fn slowed_and_in_parts() {
+    time::paused(
+        fn() {
+            let start = time::Instant::now()
+            assert_eq(pkg::iter(0..4).throttle(ms(10)).collect::<Vec<i64>>(), [0, 1, 2, 3])
+            assert(start.elapsed() >= ms(30) && start.elapsed() < ms(45))
+            let items = [(0, 1), (0, 2), (0, 3), (0, 4), (50, 5), (5, 6), (50, 7)].to_vec()
+            let parts: Vec<Vec<i64>> = slowly(items).chunks_timeout(3, ms(20)).collect()
+            assert_eq(parts, [[1, 2, 3].to_vec(), [4].to_vec(), [5, 6].to_vec(), [7].to_vec()])
+        },
+    )
+}

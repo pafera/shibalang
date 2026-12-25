@@ -152,7 +152,7 @@ impl<T> Debug for OwnedMutexGuard<T> where T: Debug {
 
 /// The lock is held.
 #[derive(Debug)]
-pub struct TryLockError(())
+pub struct TryLockError(pub(package) ())
 
 impl Display for TryLockError {
     fn fmt(&self, f: &mut fmt::Formatter) {

@@ -83,11 +83,13 @@ impl Kept {
             job
         }
         let waiter = self.waiter.clone()
+        let locals = wait::locals()
         let started = panic::catch(
             fn() {
                 let _ = thread::spawn(
                     move fn() {
                         wait::become_waiter(waiter.clone())
+                        let _ = wait::set_locals(locals)
                         waiter.begin()
                         job()
                         waiter.end()

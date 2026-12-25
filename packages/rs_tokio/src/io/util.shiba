@@ -1,0 +1,248 @@
+//! Small readers and writers, and `copy`.
+use std::io
+use std::io::Cursor
+use std::io::Read
+use std::io::Seek
+use std::io::Write
+
+use pkg::io::AsyncBufRead
+use pkg::io::AsyncRead
+use pkg::io::AsyncSeek
+use pkg::io::AsyncWrite
+use pkg::io::AsyncWriteExt
+
+impl AsyncRead for &[u8] {
+    fn wait_read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        Read::read(self, buffer)
+    }
+}
+
+impl AsyncBufRead for &[u8] {
+    fn wait_fill(&mut self) -> Result<&[u8], io::Error> {
+        Ok(*self)
+    }
+    fn consume(&mut self, count: usize) {
+        *self = &self[count..]
+    }
+}
+
+impl AsyncWrite for Vec<u8> {
+    fn wait_write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        self.extend_from_slice(buffer)
+        Ok(buffer.len())
+    }
+}
+
+impl<T> AsyncRead for Cursor<T> where T: std::convert::AsBytes {
+    fn wait_read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        Read::read(self, buffer)
+    }
+}
+
+impl<T> AsyncBufRead for Cursor<T> where T: std::convert::AsBytes {
+    fn wait_fill(&mut self) -> Result<&[u8], io::Error> {
+        let at = usize::saturating_from(self.position())
+        let all = self.get_ref().byte_slice()
+        Ok(&all[at.min(all.len())..])
+    }
+    fn consume(&mut self, count: usize) {
+        self.set_position(self.position() + count as u64)
+    }
+}
+
+impl<T> AsyncSeek for Cursor<T> where T: std::convert::AsBytes {
+    fn wait_seek(&mut self, position: io::SeekFrom) -> Result<u64, io::Error> {
+        Seek::seek(self, position)
+    }
+}
+
+impl AsyncWrite for Cursor<Vec<u8>> {
+    fn wait_write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        Write::write(self, buffer)
+    }
+}
+
+/// What [`AsyncReadExt::take`](pkg::io::AsyncReadExt::take) gives.
+#[derive(Debug)]
+pub struct Take<R> {
+    inner: R
+    left: u64
+}
+
+impl<R> Take<R> {
+    pub(package) fn new(inner: R, left: u64) -> Take<R> {
+        Take { inner, left }
+    }
+    /// How many bytes it may still give.
+    pub fn limit(&self) -> u64 {
+        self.left
+    }
+    pub fn set_limit(&mut self, limit: u64) {
+        self.left = limit
+    }
+    pub fn get_ref(&self) -> &R {
+        &self.inner
+    }
+    pub fn get_mut(&mut self) -> &mut R {
+        &mut self.inner
+    }
+    pub fn into_inner(self) -> R {
+        self.inner
+    }
+}
+
+impl<R> AsyncRead for Take<R> where R: AsyncRead {
+    fn wait_read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        let most = buffer.len().min(usize::saturating_from(self.left))
+        if most == 0 {
+            return Ok(0)
+        }
+        let count = self.inner.wait_read(&mut buffer[..most])?
+        self.left -= count as u64
+        Ok(count)
+    }
+}
+
+impl<R> AsyncBufRead for Take<R> where R: AsyncBufRead {
+    fn wait_fill(&mut self) -> Result<&[u8], io::Error> {
+        if self.left == 0 {
+            return Ok(&[])
+        }
+        let most = usize::saturating_from(self.left)
+        let found = self.inner.wait_fill()?
+        Ok(&found[..found.len().min(most)])
+    }
+    fn consume(&mut self, count: usize) {
+        self.left -= count as u64
+        self.inner.consume(count)
+    }
+}
+
+/// What [`AsyncReadExt::chain`](pkg::io::AsyncReadExt::chain) gives.
+#[derive(Debug)]
+pub struct Chain<A, B> {
+    first: A
+    second: B
+    /// Whether the first has ended.
+    done: bool
+}
+
+impl<A, B> Chain<A, B> {
+    pub(package) fn new(first: A, second: B) -> Chain<A, B> {
+        Chain { first, second, done: false }
+    }
+    pub fn get_ref(&self) -> (&A, &B) {
+        (&self.first, &self.second)
+    }
+    pub fn into_inner(self) -> (A, B) {
+        (self.first, self.second)
+    }
+}
+
+impl<A, B> AsyncRead for Chain<A, B> where A: AsyncRead, B: AsyncRead {
+    fn wait_read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        if !self.done {
+            let count = self.first.wait_read(buffer)?
+            if count > 0 || buffer.is_empty() {
+                return Ok(count)
+            }
+            self.done = true
+        }
+        self.second.wait_read(buffer)
+    }
+}
+
+/// It has nothing to read, and takes and forgets what is written.
+#[derive(Debug, Default)]
+pub struct Empty {}
+
+pub fn empty() -> Empty {
+    Empty {}
+}
+
+impl AsyncRead for Empty {
+    fn wait_read(&mut self, _: &mut [u8]) -> Result<usize, io::Error> {
+        Ok(0)
+    }
+}
+
+impl AsyncBufRead for Empty {
+    fn wait_fill(&mut self) -> Result<&[u8], io::Error> {
+        Ok(&[])
+    }
+    fn consume(&mut self, _: usize) {}
+}
+
+impl AsyncWrite for Empty {
+    fn wait_write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        Ok(buffer.len())
+    }
+}
+
+/// It forgets what is written.
+#[derive(Debug, Default)]
+pub struct Sink {}
+
+pub fn sink() -> Sink {
+    Sink {}
+}
+
+impl AsyncWrite for Sink {
+    fn wait_write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        Ok(buffer.len())
+    }
+}
+
+/// One byte again and again.
+#[derive(Debug)]
+pub struct Repeat { byte: u8 }
+
+pub fn repeat(byte: u8) -> Repeat {
+    Repeat { byte }
+}
+
+impl AsyncRead for Repeat {
+    fn wait_read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        buffer.fill(self.byte)
+        Ok(buffer.len())
+    }
+}
+
+/// Write all that `reader` gives to `writer`, and flush it; how many bytes. `writer` is
+/// flushed before each wait for more, too.
+pub fn copy<R, W>(reader: &mut R, writer: &mut W) -> Result<u64, io::Error> where R: ?Sized +
+    AsyncRead, W: ?Sized + AsyncWrite {
+    let mut buffer = vec![0u8; 8192]
+    let mut total = 0u64
+    loop {
+        let count = reader.wait_read(&mut buffer)?
+        if count > 0 {
+            writer.write_all(&buffer[..count])?
+        }
+        writer.wait_flush()?
+        if count == 0 {
+            return Ok(total)
+        }
+        total += count as u64
+    }
+}
+
+/// [`copy`] from what has a buffer of its own.
+pub fn copy_buf<R, W>(reader: &mut R, writer: &mut W) -> Result<u64, io::Error> where R: ?Sized +
+    AsyncBufRead, W: ?Sized + AsyncWrite {
+    let mut total = 0u64
+    loop {
+        let found = reader.wait_fill()?
+        if found.is_empty() {
+            writer.wait_flush()?
+            return Ok(total)
+        }
+        let count = writer.wait_write(found)?
+        if count == 0 {
+            return Err(io::Error::from(io::ErrorKind::WriteZero))
+        }
+        reader.consume(count)
+        writer.wait_flush()?
+        total += count as u64
+    }
+}

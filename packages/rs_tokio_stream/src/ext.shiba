@@ -1,0 +1,152 @@
+//! `tokio_stream::StreamExt`.
+use std::error::Error
+use std::fmt
+use std::fmt::Display
+use std::io
+use std::iter_ext::FromIterator
+use std::time::Duration
+
+use rs_futures::Stream
+use rs_futures::stream
+use rs_tokio::time
+use rs_tokio::time::Interval
+
+use pkg::adapters::*
+
+pub trait StreamExt: Stream {
+    /// Wait for the next value; `None` at the end.
+    fn next(&mut self) -> Option<Self::Item> {
+        self.wait_next()
+    }
+    /// The next value of a stream of results; `Ok(None)` at the end.
+    fn try_next<T, E>(&mut self) -> Result<Option<T>, E> where Self: Stream<Item = Result<T, E>> {
+        self.wait_next().transpose()
+    }
+    /// Each value through `f`.
+    fn map<T, F>(self, f: F) -> Map<Self, F> where Self: Sized, F: FnMut(Self::Item) -> T {
+        stream::StreamExt::map(self, f)
+    }
+    /// Each value through `f` up to its first `None`.
+    fn map_while<T, F>(self, f: F) -> MapWhile<Self, F> where Self: Sized,
+        F: FnMut(Self::Item) -> Option<T> {
+        MapWhile { stream: self, f, done: false }
+    }
+    /// Each value through `f`, which may wait.
+    fn then<F, T>(self, f: F) -> Map<Self, F> where Self: Sized, F: FnMut(Self::Item) -> T {
+        stream::StreamExt::map(self, f)
+    }
+    /// The values of both as they come.
+    fn merge<U>(self, other: U) -> Merge<Self, U> where Self: Sized, U: Stream<Item = Self::Item> {
+        Merge { a: Some(self), b: Some(other), a_first: true }
+    }
+    /// Those `f` says `true` to.
+    fn filter<F>(self, f: F) -> Filter<Self, F> where Self: Sized, F: FnMut(&Self::Item) -> bool {
+        stream::StreamExt::filter(self, f)
+    }
+    /// What `f` makes of them, without the `None`s.
+    fn filter_map<T, F>(self, f: F) -> FilterMap<Self, F> where Self: Sized,
+        F: FnMut(Self::Item) -> Option<T> {
+        stream::StreamExt::filter_map(self, f)
+    }
+    /// It is not asked again once it ended.
+    fn fuse(self) -> Fuse<Self> where Self: Sized {
+        stream::StreamExt::fuse(self)
+    }
+    /// The first `count`.
+    fn take(self, count: usize) -> Take<Self> where Self: Sized {
+        stream::StreamExt::take(self, count)
+    }
+    /// Those before `f` says `false`.
+    fn take_while<F>(self, f: F) -> TakeWhile<Self, F> where Self: Sized,
+        F: FnMut(&Self::Item) -> bool {
+        stream::StreamExt::take_while(self, f)
+    }
+    /// Without the first `count`.
+    fn skip(self, count: usize) -> Skip<Self> where Self: Sized {
+        stream::StreamExt::skip(self, count)
+    }
+    /// From the first `f` says `false` to.
+    fn skip_while<F>(self, f: F) -> SkipWhile<Self, F> where Self: Sized,
+        F: FnMut(&Self::Item) -> bool {
+        SkipWhile { stream: self, f: Some(f) }
+    }
+    /// Whether `f` says `true` to all, up to the first it does not.
+    fn all<F>(&mut self, f: F) -> bool where F: FnMut(Self::Item) -> bool {
+        let mut f = f
+        while let Some(item) = self.wait_next() {
+            if !f(item) {
+                return false
+            }
+        }
+        true
+    }
+    /// Whether `f` says `true` to one, up to that.
+    fn any<F>(&mut self, f: F) -> bool where F: FnMut(Self::Item) -> bool {
+        let mut f = f
+        while let Some(item) = self.wait_next() {
+            if f(item) {
+                return true
+            }
+        }
+        false
+    }
+    /// These, then those of `next`.
+    fn chain<U>(self, next: U) -> Chain<Self, U> where Self: Sized, U: Stream<Item = Self::Item> {
+        stream::StreamExt::chain(self, next)
+    }
+    fn fold<B, F>(self, start: B, f: F) -> B where Self: Sized, F: FnMut(B, Self::Item) -> B {
+        stream::StreamExt::fold(self, start, f)
+    }
+    /// Wait for them all.
+    fn collect<C>(self) -> C where Self: Sized, C: FromIterator<Self::Item> {
+        stream::StreamExt::collect(self)
+    }
+    /// An error in place of an item that takes longer than `limit`, once.
+    fn timeout(self, limit: Duration) -> Timeout<Self> where Self: Sized {
+        let deadline = Some(time::after(limit))
+        Timeout { stream: self.fuse(), limit, deadline }
+    }
+    /// An error at each tick of `interval` without an item before.
+    fn timeout_repeating(self, interval: Interval) -> TimeoutRepeating<Self> where Self: Sized {
+        TimeoutRepeating { stream: self.fuse(), interval }
+    }
+    /// At least `gap` between two items.
+    fn throttle(self, gap: Duration) -> Throttle<Self> where Self: Sized {
+        Throttle { stream: self, gap, from: None }
+    }
+    /// Up to `most` items at once, no later than `limit` after the first of them.
+    fn chunks_timeout(self, most: usize, limit: Duration) -> ChunksTimeout<Self> where Self: Sized {
+        assert(most > 0, "`max_size` must be non-zero.")
+        ChunksTimeout {
+            stream: self.fuse(),
+            most,
+            limit,
+            deadline: None,
+            items: Vec::new(),
+        }
+    }
+    /// Its next item can be looked at.
+    fn peekable(self) -> Peekable<Self> where Self: Sized {
+        Peekable { peek: None, stream: self.fuse() }
+    }
+}
+
+impl<S> StreamExt for S where S: ?Sized + Stream {}
+
+/// No item came in time.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Elapsed(pub(package) ())
+
+impl Display for Elapsed {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("deadline has elapsed")
+    }
+}
+
+impl Error for Elapsed {}
+
+impl From<Elapsed> for io::Error {
+    fn from(_: Elapsed) -> io::Error {
+        io::Error::from(io::ErrorKind::TimedOut)
+    }
+}

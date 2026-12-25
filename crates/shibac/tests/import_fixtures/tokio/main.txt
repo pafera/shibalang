@@ -1,0 +1,68 @@
+missing: false
+"first line\nsecond\nthird\n"
+len 24
+NotFound: No such file or directory (os error 2)
+[("b", true, 0), ("link", false, 24), ("two.txt", false, 24)]
+2 entries
+size 104
+at 99
+[7, 1, 2, 3, 4] 104
+Err(UnexpectedEof)
+read 104
+line first line
+line second
+line third
+out 2890
+sym true
+Err("No such file or directory (os error 2)")
+true
+"hi\n" "err\n" Some(3)
+exit status: 0
+Err(NotFound)
+cat: line 0
+cat: line 1
+cat: line 2
+exit status: 0
+running true
+timed out true
+signal: 9 (SIGKILL)
+[111, 117, 116, 10]
+slow true
+2 true
+46
+true
+46
+false made 1
+made 1
+true
+Ok(5)
+Err(AlreadyInitializedError(6)) Some(5)
+leaders 1
+4 CancellationToken { is_cancelled: false }
+0 CancellationToken { is_cancelled: true }
+Some("made 2")
+None
+true
+0 2 6 8 
+[1, 2, 3, 4]
+[Err(Lagged(2)), Ok(2), Ok(3)]
+3
+[1, 10, 2, 20, 30]
+[Some(1), None, Some(40), Some(2)]
+[[0, 1], [2, 3], [4]]
+[b"hell", b"o wo", b"rld"]
+3 "ab\n"
+2 "ab\ncd"
+out None None
+in Some("r1") None
+deep Some("r1") Some(2)
+task None None
+handed Some("r1") None
+out None None
+longer than eight
+pong
+5
+[49, 50, 51]
+to stdout
+term Some(())
+no signal

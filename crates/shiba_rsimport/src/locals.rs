@@ -1,4 +1,5 @@
-//! R25: `thread_local!` as statics of type `std::thread::LocalKey`.
+//! R25: `thread_local!` as statics of type `std::thread::LocalKey`, and tokio's
+//! `task_local!` as ones of type `tokio::task::LocalKey`.
 
 use quote::ToTokens;
 use syn::parse::{Parse, ParseStream};
@@ -7,17 +8,19 @@ use syn::visit::{self, Visit};
 use syn::{Attribute, Expr, Macro, Stmt, Token, Type};
 
 use crate::edits::Edits;
-use crate::names;
+use crate::names::{self, Crate};
 use crate::rules::{count, range, Rewritten};
 
 const RULE: &str = "R25 thread_local";
+const TASKS: &str = "R25 task_local";
 
 /// One `static NAME: T = init;` of the macro.
 pub struct Local {
     whole: proc_macro2::TokenStream,
     pub name: syn::Ident,
     pub ty: Type,
-    init: Expr,
+    /// None for a task's.
+    init: Option<Expr>,
     ended: bool,
 }
 
@@ -36,8 +39,10 @@ impl Parse for All {
             let name = input.parse()?;
             input.parse::<Token![:]>()?;
             let ty = input.parse()?;
-            input.parse::<Token![=]>()?;
-            let init = input.parse()?;
+            let init = match input.parse::<Option<Token![=]>>()? {
+                Some(_) => Some(input.parse()?),
+                None => None,
+            };
             let ended = input.parse::<Option<Token![;]>>()?.is_some();
             all.push(Local {
                 whole,
@@ -60,30 +65,79 @@ pub fn of(call: &Macro) -> Option<Vec<Local>> {
     ) {
         return None;
     }
-    call.parse_body::<All>().ok().map(|all| all.0)
+    let all = call.parse_body::<All>().ok()?.0;
+    all.iter().all(|local| local.init.is_some()).then_some(all)
+}
+
+/// The statics of `call`, a `task_local!`.
+fn of_task(call: &Macro) -> Option<Vec<Local>> {
+    let all = call.parse_body::<All>().ok()?.0;
+    all.iter().all(|local| local.init.is_none()).then_some(all)
 }
 
 /// `thread_local! { static N: T = e; }` becomes
 /// `static N: std::thread::LocalKey<T> = std::thread::LocalKey::new(|| e);`.
-pub fn rewrite(text: &str, file: &syn::File, edits: &mut Edits, out: &mut Rewritten) {
-    // Another crate's macro of that name.
-    let other = (names::uses(file).iter())
-        .flat_map(|item| &item.leaves)
-        .any(|leaf| leaf.local() == "thread_local");
-    if !other {
-        Calls { text, edits, out }.visit_file(file);
-    }
+pub fn rewrite(
+    text: &str,
+    file: &syn::File,
+    crates: &Crate,
+    edits: &mut Edits,
+    out: &mut Rewritten,
+) {
+    let uses = names::uses(file);
+    let leaves: Vec<_> = uses.iter().flat_map(|item| &item.leaves).collect();
+    let tokio = |head: Option<&String>| {
+        head.and_then(|head| crates.package(head)) == Some("tokio")
+            && crates.standing.contains("tokio")
+    };
+    let tasks = (leaves.iter())
+        .filter(|leaf| {
+            leaf.path.last().is_some_and(|name| name == "task_local") && tokio(leaf.path.first())
+        })
+        .map(|leaf| leaf.local().to_string())
+        .collect();
+    let mut calls = Calls {
+        text,
+        // Unless it is another crate's macro of that name.
+        threads: !leaves.iter().any(|leaf| leaf.local() == "thread_local"),
+        tasks,
+        tokio: &tokio,
+        edits,
+        out,
+    };
+    calls.visit_file(file);
 }
 
 struct Calls<'a> {
     text: &'a str,
+    threads: bool,
+    /// What `tokio::task_local` is called here.
+    tasks: Vec<String>,
+    tokio: &'a dyn Fn(Option<&String>) -> bool,
     edits: &'a mut Edits,
     out: &'a mut Rewritten,
 }
 
 impl Calls<'_> {
+    fn is_task(&self, call: &Macro) -> bool {
+        let parts: Vec<String> = (call.path.segments.iter())
+            .map(|part| part.ident.to_string())
+            .collect();
+        match parts.as_slice() {
+            [only] => self.tasks.contains(only),
+            [head, last] => last == "task_local" && (self.tokio)(Some(head)),
+            _ => false,
+        }
+    }
+
     fn call(&mut self, attributes: &[Attribute], call: &Macro, semi: Option<Token![;]>) {
-        let Some(locals) = of(call).filter(|all| !all.is_empty()) else {
+        let task = self.is_task(call);
+        let locals = if task {
+            of_task(call)
+        } else {
+            of(call).filter(|_| self.threads)
+        };
+        let Some(locals) = locals.filter(|all| !all.is_empty()) else {
             return;
         };
         let text = self.text;
@@ -109,14 +163,23 @@ impl Calls<'_> {
                 self.edits.before(start, shared.clone());
             }
             let ty = range(&local.ty);
+            let Some(init) = &local.init else {
+                self.edits.before(ty.start, "tokio::task::LocalKey<");
+                let end = if local.ended { "" } else { ";" };
+                self.edits
+                    .after(ty.end, format!("> = tokio::task::LocalKey::new(){end}"));
+                count(&mut self.out.counts, TASKS, 1);
+                continue;
+            };
             self.edits.before(ty.start, "std::thread::LocalKey<");
             self.edits.after(ty.end, ">");
-            let init = range(&local.init);
+            let value = init;
+            let init = range(init);
             self.edits
                 .before(init.start, "std::thread::LocalKey::new(|| ");
             self.edits
                 .after(init.end, if local.ended { ")" } else { ");" });
-            if let Expr::Const(value) = &local.init {
+            if let Expr::Const(value) = value {
                 self.constant(value);
             }
             count(&mut self.out.counts, RULE, 1);
@@ -182,6 +245,29 @@ mod tests {
             ),
         ] {
             assert_eq!(new(old), wanted);
+        }
+    }
+
+    #[test]
+    fn task_locals_become_keys() {
+        let mut crates = Crate::default();
+        crates.crates.insert("tokio".into(), "tokio".into());
+        let old =
+            "tokio::task_local! {\n    /// Doc.\n    pub static A: u32;\n    static B: X\n}\n";
+        let same = rewrite(old, &crates).expect("Rust").expect("rewritten");
+        assert_eq!(same.text, old);
+        crates.standing.insert("tokio".into());
+        for old in [
+            old,
+            &format!(
+                "use tokio::{{task, task_local as t}};\n{}",
+                old.replace("tokio::task_local", "t")
+            ),
+        ] {
+            let out = rewrite(old, &crates).expect("Rust").expect("rewritten");
+            let wanted = "/// Doc.\n    pub static A: tokio::task::LocalKey<u32> = tokio::task::LocalKey::new();\n    \
+                          static B: tokio::task::LocalKey<X> = tokio::task::LocalKey::new();\n";
+            assert!(out.text.contains(wanted), "{}", out.text);
         }
     }
 

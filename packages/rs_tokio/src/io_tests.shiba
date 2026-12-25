@@ -1,0 +1,267 @@
+//! Tests of `io`.
+use std::io::Cursor
+use std::io::SeekFrom
+use std::time::Duration
+
+use pkg::Select2
+use pkg::io
+use pkg::io::AsyncBufReadExt
+use pkg::io::AsyncRead
+use pkg::io::AsyncReadExt
+use pkg::io::AsyncSeekExt
+use pkg::io::AsyncWrite
+use pkg::io::AsyncWriteExt
+use pkg::io::BufReader
+use pkg::io::BufWriter
+use pkg::io::standard::Pump
+use pkg::join2
+use pkg::net::TcpListener
+use pkg::net::TcpStream
+use pkg::select2
+use pkg::spawn
+use pkg::time
+
+fn ms(count: u64) -> Duration {
+    Duration::from_millis(count)
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+}
+
+#[test]
+fn lines_come_without_their_ends() {
+    let mut lines = BufReader::with_capacity(3, &b"one\r\ntwo\n\nlast"[..]).lines()
+    let mut all = Vec::new()
+    while let Some(line) = lines.next_line().unwrap() {
+        all.push(line)
+    }
+    assert_eq(all, vec!["one", "two", "", "last"])
+    assert(lines.next_line().unwrap().is_none())
+}
+
+#[test]
+fn a_line_is_read_with_its_end() {
+    let mut reader = BufReader::new(&b"one\ntwo"[..])
+    let mut line = "> ".to_string()
+    assert_eq(reader.read_line(&mut line).unwrap(), 4)
+    assert_eq(line, "> one\n")
+    assert_eq(reader.read_line(&mut line).unwrap(), 3)
+    assert_eq(reader.read_line(&mut line).unwrap(), 0)
+    assert_eq(line, "> one\ntwo")
+    let mut bad = BufReader::new(&b"a\xffb\n"[..])
+    let e = bad.read_line(&mut line).unwrap_err()
+    assert_eq(e.kind(), io::ErrorKind::InvalidData)
+    assert_eq(e.to_string(), "invalid utf-8 sequence of 1 bytes from index 1")
+    assert_eq(line, "> one\ntwo")
+}
+
+#[test]
+fn parts_end_at_a_byte() {
+    let mut parts = BufReader::new(&b"a,b,,c"[..]).split(b',')
+    let mut all = Vec::new()
+    while let Some(part) = parts.next_segment().unwrap() {
+        all.push(text(&part))
+    }
+    assert_eq(all, vec!["a", "b", "", "c"])
+    let mut out = Vec::new()
+    let mut reader = BufReader::new(&b"ab;c"[..])
+    assert_eq(reader.read_until(b';', &mut out).unwrap(), 3)
+    assert_eq(reader.read_until(b';', &mut out).unwrap(), 1)
+    assert_eq(text(&out), "ab;c")
+}
+
+#[test]
+fn a_line_whose_wait_was_stopped_is_not_lost() {
+    let (mut near, far) = io::duplex(64)
+    let mut lines = BufReader::new(far).lines()
+    near.write_all(b"first ha").unwrap()
+    assert(time::timeout(ms(10), fn() { lines.next_line() }).is_err())
+    near.write_all(b"lf\nrest").unwrap()
+    let found = time::timeout(ms(5000), fn() { lines.next_line() })
+    assert_eq(found.unwrap().unwrap(), Some("first half".to_string()))
+    drop(near)
+    assert_eq(lines.next_line().unwrap(), Some("rest".to_string()))
+    assert_eq(lines.next_line().unwrap(), None)
+}
+
+#[test]
+fn a_writer_keeps_small_writes_until_a_flush() {
+    let mut writer = BufWriter::with_capacity(4, Vec::new())
+    writer.write_all(b"ab").unwrap()
+    assert_eq(writer.get_ref().len(), 0)
+    assert_eq(writer.buffer(), b"ab")
+    writer.write_all(b"cde").unwrap()
+    assert_eq(text(writer.get_ref()), "ab")
+    writer.write_all(b"longer than it").unwrap()
+    assert_eq(text(writer.get_ref()), "abcdelonger than it")
+    writer.write_all(b"!").unwrap()
+    writer.flush().unwrap()
+    assert_eq(text(&writer.into_inner()), "abcdelonger than it!")
+}
+
+#[test]
+fn a_stopped_flush_goes_on_where_it_was() {
+    let (near, mut far) = io::duplex(3)
+    let mut writer = BufWriter::new(near)
+    writer.write_all(b"abcdefgh").unwrap()
+    assert(time::timeout(ms(10), fn() { writer.flush() }).is_err())
+    let mut all = String::new()
+    let (_, count) = join2(
+        fn() { writer.shutdown().unwrap() },
+        fn() { far.read_to_string(&mut all).unwrap() },
+    )
+    assert_eq(count, 8)
+    assert_eq(all, "abcdefgh")
+}
+
+#[test]
+fn numbers_are_big_endian() {
+    let mut out = Vec::new()
+    out.write_u16(0x0102).unwrap()
+    out.write_u32_le(7).unwrap()
+    out.write_i64(-2).unwrap()
+    assert_eq(&out[..6], &[1u8, 2, 7, 0, 0, 0])
+    let mut reader = &out[..]
+    assert_eq(reader.read_u16().unwrap(), 0x0102)
+    assert_eq(reader.read_u32_le().unwrap(), 7)
+    assert_eq(reader.read_i64().unwrap(), -2)
+    assert_eq(reader.read_u8().unwrap_err().kind(), io::ErrorKind::UnexpectedEof)
+}
+
+#[test]
+fn readers_are_joined_and_cut() {
+    let mut all = String::new()
+    let mut reader = (&b"abc"[..]).chain(&b"defg"[..]).take(5)
+    assert_eq(reader.read_to_string(&mut all).unwrap(), 5)
+    assert_eq(all, "abcde")
+    let mut out = Vec::new()
+    assert_eq(io::copy(&mut io::repeat(7).take(20000), &mut out).unwrap(), 20000)
+    assert_eq(out.len(), 20000)
+    assert_eq(io::copy(&mut io::empty(), &mut io::sink()).unwrap(), 0)
+    let mut buffered = BufReader::new(&out[..])
+    assert_eq(io::copy_buf(&mut buffered, &mut io::sink()).unwrap(), 20000)
+}
+
+#[test]
+fn a_cursor_seeks() {
+    let mut cursor = Cursor::new(b"0123456789".to_vec())
+    AsyncSeekExt::seek(&mut cursor, SeekFrom::End(-3)).unwrap()
+    let mut rest = String::new()
+    AsyncReadExt::read_to_string(&mut cursor, &mut rest).unwrap()
+    assert_eq(rest, "789")
+    // A buffered reader is where what was taken ends.
+    let mut reader = BufReader::new(Cursor::new(b"0123456789".to_vec()))
+    assert_eq(reader.read_u8().unwrap(), b'0')
+    assert_eq(reader.stream_position().unwrap(), 1)
+    reader.seek(SeekFrom::Current(2)).unwrap()
+    assert_eq(reader.read_u8().unwrap(), b'3')
+}
+
+#[test]
+fn a_duplex_waits_when_it_is_full() {
+    let (mut near, mut far) = io::duplex(4)
+    assert_eq(near.write(b"abcdef").unwrap(), 4)
+    assert(time::timeout(ms(10), fn() { near.write(b"x") }).is_err())
+    let mut buffer = [0u8; 8]
+    assert_eq(far.read(&mut buffer).unwrap(), 4)
+    assert(time::timeout(ms(10), fn() { far.read(&mut buffer) }).is_err())
+    far.write_all(b"back").unwrap()
+    drop(far)
+    assert_eq(near.read(&mut buffer).unwrap(), 4)
+    assert_eq(near.read(&mut buffer).unwrap(), 0)
+    assert_eq(near.write(b"x").unwrap_err().kind(), io::ErrorKind::BrokenPipe)
+}
+
+/// Send and receive at once through the halves of `stream`, whose other side echoes.
+fn through_halves<S>(stream: S) -> S where S: io::Shared + Send + Sync + 'static {
+    let (read, mut write) = io::split(stream)
+    let reader = spawn(
+        move fn() {
+            let mut read = read
+            let mut buffer = [0u8; 5]
+            read.read_exact(&mut buffer).unwrap()
+            (read, text(&buffer))
+        },
+    )
+    time::sleep(ms(5))
+    write.write_all(b"hello").unwrap()
+    let (read, found) = reader.wait_task().unwrap()
+    assert_eq(found, "hello")
+    assert(read.is_pair_of(&write))
+    read.unsplit(write)
+}
+
+fn echo<S>(stream: S) where S: AsyncRead + AsyncWrite {
+    let mut stream = stream
+    let mut buffer = [0u8; 5]
+    stream.read_exact(&mut buffer).unwrap()
+    stream.write_all(&buffer).unwrap()
+}
+
+#[test]
+fn streams_are_split() {
+    let (near, far) = io::duplex(16)
+    let other = spawn(move fn() { echo(far) })
+    let mut near = through_halves(near)
+    other.wait_task().unwrap()
+    assert_eq(near.read(&mut [0u8; 1]).unwrap(), 0)
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let address = listener.local_addr().unwrap()
+    let other = spawn(move fn() { echo(listener.accept().unwrap().0) })
+    let stream = through_halves(TcpStream::connect(address).unwrap())
+    other.wait_task().unwrap()
+    drop(stream)
+}
+
+#[test]
+fn a_dropped_half_does_not_end_the_stream() {
+    let (near, mut far) = io::duplex(16)
+    let (mut read, write) = io::split(near)
+    drop(write)
+    let mut buffer = [0u8; 2]
+    assert(time::timeout(ms(10), fn() { far.read(&mut buffer) }).is_err())
+    far.write_all(b"ok").unwrap()
+    read.read_exact(&mut buffer).unwrap()
+    drop(read)
+    assert_eq(far.read(&mut buffer).unwrap(), 0)
+}
+
+#[test]
+fn a_pump_keeps_what_comes_after_a_stopped_wait() {
+    let (reader, writer) = std::io::pipe().unwrap()
+    let pump = Pump::new(reader)
+    let mut buffer = [0u8; 3]
+    assert(time::timeout(ms(10), fn() { pump.read(&mut buffer) }).is_err())
+    let won = select2(fn() { Some(pump.read(&mut buffer)) }, fn() { Some(time::sleep(ms(5))) })
+    assert(
+        match won {
+            Select2::B(_) => true
+            _ => false
+        },
+    )
+    let mut writer = writer
+    std::io::Write::write_all(&mut writer, b"abcde").unwrap()
+    assert_eq(pump.read(&mut buffer).unwrap(), 3)
+    assert_eq(&buffer, b"abc")
+    assert_eq(pump.read(&mut buffer).unwrap(), 2)
+    drop(writer)
+    assert_eq(pump.read(&mut buffer).unwrap(), 0)
+}
+
+#[test]
+fn buffers_of_the_crate_bytes() {
+    let (mut near, mut far) = io::duplex(16)
+    let mut from = rs_bytes::Bytes::from("0123456789")
+    assert_eq(near.write_buf(&mut from).unwrap(), 10)
+    assert_eq((from.len(), near.write_buf(&mut from).unwrap()), (0, 0))
+    let mut out = rs_bytes::BytesMut::with_capacity(8)
+    assert_eq(far.read_buf(&mut out).unwrap(), 8)
+    assert_eq(far.read_buf(&mut out).unwrap(), 2)
+    assert_eq(&out[..], b"0123456789")
+    near.write_all_buf(&mut &b"end"[..]).unwrap()
+    drop(near)
+    let mut out = Vec::new()
+    assert_eq((far.read_buf(&mut out).unwrap(), far.read_buf(&mut out).unwrap()), (3, 0))
+    assert_eq(out, b"end")
+}

@@ -1,0 +1,403 @@
+//! `tokio::fs`. The work itself blocks and is not stopped halfway, as in tokio.
+use std::ffi::OsString
+use std::fmt
+use std::fmt::Debug
+use std::fs
+use std::io
+use std::io::Read
+use std::io::Seek
+use std::io::SeekFrom
+use std::io::Write
+use std::path::AsPath
+use std::path::PathBuf
+
+use pkg::io::AsyncRead
+use pkg::io::AsyncSeek
+use pkg::io::AsyncWrite
+use pkg::wait
+
+pub fn read<P>(path: P) -> Result<Vec<u8>, io::Error> where P: AsPath {
+    wait::blocking(fn() { fs::read(path) })
+}
+
+pub fn read_to_string<P>(path: P) -> Result<String, io::Error> where P: AsPath {
+    wait::blocking(fn() { fs::read_to_string(path) })
+}
+
+pub fn write<P, C>(path: P, contents: C) -> Result<(), io::Error> where P: AsPath,
+    C: std::convert::AsBytes {
+    wait::blocking(fn() { fs::write(path, contents) })
+}
+
+pub fn copy<P, Q>(from: P, to: Q) -> Result<u64, io::Error> where P: AsPath, Q: AsPath {
+    wait::blocking(fn() { fs::copy(from, to) })
+}
+
+pub fn rename<P, Q>(from: P, to: Q) -> Result<(), io::Error> where P: AsPath, Q: AsPath {
+    wait::blocking(fn() { fs::rename(from, to) })
+}
+
+pub fn hard_link<P, Q>(original: P, link: Q) -> Result<(), io::Error> where P: AsPath, Q: AsPath {
+    wait::blocking(fn() { fs::hard_link(original, link) })
+}
+
+pub fn symlink<P, Q>(original: P, link: Q) -> Result<(), io::Error> where P: AsPath, Q: AsPath {
+    wait::blocking(fn() { fs::symlink(original, link) })
+}
+
+pub fn read_link<P>(path: P) -> Result<PathBuf, io::Error> where P: AsPath {
+    wait::blocking(fn() { fs::read_link(path) })
+}
+
+pub fn canonicalize<P>(path: P) -> Result<PathBuf, io::Error> where P: AsPath {
+    wait::blocking(fn() { fs::canonicalize(path) })
+}
+
+pub fn remove_file<P>(path: P) -> Result<(), io::Error> where P: AsPath {
+    wait::blocking(fn() { fs::remove_file(path) })
+}
+
+pub fn remove_dir<P>(path: P) -> Result<(), io::Error> where P: AsPath {
+    wait::blocking(fn() { fs::remove_dir(path) })
+}
+
+pub fn remove_dir_all<P>(path: P) -> Result<(), io::Error> where P: AsPath {
+    wait::blocking(fn() { fs::remove_dir_all(path) })
+}
+
+pub fn create_dir<P>(path: P) -> Result<(), io::Error> where P: AsPath {
+    wait::blocking(fn() { fs::create_dir(path) })
+}
+
+pub fn create_dir_all<P>(path: P) -> Result<(), io::Error> where P: AsPath {
+    wait::blocking(fn() { fs::create_dir_all(path) })
+}
+
+pub fn metadata<P>(path: P) -> Result<fs::Metadata, io::Error> where P: AsPath {
+    wait::blocking(fn() { fs::metadata(path) })
+}
+
+pub fn symlink_metadata<P>(path: P) -> Result<fs::Metadata, io::Error> where P: AsPath {
+    wait::blocking(fn() { fs::symlink_metadata(path) })
+}
+
+pub fn set_permissions<P>(path: P, permissions: fs::Permissions) -> Result<
+    (),
+    io::Error,
+> where P: AsPath {
+    wait::blocking(fn() { fs::set_permissions(path, permissions) })
+}
+
+/// Whether `path` is there; an error if that cannot be said.
+pub fn try_exists<P>(path: P) -> Result<bool, io::Error> where P: AsPath {
+    match metadata(path) {
+        Ok(_) => Ok(true)
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false)
+        Err(e) => Err(e)
+    }
+}
+
+/// The entries of the directory `path`.
+pub fn read_dir<P>(path: P) -> Result<ReadDir, io::Error> where P: AsPath {
+    let entries = wait::blocking(fn() { fs::read_dir(path).map(fn(all) { Entries(all) }) })?
+    Ok(ReadDir { entries, found: None })
+}
+
+struct Entries(fs::ReadDir)
+
+// The entries it gives share a count with it that is not atomic: `next` drops each.
+unsafe impl Send for Entries {}
+
+impl Entries {
+    fn next(&mut self) -> Result<Option<DirEntry>, io::Error> {
+        let Some(entry) = self.0.next() else {
+            return Ok(None)
+        }
+        let entry = entry?
+        Ok(
+            Some(
+                DirEntry {
+                    path: entry.path(),
+                    name: entry.file_name(),
+                    kind: entry.file_type().ok(),
+                },
+            ),
+        )
+    }
+}
+
+/// A directory being read.
+pub struct ReadDir {
+    entries: Entries
+    /// Read by a `next_entry` that was stopped.
+    found: Option<Result<Option<DirEntry>, io::Error>>
+}
+
+impl ReadDir {
+    /// The next entry; `Ok(None)` at the end.
+    pub fn next_entry(&mut self) -> Result<Option<DirEntry>, io::Error> {
+        let entries = &mut self.entries
+        wait::blocking_into(&mut self.found, fn() { entries.next() })
+    }
+}
+
+impl Debug for ReadDir {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        self.entries.0.fmt(f)
+    }
+}
+
+/// What a directory holds.
+pub struct DirEntry {
+    path: PathBuf
+    name: OsString
+    kind: Option<fs::FileType>
+}
+
+impl DirEntry {
+    pub fn path(&self) -> PathBuf {
+        self.path.clone()
+    }
+    pub fn file_name(&self) -> OsString {
+        self.name.clone()
+    }
+    /// Its metadata; of a symbolic link, the link's own.
+    pub fn metadata(&self) -> Result<fs::Metadata, io::Error> {
+        symlink_metadata(&self.path)
+    }
+    pub fn file_type(&self) -> Result<fs::FileType, io::Error> {
+        match self.kind {
+            Some(kind) => Ok(kind)
+            None => Ok(self.metadata()?.file_type())
+        }
+    }
+    pub fn ino(&self) -> u64 {
+        fs::symlink_metadata(&self.path).map(fn(found) { found.ino() }).unwrap_or(0)
+    }
+}
+
+impl Debug for DirEntry {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("DirEntry({:?})", self.path))
+    }
+}
+
+/// Makes directories.
+pub struct DirBuilder { inner: fs::DirBuilder }
+
+impl DirBuilder {
+    pub fn new() -> DirBuilder {
+        DirBuilder { inner: fs::DirBuilder::new() }
+    }
+    /// Whether to make the ones above it too.
+    pub fn recursive(&mut self, on: bool) -> &mut DirBuilder {
+        self.inner.recursive(on)
+        self
+    }
+    pub fn mode(&mut self, mode: u32) -> &mut DirBuilder {
+        self.inner.mode(mode)
+        self
+    }
+    pub fn create<P>(&self, path: P) -> Result<(), io::Error> where P: AsPath {
+        wait::blocking(fn() { self.inner.create(path) })
+    }
+}
+
+/// How to open a file.
+pub struct OpenOptions { inner: fs::OpenOptions }
+
+impl OpenOptions {
+    pub fn new() -> OpenOptions {
+        OpenOptions { inner: fs::OpenOptions::new() }
+    }
+    pub fn read(&mut self, on: bool) -> &mut OpenOptions {
+        self.inner.read(on)
+        self
+    }
+    pub fn write(&mut self, on: bool) -> &mut OpenOptions {
+        self.inner.write(on)
+        self
+    }
+    pub fn append(&mut self, on: bool) -> &mut OpenOptions {
+        self.inner.append(on)
+        self
+    }
+    pub fn truncate(&mut self, on: bool) -> &mut OpenOptions {
+        self.inner.truncate(on)
+        self
+    }
+    pub fn create(&mut self, on: bool) -> &mut OpenOptions {
+        self.inner.create(on)
+        self
+    }
+    pub fn create_new(&mut self, on: bool) -> &mut OpenOptions {
+        self.inner.create_new(on)
+        self
+    }
+    pub fn mode(&mut self, mode: u32) -> &mut OpenOptions {
+        self.inner.mode(mode)
+        self
+    }
+    pub fn custom_flags(&mut self, flags: i32) -> &mut OpenOptions {
+        self.inner.custom_flags(flags)
+        self
+    }
+    pub fn open<P>(&self, path: P) -> Result<File, io::Error> where P: AsPath {
+        Ok(File::from_std(wait::blocking(fn() { self.inner.open(path) })?))
+    }
+}
+
+impl From<fs::OpenOptions> for OpenOptions {
+    fn from(inner: fs::OpenOptions) -> OpenOptions {
+        OpenOptions { inner }
+    }
+}
+
+impl Default for OpenOptions {
+    fn default() -> OpenOptions {
+        OpenOptions::new()
+    }
+}
+
+/// The most one read or write takes, as in tokio.
+const MOST: usize = 2 * 1024 * 1024
+
+/// An open file. What is written goes to the system at once, where tokio keeps it until
+/// `flush`.
+pub struct File {
+    inner: fs::File
+    /// What was read, so that a stopped read loses nothing, from `at` to `end`.
+    buffer: Vec<u8>
+    at: usize
+    end: usize
+    /// What a read that was stopped has put into `buffer`.
+    found: Option<Result<usize, io::Error>>
+    most: usize
+}
+
+impl File {
+    pub fn open<P>(path: P) -> Result<File, io::Error> where P: AsPath {
+        Ok(File::from_std(wait::blocking(fn() { fs::File::open(path) })?))
+    }
+    pub fn create<P>(path: P) -> Result<File, io::Error> where P: AsPath {
+        Ok(File::from_std(wait::blocking(fn() { fs::File::create(path) })?))
+    }
+    pub fn create_new<P>(path: P) -> Result<File, io::Error> where P: AsPath {
+        Ok(File::from_std(wait::blocking(fn() { fs::File::create_new(path) })?))
+    }
+    pub fn options() -> OpenOptions {
+        OpenOptions::new()
+    }
+    pub fn from_std(inner: fs::File) -> File {
+        File {
+            inner,
+            buffer: Vec::new(),
+            at: 0,
+            end: 0,
+            found: None,
+            most: MOST,
+        }
+    }
+    /// The file as `std`'s.
+    pub fn into_std(self) -> fs::File {
+        let mut file = self
+        let _ = file.settle()
+        file.inner
+    }
+    pub fn try_into_std(self) -> Result<fs::File, File> {
+        Ok(self.into_std())
+    }
+    /// The most one read or write takes.
+    pub fn set_max_buf_size(&mut self, most: usize) {
+        self.most = most
+    }
+    pub fn max_buf_size(&self) -> usize {
+        self.most
+    }
+    pub fn sync_all(&self) -> Result<(), io::Error> {
+        wait::blocking(fn() { self.inner.sync_all() })
+    }
+    pub fn sync_data(&self) -> Result<(), io::Error> {
+        wait::blocking(fn() { self.inner.sync_data() })
+    }
+    pub fn set_len(&self, size: u64) -> Result<(), io::Error> {
+        wait::blocking(fn() { self.inner.set_len(size) })
+    }
+    pub fn metadata(&self) -> Result<fs::Metadata, io::Error> {
+        wait::blocking(fn() { self.inner.metadata() })
+    }
+    pub fn set_permissions(&self, permissions: fs::Permissions) -> Result<(), io::Error> {
+        wait::blocking(fn() { self.inner.set_permissions(permissions) })
+    }
+    /// Go back over what was read and not taken.
+    fn settle(&mut self) -> Result<(), io::Error> {
+        if let Some(Ok(count)) = self.found.take() {
+            self.at = 0
+            self.end = count
+        }
+        let left = self.end - self.at
+        self.at = 0
+        self.end = 0
+        if left > 0 {
+            self.inner.seek(SeekFrom::Current(-i64::saturating_from(left)))?
+        }
+        Ok(())
+    }
+}
+
+impl From<fs::File> for File {
+    fn from(inner: fs::File) -> File {
+        File::from_std(inner)
+    }
+}
+
+impl Debug for File {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("tokio::fs::File { .. }")
+    }
+}
+
+impl AsyncRead for File {
+    fn wait_read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        if buffer.is_empty() {
+            return Ok(0)
+        }
+        if self.at == self.end {
+            let want = buffer.len().min(self.most)
+            let (inner, kept) = (&mut self.inner, &mut self.buffer)
+            let count = wait::blocking_into(
+                &mut self.found,
+                fn() {
+                    if kept.len() < want {
+                        kept.resize(want, 0)
+                    }
+                    inner.read(&mut kept[..want])
+                },
+            )?
+            self.at = 0
+            self.end = count
+        }
+        let count = buffer.len().min(self.end - self.at)
+        buffer[..count].copy_from_slice(&self.buffer[self.at..self.at + count])
+        self.at += count
+        Ok(count)
+    }
+}
+
+impl AsyncWrite for File {
+    // The bytes have gone out: a stop has to wait for the next wait.
+    fn wait_write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        wait::leave_if_stopped()
+        self.settle()?
+        let count = buffer.len().min(self.most)
+        wait::outside(fn() { self.inner.write(&buffer[..count]) })
+    }
+}
+
+impl AsyncSeek for File {
+    fn wait_seek(&mut self, position: SeekFrom) -> Result<u64, io::Error> {
+        wait::leave_if_stopped()
+        self.settle()?
+        wait::outside(fn() { self.inner.seek(position) })
+    }
+}

@@ -4,4 +4,4 @@
 name = "toml"
 version = "0.2.0"
 source = "path+../toml"
-checksum = "sha256:ec3698bd5340019e558016b3512627fcce3cefe2507655629b1276653c28f93d"
+checksum = "sha256:b3f1864705bec48d99ec9ec647d88ba03e12097a11ebac32121d20f5e9e64aed"

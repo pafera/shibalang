@@ -39,6 +39,7 @@ mod serdes;
 mod sqlx;
 mod tauri;
 mod threads;
+mod tokios;
 mod tracing;
 mod tree;
 mod zones;
