@@ -175,3 +175,6 @@ impl_method_lifetimes E0805 impl<'a> Words for Text<'a> {
 impl_method_lifetimes E0805 impl Second for Name {
 impl_supertrait_lifetimes E0805 impl<'a> Makes for Holder<'a> {
 impl_supertrait_lifetimes E0805 impl Calls for Keep {
+
+# `Self::Out::BITS` is the constant of the type that `Out` names in the impl, so it compiles.
+assoc_type_item_miss E0409 Self::Out::BITS as i64
