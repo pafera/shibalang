@@ -1,0 +1,81 @@
+// A call's result keeps the borrows of the type its impl names.
+struct R<'a> { s: &'a str }
+
+trait Has<'a> {
+    type Out
+    fn mk(&self, s: &'a str) -> Self::Out
+}
+
+struct S
+
+impl<'a> Has<'a> for S {
+    type Out = R<'a>
+    fn mk(&self, s: &'a str) -> R<'a> {
+        R { s }
+    }
+}
+
+fn one<'a, T>(t: T, s: &'a str) -> T::Out where T: Has<'a> {
+    t.mk(s)
+}
+
+fn b1() -> &'static str {
+    let o = "a".to_string()
+    one(S, &o).s
+//~ E0805 24:12
+}
+
+fn b2<'a, 'b>(_a: &'a str, b: &'b str) -> &'a str {
+    one(S, b).s
+//~ E0805 29:5
+}
+
+fn b3() {
+    let r
+    {
+        let o = "a".to_string()
+        r = one(S, &o)
+//~ E0805 37:20
+    }
+    println("{}", r.s)
+}
+
+fn b4() {
+    let mut o = "a".to_string()
+    let r = one(S, &o)
+    o.push('b')
+//~ E0802 46:5
+    println("{}", r.s)
+}
+
+struct X { x: String }
+
+trait H {
+    type Out
+    fn mk() -> Self::Out
+}
+
+impl H for S {
+    type Out = X
+    fn mk() -> X {
+        X { x: String::new() }
+    }
+}
+
+fn w<T>() -> T::Out where T: H {
+    T::mk()
+}
+
+fn b5() {
+    let v = w::<S>()
+    let y = v.x
+    println("{y}{}", v.x)
+//~ E0801 72:5
+}
+
+fn b6() {
+    println("{}", w::<S>().z)
+//~ E0716 77:28
+}
+
+fn main() {}

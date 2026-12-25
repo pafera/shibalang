@@ -1,0 +1,145 @@
+//! stdout:
+//! 3 4 1
+//! 5 6 8 9 6
+//! 7
+//! 7
+//! 11 8 8
+//! 3 4
+//! 3 5
+//! 3 y
+//! X { x: 4, y: (20, "y") }
+//! 1 2
+//! exit: 0
+// The result of a call is what the impl sets the associated type to: its
+// fields, patterns and items can be read.
+#[derive(Debug, Clone, PartialEq)]
+struct X {
+    x: i64
+    y: (i64, String)
+}
+
+struct P(i64, i64)
+
+enum E {
+    A(i64)
+    B
+}
+
+trait Has {
+    type Out
+    fn mk(&self) -> Self::Out
+}
+
+struct S
+
+struct T2
+
+struct T3
+
+struct T4
+
+struct T5
+
+struct T6
+
+impl Has for S {
+    type Out = X
+    fn mk(&self) -> X {
+        X { x: 3, y: (4, "y".to_string()) }
+    }
+}
+
+impl Has for T2 {
+    type Out = P
+    fn mk(&self) -> P {
+        P(5, 6)
+    }
+}
+
+impl Has for T3 {
+    type Out = E
+    fn mk(&self) -> E {
+        E::A(7)
+    }
+}
+
+impl Has for T4 {
+    type Out = (i64, i64)
+    fn mk(&self) -> (i64, i64) {
+        (8, 9)
+    }
+}
+
+impl Has for T5 {
+    type Out = [i64; 2]
+    fn mk(&self) -> [i64; 2] {
+        [10, 11]
+    }
+}
+
+impl Has for T6 {
+    type Out = fn(i64) -> i64
+    fn mk(&self) -> fn(i64) -> i64 {
+        dbl
+    }
+}
+
+fn dbl(n: i64) -> i64 {
+    n * 2
+}
+
+fn one<T>(t: T) -> T::Out where T: Has {
+    t.mk()
+}
+
+fn opt<T>(t: T) -> Option<T::Out> where T: Has {
+    Some(t.mk())
+}
+
+fn two<T, U>(t: T, u: U) -> (T::Out, U::Out) where T: Has, U: Has {
+    (t.mk(), u.mk())
+}
+
+struct W<T> where T: Has { v: T::Out }
+
+impl<T> W<T> where T: Has {
+    fn new(t: T) -> W<T> {
+        W { v: t.mk() }
+    }
+    fn get(self) -> T::Out {
+        self.v
+    }
+}
+
+fn first<I>(mut i: I) -> I::Item where I: Iterator {
+    i.next().unwrap()
+}
+
+fn main() {
+    println("{} {} {}", one(S).x, one(S).y.0, one(S).y.1.len())
+    let P(a, b) = one(T2)
+    let (c, d) = one(T4)
+    println("{a} {b} {c} {d} {}", one(T2).1)
+    match one(T3) {
+        E::A(n) => println("{n}")
+        E::B => println("b")
+    }
+    if let E::A(n) = one(T3) {
+        println("{n}")
+    }
+    println("{} {} {}", one(T5)[1], one(T6)(4), one(T4).0)
+    if let Some(X { x, y }) = opt(S) {
+        println("{x} {}", y.0)
+    }
+    println("{} {}", opt(S).unwrap().x, two(S, T2).1.0)
+    let w = W::new(S)
+    print("{} ", w.v.x)
+    println("{}", w.get().y.1)
+    let mut m = one(S)
+    m.x += 1
+    m.y.0 = 20
+    println("{m:?}")
+    let xs = vec![X { x: 1, y: (2, String::new()) }]
+    print("{} ", first(xs.iter()).x)
+    println("{}", first(xs.into_iter()).y.0)
+}
