@@ -11,13 +11,14 @@ use crate::cargo::{CargoPackage, Dep, Project, Target, Unmapped};
 use crate::consts::{Items, Outcome, Place};
 use crate::edits::Edits;
 use crate::manifest::{self, DepOut, ManifestOut};
+use crate::maud;
 use crate::names::Crate;
 use crate::oracle::{self, Unformatted};
 use crate::scopes::Here;
 use crate::tree::{self, Module, Root};
 use crate::{
-    behaviour, deps, errors, paths, rules, tauri, Error, Extension, Finding, Imported, Kind,
-    Options, OutFile, Package, Source, Within,
+    behaviour, deps, errors, expand, paths, rules, tauri, Error, Extension, Finding, Imported,
+    Kind, Options, OutFile, Package, Source, Within,
 };
 
 /// One shiba package being laid out.
@@ -796,7 +797,7 @@ fn mounts(key: &str) -> bool {
 }
 
 /// The bundled package with the API of the Cargo package `name`, and its place.
-fn stand_in(name: &str, bundled: &[PathBuf]) -> Option<(String, PathBuf)> {
+pub fn stand_in(name: &str, bundled: &[PathBuf]) -> Option<(String, PathBuf)> {
     if deps::table().get(name).is_some_and(|e| e.to.is_some()) {
         return None;
     }
@@ -1153,6 +1154,8 @@ impl<'a> Files<'a> {
         let out = plan.dir.join(&placed.module.out);
         let text = tree::read(self.source, rust).ok()?;
         summary.lines += text.lines().count();
+        let html = expand::overlaid(&self.source.join(rust)).map_or(0, |file| file.html);
+        rules::count(&mut summary.rules, maud::RULE, html);
         let crates = &known.crates;
         let replaced = errors::replaced(&text, crates);
         if replaced {

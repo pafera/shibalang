@@ -36,6 +36,7 @@ first that refuses the request answers it, with the crate's status and text.
   `ConnectInfo`, `OriginalUri`, `MatchedPath`, `NestedPath`, `DefaultBodyLimit`,
   `WebSocketUpgrade`, `Option` and `Result` of one, and one's own.
 - Responses: `IntoResponse` and `IntoResponseParts` with tuples, `Html`, `Json`, `Redirect`,
+  the `Markup` of [`rs_maud`](../rs_maud/README.md),
   `AppendHeaders`, `NoContent`, `Sse` with `KeepAlive`, and bodies of a stream.
 - `middleware`: `from_fn`, `from_extractor`, `map_request`, `map_response`, each with a state
   too, and `Next`; `error_handling::HandleErrorLayer`.

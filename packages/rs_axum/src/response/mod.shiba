@@ -149,6 +149,13 @@ impl IntoResponse for String {
     }
 }
 
+// Here and not in `rs_maud`, which so needs no other package.
+impl IntoResponse for rs_maud::Markup {
+    fn into_response(self) -> Response {
+        typed("text/html; charset=utf-8", self.0)
+    }
+}
+
 impl IntoResponse for Box<str> {
     fn into_response(self) -> Response {
         typed(TEXT, self.to_string())

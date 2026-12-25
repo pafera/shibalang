@@ -8,6 +8,7 @@ license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
 rs_bytes = { path = "../rs_bytes" }
 rs_futures = { path = "../rs_futures" }
 rs_http = { path = "../rs_http" }
+rs_maud = { path = "../rs_maud" }
 rs_tokio = { path = "../rs_tokio" }
 rs_tower = { path = "../rs_tower" }
 rs_tungstenite = { path = "../rs_tungstenite" }

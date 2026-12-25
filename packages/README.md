@@ -96,6 +96,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_http`](rs_http/README.md) | the types of `http` 1 |
 | [`rs_keyring_core`](rs_keyring_core/README.md) | passwords, as `keyring-core` 1 |
 | [`rs_libc`](rs_libc/README.md) | process, user and clock calls of `libc` |
+| [`rs_maud`](rs_maud/README.md) | HTML templates, as `maud` 0.27 |
 | [`rs_memchr`](rs_memchr/README.md) | byte and substring search, as `memchr` 2 |
 | [`rs_percent_encoding`](rs_percent_encoding/README.md) | percent-encoding, as `percent-encoding` 2 |
 | [`rs_plist`](rs_plist/README.md) | property lists, as `plist` |

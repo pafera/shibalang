@@ -22,8 +22,8 @@ checksum = "sha256:931dbf385b2f99740c3882e272a745166e8a266bcb48967a8ecdd8cf05411
 name = "rs_axum"
 version = "0.1.0"
 source = "path+../rs_axum"
-checksum = "sha256:577f571580e57c8dd878d6bcc96f5daf22c95ee2e6526a76fe61ce4b2b38f32c"
-dependencies = ["rs_bytes", "rs_futures", "rs_http", "rs_tokio", "rs_tower", "rs_tungstenite"]
+checksum = "sha256:340338c10edb3ff62f124f260cab2c35d78def33e753f275e3cd6e9d7264909b"
+dependencies = ["rs_bytes", "rs_futures", "rs_http", "rs_maud", "rs_tokio", "rs_tower", "rs_tungstenite"]
 
 [[package]]
 name = "rs_bytes"
@@ -43,6 +43,12 @@ name = "rs_http"
 version = "0.1.0"
 source = "path+../rs_http"
 checksum = "sha256:1031a1406eae73773aefdd3b6dc658b83ed2656b3331e6896b3d752d2c99d39c"
+
+[[package]]
+name = "rs_maud"
+version = "0.1.0"
+source = "path+../rs_maud"
+checksum = "sha256:14af489259429b411d3512ffcf978a5827799c51ca4651ccc8200ab659648364"
 
 [[package]]
 name = "rs_tokio"

@@ -1,0 +1,121 @@
+use std::borrow::Cow
+use std::fmt::Display
+use std::fmt::Formatter
+use std::fmt::Write
+use std::rc::Rc
+
+use pkg::DOCTYPE
+use pkg::Escaper
+use pkg::Markup
+use pkg::PreEscaped
+use pkg::Render
+use pkg::display
+use pkg::splice
+
+fn shown(value: impl Render) -> String {
+    value.render().into_string()
+}
+
+#[test]
+fn text_is_escaped() {
+    for (text, html) in [
+        ("", ""),
+        ("plain é 日本 🦊", "plain é 日本 🦊"),
+        ("<a href=\"x\">&amp;'</a>", "&lt;a href=&quot;x&quot;&gt;&amp;amp;'&lt;/a&gt;"),
+        ("&&", "&amp;&amp;"),
+        ("é<é", "é&lt;é"),
+        ("\0\n\t", "\0\n\t"),
+    ] {
+        assert_eq(shown(text), html)
+        assert_eq(shown(text.to_string()), html)
+        assert_eq(shown(&text.to_string()), html)
+        assert_eq(shown(Cow::Borrowed(text)), html)
+        assert_eq(shown(Box::new(text.to_string())), html)
+        assert_eq(shown(Arc::new(text.to_string())), html)
+        assert_eq(shown(display(text)), html)
+        assert_eq(shown(PreEscaped(text)), text)
+    }
+    let boxed: Box<str> = "<".into()
+    assert_eq(shown(boxed), "&lt;")
+    assert_eq(shown(&mut "<".to_string()), "&lt;")
+}
+
+#[test]
+fn numbers_are_plain() {
+    assert_eq(shown(-128i8), "-128")
+    assert_eq(shown(i128::MIN), "-170141183460469231731687303715884105728")
+    assert_eq(shown(u64::MAX), "18446744073709551615")
+    assert_eq(shown(0usize), "0")
+    assert_eq(shown(1.0f64), "1")
+    assert_eq(shown(0.1f32), "0.1")
+    assert_eq(shown(f64::NAN), "NaN")
+    assert_eq(shown(-0.0f64), "-0")
+    assert_eq(shown('<'), "&lt;")
+    assert_eq(shown('é'), "é")
+}
+
+#[test]
+fn an_escaper_is_a_writer() {
+    let mut out = "<".to_string()
+    Escaper::new(&mut out).write_fmt(&format("{}>{}", "<b>", 1)).unwrap()
+    assert_eq(out, "<&lt;b&gt;&gt;1")
+}
+
+struct Both
+
+impl Display for Both {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str("shown")
+    }
+}
+
+impl Render for Both {
+    fn render(&self) -> Markup {
+        PreEscaped("<rendered>".to_string())
+    }
+}
+
+struct Shown
+
+impl Display for Shown {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str("<shown>")
+    }
+}
+
+fn generic<T>(value: T, out: &mut String) where T: Display {
+    splice(&value).put(out)
+}
+
+#[test]
+fn a_splice_renders_or_displays() {
+    let mut out = String::new()
+    let text = "a<b".to_string()
+    splice(&text).put(&mut out)
+    splice(&text[1..]).put(&mut out)
+    splice(&text.as_str()).put(&mut out)
+    splice(&Both).put(&mut out)
+    splice(&&Both).put(&mut out)
+    splice(&Shown).put(&mut out)
+    splice(&true).put(&mut out)
+    splice(&Rc::new(5)).put(&mut out)
+    assert_eq(out, "a&lt;b&lt;ba&lt;b<rendered><rendered>&lt;shown&gt;true5")
+    out.clear()
+    // Only `Display` is known of it there.
+    generic(Both, &mut out)
+    splice(&(&Both as &dyn Render)).put(&mut out)
+    splice(&(&Both as &dyn Display)).put(&mut out)
+    splice(&DOCTYPE).put(&mut out)
+    assert_eq(out, "shown<rendered>shown<!DOCTYPE html>")
+}
+
+#[test]
+fn markup_is_a_string() {
+    let markup: Markup = PreEscaped("<p>".to_string())
+    assert_eq(String::from(markup.clone()), "<p>")
+    assert_eq(format("{markup:?}"), "PreEscaped(\"<p>\")")
+    assert_eq(markup.into_string(), "<p>")
+    assert_eq(Markup::default().into_string(), "")
+    let copied = DOCTYPE
+    assert_eq(copied.0, DOCTYPE.0)
+}
