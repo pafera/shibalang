@@ -464,6 +464,9 @@ struct Checker<'a, 'pkg> {
     /// [`Self::overlapping_impl_item`]): its obligation, for the ambiguity error,
     /// what the resolver named, and the arguments of the method itself.
     overlap_calls: Vec<(TraitRef, Span, DefId, Vec<Ty>)>,
+    /// Calls whose impl waits for an argument's type: the callee, the trait's output
+    /// and what the call was given for it (see [`Self::settle_overlap`]).
+    waiting_calls: Vec<(HirExpr, Ty, Ty)>,
     /// The callee of the call being checked.
     callee: Option<Span>,
     /// The reads [`Self::settle_generic_consts`] settles.
@@ -984,6 +987,7 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
             user_paths: Vec::new(),
             open_methods: Vec::new(),
             overlap_calls: Vec::new(),
+            waiting_calls: Vec::new(),
             callee: None,
             generic_consts: Vec::new(),
             mismatched_calls: Vec::new(),
@@ -1045,12 +1049,22 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
         self.open_ref_casts();
         self.solve_literal_bounds();
         self.solve_literal_copies();
+        let mut settled = self.settle_waiting_calls();
         // A literal's default may decide what was waiting on it
         // (`let v: Vec<_> = (0..4).map(|i| i * 2).collect()`).
-        if self.infcx.default_literals() {
-            self.solve_open_bounds();
-            self.solve_open_selves();
-            self.bind_associated_obligations();
+        settled |= self.infcx.default_literals();
+        settled |= self.settle_waiting_calls();
+        loop {
+            if settled {
+                self.solve_open_bounds();
+                self.solve_open_selves();
+                self.bind_associated_obligations();
+            }
+            // Only once the bounds say no more does a call take the first impl.
+            settled = self.settle_waiting_calls() || self.settle_first_waiting();
+            if !settled {
+                break;
+            }
         }
         if self.extend_by_value() {
             self.solve_open_bounds();

@@ -429,7 +429,7 @@ impl Checker<'_, '_> {
                 // An element type still open when `&w[0]` meets a `&str`
                 // parameter settles from its pending `FromIterator` obligation
                 // first, as rustc resolves pending obligations before unifying.
-                if self.settle_open_receiver(actual_ty) {
+                if self.settle_open_bounds(actual_ty) {
                     return self.coerce(expected, actual, span);
                 }
                 if let TyKind::Ref(_, actual_mutability, actual_inner) = self.tcx().kind(actual_ty)

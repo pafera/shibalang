@@ -1,0 +1,25 @@
+// A literal whose default type has no impl is refused, as in Rust.
+trait P<T> {
+    type Out
+    fn o(t: T) -> Self::Out
+}
+
+impl P<u8> for i32 {
+    type Out = u8
+    fn o(t: u8) -> u8 {
+        t
+    }
+}
+
+impl P<u16> for i32 {
+    type Out = u16
+    fn o(t: u16) -> u16 {
+        t
+    }
+}
+
+fn main() {
+    println("{}", i32::o(5))
+//~ E0732 22:19
+//~ E0744 22:19
+}

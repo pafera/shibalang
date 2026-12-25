@@ -1483,7 +1483,8 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
     }
 
     /// Whether an integer or float literal variable in `actual` sits where
-    /// `pattern` has a reference, tuple or ADT (`&T` for `{integer}`).
+    /// `pattern` has a reference, tuple or ADT (`&T` for `{integer}`), or a number of the
+    /// other kind.
     fn literal_clash(&self, pattern: Ty, actual: Ty) -> bool {
         let tcx = self.tcx();
         let actual = self.infcx.shallow(actual);
@@ -1502,6 +1503,12 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 self.infcx.var_kind_of(actual),
                 Some(VarKind::Int | VarKind::Float)
             ),
+            (TyKind::Float(_), TyKind::Infer(_)) => {
+                self.infcx.var_kind_of(actual) == Some(VarKind::Int)
+            }
+            (TyKind::Int(_) | TyKind::Uint(_), TyKind::Infer(_)) => {
+                self.infcx.var_kind_of(actual) == Some(VarKind::Float)
+            }
             (TyKind::Ref(_, _, x), TyKind::Ref(_, _, y)) => self.literal_clash(x, y),
             (TyKind::Adt(a, xs), TyKind::Adt(b, ys)) if a == b => xs
                 .tys()

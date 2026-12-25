@@ -1,10 +1,12 @@
 //! Literals, paths and associated items.
 
 use super::{
-    codes, probe, Checker, DefId, DefKind, ExprKind, GenericArg, HirExpr, HirType, ImplSource,
-    ItemKind, Lit, Mutability, Paths, Pick, Region, Res, SelectionError, Span, StructKind, Substs,
-    Symbol, TraitRef, Ty, TyKind, UintTy, VarKind, VariantKind, Visitor,
+    codes, probe, Checker, DefId, DefKind, ExprKind, FloatTy, Folder, GenericArg, HirExpr, HirType,
+    ImplSource, InferCtxt, IntTy, ItemKind, Lit, Mutability, Paths, Pick, Region, Res,
+    SelectionError, Span, StructKind, Substs, Symbol, TraitRef, Ty, TyCtxt, TyKind, UintTy,
+    VarKind, VariantKind, Visitor,
 };
+use shiba_types::fold_ty;
 
 impl Checker<'_, '_> {
     // ---- literals and names -----------------------------------------------
@@ -891,7 +893,181 @@ impl Checker<'_, '_> {
     /// The output of a call through [`Self::trait_item_through`] with the trait's
     /// `output`, once its arguments are checked. Where they do not decide the impl for
     /// a primitive type, it is the first, as where the program has none of its own.
+    /// Until something says what they are, the call waits
+    /// ([`Self::settle_waiting_calls`]).
     pub(super) fn settle_overlap(&mut self, callee: &HirExpr, output: Ty) -> Ty {
+        let known = self.normalize(output);
+        if self.awaits_argument(callee.span, known) {
+            let open = self.open_output(known, callee.span);
+            self.waiting_calls.push((callee.clone(), output, open));
+            return open;
+        }
+        self.settle_impl(callee, output)
+    }
+
+    /// Settle the calls that waited for the type of an argument and wait no more. Whether
+    /// there was one.
+    pub(super) fn settle_waiting_calls(&mut self) -> bool {
+        let count = self.waiting_calls.len();
+        loop {
+            // One call's result may be another's argument, in any order.
+            let mut found = false;
+            for call in std::mem::take(&mut self.waiting_calls) {
+                let known = self.normalize(call.1);
+                if self.awaits_argument(call.0.span, known) {
+                    self.waiting_calls.push(call);
+                } else {
+                    self.settle_waiting_call(call);
+                    found = true;
+                }
+            }
+            if !found {
+                return self.waiting_calls.len() < count;
+            }
+        }
+    }
+
+    /// Nothing decides the calls that still wait: the first takes the first impl.
+    pub(super) fn settle_first_waiting(&mut self) -> bool {
+        if self.waiting_calls.is_empty() {
+            return false;
+        }
+        let call = self.waiting_calls.remove(0);
+        self.settle_waiting_call(call);
+        true
+    }
+
+    /// Settle the calls whose result is in `ty` and that wait no more.
+    pub(super) fn settle_ready_result(&mut self, ty: Ty) {
+        if self.waiting_calls.is_empty() {
+            return;
+        }
+        let mut waiting = Vec::new();
+        self.settle_ready(ty, &mut waiting);
+        self.waiting_calls.append(&mut waiting);
+    }
+
+    /// The same; those that still wait go to `waiting`, so each is looked at once.
+    fn settle_ready(&mut self, ty: Ty, waiting: &mut Vec<(HirExpr, Ty, Ty)>) {
+        for var in self.open_vars(ty) {
+            let Some(call) = self.take_waiting(var) else {
+                continue;
+            };
+            for arg in self.waiting_args(&call) {
+                self.settle_ready(arg, waiting);
+            }
+            let known = self.normalize(call.1);
+            if self.awaits_argument(call.0.span, known) {
+                waiting.push(call);
+            } else {
+                self.settle_waiting_call(call);
+            }
+        }
+    }
+
+    /// The waiting call that gives the variable `var`, out of the list: one that takes
+    /// its own result is then not found again.
+    fn take_waiting(&mut self, var: Ty) -> Option<(HirExpr, Ty, Ty)> {
+        let gives = |call: &(HirExpr, Ty, Ty)| self.open_vars(call.2).contains(&var);
+        let index = self.waiting_calls.iter().position(gives)?;
+        Some(self.waiting_calls.remove(index))
+    }
+
+    /// The trait arguments of a waiting call.
+    fn waiting_args(&self, call: &(HirExpr, Ty, Ty)) -> Vec<Ty> {
+        let mut calls = self.overlap_calls.iter().rev();
+        let reference = calls.find(|other| other.1 == call.0.span);
+        reference.map_or_else(Vec::new, |found| found.0.substs.tys().collect())
+    }
+
+    fn settle_waiting_call(&mut self, (callee, output, open): (HirExpr, Ty, Ty)) {
+        let settled = self.settle_impl(&callee, output);
+        let settled = self.normalize(settled);
+        if !self.infcx.unify(open, settled) {
+            self.mismatch(open, settled, callee.span);
+        }
+    }
+
+    /// Settle the call that gave the open `ty`, which is needed now: a literal without
+    /// a type takes its default.
+    pub(super) fn settle_waiting_result(&mut self, ty: Ty) {
+        for var in self.open_vars(ty) {
+            let Some(call) = self.take_waiting(var) else {
+                continue;
+            };
+            for arg in self.waiting_args(&call) {
+                // Another call's result, or a literal.
+                self.settle_waiting_result(arg);
+                for var in self.open_vars(arg) {
+                    let default = match self.infcx.var_kind_of(var) {
+                        Some(VarKind::Int) => self.tcx().int(IntTy::I64),
+                        Some(VarKind::Float) => self.tcx().float(FloatTy::F64),
+                        _ => continue,
+                    };
+                    self.infcx.unify(var, default);
+                }
+            }
+            self.settle_waiting_call(call);
+        }
+    }
+
+    /// The variables in `ty`.
+    fn open_vars(&self, ty: Ty) -> Vec<Ty> {
+        let mut found = Vec::new();
+        let mut stack = vec![self.infcx.resolve(ty)];
+        while let Some(ty) = stack.pop() {
+            if matches!(self.tcx().kind(ty), TyKind::Infer(_)) {
+                if !found.contains(&ty) {
+                    found.push(ty);
+                }
+            } else {
+                stack.extend(ty.walk(self.tcx()));
+            }
+        }
+        found
+    }
+
+    /// Whether the impl of this call, and with it `output`, depends on what is not known
+    /// yet of its arguments.
+    fn awaits_argument(&self, callee: Span, output: Ty) -> bool {
+        if !self.is_opaque(output) && !self.is_unsettled(output) {
+            return false;
+        }
+        let mut calls = self.overlap_calls.iter().rev();
+        let Some((reference, ..)) = calls.find(|call| call.1 == callee) else {
+            return false;
+        };
+        let self_ty = reference.self_ty;
+        !matches!(self.tcx().kind(self_ty), TyKind::Adt(..))
+            && (reference.substs.tys()).any(|ty| self.infcx.resolve(ty).has_infer(self.tcx()))
+            && (self.solver())
+                .source_fitting(reference, self_ty, &self.param_env)
+                .is_none()
+    }
+
+    /// `output` with a variable for each part the impl decides.
+    fn open_output(&mut self, output: Ty, span: Span) -> Ty {
+        struct Open<'a, 'tcx, 'pkg>(&'a InferCtxt<'tcx, 'pkg>, Span);
+        impl Folder for Open<'_, '_, '_> {
+            fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+                let ty = self.0.resolve(ty);
+                let decided = match tcx.kind(ty) {
+                    TyKind::Projection { .. } => !ty.has_infer(tcx),
+                    TyKind::Opaque(..) => false,
+                    _ => return fold_ty(self, tcx, ty),
+                };
+                if decided {
+                    ty
+                } else {
+                    self.0.var_at(VarKind::General, self.1)
+                }
+            }
+        }
+        let tcx = self.tcx();
+        Open(&self.infcx, span).fold_ty(tcx, output)
+    }
+
+    fn settle_impl(&mut self, callee: &HirExpr, output: Ty) -> Ty {
         let known = self.normalize(output);
         let settled = self.settled_impl_method(callee.span, known);
         let Some((id, reference, method_args)) = settled else {

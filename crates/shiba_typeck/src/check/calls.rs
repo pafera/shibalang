@@ -2162,11 +2162,38 @@ impl Checker<'_, '_> {
     /// (`collect` into `Vec<_>`, `or_insert_with(Vec::new)`) before lookup.
     pub(super) fn settle_open_receiver(&mut self, resolved: Ty) -> bool {
         let peeled = self.peel_refs(resolved);
-        if !matches!(self.tcx().kind(peeled), TyKind::Infer(_))
-            || !matches!(self.infcx.var_kind_of(peeled), Some(VarKind::General))
-        {
-            return false;
+        if matches!(self.infcx.var_kind_of(peeled), Some(VarKind::General)) {
+            self.settle_waiting_result(peeled);
         }
+        self.settle_open_bounds(resolved) || self.peel_refs(resolved) != peeled
+    }
+
+    /// The same by what the bounds say alone: no literal takes its default.
+    pub(super) fn settle_open_bounds(&mut self, resolved: Ty) -> bool {
+        let before = self.infcx.resolve(resolved);
+        self.settle_ready_result(before);
+        // `Box<_>` only for a waiting call: its method may be that of what it holds.
+        let open = |this: &Self| {
+            let mut inner = this.peel_refs(resolved);
+            while let Some(next) = probe::deref_once(this.ctxt, inner) {
+                if this.waiting_calls.is_empty() {
+                    break;
+                }
+                inner = this.infcx.resolve(next);
+            }
+            matches!(this.infcx.var_kind_of(inner), Some(VarKind::General))
+        };
+        if open(self) {
+            self.solve_open_receiver(resolved);
+            // A bound (`collect`) may lead from a waiting call to this type.
+            while open(self) && self.settle_waiting_calls() {
+                self.solve_open_receiver(resolved);
+            }
+        }
+        self.infcx.resolve(resolved) != before
+    }
+
+    fn solve_open_receiver(&mut self, resolved: Ty) {
         self.match_fn_bounds(false);
         self.solve_open_bounds();
         self.solve_open_selves();
@@ -2175,7 +2202,6 @@ impl Checker<'_, '_> {
         if matches!(self.tcx().kind(self.peel_refs(resolved)), TyKind::Infer(_)) {
             self.match_fn_bounds(false);
         }
-        self.peel_refs(resolved) != peeled
     }
 
     pub(super) fn peel_refs(&self, ty: Ty) -> Ty {

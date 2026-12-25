@@ -1,0 +1,123 @@
+//! stdout:
+//! 10
+//! 10 16 20 11
+//! 100 1.4142135623730951 1.5
+//! u8 [2, 4]
+//! 5 5 2 Some(5)
+//! 20
+//! ["u8", "u8"] 1
+//! 1 1
+//! 2 1
+//! 2 1
+//! 4
+//! exit: 0
+// The result of a call whose impl waits for a literal is used as what it turns out to be.
+trait P<T> {
+    type Out
+    fn o(t: T) -> Self::Out
+}
+
+impl P<u8> for i32 {
+    type Out = &'static str
+    fn o(_t: u8) -> &'static str {
+        "u8"
+    }
+}
+
+impl P<i64> for i32 {
+    type Out = i64
+    fn o(t: i64) -> i64 {
+        t * 2
+    }
+}
+
+impl P<f64> for i32 {
+    type Out = f64
+    fn o(t: f64) -> f64 {
+        t / 2.0
+    }
+}
+
+impl P<u8> for i64 {
+    type Out = Vec<u8>
+    fn o(t: u8) -> Vec<u8> {
+        vec![t]
+    }
+}
+
+impl P<i64> for i64 {
+    type Out = Vec<i64>
+    fn o(t: i64) -> Vec<i64> {
+        vec![t, t]
+    }
+}
+
+impl P<u8> for char {
+    type Out = Option<u8>
+    fn o(t: u8) -> Option<u8> {
+        Some(t)
+    }
+}
+
+impl P<i64> for char {
+    type Out = Option<i64>
+    fn o(t: i64) -> Option<i64> {
+        Some(t + 1)
+    }
+}
+
+fn tried() -> Option<i64> {
+    let v = char::o(4)?
+    Some(v)
+}
+
+fn half() -> f64 {
+    i32::o(3.0)
+}
+
+fn main() {
+    let f = fn(x) { i32::o(x) }
+    println("{}", f(5))
+    let a: i64 = i32::o(5)
+    let mut b = i32::o(1)
+    for _ in 0..3 {
+        b = i32::o(b)
+    }
+    println("{a} {b} {} {}", i32::o(i32::o(5)), i32::o(5) + 1)
+    let x = 5
+    let c = i32::o(x)
+    let _y: i64 = x
+    println("{} {} {}", c.pow(2), i32::o(4.0).sqrt(), half())
+    let z = 7
+    let d: &str = i32::o(z)
+    let _w: u8 = z
+    println("{d} {:?}", vec![1, 2].into_iter().map(fn(v) { i32::o(v) }).collect::<Vec<i64>>())
+    for v in i64::o(5) {
+        print("{v} ")
+    }
+    println("{} {:?}", i64::o(6).len(), tried())
+    // One waiting call's result is another's argument, whichever is written first.
+    let g = fn(x) { i32::o(x) }
+    println("{}", g(i32::o(5)))
+    let n = 1
+    let r: Vec<_> = vec![n, 2].into_iter().map(fn(x) { i32::o(x) }).collect()
+    let k: u8 = n
+    println("{r:?} {k}")
+    // What is needed is only linked to the call: by a bound, or in a box.
+    let m = 1
+    let q: Vec<_> = vec![m, 2].into_iter().map(fn(x) { i64::o(x) }).collect()
+    let k: u8 = m
+    println("{} {k}", q[0].len())
+    let j = 1
+    let b = Box::new(i64::o(j))
+    let k: i64 = j
+    println("{} {k}", b.len())
+    // Two bounds in a row, one call each.
+    let e = 1
+    let v: Vec<_> = vec![e].into_iter().map(fn(x) { i32::o(x) }).collect()
+    let w: Vec<_> = v.into_iter().map(fn(x) { i64::o(x) }).collect()
+    let k: i64 = e
+    println("{} {k}", w[0].len())
+    let v: Vec<_> = vec![1, 2].into_iter().map(fn(x) { i32::o(x) }).collect()
+    println("{}", i32::o(v[0]))
+}
