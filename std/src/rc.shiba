@@ -264,19 +264,19 @@ impl<T> From<Vec<T>> for Rc<[T]> {
 
 impl<T> From<&mut [T]> for Rc<[T]> where T: Clone {
     fn from(value: &mut [T]) -> Rc<[T]> {
-        Rc::from(value.to_vec())
+        From::from(value.to_vec())
     }
 }
 
 impl<T, const N: usize> From<[T; N]> for Rc<[T]> {
     fn from(value: [T; N]) -> Rc<[T]> {
-        Rc::from(Vec::from(value))
+        From::from(Vec::from(value))
     }
 }
 
 impl From<&mut str> for Rc<str> {
     fn from(value: &mut str) -> Rc<str> {
-        Rc::from(&*value)
+        From::from(&*value)
     }
 }
 
@@ -309,19 +309,19 @@ impl<T, const N: usize> TryFrom<Rc<[T]>> for Rc<[T; N]> {
 
 impl<T> From<&[T]> for Rc<[T]> where T: Clone {
     fn from(value: &[T]) -> Rc<[T]> {
-        Rc::from(value.to_vec())
+        From::from(value.to_vec())
     }
 }
 
 impl<T> From<Box<[T]>> for Rc<[T]> {
     fn from(value: Box<[T]>) -> Rc<[T]> {
-        Rc::from(value.into_vec())
+        From::from(value.into_vec())
     }
 }
 
 impl<T> FromIterator<T> for Rc<[T]> {
     fn from_items(items: Vec<T>) -> Rc<[T]> {
-        Rc::from(items)
+        From::from(items)
     }
     fn from_source<S>(source: S) -> Self where S: IterExt<T> {
         Self::from_items(source.into_items())
@@ -330,7 +330,7 @@ impl<T> FromIterator<T> for Rc<[T]> {
 
 impl From<&str> for Rc<str> {
     fn from(value: &str) -> Rc<str> {
-        let bytes: Rc<[u8]> = Rc::from(value.as_bytes())
+        let bytes: Rc<[u8]> = From::from(value.as_bytes())
         let pointer = bytes.pointer as *mut str
         mem::forget(bytes)
         Rc { pointer }
@@ -339,13 +339,13 @@ impl From<&str> for Rc<str> {
 
 impl From<String> for Rc<str> {
     fn from(value: String) -> Rc<str> {
-        Rc::from(value.as_str())
+        From::from(value.as_str())
     }
 }
 
 impl From<Box<str>> for Rc<str> {
     fn from(value: Box<str>) -> Rc<str> {
-        Rc::from(&*value)
+        From::from(&*value)
     }
 }
 

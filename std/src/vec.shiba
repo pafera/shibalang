@@ -42,7 +42,7 @@ pub struct Vec<T> {
 impl<T> Vec<T> {
     /// The values in a box of just their size.
     pub fn into_boxed_slice(self) -> Box<[T]> {
-        Box::from(self)
+        From::from(self)
     }
     /// The values, never freed.
     pub fn leak(self) -> &'static mut [T] {

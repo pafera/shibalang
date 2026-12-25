@@ -143,7 +143,7 @@ pub struct String { bytes: Vec<u8> }
 impl String {
     /// The text in a box of just its size.
     pub fn into_boxed_str(self) -> Box<str> {
-        Box::from(self)
+        From::from(self)
     }
     /// An empty string.
     pub const fn new() -> String {

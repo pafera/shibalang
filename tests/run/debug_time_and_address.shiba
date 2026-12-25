@@ -30,10 +30,10 @@ fn main() {
         Duration::ZERO,
     ]
     for t in times {
-        println("{:?} {:.0?} {:.1?} {:.2?} {:.12?} [{:>12.1?}] [{:<+9?}]", t, t, t, t, t, t, t)
+        println("{t:?} {t:.0?} {t:.1?} {t:.2?} {t:.12?} [{t:>12.1?}] [{t:<+9?}]")
     }
     let v4 = Ipv4Addr::new(10, 0, 0, 1)
-    println("{:?} {:?} [{:>12?}]", v4, IpAddr::from(v4), v4)
+    println("{v4:?} {:?} [{v4:>12?}]", IpAddr::from(v4))
     println("{:?} {:?}", Some(Ipv6Addr::LOCALHOST), IpAddr::from([0u16, 0, 0, 0, 0, 0, 0, 2]))
     let huge = Layout::from_size_align(isize::MAX as usize, 1).unwrap()
     println("{} {}", huge.extend(Layout::new::<u64>()).is_err(), huge.extend(huge).is_err())

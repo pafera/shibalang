@@ -1556,19 +1556,19 @@ impl<T> From<Vec<T>> for Arc<[T]> {
 
 impl<T> From<&mut [T]> for Arc<[T]> where T: Clone {
     fn from(value: &mut [T]) -> Arc<[T]> {
-        Arc::from(value.to_vec())
+        From::from(value.to_vec())
     }
 }
 
 impl<T, const N: usize> From<[T; N]> for Arc<[T]> {
     fn from(value: [T; N]) -> Arc<[T]> {
-        Arc::from(Vec::from(value))
+        From::from(Vec::from(value))
     }
 }
 
 impl From<&mut str> for Arc<str> {
     fn from(value: &mut str) -> Arc<str> {
-        Arc::from(&*value)
+        From::from(&*value)
     }
 }
 
@@ -1601,19 +1601,19 @@ impl<T, const N: usize> TryFrom<Arc<[T]>> for Arc<[T; N]> {
 
 impl<T> From<&[T]> for Arc<[T]> where T: Clone {
     fn from(value: &[T]) -> Arc<[T]> {
-        Arc::from(value.to_vec())
+        From::from(value.to_vec())
     }
 }
 
 impl<T> From<Box<[T]>> for Arc<[T]> {
     fn from(value: Box<[T]>) -> Arc<[T]> {
-        Arc::from(value.into_vec())
+        From::from(value.into_vec())
     }
 }
 
 impl<T> FromIterator<T> for Arc<[T]> {
     fn from_items(items: Vec<T>) -> Arc<[T]> {
-        Arc::from(items)
+        From::from(items)
     }
     fn from_source<S>(source: S) -> Self where S: IterExt<T> {
         Self::from_items(source.into_items())
@@ -1622,7 +1622,7 @@ impl<T> FromIterator<T> for Arc<[T]> {
 
 impl From<&str> for Arc<str> {
     fn from(value: &str) -> Arc<str> {
-        let bytes: Arc<[u8]> = Arc::from(value.as_bytes())
+        let bytes: Arc<[u8]> = From::from(value.as_bytes())
         let pointer = bytes.pointer as *mut str
         mem::forget(bytes)
         Arc { pointer }
@@ -1631,13 +1631,13 @@ impl From<&str> for Arc<str> {
 
 impl From<String> for Arc<str> {
     fn from(value: String) -> Arc<str> {
-        Arc::from(value.as_str())
+        From::from(value.as_str())
     }
 }
 
 impl From<Box<str>> for Arc<str> {
     fn from(value: Box<str>) -> Arc<str> {
-        Arc::from(&*value)
+        From::from(&*value)
     }
 }
 

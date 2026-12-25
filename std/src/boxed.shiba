@@ -188,13 +188,13 @@ impl<T> Clone for Box<T> where T: Sized + Clone {
 
 impl<T> Clone for Box<[T]> where T: Clone {
     fn clone(&self) -> Box<[T]> {
-        Box::from(self.get().to_vec())
+        From::from(self.get().to_vec())
     }
 }
 
 impl Clone for Box<str> {
     fn clone(&self) -> Box<str> {
-        Box::from(self.get())
+        From::from(self.get())
     }
 }
 
@@ -265,13 +265,13 @@ impl<T> From<Vec<T>> for Box<[T]> {
 
 impl<T> From<&mut [T]> for Box<[T]> where T: Clone {
     fn from(value: &mut [T]) -> Box<[T]> {
-        Box::from(value.to_vec())
+        From::from(value.to_vec())
     }
 }
 
 impl From<&mut str> for Box<str> {
     fn from(value: &mut str) -> Box<str> {
-        Box::from(&*value)
+        From::from(&*value)
     }
 }
 
@@ -299,20 +299,20 @@ impl<T, const N: usize> TryFrom<Vec<T>> for Box<[T; N]> {
         if value.len() != N {
             return Err(value)
         }
-        let boxed: Box<[T]> = Box::from(value)
+        let boxed: Box<[T]> = From::from(value)
         Ok(Box { pointer: Box::into_raw(boxed) as *mut [T; N] })
     }
 }
 
 impl<T> From<&[T]> for Box<[T]> where T: Clone {
     fn from(value: &[T]) -> Box<[T]> {
-        Box::from(value.to_vec())
+        From::from(value.to_vec())
     }
 }
 
 impl<T> FromIterator<T> for Box<[T]> {
     fn from_items(items: Vec<T>) -> Box<[T]> {
-        Box::from(items)
+        From::from(items)
     }
     fn from_source<S>(source: S) -> Self where S: IterExt<T> {
         Self::from_items(source.into_items())
@@ -361,7 +361,7 @@ impl From<Box<str>> for String {
 
 impl From<String> for Box<str> {
     fn from(value: String) -> Box<str> {
-        Box::from(value.as_str())
+        From::from(value.as_str())
     }
 }
 
