@@ -723,3 +723,14 @@ fn invalid_utf8_source_is_e0009_in_every_reader() {
         assert_eq!(diag["byte_offset"], 16, "{command}: {}", json.stdout);
     }
 }
+
+/// `check` visits the `drop` of a type with an elided lifetime twice in a library.
+#[test]
+fn check_takes_a_drop_with_an_elided_lifetime() {
+    let dir = package("");
+    fs::remove_file(dir.path().join("src/main.shiba")).expect("remove");
+    let source = "struct Place<'a> {\n    n: &'a i64\n}\n\nimpl Drop for Place<'_> {\n    fn drop(&mut self) {\n        println(\"{}\", self.n)\n    }\n}\n\npub fn hold(n: &i64) {\n    let _place = Place { n }\n}\n\npub fn all<T, const N: usize>(items: Vec<T>) -> Option<[T; N]> {\n    items.try_into().ok()\n}\n";
+    write(dir.path(), "src/lib.shiba", source);
+    let run = shibac(dir.path(), &["check"]);
+    assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
+}

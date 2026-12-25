@@ -1,0 +1,34 @@
+//! stdout:
+//! a 0
+//! b 7
+//! 3 c
+// A turbofish leaves out the parameters typed `impl Trait`, as in Rust.
+trait Named {
+    fn name(self) -> String
+}
+
+impl Named for &'static str {
+    fn name(self) -> String {
+        self.to_string()
+    }
+}
+
+fn make<T>(name: impl Named) -> T where T: Default {
+    print("{} ", name.name())
+    T::default()
+}
+
+struct Maker
+
+impl Maker {
+    fn pick<T>(&self, value: T, name: impl Named) -> (T, String) {
+        (value, name.name())
+    }
+}
+
+fn main() {
+    println("{}", make::<i64>("a"))
+    println("b {}", Maker.pick::<u8>(7, "b").0)
+    let (n, name) = Maker.pick::<_>(3, "c")
+    println("{n} {name}")
+}

@@ -84,10 +84,18 @@ impl LoanChecker<'_, '_> {
             // -> &'a str }` is `W`'s `'a` in the impl, not a borrow of `self`.
             // A lifetime the *method* declares is not the trait's, so it does
             // not count (`trait_base` is the first of the method's own).
-            if let TyKind::Ref(Region::Param(index), _, _) = tcx.kind(ty) {
-                if index < trait_base {
-                    return;
-                }
+            // The same for `Guard<'a>`, a type that holds one.
+            let is_traits = |region| matches!(region, Region::Param(index) if index < trait_base);
+            let chosen = match tcx.kind(ty) {
+                TyKind::Ref(region, _, _) => is_traits(region),
+                TyKind::Adt(_, substs) => substs
+                    .0
+                    .iter()
+                    .any(|arg| matches!(arg, GenericArg::Region(region) if is_traits(*region))),
+                _ => false,
+            };
+            if chosen {
+                return;
             }
             stack.extend(ty.walk(tcx));
         }

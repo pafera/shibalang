@@ -96,6 +96,10 @@ impl Checker<'_, '_> {
             lowered.push(self.lower_arg(def, index, arg));
         }
         let expected = generics.params.len();
+        let named = named_params(&generics);
+        if lowered.len() == named {
+            lowered.extend((named..expected).map(|_| self.infcx.var_at(VarKind::General, span)));
+        }
         if lowered.len() != expected {
             let plural = if expected == 1 { "" } else { "s" };
             let message = format!(
@@ -1827,7 +1831,9 @@ impl Checker<'_, '_> {
         turbofish: &Option<Vec<HirType>>,
         span: Span,
     ) -> Substs {
-        let own = self.ctxt.generics_of(def).params.len();
+        let generics = self.ctxt.generics_of(def);
+        let own = generics.params.len();
+        let named = named_params(generics);
         // A parameter the candidate left unbound (the receiver was still an
         // inference variable there) is inferred from the receiver.
         let mut args = Vec::with_capacity(substs.0.len() + own);
@@ -1841,9 +1847,12 @@ impl Checker<'_, '_> {
         }
         match turbofish {
             Some(types) => {
-                let lowered: Vec<Ty> = (types.iter().enumerate())
+                let mut lowered: Vec<Ty> = (types.iter().enumerate())
                     .map(|(index, ty)| self.lower_arg(def, index, ty))
                     .collect();
+                if lowered.len() == named {
+                    lowered.extend((named..own).map(|_| self.infcx.var_at(VarKind::General, span)));
+                }
                 if lowered.len() != own {
                     let plural = if own == 1 { "" } else { "s" };
                     let message = format!(
@@ -1868,4 +1877,11 @@ impl Checker<'_, '_> {
         }
         Substs::new(args)
     }
+}
+
+/// How many parameters a turbofish must name: a parameter typed `impl Trait` adds one at
+/// the end that is inferred.
+fn named_params(generics: &crate::global::Generics) -> usize {
+    let is_named = |param: &&crate::global::GenericParam| !param.name.as_str().starts_with("impl ");
+    generics.params.iter().filter(is_named).count()
 }
