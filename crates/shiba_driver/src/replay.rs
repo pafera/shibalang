@@ -1,9 +1,9 @@
 //! Repeating the last result when no input has changed.
 
 use super::{
-    fs, incremental, mark, package_has_test_code, parallel_map, resident, timing_on, Aborted,
-    Artifacts, DiagFormat, Diagnostic, Emit, FileId, FxHashMap, FxHashSet, PackageSource, Path,
-    PathBuf, Resident, Session,
+    c_object_path, depfile_inputs, fs, incremental, mark, package_has_test_code, parallel_map,
+    resident, timing_on, Aborted, Artifacts, DiagFormat, Diagnostic, Emit, FileId, FxHashMap,
+    FxHashSet, PackageSource, Path, PathBuf, Resident, Session,
 };
 
 impl Session {
@@ -375,7 +375,8 @@ impl Session {
 
     /// What a build reads that is no shiba source or include: the manifest,
     /// the lockfile, the headers `import c` read and each C dependency's
-    /// header, sources, static libraries and the files beside its headers.
+    /// header, sources, static libraries, the files beside its headers and those its
+    /// objects were made of.
     pub(super) fn c_inputs(&self) -> Vec<PathBuf> {
         let options = &self.options;
         let mut read: Vec<PathBuf> = self.import_headers.clone();
@@ -386,6 +387,12 @@ impl Session {
             read.push(options.root.join(&dep.header));
             read.extend(dep.sources.iter().map(|path| options.root.join(path)));
             read.extend(dep.static_libs.iter().map(|path| options.root.join(path)));
+            for source in &dep.sources {
+                let object = c_object_path(&options.out_dir.join(".c"), &dep.name, source);
+                if let Ok(text) = fs::read_to_string(object.with_extension("d")) {
+                    read.extend(depfile_inputs(&text));
+                }
+            }
             // The headers beside the one imported, which it may include.
             for dir in &dep.include {
                 let Ok(entries) = fs::read_dir(options.root.join(dir)) else {
@@ -458,11 +465,19 @@ impl Session {
         for (&at, found) in missing.iter().zip(hashed) {
             inputs[at] = found;
         }
+        // One that is gone may be so since the build read it. A build may do
+        // without a manifest and a lockfile, a dependency's header can be found on
+        // its include path instead, and an include directory can hold directories.
+        let root = &self.options.root;
+        let mut optional = vec![root.join("shiba.toml"), root.join("shiba.lock")];
+        optional.extend((self.options.c_deps.iter()).map(|dep| root.join(&dep.header)));
+        let gone = (read.iter().zip(&inputs))
+            .any(|(path, found)| found.is_none() && !optional.contains(path) && !path.is_dir());
         let inputs: Vec<(PathBuf, incremental::Key)> = inputs.into_iter().flatten().collect();
         // They were hashed just now, after the build read them: one that changed
         // since the build began may hold what it did not see.
         let start = self.build_started;
-        if (inputs.iter()).any(|(path, _)| resident::changed_since(path, start)) {
+        if gone || (inputs.iter()).any(|(path, _)| resident::changed_since(path, start)) {
             incremental::Replay::forget(&dir, &emit);
             return;
         }

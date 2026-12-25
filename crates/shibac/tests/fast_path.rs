@@ -73,19 +73,34 @@ fn a_c_source_edit_is_not_fast_pathed() {
     }
 }
 
-/// A C source saved while a build runs, after the compiler read it, is compiled
-/// by the next build: neither the object nor the replay record hides it.
+/// A C source or header saved while a build runs, after the compiler read it, is
+/// compiled by the next build: neither the object, the cache of objects nor the
+/// replay record hides it.
 #[cfg(unix)]
 #[test]
-fn a_c_source_saved_during_the_build_is_compiled_by_the_next() {
+fn a_c_file_saved_during_the_build_is_compiled_by_the_next() {
+    saved_during_the_build("c/v.c", "long cval(void) { return N; }");
+    saved_during_the_build("c/n.h", "#define N 2");
+}
+
+/// Builds, runs and builds again a program whose C answers 1, where `saved` gets
+/// `text` as soon as it was compiled, which makes it answer 2.
+#[cfg(unix)]
+fn saved_during_the_build(saved: &str, text: &str) {
     use std::os::unix::fs::PermissionsExt;
 
+    let text = text.replace("return N", "return 2");
     let tmp = tempfile::tempdir().expect("tempdir");
     let dir = tmp.path();
     fs::create_dir_all(dir.join("src")).expect("src");
     fs::create_dir_all(dir.join("c")).expect("c");
     fs::write(dir.join("c/v.h"), "long cval(void);\n").expect("header");
-    fs::write(dir.join("c/v.c"), "long cval(void) { return 1; }\n").expect("source");
+    fs::write(
+        dir.join("c/v.c"),
+        "#include \"n.h\"\nlong cval(void) { return N; }\n",
+    )
+    .expect("source");
+    fs::write(dir.join("c/n.h"), "#define N 1\n").expect("other header");
     fs::write(
         dir.join("shiba.toml"),
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies.c]\nv = { header = \"c/v.h\", sources = [\"c/v.c\"] }\n",
@@ -100,7 +115,7 @@ fn a_c_source_saved_during_the_build_is_compiled_by_the_next() {
     let cc = dir.join("cc.sh");
     fs::write(
         &cc,
-        "#!/bin/sh\ncc \"$@\" || exit\ncase \" $* \" in *v.c*)\n  if [ ! -e \"$SAVED\" ]; then\n    echo 'long cval(void) { return 2; }' > \"$SOURCE\"\n    : > \"$SAVED\"\n  fi\nesac\n",
+        "#!/bin/sh\ncc \"$@\" || exit\ncase \" $* \" in *v.c*)\n  if [ ! -e \"$SAVED\" ]; then\n    echo \"$TEXT\" > \"$SOURCE\"\n    : > \"$SAVED\"\n  fi\nesac\n",
     )
     .expect("wrapper");
     fs::set_permissions(&cc, fs::Permissions::from_mode(0o755)).expect("chmod");
@@ -112,7 +127,8 @@ fn a_c_source_saved_during_the_build_is_compiled_by_the_next() {
             .env("SHIBA_CC", &cc)
             .env("SHIBA_HOME", dir.join("home"))
             .env("SAVED", dir.join("saved"))
-            .env("SOURCE", dir.join("c/v.c"))
+            .env("SOURCE", dir.join(saved))
+            .env("TEXT", &text)
             .output()
             .expect("run shibac");
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -128,6 +144,71 @@ fn a_c_source_saved_during_the_build_is_compiled_by_the_next() {
     assert_eq!(second.0, "2", "{}", second.1);
     let third = run();
     assert_eq!(third.0, "2", "{}", third.1);
+}
+
+/// An edit to a header that only another C file includes is compiled.
+#[test]
+fn an_edit_to_a_nested_c_header_rebuilds() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = tmp.path();
+    for (file, text) in [
+        (
+            "shiba.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies.c]\nv = { header = \"c/v.h\", sources = [\"c/v.c\"] }\n",
+        ),
+        ("c/v.h", "#include \"size.h\"\nenum { SIZE = SIZE_OF_IT };\nlong cval(void);\n"),
+        ("c/size.h", "#define SIZE_OF_IT 1\n"),
+        ("c/n.h", "#define N 1\n"),
+        ("c/v.c", "#include \"n.h\"\nlong cval(void) { return N; }\n"),
+        (
+            "src/main.shiba",
+            "import c \"v.h\" as v\n\nfn main() {\n    println(\"{} {}\", unsafe { v::cval() }, v::SIZE)\n}\n",
+        ),
+    ] {
+        let path = dir.join(file);
+        fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        fs::write(path, text).expect("write");
+    }
+    assert_eq!(run(dir).trim(), "1 1");
+    assert_eq!(run(dir).trim(), "1 1");
+    fs::write(dir.join("c/n.h"), "#define N 2\n").expect("edit");
+    assert_eq!(run(dir).trim(), "2 1");
+    fs::write(dir.join("c/size.h"), "#define SIZE_OF_IT 2\n").expect("edit");
+    assert_eq!(run(dir).trim(), "2 2");
+}
+
+/// A build script that names a file it writes itself runs once.
+#[test]
+fn a_build_script_that_names_what_it_writes_runs_once() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = tmp.path();
+    fs::create_dir_all(dir.join("src")).expect("src");
+    for (file, text) in [
+        ("shiba.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n"),
+        ("src/main.shiba", "fn main() {\n    println(\"hi\")\n}\n"),
+        ("seed.txt", "a"),
+        (
+            "build.shiba",
+            "fn main() {\n    let out = std::env::var(\"OUT_DIR\").unwrap()\n    let path = format(\"{out}/made.txt\")\n    let old = std::fs::read_to_string(path.as_str()).unwrap_or(String::new())\n    std::fs::write(path.as_str(), format(\"{old}x\")).unwrap()\n    println(\"shiba:rerun-if-changed={path}\")\n    println(\"shiba:rerun-if-changed=seed.txt\")\n}\n",
+        ),
+    ] {
+        fs::write(dir.join(file), text).expect("write");
+    }
+    let runs = || {
+        let output = crate::shibac_cmd()
+            .current_dir(dir)
+            .args(["build", "--no-daemon"])
+            .output()
+            .expect("run shibac");
+        assert!(output.status.success(), "{output:?}");
+        let made = dir.join("target/shiba/debug/build/out/made.txt");
+        fs::read_to_string(made).expect("made").len()
+    };
+    assert_eq!(runs(), 1);
+    assert_eq!(runs(), 1, "nothing changed");
+    assert_eq!(runs(), 1, "nothing changed again");
+    fs::write(dir.join("seed.txt"), "b").expect("edit");
+    assert_eq!(runs(), 2, "after an edit");
 }
 
 /// Replace `from` by `to`, of the same length, in `path` and put its mtime back.

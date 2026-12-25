@@ -135,7 +135,8 @@ impl Session {
                     includes.extend(dep.include.iter().map(|dir| self.options.root.join(dir)));
                 }
                 match self.c_bindings(&header, &includes) {
-                    Ok(bindings) => {
+                    Ok((bindings, read)) => {
+                        self.import_headers.extend(read);
                         if !bindings.skipped.is_empty() {
                             let names: Vec<&str> =
                                 bindings.skipped.iter().map(String::as_str).collect();
@@ -347,12 +348,12 @@ impl Session {
     }
 
     /// The bindings of a C header: the ones kept from the last build while
-    /// what clang read is unchanged, else generated and kept.
+    /// what clang read is unchanged, else generated and kept. And each file it read.
     pub(super) fn c_bindings(
         &self,
         header: &Path,
         includes: &[PathBuf],
-    ) -> Result<incremental::Bindings, shiba_cimport::Failure> {
+    ) -> Result<(incremental::Bindings, Vec<PathBuf>), shiba_cimport::Failure> {
         let key = incremental::Bindings::key(header, includes);
         let mut hasher = rustc_hash::FxHasher::default();
         header.hash(&mut hasher);
@@ -368,21 +369,31 @@ impl Session {
                     .map(|bytes| incremental::content_key(&bytes)),
             };
             if let Some(kept) = incremental::Bindings::load(&path, key, &hash) {
-                return Ok(kept);
+                let read = kept.inputs.iter().map(|(input, _)| input.clone());
+                let read = read.collect();
+                return Ok((kept, read));
             }
         }
         let made = shiba_cimport::generate(header, includes, shiba_cimport::Lang::C)?;
         let skipped: Vec<String> = made.skipped.into_iter().map(|skip| skip.name).collect();
         let _ = fs::create_dir_all(&dir);
         if self.incremental() && real_dir(&dir) {
-            incremental::Bindings::store(&path, key, &made.inputs, &made.source, skipped.clone());
+            incremental::Bindings::store(
+                &path,
+                key,
+                &made.inputs,
+                self.build_started,
+                &made.source,
+                skipped.clone(),
+            );
         }
-        Ok(incremental::Bindings {
+        let bindings = incremental::Bindings {
             key,
             inputs: Vec::new(),
             source: made.source,
             skipped,
-        })
+        };
+        Ok((bindings, made.inputs))
     }
 
     /// The cache file of one header's bindings, written when it changed.

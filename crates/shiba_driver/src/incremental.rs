@@ -20,7 +20,7 @@ use shiba_hir::{DefId, DefKind, Package};
 use shiba_span::{FileId, SourceMap, Span};
 use siphasher::sip128::{Hasher128, SipHasher13};
 
-use crate::resident::Stamp;
+use crate::resident::{changed_since, Stamp};
 use crate::Options;
 
 /// Bumped whenever a key's inputs or the manifest's shape change.
@@ -205,14 +205,25 @@ impl Bindings {
         same.then_some(kept)
     }
 
-    /// Keeps the bindings clang made from `inputs`, or nothing when one of
-    /// them cannot be read back.
-    pub fn store(path: &Path, key: Key, inputs: &[PathBuf], source: &str, skipped: Vec<String>) {
+    /// Keeps the bindings clang made from `inputs` since `started`, or nothing when
+    /// one of them cannot be read back or may have changed under it.
+    pub fn store(
+        path: &Path,
+        key: Key,
+        inputs: &[PathBuf],
+        started: SystemTime,
+        source: &str,
+        skipped: Vec<String>,
+    ) {
         let inputs: Option<Vec<(PathBuf, Key)>> = inputs
             .iter()
             .map(|input| Some((input.clone(), content_key(&fs::read(input).ok()?))))
             .collect();
-        let Some(inputs) = inputs else {
+        // Asked after the hashes were made.
+        let same = |inputs: &Vec<(PathBuf, Key)>| {
+            !(inputs.iter()).any(|(input, _)| changed_since(input, started))
+        };
+        let Some(inputs) = inputs.filter(same) else {
             let _ = fs::remove_file(path);
             return;
         };
@@ -3687,7 +3698,7 @@ fn main() {
 
     #[test]
     fn kept_bindings_miss_when_an_input_or_the_key_changes() {
-        use super::Bindings;
+        use super::{Bindings, SystemTime};
         let dir = tempfile::tempdir().expect("tempdir");
         let header = dir.path().join("v.h");
         let record = dir.path().join("v.json");
@@ -3697,6 +3708,7 @@ fn main() {
             &record,
             key,
             std::slice::from_ref(&header),
+            SystemTime::now(),
             "source",
             vec![],
         );
@@ -3707,6 +3719,13 @@ fn main() {
         let other = Bindings::key(&header, &[dir.path().to_path_buf()]);
         assert!(Bindings::load(&record, other, &hash).is_none());
         fs::write(&header, "long w(void);\n").expect("edit");
+        assert!(Bindings::load(&record, key, &hash).is_none());
+        // Saved while clang read it: the bindings may be of the old text.
+        let started = SystemTime::now();
+        crate::resident::pass_tick(started);
+        fs::write(&header, "long x(void);\n").expect("edit");
+        let inputs = std::slice::from_ref(&header);
+        Bindings::store(&record, key, inputs, started, "source", vec![]);
         assert!(Bindings::load(&record, key, &hash).is_none());
         fs::remove_file(&header).expect("remove");
         assert!(Bindings::load(&record, key, &hash).is_none());

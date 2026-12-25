@@ -625,7 +625,8 @@ fn compile_c(
         return Ok(object.to_path_buf());
     }
     let _ = fs::remove_file(&stamp);
-    let started = resident::write_time();
+    // Just before any file saved from here on.
+    let started = resident::write_time() - std::time::Duration::from_nanos(1);
     // Else the shared cache's, else compiled and shared.
     let job = ccache::Job {
         program: &program,
@@ -674,12 +675,7 @@ fn c_inputs_older(object: &Path, deps: &Path) -> bool {
         return false;
     };
     let read = depfile_inputs(&text);
-    !read.is_empty()
-        && read.iter().all(|input| {
-            fs::metadata(input)
-                .and_then(|meta| resident::last_change(&meta))
-                .is_ok_and(|changed| changed < made)
-        })
+    !read.is_empty() && !(read.iter()).any(|input| resident::changed_since(input, made))
 }
 
 /// The files a Makefile-style depfile lists after its target: separated by

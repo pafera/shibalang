@@ -86,22 +86,6 @@ impl Stamp {
     }
 }
 
-/// When a file last changed: its mtime or, on Unix, a later change time, which a
-/// writer that puts the mtime back moves.
-pub(crate) fn last_change(meta: &fs::Metadata) -> std::io::Result<SystemTime> {
-    let mtime = meta.modified()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let since = u64::try_from(meta.ctime()).unwrap_or(0);
-        let nanos = u32::try_from(meta.ctime_nsec()).unwrap_or(0);
-        let ctime = UNIX_EPOCH.checked_add(Duration::new(since, nanos));
-        Ok(ctime.map_or(mtime, |ctime| mtime.max(ctime)))
-    }
-    #[cfg(not(unix))]
-    Ok(mtime)
-}
-
 /// The time a file written now is given; none written later is older. Linux gives
 /// that of its last clock tick, some milliseconds ago.
 pub(crate) fn write_time() -> SystemTime {

@@ -389,6 +389,7 @@ impl Session {
     ) -> Option<Vec<String>> {
         let text = fs::read_to_string(record).ok()?;
         let stamp_time = fs::metadata(stamp).and_then(|meta| meta.modified()).ok()?;
+        let done = fs::metadata(record).and_then(|meta| meta.modified()).ok()?;
         let directives: Vec<String> = text.lines().map(str::to_string).collect();
         let named: Vec<&str> = directives
             .iter()
@@ -399,9 +400,16 @@ impl Session {
         }
         // The script itself always counts: editing it re-runs it.
         let stale = std::iter::once(BUILD_SCRIPT).chain(named).any(|path| {
-            fs::metadata(package_root.join(path))
-                .and_then(|meta| crate::resident::last_change(&meta))
-                .map_or(true, |time| time > stamp_time)
+            let path = package_root.join(path);
+            // What the script wrote in its own directory is older than the record,
+            // which is written once it is done.
+            let own = record.with_file_name("out");
+            let since = if path.starts_with(own) {
+                done
+            } else {
+                stamp_time
+            };
+            crate::resident::changed_since(&path, since)
         });
         (!stale).then_some(directives)
     }
