@@ -395,42 +395,130 @@ impl Resolver<'_> {
             found
         };
         let mut found = of(None);
+        let mut trait_ = None;
         if found.is_empty() {
             let mut traits = self.assoc_traits(module, head, name, DefKind::AssocFn);
             traits.extend(self.assoc_traits(module, head, name, DefKind::AssocConst));
-            let [trait_] = traits[..] else {
+            let [only] = traits[..] else {
                 return None;
             };
-            found = of(Some(trait_));
-            let implements = impls.iter().any(|&id| self.impl_trait(id) == Some(trait_));
-            if found.is_empty() && implements {
-                found.extend(self.child(trait_, name));
+            trait_ = Some(only);
+            found = of(trait_);
+            let implements = impls.iter().any(|&id| self.impl_trait(id) == trait_);
+            if implements {
+                found.extend(self.child(only, name));
             }
         }
-        // Of several impls' consts the path does not say which.
         let first = *found.first()?;
-        let is_const = self.package.def(first).kind == DefKind::AssocConst;
-        (found.len() == 1 || !is_const).then_some(first)
+        if self.package.def(first).kind != DefKind::AssocConst {
+            // Typeck checks a fn's `Self`.
+            return Some(first);
+        }
+        let own = match set.kind {
+            hir::TypeKind::Res(Res::SelfTy, _) => &self.impl_decl(imp)?.self_ty,
+            _ => set,
+        };
+        let of_trait = || (impls.iter().copied()).filter(|&id| self.impl_trait(id) == trait_);
+        if trait_.is_some_and(|trait_| self.several_impls(head, trait_)) {
+            return None;
+        }
+        let sure: Vec<DefId> = of_trait().filter(|&id| self.surely_for(id, own)).collect();
+        // A trait's impl without the const has the trait's.
+        (sure.iter().find_map(|&id| self.child(id, name)))
+            .or_else(|| self.child(trait_.filter(|_| !sure.is_empty())?, name))
     }
 
-    fn impl_trait(&self, imp: DefId) -> Option<DefId> {
+    /// Whether a type with this head may have more than one impl of `trait_`: one with
+    /// arguments (rustc E0283), counting those for a type parameter.
+    fn several_impls(&self, head: ImplHead, trait_: DefId) -> bool {
+        let blanket = |of: &ImplHead| matches!(of, ImplHead::Def(id) if self.package.def(*id).kind == DefKind::TypeParam);
+        let mut refs = (self.impls.iter())
+            .filter(|(of, _)| **of == head || blanket(of))
+            .flat_map(|(_, impls)| impls.iter())
+            .filter_map(|&id| self.impl_decl(id)?.trait_ref.as_ref())
+            .filter(|of| of.trait_ == trait_);
+        let (Some(first), Some(second)) = (refs.next(), refs.next()) else {
+            return false;
+        };
+        ([first, second].into_iter().chain(refs)).any(|of| !of.args.is_empty())
+    }
+
+    fn impl_decl(&self, imp: DefId) -> Option<&hir::ImplDef> {
         match self.package.item(imp) {
-            Some(hir::ItemKind::Impl(decl)) => decl.trait_ref.as_ref().map(|of| of.trait_),
+            Some(hir::ItemKind::Impl(decl)) => Some(decl),
             _ => None,
         }
     }
 
-    /// Whether `Self::Out` in the impl `imp` is `assoc`: its own, or the only one of
-    /// its trait's supertraits for the type.
+    /// Whether the impl `imp` of `ty`'s head is surely for `ty`: it is for every type of
+    /// that head, or for one with the same arguments.
+    fn surely_for(&self, imp: DefId, ty: &hir::HirType) -> bool {
+        let Some(decl) = self.impl_decl(imp) else {
+            return false;
+        };
+        let mut seen = Vec::new();
+        let all = decl.where_.is_empty()
+            && match &decl.self_ty.kind {
+                hir::TypeKind::Res(Res::Def(id), args) => {
+                    // An argument left out is the parameter's default.
+                    let params = match self.package.item(*id) {
+                        Some(hir::ItemKind::Struct(item)) => item.generics.params.len(),
+                        Some(hir::ItemKind::Enum(item)) => item.generics.params.len(),
+                        _ => return false,
+                    };
+                    args.len() == params
+                        && args.iter().all(|arg| match arg.kind {
+                            hir::TypeKind::Res(Res::Def(id), _) => {
+                                let new = !seen.contains(&id);
+                                seen.push(id);
+                                new && self.package.def(id).kind == DefKind::TypeParam
+                            }
+                            _ => false,
+                        })
+                }
+                hir::TypeKind::Res(Res::Prim(_), _) => true,
+                _ => false,
+            };
+        all || self.same_plain(&decl.self_ty, ty)
+    }
+
+    /// Whether two types are the same one, both written with nothing but structs, enums,
+    /// primitives and tuples.
+    fn same_plain(&self, left: &hir::HirType, right: &hir::HirType) -> bool {
+        self.is_plain(left) && self.is_plain(right) && self.same_shape(left, right)
+    }
+
+    fn is_plain(&self, ty: &hir::HirType) -> bool {
+        match &ty.kind {
+            hir::TypeKind::Res(Res::Prim(_), _) => true,
+            hir::TypeKind::Res(Res::Def(id), args) => {
+                matches!(self.package.def(*id).kind, DefKind::Struct | DefKind::Enum)
+                    && args.iter().all(|arg| self.is_plain(arg))
+            }
+            hir::TypeKind::Tuple(parts) => parts.iter().all(|part| self.is_plain(part)),
+            _ => false,
+        }
+    }
+
+    fn impl_trait(&self, imp: DefId) -> Option<DefId> {
+        Some(self.impl_decl(imp)?.trait_ref.as_ref()?.trait_)
+    }
+
+    /// Whether `Self::Out` in the impl `imp` is surely `assoc`: its own, or a
+    /// supertrait's from an impl for the very same type. Another impl may be for another
+    /// type, or name its own parameters in `assoc`.
     fn is_own_assoc(&self, imp: DefId, assoc: DefId) -> bool {
         let data = self.package.def(assoc);
-        if data.kind != DefKind::AssocType || self.package.def(imp).kind != DefKind::Impl {
+        if data.kind != DefKind::AssocType {
             return false;
         }
-        if data.parent == Some(imp) {
-            return true;
-        }
-        let (Some(trait_), Some(head)) = (self.impl_trait(imp), self.impl_heads.get(&imp)) else {
+        let (Some(own), Some(parent)) = (self.impl_decl(imp), data.parent) else {
+            return false;
+        };
+        let Some(other) = self.impl_decl(parent) else {
+            return false;
+        };
+        let (Some(of), Some(trait_)) = (&other.trait_ref, self.impl_trait(imp)) else {
             return false;
         };
         let mut supers = Vec::new();
@@ -440,9 +528,10 @@ impl Resolver<'_> {
             DefKind::AssocType,
             &mut supers,
         );
-        let mut owners = (self.impls.get(head).into_iter().flatten())
-            .filter(|&&id| self.impl_trait(id).is_some_and(|of| supers.contains(&of)));
-        owners.next().copied() == data.parent && owners.next().is_none()
+        // A trait with arguments has several impls for one type.
+        supers == [of.trait_]
+            && (parent == imp
+                || (of.args.is_empty() && self.same_plain(&own.self_ty, &other.self_ty)))
     }
 
     /// The traits with a fn or const `name` that bound `assoc`, an
