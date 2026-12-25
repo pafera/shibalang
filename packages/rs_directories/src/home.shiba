@@ -1,0 +1,26 @@
+import c "shiba_directories.h" as ffi
+
+use std::env
+use std::path::PathBuf
+
+/// The longest path a user may have.
+const LONGEST: usize = 65_536
+
+/// The home directory on Linux and macOS: `HOME`, or that of the user's account when it is
+/// unset or empty.
+pub(package) fn home_dir() -> Option<PathBuf> {
+    match env::var("HOME") {
+        Ok(path) if !path.is_empty() => Some(PathBuf::from(path))
+        _ => account()
+    }
+}
+
+fn account() -> Option<PathBuf> {
+    let mut path = vec![0_u8; LONGEST]
+    // The call writes at most the length given.
+    let length = unsafe {
+        ffi::shiba_account_home(path.as_mut_ptr(), LONGEST as i32)
+    }
+    path.truncate(usize::try_from(length).ok()?)
+    Some(PathBuf::from(String::from_utf8(path).ok()?))
+}

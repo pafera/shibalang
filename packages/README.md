@@ -92,6 +92,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_chrono`](rs_chrono/README.md) | dates, times and time zones, as `chrono` 0.4 |
 | [`rs_cookie`](rs_cookie/README.md) | cookies, as `cookie` 0.18 |
 | [`rs_deadpool_redis`](rs_deadpool_redis/README.md) | a pool of Redis connections, as `deadpool-redis` 0.18 |
+| [`rs_directories`](rs_directories/README.md) | the user's directories, as `directories` 5 |
 | [`rs_dirs`](rs_dirs/README.md) | the user's directories, as `dirs` 6 |
 | [`rs_fancy_regex`](rs_fancy_regex/README.md) | regular expressions with look-around, as `fancy-regex` |
 | [`rs_form_urlencoded`](rs_form_urlencoded/README.md) | form and query text, as `form_urlencoded` 1 |

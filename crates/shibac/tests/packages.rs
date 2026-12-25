@@ -173,6 +173,7 @@ every_package!(
     rs_chrono_tz,
     rs_cookie,
     rs_deadpool_redis,
+    rs_directories,
     rs_dirs,
     rs_fancy_regex,
     rs_form_urlencoded,

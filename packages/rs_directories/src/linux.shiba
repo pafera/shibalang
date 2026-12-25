@@ -1,0 +1,86 @@
+use std::env
+use std::fs
+use std::path::PathBuf
+
+use crate::BaseDirs
+use crate::ProjectDirs
+use crate::UserDirs
+use crate::home::home_dir
+use crate::xdg
+
+/// The absolute path in the variable `name`.
+fn named(name: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(env::var(name).ok()?)
+    if path.is_absolute() {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+pub(package) fn base_dirs() -> Option<BaseDirs> {
+    let home = home_dir()?
+    let of = fn(name: &str, path: &str) { named(name).unwrap_or_else(fn() { home.join(path) }) }
+    let config = of("XDG_CONFIG_HOME", ".config")
+    let data = of("XDG_DATA_HOME", ".local/share")
+    Some(
+        BaseDirs {
+            home_dir: home.clone(),
+            cache_dir: of("XDG_CACHE_HOME", ".cache"),
+            config_dir: config.clone(),
+            config_local_dir: config.clone(),
+            data_dir: data.clone(),
+            data_local_dir: data,
+            executable_dir: Some(of("XDG_BIN_HOME", ".local/bin")),
+            preference_dir: config,
+            runtime_dir: named("XDG_RUNTIME_DIR"),
+            state_dir: Some(of("XDG_STATE_HOME", ".local/state")),
+        },
+    )
+}
+
+pub(package) fn user_dirs() -> Option<UserDirs> {
+    let base = base_dirs()?
+    let bytes = fs::read(base.config_dir.join("user-dirs.dirs")).unwrap_or_default()
+    let mut named = xdg::user_dirs(&String::from_utf8_lossy(&bytes), &base.home_dir)
+    Some(
+        UserDirs {
+            audio_dir: named.remove("MUSIC"),
+            desktop_dir: named.remove("DESKTOP"),
+            document_dir: named.remove("DOCUMENTS"),
+            download_dir: named.remove("DOWNLOAD"),
+            font_dir: Some(base.data_dir.join("fonts")),
+            picture_dir: named.remove("PICTURES"),
+            public_dir: named.remove("PUBLICSHARE"),
+            template_dir: named.remove("TEMPLATES"),
+            video_dir: named.remove("VIDEOS"),
+            home_dir: base.home_dir,
+        },
+    )
+}
+
+pub(package) fn project_path(_qualifier: &str, _organization: &str, application: &str) -> PathBuf {
+    let words: Vec<String> = application.split_whitespace().map(
+        fn(word) { word.to_lowercase() },
+    ).collect()
+    PathBuf::from(words.join(""))
+}
+
+pub(package) fn project_dirs(project_path: PathBuf) -> Option<ProjectDirs> {
+    let base = base_dirs()?
+    let config = base.config_dir.join(&project_path)
+    let data = base.data_dir.join(&project_path)
+    Some(
+        ProjectDirs {
+            cache_dir: base.cache_dir.join(&project_path),
+            config_dir: config.clone(),
+            config_local_dir: config.clone(),
+            data_dir: data.clone(),
+            data_local_dir: data,
+            preference_dir: config,
+            runtime_dir: base.runtime_dir.map(fn(dir) { dir.join(&project_path) }),
+            state_dir: base.state_dir.map(fn(dir) { dir.join(&project_path) }),
+            project_path,
+        },
+    )
+}

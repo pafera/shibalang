@@ -1,0 +1,69 @@
+use std::path::PathBuf
+
+use crate::BaseDirs
+use crate::ProjectDirs
+use crate::UserDirs
+use crate::home::home_dir
+
+pub(package) fn base_dirs() -> Option<BaseDirs> {
+    let home = home_dir()?
+    let support = home.join("Library/Application Support")
+    Some(
+        BaseDirs {
+            cache_dir: home.join("Library/Caches"),
+            config_dir: support.clone(),
+            config_local_dir: support.clone(),
+            data_dir: support.clone(),
+            data_local_dir: support,
+            executable_dir: None,
+            preference_dir: home.join("Library/Preferences"),
+            runtime_dir: None,
+            state_dir: None,
+            home_dir: home,
+        },
+    )
+}
+
+pub(package) fn user_dirs() -> Option<UserDirs> {
+    let home = home_dir()?
+    Some(
+        UserDirs {
+            audio_dir: Some(home.join("Music")),
+            desktop_dir: Some(home.join("Desktop")),
+            document_dir: Some(home.join("Documents")),
+            download_dir: Some(home.join("Downloads")),
+            font_dir: Some(home.join("Library/Fonts")),
+            picture_dir: Some(home.join("Pictures")),
+            public_dir: Some(home.join("Public")),
+            template_dir: None,
+            video_dir: Some(home.join("Movies")),
+            home_dir: home,
+        },
+    )
+}
+
+pub(package) fn project_path(qualifier: &str, organization: &str, application: &str) -> PathBuf {
+    let organization = organization.replace(" ", "-")
+    let application = application.replace(" ", "-")
+    let mut parts = vec![qualifier, organization.as_str(), application.as_str()]
+    parts.retain(fn(part) { !part.is_empty() })
+    PathBuf::from(parts.join("."))
+}
+
+pub(package) fn project_dirs(project_path: PathBuf) -> Option<ProjectDirs> {
+    let base = base_dirs()?
+    let support = base.config_dir.join(&project_path)
+    Some(
+        ProjectDirs {
+            cache_dir: base.cache_dir.join(&project_path),
+            config_dir: support.clone(),
+            config_local_dir: support.clone(),
+            data_dir: support.clone(),
+            data_local_dir: support,
+            preference_dir: base.preference_dir.join(&project_path),
+            runtime_dir: None,
+            state_dir: None,
+            project_path,
+        },
+    )
+}
