@@ -295,6 +295,12 @@ impl PartialEq<&str> for OsString {
     }
 }
 
+impl<'a> PartialEq<OsString> for &'a str {
+    fn eq(&self, other: &OsString) -> bool {
+        self.as_bytes() == other.bytes.as_slice()
+    }
+}
+
 impl Debug for OsString {
     fn fmt(&self, formatter: &mut Formatter) {
         formatter.write_str(&debug_name(self.bytes.as_slice()))

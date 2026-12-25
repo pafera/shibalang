@@ -140,6 +140,17 @@ impl<T, E> Result<T, E> {
         }
     }
     /// `f` applied to the value, when the operation succeeded, flattening its
+    /// `other` after an `Ok`, else this error.
+    pub fn and<U>(self, other: Result<U, E>) -> Result<U, E> {
+        match self {
+            Ok(_) => {
+                other
+            }
+            Err(error) => {
+                Err(error)
+            }
+        }
+    }
     /// result.
     pub fn and_then<U, F>(self, f: F) -> Result<U, E> where F: FnOnce(T) -> Result<U, E> {
         match self {
