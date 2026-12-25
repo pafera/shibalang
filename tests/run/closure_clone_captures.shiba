@@ -1,3 +1,4 @@
+//! windows-llvm: skip a panic skips drops in LLVM code on Windows (docs/windows.md)
 //! wasm: skip no catch point on wasm32-wasip1 (a panic ends the process)
 //! panic: unwind
 //! stdout:

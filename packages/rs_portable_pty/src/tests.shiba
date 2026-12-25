@@ -13,6 +13,7 @@ fn size(rows: u16, cols: u16) -> PtySize {
     PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }
 }
 
+#[cfg(unix)]
 fn sh(script: &str) -> CommandBuilder {
     let mut command = CommandBuilder::new("/bin/sh")
     command.args(["-c", script])
@@ -32,6 +33,7 @@ fn all(mut reader: Box<dyn Read + Send>) -> String {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_program_runs_in_a_terminal() {
     let pair = native_pty_system().openpty(size(30, 100)).unwrap()
@@ -51,6 +53,7 @@ fn a_program_runs_in_a_terminal() {
     assert_eq(reading.join().unwrap().as_str(), "30 100\r\n/\r\né b\r\ntty\r\n")
 }
 
+#[cfg(unix)]
 #[test]
 fn input_goes_in_and_ends() {
     let pair = native_pty_system().openpty(PtySize::default()).unwrap()
@@ -75,6 +78,7 @@ fn input_goes_in_and_ends() {
     assert_eq(reading.join().unwrap().as_str(), "11 22\r\nend text\r\n")
 }
 
+#[cfg(unix)]
 #[test]
 fn a_program_is_ended_from_another_thread() {
     let pair = native_pty_system().openpty(PtySize::default()).unwrap()
@@ -94,6 +98,67 @@ fn a_program_is_ended_from_another_thread() {
     pair.master.try_clone_reader().unwrap().read_exact(&mut line).unwrap()
     child.kill().unwrap()
     assert(child.wait().unwrap().to_string().starts_with("Terminated by Killed"))
+}
+
+#[cfg(windows)]
+#[test]
+fn a_program_runs_in_a_console() {
+    let pair = native_pty_system().openpty(size(30, 100)).unwrap()
+    let reader = pair.master.try_clone_reader().unwrap()
+    let reading = std::thread::spawn(fn() { all(reader) })
+    let mut command = CommandBuilder::new("cmd")
+    command.args(["/c", "echo %PTY_VALUE%& exit 3"])
+    command.env("PTY_VALUE", "a value")
+    let mut child = pair.slave.spawn_command(command).unwrap()
+    drop(pair.slave)
+    assert_eq(child.wait().unwrap().exit_code(), 3)
+    drop(pair.master)
+    let text = reading.join().unwrap()
+    assert(text.contains("a value"), text)
+}
+
+#[cfg(windows)]
+#[test]
+fn a_console_takes_input_and_a_size() {
+    let pair = native_pty_system().openpty(PtySize::default()).unwrap()
+    let mut command = CommandBuilder::new("cmd")
+    command.args(["/v:on", "/c", "echo ready& set /p A=& echo got !A!& mode con"])
+    let mut child = pair.slave.spawn_command(command).unwrap()
+    drop(pair.slave)
+    let mut reader = pair.master.try_clone_reader().unwrap()
+    // Windows can lose a new size that comes before the program runs.
+    let mut first = String::new()
+    let mut part = [0u8; 256]
+    while !first.contains("ready") {
+        let count = reader.read(&mut part).unwrap()
+        assert(count > 0, first)
+        first += &String::from_utf8_lossy(&part[..count])
+    }
+    let reading = std::thread::spawn(fn() { all(reader) })
+    let mut writer = pair.master.take_writer().unwrap()
+    assert(pair.master.take_writer().is_err())
+    pair.master.resize(size(33, 77)).unwrap()
+    assert(pair.master.get_size().unwrap() == size(33, 77))
+    writer.write_all(b"text\r\n").unwrap()
+    assert(child.wait().unwrap().success())
+    drop(pair.master)
+    let text = reading.join().unwrap()
+    assert(text.contains("got text") && text.contains("33") && text.contains("77"), text)
+}
+
+#[cfg(windows)]
+#[test]
+fn a_console_program_is_ended_from_another_thread() {
+    let pair = native_pty_system().openpty(PtySize::default()).unwrap()
+    let mut command = CommandBuilder::new("ping")
+    command.args(["-n", "100", "127.0.0.1"])
+    let mut child = pair.slave.spawn_command(command).unwrap()
+    assert(child.try_wait().unwrap().is_none())
+    let mut killer = child.clone_killer()
+    let (sender, receiver) = mpsc::channel()
+    std::thread::spawn(move fn() { sender.send(child.wait().unwrap()) })
+    killer.kill().unwrap()
+    assert_eq(receiver.recv().unwrap().exit_code(), 1)
 }
 
 #[test]

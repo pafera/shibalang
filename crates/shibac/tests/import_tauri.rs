@@ -154,7 +154,7 @@ fn commands_and_files_of_a_tauri_program() {
     // The packages beside std are the bundled ones, so std goes beside the stand-in.
     let std = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
     let std = std.canonicalize().expect("std");
-    let beside = dir.path().join("home/std");
+    let beside = dir.path().join("home").join("std");
     #[cfg(unix)]
     std::os::unix::fs::symlink(std, &beside).expect("link");
     // A symlink needs Developer Mode on Windows.
