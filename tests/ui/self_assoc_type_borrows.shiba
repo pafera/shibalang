@@ -1,0 +1,88 @@
+// `Self::Item` of another impl keeps the borrow its type names.
+use std::iter::DoubleEndedIterator
+
+struct It<'a, T>(&'a [T])
+
+impl<'a, T> Iterator for It<'a, T> {
+    type Item = &'a T
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.first()
+    }
+}
+
+impl<'b, U> DoubleEndedIterator for It<'b, U> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.0.last()
+    }
+}
+
+fn dangling() {
+    let kept
+    {
+        let v = vec![1]
+        kept = It(&v).next_back()
+//~ E0805 23:19
+    }
+    println("{kept:?}")
+}
+
+fn longer<'a, 'b>(_a: &'a [i64], b: &'b [i64]) -> Option<&'a i64> {
+    It(b).next_back()
+//~ E0805 30:5
+}
+
+trait A {
+    type Out
+}
+
+trait C {
+    type Out
+}
+
+trait Two: A + C {
+    fn f() -> usize
+}
+
+struct S
+
+impl A for S {
+    type Out = u8
+}
+
+impl C for S {
+    type Out = i64
+}
+
+// Both supertraits have an `Out`.
+impl Two for S {
+    fn f() -> usize {
+        std::mem::size_of::<Self::Out>()
+//~ E0409 59:35
+    }
+}
+
+fn main() {}
+
+trait Gen<T> {
+    type Of
+}
+
+impl Gen<u8> for S {
+    type Of = u8
+}
+
+impl Gen<i64> for S {
+    type Of = i64
+}
+
+trait Both: Gen<u8> + Gen<i64> {
+    fn size() -> usize
+}
+
+// One supertrait at two arguments.
+impl Both for S {
+    fn size() -> usize {
+        std::mem::size_of::<Self::Of>()
+//~ E0724 85:29
+    }
+}

@@ -1,0 +1,189 @@
+//! stdout:
+//! 8 1 301 5
+//! 8 1099511627776
+//! 1 1
+//! [3, 2, 1] Some(3)
+//! b
+//! [(1, 'x'), (1, 'x')] Some((true, 7)) 3
+//! exit: 0
+// `Self::Out` in an impl is the associated type its own trait's supertrait has for that
+// very type, whatever other impls there are and what they call their parameters.
+struct X<T>(T)
+
+trait A {
+    type Out
+    fn a() -> usize
+}
+
+trait B: A {
+    fn e() -> usize
+    fn d(x: Self::Out) -> Self::Out
+}
+
+impl A for X<u8> {
+    type Out = u8
+    fn a() -> usize {
+        std::mem::size_of::<Self::Out>()
+    }
+}
+
+impl A for X<i64> {
+    type Out = i64
+    fn a() -> usize {
+        std::mem::size_of::<Self::Out>()
+    }
+}
+
+impl B for X<i64> {
+    fn e() -> usize {
+        std::mem::size_of::<Self::Out>()
+    }
+    fn d(x: Self::Out) -> Self::Out {
+        let y: Self::Out = x
+        y + 1
+    }
+}
+
+impl B for X<u8> {
+    fn e() -> usize {
+        std::mem::size_of::<Self::Out>()
+    }
+    fn d(x: u8) -> u8 {
+        x + 2
+    }
+}
+
+struct M<K, V>(K, V)
+
+impl<K, V> A for M<K, V> {
+    type Out = V
+    fn a() -> usize {
+        std::mem::size_of::<Self::Out>()
+    }
+}
+
+// The parameters the other way round.
+impl<V, K> B for M<V, K> {
+    fn e() -> usize {
+        std::mem::size_of::<Self::Out>()
+    }
+    fn d(x: Self::Out) -> Self::Out {
+        x
+    }
+}
+
+struct S
+
+trait C {
+    type Out
+}
+
+trait D: C {
+    fn s() -> usize
+}
+
+impl A for S {
+    type Out = i64
+    fn a() -> usize {
+        0
+    }
+}
+
+impl C for S {
+    type Out = u8
+}
+
+impl D for S {
+    fn s() -> usize {
+        std::mem::size_of::<Self::Out>()
+    }
+}
+
+trait G<T> {
+    type Out
+}
+
+trait H: G<u8> {
+    fn h() -> usize
+}
+
+impl G<i64> for S {
+    type Out = i64
+}
+
+impl G<u8> for S {
+    type Out = u8
+}
+
+impl H for S {
+    fn h() -> usize {
+        std::mem::size_of::<Self::Out>()
+    }
+}
+
+struct It<'a, T>(&'a [T])
+
+impl<'a, T> Iterator for It<'a, T> {
+    type Item = &'a T
+    fn next(&mut self) -> Option<Self::Item> {
+        let (first, rest) = self.0.split_first()?
+        self.0 = rest
+        Some(first)
+    }
+}
+
+impl<'b, U> DoubleEndedIterator for It<'b, U> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        let (last, rest) = self.0.split_last()?
+        self.0 = rest
+        let found: Option<Self::Item> = Some(last)
+        found
+    }
+}
+
+trait Pairs: A {
+    type Two
+    const Z: usize
+    fn many(x: Self::Out) -> Vec<Self::Out>
+    fn two(x: Self::Out) -> Self::Two
+}
+
+struct P<X, Y>(X, Y)
+
+impl<X, Y> A for P<X, Y> {
+    type Out = (X, Y)
+    fn a() -> usize {
+        1
+    }
+}
+
+impl<Y, X> Pairs for P<Y, X> where Y: Clone, X: Clone {
+    type Two = Option<Self::Out>
+    const Z: usize = 3
+    fn many(x: Self::Out) -> Vec<Self::Out> {
+        let twice = fn(v: &Self::Out) -> Self::Out { v.clone() }
+        vec![twice(&x), x]
+    }
+    fn two(x: Self::Out) -> Self::Two {
+        Some(x)
+    }
+}
+
+fn last<'a>(s: &'a [String]) -> &'a str {
+    It(s).next_back().unwrap().as_str()
+}
+
+fn main() {
+    println("{} {} {} {}", X::<i64>::e(), X::<u8>::e(), X::<i64>::d(300), X::<u8>::d(3))
+    println("{} {}", M::<u8, i64>::e(), M::<u8, i64>::d(1 << 40))
+    println("{} {}", S::s(), S::h())
+    let v = vec![1, 2, 3]
+    println("{:?} {:?}", It(&v).rev().collect::<Vec<_>>(), It(&v).next_back())
+    println("{}", last(&["a".to_string(), "b".to_string()]))
+    println(
+        "{:?} {:?} {}",
+        P::<u8, char>::many((1, 'x')),
+        P::<bool, i64>::two((true, 7)),
+        P::<u8, u8>::Z,
+    )
+}

@@ -937,6 +937,7 @@ impl Shared<'_> {
             test_items: FxHashSet::default(),
             call_paren: None,
             alias_heads: FxHashMap::default(),
+            supertraits: FxHashMap::default(),
             via_alias: None,
             synth_id: SYNTHETIC.0,
         };
@@ -1093,6 +1094,8 @@ struct Resolver<'a> {
     impl_heads: Cow<'a, FxHashMap<DefId, ImplHead>>,
     /// What each type alias starts with, until its item is lowered.
     alias_heads: FxHashMap<DefId, ImplHead>,
+    /// Each trait's supertraits, until its item is lowered.
+    supertraits: FxHashMap<DefId, Vec<DefId>>,
     /// Each large module's children by name, and how many it indexed;
     /// children are only appended.
     by_name: RefCell<FxHashMap<DefId, ByName>>,
@@ -1388,6 +1391,7 @@ impl<'a> Resolver<'a> {
             weak: RefCell::default(),
             call_paren: None,
             alias_heads: FxHashMap::default(),
+            supertraits: FxHashMap::default(),
             via_alias: None,
             synth_id: SYNTHETIC.0,
             failed: Cow::Owned(FxHashMap::default()),

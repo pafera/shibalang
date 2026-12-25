@@ -3,7 +3,7 @@
 use std::any::{Any, TypeId};
 use std::hash::BuildHasher;
 use std::ops::Range;
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use shiba_ast::rehome::{Move, Rehome};
@@ -340,6 +340,10 @@ pub struct GlobalCtxt<'pkg> {
     pointer_size: u64,
     /// The variances of each definition's lifetime and type parameters.
     variances: Mutex<FxHashMap<DefId, Variances>>,
+    /// Each trait's impls as written, for lowering, which comes before `trait_impls`.
+    written_impls: OnceLock<FxHashMap<DefId, Vec<DefId>>>,
+    /// The impl headers lowered before their turn.
+    headers: Mutex<FxHashMap<DefId, Option<TraitRef>>>,
 }
 
 /// A [`GlobalCtxt`] without the package it borrows, kept by a resident
@@ -567,6 +571,8 @@ impl Detached {
             consts: crate::consts::Cache::default(),
             pointer_size,
             variances: Mutex::default(),
+            written_impls: OnceLock::new(),
+            headers: Mutex::default(),
         };
         // Only a generics span can name a moved position.
         for (id, data) in pkg.iter_defs() {
@@ -687,6 +693,26 @@ impl<'pkg> GlobalCtxt<'pkg> {
     /// Every impl block in the package, in definition order.
     pub fn impls(&self) -> &[DefId] {
         &self.impls
+    }
+
+    /// Every impl block of a trait, before the traits are lowered.
+    pub(crate) fn written_impls(&self, trait_: DefId) -> &[DefId] {
+        let all = self.written_impls.get_or_init(|| {
+            let mut all: FxHashMap<DefId, Vec<DefId>> = FxHashMap::default();
+            for &id in &self.impls {
+                if let Some(ItemKind::Impl(def)) = self.pkg().item(id) {
+                    if let Some(of) = &def.trait_ref {
+                        all.entry(of.trait_).or_default().push(id);
+                    }
+                }
+            }
+            all
+        });
+        all.get(&trait_).map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn headers(&self) -> MutexGuard<'_, FxHashMap<DefId, Option<TraitRef>>> {
+        self.headers.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The impl blocks that define a method called `name`.
@@ -929,6 +955,8 @@ impl<'pkg> GlobalCtxt<'pkg> {
             consts: crate::consts::Cache::default(),
             pointer_size: 8,
             variances: Mutex::default(),
+            written_impls: OnceLock::new(),
+            headers: Mutex::default(),
         }
     }
 
@@ -963,6 +991,8 @@ impl<'pkg> GlobalCtxt<'pkg> {
             consts: _,
             pointer_size,
             variances: _,
+            written_impls: _,
+            headers: _,
         } = self;
         Detached {
             tcx: tcx.detach(),
@@ -1803,11 +1833,18 @@ impl<'pkg> GlobalCtxt<'pkg> {
         let mut opaques: Vec<(DefId, Vec<OpaqueBounds>)> = Vec::new();
         let mut impl_traits: Vec<(DefId, TraitRef)> = Vec::new();
 
+        // Supertraits, then impls: a where-clause may name an impl's `Self::Out`.
+        let mut order = ids.clone();
+        order.sort_by_key(|&id| match pkg.item(id) {
+            Some(ItemKind::Trait(_)) => 0,
+            Some(ItemKind::Impl(_)) => 1,
+            _ => 2,
+        });
         // Where-clauses first: a type lowered below is a projection only once
         // the bound that says which parameter it belongs to is known, and an
         // impl's `type Error = U::Error` is lowered in the same pass as the
         // impl that bounds `U`.
-        for &id in &ids {
+        for &id in &order {
             let (bounds, bindings) = {
                 let mut lower = Lowerer::new(self, sink);
                 match pkg.item(id) {
@@ -1864,6 +1901,8 @@ impl<'pkg> GlobalCtxt<'pkg> {
                 self.bindings.entry(id).or_default().extend(bindings);
             }
         }
+        // Those were lowered without all the bounds.
+        self.headers().clear();
 
         for &id in &ids {
             let mut lower = Lowerer::new(self, sink);

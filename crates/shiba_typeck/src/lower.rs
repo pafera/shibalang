@@ -571,6 +571,11 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
         let impl_owned = data
             .parent
             .is_some_and(|parent| self.ctxt.pkg().def(parent).kind == DefKind::Impl);
+        if base.is_none() {
+            if let Some(ty) = self.super_assoc(owner, id, span) {
+                return ty;
+            }
+        }
         if impl_owned {
             if let Some(ItemKind::TypeAlias(alias)) = self.ctxt.pkg().item(id) {
                 if let Some(ty) = alias.ty.clone() {
@@ -643,6 +648,245 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
         self.ctxt
             .tcx()
             .intern(TyKind::Param(ASSOC_PARAM_BASE + position, name))
+    }
+
+    /// The trait of the impl `imp`, read from its header where that is not lowered yet.
+    fn impl_trait(&mut self, imp: DefId) -> Option<TraitRef> {
+        if let Some(own) = self.ctxt.impl_trait_ref(imp) {
+            return Some(own.clone());
+        }
+        if let Some(own) = self.ctxt.headers().get(&imp) {
+            return own.clone();
+        }
+        let Some(ItemKind::Impl(def)) = self.ctxt.pkg().item(imp) else {
+            return None;
+        };
+        // `Self::Out` in the header itself.
+        self.ctxt.headers().insert(imp, None);
+        // The header's own errors are reported where it is lowered.
+        let mut sink = ErrorSink::new();
+        let mut lower = Lowerer::new(self.ctxt, &mut sink);
+        let self_ty = lower.ty(imp, &def.self_ty);
+        let own = (def.trait_ref.as_ref()).map(|of| lower.trait_ref(imp, of, self_ty));
+        self.ctxt.headers().insert(imp, own.clone());
+        own
+    }
+
+    /// `Self::Out` in an impl, where `Out` is a supertrait's: the type that the
+    /// supertrait's impl for `Self` gives it, or `<Self as Super>::Out` where the headers
+    /// alone do not say which impl that is.
+    fn super_assoc(&mut self, owner: DefId, assoc: DefId, span: Span) -> Option<Ty> {
+        let pkg = self.ctxt.pkg();
+        let tcx = self.ctxt.tcx();
+        let mut above = std::iter::successors(Some(owner), |&id| pkg.def(id).parent);
+        let imp = above.find(|&id| pkg.def(id).kind == DefKind::Impl)?;
+        let trait_ = pkg.def(assoc).parent?;
+        if pkg.def(trait_).kind != DefKind::Trait {
+            return None;
+        }
+        let name = pkg.def(assoc).name;
+        let own = self.impl_trait(imp)?;
+        let supers = crate::check::elaborate(self.ctxt, vec![own.clone()]);
+        let mut found = supers.iter().filter(|bound| bound.trait_ == trait_);
+        let bound = found.next()?;
+        if found.next().is_some() {
+            let message = format!(
+                "`{name}` is ambiguous: `{}` is a supertrait of `{}` more than once; write \
+                 `<Self as {}<..>>::{name}`",
+                pkg.def(trait_).name,
+                pkg.def(own.trait_).name,
+                pkg.def(trait_).name,
+            );
+            self.sink
+                .emit(Diagnostic::error(codes::E0724, span, message));
+            return Some(tcx.error());
+        }
+        if let Some(ty) =
+            (self.assoc_of_impl(bound, name)).or_else(|| self.assoc_of_where(imp, bound, assoc))
+        {
+            return Some(ty);
+        }
+        let mut args = vec![GenericArg::Ty(bound.self_ty)];
+        args.extend(bound.substs.0.iter().copied());
+        Some(tcx.intern(TyKind::Projection {
+            trait_,
+            substs: Substs::new(args),
+            name,
+        }))
+    }
+
+    /// The associated type `name` in the one impl whose header fits `bound`, for the
+    /// type of `bound`. `None` where several do, for their bounds to choose, or for the
+    /// parameters: at `X<T>` an impl for `X<u8>` may be the one meant.
+    fn assoc_of_impl(&mut self, bound: &TraitRef, name: Symbol) -> Option<Ty> {
+        /// Each parameter, and a `dyn` that holds one, as a type that matches any.
+        struct Open(bool);
+        impl Folder for Open {
+            fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+                match tcx.kind_ref(ty) {
+                    TyKind::Param(..) | TyKind::Projection { .. } => {
+                        self.0 = true;
+                        tcx.error()
+                    }
+                    TyKind::Dyn(..) => {
+                        let outer = std::mem::replace(&mut self.0, false);
+                        let folded = shiba_types::fold_ty(self, tcx, ty);
+                        let holds = std::mem::replace(&mut self.0, outer);
+                        self.0 |= holds;
+                        if holds {
+                            tcx.error()
+                        } else {
+                            folded
+                        }
+                    }
+                    _ => shiba_types::fold_ty(self, tcx, ty),
+                }
+            }
+        }
+        let pkg = self.ctxt.pkg();
+        let tcx = self.ctxt.tcx();
+        let open = Open(false).fold_trait_ref(tcx, bound.clone());
+        let head = match *tcx.kind_ref(bound.self_ty) {
+            TyKind::Adt(adt, _) => Some(adt),
+            _ => None,
+        };
+        let mut found = None;
+        for &imp in self.ctxt.written_impls(bound.trait_) {
+            let Some(ItemKind::Impl(def)) = pkg.item(imp) else {
+                continue;
+            };
+            // Another struct's or enum's.
+            if let (Some(head), TypeKind::Res(Res::Def(of), _)) = (head, &def.self_ty.kind) {
+                if *of != head && matches!(pkg.def(*of).kind, DefKind::Struct | DefKind::Enum) {
+                    continue;
+                }
+            }
+            let header = self.impl_trait(imp)?;
+            let fits = self.header_at(imp, &header, &open).is_some();
+            if fits && found.replace((imp, header)).is_some() {
+                return None;
+            }
+        }
+        let (imp, header) = found?;
+        let types = self.header_at(imp, &header, bound)?;
+        let types: Vec<Ty> = types.into_iter().collect::<Option<_>>()?;
+        let item = (pkg.children(imp).iter().copied())
+            .find(|&item| pkg.def(item).kind == DefKind::AssocType && pkg.def(item).name == name)?;
+        let Some(ItemKind::TypeAlias(alias)) = pkg.item(item) else {
+            return None;
+        };
+        if self.stack.contains(&item) {
+            return None;
+        }
+        self.stack.push(item);
+        let ty = self.ty(item, alias.ty.as_ref()?);
+        self.stack.pop();
+        Some(self.instance(imp, &header, bound, &types).subst(tcx, ty))
+    }
+
+    /// The type that a where-clause of the impl `imp` binds `assoc` to for `bound`:
+    /// `where X<T>: Super<Out = u8>`.
+    fn assoc_of_where(&mut self, imp: DefId, bound: &TraitRef, assoc: DefId) -> Option<Ty> {
+        let Some(ItemKind::Impl(def)) = self.ctxt.pkg().item(imp) else {
+            return None;
+        };
+        // `Self: Super<Out = Self::Out>` says nothing.
+        if self.stack.contains(&imp) {
+            return None;
+        }
+        for clause in &def.where_ {
+            for of in clause.traits.iter().filter(|of| of.trait_ == bound.trait_) {
+                let Some(binding) = of.bindings.iter().find(|binding| binding.assoc == assoc)
+                else {
+                    continue;
+                };
+                // The clause's own errors are reported where it is lowered.
+                let mut sink = ErrorSink::new();
+                let mut lower = Lowerer::new(self.ctxt, &mut sink);
+                lower.stack.clone_from(&self.stack);
+                lower.stack.push(imp);
+                let subject = match &clause.proj {
+                    Some(ty) => lower.ty(imp, ty),
+                    None if clause.self_ty => bound.self_ty,
+                    None => {
+                        let param = TypeKind::Res(Res::Def(clause.param), Vec::new());
+                        let ty = HirType {
+                            kind: param,
+                            ..binding.ty.clone()
+                        };
+                        lower.ty(imp, &ty)
+                    }
+                };
+                if subject == bound.self_ty && lower.trait_ref(imp, of, subject) == *bound {
+                    return Some(lower.ty(imp, &binding.ty));
+                }
+            }
+        }
+        None
+    }
+
+    /// The impl's type parameters where its `header` matches `at`.
+    fn header_at(&self, imp: DefId, header: &TraitRef, at: &TraitRef) -> Option<Vec<Option<Ty>>> {
+        let mut types = vec![None; self.ctxt.generics_of(imp).params.len()];
+        let matches = probe::match_ty(self.ctxt, header.self_ty, at.self_ty, &mut types)
+            && header.substs.tys().count() == at.substs.tys().count()
+            && (header.substs.tys().zip(at.substs.tys()))
+                .all(|(of, ty)| probe::match_ty(self.ctxt, of, ty, &mut types));
+        matches.then_some(types)
+    }
+
+    /// The arguments of the impl `imp` at `bound`, which its `header` matches with `types`
+    /// for its type parameters: its lifetimes are those at the same places in `bound`.
+    fn instance(&self, imp: DefId, header: &TraitRef, bound: &TraitRef, types: &[Ty]) -> Substs {
+        /// A type's lifetimes in order.
+        #[derive(Default)]
+        struct Regions(Vec<Region>);
+        impl Folder for Regions {
+            fn fold_region(&mut self, _: &TyCtxt, region: Region) -> Region {
+                self.0.push(region);
+                region
+            }
+        }
+        struct Erase;
+        impl Folder for Erase {
+            fn fold_region(&mut self, _: &TyCtxt, _: Region) -> Region {
+                Region::Erased
+            }
+        }
+        let tcx = self.ctxt.tcx();
+        let lifetimes = self.ctxt.generics_of(imp).lifetimes.len();
+        let args = |regions: &mut dyn Iterator<Item = Region>,
+                    types: &mut dyn Iterator<Item = Ty>| {
+            let mut args: Vec<GenericArg> = regions.map(GenericArg::Region).collect();
+            args.extend(types.map(GenericArg::Ty));
+            Substs::new(args)
+        };
+        // The types' own lifetimes are not the header's.
+        let plain = args(
+            &mut (0..lifetimes as u32).map(Region::Param),
+            &mut types.iter().map(|&ty| Erase.fold_ty(tcx, ty)),
+        );
+        let mut of = Regions::default();
+        of.fold_ty(tcx, plain.subst(tcx, header.self_ty));
+        for arg in &header.substs.0 {
+            match *arg {
+                GenericArg::Ty(ty) => {
+                    of.fold_ty(tcx, plain.subst(tcx, ty));
+                }
+                GenericArg::Region(region) => of.0.push(region),
+            }
+        }
+        let mut at = Regions::default();
+        at.fold_trait_ref(tcx, bound.clone());
+        let mut regions = vec![Region::Erased; lifetimes];
+        for (of, at) in of.0.into_iter().zip(at.0) {
+            if let Region::Param(index) = of {
+                if let Some(slot) = regions.get_mut(index as usize) {
+                    *slot = at;
+                }
+            }
+        }
+        args(&mut regions.into_iter(), &mut types.iter().copied())
     }
 
     /// The one bound on `owner`'s parameters that names `trait_`, if exactly

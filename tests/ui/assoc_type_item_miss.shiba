@@ -132,21 +132,13 @@ impl Has2 for N<i64> {
     }
 }
 
-// `Out` may be the one of `N<u8>`.
-impl Up for N<i64> {
-    fn up() -> i64 {
-        Self::Out::BITS as i64
-//~ E0409 138:20
-    }
-}
-
 trait Also {
     type Out: A
 }
 
 fn either<T>() -> i64 where T: Has + Also {
     T::Out::f()
-//~ E0409 148:13
+//~ E0409 140:13
 }
 
 struct X<T>(T)
@@ -168,7 +160,7 @@ impl Has2 for Q {
     type Out = X<i64>
     fn get() -> X<i64> {
         let _ = Self::Out::N
-//~ E0409 170:28
+//~ E0409 162:28
         X(0)
     }
 }
@@ -186,6 +178,6 @@ impl<T> Has2 for M<T> {
 impl<V> Up for M<Vec<V>> {
     fn up() -> i64 {
         Self::Out::new().len() as i64
-//~ E0409 188:20
+//~ E0409 180:20
     }
 }
