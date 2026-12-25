@@ -87,7 +87,7 @@ std::sync      Mutex, RwLock, Arc, Weak, Condvar, Notify, Once, OnceLock, LazyLo
 std::collections  BTreeMap, BTreeSet, VecDeque, BinaryHeap
 std::fmt       Display, Debug, format, write
 std::str       parsing, splitting, utf8
-std::mem       size_of, align_of, swap, replace, take, forget, drop
+std::mem       size_of, align_of, swap, replace, take, forget, drop, ManuallyDrop
 std::num       NonZeroU32, NonZeroU64, NonZeroUsize, Wrapping, TryFromIntError, ParseIntError, ParseFloatError, ParseBoolError, ParseCharError, ParseError, IntErrorKind
 std::iter      once, empty, repeat, repeat_n, from_fn, successors, zip, Iterator, IntoIterator, DoubleEndedIterator, ExactSizeIterator
 std::array     from_fn, TryFromSliceError; `[T; N]` of every length: map, the derivable traits, IntoIterator, AsRef<[T]>, TryFrom<&[T]>

@@ -28,6 +28,7 @@ const KNOWN: &[&str] = &[
     "json",
     "may_dangle",
     "must_use",
+    "no_drop",
     "not_prelude",
     "repr",
     "should_panic",
@@ -63,7 +64,7 @@ pub fn check(attrs: &[Attr], in_std: bool, variant: bool, sink: &mut ErrorSink) 
             continue;
         }
         if KNOWN.contains(&name) {
-            if matches!(name, "may_dangle" | "not_prelude") && !in_std {
+            if matches!(name, "may_dangle" | "no_drop" | "not_prelude") && !in_std {
                 sink.emit(Diagnostic::error(
                     codes::E0501,
                     attr.span,

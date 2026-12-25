@@ -1,0 +1,32 @@
+// It drops nothing, but what it holds is borrowed all the same (tests/run/manually_drop.shiba).
+use std::mem::ManuallyDrop
+
+struct Reads<'a>(&'a String)
+
+impl Drop for Reads<'_> {
+    fn drop(&mut self) {
+        println("reads {}", self.0)
+    }
+}
+
+fn read_after() {
+    let mut text = "abc".to_string()
+    let held = ManuallyDrop::new(Reads(&text))
+    text = "changed".to_string() //~ E0804 15:5
+    println("{}", held.0)
+}
+
+fn used_after_move() {
+    let held = ManuallyDrop::new("a".to_string())
+    let other = held
+    println("{}", held.len()) //~ E0801 22:19
+}
+
+// Taken out, it is dropped as usual.
+fn inner() {
+    let mut inner
+    let text = "abc".to_string()
+    inner = ManuallyDrop::into_inner(ManuallyDrop::new(Reads(&text))) //~ E0805 29:62
+}
+
+fn main() {}

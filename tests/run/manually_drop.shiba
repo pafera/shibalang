@@ -1,0 +1,138 @@
+//! stdout:
+//! 1 2 3
+//! 2 1 2
+//! drop 8
+//! drop 1
+//! drop 3
+//! --
+//! inner 2
+//! drop 2
+//! drop 1
+//! drop 3
+//! --
+//! drop 3
+//! 4
+//! --
+//! abc
+//! changed
+//! --
+//! 1
+//! drop 1
+//! 2 4
+//! ManuallyDrop { value: 5 } 6 true
+//! ManuallyDrop { value: [] } true
+//! Some("one")
+//! guard 2
+//! drop 2
+//! exit: 0
+use std::collections::HashMap
+use std::mem
+use std::mem::{ManuallyDrop}
+
+struct D(i32)
+
+impl Drop for D {
+    fn drop(&mut self) {
+        println("drop {}", self.0)
+    }
+}
+
+struct Holds {
+    before: D
+    kept: ManuallyDrop<D>
+    after: D
+}
+
+struct Guard { value: ManuallyDrop<D> }
+
+impl Guard {
+    fn into_value(self) -> D {
+        let mut own = ManuallyDrop::new(self)
+        unsafe {
+            ManuallyDrop::take(&mut own.value)
+        }
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        println("guard {}", self.value.0)
+        unsafe {
+            ManuallyDrop::drop(&mut self.value)
+        }
+    }
+}
+
+enum Either {
+    One(ManuallyDrop<D>)
+    Two(D)
+}
+
+struct Reads<'a>(&'a String)
+
+impl Drop for Reads<'_> {
+    fn drop(&mut self) {
+        println("reads {}", self.0)
+    }
+}
+
+fn holders() {
+    let holds = Holds { before: D(1), kept: ManuallyDrop::new(D(2)), after: D(3) }
+    println("{} {} {}", holds.before.0, holds.kept.0, holds.after.0)
+    let all = [ManuallyDrop::new(D(4)), ManuallyDrop::new(D(5))]
+    let list = vec![ManuallyDrop::new(D(6))]
+    let either = [Either::One(ManuallyDrop::new(D(7))), Either::Two(D(8))]
+    println("{} {} {}", all.len(), list.len(), either.len())
+}
+
+fn moved_out() {
+    let holds = Holds { before: D(1), kept: ManuallyDrop::new(D(2)), after: D(3) }
+    let kept = holds.kept
+    let inner = ManuallyDrop::into_inner(kept)
+    println("inner {}", inner.0)
+}
+
+fn replaced() {
+    let mut slot = ManuallyDrop::new(D(1))
+    slot = ManuallyDrop::new(D(2))
+    slot.0 = 3
+    *slot = D(4)
+    println("{}", slot.0)
+}
+
+// It drops nothing, so what it holds may read a borrow that has ended.
+fn past_its_borrow() {
+    let mut text = "abc".to_string()
+    let held = ManuallyDrop::new(Reads(&text))
+    println("{}", held.0)
+    text = "changed".to_string()
+    println("{text}")
+}
+
+const FIVE: i32 = ManuallyDrop::into_inner(ManuallyDrop::new(5))
+
+fn main() {
+    holders()
+    println("--")
+    moved_out()
+    println("--")
+    replaced()
+    println("--")
+    past_its_borrow()
+    println("--")
+    let guard = Guard { value: ManuallyDrop::new(D(1)) }
+    println("{}", guard.into_value().0)
+    let again = Guard { value: ManuallyDrop::new(D(2)) }
+    println("{} {}", again.value.0, mem::size_of::<ManuallyDrop<D>>())
+    let copied = ManuallyDrop::new(FIVE)
+    let copy = copied
+    println("{copied:?} {} {}", *copy + 1, copied == copy)
+    println(
+        "{:?} {}",
+        ManuallyDrop::<Vec<i32>>::default(),
+        ManuallyDrop::new(1) < ManuallyDrop::new(2),
+    )
+    let mut by = HashMap::new()
+    by.insert(ManuallyDrop::new(1), "one")
+    println("{:?}", by.get(&ManuallyDrop::new(1)))
+}

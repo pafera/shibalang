@@ -1,0 +1,13 @@
+// `#[no_drop]` is std's own, and `take` and `drop` may leave a value to be dropped twice.
+use std::mem::ManuallyDrop
+
+#[no_drop] //~ E0501 4:1
+struct Mine {
+    name: String
+}
+
+fn main() {
+    let mut held = ManuallyDrop::new("a".to_string())
+    let own = ManuallyDrop::take(&mut held) //~ E0719 11:15
+    ManuallyDrop::drop(&mut held) //~ E0719 12:5
+}

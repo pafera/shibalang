@@ -195,6 +195,9 @@ fn needs_drop_in(
             if has_drop_impl(ctxt, def) {
                 return true;
             }
+            if no_drop(ctxt, def) {
+                return false;
+            }
             let size = type_size(tcx, ty);
             if !done.insert(ty) {
                 return false;
@@ -234,6 +237,13 @@ fn needs_drop_in(
         TyKind::Param(..) | TyKind::Projection { .. } | TyKind::Opaque(..) => true,
         _ => false,
     }
+}
+
+/// Whether the fields of `adt` are never dropped with it: std's `ManuallyDrop`, which is
+/// marked `#[no_drop]`.
+fn no_drop(ctxt: &GlobalCtxt<'_>, adt: shiba_hir::DefId) -> bool {
+    let attrs = &ctxt.pkg().def(adt).attrs;
+    (attrs.iter()).any(|attr| attr.name.name.as_str() == "no_drop")
 }
 
 /// Whether `adt` has a `Drop` impl.
@@ -302,7 +312,7 @@ fn parts_in(ctxt: &GlobalCtxt<'_>, whole: Ty, depth: usize) -> Vec<Ty> {
                     }
                     continue;
                 }
-                let Some(adt) = ctxt.adt_def(def) else {
+                let Some(adt) = ctxt.adt_def(def).filter(|_| !no_drop(ctxt, def)) else {
                     continue;
                 };
                 for variant in &adt.variants {
