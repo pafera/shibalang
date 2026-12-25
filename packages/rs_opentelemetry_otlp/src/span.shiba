@@ -1,0 +1,81 @@
+//! The exporter of spans.
+use rs_opentelemetry_sdk::Resource
+use rs_opentelemetry_sdk::error::OTelSdkResult
+use rs_opentelemetry_sdk::trace::SpanData
+
+use pkg::exporter::ExportConfig
+use pkg::exporter::ExporterBuildError
+use pkg::exporter::HasExportConfig
+use pkg::http_exporter::HasHttpConfig
+use pkg::http_exporter::HttpConfig
+use pkg::http_exporter::HttpExporterBuilder
+use pkg::http_exporter::HttpSender
+
+pub const OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: &str = "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
+
+pub const OTEL_EXPORTER_OTLP_TRACES_TIMEOUT: &str = "OTEL_EXPORTER_OTLP_TRACES_TIMEOUT"
+
+pub const OTEL_EXPORTER_OTLP_TRACES_COMPRESSION: &str = "OTEL_EXPORTER_OTLP_TRACES_COMPRESSION"
+
+pub const OTEL_EXPORTER_OTLP_TRACES_HEADERS: &str = "OTEL_EXPORTER_OTLP_TRACES_HEADERS"
+
+/// A builder that does not know yet how to send.
+#[derive(Debug, Default, Clone)]
+pub struct NoExporterBuilderSet
+
+/// A builder that sends with HTTP.
+#[derive(Debug, Default)]
+pub struct HttpExporterBuilderSet(HttpExporterBuilder)
+
+/// See `SpanExporter::builder`.
+#[derive(Debug, Default, Clone)]
+pub struct SpanExporterBuilder<C> { client: C }
+
+impl SpanExporterBuilder<NoExporterBuilderSet> {
+    pub fn new() -> SpanExporterBuilder<NoExporterBuilderSet> {
+        SpanExporterBuilder { client: NoExporterBuilderSet }
+    }
+    pub fn with_http(self) -> SpanExporterBuilder<HttpExporterBuilderSet> {
+        SpanExporterBuilder { client: HttpExporterBuilderSet(HttpExporterBuilder::default()) }
+    }
+}
+
+impl SpanExporterBuilder<HttpExporterBuilderSet> {
+    pub fn build(self) -> Result<SpanExporter, ExporterBuildError> {
+        self.client.0.build_span_exporter()
+    }
+}
+
+impl HasExportConfig for SpanExporterBuilder<HttpExporterBuilderSet> {
+    fn export_config(&mut self) -> &mut ExportConfig {
+        self.client.0.export_config()
+    }
+}
+
+impl HasHttpConfig for SpanExporterBuilder<HttpExporterBuilderSet> {
+    fn http_client_config(&mut self) -> &mut HttpConfig {
+        self.client.0.http_client_config()
+    }
+}
+
+/// Sends spans to a collector.
+#[derive(Debug)]
+pub struct SpanExporter { client: HttpSender }
+
+impl SpanExporter {
+    pub fn builder() -> SpanExporterBuilder<NoExporterBuilderSet> {
+        SpanExporterBuilder::new()
+    }
+    pub(package) fn new(client: HttpSender) -> SpanExporter {
+        SpanExporter { client }
+    }
+}
+
+impl rs_opentelemetry_sdk::trace::SpanExporter for SpanExporter {
+    fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
+        self.client.send(batch)
+    }
+    fn set_resource(&mut self, resource: &Resource) {
+        self.client.set_resource(resource)
+    }
+}

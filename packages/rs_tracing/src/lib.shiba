@@ -1,9 +1,30 @@
 //! Events and levels of the Rust crate `tracing` 0.1.
 //!
 //! `shibac import` points a program's `tracing::` paths here. A macro is a call
-//! of `event` under `enabled`; without a subscriber both do nothing.
+//! of `event` under `enabled`; without a subscriber both do nothing. A span macro is a
+//! call of `Span::new` or `span`.
+use std::any::Any
+use std::any::TypeId
 use std::fmt::Formatter
-use std::sync::OnceLock
+
+pub use dispatcher::Dispatch
+use field::Field
+use field::FieldSet
+use field::FieldValue
+use field::Visit
+use metadata::LevelFilter
+pub use metadata::Metadata
+use span::Attributes
+use span::Current
+pub use span::Id
+use span::Record
+pub use span::Span
+use subscriber::Interest
+
+/// As in Rust, `LevelFilter` is here and in `metadata`.
+pub mod level_filters {
+    pub use pkg::metadata::LevelFilter
+}
 
 /// How important an event is. `ERROR` is the least, as in Rust: a filter lets
 /// through the levels up to its own.
@@ -42,20 +63,111 @@ impl Display for Level {
 
 /// One event, as a subscriber sees it.
 pub struct Event<'a> {
-    pub level: Level
-    pub target: &'a str
-    pub message: &'a str
-    /// Each field's name and its value as text.
-    pub fields: &'a [(&'static str, String)]
+    metadata: Metadata<'a>
+    values: Vec<(&'static str, FieldValue)>
 }
 
-/// What receives a program's events.
+impl<'a> Event<'a> {
+    /// See `event`.
+    pub fn __new(
+        level: Level,
+        target: &'a str,
+        message: &str,
+        fields: &[(&'static str, String)],
+    ) -> Event<'a> {
+        let mut values: Vec<(&'static str, FieldValue)> = Vec::with_capacity(fields.len() + 1)
+        if !message.is_empty() {
+            values.push(("message", FieldValue::Text(String::from(message))))
+        }
+        for (name, text) in fields {
+            values.push((*name, notes::of(text)))
+        }
+        let names = values.iter().map(fn(value) { value.0 }).collect()
+        Event { metadata: Metadata::of_event(level, target, FieldSet::of(names)), values }
+    }
+    /// With all that is known of it; the fields of `metadata` become those of `values`.
+    pub fn __of(metadata: Metadata<'a>, values: Vec<(&'static str, FieldValue)>) -> Event<'a> {
+        let names = values.iter().map(fn(value) { value.0 }).collect()
+        Event { metadata: metadata.__event(FieldSet::of(names)), values }
+    }
+    /// Its name is `event`: the place in the source is not known.
+    pub fn metadata(&self) -> &Metadata<'a> {
+        &self.metadata
+    }
+    /// Show `visitor` each field that has a value, the message first.
+    pub fn record(&self, visitor: &mut dyn Visit) {
+        field::visit(self.metadata.fields(), &self.values, visitor)
+    }
+    pub fn fields(&self) -> std::vec::IntoIter<Field> {
+        self.metadata.fields().iter()
+    }
+    /// Each field and its value. `%x` and `?x` are text, and `value(&x)` is `x`.
+    pub fn __values(&self) -> &[(&'static str, FieldValue)] {
+        &self.values
+    }
+    pub fn parent(&self) -> Option<&Id> {
+        None
+    }
+    /// Whether the span its thread is in is the parent. It always is.
+    pub fn is_contextual(&self) -> bool {
+        true
+    }
+    pub fn is_root(&self) -> bool {
+        false
+    }
+}
+
+impl<'a> Debug for Event<'a> {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.debug_struct("Event").field("metadata", &self.metadata).field(
+            "fields",
+            &self.values,
+        ).finish()
+    }
+}
+
+/// What receives a program's spans and events.
 pub trait Subscriber: Send + Sync {
-    fn enabled(&self, level: Level, target: &str) -> bool
+    /// Never called: `enabled` is asked each time.
+    fn register_callsite(&self, metadata: &'static Metadata<'static>) -> Interest {
+        Interest::sometimes()
+    }
+    fn enabled(&self, metadata: &Metadata) -> bool
+    /// Nothing above this level is asked about. Read when the subscriber is set.
+    fn max_level_hint(&self) -> Option<LevelFilter> {
+        None
+    }
+    fn new_span(&self, span: &Attributes) -> Id
+    fn record(&self, span: &Id, values: &Record)
+    fn record_follows_from(&self, span: &Id, follows: &Id)
+    /// Whether an event passes, now that its fields are known.
+    fn event_enabled(&self, event: &Event) -> bool {
+        true
+    }
     fn event(&self, event: &Event)
+    fn enter(&self, span: &Id)
+    fn exit(&self, span: &Id)
+    /// There is one more handle of the span; its id.
+    fn clone_span(&self, span: &Id) -> Id {
+        span.clone()
+    }
+    /// There is one handle less; whether that closed the span.
+    fn try_close(&self, span: Id) -> bool {
+        false
+    }
+    /// Forget a span that closed; the one it was in, which has one handle less now.
+    fn __closed(&self, span: Id) -> Option<Id> {
+        None
+    }
+    /// The span this thread is in.
+    fn current_span(&self) -> Current {
+        Current::unknown()
+    }
+    /// The part of the subscriber that has this type.
+    fn __part(&self, asked: TypeId) -> Option<&dyn Any + 'static> {
+        None
+    }
 }
-
-static GLOBAL: OnceLock<Box<dyn Subscriber>> = OnceLock::new()
 
 /// A subscriber was set before.
 #[derive(Debug)]
@@ -71,82 +183,45 @@ impl std::error::Error for SetGlobalDefaultError {}
 
 /// Send every event to `subscriber` from now on. Only the first call does.
 pub fn set_global_default(subscriber: Box<dyn Subscriber>) -> Result<(), SetGlobalDefaultError> {
-    match GLOBAL.set(subscriber) {
-        Ok(()) => Ok(())
-        Err(_) => Err(SetGlobalDefaultError {})
-    }
+    dispatcher::set_global_default(Dispatch::new(subscriber))
 }
 
 /// Whether an event would be received, so its text is worth making.
 pub fn enabled(level: Level, target: &str) -> bool {
-    match GLOBAL.get() {
-        Some(subscriber) => subscriber.enabled(level, target)
-        None => false
-    }
+    dispatcher::get_default(
+        fn(to) { to.enabled(&Metadata::of_event(level, target, FieldSet::default())) },
+    )
 }
 
 /// Send one event. `warn!(target: "db", error = %e, rows, "slow {n}")` is
 /// `event(Level::WARN, "db", &format("slow {n}"), &[("error", format("{e}")),
 /// ("rows", value(&rows))])`.
 pub fn event(level: Level, target: &str, message: &str, fields: &[(&'static str, String)]) {
-    if let Some(subscriber) = GLOBAL.get() {
-        if subscriber.enabled(level, target) {
-            let event = Event {
-                level,
-                target,
-                message,
-                fields,
+    dispatcher::get_default(
+        fn(to) {
+            let event = Event::__new(level, target, message, fields)
+            if to.enabled(event.metadata()) {
+                to.event(&event)
             }
-            subscriber.event(&event)
-        }
-    }
+        },
+    )
+    notes::forget(fields)
 }
 
-/// A span that nothing records: subscribers see events only.
-#[derive(Clone, Debug, Default)]
-pub struct Span
-
-impl Span {
-    pub fn none() -> Span {
-        Span
-    }
-    pub fn current() -> Span {
-        Span
-    }
-    pub fn is_none(&self) -> bool {
-        true
-    }
-    pub fn is_disabled(&self) -> bool {
-        true
-    }
-    /// Does nothing.
-    pub fn record<V>(&self, field: &str, value: V) -> &Span {
-        self
-    }
-    /// Does nothing.
-    pub fn enter(&self) -> Entered {
-        Entered
-    }
-    /// Does nothing.
-    pub fn entered(self) -> Entered {
-        Entered
-    }
-    /// Runs `f`.
-    pub fn in_scope<F, T>(&self, f: F) -> T where F: FnOnce() -> T {
-        f()
-    }
-}
-
-/// What `Span::enter` gives.
-pub struct Entered
-
-pub mod field {
-    /// A field's value that is recorded later.
-    #[derive(Clone, Copy, Debug)]
-    pub struct Empty
+/// A new span `name` in the one its thread is in. `Span::new` also takes the place in the
+/// source.
+pub fn span(
+    level: Level,
+    target: &str,
+    name: &'static str,
+    values: &[(&'static str, FieldValue)],
+) -> Span {
+    Span::new(Metadata::new(name, target, level, None, None, None), values)
 }
 
 /// A field written without `%` or `?`: text is quoted, a number is not.
 pub fn value<T>(value: &T) -> String where T: ?Sized + Debug {
-    format("{value:?}")
+    let text = format("{value:?}")
+    notes::note::<T>(&text)
+    text
 }

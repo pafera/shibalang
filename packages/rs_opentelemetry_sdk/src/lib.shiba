@@ -1,0 +1,37 @@
+//! The traces part of the Rust crate `opentelemetry_sdk` 0.31: it records spans and gives
+//! them to exporters.
+//!
+//! `shibac import` points a program's `opentelemetry_sdk::` paths here.
+use std::fmt::Formatter
+
+pub use error::ExportError
+pub use resource::Resource
+use rs_tracing::Level
+use rs_tracing::field::FieldValue
+
+/// What `InMemorySpanExporter` says is wrong. It never is here.
+#[derive(Debug)]
+pub enum InMemoryExporterError {
+    InternalFailure(String)
+}
+
+impl Display for InMemoryExporterError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let InMemoryExporterError::InternalFailure(reason) = self
+        formatter.write_str(&format("Unable to obtain telemetry. Reason: {reason}"))
+    }
+}
+
+impl std::error::Error for InMemoryExporterError {}
+
+/// What the package itself has to say, as an event of `rs_tracing`.
+fn tell(level: Level, name: &'static str, message: &str, fields: &[(&'static str, FieldValue)]) {
+    rs_opentelemetry::internal::__tell(
+        cfg(feature = "internal-logs"),
+        level,
+        "opentelemetry_sdk",
+        name,
+        message,
+        fields,
+    )
+}

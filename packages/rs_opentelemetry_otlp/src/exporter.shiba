@@ -1,0 +1,196 @@
+//! Where spans go and how, from the program or the environment.
+use std::env
+use std::fmt::Formatter
+use std::str::FromStr
+use std::time::Duration
+
+pub const OTEL_EXPORTER_OTLP_ENDPOINT: &str = "OTEL_EXPORTER_OTLP_ENDPOINT"
+
+pub const OTEL_EXPORTER_OTLP_ENDPOINT_DEFAULT: &str = "http://localhost:4318"
+
+pub const OTEL_EXPORTER_OTLP_HEADERS: &str = "OTEL_EXPORTER_OTLP_HEADERS"
+
+/// Not read, as in Rust.
+pub const OTEL_EXPORTER_OTLP_PROTOCOL: &str = "OTEL_EXPORTER_OTLP_PROTOCOL"
+
+pub const OTEL_EXPORTER_OTLP_PROTOCOL_DEFAULT: &str = "http/protobuf"
+
+pub const OTEL_EXPORTER_OTLP_COMPRESSION: &str = "OTEL_EXPORTER_OTLP_COMPRESSION"
+
+pub const OTEL_EXPORTER_OTLP_TIMEOUT: &str = "OTEL_EXPORTER_OTLP_TIMEOUT"
+
+pub const OTEL_EXPORTER_OTLP_TIMEOUT_DEFAULT: Duration = Duration::from_millis(10000)
+
+/// How spans are written. `HttpBinary` is what is sent, whatever is chosen, as in Rust
+/// without the features for the others.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Protocol {
+    Grpc
+    HttpBinary
+    HttpJson
+}
+
+#[derive(Debug)]
+pub struct ExportConfig {
+    /// The whole URL, with `/v1/traces`.
+    pub endpoint: Option<String>
+    pub protocol: Protocol
+    pub timeout: Option<Duration>
+}
+
+impl Default for ExportConfig {
+    fn default() -> ExportConfig {
+        ExportConfig { endpoint: None, protocol: Protocol::HttpBinary, timeout: None }
+    }
+}
+
+/// An exporter cannot be made.
+#[derive(Debug)]
+pub enum ExporterBuildError {
+    ThreadSpawnFailed
+    FeatureRequiredForCompressionAlgorithm(&'static str, Compression)
+    NoHttpClient
+    UnsupportedCompressionAlgorithm(String)
+    InvalidUri(String, String)
+    InternalFailure(String)
+}
+
+impl Display for ExporterBuildError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let text = match self {
+            ExporterBuildError::ThreadSpawnFailed => {
+                "Spawning a new thread failed. Unable to create Reqwest-Blocking client.".into()
+            }
+            ExporterBuildError::FeatureRequiredForCompressionAlgorithm(feature, name) => {
+                format("feature '{feature}' is required to use the compression algorithm '{name}'")
+            }
+            ExporterBuildError::NoHttpClient => "no http client specified".into()
+            ExporterBuildError::UnsupportedCompressionAlgorithm(name) => {
+                format("unsupported compression algorithm '{name}'")
+            }
+            ExporterBuildError::InvalidUri(uri, reason) => {
+                format("invalid URI {uri}. Reason {reason}")
+            }
+            ExporterBuildError::InternalFailure(reason) => format("Reason: {reason}")
+        }
+        formatter.write_str(&text)
+    }
+}
+
+impl std::error::Error for ExporterBuildError {}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Compression {
+    Gzip
+    Zstd
+}
+
+impl Display for Compression {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(
+            match self {
+                Compression::Gzip => "gzip"
+                Compression::Zstd => "zstd"
+            },
+        )
+    }
+}
+
+impl FromStr for Compression {
+    type Err = ExporterBuildError
+    fn from_str(text: &str) -> Result<Compression, ExporterBuildError> {
+        match text {
+            "gzip" => Ok(Compression::Gzip)
+            "zstd" => Ok(Compression::Zstd)
+            _ => Err(ExporterBuildError::UnsupportedCompressionAlgorithm(String::from(text)))
+        }
+    }
+}
+
+/// `chosen`, or what the variable `own` or the one for all signals names.
+pub(package) fn compression(chosen: Option<Compression>, own: &str) -> Result<
+    Option<Compression>,
+    ExporterBuildError,
+> {
+    if chosen.is_some() {
+        return Ok(chosen)
+    }
+    match env::var(own).or_else(fn(_) { env::var(OTEL_EXPORTER_OTLP_COMPRESSION) }) {
+        Ok(name) => Ok(Some(name.parse::<Compression>()?))
+        Err(_) => Ok(None)
+    }
+}
+
+/// `chosen`, or the milliseconds in the variable `own` or the one for all signals.
+pub(package) fn timeout(chosen: Option<Duration>, own: &str) -> Duration {
+    let read = fn(name: &str) -> Option<Duration> {
+        env::var(name).ok()?.parse::<u64>().ok().map(Duration::from_millis)
+    }
+    chosen.or_else(fn() { read(own) }).or_else(fn() { read(OTEL_EXPORTER_OTLP_TIMEOUT) }).unwrap_or(
+        OTEL_EXPORTER_OTLP_TIMEOUT_DEFAULT,
+    )
+}
+
+/// Each `%xx` as its byte; `None` if that is not possible.
+pub(package) fn url_decode(text: &str) -> Option<String> {
+    let mut out: Vec<u8> = Vec::with_capacity(text.len())
+    let mut chars = text.chars()
+    while let Some(c) = chars.next() {
+        if c == '%' {
+            let pair = format("{}{}", chars.next()?, chars.next()?)
+            out.push(u8::from_str_radix(&pair, 16).ok()?)
+        } else {
+            out.extend_from_slice(c.to_string().as_bytes())
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// The headers in `name=value,other=value`.
+pub(package) fn headers(text: &str) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = Vec::new()
+    for entry in text.split(',') {
+        let Some((name, value)) = entry.trim().split_once('=') else {
+            continue
+        }
+        let (name, value) = (name.trim(), value.trim())
+        let decoded = url_decode(value).unwrap_or_else(fn() { String::from(value) })
+        if !name.is_empty() && !decoded.is_empty() {
+            found.push((String::from(name), decoded))
+        }
+    }
+    found
+}
+
+pub trait HasExportConfig {
+    fn export_config(&mut self) -> &mut ExportConfig
+}
+
+/// The settings of every exporter. What is not set comes from the environment.
+pub trait WithExportConfig {
+    /// The whole URL, with `/v1/traces`.
+    fn with_endpoint<T>(self, endpoint: T) -> Self where T: Into<String>
+    fn with_protocol(self, protocol: Protocol) -> Self
+    /// The time for each request.
+    fn with_timeout(self, timeout: Duration) -> Self
+    fn with_export_config(self, export_config: ExportConfig) -> Self
+}
+
+impl<B> WithExportConfig for B where B: HasExportConfig {
+    fn with_endpoint<T>(mut self, endpoint: T) -> B where T: Into<String> {
+        self.export_config().endpoint = Some(endpoint.into())
+        self
+    }
+    fn with_protocol(mut self, protocol: Protocol) -> B {
+        self.export_config().protocol = protocol
+        self
+    }
+    fn with_timeout(mut self, timeout: Duration) -> B {
+        self.export_config().timeout = Some(timeout)
+        self
+    }
+    fn with_export_config(mut self, export_config: ExportConfig) -> B {
+        *self.export_config() = export_config
+        self
+    }
+}

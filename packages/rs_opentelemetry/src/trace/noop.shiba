@@ -1,0 +1,98 @@
+//! Tracers that do nothing.
+use std::borrow::Cow
+use std::time::SystemTime
+
+use pkg::Context
+use pkg::InstrumentationScope
+use pkg::KeyValue
+use pkg::propagation::Extractor
+use pkg::propagation::Injector
+use pkg::propagation::TextMapPropagator
+use pkg::propagation::text_map_propagator::FieldIter
+use pkg::trace::Span
+use pkg::trace::SpanBuilder
+use pkg::trace::SpanContext
+use pkg::trace::Status
+use pkg::trace::TraceContextExt
+use pkg::trace::Tracer
+use pkg::trace::TracerProvider
+
+#[derive(Clone, Debug, Default)]
+pub struct NoopTracerProvider
+
+impl NoopTracerProvider {
+    pub fn new() -> NoopTracerProvider {
+        NoopTracerProvider
+    }
+}
+
+impl TracerProvider for NoopTracerProvider {
+    type Tracer = NoopTracer
+    fn tracer_with_scope(&self, scope: InstrumentationScope) -> NoopTracer {
+        NoopTracer
+    }
+}
+
+/// Has the context of the span it was made in.
+#[derive(Clone, Debug)]
+pub struct NoopSpan { span_context: SpanContext }
+
+impl NoopSpan {
+    pub const DEFAULT: NoopSpan = NoopSpan { span_context: SpanContext::NONE }
+}
+
+impl Span for NoopSpan {
+    fn add_event_with_timestamp<T>(
+        &mut self,
+        name: T,
+        timestamp: SystemTime,
+        attributes: Vec<KeyValue>,
+    ) where T: Into<Cow<'static, str>> {}
+    fn span_context(&self) -> &SpanContext {
+        &self.span_context
+    }
+    fn is_recording(&self) -> bool {
+        false
+    }
+    fn set_attribute(&mut self, attribute: KeyValue) {}
+    fn set_status(&mut self, status: Status) {}
+    fn update_name<T>(&mut self, new_name: T) where T: Into<Cow<'static, str>> {}
+    fn add_link(&mut self, span_context: SpanContext, attributes: Vec<KeyValue>) {}
+    fn end_with_timestamp(&mut self, timestamp: SystemTime) {}
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct NoopTracer
+
+impl NoopTracer {
+    pub fn new() -> NoopTracer {
+        NoopTracer
+    }
+}
+
+impl Tracer for NoopTracer {
+    type Span = NoopSpan
+    fn build_with_context(&self, builder: SpanBuilder, parent_cx: &Context) -> NoopSpan {
+        NoopSpan { span_context: parent_cx.span().span_context().clone() }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct NoopTextMapPropagator
+
+impl NoopTextMapPropagator {
+    pub fn new() -> NoopTextMapPropagator {
+        NoopTextMapPropagator
+    }
+}
+
+impl TextMapPropagator for NoopTextMapPropagator {
+    fn inject_context(&self, cx: &Context, injector: &mut dyn Injector) {}
+    /// As in Rust, the thread's context, not `cx`.
+    fn extract_with_context(&self, cx: &Context, extractor: &dyn Extractor) -> Context {
+        Context::current()
+    }
+    fn fields(&self) -> FieldIter<'_> {
+        FieldIter::new(&[])
+    }
+}

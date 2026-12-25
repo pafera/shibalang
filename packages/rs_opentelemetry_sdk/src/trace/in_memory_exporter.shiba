@@ -1,0 +1,80 @@
+//! An exporter for tests.
+use std::fmt::Formatter
+use std::sync::Arc
+use std::sync::Mutex
+use std::sync::atomic::AtomicBool
+use std::sync::atomic::Ordering
+use std::time::Duration
+
+use pkg::InMemoryExporterError
+use pkg::Resource
+use pkg::error::OTelSdkResult
+use pkg::trace::SpanData
+use pkg::trace::SpanExporter
+
+/// Keeps the spans until `shutdown`. Its clones share them.
+#[derive(Clone)]
+pub struct InMemorySpanExporter {
+    spans: Arc<Mutex<Vec<SpanData>>>
+    resource: Arc<Mutex<Resource>>
+    shutdown_called: Arc<AtomicBool>
+}
+
+impl Default for InMemorySpanExporter {
+    fn default() -> InMemorySpanExporter {
+        InMemorySpanExporterBuilder::new().build()
+    }
+}
+
+impl Debug for InMemorySpanExporter {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.debug_struct("InMemorySpanExporter").field("spans", &*self.spans.lock()).field(
+            "resource",
+            &*self.resource.lock(),
+        ).field("shutdown_called", &self.is_shutdown_called()).finish()
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct InMemorySpanExporterBuilder
+
+impl InMemorySpanExporterBuilder {
+    pub fn new() -> InMemorySpanExporterBuilder {
+        InMemorySpanExporterBuilder
+    }
+    pub fn build(&self) -> InMemorySpanExporter {
+        InMemorySpanExporter {
+            spans: Arc::new(Mutex::new(Vec::new())),
+            resource: Arc::new(Mutex::new(Resource::builder().build())),
+            shutdown_called: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+impl InMemorySpanExporter {
+    pub fn is_shutdown_called(&self) -> bool {
+        self.shutdown_called.load()
+    }
+    pub fn get_finished_spans(&self) -> Result<Vec<SpanData>, InMemoryExporterError> {
+        Ok(self.spans.lock().clone())
+    }
+    /// Forget the spans.
+    pub fn reset(&self) {
+        self.spans.lock().clear()
+    }
+}
+
+impl SpanExporter for InMemorySpanExporter {
+    fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
+        self.spans.lock().extend(batch)
+        Ok(())
+    }
+    fn shutdown_with_timeout(&mut self, timeout: Duration) -> OTelSdkResult {
+        self.shutdown_called.store(true)
+        self.reset()
+        Ok(())
+    }
+    fn set_resource(&mut self, resource: &Resource) {
+        *self.resource.lock() = resource.clone()
+    }
+}

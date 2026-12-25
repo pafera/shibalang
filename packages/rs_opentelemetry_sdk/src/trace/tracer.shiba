@@ -1,0 +1,143 @@
+//! What makes the spans.
+use std::fmt::Formatter
+use std::time::SystemTime
+
+use rs_opentelemetry::Context
+use rs_opentelemetry::InstrumentationScope
+use rs_opentelemetry::KeyValue
+use rs_opentelemetry::trace::SamplingDecision
+use rs_opentelemetry::trace::SpanBuilder
+use rs_opentelemetry::trace::SpanContext
+use rs_opentelemetry::trace::SpanKind
+use rs_opentelemetry::trace::TraceContextExt
+use rs_opentelemetry::trace::TraceFlags
+
+use pkg::trace::IdGenerator
+use pkg::trace::SdkTracerProvider
+use pkg::trace::ShouldSample
+use pkg::trace::Span
+use pkg::trace::SpanData
+use pkg::trace::SpanEvents
+use pkg::trace::SpanLimits
+use pkg::trace::SpanLinks
+use pkg::trace::span::cut
+
+/// A tracer of `SdkTracerProvider`.
+#[derive(Clone)]
+pub struct SdkTracer {
+    scope: InstrumentationScope
+    provider: SdkTracerProvider
+}
+
+impl Debug for SdkTracer {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.debug_struct("Tracer").field("name", &self.scope.name()).field(
+            "version",
+            &self.scope.version(),
+        ).finish()
+    }
+}
+
+impl SdkTracer {
+    pub(package) fn new(scope: InstrumentationScope, provider: SdkTracerProvider) -> SdkTracer {
+        SdkTracer { scope, provider }
+    }
+    pub(package) fn provider(&self) -> &SdkTracerProvider {
+        &self.provider
+    }
+    pub fn id_generator(&self) -> &dyn IdGenerator {
+        &*self.provider.config().id_generator
+    }
+    pub fn should_sample(&self) -> &dyn ShouldSample {
+        &*self.provider.config().sampler
+    }
+    fn recording(
+        &self,
+        parent: &SpanContext,
+        span_context: SpanContext,
+        builder: SpanBuilder,
+        more: Vec<KeyValue>,
+    ) -> Span {
+        let limits = self.provider.config().span_limits
+        let mut attributes = builder.attributes.unwrap_or_default()
+        attributes.extend(more)
+        let dropped_attributes_count = cut(&mut attributes, limits.max_attributes_per_span)
+        let mut links = SpanLinks { links: builder.links.unwrap_or_default(), dropped_count: 0 }
+        links.dropped_count = cut(&mut links.links, limits.max_links_per_span)
+        for link in links.links.iter_mut() {
+            link.dropped_attributes_count = cut(
+                &mut link.attributes,
+                limits.max_attributes_per_link,
+            )
+        }
+        let mut events = SpanEvents { events: builder.events.unwrap_or_default(), dropped_count: 0 }
+        events.dropped_count = cut(&mut events.events, limits.max_events_per_span)
+        for event in events.events.iter_mut() {
+            event.dropped_attributes_count = cut(
+                &mut event.attributes,
+                limits.max_attributes_per_event,
+            )
+        }
+        let start_time = builder.start_time.unwrap_or_else(SystemTime::now)
+        let data = SpanData {
+            span_context: span_context.clone(),
+            parent_span_id: parent.span_id(),
+            parent_span_is_remote: parent.is_valid() && parent.is_remote(),
+            span_kind: builder.span_kind.unwrap_or(SpanKind::Internal),
+            name: builder.name,
+            start_time,
+            end_time: builder.end_time.unwrap_or(start_time),
+            attributes,
+            dropped_attributes_count,
+            events,
+            links,
+            status: builder.status,
+            instrumentation_scope: self.scope.clone(),
+        }
+        Span::new(span_context, Some(data), self.clone(), limits)
+    }
+}
+
+impl rs_opentelemetry::trace::Tracer for SdkTracer {
+    type Span = Span
+    fn build_with_context(&self, mut builder: SpanBuilder, parent_cx: &Context) -> Span {
+        if parent_cx.is_telemetry_suppressed() || self.provider.is_shutdown() {
+            return Span::new(SpanContext::NONE, None, self.clone(), SpanLimits::default())
+        }
+        let config = self.provider.config()
+        let span_id = builder.span_id.unwrap_or_else(fn() { config.id_generator.new_span_id() })
+        let parent = parent_cx.span().span_context().clone()
+        let trace_id = if parent_cx.has_active_span() {
+            parent.trace_id()
+        } else {
+            builder.trace_id.unwrap_or_else(fn() { config.id_generator.new_trace_id() })
+        }
+        let result = match builder.sampling_result.take() {
+            Some(result) => result
+            None => {
+                config.sampler.should_sample(
+                    Some(parent_cx),
+                    trace_id,
+                    &builder.name,
+                    builder.span_kind.as_ref().unwrap_or(&SpanKind::Internal),
+                    builder.attributes.as_deref().unwrap_or(&[]),
+                    builder.links.as_deref().unwrap_or(&[]),
+                )
+            }
+        }
+        let (recorded, flags) = match result.decision {
+            SamplingDecision::RecordAndSample => (true, parent.trace_flags().with_sampled(true))
+            SamplingDecision::RecordOnly => (true, parent.trace_flags().with_sampled(false))
+            SamplingDecision::Drop => (false, TraceFlags::default())
+        }
+        let context = SpanContext::new(trace_id, span_id, flags, false, result.trace_state)
+        if !recorded {
+            return Span::new(context, None, self.clone(), config.span_limits)
+        }
+        let mut span = self.recording(&parent, context, builder, result.attributes)
+        for processor in self.provider.processors() {
+            processor.on_start(&mut span, parent_cx)
+        }
+        span
+    }
+}

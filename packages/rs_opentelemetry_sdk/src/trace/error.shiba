@@ -1,0 +1,64 @@
+//! What goes wrong with traces.
+use std::error::Error
+use std::fmt::Formatter
+use std::time::Duration
+
+use pkg::ExportError
+
+pub type TraceResult<T> = Result<T, TraceError>
+
+#[derive(Debug)]
+pub enum TraceError {
+    ExportFailed(Box<dyn ExportError>)
+    ExportTimedOut(Duration)
+    TracerProviderAlreadyShutdown
+    Other(Box<dyn Error + Send + Sync + 'static>)
+}
+
+impl Display for TraceError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let text = match self {
+            TraceError::ExportFailed(error) => {
+                format(
+                    "Exporter {error} encountered the following error(s): {}",
+                    error.exporter_name(),
+                )
+            }
+            TraceError::ExportTimedOut(after) => {
+                format("Exporting timed out after {} seconds", after.as_secs())
+            }
+            TraceError::TracerProviderAlreadyShutdown => {
+                "TracerProvider already shutdown"
+            }
+            TraceError::Other(error) => error.to_string()
+        }
+        formatter.write_str(&text)
+    }
+}
+
+impl Error for TraceError {
+    fn source(&self) -> Option<&dyn Error + 'static> {
+        match self {
+            TraceError::Other(error) => error.source()
+            _ => None
+        }
+    }
+}
+
+impl<T> From<T> for TraceError where T: ExportError {
+    fn from(error: T) -> TraceError {
+        TraceError::ExportFailed(Box::new(error))
+    }
+}
+
+impl From<String> for TraceError {
+    fn from(text: String) -> TraceError {
+        TraceError::Other(text.into())
+    }
+}
+
+impl From<&'static str> for TraceError {
+    fn from(text: &'static str) -> TraceError {
+        TraceError::Other(text.into())
+    }
+}

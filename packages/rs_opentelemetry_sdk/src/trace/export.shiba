@@ -1,0 +1,96 @@
+//! What exporters get.
+use std::borrow::Cow
+use std::ops::Deref
+use std::time::Duration
+use std::time::SystemTime
+
+use rs_opentelemetry::InstrumentationScope
+use rs_opentelemetry::KeyValue
+use rs_opentelemetry::trace::Event
+use rs_opentelemetry::trace::Link
+use rs_opentelemetry::trace::SpanContext
+use rs_opentelemetry::trace::SpanId
+use rs_opentelemetry::trace::SpanKind
+use rs_opentelemetry::trace::Status
+
+use pkg::Resource
+use pkg::error::OTelSdkResult
+
+/// Sends finished spans somewhere.
+pub trait SpanExporter: Send + Sync + Debug {
+    /// Returns when they are sent. In Rust it is `async`.
+    fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult
+    fn shutdown_with_timeout(&mut self, timeout: Duration) -> OTelSdkResult {
+        Ok(())
+    }
+    fn shutdown(&mut self) -> OTelSdkResult {
+        self.shutdown_with_timeout(Duration::from_nanos(5))
+    }
+    fn force_flush(&mut self) -> OTelSdkResult {
+        Ok(())
+    }
+    /// The provider's resource, before the first span.
+    fn set_resource(&mut self, resource: &Resource) {}
+}
+
+/// A finished span.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpanData {
+    pub span_context: SpanContext
+    pub parent_span_id: SpanId
+    pub parent_span_is_remote: bool
+    pub span_kind: SpanKind
+    pub name: Cow<'static, str>
+    pub start_time: SystemTime
+    pub end_time: SystemTime
+    pub attributes: Vec<KeyValue>
+    pub dropped_attributes_count: u32
+    pub events: SpanEvents
+    pub links: SpanLinks
+    pub status: Status
+    pub instrumentation_scope: InstrumentationScope
+}
+
+/// The events of a span, and how many were too many.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SpanEvents {
+    pub events: Vec<Event>
+    pub dropped_count: u32
+}
+
+impl Deref for SpanEvents {
+    type Target = [Event]
+    fn deref(&self) -> &[Event] {
+        &self.events
+    }
+}
+
+impl IntoIterator for SpanEvents {
+    type Item = Event
+    type IntoIter = std::vec::IntoIter<Event>
+    fn into_iter(self) -> std::vec::IntoIter<Event> {
+        self.events.into_iter()
+    }
+}
+
+/// The links of a span, and how many were too many.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SpanLinks {
+    pub links: Vec<Link>
+    pub dropped_count: u32
+}
+
+impl Deref for SpanLinks {
+    type Target = [Link]
+    fn deref(&self) -> &[Link] {
+        &self.links
+    }
+}
+
+impl IntoIterator for SpanLinks {
+    type Item = Link
+    type IntoIter = std::vec::IntoIter<Link>
+    fn into_iter(self) -> std::vec::IntoIter<Link> {
+        self.links.into_iter()
+    }
+}

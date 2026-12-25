@@ -1,0 +1,23 @@
+[package]
+name = "rs_tracing_opentelemetry"
+version = "0.1.0"
+description = "the layer of the Rust crate tracing-opentelemetry 0.32, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[features]
+default = ["tracing-log"]
+tracing-log = []
+
+[dependencies]
+rs_opentelemetry = { path = "../rs_opentelemetry" }
+rs_tracing = { path = "../rs_tracing" }
+rs_tracing_subscriber = { path = "../rs_tracing_subscriber" }
+
+[dev-dependencies]
+rs_opentelemetry_sdk = { path = "../rs_opentelemetry_sdk" }
+
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"

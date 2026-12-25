@@ -1,25 +1,293 @@
-//! Where layers start.
-use rs_tracing::Event
-use rs_tracing::Level
-use rs_tracing::Subscriber
+//! Where layers start, and where the spans are kept.
+use std::any::Any
+use std::any::TypeId
+use std::cell::RefCell
+use std::fmt::Formatter
+use std::sync::Arc
+use std::sync::Mutex
+use std::sync::RwLock
+use std::sync::RwLockReadGuard
+use std::sync::RwLockWriteGuard
+use std::sync::atomic::AtomicU64
+use std::sync::atomic::Ordering
+use std::thread::LocalKey
 
-/// A subscriber that lets every event through and writes none: its layers do.
-#[derive(Debug, Default)]
-pub struct Registry
+use rs_tracing::Event
+use rs_tracing::Metadata
+use rs_tracing::Subscriber
+use rs_tracing::span::Attributes
+use rs_tracing::span::Current
+use rs_tracing::span::Id
+use rs_tracing::span::Record
+
+/// One open span.
+struct Kept {
+    id: Id
+    metadata: &'static Metadata<'static>
+    parent: Option<Id>
+    /// The handles, the threads that are in it, and the spans in it.
+    uses: AtomicU64
+    values: RwLock<Vec<Value>>
+}
+
+struct Value {
+    of: TypeId
+    /// An `Option<T>`, to take the value out.
+    held: Box<dyn Any + Send + Sync>
+}
+
+/// A subscriber that lets every event through and writes none: its layers do. It keeps
+/// the spans.
+#[derive(Default)]
+pub struct Registry { spans: Arc<Mutex<Map<u64, Arc<Kept>>>> }
+
+impl Debug for Registry {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("Registry")
+    }
+}
 
 /// Start a stack of layers.
 pub fn registry() -> Registry {
-    Registry
+    Registry::default()
+}
+
+/// The next span's id. No two registries give the same one.
+static NEXT: AtomicU64 = AtomicU64::new(1)
+
+struct Entry {
+    id: Id
+    /// The registry's, see `Registry::mark`.
+    of: usize
+    /// The thread was in the span already.
+    again: bool
+}
+
+fn none() -> RefCell<Vec<Entry>> {
+    RefCell::new(Vec::new())
+}
+
+/// The spans each thread is in.
+static ENTERED: LocalKey<RefCell<Vec<Entry>>> = LocalKey::new(none)
+
+impl Registry {
+    /// Tells this registry from others.
+    fn mark(&self) -> usize {
+        Arc::as_ptr(&self.spans) as usize
+    }
+    fn kept(&self, id: &Id) -> Option<Arc<Kept>> {
+        self.spans.lock().get(&id.into_u64()).cloned()
+    }
+    fn current(&self) -> Option<Id> {
+        let of = self.mark()
+        ENTERED.with(
+            fn(entered) {
+                entered.borrow().iter().rev().find(
+                    fn(entry) { entry.of == of && !entry.again },
+                ).map(fn(entry) { entry.id.clone() })
+            },
+        )
+    }
+    fn span_ref(&self, id: &Id) -> Option<SpanRef> {
+        let kept = self.kept(id)?
+        Some(SpanRef { kept, registry: Registry { spans: self.spans.clone() } })
+    }
 }
 
 impl Subscriber for Registry {
-    fn enabled(&self, level: Level, target: &str) -> bool {
+    fn enabled(&self, metadata: &Metadata) -> bool {
         true
     }
     fn event(&self, event: &Event) {}
+    fn new_span(&self, span: &Attributes) -> Id {
+        let parent = if span.is_contextual() {
+            self.current()
+        } else {
+            span.parent().cloned()
+        }
+        if let Some(parent) = &parent {
+            self.clone_span(parent)
+        }
+        let number = NEXT.fetch_add(1)
+        let id = Id::from_u64(number)
+        let kept = Kept {
+            id: id.clone(),
+            metadata: span.metadata(),
+            parent,
+            uses: AtomicU64::new(1),
+            values: RwLock::new(Vec::new()),
+        }
+        self.spans.lock().insert(number, Arc::new(kept))
+        id
+    }
+    fn enter(&self, span: &Id) {
+        let of = self.mark()
+        let again = ENTERED.with(
+            fn(entered) {
+                let mut entered = entered.borrow_mut()
+                let again = entered.iter().any(fn(entry) { entry.of == of && entry.id == *span })
+                entered.push(Entry { id: span.clone(), of, again })
+                again
+            },
+        )
+        if !again {
+            self.clone_span(span)
+        }
+    }
+    fn exit(&self, span: &Id) {
+        let of = self.mark()
+        let left = ENTERED.with(
+            fn(entered) {
+                let mut entered = entered.borrow_mut()
+                let at = entered.iter().rposition(
+                    fn(entry) { entry.of == of && entry.id == *span },
+                )?
+                Some(entered.remove(at))
+            },
+        )
+        if left.is_some_and(fn(entry) { !entry.again }) {
+            if let Some(kept) = self.kept(span) {
+                // The guard that leaves the span has a handle of it.
+                kept.uses.fetch_sub(1)
+            }
+        }
+    }
+    fn record(&self, span: &Id, values: &Record) {}
+    fn record_follows_from(&self, span: &Id, follows: &Id) {}
+    fn clone_span(&self, span: &Id) -> Id {
+        if let Some(kept) = self.kept(span) {
+            kept.uses.fetch_add(1)
+        }
+        span.clone()
+    }
+    fn try_close(&self, span: Id) -> bool {
+        match self.kept(&span) {
+            Some(kept) => kept.uses.fetch_sub(1) == 1
+            None => false
+        }
+    }
+    fn __closed(&self, span: Id) -> Option<Id> {
+        // Taken out first: a value of it may use the registry when it is dropped.
+        let kept = self.spans.lock().remove(&span.into_u64())
+        kept?.parent.clone()
+    }
+    fn current_span(&self) -> Current {
+        match self.current().and_then(fn(id) { self.kept(&id) }) {
+            Some(kept) => Current::new(kept.id.clone(), kept.metadata)
+            None => Current::none()
+        }
+    }
+    fn __part(&self, asked: TypeId) -> Option<&dyn Any + 'static> {
+        if asked == TypeId::of::<Registry>() {
+            return Some(self)
+        }
+        None
+    }
 }
 
-/// Marks a subscriber that layers can ask for spans. There are none here.
-pub trait LookupSpan {}
+/// A subscriber that layers can ask for spans.
+pub trait LookupSpan {
+    fn __registry(&self) -> &Registry
+    /// The span, while it is open.
+    fn span(&self, id: &Id) -> Option<SpanRef> {
+        self.__registry().span_ref(id)
+    }
+}
 
-impl LookupSpan for Registry {}
+impl LookupSpan for Registry {
+    fn __registry(&self) -> &Registry {
+        self
+    }
+}
+
+/// An open span, and what layers keep with it.
+pub struct SpanRef {
+    kept: Arc<Kept>
+    registry: Registry
+}
+
+impl SpanRef {
+    pub fn id(&self) -> Id {
+        self.kept.id.clone()
+    }
+    pub fn metadata(&self) -> &'static Metadata<'static> {
+        self.kept.metadata
+    }
+    pub fn name(&self) -> &'static str {
+        self.kept.metadata.name()
+    }
+    /// The span it is in.
+    pub fn parent(&self) -> Option<SpanRef> {
+        self.registry.span_ref(self.kept.parent.as_ref()?)
+    }
+    /// It, the span it is in, and so on.
+    pub fn scope(&self) -> Scope {
+        Scope { next: self.registry.span_ref(&self.kept.id) }
+    }
+    pub fn extensions(&self) -> Extensions {
+        Extensions { values: self.kept.values.read() }
+    }
+    pub fn extensions_mut(&self) -> ExtensionsMut {
+        ExtensionsMut { values: self.kept.values.write() }
+    }
+}
+
+/// Spans from the inner to the outer one.
+pub struct Scope { next: Option<SpanRef> }
+
+impl Iterator for Scope {
+    type Item = SpanRef
+    fn next(&mut self) -> Option<SpanRef> {
+        let span = self.next.take()?
+        self.next = span.parent()
+        Some(span)
+    }
+}
+
+impl Scope {
+    /// From the outer to the inner one.
+    pub fn from_root(self) -> std::vec::IntoIter<SpanRef> {
+        let mut spans: Vec<SpanRef> = self.collect()
+        spans.reverse()
+        spans.into_iter()
+    }
+}
+
+/// The values layers keep with a span, one of each type.
+pub struct Extensions<'a> { values: RwLockReadGuard<'a, Vec<Value>> }
+
+impl<'a> Extensions<'a> {
+    pub fn get<T>(&self) -> Option<&T> where T: 'static {
+        let of = TypeId::of::<T>()
+        self.values.iter().find(
+            fn(value) { value.of == of },
+        )?.held.downcast_ref::<Option<T>>()?.as_ref()
+    }
+}
+
+/// The same, to change.
+pub struct ExtensionsMut<'a> { values: RwLockWriteGuard<'a, Vec<Value>> }
+
+impl<'a> ExtensionsMut<'a> {
+    /// Keep `value`. Panics when there is one of its type.
+    pub fn insert<T>(&mut self, value: T) where T: Send + Sync + 'static {
+        assert(self.replace(value).is_none(), "assertion failed: self.replace(val).is_none()")
+    }
+    /// Keep `value`, and give the old one of its type.
+    pub fn replace<T>(&mut self, value: T) -> Option<T> where T: Send + Sync + 'static {
+        let old = self.remove::<T>()
+        self.values.push(Value { of: TypeId::of::<T>(), held: Box::new(Some(value)) })
+        old
+    }
+    pub fn get_mut<T>(&mut self) -> Option<&mut T> where T: Send + Sync + 'static {
+        let of = TypeId::of::<T>()
+        self.values.iter_mut().find(
+            fn(value) { value.of == of },
+        )?.held.downcast_mut::<Option<T>>()?.as_mut()
+    }
+    pub fn remove<T>(&mut self) -> Option<T> where T: Send + Sync + 'static {
+        let of = TypeId::of::<T>()
+        let at = self.values.iter().position(fn(value) { value.of == of })?
+        self.values.remove(at).held.downcast_mut::<Option<T>>()?.take()
+    }
+}

@@ -1,0 +1,298 @@
+use std::fmt::Formatter
+use std::sync::Arc
+
+use rs_opentelemetry::KeyValue
+use rs_opentelemetry::trace::SpanContext
+use rs_opentelemetry::trace::SpanKind
+use rs_opentelemetry::trace::TraceFlags
+use rs_opentelemetry::trace::TraceState
+use rs_opentelemetry::trace::TracerProvider
+use rs_opentelemetry_sdk::trace::InMemorySpanExporter
+use rs_opentelemetry_sdk::trace::InMemorySpanExporterBuilder
+use rs_opentelemetry_sdk::trace::SdkTracer
+use rs_opentelemetry_sdk::trace::SdkTracerProvider
+use rs_opentelemetry_sdk::trace::SpanData
+use rs_tracing::Event
+use rs_tracing::Level
+use rs_tracing::Metadata
+use rs_tracing::Span
+use rs_tracing::field
+use rs_tracing::field::Empty
+use rs_tracing::field::FieldValue
+use rs_tracing::field::of
+use rs_tracing::span
+use rs_tracing_subscriber::Registry
+use rs_tracing_subscriber::layer::SubscriberExt
+
+use pkg::*
+
+type OwnLayer = OpenTelemetryLayer<Registry, SdkTracer>
+
+/// The spans that `f` makes, under a layer that `change` set up.
+fn exported(change: impl FnOnce(OwnLayer) -> OwnLayer, f: impl FnOnce()) -> Vec<SpanData> {
+    let memory: InMemorySpanExporter = InMemorySpanExporterBuilder::new().build()
+    let provider = SdkTracerProvider::builder().with_simple_exporter(memory.clone()).build()
+    let own = change(layer().with_tracer(provider.tracer("t")))
+    rs_tracing::subscriber::with_default(rs_tracing_subscriber::registry().with(own), f)
+    memory.get_finished_spans().unwrap()
+}
+
+fn plain(own: OwnLayer) -> OwnLayer {
+    own.with_threads(false).with_target(false).with_tracked_inactivity(false)
+}
+
+fn text(attributes: &[KeyValue]) -> String {
+    attributes.iter().map(
+        fn(pair) { format("{}={}", pair.key, pair.value) },
+    ).collect::<Vec<String>>().join(" ")
+}
+
+fn remote(trace: u128) -> Context {
+    Context::new().with_remote_span_context(
+        SpanContext::new(
+            TraceId::from(trace),
+            SpanId::from(3u64),
+            TraceFlags::SAMPLED,
+            true,
+            TraceState::NONE,
+        ),
+    )
+}
+
+#[derive(Debug)]
+struct Outer(std::num::ParseIntError)
+
+impl Display for Outer {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("outer failed")
+    }
+}
+
+impl std::error::Error for Outer {
+    fn source(&self) -> Option<&dyn std::error::Error + 'static> {
+        Some(&self.0)
+    }
+}
+
+fn outer() -> Outer {
+    Outer("x".parse::<i32>().unwrap_err())
+}
+
+#[test]
+fn fields_become_attributes() {
+    let spans = exported(
+        plain,
+        fn() {
+            let span = span(
+                Level::INFO,
+                "http",
+                "request",
+                &[
+                    ("otel.name", of("GET /")),
+                    ("otel.kind", of("server")),
+                    ("size", of(5u64)),
+                    ("signed", of(-3)),
+                    ("ok", of(true)),
+                    ("code", of(Empty)),
+                    ("otel.status_code", of(Empty)),
+                ],
+            )
+            span.set_attribute("early", 1)
+            let _entered = span.enter()
+            span.record("code", 200)
+            span.record("otel.status_code", "OK")
+        },
+    )
+    assert_eq(spans[0].name, "GET /")
+    assert_eq(spans[0].span_kind, SpanKind::Server)
+    assert_eq(spans[0].status, Status::Ok)
+    assert_eq(text(&spans[0].attributes), "size=5 signed=-3 ok=true early=1 code=200")
+}
+
+#[test]
+fn what_the_layer_adds() {
+    let place = fn(level: Level) {
+        Metadata::new("s", "app", level, Some("src/a.rs"), Some(7), Some("app::a"))
+    }
+    let spans = exported(
+        fn(own) { own.with_level(true) },
+        fn() { drop(Span::new(place(Level::WARN), &[])) },
+    )
+    let keys: Vec<&str> = spans[0].attributes.iter().map(fn(pair) { pair.key.as_str() }).filter(
+        fn(key) { *key != "thread.name" },
+    ).collect()
+    assert_eq(
+        keys,
+        [
+            "code.file.path",
+            "code.module.name",
+            "code.line.number",
+            "thread.id",
+            "level",
+            "target",
+            "busy_ns",
+            "idle_ns",
+        ],
+    )
+    let spans = exported(
+        fn(own) { plain(own).with_location(false) },
+        fn() { drop(Span::new(place(Level::INFO), &[])) },
+    )
+    assert(spans[0].attributes.is_empty())
+}
+
+#[test]
+fn events_go_to_the_span_they_are_in() {
+    let spans = exported(
+        plain,
+        fn() {
+            rs_tracing::event(Level::INFO, "app", "in no span", &[])
+            let span = span(Level::INFO, "app", "s", &[])
+            let _entered = span.enter()
+            rs_tracing::event(
+                Level::INFO,
+                "app",
+                "ready",
+                &[("n", rs_tracing::value(&1)), ("u", rs_tracing::value(&2u64))],
+            )
+            rs_tracing::event(Level::ERROR, "db", "", &[("error", format("lost"))])
+        },
+    )
+    let events = &spans[0].events
+    assert_eq(events.len(), 2)
+    assert_eq(events[0].name, "ready")
+    assert_eq(text(&events[0].attributes), "level=INFO target=app n=1 u=2")
+    assert_eq(events[1].name, "exception")
+    assert_eq(text(&events[1].attributes), "level=ERROR target=db exception.message=lost")
+    assert_eq(spans[0].status, Status::error("lost"))
+}
+
+/// A span with one event that has an error.
+fn failing() {
+    let span = span(Level::INFO, "app", "s", &[("cause", field::error(&outer()))])
+    let _entered = span.enter()
+    let failed = Event::__of(
+        Metadata::new("event", "app", Level::ERROR, None, None, None),
+        vec![("message", FieldValue::Text("failed".into())), ("error", field::error(&outer()))],
+    )
+    rs_tracing::dispatcher::get_default(fn(to) { to.event(&failed) })
+}
+
+#[test]
+fn errors_become_exceptions() {
+    let spans = exported(plain, failing)
+    let below = "[\"invalid digit found in string\"]"
+    let both = format("exception.message=outer failed exception.stacktrace={below}")
+    assert_eq(
+        text(&spans[0].attributes),
+        format("{both} cause=outer failed cause.chain={below} {both}"),
+    )
+    assert_eq(
+        text(&spans[0].events[0].attributes),
+        format("level=ERROR target=app {both} error=outer failed error.chain={below}"),
+    )
+    assert_eq(spans[0].status, Status::error(""))
+    let spans = exported(
+        fn(own) {
+            plain(own).with_error_fields_to_exceptions(false).with_error_records_to_exceptions(
+                false,
+            )
+        },
+        failing,
+    )
+    assert_eq(text(&spans[0].attributes), format("cause=outer failed cause.chain={below}"))
+}
+
+#[test]
+fn parents() {
+    for active in [true, false] {
+        let spans = exported(
+            fn(own) { plain(own).with_context_activation(active) },
+            fn() {
+                let outer = span(Level::INFO, "app", "outer", &[])
+                let _entered = outer.enter()
+                assert_eq(Context::current().span().span_context().is_valid(), active)
+                drop(span(Level::INFO, "app", "inner", &[]))
+                let none = Metadata::new("root", "app", Level::INFO, None, None, None)
+                drop(Span::new_root(none, &[]))
+            },
+        )
+        let names: Vec<&str> = spans.iter().map(fn(span) { &*span.name }).collect()
+        assert_eq(names, ["inner", "root", "outer"])
+        assert_eq(spans[0].parent_span_id, spans[2].span_context.span_id())
+        assert_eq(spans[1].parent_span_id, SpanId::INVALID)
+    }
+    assert(!Context::current().has_active_span())
+}
+
+#[test]
+fn a_parent_can_be_set_until_the_span_starts() {
+    let spans = exported(
+        plain,
+        fn() {
+            let span = span(Level::INFO, "app", "s", &[])
+            span.set_parent(remote(77)).unwrap()
+            assert_eq(span.context().span().span_context().trace_id(), TraceId::from(77u128))
+            let late = span.set_parent(remote(78)).unwrap_err()
+            assert_eq(late.to_string(), "Span has already been started, cannot set parent")
+            let none = Span::none().set_parent(remote(1)).unwrap_err()
+            assert_eq(none.to_string(), "Span disabled")
+        },
+    )
+    assert_eq(spans[0].span_context.trace_id(), TraceId::from(77u128))
+    assert_eq(spans[0].parent_span_id, SpanId::from(3u64))
+    assert(spans[0].parent_span_is_remote)
+    rs_tracing::subscriber::with_default(
+        rs_tracing_subscriber::registry(),
+        fn() {
+            let span = span(Level::INFO, "app", "s", &[])
+            let error = span.set_parent(remote(1)).unwrap_err()
+            assert_eq(error.to_string(), "OpenTelemetry layer not found")
+            assert(!span.context().has_active_span())
+        },
+    )
+}
+
+#[test]
+fn links_events_and_status_of_a_span() {
+    let spans = exported(
+        plain,
+        fn() {
+            let first = span(Level::INFO, "app", "first", &[])
+            let second = span(Level::INFO, "app", "second", &[])
+            // Both before and after the span starts.
+            for n in 0..2 {
+                second.add_link_with_attributes(
+                    remote(5).span().span_context().clone(),
+                    vec![KeyValue::new("n", n)],
+                )
+                second.add_event("own", vec![KeyValue::new("n", n)])
+                second.set_status(Status::error(format("{n}")))
+                second.context()
+            }
+            second.add_link(SpanContext::NONE)
+            second.follows_from(&first)
+        },
+    )
+    let second = &spans[0]
+    assert_eq(second.name, "second")
+    assert_eq(second.links.len(), 3)
+    assert_eq(text(&second.links[1].attributes), "n=1")
+    assert_eq(second.links[2].span_context.span_id(), spans[1].span_context.span_id())
+    assert_eq(second.events.len(), 2)
+    assert_eq(second.status, Status::error("1"))
+}
+
+#[test]
+fn a_span_that_is_kept_elsewhere_stays_open() {
+    let kept: Arc<std::sync::Mutex<Option<Span>>> = Arc::new(std::sync::Mutex::new(None))
+    let spans = exported(
+        plain,
+        fn() {
+            let span = span(Level::INFO, "app", "s", &[])
+            *kept.lock() = Some(span.clone())
+            span.in_scope(fn() {})
+        },
+    )
+    assert(spans.is_empty())
+}

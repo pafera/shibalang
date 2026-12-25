@@ -1,0 +1,95 @@
+//! What a span can do.
+use std::borrow::Cow
+use std::cmp::Ordering
+use std::error::Error
+use std::time::SystemTime
+
+use pkg::KeyValue
+use pkg::trace::SpanContext
+
+/// One piece of work. It ends when it is dropped, if not before.
+pub trait Span {
+    fn add_event<T>(
+        &mut self,
+        name: T,
+        attributes: Vec<KeyValue>,
+    ) where T: Into<Cow<'static, str>> {
+        self.add_event_with_timestamp(name, SystemTime::now(), attributes)
+    }
+    /// Add an event `exception` with the text of `err`.
+    fn record_error(&mut self, err: &dyn Error) {
+        if self.is_recording() {
+            let attributes = vec![KeyValue::new("exception.message", err.to_string())]
+            self.add_event("exception", attributes)
+        }
+    }
+    fn add_event_with_timestamp<T>(
+        &mut self,
+        name: T,
+        timestamp: SystemTime,
+        attributes: Vec<KeyValue>,
+    ) where T: Into<Cow<'static, str>>
+    fn span_context(&self) -> &SpanContext
+    fn is_recording(&self) -> bool
+    fn set_attribute(&mut self, attribute: KeyValue)
+    fn set_attributes(&mut self, attributes: impl IntoIterator<Item = KeyValue>) {
+        if self.is_recording() {
+            for attribute in attributes {
+                self.set_attribute(attribute)
+            }
+        }
+    }
+    fn set_status(&mut self, status: Status)
+    fn update_name<T>(&mut self, new_name: T) where T: Into<Cow<'static, str>>
+    fn add_link(&mut self, span_context: SpanContext, attributes: Vec<KeyValue>)
+    fn end(&mut self) {
+        self.end_with_timestamp(SystemTime::now())
+    }
+    fn end_with_timestamp(&mut self, timestamp: SystemTime)
+}
+
+/// Which side of a call or a queue a span is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SpanKind {
+    Client
+    Server
+    Producer
+    Consumer
+    Internal
+}
+
+/// How a span went.
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
+pub enum Status {
+    #[default]
+    Unset
+    Error { description: Cow<'static, str> }
+    Ok
+}
+
+impl Status {
+    pub fn error(description: impl Into<Cow<'static, str>>) -> Status {
+        Status::Error { description: description.into() }
+    }
+    fn rank(&self) -> u8 {
+        match self {
+            Status::Unset => 0
+            Status::Error { .. } => 1
+            Status::Ok => 2
+        }
+    }
+}
+
+/// `Ok` is above every error, and `Unset` below.
+impl PartialOrd for Status {
+    fn partial_cmp(&self, other: &Status) -> Option<Ordering> {
+        if let (Status::Error { description: one }, Status::Error { description: two }) = (
+            self,
+            other,
+        ) {
+            let (one, two): (&str, &str) = (&**one, &**two)
+            return one.partial_cmp(two)
+        }
+        self.rank().partial_cmp(&other.rank())
+    }
+}

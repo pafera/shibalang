@@ -1,0 +1,256 @@
+//! Exporting with HTTP.
+use std::env
+use std::fmt::Formatter
+use std::sync::Arc
+
+use rs_bytes::Bytes
+use rs_http::HeaderMap
+use rs_http::HeaderValue
+use rs_http::Request
+use rs_http::Uri
+use rs_http::header::HeaderName
+use rs_opentelemetry_sdk::Resource
+use rs_opentelemetry_sdk::error::OTelSdkError
+use rs_opentelemetry_sdk::error::OTelSdkResult
+use rs_opentelemetry_sdk::trace::SpanData
+
+use pkg::client::HttpClient
+use pkg::exporter
+use pkg::exporter::Compression
+use pkg::exporter::ExportConfig
+use pkg::exporter::ExporterBuildError
+use pkg::exporter::HasExportConfig
+use pkg::span::OTEL_EXPORTER_OTLP_TRACES_COMPRESSION
+use pkg::span::OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
+use pkg::span::OTEL_EXPORTER_OTLP_TRACES_HEADERS
+use pkg::span::OTEL_EXPORTER_OTLP_TRACES_TIMEOUT
+use pkg::span::SpanExporter
+use pkg::wire
+
+/// See `WithHttpConfig`.
+#[derive(Default)]
+pub struct HttpConfig {
+    client: Option<Arc<dyn HttpClient>>
+    headers: Map<String, String>
+    compression: Option<Compression>
+}
+
+/// The header values are not shown.
+impl Debug for HttpConfig {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let names: Vec<&String> = self.headers.keys().collect()
+        formatter.debug_struct("HttpConfig").field("client", &self.client).field(
+            "headers",
+            &names,
+        ).field("compression", &self.compression).finish()
+    }
+}
+
+/// See `SpanExporterBuilder::with_http`.
+#[derive(Debug)]
+pub struct HttpExporterBuilder {
+    exporter_config: ExportConfig
+    http_config: HttpConfig
+}
+
+impl Default for HttpExporterBuilder {
+    fn default() -> HttpExporterBuilder {
+        let mut headers: Map<String, String> = Map::new()
+        headers.insert("User-Agent", "OTel-OTLP-Exporter-Rust/0.31.1")
+        HttpExporterBuilder {
+            exporter_config: ExportConfig::default(),
+            http_config: HttpConfig { headers, ..HttpConfig::default() },
+        }
+    }
+}
+
+fn uri(text: &str) -> Result<Uri, ExporterBuildError> {
+    text.parse::<Uri>().map_err(
+        fn(error) { ExporterBuildError::InvalidUri(String::from(text), error.to_string()) },
+    )
+}
+
+/// `chosen` as it is, or from the environment, where only the variable for all signals gets
+/// the path.
+fn endpoint(chosen: Option<&str>) -> Result<Uri, ExporterBuildError> {
+    if let Some(chosen) = chosen.filter(fn(text) { !text.is_empty() }) {
+        return uri(chosen)
+    }
+    if let Ok(own) = env::var(OTEL_EXPORTER_OTLP_TRACES_ENDPOINT) {
+        if let Ok(own) = uri(&own) {
+            return Ok(own)
+        }
+    }
+    if let Ok(base) = env::var(exporter::OTEL_EXPORTER_OTLP_ENDPOINT) {
+        let base = base.strip_suffix("/").unwrap_or(&base)
+        if let Ok(base) = uri(&format("{base}/v1/traces")) {
+            return Ok(base)
+        }
+    }
+    uri(&format("{}/v1/traces", exporter::OTEL_EXPORTER_OTLP_ENDPOINT_DEFAULT))
+}
+
+impl HttpExporterBuilder {
+    pub fn build_span_exporter(self) -> Result<SpanExporter, ExporterBuildError> {
+        let endpoint = endpoint(self.exporter_config.endpoint.as_deref())?
+        let compression = exporter::compression(
+            self.http_config.compression,
+            OTEL_EXPORTER_OTLP_TRACES_COMPRESSION,
+        )?
+        let missing = match compression {
+            Some(Compression::Gzip) if !cfg(feature = "gzip-http") => Some("gzip")
+            Some(Compression::Zstd) => Some("zstd")
+            _ => None
+        }
+        if let Some(name) = missing {
+            return Err(
+                ExporterBuildError::UnsupportedCompressionAlgorithm(
+                    format("{name} compression requested but {name}-http feature not enabled"),
+                ),
+            )
+        }
+        let timeout = exporter::timeout(
+            self.exporter_config.timeout,
+            OTEL_EXPORTER_OTLP_TRACES_TIMEOUT,
+        )
+        let client: Arc<dyn HttpClient> = match self.http_config.client {
+            Some(client) => client
+            None => {
+                let client = rs_reqwest::Client::builder().timeout(timeout).build()
+                Arc::new(client.unwrap_or_default())
+            }
+        }
+        let mut all: Vec<(String, String)> = self.http_config.headers.into_iter().collect()
+        let more = env::var(OTEL_EXPORTER_OTLP_TRACES_HEADERS).or_else(
+            fn(_) { env::var(exporter::OTEL_EXPORTER_OTLP_HEADERS) },
+        )
+        all.extend(exporter::headers(&more.unwrap_or_default()))
+        let mut headers = HeaderMap::new()
+        for (name, value) in all {
+            if let (Ok(name), Ok(value)) = (
+                HeaderName::from_bytes(name.as_bytes()),
+                HeaderValue::from_str(&value),
+            ) {
+                headers.insert(name, value)
+            }
+        }
+        Ok(
+            SpanExporter::new(
+                HttpSender {
+                    client,
+                    endpoint,
+                    headers,
+                    compression,
+                    resource: None,
+                },
+            ),
+        )
+    }
+}
+
+impl HasExportConfig for HttpExporterBuilder {
+    fn export_config(&mut self) -> &mut ExportConfig {
+        &mut self.exporter_config
+    }
+}
+
+pub trait HasHttpConfig {
+    fn http_client_config(&mut self) -> &mut HttpConfig
+}
+
+impl HasHttpConfig for HttpExporterBuilder {
+    fn http_client_config(&mut self) -> &mut HttpConfig {
+        &mut self.http_config
+    }
+}
+
+/// The settings of exporters that use HTTP.
+pub trait WithHttpConfig {
+    /// Send with `client`. Its own time limit counts, not `with_timeout`.
+    fn with_http_client<T>(self, client: T) -> Self where T: HttpClient + 'static
+    /// Send these headers too. `%xx` in a value is its byte.
+    fn with_headers(self, headers: Map<String, String>) -> Self
+    fn with_compression(self, compression: Compression) -> Self
+}
+
+impl<B> WithHttpConfig for B where B: HasHttpConfig {
+    fn with_http_client<T>(mut self, client: T) -> B where T: HttpClient + 'static {
+        self.http_client_config().client = Some(Arc::new(client))
+        self
+    }
+    fn with_headers(mut self, headers: Map<String, String>) -> B {
+        for (name, value) in headers {
+            let value = exporter::url_decode(&value).unwrap_or(value)
+            self.http_client_config().headers.insert(name, value)
+        }
+        self
+    }
+    fn with_compression(mut self, compression: Compression) -> B {
+        self.http_client_config().compression = Some(compression)
+        self
+    }
+}
+
+/// Sends spans to one URL.
+pub(package) struct HttpSender {
+    client: Arc<dyn HttpClient>
+    endpoint: Uri
+    headers: HeaderMap
+    compression: Option<Compression>
+    resource: Option<Resource>
+}
+
+impl Debug for HttpSender {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let names: Vec<&HeaderName> = self.headers.keys().collect()
+        formatter.debug_struct("OtlpHttpClient").field("client", &self.client).field(
+            "collector_endpoint",
+            &self.endpoint,
+        ).field("headers", &names).field("compression", &self.compression).finish()
+    }
+}
+
+const TARGET: &str = "opentelemetry-otlp"
+
+impl HttpSender {
+    pub(package) fn set_resource(&mut self, resource: &Resource) {
+        self.resource = Some(resource.clone())
+    }
+    pub(package) fn send(&self, batch: Vec<SpanData>) -> OTelSdkResult {
+        let mut body = wire::request(&batch, self.resource.as_ref())
+        let mut request = Request::builder().method("POST").uri(self.endpoint.clone()).header(
+            "content-type",
+            "application/x-protobuf",
+        )
+        if self.compression.is_some() {
+            body = flate::gzip::compress(&body, 6)
+            request = request.header("content-encoding", "gzip")
+        }
+        let mut request = request.body(Bytes::from(body)).map_err(
+            fn(error) { OTelSdkError::InternalFailure(error.to_string()) },
+        )?
+        for (name, value) in self.headers.iter() {
+            request.headers_mut().insert(name, value.clone())
+        }
+        pkg::tell(TARGET, "HttpTracesClient.ExportStarted", &[])
+        let response = self.client.send_bytes(request).map_err(
+            fn(error) { OTelSdkError::InternalFailure(format("{error:?}")) },
+        )?
+        if !response.status().is_success() {
+            let error = format(
+                "OpenTelemetry trace export failed. Url: {}, Status Code: {}, Response: {:?}",
+                self.endpoint,
+                response.status().as_u16(),
+                response.body(),
+            )
+            pkg::tell(
+                TARGET,
+                "HttpTracesClient.ExportFailed",
+                &[("error", rs_tracing::field::of(&error))],
+            )
+            return Err(OTelSdkError::InternalFailure(error))
+        }
+        pkg::tell(TARGET, "HttpTracesClient.ExportSucceeded", &[])
+        Ok(())
+    }
+}

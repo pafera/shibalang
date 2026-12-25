@@ -1,0 +1,47 @@
+//! Several propagators as one.
+use pkg::Context
+use pkg::propagation::Extractor
+use pkg::propagation::Injector
+use pkg::propagation::TextMapPropagator
+use pkg::propagation::text_map_propagator::FieldIter
+
+/// Each of its propagators in turn.
+#[derive(Debug)]
+pub struct TextMapCompositePropagator {
+    propagators: Vec<Box<dyn TextMapPropagator + Send + Sync>>
+    fields: Vec<String>
+}
+
+impl TextMapCompositePropagator {
+    pub fn new(
+        propagators: Vec<Box<dyn TextMapPropagator + Send + Sync>>,
+    ) -> TextMapCompositePropagator {
+        let mut fields: Vec<String> = Vec::new()
+        for propagator in &propagators {
+            for field in propagator.fields() {
+                if !fields.iter().any(fn(known) { known == field }) {
+                    fields.push(String::from(field))
+                }
+            }
+        }
+        TextMapCompositePropagator { propagators, fields }
+    }
+}
+
+impl TextMapPropagator for TextMapCompositePropagator {
+    fn inject_context(&self, cx: &Context, injector: &mut dyn Injector) {
+        for propagator in &self.propagators {
+            propagator.inject_context(cx, injector)
+        }
+    }
+    fn extract_with_context(&self, cx: &Context, extractor: &dyn Extractor) -> Context {
+        let mut cx = cx.clone()
+        for propagator in &self.propagators {
+            cx = propagator.extract_with_context(&cx, extractor)
+        }
+        cx
+    }
+    fn fields(&self) -> FieldIter<'_> {
+        FieldIter::new(&self.fields)
+    }
+}

@@ -1,0 +1,31 @@
+[package]
+name = "rs_opentelemetry_otlp"
+version = "0.1.0"
+description = "span export over HTTP with the API of the Rust crate opentelemetry-otlp 0.31, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[features]
+default = ["http-proto", "reqwest-blocking-client", "trace", "internal-logs"]
+gzip-http = []
+http-proto = []
+internal-logs = ["rs_opentelemetry_sdk/internal-logs"]
+reqwest-blocking-client = []
+reqwest-client = []
+reqwest-rustls = []
+reqwest-rustls-webpki-roots = []
+trace = []
+
+[dependencies]
+flate = { path = "../flate" }
+rs_bytes = { path = "../rs_bytes" }
+rs_http = { path = "../rs_http" }
+rs_opentelemetry = { path = "../rs_opentelemetry" }
+rs_opentelemetry_sdk = { path = "../rs_opentelemetry_sdk" }
+rs_reqwest = { path = "../rs_reqwest" }
+rs_tracing = { path = "../rs_tracing" }
+
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"

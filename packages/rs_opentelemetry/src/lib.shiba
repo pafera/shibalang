@@ -1,0 +1,15 @@
+//! The traces API of the Rust crate `opentelemetry` 0.31.
+//!
+//! `shibac import` points a program's `opentelemetry::` paths here.
+pub use common::Array
+pub use common::InstrumentationScope
+pub use common::InstrumentationScopeBuilder
+pub use common::Key
+pub use common::KeyValue
+pub use common::StringValue
+pub use common::Value
+pub use context::Context
+pub use context::ContextGuard
+pub use ids::SpanId
+pub use ids::TraceFlags
+pub use ids::TraceId

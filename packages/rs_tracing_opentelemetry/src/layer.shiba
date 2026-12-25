@@ -1,0 +1,628 @@
+//! The layer that makes OpenTelemetry's spans.
+use std::borrow::Cow
+use std::cell::RefCell
+use std::error::Error
+use std::marker::PhantomData
+use std::sync::Arc
+use std::thread::LocalKey
+use std::time::Instant
+use std::time::SystemTime
+
+use rs_opentelemetry::Array
+use rs_opentelemetry::Context as OtelContext
+use rs_opentelemetry::ContextGuard
+use rs_opentelemetry::KeyValue
+use rs_opentelemetry::StringValue
+use rs_opentelemetry::Value
+use rs_opentelemetry::trace as otel
+use rs_opentelemetry::trace::Link
+use rs_opentelemetry::trace::Span
+use rs_opentelemetry::trace::SpanBuilder
+use rs_opentelemetry::trace::SpanKind
+use rs_opentelemetry::trace::Status
+use rs_opentelemetry::trace::TraceContextExt
+use rs_opentelemetry::trace::noop::NoopTracer
+use rs_tracing::Event
+use rs_tracing::Level
+use rs_tracing::Metadata
+use rs_tracing::Subscriber
+use rs_tracing::field::Field
+use rs_tracing::field::Visit
+use rs_tracing::span::Attributes
+use rs_tracing::span::Id
+use rs_tracing::span::Record
+use rs_tracing_subscriber::Layer
+use rs_tracing_subscriber::layer::Context
+use rs_tracing_subscriber::registry::LookupSpan
+
+use pkg::OtelData
+use pkg::Starts
+use pkg::State
+use pkg::Waiting
+
+/// What becomes of errors.
+#[derive(Clone, Copy)]
+struct Errors {
+    fields_to_exceptions: bool
+    records_to_exceptions: bool
+    events_to_status: bool
+    events_to_exceptions: bool
+}
+
+/// Makes a span of `tracer` for each span, and adds each event to the span it is in.
+pub struct OpenTelemetryLayer<S, T> {
+    tracer: Arc<T>
+    location: bool
+    tracked_inactivity: bool
+    threads: bool
+    level: bool
+    target: bool
+    context_activation: bool
+    errors: Errors
+    below: PhantomData<S>
+}
+
+/// A layer that records nothing until it has a tracer.
+pub fn layer<S>() -> OpenTelemetryLayer<S, NoopTracer> where S: Subscriber + LookupSpan {
+    OpenTelemetryLayer::new(NoopTracer::new())
+}
+
+impl<S> Default for OpenTelemetryLayer<S, NoopTracer> where S: Subscriber + LookupSpan {
+    fn default() -> OpenTelemetryLayer<S, NoopTracer> {
+        layer()
+    }
+}
+
+impl<T> Starts for T where T: otel::Tracer + Send + Sync + 'static {
+    fn __start(&self, builder: SpanBuilder, parent: &OtelContext, status: Status) -> OtelContext {
+        let mut span = self.build_with_context(builder, parent)
+        span.set_status(status)
+        parent.with_span(span)
+    }
+}
+
+impl<S, T> OpenTelemetryLayer<S, T> where S: Subscriber + LookupSpan,
+    T: otel::Tracer + Send + Sync + 'static {
+    pub fn new(tracer: T) -> OpenTelemetryLayer<S, T> {
+        OpenTelemetryLayer {
+            tracer: Arc::new(tracer),
+            location: true,
+            tracked_inactivity: true,
+            threads: true,
+            level: false,
+            target: true,
+            context_activation: true,
+            errors: Errors {
+                fields_to_exceptions: true,
+                records_to_exceptions: true,
+                events_to_status: true,
+                events_to_exceptions: true,
+            },
+            below: PhantomData,
+        }
+    }
+    /// Make the spans with `tracer`.
+    pub fn with_tracer<U>(self, tracer: U) -> OpenTelemetryLayer<S, U> where U: otel::Tracer +
+        Send + Sync + 'static {
+        OpenTelemetryLayer {
+            tracer: Arc::new(tracer),
+            location: self.location,
+            tracked_inactivity: self.tracked_inactivity,
+            threads: self.threads,
+            level: self.level,
+            target: self.target,
+            context_activation: self.context_activation,
+            errors: self.errors,
+            below: PhantomData,
+        }
+    }
+    /// Whether a field that is an error adds `exception.message` and
+    /// `exception.stacktrace` too.
+    pub fn with_error_fields_to_exceptions(mut self, on: bool) -> OpenTelemetryLayer<S, T> {
+        self.errors.fields_to_exceptions = on
+        self
+    }
+    /// Whether an event with only a field `error` makes that the status.
+    pub fn with_error_events_to_status(mut self, on: bool) -> OpenTelemetryLayer<S, T> {
+        self.errors.events_to_status = on
+        self
+    }
+    /// Whether an event with only a field `error` is named `exception`.
+    pub fn with_error_events_to_exceptions(mut self, on: bool) -> OpenTelemetryLayer<S, T> {
+        self.errors.events_to_exceptions = on
+        self
+    }
+    /// Whether an event's field that is an error adds the two to the span as well.
+    pub fn with_error_records_to_exceptions(mut self, on: bool) -> OpenTelemetryLayer<S, T> {
+        self.errors.records_to_exceptions = on
+        self
+    }
+    /// Whether spans and events have `code.*`, if they know their place in the source.
+    pub fn with_location(mut self, on: bool) -> OpenTelemetryLayer<S, T> {
+        self.location = on
+        self
+    }
+    /// Whether spans have `busy_ns` and `idle_ns`.
+    pub fn with_tracked_inactivity(mut self, on: bool) -> OpenTelemetryLayer<S, T> {
+        self.tracked_inactivity = on
+        self
+    }
+    /// Whether spans have `thread.id` and `thread.name`.
+    pub fn with_threads(mut self, on: bool) -> OpenTelemetryLayer<S, T> {
+        self.threads = on
+        self
+    }
+    /// Whether spans have `level`.
+    pub fn with_level(mut self, on: bool) -> OpenTelemetryLayer<S, T> {
+        self.level = on
+        self
+    }
+    /// Whether spans have `target`.
+    pub fn with_target(mut self, on: bool) -> OpenTelemetryLayer<S, T> {
+        self.target = on
+        self
+    }
+    /// Whether an entered span is in the thread's `Context::current()`.
+    pub fn with_context_activation(mut self, on: bool) -> OpenTelemetryLayer<S, T> {
+        self.context_activation = on
+        self
+    }
+    fn parent(&self, attrs: &Attributes, ctx: &Context<S>) -> OtelContext {
+        let of = fn(id: &Id) { data_of(ctx, id, fn(data) { data.start() }) }
+        if let Some(parent) = attrs.parent().and_then(of) {
+            return parent
+        }
+        if !attrs.is_contextual() {
+            return OtelContext::default()
+        }
+        let current = if self.context_activation {
+            None
+        } else {
+            ctx.current_span().id().and_then(of)
+        }
+        current.unwrap_or_else(OtelContext::current)
+    }
+    fn place(&self, metadata: &Metadata, out: &mut Vec<KeyValue>) {
+        if !self.location {
+            return
+        }
+        if let Some(file) = metadata.file() {
+            out.push(KeyValue::new("code.file.path", file))
+        }
+        if let Some(module) = metadata.module_path() {
+            out.push(KeyValue::new("code.module.name", module))
+        }
+        if let Some(line) = metadata.line() {
+            out.push(KeyValue::new("code.line.number", line as i64))
+        }
+    }
+}
+
+/// `f` of what is kept with the span `id`.
+fn data_of<S, U>(
+    ctx: &Context<S>,
+    id: &Id,
+    f: impl FnOnce(&mut OtelData) -> U,
+) -> Option<U> where S: LookupSpan {
+    let span = ctx.span(id)?
+    let mut extensions = span.extensions_mut()
+    Some(f(extensions.get_mut::<OtelData>()?))
+}
+
+/// How long a span was entered, and how long not, in nanoseconds.
+struct Timings {
+    idle: i64
+    busy: i64
+    last: Instant
+    entered: u64
+}
+
+impl Timings {
+    /// The time since the last change.
+    fn turn(&mut self) -> i64 {
+        let now = Instant::now()
+        let since = (now - self.last).as_nanos_u64() as i64
+        self.last = now
+        since
+    }
+}
+
+fn none() -> RefCell<Vec<(Id, ContextGuard)>> {
+    RefCell::new(Vec::new())
+}
+
+/// The contexts of the spans this thread is in.
+static GUARDS: LocalKey<RefCell<Vec<(Id, ContextGuard)>>> = LocalKey::new(none)
+
+impl<S, T> Layer<S> for OpenTelemetryLayer<S, T> where S: Subscriber + LookupSpan,
+    T: otel::Tracer + Send + Sync + 'static {
+    fn on_new_span(&self, attrs: &Attributes, id: &Id, ctx: Context<S>) {
+        let Some(span) = ctx.span(id) else {
+            return
+        }
+        let parent = self.parent(attrs, &ctx)
+        let metadata = attrs.metadata()
+        let mut first: Vec<KeyValue> = Vec::new()
+        self.place(metadata, &mut first)
+        if self.threads {
+            let thread = std::thread::current().id()
+            first.push(KeyValue::new("thread.id", thread as i64))
+            if thread == 1 {
+                first.push(KeyValue::new("thread.name", "main"))
+            }
+        }
+        if self.level {
+            first.push(KeyValue::new("level", metadata.level().as_str()))
+        }
+        if self.target {
+            first.push(KeyValue::new("target", metadata.target()))
+        }
+        let mut waiting = Waiting {
+            builder: SpanBuilder::from_name(metadata.name()).with_start_time(
+                SystemTime::now(),
+            ).with_attributes(first),
+            parent,
+            status: Status::Unset,
+            tracer: self.tracer.clone(),
+        }
+        let mut found = Found::new(self.errors)
+        attrs.record(&mut found)
+        found.give(&mut waiting)
+        let mut extensions = span.extensions_mut()
+        if self.tracked_inactivity && extensions.get_mut::<Timings>().is_none() {
+            extensions.insert(
+                Timings {
+                    idle: 0,
+                    busy: 0,
+                    last: Instant::now(),
+                    entered: 0,
+                },
+            )
+        }
+        extensions.insert(OtelData { state: State::Builder(waiting), end_time: None })
+    }
+    fn on_enter(&self, id: &Id, ctx: Context<S>) {
+        let Some(span) = ctx.span(id) else {
+            return
+        }
+        let mut extensions = span.extensions_mut()
+        if self.context_activation {
+            if let Some(data) = extensions.get_mut::<OtelData>() {
+                let guard = data.start().attach()
+                GUARDS.with(fn(guards) { guards.borrow_mut().push((id.clone(), guard)) })
+            }
+        }
+        if let Some(timings) = extensions.get_mut::<Timings>() {
+            if timings.entered == 0 {
+                timings.idle += timings.turn()
+            }
+            timings.entered += 1
+        }
+    }
+    fn on_exit(&self, id: &Id, ctx: Context<S>) {
+        let Some(span) = ctx.span(id) else {
+            return
+        }
+        let mut extensions = span.extensions_mut()
+        if let Some(data) = extensions.get_mut::<OtelData>() {
+            data.end_time = Some(SystemTime::now())
+        }
+        if self.context_activation {
+            let guard = GUARDS.with(
+                fn(guards) {
+                    let mut guards = guards.borrow_mut()
+                    let at = guards.iter().rposition(fn(guard) { guard.0 == *id })?
+                    Some(guards.remove(at))
+                },
+            )
+            drop(guard)
+        }
+        if let Some(timings) = extensions.get_mut::<Timings>() {
+            timings.entered = timings.entered.saturating_sub(1)
+            if timings.entered == 0 {
+                timings.busy += timings.turn()
+            }
+        }
+    }
+    fn on_record(&self, id: &Id, values: &Record, ctx: Context<S>) {
+        let mut found = Found::new(self.errors)
+        values.record(&mut found)
+        let _ = data_of(&ctx, id, fn(data) { found.give_to(data) })
+    }
+    fn on_follows_from(&self, id: &Id, follows: &Id, ctx: Context<S>) {
+        let Some(context) = data_of(
+            &ctx,
+            follows,
+            fn(data) { data.start().span().span_context().clone() },
+        ) else {
+            return
+        }
+        let _ = data_of(
+            &ctx,
+            id,
+            fn(data) {
+                match &mut data.state {
+                    State::Builder(waiting) => {
+                        waiting.builder.links.get_or_insert_with(Vec::new).push(
+                            Link::with_context(context),
+                        )
+                    }
+                    State::Started(own) => own.span().add_link(context, Vec::new())
+                }
+            },
+        )
+    }
+    fn on_event(&self, event: &Event, ctx: Context<S>) {
+        let Some(span) = ctx.event_span(event) else {
+            return
+        }
+        let metadata = event.metadata()
+        let mut said = Said {
+            name: "".into(),
+            attributes: vec![
+                KeyValue::new("level", metadata.level().as_str()),
+                KeyValue::new("target", String::from(metadata.target())),
+            ],
+            found: Found::new(self.errors),
+        }
+        event.record(&mut said)
+        if said.name.is_empty() {
+            said.name = Cow::Borrowed(metadata.name())
+        }
+        self.place(metadata, &mut said.attributes)
+        let mut extensions = span.extensions_mut()
+        let Some(data) = extensions.get_mut::<OtelData>() else {
+            return
+        }
+        let failed = *metadata.level() == Level::ERROR
+        match &mut data.state {
+            State::Builder(waiting) => {
+                if failed && waiting.status == Status::Unset {
+                    waiting.status = Status::error("")
+                }
+            }
+            State::Started(context) => {
+                if failed {
+                    context.span().set_status(Status::error(""))
+                }
+            }
+        }
+        said.found.give_to(data)
+        match &mut data.state {
+            State::Builder(waiting) => {
+                waiting.builder.events.get_or_insert_with(Vec::new).push(
+                    otel::Event::new(said.name, SystemTime::now(), said.attributes, 0),
+                )
+            }
+            State::Started(context) => context.span().add_event(said.name, said.attributes)
+        }
+    }
+    fn on_close(&self, id: Id, ctx: Context<S>) {
+        let Some(span) = ctx.span(&id) else {
+            return
+        }
+        // Out of the span first: exporting it may send events.
+        let (data, timings) = {
+            let mut extensions = span.extensions_mut()
+            (extensions.remove::<OtelData>(), extensions.remove::<Timings>())
+        }
+        let Some(mut data) = data else {
+            return
+        }
+        let context = data.start()
+        let span = context.span()
+        if let Some(timings) = timings {
+            span.set_attribute(KeyValue::new("busy_ns", timings.busy))
+            span.set_attribute(KeyValue::new("idle_ns", timings.idle))
+        }
+        match data.end_time {
+            Some(end) => span.end_with_timestamp(end)
+            None => span.end()
+        }
+    }
+}
+
+/// What the fields of a span say of it.
+struct Found {
+    name: Option<Cow<'static, str>>
+    kind: Option<SpanKind>
+    status: Option<Status>
+    attributes: Vec<KeyValue>
+    errors: Errors
+}
+
+impl Found {
+    fn new(errors: Errors) -> Found {
+        Found {
+            name: None,
+            kind: None,
+            status: None,
+            attributes: Vec::new(),
+            errors,
+        }
+    }
+    fn give(self, to: &mut Waiting) {
+        if let Some(name) = self.name {
+            to.builder.name = name
+        }
+        if self.kind.is_some() {
+            to.builder.span_kind = self.kind
+        }
+        if let Some(status) = self.status {
+            to.status = status
+        }
+        to.builder.attributes.get_or_insert_with(Vec::new).extend(self.attributes)
+    }
+    /// A started span keeps its name and kind.
+    fn give_to(self, data: &mut OtelData) {
+        match &mut data.state {
+            State::Builder(waiting) => self.give(waiting)
+            State::Started(context) => {
+                let span = context.span()
+                if let Some(status) = self.status {
+                    span.set_status(status)
+                }
+                span.set_attributes(self.attributes)
+            }
+        }
+    }
+    fn put(&mut self, name: &'static str, value: impl Into<Value>) {
+        self.attributes.push(KeyValue::new(name, value))
+    }
+    /// The fields that are not attributes. Whether `name` is one.
+    fn special(&mut self, name: &str, value: &str) -> bool {
+        match name {
+            "otel.name" => {
+                self.name = Some(Cow::Owned(String::from(value)))
+            }
+            "otel.kind" => {
+                self.kind = kind(value)
+            }
+            "otel.status_code" => {
+                self.status = Some(status(value))
+            }
+            "otel.status_description" => {
+                self.status = Some(Status::error(String::from(value)))
+            }
+            _ => return false
+        }
+        true
+    }
+}
+
+fn kind(text: &str) -> Option<SpanKind> {
+    match text.to_ascii_lowercase().as_str() {
+        "server" => Some(SpanKind::Server)
+        "client" => Some(SpanKind::Client)
+        "producer" => Some(SpanKind::Producer)
+        "consumer" => Some(SpanKind::Consumer)
+        "internal" => Some(SpanKind::Internal)
+        _ => None
+    }
+}
+
+fn status(text: &str) -> Status {
+    match text.to_ascii_lowercase().as_str() {
+        "ok" => Status::Ok
+        "error" => Status::error("")
+        _ => Status::Unset
+    }
+}
+
+/// The texts of the errors below `error`.
+fn chain(error: &dyn Error + 'static) -> Value {
+    let mut texts: Vec<StringValue> = Vec::new()
+    let mut next = error.source()
+    while let Some(below) = next {
+        texts.push(below.to_string().into())
+        next = below.source()
+    }
+    Value::Array(Array::String(texts))
+}
+
+fn exception(text: &str, chain: &Value, out: &mut Vec<KeyValue>) {
+    out.push(KeyValue::new("exception.message", String::from(text)))
+    out.push(KeyValue::new("exception.stacktrace", chain.clone()))
+}
+
+fn put_error(field: &Field, text: String, chain: Value, out: &mut Vec<KeyValue>) {
+    out.push(KeyValue::new(field.name(), text))
+    out.push(KeyValue::new(format("{}.chain", field.name()), chain))
+}
+
+/// As in Rust, an unsigned number becomes text.
+impl Visit for Found {
+    fn record_bool(&mut self, field: &Field, value: bool) {
+        self.put(field.name(), value)
+    }
+    fn record_f64(&mut self, field: &Field, value: f64) {
+        self.put(field.name(), value)
+    }
+    fn record_i64(&mut self, field: &Field, value: i64) {
+        self.put(field.name(), value)
+    }
+    fn record_str(&mut self, field: &Field, value: &str) {
+        if !self.special(field.name(), value) {
+            self.put(field.name(), String::from(value))
+        }
+    }
+    fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
+        self.record_str(field, &format("{value:?}"))
+    }
+    fn record_error(&mut self, field: &Field, value: &dyn Error + 'static) {
+        let (text, chain) = (value.to_string(), chain(value))
+        if self.errors.fields_to_exceptions {
+            exception(&text, &chain, &mut self.attributes)
+        }
+        put_error(field, text, chain, &mut self.attributes)
+    }
+}
+
+/// An event, and what it says of its span.
+struct Said {
+    name: Cow<'static, str>
+    attributes: Vec<KeyValue>
+    found: Found
+}
+
+impl Said {
+    fn put(&mut self, field: &Field, text: String, value: impl Into<Value>) {
+        match field.name() {
+            "message" => {
+                self.name = Cow::Owned(text)
+            }
+            name if cfg(feature = "tracing-log") && name.starts_with("log.") => {}
+            name => self.attributes.push(KeyValue::new(name, value))
+        }
+    }
+    /// A field `error` of an event that has no message yet.
+    fn put_failure(&mut self, text: String) {
+        if self.found.errors.events_to_status {
+            self.found.status = Some(Status::error(text.clone()))
+        }
+        if self.found.errors.events_to_exceptions {
+            self.name = Cow::Borrowed("exception")
+            self.attributes.push(KeyValue::new("exception.message", text))
+        } else {
+            self.attributes.push(KeyValue::new("error", text))
+        }
+    }
+}
+
+impl Visit for Said {
+    fn record_bool(&mut self, field: &Field, value: bool) {
+        self.put(field, value.to_string(), value)
+    }
+    fn record_f64(&mut self, field: &Field, value: f64) {
+        self.put(field, value.to_string(), value)
+    }
+    fn record_i64(&mut self, field: &Field, value: i64) {
+        self.put(field, value.to_string(), value)
+    }
+    fn record_str(&mut self, field: &Field, value: &str) {
+        if field.name() == "error" && self.name.is_empty() {
+            // Quoted, as in Rust.
+            self.put_failure(format("{value:?}"))
+        } else {
+            self.put(field, String::from(value), String::from(value))
+        }
+    }
+    fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
+        let text = format("{value:?}")
+        if field.name() == "error" && self.name.is_empty() {
+            self.put_failure(text)
+        } else {
+            self.put(field, text.clone(), text)
+        }
+    }
+    fn record_error(&mut self, field: &Field, value: &dyn Error + 'static) {
+        let (text, chain) = (value.to_string(), chain(value))
+        if self.found.errors.fields_to_exceptions {
+            exception(&text, &chain, &mut self.attributes)
+        }
+        if self.found.errors.records_to_exceptions {
+            exception(&text, &chain, &mut self.found.attributes)
+        }
+        put_error(field, text, chain, &mut self.attributes)
+    }
+}

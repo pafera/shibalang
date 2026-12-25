@@ -1,0 +1,35 @@
+//! What the package itself has to say, as events of `rs_tracing`.
+use rs_tracing::Event
+use rs_tracing::Level
+use rs_tracing::Metadata
+use rs_tracing::field::FieldValue
+
+/// Send the event `name` of the package `target`, if `on`. For the packages on top of this
+/// one too.
+pub fn __tell(
+    on: bool,
+    level: Level,
+    target: &str,
+    name: &'static str,
+    message: &str,
+    fields: &[(&'static str, FieldValue)],
+) {
+    if !on || !rs_tracing::enabled(level, target) {
+        return
+    }
+    // Rust's macros send an empty message first.
+    let mut all = vec![
+        ("message", FieldValue::Text(String::new())),
+        ("name", FieldValue::Str(String::from(name))),
+    ]
+    if !message.is_empty() {
+        all.push(("message", FieldValue::Str(String::from(message))))
+    }
+    all.extend(fields.iter().cloned())
+    let metadata = Metadata::new(name, target, level, None, None, None)
+    rs_tracing::dispatcher::get_default(fn(to) { to.event(&Event::__of(metadata, all)) })
+}
+
+pub(package) fn tell(level: Level, name: &'static str, message: &str) {
+    __tell(cfg(feature = "internal-logs"), level, "opentelemetry", name, message, &[])
+}

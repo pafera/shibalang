@@ -1,0 +1,237 @@
+//! The protobuf messages of an export, field by field. What has its default value is left
+//! out, as `prost` does.
+use std::time::SystemTime
+
+use rs_opentelemetry::Array
+use rs_opentelemetry::InstrumentationScope
+use rs_opentelemetry::KeyValue
+use rs_opentelemetry::Value
+use rs_opentelemetry::trace::Event
+use rs_opentelemetry::trace::Link
+use rs_opentelemetry::trace::SpanContext
+use rs_opentelemetry::trace::SpanId
+use rs_opentelemetry::trace::SpanKind
+use rs_opentelemetry::trace::Status
+use rs_opentelemetry_sdk::Resource
+use rs_opentelemetry_sdk::trace::SpanData
+
+/// A message that is being written.
+#[derive(Default)]
+struct Message(Vec<u8>)
+
+impl Message {
+    fn varint(&mut self, value: u64) {
+        let mut left = value
+        while left > 127 {
+            self.0.push((left & 127) as u8 | 128)
+            left = left >> 7
+        }
+        self.0.push(left as u8)
+    }
+    /// 0 for a number, 1 for 8 bytes, 2 for bytes with their length, 5 for 4 bytes.
+    fn key(&mut self, field: u64, kind: u64) {
+        self.varint((field << 3) | kind)
+    }
+    /// Even when there are none.
+    fn bytes(&mut self, field: u64, bytes: &[u8]) {
+        self.key(field, 2)
+        self.varint(bytes.len() as u64)
+        self.0.extend_from_slice(bytes)
+    }
+    fn message(&mut self, field: u64, message: Message) {
+        self.bytes(field, &message.0)
+    }
+    fn text(&mut self, field: u64, text: &str) {
+        if !text.is_empty() {
+            self.bytes(field, text.as_bytes())
+        }
+    }
+    fn count(&mut self, field: u64, value: u32) {
+        if value != 0 {
+            self.key(field, 0)
+            self.varint(value as u64)
+        }
+    }
+    fn eight(&mut self, field: u64, value: u64) {
+        self.key(field, 1)
+        self.0.extend_from_slice(&value.to_le_bytes())
+    }
+    fn four(&mut self, field: u64, value: u32) {
+        self.key(field, 5)
+        self.0.extend_from_slice(&value.to_le_bytes())
+    }
+    fn time(&mut self, field: u64, time: SystemTime) {
+        let nanos = time.duration_since(SystemTime::UNIX_EPOCH).map_or(
+            0,
+            fn(since) { since.as_nanos_u64() },
+        )
+        if nanos != 0 {
+            self.eight(field, nanos)
+        }
+    }
+    fn attributes(&mut self, field: u64, pairs: &[KeyValue]) {
+        for pair in pairs {
+            self.attribute(field, pair.key.as_str(), &pair.value)
+        }
+    }
+    fn attribute(&mut self, field: u64, key: &str, value: &Value) {
+        let mut out = Message::default()
+        out.text(1, key)
+        out.message(2, any(value))
+        self.message(field, out)
+    }
+}
+
+/// An `AnyValue`. Its field is written even when it is 0 or empty: it tells the type.
+fn any(value: &Value) -> Message {
+    let mut out = Message::default()
+    match value {
+        Value::String(text) => out.bytes(1, text.as_str().as_bytes())
+        Value::Bool(on) => {
+            out.key(2, 0)
+            out.varint(*on as u64)
+        }
+        Value::I64(number) => {
+            out.key(3, 0)
+            out.varint(*number as u64)
+        }
+        Value::F64(number) => out.eight(4, number.to_bits())
+        Value::Array(array) => {
+            let mut values = Message::default()
+            for value in each(array) {
+                values.message(1, any(&value))
+            }
+            out.message(5, values)
+        }
+    }
+    out
+}
+
+fn each(array: &Array) -> Vec<Value> {
+    match array {
+        Array::Bool(values) => values.iter().map(fn(value) { Value::Bool(*value) }).collect()
+        Array::I64(values) => values.iter().map(fn(value) { Value::I64(*value) }).collect()
+        Array::F64(values) => values.iter().map(fn(value) { Value::F64(*value) }).collect()
+        Array::String(values) => values.iter().cloned().map(Value::String).collect()
+    }
+}
+
+/// The flags of a context, and whether it, or the parent of a span, is of another program.
+fn flags(context: &SpanContext, remote: bool) -> u32 {
+    let remote: u32 = if remote {
+        0x300
+    } else {
+        0x100
+    }
+    remote | context.trace_flags().to_u8() as u32
+}
+
+fn event(event: &Event) -> Message {
+    let mut out = Message::default()
+    out.time(1, event.timestamp)
+    out.text(2, &event.name)
+    out.attributes(3, &event.attributes)
+    out.count(4, event.dropped_attributes_count)
+    out
+}
+
+fn link(link: &Link) -> Message {
+    let context = &link.span_context
+    let mut out = Message::default()
+    out.bytes(1, &context.trace_id().to_bytes())
+    out.bytes(2, &context.span_id().to_bytes())
+    out.text(3, &context.trace_state().header())
+    out.attributes(4, &link.attributes)
+    out.count(5, link.dropped_attributes_count)
+    out.four(6, flags(context, context.is_remote()))
+    out
+}
+
+fn status(status: &Status) -> Message {
+    let mut out = Message::default()
+    match status {
+        Status::Unset => {}
+        Status::Ok => out.count(3, 1)
+        Status::Error { description } => {
+            out.text(2, description)
+            out.count(3, 2)
+        }
+    }
+    out
+}
+
+fn span(span: &SpanData) -> Message {
+    let context = &span.span_context
+    let mut out = Message::default()
+    out.bytes(1, &context.trace_id().to_bytes())
+    out.bytes(2, &context.span_id().to_bytes())
+    out.text(3, &context.trace_state().header())
+    if span.parent_span_id != SpanId::INVALID {
+        out.bytes(4, &span.parent_span_id.to_bytes())
+    }
+    out.text(5, &span.name)
+    out.count(
+        6,
+        match span.span_kind {
+            SpanKind::Internal => 1
+            SpanKind::Server => 2
+            SpanKind::Client => 3
+            SpanKind::Producer => 4
+            SpanKind::Consumer => 5
+        },
+    )
+    out.time(7, span.start_time)
+    out.time(8, span.end_time)
+    out.attributes(9, &span.attributes)
+    out.count(10, span.dropped_attributes_count)
+    for one in &span.events.events {
+        out.message(11, event(one))
+    }
+    out.count(12, span.events.dropped_count)
+    for one in &span.links.links {
+        out.message(13, link(one))
+    }
+    out.count(14, span.links.dropped_count)
+    out.message(15, status(&span.status))
+    out.four(16, flags(context, span.parent_span_is_remote))
+    out
+}
+
+fn scope(scope: &InstrumentationScope) -> Message {
+    let mut out = Message::default()
+    out.text(1, scope.name())
+    out.text(2, scope.version().unwrap_or_default())
+    for pair in scope.attributes() {
+        out.attribute(3, pair.key.as_str(), &pair.value)
+    }
+    out
+}
+
+/// An `ExportTraceServiceRequest` with one resource, and the spans of each scope together.
+pub(package) fn request(spans: &[SpanData], resource: Option<&Resource>) -> Vec<u8> {
+    let mut scopes: Map<&InstrumentationScope, Vec<&SpanData>> = Map::new()
+    for span in spans {
+        scopes.entry(&span.instrumentation_scope).or_default().push(span)
+    }
+    let mut attributes = Message::default()
+    let mut all = Message::default()
+    if let Some(resource) = resource {
+        for (key, value) in resource.iter() {
+            attributes.attribute(1, key.as_str(), value)
+        }
+    }
+    all.message(1, attributes)
+    for (known, spans) in &scopes {
+        let mut out = Message::default()
+        out.message(1, scope(known))
+        for one in spans {
+            out.message(2, span(one))
+        }
+        out.text(3, known.schema_url().unwrap_or_default())
+        all.message(2, out)
+    }
+    all.text(3, resource.and_then(fn(resource) { resource.schema_url() }).unwrap_or_default())
+    let mut out = Message::default()
+    out.message(1, all)
+    out.0
+}

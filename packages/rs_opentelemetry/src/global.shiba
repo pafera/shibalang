@@ -1,0 +1,240 @@
+//! The program's tracer provider and propagator.
+use std::borrow::Cow
+use std::fmt::Formatter
+use std::sync::Arc
+use std::sync::OnceLock
+use std::sync::RwLock
+use std::time::SystemTime
+
+use rs_tracing::Level
+
+use pkg::Context
+use pkg::InstrumentationScope
+use pkg::KeyValue
+use pkg::internal
+use pkg::propagation::TextMapPropagator
+use pkg::trace::Span
+use pkg::trace::SpanBuilder
+use pkg::trace::SpanContext
+use pkg::trace::Status
+use pkg::trace::Tracer
+use pkg::trace::TracerProvider
+use pkg::trace::noop::NoopTextMapPropagator
+use pkg::trace::noop::NoopTracerProvider
+
+/// A `Span` without generic methods.
+pub trait ObjectSafeSpan {
+    fn __add_event(
+        &mut self,
+        name: Cow<'static, str>,
+        timestamp: SystemTime,
+        attributes: Vec<KeyValue>,
+    )
+    fn __span_context(&self) -> &SpanContext
+    fn __is_recording(&self) -> bool
+    fn __set_attribute(&mut self, attribute: KeyValue)
+    fn __set_status(&mut self, status: Status)
+    fn __update_name(&mut self, new_name: Cow<'static, str>)
+    fn __add_link(&mut self, span_context: SpanContext, attributes: Vec<KeyValue>)
+    fn __end_with_timestamp(&mut self, timestamp: SystemTime)
+}
+
+impl<T> ObjectSafeSpan for T where T: Span {
+    fn __add_event(
+        &mut self,
+        name: Cow<'static, str>,
+        timestamp: SystemTime,
+        attributes: Vec<KeyValue>,
+    ) {
+        self.add_event_with_timestamp(name, timestamp, attributes)
+    }
+    fn __span_context(&self) -> &SpanContext {
+        self.span_context()
+    }
+    fn __is_recording(&self) -> bool {
+        self.is_recording()
+    }
+    fn __set_attribute(&mut self, attribute: KeyValue) {
+        self.set_attribute(attribute)
+    }
+    fn __set_status(&mut self, status: Status) {
+        self.set_status(status)
+    }
+    fn __update_name(&mut self, new_name: Cow<'static, str>) {
+        self.update_name(new_name)
+    }
+    fn __add_link(&mut self, span_context: SpanContext, attributes: Vec<KeyValue>) {
+        self.add_link(span_context, attributes)
+    }
+    fn __end_with_timestamp(&mut self, timestamp: SystemTime) {
+        self.end_with_timestamp(timestamp)
+    }
+}
+
+/// A span of any tracer.
+pub struct BoxedSpan(Box<dyn ObjectSafeSpan + Send + Sync>)
+
+impl BoxedSpan {
+    pub(package) fn new<T>(span: T) -> BoxedSpan where T: Span + Send + Sync + 'static {
+        BoxedSpan(Box::new(span))
+    }
+}
+
+impl Debug for BoxedSpan {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("BoxedSpan")
+    }
+}
+
+impl Span for BoxedSpan {
+    fn add_event_with_timestamp<T>(
+        &mut self,
+        name: T,
+        timestamp: SystemTime,
+        attributes: Vec<KeyValue>,
+    ) where T: Into<Cow<'static, str>> {
+        self.0.__add_event(name.into(), timestamp, attributes)
+    }
+    fn span_context(&self) -> &SpanContext {
+        self.0.__span_context()
+    }
+    fn is_recording(&self) -> bool {
+        self.0.__is_recording()
+    }
+    fn set_attribute(&mut self, attribute: KeyValue) {
+        self.0.__set_attribute(attribute)
+    }
+    fn set_status(&mut self, status: Status) {
+        self.0.__set_status(status)
+    }
+    fn update_name<T>(&mut self, new_name: T) where T: Into<Cow<'static, str>> {
+        self.0.__update_name(new_name.into())
+    }
+    fn add_link(&mut self, span_context: SpanContext, attributes: Vec<KeyValue>) {
+        self.0.__add_link(span_context, attributes)
+    }
+    fn end_with_timestamp(&mut self, timestamp: SystemTime) {
+        self.0.__end_with_timestamp(timestamp)
+    }
+}
+
+/// A `Tracer` whose spans are of any type.
+pub trait ObjectSafeTracer {
+    fn __build_boxed(&self, builder: SpanBuilder, parent_cx: &Context) -> BoxedSpan
+}
+
+impl<S, T> ObjectSafeTracer for T where S: Span + Send + Sync + 'static, T: Tracer<Span = S> {
+    fn __build_boxed(&self, builder: SpanBuilder, parent_cx: &Context) -> BoxedSpan {
+        BoxedSpan::new(self.build_with_context(builder, parent_cx))
+    }
+}
+
+/// A tracer of any provider.
+pub struct BoxedTracer(Box<dyn ObjectSafeTracer + Send + Sync>)
+
+impl BoxedTracer {
+    pub fn new(tracer: Box<dyn ObjectSafeTracer + Send + Sync>) -> BoxedTracer {
+        BoxedTracer(tracer)
+    }
+}
+
+impl Debug for BoxedTracer {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("BoxedTracer")
+    }
+}
+
+impl Tracer for BoxedTracer {
+    type Span = BoxedSpan
+    fn build_with_context(&self, builder: SpanBuilder, parent_cx: &Context) -> BoxedSpan {
+        self.0.__build_boxed(builder, parent_cx)
+    }
+}
+
+/// A `TracerProvider` whose tracers are of any type.
+pub trait ObjectSafeTracerProvider {
+    fn __boxed_tracer(&self, scope: InstrumentationScope) -> Box<dyn ObjectSafeTracer + Send + Sync>
+}
+
+impl<S, T, P> ObjectSafeTracerProvider for P where S: Span + Send + Sync + 'static,
+    T: Tracer<Span = S> + Send + Sync + 'static, P: TracerProvider<Tracer = T> {
+    fn __boxed_tracer(
+        &self,
+        scope: InstrumentationScope,
+    ) -> Box<dyn ObjectSafeTracer + Send + Sync> {
+        Box::new(self.tracer_with_scope(scope))
+    }
+}
+
+/// The provider that `set_tracer_provider` got.
+#[derive(Clone)]
+pub struct GlobalTracerProvider { provider: Arc<dyn ObjectSafeTracerProvider + Send + Sync> }
+
+impl Debug for GlobalTracerProvider {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("GlobalTracerProvider")
+    }
+}
+
+impl TracerProvider for GlobalTracerProvider {
+    type Tracer = BoxedTracer
+    fn tracer_with_scope(&self, scope: InstrumentationScope) -> BoxedTracer {
+        BoxedTracer(self.provider.__boxed_tracer(scope))
+    }
+}
+
+static PROVIDER: OnceLock<RwLock<GlobalTracerProvider>> = OnceLock::new()
+
+fn provider() -> &'static RwLock<GlobalTracerProvider> {
+    PROVIDER.get_or_init(
+        fn() { RwLock::new(GlobalTracerProvider { provider: Arc::new(NoopTracerProvider) }) },
+    )
+}
+
+/// The program's provider. Without one, its spans do nothing.
+pub fn tracer_provider() -> GlobalTracerProvider {
+    provider().read().clone()
+}
+
+/// A tracer of the program's provider.
+pub fn tracer(name: impl Into<Cow<'static, str>>) -> BoxedTracer {
+    tracer_provider().tracer(name.into())
+}
+
+pub fn tracer_with_scope(scope: InstrumentationScope) -> BoxedTracer {
+    tracer_provider().tracer_with_scope(scope)
+}
+
+/// Tracers come from `new_provider` from now on.
+pub fn set_tracer_provider<P, T, S>(
+    new_provider: P,
+) where S: Span + Send + Sync + 'static, T: Tracer<Span = S> + Send + Sync + 'static,
+    P: TracerProvider<Tracer = T> + Send + Sync + 'static {
+    let new = GlobalTracerProvider { provider: Arc::new(new_provider) }
+    let old = std::mem::replace(&mut *provider().write(), new)
+    drop(old)
+    internal::tell(
+        Level::INFO,
+        "TracerProvider.GlobalSet",
+        "Global tracer provider is set. Traces can now be created using global::tracer() or global::tracer_with_scope().",
+    )
+}
+
+static PROPAGATOR: OnceLock<RwLock<Arc<dyn TextMapPropagator + Send + Sync>>> = OnceLock::new()
+
+fn propagator() -> &'static RwLock<Arc<dyn TextMapPropagator + Send + Sync>> {
+    PROPAGATOR.get_or_init(fn() { RwLock::new(Arc::new(NoopTextMapPropagator)) })
+}
+
+/// Carry contexts to and from other programs with `new_propagator` from now on.
+pub fn set_text_map_propagator<P>(
+    new_propagator: P,
+) where P: TextMapPropagator + Send + Sync + 'static {
+    *propagator().write() = Arc::new(new_propagator)
+}
+
+/// `f` of the program's propagator. Without one, nothing is carried.
+pub fn get_text_map_propagator<T, F>(mut f: F) -> T where F: FnMut(&dyn TextMapPropagator) -> T {
+    let current = propagator().read().clone()
+    f(&*current)
+}

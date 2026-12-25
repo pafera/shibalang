@@ -1,0 +1,164 @@
+//! Sends the records of `log` to the subscribers of `rs_tracing`, as the Rust crate
+//! `tracing-log` 0.2 does.
+//!
+//! `shibac import` points a program's `tracing_log::` paths here.
+use std::sync::RwLock
+
+pub use log_tracer::LogTracer
+use rs_tracing::Event
+use rs_tracing::Level
+use rs_tracing::Metadata
+use rs_tracing::field::FieldSet
+use rs_tracing::field::FieldValue
+use rs_tracing::field::of
+use rs_tracing::level_filters::LevelFilter
+
+/// Send one record to this thread's subscriber.
+pub fn format_trace(record: &log::Record<'_>) -> Result<(), std::io::Error> {
+    dispatch_record(record)
+    Ok(())
+}
+
+pub(package) fn dispatch_record(record: &log::Record<'_>) {
+    rs_tracing::dispatcher::get_default(
+        fn(dispatch) {
+            let metadata = record.as_trace()
+            if !dispatch.enabled(&metadata) {
+                return
+            }
+            let mut values = vec![
+                ("message", FieldValue::Text(record.args().clone())),
+                ("log.target", of(record.target())),
+                ("log.module_path", of(record.module_path())),
+                ("log.file", of(record.file())),
+                ("log.line", of(record.line())),
+            ]
+            values.retain(fn(value) { value.1 != FieldValue::Empty })
+            dispatch.event(&Event::__of(place(record, "log event"), values))
+        },
+    )
+}
+
+/// The texts of `kept`.
+static KEPT: RwLock<Vec<&'static str>> = RwLock::new(Vec::new())
+
+/// `text` for good: a file or a module of the program, so there are few.
+fn kept(text: &str) -> &'static str {
+    if let Some(known) = KEPT.read().iter().find(fn(known) { **known == text }) {
+        return known
+    }
+    let text: &'static str = Box::leak(Box::new(String::from(text))).as_str()
+    KEPT.write().push(text)
+    text
+}
+
+fn place<'a>(record: &log::Record<'a>, name: &'static str) -> Metadata<'a> {
+    Metadata::new(
+        name,
+        record.target(),
+        record.level().as_trace(),
+        record.file().map(kept),
+        record.line(),
+        record.module_path().map(kept),
+    ).__event(FieldSet::default())
+}
+
+/// What is the same for `log`.
+pub trait AsLog {
+    type Log
+    fn as_log(&self) -> Self::Log
+}
+
+/// What is the same for `rs_tracing`.
+pub trait AsTrace {
+    type Trace
+    fn as_trace(&self) -> Self::Trace
+}
+
+impl<'a> AsLog for Metadata<'a> {
+    type Log = log::Metadata<'a>
+    fn as_log(&self) -> log::Metadata<'a> {
+        log::Metadata::builder().level(self.level().as_log()).target(self.target()).build()
+    }
+}
+
+impl<'a> AsTrace for log::Metadata<'a> {
+    type Trace = Metadata<'a>
+    fn as_trace(&self) -> Metadata<'a> {
+        Metadata::new(
+            "log record",
+            self.target(),
+            self.level().as_trace(),
+            None,
+            None,
+            None,
+        ).__event(FieldSet::default())
+    }
+}
+
+impl<'a> AsTrace for log::Record<'a> {
+    type Trace = Metadata<'a>
+    fn as_trace(&self) -> Metadata<'a> {
+        place(self, "log record")
+    }
+}
+
+impl AsLog for Level {
+    type Log = log::Level
+    fn as_log(&self) -> log::Level {
+        match *self {
+            Level::ERROR => log::Level::Error
+            Level::WARN => log::Level::Warn
+            Level::INFO => log::Level::Info
+            Level::DEBUG => log::Level::Debug
+            _ => log::Level::Trace
+        }
+    }
+}
+
+impl AsTrace for log::Level {
+    type Trace = Level
+    fn as_trace(&self) -> Level {
+        match self {
+            log::Level::Error => Level::ERROR
+            log::Level::Warn => Level::WARN
+            log::Level::Info => Level::INFO
+            log::Level::Debug => Level::DEBUG
+            log::Level::Trace => Level::TRACE
+        }
+    }
+}
+
+impl AsTrace for log::LevelFilter {
+    type Trace = LevelFilter
+    fn as_trace(&self) -> LevelFilter {
+        LevelFilter::from(self.to_level().map(fn(level) { level.as_trace() }))
+    }
+}
+
+impl AsLog for LevelFilter {
+    type Log = log::LevelFilter
+    fn as_log(&self) -> log::LevelFilter {
+        self.into_level().map_or(
+            log::LevelFilter::Off,
+            fn(level) { level.as_log().to_level_filter() },
+        )
+    }
+}
+
+/// What an event that was a record of `log` was made from.
+pub trait NormalizeEvent<'a> {
+    /// `None` for other events.
+    fn normalized_metadata(&'a self) -> Option<Metadata<'a>>
+    fn is_log(&self) -> bool
+}
+
+impl<'a> NormalizeEvent<'a> for Event<'a> {
+    fn normalized_metadata(&'a self) -> Option<Metadata<'a>> {
+        self.is_log().then(fn() { self.metadata().clone() })
+    }
+    fn is_log(&self) -> bool {
+        self.metadata().name() == "log event" &&
+            self.metadata().fields().field("log.target").is_some()
+    }
+}

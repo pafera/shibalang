@@ -1,0 +1,33 @@
+//! What sends the requests. In Rust this is the crate `opentelemetry-http`.
+use rs_bytes::Bytes
+use rs_http::Request
+use rs_http::Response
+
+pub type HttpError = Box<dyn std::error::Error + Send + Sync + 'static>
+
+/// Sends a request and waits for the answer.
+pub trait HttpClient: Debug + Send + Sync {
+    fn send_bytes(&self, request: Request<Bytes>) -> Result<Response<Bytes>, HttpError>
+}
+
+fn answered(response: rs_reqwest::Response) -> Result<Response<Bytes>, HttpError> {
+    let mut response = response.error_for_status()?
+    let headers = std::mem::take(response.headers_mut())
+    let mut out = Response::builder().status(response.status()).body(response.bytes()?)?
+    *out.headers_mut() = headers
+    Ok(out)
+}
+
+impl HttpClient for rs_reqwest::Client {
+    fn send_bytes(&self, request: Request<Bytes>) -> Result<Response<Bytes>, HttpError> {
+        pkg::tell("opentelemetry-http", "ReqwestClient.Send", &[])
+        answered(self.execute(rs_reqwest::Request::try_from(request)?)?)
+    }
+}
+
+impl HttpClient for rs_reqwest::blocking::Client {
+    fn send_bytes(&self, request: Request<Bytes>) -> Result<Response<Bytes>, HttpError> {
+        pkg::tell("opentelemetry-http", "ReqwestBlockingClient.Send", &[])
+        answered(self.execute(rs_reqwest::Request::try_from(request)?)?)
+    }
+}

@@ -1,14 +1,26 @@
+use std::error::Error
+use std::fmt::Formatter
 use std::io::Write
 use std::sync::Arc
 use std::sync::Mutex
 
 use rs_tracing::Event
 use rs_tracing::Level
+use rs_tracing::Metadata
+use rs_tracing::Span
 use rs_tracing::Subscriber
+use rs_tracing::field
+use rs_tracing::level_filters::LevelFilter
+use rs_tracing::span::Attributes
+use rs_tracing::span::Id
+use rs_tracing::span::Record
+use rs_tracing::subscriber::with_default
 
 use pkg::EnvFilter
 use pkg::fmt::MakeWriter
 use pkg::fmt::writer::MakeWriterExt
+use pkg::layer::Context
+use pkg::layer::Layer
 use pkg::layer::SubscriberExt
 use pkg::registry::LookupSpan
 use pkg::util::SubscriberInitExt
@@ -46,24 +58,14 @@ fn the_longest_matching_directive_decides() {
 #[test]
 fn a_line_reads_as_tracings_does() {
     let fields = [("error", String::from("no file")), ("sql", rs_tracing::value("a \"b\""))]
-    let event = Event {
-        level: Level::WARN,
-        target: "app::db",
-        message: "slow",
-        fields: &fields,
-    }
+    let event = Event::__new(Level::WARN, "app::db", "slow", &fields)
     let plain = pkg::fmt::layer().with_ansi(false)
     assert_eq(
         plain.line(&event, "T").as_str(),
         "T  WARN app::db: slow error=no file sql=\"a \\\"b\\\"\"\n",
     )
     let short = pkg::fmt::layer().with_ansi(false).without_time().with_target(false)
-    let bare = Event {
-        level: Level::ERROR,
-        target: "app",
-        message: "",
-        fields: &fields[..1],
-    }
+    let bare = Event::__new(Level::ERROR, "app", "", &fields[..1])
     assert_eq(short.line(&bare, "T").as_str(), "ERROR error=no file\n")
     assert(pkg::fmt::layer().with_ansi(true).line(&bare, "T").contains("\u{1b}[31mERROR\u{1b}[0m"))
 }
@@ -118,15 +120,9 @@ fn stack<W>(
 }
 
 fn say(to: &impl Subscriber, level: Level, target: &str) {
-    if to.enabled(level, target) {
-        to.event(
-            &Event {
-                level,
-                target,
-                message: "hi",
-                fields: &[],
-            },
-        )
+    let event = Event::__new(level, target, "hi", &[])
+    if to.enabled(event.metadata()) {
+        to.event(&event)
     }
 }
 
@@ -145,4 +141,229 @@ fn a_filter_in_a_stack_is_for_every_layer() {
     let text = fn(from: &Kettle) { String::from_utf8(from.0.lock().clone()).unwrap() }
     assert_eq(text(&one).as_str(), " INFO app: hi\n WARN other: hi\n")
     assert_eq(text(&two).as_str(), "app: hi\nother: hi\n")
+}
+
+/// What Rust's `tracing` and `tracing-subscriber` print for the same program.
+const TOLD: &str = r#"LevelFilter::INFO
+new outer parent None
+enter outer
+ INFO outer{a=1 b="x y" d=7}: app: in outer n=2
+event in ["outer"]
+record 1
+new inner parent Some("outer")
+inner follows outer
+enter inner
+ INFO outer{a=1 b="x y" d=7 c=true}:inner{error=one error.sources=[two]}: app: in inner some=3
+event in ["outer", "inner"]
+current Some("inner")
+exit inner
+dropped one
+close inner after 1
+ INFO outer{a=1 b="x y" d=7 c=true}: app: in hidden
+event in ["outer"]
+true true
+new lone parent None
+new kid parent Some("lone")
+lone held
+enter kid
+ INFO lone:kid{hey z=0.5}: app: error=one error.sources=[two]
+event in ["lone", "kid"]
+exit kid
+close kid after 1
+close lone after 1
+exit outer
+left
+enter outer
+ INFO outer{a=1 b="x y" d=7 c=true}: app: again
+event in ["outer"]
+exit outer
+close outer after 2
+end
+ INFO app: none
+event in []"#
+
+/// Says what it is told of spans.
+struct Tell(Kettle)
+
+struct Mine(u32)
+
+impl Tell {
+    fn say(&self, line: String) {
+        self.0.0.lock().extend_from_slice(format("{line}\n").as_bytes())
+    }
+}
+
+impl<S> Layer<S> for Tell where S: Subscriber + LookupSpan {
+    fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, ctx: Context<'_, S>) {
+        let span = ctx.span(id).unwrap()
+        let parent = span.parent().map(fn(parent) { parent.name() })
+        self.say(format("new {} parent {parent:?}", span.name()))
+        span.extensions_mut().insert(Mine(1))
+    }
+    fn on_record(&self, id: &Id, values: &Record<'_>, ctx: Context<'_, S>) {
+        ctx.span(id).unwrap().extensions_mut().get_mut::<Mine>().unwrap().0 += 1
+        self.say(format("record {}", values.len()))
+    }
+    fn on_follows_from(&self, id: &Id, follows: &Id, ctx: Context<'_, S>) {
+        let follows = ctx.span(follows).unwrap()
+        self.say(format("{} follows {}", ctx.span(id).unwrap().name(), follows.name()))
+    }
+    fn on_enter(&self, id: &Id, ctx: Context<'_, S>) {
+        self.say(format("enter {}", ctx.span(id).unwrap().name()))
+    }
+    fn on_exit(&self, id: &Id, ctx: Context<'_, S>) {
+        self.say(format("exit {}", ctx.span(id).unwrap().name()))
+    }
+    fn on_event(&self, event: &Event<'_>, ctx: Context<'_, S>) {
+        let names: Vec<&str> = match ctx.event_scope(event) {
+            Some(scope) => scope.from_root().map(fn(span) { span.name() }).collect()
+            None => Vec::new()
+        }
+        self.say(format("event in {names:?}"))
+    }
+    fn on_close(&self, id: Id, ctx: Context<'_, S>) {
+        let span = ctx.span(&id).unwrap()
+        let mine = span.extensions().get::<Mine>().unwrap().0
+        self.say(format("close {} after {mine}", span.name()))
+    }
+}
+
+#[derive(Debug)]
+struct One(Two)
+
+#[derive(Debug)]
+struct Two
+
+impl Display for One {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("one")
+    }
+}
+
+impl Display for Two {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("two")
+    }
+}
+
+impl Error for Two {}
+
+impl Error for One {
+    fn source(&self) -> Option<&dyn Error + 'static> {
+        Some(&self.0)
+    }
+}
+
+#[test]
+fn layers_are_told_of_spans_as_in_rust() {
+    let all = Kettle::default()
+    let own = all.clone()
+    let lines = pkg::fmt::layer().with_ansi(false).without_time().with_writer(
+        move fn() { own.clone() },
+    )
+    let tell = Tell(all.clone())
+    let say = Tell(all.clone())
+    let info = fn(message: &str, fields: &[(&'static str, String)]) {
+        rs_tracing::event(Level::INFO, "app", message, fields)
+    }
+    let of = fn(name: &'static str) { Metadata::new(name, "app", Level::INFO, None, None, None) }
+    let stack = pkg::registry().with(LevelFilter::INFO).with(lines).with(tell)
+    with_default(
+        stack,
+        fn() {
+            say.say(format("{:?}", LevelFilter::current()))
+            let fields = [
+                ("a", field::of(1)),
+                ("b", field::of("x y")),
+                ("c", field::of(field::Empty)),
+                ("d", field::of(field::display(7))),
+            ]
+            let outer = rs_tracing::span(Level::INFO, "app", "outer", &fields)
+            let entered = outer.enter()
+            info("in outer", &[("n", rs_tracing::value(&2))])
+            outer.record("c", true)
+            outer.record("zz", 1)
+            let error = One(Two)
+            let shown = [("error", field::error(&error))]
+            let inner = rs_tracing::span(Level::WARN, "app", "inner", &shown)
+            inner.follows_from(&outer)
+            inner.in_scope(
+                fn() {
+                    let some = rs_tracing::value(&Some(3))
+                    info("in inner", &[("some", some), ("none", rs_tracing::value(&None::<i32>))])
+                    let name = Span::current().metadata().map(fn(metadata) { metadata.name() })
+                    say.say(format("current {name:?}"))
+                },
+            )
+            let again = inner.clone()
+            drop(inner)
+            say.say("dropped one".into())
+            drop(again)
+            let hidden = rs_tracing::span(Level::DEBUG, "app", "hidden", &[])
+            hidden.in_scope(fn() { info("in hidden", &[]) })
+            say.say(format("{} {}", hidden.is_disabled(), hidden.is_none()))
+            let child = Span::new_root(of("lone"), &[])
+            let fields = [("message", field::of("hey")), ("z", field::of(0.5))]
+            let kid = Span::child_of(child.id(), of("kid"), &fields)
+            drop(child)
+            say.say("lone held".into())
+            // An event's error is its text here, as `shibac import` writes it.
+            let texts = [("error", error.to_string()), ("error.sources", String::from("[two]"))]
+            kid.in_scope(fn() { info("", &texts) })
+            drop(kid)
+            drop(entered)
+            say.say("left".into())
+            let entered = outer.entered()
+            info("again", &[])
+            let outer = entered.exit()
+            drop(outer)
+            say.say("end".into())
+            info("none", &[])
+        },
+    )
+    let text = String::from_utf8(all.0.lock().clone()).unwrap()
+    assert_eq(text.trim_end_matches('\n'), TOLD)
+}
+
+struct Never
+
+impl<S> Layer<S> for Never {
+    fn max_level_hint(&self) -> Option<LevelFilter> {
+        Some(LevelFilter::ERROR)
+    }
+    fn event_enabled(&self, event: &Event<'_>, ctx: Context<'_, S>) -> bool {
+        event.fields().any(fn(field) { field.name() == "wanted" })
+    }
+}
+
+#[test]
+fn hints_join_as_in_rust() {
+    let none: Option<Never> = None
+    let last = fn(to: &dyn Subscriber) { to.max_level_hint() }
+    assert_eq(last(&pkg::registry()), None)
+    assert_eq(last(&pkg::registry().with(none)), Some(LevelFilter::OFF))
+    let two = pkg::registry().with(LevelFilter::WARN).with(Never)
+    assert_eq(last(&two), Some(LevelFilter::WARN))
+    let none: Option<Never> = None
+    assert_eq(last(&two.with(none)), Some(LevelFilter::WARN))
+    let filter = EnvFilter::new("warn,app=debug,noisy=off")
+    let boxed: Box<dyn Layer<pkg::Registry>> = Box::new(filter)
+    assert_eq(last(&pkg::registry().with(boxed)), Some(LevelFilter::DEBUG))
+    assert_eq(last(&pkg::fmt().with_max_level(LevelFilter::TRACE)), Some(LevelFilter::TRACE))
+}
+
+#[test]
+fn a_layer_stops_an_event_by_its_fields() {
+    let all = Kettle::default()
+    let guard = stack("info".into(), all.clone()).with(Never).set_default()
+    rs_tracing::event(Level::INFO, "app", "one", &[])
+    rs_tracing::event(Level::INFO, "app", "two", &[("wanted", String::from("x"))])
+    let found = rs_tracing::dispatcher::get_default(
+        fn(to) { to.is::<Never>() && to.is::<EnvFilter>() },
+    )
+    drop(guard)
+    assert(found)
+    rs_tracing::event(Level::INFO, "app", "three", &[("wanted", String::from("x"))])
+    let text = String::from_utf8(all.0.lock().clone()).unwrap()
+    assert_eq(text, " INFO app: two wanted=x\n")
 }

@@ -1,0 +1,193 @@
+//! The headers of W3C that carry a trace and its baggage.
+use std::str::FromStr
+use std::sync::OnceLock
+
+use rs_opentelemetry::Context
+use rs_opentelemetry::baggage::BaggageExt
+use rs_opentelemetry::baggage::KeyValueMetadata
+use rs_opentelemetry::propagation::Extractor
+use rs_opentelemetry::propagation::Injector
+use rs_opentelemetry::propagation::TextMapPropagator
+use rs_opentelemetry::propagation::text_map_propagator::FieldIter
+use rs_opentelemetry::trace::SpanContext
+use rs_opentelemetry::trace::SpanId
+use rs_opentelemetry::trace::TraceContextExt
+use rs_opentelemetry::trace::TraceFlags
+use rs_opentelemetry::trace::TraceId
+use rs_opentelemetry::trace::TraceState
+use rs_tracing::Level
+
+static TRACE_FIELDS: OnceLock<Vec<String>> = OnceLock::new()
+
+/// `traceparent` and `tracestate`.
+#[derive(Clone, Debug, Default)]
+pub struct TraceContextPropagator
+
+impl TraceContextPropagator {
+    pub fn new() -> TraceContextPropagator {
+        TraceContextPropagator
+    }
+}
+
+fn capital(text: &str) -> bool {
+    text.bytes().any(fn(byte) { byte.is_ascii_uppercase() })
+}
+
+fn parent(extractor: &dyn Extractor) -> Option<SpanContext> {
+    let header = extractor.get("traceparent")?.trim()
+    let parts: Vec<&str> = header.strip_suffix("-").unwrap_or(header).split('-').collect()
+    if parts.len() < 4 {
+        return None
+    }
+    let version = u8::from_str_radix(parts[0], 16).ok()?
+    if version == 255 || (version == 0 && parts.len() != 4) || capital(parts[1]) ||
+        capital(parts[2]) {
+        return None
+    }
+    let trace_id = TraceId::from_hex(parts[1]).ok()?
+    let span_id = SpanId::from_hex(parts[2]).ok()?
+    let flags = u8::from_str_radix(parts[3], 16).ok()?
+    if version == 0 && flags > 2 {
+        return None
+    }
+    let state = extractor.get("tracestate").and_then(fn(text) { TraceState::from_str(text).ok() })
+    let flags = TraceFlags::new(flags) & TraceFlags::SAMPLED
+    let context = SpanContext::new(trace_id, span_id, flags, true, state.unwrap_or_default())
+    context.is_valid().then_some(context)
+}
+
+impl TextMapPropagator for TraceContextPropagator {
+    fn inject_context(&self, cx: &Context, injector: &mut dyn Injector) {
+        let span = cx.span()
+        let context = span.span_context()
+        if context.is_valid() {
+            let sampled = context.trace_flags().to_u8() & 1
+            injector.set(
+                "traceparent",
+                format("00-{}-{}-{sampled:02x}", context.trace_id(), context.span_id()),
+            )
+            injector.set("tracestate", context.trace_state().header())
+        }
+    }
+    fn extract_with_context(&self, cx: &Context, extractor: &dyn Extractor) -> Context {
+        match parent(extractor) {
+            Some(context) => cx.with_remote_span_context(context)
+            None => cx.clone()
+        }
+    }
+    fn fields(&self) -> FieldIter<'_> {
+        FieldIter::new(
+            TRACE_FIELDS.get_or_init(fn() { vec!["traceparent".into(), "tracestate".into()] }),
+        )
+    }
+}
+
+static BAGGAGE_FIELDS: OnceLock<Vec<String>> = OnceLock::new()
+
+/// `baggage`.
+#[derive(Debug, Default)]
+pub struct BaggagePropagator
+
+impl BaggagePropagator {
+    pub fn new() -> BaggagePropagator {
+        BaggagePropagator
+    }
+}
+
+fn encoded(text: &str) -> String {
+    let mut out = String::with_capacity(text.len())
+    for c in text.trim().chars() {
+        if c.is_ascii() && !c.is_ascii_control() &&
+            !match c {
+                ' ' | '"' | ';' | ',' | '=' => {
+                    true
+                }
+                _ => {
+                    false
+                }
+            } {
+            out.push(c)
+        } else {
+            for byte in c.to_string().bytes() {
+                out.push_str(&format("%{byte:02X}"))
+            }
+        }
+    }
+    out
+}
+
+/// `None` if the bytes are not UTF-8. A `%` without two digits stays.
+fn decoded(text: &str) -> Option<String> {
+    let bytes = text.as_bytes()
+    let digit = fn(at: usize) -> Option<u8> {
+        (*bytes.get(at)? as char).to_digit(16).map(fn(digit) { digit as u8 })
+    }
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len())
+    let mut at: usize = 0
+    while at < bytes.len() {
+        match (bytes[at], digit(at + 1), digit(at + 2)) {
+            (b'%', Some(high), Some(low)) => {
+                out.push(high * 16 + low)
+                at += 3
+            }
+            (byte, _, _) => {
+                out.push(byte)
+                at += 1
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn entry(text: &str, header: &str) -> Option<KeyValueMetadata> {
+    let parts: Vec<&str> = text.split(';').collect()
+    let mut pair = parts[0].split('=')
+    let wrong = fn(name: &'static str, message: &str) {
+        pkg::tell(Level::WARN, name, message, &[("baggage_header", rs_tracing::field::of(header))])
+    }
+    let (Some(name), Some(value)) = (pair.next(), pair.next()) else {
+        wrong("BaggagePropagator.Extract.InvalidKeyValueFormat", "Invalid baggage key-value format")
+        return None
+    }
+    let (Some(name), Some(value)) = (decoded(name), decoded(value)) else {
+        wrong("BaggagePropagator.Extract.InvalidUTF8", "Invalid UTF8 string in key values")
+        return None
+    }
+    let props: Vec<String> = parts[1..].iter().filter_map(fn(prop) { decoded(prop) }).map(
+        fn(prop) { String::from(prop.trim()) },
+    ).collect()
+    let (name, value) = (String::from(name.trim()), String::from(value.trim()))
+    Some(KeyValueMetadata::new(name, value, props.join(";")))
+}
+
+impl TextMapPropagator for BaggagePropagator {
+    fn inject_context(&self, cx: &Context, injector: &mut dyn Injector) {
+        let baggage = cx.baggage()
+        if baggage.is_empty() {
+            return
+        }
+        let entries: Vec<String> = baggage.iter().map(
+            fn(pair) {
+                let (value, metadata) = pair.1
+                let text = format("{}={}", encoded(pair.0.as_str()), encoded(value.as_str()))
+                match metadata.as_str().trim() {
+                    "" => text
+                    metadata => format("{text};{metadata}")
+                }
+            },
+        ).collect()
+        injector.set("baggage", entries.join(","))
+    }
+    fn extract_with_context(&self, cx: &Context, extractor: &dyn Extractor) -> Context {
+        let Some(header) = extractor.get("baggage") else {
+            return cx.clone()
+        }
+        let entries: Vec<KeyValueMetadata> = header.split(',').filter_map(
+            fn(text) { entry(text, header) },
+        ).collect()
+        cx.with_baggage(entries)
+    }
+    fn fields(&self) -> FieldIter<'_> {
+        FieldIter::new(BAGGAGE_FIELDS.get_or_init(fn() { vec!["baggage".into()] }))
+    }
+}

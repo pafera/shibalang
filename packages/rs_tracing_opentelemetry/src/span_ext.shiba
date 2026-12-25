@@ -1,0 +1,177 @@
+//! OpenTelemetry's side of a span of `rs_tracing`.
+use std::borrow::Cow
+use std::fmt::Formatter
+use std::time::SystemTime
+
+use rs_opentelemetry::Context
+use rs_opentelemetry::Key
+use rs_opentelemetry::KeyValue
+use rs_opentelemetry::Value
+use rs_opentelemetry::trace::Event
+use rs_opentelemetry::trace::Link
+use rs_opentelemetry::trace::SpanContext
+use rs_opentelemetry::trace::Status
+use rs_opentelemetry::trace::TraceContextExt
+use rs_tracing_subscriber::Registry
+use rs_tracing_subscriber::registry::LookupSpan
+
+use pkg::OtelData
+use pkg::State
+
+/// `f` of what the layer keeps with `span`; `None` if nothing does.
+fn with_data<T>(span: &rs_tracing::Span, f: impl FnOnce(&mut OtelData) -> T) -> Option<T> {
+    span.with_subscriber(
+        fn(item) {
+            let (id, dispatch) = item
+            let span = dispatch.downcast_ref::<Registry>()?.span(id)?
+            let mut extensions = span.extensions_mut()
+            Some(f(extensions.get_mut::<OtelData>()?))
+        },
+    ).flatten()
+}
+
+fn change(span: &rs_tracing::Span, f: impl FnOnce(&mut OtelData)) {
+    let _ = with_data(span, f)
+}
+
+/// What a `Span` can do when `OpenTelemetryLayer` records it. Without the layer nothing
+/// happens.
+pub trait OpenTelemetrySpanExt {
+    /// Make the span of `cx` the parent. Only before the span is entered.
+    fn set_parent(&self, cx: Context) -> Result<(), SetParentError>
+    fn add_link(&self, cx: SpanContext)
+    fn add_link_with_attributes(&self, cx: SpanContext, attributes: Vec<KeyValue>)
+    /// A context with this span, to send along or to start other spans in.
+    fn context(&self) -> Context
+    /// It need not be a field that the span was made with.
+    fn set_attribute(&self, key: impl Into<Key>, value: impl Into<Value>)
+    fn set_status(&self, status: Status)
+    fn add_event(&self, name: impl Into<Cow<'static, str>>, attributes: Vec<KeyValue>)
+    fn add_event_with_timestamp(
+        &self,
+        name: impl Into<Cow<'static, str>>,
+        timestamp: SystemTime,
+        attributes: Vec<KeyValue>,
+    )
+}
+
+/// Why a span keeps its parent.
+#[derive(Debug)]
+pub enum SetParentError {
+    LayerNotFound
+    AlreadyStarted
+    SpanDisabled
+}
+
+impl Display for SetParentError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(
+            match self {
+                SetParentError::LayerNotFound => "OpenTelemetry layer not found"
+                SetParentError::AlreadyStarted => {
+                    "Span has already been started, cannot set parent"
+                }
+                SetParentError::SpanDisabled => "Span disabled"
+            },
+        )
+    }
+}
+
+impl std::error::Error for SetParentError {}
+
+impl OpenTelemetrySpanExt for rs_tracing::Span {
+    fn set_parent(&self, cx: Context) -> Result<(), SetParentError> {
+        if self.is_disabled() {
+            return Err(SetParentError::SpanDisabled)
+        }
+        with_data(
+            self,
+            fn(data) {
+                match &mut data.state {
+                    State::Builder(waiting) => {
+                        waiting.parent = cx
+                        Ok(())
+                    }
+                    State::Started(_) => Err(SetParentError::AlreadyStarted)
+                }
+            },
+        ).unwrap_or(Err(SetParentError::LayerNotFound))
+    }
+    fn add_link(&self, cx: SpanContext) {
+        self.add_link_with_attributes(cx, Vec::new())
+    }
+    fn add_link_with_attributes(&self, cx: SpanContext, attributes: Vec<KeyValue>) {
+        if !cx.is_valid() {
+            return
+        }
+        change(
+            self,
+            fn(data) {
+                match &mut data.state {
+                    State::Builder(waiting) => {
+                        waiting.builder.links.get_or_insert_with(Vec::new).push(
+                            Link::new(cx, attributes, 0),
+                        )
+                    }
+                    State::Started(context) => context.span().add_link(cx, attributes)
+                }
+            },
+        )
+    }
+    fn context(&self) -> Context {
+        with_data(self, fn(data) { data.start() }).unwrap_or_default()
+    }
+    fn set_attribute(&self, key: impl Into<Key>, value: impl Into<Value>) {
+        let pair = KeyValue::new(key, value)
+        change(
+            self,
+            fn(data) {
+                match &mut data.state {
+                    State::Builder(waiting) => {
+                        waiting.builder.attributes.get_or_insert_with(Vec::new).push(pair)
+                    }
+                    State::Started(context) => context.span().set_attribute(pair)
+                }
+            },
+        )
+    }
+    fn set_status(&self, status: Status) {
+        change(
+            self,
+            fn(data) {
+                match &mut data.state {
+                    State::Builder(waiting) => {
+                        waiting.status = status
+                    }
+                    State::Started(context) => context.span().set_status(status)
+                }
+            },
+        )
+    }
+    fn add_event(&self, name: impl Into<Cow<'static, str>>, attributes: Vec<KeyValue>) {
+        self.add_event_with_timestamp(name, SystemTime::now(), attributes)
+    }
+    fn add_event_with_timestamp(
+        &self,
+        name: impl Into<Cow<'static, str>>,
+        timestamp: SystemTime,
+        attributes: Vec<KeyValue>,
+    ) {
+        let name: Cow<'static, str> = name.into()
+        change(
+            self,
+            fn(data) {
+                match &mut data.state {
+                    State::Builder(waiting) => {
+                        waiting.builder.events.get_or_insert_with(Vec::new).push(
+                            Event::new(name, timestamp, attributes, 0),
+                        )
+                    }
+                    State::Started(context) => {
+                        context.span().add_event_with_timestamp(name, timestamp, attributes)
+                    }
+                }
+            },
+        )
+    }
+}

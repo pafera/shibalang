@@ -1,14 +1,26 @@
 //! Events as lines of text.
+use std::any::Any
+use std::any::TypeId
 use std::marker::Static
 use std::time::DateTime
 use std::time::SystemTime
 
 use filter::EnvFilter
+use layer::Context
 use layer::Layer as Receives
 use registry::LookupSpan
+use registry::Registry
+use registry::Scope
 use rs_tracing::Event
 use rs_tracing::Level
+use rs_tracing::Metadata
 use rs_tracing::SetGlobalDefaultError
+use rs_tracing::field::FieldValue
+use rs_tracing::level_filters::LevelFilter
+use rs_tracing::span::Attributes
+use rs_tracing::span::Current
+use rs_tracing::span::Id
+use rs_tracing::span::Record
 use writer::Lines
 pub use writer::MakeWriter
 use writer::Through
@@ -21,6 +33,9 @@ pub struct Layer {
     time: bool
     writer: Box<dyn Lines + Send + Sync>
 }
+
+/// A span's fields as text. As in Rust, the first `fmt` layer of a stack makes it for all.
+struct Shown(String)
 
 /// A layer that writes each event as a line, to standard output unless told otherwise.
 pub fn layer() -> Layer {
@@ -55,21 +70,79 @@ impl Layer {
     pub fn with_writer<W>(self, writer: W) -> Layer where W: MakeWriter + Send + Sync + Static {
         Layer { writer: Box::new(Through { make: writer }), ..self }
     }
-    /// The line for `event`, with `time` in front.
-    pub(package) fn line(&self, event: &Event, time: &str) -> String {
-        let paint = fn(code: &str, text: &str) {
-            if self.ansi {
-                format("\u{1b}[{code}m{text}\u{1b}[0m")
-            } else {
-                String::from(text)
+    fn paint(&self, code: &str, text: &str) -> String {
+        if self.ansi {
+            format("\u{1b}[{code}m{text}\u{1b}[0m")
+        } else {
+            String::from(text)
+        }
+    }
+    /// Append `name=value`.
+    fn put_field(&self, out: &mut String, name: &str, value: &str) {
+        out.push_str(&self.paint("3", name))
+        out.push_str(&self.paint("2", "="))
+        out.push_str(value)
+    }
+    /// Append the fields of a span to those it had.
+    fn put_values(&self, out: &mut String, values: &[(&'static str, FieldValue)]) {
+        // An empty message is followed by a space too.
+        let mut first = out.is_empty()
+        for (name, value) in values {
+            if *value == FieldValue::Empty || name.starts_with("log.") {
+                continue
+            }
+            if !first {
+                out.push(' ')
+            }
+            first = false
+            if *name == "message" {
+                match value {
+                    FieldValue::Str(text) => out.push_str(text)
+                    _ => out.push_str(&value.to_string())
+                }
+                continue
+            }
+            self.put_field(out, name, &value.to_string())
+            if let FieldValue::Error(_, below) = value {
+                if !below.is_empty() {
+                    out.push(' ')
+                    out.push_str(&self.paint("3", name))
+                    out.push_str(&self.paint("3", ".sources"))
+                    out.push_str(&self.paint("2", "="))
+                    out.push_str(&format("[{}]", below.join(", ")))
+                }
             }
         }
+    }
+    /// `outer{a=1}:inner: `, in front of an event's target.
+    fn spans(&self, scope: Scope) -> String {
+        let mut out = String::new()
+        for span in scope.from_root() {
+            out.push_str(&self.paint("1", span.name()))
+            if let Some(Shown(fields)) = span.extensions().get::<Shown>() {
+                if !fields.is_empty() {
+                    out.push_str(&self.paint("1", "{"))
+                    out.push_str(fields)
+                    out.push_str(&self.paint("1", "}"))
+                }
+            }
+            out.push_str(&self.paint("2", ":"))
+        }
+        out.push(' ')
+        out
+    }
+    /// The line for `event`, with `time` in front.
+    pub(package) fn line(&self, event: &Event, time: &str) -> String {
+        self.line_in("", event, time)
+    }
+    /// The same in `spans`, as the method of that name has it.
+    fn line_in(&self, spans: &str, event: &Event, time: &str) -> String {
         let mut out = String::new()
         if self.time {
-            out.push_str(&paint("2", time))
+            out.push_str(&self.paint("2", time))
             out.push(' ')
         }
-        let color = match event.level {
+        let color = match *event.metadata().level() {
             Level::ERROR => "31"
             Level::WARN => "33"
             Level::INFO => "32"
@@ -77,41 +150,60 @@ impl Layer {
             _ => "35"
         }
         if self.level {
-            out.push_str(&paint(color, &format("{:>5}", event.level.as_str())))
+            out.push_str(&self.paint(color, &format("{:>5}", event.metadata().level().as_str())))
             out.push(' ')
         }
+        out.push_str(spans)
         if self.target {
-            out.push_str(&paint("2", event.target))
-            out.push_str(&paint("2", ":"))
+            out.push_str(&self.paint("2", event.metadata().target()))
+            out.push_str(&self.paint("2", ":"))
             out.push(' ')
         }
-        out.push_str(event.message)
-        for (index, (name, value)) in event.fields.iter().enumerate() {
-            if index > 0 || !event.message.is_empty() {
-                out.push(' ')
-            }
-            out.push_str(&paint("3", name))
-            out.push_str(&paint("2", "="))
-            out.push_str(value)
-        }
+        let mut fields = String::new()
+        self.put_values(&mut fields, event.__values())
+        out.push_str(&fields)
         out.push('\n')
         out
     }
 }
 
-impl<S> Receives<S> for Layer {
-    fn on_event(&self, event: &Event) {
+impl<S> Receives<S> for Layer where S: LookupSpan {
+    fn on_event(&self, event: &Event, ctx: Context<S>) {
         let now = SystemTime::now()
         let time = DateTime::from_system_time_utc(now).format("%Y-%m-%dT%H:%M:%S.%6fZ")
-        self.writer.write_line(self.line(event, &time).as_bytes())
+        let line = match ctx.event_scope(event) {
+            Some(scope) => self.line_in(&self.spans(scope), event, &time)
+            None => self.line(event, &time)
+        }
+        self.writer.write_line(line.as_bytes())
+    }
+    fn on_new_span(&self, attrs: &Attributes, id: &Id, ctx: Context<S>) {
+        let Some(span) = ctx.span(id) else {
+            return
+        }
+        let mut kept = span.extensions_mut()
+        if kept.get_mut::<Shown>().is_none() {
+            let mut text = String::new()
+            self.put_values(&mut text, attrs.__values())
+            kept.insert(Shown(text))
+        }
+    }
+    fn on_record(&self, id: &Id, values: &Record, ctx: Context<S>) {
+        let Some(span) = ctx.span(id) else {
+            return
+        }
+        if let Some(shown) = span.extensions_mut().get_mut::<Shown>() {
+            self.put_values(&mut shown.0, values.__values())
+        }
     }
 }
 
 /// The settings `fmt()` starts from, and the subscriber they make.
 pub struct SubscriberBuilder {
     filter: Option<EnvFilter>
-    last: Level
+    last: LevelFilter
     layer: Layer
+    registry: Registry
 }
 
 /// What `SubscriberBuilder::finish` gives.
@@ -121,8 +213,9 @@ impl SubscriberBuilder {
     pub(package) fn new() -> SubscriberBuilder {
         SubscriberBuilder {
             filter: None,
-            last: Level::INFO,
+            last: LevelFilter::INFO,
             layer: layer(),
+            registry: Registry::default(),
         }
     }
     /// Let through what `filter` does, in place of a level.
@@ -130,8 +223,8 @@ impl SubscriberBuilder {
         SubscriberBuilder { filter: Some(filter.into()), ..self }
     }
     /// Let through the events up to `level`.
-    pub fn with_max_level(self, level: Level) -> SubscriberBuilder {
-        SubscriberBuilder { last: level, ..self }
+    pub fn with_max_level(self, level: impl Into<LevelFilter>) -> SubscriberBuilder {
+        SubscriberBuilder { last: level.into(), ..self }
     }
     /// As `Layer::with_ansi`.
     pub fn with_ansi(self, on: bool) -> SubscriberBuilder {
@@ -171,15 +264,52 @@ impl SubscriberBuilder {
 }
 
 impl rs_tracing::Subscriber for SubscriberBuilder {
-    fn enabled(&self, level: Level, target: &str) -> bool {
+    fn enabled(&self, metadata: &Metadata) -> bool {
         match &self.filter {
-            Some(filter) => filter.passes(level, target)
-            None => level <= self.last
+            Some(filter) => filter.passes(*metadata.level(), metadata.target())
+            None => *metadata.level() <= self.last
         }
     }
+    fn max_level_hint(&self) -> Option<LevelFilter> {
+        Some(self.filter.as_ref().map_or(self.last, EnvFilter::last))
+    }
+    fn record_follows_from(&self, span: &Id, follows: &Id) {}
     fn event(&self, event: &Event) {
-        Receives::<()>::on_event(&self.layer, event)
+        self.layer.on_event(event, Context::new(&self.registry))
+    }
+    fn new_span(&self, span: &Attributes) -> Id {
+        let id = self.registry.new_span(span)
+        self.layer.on_new_span(span, &id, Context::new(&self.registry))
+        id
+    }
+    fn record(&self, span: &Id, values: &Record) {
+        self.layer.on_record(span, values, Context::new(&self.registry))
+    }
+    fn enter(&self, span: &Id) {
+        self.registry.enter(span)
+    }
+    fn exit(&self, span: &Id) {
+        self.registry.exit(span)
+    }
+    fn clone_span(&self, span: &Id) -> Id {
+        self.registry.clone_span(span)
+    }
+    fn try_close(&self, span: Id) -> bool {
+        self.registry.try_close(span)
+    }
+    fn __closed(&self, span: Id) -> Option<Id> {
+        self.registry.__closed(span)
+    }
+    fn current_span(&self) -> Current {
+        self.registry.current_span()
+    }
+    fn __part(&self, asked: TypeId) -> Option<&dyn Any + 'static> {
+        self.registry.__part(asked)
     }
 }
 
-impl LookupSpan for SubscriberBuilder {}
+impl LookupSpan for SubscriberBuilder {
+    fn __registry(&self) -> &Registry {
+        &self.registry
+    }
+}

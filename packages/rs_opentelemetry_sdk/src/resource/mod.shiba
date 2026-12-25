@@ -1,0 +1,140 @@
+//! What a program says of itself with its spans.
+use std::borrow::Cow
+
+pub use env::EnvResourceDetector
+pub use env::SdkProvidedResourceDetector
+pub use env::TelemetryResourceDetector
+use rs_opentelemetry::Key
+use rs_opentelemetry::KeyValue
+use rs_opentelemetry::Value
+
+/// The attributes of the program that makes the spans.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Resource {
+    attrs: Map<Key, Value>
+    schema_url: Option<Cow<'static, str>>
+}
+
+fn table(pairs: impl IntoIterator<Item = KeyValue>) -> Map<Key, Value> {
+    let mut attrs: Map<Key, Value> = Map::new()
+    for pair in pairs {
+        attrs.insert(pair.key, pair.value)
+    }
+    attrs
+}
+
+impl Resource {
+    /// One with `service.name`, `telemetry.sdk.*`, and what `OTEL_RESOURCE_ATTRIBUTES` has.
+    pub fn builder() -> ResourceBuilder {
+        ResourceBuilder { resource: Resource::detected(
+            &[
+                Box::new(SdkProvidedResourceDetector),
+                Box::new(TelemetryResourceDetector),
+                Box::new(EnvResourceDetector::new()),
+            ],
+        ) }
+    }
+    pub fn builder_empty() -> ResourceBuilder {
+        ResourceBuilder { resource: Resource::empty() }
+    }
+    pub(package) fn empty() -> Resource {
+        Resource { attrs: Map::new(), schema_url: None }
+    }
+    fn detected(detectors: &[Box<dyn ResourceDetector>]) -> Resource {
+        let mut resource = Resource::empty()
+        for detector in detectors {
+            for (key, value) in detector.detect().attrs {
+                resource.attrs.insert(key, value)
+            }
+        }
+        resource
+    }
+    /// The values of `other` win. Two different schemas are none.
+    pub(package) fn merge(&self, other: &Resource) -> Resource {
+        if self.is_empty() && self.schema_url.is_none() {
+            return other.clone()
+        }
+        if other.is_empty() && other.schema_url.is_none() {
+            return self.clone()
+        }
+        let mut attrs = self.attrs.clone()
+        for (key, value) in &other.attrs {
+            attrs.insert(key.clone(), value.clone())
+        }
+        let schema_url = match (&self.schema_url, &other.schema_url) {
+            (Some(one), Some(two)) => (one == two).then_some(one.clone())
+            (one, two) => one.clone().or(two.clone())
+        }
+        Resource { attrs, schema_url }
+    }
+    pub fn schema_url(&self) -> Option<&str> {
+        self.schema_url.as_deref()
+    }
+    pub fn len(&self) -> usize {
+        self.attrs.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.attrs.is_empty()
+    }
+    pub fn iter(&self) -> std::vec::IntoIter<(&Key, &Value)> {
+        let pairs: Vec<(&Key, &Value)> = self.attrs.iter().collect()
+        pairs.into_iter()
+    }
+    pub fn get(&self, key: &Key) -> Option<Value> {
+        self.attrs.get(key).cloned()
+    }
+}
+
+impl<'a> IntoIterator for &'a Resource {
+    type Item = (&'a Key, &'a Value)
+    type IntoIter = std::vec::IntoIter<(&'a Key, &'a Value)>
+    fn into_iter(self) -> std::vec::IntoIter<(&'a Key, &'a Value)> {
+        self.iter()
+    }
+}
+
+/// Finds attributes, such as those of the machine.
+pub trait ResourceDetector {
+    fn detect(&self) -> Resource
+}
+
+/// See `Resource::builder`.
+#[derive(Debug)]
+pub struct ResourceBuilder { resource: Resource }
+
+impl ResourceBuilder {
+    pub fn with_detector(self, detector: Box<dyn ResourceDetector>) -> ResourceBuilder {
+        self.with_detectors(&[detector])
+    }
+    pub fn with_detectors(self, detectors: &[Box<dyn ResourceDetector>]) -> ResourceBuilder {
+        ResourceBuilder { resource: self.resource.merge(&Resource::detected(detectors)) }
+    }
+    pub fn with_attribute(self, pair: KeyValue) -> ResourceBuilder {
+        self.with_attributes([pair])
+    }
+    pub fn with_attributes<T>(
+        self,
+        pairs: T,
+    ) -> ResourceBuilder where T: IntoIterator<Item = KeyValue> {
+        let new = Resource { attrs: table(pairs), schema_url: None }
+        ResourceBuilder { resource: self.resource.merge(&new) }
+    }
+    pub fn with_service_name(self, name: impl Into<Value>) -> ResourceBuilder {
+        let name: Value = name.into()
+        self.with_attribute(KeyValue::new("service.name", name))
+    }
+    /// The values it has already win over `attributes`.
+    pub fn with_schema_url<KV, S>(
+        self,
+        attributes: KV,
+        schema_url: S,
+    ) -> ResourceBuilder where KV: IntoIterator<Item = KeyValue>, S: Into<Cow<'static, str>> {
+        let url: Cow<'static, str> = schema_url.into()
+        let schema_url = (!url.is_empty()).then_some(url)
+        let new = Resource { attrs: table(attributes), schema_url }
+        ResourceBuilder { resource: new.merge(&self.resource) }
+    }
+    pub fn build(self) -> Resource {
+        self.resource
+    }
+}

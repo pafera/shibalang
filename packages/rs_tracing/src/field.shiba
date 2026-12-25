@@ -1,0 +1,440 @@
+//! The fields of spans and events: names, values, and what visits them.
+use std::convert::AsRef
+use std::error::Error
+use std::fmt::Formatter
+
+/// One field of a span or an event.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct Field {
+    name: &'static str
+    index: usize
+}
+
+impl Field {
+    pub(package) fn at(name: &'static str, index: usize) -> Field {
+        Field { name, index }
+    }
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+    /// Its place among the fields.
+    pub fn index(&self) -> usize {
+        self.index
+    }
+}
+
+impl Display for Field {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.pad(self.name)
+    }
+}
+
+impl Debug for Field {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.pad(self.name)
+    }
+}
+
+impl AsRef<str> for Field {
+    fn as_ref(&self) -> &str {
+        self.name
+    }
+}
+
+/// The fields a span or an event has.
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
+pub struct FieldSet { names: Vec<&'static str> }
+
+impl FieldSet {
+    pub(package) fn of(names: Vec<&'static str>) -> FieldSet {
+        FieldSet { names }
+    }
+    pub fn field(&self, name: &str) -> Option<Field> {
+        let index = self.names.iter().position(fn(own) { *own == name })?
+        Some(Field { name: self.names[index], index })
+    }
+    pub fn contains(&self, field: &Field) -> bool {
+        self.names.get(field.index) == Some(&field.name)
+    }
+    pub fn iter(&self) -> std::vec::IntoIter<Field> {
+        let fields: Vec<Field> = self.names.iter().enumerate().map(
+            fn(pair) { Field { name: *pair.1, index: pair.0 } },
+        ).collect()
+        fields.into_iter()
+    }
+    pub fn len(&self) -> usize {
+        self.names.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+}
+
+impl IntoIterator for &FieldSet {
+    type Item = Field
+    type IntoIter = std::vec::IntoIter<Field>
+    fn into_iter(self) -> std::vec::IntoIter<Field> {
+        self.iter()
+    }
+}
+
+impl Display for FieldSet {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&format("{{{}}}", self.names.join(", ")))
+    }
+}
+
+impl Debug for FieldSet {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&format("FieldSet {{ names: {:?} }}", self.names))
+    }
+}
+
+/// Gets the fields of an event or a span by the type of their values. What has no
+/// method of its own goes to `record_debug`.
+pub trait Visit {
+    fn record_f64(&mut self, field: &Field, value: f64) {
+        self.record_debug(field, &value)
+    }
+    fn record_i64(&mut self, field: &Field, value: i64) {
+        self.record_debug(field, &value)
+    }
+    fn record_u64(&mut self, field: &Field, value: u64) {
+        self.record_debug(field, &value)
+    }
+    fn record_i128(&mut self, field: &Field, value: i128) {
+        self.record_debug(field, &value)
+    }
+    fn record_u128(&mut self, field: &Field, value: u128) {
+        self.record_debug(field, &value)
+    }
+    fn record_bool(&mut self, field: &Field, value: bool) {
+        self.record_debug(field, &value)
+    }
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.record_debug(field, &value)
+    }
+    fn record_error(&mut self, field: &Field, value: &dyn Error + 'static) {
+        self.record_debug(field, &display(value.to_string()))
+    }
+    fn record_debug(&mut self, field: &Field, value: &dyn Debug)
+}
+
+/// A function is a visitor that gets each value as `Debug`.
+impl<F> Visit for F where F: FnMut(&Field, &dyn Debug) {
+    fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
+        self(field, value)
+    }
+}
+
+/// An error that is known by its text and those below it.
+struct Told {
+    text: String
+    below: Option<Box<Told>>
+}
+
+impl Told {
+    fn new(text: &str, below: &[String]) -> Told {
+        let rest = below.split_first().map(fn(parts) { Box::new(Told::new(parts.0, parts.1)) })
+        Told { text: String::from(text), below: rest }
+    }
+}
+
+impl Display for Told {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.pad(&self.text)
+    }
+}
+
+impl Debug for Told {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.pad(&self.text)
+    }
+}
+
+impl Error for Told {
+    fn source(&self) -> Option<&dyn Error + 'static> {
+        match &self.below {
+            Some(below) => Some(&**below)
+            None => None
+        }
+    }
+}
+
+/// Show `visitor` each of `values` that is recorded; `known` has their places.
+pub(package) fn visit(
+    known: &FieldSet,
+    values: &[(&'static str, FieldValue)],
+    visitor: &mut dyn Visit,
+) {
+    for (name, value) in values {
+        let Some(field) = known.field(name) else {
+            continue
+        }
+        match value {
+            FieldValue::Empty => {}
+            FieldValue::Bool(value) => visitor.record_bool(&field, *value)
+            FieldValue::I64(value) => visitor.record_i64(&field, *value)
+            FieldValue::U64(value) => visitor.record_u64(&field, *value)
+            FieldValue::I128(value) => visitor.record_i128(&field, *value)
+            FieldValue::U128(value) => visitor.record_u128(&field, *value)
+            FieldValue::F64(value) => visitor.record_f64(&field, *value)
+            FieldValue::Str(value) => visitor.record_str(&field, value)
+            FieldValue::Text(value) => visitor.record_debug(&field, &display(value))
+            FieldValue::Error(value, below) => {
+                visitor.record_error(&field, &Told::new(value, below))
+            }
+        }
+    }
+}
+
+/// A field's value that is recorded later.
+#[derive(Clone, Copy, Debug)]
+pub struct Empty
+
+/// A field's value, as subscribers see it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FieldValue {
+    /// Declared, and not recorded yet.
+    Empty
+    Bool(bool)
+    I64(i64)
+    U64(u64)
+    I128(i128)
+    U128(u128)
+    F64(f64)
+    Str(String)
+    /// What `Debug` or, for `%x`, `Display` wrote.
+    Text(String)
+    /// An error's text, and that of each error below it.
+    Error(String, Vec<String>)
+}
+
+impl Display for FieldValue {
+    /// As a line of text has it: a string is quoted.
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            FieldValue::Empty => {}
+            FieldValue::Bool(value) => formatter.write_str(&format("{value}"))
+            FieldValue::I64(value) => formatter.write_str(&format("{value}"))
+            FieldValue::U64(value) => formatter.write_str(&format("{value}"))
+            FieldValue::I128(value) => formatter.write_str(&format("{value}"))
+            FieldValue::U128(value) => formatter.write_str(&format("{value}"))
+            FieldValue::F64(value) => formatter.write_str(&format("{value:?}"))
+            FieldValue::Str(value) => formatter.write_str(&format("{value:?}"))
+            FieldValue::Text(value) => formatter.write_str(value)
+            FieldValue::Error(value, _) => formatter.write_str(value)
+        }
+    }
+}
+
+/// What can be a field's value.
+pub trait Value {
+    fn __field_value(&self) -> FieldValue
+}
+
+/// The value of a field, for `span`.
+pub fn of<V>(value: V) -> FieldValue where V: Value {
+    value.__field_value()
+}
+
+/// The value of a field that holds an error: its text, and those of its sources.
+pub fn error(error: &dyn Error) -> FieldValue {
+    let mut below: Vec<String> = Vec::new()
+    let mut next = error.source()
+    while let Some(source) = next {
+        below.push(source.to_string())
+        next = source.source()
+    }
+    FieldValue::Error(error.to_string(), below)
+}
+
+/// A value shown by its `Display`; see `display`.
+#[derive(Clone)]
+pub struct DisplayValue<T>(T)
+
+/// A value shown by its `Debug`; see `debug`.
+#[derive(Clone)]
+pub struct DebugValue<T>(T)
+
+/// `value` as `%value` in a macro.
+pub fn display<T>(value: T) -> DisplayValue<T> where T: Display {
+    DisplayValue(value)
+}
+
+/// `value` as `?value` in a macro.
+pub fn debug<T>(value: T) -> DebugValue<T> where T: Debug {
+    DebugValue(value)
+}
+
+impl<T> Display for DisplayValue<T> where T: Display {
+    fn fmt(&self, formatter: &mut Formatter) {
+        self.0.fmt(formatter)
+    }
+}
+
+impl<T> Debug for DisplayValue<T> where T: Display {
+    fn fmt(&self, formatter: &mut Formatter) {
+        self.0.fmt(formatter)
+    }
+}
+
+impl<T> Debug for DebugValue<T> where T: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        self.0.fmt(formatter)
+    }
+}
+
+impl<T> Value for DisplayValue<T> where T: Display {
+    fn __field_value(&self) -> FieldValue {
+        FieldValue::Text(format("{}", self.0))
+    }
+}
+
+impl<T> Value for DebugValue<T> where T: Debug {
+    fn __field_value(&self) -> FieldValue {
+        FieldValue::Text(format("{:?}", self.0))
+    }
+}
+
+impl Value for FieldValue {
+    fn __field_value(&self) -> FieldValue {
+        self.clone()
+    }
+}
+
+impl Value for Empty {
+    fn __field_value(&self) -> FieldValue {
+        FieldValue::Empty
+    }
+}
+
+impl<T> Value for &T where T: ?Sized + Value {
+    fn __field_value(&self) -> FieldValue {
+        (**self).__field_value()
+    }
+}
+
+impl<T> Value for &mut T where T: ?Sized + Value {
+    fn __field_value(&self) -> FieldValue {
+        (**self).__field_value()
+    }
+}
+
+impl<T> Value for Box<T> where T: ?Sized + Value {
+    fn __field_value(&self) -> FieldValue {
+        (**self).__field_value()
+    }
+}
+
+/// `None` is as `Empty`.
+impl<T> Value for Option<T> where T: Value {
+    fn __field_value(&self) -> FieldValue {
+        match self {
+            Some(value) => value.__field_value()
+            None => FieldValue::Empty
+        }
+    }
+}
+
+impl Value for str {
+    fn __field_value(&self) -> FieldValue {
+        FieldValue::Str(String::from(self))
+    }
+}
+
+impl Value for String {
+    fn __field_value(&self) -> FieldValue {
+        FieldValue::Str(self.clone())
+    }
+}
+
+impl Value for bool {
+    fn __field_value(&self) -> FieldValue {
+        FieldValue::Bool(*self)
+    }
+}
+
+impl Value for i8 {
+    fn __field_value(&self) -> FieldValue {
+        FieldValue::I64(*self as i64)
+    }
+}
+
+impl Value for i16 {
+    fn __field_value(&self) -> FieldValue {
+        FieldValue::I64(*self as i64)
+    }
+}
+
+impl Value for i32 {
+    fn __field_value(&self) -> FieldValue {
+        FieldValue::I64(*self as i64)
+    }
+}
+
+impl Value for i64 {
+    fn __field_value(&self) -> FieldValue {
+        FieldValue::I64(*self as i64)
+    }
+}
+
+impl Value for isize {
+    fn __field_value(&self) -> FieldValue {
+        FieldValue::I64(*self as i64)
+    }
+}
+
+impl Value for u8 {
+    fn __field_value(&self) -> FieldValue {
+        FieldValue::U64(*self as u64)
+    }
+}
+
+impl Value for u16 {
+    fn __field_value(&self) -> FieldValue {
+        FieldValue::U64(*self as u64)
+    }
+}
+
+impl Value for u32 {
+    fn __field_value(&self) -> FieldValue {
+        FieldValue::U64(*self as u64)
+    }
+}
+
+impl Value for u64 {
+    fn __field_value(&self) -> FieldValue {
+        FieldValue::U64(*self as u64)
+    }
+}
+
+impl Value for usize {
+    fn __field_value(&self) -> FieldValue {
+        FieldValue::U64(*self as u64)
+    }
+}
+
+impl Value for f32 {
+    fn __field_value(&self) -> FieldValue {
+        FieldValue::F64(*self as f64)
+    }
+}
+
+impl Value for f64 {
+    fn __field_value(&self) -> FieldValue {
+        FieldValue::F64(*self as f64)
+    }
+}
+
+impl Value for i128 {
+    fn __field_value(&self) -> FieldValue {
+        FieldValue::I128(*self)
+    }
+}
+
+impl Value for u128 {
+    fn __field_value(&self) -> FieldValue {
+        FieldValue::U128(*self)
+    }
+}

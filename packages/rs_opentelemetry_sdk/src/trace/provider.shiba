@@ -1,0 +1,233 @@
+//! What makes the tracers, and has the processors.
+use std::borrow::Cow
+use std::fmt::Formatter
+use std::sync::Arc
+use std::sync::atomic::AtomicBool
+use std::sync::atomic::Ordering
+use std::time::Duration
+
+use rs_opentelemetry::InstrumentationScope
+use rs_tracing::Level
+
+use pkg::Resource
+use pkg::error::OTelSdkError
+use pkg::error::OTelSdkResult
+use pkg::trace::BatchSpanProcessor
+use pkg::trace::Config
+use pkg::trace::IdGenerator
+use pkg::trace::SdkTracer
+use pkg::trace::ShouldSample
+use pkg::trace::SimpleSpanProcessor
+use pkg::trace::SpanExporter
+use pkg::trace::SpanLimits
+use pkg::trace::SpanProcessor
+
+struct Inner {
+    processors: Vec<Box<dyn SpanProcessor>>
+    config: Config
+    is_shutdown: AtomicBool
+}
+
+impl Inner {
+    fn shutdown(&self, timeout: Duration) -> Vec<OTelSdkResult> {
+        let mut results: Vec<OTelSdkResult> = Vec::new()
+        for processor in &self.processors {
+            let result = processor.shutdown_with_timeout(timeout)
+            if let Err(error) = &result {
+                pkg::tell(
+                    Level::DEBUG,
+                    "TracerProvider.Drop.ShutdownError",
+                    "",
+                    &[("error", rs_tracing::field::of(&error.to_string()))],
+                )
+            }
+            results.push(result)
+        }
+        results
+    }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        if self.is_shutdown.load() {
+            pkg::tell(
+                Level::DEBUG,
+                "TracerProvider.Drop.AlreadyShutdown",
+                "TracerProvider was already shut down; drop will not attempt shutdown again.",
+                &[],
+            )
+        } else {
+            self.shutdown(Duration::from_secs(5))
+        }
+    }
+}
+
+/// Makes tracers whose spans go to its processors. The last clone, tracer or span to be
+/// dropped shuts it down.
+#[derive(Clone)]
+pub struct SdkTracerProvider { inner: Arc<Inner> }
+
+impl Default for SdkTracerProvider {
+    fn default() -> SdkTracerProvider {
+        SdkTracerProvider::builder().build()
+    }
+}
+
+impl Debug for SdkTracerProvider {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.debug_struct("SdkTracerProvider").field(
+            "processors",
+            &self.inner.processors,
+        ).field("config", &self.inner.config).field("is_shutdown", &self.is_shutdown()).finish()
+    }
+}
+
+impl SdkTracerProvider {
+    pub fn builder() -> TracerProviderBuilder {
+        TracerProviderBuilder::default()
+    }
+    pub(package) fn processors(&self) -> &[Box<dyn SpanProcessor>] {
+        &self.inner.processors
+    }
+    pub(package) fn config(&self) -> &Config {
+        &self.inner.config
+    }
+    pub(package) fn is_shutdown(&self) -> bool {
+        self.inner.is_shutdown.load()
+    }
+    /// Export the spans that ended before now, and wait for that.
+    pub fn force_flush(&self) -> OTelSdkResult {
+        let results: Vec<OTelSdkResult> = self.inner.processors.iter().map(
+            fn(processor) { processor.force_flush() },
+        ).collect()
+        if results.iter().all(fn(result) { result.is_ok() }) {
+            Ok(())
+        } else {
+            Err(OTelSdkError::InternalFailure(format("errs: {results:?}")))
+        }
+    }
+    /// Export the spans that ended before now, and stop the processors.
+    pub fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
+        if self.inner.is_shutdown.swap(true) {
+            return Err(OTelSdkError::AlreadyShutdown)
+        }
+        let errors: Vec<OTelSdkError> = self.inner.shutdown(timeout).into_iter().filter_map(
+            fn(result) { result.err() },
+        ).collect()
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(OTelSdkError::InternalFailure(format("Shutdown errors: {errors:?}")))
+        }
+    }
+    pub fn shutdown(&self) -> OTelSdkResult {
+        self.shutdown_with_timeout(Duration::from_secs(5))
+    }
+}
+
+impl rs_opentelemetry::trace::TracerProvider for SdkTracerProvider {
+    type Tracer = SdkTracer
+    fn tracer_with_scope(&self, scope: InstrumentationScope) -> SdkTracer {
+        if scope.name().is_empty() && !self.is_shutdown() {
+            pkg::tell(
+                Level::INFO,
+                "TracerNameEmpty",
+                "Tracer name is empty; consider providing a meaningful name. Tracer will function normally and the provided name will be used as-is.",
+                &[],
+            )
+        }
+        SdkTracer::new(scope, self.clone())
+    }
+}
+
+/// See `SdkTracerProvider::builder`.
+#[derive(Debug, Default)]
+pub struct TracerProviderBuilder {
+    processors: Vec<Box<dyn SpanProcessor>>
+    config: Config
+    resource: Option<Resource>
+}
+
+impl TracerProviderBuilder {
+    /// Export each span when it ends, on its thread.
+    pub fn with_simple_exporter<T>(
+        self,
+        exporter: T,
+    ) -> TracerProviderBuilder where T: SpanExporter + 'static {
+        self.with_span_processor(SimpleSpanProcessor::new(exporter))
+    }
+    /// Export the spans in batches, on a thread of their own.
+    pub fn with_batch_exporter<T>(
+        self,
+        exporter: T,
+    ) -> TracerProviderBuilder where T: SpanExporter + 'static {
+        self.with_span_processor(BatchSpanProcessor::builder(exporter).build())
+    }
+    pub fn with_span_processor<T>(
+        mut self,
+        processor: T,
+    ) -> TracerProviderBuilder where T: SpanProcessor + 'static {
+        self.processors.push(Box::new(processor))
+        self
+    }
+    pub fn with_sampler<T>(
+        mut self,
+        sampler: T,
+    ) -> TracerProviderBuilder where T: ShouldSample + 'static {
+        self.config.sampler = Box::new(sampler)
+        self
+    }
+    pub fn with_id_generator<T>(
+        mut self,
+        id_generator: T,
+    ) -> TracerProviderBuilder where T: IdGenerator + 'static {
+        self.config.id_generator = Box::new(id_generator)
+        self
+    }
+    pub fn with_max_events_per_span(mut self, max_events: u32) -> TracerProviderBuilder {
+        self.config.span_limits.max_events_per_span = max_events
+        self
+    }
+    pub fn with_max_attributes_per_span(mut self, max_attributes: u32) -> TracerProviderBuilder {
+        self.config.span_limits.max_attributes_per_span = max_attributes
+        self
+    }
+    pub fn with_max_links_per_span(mut self, max_links: u32) -> TracerProviderBuilder {
+        self.config.span_limits.max_links_per_span = max_links
+        self
+    }
+    pub fn with_max_attributes_per_event(mut self, max_attributes: u32) -> TracerProviderBuilder {
+        self.config.span_limits.max_attributes_per_event = max_attributes
+        self
+    }
+    pub fn with_max_attributes_per_link(mut self, max_attributes: u32) -> TracerProviderBuilder {
+        self.config.span_limits.max_attributes_per_link = max_attributes
+        self
+    }
+    pub fn with_span_limits(mut self, span_limits: SpanLimits) -> TracerProviderBuilder {
+        self.config.span_limits = span_limits
+        self
+    }
+    /// With several calls, the values of the last one win.
+    pub fn with_resource(mut self, resource: Resource) -> TracerProviderBuilder {
+        self.resource = Some(
+            match &self.resource {
+                Some(before) => before.merge(&resource)
+                None => resource
+            },
+        )
+        self
+    }
+    pub fn build(self) -> SdkTracerProvider {
+        let (mut processors, mut config) = (self.processors, self.config)
+        if let Some(resource) = self.resource {
+            config.resource = Cow::Owned(resource)
+        }
+        for processor in processors.iter_mut() {
+            processor.set_resource(&config.resource)
+        }
+        SdkTracerProvider { inner: Arc::new(
+            Inner { processors, config, is_shutdown: AtomicBool::new(false) },
+        ) }
+    }
+}

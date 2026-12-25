@@ -1,0 +1,225 @@
+//! Which subscriber gets a thread's spans and events.
+use std::any::Any
+use std::any::TypeId
+use std::cell::Cell
+use std::cell::RefCell
+use std::fmt
+use std::marker::PhantomData
+use std::marker::Static
+use std::sync::Arc
+use std::sync::OnceLock
+use std::sync::atomic::AtomicUsize
+use std::sync::atomic::Ordering
+use std::thread::LocalKey
+
+use pkg::Event
+pub use pkg::SetGlobalDefaultError
+use pkg::Subscriber
+use pkg::metadata::LevelFilter
+use pkg::metadata::Metadata
+use pkg::span::Attributes
+use pkg::span::Current
+use pkg::span::Id
+use pkg::span::Record
+
+struct Held {
+    subscriber: Arc<dyn Subscriber>
+    /// The same one, for `downcast_ref`.
+    whole: Arc<dyn Any + Send + Sync>
+    last: LevelFilter
+}
+
+/// A subscriber that spans and events are sent to, or none.
+#[derive(Clone, Default)]
+pub struct Dispatch { to: Option<Arc<Held>> }
+
+impl fmt::Debug for Dispatch {
+    fn fmt(&self, formatter: &mut fmt::Formatter) {
+        formatter.write_str(
+            if self.to.is_some() {
+                "Dispatch(..)"
+            } else {
+                "Dispatch(none)"
+            },
+        )
+    }
+}
+
+impl<S> From<S> for Dispatch where S: Subscriber + Static {
+    fn from(subscriber: S) -> Dispatch {
+        Dispatch::new(subscriber)
+    }
+}
+
+impl Dispatch {
+    pub fn new<S>(subscriber: S) -> Dispatch where S: Subscriber + Static {
+        let last = subscriber.max_level_hint().unwrap_or(LevelFilter::TRACE)
+        let whole = Arc::new(subscriber)
+        Dispatch { to: Some(Arc::new(Held { subscriber: whole.clone(), whole, last })) }
+    }
+    /// One that drops everything.
+    pub fn none() -> Dispatch {
+        Dispatch { to: None }
+    }
+    pub(package) fn max_level(&self) -> LevelFilter {
+        self.to.as_ref().map_or(LevelFilter::OFF, fn(to) { to.last })
+    }
+    pub fn enabled(&self, metadata: &Metadata) -> bool {
+        match &self.to {
+            Some(to) => *metadata.level() <= to.last && to.subscriber.enabled(metadata)
+            None => false
+        }
+    }
+    pub fn event(&self, event: &Event) {
+        if let Some(to) = &self.to {
+            if to.subscriber.event_enabled(event) {
+                to.subscriber.event(event)
+            }
+        }
+    }
+    pub fn new_span(&self, span: &Attributes) -> Id {
+        match &self.to {
+            Some(to) => to.subscriber.new_span(span)
+            None => Id::from_u64(0xDEAD)
+        }
+    }
+    pub fn record(&self, span: &Id, values: &Record) {
+        if let Some(to) = &self.to {
+            to.subscriber.record(span, values)
+        }
+    }
+    pub fn record_follows_from(&self, span: &Id, follows: &Id) {
+        if let Some(to) = &self.to {
+            to.subscriber.record_follows_from(span, follows)
+        }
+    }
+    pub fn enter(&self, span: &Id) {
+        if let Some(to) = &self.to {
+            to.subscriber.enter(span)
+        }
+    }
+    pub fn exit(&self, span: &Id) {
+        if let Some(to) = &self.to {
+            to.subscriber.exit(span)
+        }
+    }
+    /// Count one more handle of `span`; the id for it.
+    pub fn clone_span(&self, span: &Id) -> Id {
+        match &self.to {
+            Some(to) => to.subscriber.clone_span(span)
+            None => span.clone()
+        }
+    }
+    /// Count one handle less; whether that closed the span. The span it was in may close too.
+    pub fn try_close(&self, span: Id) -> bool {
+        let Some(to) = &self.to else {
+            return false
+        }
+        let closed = to.subscriber.try_close(span.clone())
+        let mut last = closed.then_some(span)
+        while let Some(span) = last {
+            last = to.subscriber.__closed(span).filter(
+                fn(parent) { to.subscriber.try_close(parent.clone()) },
+            )
+        }
+        closed
+    }
+    /// The span this thread is in.
+    pub fn current_span(&self) -> Current {
+        match &self.to {
+            Some(to) => to.subscriber.current_span()
+            None => Current::none()
+        }
+    }
+    /// Whether `downcast_ref` finds a `T`.
+    pub fn is<T>(&self) -> bool where T: Any {
+        self.downcast_ref::<T>().is_some()
+    }
+    /// The subscriber, or a part of it, if it is a `T`.
+    pub fn downcast_ref<T>(&self) -> Option<&T> where T: Any {
+        let to = self.to.as_ref()?
+        match (*to.whole).downcast_ref::<T>() {
+            Some(whole) => Some(whole)
+            None => to.subscriber.__part(TypeId::of::<T>())?.downcast_ref::<T>()
+        }
+    }
+}
+
+static GLOBAL: OnceLock<Dispatch> = OnceLock::new()
+
+/// How many guards of `set_default` live; without one no thread looks for its own.
+static SCOPED: AtomicUsize = AtomicUsize::new(0)
+
+fn none() -> RefCell<Vec<Dispatch>> {
+    RefCell::new(Vec::new())
+}
+
+static OWN: LocalKey<RefCell<Vec<Dispatch>>> = LocalKey::new(none)
+
+fn idle() -> Cell<bool> {
+    Cell::new(false)
+}
+
+/// The thread is in `get_default`.
+static BUSY: LocalKey<Cell<bool>> = LocalKey::new(idle)
+
+struct Busy
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        BUSY.with(fn(busy) { busy.set(false) })
+    }
+}
+
+/// Send to `dispatch` from now on. Only the first call does.
+pub fn set_global_default(dispatch: Dispatch) -> Result<(), SetGlobalDefaultError> {
+    match GLOBAL.set(dispatch) {
+        Ok(()) => Ok(())
+        Err(_) => Err(SetGlobalDefaultError {})
+    }
+}
+
+/// `f` of what this thread sends to. As in Rust, while a program uses `set_default`, what
+/// a subscriber itself sends meanwhile goes nowhere.
+pub fn get_default<F, T>(f: F) -> T where F: FnOnce(&Dispatch) -> T {
+    if SCOPED.load(Ordering::Acquire) == 0 {
+        return match GLOBAL.get() {
+            Some(dispatch) => f(dispatch)
+            None => f(&Dispatch::none())
+        }
+    }
+    if BUSY.with(fn(busy) { busy.replace(true) }) {
+        return f(&Dispatch::none())
+    }
+    let _busy = Busy
+    let own = OWN.with(fn(own) { own.borrow().last().cloned() })
+    match own.as_ref().or(GLOBAL.get()) {
+        Some(dispatch) => f(dispatch)
+        None => f(&Dispatch::none())
+    }
+}
+
+/// Makes a thread's subscriber the one before when it is dropped.
+pub struct DefaultGuard { stays: PhantomData<*const u8> }
+
+/// Send what this thread does to `dispatch` until the guard is dropped.
+pub fn set_default(dispatch: &Dispatch) -> DefaultGuard {
+    OWN.with(fn(own) { own.borrow_mut().push(dispatch.clone()) })
+    SCOPED.fetch_add(1)
+    DefaultGuard { stays: PhantomData }
+}
+
+impl Drop for DefaultGuard {
+    fn drop(&mut self) {
+        SCOPED.fetch_sub(1)
+        // Dropped after the borrow ends: the subscriber may close spans.
+        let last = OWN.with(fn(own) { own.borrow_mut().pop() })
+        drop(last)
+    }
+}
+
+/// Send what this thread does in `f` to `dispatch`.
+pub fn with_default<F, T>(dispatch: &Dispatch, f: F) -> T where F: FnOnce() -> T {
+    let _guard = set_default(dispatch)
+    f()
+}

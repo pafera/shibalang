@@ -1,0 +1,349 @@
+use std::collections::HashMap
+use std::sync::Arc
+use std::sync::Mutex
+use std::sync::RwLock
+use std::time::Duration
+use std::time::SystemTime
+
+use rs_opentelemetry::Context
+use rs_opentelemetry::Key
+use rs_opentelemetry::KeyValue
+use rs_opentelemetry::baggage::BaggageExt
+use rs_opentelemetry::propagation::TextMapCompositePropagator
+use rs_opentelemetry::propagation::TextMapPropagator
+use rs_opentelemetry::trace::SamplingDecision
+use rs_opentelemetry::trace::Span
+use rs_opentelemetry::trace::SpanContext
+use rs_opentelemetry::trace::SpanId
+use rs_opentelemetry::trace::SpanKind
+use rs_opentelemetry::trace::Status
+use rs_opentelemetry::trace::TraceContextExt
+use rs_opentelemetry::trace::TraceFlags
+use rs_opentelemetry::trace::TraceId
+use rs_opentelemetry::trace::TraceState
+use rs_opentelemetry::trace::Tracer
+use rs_opentelemetry::trace::TracerProvider
+
+use pkg::Resource
+use pkg::error::OTelSdkError
+use pkg::error::OTelSdkResult
+use pkg::propagation::BaggagePropagator
+use pkg::propagation::TraceContextPropagator
+use pkg::trace::BatchConfigBuilder
+use pkg::trace::BatchSpanProcessor
+use pkg::trace::InMemorySpanExporter
+use pkg::trace::InMemorySpanExporterBuilder
+use pkg::trace::Sampler
+use pkg::trace::SdkTracerProvider
+use pkg::trace::ShouldSample
+use pkg::trace::SpanData
+use pkg::trace::SpanProcessor
+
+/// Providers read the environment, which one test changes.
+static ENV: RwLock<()> = RwLock::new(())
+
+fn at(seconds: u64) -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)
+}
+
+fn memory() -> InMemorySpanExporter {
+    InMemorySpanExporterBuilder::new().build()
+}
+
+fn names(from: &InMemorySpanExporter) -> Vec<String> {
+    from.get_finished_spans().unwrap().iter().map(fn(span) { span.name.to_string() }).collect()
+}
+
+#[test]
+fn a_span_keeps_what_fits() {
+    let _env = ENV.read()
+    let memory = memory()
+    let provider = SdkTracerProvider::builder().with_simple_exporter(
+        memory.clone(),
+    ).with_max_attributes_per_span(2).with_max_events_per_span(1).with_max_links_per_span(
+        1,
+    ).with_max_attributes_per_event(1).build()
+    let tracer = provider.tracer("t")
+    let mut span = tracer.span_builder("s").with_kind(SpanKind::Server).with_start_time(
+        at(5),
+    ).start(&tracer)
+    for n in 0..4 {
+        span.set_attribute(KeyValue::new(format("k{n}"), n))
+    }
+    span.add_event_with_timestamp("e", at(6), vec![KeyValue::new("a", 1), KeyValue::new("b", 2)])
+    span.add_event_with_timestamp("e2", at(7), Vec::new())
+    span.add_link(SpanContext::NONE, Vec::new())
+    span.add_link(SpanContext::NONE, Vec::new())
+    span.set_status(Status::error("first"))
+    span.set_status(Status::Unset)
+    span.update_name("renamed")
+    span.end_with_timestamp(at(9))
+    span.set_attribute(KeyValue::new("late", 1))
+    assert(!span.is_recording())
+    drop(span)
+    let spans = memory.get_finished_spans().unwrap()
+    assert_eq(spans.len(), 1)
+    let SpanData { name, attributes, events, links, status, start_time, end_time, .. } = &spans[0]
+    assert_eq(name, "renamed")
+    assert_eq(attributes.len(), 2)
+    assert_eq(spans[0].dropped_attributes_count, 2)
+    assert_eq((events.len(), events.dropped_count), (1, 1))
+    assert_eq((events[0].attributes.len(), events[0].dropped_attributes_count), (1, 1))
+    assert_eq((links.len(), links.dropped_count), (1, 1))
+    assert_eq(*status, Status::error("first"))
+    assert_eq((*start_time, *end_time), (at(5), at(9)))
+}
+
+#[test]
+fn spans_in_a_span_are_its_children() {
+    let _env = ENV.read()
+    let memory = memory()
+    let provider = SdkTracerProvider::builder().with_simple_exporter(memory.clone()).build()
+    let tracer = provider.tracer("t")
+    let outer = tracer.in_span(
+        "outer",
+        fn(cx) {
+            tracer.in_span("inner", fn(_cx) {})
+            tracer.start_with_context("root", &Context::new()).end()
+            cx.span().span_context().clone()
+        },
+    )
+    let spans = memory.get_finished_spans().unwrap()
+    assert_eq(names(&memory), ["inner", "root", "outer"])
+    assert_eq(spans[0].parent_span_id, outer.span_id())
+    assert_eq(spans[0].span_context.trace_id(), outer.trace_id())
+    assert(!spans[0].parent_span_is_remote)
+    assert_eq(spans[1].parent_span_id, SpanId::INVALID)
+    assert(spans[1].span_context.trace_id() != outer.trace_id())
+}
+
+/// `[remote sampled, remote not sampled, root]` that are recorded.
+fn recorded(sampler: Sampler) -> [bool; 3] {
+    let provider = SdkTracerProvider::builder().with_simple_exporter(memory()).with_sampler(
+        sampler,
+    ).build()
+    let tracer = provider.tracer("t")
+    let child = fn(flags: TraceFlags) {
+        let parent = SpanContext::new(
+            TraceId::from(5u128),
+            SpanId::from(6u64),
+            flags,
+            true,
+            TraceState::NONE,
+        )
+        let span = tracer.start_with_context("s", &Context::new().with_remote_span_context(parent))
+        assert_eq(span.span_context().trace_id(), TraceId::from(5u128))
+        assert_eq(span.span_context().is_sampled(), span.is_recording())
+        span.is_recording()
+    }
+    [
+        child(TraceFlags::SAMPLED),
+        child(TraceFlags::NOT_SAMPLED),
+        tracer.start("root").is_recording(),
+    ]
+}
+
+#[test]
+fn samplers_choose_what_is_recorded() {
+    let _env = ENV.read()
+    assert_eq(recorded(Sampler::AlwaysOn), [true, true, true])
+    assert_eq(recorded(Sampler::AlwaysOff), [false, false, false])
+    assert_eq(recorded(Sampler::TraceIdRatioBased(0.0)), [false, false, false])
+    assert_eq(recorded(Sampler::TraceIdRatioBased(1.0)), [true, true, true])
+    let by_parent = Sampler::ParentBased(Box::new(Sampler::AlwaysOff))
+    assert_eq(format("{by_parent:?}"), "ParentBased(AlwaysOff)")
+    assert_eq(recorded(by_parent), [true, false, false])
+    // As Rust's for the same ids.
+    let ratio = Sampler::TraceIdRatioBased(0.25)
+    let kept: Vec<bool> = [
+        0u128,
+        1u128 << 61,
+        (1u128 << 61) - 1,
+        1u128 << 62,
+        u64::MAX as u128,
+        1u128 << 70,
+    ].iter().map(
+        fn(id) {
+            ratio.should_sample(
+                None,
+                TraceId::from(*id),
+                "x",
+                &SpanKind::Internal,
+                &[],
+                &[],
+            ).decision == SamplingDecision::RecordAndSample
+        },
+    ).collect()
+    assert_eq(kept, [true, true, true, false, false, true])
+}
+
+#[derive(Debug)]
+struct Watch(Arc<Mutex<Vec<String>>>)
+
+impl SpanProcessor for Watch {
+    fn on_start(&self, span: &mut pkg::trace::Span, _cx: &Context) {
+        span.set_attribute(KeyValue::new("watched", true))
+        self.0.lock().push("start".into())
+    }
+    fn on_end(&self, span: SpanData) {
+        self.0.lock().push(format("end {} {}", span.name, span.attributes.len()))
+    }
+    fn force_flush(&self) -> OTelSdkResult {
+        Err(OTelSdkError::InternalFailure("no".into()))
+    }
+    fn shutdown_with_timeout(&self, _timeout: Duration) -> OTelSdkResult {
+        self.0.lock().push("shutdown".into())
+        Ok(())
+    }
+}
+
+#[test]
+fn a_processor_of_the_program() {
+    let _env = ENV.read()
+    let said = Arc::new(Mutex::new(Vec::new()))
+    let provider = SdkTracerProvider::builder().with_span_processor(Watch(said.clone())).build()
+    let tracer = provider.tracer("t")
+    tracer.start("a").end()
+    drop(tracer.start("b"))
+    assert_eq(
+        format("{:?}", provider.force_flush()),
+        r#"Err(InternalFailure("errs: [Err(InternalFailure(\"no\"))]"))"#,
+    )
+    assert(provider.shutdown().is_ok())
+    assert_eq(format("{:?}", provider.shutdown()), "Err(AlreadyShutdown)")
+    assert(!tracer.start("late").is_recording())
+    assert_eq(said.lock().join(","), "start,end a 1,start,end b 1,shutdown")
+}
+
+#[test]
+fn the_last_provider_shuts_down() {
+    let _env = ENV.read()
+    let said = Arc::new(Mutex::new(Vec::new()))
+    let provider = SdkTracerProvider::builder().with_span_processor(Watch(said.clone())).build()
+    let other = provider.clone()
+    drop(provider)
+    assert(said.lock().is_empty())
+    drop(other)
+    assert_eq(*said.lock(), ["shutdown"])
+}
+
+#[test]
+fn a_batch_is_exported_when_it_is_asked_for() {
+    let _env = ENV.read()
+    let memory = memory()
+    let config = BatchConfigBuilder::default().with_scheduled_delay(
+        Duration::from_secs(3600),
+    ).with_max_queue_size(100).with_max_export_batch_size(10).build()
+    let processor = BatchSpanProcessor::builder(memory.clone()).with_batch_config(config).build()
+    let provider = SdkTracerProvider::builder().with_span_processor(processor).build()
+    let tracer = provider.tracer("t")
+    for n in 0..5 {
+        tracer.start(format("s{n}")).end()
+    }
+    provider.force_flush().unwrap()
+    assert_eq(names(&memory), ["s0", "s1", "s2", "s3", "s4"])
+    tracer.start("last").end()
+    provider.shutdown().unwrap()
+    // It forgets them on shutdown.
+    assert(names(&memory).is_empty())
+}
+
+#[test]
+fn resources_are_merged() {
+    let _env = ENV.read()
+    let resource = Resource::builder_empty().with_attributes([
+        KeyValue::new("a", 1),
+        KeyValue::new("b", 1),
+    ]).with_attribute(KeyValue::new("b", 2)).with_schema_url(
+        [KeyValue::new("c", 3)],
+        "https://example.com/1",
+    ).build()
+    assert_eq(resource.len(), 3)
+    assert_eq(resource.get(&Key::new("b")), Some(2.into()))
+    assert_eq(resource.schema_url(), Some("https://example.com/1"))
+    let named = Resource::builder().with_service_name("shop").build()
+    assert_eq(named.get(&Key::new("service.name")), Some("shop".into()))
+    assert_eq(named.get(&Key::new("telemetry.sdk.language")), Some("rust".into()))
+    let memory = memory()
+    drop(
+        SdkTracerProvider::builder().with_simple_exporter(memory.clone()).with_resource(
+            named,
+        ).build(),
+    )
+}
+
+#[test]
+fn the_variables_of_the_environment() {
+    let _env = ENV.write()
+    let all = [
+        ("OTEL_SERVICE_NAME", "svc"),
+        ("OTEL_RESOURCE_ATTRIBUTES", "a=1, b = 2 ,bad"),
+        ("OTEL_TRACES_SAMPLER", "parentbased_always_off"),
+        ("OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT", "1"),
+    ]
+    for (name, value) in all {
+        std::env::set_var(name, value)
+    }
+    let resource = Resource::builder().build()
+    assert_eq(resource.get(&Key::new("service.name")), Some("svc".into()))
+    assert_eq(resource.get(&Key::new("a")), Some("1".into()))
+    assert_eq(resource.get(&Key::new("b")), Some("2".into()))
+    assert_eq(resource.get(&Key::new("bad")), None)
+    assert(!SdkTracerProvider::builder().build().tracer("t").start("x").is_recording())
+    std::env::set_var("OTEL_TRACES_SAMPLER", "always_on")
+    let memory = memory()
+    let provider = SdkTracerProvider::builder().with_simple_exporter(memory.clone()).build()
+    let mut span = provider.tracer("t").start("x")
+    span.set_attributes([KeyValue::new("a", 1), KeyValue::new("b", 1)])
+    span.end()
+    assert_eq(memory.get_finished_spans().unwrap()[0].dropped_attributes_count, 1)
+    for (name, _) in all {
+        std::env::remove_var(name)
+    }
+}
+
+fn carrier(items: &[(&str, &str)]) -> HashMap<String, String> {
+    items.iter().map(fn(item) { (String::from(item.0), String::from(item.1)) }).collect()
+}
+
+#[test]
+fn the_context_of_a_trace_in_headers() {
+    let propagator = TextMapCompositePropagator::new(
+        vec![Box::new(TraceContextPropagator::new()), Box::new(BaggagePropagator::new())],
+    )
+    let id = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+    let cx = propagator.extract(
+        &carrier(
+            &[
+                ("traceparent", id),
+                ("tracestate", "foo=1,bar=2"),
+                ("baggage", "user=al%20ice;level=3,empty=,x=1"),
+            ],
+        ),
+    )
+    let span = cx.span().span_context().clone()
+    assert(span.is_valid() && span.is_remote() && span.is_sampled())
+    assert_eq(span.trace_state().get("bar"), Some("2"))
+    assert_eq(cx.baggage().get("user").map(fn(value) { value.to_string() }), Some("al ice".into()))
+    let mut sent: HashMap<String, String> = HashMap::new()
+    propagator.inject_context(&cx.with_baggage([KeyValue::new("k", "v w")]), &mut sent)
+    assert_eq(sent["traceparent"], id)
+    assert_eq(sent["tracestate"], "foo=1,bar=2")
+    assert_eq(sent["baggage"], "k=v%20w")
+}
+
+#[test]
+fn wrong_headers_give_no_span() {
+    let valid = fn(id: &str) {
+        let cx = TraceContextPropagator::new().extract(&carrier(&[("traceparent", id)]))
+        cx.span().span_context().is_valid()
+    }
+    assert(valid("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"))
+    // A later version may have more.
+    assert(valid("01-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01-more"))
+    assert(!valid(""))
+    assert(!valid("00-0-0-0"))
+    assert(!valid("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-09"))
+    assert(!valid("ff-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"))
+    assert(!valid("00-0AF7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"))
+}

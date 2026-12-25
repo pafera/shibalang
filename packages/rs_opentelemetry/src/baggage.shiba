@@ -1,0 +1,254 @@
+//! Names and values that go along with a trace, for the programs to use.
+use std::convert::AsRef
+use std::fmt::Formatter
+use std::iter_ext::FromIterator
+use std::sync::OnceLock
+
+use pkg::Context
+use pkg::Key
+use pkg::KeyValue
+use pkg::StringValue
+
+static NO_BAGGAGE: OnceLock<Baggage> = OnceLock::new()
+
+const MAX_PAIRS: usize = 64
+
+const MAX_LEN: usize = 8192
+
+/// Names and values, at most 64 of 8192 bytes. What is more is not kept.
+#[derive(Debug, Default)]
+pub struct Baggage {
+    inner: Map<Key, (StringValue, BaggageMetadata)>
+    /// The bytes of `inner`.
+    kv_content_len: usize
+}
+
+fn valid_key(key: &str) -> bool {
+    !key.is_empty() &&
+        key.bytes().all(
+            fn(byte) {
+                byte.is_ascii_graphic() && !"(),/:;<=>?@[\\]{}\"".as_bytes().contains(&byte)
+            },
+        )
+}
+
+impl Baggage {
+    pub fn new() -> Baggage {
+        Baggage::default()
+    }
+    pub fn get<K>(&self, key: K) -> Option<&StringValue> where K: AsRef<str> {
+        self.get_with_metadata(key).map(fn(pair) { &pair.0 })
+    }
+    pub fn get_with_metadata<K>(&self, key: K) -> Option<&(
+        StringValue,
+        BaggageMetadata,
+    )> where K: AsRef<str> {
+        self.inner.get(&Key::from(String::from(key.as_ref())))
+    }
+    /// Set `key`, and give its old value. What is not allowed is ignored.
+    pub fn insert<K, V>(
+        &mut self,
+        key: K,
+        value: V,
+    ) -> Option<StringValue> where K: Into<Key>, V: Into<StringValue> {
+        self.insert_with_metadata(key, value, BaggageMetadata::default()).map(fn(pair) { pair.0 })
+    }
+    pub fn insert_with_metadata<K, V, S>(&mut self, key: K, value: V, metadata: S) -> Option<(
+        StringValue,
+        BaggageMetadata,
+    )> where K: Into<Key>, V: Into<StringValue>, S: Into<BaggageMetadata> {
+        let (key, value, metadata) = (key.into(), value.into(), metadata.into())
+        let size = fn(value: &StringValue, metadata: &BaggageMetadata) -> usize {
+            key.as_str().len() + value.as_str().len() + metadata.as_str().len()
+        }
+        let old = match self.inner.get(&key) {
+            Some(old) => size(&old.0, &old.1)
+            None if !valid_key(key.as_str()) || self.inner.len() == MAX_PAIRS => return None
+            None => 0
+        }
+        let new = self.kv_content_len + size(&value, &metadata) - old
+        if new > MAX_LEN {
+            return None
+        }
+        self.kv_content_len = new
+        self.inner.insert(key, (value, metadata))
+    }
+    pub fn remove<K>(&mut self, key: K) -> Option<(
+        StringValue,
+        BaggageMetadata,
+    )> where K: AsRef<str> {
+        self.inner.remove(&Key::from(String::from(key.as_ref())))
+    }
+    pub fn len(&self) -> usize {
+        self.inner.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
+    pub fn iter(&self) -> std::vec::IntoIter<(&Key, &(StringValue, BaggageMetadata))> {
+        let entries: Vec<(&Key, &(StringValue, BaggageMetadata))> = self.inner.iter().collect()
+        entries.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a Baggage {
+    type Item = (&'a Key, &'a (StringValue, BaggageMetadata))
+    type IntoIter = std::vec::IntoIter<(&'a Key, &'a (StringValue, BaggageMetadata))>
+    fn into_iter(self) -> std::vec::IntoIter<(&'a Key, &'a (StringValue, BaggageMetadata))> {
+        self.iter()
+    }
+}
+
+impl FromIterator<KeyValueMetadata> for Baggage {
+    fn from_items(iter: Vec<KeyValueMetadata>) -> Baggage {
+        let mut baggage = Baggage::default()
+        for pair in iter {
+            baggage.insert_with_metadata(pair.key, pair.value, pair.metadata)
+        }
+        baggage
+    }
+}
+
+impl FromIterator<KeyValue> for Baggage {
+    fn from_items(iter: Vec<KeyValue>) -> Baggage {
+        iter.into_iter().map(KeyValueMetadata::from).collect()
+    }
+}
+
+impl FromIterator<(Key, (StringValue, BaggageMetadata))> for Baggage {
+    fn from_items(iter: Vec<(Key, (StringValue, BaggageMetadata))>) -> Baggage {
+        iter.into_iter().map(
+            fn(pair) { KeyValueMetadata::new(pair.0, pair.1.0, pair.1.1) },
+        ).collect()
+    }
+}
+
+impl<I> From<I> for Baggage where I: IntoIterator, I::Item: Into<KeyValueMetadata> {
+    fn from(pairs: I) -> Baggage {
+        let pairs: Vec<KeyValueMetadata> = pairs.into_iter().map(Into::into).collect()
+        pairs.into_iter().collect()
+    }
+}
+
+fn encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len())
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() ||
+            match byte {
+                b'.' | b'-' | b'_' | b'~' => {
+                    true
+                }
+                _ => {
+                    false
+                }
+            } {
+            out.push(byte as char)
+        } else {
+            out.push_str(&format("%{byte:02X}"))
+        }
+    }
+    out
+}
+
+/// As the header `baggage` has it.
+impl Display for Baggage {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let pairs: Vec<String> = self.inner.iter().map(
+            fn(pair) {
+                let (value, metadata) = pair.1
+                let text = format("{}={}", pair.0, encode(value.as_str()))
+                if metadata.as_str().is_empty() {
+                    text
+                } else {
+                    format("{text};{metadata}")
+                }
+            },
+        ).collect()
+        formatter.write_str(&pairs.join(","))
+    }
+}
+
+struct Held(Baggage)
+
+/// The baggage of a `Context`.
+pub trait BaggageExt {
+    fn with_baggage<T>(&self, baggage: T) -> Self where T: Into<Baggage>
+    /// The thread's context with `baggage` in it.
+    fn current_with_baggage<T>(baggage: T) -> Self where T: Into<Baggage>
+    fn with_cleared_baggage(&self) -> Self
+    fn baggage(&self) -> &Baggage
+}
+
+impl BaggageExt for Context {
+    fn with_baggage<T>(&self, baggage: T) -> Context where T: Into<Baggage> {
+        self.with_value(Held(baggage.into()))
+    }
+    fn current_with_baggage<T>(baggage: T) -> Context where T: Into<Baggage> {
+        Context::current().with_baggage(baggage)
+    }
+    fn with_cleared_baggage(&self) -> Context {
+        self.with_value(Held(Baggage::new()))
+    }
+    fn baggage(&self) -> &Baggage {
+        match self.get::<Held>() {
+            Some(held) => &held.0
+            None => NO_BAGGAGE.get_or_init(Baggage::default)
+        }
+    }
+}
+
+/// What a baggage entry says of its value.
+#[derive(Clone, Debug, PartialOrd, PartialEq, Eq, Default)]
+pub struct BaggageMetadata(String)
+
+impl BaggageMetadata {
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl From<String> for BaggageMetadata {
+    fn from(text: String) -> BaggageMetadata {
+        BaggageMetadata(String::from(text.trim()))
+    }
+}
+
+impl From<&str> for BaggageMetadata {
+    fn from(text: &str) -> BaggageMetadata {
+        BaggageMetadata(String::from(text.trim()))
+    }
+}
+
+impl Display for BaggageMetadata {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// A name, its value, and what is said of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeyValueMetadata {
+    key: Key
+    value: StringValue
+    metadata: BaggageMetadata
+}
+
+impl KeyValueMetadata {
+    pub fn new<K, V, S>(
+        key: K,
+        value: V,
+        metadata: S,
+    ) -> KeyValueMetadata where K: Into<Key>, V: Into<StringValue>, S: Into<BaggageMetadata> {
+        KeyValueMetadata { key: key.into(), value: value.into(), metadata: metadata.into() }
+    }
+}
+
+impl From<KeyValue> for KeyValueMetadata {
+    fn from(pair: KeyValue) -> KeyValueMetadata {
+        KeyValueMetadata {
+            key: pair.key,
+            value: pair.value.into(),
+            metadata: BaggageMetadata::default(),
+        }
+    }
+}

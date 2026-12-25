@@ -1,0 +1,98 @@
+//! Sends the spans of `rs_tracing` to an OpenTelemetry tracer, as the Rust crate
+//! `tracing-opentelemetry` 0.32 does.
+//!
+//! `shibac import` points a program's `tracing_opentelemetry::` paths here.
+use std::fmt::Formatter
+use std::sync::Arc
+use std::time::SystemTime
+
+pub use layer::OpenTelemetryLayer
+pub use layer::layer
+use rs_opentelemetry::Context
+use rs_opentelemetry::SpanId
+use rs_opentelemetry::TraceId
+use rs_opentelemetry::trace::SpanBuilder
+use rs_opentelemetry::trace::Status
+use rs_opentelemetry::trace::TraceContextExt
+use rs_tracing::Dispatch
+use rs_tracing_subscriber::registry::ExtensionsMut
+pub use span_ext::OpenTelemetrySpanExt
+pub use span_ext::SetParentError
+
+/// Starts a span with the layer's tracer; its context in `parent`.
+trait Starts: Send + Sync {
+    fn __start(&self, builder: SpanBuilder, parent: &Context, status: Status) -> Context
+}
+
+/// A span that is not started: it can still change.
+struct Waiting {
+    builder: SpanBuilder
+    parent: Context
+    status: Status
+    tracer: Arc<dyn Starts>
+}
+
+enum State {
+    Builder(Waiting)
+    Started(Context)
+}
+
+/// What the layer keeps with each span of the registry.
+pub struct OtelData {
+    state: State
+    end_time: Option<SystemTime>
+}
+
+impl Debug for OtelData {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let mut out = formatter.debug_struct("OtelData")
+        match &self.state {
+            State::Builder(waiting) => {
+                out.field("builder", &waiting.builder)
+            }
+            State::Started(context) => {
+                out.field("context", context)
+            }
+        }
+        out.field("end_time", &self.end_time).finish()
+    }
+}
+
+impl OtelData {
+    fn started(&self) -> Option<&Context> {
+        match &self.state {
+            State::Builder(_) => None
+            State::Started(context) => Some(context)
+        }
+    }
+    /// `None` until the span is entered, or something needs its context.
+    pub fn trace_id(&self) -> Option<TraceId> {
+        Some(self.started()?.span().span_context().trace_id())
+    }
+    pub fn span_id(&self) -> Option<SpanId> {
+        Some(self.started()?.span().span_context().span_id())
+    }
+    /// The context of the span, which is started now if it was not.
+    fn start(&mut self) -> Context {
+        let context = match &mut self.state {
+            State::Started(context) => return context.clone()
+            State::Builder(waiting) => {
+                waiting.tracer.__start(
+                    std::mem::take(&mut waiting.builder),
+                    &waiting.parent,
+                    waiting.status.clone(),
+                )
+            }
+        }
+        self.state = State::Started(context.clone())
+        context
+    }
+}
+
+/// The context of the span that has these `extensions`.
+pub fn get_otel_context(
+    extensions: &mut ExtensionsMut<'_>,
+    dispatch: &Dispatch,
+) -> Option<Context> {
+    Some(extensions.get_mut::<OtelData>()?.start())
+}

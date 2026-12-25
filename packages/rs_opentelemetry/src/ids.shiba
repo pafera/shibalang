@@ -1,0 +1,123 @@
+//! The ids of traces and spans.
+use std::fmt::Formatter
+use std::num::ParseIntError
+use std::ops::BitAnd
+use std::ops::BitOr
+use std::ops::Not
+
+/// Flags that go with a span to other programs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Copy, Hash)]
+pub struct TraceFlags(u8)
+
+impl TraceFlags {
+    pub const NOT_SAMPLED: TraceFlags = TraceFlags(0)
+    /// The span may be recorded.
+    pub const SAMPLED: TraceFlags = TraceFlags(1)
+    pub const fn new(flags: u8) -> TraceFlags {
+        TraceFlags(flags)
+    }
+    pub fn is_sampled(&self) -> bool {
+        (self.0 & 1) == 1
+    }
+    pub fn with_sampled(&self, sampled: bool) -> TraceFlags {
+        if sampled {
+            TraceFlags(self.0 | 1)
+        } else {
+            TraceFlags(self.0 & 0xfe)
+        }
+    }
+    pub fn to_u8(self) -> u8 {
+        self.0
+    }
+}
+
+impl BitAnd for TraceFlags {
+    type Output = TraceFlags
+    fn bitand(self, other: TraceFlags) -> TraceFlags {
+        TraceFlags(self.0 & other.0)
+    }
+}
+
+impl BitOr for TraceFlags {
+    type Output = TraceFlags
+    fn bitor(self, other: TraceFlags) -> TraceFlags {
+        TraceFlags(self.0 | other.0)
+    }
+}
+
+impl Not for TraceFlags {
+    type Output = TraceFlags
+    fn not(self) -> TraceFlags {
+        TraceFlags(!self.0)
+    }
+}
+
+/// Which trace, 16 bytes. 0 is none.
+#[derive(Clone, PartialEq, Eq, Copy, Hash)]
+pub struct TraceId(u128)
+
+impl TraceId {
+    pub const INVALID: TraceId = TraceId(0)
+    pub fn from_bytes(bytes: [u8; 16]) -> TraceId {
+        TraceId(u128::from_be_bytes(bytes))
+    }
+    pub fn to_bytes(self) -> [u8; 16] {
+        self.0.to_be_bytes()
+    }
+    pub fn from_hex(hex: &str) -> Result<TraceId, ParseIntError> {
+        u128::from_str_radix(hex, 16).map(TraceId)
+    }
+}
+
+impl From<u128> for TraceId {
+    fn from(value: u128) -> TraceId {
+        TraceId(value)
+    }
+}
+
+impl Display for TraceId {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&format("{:032x}", self.0))
+    }
+}
+
+impl Debug for TraceId {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&format("{:032x}", self.0))
+    }
+}
+
+/// Which span of a trace, 8 bytes. 0 is none.
+#[derive(Clone, PartialEq, Eq, Copy, Hash)]
+pub struct SpanId(u64)
+
+impl SpanId {
+    pub const INVALID: SpanId = SpanId(0)
+    pub fn from_bytes(bytes: [u8; 8]) -> SpanId {
+        SpanId(u64::from_be_bytes(bytes))
+    }
+    pub fn to_bytes(self) -> [u8; 8] {
+        self.0.to_be_bytes()
+    }
+    pub fn from_hex(hex: &str) -> Result<SpanId, ParseIntError> {
+        u64::from_str_radix(hex, 16).map(SpanId)
+    }
+}
+
+impl From<u64> for SpanId {
+    fn from(value: u64) -> SpanId {
+        SpanId(value)
+    }
+}
+
+impl Display for SpanId {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&format("{:016x}", self.0))
+    }
+}
+
+impl Debug for SpanId {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&format("{:016x}", self.0))
+    }
+}

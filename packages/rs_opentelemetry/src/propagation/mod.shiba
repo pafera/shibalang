@@ -1,0 +1,33 @@
+//! Carrying a context to and from other programs.
+pub use composite::TextMapCompositePropagator
+pub use text_map_propagator::TextMapPropagator
+
+/// Where a propagator writes, such as the headers of a request.
+pub trait Injector {
+    fn set(&mut self, key: &str, value: String)
+}
+
+/// Where a propagator reads.
+pub trait Extractor {
+    fn get(&self, key: &str) -> Option<&str>
+    fn keys(&self) -> Vec<&str>
+    fn get_all(&self, key: &str) -> Option<Vec<&str>> {
+        self.get(key).map(fn(value) { vec![value] })
+    }
+}
+
+/// The keys become lowercase.
+impl Injector for Map<String, String> {
+    fn set(&mut self, key: &str, value: String) {
+        let _ = Map::insert(self, key.to_lowercase(), value)
+    }
+}
+
+impl Extractor for Map<String, String> {
+    fn get(&self, key: &str) -> Option<&str> {
+        Map::get(self, &key.to_lowercase()).map(fn(value) { value.as_str() })
+    }
+    fn keys(&self) -> Vec<&str> {
+        Map::keys(self).map(fn(key) { key.as_str() }).collect()
+    }
+}

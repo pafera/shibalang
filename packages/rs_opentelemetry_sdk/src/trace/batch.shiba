@@ -1,0 +1,417 @@
+//! Exporting spans in batches.
+use std::fmt::Formatter
+use std::sync::Arc
+use std::sync::Mutex
+use std::sync::atomic::AtomicBool
+use std::sync::atomic::AtomicUsize
+use std::sync::atomic::Ordering
+use std::sync::mpsc::Receiver
+use std::sync::mpsc::RecvTimeoutError
+use std::sync::mpsc::SyncSender
+use std::sync::mpsc::TrySendError
+use std::sync::mpsc::sync_channel
+use std::thread
+use std::time::Duration
+use std::time::Instant
+
+use rs_opentelemetry::Context
+use rs_tracing::Level
+use rs_tracing::field::FieldValue
+
+use pkg::Resource
+use pkg::error::OTelSdkError
+use pkg::error::OTelSdkResult
+use pkg::trace::Span
+use pkg::trace::SpanData
+use pkg::trace::SpanExporter
+use pkg::trace::SpanProcessor
+use pkg::trace::config::number
+
+enum Message {
+    /// There are enough spans for a batch.
+    Export
+    Flush(SyncSender<OTelSdkResult>)
+    Shutdown(SyncSender<OTelSdkResult>)
+    Resource(Resource)
+}
+
+/// What the thread and the processor share.
+struct Shared {
+    /// The spans that are sent and not exported.
+    waiting: AtomicUsize
+    /// An `Export` is on its way.
+    asked: AtomicBool
+}
+
+/// Exports the spans in batches on a thread of its own: when there are enough, when the
+/// time is over, and when it is asked to.
+pub struct BatchSpanProcessor {
+    spans: SyncSender<SpanData>
+    messages: SyncSender<Message>
+    thread: Mutex<Option<thread::JoinHandle<()>>>
+    shared: Arc<Shared>
+    dropped: AtomicUsize
+    config: BatchConfig
+}
+
+const FLUSH_TIMEOUT: Duration = Duration::from_secs(5)
+
+fn debug(name: &'static str, message: &str, fields: &[(&'static str, FieldValue)]) {
+    pkg::tell(Level::DEBUG, name, message, fields)
+}
+
+/// The side of the thread.
+struct Worker<E> {
+    exporter: E
+    spans: Receiver<SpanData>
+    messages: Receiver<Message>
+    shared: Arc<Shared>
+    delay: Duration
+    most: usize
+    last: Instant
+}
+
+impl<E> Worker<E> where E: SpanExporter {
+    fn run(mut self) {
+        let _suppressed = Context::enter_telemetry_suppressed_scope()
+        loop {
+            let left = self.delay.checked_sub(self.last.elapsed()).unwrap_or(self.delay)
+            match self.messages.recv_timeout(left) {
+                Ok(Message::Export) => {
+                    self.shared.asked.store(false)
+                    debug("BatchSpanProcessor.ExportingDueToBatchSize", "", &[])
+                    let _ = self.export()
+                }
+                Ok(Message::Flush(answer)) => {
+                    debug("BatchSpanProcessor.ExportingDueToForceFlush", "", &[])
+                    let _ = answer.send(self.export())
+                }
+                Ok(Message::Shutdown(answer)) => {
+                    debug("BatchSpanProcessor.ExportingDueToShutdown", "", &[])
+                    let result = self.export()
+                    let _ = self.exporter.shutdown()
+                    let _ = answer.send(result)
+                    exiting("ShutdownRequested")
+                    break
+                }
+                Ok(Message::Resource(resource)) => self.exporter.set_resource(&resource)
+                Err(RecvTimeoutError::Timeout) => {
+                    debug("BatchSpanProcessor.ExportingDueToTimer", "", &[])
+                    let _ = self.export()
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    exiting("MessageSenderDisconnected")
+                    break
+                }
+            }
+        }
+        debug("BatchSpanProcessor.ThreadStopped", "", &[])
+    }
+    /// Export the spans that wait now, in batches; the result of the last one.
+    fn export(&mut self) -> OTelSdkResult {
+        let mut left = self.shared.waiting.load()
+        let mut result: OTelSdkResult = Ok(())
+        while left > 0 {
+            let mut batch: Vec<SpanData> = Vec::new()
+            while let Ok(span) = self.spans.try_recv() {
+                batch.push(span)
+                if batch.len() == self.most {
+                    break
+                }
+            }
+            let count = batch.len()
+            left = left.saturating_sub(count)
+            self.last = Instant::now()
+            if count == 0 {
+                return result
+            }
+            result = self.exporter.export(batch)
+            if let Err(error) = &result {
+                pkg::tell(
+                    Level::ERROR,
+                    "BatchSpanProcessor.ExportError",
+                    "",
+                    &[("error", rs_tracing::field::of(&error.to_string()))],
+                )
+            }
+            self.shared.waiting.fetch_sub(count)
+        }
+        result
+    }
+}
+
+fn exiting(reason: &str) {
+    debug("BatchSpanProcessor.ThreadExiting", "", &[("reason", rs_tracing::field::of(reason))])
+}
+
+impl BatchSpanProcessor {
+    pub fn new<E>(
+        exporter: E,
+        config: BatchConfig,
+    ) -> BatchSpanProcessor where E: SpanExporter + 'static {
+        let (spans, spans_out) = sync_channel::<SpanData>(config.max_queue_size)
+        let (messages, messages_out) = sync_channel::<Message>(64)
+        let shared = Arc::new(
+            Shared { waiting: AtomicUsize::new(0), asked: AtomicBool::new(false) },
+        )
+        let worker = Worker {
+            exporter,
+            spans: spans_out,
+            messages: messages_out,
+            shared: shared.clone(),
+            delay: config.scheduled_delay,
+            most: config.max_export_batch_size,
+            last: Instant::now(),
+        }
+        let started = [
+            ("interval_in_millisecs", rs_tracing::field::of(&config.scheduled_delay.as_millis())),
+            ("max_export_batch_size", rs_tracing::field::of(&config.max_export_batch_size)),
+            ("max_queue_size", rs_tracing::field::of(&config.max_queue_size)),
+        ]
+        let thread = thread::Builder::new().name(
+            "OpenTelemetry.Traces.BatchProcessor".into(),
+        ).spawn(
+            move fn() {
+                debug("BatchSpanProcessor.ThreadStarted", "", &started)
+                worker.run()
+            },
+        ).expect("Failed to spawn thread")
+        BatchSpanProcessor {
+            spans,
+            messages,
+            thread: Mutex::new(Some(thread)),
+            shared,
+            dropped: AtomicUsize::new(0),
+            config,
+        }
+    }
+    pub fn builder<E>(exporter: E) -> BatchSpanProcessorBuilder<E> where E: SpanExporter +
+        'static {
+        BatchSpanProcessorBuilder { exporter, config: BatchConfig::default() }
+    }
+}
+
+impl Debug for BatchSpanProcessor {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.debug_struct("BatchSpanProcessor").field("config", &self.config).finish()
+    }
+}
+
+impl SpanProcessor for BatchSpanProcessor {
+    fn on_start(&self, span: &mut Span, cx: &Context) {}
+    /// As in Rust, one that is not sampled is exported too.
+    fn on_end(&self, span: SpanData) {
+        match self.spans.try_send(span) {
+            Ok(()) => {
+                let waiting = self.shared.waiting.fetch_add(1) + 1
+                if waiting >= self.config.max_export_batch_size && !self.shared.asked.swap(true) {
+                    if self.messages.try_send(Message::Export).is_err() {
+                        self.shared.asked.store(false)
+                    }
+                }
+            }
+            Err(TrySendError::Full(_)) => {
+                if self.dropped.fetch_add(1) == 0 {
+                    pkg::tell(
+                        Level::WARN,
+                        "BatchSpanProcessor.SpanDroppingStarted",
+                        "BatchSpanProcessor dropped a Span due to queue full. No further log will be emitted for further drops until Shutdown. During Shutdown time, a log will be emitted with exact count of total spans dropped.",
+                        &[],
+                    )
+                }
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                pkg::tell(
+                    Level::WARN,
+                    "BatchSpanProcessor.OnEnd.AfterShutdown",
+                    "Spans are being emitted even after Shutdown. This indicates incorrect lifecycle management of TracerProvider in application. Spans will not be exported.",
+                    &[],
+                )
+            }
+        }
+    }
+    fn force_flush(&self) -> OTelSdkResult {
+        let (answer, answered) = sync_channel::<OTelSdkResult>(1)
+        match self.messages.try_send(Message::Flush(answer)) {
+            Ok(()) => {
+                match answered.recv_timeout(FLUSH_TIMEOUT) {
+                    Ok(result) => result
+                    Err(RecvTimeoutError::Timeout) => Err(OTelSdkError::Timeout(FLUSH_TIMEOUT))
+                    Err(error) => Err(OTelSdkError::InternalFailure(error.to_string()))
+                }
+            }
+            Err(TrySendError::Full(_)) => {
+                debug(
+                    "BatchSpanProcessor.ForceFlush.ControlChannelFull",
+                    "Control message to flush the worker thread could not be sent as the control channel is full. This can occur if user repeatedly calls force_flush/shutdown without finishing the previous call.",
+                    &[],
+                )
+                Err(
+                    OTelSdkError::InternalFailure(
+                        "ForceFlush cannot be performed as Control channel is full. This can occur if user repeatedly calls force_flush/shutdown without finishing the previous call.".into(),
+                    ),
+                )
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                debug(
+                    "BatchSpanProcessor.ForceFlush.AlreadyShutdown",
+                    "ForceFlush invoked after Shutdown. This will not perform Flush and indicates a incorrect lifecycle management in Application.",
+                    &[],
+                )
+                Err(OTelSdkError::AlreadyShutdown)
+            }
+        }
+    }
+    /// As in Rust, `Ok` when the last export failed: that was told as an event.
+    fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
+        let dropped = self.dropped.load()
+        if dropped > 0 {
+            pkg::tell(
+                Level::WARN,
+                "BatchSpanProcessor.SpansDropped",
+                "",
+                &[
+                    ("dropped_span_count", rs_tracing::field::of(&dropped)),
+                    ("max_queue_size", rs_tracing::field::of(&self.config.max_queue_size)),
+                    (
+                        "message",
+                        rs_tracing::field::of(
+                            "Spans were dropped due to a queue being full. The count represents the total count of spans dropped in the lifetime of this BatchSpanProcessor. Consider increasing the queue size and/or decrease delay between intervals.",
+                        ),
+                    ),
+                ],
+            )
+        }
+        let (answer, answered) = sync_channel::<OTelSdkResult>(1)
+        match self.messages.try_send(Message::Shutdown(answer)) {
+            Ok(()) => {
+                match answered.recv_timeout(timeout) {
+                    Ok(_) => {
+                        if let Some(thread) = self.thread.lock().take() {
+                            let _ = thread.join()
+                        }
+                        Ok(())
+                    }
+                    Err(RecvTimeoutError::Timeout) => {
+                        pkg::tell(
+                            Level::ERROR,
+                            "BatchSpanProcessor.Shutdown.Timeout",
+                            "BatchSpanProcessor shutdown timing out.",
+                            &[],
+                        )
+                        Err(OTelSdkError::Timeout(timeout))
+                    }
+                    Err(error) => {
+                        pkg::tell(
+                            Level::ERROR,
+                            "BatchSpanProcessor.Shutdown.Error",
+                            "",
+                            &[("error", rs_tracing::field::of(&error.to_string()))],
+                        )
+                        Err(OTelSdkError::InternalFailure(error.to_string()))
+                    }
+                }
+            }
+            Err(TrySendError::Full(_)) => {
+                debug(
+                    "BatchSpanProcessor.Shutdown.ControlChannelFull",
+                    "Control message to shutdown the worker thread could not be sent as the control channel is full. This can occur if user repeatedly calls force_flush/shutdown without finishing the previous call.",
+                    &[],
+                )
+                Err(
+                    OTelSdkError::InternalFailure(
+                        "Shutdown cannot be performed as Control channel is full. This can occur if user repeatedly calls force_flush/shutdown without finishing the previous call.".into(),
+                    ),
+                )
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                debug(
+                    "BatchSpanProcessor.Shutdown.AlreadyShutdown",
+                    "Shutdown is being invoked more than once. This is noop, but indicates a potential issue in the application's lifecycle management.",
+                    &[],
+                )
+                Err(OTelSdkError::AlreadyShutdown)
+            }
+        }
+    }
+    fn set_resource(&mut self, resource: &Resource) {
+        let _ = self.messages.try_send(Message::Resource(resource.clone()))
+    }
+}
+
+/// See `BatchSpanProcessor::builder`.
+#[derive(Debug, Default)]
+pub struct BatchSpanProcessorBuilder<E> {
+    exporter: E
+    config: BatchConfig
+}
+
+impl<E> BatchSpanProcessorBuilder<E> where E: SpanExporter + 'static {
+    pub fn with_batch_config(self, config: BatchConfig) -> BatchSpanProcessorBuilder<E> {
+        BatchSpanProcessorBuilder { exporter: self.exporter, config }
+    }
+    pub fn build(self) -> BatchSpanProcessor {
+        BatchSpanProcessor::new(self.exporter, self.config)
+    }
+}
+
+/// How large a batch is and when it goes. `max_export_timeout` and
+/// `max_concurrent_exports` do nothing, as in Rust.
+#[derive(Debug)]
+pub struct BatchConfig {
+    max_queue_size: usize
+    scheduled_delay: Duration
+    max_export_batch_size: usize
+    max_export_timeout: Duration
+    max_concurrent_exports: usize
+}
+
+impl Default for BatchConfig {
+    fn default() -> BatchConfig {
+        BatchConfigBuilder::default().build()
+    }
+}
+
+/// Starts from the `OTEL_BSP_*` variables.
+#[derive(Debug)]
+pub struct BatchConfigBuilder { config: BatchConfig }
+
+impl Default for BatchConfigBuilder {
+    fn default() -> BatchConfigBuilder {
+        let max_queue_size = number::<usize>("OTEL_BSP_MAX_QUEUE_SIZE").unwrap_or(2048)
+        let millis = fn(name: &str, other: u64) {
+            Duration::from_millis(number::<u64>(name).unwrap_or(other))
+        }
+        BatchConfigBuilder { config: BatchConfig {
+            max_queue_size,
+            scheduled_delay: millis("OTEL_BSP_SCHEDULE_DELAY", 5000),
+            max_export_batch_size: number::<usize>("OTEL_BSP_MAX_EXPORT_BATCH_SIZE").unwrap_or(
+                512,
+            ).min(max_queue_size),
+            max_export_timeout: millis("OTEL_BSP_EXPORT_TIMEOUT", 30000),
+            max_concurrent_exports: number::<usize>("OTEL_BSP_MAX_CONCURRENT_EXPORTS").unwrap_or(1),
+        } }
+    }
+}
+
+impl BatchConfigBuilder {
+    pub fn with_max_queue_size(mut self, max_queue_size: usize) -> BatchConfigBuilder {
+        self.config.max_queue_size = max_queue_size
+        self
+    }
+    pub fn with_max_export_batch_size(
+        mut self,
+        max_export_batch_size: usize,
+    ) -> BatchConfigBuilder {
+        self.config.max_export_batch_size = max_export_batch_size
+        self
+    }
+    pub fn with_scheduled_delay(mut self, scheduled_delay: Duration) -> BatchConfigBuilder {
+        self.config.scheduled_delay = scheduled_delay
+        self
+    }
+    pub fn build(self) -> BatchConfig {
+        let most = self.config.max_export_batch_size.min(self.config.max_queue_size)
+        BatchConfig { max_export_batch_size: most, ..self.config }
+    }
+}

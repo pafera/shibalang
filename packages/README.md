@@ -107,6 +107,9 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_memchr`](rs_memchr/README.md) | byte and substring search, as `memchr` 2 |
 | [`rs_mockito`](rs_mockito/README.md) | an HTTP server for tests, as `mockito` 1.7 |
 | [`rs_moka`](rs_moka/README.md) | caches that evict and expire, as `moka` 0.12 |
+| [`rs_opentelemetry`](rs_opentelemetry/README.md) | traces and contexts, as `opentelemetry` 0.31 |
+| [`rs_opentelemetry_otlp`](rs_opentelemetry_otlp/README.md) | spans sent over HTTP, as `opentelemetry-otlp` 0.31 |
+| [`rs_opentelemetry_sdk`](rs_opentelemetry_sdk/README.md) | recording and exporting spans, as `opentelemetry_sdk` 0.31 |
 | [`rs_percent_encoding`](rs_percent_encoding/README.md) | percent-encoding, as `percent-encoding` 2 |
 | [`rs_plist`](rs_plist/README.md) | property lists, as `plist` |
 | [`rs_portable_pty`](rs_portable_pty/README.md) | programs in a terminal, as `portable-pty` |
@@ -149,6 +152,8 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_tower_http`](rs_tower_http/README.md) | layers for HTTP and files served, as `tower-http` 0.6 |
 | [`rs_tower`](rs_tower/README.md) | services and layers, as `tower` 0.5 |
 | [`rs_tracing`](rs_tracing/README.md) | events and levels, as `tracing` 0.1 |
+| [`rs_tracing_log`](rs_tracing_log/README.md) | log records as events, as `tracing-log` 0.2 |
+| [`rs_tracing_opentelemetry`](rs_tracing_opentelemetry/README.md) | spans for OpenTelemetry, as `tracing-opentelemetry` 0.32 |
 | [`rs_tracing_subscriber`](rs_tracing_subscriber/README.md) | events as text, as `tracing-subscriber` 0.3 |
 | [`rs_tungstenite`](rs_tungstenite/README.md) | WebSockets, as `tungstenite` 0.27 |
 | [`rs_url`](rs_url/README.md) | URLs, as `url` 2 |

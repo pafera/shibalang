@@ -1,0 +1,363 @@
+//! What `tracing-log` needs of the Rust crate `log` 0.4.
+use std::cmp::Ordering as Order
+use std::fmt::Formatter
+use std::str::FromStr
+use std::sync::OnceLock
+use std::sync::atomic::AtomicUsize
+use std::sync::atomic::Ordering
+
+const NAMES: [&'static str; 6] = ["OFF", "ERROR", "WARN", "INFO", "DEBUG", "TRACE"]
+
+/// How much a record matters: `Error` is the least of them.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
+pub enum Level {
+    Error = 1
+    Warn = 2
+    Info = 3
+    Debug = 4
+    Trace = 5
+}
+
+/// The last level that passes.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
+pub enum LevelFilter {
+    Off = 0
+    Error = 1
+    Warn = 2
+    Info = 3
+    Debug = 4
+    Trace = 5
+}
+
+impl Level {
+    pub fn max() -> Level {
+        Level::Trace
+    }
+    pub fn to_level_filter(&self) -> LevelFilter {
+        filter(*self as usize)
+    }
+    pub fn as_str(&self) -> &'static str {
+        NAMES[*self as usize]
+    }
+    pub fn iter() -> std::vec::IntoIter<Level> {
+        (1..6).filter_map(
+            fn(rank: usize) { filter(rank).to_level() },
+        ).collect::<Vec<Level>>().into_iter()
+    }
+}
+
+impl LevelFilter {
+    pub fn max() -> LevelFilter {
+        LevelFilter::Trace
+    }
+    pub fn to_level(&self) -> Option<Level> {
+        match self {
+            LevelFilter::Off => None
+            LevelFilter::Error => Some(Level::Error)
+            LevelFilter::Warn => Some(Level::Warn)
+            LevelFilter::Info => Some(Level::Info)
+            LevelFilter::Debug => Some(Level::Debug)
+            LevelFilter::Trace => Some(Level::Trace)
+        }
+    }
+    pub fn as_str(&self) -> &'static str {
+        NAMES[*self as usize]
+    }
+    pub fn iter() -> std::vec::IntoIter<LevelFilter> {
+        (0..6).map(filter).collect::<Vec<LevelFilter>>().into_iter()
+    }
+}
+
+fn filter(rank: usize) -> LevelFilter {
+    match rank {
+        0 => LevelFilter::Off
+        1 => LevelFilter::Error
+        2 => LevelFilter::Warn
+        3 => LevelFilter::Info
+        4 => LevelFilter::Debug
+        _ => LevelFilter::Trace
+    }
+}
+
+impl From<Level> for LevelFilter {
+    fn from(level: Level) -> LevelFilter {
+        level.to_level_filter()
+    }
+}
+
+impl PartialEq<LevelFilter> for Level {
+    fn eq(&self, other: &LevelFilter) -> bool {
+        *self as usize == *other as usize
+    }
+}
+
+impl PartialOrd<LevelFilter> for Level {
+    fn partial_cmp(&self, other: &LevelFilter) -> Option<Order> {
+        (*self as usize).partial_cmp(&(*other as usize))
+    }
+}
+
+impl PartialEq<Level> for LevelFilter {
+    fn eq(&self, other: &Level) -> bool {
+        *self as usize == *other as usize
+    }
+}
+
+impl PartialOrd<Level> for LevelFilter {
+    fn partial_cmp(&self, other: &Level) -> Option<Order> {
+        (*self as usize).partial_cmp(&(*other as usize))
+    }
+}
+
+impl Display for Level {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.pad(self.as_str())
+    }
+}
+
+impl Display for LevelFilter {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.pad(self.as_str())
+    }
+}
+
+/// A text names no level.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ParseLevelError(())
+
+impl Display for ParseLevelError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(
+            "attempted to convert a string that doesn't match an existing log level",
+        )
+    }
+}
+
+impl std::error::Error for ParseLevelError {}
+
+impl FromStr for LevelFilter {
+    type Err = ParseLevelError
+    fn from_str(text: &str) -> Result<LevelFilter, ParseLevelError> {
+        let rank = NAMES.iter().position(fn(name) { name.eq_ignore_ascii_case(text) })
+        rank.map(filter).ok_or(ParseLevelError(()))
+    }
+}
+
+impl FromStr for Level {
+    type Err = ParseLevelError
+    fn from_str(text: &str) -> Result<Level, ParseLevelError> {
+        text.parse::<LevelFilter>()?.to_level().ok_or(ParseLevelError(()))
+    }
+}
+
+/// The level and the target of a record.
+#[derive(Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
+pub struct Metadata<'a> {
+    level: Level
+    target: &'a str
+}
+
+impl<'a> Metadata<'a> {
+    pub fn builder() -> MetadataBuilder<'a> {
+        MetadataBuilder::new()
+    }
+    pub fn level(&self) -> Level {
+        self.level
+    }
+    pub fn target(&self) -> &'a str {
+        self.target
+    }
+}
+
+#[derive(Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
+pub struct MetadataBuilder<'a> { metadata: Metadata<'a> }
+
+impl<'a> Default for MetadataBuilder<'a> {
+    fn default() -> MetadataBuilder<'a> {
+        MetadataBuilder::new()
+    }
+}
+
+impl<'a> MetadataBuilder<'a> {
+    pub fn new() -> MetadataBuilder<'a> {
+        MetadataBuilder { metadata: Metadata { level: Level::Info, target: "" } }
+    }
+    pub fn level(&mut self, level: Level) -> &mut MetadataBuilder<'a> {
+        self.metadata.level = level
+        self
+    }
+    pub fn target(&mut self, target: &'a str) -> &mut MetadataBuilder<'a> {
+        self.metadata.target = target
+        self
+    }
+    pub fn build(&self) -> Metadata<'a> {
+        self.metadata.clone()
+    }
+}
+
+/// One line of a log.
+#[derive(Clone, Debug)]
+pub struct Record<'a> {
+    metadata: Metadata<'a>
+    args: String
+    module_path: Option<&'a str>
+    file: Option<&'a str>
+    line: Option<u32>
+}
+
+impl<'a> Record<'a> {
+    pub fn builder() -> RecordBuilder<'a> {
+        RecordBuilder::new()
+    }
+    /// The text.
+    pub fn args(&self) -> &String {
+        &self.args
+    }
+    pub fn metadata(&self) -> &Metadata<'a> {
+        &self.metadata
+    }
+    pub fn level(&self) -> Level {
+        self.metadata.level
+    }
+    pub fn target(&self) -> &'a str {
+        self.metadata.target
+    }
+    pub fn module_path(&self) -> Option<&'a str> {
+        self.module_path
+    }
+    pub fn file(&self) -> Option<&'a str> {
+        self.file
+    }
+    pub fn line(&self) -> Option<u32> {
+        self.line
+    }
+}
+
+#[derive(Debug)]
+pub struct RecordBuilder<'a> { record: Record<'a> }
+
+impl<'a> Default for RecordBuilder<'a> {
+    fn default() -> RecordBuilder<'a> {
+        RecordBuilder::new()
+    }
+}
+
+impl<'a> RecordBuilder<'a> {
+    pub fn new() -> RecordBuilder<'a> {
+        RecordBuilder { record: Record {
+            metadata: Metadata::builder().build(),
+            args: String::new(),
+            module_path: None,
+            file: None,
+            line: None,
+        } }
+    }
+    /// The text: `format(..)` where Rust has `format_args!(..)`.
+    pub fn args(&mut self, args: String) -> &mut RecordBuilder<'a> {
+        self.record.args = args
+        self
+    }
+    pub fn metadata(&mut self, metadata: Metadata<'a>) -> &mut RecordBuilder<'a> {
+        self.record.metadata = metadata
+        self
+    }
+    pub fn level(&mut self, level: Level) -> &mut RecordBuilder<'a> {
+        self.record.metadata.level = level
+        self
+    }
+    pub fn target(&mut self, target: &'a str) -> &mut RecordBuilder<'a> {
+        self.record.metadata.target = target
+        self
+    }
+    pub fn module_path(&mut self, path: Option<&'a str>) -> &mut RecordBuilder<'a> {
+        self.record.module_path = path
+        self
+    }
+    pub fn file(&mut self, file: Option<&'a str>) -> &mut RecordBuilder<'a> {
+        self.record.file = file
+        self
+    }
+    pub fn line(&mut self, line: Option<u32>) -> &mut RecordBuilder<'a> {
+        self.record.line = line
+        self
+    }
+    pub fn build(&self) -> Record<'a> {
+        self.record.clone()
+    }
+}
+
+/// What gets the records of a program.
+pub trait Log: Sync + Send {
+    fn enabled(&self, metadata: &Metadata) -> bool
+    fn log(&self, record: &Record)
+    fn flush(&self)
+}
+
+struct Nothing
+
+impl Log for Nothing {
+    fn enabled(&self, metadata: &Metadata) -> bool {
+        false
+    }
+    fn log(&self, record: &Record) {}
+    fn flush(&self) {}
+}
+
+static LOGGER: OnceLock<Box<dyn Log>> = OnceLock::new()
+
+static NOTHING: Nothing = Nothing
+
+static MAX: AtomicUsize = AtomicUsize::new(0)
+
+/// A logger was set before.
+#[derive(Debug)]
+pub struct SetLoggerError(())
+
+impl Display for SetLoggerError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(
+            "attempted to set a logger after the logging system was already initialized",
+        )
+    }
+}
+
+impl std::error::Error for SetLoggerError {}
+
+/// Only the first call sets it.
+pub fn set_boxed_logger(logger: Box<dyn Log>) -> Result<(), SetLoggerError> {
+    LOGGER.set(logger).map_err(fn(_) { SetLoggerError(()) })
+}
+
+/// The one that was set, or one that drops everything.
+pub fn logger() -> &'static dyn Log {
+    match LOGGER.get() {
+        Some(logger) => &**logger
+        None => &NOTHING
+    }
+}
+
+pub fn set_max_level(level: LevelFilter) {
+    MAX.store(level as usize)
+}
+
+/// `Off` until it is set.
+pub fn max_level() -> LevelFilter {
+    filter(MAX.load())
+}
+
+/// Whether the logger wants such a record: Rust's macro of this name.
+pub fn log_enabled(level: Level, target: &str) -> bool {
+    level <= max_level() && logger().enabled(&Metadata { level, target })
+}
+
+/// Log one line. `warn!(target: "db", "slow {n}")` is
+/// `log(Level::Warn, "db", &format("slow {n}"))`.
+pub fn log(level: Level, target: &str, text: &str) {
+    if level <= max_level() {
+        logger().log(
+            &Record::builder().args(String::from(text)).level(level).target(target).module_path(
+                Some(target),
+            ).build(),
+        )
+    }
+}

@@ -1,0 +1,156 @@
+//! How a provider makes spans.
+use std::borrow::Cow
+use std::env
+use std::str::FromStr
+
+use rs_opentelemetry::trace::SpanId
+use rs_opentelemetry::trace::TraceId
+use rs_tracing::Level
+
+use pkg::Resource
+use pkg::trace::Sampler
+use pkg::trace::ShouldSample
+
+/// Makes the ids of traces and spans.
+pub trait IdGenerator: Send + Sync + Debug {
+    fn new_trace_id(&self) -> TraceId
+    fn new_span_id(&self) -> SpanId
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct RandomIdGenerator
+
+impl IdGenerator for RandomIdGenerator {
+    fn new_trace_id(&self) -> TraceId {
+        TraceId::from(((std::random::u64() as u128) << 64) | std::random::u64() as u128)
+    }
+    fn new_span_id(&self) -> SpanId {
+        SpanId::from(std::random::u64())
+    }
+}
+
+/// How much a span holds. What is more is counted, not kept.
+#[derive(Copy, Clone, Debug)]
+pub struct SpanLimits {
+    pub max_events_per_span: u32
+    pub max_attributes_per_span: u32
+    pub max_links_per_span: u32
+    pub max_attributes_per_event: u32
+    pub max_attributes_per_link: u32
+}
+
+impl Default for SpanLimits {
+    fn default() -> SpanLimits {
+        SpanLimits {
+            max_events_per_span: 128,
+            max_attributes_per_span: 128,
+            max_links_per_span: 128,
+            max_attributes_per_event: 128,
+            max_attributes_per_link: 128,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Config {
+    pub sampler: Box<dyn ShouldSample>
+    pub id_generator: Box<dyn IdGenerator>
+    pub span_limits: SpanLimits
+    pub resource: Cow<'static, Resource>
+}
+
+/// The number in the variable `name`, if it has one.
+pub(package) fn number<T>(name: &str) -> Option<T> where T: FromStr {
+    env::var(name).ok()?.parse::<T>().ok()
+}
+
+/// The `OTEL_SPAN_*_LIMIT` and `OTEL_TRACES_SAMPLER` variables, or what stands for them.
+impl Default for Config {
+    fn default() -> Config {
+        let mut span_limits = SpanLimits::default()
+        if let Some(most) = number::<u32>("OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT") {
+            span_limits.max_attributes_per_span = most
+        }
+        if let Some(most) = number::<u32>("OTEL_SPAN_EVENT_COUNT_LIMIT") {
+            span_limits.max_events_per_span = most
+        }
+        if let Some(most) = number::<u32>("OTEL_SPAN_LINK_COUNT_LIMIT") {
+            span_limits.max_links_per_span = most
+        }
+        let sampler = match env::var("OTEL_TRACES_SAMPLER") {
+            Ok(name) => named(&name)
+            Err(_) => by_parent(Sampler::AlwaysOn)
+        }
+        Config {
+            sampler: Box::new(sampler),
+            id_generator: Box::new(RandomIdGenerator),
+            span_limits,
+            resource: Cow::Owned(Resource::builder().build()),
+        }
+    }
+}
+
+pub(package) fn by_parent(root: Sampler) -> Sampler {
+    Sampler::ParentBased(Box::new(root))
+}
+
+/// The sampler that `OTEL_TRACES_SAMPLER` names.
+fn named(name: &str) -> Sampler {
+    match name {
+        "always_on" => Sampler::AlwaysOn
+        "always_off" => Sampler::AlwaysOff
+        "traceidratio" => Sampler::TraceIdRatioBased(ratio(name))
+        "parentbased_always_on" => by_parent(Sampler::AlwaysOn)
+        "parentbased_always_off" => by_parent(Sampler::AlwaysOff)
+        "parentbased_traceidratio" => by_parent(Sampler::TraceIdRatioBased(ratio(name)))
+        _ => {
+            let (event, what) = match name {
+                "parentbased_jaeger_remote" => {
+                    (
+                        "TracerProvider.Config.UnsupportedSampler",
+                        "OTEL_TRACES_SAMPLER is set to 'parentbased_jaeger_remote' which is not implemented in this SDK version. Using fallback sampler: ParentBased(AlwaysOn). Configure an alternative sampler using OTEL_TRACES_SAMPLER".into(),
+                    )
+                }
+                "jaeger_remote" => {
+                    (
+                        "TracerProvider.Config.UnsupportedSampler",
+                        "OTEL_TRACES_SAMPLER is set to 'jaeger_remote' which is implemented in this SDK version. Using fallback sampler: ParentBased(AlwaysOn). Configure an alternative sampler using OTEL_TRACES_SAMPLER".into(),
+                    )
+                }
+                "xray" => {
+                    (
+                        "TracerProvider.Config.UnsupportedSampler",
+                        "OTEL_TRACES_SAMPLER is set to 'xray'. AWS X-Ray sampler is not implemented in this SDK version. Using fallback sampler: ParentBased(AlwaysOn). Configure an alternative sampler using OTEL_TRACES_SAMPLER".into(),
+                    )
+                }
+                _ => {
+                    (
+                        "TracerProvider.Config.InvalidSamplerType",
+                        format(
+                            "Unrecognized sampler type '{name}' in OTEL_TRACES_SAMPLER environment variable. Valid values are: always_on, always_off, traceidratio, parentbased_always_on, parentbased_always_off, parentbased_traceidratio. Using fallback sampler: ParentBased(AlwaysOn)",
+                        ),
+                    )
+                }
+            }
+            pkg::tell(Level::WARN, event, &what, &[])
+            by_parent(Sampler::AlwaysOn)
+        }
+    }
+}
+
+/// `OTEL_TRACES_SAMPLER_ARG`, or 1.
+fn ratio(name: &str) -> f64 {
+    if let Some(ratio) = number::<f64>("OTEL_TRACES_SAMPLER_ARG") {
+        return ratio
+    }
+    let found = env::var("OTEL_TRACES_SAMPLER_ARG").ok()
+    pkg::tell(
+        Level::WARN,
+        "TracerProvider.Config.InvalidSamplerArgument",
+        &format(
+            "OTEL_TRACES_SAMPLER is set to '{name}' but OTEL_TRACES_SAMPLER_ARG environment variable is missing or invalid. OTEL_TRACES_SAMPLER_ARG must be a valid float between 0.0 and 1.0 representing the desired sampling probability (0.0 = no traces sampled, 1.0 = all traces sampled, 0.5 = 50% of traces sampled). Falling back to default ratio: 1.0 (100% sampling)",
+        ),
+        &[("otel_traces_sampler_arg", rs_tracing::field::of(&format("{found:?}")))],
+    )
+    1.0
+}
