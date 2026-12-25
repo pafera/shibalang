@@ -84,6 +84,15 @@ fn works_as_a_dependency(name: &str, package: &Path) {
     assert!(ok, "{name} has errors as a dependency:\n{text}");
 }
 
+/// The tests of `rs_reqwest` behind its features.
+#[test]
+fn rs_reqwest_with_its_features_is_green() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/rs_reqwest");
+    let features = "blocking,deflate,gzip,json,multipart,stream";
+    let (ok, text) = shibac(&dir, &["test", "--features", features]);
+    assert!(ok, "it fails its tests:\n{text}");
+}
+
 /// One test per package, so the runner spreads them over the cores.
 macro_rules! every_package {
     ($($name:ident),* $(,)?) => {
@@ -146,6 +155,7 @@ every_package!(
     rs_pulldown_cmark,
     rs_rand,
     rs_regex,
+    rs_reqwest,
     rs_rusqlite,
     rs_rust_decimal,
     rs_serde,

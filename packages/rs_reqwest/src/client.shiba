@@ -1,0 +1,714 @@
+//! `Client`.
+use std::collections::HashMap
+use std::fmt
+use std::net::SocketAddr
+use std::sync::Arc
+use std::time::Duration
+
+use rs_bytes::Bytes
+use rs_http::HeaderMap
+use rs_http::HeaderValue
+use rs_http::Method
+use rs_http::StatusCode
+use rs_http::Version
+use rs_http::header
+use rs_http::header::IntoValue
+use rs_tokio::time
+use rs_tokio::time::Instant
+
+use pkg::Url
+use pkg::body::Body
+use pkg::coding::Coding
+use pkg::coding::Decoded
+use pkg::conn::Conn
+use pkg::conn::Connector
+use pkg::conn::Pool
+use pkg::conn::Target
+use pkg::error
+use pkg::error::ClientError
+use pkg::error::ClientKind
+use pkg::error::Error
+use pkg::error::TimedOut
+use pkg::error::Wire
+use pkg::error::WireError
+use pkg::h1
+use pkg::h1::Framing
+use pkg::h1::Head
+use pkg::h1::Incoming
+use pkg::into_url::IntoUrl
+use pkg::proxy::Proxy
+use pkg::redirect
+use pkg::redirect::ActionKind
+use pkg::request::Request
+use pkg::request::RequestBuilder
+use pkg::response::Response
+use pkg::response::Timed
+
+/// Sends requests, and keeps the connections for the next ones. A clone shares them.
+#[derive(Clone)]
+pub struct Client { inner: Arc<Inner> }
+
+struct Inner {
+    headers: HeaderMap
+    accepts: Accepts
+    policy: redirect::Policy
+    referer: bool
+    timeout: Option<Duration>
+    read_timeout: Option<Duration>
+    proxies: Vec<Proxy>
+    https_only: bool
+    titles: bool
+    /// Whether it is of `blocking`, where a timeout is for each method.
+    each: bool
+    connector: Connector
+    pool: Arc<Pool>
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Accepts {
+    gzip: bool
+    deflate: bool
+}
+
+/// Makes a [`Client`].
+#[must_use]
+pub struct ClientBuilder {
+    headers: HeaderMap
+    accepts: Accepts
+    policy: redirect::Policy
+    referer: bool
+    timeout: Option<Duration>
+    read_timeout: Option<Duration>
+    connect_timeout: Option<Duration>
+    proxies: Vec<Proxy>
+    system_proxy: bool
+    https_only: bool
+    titles: bool
+    each: bool
+    nodelay: bool
+    known: HashMap<String, Vec<SocketAddr>>
+    pool_timeout: Option<Duration>
+    pool_max: usize
+    error: Option<Error>
+}
+
+impl Default for ClientBuilder {
+    fn default() -> ClientBuilder {
+        ClientBuilder::new()
+    }
+}
+
+impl ClientBuilder {
+    pub fn new() -> ClientBuilder {
+        let mut headers = HeaderMap::new()
+        headers.insert(header::ACCEPT, HeaderValue::from_static("*/*"))
+        ClientBuilder {
+            headers,
+            accepts: Accepts {
+                gzip: cfg(feature = "gzip"),
+                deflate: cfg(feature = "deflate"),
+            },
+            policy: redirect::Policy::default(),
+            referer: true,
+            timeout: None,
+            read_timeout: None,
+            connect_timeout: None,
+            proxies: Vec::new(),
+            system_proxy: true,
+            https_only: false,
+            titles: false,
+            each: false,
+            nodelay: true,
+            known: HashMap::new(),
+            pool_timeout: Some(Duration::from_secs(90)),
+            pool_max: usize::MAX,
+            error: None,
+        }
+    }
+    pub(package) fn for_blocking() -> ClientBuilder {
+        let mut builder = ClientBuilder::new()
+        builder.each = true
+        builder.timeout = Some(Duration::from_secs(30))
+        builder
+    }
+    pub(package) fn set_timeout(&mut self, timeout: Option<Duration>) {
+        self.timeout = timeout
+    }
+    pub fn build(self) -> Result<Client, Error> {
+        if let Some(e) = self.error {
+            return Err(e)
+        }
+        let mut proxies = self.proxies
+        if self.system_proxy {
+            if let Some(proxy) = Proxy::system() {
+                proxies.push(proxy)
+            }
+        }
+        let connector = Connector {
+            timeout: self.connect_timeout,
+            nodelay: self.nodelay,
+            known: self.known,
+            user_agent: self.headers.get(header::USER_AGENT).cloned(),
+        }
+        Ok(
+            Client { inner: Arc::new(
+                Inner {
+                    headers: self.headers,
+                    accepts: self.accepts,
+                    policy: self.policy,
+                    referer: self.referer,
+                    timeout: self.timeout,
+                    read_timeout: self.read_timeout,
+                    proxies,
+                    https_only: self.https_only,
+                    titles: self.titles,
+                    each: self.each,
+                    connector,
+                    pool: Arc::new(Pool::new(self.pool_timeout, self.pool_max)),
+                },
+            ) },
+        )
+    }
+    pub fn user_agent<V>(mut self, value: V) -> ClientBuilder where V: IntoValue {
+        match value.into_value() {
+            Ok(value) => {
+                self.headers.insert(header::USER_AGENT, value)
+            }
+            Err(e) => self.error = Some(error::builder(e))
+        }
+        self
+    }
+    /// Headers for every request that has none of the name itself.
+    pub fn default_headers(mut self, headers: HeaderMap) -> ClientBuilder {
+        for (name, value) in headers.iter() {
+            self.headers.insert(name, value.clone())
+        }
+        self
+    }
+    #[cfg(feature = "gzip")]
+    pub fn gzip(mut self, enable: bool) -> ClientBuilder {
+        self.accepts.gzip = enable
+        self
+    }
+    #[cfg(feature = "deflate")]
+    pub fn deflate(mut self, enable: bool) -> ClientBuilder {
+        self.accepts.deflate = enable
+        self
+    }
+    pub fn no_gzip(mut self) -> ClientBuilder {
+        self.accepts.gzip = false
+        self
+    }
+    pub fn no_deflate(mut self) -> ClientBuilder {
+        self.accepts.deflate = false
+        self
+    }
+    /// Brotli is never asked for here.
+    pub fn no_brotli(self) -> ClientBuilder {
+        self
+    }
+    /// Zstandard is never asked for here.
+    pub fn no_zstd(self) -> ClientBuilder {
+        self
+    }
+    pub fn redirect(mut self, policy: redirect::Policy) -> ClientBuilder {
+        self.policy = policy
+        self
+    }
+    /// Whether a redirect tells the page it is from.
+    pub fn referer(mut self, enable: bool) -> ClientBuilder {
+        self.referer = enable
+        self
+    }
+    pub fn proxy(mut self, proxy: Proxy) -> ClientBuilder {
+        self.proxies.push(proxy)
+        self.system_proxy = false
+        self
+    }
+    /// No proxies, also not the system's.
+    pub fn no_proxy(mut self) -> ClientBuilder {
+        self.proxies.clear()
+        self.system_proxy = false
+        self
+    }
+    /// The time from the start of a request to the end of its response's body.
+    pub fn timeout(mut self, timeout: Duration) -> ClientBuilder {
+        self.timeout = Some(timeout)
+        self
+    }
+    /// The time each read may take.
+    pub fn read_timeout(mut self, timeout: Duration) -> ClientBuilder {
+        self.read_timeout = Some(timeout)
+        self
+    }
+    pub fn connect_timeout(mut self, timeout: Duration) -> ClientBuilder {
+        self.connect_timeout = Some(timeout)
+        self
+    }
+    /// How long an idle connection is kept.
+    pub fn pool_idle_timeout<D>(
+        mut self,
+        timeout: D,
+    ) -> ClientBuilder where D: Into<Option<Duration>> {
+        self.pool_timeout = timeout.into()
+        self
+    }
+    pub fn pool_max_idle_per_host(mut self, max: usize) -> ClientBuilder {
+        self.pool_max = max
+        self
+    }
+    /// Header names as in `Content-Type`.
+    pub fn http1_title_case_headers(mut self) -> ClientBuilder {
+        self.titles = true
+        self
+    }
+    /// It is always so here.
+    pub fn http1_only(self) -> ClientBuilder {
+        self
+    }
+    pub fn https_only(mut self, enabled: bool) -> ClientBuilder {
+        self.https_only = enabled
+        self
+    }
+    pub fn tcp_nodelay(mut self, enabled: bool) -> ClientBuilder {
+        self.nodelay = enabled
+        self
+    }
+    /// There is one kind of TLS here.
+    pub fn use_rustls_tls(self) -> ClientBuilder {
+        self
+    }
+    /// The address of `domain`, instead of what DNS says. Port 0 is the URL's.
+    pub fn resolve(self, domain: &str, address: SocketAddr) -> ClientBuilder {
+        self.resolve_to_addrs(domain, &[address])
+    }
+    pub fn resolve_to_addrs(mut self, domain: &str, addresses: &[SocketAddr]) -> ClientBuilder {
+        self.known.insert(domain.to_ascii_lowercase(), addresses.to_vec())
+        self
+    }
+}
+
+impl fmt::Debug for ClientBuilder {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        let mut out = f.debug_struct("ClientBuilder")
+        out.field("accepts", &self.accepts)
+        if !self.proxies.is_empty() {
+            out.field("proxies", &self.proxies)
+        }
+        if !self.policy.is_default() {
+            out.field("redirect_policy", &self.policy)
+        }
+        if self.referer {
+            out.field("referer", &true)
+        }
+        out.field("default_headers", &self.headers)
+        if let Some(limit) = &self.connect_timeout {
+            out.field("connect_timeout", limit)
+        }
+        if let Some(limit) = &self.timeout {
+            out.field("timeout", limit)
+        }
+        out.finish()
+    }
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        let mut out = f.debug_struct("Client")
+        out.field("accepts", &self.inner.accepts)
+        if !self.inner.proxies.is_empty() {
+            out.field("proxies", &self.inner.proxies)
+        }
+        if !self.inner.policy.is_default() {
+            out.field("redirect_policy", &format("{:?}", self.inner.policy))
+        }
+        if self.inner.referer {
+            out.field("referer", &true)
+        }
+        out.field("default_headers", &self.inner.headers)
+        if let Some(limit) = &self.inner.timeout {
+            out.field("reqwest::config::TotalTimeout", limit)
+        }
+        if let Some(limit) = &self.inner.read_timeout {
+            out.field("reqwest::config::ReadTimeout", limit)
+        }
+        out.finish()
+    }
+}
+
+impl Default for Client {
+    fn default() -> Client {
+        Client::new()
+    }
+}
+
+impl From<&Client> for Client {
+    fn from(client: &Client) -> Client {
+        client.clone()
+    }
+}
+
+/// One request of the chain a request and its redirects are.
+struct Hop {
+    method: Method
+    url: Url
+    version: Version
+    headers: HeaderMap
+}
+
+impl Client {
+    pub fn new() -> Client {
+        ClientBuilder::new().build().expect("Client::new()")
+    }
+    pub fn builder() -> ClientBuilder {
+        ClientBuilder::new()
+    }
+    pub fn get<U>(&self, url: U) -> RequestBuilder where U: IntoUrl {
+        self.request(Method::GET, url)
+    }
+    pub fn post<U>(&self, url: U) -> RequestBuilder where U: IntoUrl {
+        self.request(Method::POST, url)
+    }
+    pub fn put<U>(&self, url: U) -> RequestBuilder where U: IntoUrl {
+        self.request(Method::PUT, url)
+    }
+    pub fn patch<U>(&self, url: U) -> RequestBuilder where U: IntoUrl {
+        self.request(Method::PATCH, url)
+    }
+    pub fn delete<U>(&self, url: U) -> RequestBuilder where U: IntoUrl {
+        self.request(Method::DELETE, url)
+    }
+    pub fn head<U>(&self, url: U) -> RequestBuilder where U: IntoUrl {
+        self.request(Method::HEAD, url)
+    }
+    pub fn request<U>(&self, method: Method, url: U) -> RequestBuilder where U: IntoUrl {
+        let request = url.into_url().map(fn(url) { Request::new(method, url) })
+        RequestBuilder::new(self.clone(), request)
+    }
+    /// Sends `request` and waits for the head of the response.
+    pub fn execute(&self, request: Request) -> Result<Response, Error> {
+        let Request { method, url, headers, body, version, timeout, .. } = request
+        let secure = url.scheme() == "https"
+        if (!secure && url.scheme() != "http") || (self.inner.https_only && !secure) {
+            return Err(error::url_bad_scheme(url))
+        }
+        let mut headers = headers
+        if self.inner.each {
+            // The blocking client gives the length itself.
+            if let Some(length) = body.as_ref().and_then(fn(body) { body.length() }) {
+                headers.insert(header::CONTENT_LENGTH, HeaderValue::from(length))
+            }
+        }
+        for name in self.inner.headers.keys() {
+            if !headers.contains_key(name) {
+                for value in self.inner.headers.get_all(name).iter() {
+                    headers.append(name, value.clone())
+                }
+            }
+        }
+        if !is_uri(&url) {
+            return Err(error::url_invalid_uri(url))
+        }
+        if let Some(value) = self.accept_encoding() {
+            headers.entry(header::ACCEPT_ENCODING).or_insert(HeaderValue::from_static(value))
+        }
+        let limit = timeout.or(self.inner.timeout)
+        let deadline = limit.map(fn(limit) { time::after(limit) })
+        let hop = Hop {
+            method,
+            url: url.clone(),
+            version,
+            headers,
+        }
+        let body = body.unwrap_or_default()
+        let late = fn() { error::request(TimedOut).with_url(url.clone()) }
+        // As in reqwest, the time to read is also one for the head.
+        let head_by = [
+            deadline,
+            self.inner.read_timeout.map(fn(limit) { time::after(limit) }),
+        ].into_iter().flatten().min()
+        let mut response = match head_by {
+            None => self.follow(hop, body)
+            Some(head_by) => {
+                match time::timeout_at(head_by, fn() { self.follow(hop, body) }) {
+                    Ok(response) => response
+                    Err(_) => return Err(late())
+                }
+            }
+        }.map_err(fn(e) { e.if_no_url(&url) })?
+        let deadline = if self.inner.each {
+            response.each = limit
+            // Only one given with the request is for all of it, too.
+            deadline.filter(fn(_) { timeout.is_some() })
+        } else {
+            deadline
+        }
+        if deadline.is_some() || self.inner.read_timeout.is_some() {
+            let inner = std::mem::take(&mut response.body)
+            response.body = Body::chunks(Timed { inner, deadline, read: self.inner.read_timeout })
+        }
+        Ok(response)
+    }
+    fn accept_encoding(&self) -> Option<&'static str> {
+        match (self.inner.accepts.gzip, self.inner.accepts.deflate) {
+            (true, true) => Some("gzip,deflate")
+            (true, false) => Some("gzip")
+            (false, true) => Some("deflate")
+            (false, false) => None
+        }
+    }
+    /// Sends it, and what redirects ask for.
+    fn follow(&self, hop: Hop, body: Body) -> Result<Response, Error> {
+        let mut hop = hop
+        let mut body = body
+        let mut before: Vec<Url> = Vec::new()
+        loop {
+            let copy = body.try_clone()
+            let (response, status) = self.send(&hop, body)?
+            let mut next = copy
+            match status {
+                StatusCode::MOVED_PERMANENTLY | StatusCode::FOUND => {
+                    if hop.method == Method::POST {
+                        hop.method = Method::GET
+                        next = Some(Body::empty())
+                        drop_payload_headers(&mut hop.headers)
+                    }
+                }
+                StatusCode::SEE_OTHER => {
+                    if hop.method != Method::HEAD {
+                        hop.method = Method::GET
+                    }
+                    next = Some(Body::empty())
+                    drop_payload_headers(&mut hop.headers)
+                }
+                StatusCode::TEMPORARY_REDIRECT | StatusCode::PERMANENT_REDIRECT => {}
+                _ => return Ok(response)
+            }
+            let Some(next) = next else {
+                return Ok(response)
+            }
+            let place = response.headers.get(header::LOCATION).and_then(
+                fn(value) {
+                    std::str::from_utf8(value.as_bytes()).ok().map(fn(t) { t.to_string() })
+                },
+            ).and_then(fn(text) { hop.url.join(&text).ok() }).filter(is_uri)
+            let Some(mut place) = place else {
+                return Ok(response)
+            }
+            place.set_fragment(None)
+            let mut last = hop.url.clone()
+            last.set_fragment(None)
+            before.push(last.clone())
+            match self.inner.policy.check(status, &place, &before) {
+                ActionKind::Follow => {
+                    let secure = place.scheme() == "https"
+                    if !secure && place.scheme() != "http" {
+                        return Err(error::url_bad_scheme(place))
+                    }
+                    if self.inner.https_only && !secure {
+                        return Err(error::redirect(error::url_bad_scheme(place.clone()), place))
+                    }
+                }
+                ActionKind::Stop => return Ok(response)
+                ActionKind::Error(e) => return Err(error::redirect(e, last))
+            }
+            drop(response)
+            redirect::remove_sensitive_headers(&mut hop.headers, &place, &last)
+            if self.inner.referer {
+                if let Some(value) = redirect::make_referer(&place, &last) {
+                    hop.headers.insert(header::REFERER, value)
+                }
+            }
+            hop.url = place
+            body = next
+        }
+    }
+    fn send(&self, hop: &Hop, body: Body) -> Result<(Response, StatusCode), Error> {
+        let mut body = body
+        let mut headers = hop.headers.clone()
+        let host = hop.url.host_str().unwrap_or("").to_string()
+        let to = Target {
+            secure: hop.url.scheme() == "https",
+            host: host.trim_start_matches('[').trim_end_matches(']').to_string(),
+            port: hop.url.port_or_known_default().unwrap_or(80),
+        }
+        let mut proxy = None
+        for one in &self.inner.proxies {
+            if let Some(server) = one.server(&hop.url) {
+                proxy = Some(server?)
+                break
+            }
+        }
+        if let Some(server) = proxy.as_ref().filter(fn(_) { !to.secure }) {
+            if let Some(auth) = &server.auth {
+                headers.entry(header::PROXY_AUTHORIZATION).or_insert(auth.clone())
+            }
+            for (name, value) in server.headers.iter() {
+                headers.insert(name, value.clone())
+            }
+        }
+        if hop.version != Version::HTTP_10 && hop.version != Version::HTTP_11 {
+            return Err(error::request(ClientError::version()))
+        }
+        if !headers.contains_key(header::HOST) {
+            let text = match hop.url.port() {
+                Some(port) => format("{host}:{port}")
+                None => host
+            }
+            headers.insert(header::HOST, HeaderValue::from_str(&text).map_err(error::builder)?)
+        }
+        let framing = h1::frame(&hop.method, hop.version, &mut headers, &body)
+        let fail = fn(kind: ClientKind, e: WireError) { error::request(ClientError::new(kind, e)) }
+        loop {
+            let conn = match self.inner.pool.take(&to) {
+                Some(conn) => conn
+                None => self.inner.connector.connect(&to, proxy.as_ref()).map_err(error::request)?
+            }
+            let target = target_of(hop, conn.proxied)
+            let bytes = h1::write_head(
+                &hop.method,
+                &target,
+                hop.version,
+                &headers,
+                self.inner.titles,
+            )
+            let copy = body.try_clone()
+            let (reused, remote) = (conn.reused, conn.remote)
+            match self.exchange(conn, &to, hop, &headers, bytes, &mut body, framing) {
+                Ok((head, incoming)) => {
+                    let status = head.status
+                    return Ok((self.response(hop, head, incoming, remote), status))
+                }
+                Err(Failed::Unsent(e)) => match copy {
+                    // The server closed an idle connection just now.
+                    Some(copy) if reused => body = copy
+                    _ => return Err(fail(ClientKind::SendRequest, e))
+                }
+                Err(Failed::Sent(e)) => return Err(fail(ClientKind::SendRequest, e))
+            }
+        }
+    }
+    fn exchange(
+        &self,
+        conn: Conn,
+        to: &Target,
+        hop: &Hop,
+        headers: &HeaderMap,
+        bytes: Vec<u8>,
+        body: &mut Body,
+        framing: Framing,
+    ) -> Result<(Head, Incoming), Failed> {
+        let mut conn = conn
+        let sent = h1::send(&mut conn, bytes, body, framing)
+        let all = match sent {
+            Ok(true) => true
+            _ => false
+        }
+        if let Err(e) = &sent {
+            if !e.is(Wire::Io) && !e.is(Wire::BodyWrite) {
+                return Err(Failed::Sent(sent.expect_err("it failed")))
+            }
+        }
+        let head = match h1::read_head(&mut conn) {
+            Ok(head) => head
+            // The server may answer and hang up before it has all; else the write's error
+            // is the one to tell.
+            Err(e) => {
+                return Err(
+                    match sent {
+                        Ok(_) => Failed::Sent(e)
+                        Err(e) if e.is(Wire::Io) => Failed::Unsent(e)
+                        Err(e) => Failed::Sent(e)
+                    },
+                )
+            }
+        }
+        let goes_on = all &&
+            !headers.get_all(header::CONNECTION).iter().any(
+                fn(value) { value.as_bytes().eq_ignore_ascii_case(b"close") },
+            )
+        let home = goes_on.then(fn() { (Arc::downgrade(&self.inner.pool), to.clone()) })
+        match h1::body_of(conn, &hop.method, &head, home) {
+            Ok(incoming) => Ok((head, incoming))
+            Err(e) => Err(Failed::Sent(e))
+        }
+    }
+    fn response(
+        &self,
+        hop: &Hop,
+        head: Head,
+        incoming: Incoming,
+        remote: Option<SocketAddr>,
+    ) -> Response {
+        let mut headers = head.headers
+        let mut body = Body::chunks(incoming)
+        let coding = match headers.get(header::CONTENT_ENCODING).map(fn(v) { v.as_bytes() }) {
+            Some(b"gzip") if self.inner.accepts.gzip => Some(Coding::Gzip)
+            Some(b"deflate") if self.inner.accepts.deflate => Some(Coding::Deflate)
+            _ => None
+        }
+        if let Some(coding) = coding {
+            let _ = headers.remove(header::CONTENT_ENCODING)
+            let _ = headers.remove(header::CONTENT_LENGTH)
+            body = Body::chunks(Decoded::new(body, coding))
+        }
+        let mut url = hop.url.clone()
+        url.set_fragment(None)
+        Response {
+            status: head.status,
+            version: head.version,
+            reason: head.reason,
+            headers,
+            extensions: rs_http::Extensions::new(),
+            url: Box::new(url),
+            remote,
+            body,
+            each: None,
+            rest: Bytes::new(),
+        }
+    }
+}
+
+enum Failed {
+    /// Nothing of it can have been handled.
+    Unsent(WireError)
+    Sent(WireError)
+}
+
+/// What the first line of the request names.
+fn target_of(hop: &Hop, proxied: bool) -> String {
+    let url = &hop.url
+    if hop.method == Method::CONNECT {
+        return format(
+            "{}:{}",
+            url.host_str().unwrap_or(""),
+            url.port_or_known_default().unwrap_or(80),
+        )
+    }
+    let mut target = if proxied {
+        format("{}://{}", url.scheme(), url.authority())
+    } else {
+        String::new()
+    }
+    target.push_str(url.path())
+    if let Some(query) = url.query() {
+        target.push('?')
+        target.push_str(query)
+    }
+    target
+}
+
+fn is_uri(url: &Url) -> bool {
+    url.as_str().parse::<rs_http::Uri>().is_ok()
+}
+
+fn drop_payload_headers(headers: &mut HeaderMap) {
+    for name in [
+        header::CONTENT_TYPE,
+        header::CONTENT_LENGTH,
+        header::CONTENT_ENCODING,
+        header::TRANSFER_ENCODING,
+    ] {
+        let _ = headers.remove(name)
+    }
+}

@@ -103,6 +103,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_pulldown_cmark`](rs_pulldown_cmark/README.md) | Markdown to events and HTML, as `pulldown-cmark` 0.12 |
 | [`rs_rand`](rs_rand/README.md) | the common part of `rand` 0.9 |
 | [`rs_regex`](rs_regex/README.md) | regular expressions, as `regex` |
+| [`rs_reqwest`](rs_reqwest/README.md) | an HTTP client, as `reqwest` 0.12 |
 | [`rs_rusqlite`](rs_rusqlite/README.md) | SQLite, as `rusqlite` |
 | [`rs_rust_decimal`](rs_rust_decimal/README.md) | decimal numbers, as `rust_decimal` 1.43 |
 | [`rs_serde`](rs_serde/README.md) | hand-written `serde` impls over `std::json`, as `serde` 1 |

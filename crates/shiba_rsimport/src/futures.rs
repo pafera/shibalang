@@ -375,6 +375,9 @@ const INHERENT: [(&str, &[&str]); 15] = [
 /// Those of `WAITS` that take `self` by value.
 const VALUES: [&str; 5] = ["bytes", "commit", "json", "rollback", "text"];
 
+/// Methods of `reqwest`, called with nothing, that take `self` by value.
+const TAKEN: [&str; 4] = ["bytes", "json", "send", "text"];
+
 /// Whether `path` is one of these.
 fn is_inherent(path: &[String]) -> bool {
     let Some((name, of)) = path.split_last() else {
@@ -1213,7 +1216,8 @@ impl Futures<'_> {
         // It takes what it is called on, by value.
         let takes = own == Some(Own::Value)
             || own.is_none()
-                && matches!(call, Expr::MethodCall(call) if self.takes(&call.method.to_string(), &called));
+                && matches!(call, Expr::MethodCall(call) if self.takes(&call.method.to_string(), &called)
+                    || self.is_taken(call));
         // A `move` closure would change a copy of what is `Copy`, and drop the rest early.
         let lent = place == Place::Away
             && !detached
@@ -1406,6 +1410,12 @@ impl Futures<'_> {
                     // One of a crate's would be dropped early.
                     _ => VALUES.contains(&name) || !WAITS.contains(&name),
                 }
+    }
+
+    /// Whether `call` is one of `TAKEN`, which the project's methods do not hide.
+    fn is_taken(&self, call: &syn::ExprMethodCall) -> bool {
+        let name = call.method.to_string();
+        call.args.is_empty() && TAKEN.contains(&name.as_str()) && !self.crates.asyncs.lends(&name)
     }
 
     /// Whether `value` is a name, or `self`, that is not a reference as far as is known.
@@ -2212,6 +2222,17 @@ mod tests {
              let a: A = A;\n    a.get().await;\n}\n",
         );
         assert!(text.contains("a.get().wait_task()"), "{text}");
+    }
+
+    #[test]
+    fn a_request_that_is_sent_goes_by_value() {
+        let text = new("async fn f(c: &Client) {\n    tokio::time::timeout(D, c.get(\"u\").send()).await;\n}\n");
+        assert!(text.contains("move || a0.send()"), "{text}");
+        assert!(!text.contains("&mut"), "{text}");
+        // One of the project that borrows is lent its value.
+        let text = new("struct S;\nimpl S {\n    async fn send(&self) {}\n}\n\
+                        async fn f(p: P) {\n    tokio::time::timeout(D, p.s().send()).await;\n}\n");
+        assert!(!text.contains("move || a0.send()"), "{text}");
     }
 
     #[test]

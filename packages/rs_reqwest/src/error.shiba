@@ -1,0 +1,518 @@
+//! `reqwest::Error`, and the errors of the layers below it: hyper-util's and hyper's.
+use std::error
+use std::fmt
+use std::io
+use std::net::SocketAddr
+
+use rs_http::StatusCode
+
+use pkg::Url
+use pkg::util::escape
+
+pub type Result<T> = std::result::Result<T, Error>
+
+pub type BoxError = Box<dyn error::Error + Send + Sync>
+
+/// Why a request failed.
+pub struct Error { inner: Box<Inner> }
+
+struct Inner {
+    kind: Kind
+    source: Option<BoxError>
+    url: Option<Url>
+}
+
+pub(package) enum Kind {
+    Builder
+    Request
+    Redirect
+    Status(StatusCode, Option<Reason>)
+    Body
+    Decode
+}
+
+/// The phrase of a status line, if it is not the usual one.
+#[derive(Clone)]
+pub(package) struct Reason(pub(package) Vec<u8>)
+
+impl fmt::Debug for Reason {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("ReasonPhrase(b\"{}\")", escape(&self.0)))
+    }
+}
+
+impl fmt::Debug for Kind {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            Kind::Builder => f.write_str("Builder")
+            Kind::Request => f.write_str("Request")
+            Kind::Redirect => f.write_str("Redirect")
+            Kind::Status(code, reason) => {
+                f.debug_tuple("Status").field(code).field(reason).finish()
+            }
+            Kind::Body => f.write_str("Body")
+            Kind::Decode => f.write_str("Decode")
+        }
+    }
+}
+
+impl Error {
+    pub(package) fn new(kind: Kind, source: Option<BoxError>) -> Error {
+        Error { inner: Box::new(Inner { kind, source, url: None }) }
+    }
+    pub fn url(&self) -> Option<&Url> {
+        self.inner.url.as_ref()
+    }
+    pub fn url_mut(&mut self) -> Option<&mut Url> {
+        self.inner.url.as_mut()
+    }
+    pub fn with_url(self, url: Url) -> Error {
+        let mut error = self
+        error.inner.url = Some(url)
+        error
+    }
+    pub(package) fn if_no_url(self, url: &Url) -> Error {
+        if self.inner.url.is_some() {
+            return self
+        }
+        self.with_url(url.clone())
+    }
+    /// Without the URL, which may hold something secret.
+    pub fn without_url(self) -> Error {
+        let mut error = self
+        error.inner.url = None
+        error
+    }
+    pub fn is_builder(&self) -> bool {
+        match self.inner.kind {
+            Kind::Builder => true
+            _ => false
+        }
+    }
+    pub fn is_redirect(&self) -> bool {
+        match self.inner.kind {
+            Kind::Redirect => true
+            _ => false
+        }
+    }
+    pub fn is_status(&self) -> bool {
+        match self.inner.kind {
+            Kind::Status(_, _) => true
+            _ => false
+        }
+    }
+    pub fn is_request(&self) -> bool {
+        match self.inner.kind {
+            Kind::Request => true
+            _ => false
+        }
+    }
+    pub fn is_body(&self) -> bool {
+        match self.inner.kind {
+            Kind::Body => true
+            _ => false
+        }
+    }
+    pub fn is_decode(&self) -> bool {
+        match self.inner.kind {
+            Kind::Decode => true
+            _ => false
+        }
+    }
+    pub fn is_upgrade(&self) -> bool {
+        false
+    }
+    pub fn is_timeout(&self) -> bool {
+        self.any_source(
+            fn(e) {
+                e.is::<TimedOut>() ||
+                    e.downcast_ref::<io::Error>().is_some_and(
+                        fn(e) { e.kind() == io::ErrorKind::TimedOut },
+                    )
+            },
+        )
+    }
+    pub fn is_connect(&self) -> bool {
+        self.any_source(
+            fn(e) {
+                e.downcast_ref::<ClientError>().is_some_and(
+                    fn(e) {
+                        match e.kind {
+                            ClientKind::Connect => true
+                            _ => false
+                        }
+                    },
+                )
+            },
+        )
+    }
+    fn any_source<F>(&self, test: F) -> bool where F: Fn(&dyn error::Error + 'static) -> bool {
+        let mut source = error::Error::source(self)
+        while let Some(e) = source {
+            if test(e) {
+                return true
+            }
+            source = e.source()
+        }
+        false
+    }
+    pub fn status(&self) -> Option<StatusCode> {
+        match self.inner.kind {
+            Kind::Status(code, _) => Some(code)
+            _ => None
+        }
+    }
+    pub(package) fn into_io(self) -> io::Error {
+        io::Error::other(&self.to_string())
+    }
+}
+
+impl fmt::Debug for Error {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        let mut out = f.debug_struct("reqwest::Error")
+        out.field("kind", &self.inner.kind)
+        if let Some(url) = &self.inner.url {
+            out.field("url", &url.as_str())
+        }
+        if let Some(source) = &self.inner.source {
+            out.field("source", source)
+        }
+        out.finish()
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match &self.inner.kind {
+            Kind::Builder => f.write_str("builder error")
+            Kind::Request => f.write_str("error sending request")
+            Kind::Body => f.write_str("request or response body error")
+            Kind::Decode => f.write_str("error decoding response body")
+            Kind::Redirect => f.write_str("error following redirect")
+            Kind::Status(code, reason) => {
+                let side = if code.is_client_error() {
+                    "client"
+                } else {
+                    "server"
+                }
+                let what = match reason {
+                    Some(reason) => format("{} {}", code.as_u16(), escape(&reason.0))
+                    None => code.to_string()
+                }
+                f.write_str(&format("HTTP status {side} error ({what})"))
+            }
+        }
+        if let Some(url) = &self.inner.url {
+            f.write_str(&format(" for url ({url})"))
+        }
+    }
+}
+
+impl error::Error for Error {
+    fn source(&self) -> Option<&dyn error::Error + 'static> {
+        match &self.inner.source {
+            Some(source) => Some(&**source)
+            None => None
+        }
+    }
+}
+
+pub(package) fn builder<E>(e: E) -> Error where E: Into<BoxError> {
+    Error::new(Kind::Builder, Some(e.into()))
+}
+
+pub(package) fn body<E>(e: E) -> Error where E: Into<BoxError> {
+    Error::new(Kind::Body, Some(e.into()))
+}
+
+pub(package) fn decode<E>(e: E) -> Error where E: Into<BoxError> {
+    Error::new(Kind::Decode, Some(e.into()))
+}
+
+pub(package) fn request<E>(e: E) -> Error where E: Into<BoxError> {
+    Error::new(Kind::Request, Some(e.into()))
+}
+
+pub(package) fn redirect<E>(e: E, url: Url) -> Error where E: Into<BoxError> {
+    Error::new(Kind::Redirect, Some(e.into())).with_url(url)
+}
+
+pub(package) fn status_code(url: Url, status: StatusCode, reason: Option<Reason>) -> Error {
+    Error::new(Kind::Status(status, reason), None).with_url(url)
+}
+
+pub(package) fn url_bad_scheme(url: Url) -> Error {
+    builder(BadScheme).with_url(url)
+}
+
+pub(package) fn url_invalid_uri(url: Url) -> Error {
+    builder("Parsed Url is not a valid Uri").with_url(url)
+}
+
+#[derive(Debug)]
+pub(package) struct TimedOut
+
+impl fmt::Display for TimedOut {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("operation timed out")
+    }
+}
+
+impl error::Error for TimedOut {}
+
+#[derive(Debug)]
+pub(package) struct BadScheme
+
+impl fmt::Display for BadScheme {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("URL scheme is not allowed")
+    }
+}
+
+impl error::Error for BadScheme {}
+
+#[derive(Debug)]
+pub(package) enum ClientKind {
+    Canceled
+    Connect
+    SendRequest
+    UserUnsupportedVersion
+}
+
+/// `hyper_util::client::legacy::Error`.
+pub(package) struct ClientError {
+    pub(package) kind: ClientKind
+    source: Option<BoxError>
+}
+
+impl ClientError {
+    pub(package) fn new<E>(kind: ClientKind, source: E) -> ClientError where E: Into<BoxError> {
+        ClientError { kind, source: Some(source.into()) }
+    }
+    pub(package) fn version() -> ClientError {
+        ClientError { kind: ClientKind::UserUnsupportedVersion, source: None }
+    }
+}
+
+impl fmt::Debug for ClientError {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        let mut out = f.debug_tuple("hyper_util::client::legacy::Error")
+        out.field(&self.kind)
+        if let Some(source) = &self.source {
+            out.field(source)
+        }
+        out.finish()
+    }
+}
+
+impl fmt::Display for ClientError {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("client error ({:?})", self.kind))
+    }
+}
+
+impl error::Error for ClientError {
+    fn source(&self) -> Option<&dyn error::Error + 'static> {
+        match &self.source {
+            Some(source) => Some(&**source)
+            None => None
+        }
+    }
+}
+
+/// hyper-util's error of its TCP connector.
+pub(package) struct ConnectError {
+    message: &'static str
+    addr: Option<SocketAddr>
+    cause: Option<BoxError>
+}
+
+impl ConnectError {
+    pub(package) fn dns(e: io::Error) -> ConnectError {
+        ConnectError { message: "dns error", addr: None, cause: Some(Box::new(e)) }
+    }
+    /// No connection in the time given.
+    pub(package) fn late(addr: SocketAddr) -> ConnectError {
+        let e = io::Error::new(io::ErrorKind::TimedOut, "deadline has elapsed")
+        ConnectError::tcp(addr, e)
+    }
+    pub(package) fn tcp(addr: SocketAddr, e: io::Error) -> ConnectError {
+        ConnectError { message: "tcp connect error", addr: Some(addr), cause: Some(Box::new(e)) }
+    }
+}
+
+impl fmt::Debug for ConnectError {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        let mut out = f.debug_tuple("ConnectError")
+        out.field(&self.message)
+        if let Some(addr) = &self.addr {
+            out.field(addr)
+        }
+        if let Some(cause) = &self.cause {
+            out.field(cause)
+        }
+        out.finish()
+    }
+}
+
+impl fmt::Display for ConnectError {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(self.message)
+    }
+}
+
+impl error::Error for ConnectError {
+    fn source(&self) -> Option<&dyn error::Error + 'static> {
+        match &self.cause {
+            Some(cause) => Some(&**cause)
+            None => None
+        }
+    }
+}
+
+/// hyper-util's error of a tunnel through a proxy.
+pub(package) enum TunnelError {
+    ProxyAuthRequired
+    TunnelUnsuccessful
+    TunnelUnexpectedEof
+    Io(BoxError)
+}
+
+impl fmt::Debug for TunnelError {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            TunnelError::ProxyAuthRequired => f.write_str("ProxyAuthRequired")
+            TunnelError::TunnelUnsuccessful => f.write_str("TunnelUnsuccessful")
+            TunnelError::TunnelUnexpectedEof => f.write_str("TunnelUnexpectedEof")
+            TunnelError::Io(e) => f.debug_tuple("Io").field(e).finish()
+        }
+    }
+}
+
+impl fmt::Display for TunnelError {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("tunnel error: ")
+        f.write_str(
+            match self {
+                TunnelError::ProxyAuthRequired => "proxy authorization required"
+                TunnelError::TunnelUnsuccessful => "unsuccessful"
+                TunnelError::TunnelUnexpectedEof => "unexpected end of file"
+                TunnelError::Io(_) => "io error establishing tunnel"
+            },
+        )
+    }
+}
+
+impl error::Error for TunnelError {
+    fn source(&self) -> Option<&dyn error::Error + 'static> {
+        match self {
+            TunnelError::Io(e) => Some(&**e)
+            _ => None
+        }
+    }
+}
+
+/// What went wrong with a message.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(package) enum Wire {
+    Version
+    VersionH2
+    Header
+    ContentLength
+    TransferEncoding
+    TooLarge
+    Status
+    Incomplete
+    Canceled
+    Io
+    Body
+    BodyWrite
+    UserBody
+    /// The body was shorter than its content-length.
+    UserAborted
+}
+
+/// `hyper::Error`.
+pub(package) struct WireError {
+    what: Wire
+    cause: Option<BoxError>
+}
+
+impl WireError {
+    pub(package) fn is(&self, what: Wire) -> bool {
+        self.what == what
+    }
+    pub(package) fn new(what: Wire) -> WireError {
+        WireError { what, cause: None }
+    }
+    pub(package) fn with<E>(what: Wire, cause: E) -> WireError where E: Into<BoxError> {
+        WireError { what, cause: Some(cause.into()) }
+    }
+}
+
+impl fmt::Debug for WireError {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        let kind = match self.what {
+            Wire::Version => "Parse(Version)"
+            Wire::VersionH2 => "Parse(VersionH2)"
+            Wire::Header => "Parse(Header(Token))"
+            Wire::ContentLength => "Parse(Header(ContentLengthInvalid))"
+            Wire::TransferEncoding => "Parse(Header(TransferEncodingUnexpected))"
+            Wire::TooLarge => "Parse(TooLarge)"
+            Wire::Status => "Parse(Status)"
+            Wire::Incomplete => "IncompleteMessage"
+            Wire::Canceled => "Canceled"
+            Wire::Io => "Io"
+            Wire::Body => "Body"
+            Wire::BodyWrite => "BodyWrite"
+            Wire::UserBody => "User(Body)"
+            Wire::UserAborted => "User(BodyWriteAborted)"
+        }
+        let mut out = f.debug_tuple("hyper::Error")
+        out.field(&Plain(kind))
+        if let Some(cause) = &self.cause {
+            out.field(cause)
+        }
+        out.finish()
+    }
+}
+
+struct Plain(&'static str)
+
+impl fmt::Debug for Plain {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(self.0)
+    }
+}
+
+impl fmt::Display for WireError {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(
+            match self.what {
+                Wire::Version => "invalid HTTP version parsed"
+                Wire::VersionH2 => "invalid HTTP version parsed (found HTTP2 preface)"
+                Wire::Header => "invalid HTTP header parsed"
+                Wire::ContentLength => "invalid content-length parsed"
+                Wire::TransferEncoding => "unexpected transfer-encoding parsed"
+                Wire::TooLarge => "message head is too large"
+                Wire::Status => "invalid HTTP status-code parsed"
+                Wire::Incomplete => "connection closed before message completed"
+                Wire::Canceled => "operation was canceled"
+                Wire::Io => "connection error"
+                Wire::Body => "error reading a body from connection"
+                Wire::BodyWrite => "error writing a body to connection"
+                Wire::UserBody => "error from user's Body stream"
+                Wire::UserAborted => "user body write aborted"
+            },
+        )
+    }
+}
+
+impl error::Error for WireError {
+    fn source(&self) -> Option<&dyn error::Error + 'static> {
+        match &self.cause {
+            Some(cause) => Some(&**cause)
+            None => None
+        }
+    }
+}

@@ -1,0 +1,662 @@
+//! HTTP/1 messages as hyper writes and reads them.
+use std::io
+use std::sync::Weak
+
+use rs_bytes::Bytes
+use rs_http::HeaderMap
+use rs_http::HeaderName
+use rs_http::HeaderValue
+use rs_http::Method
+use rs_http::StatusCode
+use rs_http::Version
+use rs_http::header
+
+use pkg::body::Body
+use pkg::body::Chunks
+use pkg::conn::Conn
+use pkg::conn::Pool
+use pkg::conn::Target
+use pkg::error
+use pkg::error::BoxError
+use pkg::error::Reason
+use pkg::error::Wire
+use pkg::error::WireError
+
+/// How a request's body is written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(package) enum Framing {
+    Length(u64)
+    Chunked
+}
+
+fn lists(headers: &HeaderMap, name: HeaderName, word: &str) -> bool {
+    headers.get_all(name).iter().any(
+        fn(value) {
+            value.to_str().is_ok_and(
+                fn(text) { text.split(',').any(fn(one) { one.trim().eq_ignore_ascii_case(word) }) },
+            )
+        },
+    )
+}
+
+fn is_chunked(headers: &HeaderMap) -> bool {
+    let Some(last) = headers.get_all(header::TRANSFER_ENCODING).iter().last() else {
+        return false
+    }
+    last.to_str().is_ok_and(
+        fn(text) {
+            text.rsplit(',').next().is_some_and(
+                fn(one) { one.trim().eq_ignore_ascii_case("chunked") },
+            )
+        },
+    )
+}
+
+/// The one length all `content-length`s say.
+fn content_length(headers: &HeaderMap) -> Option<u64> {
+    let mut found: Option<u64> = None
+    for value in headers.get_all(header::CONTENT_LENGTH).iter() {
+        for part in value.to_str().ok()?.split(',') {
+            let part = part.trim()
+            if part.is_empty() || !part.bytes().all(fn(b) { b.is_ascii_digit() }) {
+                return None
+            }
+            let length: u64 = part.parse().ok()?
+            if found.is_some_and(fn(other) { other != length }) {
+                return None
+            }
+            found = Some(length)
+        }
+    }
+    found
+}
+
+/// Settles how the body is written, and says so in `headers`.
+pub(package) fn frame(
+    method: &Method,
+    version: Version,
+    headers: &mut HeaderMap,
+    body: &Body,
+) -> Framing {
+    let length = body.length()
+    if length == Some(0) {
+        let _ = headers.remove(header::TRANSFER_ENCODING)
+        return Framing::Length(0)
+    }
+    let given = content_length(headers)
+    if version == Version::HTTP_10 {
+        let _ = headers.remove(header::TRANSFER_ENCODING)
+        if let Some(given) = given {
+            return Framing::Length(given)
+        }
+        if let Some(length) = length {
+            headers.insert(header::CONTENT_LENGTH, HeaderValue::from(length))
+        }
+        return Framing::Length(length.unwrap_or(0))
+    }
+    if headers.contains_key(header::TRANSFER_ENCODING) {
+        if !is_chunked(headers) {
+            headers.append(header::TRANSFER_ENCODING, HeaderValue::from_static("chunked"))
+        }
+        let _ = headers.remove(header::CONTENT_LENGTH)
+        return Framing::Chunked
+    }
+    if let Some(given) = given {
+        return Framing::Length(given)
+    }
+    if let Some(length) = length {
+        headers.insert(header::CONTENT_LENGTH, HeaderValue::from(length))
+        return Framing::Length(length)
+    }
+    if [Method::GET, Method::HEAD, Method::CONNECT].contains(method) {
+        return Framing::Length(0)
+    }
+    headers.insert(header::TRANSFER_ENCODING, HeaderValue::from_static("chunked"))
+    let _ = headers.remove(header::CONTENT_LENGTH)
+    Framing::Chunked
+}
+
+fn title_case(name: &str) -> String {
+    let mut out = String::with_capacity(name.len())
+    let mut start = true
+    for c in name.chars() {
+        out.push(
+            if start {
+                c.to_ascii_uppercase()
+            } else {
+                c
+            },
+        )
+        start = c == '-'
+    }
+    out
+}
+
+pub(package) fn write_head(
+    method: &Method,
+    target: &str,
+    version: Version,
+    headers: &HeaderMap,
+    titles: bool,
+) -> Vec<u8> {
+    let mut out = format("{method} {target} {version:?}\r\n").into_bytes()
+    for (name, value) in headers.iter() {
+        if titles {
+            out.extend_from_slice(title_case(name.as_str()).as_bytes())
+        } else {
+            out.extend_from_slice(name.as_str().as_bytes())
+        }
+        out.extend_from_slice(b": ")
+        out.extend_from_slice(value.as_bytes())
+        out.extend_from_slice(b"\r\n")
+    }
+    out.extend_from_slice(b"\r\n")
+    out
+}
+
+/// Writes a head and a body; `false` if the server refused the rest.
+pub(package) fn send(conn: &mut Conn, head: Vec<u8>, body: &mut Body, framing: Framing) -> Result<
+    bool,
+    WireError,
+> {
+    let io = fn(e: io::Error) { WireError::with(Wire::Io, e) }
+    let small = body.as_bytes().is_some_and(fn(bytes) { bytes.len() <= 65536 })
+    if small {
+        let mut all = head
+        all.extend_from_slice(&framed(body.as_bytes().unwrap_or(&[]), framing)?)
+        return conn.write_all(&all).map(fn(_) { true }).map_err(io)
+    }
+    conn.write_all(&head).map_err(io)?
+    if framing == Framing::Length(0) {
+        return Ok(true)
+    }
+    match conn.unless_refused(fn(conn) { send_parts(conn, body, framing) }) {
+        Some(done) => done.map(fn(_) { true })
+        None => Ok(false)
+    }
+}
+
+/// All of `bytes` as a body.
+fn framed(bytes: &[u8], framing: Framing) -> Result<Vec<u8>, WireError> {
+    match framing {
+        Framing::Length(length) => {
+            let length = usize::saturating_from(length)
+            if bytes.len() < length {
+                return Err(WireError::new(Wire::UserAborted))
+            }
+            Ok(bytes[..length].to_vec())
+        }
+        Framing::Chunked => {
+            let mut out = Vec::new()
+            if !bytes.is_empty() {
+                out.extend_from_slice(format("{:X}\r\n", bytes.len()).as_bytes())
+                out.extend_from_slice(bytes)
+                out.extend_from_slice(b"\r\n")
+            }
+            out.extend_from_slice(b"0\r\n\r\n")
+            Ok(out)
+        }
+    }
+}
+
+fn send_parts(conn: &mut Conn, body: &mut Body, framing: Framing) -> Result<(), WireError> {
+    let io = fn(e: io::Error) { WireError::with(Wire::BodyWrite, e) }
+    let mut left = match framing {
+        Framing::Length(length) => length
+        Framing::Chunked => 0
+    }
+    while let Some(part) = body.next() {
+        let part = part.map_err(fn(e) { WireError::with(Wire::UserBody, error::body(e)) })?
+        if part.is_empty() {
+            continue
+        }
+        if framing == Framing::Chunked {
+            conn.write_all(format("{:X}\r\n", part.len()).as_bytes()).map_err(io)?
+            conn.write_all(&part).map_err(io)?
+            conn.write_all(b"\r\n").map_err(io)?
+        } else {
+            let count = usize::saturating_from(left).min(part.len())
+            conn.write_all(&part[..count]).map_err(io)?
+            left -= count as u64
+            if left == 0 {
+                return Ok(())
+            }
+        }
+    }
+    if framing == Framing::Chunked {
+        return conn.write_all(b"0\r\n\r\n").map_err(io)
+    }
+    if left > 0 {
+        return Err(WireError::new(Wire::UserAborted))
+    }
+    Ok(())
+}
+
+/// The head of a response.
+pub(package) struct Head {
+    pub(package) version: Version
+    pub(package) status: StatusCode
+    pub(package) reason: Option<Reason>
+    pub(package) headers: HeaderMap
+}
+
+/// The most bytes a head may have.
+const MAX_HEAD: usize = 417792
+
+/// Reads the next head that is not an interim one.
+pub(package) fn read_head(conn: &mut Conn) -> Result<Head, WireError> {
+    loop {
+        let (head, size) = loop {
+            if let Some(found) = parse_head(conn.ready())? {
+                break found
+            }
+            if conn.ready().len() >= MAX_HEAD {
+                return Err(WireError::new(Wire::TooLarge))
+            }
+            match conn.fill() {
+                Ok(0) => return Err(WireError::new(Wire::Incomplete))
+                Ok(_) => {}
+                Err(e) => return Err(WireError::with(Wire::Io, e))
+            }
+        }
+        conn.used(size)
+        let code = head.status.as_u16()
+        if code >= 200 || code == 101 {
+            return Ok(head)
+        }
+    }
+}
+
+/// The line `bytes` start with and its size with the end; `None` if there is no end yet.
+fn line(bytes: &[u8]) -> Option<(&[u8], usize)> {
+    let end = bytes.iter().position(fn(b) { *b == b'\n' })?
+    let text = if end > 0 && bytes[end - 1] == b'\r' {
+        &bytes[..end - 1]
+    } else {
+        &bytes[..end]
+    }
+    Some((text, end + 1))
+}
+
+fn parse_head(bytes: &[u8]) -> Result<Option<(Head, usize)>, WireError> {
+    let mut at = 0usize
+    while at < bytes.len() && (bytes[at] == b'\n' || bytes[at] == b'\r') {
+        at += 1
+    }
+    let start = &bytes[at..]
+    if start.starts_with(b"PRI * HTTP/2.0") {
+        return Err(WireError::new(Wire::VersionH2))
+    }
+    let known = b"HTTP/1."
+    let count = start.len().min(known.len())
+    if start[..count] != known[..count] ||
+        (start.len() > known.len() &&
+            !match start[known.len()] {
+                b'0' | b'1' => true
+                _ => false
+            }) {
+        return Err(WireError::new(Wire::Version))
+    }
+    let Some((first, size)) = line(start) else {
+        return Ok(None)
+    }
+    at += size
+    let status = fn() { WireError::new(Wire::Status) }
+    if first.len() < 9 || first[8] != b' ' {
+        return Err(WireError::new(Wire::Version))
+    }
+    let version = if first[7] == b'0' {
+        Version::HTTP_10
+    } else {
+        Version::HTTP_11
+    }
+    if first.len() < 12 {
+        return Err(status())
+    }
+    let code = &first[9..12]
+    if !code.iter().all(fn(b) { b.is_ascii_digit() }) ||
+        first.get(12).is_some_and(fn(b) { *b != b' ' }) {
+        return Err(status())
+    }
+    let code = StatusCode::from_bytes(code).map_err(fn(_) { status() })?
+    let phrase = &first[first.len().min(13)..]
+    if phrase.iter().any(fn(b) { *b != b'\t' && (*b < b' ' || *b == 127) }) {
+        return Err(status())
+    }
+    // As httparse gives none for one that is not ASCII.
+    let phrase: &[u8] = if phrase.is_ascii() {
+        phrase
+    } else {
+        &[]
+    }
+    let usual = code.canonical_reason().is_some_and(fn(usual) { usual.as_bytes() == phrase })
+    let mut headers = HeaderMap::new()
+    let mut count = 0usize
+    loop {
+        let Some((text, size)) = line(&bytes[at..]) else {
+            return Ok(None)
+        }
+        at += size
+        if text.is_empty() {
+            break
+        }
+        count += 1
+        if count > 100 {
+            return Err(WireError::new(Wire::TooLarge))
+        }
+        let bad = fn() { WireError::new(Wire::Header) }
+        let colon = text.iter().position(fn(b) { *b == b':' }).ok_or_else(bad)?
+        let name = HeaderName::from_bytes(&text[..colon]).map_err(fn(_) { bad() })?
+        let value = HeaderValue::from_bytes(text[colon + 1..].trim_ascii()).map_err(
+            fn(_) { bad() },
+        )?
+        headers.append(name, value)
+    }
+    let head = Head {
+        version,
+        status: code,
+        reason: (!usual).then(fn() { Reason(phrase.to_vec()) }),
+        headers,
+    }
+    Ok(Some((head, at)))
+}
+
+/// Where a body ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// After so many bytes.
+    Length(u64)
+    /// The next chunk's size comes; `true` after the end of a chunk's data.
+    Size(bool)
+    /// So many bytes of a chunk are left.
+    Chunk(u64)
+    Close
+    /// Its bytes are all in `held`.
+    Held
+    Done
+}
+
+/// A response's body, read from its connection as it is asked for.
+pub(package) struct Incoming {
+    conn: Option<Conn>
+    end: End
+    held: Bytes
+    /// Where the connection goes when all is read.
+    home: Option<(Weak<Pool>, Target)>
+}
+
+/// How the body after `head` is read. `home` is for a connection that can go on.
+pub(package) fn body_of(
+    conn: Conn,
+    method: &Method,
+    head: &Head,
+    home: Option<(Weak<Pool>, Target)>,
+) -> Result<Incoming, WireError> {
+    let code = head.status.as_u16()
+    let end = if code == 101 || code == 204 || code == 304 || *method == Method::HEAD ||
+        (*method == Method::CONNECT && head.status.is_success()) {
+        End::Length(0)
+    } else if head.headers.contains_key(header::TRANSFER_ENCODING) {
+        if head.version == Version::HTTP_10 {
+            return Err(WireError::new(Wire::TransferEncoding))
+        }
+        if is_chunked(&head.headers) {
+            End::Size(false)
+        } else {
+            End::Close
+        }
+    } else if let Some(length) = content_length(&head.headers) {
+        End::Length(length)
+    } else if head.headers.contains_key(header::CONTENT_LENGTH) {
+        return Err(WireError::new(Wire::ContentLength))
+    } else {
+        End::Close
+    }
+    let stays = if head.version == Version::HTTP_10 {
+        lists(&head.headers, header::CONNECTION, "keep-alive")
+    } else {
+        !lists(&head.headers, header::CONNECTION, "close")
+    }
+    let home = home.filter(fn(_) { stays && code != 101 })
+    let mut body = Incoming { conn: Some(conn), end, held: Bytes::new(), home }
+    if end == End::Length(0) {
+        body.finish()
+    } else if let End::Length(length) = end {
+        body.hold(usize::saturating_from(length))
+    }
+    Ok(body)
+}
+
+impl Incoming {
+    /// Frees the connection at once if all `length` bytes are here.
+    fn hold(&mut self, length: usize) {
+        let Some(conn) = self.conn.as_mut().filter(fn(c) { c.ready().len() >= length }) else {
+            return
+        }
+        self.held = Bytes::copy_from_slice(&conn.ready()[..length])
+        conn.used(length)
+        self.finish()
+        self.end = End::Held
+    }
+    /// All is read: the connection can have the next request.
+    fn finish(&mut self) {
+        self.end = End::Done
+        let Some(conn) = self.conn.take() else {
+            return
+        }
+        if let Some((pool, to)) = self.home.take() {
+            if let Some(pool) = pool.upgrade() {
+                pool.give(&to, conn)
+            }
+        }
+    }
+    fn part(&mut self, most: u64) -> Result<Bytes, io::Error> {
+        let conn = self.conn.as_mut().ok_or(io::Error::other("the body ended"))?
+        if conn.ready().is_empty() && conn.fill()? == 0 {
+            return Ok(Bytes::new())
+        }
+        let count = usize::saturating_from(most).min(conn.ready().len())
+        let part = Bytes::copy_from_slice(&conn.ready()[..count])
+        conn.used(count)
+        Ok(part)
+    }
+    fn cut() -> io::Error {
+        io::Error::new(io::ErrorKind::UnexpectedEof, "end of file before message length reached")
+    }
+    fn read(&mut self) -> Result<Option<Bytes>, io::Error> {
+        loop {
+            match self.end {
+                End::Done => return Ok(None)
+                End::Held => {
+                    self.end = End::Done
+                    return Ok(Some(std::mem::take(&mut self.held)))
+                }
+                End::Length(left) => {
+                    let part = self.part(left)?
+                    if part.is_empty() {
+                        return Err(Incoming::cut())
+                    }
+                    let left = left - part.len() as u64
+                    self.end = End::Length(left)
+                    if left == 0 {
+                        self.finish()
+                    }
+                    return Ok(Some(part))
+                }
+                End::Close => {
+                    let part = self.part(u64::MAX)?
+                    if part.is_empty() {
+                        self.home = None
+                        self.finish()
+                        return Ok(None)
+                    }
+                    return Ok(Some(part))
+                }
+                End::Chunk(left) => {
+                    let part = self.part(left)?
+                    if part.is_empty() {
+                        return Err(Incoming::cut())
+                    }
+                    let left = left - part.len() as u64
+                    self.end = if left == 0 {
+                        End::Size(true)
+                    } else {
+                        End::Chunk(left)
+                    }
+                    return Ok(Some(part))
+                }
+                End::Size(after) => {
+                    if !self.size(after)? {
+                        return Ok(None)
+                    }
+                }
+            }
+        }
+    }
+    /// Reads the line with a chunk's size; `false` after the last chunk.
+    fn size(&mut self, after: bool) -> Result<bool, io::Error> {
+        let bad = fn(why: &str) { io::Error::new(io::ErrorKind::InvalidInput, why) }
+        loop {
+            let conn = self.conn.as_mut().ok_or(io::Error::other("the body ended"))?
+            let ready = conn.ready()
+            let skip = if after {
+                2
+            } else {
+                0
+            }
+            if after && !ready.is_empty() && ready[0] != b'\r' {
+                return Err(bad("Invalid chunk body CR"))
+            }
+            if after && ready.len() > 1 && ready[1] != b'\n' {
+                return Err(bad("Invalid chunk body LF"))
+            }
+            if ready.len() > skip {
+                if let Some(size) = chunk_size(&ready[skip..])? {
+                    if size.0 > 0 {
+                        conn.used(skip + size.1)
+                        self.end = End::Chunk(size.0)
+                        return Ok(true)
+                    }
+                    // Trailers, then an empty line.
+                    if let Some(end) = trailers_end(&ready[skip + size.1..])? {
+                        conn.used(skip + size.1 + end)
+                        self.finish()
+                        return Ok(false)
+                    }
+                }
+            }
+            if ready.len() > 65536 {
+                return Err(
+                    io::Error::new(io::ErrorKind::InvalidData, "chunk extensions over limit"),
+                )
+            }
+            if conn.fill()? == 0 {
+                return Err(
+                    io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "unexpected EOF during chunk size line",
+                    ),
+                )
+            }
+        }
+    }
+}
+
+/// The size in the line `bytes` start with, and the line's own size; `None` if it goes on.
+fn chunk_size(bytes: &[u8]) -> Result<Option<(u64, usize)>, io::Error> {
+    let bad = fn(why: &str) { io::Error::new(io::ErrorKind::InvalidInput, why) }
+    let mut size = 0u64
+    let mut at = 0usize
+    while at < bytes.len() {
+        let Some(digit) = char::from(bytes[at]).to_digit(16) else {
+            break
+        }
+        size = size.checked_mul(16).and_then(fn(size) { size.checked_add(digit as u64) }).ok_or(
+            io::Error::new(io::ErrorKind::InvalidData, "invalid chunk size: overflow"),
+        )?
+        at += 1
+    }
+    if at == bytes.len() {
+        return Ok(None)
+    }
+    if at == 0 {
+        return Err(bad("Invalid chunk size line: missing size digit"))
+    }
+    while at < bytes.len() && (bytes[at] == b' ' || bytes[at] == b'\t') {
+        at += 1
+    }
+    if at < bytes.len() && bytes[at] == b';' {
+        while at < bytes.len() && bytes[at] != b'\r' {
+            if bytes[at] == b'\n' {
+                return Err(
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "invalid chunk extension contains newline",
+                    ),
+                )
+            }
+            at += 1
+        }
+    }
+    if at == bytes.len() {
+        return Ok(None)
+    }
+    if bytes[at] != b'\r' {
+        return Err(bad("Invalid chunk size line: Invalid Size"))
+    }
+    match bytes.get(at + 1) {
+        None => Ok(None)
+        Some(b'\n') => Ok(Some((size, at + 2)))
+        Some(_) => Err(bad("Invalid chunk size LF"))
+    }
+}
+
+/// The size of the trailers `bytes` start with, with the empty line after them.
+fn trailers_end(bytes: &[u8]) -> Result<Option<usize>, io::Error> {
+    let mut at = 0usize
+    while let Some((text, size)) = line(&bytes[at..]) {
+        at += size
+        if text.is_empty() {
+            return Ok(Some(at))
+        }
+        if at > 16384 {
+            return Err(
+                io::Error::new(io::ErrorKind::InvalidData, "chunk trailers bytes over limit"),
+            )
+        }
+    }
+    Ok(None)
+}
+
+impl Chunks for Incoming {
+    fn wait_chunk(&mut self) -> Option<Result<Bytes, BoxError>> {
+        match self.read() {
+            Ok(part) => part.map(Ok)
+            Err(e) => {
+                self.home = None
+                self.finish()
+                Some(Err(Box::new(WireError::with(Wire::Body, e))))
+            }
+        }
+    }
+    fn length(&self) -> Option<u64> {
+        match self.end {
+            End::Length(left) => Some(left)
+            End::Held => Some(self.held.len() as u64)
+            End::Done => Some(0)
+            _ => None
+        }
+    }
+}
+
+impl Drop for Incoming {
+    fn drop(&mut self) {
+        // What is left is here already: the connection can go on.
+        if let (Some(conn), End::Length(left)) = (&mut self.conn, self.end) {
+            if left == conn.ready().len() as u64 {
+                conn.used(usize::saturating_from(left))
+                self.finish()
+            }
+        }
+    }
+}

@@ -170,6 +170,11 @@ impl Asyncs {
         self.taking.contains(name) && !self.lent.contains(name)
     }
 
+    /// Whether a method `name` of the project borrows what it is called on.
+    pub fn lends(&self, name: &str) -> bool {
+        self.lent.contains(name) || self.mutable.contains(name)
+    }
+
     pub fn mutable(&self, name: &str) -> bool {
         self.mutable.contains(name)
     }

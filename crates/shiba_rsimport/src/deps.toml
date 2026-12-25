@@ -211,5 +211,8 @@ differs = "`plist`: an `Error` does not say where in a binary file; a date befor
 [axum]
 differs = "`axum`: HTTP/1 only, a thread for each connection; a request that no reader wants any more stops at its next wait; the texts of JSON and form errors may differ"
 
+[reqwest]
+differs = "`reqwest`: HTTP/1.1 only; the addresses of a host are tried in turn; the texts of TLS and JSON errors differ; a charset it does not know is an error"
+
 [tower-http]
 differs = "`tower-http`: no `deflate` or `zstd` compression, and only `gzip` request bodies are decompressed; what `CatchPanicLayer` gives a handler is always a `String`; no span is recorded"

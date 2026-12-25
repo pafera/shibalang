@@ -1,0 +1,147 @@
+//! Which redirects a client follows.
+use std::fmt
+
+use rs_http::HeaderMap
+use rs_http::HeaderValue
+use rs_http::StatusCode
+use rs_http::header
+
+use pkg::Url
+use pkg::error::BoxError
+
+pub struct Policy { kind: PolicyKind }
+
+enum PolicyKind {
+    Custom(Box<dyn Fn(Attempt<'_>) -> Action + Send + Sync>)
+    Limit(usize)
+    None
+}
+
+/// A redirect to decide on.
+#[derive(Debug)]
+pub struct Attempt<'a> {
+    status: StatusCode
+    next: &'a Url
+    previous: &'a [Url]
+}
+
+/// What to do with it.
+#[derive(Debug)]
+pub struct Action { pub(package) kind: ActionKind }
+
+#[derive(Debug)]
+pub(package) enum ActionKind {
+    Follow
+    Stop
+    Error(BoxError)
+}
+
+impl Policy {
+    /// Follows up to `max` redirects; one more is an error.
+    pub fn limited(max: usize) -> Policy {
+        Policy { kind: PolicyKind::Limit(max) }
+    }
+    /// Follows none: a redirect is the response.
+    pub fn none() -> Policy {
+        Policy { kind: PolicyKind::None }
+    }
+    pub fn custom<F>(
+        policy: F,
+    ) -> Policy where F: Fn(Attempt<'_>) -> Action + Send + Sync + 'static {
+        Policy { kind: PolicyKind::Custom(Box::new(policy)) }
+    }
+    pub fn redirect(&self, attempt: Attempt<'_>) -> Action {
+        match &self.kind {
+            PolicyKind::Custom(policy) => policy(attempt)
+            PolicyKind::Limit(max) => {
+                if attempt.previous.len() > *max {
+                    attempt.error(TooManyRedirects)
+                } else {
+                    attempt.follow()
+                }
+            }
+            PolicyKind::None => attempt.stop()
+        }
+    }
+    pub(package) fn check(&self, status: StatusCode, next: &Url, previous: &[Url]) -> ActionKind {
+        self.redirect(Attempt { status, next, previous }).kind
+    }
+    pub(package) fn is_default(&self) -> bool {
+        match self.kind {
+            PolicyKind::Limit(10) => true
+            _ => false
+        }
+    }
+}
+
+impl Default for Policy {
+    fn default() -> Policy {
+        Policy::limited(10)
+    }
+}
+
+impl<'a> Attempt<'a> {
+    pub fn status(&self) -> StatusCode {
+        self.status
+    }
+    pub fn url(&self) -> &Url {
+        self.next
+    }
+    pub fn previous(&self) -> &[Url] {
+        self.previous
+    }
+    pub fn follow(self) -> Action {
+        Action { kind: ActionKind::Follow }
+    }
+    pub fn stop(self) -> Action {
+        Action { kind: ActionKind::Stop }
+    }
+    pub fn error<E>(self, error: E) -> Action where E: Into<BoxError> {
+        Action { kind: ActionKind::Error(error.into()) }
+    }
+}
+
+impl fmt::Debug for Policy {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        let kind = match &self.kind {
+            PolicyKind::Custom(_) => "Custom".to_string()
+            PolicyKind::Limit(max) => format("Limit({max})")
+            PolicyKind::None => "None".to_string()
+        }
+        f.write_str(&format("Policy({kind})"))
+    }
+}
+
+#[derive(Debug)]
+struct TooManyRedirects
+
+impl fmt::Display for TooManyRedirects {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("too many redirects")
+    }
+}
+
+impl std::error::Error for TooManyRedirects {}
+
+/// Takes out what is only for the host of `previous`, if `next` is another.
+pub(package) fn remove_sensitive_headers(headers: &mut HeaderMap, next: &Url, previous: &Url) {
+    if next.host_str() != previous.host_str() ||
+        next.port_or_known_default() != previous.port_or_known_default() {
+        let _ = headers.remove(header::AUTHORIZATION)
+        let _ = headers.remove(header::COOKIE)
+        let _ = headers.remove("cookie2")
+        let _ = headers.remove(header::PROXY_AUTHORIZATION)
+        let _ = headers.remove(header::WWW_AUTHENTICATE)
+    }
+}
+
+pub(package) fn make_referer(next: &Url, previous: &Url) -> Option<HeaderValue> {
+    if next.scheme() == "http" && previous.scheme() == "https" {
+        return None
+    }
+    let mut referer = previous.clone()
+    let _ = referer.set_username("")
+    let _ = referer.set_password(None)
+    referer.set_fragment(None)
+    HeaderValue::from_str(referer.as_str()).ok()
+}

@@ -1,0 +1,25 @@
+//! An HTTP client with the API of the Rust crate `reqwest` 0.12. There is no async here:
+//! `send` and what reads a body wait, on sockets whose waits a `timeout`, a `select` or an
+//! `abort` of `rs_tokio` can end, which closes the connection.
+pub use rs_http::Method
+pub use rs_http::StatusCode
+pub use rs_http::Version
+pub use rs_http::header
+pub use rs_url::Url
+
+pub use pkg::body::Body
+pub use pkg::client::Client
+pub use pkg::client::ClientBuilder
+pub use pkg::error::Error
+pub use pkg::error::Result
+pub use pkg::into_url::IntoUrl
+pub use pkg::proxy::NoProxy
+pub use pkg::proxy::Proxy
+pub use pkg::request::Request
+pub use pkg::request::RequestBuilder
+pub use pkg::response::Response
+
+/// `get` of a client made for it. For more than one request, make a [`Client`].
+pub fn get<T>(url: T) -> Result<Response> where T: IntoUrl {
+    Client::builder().build()?.get(url).send()
+}

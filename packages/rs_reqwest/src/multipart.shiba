@@ -1,0 +1,282 @@
+//! `multipart/form-data`.
+use std::fmt
+use std::fs::File
+use std::io
+use std::path::Path
+
+use rs_bytes::Bytes
+use rs_futures::stream::Stream
+use rs_http::HeaderMap
+
+use pkg::body::Body
+use pkg::body::Chunks
+use pkg::error
+use pkg::error::BoxError
+use pkg::error::Error
+
+/// A form of parts, which can be files.
+pub struct Form {
+    boundary: String
+    fields: Vec<(String, Part)>
+    escape: Escape
+}
+
+/// A part of a [`Form`].
+pub struct Part {
+    mime: Option<String>
+    file_name: Option<String>
+    headers: HeaderMap
+    value: Body
+    length: Option<u64>
+}
+
+/// How the name of a part is escaped.
+#[derive(Clone, Copy)]
+enum Escape {
+    PathSegment
+    AttrChar
+    Nothing
+}
+
+impl Default for Form {
+    fn default() -> Form {
+        Form::new()
+    }
+}
+
+impl Form {
+    pub fn new() -> Form {
+        let mut parts = Vec::new()
+        for _ in 0..4 {
+            parts.push(format("{:016x}", std::random::u64()))
+        }
+        Form { boundary: parts.join("-"), fields: Vec::new(), escape: Escape::PathSegment }
+    }
+    /// The line between the parts.
+    pub fn boundary(&self) -> &str {
+        &self.boundary
+    }
+    pub fn text<T, U>(self, name: T, value: U) -> Form where T: Into<String>, U: Into<String> {
+        self.part(name, Part::text(value))
+    }
+    /// Adds the file at `path`, with its name and the type that goes with it.
+    #[cfg(feature = "stream")]
+    pub fn file<T, U>(self, name: T, path: U) -> Result<Form, io::Error> where T: Into<String>,
+        U: AsRef<Path> {
+        Ok(self.part(name, Part::file(path)?))
+    }
+    pub fn part<T>(mut self, name: T, part: Part) -> Form where T: Into<String> {
+        self.fields.push((name.into(), part))
+        self
+    }
+    pub fn percent_encode_path_segment(mut self) -> Form {
+        self.escape = Escape::PathSegment
+        self
+    }
+    pub fn percent_encode_attr_chars(mut self) -> Form {
+        self.escape = Escape::AttrChar
+        self
+    }
+    pub fn percent_encode_noop(mut self) -> Form {
+        self.escape = Escape::Nothing
+        self
+    }
+    /// The bytes of the form.
+    #[cfg(feature = "stream")]
+    pub fn into_stream(self) -> FormStream {
+        FormStream { body: self.into_body() }
+    }
+    pub(package) fn into_body(self) -> Body {
+        if self.fields.is_empty() {
+            return Body::empty()
+        }
+        let mut pieces = std::collections::VecDeque::new()
+        for (name, part) in self.fields {
+            let mut head = part_head(&name, &part, self.escape)
+            head.extend_from_slice(b"\r\n\r\n")
+            pieces.push_back(Body::from(format("--{}\r\n", self.boundary)))
+            pieces.push_back(Body::from(head))
+            pieces.push_back(part.value)
+            pieces.push_back(Body::from("\r\n"))
+        }
+        pieces.push_back(Body::from(format("--{}--\r\n", self.boundary)))
+        Body::chunks(Pieces { pieces })
+    }
+    pub(package) fn compute_length(&self) -> Option<u64> {
+        let edge = self.boundary.len() as u64
+        let mut length = 0u64
+        for (name, part) in &self.fields {
+            let value = part.length.or(part.value.length())?
+            let head = part_head(name, part, self.escape).len() as u64
+            length += 2 + edge + 2 + head + 4 + value + 2
+        }
+        if !self.fields.is_empty() {
+            length += 2 + edge + 4
+        }
+        Some(length)
+    }
+}
+
+impl fmt::Debug for Form {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.debug_struct("Form").field("boundary", &self.boundary).field(
+            "parts",
+            &self.fields,
+        ).finish()
+    }
+}
+
+struct Pieces { pieces: std::collections::VecDeque<Body> }
+
+impl Chunks for Pieces {
+    fn wait_chunk(&mut self) -> Option<Result<Bytes, BoxError>> {
+        loop {
+            match self.pieces.front_mut()?.next() {
+                // As the stream of a form gives them.
+                Some(Err(e)) => return Some(Err(Box::new(error::body(e))))
+                Some(part) => return Some(part)
+                None => {
+                    let _ = self.pieces.pop_front()
+                }
+            }
+        }
+    }
+}
+
+/// What `Form::into_stream` gives.
+pub struct FormStream { body: Body }
+
+impl Stream for FormStream {
+    type Item = Result<Bytes, Error>
+    fn wait_next(&mut self) -> Option<Result<Bytes, Error>> {
+        self.body.next().map(fn(part) { part.map_err(error::body) })
+    }
+}
+
+impl Part {
+    pub fn text<T>(value: T) -> Part where T: Into<String> {
+        Part::new(Body::from(value.into()), None)
+    }
+    pub fn bytes<T>(value: T) -> Part where T: Into<Bytes> {
+        Part::new(Body::from(value.into()), None)
+    }
+    /// A part of what `value` gives, whose length is not known.
+    pub fn stream<T>(value: T) -> Part where T: Into<Body> {
+        Part::new(value.into(), None)
+    }
+    pub fn stream_with_length<T>(value: T, length: u64) -> Part where T: Into<Body> {
+        Part::new(value.into(), Some(length))
+    }
+    /// The file at `path`, with its name and the type that goes with it.
+    #[cfg(any(feature = "stream", feature = "blocking"))]
+    pub fn file<T>(path: T) -> Result<Part, io::Error> where T: AsRef<Path> {
+        let path = path.as_ref()
+        let name = path.file_name().map(fn(name) { name.to_string_lossy().to_string() })
+        let text = name.clone().unwrap_or_default()
+        let file = File::open(path)?
+        let length = file.metadata().ok().map(fn(data) { data.len() as u64 })
+        let mut part = Part::new(Body::from(file), length)
+        part.mime = Some(mime::first_or_octet_stream(&text).to_string())
+        part.file_name = name
+        Ok(part)
+    }
+    /// All `reader` gives. Of `blocking::multipart::Part`.
+    #[cfg(feature = "blocking")]
+    pub fn reader<R>(reader: R) -> Part where R: io::Read + Send + 'static {
+        Part::new(Body::new(reader), None)
+    }
+    #[cfg(feature = "blocking")]
+    pub fn reader_with_length<R>(
+        reader: R,
+        length: u64,
+    ) -> Part where R: io::Read + Send + 'static {
+        Part::new(Body::sized(reader, length), Some(length))
+    }
+    fn new(value: Body, length: Option<u64>) -> Part {
+        Part { mime: None, file_name: None, headers: HeaderMap::new(), value, length }
+    }
+    /// Its content type.
+    pub fn mime_str(mut self, mime: &str) -> Result<Part, Error> {
+        check_mime(mime).map_err(error::builder)?
+        self.mime = Some(mime.to_string())
+        Ok(self)
+    }
+    pub fn file_name<T>(mut self, filename: T) -> Part where T: Into<String> {
+        self.file_name = Some(filename.into())
+        self
+    }
+    /// Headers of its own.
+    pub fn headers(mut self, headers: HeaderMap) -> Part {
+        self.headers = headers
+        self
+    }
+}
+
+impl fmt::Debug for Part {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.debug_struct("Part").field("value", &self.value).field("mime", &self.mime).field(
+            "file_name",
+            &self.file_name,
+        ).field("headers", &self.headers).finish()
+    }
+}
+
+/// Whether `text` is a content type, as the crate `mime` reads it.
+fn check_mime(text: &str) -> Result<(), String> {
+    let is_token = fn(text: &str) {
+        !text.is_empty() &&
+            text.bytes().all(fn(b) { b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b) })
+    }
+    let kind = text.split(';').next().unwrap_or("").trim_end()
+    let Some((main, sub)) = kind.split_once('/') else {
+        return Err("mime parse error: a slash (/) was missing between the type and subtype")
+    }
+    if !is_token(main) || !is_token(sub) || text.bytes().any(fn(b) { b < b' ' || b > b'~' }) {
+        return Err("mime parse error: an invalid token was encountered")
+    }
+    Ok(())
+}
+
+fn part_head(name: &str, part: &Part, how: Escape) -> Vec<u8> {
+    let mut out = b"Content-Disposition: form-data; ".to_vec()
+    let escaped = escape(name, how)
+    if escaped == name {
+        out.extend_from_slice(format("name=\"{name}\"").as_bytes())
+    } else {
+        out.extend_from_slice(format("name*=utf-8''{escaped}").as_bytes())
+    }
+    if let Some(file_name) = &part.file_name {
+        let legal = file_name.replace("\\", "\\\\").replace("\"", "\\\"").replace(
+            "\r",
+            "\\\r",
+        ).replace("\n", "\\\n")
+        out.extend_from_slice(format("; filename=\"{legal}\"").as_bytes())
+    }
+    if let Some(mime) = &part.mime {
+        out.extend_from_slice(format("\r\nContent-Type: {mime}").as_bytes())
+    }
+    for (name, value) in part.headers.iter() {
+        out.extend_from_slice(format("\r\n{}: ", name.as_str()).as_bytes())
+        out.extend_from_slice(value.as_bytes())
+    }
+    out
+}
+
+fn escape(text: &str, how: Escape) -> String {
+    let mut out = String::new()
+    for b in text.bytes() {
+        let plain = match how {
+            Escape::Nothing => return text.to_string()
+            Escape::PathSegment => {
+                b >= b' ' && b <= b'~' && !b" \"<>`#?{}/%".contains(&b)
+            }
+            Escape::AttrChar => b.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&b)
+        }
+        if plain {
+            out.push(char::from(b))
+        } else {
+            out.push_str(&format("%{b:02X}"))
+        }
+    }
+    out
+}

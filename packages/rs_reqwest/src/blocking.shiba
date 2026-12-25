@@ -1,0 +1,178 @@
+//! The client whose calls wait. All of this package's do; what differs is the time:
+//! 30 seconds unless told otherwise, and for each call of its own.
+use std::fmt
+use std::time::Duration
+
+use rs_http::HeaderMap
+use rs_http::Method
+use rs_http::header::IntoValue
+
+pub use pkg::body::Body
+use pkg::client as plain
+use pkg::error::Error
+use pkg::into_url::IntoUrl
+#[cfg(feature = "multipart")]
+pub use pkg::multipart
+pub use pkg::proxy::Proxy
+use pkg::redirect::Policy
+pub use pkg::request::Request
+pub use pkg::request::RequestBuilder
+pub use pkg::response::Response
+
+/// `get` of a client made for it.
+pub fn get<T>(url: T) -> Result<Response, Error> where T: IntoUrl {
+    Client::builder().build()?.get(url).send()
+}
+
+#[derive(Clone)]
+pub struct Client { inner: plain::Client }
+
+impl Default for Client {
+    fn default() -> Client {
+        Client::new()
+    }
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        self.inner.fmt(f)
+    }
+}
+
+impl From<Client> for plain::Client {
+    fn from(client: Client) -> plain::Client {
+        client.inner
+    }
+}
+
+impl Client {
+    pub fn new() -> Client {
+        ClientBuilder::new().build().expect("Client::new()")
+    }
+    pub fn builder() -> ClientBuilder {
+        ClientBuilder::new()
+    }
+    pub fn get<U>(&self, url: U) -> RequestBuilder where U: IntoUrl {
+        self.inner.get(url)
+    }
+    pub fn post<U>(&self, url: U) -> RequestBuilder where U: IntoUrl {
+        self.inner.post(url)
+    }
+    pub fn put<U>(&self, url: U) -> RequestBuilder where U: IntoUrl {
+        self.inner.put(url)
+    }
+    pub fn patch<U>(&self, url: U) -> RequestBuilder where U: IntoUrl {
+        self.inner.patch(url)
+    }
+    pub fn delete<U>(&self, url: U) -> RequestBuilder where U: IntoUrl {
+        self.inner.delete(url)
+    }
+    pub fn head<U>(&self, url: U) -> RequestBuilder where U: IntoUrl {
+        self.inner.head(url)
+    }
+    pub fn request<U>(&self, method: Method, url: U) -> RequestBuilder where U: IntoUrl {
+        self.inner.request(method, url)
+    }
+    pub fn execute(&self, request: Request) -> Result<Response, Error> {
+        self.inner.execute(request)
+    }
+}
+
+#[derive(Debug)]
+#[must_use]
+pub struct ClientBuilder { inner: plain::ClientBuilder }
+
+impl Default for ClientBuilder {
+    fn default() -> ClientBuilder {
+        ClientBuilder::new()
+    }
+}
+
+impl ClientBuilder {
+    pub fn new() -> ClientBuilder {
+        ClientBuilder { inner: plain::ClientBuilder::for_blocking() }
+    }
+    pub fn build(self) -> Result<Client, Error> {
+        Ok(Client { inner: self.inner.build()? })
+    }
+    /// The time for each call, 30 seconds if not given; `None` is no limit.
+    pub fn timeout<T>(mut self, timeout: T) -> ClientBuilder where T: Into<Option<Duration>> {
+        self.inner.set_timeout(timeout.into())
+        self
+    }
+    pub fn connect_timeout<T>(self, timeout: T) -> ClientBuilder where T: Into<Option<Duration>> {
+        match timeout.into() {
+            Some(limit) => ClientBuilder { inner: self.inner.connect_timeout(limit) }
+            None => self
+        }
+    }
+    pub fn user_agent<V>(self, value: V) -> ClientBuilder where V: IntoValue {
+        ClientBuilder { inner: self.inner.user_agent(value) }
+    }
+    pub fn default_headers(self, headers: HeaderMap) -> ClientBuilder {
+        ClientBuilder { inner: self.inner.default_headers(headers) }
+    }
+    #[cfg(feature = "gzip")]
+    pub fn gzip(self, enable: bool) -> ClientBuilder {
+        ClientBuilder { inner: self.inner.gzip(enable) }
+    }
+    #[cfg(feature = "deflate")]
+    pub fn deflate(self, enable: bool) -> ClientBuilder {
+        ClientBuilder { inner: self.inner.deflate(enable) }
+    }
+    pub fn no_gzip(self) -> ClientBuilder {
+        ClientBuilder { inner: self.inner.no_gzip() }
+    }
+    pub fn no_deflate(self) -> ClientBuilder {
+        ClientBuilder { inner: self.inner.no_deflate() }
+    }
+    pub fn no_brotli(self) -> ClientBuilder {
+        self
+    }
+    pub fn no_zstd(self) -> ClientBuilder {
+        self
+    }
+    pub fn redirect(self, policy: Policy) -> ClientBuilder {
+        ClientBuilder { inner: self.inner.redirect(policy) }
+    }
+    pub fn referer(self, enable: bool) -> ClientBuilder {
+        ClientBuilder { inner: self.inner.referer(enable) }
+    }
+    pub fn proxy(self, proxy: Proxy) -> ClientBuilder {
+        ClientBuilder { inner: self.inner.proxy(proxy) }
+    }
+    pub fn no_proxy(self) -> ClientBuilder {
+        ClientBuilder { inner: self.inner.no_proxy() }
+    }
+    pub fn pool_idle_timeout<D>(self, timeout: D) -> ClientBuilder where D: Into<Option<Duration>> {
+        ClientBuilder { inner: self.inner.pool_idle_timeout(timeout) }
+    }
+    pub fn pool_max_idle_per_host(self, max: usize) -> ClientBuilder {
+        ClientBuilder { inner: self.inner.pool_max_idle_per_host(max) }
+    }
+    pub fn http1_title_case_headers(self) -> ClientBuilder {
+        ClientBuilder { inner: self.inner.http1_title_case_headers() }
+    }
+    pub fn http1_only(self) -> ClientBuilder {
+        self
+    }
+    pub fn https_only(self, enabled: bool) -> ClientBuilder {
+        ClientBuilder { inner: self.inner.https_only(enabled) }
+    }
+    pub fn tcp_nodelay(self, enabled: bool) -> ClientBuilder {
+        ClientBuilder { inner: self.inner.tcp_nodelay(enabled) }
+    }
+    pub fn use_rustls_tls(self) -> ClientBuilder {
+        self
+    }
+    pub fn resolve(self, domain: &str, address: std::net::SocketAddr) -> ClientBuilder {
+        ClientBuilder { inner: self.inner.resolve(domain, address) }
+    }
+    pub fn resolve_to_addrs(
+        self,
+        domain: &str,
+        addresses: &[std::net::SocketAddr],
+    ) -> ClientBuilder {
+        ClientBuilder { inner: self.inner.resolve_to_addrs(domain, addresses) }
+    }
+}
