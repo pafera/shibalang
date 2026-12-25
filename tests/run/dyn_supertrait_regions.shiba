@@ -1,0 +1,213 @@
+//! stdout:
+//! put kept
+//! got own
+//! got deep
+//! putl own
+//! putl fixed
+//! put owned
+//! put bound
+//! put sink
+//! calls 2
+//! size 5
+//! fixed
+//! exit: 0
+// A method that a `dyn` has from a supertrait takes and gives what the
+// supertrait's arguments say.
+trait Put<T> {
+    fn put(&self, item: T)
+}
+
+trait Get<T> {
+    fn get(&self) -> T
+}
+
+trait PutL<'a> {
+    fn putl(&self, item: &'a str)
+}
+
+trait Fixed: Put<&'static str> {}
+
+trait Gives<T>: Get<T> {}
+
+trait Deep<T>: Gives<T> {}
+
+trait Named<'a>: PutL<'a> {}
+
+trait NamedStatic: PutL<'static> {}
+
+trait Owned: Put<String> {}
+
+trait Calls<T> {
+    fn call(&self) -> Option<T>
+    fn count(&self) -> usize
+}
+
+// A `fn` type over the subtrait's own lifetime is not one over any lifetime.
+trait CallsWith<'a>: Calls<fn(&'a str)> {}
+
+trait Boxed<'a>: Calls<Vec<Box<dyn Fn(&'a str) -> &'a str>>> {}
+
+struct P
+
+impl Put<&'static str> for P {
+    fn put(&self, item: &'static str) {
+        println("put {item}")
+    }
+}
+
+impl Fixed for P {}
+
+struct O
+
+impl Put<String> for O {
+    fn put(&self, item: String) {
+        println("put {item}")
+    }
+}
+
+impl Owned for O {}
+
+struct G<'a>(&'a str)
+
+impl<'a> Get<&'a str> for G<'a> {
+    fn get(&self) -> &'a str {
+        self.0
+    }
+}
+
+impl<'a> Gives<&'a str> for G<'a> {}
+
+impl<'a> Deep<&'a str> for G<'a> {}
+
+struct L
+
+impl<'a> PutL<'a> for L {
+    fn putl(&self, item: &'a str) {
+        println("putl {item}")
+    }
+}
+
+impl<'a> Named<'a> for L {}
+
+impl NamedStatic for L {}
+
+fn put(sink: &dyn Fixed, item: &'static str) {
+    sink.put(item)
+}
+
+fn get<'a>(from: &dyn Gives<&'a str>) -> &'a str {
+    from.get()
+}
+
+fn deep<'a>(from: &dyn Deep<&'a str>) -> &'a str {
+    from.get()
+}
+
+fn putl<'a>(sink: &dyn Named<'a>, item: &'a str) {
+    sink.putl(item)
+}
+
+fn putl_static(sink: &dyn NamedStatic) {
+    sink.putl("fixed")
+}
+
+// An argument that owns its value needs no lifetime.
+fn put_owned(sink: &dyn Owned) {
+    let text = "owned".to_string()
+    sink.put(text)
+}
+
+fn bound<'a, S>(sink: &S, item: &'a str) where S: ?Sized + Put<&'a str> {
+    sink.put(item)
+}
+
+struct C
+
+impl<'a> Calls<fn(&'a str)> for C {
+    fn call(&self) -> Option<fn(&'a str)> {
+        None
+    }
+    fn count(&self) -> usize {
+        2
+    }
+}
+
+impl<'a> CallsWith<'a> for C {}
+
+fn count<'a>(calls: &dyn CallsWith<'a>, item: &'a str) -> usize {
+    if let Some(call) = calls.call() {
+        call(item)
+    }
+    calls.count()
+}
+
+fn boxed<'a>(calls: &dyn Boxed<'a>) -> usize {
+    calls.count() + calls.call().map_or(0, fn(all) { all.len() })
+}
+
+trait Pick<'a> {
+    fn pick(&self, item: &'a str) -> &'a str
+}
+
+struct Same
+
+impl<'a> Pick<'a> for Same {
+    fn pick(&self, item: &'a str) -> &'a str {
+        item
+    }
+}
+
+fn picker<'a>(_item: &'a str) -> Box<dyn Pick<'a>> {
+    Box::new(Same)
+}
+
+struct Text<'t> { all: &'t str }
+
+impl<'t> Text<'t> {
+    // `picker`'s lifetime is not this impl's `'t`.
+    fn size(&self, item: &str) -> usize {
+        picker(item).pick(item).len() + self.all.len()
+    }
+}
+
+trait Names<'a> {
+    fn maker(&self) -> fn() -> &'a str
+}
+
+struct FixedName
+
+fn fixed_name() -> &'static str {
+    "fixed"
+}
+
+impl Names<'static> for FixedName {
+    fn maker(&self) -> fn() -> &'static str {
+        fixed_name
+    }
+}
+
+// What the `fn` gives is `'static`, so the box may be.
+fn boxed_name(names: &dyn Names<'static>) -> Box<dyn Fn() -> &'static str> {
+    Box::new(names.maker())
+}
+
+fn main() {
+    let text = "own".to_string()
+    put(&P, "kept")
+    println("got {}", get(&G(text.as_str())))
+    let kept = {
+        let from = G("deep")
+        deep(&from)
+    }
+    println("got {kept}")
+    putl(&L, text.as_str())
+    putl_static(&L)
+    put_owned(&O)
+    let fixed: &dyn Fixed = &P
+    bound(fixed, "bound")
+    let boxed: Box<dyn Fixed> = Box::new(P)
+    boxed.put("sink")
+    println("calls {}", count(&C, text.as_str()))
+    println("size {}", Text { all: "abc" }.size("de"))
+    println("{}", boxed_name(&FixedName)())
+}

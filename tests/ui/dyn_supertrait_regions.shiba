@@ -1,0 +1,87 @@
+// A method that a `dyn` has from a supertrait keeps the supertrait's
+// arguments: what it is given and gives lives as long as they say.
+trait Put<T> {
+    fn put(&self, item: T)
+    fn show(&self)
+}
+
+trait Get<T> {
+    fn get(&self) -> T
+}
+
+trait PutL<'a> {
+    fn putl(&self, item: &'a str)
+}
+
+trait Fixed: Put<&'static str> {}
+
+trait Gives<T>: Get<T> {}
+
+trait Deep<T>: Gives<T> {}
+
+trait Named<'a>: PutL<'a> {}
+
+trait NamedStatic: PutL<'static> {}
+
+fn put(sink: &dyn Fixed, item: &str) {
+    sink.put(item)
+}
+
+fn put_box(sink: Box<dyn Fixed>, item: &str) {
+    sink.put(item)
+}
+
+fn get<'a>(from: &dyn Gives<&'a str>) -> &'static str {
+    from.get()
+}
+
+fn deep<'a>(from: &dyn Deep<&'a str>) -> &'static str {
+    from.get()
+}
+
+fn putl<'a>(sink: &dyn Named<'a>, item: &str) {
+    sink.putl(item)
+}
+
+fn putl_static(sink: &dyn NamedStatic, item: &str) {
+    sink.putl(item)
+}
+
+fn bound<'a, S>(sink: &S, item: &'a str) where S: Put<&'a str> + ?Sized {
+    sink.put(item)
+}
+
+fn through_bound(sink: &dyn Fixed, item: &str) {
+    bound(sink, item)
+}
+
+struct Holder {
+    sink: Box<dyn Fixed>
+}
+
+fn direct(holder: Holder) {
+    {
+        let text = "freed".to_string()
+        holder.sink.put(text.as_str())
+    }
+    holder.sink.show()
+}
+
+fn in_closure(holder: Holder) {
+    {
+        let texts = vec!["freed".to_string()]
+        texts.iter().for_each(fn(text) { holder.sink.put(text.as_str()) })
+    }
+    holder.sink.show()
+}
+
+fn main() {}
+//~ E0805 27:5
+//~ E0805 31:5
+//~ E0805 35:5
+//~ E0805 39:5
+//~ E0805 43:5
+//~ E0805 47:5
+//~ E0805 55:5
+//~ E0805 65:25
+//~ E0805 73:9

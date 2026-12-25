@@ -240,7 +240,7 @@ impl fmt::Display for DisplayRegion {
                 let letter = b'a' + (index % 26) as u8;
                 write!(f, "'{}", letter as char)
             }
-            Region::Erased => f.write_str("'_"),
+            Region::Erased | Region::UNNAMED => f.write_str("'_"),
             Region::Infer(var) => write!(f, "'?{}", var.0),
         }
     }

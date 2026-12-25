@@ -437,7 +437,7 @@ pub(crate) fn chain_identity(ctxt: &GlobalCtxt<'_>, def: DefId) -> Vec<Ty> {
 
 /// `env` with every supertrait bound it implies, transitively: `T: Ord`
 /// gives `T: Eq`, `T: PartialOrd<T>` and `T: PartialEq<T>`.
-pub(crate) fn elaborate(ctxt: &GlobalCtxt<'_>, env: Vec<TraitRef>) -> Vec<TraitRef> {
+pub fn elaborate(ctxt: &GlobalCtxt<'_>, env: Vec<TraitRef>) -> Vec<TraitRef> {
     let tcx = ctxt.tcx();
     let mut out: Vec<TraitRef> = Vec::with_capacity(env.len());
     let mut pending = env;
