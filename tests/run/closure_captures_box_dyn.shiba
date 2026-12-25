@@ -18,7 +18,7 @@ fn main() {
         let v = body.next().unwrap()
         tx.send(v)
     }
-    println!("{}", f())
+    println(f())
     drop(tx)
     drop(body)
 }

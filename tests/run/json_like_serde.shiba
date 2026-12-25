@@ -1,0 +1,42 @@
+//! stdout: Some(U)
+//! Some(U)
+//! None
+//! None
+//! Some(N(1))
+//! None
+//! Some(Only)
+//! Some(A)
+//! Some(Nil)
+//! None
+//! exit: 0
+use std::json::Deserialize
+
+#[derive(Debug, Deserialize)]
+enum Mixed {
+    N(i64),
+    U,
+}
+
+#[derive(Debug, Deserialize)]
+enum Units {
+    Only,
+    A,
+}
+
+#[derive(Debug, Deserialize)]
+struct Nil
+
+fn read<T: Deserialize>(text: &str) -> Option<T> { std::json::from_str(text).ok() }
+
+fn main() {
+    println("{:?}", read::<Mixed>("\"U\""))
+    println("{:?}", read::<Mixed>("{\"U\": null}"))
+    println("{:?}", read::<Mixed>("{\"U\": 1}"))
+    println("{:?}", read::<Mixed>("{\"N\": 1, \"U\": null}"))
+    println("{:?}", read::<Mixed>("{\"N\": 1}"))
+    println("{:?}", read::<Mixed>("{}"))
+    println("{:?}", read::<Units>("{\"Only\": null}"))
+    println("{:?}", read::<Units>("\"A\""))
+    println("{:?}", read::<Nil>("null"))
+    println("{:?}", read::<Nil>("[]"))
+}

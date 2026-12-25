@@ -1,0 +1,40 @@
+//! stdout: 4 3 4 4
+//! 1
+//! true false false
+//! {"a":1,"b_r":"x"} 1
+//! exit: 0
+// A method as a function value, an expected slice, a path and its owner, a text as a JSON key.
+use std::cell::Cell
+use std::json::Value
+use std::path::{Path, PathBuf}
+
+static CUR: std::thread::LocalKey<Cell<usize>> = std::thread::LocalKey::new(fn() { Cell::new(3) })
+
+struct Held<T> {
+    v: T
+}
+
+impl<T> Held<T> {
+    fn get(&self) -> T where T: Copy { self.v }
+}
+
+fn on_cell<F>(f: F) -> usize where F: FnOnce(&Cell<usize>) -> usize { f(&Cell::new(4)) }
+
+fn on_held<F, R>(f: F) -> R where F: FnOnce(&Held<i32>) -> R { f(&Held { v: 4 }) }
+
+fn find<'a>(items: &'a [i32], wanted: i32) -> Option<&'a i32> {
+    items.iter().find(fn(x) { **x == wanted })
+}
+
+fn same(a: &PathBuf, b: &Path) -> bool { a == b && b == a }
+
+fn main() {
+    println("{} {} {} {}", on_cell(Cell::get), CUR.with(Cell::get), on_held(Held::get), on_held(fn(h) { h.v }))
+    let v = [1, 2, 3].to_vec()
+    println("{}", v.iter().filter(fn(m) { find(std::slice::from_ref(m), 2).is_some() }).count())
+    let path = PathBuf::from("/a")
+    println("{} {} {}", same(&path, Path::new("/a")), &path == Path::new("/b"), Path::new("/b") == &path)
+    let mut value: Value = json!({"a": 1})
+    value[format("{}_r", "b")] = json!("x")
+    println("{} {}", value, value[format("{}", "a")])
+}

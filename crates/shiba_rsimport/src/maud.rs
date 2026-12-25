@@ -17,7 +17,7 @@ use syn::{braced, bracketed, parenthesized, token, Expr, Lit, Token};
 
 use crate::cargo::CargoPackage;
 use crate::edits::Edits;
-use crate::expand::{files_of, imports, loose, moved, word_in, Expanded, Spans};
+use crate::expand::{files_of, imports_at, loose, moved, word_in, Expanded, Spans};
 use crate::rules::{is_format, range};
 use crate::{layout, names, tree, Finding, Kind};
 
@@ -1234,8 +1234,15 @@ pub fn run(
             }
         }
     }
+    // With a macro of its own by the name, what the project's paths lead to is not known.
+    let ours = format!("macro_rules! {HTML}");
+    let named = if all.iter().any(|file| word_in(&file.text, &ours)) {
+        Rc::default()
+    } else {
+        own.clone()
+    };
     for file in &mut all {
-        file.expand(&own);
+        file.expand(&named);
     }
     // The macro is no name of the package, so no `use` can bring it in.
     let whole = all.iter().all(|file| file.refused.is_empty());
@@ -1243,9 +1250,11 @@ pub fn run(
     for mut file in all {
         let mut changed = file.count > 0;
         if whole || file.count > 0 && file.refused.is_empty() {
-            let spans = imports(&file.text, &|root, name| {
+            let spans = imports_at(&file.text, &|path, name| {
                 let macros = name == HTML || name.starts_with("html as ");
-                macros && (root == CRATE || own.contains(root) && !item)
+                let of = |path: &String| path == CRATE;
+                let ours = path.first().is_some_and(|root| own.contains(root));
+                macros && (path.last().is_some_and(of) || ours && !item)
             });
             changed |= !spans.is_empty() && file.put(&spans);
         }
@@ -1463,5 +1472,17 @@ mod tests {
         }
         let file = file("use maud::html as h;\nfn f() { h! { (a) } }\nfn g() { a::html! { } }\n");
         assert_eq!(file.count, 1);
+    }
+
+    #[test]
+    fn imports_that_lead_nowhere_end() {
+        file("use a::b as a;\nuse a::html;\nuse c::*;\nfn f() { html! { p; } }\n");
+    }
+
+    #[test]
+    fn a_macro_of_the_project_stays() {
+        let maud = "mod a { use maud::html; fn f() { html! { p; } } }\n";
+        let own = "mod b { macro_rules! html { () => {} } fn f() { html!(1) } }";
+        assert_eq!(file(&format!("{maud}{own}\n")).count, 1);
     }
 }

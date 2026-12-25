@@ -230,6 +230,15 @@ impl Lowerer<'_, '_> {
             (TyKind::Ptr(..), TyKind::Int(_) | TyKind::Uint(_)) => CastKind::PtrToInt,
             (TyKind::Int(_) | TyKind::Uint(_), TyKind::Ptr(..)) => CastKind::IntToPtr,
             (TyKind::FnDef(..) | TyKind::FnPtr(..), TyKind::Ptr(..)) => CastKind::FnToPtr,
+            // `b as &[u8]` of a `&[u8]`: it has its length already.
+            (TyKind::Ref(_, _, have), TyKind::Ref(_, _, want))
+                if matches!(
+                    (self.tcx().kind(*have), self.tcx().kind(*want)),
+                    (TyKind::Slice(_), TyKind::Slice(_)) | (TyKind::Str, TyKind::Str)
+                ) =>
+            {
+                CastKind::PtrToPtr
+            }
             (TyKind::Ref(..), TyKind::Ref(..)) => CastKind::Unsize,
             (TyKind::Array(..) | TyKind::Adt(..), TyKind::Slice(_) | TyKind::Dyn(..)) => {
                 CastKind::Unsize

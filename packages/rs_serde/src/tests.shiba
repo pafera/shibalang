@@ -377,3 +377,13 @@ fn a_value_serializes_into_any_serializer() {
     assert_eq(vec![1, 2].serialize(json::Serializer).unwrap().to_string(), "[1,2]")
     assert_eq("a".serialize(json::Serializer).unwrap().to_string(), "\"a\"")
 }
+
+#[test]
+fn a_text_is_read_value_by_value() {
+    let mut text = std::json::Deserializer::from_str("[1, 2] 7 null tail")
+    let list: Vec<i64> = DeserializeFrom::deserialize(&mut text).unwrap()
+    let number: u8 = DeserializeFrom::deserialize(&mut text).unwrap()
+    let none: Option<u8> = DeserializeFrom::deserialize(&mut text).unwrap()
+    assert_eq((list, number, none), ([1, 2].to_vec(), 7, None))
+    assert(text.end().is_err())
+}

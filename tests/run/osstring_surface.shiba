@@ -81,7 +81,7 @@ fn main() {
     // Lossy text and Debug of bytes that are not UTF-8.
     let raw: [u8; 8] = [b'f', 0xF0, 0x90, 0x80, b'g', 0xFF, 0xFE, b'h']
     let mut owned = Vec::new()
-    owned.extend_from_copy(&raw)
+    owned.extend_from_slice(&raw)
     let name = OsString::from_vec(owned)
     println("lossy: {}", name.to_string_lossy())
     println("debug: {name:?}")

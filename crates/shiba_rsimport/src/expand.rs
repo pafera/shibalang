@@ -1972,45 +1972,42 @@ pub fn word_in(text: &str, word: &str) -> bool {
 /// The `use` items of `text` without what `gone` says of the first and the last
 /// part of a path; the last is `*` for a glob, and `a as b` for a new name.
 pub fn imports(text: &str, gone: &dyn Fn(&str, &str) -> bool) -> Spans {
+    imports_at(text, &|path, name| {
+        gone(path.first().map_or("", String::as_str), name)
+    })
+}
+
+/// [`imports`] with the whole path before the name.
+pub fn imports_at(text: &str, gone: &dyn Fn(&[String], &str) -> bool) -> Spans {
     struct Uses<'a> {
         text: &'a str,
-        gone: &'a dyn Fn(&str, &str) -> bool,
+        gone: &'a dyn Fn(&[String], &str) -> bool,
         spans: Spans,
     }
     impl Uses<'_> {
         /// What stays of `tree`, and whether that is all of it.
-        fn kept(&self, root: Option<&str>, tree: &syn::UseTree) -> (Option<String>, bool) {
+        fn kept(&self, at: &[String], tree: &syn::UseTree) -> (Option<String>, bool) {
             let whole = self.text[crate::rules::range(tree)].to_string();
             match tree {
-                syn::UseTree::Name(name)
-                    if (self.gone)(root.unwrap_or_default(), &name.ident.to_string()) =>
-                {
+                syn::UseTree::Name(name) if (self.gone)(at, &name.ident.to_string()) => {
                     (None, false)
                 }
                 syn::UseTree::Rename(name)
-                    if (self.gone)(
-                        root.unwrap_or_default(),
-                        &format!("{} as {}", name.ident, name.rename),
-                    ) =>
+                    if (self.gone)(at, &format!("{} as {}", name.ident, name.rename)) =>
                 {
                     (None, false)
                 }
-                syn::UseTree::Glob(_) if (self.gone)(root.unwrap_or_default(), "*") => {
-                    (None, false)
-                }
+                syn::UseTree::Glob(_) if (self.gone)(at, "*") => (None, false),
                 syn::UseTree::Path(path) => {
-                    let first = path.ident.to_string();
-                    let (kept, all) = self.kept(root.or(Some(&first)), &path.tree);
+                    let at = [at, &[path.ident.to_string()]].concat();
+                    let (kept, all) = self.kept(&at, &path.tree);
                     let start = crate::rules::range(tree).start;
                     let head = &self.text[start..crate::rules::range(&*path.tree).start];
                     (kept.map(|kept| format!("{head}{kept}")), all)
                 }
                 syn::UseTree::Group(group) => {
-                    let parts: Vec<_> = group
-                        .items
-                        .iter()
-                        .map(|item| self.kept(root, item))
-                        .collect();
+                    let parts: Vec<_> =
+                        group.items.iter().map(|item| self.kept(at, item)).collect();
                     if parts.iter().all(|(_, all)| *all) {
                         return (Some(whole), true);
                     }
@@ -2025,7 +2022,7 @@ pub fn imports(text: &str, gone: &dyn Fn(&str, &str) -> bool) -> Spans {
     }
     impl<'ast> Visit<'ast> for Uses<'_> {
         fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
-            match self.kept(None, &item.tree) {
+            match self.kept(&[], &item.tree) {
                 (_, true) => {}
                 (Some(kept), false) => {
                     self.spans.push((crate::rules::range(&item.tree), kept));

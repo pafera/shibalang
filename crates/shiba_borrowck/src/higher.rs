@@ -355,6 +355,10 @@ fn has_fn_ptr(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
 /// result at the call (`output`) holds a borrow.
 fn fn_tied(ctxt: &GlobalCtxt<'_>, inputs: &[Ty], output: Option<Ty>, ty: Ty) -> bool {
     let tcx = ctxt.tcx();
+    // `Cell::get` gives a `T`, which is an `i32` here.
+    if output.is_some_and(|ty| !crate::loans::may_hold_borrow(tcx, ty)) {
+        return false;
+    }
     let tied = match tcx.kind(peel(tcx, ty)) {
         TyKind::Closure(..) => return false,
         TyKind::FnDef(def, _) => match ctxt.fn_sig(def) {

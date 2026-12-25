@@ -1548,12 +1548,12 @@ impl Futures<'_> {
             })
     }
 
-    /// Whether `call` is `remove` of a `moka` cache, which waits: a list has an index there,
-    /// and what a map gives is an `Option`, which no one awaits.
+    /// Whether `call` is of a `moka` cache, whose methods wait. For `remove` the key tells too:
+    /// a list has an index there, and what a map gives is an `Option`, which no one awaits.
     fn uncaches(&self, call: &syn::ExprMethodCall) -> bool {
-        call.method == "remove"
-            && (self.cache(&call.receiver)
-                || call.args.first().is_some_and(|key| match key {
+        self.cache(&call.receiver)
+            || call.method == "remove"
+                && (call.args.first().is_some_and(|key| match key {
                     Expr::Reference(_) => true,
                     Expr::Lit(key) => matches!(key.lit, syn::Lit::Str(_)),
                     _ => false,
@@ -3622,6 +3622,8 @@ mod tests {
             ("let _ = all.remove(i).await;", "let _ = all.remove(i).wait_task();"),
             ("let c: Cache<u8, u8> = made;\n    let _ = c.remove(k).await;",
              "let c: Cache<u8, u8> = made;\n    let _ = c.remove(k);"),
+            ("let c: Cache<u8, ()> = made;\n    c.insert(k, ()).await;",
+             "let c: Cache<u8, ()> = made;\n    c.insert(k, ());"),
             ("let h = all.remove(0);\n    h.await;", "let h = all.remove(0);\n    h.wait_task();"),
             ("let _ = rt::spawn(x).await;", "let _ = rt::spawn(x).wait_task();"),
             ("for h in hooks {\n        tokio::time::timeout(d, h(2)).await;\n    }",

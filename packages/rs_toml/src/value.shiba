@@ -152,33 +152,33 @@ impl Deserialize for Value {
 
 /// What finds a part of a value: a key or a place in an array.
 pub trait Place {
-    fn find<'v>(&self, value: &'v Value) -> Option<&'v Value>
-    fn find_mut<'v>(&self, value: &'v mut Value) -> Option<&'v mut Value>
+    fn __find<'v>(&self, value: &'v Value) -> Option<&'v Value>
+    fn __find_mut<'v>(&self, value: &'v mut Value) -> Option<&'v mut Value>
 }
 
 impl Place for usize {
-    fn find<'v>(&self, value: &'v Value) -> Option<&'v Value> {
+    fn __find<'v>(&self, value: &'v Value) -> Option<&'v Value> {
         value.as_array()?.get(*self)
     }
-    fn find_mut<'v>(&self, value: &'v mut Value) -> Option<&'v mut Value> {
+    fn __find_mut<'v>(&self, value: &'v mut Value) -> Option<&'v mut Value> {
         value.as_array_mut()?.get_mut(*self)
     }
 }
 
 impl Place for &str {
-    fn find<'v>(&self, value: &'v Value) -> Option<&'v Value> {
+    fn __find<'v>(&self, value: &'v Value) -> Option<&'v Value> {
         value.as_table()?.get(*self)
     }
-    fn find_mut<'v>(&self, value: &'v mut Value) -> Option<&'v mut Value> {
+    fn __find_mut<'v>(&self, value: &'v mut Value) -> Option<&'v mut Value> {
         value.as_table_mut()?.get_mut(*self)
     }
 }
 
 impl Place for &String {
-    fn find<'v>(&self, value: &'v Value) -> Option<&'v Value> {
+    fn __find<'v>(&self, value: &'v Value) -> Option<&'v Value> {
         value.as_table()?.get(self.as_str())
     }
-    fn find_mut<'v>(&self, value: &'v mut Value) -> Option<&'v mut Value> {
+    fn __find_mut<'v>(&self, value: &'v mut Value) -> Option<&'v mut Value> {
         value.as_table_mut()?.get_mut(self.as_str())
     }
 }
@@ -199,10 +199,10 @@ impl Value {
     }
     /// The value under a key or at a place, if there is one.
     pub fn get<I>(&self, place: I) -> Option<&Value> where I: Place {
-        place.find(self)
+        place.__find(self)
     }
     pub fn get_mut<I>(&mut self, place: I) -> Option<&mut Value> where I: Place {
-        place.find_mut(self)
+        place.__find_mut(self)
     }
     pub fn as_str(&self) -> Option<&str> {
         if let Value::String(text) = self {
@@ -344,13 +344,13 @@ impl Display for Value {
 impl<I> Index<I> for Value where I: Place {
     type Output = Value
     fn index(&self, place: I) -> &Value {
-        place.find(self).unwrap_or_else(fn() { panic("index not found") })
+        place.__find(self).unwrap_or_else(fn() { panic("index not found") })
     }
 }
 
 impl<I> IndexMut<I> for Value where I: Place {
     fn index_mut(&mut self, place: I) -> &mut Value {
-        let Some(value) = place.find_mut(self) else {
+        let Some(value) = place.__find_mut(self) else {
             panic("index not found")
         }
         value

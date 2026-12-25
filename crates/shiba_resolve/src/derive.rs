@@ -2131,6 +2131,7 @@ fn unknown_check(out: &mut Out, target: &Target, variant: &VariantRef) {
 fn deserialize_struct(out: &mut Out, target: &Target) {
     let variant = &target.variants[0];
     if variant.shape == Shape::Unit {
+        null_only(out, "value", &format!("unit struct {}", target.name));
         out.line(&format!(
             "return std::result::Result::Ok({})",
             path_of(target, variant)
@@ -2194,8 +2195,8 @@ fn deserialize_enum(out: &mut Out, target: &Target) {
     deserialize_external(out, target);
 }
 
-/// Externally tagged: a unit variant is a bare string, a payload variant a
-/// one-member object.
+/// Externally tagged: a unit variant is a bare string or its name with `null`, a payload
+/// variant a one-member object.
 fn deserialize_external(out: &mut Out, target: &Target) {
     let units: Vec<&VariantRef> = target
         .variants
@@ -2234,25 +2235,31 @@ fn deserialize_external(out: &mut Out, target: &Target) {
         out.line("std::option::Option::None => {}");
         out.line("}");
     }
-    let payloads: Vec<&VariantRef> = target
-        .variants
-        .iter()
-        .filter(|variant| variant.shape != Shape::Unit)
-        .collect();
-    if payloads.is_empty() {
-        out.line(
-            "return std::result::Result::Err(std::json::JsonError::of(\"expected a variant\"))",
-        );
-        return;
-    }
-    object_binding(out);
+    let any = units.len() < target.variants.len();
+    let what = if any { "an object" } else { "a variant" };
+    object_or(
+        out,
+        &format!("std::json::JsonError::of(\"expected {what}\")"),
+    );
+    out.line("if members.len() != 1 {");
+    out.line(
+        "return std::result::Result::Err(std::json::JsonError::of(\"expected an object with one variant\"))",
+    );
+    out.line("}");
     out.line("for (name, payload) in members.iter() {");
-    for variant in &payloads {
-        out.line(&format!(
-            "if name.as_str() == \"{}\" {{",
-            target.variant_name(variant)
-        ));
-        let values = field_values(out, target, variant, "payload");
+    for variant in &target.variants {
+        let name = target.variant_name(variant);
+        out.line(&format!("if name.as_str() == \"{name}\" {{"));
+        let values = if variant.shape == Shape::Unit {
+            null_only(
+                out,
+                "payload",
+                &format!("unit variant {}::{name}", target.name),
+            );
+            Vec::new()
+        } else {
+            field_values(out, target, variant, "payload")
+        };
         out.line(&format!(
             "return std::result::Result::Ok({})",
             construct(target, variant, &values)
@@ -2263,6 +2270,15 @@ fn deserialize_external(out: &mut Out, target: &Target) {
     out.line(
         "return std::result::Result::Err(std::json::JsonError::of(\"expected a known variant\"))",
     );
+}
+
+/// Refuse `source` unless it is `null`.
+fn null_only(out: &mut Out, source: &str, wanted: &str) {
+    out.line(&format!("if !{source}.is_null() {{"));
+    out.line(&format!(
+        "return std::result::Result::Err(std::json::wrong_type({source}, \"{wanted}\"))"
+    ));
+    out.line("}");
 }
 
 /// Internally tagged: `{"<tag>": "Variant", ...fields}`.

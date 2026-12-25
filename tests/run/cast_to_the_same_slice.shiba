@@ -1,0 +1,8 @@
+//! stdout: [97, 98] 2 x
+//! exit: 0
+// A cast that changes nothing keeps the length of a slice, also in LLVM code.
+fn main() {
+    let b: &[u8] = b"ab"
+    let s: &str = "x"
+    println("{:?} {} {}", b as &[u8], (b as &[u8]).len(), s as &str)
+}

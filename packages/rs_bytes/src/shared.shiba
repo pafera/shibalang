@@ -256,3 +256,13 @@ pub(package) fn write_literal(bytes: &[u8], f: &mut fmt::Formatter) {
     }
     f.write_str("\"")
 }
+
+impl std::slice::Concat<Vec<u8>> for Bytes {
+    fn concat_all(items: &[Bytes]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(items.iter().map(fn(item) { item.len() }).sum())
+        for item in items {
+            out.extend_from_slice(item)
+        }
+        out
+    }
+}

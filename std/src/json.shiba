@@ -32,6 +32,7 @@ use std::iter::IntoIterator
 use std::iter::Iterator
 use std::iter_ext::Extend
 use std::iter_ext::FromIterator
+use std::marker::PhantomData
 use std::mem
 use std::num::parse_float
 use std::num::parse_signed
@@ -1240,6 +1241,24 @@ impl Index<&str> for Value {
             None => &NULL_VALUE
         }
     }
+}
+
+impl Index<String> for Value {
+    type Output = Value
+    fn index(&self, key: String) -> &Value { &self[key.as_str()] }
+}
+
+impl Index<&String> for Value {
+    type Output = Value
+    fn index(&self, key: &String) -> &Value { &self[key.as_str()] }
+}
+
+impl IndexMut<String> for Value {
+    fn index_mut(&mut self, key: String) -> &mut Value { &mut self[key.as_str()] }
+}
+
+impl IndexMut<&String> for Value {
+    fn index_mut(&mut self, key: &String) -> &mut Value { &mut self[key.as_str()] }
 }
 
 /// `value["key"] = v`: a `null` becomes an object, and a missing member is
@@ -5172,6 +5191,95 @@ pub fn parse_slice(bytes: &[u8]) -> Result<Value, JsonError> {
 pub fn from_slice<T>(bytes: &[u8]) -> Result<T, JsonError> where T: Deserialize {
     let value = parse_slice(bytes)?
     T::from_json(&value)
+}
+
+/// Values read from the front of a text, one after the other.
+pub struct Deserializer<'a> { parser: Parser<'a> }
+
+impl<'a> Deserializer<'a> {
+    pub fn from_str(text: &'a str) -> Deserializer<'a> {
+        Deserializer {
+            parser: Parser {
+                bytes: text.as_bytes(),
+                pos: 0,
+                check: false,
+                skip: false,
+            },
+        }
+    }
+    pub fn from_slice(bytes: &'a [u8]) -> Deserializer<'a> {
+        Deserializer { parser: Parser::new(bytes) }
+    }
+    /// The next value; what follows it stays.
+    pub fn next_value(&mut self) -> Result<Value, JsonError> {
+        self.parser.parse_value()
+    }
+    /// An error unless only spaces are left.
+    pub fn end(&mut self) -> Result<(), JsonError> {
+        self.parser.skip_space()
+        if self.parser.at_end() {
+            Ok(())
+        } else {
+            Err(self.parser.fail_peek("trailing characters"))
+        }
+    }
+    /// Every value to the end, each read as a `T`.
+    pub fn into_iter<T>(self) -> StreamDeserializer<'a, T> where T: Deserialize {
+        StreamDeserializer {
+            parser: self.parser,
+            offset: 0,
+            failed: false,
+            item: PhantomData,
+        }
+    }
+}
+
+/// What [`Deserializer::into_iter`] gives. It ends after a value that is no `T`.
+pub struct StreamDeserializer<'a, T> {
+    parser: Parser<'a>
+    offset: usize
+    failed: bool
+    item: PhantomData<T>
+}
+
+impl<'a, T> StreamDeserializer<'a, T> {
+    /// The bytes up to the end of the last value read.
+    pub fn byte_offset(&self) -> usize { self.offset }
+}
+
+impl<'a, T> Iterator for StreamDeserializer<'a, T> where T: Deserialize {
+    type Item = Result<T, JsonError>
+    fn next(&mut self) -> Option<Result<T, JsonError>> {
+        if self.failed {
+            return None
+        }
+        self.parser.skip_space()
+        if self.parser.at_end() {
+            self.offset = self.parser.pos
+            return None
+        }
+        let first = self.parser.peek()
+        self.offset = self.parser.pos
+        let value = match self.parser.parse_value() {
+            Ok(value) => value
+            Err(error) => {
+                self.failed = true
+                return Some(Err(error))
+            }
+        }
+        self.offset = self.parser.pos
+        let read = T::from_json(&value)
+        self.failed = read.is_err()
+        // `1x` is no number: only a bracket or a quote ends a value by itself.
+        let closed = first == b'"' || first == b'[' || first == b'{'
+        if read.is_ok() && !closed && !self.parser.at_end() {
+            let next = self.parser.peek()
+            if !b" \n\t\r\"[]{},:".contains(&next) {
+                return Some(Err(self.parser.fail_peek("trailing characters")))
+            }
+        }
+        Some(read)
+    }
 }
 
 /// `T` read from the JSON document `reader` gives.

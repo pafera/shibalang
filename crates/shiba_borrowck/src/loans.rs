@@ -1049,7 +1049,7 @@ fn static_results(body: &Body, ctxt: &GlobalCtxt<'_>) -> FxHashSet<Location> {
 }
 
 /// Whether a value of `target` may hold a borrow (or a type we cannot see).
-fn may_hold_borrow(tcx: &TyCtxt<'_>, target: Ty) -> bool {
+pub(crate) fn may_hold_borrow(tcx: &TyCtxt<'_>, target: Ty) -> bool {
     let mut stack = vec![target];
     while let Some(ty) = stack.pop() {
         match tcx.kind(ty) {

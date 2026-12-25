@@ -53,3 +53,10 @@ fn a_cut_past_the_end_panics() {
     let e = std::panic::catch(fn() { Bytes::from("ab").slice(1..3) }).unwrap_err()
     assert_eq(e.message(), "range end out of bounds: 3 <= 2")
 }
+
+#[test]
+fn parts_concatenate() {
+    let parts = [Bytes::from("ab"), Bytes::new(), Bytes::from("c")].to_vec()
+    let all: Bytes = parts.concat().into()
+    assert_eq(&all[..], b"abc")
+}

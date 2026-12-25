@@ -18,5 +18,5 @@ fn main() {
     let mut add = fn() { all.push(Box::new(Work { f: fn() { n.len() } })) }
     add()
     drop(n) //~ E0804 20:5
-    println!("{}", all[0].run())
+    println(all[0].run())
 }

@@ -896,6 +896,23 @@ impl Checker<'_, '_> {
                 self.infcx.unify(adt_ty, expected);
             }
         }
+        // `slice::from_ref(m)` as a `&[Value]`: no coercion changes the items.
+        if let Some((want, have)) = self.slice_item(expected).zip(self.slice_item(adt_ty)) {
+            if matches!(self.tcx().kind(have), TyKind::Infer(_)) {
+                self.infcx.unify(have, want);
+            }
+        }
+    }
+
+    /// The `T` of a `&[T]` or `&mut [T]`.
+    fn slice_item(&self, ty: Ty) -> Option<Ty> {
+        let TyKind::Ref(_, _, inner) = self.tcx().kind(ty) else {
+            return None;
+        };
+        match self.tcx().kind(self.infcx.resolve(inner)) {
+            TyKind::Slice(item) => Some(self.infcx.resolve(item)),
+            _ => None,
+        }
     }
 
     pub(super) fn variant_fields(&mut self, adt_ty: Ty, variant: DefId) -> Vec<Ty> {

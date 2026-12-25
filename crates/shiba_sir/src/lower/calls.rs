@@ -122,7 +122,8 @@ impl Lowerer<'_, '_> {
         let operands = vec![Operand::Copy(Place::new(flag)), message];
         self.call(func, operands, dest.clone());
         self.exit_scope();
-        self.goto(join);
+        // It panicked, so what the message moved is still there on the other path.
+        self.terminate(Terminator::Unreachable);
         self.start(join);
         true
     }

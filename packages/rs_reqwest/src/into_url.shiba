@@ -6,7 +6,7 @@ use pkg::error
 /// What a request takes as its URL.
 pub trait IntoUrl {
     fn into_url(self) -> Result<Url, Error>
-    fn as_str(&self) -> &str
+    fn __as_str(&self) -> &str
 }
 
 impl IntoUrl for Url {
@@ -17,7 +17,7 @@ impl IntoUrl for Url {
             Err(error::url_bad_scheme(self))
         }
     }
-    fn as_str(&self) -> &str {
+    fn __as_str(&self) -> &str {
         Url::as_str(self)
     }
 }
@@ -26,7 +26,7 @@ impl IntoUrl for &str {
     fn into_url(self) -> Result<Url, Error> {
         Url::parse(self).map_err(error::builder)?.into_url()
     }
-    fn as_str(&self) -> &str {
+    fn __as_str(&self) -> &str {
         self
     }
 }
@@ -35,7 +35,7 @@ impl IntoUrl for String {
     fn into_url(self) -> Result<Url, Error> {
         String::as_str(&self).into_url()
     }
-    fn as_str(&self) -> &str {
+    fn __as_str(&self) -> &str {
         String::as_str(self)
     }
 }
@@ -44,7 +44,7 @@ impl IntoUrl for &String {
     fn into_url(self) -> Result<Url, Error> {
         String::as_str(self).into_url()
     }
-    fn as_str(&self) -> &str {
+    fn __as_str(&self) -> &str {
         String::as_str(self)
     }
 }

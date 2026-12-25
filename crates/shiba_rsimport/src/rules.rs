@@ -611,6 +611,19 @@ impl<'ast> Visit<'ast> for Names<'_> {
     }
 
     fn visit_expr_unary(&mut self, unary: &'ast syn::ExprUnary) {
+        // `*b"GB"` is the array; here `b"GB"` is a slice.
+        if let (syn::UnOp::Deref(_), Expr::Lit(value)) = (&unary.op, &*unary.expr) {
+            if let syn::Lit::ByteStr(bytes) = &value.lit {
+                let bytes: Vec<String> = bytes.value().iter().map(byte).collect();
+                let array = match bytes.len() {
+                    0 => "[0u8; 0]".to_string(),
+                    _ => format!("[{}]", bytes.join(", ")),
+                };
+                self.edits.replace(range(unary), array);
+                self.count("R18 `std` forms");
+                return;
+            }
+        }
         if let (syn::UnOp::Deref(_), Expr::MethodCall(call)) = (&unary.op, &*unary.expr) {
             let known = owner(&call.receiver)
                 .is_some_and(|name| self.crates.all_have(&name, "RangeInclusive"));
@@ -653,6 +666,7 @@ impl<'ast> Visit<'ast> for Names<'_> {
             self.count("R18 `std` forms");
         }
         self.inner_of_guard(call);
+        self.apart(call);
         // `b".."` is a slice.
         if call.method == "as_slice"
             && matches!(&*call.receiver, Expr::Lit(value) if matches!(value.lit, syn::Lit::ByteStr(_)))
@@ -771,6 +785,21 @@ impl Names<'_> {
             self.edits.after(range(&braces.open()).end, start);
             self.edits.before(range(&braces.close()).start, "})\n");
             self.count("R13 async");
+        }
+    }
+
+    /// `m.into_inner().unwrap()`: here a lock gives what it held, and panics if poisoned.
+    fn apart(&mut self, call: &syn::ExprMethodCall) {
+        let Expr::MethodCall(inner) = &*call.receiver else {
+            return;
+        };
+        let taken = inner.method == "into_inner" && inner.args.is_empty();
+        let unwraps = call.method == "unwrap" || call.method == "expect";
+        let lock = |on: &Expr| self.holds(on, "Mutex") || self.holds(on, "RwLock");
+        if taken && unwraps && lock(&inner.receiver) {
+            let gap = range(inner).end..range(call).end;
+            comments::erase(self.text, gap, &self.holders, self.edits);
+            self.count("R16 locks as a `Result`");
         }
     }
 
@@ -1043,6 +1072,15 @@ pub fn is_ok_of(pattern: &syn::Pat) -> bool {
         syn::Pat::Paren(pattern) => is_ok_of(&pattern.pat),
         syn::Pat::Or(all) => all.cases.iter().any(is_ok_of),
         _ => false,
+    }
+}
+
+/// A byte as a literal.
+fn byte(value: &u8) -> String {
+    match value {
+        b'\'' | b'\\' => format!("b'\\{}'", char::from(*value)),
+        b' '..=b'~' => format!("b'{}'", char::from(*value)),
+        _ => format!("{value}u8"),
     }
 }
 
@@ -1976,6 +2014,10 @@ mod tests {
                 "let m = Mutex::new(1); m.lock()?;",
                 "let m = Mutex::new(1); m.lock_result()?;",
             ),
+            (
+                "let m = Mutex::new(1); m.into_inner().unwrap();",
+                "let m = Mutex::new(1); m.into_inner();",
+            ),
         ] {
             assert_eq!(new(rust), (wanted.to_string(), 0), "from {rust}");
         }
@@ -1987,6 +2029,7 @@ mod tests {
             "let m = File::open(p); m.lock().ok();",
             "a.two.lock().ok();",
             "io::stdin().lock().ok();",
+            "let m = Cell::new(Some(1)); m.into_inner().unwrap();",
             "if let Some(g) = a.m.lock() { g(); }",
         ] {
             assert_eq!(new(same), (same.to_string(), 0));
@@ -2083,6 +2126,11 @@ mod tests {
             out.text[start..].trim_end_matches("\n}\n").to_string()
         };
         for (rust, wanted) in [
+            (
+                "let c = Some(*b\"G'\\n\");",
+                "let c = Some([b'G', b'\\'', 10u8]);",
+            ),
+            ("let c = b\"GB\";", "let c = b\"GB\";"),
             ("a.map(str::to_string);", "a.map(|s: &str| s.to_string());"),
             ("g(*r.start(), *r.end() + 1);", "g(r.start, r.end + 1);"),
             ("str::to_string(a);", "str::to_string(a);"),

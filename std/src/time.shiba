@@ -354,6 +354,12 @@ impl Mul<u32> for Duration {
     }
 }
 
+impl Mul<Duration> for u32 {
+    type Output = Duration
+    #[track_caller]
+    fn mul(self, rhs: Duration) -> Duration { rhs * self }
+}
+
 impl MulAssign<u32> for Duration {
     #[track_caller]
     fn mul_assign(&mut self, rhs: u32) {

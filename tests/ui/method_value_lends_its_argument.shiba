@@ -1,0 +1,16 @@
+// A method given as a function may not return a borrow of an argument of any lifetime.
+struct Held<T> {
+    v: T
+}
+
+impl<T> Held<T> {
+    fn lend(&self) -> &T { &self.v }
+}
+
+fn call<F, R>(f: F) -> R where F: FnOnce(&Held<i32>) -> R { f(&Held { v: 4 }) }
+
+fn main() {
+    let lent = call(Held::lend)
+    //~^ E0805 13:16
+    println(lent)
+}

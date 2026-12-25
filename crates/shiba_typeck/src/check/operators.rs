@@ -187,6 +187,14 @@ impl Checker<'_, '_> {
                 }
             }
         }
+        // What made the operands may say what they are: `fams: Vec<_> = it.collect()`.
+        let (mut left, mut right) = (left, right);
+        if self.infcx.var_kind_of(self.infcx.resolve(left)) == Some(VarKind::General) {
+            self.solve_open_bounds();
+            self.solve_open_selves();
+            left = self.normalize(self.infcx.resolve(left));
+            right = self.normalize(self.infcx.resolve(right));
+        }
         let (left, right) = self.operator_derefs(op, lhs, left, rhs, right);
         let resolved = self.infcx.resolve(left);
         if let ExprKind::Ref(Mutability::Not, inner) = &rhs.kind {

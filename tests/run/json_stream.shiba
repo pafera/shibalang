@@ -1,0 +1,36 @@
+//! stdout: 1 [2] "x" | 9
+//! [1] true
+//! Ok(1) Ok(2) Err 4
+//! Err Err 1
+//! Err 3
+//! Ok(1) 2
+//!  0
+//! exit: 0
+use std::json::{Deserializer, Value}
+
+fn show(text: &str) {
+    let mut values = Deserializer::from_str(text).into_iter::<i64>()
+    let mut out = Vec::new()
+    while let Some(value) = values.next() {
+        out.push(
+            match value {
+                Ok(n) => format("Ok({n})")
+                Err(_) => "Err".to_string()
+            },
+        )
+    }
+    println("{} {}", out.join(" "), values.byte_offset())
+}
+
+fn main() {
+    let mut all = Deserializer::from_str(" 1 [2]\"x\"").into_iter::<Value>()
+    let texts: Vec<String> = all.by_ref().map(fn(value) { value.unwrap().to_string() }).collect()
+    println("{} | {}", texts.join(" "), all.byte_offset())
+    let mut one = Deserializer::from_str("[1] and more")
+    println("{} {}", one.next_value().unwrap(), one.end().is_err())
+    show("1 2 x")
+    show("1x 2")
+    show("\"a\" 2")
+    show("1 ")
+    show("")
+}

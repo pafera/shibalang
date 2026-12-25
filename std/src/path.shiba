@@ -1092,6 +1092,15 @@ impl<'a> PartialEq<PathBuf> for Path<'a> {
     }
 }
 
+// Rust's `&PathBuf == &Path`: a `Path` here is the reference.
+impl<'a, 'b> PartialEq<Path<'a>> for &'b PathBuf {
+    fn eq(&self, other: &Path<'a>) -> bool { **self == *other }
+}
+
+impl<'a, 'b> PartialEq<&'b PathBuf> for Path<'a> {
+    fn eq(&self, other: &&'b PathBuf) -> bool { *self == **other }
+}
+
 impl<'a> PartialOrd<Path<'a>> for Path<'a> {
     fn partial_cmp(&self, other: &Path<'a>) -> Option<Ordering> {
         Some(compare_paths(self.text, other.text))

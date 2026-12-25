@@ -28,5 +28,5 @@ fn main() {
     b.keep(fn() { s.len() })
     let d: Box<dyn Show> = Box::new(b)
     drop(s) //~ E0804 30:5
-    println!("{}", d.show())
+    println(d.show())
 }
