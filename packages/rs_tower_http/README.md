@@ -44,8 +44,9 @@ Differences from Rust:
 - `accept-encoding` in a 415 answer names only `gzip`.
 - `ServeDir` with compressed files on sends `vary: accept-encoding` with its own GET and HEAD
   answers; the crate sends none. A fallback's answers stay as they are.
-- `ServeDir` never looks for `a` when `a.js` is missing. The crate does so with compressed
-  files on, for a client that names `identity` in `accept-encoding`.
+- `ServeDir` never looks for `a` when `a.js` is missing: it sends `a.js.gz`, if the client
+  takes that, or 404. With compressed files on, the crate looks for `a` and `a.gz` if the
+  client names `identity` in `accept-encoding`.
 - `TraceLayer` sends events, but makes no span: `make_span_with` is called, and nothing
   records what it gives.
 
