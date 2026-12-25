@@ -1,0 +1,186 @@
+//! stdout:
+//! Ok(5) Err("too big") Ok(7)
+//! Ok(200) true Ok(9)
+//! 3 4
+//! Ok(6) 2.5
+//! Ok(4) 3 2 8 6
+//! 7 Ok(5) Err("too big")
+//! 5 25 1 3
+//! "abc" 1 2
+//! 2 3 3
+//! [1, 1] 2 c
+//! exit: 0
+// `i32::try_from(w)` is the program's own impl where `w` is of its type, and
+// that of `std` where it is an integer.
+use std::fmt::Debug
+use std::iter::Sum
+use std::num::TryFromIntError
+use std::ops::Add
+use std::ops::Sub
+
+struct Small(i64)
+
+impl TryFrom<Small> for i32 {
+    type Error = String
+    fn try_from(value: Small) -> Result<i32, String> {
+        if value.0 > 100 {
+            return Err("too big".to_string())
+        }
+        Ok(value.0 as i32)
+    }
+}
+
+impl Add<Small> for i32 {
+    type Output = Small
+    fn add(self, other: Small) -> Small {
+        Small(self as i64 + other.0)
+    }
+}
+
+impl TryFrom<&Small> for i32 {
+    type Error = String
+    fn try_from(value: &Small) -> Result<i32, String> {
+        Ok(value.0 as i32)
+    }
+}
+
+impl Sum<Small> for i64 {
+    fn sum_items(items: Vec<Small>) -> i64 {
+        items.iter().map(fn(item) { item.0 }).sum()
+    }
+}
+
+struct Ratio(f64)
+
+impl TryFrom<Ratio> for f64 {
+    type Error = String
+    fn try_from(value: Ratio) -> Result<f64, String> {
+        Ok(value.0)
+    }
+}
+
+/// Its methods have type parameters of their own.
+trait Make<T> {
+    fn make<U>(t: T, u: U) -> U
+    fn list<U>(t: T, u: U) -> Vec<U>
+    fn call<F>(t: T, f: F) -> i64 where F: Fn(i32) -> i64
+}
+
+impl Make<u8> for i32 {
+    fn make<U>(_t: u8, u: U) -> U {
+        u
+    }
+    fn list<U>(_t: u8, u: U) -> Vec<U> {
+        vec![u]
+    }
+    fn call<F>(t: u8, f: F) -> i64 where F: Fn(i32) -> i64 {
+        f(t as i32)
+    }
+}
+
+impl Make<char> for i32 {
+    fn make<U>(_t: char, u: U) -> U {
+        u
+    }
+    fn list<U>(_t: char, _u: U) -> Vec<U> {
+        Vec::new()
+    }
+    fn call<F>(_t: char, f: F) -> i64 where F: Fn(i32) -> i64 {
+        f(0)
+    }
+}
+
+// The method's `impl Trait` is the type of the impl's.
+trait Show<T> {
+    fn show<U>(t: T, u: U) -> impl Debug
+    fn each<U>(t: T, u: U) -> impl Iterator<Item = U> where U: Clone
+}
+
+impl Show<u8> for i32 {
+    fn show<U>(_t: u8, _u: U) -> String {
+        "abc".to_string()
+    }
+    fn each<U>(_t: u8, u: U) -> impl Iterator<Item = U> where U: Clone {
+        vec![u].into_iter()
+    }
+}
+
+impl Show<char> for i32 {
+    fn show<U>(_t: char, _u: U) -> impl Debug {
+        2
+    }
+    fn each<U>(_t: char, u: U) -> impl Iterator<Item = U> where U: Clone {
+        vec![u.clone(), u].into_iter()
+    }
+}
+
+// An argument known in part fits both; the first is taken.
+trait Parts<T> {
+    type Out
+    fn part(t: T) -> Self::Out
+    fn parts(t: T) -> impl Iterator<Item = i64>
+}
+
+impl Parts<Vec<u8>> for i32 {
+    type Out = i64
+    fn part(_t: Vec<u8>) -> i64 {
+        1
+    }
+    fn parts(_t: Vec<u8>) -> impl Iterator<Item = i64> {
+        vec![1].into_iter()
+    }
+}
+
+impl Parts<Vec<char>> for i32 {
+    type Out = String
+    fn part(_t: Vec<char>) -> String {
+        "c".to_string()
+    }
+    fn parts(_t: Vec<char>) -> impl Iterator<Item = i64> {
+        vec![2, 3].into_iter()
+    }
+}
+
+type Int = i32
+
+fn wide(n: i64) -> bool {
+    i32::try_from(n).is_err()
+}
+
+fn main() {
+    println(
+        "{:?} {:?} {:?}",
+        i32::try_from(Small(5)),
+        i32::try_from(Small(500)),
+        i32::try_from(&Small(7)),
+    )
+    println("{:?} {} {:?}", i32::try_from(200u8), wide(1 << 40), i32::try_from(9))
+    println("{} {}", i64::sum_items(vec![Small(1), Small(2)]), i64::sum_items(vec![1i64, 3]))
+    println("{:?} {}", Int::try_from(Small(6)), f64::try_from(Ratio(2.5)).unwrap())
+    // As a value it is the one of `std`, and also where nothing says what the
+    // argument is.
+    let int: Box<dyn Fn(i64) -> Result<i32, TryFromIntError>> = Box::new(i32::try_from)
+    let both = [i32::add, i32::sub]
+    let boxed: Box<dyn Fn(i32, i32) -> i32> = Box::new(i32::add)
+    let next = fn(a, b) { i32::add(a, b) + 1 }
+    println("{:?} {} {} {} {}", int(4), both[0](1, 2), both[1](5, 3), boxed(3, 5), next(2, 3))
+    let more = fn(a, b) { i32::add(i32::add(1, a), b) + 1 }
+    let plain = fn(n) -> Result<i32, TryFromIntError> { i32::try_from(n) }
+    let small = fn(n: Small) { i32::try_from(n) }
+    println("{} {:?} {:?}", more(2, 3), plain(5i64), small(Small(500)))
+    let make = fn(t) { i32::make(t, 5u8) }
+    let square = fn(t) { i32::make::<u16>(t, 5).pow(2) }
+    let count = fn(t) { i32::list(t, 'x').len() }
+    let call = fn(t) { i32::call(t, fn(n) { n as i64 + 1 }) }
+    println("{} {} {} {}", make(1u8), square(1u8), count(1u8), call(2u8))
+    let show = fn(t) { i32::show(t, 'x') }
+    let each = fn(t) { i32::each(t, 'x').count() }
+    println("{:?} {} {}", show(1u8), each(1u8), i32::each('a', 'x').count())
+    // A literal is no `char`.
+    println("{:?} {} {}", i32::show('a', 0), i32::show(1u8, 0).len(), i32::show(1, 0).len())
+    let mut bytes = Vec::new()
+    let part = [i32::part(bytes.clone()), i32::part(vec![1u8])]
+    let parts = [i32::parts(bytes.clone()), i32::parts(vec![1u8])]
+    bytes.push(1u8)
+    println("{part:?} {} {}", parts.len(), i32::part(vec!['a']))
+}

@@ -26,8 +26,7 @@ fn main() {
 
 - `format("{:.20}", d)` works for every number. The crate panics when the text is longer
   than 32 bytes.
-- `i32::try_from(d)`, and that of the other integers, does not compile: write
-  `d.try_into()` or `d.to_i32()`. `d += d` does not either: write `d = d + d`.
+- `d += d` does not compile: write `d = d + d`.
 - `to_f64()` of an integer is the one of `std`, an `f64` and not an `Option`: write
   `ToPrimitive::to_f64(&n)`.
 - A `Decimal` is not a key of a map in JSON.

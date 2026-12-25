@@ -454,6 +454,17 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         self_ty: Ty,
         param_env: &[TraitRef],
     ) -> Option<Vec<Ty>> {
+        let source = self.source_fitting(predicate, self_ty, param_env)?;
+        self.args_of_source(&source, predicate.trait_, self_ty)
+    }
+
+    /// What meets `predicate`, where what is known of it fits no other impl.
+    pub(crate) fn source_fitting(
+        &self,
+        predicate: &TraitRef,
+        self_ty: Ty,
+        param_env: &[TraitRef],
+    ) -> Option<ImplSource> {
         let source = self.select(predicate, param_env).ok()?;
         if let ImplSource::Impl(chosen, _) = source {
             let others = self.ctxt.impls_of_trait(predicate.trait_);
@@ -463,13 +474,13 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 return None;
             }
         }
-        self.args_of_source(&source, predicate.trait_, self_ty)
+        Some(source)
     }
 
     /// Whether impl `id` fits as far as is known. `select` passes over one with a
     /// `where` that more than one impl can meet. A `where` deeper than `depth`
     /// counts as met.
-    fn may_apply(
+    pub(crate) fn may_apply(
         &self,
         id: DefId,
         predicate: &TraitRef,
@@ -1260,7 +1271,9 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 | TyKind::Adt(..)
                 | TyKind::Slice(_)
                 | TyKind::Array(..)
-                | TyKind::Str,
+                | TyKind::Str
+                | TyKind::Char
+                | TyKind::Bool,
                 TyKind::Infer(_),
             ) => matches!(
                 self.infcx.var_kind_of(actual),

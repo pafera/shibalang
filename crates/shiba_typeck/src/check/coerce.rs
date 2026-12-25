@@ -542,7 +542,18 @@ impl Checker<'_, '_> {
         if sig.is_unsafe || self.ctxt.pkg().def(id).kind == DefKind::ExternFn {
             return actual;
         }
-        let pointer = self.reified(id, &substs, &sig);
+        let mut pointer = self.reified(id, &substs, &sig);
+        // Where the parameters choose the impl, they come first: the output may
+        // be a type of that impl, as in `i32::try_from`.
+        if actual_ty.has_infer(self.tcx()) {
+            let kinds = (self.tcx().kind(expected_ty), self.tcx().kind(pointer));
+            if let (TyKind::FnPtr(want, _), TyKind::FnPtr(have, _)) = kinds {
+                let same = want.len() == have.len();
+                if same && (want.iter().zip(&have)).all(|(&w, &h)| self.infcx.unify(w, h)) {
+                    pointer = self.normalize(pointer);
+                }
+            }
+        }
         if self.infcx.unify(expected, pointer) {
             // The coercion's type is its target, as Rust's: `id` as
             // `fn(&'a str) -> &'a str` is that instance, not `for<'x>`.

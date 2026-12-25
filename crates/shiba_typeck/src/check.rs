@@ -408,8 +408,11 @@ struct Checker<'a, 'pkg> {
     /// Inherent calls on an open literal, resolved once its type is known.
     open_methods: Vec<(HirId, Symbol, Ty, Span)>,
     /// `Object::from(x)` retargeted to the trait (see
-    /// [`Self::overlapping_impl_item`]): its obligation, for the ambiguity error.
-    overlap_calls: Vec<(TraitRef, Span)>,
+    /// [`Self::overlapping_impl_item`]): its obligation, for the ambiguity error,
+    /// what the resolver named, and the arguments of the method itself.
+    overlap_calls: Vec<(TraitRef, Span, DefId, Vec<Ty>)>,
+    /// The callee of the call being checked.
+    callee: Option<Span>,
     /// Calls whose argument was an `E0710`: an unconstrained variable inside
     /// one is that error's follow-on, not its own `E0722`.
     mismatched_calls: Vec<Span>,
@@ -868,6 +871,7 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
             user_paths: Vec::new(),
             open_methods: Vec::new(),
             overlap_calls: Vec::new(),
+            callee: None,
             mismatched_calls: Vec::new(),
             formats: Vec::new(),
         }
