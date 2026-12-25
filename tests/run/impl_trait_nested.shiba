@@ -1,0 +1,125 @@
+//! stdout:
+//! true
+//! Some(3)
+//! true
+//! 2 20 2 20
+//! 7 true
+//! Ok(708)
+//! Ok(102)
+//! Ok(3)
+//! Err("negative")
+//! 0 1 4 9 
+//! a 5
+//! 1 6
+//! 2 3
+//! 4 8
+//! Some(6)
+//! 4 12
+// `impl Trait` inside a return type: each is one hidden type of its own.
+use std::cell::Cell
+
+struct Guard(i32)
+
+type Twice<T> = (T, T)
+
+fn ticket(id: i32) -> Option<(Guard, impl Fn() -> bool)> {
+    if id < 0 { return None }
+    Some((Guard(id), move fn() { id > 1 }))
+}
+
+fn call<F>(f: F) -> i32 where F: Fn() -> i32 {
+    f()
+}
+
+// Two closures of one signature: their instances must not share a symbol.
+fn pair(a: i32, b: i32) -> (impl Fn() -> i32, impl Fn() -> i32) {
+    (move fn() { a + 1 }, move fn() { b * 10 })
+}
+
+fn adder(n: i32) -> Result<impl Fn(i32) -> i32, String> {
+    if n < 0 { return Err("negative".to_string()) }
+    Ok(move fn(x) { x + n })
+}
+
+// `?`, an early `return` and each arm give the same hidden type.
+fn sources(n: i32) -> Result<(i32, impl Fn(i32) -> i32), String> {
+    let f = adder(n)?
+    if n == 7 { return Ok((7, f)) }
+    match n {
+        1 => Ok((1, f)),
+        _ => Ok((0, f)),
+    }
+}
+
+fn many(n: i32) -> Vec<impl Fn() -> i32> {
+    let mut v = Vec::new()
+    for i in 0..n { v.push(move fn() { i * i }) }
+    v
+}
+
+fn generic<T>(x: T, n: i32) -> (impl Iterator<Item = T>, impl Fn() -> i32) {
+    let mut v: Vec<T> = Vec::new()
+    v.push(x)
+    (v.into_iter(), move fn() { n })
+}
+
+fn lend(v: &Vec<i32>, w: &Vec<i32>) -> (impl Iterator<Item = &i32>, impl Iterator<Item = &i32>) {
+    (v.iter(), w.iter())
+}
+
+// An alias that names its parameter twice holds one hidden type twice.
+fn twice(n: i32) -> Twice<impl Fn() -> i32> {
+    let f = move fn() { n }
+    (f, f)
+}
+
+fn row() -> [impl Fn() -> i32; 2] {
+    let f = fn() { 8 }
+    [f, f]
+}
+
+// `Cell` is invariant in its parameter.
+fn cell(n: i32) -> Cell<Option<impl Fn() -> i32>> {
+    Cell::new(Some(move fn() { n }))
+}
+
+struct Counter {
+    n: i32
+}
+
+impl Counter {
+    fn parts(&self) -> (i32, impl Iterator<Item = i32>) {
+        (self.n, 0..self.n)
+    }
+}
+
+fn main() {
+    println("{}", ticket(2).is_some_and(fn((g, live)) { g.0 == 2 && live() }))
+    println("{:?}", ticket(3).map(fn((g, _)) { g }).map(fn(g) { g.0 }))
+    println("{}", ticket(-1).is_none())
+    let (f, g) = pair(1, 2)
+    println("{} {} {} {}", f(), g(), call(f), call(g))
+    println("{} {}", adder(3).map(fn(f) { f(4) }).unwrap_or(0), adder(-3).is_err())
+    for n in [7, 1, 2, -1] {
+        println("{:?}", sources(n).map(fn(got) { got.0 * 100 + (got.1)(1) }))
+    }
+    let v = many(4)
+    for f in &v { print("{} ", f()) }
+    println("")
+    let (it, k) = generic("a".to_string(), 5)
+    let names: Vec<String> = it.collect()
+    println("{} {}", names[0], k())
+    let (it, k) = generic(9i64, 6)
+    println("{} {}", it.count(), k())
+    let a = vec![1, 2]
+    let b = vec![3, 4, 5]
+    let (x, y) = lend(&a, &b)
+    println("{} {}", x.count(), y.count())
+    let (mut p, q) = twice(4)
+    p = q
+    let r = row()
+    println("{} {}", p(), (&r[1])())
+    println("{:?}", cell(6).into_inner().map(fn(f) { f() }))
+    let (n, it) = Counter { n: 4 }.parts()
+    println("{n} {}", it.map(fn(x) { x * 2 }).sum::<i32>())
+}

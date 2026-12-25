@@ -1,0 +1,63 @@
+// Every `return` agrees on one hidden type, lifetimes included, and a caller
+// may not mix results that captured different ones.
+use std::cell::RefCell
+use std::fmt::Display
+use std::rc::Rc
+
+type Reg<T> = Rc<RefCell<Vec<T>>>
+type Both<T> = (Sink<T>, T)
+
+struct Sink<T> {
+    put: fn(T)
+    val: Option<T>
+}
+
+fn keep(s: &'static String) {
+    println("{s}")
+}
+
+fn nop(s: &String) {
+    println("{s}")
+}
+
+fn contravariant(x: &String, first: bool) -> Sink<impl Display> {
+    if first {
+        let k: Sink<&'static String> = Sink { put: keep, val: None }
+        return k
+    }
+    Sink { put: nop, val: Some(x) } //~ E0805 26:16
+}
+
+fn invariant(x: Option<&String>, reg: Reg<&'static String>) -> Reg<impl Display> {
+    match x {
+        Some(x) => {
+            let r: Reg<&String> = Rc::new(RefCell::new(Vec::new()))
+            r.borrow_mut().push(x) //~ E0805 35:13
+            r
+        }
+        None => reg
+    }
+}
+
+fn one_value(x: &String) -> Both<impl Display> {
+    (Sink { put: keep, val: None }, x) //~ E0805 43:18
+}
+
+fn same(r: Reg<&String>) -> Reg<impl Display> {
+    r
+}
+
+fn shift<T>(from: Reg<T>, to: Reg<T>) {
+    let x = from.borrow_mut().pop()
+    to.borrow_mut().push(x.unwrap())
+}
+
+fn main() {
+    let long: Reg<&'static String> = Rc::new(RefCell::new(Vec::new()))
+    {
+        let s = "short".to_string()
+        let short: Reg<&String> = Rc::new(RefCell::new(vec![&s])) //~ E0805 59:61
+        shift(same(short), same(long.clone()))
+    }
+    println("{}", long.borrow().len())
+}

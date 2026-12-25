@@ -1,0 +1,116 @@
+// Each lifetime in an `impl Trait`'s bounds is the one of its own name, whatever
+// others the function and its impl declare.
+use std::cell::RefCell
+use std::rc::Rc
+
+type Reg<T> = Rc<RefCell<Vec<T>>>
+
+struct Hub<'h> {
+    name: &'h String
+}
+
+fn first<'a, 'b>(r: Reg<&'a String>, n: &'b String) -> impl Fn(&'a String) {
+    println("{n}")
+    move fn(s) { r.borrow_mut().push(s) }
+}
+
+fn last<'a, 'b, 'c>(n: &'a String, m: &'b String, r: Reg<&'c String>) -> (i32, impl Fn(&'c String)) {
+    println("{n} {m}")
+    (1, move fn(s) { r.borrow_mut().push(s) })
+}
+
+fn middle<'a, 'b, 'c>(n: &'a String, r: Reg<&'b String>, m: &'c String) -> impl Fn(&'b String) {
+    println("{n} {m}")
+    move fn(s) { r.borrow_mut().push(s) }
+}
+
+fn unused<'a, 'b, 'c>(r: Reg<&'c String>) -> Option<impl Fn(&'c String)> {
+    Some(move fn(s) { r.borrow_mut().push(s) })
+}
+
+fn mixed<'a, 'b>(n: &String, r: Reg<&'b String>, m: &'a String) -> impl Fn(&'b String) {
+    println("{n} {m}")
+    move fn(s) { r.borrow_mut().push(s) }
+}
+
+impl<'h> Hub<'h> {
+    fn own<'b>(&self, r: Reg<&'b String>) -> impl Fn(&'b String) {
+        println("{}", self.name)
+        move fn(s) { r.borrow_mut().push(s) }
+    }
+
+    fn far<'b, 'c>(&self, n: &'b String, r: Reg<&'c String>) -> (impl Fn(&'c String), i32) {
+        println("{} {n}", self.name)
+        (move fn(s) { r.borrow_mut().push(s) }, 1)
+    }
+
+    fn hubs<'b>(&self, n: &'b String, r: Reg<&'h String>) -> impl Fn(&'h String) {
+        println("{} {n}", self.name)
+        move fn(s) { r.borrow_mut().push(s) }
+    }
+}
+
+fn from_first(long: Reg<&'static String>) {
+    let (n, s) = ("n".to_string(), "s".to_string())
+    let put = first(long.clone(), &n)
+    put(&s) //~ E0805 56:9
+}
+
+fn from_last(long: Reg<&'static String>) {
+    let (n, s) = ("n".to_string(), "s".to_string())
+    let put = last(&n, &n, long.clone()).1
+    put(&s) //~ E0805 62:9
+}
+
+fn from_middle(long: Reg<&'static String>) {
+    let (n, s) = ("n".to_string(), "s".to_string())
+    let put = middle(&n, long.clone(), &n)
+    put(&s) //~ E0805 68:9
+}
+
+fn from_unused(long: Reg<&'static String>) {
+    let (n, s) = ("n".to_string(), "s".to_string())
+    let put = unused(long.clone()).unwrap()
+    put(&s) //~ E0805 74:9
+}
+
+fn from_mixed(long: Reg<&'static String>) {
+    let (n, s) = ("n".to_string(), "s".to_string())
+    let put = mixed(&n, long.clone(), &n)
+    put(&s) //~ E0805 80:9
+}
+
+fn from_own(long: Reg<&'static String>) {
+    let (n, s) = ("n".to_string(), "s".to_string())
+    let hub = Hub { name: &n }
+    let put = hub.own(long.clone())
+    put(&s) //~ E0805 87:9
+}
+
+fn from_far(long: Reg<&'static String>) {
+    let (n, s) = ("n".to_string(), "s".to_string())
+    let hub = Hub { name: &n }
+    let put = hub.far(&n, long.clone()).0
+    put(&s) //~ E0805 94:9
+}
+
+fn from_hubs(long: Reg<&'static String>, k: &'static String) {
+    let (n, s) = ("n".to_string(), "s".to_string())
+    let hub = Hub { name: k }
+    let put = hub.hubs(&n, long.clone())
+    put(&s) //~ E0805 101:9
+}
+
+fn swapped<'a, 'b, 'c>(n: &'a String, r: Reg<&'b String>, m: &'c String) -> impl Fn(&'c String) {
+    println("{n} {m}")
+    move fn(s) { r.borrow_mut().push(s) } //~ E0805 106:5
+}
+
+impl<'h> Hub<'h> {
+    fn theirs<'b>(&self, r: Reg<&'b String>) -> impl Fn(&'h String) {
+        println("{}", self.name)
+        move fn(s) { r.borrow_mut().push(s) } //~ E0805 112:9
+    }
+}
+
+fn main() {}

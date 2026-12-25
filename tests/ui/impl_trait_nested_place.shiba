@@ -1,0 +1,34 @@
+// Where `impl Trait` may not stand in a return type.
+fn in_binding() -> impl Iterator<Item = impl Fn() -> i32> { //~ E0701 2:41
+    vec![move fn() { 1 }].into_iter()
+}
+
+fn in_fn_pointer() -> Option<fn() -> impl Fn() -> i32> { //~ E0701 6:38
+    None
+}
+
+fn in_dyn() -> Option<Box<dyn Fn() -> impl Fn() -> i32>> { //~ E0701 10:39
+    None
+}
+
+trait Declares {
+    fn one(&self) -> Option<impl Fn() -> i32> //~ E0701 15:29
+}
+
+trait Defaults {
+    fn one(&self) -> Option<impl Fn() -> i32> { //~ E0701 19:29
+        Some(move fn() { 1 })
+    }
+}
+
+type Second<A, B> = B
+
+fn left_out(n: i32) -> Second<impl Fn() -> i32, impl Iterator<Item = i32>> { //~ E0701 26:31
+    0..n
+}
+
+fn in_a_path(n: i32) -> <Vec<impl Fn() -> i32> as IntoIterator>::Item { //~ E0701 30:30
+    move fn() { n }
+}
+
+fn main() {}

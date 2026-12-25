@@ -623,6 +623,57 @@ fn a_hidden_type_edit_rebuilds_the_caller() {
     assert_eq!(outcome.run.as_ref().map(|run| run.0.as_str()), Some("28\n"));
 }
 
+/// The same for an `impl Trait` inside the return type, in either position.
+#[test]
+fn a_nested_hidden_type_edit_rebuilds_the_caller() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let main = "fn main() {\n    if let Some((f, g)) = gen::pair(4) {\n        \
+                println(\"{} {}\", f(), g())\n    }\n}\n";
+    let base = "pub fn pair(n: i32) -> Option<(impl Fn() -> i32, impl Fn() -> i32)> {\n    \
+                let wide = [n as i64, 7, 8]\n    \
+                Some((move fn() { n + 1 }, move fn() { n + 2 }))\n}\n";
+    let edits = [
+        ("n + 1", "wide[1] as i32", "7 6\n"),
+        ("n + 2", "wide[2] as i32", "5 8\n"),
+        ("n + 2", "n * 9", "5 36\n"),
+    ];
+    for (from, to, want) in edits {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (first, _) = build_with(dir.path(), &[("main", main), ("gen", base)], true);
+        assert_eq!(printed(&first), "5 6\n");
+        let edited = base.replace(from, to);
+        let files = [("main", main), ("gen", edited.as_str())];
+        let (outcome, _) = build_with(dir.path(), &files, true);
+        assert_eq!(printed(&outcome), want);
+        assert_eq!(outcome, clean_with(&files, true));
+    }
+}
+
+/// And a caller's `Send` verdict on one.
+#[test]
+fn a_nested_hidden_type_edit_rechecks_the_callers_send() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let main = "fn main() {\n    let h = std::thread::spawn(gen::mk(5).1)\n    \
+                h.join().unwrap()\n}\n";
+    let send = "pub fn mk(r: i64) -> (i32, impl Fn()) {\n    let q = std::rc::Rc::new(r)\n    \
+                (1, move fn() { println(\"{r}\") })\n}\n";
+    let rc = send.replace("{r}", "{q}");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (first, _) = build_with(dir.path(), &[("main", main), ("gen", send)], true);
+    assert_eq!(printed(&first), "5\n");
+    let bad = [("main", main), ("gen", rc.as_str())];
+    let (outcome, _) = build_with(dir.path(), &bad, true);
+    assert!(
+        outcome.run.is_none() && outcome.diagnostics.contains("E0747"),
+        "{outcome:?}"
+    );
+    assert_eq!(outcome, clean_with(&bad, true));
+}
+
 /// A caller's `Send` verdict on a `-> impl Trait` reads the callee's
 /// body, so a body edit that makes it not `Send` is an error on
 /// build, check and in a daemon.

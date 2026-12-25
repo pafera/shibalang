@@ -1,0 +1,59 @@
+// Each nested `impl Trait` may hold whatever the arguments lend, and none may
+// hold a borrow of what the function owns.
+fn first() -> (impl Fn() -> usize, i32) {
+    let s = "x".to_string()
+    (fn() { s.len() }, 1) //~ E0805 5:6
+}
+
+fn second(s: String) -> (i32, impl Fn() -> usize) {
+    (1, fn() { s.len() }) //~ E0805 9:5
+}
+
+fn behind_option(n: i32) -> Option<impl Fn() -> i32> {
+    Some(fn() { n }) //~ E0805 13:5
+}
+
+fn through_a_local() -> Option<(i32, impl Iterator<Item = i32>)> {
+    let v = vec![1, 2]
+    let it = v.iter().map(fn(x) { *x }) //~ E0805 18:14
+    let out = Some((1, it))
+    out
+}
+
+fn in_a_vec(n: i32) -> Vec<impl Fn() -> i32> {
+    let mut v = Vec::new()
+    v.push(fn() { n }) //~ E0805 26:5
+    v
+}
+
+fn in_a_cell(n: i32) -> std::cell::Cell<Option<impl Fn() -> i32>> {
+    std::cell::Cell::new(Some(fn() { n })) //~ E0805 30:5
+}
+
+fn lend_first(v: &Vec<i32>) -> (impl Iterator<Item = &i32>, i32) {
+    (v.iter(), 1)
+}
+
+fn lend_second(v: &Vec<i32>) -> (i32, impl Iterator<Item = &i32>) {
+    (1, v.iter())
+}
+
+// The bound does not say that the closure borrows.
+fn lend_hidden(v: &Vec<i32>) -> Option<(i32, impl Fn() -> usize)> {
+    Some((1, move fn() { v.len() }))
+}
+
+fn main() {
+    let v = vec![1]
+    let (it, _) = lend_first(&v)
+    drop(v) //~ E0804 49:5
+    println("{}", it.count())
+    let v = vec![1]
+    let it = lend_second(&v).1
+    drop(v) //~ E0804 53:5
+    println("{}", it.count())
+    let v = vec![1]
+    let held = lend_hidden(&v)
+    drop(v) //~ E0804 57:5
+    println("{}", held.is_some())
+}
