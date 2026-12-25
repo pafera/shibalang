@@ -1,0 +1,23 @@
+//! The Rust crate `async-stripe-client-core` 1.0.0-rc.8: what a request is, how it
+//! is encoded and when it is tried again. A client runs it.
+pub use rs_stripe_shared::AccountId
+pub use rs_stripe_shared::ApiVersion
+pub use rs_stripe_shared::ApplicationId
+
+pub use pkg::pagination::ListPaginator
+pub use pkg::qs::to_qs
+pub use pkg::request::ConfigOverride
+pub use pkg::request::CustomizableStripeRequest
+pub use pkg::request::CustomizedStripeRequest
+pub use pkg::request::RequestBuilder
+pub use pkg::request::StripeClient
+pub use pkg::request::StripeClientErr
+pub use pkg::request::StripeMethod
+pub use pkg::request::StripeRequest
+pub use pkg::strategy::IdempotencyKey
+pub use pkg::strategy::IdempotentKeyError
+pub use pkg::strategy::Outcome
+pub use pkg::strategy::RequestStrategy
+
+/// The API version the objects are of.
+pub const VERSION: &str = "2026-07-29.dahlia"
