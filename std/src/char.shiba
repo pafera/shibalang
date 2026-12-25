@@ -12,6 +12,7 @@ use std::panic::panic_with
 use std::result::Result
 use std::string::String
 use std::unicode::ALPHABETIC
+use std::unicode::CARRIED
 use std::unicode::CASED
 use std::unicode::CASE_IGNORABLE
 use std::unicode::LOWER
@@ -361,7 +362,90 @@ impl TryFrom<u32> for char {
     }
 }
 
+/// The least character, U+0000.
+pub const MIN: char = '\0'
+
+/// The character with code `code`, which must be one.
+pub unsafe fn from_u32_unchecked(code: u32) -> char {
+    to_char(code)
+}
+
+/// Half of a surrogate pair where `decode_utf16` wants a whole one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodeUtf16Error { code: u16 }
+
+impl DecodeUtf16Error {
+    /// The unit that has no partner.
+    pub fn unpaired_surrogate(&self) -> u16 {
+        self.code
+    }
+}
+
+impl Display for DecodeUtf16Error {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&format("unpaired surrogate found: {:x}", self.code))
+    }
+}
+
+impl Error for DecodeUtf16Error {}
+
+/// The characters of UTF-16 code units; see `decode_utf16`.
+#[derive(Clone, Debug)]
+pub struct DecodeUtf16<I> {
+    units: I
+    /// A unit read in search of a pair's second half.
+    held: Option<u16>
+}
+
+/// The characters `units` spell, with an error for each half of a surrogate pair.
+pub fn decode_utf16<A, I>(
+    units: A,
+) -> DecodeUtf16<I> where A: IntoIterator<Item = u16, IntoIter = I>, I: Iterator<Item = u16> {
+    DecodeUtf16 {
+        units: units.into_iter(),
+        held: None,
+    }
+}
+
+impl<I> Iterator for DecodeUtf16<I> where I: Iterator<Item = u16> {
+    type Item = Result<char, DecodeUtf16Error>
+    fn next(&mut self) -> Option<Result<char, DecodeUtf16Error>> {
+        let unit = match self.held.take() {
+            Some(unit) => unit
+            None => self.units.next()?
+        }
+        let code = unit as u32
+        if !within(code, 0xD800, 0xDFFF) {
+            return Some(Ok(to_char(code)))
+        }
+        if code >= 0xDC00 {
+            return Some(Err(DecodeUtf16Error { code: unit }))
+        }
+        let Some(second) = self.units.next() else {
+            return Some(Err(DecodeUtf16Error { code: unit }))
+        }
+        let low = second as u32
+        if !within(low, 0xDC00, 0xDFFF) {
+            self.held = Some(second)
+            return Some(Err(DecodeUtf16Error { code: unit }))
+        }
+        Some(Ok(to_char((((code & 0x3FF) << 10) | (low & 0x3FF)) + 0x10000)))
+    }
+}
+
 impl char {
+    /// The least character, U+0000.
+    pub const MIN: char = '\0'
+    /// `char::decode_utf16` of the module.
+    pub fn decode_utf16<A, I>(
+        units: A,
+    ) -> DecodeUtf16<I> where A: IntoIterator<Item = u16, IntoIter = I>, I: Iterator<Item = u16> {
+        decode_utf16(units)
+    }
+    /// The character with code `code`, which must be one.
+    pub unsafe fn from_u32_unchecked(code: u32) -> char {
+        to_char(code)
+    }
     /// The largest scalar value, `'\u{10FFFF}'`.
     pub const MAX: char = '\u{10FFFF}'
     /// `U+FFFD`, what a decoder puts for bytes that are not UTF-8.
@@ -650,6 +734,16 @@ impl char {
             text,
             at: 0,
         }
+    }
+    /// `escape_debug` of a character that follows another in a string.
+    pub(package) fn escape_carried(self) -> EscapeDebug {
+        if in_runs(&CARRIED, self as u32) {
+            return EscapeDebug {
+                text: String::from(self),
+                at: 0,
+            }
+        }
+        self.escape_debug()
     }
     /// The escape `{:?}` uses, without the quotes: `\0`, `\t`, `\r`, `\n`,
     /// quotes and `\\` escaped, a control character as `\u{…}`.

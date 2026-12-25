@@ -1,0 +1,109 @@
+//! stdout:
+//! 0 1
+//! 10 2
+//! 1 11
+//! 11 211
+//! 1000 1211
+//! 11211
+//! true
+//! (2, "ab") false
+//! 0 made made 1
+//! [3, 4, 1, 2, 3]
+//! exit: 0
+// Raw pointers to owned values: each value is dropped once.
+use std::alloc::{alloc_layout, dealloc_layout, Layout}
+use std::cell::{Cell, LazyCell, RefCell, RefMut}
+use std::ptr::NonNull
+use std::rc::Rc
+
+struct Noisy<'a>(&'a Cell<u32>, u32)
+
+impl Drop for Noisy<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() + self.1)
+    }
+}
+
+fn main() {
+    let count = Cell::new(0)
+    let new = fn(n: u32) { Noisy(&count, n) }
+    let raw = Box::into_raw(Box::new(new(1)))
+    print("{} ", count.get())
+    drop(
+        unsafe {
+            Box::from_raw(raw)
+        },
+    )
+    println("{}", count.get())
+    let shared = Rc::new(new(10))
+    let raw = Rc::into_raw(shared.clone())
+    println(
+        "{} {}",
+        unsafe {
+            (*raw).1
+        },
+        Rc::strong_count(&shared),
+    )
+    drop(
+        unsafe {
+            Rc::from_raw(raw)
+        },
+    )
+    print("{} ", count.get())
+    drop(shared)
+    println("{}", count.get())
+    let mut list = vec![new(100), new(100)]
+    let (start, len, room) = (list.as_mut_ptr(), list.len(), list.capacity())
+    std::mem::forget(list)
+    print("{} ", count.get())
+    drop(
+        unsafe {
+            Vec::from_raw_parts(start, len, room)
+        },
+    )
+    println("{}", count.get())
+    let node = NonNull::new(Box::into_raw(Box::new(new(1000)))).unwrap()
+    print(
+        "{} ",
+        unsafe {
+            node.as_ref().1
+        },
+    )
+    drop(
+        unsafe {
+            Box::from_raw(node.as_ptr())
+        },
+    )
+    println("{}", count.get())
+    let layout = Layout::new::<Noisy>()
+    unsafe {
+        let place = NonNull::new(alloc_layout(layout)).unwrap().cast::<Noisy>()
+        place.as_ptr().write(new(10000))
+        std::ptr::drop_in_place(place.as_ptr())
+        dealloc_layout(place.as_ptr().cast::<u8>(), layout)
+    }
+    println("{}", count.get())
+    let pair = RefCell::new((1, String::from("a")))
+    {
+        let (mut n, mut s) = RefMut::map_split(pair.borrow_mut(), fn(p) { (&mut p.0, &mut p.1) })
+        *n += 1
+        s.push('b')
+        drop(n)
+        println("{}", pair.try_borrow().is_err())
+    }
+    println("{:?} {}", pair.borrow(), pair.try_borrow_mut().is_ok())
+    let calls = Cell::new(0)
+    let lazy = LazyCell::new(
+        fn() {
+            calls.set(calls.get() + 1)
+            "made"
+        },
+    )
+    println("{} {} {} {}", calls.get(), *lazy, *lazy, calls.get())
+    let mut row = [1i32, 2, 3, 4, 5]
+    let at = row.as_mut_ptr()
+    unsafe {
+        std::ptr::swap(at.cast::<[i32; 3]>(), at.add(2).cast::<[i32; 3]>())
+    }
+    println("{row:?}")
+}

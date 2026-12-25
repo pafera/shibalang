@@ -27,6 +27,12 @@ use std::result::Result
 pub struct UnsafeCell<T> { value: T }
 
 impl<T> UnsafeCell<T> {
+    /// The value as a cell.
+    pub fn from_mut(value: &mut T) -> &mut UnsafeCell<T> {
+        unsafe {
+            &mut *(value as *mut T as *mut UnsafeCell<T>)
+        }
+    }
     /// A cell holding `value`.
     pub const fn new(value: T) -> UnsafeCell<T> {
         UnsafeCell { value }
@@ -43,6 +49,24 @@ impl<T> UnsafeCell<T> {
     /// Take the value out of the cell.
     pub fn into_inner(self) -> T {
         self.value
+    }
+}
+
+impl<T> From<T> for UnsafeCell<T> {
+    fn from(value: T) -> UnsafeCell<T> {
+        UnsafeCell::new(value)
+    }
+}
+
+impl<T> Default for UnsafeCell<T> where T: Default {
+    fn default() -> UnsafeCell<T> {
+        UnsafeCell::new(T::default())
+    }
+}
+
+impl<T> Debug for UnsafeCell<T> {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("UnsafeCell { .. }")
     }
 }
 
@@ -74,6 +98,30 @@ impl<T> Cell<T> {
             ptr::write(target, value)
         }
         old
+    }
+    /// Exchange the values of two cells.
+    pub fn swap(&self, other: &Cell<T>) {
+        unsafe {
+            ptr::swap(self.as_ptr(), other.as_ptr())
+        }
+    }
+    /// Store what `f` makes of the value.
+    pub fn update<F>(&self, f: F) where F: FnOnce(T) -> T, T: Copy {
+        self.set(f(self.get()))
+    }
+    /// The pointer to the value.
+    pub fn as_ptr(&self) -> *mut T {
+        &self.value as *const T as *mut T
+    }
+    /// The value, which nothing else can reach now.
+    pub fn get_mut(&mut self) -> &mut T {
+        &mut self.value
+    }
+    /// The value as a cell, to share while the borrow lasts.
+    pub fn from_mut(value: &mut T) -> &Cell<T> {
+        unsafe {
+            &*(value as *mut T as *const Cell<T>)
+        }
     }
     /// The value, leaving `T::default()` in its place.
     pub fn take(&self) -> T where T: Default {
@@ -140,6 +188,84 @@ impl<T> Debug for OnceCell<T> where T: Debug {
         match self.get() {
             Some(value) => formatter.debug_tuple("OnceCell").field(value).finish()
             None => formatter.write_str("OnceCell(<uninit>)")
+        }
+    }
+}
+
+impl<T> From<T> for OnceCell<T> {
+    fn from(value: T) -> OnceCell<T> {
+        OnceCell { slot: Cell::new(Some(value)) }
+    }
+}
+
+impl<T> PartialEq<OnceCell<T>> for OnceCell<T> where T: PartialEq<T> {
+    fn eq(&self, other: &OnceCell<T>) -> bool {
+        self.get() == other.get()
+    }
+}
+
+impl<T> Eq for OnceCell<T> where T: Eq {}
+
+/// What a `LazyCell` holds.
+enum Lazy<T, F> {
+    Waiting(F)
+    Ready(T)
+    /// `init` panicked, or is running.
+    Poisoned
+}
+
+/// A value made by `init` on first use. `std::sync::LazyLock` is the one
+/// threads can share.
+pub struct LazyCell<T, F = fn() -> T> { state: Cell<Lazy<T, F>> }
+
+impl<T, F> LazyCell<T, F> {
+    /// A value `init` will make on first use.
+    pub const fn new(init: F) -> LazyCell<T, F> where F: FnOnce() -> T {
+        LazyCell { state: Cell::new(Lazy::Waiting(init)) }
+    }
+    /// The value, made now if it was not yet. Panics once `init` has.
+    #[track_caller]
+    pub fn force(this: &LazyCell<T, F>) -> &T where F: FnOnce() -> T {
+        // Sound: a value once made is never replaced through `&self`.
+        let state = this.state.as_ptr()
+        if let Lazy::Waiting(_) = unsafe {
+            &*state
+        } {
+            if let Lazy::Waiting(init) = this.state.replace(Lazy::Poisoned) {
+                let value = init()
+                this.state.set(Lazy::Ready(value))
+            }
+        }
+        match unsafe {
+            &*state
+        } {
+            Lazy::Ready(value) => value
+            _ => panic("LazyCell instance has previously been poisoned")
+        }
+    }
+}
+
+impl<T, F> Deref for LazyCell<T, F> where F: FnOnce() -> T {
+    type Target = T
+    #[track_caller]
+    fn deref(&self) -> &T {
+        LazyCell::force(self)
+    }
+}
+
+impl<T> Default for LazyCell<T> where T: Default {
+    fn default() -> LazyCell<T> {
+        LazyCell::new(T::default)
+    }
+}
+
+impl<T, F> Debug for LazyCell<T, F> where T: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match unsafe {
+            &*self.state.as_ptr()
+        } {
+            Lazy::Ready(value) => formatter.debug_tuple("LazyCell").field(value).finish()
+            _ => formatter.write_str("LazyCell(<uninit>)")
         }
     }
 }
@@ -219,6 +345,26 @@ impl<T> RefCell<T> {
     pub fn replace(&self, value: T) -> T {
         mem::replace(&mut *self.borrow_mut(), value)
     }
+    /// Store what `f` makes of the value, returning the old one.
+    #[track_caller]
+    pub fn replace_with<F>(&self, f: F) -> T where F: FnOnce(&mut T) -> T {
+        let mut held = self.borrow_mut()
+        let value = f(&mut *held)
+        mem::replace(&mut *held, value)
+    }
+    /// Exchange the values of two cells, neither of which may be borrowed.
+    #[track_caller]
+    pub fn swap(&self, other: &RefCell<T>) {
+        mem::swap(&mut *self.borrow_mut(), &mut *other.borrow_mut())
+    }
+    /// The pointer to the value.
+    pub fn as_ptr(&self) -> *mut T {
+        &self.value as *const T as *mut T
+    }
+    /// The value, which nothing else can reach now.
+    pub fn get_mut(&mut self) -> &mut T {
+        &mut self.value
+    }
     /// The value, leaving `T::default()` in its place, panicking with `P0003`
     /// while it is borrowed.
     #[track_caller]
@@ -266,12 +412,12 @@ impl Display for BorrowMutError {
 impl Error for BorrowMutError {}
 
 /// A shared borrow of a `RefCell`'s value.
-pub struct Ref<'a, T> {
+pub struct Ref<'a, T> where T: ?Sized {
     value: *const T
     borrow: *const Cell<isize>
 }
 
-impl<T> Deref for Ref<T> {
+impl<T> Deref for Ref<T> where T: ?Sized {
     type Target = T
     fn deref(&self) -> &T {
         unsafe {
@@ -280,7 +426,7 @@ impl<T> Deref for Ref<T> {
     }
 }
 
-impl<T> Drop for Ref<T> {
+impl<T> Drop for Ref<T> where T: ?Sized {
     fn drop(&mut self) {
         let borrow = unsafe {
             &*self.borrow
@@ -290,12 +436,12 @@ impl<T> Drop for Ref<T> {
 }
 
 /// An exclusive borrow of a `RefCell`'s value.
-pub struct RefMut<'a, T> {
+pub struct RefMut<'a, T> where T: ?Sized {
     value: *mut T
     borrow: *const Cell<isize>
 }
 
-impl<T> Deref for RefMut<T> {
+impl<T> Deref for RefMut<T> where T: ?Sized {
     type Target = T
     fn deref(&self) -> &T {
         unsafe {
@@ -304,7 +450,7 @@ impl<T> Deref for RefMut<T> {
     }
 }
 
-impl<T> DerefMut for RefMut<T> {
+impl<T> DerefMut for RefMut<T> where T: ?Sized {
     fn deref_mut(&mut self) -> &mut T {
         unsafe {
             &mut *self.value
@@ -312,34 +458,165 @@ impl<T> DerefMut for RefMut<T> {
     }
 }
 
-impl<T> Drop for RefMut<T> {
+impl<T> Drop for RefMut<T> where T: ?Sized {
     fn drop(&mut self) {
         let borrow = unsafe {
             &*self.borrow
         }
-        borrow.set(0)
+        borrow.set(borrow.get() + 1)
     }
 }
 
-impl<T> Debug for Ref<T> where T: Debug {
+impl<'a, T> Ref<'a, T> where T: ?Sized {
+    /// One more shared borrow of the same value.
+    pub fn clone(this: &Ref<'a, T>) -> Ref<'a, T> {
+        let borrow = unsafe {
+            &*this.borrow
+        }
+        borrow.set(borrow.get() + 1)
+        Ref {
+            value: this.value,
+            borrow: this.borrow,
+        }
+    }
+    /// The borrow of a part of the value.
+    pub fn map<U, F>(this: Ref<'a, T>, f: F) -> Ref<'a, U> where U: ?Sized, F: FnOnce(&T) -> &U {
+        let value = f(&*this) as *const U
+        let borrow = this.borrow
+        mem::forget(this)
+        Ref {
+            value,
+            borrow,
+        }
+    }
+    /// The borrow of a part of the value, or `this` back when `f` has none.
+    pub fn filter_map<U, F>(this: Ref<'a, T>, f: F) -> Result<
+        Ref<'a, U>,
+        Ref<'a, T>,
+    > where U: ?Sized, F: FnOnce(&T) -> Option<&U> {
+        let value = match f(&*this) {
+            Some(part) => part as *const U
+            None => return Err(this)
+        }
+        let borrow = this.borrow
+        mem::forget(this)
+        Ok(
+            Ref {
+                value,
+                borrow,
+            },
+        )
+    }
+    /// The borrows of two parts of the value.
+    pub fn map_split<U, V, F>(this: Ref<'a, T>, f: F) -> (Ref<'a, U>, Ref<'a, V>) where U: ?Sized,
+        V: ?Sized, F: FnOnce(&T) -> (&U, &V) {
+        let (first, second) = f(&*this)
+        let (first, second) = (first as *const U, second as *const V)
+        let other = Ref::clone(&this)
+        let borrow = this.borrow
+        mem::forget(this)
+        mem::forget(other)
+        (
+            Ref {
+                value: first,
+                borrow,
+            },
+            Ref {
+                value: second,
+                borrow,
+            },
+        )
+    }
+}
+
+impl<'a, T> RefMut<'a, T> where T: ?Sized {
+    /// The borrow of a part of the value.
+    pub fn map<U, F>(this: RefMut<'a, T>, f: F) -> RefMut<'a, U> where U: ?Sized,
+        F: FnOnce(&mut T) -> &mut U {
+        let value = f(
+            unsafe {
+                &mut *this.value
+            },
+        ) as *mut U
+        let borrow = this.borrow
+        mem::forget(this)
+        RefMut {
+            value,
+            borrow,
+        }
+    }
+    /// The borrow of a part of the value, or `this` back when `f` has none.
+    pub fn filter_map<U, F>(this: RefMut<'a, T>, f: F) -> Result<
+        RefMut<'a, U>,
+        RefMut<'a, T>,
+    > where U: ?Sized, F: FnOnce(&mut T) -> Option<&mut U> {
+        let value = match f(
+            unsafe {
+                &mut *this.value
+            },
+        ) {
+            Some(part) => part as *mut U
+            None => return Err(this)
+        }
+        let borrow = this.borrow
+        mem::forget(this)
+        Ok(
+            RefMut {
+                value,
+                borrow,
+            },
+        )
+    }
+    /// The borrows of two parts of the value.
+    pub fn map_split<U, V, F>(this: RefMut<'a, T>, f: F) -> (
+        RefMut<'a, U>,
+        RefMut<'a, V>,
+    ) where U: ?Sized, V: ?Sized, F: FnOnce(&mut T) -> (&mut U, &mut V) {
+        let (first, second) = f(
+            unsafe {
+                &mut *this.value
+            },
+        )
+        let (first, second) = (first as *mut U, second as *mut V)
+        let borrow = this.borrow
+        mem::forget(this)
+        // One count for each part.
+        let count = unsafe {
+            &*borrow
+        }
+        count.set(count.get() - 1)
+        (
+            RefMut {
+                value: first,
+                borrow,
+            },
+            RefMut {
+                value: second,
+                borrow,
+            },
+        )
+    }
+}
+
+impl<T> Debug for Ref<T> where T: ?Sized + Debug {
     fn fmt(&self, formatter: &mut Formatter) {
         formatter.write_debug(&**self)
     }
 }
 
-impl<T> Display for Ref<T> where T: Display {
+impl<T> Display for Ref<T> where T: ?Sized + Display {
     fn fmt(&self, formatter: &mut Formatter) {
         formatter.write_display(&**self)
     }
 }
 
-impl<T> Debug for RefMut<T> where T: Debug {
+impl<T> Debug for RefMut<T> where T: ?Sized + Debug {
     fn fmt(&self, formatter: &mut Formatter) {
         formatter.write_debug(&**self)
     }
 }
 
-impl<T> Display for RefMut<T> where T: Display {
+impl<T> Display for RefMut<T> where T: ?Sized + Display {
     fn fmt(&self, formatter: &mut Formatter) {
         formatter.write_display(&**self)
     }
@@ -379,6 +656,18 @@ impl<T> PartialEq<Cell<T>> for Cell<T> where T: PartialEq<T> + Copy {
 }
 
 impl<T> Eq for Cell<T> where T: Eq + Copy {}
+
+impl<T> PartialOrd<Cell<T>> for Cell<T> where T: PartialOrd<T> + Copy {
+    fn partial_cmp(&self, other: &Cell<T>) -> Option<Ordering> {
+        self.get().partial_cmp(&other.get())
+    }
+}
+
+impl<T> Ord for Cell<T> where T: Ord + Copy {
+    fn cmp(&self, other: &Cell<T>) -> Ordering {
+        self.get().cmp(&other.get())
+    }
+}
 
 impl<T> Debug for RefCell<T> where T: Debug {
     fn fmt(&self, formatter: &mut Formatter) {

@@ -257,3 +257,65 @@ impl<'a, T> From<Vec<T>> for Cow<'a, [T]> where T: Clone {
         Cow::Owned(value)
     }
 }
+
+impl<'a> From<Cow<'a, str>> for Box<str> {
+    fn from(value: Cow<'a, str>) -> Box<str> {
+        Box::from(&*value)
+    }
+}
+
+impl<'a, T> From<Cow<'a, [T]>> for Box<[T]> where T: Clone {
+    fn from(value: Cow<'a, [T]>) -> Box<[T]> {
+        Box::from(value.into_owned())
+    }
+}
+
+impl<'a> From<Cow<'a, str>> for Rc<str> {
+    fn from(value: Cow<'a, str>) -> Rc<str> {
+        Rc::from(&*value)
+    }
+}
+
+impl<'a, T> From<Cow<'a, [T]>> for Rc<[T]> where T: Clone {
+    fn from(value: Cow<'a, [T]>) -> Rc<[T]> {
+        Rc::from(value.into_owned())
+    }
+}
+
+impl<'a> From<Cow<'a, str>> for Arc<str> {
+    fn from(value: Cow<'a, str>) -> Arc<str> {
+        Arc::from(&*value)
+    }
+}
+
+impl<'a, T> From<Cow<'a, [T]>> for Arc<[T]> where T: Clone {
+    fn from(value: Cow<'a, [T]>) -> Arc<[T]> {
+        Arc::from(value.into_owned())
+    }
+}
+
+/// A type that can be seen as a mutable `B`, Rust's `BorrowMut`; as with
+/// `Borrow`, it has to be imported.
+#[not_prelude]
+pub trait BorrowMut<B>: Borrow<B> where B: ?Sized {
+    /// The view.
+    fn borrow_mut(&mut self) -> &mut B
+}
+
+impl<T> BorrowMut<T> for T where T: ?Sized {
+    fn borrow_mut(&mut self) -> &mut T {
+        self
+    }
+}
+
+impl<T> BorrowMut<[T]> for Vec<T> {
+    fn borrow_mut(&mut self) -> &mut [T] {
+        self.as_mut_slice()
+    }
+}
+
+impl<T, const N: usize> BorrowMut<[T]> for [T; N] {
+    fn borrow_mut(&mut self) -> &mut [T] {
+        self
+    }
+}

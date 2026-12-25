@@ -99,6 +99,33 @@ extern "c" {
     fn shiba_rt_landlock_allow(ruleset: i32, path: *const u8, abi: i64, write: i32) -> i32
 }
 
+/// What a program ends with; `exit_process` ends it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExitCode { code: u8 }
+
+impl ExitCode {
+    /// All went well: 0.
+    pub const SUCCESS: ExitCode = ExitCode { code: 0 }
+    /// It failed: 1.
+    pub const FAILURE: ExitCode = ExitCode { code: 1 }
+    /// Stop the program with this code.
+    pub fn exit_process(self) -> ! {
+        exit(self.code as i32)
+    }
+}
+
+impl Default for ExitCode {
+    fn default() -> ExitCode {
+        ExitCode::SUCCESS
+    }
+}
+
+impl From<u8> for ExitCode {
+    fn from(code: u8) -> ExitCode {
+        ExitCode { code }
+    }
+}
+
 /// Stop the program with `code`.
 pub fn exit(code: i32) -> ! {
     unsafe {

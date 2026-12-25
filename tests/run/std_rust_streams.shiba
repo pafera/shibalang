@@ -1,0 +1,57 @@
+//! stdout:
+//! "one\n"
+//! ["two", "three\r"]
+//! abc 5
+//! [103, 104]
+//! [97, 98, 99, 100] [1, 1]
+//! [49, 50, 51, 52] WriteZero
+//! [9, 9, 49, 50] 4
+//!    7|end
+//! invalid digit found in string true
+//! UnexpectedEof
+//! exit: 0
+use std::io
+// `std::io` over memory, as in Rust.
+use std::io::{BufRead, BufReader, BufWriter, Cursor, Read, Seek, SeekFrom, Write}
+
+fn first_line(from: &mut impl BufRead) -> io::Result<String> {
+    let mut line = String::new()
+    from.read_line(&mut line)?
+    Ok(line)
+}
+
+fn main() -> io::Result<()> {
+    let mut from = &b"one\ntwo\r\nthree\r"[..]
+    println("{:?}", first_line(&mut from)?)
+    println("{:?}", from.lines().collect::<Result<Vec<_>, _>>()?)
+    let mut reader = BufReader::new(Cursor::new(b"abcdefgh".to_vec()))
+    let mut text = String::new()
+    reader.by_ref().take(3).read_to_string(&mut text)?
+    println("{text} {:?}", reader.buffer().len())
+    reader.seek(SeekFrom::Start(6))?
+    let tail: Vec<u8> = reader.bytes().map(fn(b) { b.unwrap() }).collect()
+    println("{tail:?}")
+    let mut both = (&b"ab"[..]).chain(&b"cd"[..])
+    let mut all = Vec::new()
+    both.read_to_end(&mut all)?
+    println(
+        "{all:?} {:?}",
+        Cursor::new("a,b,").split(b',').map(fn(p) { p.unwrap().len() }).collect::<Vec<_>>(),
+    )
+    let mut room = [0u8; 4]
+    let full = (&mut room[..]).write_all(b"12345").unwrap_err()
+    println("{room:?} {:?}", full.kind())
+    let mut at = Cursor::new(vec![9u8; 3])
+    at.set_position(2)
+    at.write_fmt(&format("{}", 12))?
+    println("{:?} {}", at.get_ref(), at.position())
+    let mut out = BufWriter::new(Vec::new())
+    out.write_fmt(&format("{:>4}|", 7))?
+    out.write_all(b"end")?
+    println("{}", String::from_utf8_lossy(&out.into_inner().unwrap()))
+    let bad = io::Error::other(&"text".parse::<i32>().unwrap_err().to_string())
+    println("{bad} {:?}", bad.get_ref().is_some())
+    let end = Cursor::new([1u8, 2]).read_exact(&mut [0; 3]).unwrap_err()
+    println("{:?}", end.kind())
+    Ok(())
+}

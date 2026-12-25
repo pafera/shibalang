@@ -18,6 +18,7 @@ use std::marker::Static
 use std::marker::Sync
 use std::option::Option
 use std::result::Result
+use std::sync::Arc
 
 /// Which type a value has. Two ids are equal exactly when the types are.
 #[derive(Clone, Copy)]
@@ -176,6 +177,62 @@ impl dyn Any + Send + Sync {
         Some(
             unsafe {
                 &mut *(self as *mut Self as *mut T)
+            },
+        )
+    }
+}
+
+impl Box<dyn Any> {
+    /// The value as a `T`, if it is one; else `self` back.
+    pub fn downcast<T>(self) -> Result<Box<T>, Box<dyn Any>> where T: Any {
+        if !(*self).is::<T>() {
+            return Err(self)
+        }
+        Ok(
+            unsafe {
+                Box::from_raw(Box::into_raw(self) as *mut T)
+            },
+        )
+    }
+}
+
+impl Box<dyn Any + Send> {
+    /// The value as a `T`, if it is one; else `self` back.
+    pub fn downcast<T>(self) -> Result<Box<T>, Box<dyn Any + Send>> where T: Any {
+        if !(*self).is::<T>() {
+            return Err(self)
+        }
+        Ok(
+            unsafe {
+                Box::from_raw(Box::into_raw(self) as *mut T)
+            },
+        )
+    }
+}
+
+impl Box<dyn Any + Send + Sync> {
+    /// The value as a `T`, if it is one; else `self` back.
+    pub fn downcast<T>(self) -> Result<Box<T>, Box<dyn Any + Send + Sync>> where T: Any {
+        if !(*self).is::<T>() {
+            return Err(self)
+        }
+        Ok(
+            unsafe {
+                Box::from_raw(Box::into_raw(self) as *mut T)
+            },
+        )
+    }
+}
+
+impl Arc<dyn Any + Send + Sync> {
+    /// The value as a `T`, if it is one; else `self` back.
+    pub fn downcast<T>(self) -> Result<Arc<T>, Arc<dyn Any + Send + Sync>> where T: Any {
+        if !(*self).is::<T>() {
+            return Err(self)
+        }
+        Ok(
+            unsafe {
+                Arc::from_raw(Arc::into_raw(self) as *const T)
             },
         )
     }

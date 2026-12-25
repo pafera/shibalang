@@ -5,11 +5,16 @@
 //! Ok(()) Err("late")
 //! first first
 //! 5 5 1
+//! true 7
+//! 1 of 3 led, worker
+//! true true
 //! exit: 0
 //! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
 // A `static LazyLock` builds its value once, on first use from any
 // thread; a `OnceLock` takes one `set`.
+use std::sync::Barrier
 use std::sync::LazyLock
+use std::sync::Once
 use std::sync::OnceLock
 use std::sync::atomic::AtomicU64
 use std::thread
@@ -55,4 +60,42 @@ fn main() {
         6
     })
     println("{a} {b} {}", calls.load())
+    // An initializer that panics leaves the cell empty, as in Rust.
+    let cell: OnceLock<i32> = OnceLock::new()
+    let failed = thread::scope(
+        fn(s) {
+            s.spawn(fn() -> i32 { *cell.get_or_init(fn() -> i32 { panic("no") }) }).join().is_err()
+        },
+    )
+    println("{failed} {}", cell.get_or_init(fn() -> i32 { 7 }))
+    let barrier = Barrier::new(3)
+    let leaders = AtomicU64::new(0)
+    let mut name = String::new()
+    thread::scope(
+        fn(s) {
+            for _ in 0..2 {
+                s.spawn(
+                    fn() {
+                        if barrier.wait().is_leader() {
+                            let _ = leaders.fetch_add(1)
+                        }
+                    },
+                )
+            }
+            if barrier.wait().is_leader() {
+                let _ = leaders.fetch_add(1)
+            }
+        },
+    )
+    let worker = thread::Builder::new().name("worker".to_string())
+    let named = worker.spawn(fn() -> String { thread::current().name().unwrap().to_string() })
+    name.push_str(&named.unwrap().join().unwrap())
+    println("{} of 3 led, {name}", leaders.load())
+    let once = Once::new()
+    let first = thread::scope(
+        fn(s) { s.spawn(fn() { once.call_once(fn() { panic("no") }) }).join().is_err() },
+    )
+    let mut poisoned = false
+    once.call_once_force(fn(state) { poisoned = state.is_poisoned() })
+    println("{first} {}", poisoned && once.is_completed())
 }

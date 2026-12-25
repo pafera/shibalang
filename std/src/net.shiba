@@ -2825,11 +2825,29 @@ impl From<u32> for Ipv4Addr {
     }
 }
 
-/// An address and a port: `SocketAddr::from(([127, 0, 0, 1], 80))`.
+/// An address and a port: `SocketAddr::from(([127, 0, 0, 1], 80))`. This is
+/// the one `From` of a `SocketAddr`: with a second, the integers of
+/// `([127, 0, 0, 1], port)` would not get a type.
 impl<I> From<(I, u16)> for SocketAddr where I: Into<IpAddr> {
     fn from(parts: (I, u16)) -> SocketAddr {
         let (ip, port) = parts
         SocketAddr::new(ip.into(), port)
+    }
+}
+
+impl SocketAddr {
+    /// Rust's `SocketAddr::V4(address)`: a `SocketAddr` is no enum here.
+    pub fn from_v4(address: SocketAddrV4) -> SocketAddr {
+        SocketAddr::new(IpAddr::V4(address.ip), address.port)
+    }
+    /// Rust's `SocketAddr::V6(address)`. Panics for a flow label or a scope id,
+    /// which a `SocketAddr` cannot hold.
+    #[track_caller]
+    pub fn from_v6(address: SocketAddrV6) -> SocketAddr {
+        if address.flowinfo != 0 || address.scope_id != 0 {
+            panic(&format("a `SocketAddr` holds no flow label and no scope id: {address}"))
+        }
+        SocketAddr::new(IpAddr::V6(address.ip), address.port)
     }
 }
 
@@ -2860,5 +2878,319 @@ impl From<[u8; 16]> for IpAddr {
 impl From<[u16; 8]> for IpAddr {
     fn from(segments: [u16; 8]) -> IpAddr {
         IpAddr::V6(Ipv6Addr::from(segments))
+    }
+}
+
+impl Ipv4Addr {
+    /// How many bits an address has.
+    pub const BITS: u32 = 32
+    /// The address as a number, `1.2.3.4` as `0x01020304`.
+    pub fn to_bits(self) -> u32 {
+        u32::from_be_bytes(self.octets)
+    }
+    /// The address of the number `bits`.
+    pub fn from_bits(bits: u32) -> Ipv4Addr {
+        Ipv4Addr { octets: bits.to_be_bytes() }
+    }
+    /// The address the four bytes spell.
+    pub fn from_octets(octets: [u8; 4]) -> Ipv4Addr {
+        Ipv4Addr { octets }
+    }
+    /// `::a.b.c.d`.
+    pub fn to_ipv6_compatible(&self) -> Ipv6Addr {
+        self.in_ipv6(0)
+    }
+    /// `::ffff:a.b.c.d`.
+    pub fn to_ipv6_mapped(&self) -> Ipv6Addr {
+        self.in_ipv6(0xffff)
+    }
+    fn in_ipv6(&self, mark: u16) -> Ipv6Addr {
+        let [a, b, c, d] = self.octets
+        let high = a as u16 * 256 + b as u16
+        let low = c as u16 * 256 + d as u16
+        Ipv6Addr { segments: [0, 0, 0, 0, 0, mark, high, low] }
+    }
+}
+
+impl Ipv6Addr {
+    /// How many bits an address has.
+    pub const BITS: u32 = 128
+    /// The address as a number.
+    pub fn to_bits(self) -> u128 {
+        u128::from(self)
+    }
+    /// The address of the number `bits`.
+    pub fn from_bits(bits: u128) -> Ipv6Addr {
+        Ipv6Addr::from(bits)
+    }
+    /// The address the eight segments spell.
+    pub fn from_segments(segments: [u16; 8]) -> Ipv6Addr {
+        Ipv6Addr { segments }
+    }
+    /// The address the 16 bytes spell.
+    pub fn from_octets(octets: [u8; 16]) -> Ipv6Addr {
+        Ipv6Addr::from_bytes(&octets)
+    }
+    /// The IPv4 address of `::a.b.c.d` and `::ffff:a.b.c.d`.
+    pub fn to_ipv4(&self) -> Option<Ipv4Addr> {
+        self.to_ipv4_mapped().or(self.to_ipv4_compatible())
+    }
+    /// The IPv4 address of `::ffff:a.b.c.d`, else the address itself.
+    pub fn to_canonical(&self) -> IpAddr {
+        match self.to_ipv4_mapped() {
+            Some(address) => IpAddr::V4(address)
+            None => IpAddr::V6(*self)
+        }
+    }
+}
+
+impl IpAddr {
+    /// Whether this is an IPv4 address.
+    pub fn is_ipv4(&self) -> bool {
+        match self {
+            IpAddr::V4(_) => true
+            IpAddr::V6(_) => false
+        }
+    }
+    /// Whether this is an IPv6 address.
+    pub fn is_ipv6(&self) -> bool {
+        !self.is_ipv4()
+    }
+    /// The IPv4 address of `::ffff:a.b.c.d`, else the address itself.
+    pub fn to_canonical(&self) -> IpAddr {
+        match self {
+            IpAddr::V4(address) => IpAddr::V4(*address)
+            IpAddr::V6(address) => address.to_canonical()
+        }
+    }
+}
+
+impl PartialEq<Ipv4Addr> for IpAddr {
+    fn eq(&self, other: &Ipv4Addr) -> bool {
+        *self == IpAddr::V4(*other)
+    }
+}
+
+impl PartialEq<IpAddr> for Ipv4Addr {
+    fn eq(&self, other: &IpAddr) -> bool {
+        IpAddr::V4(*self) == *other
+    }
+}
+
+impl PartialEq<Ipv6Addr> for IpAddr {
+    fn eq(&self, other: &Ipv6Addr) -> bool {
+        *self == IpAddr::V6(*other)
+    }
+}
+
+impl PartialEq<IpAddr> for Ipv6Addr {
+    fn eq(&self, other: &IpAddr) -> bool {
+        IpAddr::V6(*self) == *other
+    }
+}
+
+impl SocketAddr {
+    /// Change the address, not the port.
+    pub fn set_ip(&mut self, ip: IpAddr) {
+        *self = SocketAddr::new(ip, self.port)
+    }
+    /// Change the port.
+    pub fn set_port(&mut self, port: u16) {
+        self.port = port
+    }
+}
+
+impl PartialOrd for SocketAddr {
+    fn partial_cmp(&self, other: &SocketAddr) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for SocketAddr {
+    fn cmp(&self, other: &SocketAddr) -> Ordering {
+        self.ip().cmp(&other.ip()).then(self.port.cmp(&other.port))
+    }
+}
+
+/// An IPv4 address with a port.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SocketAddrV4 {
+    ip: Ipv4Addr
+    port: u16
+}
+
+impl SocketAddrV4 {
+    /// The address `ip` and `port` name.
+    pub const fn new(ip: Ipv4Addr, port: u16) -> SocketAddrV4 {
+        SocketAddrV4 {
+            ip,
+            port,
+        }
+    }
+    /// The address without its port.
+    pub fn ip(&self) -> &Ipv4Addr {
+        &self.ip
+    }
+    /// The port number.
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+    /// Change the address, not the port.
+    pub fn set_ip(&mut self, ip: Ipv4Addr) {
+        self.ip = ip
+    }
+    /// Change the port.
+    pub fn set_port(&mut self, port: u16) {
+        self.port = port
+    }
+}
+
+impl Display for SocketAddrV4 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.pad(&format("{}:{}", self.ip, self.port))
+    }
+}
+
+impl Debug for SocketAddrV4 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        Display::fmt(self, formatter)
+    }
+}
+
+/// The number the decimal digits `text` spell; a sign is refused.
+fn plain_number<T>(text: &str) -> Option<T> where T: FromStr {
+    if text.is_empty() || !text.bytes().all(fn(byte) { byte.is_ascii_digit() }) {
+        return None
+    }
+    text.parse::<T>().ok()
+}
+
+impl FromStr for SocketAddrV4 {
+    type Err = AddrParseError
+    fn from_str(text: &str) -> Result<SocketAddrV4, AddrParseError> {
+        let parse = fn() -> Option<SocketAddrV4> {
+            let (ip, port) = text.split_once(':')?
+            Some(SocketAddrV4::new(Ipv4Addr::parse(ip)?, plain_number(port)?))
+        }
+        parse().ok_or(AddrParseError::socket())
+    }
+}
+
+impl ToSocketAddrs for SocketAddrV4 {
+    fn to_socket_addrs(&self) -> Result<Vec<SocketAddr>, io::Error> {
+        Ok(vec![SocketAddr::from_v4(*self)])
+    }
+}
+
+/// An IPv6 address with a port, a flow label and a scope id.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SocketAddrV6 {
+    ip: Ipv6Addr
+    port: u16
+    flowinfo: u32
+    scope_id: u32
+}
+
+impl SocketAddrV6 {
+    /// The address the parts name.
+    pub const fn new(ip: Ipv6Addr, port: u16, flowinfo: u32, scope_id: u32) -> SocketAddrV6 {
+        SocketAddrV6 {
+            ip,
+            port,
+            flowinfo,
+            scope_id,
+        }
+    }
+    /// The address alone.
+    pub fn ip(&self) -> &Ipv6Addr {
+        &self.ip
+    }
+    /// The port number.
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+    /// The traffic class and flow label.
+    pub fn flowinfo(&self) -> u32 {
+        self.flowinfo
+    }
+    /// Which interface a link-local address is on.
+    pub fn scope_id(&self) -> u32 {
+        self.scope_id
+    }
+    /// Change the address alone.
+    pub fn set_ip(&mut self, ip: Ipv6Addr) {
+        self.ip = ip
+    }
+    /// Change the port.
+    pub fn set_port(&mut self, port: u16) {
+        self.port = port
+    }
+    /// Change the traffic class and flow label.
+    pub fn set_flowinfo(&mut self, flowinfo: u32) {
+        self.flowinfo = flowinfo
+    }
+    /// Change the scope id.
+    pub fn set_scope_id(&mut self, scope_id: u32) {
+        self.scope_id = scope_id
+    }
+}
+
+impl Display for SocketAddrV6 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let text = if self.scope_id == 0 {
+            format("[{}]:{}", self.ip, self.port)
+        } else {
+            format("[{}%{}]:{}", self.ip, self.scope_id, self.port)
+        }
+        formatter.pad(&text)
+    }
+}
+
+impl Debug for SocketAddrV6 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        Display::fmt(self, formatter)
+    }
+}
+
+impl FromStr for SocketAddrV6 {
+    type Err = AddrParseError
+    fn from_str(text: &str) -> Result<SocketAddrV6, AddrParseError> {
+        let parse = fn() -> Option<SocketAddrV6> {
+            let (ip, port) = text.strip_prefix('[')?.split_once("]:")?
+            let (ip, scope) = match ip.split_once('%') {
+                Some((ip, scope)) => (ip, plain_number(scope)?)
+                None => (ip, 0u32)
+            }
+            Some(SocketAddrV6::new(Ipv6Addr::parse(ip)?, plain_number(port)?, 0, scope))
+        }
+        parse().ok_or(AddrParseError::socket())
+    }
+}
+
+/// Panics for a flow label or a scope id, which a `SocketAddr` cannot hold.
+impl ToSocketAddrs for SocketAddrV6 {
+    fn to_socket_addrs(&self) -> Result<Vec<SocketAddr>, io::Error> {
+        if self.flowinfo != 0 || self.scope_id != 0 {
+            return Err(
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "a flow label or a scope id is not supported",
+                ),
+            )
+        }
+        Ok(vec![SocketAddr::from_v6(*self)])
+    }
+}
+
+impl ToSocketAddrs for (Ipv6Addr, u16) {
+    fn to_socket_addrs(&self) -> Result<Vec<SocketAddr>, io::Error> {
+        Ok(vec![SocketAddr::new(IpAddr::V6(self.0), self.1)])
+    }
+}
+
+/// Every address of the slice, in order.
+impl<'a> ToSocketAddrs for &'a [SocketAddr] {
+    fn to_socket_addrs(&self) -> Result<Vec<SocketAddr>, io::Error> {
+        Ok(self.to_vec())
     }
 }

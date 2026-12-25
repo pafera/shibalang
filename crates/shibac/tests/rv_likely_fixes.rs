@@ -444,7 +444,7 @@ fn fixed(source: &str) -> String {
     fs::read_to_string(tmp.path().join("src/main.shiba")).expect("source")
 }
 
-/// A renamed import keeps its name, a split `use` keeps its comments,
+/// An import under Rust's path stays, a split `use` keeps its comments,
 /// and `panic!("{{")` keeps meaning `{`.
 #[test]
 fn certain_rewrites_keep_names_comments_and_braces() {
@@ -452,10 +452,9 @@ fn certain_rewrites_keep_names_comments_and_braces() {
         "use std::collections::btree_map::Entry\nfn main() {\n    let mut b: std::collections::BTreeMap<i32, i32> = std::collections::BTreeMap::new()\n    let e = b.entry(1)\n}\n",
     );
     assert!(
-        text.starts_with("use std::collections::BTreeEntry as Entry\n"),
+        text.starts_with("use std::collections::btree_map::Entry\n"),
         "{text}"
     );
-    assert!(!text.contains("use std::collections::Entry"), "{text}");
     let text = fixed(
         "use std::collections::{\n    // keep me\n    HashMap as Map, // trailing\n    HashSet, // other\n}\nfn main() {\n    let m: Map<i32, i32> = Map::new()\n}\n",
     );

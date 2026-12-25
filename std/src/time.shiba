@@ -11,6 +11,7 @@ use std::fmt::Formatter
 use std::fmt::format
 use std::hash::Hash
 use std::hash::Hasher
+use std::iter_ext::Sum
 use std::num::ParseError
 use std::ops::Add
 use std::ops::AddAssign
@@ -25,6 +26,7 @@ use std::panic::panic
 use std::panic::panic_with
 use std::result::Result
 use std::string::String
+use std::vec::Vec
 
 extern "c" {
     /// The monotonic clock, in nanoseconds since an unspecified start.
@@ -91,15 +93,93 @@ impl Duration {
             nanos: (nanos % 1000000000) as u32,
         }
     }
-    /// `secs` seconds, rounded to the nearest nanosecond; must not be negative.
+    /// `secs` seconds, rounded to the nearest nanosecond. Panics when that is
+    /// negative or too large.
     #[track_caller]
     pub fn from_secs_f64(secs: f64) -> Duration {
-        if secs < 0.0 || secs.is_nan() {
-            panic("cannot convert a negative or NaN number of seconds to a Duration")
+        match Duration::try_from_secs_f64(secs) {
+            Ok(duration) => duration
+            Err(error) => panic(&format("{error}"))
         }
-        let whole = secs.floor()
-        let nanos = ((secs - whole) * 1000000000.0).round()
-        Duration::new(whole as u64, nanos as u32)
+    }
+    /// `from_secs_f64` of an `f32`.
+    #[track_caller]
+    pub fn from_secs_f32(secs: f32) -> Duration {
+        Duration::from_secs_f64(secs as f64)
+    }
+    /// `from_secs_f64`, or an error where it would panic.
+    pub fn try_from_secs_f64(secs: f64) -> Result<Duration, TryFromFloatSecsError> {
+        if secs < 0.0 {
+            return Err(TryFromFloatSecsError { negative: true })
+        }
+        let bits = secs.to_bits()
+        let mantissa = ((bits & 0xFFFFFFFFFFFFF) | 0x10000000000000) as u128
+        let exponent = ((bits >> 52) & 0x7FF) as i32 - 1023
+        if exponent >= 64 {
+            return Err(TryFromFloatSecsError { negative: false })
+        }
+        // The value is `mantissa * 2^(exponent - 52)`; below 2^-31 it rounds to 0.
+        if exponent < -31 {
+            return Ok(Duration::ZERO)
+        }
+        if exponent >= 52 {
+            return Ok(Duration::from_secs((mantissa << (exponent - 52) as u32) as u64))
+        }
+        let shift = (52 - exponent) as u32
+        let whole = (mantissa >> shift) as u64
+        let scaled = (mantissa & (1u128 << shift) - 1) * 1000000000
+        let mut nanos = (scaled >> shift) as u32
+        let rest = scaled & (1u128 << shift) - 1
+        let half = 1u128 << shift - 1
+        // To the nearest, a tie to the even one.
+        if rest > half || (rest == half && nanos % 2 == 1) {
+            nanos += 1
+        }
+        Ok(Duration::new(whole, nanos))
+    }
+    /// `from_secs_f32`, or an error where it would panic.
+    pub fn try_from_secs_f32(secs: f32) -> Result<Duration, TryFromFloatSecsError> {
+        Duration::try_from_secs_f64(secs as f64)
+    }
+    /// `minutes` minutes.
+    #[track_caller]
+    pub const fn from_mins(minutes: u64) -> Duration {
+        Duration::from_secs(minutes * 60)
+    }
+    /// `hours` hours.
+    #[track_caller]
+    pub const fn from_hours(hours: u64) -> Duration {
+        Duration::from_secs(hours * 3600)
+    }
+    /// The duration times `factor`.
+    #[track_caller]
+    pub fn mul_f64(self, factor: f64) -> Duration {
+        Duration::from_secs_f64(factor * self.as_secs_f64())
+    }
+    /// The duration times `factor`.
+    #[track_caller]
+    pub fn mul_f32(self, factor: f32) -> Duration {
+        Duration::from_secs_f32(factor * self.as_secs_f32())
+    }
+    /// The duration divided by `divisor`.
+    #[track_caller]
+    pub fn div_f64(self, divisor: f64) -> Duration {
+        Duration::from_secs_f64(self.as_secs_f64() / divisor)
+    }
+    /// The duration divided by `divisor`.
+    #[track_caller]
+    pub fn div_f32(self, divisor: f32) -> Duration {
+        Duration::from_secs_f32(self.as_secs_f32() / divisor)
+    }
+    /// How many times `other` goes into the duration.
+    pub fn div_duration_f64(self, other: Duration) -> f64 {
+        let mine = self.secs as f64 * 1000000000.0 + self.nanos as f64
+        mine / (other.secs as f64 * 1000000000.0 + other.nanos as f64)
+    }
+    /// How many times `other` goes into the duration.
+    pub fn div_duration_f32(self, other: Duration) -> f32 {
+        let mine = self.secs as f32 * 1000000000.0f32 + self.nanos as f32
+        mine / (other.secs as f32 * 1000000000.0f32 + other.nanos as f32)
     }
     /// The whole seconds.
     pub fn as_secs(&self) -> u64 {
@@ -298,6 +378,38 @@ impl Duration {
         )
     }
 }
+
+/// Seconds that are no `Duration`: negative, NaN or too many.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TryFromFloatSecsError { negative: bool }
+
+impl Debug for TryFromFloatSecsError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let kind = if self.negative {
+            "Negative"
+        } else {
+            "OverflowOrNan"
+        }
+        formatter.debug_struct("TryFromFloatSecsError").field(
+            "kind",
+            &std::fmt::from_fn(move fn(f) { f.write_str(kind) }),
+        ).finish()
+    }
+}
+
+impl Display for TryFromFloatSecsError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.pad(
+            if self.negative {
+                "cannot convert float seconds to Duration: value is negative"
+            } else {
+                "cannot convert float seconds to Duration: value is either too big or NaN"
+            },
+        )
+    }
+}
+
+impl std::error::Error for TryFromFloatSecsError {}
 
 impl Add<Duration> for Duration {
     type Output = Duration
@@ -646,6 +758,17 @@ impl SystemTime {
         } else {
             None
         }
+    }
+    /// `duration_since` as Rust has it: the error tells how far apart they are.
+    pub fn try_duration_since(&self, earlier: SystemTime) -> Result<Duration, SystemTimeError> {
+        if *self >= earlier {
+            return Ok(apart(*self, earlier))
+        }
+        Err(SystemTimeError { apart: apart(earlier, *self) })
+    }
+    /// The time since this one, or an error when it is still to come.
+    pub fn elapsed(&self) -> Result<Duration, SystemTimeError> {
+        SystemTime::now().try_duration_since(*self)
     }
     /// This time `span` later, or `None` when that is past what a
     /// `SystemTime` can hold.
@@ -1834,3 +1957,44 @@ fn at_utc(year: i64, month: u8, day: i64, hour: i64, minute: i64, second: i64) -
         },
     )
 }
+
+impl Sum<Duration> for Duration {
+    #[track_caller]
+    fn sum_items(items: Vec<Duration>) -> Duration {
+        let mut total = Duration::ZERO
+        for item in items {
+            total += item
+        }
+        total
+    }
+}
+
+impl Sum<&Duration> for Duration {
+    #[track_caller]
+    fn sum_items(items: Vec<&Duration>) -> Duration {
+        let mut total = Duration::ZERO
+        for item in items {
+            total += *item
+        }
+        total
+    }
+}
+
+/// One time is before another where it should be after it.
+#[derive(Clone, Debug)]
+pub struct SystemTimeError { apart: Duration }
+
+impl SystemTimeError {
+    /// How far apart the two are.
+    pub fn duration(&self) -> Duration {
+        self.apart
+    }
+}
+
+impl Display for SystemTimeError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("second time provided was later than self")
+    }
+}
+
+impl std::error::Error for SystemTimeError {}

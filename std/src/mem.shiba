@@ -1,6 +1,17 @@
+use std::alloc
+use std::clone::Clone
+use std::cmp::Eq
+use std::cmp::PartialEq
 use std::default::Default
+use std::fmt::Debug
+use std::fmt::Formatter
+use std::hash::Hash
+use std::hash::Hasher
 use std::intrinsics
 use std::libc
+use std::marker::Copy
+use std::marker::PhantomData
+use std::panic::panic
 use std::ptr
 use std::result::Result
 use std::vec::Vec
@@ -249,4 +260,191 @@ fn rarity(byte: u8) -> u32 {
         return 20
     }
     5
+}
+
+/// A type whose values know their size: `size_of_val` and `align_of_val`.
+pub trait ValueLayout {
+    /// The size in bytes.
+    fn value_size(&self) -> usize
+    /// The alignment in bytes.
+    fn value_align(&self) -> usize
+}
+
+impl<T> ValueLayout for T where T: Sized {
+    fn value_size(&self) -> usize {
+        size_of::<T>()
+    }
+    fn value_align(&self) -> usize {
+        align_of::<T>()
+    }
+}
+
+impl<T> ValueLayout for [T] {
+    fn value_size(&self) -> usize {
+        self.len() * size_of::<T>()
+    }
+    fn value_align(&self) -> usize {
+        align_of::<T>()
+    }
+}
+
+impl ValueLayout for str {
+    fn value_size(&self) -> usize {
+        self.len()
+    }
+    fn value_align(&self) -> usize {
+        1
+    }
+}
+
+/// The size in bytes of what `value` refers to: all of a slice, not its reference.
+pub fn size_of_val<T>(value: &T) -> usize where T: ?Sized + ValueLayout {
+    value.value_size()
+}
+
+/// The alignment in bytes of what `value` refers to.
+pub fn align_of_val<T>(value: &T) -> usize where T: ?Sized + ValueLayout {
+    value.value_align()
+}
+
+/// Whether dropping a `T` runs any code.
+pub fn needs_drop<T>() -> bool {
+    intrinsics::needs_drop::<T>()
+}
+
+/// Which variant a value of an enum is.
+pub struct Discriminant<T> {
+    value: i128
+    marker: PhantomData<fn() -> T>
+}
+
+/// Which variant `value` is; equal for two of the same one, whatever they hold.
+pub fn discriminant<T>(value: &T) -> Discriminant<T> {
+    Discriminant {
+        value: intrinsics::discriminant_value(value),
+        marker: PhantomData,
+    }
+}
+
+impl<T> PartialEq<Discriminant<T>> for Discriminant<T> {
+    fn eq(&self, other: &Discriminant<T>) -> bool {
+        self.value == other.value
+    }
+}
+
+impl<T> Eq for Discriminant<T> {}
+
+impl<T> Clone for Discriminant<T> {
+    fn clone(&self) -> Discriminant<T> {
+        *self
+    }
+}
+
+impl<T> Copy for Discriminant<T> {}
+
+impl<T> Hash for Discriminant<T> {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        (self.value as isize).hash(&mut *state)
+    }
+}
+
+impl<T> Debug for Discriminant<T> {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.debug_tuple("Discriminant").field(&self.value).finish()
+    }
+}
+
+/// The `T` whose bytes are all zero, which must be one.
+pub unsafe fn zeroed<T>() -> T {
+    let block = alloc::alloc_zeroed(size_of::<T>(), align_of::<T>())
+    unsafe {
+        let value = ptr::read(block as *const T)
+        alloc::dealloc(block, size_of::<T>(), align_of::<T>())
+        value
+    }
+}
+
+/// The bits of what `source` refers to as a `U`, which must be no larger.
+pub unsafe fn transmute_copy<T, U>(source: &T) -> U {
+    if size_of::<U>() > size_of::<T>() {
+        panic("cannot transmute_copy if Dst is larger than Src")
+    }
+    unsafe {
+        ptr::read_unaligned(source as *const T as *const U)
+    }
+}
+
+/// Room for a `T` that may not hold one yet. Only one of a `Copy` type can be
+/// made: a value of another type would be dropped with it.
+#[repr(transparent)]
+pub struct MaybeUninit<T> { value: T }
+
+impl<T> MaybeUninit<T> {
+    /// Room that holds `value`.
+    pub const fn new(value: T) -> MaybeUninit<T> where T: Copy {
+        MaybeUninit { value }
+    }
+    /// Room that holds nothing yet; its bytes are zero.
+    pub fn uninit() -> MaybeUninit<T> where T: Copy {
+        MaybeUninit::zeroed()
+    }
+    /// Room whose bytes are zero.
+    pub fn zeroed() -> MaybeUninit<T> where T: Copy {
+        unsafe {
+            zeroed::<MaybeUninit<T>>()
+        }
+    }
+    /// Put `value` here. What was here before is not dropped.
+    pub fn write(&mut self, value: T) -> &mut T {
+        unsafe {
+            ptr::write(&mut self.value as *mut T, value)
+        }
+        &mut self.value
+    }
+    /// Where the value is or will be.
+    pub fn as_ptr(&self) -> *const T {
+        &self.value as *const T
+    }
+    /// Where the value is or will be, mutably.
+    pub fn as_mut_ptr(&mut self) -> *mut T {
+        &mut self.value as *mut T
+    }
+    /// The value, which must be there.
+    pub unsafe fn assume_init(self) -> T {
+        self.value
+    }
+    /// A copy of the value's bits, which must be there.
+    pub unsafe fn assume_init_read(&self) -> T {
+        unsafe {
+            ptr::read(self.as_ptr())
+        }
+    }
+    /// The value, which must be there.
+    pub unsafe fn assume_init_ref(&self) -> &T {
+        &self.value
+    }
+    /// The value, mutably, which must be there.
+    pub unsafe fn assume_init_mut(&mut self) -> &mut T {
+        &mut self.value
+    }
+    /// Drop the value, which must be there, in place.
+    pub unsafe fn assume_init_drop(&mut self) {
+        unsafe {
+            ptr::drop_in_place(self.as_mut_ptr())
+        }
+    }
+}
+
+impl<T> Clone for MaybeUninit<T> where T: Copy {
+    fn clone(&self) -> MaybeUninit<T> {
+        *self
+    }
+}
+
+impl<T> Copy for MaybeUninit<T> where T: Copy {}
+
+impl<T> Debug for MaybeUninit<T> {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&format("MaybeUninit<{}>", intrinsics::type_name::<T>()))
+    }
 }

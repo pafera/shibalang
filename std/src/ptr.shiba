@@ -1,9 +1,21 @@
+use std::clone::Clone
+use std::cmp::Eq
+use std::cmp::Ord
+use std::cmp::Ordering
 use std::cmp::PartialEq
+use std::cmp::PartialOrd
+use std::convert::From
 use std::fmt::Debug
 use std::fmt::Formatter
+use std::hash::Hash
+use std::hash::Hasher
 use std::intrinsics
 use std::libc
+use std::marker::Copy
+use std::mem::align_of
 use std::mem::size_of
+use std::option::Option
+use std::panic::panic
 
 /// The null pointer.
 pub const fn null<T>() -> *const T {
@@ -156,5 +168,613 @@ impl<T> Debug for *const T {
 impl<T> Debug for *mut T {
     fn fmt(&self, formatter: &mut Formatter) {
         formatter.write_str(&format("{:#x}", *self as usize))
+    }
+}
+
+extern "c" {
+    fn shiba_rt_black_box(pointer: *mut u8)
+}
+
+/// Bytes with no alignment of their own.
+#[repr(packed)]
+struct Unaligned<T> { value: T }
+
+/// The value `source` points at, which need not be aligned.
+pub unsafe fn read_unaligned<T>(source: *const T) -> T {
+    let packed = unsafe {
+        read(source as *const Unaligned<T>)
+    }
+    packed.value
+}
+
+/// Write `value` where `destination` points, which need not be aligned.
+pub unsafe fn write_unaligned<T>(destination: *mut T, value: T) {
+    unsafe {
+        write(destination as *mut Unaligned<T>, Unaligned { value })
+    }
+}
+
+/// `read`, which the compiler neither drops nor joins with another.
+pub unsafe fn read_volatile<T>(source: *const T) -> T {
+    unsafe {
+        shiba_rt_black_box(source as *mut u8)
+        read(source)
+    }
+}
+
+/// `write`, which the compiler neither drops nor joins with another.
+pub unsafe fn write_volatile<T>(destination: *mut T, value: T) {
+    unsafe {
+        write(destination, value)
+        shiba_rt_black_box(destination as *mut u8)
+    }
+}
+
+/// Set every byte of `count` values at `destination` to `byte`.
+pub unsafe fn write_bytes<T>(destination: *mut T, byte: u8, count: usize) {
+    let _filled = unsafe {
+        libc::memset(destination as *mut u8, byte as i32, count * size_of::<T>())
+    }
+}
+
+/// Exchange the values at `a` and `b`, which may overlap.
+pub unsafe fn swap<T>(a: *mut T, b: *mut T) {
+    unsafe {
+        let left = read(a)
+        // The blocks may overlap, so `b` moves before `left` is written.
+        copy(b as *const T, a, 1)
+        write(b, left)
+    }
+}
+
+/// Exchange `count` values at `a` with those at `b`, which may not overlap.
+pub unsafe fn swap_nonoverlapping<T>(a: *mut T, b: *mut T, count: usize) {
+    for at in 0..count {
+        unsafe {
+            swap(a.add(at), b.add(at))
+        }
+    }
+}
+
+/// Write `value` where `destination` points and return what was there.
+pub unsafe fn replace<T>(destination: *mut T, value: T) -> T {
+    unsafe {
+        let old = read(destination)
+        write(destination, value)
+        old
+    }
+}
+
+/// `value` as a pointer.
+pub const fn from_ref<T>(value: &T) -> *const T where T: ?Sized {
+    value
+}
+
+/// `value` as a mutable pointer.
+pub const fn from_mut<T>(value: &mut T) -> *mut T where T: ?Sized {
+    value
+}
+
+/// A pointer that is aligned and not null, and leads nowhere.
+pub const fn dangling<T>() -> *const T {
+    intrinsics::align_of::<T>() as *const T
+}
+
+/// `dangling`, mutably.
+pub const fn dangling_mut<T>() -> *mut T {
+    intrinsics::align_of::<T>() as *mut T
+}
+
+/// The pointer to a slice of `length` values at `pointer`.
+pub fn slice_from_raw_parts<T>(pointer: *const T, length: usize) -> *const [T] {
+    unsafe {
+        intrinsics::slice_from_raw_parts(pointer, length) as *const [T]
+    }
+}
+
+/// The mutable pointer to a slice of `length` values at `pointer`.
+pub fn slice_from_raw_parts_mut<T>(pointer: *mut T, length: usize) -> *mut [T] {
+    unsafe {
+        intrinsics::slice_from_raw_parts_mut(pointer, length) as *mut [T]
+    }
+}
+
+/// Whether two pointers have the same address, whatever they point at.
+pub fn addr_eq<T, U>(a: *const T, b: *const U) -> bool where T: ?Sized, U: ?Sized {
+    a as *const u8 as usize == b as *const u8 as usize
+}
+
+/// Hash the address `pointer` holds, not what is there.
+pub fn hash<T, S>(pointer: *const T, state: &mut S) where S: Hasher {
+    state.write_usize(pointer as usize)
+}
+
+impl<T> *const T {
+    /// The pointer as one to a `U`.
+    pub fn cast<U>(self) -> *const U {
+        self as *const U
+    }
+    /// The address.
+    pub fn addr(self) -> usize {
+        self as usize
+    }
+    /// The value, unless the pointer is null.
+    pub unsafe fn as_ref<'a>(self) -> Option<&'a T> {
+        if self.is_null() {
+            return None
+        }
+        Some(
+            unsafe {
+                &*self
+            },
+        )
+    }
+    /// `add`, which may leave the block it points into.
+    pub fn wrapping_add(self, count: usize) -> *const T {
+        (self as usize).wrapping_add(count.wrapping_mul(size_of::<T>())) as *const T
+    }
+    /// `sub`, which may leave the block it points into.
+    pub fn wrapping_sub(self, count: usize) -> *const T {
+        (self as usize).wrapping_sub(count.wrapping_mul(size_of::<T>())) as *const T
+    }
+    /// `offset`, which may leave the block it points into.
+    pub fn wrapping_offset(self, count: isize) -> *const T {
+        self.wrapping_add(count as usize)
+    }
+    /// The pointer `count` bytes on.
+    pub fn byte_add(self, count: usize) -> *const T {
+        (self as *const u8).add(count) as *const T
+    }
+    /// The pointer `count` bytes back.
+    pub fn byte_sub(self, count: usize) -> *const T {
+        (self as *const u8).sub(count) as *const T
+    }
+    /// The pointer `count` bytes on (back when negative).
+    pub fn byte_offset(self, count: isize) -> *const T {
+        (self as *const u8).offset(count) as *const T
+    }
+    /// How many values this pointer is past `origin`, in the same block.
+    #[track_caller]
+    pub unsafe fn offset_from(self, origin: *const T) -> isize {
+        if size_of::<T>() == 0 {
+            panic("assertion failed: 0 < pointee_size && pointee_size <= isize::MAX as usize")
+        }
+        (self as usize).wrapping_sub(origin as usize) as isize / size_of::<T>() as isize
+    }
+    /// `offset_from`, where `origin` is not past this pointer.
+    #[track_caller]
+    pub unsafe fn offset_from_unsigned(self, origin: *const T) -> usize {
+        unsafe {
+            self.offset_from(origin) as usize
+        }
+    }
+    /// Whether the address is a multiple of `T`'s alignment.
+    pub fn is_aligned(self) -> bool {
+        self as usize % align_of::<T>() == 0
+    }
+    /// How many values on the pointer is aligned to `align`; `usize::MAX` when
+    /// it never is.
+    #[track_caller]
+    pub fn align_offset(self, align: usize) -> usize {
+        if !align.is_power_of_two() {
+            panic("align_offset: align is not a power-of-two")
+        }
+        let size = size_of::<T>()
+        let start = self as usize
+        let mut count = 0
+        while count < align {
+            if start.wrapping_add(count.wrapping_mul(size)) % align == 0 {
+                return count
+            }
+            if size == 0 {
+                break
+            }
+            count += 1
+        }
+        usize::MAX
+    }
+    /// The value pointed at, which need not be aligned.
+    pub unsafe fn read_unaligned(self) -> T {
+        unsafe {
+            read_unaligned(self as *const T)
+        }
+    }
+    /// The value pointed at; see `std::ptr::read_volatile`.
+    pub unsafe fn read_volatile(self) -> T {
+        unsafe {
+            read_volatile(self as *const T)
+        }
+    }
+    /// Copy `count` values to `destination`, which may overlap.
+    pub unsafe fn copy_to(self, destination: *mut T, count: usize) {
+        unsafe {
+            copy(self as *const T, destination, count)
+        }
+    }
+    /// Copy `count` values to `destination`, which may not overlap.
+    pub unsafe fn copy_to_nonoverlapping(self, destination: *mut T, count: usize) {
+        unsafe {
+            copy_nonoverlapping(self as *const T, destination, count)
+        }
+    }
+    /// The pointer as a mutable one.
+    pub fn cast_mut(self) -> *mut T {
+        self as *mut T
+    }
+}
+
+impl<T> *mut T {
+    /// The pointer as one to a `U`.
+    pub fn cast<U>(self) -> *mut U {
+        self as *mut U
+    }
+    /// The address.
+    pub fn addr(self) -> usize {
+        self as usize
+    }
+    /// The value, unless the pointer is null.
+    pub unsafe fn as_ref<'a>(self) -> Option<&'a T> {
+        if self.is_null() {
+            return None
+        }
+        Some(
+            unsafe {
+                &*self
+            },
+        )
+    }
+    /// `add`, which may leave the block it points into.
+    pub fn wrapping_add(self, count: usize) -> *mut T {
+        (self as usize).wrapping_add(count.wrapping_mul(size_of::<T>())) as *mut T
+    }
+    /// `sub`, which may leave the block it points into.
+    pub fn wrapping_sub(self, count: usize) -> *mut T {
+        (self as usize).wrapping_sub(count.wrapping_mul(size_of::<T>())) as *mut T
+    }
+    /// `offset`, which may leave the block it points into.
+    pub fn wrapping_offset(self, count: isize) -> *mut T {
+        self.wrapping_add(count as usize)
+    }
+    /// The pointer `count` bytes on.
+    pub fn byte_add(self, count: usize) -> *mut T {
+        (self as *mut u8).add(count) as *mut T
+    }
+    /// The pointer `count` bytes back.
+    pub fn byte_sub(self, count: usize) -> *mut T {
+        (self as *mut u8).sub(count) as *mut T
+    }
+    /// The pointer `count` bytes on (back when negative).
+    pub fn byte_offset(self, count: isize) -> *mut T {
+        (self as *mut u8).offset(count) as *mut T
+    }
+    /// How many values this pointer is past `origin`, in the same block.
+    #[track_caller]
+    pub unsafe fn offset_from(self, origin: *const T) -> isize {
+        if size_of::<T>() == 0 {
+            panic("assertion failed: 0 < pointee_size && pointee_size <= isize::MAX as usize")
+        }
+        (self as usize).wrapping_sub(origin as usize) as isize / size_of::<T>() as isize
+    }
+    /// `offset_from`, where `origin` is not past this pointer.
+    #[track_caller]
+    pub unsafe fn offset_from_unsigned(self, origin: *const T) -> usize {
+        unsafe {
+            self.offset_from(origin) as usize
+        }
+    }
+    /// Whether the address is a multiple of `T`'s alignment.
+    pub fn is_aligned(self) -> bool {
+        self as usize % align_of::<T>() == 0
+    }
+    /// How many values on the pointer is aligned to `align`; `usize::MAX` when
+    /// it never is.
+    #[track_caller]
+    pub fn align_offset(self, align: usize) -> usize {
+        if !align.is_power_of_two() {
+            panic("align_offset: align is not a power-of-two")
+        }
+        let size = size_of::<T>()
+        let start = self as usize
+        let mut count = 0
+        while count < align {
+            if start.wrapping_add(count.wrapping_mul(size)) % align == 0 {
+                return count
+            }
+            if size == 0 {
+                break
+            }
+            count += 1
+        }
+        usize::MAX
+    }
+    /// The value pointed at, which need not be aligned.
+    pub unsafe fn read_unaligned(self) -> T {
+        unsafe {
+            read_unaligned(self as *const T)
+        }
+    }
+    /// The value pointed at; see `std::ptr::read_volatile`.
+    pub unsafe fn read_volatile(self) -> T {
+        unsafe {
+            read_volatile(self as *const T)
+        }
+    }
+    /// Copy `count` values to `destination`, which may overlap.
+    pub unsafe fn copy_to(self, destination: *mut T, count: usize) {
+        unsafe {
+            copy(self as *const T, destination, count)
+        }
+    }
+    /// Copy `count` values to `destination`, which may not overlap.
+    pub unsafe fn copy_to_nonoverlapping(self, destination: *mut T, count: usize) {
+        unsafe {
+            copy_nonoverlapping(self as *const T, destination, count)
+        }
+    }
+    /// The pointer as a shared one.
+    pub fn cast_const(self) -> *const T {
+        self as *const T
+    }
+    /// The value, mutably, unless the pointer is null.
+    pub unsafe fn as_mut<'a>(self) -> Option<&'a mut T> {
+        if self.is_null() {
+            return None
+        }
+        Some(
+            unsafe {
+                &mut *self
+            },
+        )
+    }
+    /// Write `value`, where the pointer need not be aligned.
+    pub unsafe fn write_unaligned(self, value: T) {
+        unsafe {
+            write_unaligned(self, value)
+        }
+    }
+    /// Write `value`; see `std::ptr::write_volatile`.
+    pub unsafe fn write_volatile(self, value: T) {
+        unsafe {
+            write_volatile(self, value)
+        }
+    }
+    /// Set every byte of `count` values to `byte`.
+    pub unsafe fn write_bytes(self, byte: u8, count: usize) {
+        unsafe {
+            write_bytes(self, byte, count)
+        }
+    }
+    /// Copy `count` values from `source`, which may overlap.
+    pub unsafe fn copy_from(self, source: *const T, count: usize) {
+        unsafe {
+            copy(source, self, count)
+        }
+    }
+    /// Copy `count` values from `source`, which may not overlap.
+    pub unsafe fn copy_from_nonoverlapping(self, source: *const T, count: usize) {
+        unsafe {
+            copy_nonoverlapping(source, self, count)
+        }
+    }
+    /// Write `value` and return what was there.
+    pub unsafe fn replace(self, value: T) -> T {
+        unsafe {
+            replace(self, value)
+        }
+    }
+    /// Exchange the value with the one at `other`.
+    pub unsafe fn swap(self, other: *mut T) {
+        unsafe {
+            swap(self, other)
+        }
+    }
+    /// Run the value's `Drop`.
+    pub unsafe fn drop_in_place(self) {
+        unsafe {
+            drop_in_place(self)
+        }
+    }
+}
+
+impl<T> Eq for *const T {}
+
+impl<T> PartialOrd<*const T> for *const T {
+    fn partial_cmp(&self, other: &*const T) -> Option<Ordering> {
+        Some((*self as usize).cmp(&(*other as usize)))
+    }
+}
+
+impl<T> Ord for *const T {
+    fn cmp(&self, other: &*const T) -> Ordering {
+        (*self as usize).cmp(&(*other as usize))
+    }
+}
+
+impl<T> Eq for *mut T {}
+
+impl<T> PartialOrd<*mut T> for *mut T {
+    fn partial_cmp(&self, other: &*mut T) -> Option<Ordering> {
+        Some((*self as usize).cmp(&(*other as usize)))
+    }
+}
+
+impl<T> Ord for *mut T {
+    fn cmp(&self, other: &*mut T) -> Ordering {
+        (*self as usize).cmp(&(*other as usize))
+    }
+}
+
+/// A pointer that is never null.
+pub struct NonNull<T> where T: ?Sized { pointer: *mut T }
+
+impl<T> NonNull<T> where T: ?Sized {
+    /// `pointer`, unless it is null.
+    pub fn new(pointer: *mut T) -> Option<NonNull<T>> {
+        if pointer as *mut u8 as usize == 0 {
+            None
+        } else {
+            Some(NonNull { pointer })
+        }
+    }
+    /// `pointer`, which must not be null.
+    pub unsafe fn new_unchecked(pointer: *mut T) -> NonNull<T> {
+        NonNull { pointer }
+    }
+    /// The pointer to what `value` refers to.
+    pub fn from_ref(value: &T) -> NonNull<T> {
+        NonNull { pointer: value as *const T as *mut T }
+    }
+    /// The pointer to what `value` refers to.
+    pub fn from_mut(value: &mut T) -> NonNull<T> {
+        NonNull { pointer: value }
+    }
+    /// The pointer.
+    pub fn as_ptr(self) -> *mut T {
+        self.pointer
+    }
+    /// The value, which must be there.
+    pub unsafe fn as_ref<'a>(&self) -> &'a T {
+        unsafe {
+            &*self.pointer
+        }
+    }
+    /// The value, mutably, which must be there and lent to no one else.
+    pub unsafe fn as_mut<'a>(&mut self) -> &'a mut T {
+        unsafe {
+            &mut *self.pointer
+        }
+    }
+    /// The pointer as one to a `U`.
+    pub fn cast<U>(self) -> NonNull<U> {
+        NonNull { pointer: self.pointer as *mut U }
+    }
+    /// Run the value's `Drop`.
+    pub unsafe fn drop_in_place(self) {
+        unsafe {
+            drop_in_place(self.pointer)
+        }
+    }
+}
+
+impl<T> NonNull<T> {
+    /// A pointer that is aligned and leads nowhere.
+    pub const fn dangling() -> NonNull<T> {
+        NonNull { pointer: intrinsics::align_of::<T>() as *mut T }
+    }
+    /// The pointer `count` values on.
+    pub unsafe fn add(self, count: usize) -> NonNull<T> {
+        NonNull { pointer: self.pointer.add(count) }
+    }
+    /// The pointer `count` values back.
+    pub unsafe fn sub(self, count: usize) -> NonNull<T> {
+        NonNull { pointer: self.pointer.sub(count) }
+    }
+    /// The pointer `count` values on (back when negative).
+    pub unsafe fn offset(self, count: isize) -> NonNull<T> {
+        NonNull { pointer: self.pointer.offset(count) }
+    }
+    /// How many values this pointer is past `origin`, in the same block.
+    #[track_caller]
+    pub unsafe fn offset_from(self, origin: NonNull<T>) -> isize {
+        unsafe {
+            self.pointer.offset_from(origin.pointer as *const T)
+        }
+    }
+    /// The value pointed at.
+    pub unsafe fn read(self) -> T {
+        unsafe {
+            read(self.pointer as *const T)
+        }
+    }
+    /// Write `value` where the pointer points.
+    pub unsafe fn write(self, value: T) {
+        unsafe {
+            write(self.pointer, value)
+        }
+    }
+    /// Write `value` and return what was there.
+    pub unsafe fn replace(self, value: T) -> T {
+        unsafe {
+            replace(self.pointer, value)
+        }
+    }
+    /// Exchange the value with the one at `other`.
+    pub unsafe fn swap(self, other: NonNull<T>) {
+        unsafe {
+            swap(self.pointer, other.pointer)
+        }
+    }
+    /// Whether the address is a multiple of `T`'s alignment.
+    pub fn is_aligned(self) -> bool {
+        self.pointer.is_aligned()
+    }
+}
+
+impl<T> NonNull<[T]> {
+    /// The pointer to a slice of `length` values at `pointer`.
+    pub fn slice_from_raw_parts(pointer: NonNull<T>, length: usize) -> NonNull<[T]> {
+        NonNull { pointer: slice_from_raw_parts_mut(pointer.pointer, length) }
+    }
+    /// The number of values.
+    pub fn len(self) -> usize {
+        unsafe {
+            (*self.pointer).len()
+        }
+    }
+    /// Whether there are no values.
+    pub fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl<T> From<&T> for NonNull<T> where T: ?Sized {
+    fn from(value: &T) -> NonNull<T> {
+        NonNull::from_ref(value)
+    }
+}
+
+impl<T> From<&mut T> for NonNull<T> where T: ?Sized {
+    fn from(value: &mut T) -> NonNull<T> {
+        NonNull::from_mut(value)
+    }
+}
+
+impl<T> Clone for NonNull<T> where T: ?Sized {
+    fn clone(&self) -> NonNull<T> {
+        *self
+    }
+}
+
+impl<T> Copy for NonNull<T> where T: ?Sized {}
+
+impl<T> PartialEq<NonNull<T>> for NonNull<T> where T: ?Sized {
+    fn eq(&self, other: &NonNull<T>) -> bool {
+        eq(self.pointer as *const T, other.pointer as *const T)
+    }
+}
+
+impl<T> Eq for NonNull<T> where T: ?Sized {}
+
+impl<T> PartialOrd<NonNull<T>> for NonNull<T> {
+    fn partial_cmp(&self, other: &NonNull<T>) -> Option<Ordering> {
+        self.pointer.partial_cmp(&other.pointer)
+    }
+}
+
+impl<T> Ord for NonNull<T> {
+    fn cmp(&self, other: &NonNull<T>) -> Ordering {
+        self.pointer.cmp(&other.pointer)
+    }
+}
+
+impl<T> Hash for NonNull<T> {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        hash(self.pointer as *const T, state)
+    }
+}
+
+impl<T> Debug for NonNull<T> where T: ?Sized {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&format("{:#x}", self.pointer as *mut u8 as usize))
     }
 }

@@ -2,6 +2,7 @@ use std::default::Default
 use std::fmt::Debug
 use std::ops::Coded
 use std::ops::Deref
+use std::ops::DerefMut
 use std::ops::FnOnce
 use std::option::Option
 use std::panic
@@ -297,6 +298,81 @@ impl<T, E> Result<T, E> {
             Err(error) => {
                 Err(error)
             }
+        }
+    }
+}
+
+impl<T, E> Result<T, E> {
+    /// This one if it is `Ok`, else `other`.
+    pub fn or<F>(self, other: Result<T, F>) -> Result<T, F> {
+        match self {
+            Ok(value) => Ok(value)
+            Err(_) => other
+        }
+    }
+    /// The value, which must be there.
+    pub unsafe fn unwrap_unchecked(self) -> T {
+        match self {
+            Ok(value) => value
+            Err(_) => panic("called `Result::unwrap_unchecked()` on an `Err` value")
+        }
+    }
+    /// The error, which must be there.
+    pub unsafe fn unwrap_err_unchecked(self) -> E {
+        match self {
+            Ok(_) => panic("called `Result::unwrap_err_unchecked()` on an `Ok` value")
+            Err(error) => error
+        }
+    }
+    /// The value's `deref_mut`, or the error, both borrowed.
+    pub fn as_deref_mut(&mut self) -> Result<&mut T::Target, &mut E> where T: DerefMut {
+        match self {
+            Ok(value) => Ok(value.deref_mut())
+            Err(error) => Err(error)
+        }
+    }
+}
+
+impl<T, E> Result<Result<T, E>, E> {
+    /// `Ok(Ok(x))` is `Ok(x)`, and either `Err` is it.
+    pub fn flatten(self) -> Result<T, E> {
+        match self {
+            Ok(inner) => inner
+            Err(error) => Err(error)
+        }
+    }
+}
+
+impl<T, E> Result<&T, E> {
+    /// A clone of the referenced value.
+    pub fn cloned(self) -> Result<T, E> where T: Clone {
+        match self {
+            Ok(value) => Ok(value.clone())
+            Err(error) => Err(error)
+        }
+    }
+    /// A copy of the referenced value.
+    pub fn copied(self) -> Result<T, E> where T: Copy {
+        match self {
+            Ok(value) => Ok(*value)
+            Err(error) => Err(error)
+        }
+    }
+}
+
+impl<T, E> Result<&mut T, E> {
+    /// A clone of the referenced value.
+    pub fn cloned(self) -> Result<T, E> where T: Clone {
+        match self {
+            Ok(value) => Ok(value.clone())
+            Err(error) => Err(error)
+        }
+    }
+    /// A copy of the referenced value.
+    pub fn copied(self) -> Result<T, E> where T: Copy {
+        match self {
+            Ok(value) => Ok(*value)
+            Err(error) => Err(error)
         }
     }
 }

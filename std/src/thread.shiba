@@ -32,11 +32,12 @@ use std::string::String
 use std::sync::Arc
 use std::sync::Condvar
 use std::sync::Mutex
+use std::sync::atomic::AtomicU64
 use std::time::Duration
+use std::time::Instant
 
 /// The thread calls of the runtime (`runtime/shiba_rt/thread.c`).
 extern "c" {
-    fn shiba_rt_thread_spawn(start: fn(*mut u8), argument: *mut u8, handle: *mut *mut u8) -> i32
     fn shiba_rt_thread_spawn_sized(
         start: fn(*mut u8),
         argument: *mut u8,
@@ -60,6 +61,43 @@ extern "c" {
     fn strlen(text: *const u8) -> usize
 }
 
+/// What the handles of one thread share.
+struct ThreadState {
+    /// 0 until the thread runs.
+    id: AtomicU64
+    name: Option<String>
+    /// Set by `unpark`, cleared by `park`.
+    token: Mutex<bool>
+    ready: Condvar
+}
+
+/// This thread's own `Thread`.
+static CURRENT: LocalKey<RefCell<Option<Thread>>> = LocalKey::new(no_thread)
+
+fn no_thread() -> RefCell<Option<Thread>> {
+    RefCell::new(None)
+}
+
+fn new_thread(id: u64, name: Option<String>) -> Thread {
+    Thread { state: Arc::new(
+        ThreadState {
+            id: AtomicU64::new(id),
+            name,
+            token: Mutex::new(false),
+            ready: Condvar::new(),
+        },
+    ) }
+}
+
+/// Make `thread` the calling thread's own.
+fn enter(thread: Thread) {
+    let id = unsafe {
+        shiba_rt_thread_id()
+    }
+    thread.state.id.store(id)
+    CURRENT.set(Some(thread))
+}
+
 /// The job a new thread runs, boxed so its start function is not generic; a
 /// scoped job borrows, so it is not `Static`.
 type Job = Box<dyn FnOnce() + '_>
@@ -79,7 +117,7 @@ struct Packet<T> { result: Mutex<Option<T>> }
 /// Panics with `P0007` when the OS cannot start a thread.
 pub fn spawn<F, T>(f: F) -> JoinHandle<T> where F: FnOnce() -> T + Send + Static,
     T: Send + Static {
-    match spawn_sized(DEFAULT_STACK, f) {
+    match spawn_sized(DEFAULT_STACK, None, f) {
         Ok(handle) => handle
         Err(_) => panic("failed to spawn thread")
     }
@@ -92,12 +130,17 @@ const DEFAULT_STACK: usize = 8388608
 const LEAST_STACK: usize = 65536
 
 /// `spawn` with a stack of `stack` bytes; the OS error number if it fails.
-fn spawn_sized<F, T>(stack: usize, f: F) -> Result<JoinHandle<T>, i32> where F: FnOnce() -> T +
-    Send + Static, T: Send + Static {
+fn spawn_sized<F, T>(stack: usize, name: Option<String>, f: F) -> Result<
+    JoinHandle<T>,
+    i32,
+> where F: FnOnce() -> T + Send + Static, T: Send + Static {
     let packet = Arc::new(Packet { result: Mutex::new(None) })
     let mine = packet.clone()
+    let thread = new_thread(0, name)
+    let own = thread.clone()
     let job: Job = Box::new(
         move fn() {
+            enter(own)
             let mut value = Some(f())
             let mut slot = mine.get().result.lock()
             mem::swap(slot.deref_mut(), &mut value)
@@ -125,6 +168,7 @@ fn spawn_sized<F, T>(stack: usize, f: F) -> Result<JoinHandle<T>, i32> where F: 
         JoinHandle {
             handle,
             packet,
+            thread,
         },
     )
 }
@@ -164,28 +208,50 @@ impl Builder {
     /// if the name holds a NUL byte.
     pub fn spawn<F, T>(self, f: F) -> Result<JoinHandle<T>, io::Error> where F: FnOnce() -> T +
         Send + Static, T: Send + Static {
-        let name = match self.name {
-            Some(name) => {
-                if name.as_bytes().contains(&0u8) {
-                    panic("thread name may not contain interior null bytes")
-                }
-                let mut bytes = name.into_bytes()
-                bytes.push(0)
-                Some(bytes)
-            }
-            None => None
-        }
+        let shown = thread_name(&self.name)
         let body = move fn() -> T {
-            if let Some(bytes) = &name {
-                unsafe {
-                    shiba_rt_thread_set_name(bytes.as_ptr())
-                }
-            }
+            show_name(&shown)
             f()
         }
-        match spawn_sized(self.stack, body) {
+        match spawn_sized(self.stack, self.name, body) {
             Ok(handle) => Ok(handle)
             Err(code) => Err(io::Error::from_code(code))
+        }
+    }
+    /// `Scope::spawn` with these settings.
+    #[stores_args]
+    pub fn spawn_scoped<'a, 'env, F, T>(self, scope: &'a Scope<'env>, f: F) -> Result<
+        ScopedJoinHandle<'a, T>,
+        io::Error,
+    > where F: FnOnce() -> T + Send + 'env, T: Send + 'env {
+        let shown = thread_name(&self.name)
+        let body = move fn() -> T {
+            show_name(&shown)
+            f()
+        }
+        match scope.spawn_sized(self.stack, self.name, body) {
+            Ok(handle) => Ok(handle)
+            Err(code) => Err(io::Error::from_code(code))
+        }
+    }
+}
+
+/// `name` for the OS, ending in a NUL byte.
+#[track_caller]
+fn thread_name(name: &Option<String>) -> Option<Vec<u8>> {
+    let name = name.as_ref()?
+    if name.as_bytes().contains(&0u8) {
+        panic("thread name may not contain interior null bytes")
+    }
+    let mut bytes = name.as_bytes().to_vec()
+    bytes.push(0)
+    Some(bytes)
+}
+
+fn show_name(name: &Option<Vec<u8>>) {
+    if let Some(bytes) = name {
+        unsafe {
+            shiba_rt_thread_set_name(bytes.as_ptr())
         }
     }
 }
@@ -296,25 +362,30 @@ impl<T> LocalKey<T> where T: Static {
         }
         None
     }
+    /// `Ok` of `with`: a value is made when a thread's end needs one again.
+    pub fn try_with<F, R>(&'static self, f: F) -> Result<R, AccessError> where F: FnOnce(&T) -> R {
+        Ok(self.with(f))
+    }
+    /// This thread's value, first made by `init`.
+    fn place<F>(&'static self, init: F) -> *mut T where F: FnOnce() -> T {
+        if let Some(value) = self.find() {
+            return value
+        }
+        let value = hold_local(init())
+        let local = Local {
+            key: self as *const LocalKey<T> as usize,
+            init: self.init as usize,
+            value: value as *mut u8,
+            free: free_local::<T>,
+        }
+        unsafe {
+            &mut *locals()
+        }.push(local)
+        value
+    }
     /// `f` of this thread's value.
     pub fn with<F, R>(&'static self, f: F) -> R where F: FnOnce(&T) -> R {
-        let value = match self.find() {
-            Some(value) => value
-            None => {
-                let init = self.init
-                let value = hold_local(init())
-                let local = Local {
-                    key: self as *const LocalKey<T> as usize,
-                    init: self.init as usize,
-                    value: value as *mut u8,
-                    free: free_local::<T>,
-                }
-                unsafe {
-                    &mut *locals()
-                }.push(local)
-                value
-            }
-        }
+        let value = self.place(self.init)
         f(
             unsafe {
                 &*value
@@ -323,6 +394,24 @@ impl<T> LocalKey<T> where T: Static {
     }
 }
 
+/// Rust's error of `LocalKey::try_with`, which never happens here.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct AccessError {}
+
+impl Debug for AccessError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("AccessError")
+    }
+}
+
+impl Display for AccessError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("already destroyed")
+    }
+}
+
+impl error::Error for AccessError {}
+
 impl<T> LocalKey<Cell<T>> where T: Static {
     /// A copy of this thread's value.
     pub fn get(&'static self) -> T where T: Copy {
@@ -330,7 +419,14 @@ impl<T> LocalKey<Cell<T>> where T: Static {
     }
     /// Store `value` for this thread.
     pub fn set(&'static self, value: T) {
-        self.with(fn(cell) { cell.set(value) })
+        // As in Rust, a first `set` does not run the initializer.
+        let mut value = Some(value)
+        let cell = self.place(fn() { Cell::new(value.take().unwrap()) })
+        if let Some(value) = value {
+            unsafe {
+                &*cell
+            }.set(value)
+        }
     }
     /// Store `value` for this thread, returning the old one.
     pub fn replace(&'static self, value: T) -> T {
@@ -353,7 +449,13 @@ impl<T> LocalKey<RefCell<T>> where T: Static {
     }
     /// Store `value` for this thread.
     pub fn set(&'static self, value: T) {
-        let old = self.replace(value)
+        let mut value = Some(value)
+        let cell = self.place(fn() { RefCell::new(value.take().unwrap()) })
+        if let Some(value) = value {
+            let old = unsafe {
+                &*cell
+            }.replace(value)
+        }
     }
     /// Store `value` for this thread, returning the old one.
     pub fn replace(&'static self, value: T) -> T {
@@ -391,6 +493,7 @@ extern "c" fn shiba_std_thread_contained(call: *mut u8) {
 pub struct JoinHandle<T> {
     handle: *mut u8
     packet: Arc<Packet<T>>
+    thread: Thread
 }
 
 // The runtime handle is only used through `&mut self` or `self`.
@@ -450,6 +553,10 @@ impl<T> JoinHandle<T> {
             }
         }
     }
+    /// The thread.
+    pub fn thread(&self) -> &Thread {
+        &self.thread
+    }
     /// Whether the thread has finished, so `join` would not wait.
     pub fn is_finished(&self) -> bool {
         unsafe {
@@ -472,22 +579,88 @@ impl<T> Drop for JoinHandle<T> {
 /// How a joined thread panicked: `panic::Panic`.
 pub use std::panic::Panic
 
-/// A running thread, as `current` sees it.
-pub struct Thread { id: u64 }
+/// A running thread, as `current` and `JoinHandle::thread` give it.
+#[derive(Clone)]
+pub struct Thread { state: Arc<ThreadState> }
 
 impl Thread {
     /// A number no other thread of this process has: 1 for the first thread
     /// that asks (normally `main`), then counting up.
     pub fn id(&self) -> u64 {
-        self.id
+        loop {
+            let id = self.state.id.load()
+            if id != 0 {
+                return id
+            }
+            // The thread has not begun to run.
+            yield_now()
+        }
+    }
+    /// The name `Builder::name` gave; `main` for the main thread.
+    pub fn name(&self) -> Option<&str> {
+        self.state.name.as_deref()
+    }
+    /// Let the thread's `park` return: the one it waits in, else its next.
+    pub fn unpark(&self) {
+        let mut token = self.state.token.lock()
+        *token = true
+        self.state.ready.notify_one()
+    }
+}
+
+impl Debug for Thread {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.debug_struct("Thread").field("id", &self.id()).field(
+            "name",
+            &self.name(),
+        ).finish_non_exhaustive()
     }
 }
 
 /// The calling thread.
 pub fn current() -> Thread {
-    Thread { id: unsafe {
-        shiba_rt_thread_id()
-    } }
+    CURRENT.with(
+        fn(held) {
+            let mut held = held.borrow_mut()
+            if held.is_none() {
+                let (id, main) = unsafe {
+                    (shiba_rt_thread_id(), shiba_rt_thread_current() as usize == 0)
+                }
+                let name = if main {
+                    Some(String::from("main"))
+                } else {
+                    None
+                }
+                *held = Some(new_thread(id, name))
+            }
+            held.as_ref().unwrap().clone()
+        },
+    )
+}
+
+/// Block the calling thread until `unpark` of its `Thread`.
+pub fn park() {
+    let thread = current()
+    let mut token = thread.state.token.lock()
+    while !*token {
+        thread.state.ready.wait(&mut token)
+    }
+    *token = false
+}
+
+/// `park` for at most `limit`.
+pub fn park_timeout(limit: Duration) {
+    let thread = current()
+    let start = Instant::now()
+    let mut token = thread.state.token.lock()
+    while !*token {
+        let waited = start.elapsed()
+        if waited >= limit {
+            break
+        }
+        thread.state.ready.wait_timeout(&mut token, limit - waited)
+    }
+    *token = false
 }
 
 /// Block the calling thread for at least `duration`.
@@ -559,10 +732,23 @@ impl<'env> Scope<'env> {
         &self,
         f: F,
     ) -> ScopedJoinHandle<T> where F: FnOnce() -> T + Send + 'env, T: Send + 'env {
+        match self.spawn_sized(DEFAULT_STACK, None, f) {
+            Ok(handle) => handle
+            Err(_) => panic("failed to spawn thread")
+        }
+    }
+    #[stores_args]
+    fn spawn_sized<F, T>(&self, stack: usize, name: Option<String>, f: F) -> Result<
+        ScopedJoinHandle<T>,
+        i32,
+    > where F: FnOnce() -> T + Send + 'env, T: Send + 'env {
         let packet = Arc::new(Packet { result: Mutex::new(None) })
         let mine = packet.clone()
+        let thread = new_thread(0, name)
+        let own = thread.clone()
         let job: Job = Box::new(
             move fn() {
+                enter(own)
                 let mut value = Some(f())
                 let mut slot = mine.get().result.lock()
                 mem::swap(slot.deref_mut(), &mut value)
@@ -575,7 +761,7 @@ impl<'env> Scope<'env> {
         let mut handle = ptr::null_mut::<u8>()
         let start: fn(*mut u8) = shiba_std_thread_start
         let failed = unsafe {
-            shiba_rt_thread_spawn(start, block as *mut u8, &mut handle as *mut *mut u8)
+            shiba_rt_thread_spawn_sized(start, block as *mut u8, stack, &mut handle as *mut *mut u8)
         }
         if failed != 0 {
             let job = unsafe {
@@ -584,14 +770,17 @@ impl<'env> Scope<'env> {
             unsafe {
                 alloc::dealloc(block as *mut u8, size_of::<Job>(), align_of::<Job>())
             }
-            panic("failed to spawn thread")
+            return Err(failed)
         }
         self.threads.handles.lock().deref_mut().push(handle)
-        ScopedJoinHandle {
-            threads: &self.threads,
-            handle,
-            packet,
-        }
+        Ok(
+            ScopedJoinHandle {
+                threads: &self.threads,
+                handle,
+                packet,
+                thread,
+            },
+        )
     }
 }
 
@@ -665,9 +854,20 @@ pub struct ScopedJoinHandle<'a, T> {
     threads: &'a Threads
     handle: *mut u8
     packet: Arc<Packet<T>>
+    thread: Thread
 }
 
 impl<'a, T> ScopedJoinHandle<'a, T> {
+    /// The thread.
+    pub fn thread(&self) -> &Thread {
+        &self.thread
+    }
+    /// Whether the thread has finished, so `join` would not wait.
+    pub fn is_finished(&self) -> bool {
+        unsafe {
+            shiba_rt_thread_finished(self.handle)
+        } != 0
+    }
     /// Wait for the thread: its result, or how it panicked. The scope does not
     /// join it again.
     pub fn join(self) -> Result<T, Panic> {

@@ -113,6 +113,49 @@ impl dyn Error + Send + Sync {
     }
 }
 
+impl Box<dyn Error> {
+    /// The error, if it is a `T`; else `self` back.
+    pub fn downcast<T>(self) -> Result<Box<T>, Box<dyn Error>> where T: Error + Static {
+        if !(*self).is::<T>() {
+            return Err(self)
+        }
+        Ok(
+            unsafe {
+                Box::from_raw(Box::into_raw(self) as *mut T)
+            },
+        )
+    }
+}
+
+impl Box<dyn Error + Send> {
+    /// The error, if it is a `T`; else `self` back.
+    pub fn downcast<T>(self) -> Result<Box<T>, Box<dyn Error + Send>> where T: Error + Static {
+        if !(*self).is::<T>() {
+            return Err(self)
+        }
+        Ok(
+            unsafe {
+                Box::from_raw(Box::into_raw(self) as *mut T)
+            },
+        )
+    }
+}
+
+impl Box<dyn Error + Send + Sync> {
+    /// The error, if it is a `T`; else `self` back.
+    pub fn downcast<T>(self) -> Result<Box<T>, Box<dyn Error + Send + Sync>> where T: Error +
+        Static {
+        if !(*self).is::<T>() {
+            return Err(self)
+        }
+        Ok(
+            unsafe {
+                Box::from_raw(Box::into_raw(self) as *mut T)
+            },
+        )
+    }
+}
+
 /// `?` turns any error into the prelude's `Error`.
 /// `E: 'static`, as rustc's E0310 asks — `Box<dyn Error>` carries an
 /// implicit `'static` bound, so an `E` holding a borrow cannot be boxed there.

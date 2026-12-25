@@ -4,6 +4,7 @@ use std::cmp::Ord
 use std::cmp::Ordering
 use std::cmp::PartialEq
 use std::cmp::PartialOrd
+use std::collections::TryReserveError
 use std::convert::AsRef
 use std::fmt::Debug
 use std::fmt::Formatter
@@ -74,6 +75,29 @@ impl CStr {
     pub fn as_ptr(&self) -> *const u8 {
         self.pointer
     }
+    /// Rust's name of `as_bytes`.
+    pub fn to_bytes(&self) -> &[u8] {
+        self.as_bytes()
+    }
+    /// The bytes and their NUL terminator.
+    pub fn to_bytes_with_nul(&self) -> &[u8] {
+        let length = self.as_bytes().len() + 1
+        unsafe {
+            intrinsics::slice_from_raw_parts(self.pointer, length)
+        }
+    }
+    /// The number of bytes before the NUL terminator.
+    pub fn count_bytes(&self) -> usize {
+        self.as_bytes().len()
+    }
+    /// The text, with U+FFFD where the bytes are not UTF-8.
+    pub fn to_string_lossy(&self) -> String {
+        String::from_utf8_lossy(self.as_bytes())
+    }
+    /// An owned copy.
+    pub fn to_owned(&self) -> CString {
+        CString { bytes: self.to_bytes_with_nul().to_vec() }
+    }
 }
 
 /// An owned NUL-terminated C string.
@@ -102,6 +126,45 @@ impl CString {
         out.push(0)
         Ok(CString { bytes: out })
     }
+    /// The bytes before the NUL terminator.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..self.bytes.len() - 1]
+    }
+    /// The bytes and their NUL terminator.
+    pub fn as_bytes_with_nul(&self) -> &[u8] {
+        &self.bytes
+    }
+    /// The bytes before the NUL terminator, owned.
+    pub fn into_bytes(self) -> Vec<u8> {
+        let mut bytes = self.bytes
+        let _ = bytes.pop()
+        bytes
+    }
+    /// The bytes and their NUL terminator, owned.
+    pub fn into_bytes_with_nul(self) -> Vec<u8> {
+        self.bytes
+    }
+    /// The text, with U+FFFD where the bytes are not UTF-8.
+    pub fn to_string_lossy(&self) -> String {
+        String::from_utf8_lossy(self.as_bytes())
+    }
+    /// The pointer to the string, which the caller frees with `from_raw`.
+    pub fn into_raw(self) -> *mut u8 {
+        Box::into_raw(self.bytes.into_boxed_slice()) as *mut u8
+    }
+    /// The string of a pointer `into_raw` gave, whose length must be the same.
+    pub unsafe fn from_raw(pointer: *mut u8) -> CString {
+        let length = unsafe {
+            CStr::from_ptr(pointer as *const u8)
+        }.count_bytes() +
+            1
+        let whole = unsafe {
+            intrinsics::slice_from_raw_parts_mut(pointer, length)
+        } as *mut [u8]
+        CString { bytes: unsafe {
+            Box::from_raw(whole)
+        }.into_vec() }
+    }
     /// The address of the first byte, which is NUL-terminated.
     pub fn as_ptr(&self) -> *const u8 {
         self.bytes.as_ptr()
@@ -126,7 +189,49 @@ impl<'a> Clone for OsStr<'a> {
     }
 }
 
+impl<'a> PartialEq<str> for OsStr<'a> {
+    fn eq(&self, other: &str) -> bool {
+        self.bytes == other.as_bytes()
+    }
+}
+
+impl<'a, 'b> PartialEq<&'b str> for OsStr<'a> {
+    fn eq(&self, other: &&'b str) -> bool {
+        self.bytes == other.as_bytes()
+    }
+}
+
+impl<'a, 'b> PartialEq<OsStr<'a>> for &'b str {
+    fn eq(&self, other: &OsStr<'a>) -> bool {
+        self.as_bytes() == other.bytes
+    }
+}
+
 impl<'a> OsStr<'a> {
+    /// Whether every byte is ASCII.
+    pub fn is_ascii(&self) -> bool {
+        self.bytes.is_ascii()
+    }
+    /// Whether the names are equal but for the case of ASCII letters.
+    pub fn eq_ignore_ascii_case<S>(&self, other: S) -> bool where S: AsOsStr {
+        self.bytes.eq_ignore_ascii_case(other.as_os_str().as_bytes())
+    }
+    /// The name with ASCII letters in lower case.
+    pub fn to_ascii_lowercase(&self) -> OsString {
+        OsString::from_vec(self.bytes.to_ascii_lowercase())
+    }
+    /// The name with ASCII letters in upper case.
+    pub fn to_ascii_uppercase(&self) -> OsString {
+        OsString::from_vec(self.bytes.to_ascii_uppercase())
+    }
+    /// The bytes of the name, by Rust's name.
+    pub fn as_encoded_bytes(&self) -> &'a [u8] {
+        self.bytes
+    }
+    /// The name of bytes `as_encoded_bytes` gave.
+    pub unsafe fn from_encoded_bytes_unchecked(bytes: &'a [u8]) -> OsStr<'a> {
+        OsStr { bytes }
+    }
     /// The name spelled by `text`.
     pub fn new(text: &'a str) -> OsStr<'a> {
         OsStr { bytes: text.as_bytes() }
@@ -308,6 +413,78 @@ impl Debug for OsString {
 }
 
 impl OsString {
+    /// Whether every byte is ASCII.
+    pub fn is_ascii(&self) -> bool {
+        self.bytes.is_ascii()
+    }
+    /// Whether the names are equal but for the case of ASCII letters.
+    pub fn eq_ignore_ascii_case<S>(&self, other: S) -> bool where S: AsOsStr {
+        self.bytes.eq_ignore_ascii_case(other.as_os_str().as_bytes())
+    }
+    /// The name with ASCII letters in lower case.
+    pub fn to_ascii_lowercase(&self) -> OsString {
+        OsString::from_vec(self.bytes.to_ascii_lowercase())
+    }
+    /// The name with ASCII letters in upper case.
+    pub fn to_ascii_uppercase(&self) -> OsString {
+        OsString::from_vec(self.bytes.to_ascii_uppercase())
+    }
+    /// Put ASCII letters in lower case.
+    pub fn make_ascii_lowercase(&mut self) {
+        self.bytes.make_ascii_lowercase()
+    }
+    /// Put ASCII letters in upper case.
+    pub fn make_ascii_uppercase(&mut self) {
+        self.bytes.make_ascii_uppercase()
+    }
+    /// An empty name with room for `capacity` bytes.
+    pub fn with_capacity(capacity: usize) -> OsString {
+        OsString { bytes: Vec::with_capacity(capacity) }
+    }
+    /// How many bytes fit before the name moves.
+    pub fn capacity(&self) -> usize {
+        self.bytes.capacity()
+    }
+    /// Make room for `additional` more bytes.
+    pub fn reserve(&mut self, additional: usize) {
+        self.bytes.reserve(additional)
+    }
+    /// `reserve` without room to spare.
+    pub fn reserve_exact(&mut self, additional: usize) {
+        self.bytes.reserve_exact(additional)
+    }
+    /// `reserve`, or an error when there is no memory.
+    pub fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError> {
+        self.bytes.try_reserve(additional)
+    }
+    /// `reserve_exact`, or an error when there is no memory.
+    pub fn try_reserve_exact(&mut self, additional: usize) -> Result<(), TryReserveError> {
+        self.bytes.try_reserve_exact(additional)
+    }
+    /// Drop spare capacity.
+    pub fn shrink_to_fit(&mut self) {
+        self.bytes.shrink_to_fit()
+    }
+    /// Drop spare capacity beyond `least`.
+    pub fn shrink_to(&mut self, least: usize) {
+        self.bytes.shrink_to(least)
+    }
+    /// Make the name empty.
+    pub fn clear(&mut self) {
+        self.bytes.clear()
+    }
+    /// The bytes of the name, by Rust's name.
+    pub fn as_encoded_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    /// The bytes the name owns, by Rust's name.
+    pub fn into_encoded_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+    /// The name of bytes `into_encoded_bytes` gave.
+    pub unsafe fn from_encoded_bytes_unchecked(bytes: Vec<u8>) -> OsString {
+        OsString { bytes }
+    }
     /// An empty name.
     pub fn new() -> OsString {
         OsString { bytes: Vec::new() }

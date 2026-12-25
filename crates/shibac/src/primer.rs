@@ -60,7 +60,8 @@ pub const LEAN_MODULES: [&str; 36] = [
 /// [`the_lean_surface_names_only_what_std_has`] fails on a module that is in
 /// neither this list nor [`LEAN_MODULES`].
 #[cfg(test)]
-pub const LEAN_DROP: [(&str, &str); 46] = [
+pub const LEAN_DROP: [(&str, &str); 47] = [
+    ("ascii", "exactly Rust's `std::ascii`"),
     ("any", "`Any` and `TypeId`, exactly Rust's"),
     ("any_tests", "tests"),
     (
@@ -306,6 +307,50 @@ pub const LEAN_OMIT: &[&str] = &[
     "struct NonZeroU32",
     "struct NonZeroU64",
     "struct NonZeroUsize",
+    "struct NonZeroI8",
+    "struct NonZeroI16",
+    "struct NonZeroI32",
+    "struct NonZeroI64",
+    "struct NonZeroIsize",
+    "struct NonZeroI128",
+    "struct NonZeroU8",
+    "struct NonZeroU16",
+    "struct NonZeroU128",
+    "struct Saturating",
+    "enum FpCategory",
+    "type NonZero",
+    "fn nonzero",
+    "trait ZeroablePrimitive",
+    "trait WrapInt",
+    "trait SaturateInt",
+    // Rust's, and rare; `shibac api` lists them.
+    "struct SocketAddrV4",
+    "struct SocketAddrV6",
+    "struct TryFromFloatSecsError",
+    "struct SystemTimeError",
+    "struct BuildHasherDefault",
+    "struct AccessError",
+    "fn park",
+    "fn park_timeout",
+    "trait ValueLayout",
+    "fn size_of_val",
+    "fn align_of_val",
+    "fn needs_drop",
+    "struct Discriminant",
+    "fn discriminant",
+    "struct MaybeUninit",
+    // What an import writes for Rust's own; a map ignores the hasher.
+    "fn Map<K, V>::with_hasher",
+    "fn Map<K, V>::with_capacity_and_hasher",
+    "fn Set<T>::with_hasher",
+    "fn Set<T>::with_capacity_and_hasher",
+    "fn VacantEntry<'a, K, V>::insert_entry",
+    "fn Error::from_cause",
+    "fn ExitCode::exit_process",
+    // The ranges `split_off` of a slice takes.
+    "trait SplitOff",
+    "trait SplitOffMut",
+    "trait OneSidedRange",
     "struct Wrapping",
     // Rust's own names, no surprise to a Rust author.
     "fn i128::from_str_radix",

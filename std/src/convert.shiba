@@ -2878,3 +2878,40 @@ impl IntConvert<usize> for usize {
         Ok(self)
     }
 }
+
+/// A character that fits in fewer bits.
+impl IntConvert<u8> for char {
+    fn int_convert(self) -> Result<u8, TryFromIntError> {
+        (self as u32).int_convert()
+    }
+}
+
+impl IntConvert<u16> for char {
+    fn int_convert(self) -> Result<u16, TryFromIntError> {
+        (self as u32).int_convert()
+    }
+}
+
+impl IntConvert<usize> for char {
+    fn int_convert(self) -> Result<usize, TryFromIntError> {
+        (self as u32).int_convert()
+    }
+}
+
+impl AsBytes for &mut [u8] {
+    fn byte_slice(&self) -> &[u8] {
+        &**self
+    }
+}
+
+impl AsBytes for &mut Vec<u8> {
+    fn byte_slice(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl AsBytes for Box<[u8]> {
+    fn byte_slice(&self) -> &[u8] {
+        &**self
+    }
+}

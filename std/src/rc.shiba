@@ -1,4 +1,5 @@
 use std::alloc
+use std::any::Any
 use std::clone::Clone
 use std::cmp::Eq
 use std::cmp::Ord
@@ -106,6 +107,26 @@ impl<T> Rc<T> {
 
 /// The value may be `dyn` or `str`, as Rust's `Rc` allows.
 impl<T> Rc<T> where T: ?Sized {
+    /// The pointer to the value, which keeps its count until `from_raw`.
+    pub fn into_raw(this: Rc<T>) -> *const T {
+        let pointer = this.pointer
+        mem::forget(this)
+        pointer as *const T
+    }
+    /// The `Rc` of a pointer `into_raw` gave.
+    pub unsafe fn from_raw(pointer: *const T) -> Rc<T> {
+        Rc { pointer: pointer as *mut T }
+    }
+    /// Count one more `Rc` of the value of a pointer `into_raw` gave.
+    pub unsafe fn increment_strong_count(pointer: *const T) {
+        let this = Rc { pointer: pointer as *mut T }
+        mem::forget(this.clone())
+        mem::forget(this)
+    }
+    /// Count one `Rc` less, dropping the value with the last.
+    pub unsafe fn decrement_strong_count(pointer: *const T) {
+        drop(Rc { pointer: pointer as *mut T })
+    }
     /// The number of `Rc`s sharing `this` value.
     pub fn strong_count(this: &Rc<T>) -> usize {
         get(this.pointer, 0)
@@ -165,6 +186,13 @@ impl<T> Rc<T> {
 }
 
 impl<T> Rc<T> where T: Clone {
+    /// The value: moved out of the only `Rc`, or a clone.
+    pub fn unwrap_or_clone(this: Rc<T>) -> T {
+        match Rc::try_unwrap(this) {
+            Ok(value) => value
+            Err(this) => (*this).clone()
+        }
+    }
     /// The value mutably: cloned into a new `Rc` first when another `Rc`
     /// shares it, moved into one when only `Weak`s do (they then upgrade to
     /// `None`), as Rust's `Rc::make_mut`.
@@ -231,6 +259,51 @@ impl<T> From<Vec<T>> for Rc<[T]> {
             intrinsics::slice_from_raw_parts_mut(first, length) as *mut [T]
         }
         Rc { pointer }
+    }
+}
+
+impl<T> From<&mut [T]> for Rc<[T]> where T: Clone {
+    fn from(value: &mut [T]) -> Rc<[T]> {
+        Rc::from(value.to_vec())
+    }
+}
+
+impl<T, const N: usize> From<[T; N]> for Rc<[T]> {
+    fn from(value: [T; N]) -> Rc<[T]> {
+        Rc::from(Vec::from(value))
+    }
+}
+
+impl From<&mut str> for Rc<str> {
+    fn from(value: &mut str) -> Rc<str> {
+        Rc::from(&*value)
+    }
+}
+
+impl<T> From<Box<T>> for Rc<T> where T: Sized {
+    fn from(value: Box<T>) -> Rc<T> {
+        Rc::new(value.into_inner())
+    }
+}
+
+impl From<Rc<str>> for Rc<[u8]> {
+    fn from(value: Rc<str>) -> Rc<[u8]> {
+        let pointer = value.pointer as *mut [u8]
+        mem::forget(value)
+        Rc { pointer }
+    }
+}
+
+/// The array of a shared slice of `N` values, or the slice back.
+impl<T, const N: usize> TryFrom<Rc<[T]>> for Rc<[T; N]> {
+    type Error = Rc<[T]>
+    fn try_from(value: Rc<[T]>) -> Result<Rc<[T; N]>, Rc<[T]>> {
+        if value.len() != N {
+            return Err(value)
+        }
+        let pointer = value.pointer as *mut [T; N]
+        mem::forget(value)
+        Ok(Rc { pointer })
     }
 }
 
@@ -307,6 +380,20 @@ pub struct Weak<T> { pointer: *mut T }
 const DANGLING: usize = usize::MAX
 
 impl<T> Weak<T> where T: ?Sized {
+    /// The pointer to the value; dangling once it is gone.
+    pub fn as_ptr(&self) -> *const T {
+        self.pointer as *const T
+    }
+    /// The pointer, which keeps its weak count until `from_raw`.
+    pub fn into_raw(self) -> *const T {
+        let pointer = self.pointer
+        mem::forget(self)
+        pointer as *const T
+    }
+    /// The `Weak` of a pointer `into_raw` gave.
+    pub unsafe fn from_raw(pointer: *const T) -> Weak<T> {
+        Weak { pointer: pointer as *mut T }
+    }
     /// A `Weak` of no value: `upgrade` gives `None`.
     pub const fn new() -> Weak<T> {
         Weak { pointer: DANGLING as *mut T }
@@ -410,5 +497,19 @@ impl<T> Hash for Rc<T> where T: ?Sized + Hash {
 impl<T> Default for Rc<T> where T: Default {
     fn default() -> Rc<T> {
         Rc::new(T::default())
+    }
+}
+
+impl Rc<dyn Any> {
+    /// The value as a `T`, if it is one; else `self` back.
+    pub fn downcast<T>(self) -> Result<Rc<T>, Rc<dyn Any>> where T: Any {
+        if !(*self).is::<T>() {
+            return Err(self)
+        }
+        Ok(
+            unsafe {
+                Rc::from_raw(Rc::into_raw(self) as *const T)
+            },
+        )
     }
 }

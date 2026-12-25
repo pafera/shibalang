@@ -1,3 +1,7 @@
+use std::fmt::Debug
+use std::fmt::Display
+use std::fmt::Formatter
+use std::intrinsics
 use std::panic::panic
 
 /// The allocation functions the runtime provides.
@@ -53,6 +57,179 @@ pub unsafe fn realloc(pointer: *mut u8, old_size: usize, size: usize, align: usi
 
 /// Release an allocation.
 pub unsafe fn dealloc(pointer: *mut u8, size: usize, align: usize) {
+    unsafe {
+        shiba_rt_free(pointer)
+    }
+}
+
+/// Whether `size` bytes can be had now.
+pub(package) fn can_alloc(size: usize, align: usize) -> bool {
+    if size == 0 {
+        return true
+    }
+    let pointer = unsafe {
+        shiba_rt_alloc(size, align)
+    }
+    if pointer as usize == 0 {
+        return false
+    }
+    unsafe {
+        shiba_rt_free(pointer)
+    }
+    true
+}
+
+/// The size and alignment of a block of memory.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Layout {
+    size: usize
+    align: usize
+}
+
+impl Layout {
+    /// The layout of `size` bytes aligned to `align`, a power of two; an error
+    /// when it is none, or when the size rounded up to it passes `isize::MAX`.
+    pub const fn from_size_align(size: usize, align: usize) -> Result<Layout, LayoutError> {
+        if align == 0 || (align & align - 1) != 0 {
+            return Err(LayoutError {})
+        }
+        if align > isize::MAX as usize || size > isize::MAX as usize - (align - 1) {
+            return Err(LayoutError {})
+        }
+        Ok(Layout { size, align })
+    }
+    /// `from_size_align` where the two are known to be right.
+    pub unsafe fn from_size_align_unchecked(size: usize, align: usize) -> Layout {
+        Layout { size, align }
+    }
+    /// The layout of a `T`.
+    pub const fn new<T>() -> Layout {
+        Layout {
+            size: intrinsics::size_of::<T>(),
+            align: intrinsics::align_of::<T>(),
+        }
+    }
+    /// The layout of what `value` refers to.
+    pub fn for_value<T>(value: &T) -> Layout where T: ?Sized + std::mem::ValueLayout {
+        Layout {
+            size: std::mem::size_of_val(value),
+            align: std::mem::align_of_val(value),
+        }
+    }
+    /// The layout of `[T; count]`.
+    pub const fn array<T>(count: usize) -> Result<Layout, LayoutError> {
+        let size = intrinsics::size_of::<T>()
+        if size != 0 && count > isize::MAX as usize / size {
+            return Err(LayoutError {})
+        }
+        Layout::from_size_align(size * count, intrinsics::align_of::<T>())
+    }
+    /// The number of bytes.
+    pub const fn size(&self) -> usize {
+        self.size
+    }
+    /// The alignment in bytes.
+    pub const fn align(&self) -> usize {
+        self.align
+    }
+    /// The same bytes, aligned to `align` at least.
+    pub const fn align_to(&self, align: usize) -> Result<Layout, LayoutError> {
+        Layout::from_size_align(
+            self.size,
+            if align > self.align {
+                align
+            } else {
+                self.align
+            },
+        )
+    }
+    /// The size rounded up to the alignment.
+    pub const fn pad_to_align(&self) -> Layout {
+        Layout {
+            size: self.size + self.align - 1 & !(self.align - 1),
+            align: self.align,
+        }
+    }
+    /// The layout of this one and then `next`, and where `next` starts.
+    pub const fn extend(&self, next: Layout) -> Result<(Layout, usize), LayoutError> {
+        let align = if next.align > self.align {
+            next.align
+        } else {
+            self.align
+        }
+        let offset = self.size + next.align - 1 & !(next.align - 1)
+        if next.size > isize::MAX as usize - offset {
+            return Err(LayoutError {})
+        }
+        match Layout::from_size_align(offset + next.size, align) {
+            Ok(layout) => Ok((layout, offset))
+            Err(error) => Err(error)
+        }
+    }
+}
+
+impl Debug for Layout {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.debug_struct("Layout").field("size", &self.size).field(
+            "align",
+            &AlignNumber(self.align),
+        ).finish()
+    }
+}
+
+/// An alignment, as Rust prints it: `8 (1 << 3)`.
+struct AlignNumber(usize)
+
+impl Debug for AlignNumber {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&format("{} (1 << {})", self.0, self.0.trailing_zeros()))
+    }
+}
+
+/// Why there is no such `Layout`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LayoutError {}
+
+impl Display for LayoutError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("invalid parameters to Layout::from_size_align")
+    }
+}
+
+impl std::error::Error for LayoutError {}
+
+/// Stop the program: there is no memory for `layout`.
+pub fn handle_alloc_error(layout: Layout) -> ! {
+    std::fmt::eprintln("memory allocation of {} bytes failed", layout.size)
+    unsafe {
+        intrinsics::abort()
+    }
+}
+
+/// Rust's `alloc`: the block `layout` asks for, or null when there is none.
+pub unsafe fn alloc_layout(layout: Layout) -> *mut u8 {
+    unsafe {
+        shiba_rt_alloc(layout.size, layout.align)
+    }
+}
+
+/// Rust's `alloc_zeroed`: `alloc_layout`, with every byte zero.
+pub unsafe fn alloc_zeroed_layout(layout: Layout) -> *mut u8 {
+    unsafe {
+        shiba_rt_alloc_zeroed(layout.size, layout.align)
+    }
+}
+
+/// Rust's `realloc`: the block grown or shrunk to `size` bytes, or null when
+/// there is no room, with the old block as it was.
+pub unsafe fn realloc_layout(pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+    unsafe {
+        shiba_rt_realloc(pointer, layout.size, size, layout.align)
+    }
+}
+
+/// Rust's `dealloc`: release a block.
+pub unsafe fn dealloc_layout(pointer: *mut u8, layout: Layout) {
     unsafe {
         shiba_rt_free(pointer)
     }

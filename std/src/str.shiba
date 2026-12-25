@@ -94,6 +94,32 @@ pub fn from_utf8(bytes: &[u8]) -> Result<&str, Utf8Error> {
     str::from_utf8(bytes)
 }
 
+/// The text `bytes` spells, to change, or an error when it is not valid UTF-8.
+pub fn from_utf8_mut(bytes: &mut [u8]) -> Result<&mut str, Utf8Error> {
+    if let Err(error) = str::from_utf8(&*bytes) {
+        return Err(error)
+    }
+    Ok(
+        unsafe {
+            from_utf8_unchecked_mut(bytes)
+        },
+    )
+}
+
+/// The text `bytes` spells, which must be valid UTF-8.
+pub unsafe fn from_utf8_unchecked(bytes: &[u8]) -> &str {
+    unsafe {
+        intrinsics::str_from_utf8_unchecked(bytes)
+    }
+}
+
+/// `from_utf8_unchecked`, to change.
+pub unsafe fn from_utf8_unchecked_mut(bytes: &mut [u8]) -> &mut str {
+    unsafe {
+        intrinsics::transmute::<&mut [u8], &mut str>(bytes)
+    }
+}
+
 /// The UTF-8 string slice type, which lives in this module for `impl`s only.
 pub struct StrMarker {}
 
@@ -141,6 +167,22 @@ impl str {
                 intrinsics::str_from_utf8_unchecked(bytes)
             },
         )
+    }
+    /// The text `bytes` spells, to change; an error when it is not valid UTF-8.
+    pub fn from_utf8_mut(bytes: &mut [u8]) -> Result<&mut str, Utf8Error> {
+        std::str::from_utf8_mut(bytes)
+    }
+    /// The text `bytes` spells, which must be valid UTF-8.
+    pub unsafe fn from_utf8_unchecked(bytes: &[u8]) -> &str {
+        unsafe {
+            intrinsics::str_from_utf8_unchecked(bytes)
+        }
+    }
+    /// `from_utf8_unchecked`, to change.
+    pub unsafe fn from_utf8_unchecked_mut(bytes: &mut [u8]) -> &mut str {
+        unsafe {
+            intrinsics::transmute::<&mut [u8], &mut str>(bytes)
+        }
     }
     /// The address of the first byte, which is not NUL-terminated.
     #[inline]
@@ -708,6 +750,17 @@ pub struct CharIndices<'a> {
     front: usize
     /// The byte just past the last value still to produce.
     back: usize
+}
+
+impl<'a> CharIndices<'a> {
+    /// Where the next character starts, or the text ends.
+    pub fn offset(&self) -> usize {
+        self.front
+    }
+    /// What is left of the text.
+    pub fn as_str(&self) -> &'a str {
+        self.text.slice_range(self.front, self.back)
+    }
 }
 
 impl<'a> Iterator for CharIndices<'a> {
@@ -1562,6 +1615,54 @@ impl str {
     pub fn split_at(&self, middle: usize) -> (&str, &str) {
         (self.slice_range(0, middle), self.slice_from(middle))
     }
+    /// `split_at`, or `None` where it would panic.
+    pub fn split_at_checked(&self, middle: usize) -> Option<(&str, &str)> {
+        if !self.is_char_boundary(middle) {
+            return None
+        }
+        Some(self.split_at(middle))
+    }
+    /// The string split in two at byte `middle`, both to change.
+    #[track_caller]
+    pub fn split_at_mut(&mut self, middle: usize) -> (&mut str, &mut str) {
+        if middle > self.len() {
+            range_oob(0, middle, self.len())
+        }
+        if !self.is_char_boundary(middle) {
+            panic_with("P0006", "string index is not on a character boundary")
+        }
+        unsafe {
+            let (left, right) = self.as_bytes_mut().split_at_mut(middle)
+            (from_utf8_unchecked_mut(left), from_utf8_unchecked_mut(right))
+        }
+    }
+    /// `split_at_mut`, or `None` where it would panic.
+    pub fn split_at_mut_checked(&mut self, middle: usize) -> Option<(&mut str, &mut str)> {
+        if !self.is_char_boundary(middle) {
+            return None
+        }
+        Some(self.split_at_mut(middle))
+    }
+    /// The bytes, which must be valid UTF-8 again when the borrow ends.
+    pub unsafe fn as_bytes_mut(&mut self) -> &mut [u8] {
+        unsafe {
+            intrinsics::transmute::<&mut str, &mut [u8]>(self)
+        }
+    }
+    /// The address of the first byte, to write through.
+    pub fn as_mut_ptr(&mut self) -> *mut u8 {
+        self.as_ptr() as *mut u8
+    }
+    /// `get`, for a range that must fit.
+    pub unsafe fn get_unchecked<R>(&self, range: R) -> &str where R: SliceRange {
+        let (start, end) = range.bounds(self.len())
+        self.slice_unchecked(start, end)
+    }
+    /// `get_mut`, for a range that must fit.
+    pub unsafe fn get_unchecked_mut<R>(&mut self, range: R) -> &mut str where R: SliceRange {
+        let (start, end) = range.bounds(self.len())
+        self.slice_range_mut(start, end)
+    }
     /// Every byte offset with the character that starts there.
     pub fn char_indices(&self) -> CharIndices {
         CharIndices {
@@ -1934,6 +2035,44 @@ impl str {
         }
         true
     }
+    /// The text without ASCII whitespace at its start.
+    pub fn trim_ascii_start(&self) -> &str {
+        let bytes = self.as_bytes()
+        let mut start = 0
+        while start < bytes.len() && bytes[start].is_ascii_whitespace() {
+            start += 1
+        }
+        self.slice_unchecked(start, bytes.len())
+    }
+    /// The text without ASCII whitespace at its end.
+    pub fn trim_ascii_end(&self) -> &str {
+        let bytes = self.as_bytes()
+        let mut end = bytes.len()
+        while end > 0 && bytes[end - 1].is_ascii_whitespace() {
+            end -= 1
+        }
+        self.slice_unchecked(0, end)
+    }
+    /// The text without ASCII whitespace at either end.
+    pub fn trim_ascii(&self) -> &str {
+        self.trim_ascii_start().trim_ascii_end()
+    }
+    /// Rust's old name of `trim_start`.
+    pub fn trim_left(&self) -> &str {
+        self.trim_start()
+    }
+    /// Rust's old name of `trim_end`.
+    pub fn trim_right(&self) -> &str {
+        self.trim_end()
+    }
+    /// Rust's old name of `trim_start_matches`.
+    pub fn trim_left_matches<P>(&self, pattern: P) -> &str where P: Pattern {
+        self.trim_start_matches(pattern)
+    }
+    /// Rust's old name of `trim_end_matches`.
+    pub fn trim_right_matches<P>(&self, pattern: P) -> &str where P: Pattern {
+        self.trim_end_matches(pattern)
+    }
     /// The parts between runs of ASCII whitespace.
     pub fn split_ascii_whitespace(&self) -> SplitAsciiWhitespace {
         SplitAsciiWhitespace {
@@ -1987,6 +2126,39 @@ impl str {
         for c in self.chars() {
             for escaped in c.escape_default() {
                 out.push(escaped)
+            }
+        }
+        StrEscape {
+            out,
+            at: 0,
+            text: PhantomData,
+        }
+    }
+    /// Every character as `{:?}` writes it.
+    pub fn escape_debug<'a>(&'a self) -> StrEscape<'a> {
+        let mut out: Vec<char> = Vec::new()
+        for (at, c) in self.char_indices() {
+            let escaped = if at == 0 {
+                c.escape_debug()
+            } else {
+                c.escape_carried()
+            }
+            for part in escaped {
+                out.push(part)
+            }
+        }
+        StrEscape {
+            out,
+            at: 0,
+            text: PhantomData,
+        }
+    }
+    /// Every character's [`char::escape_unicode`].
+    pub fn escape_unicode<'a>(&'a self) -> StrEscape<'a> {
+        let mut out: Vec<char> = Vec::new()
+        for c in self.chars() {
+            for part in c.escape_unicode() {
+                out.push(part)
             }
         }
         StrEscape {
@@ -2068,6 +2240,18 @@ impl str {
         }
         out.into_iter()
     }
+    /// `split_terminator` from the back.
+    pub fn rsplit_terminator<P>(&self, pattern: P) -> IntoIter<&str> where P: Pattern {
+        let mut out: Vec<&str> = Vec::new()
+        for part in self.rsplit(pattern) {
+            out.push(part)
+        }
+        // The empty part after a last match does not count.
+        if out.first().map_or(false, fn(part) { part.is_empty() }) {
+            let _ = out.remove(0)
+        }
+        out.into_iter()
+    }
     /// The parts between matches of `pattern`, without an empty last part.
     pub fn split_terminator<P>(&self, pattern: P) -> IntoIter<&str> where P: Pattern {
         let mut out: Vec<&str> = Vec::new()
@@ -2109,5 +2293,62 @@ impl<'a> std::fmt::Display for StrEscape<'a> {
             text.push(self.out[index])
         }
         formatter.write_str(&text)
+    }
+}
+
+/// Valid text and the invalid bytes after it; see `[u8]::utf8_chunks`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Utf8Chunk<'a> {
+    valid: &'a str
+    invalid: &'a [u8]
+}
+
+impl<'a> Utf8Chunk<'a> {
+    /// The text, empty when the chunk starts with an invalid byte.
+    pub fn valid(&self) -> &'a str {
+        self.valid
+    }
+    /// The bytes one U+FFFD stands for; empty only in the last chunk.
+    pub fn invalid(&self) -> &'a [u8] {
+        self.invalid
+    }
+}
+
+/// The chunks of bytes that may not be UTF-8; see `[u8]::utf8_chunks`.
+#[derive(Clone)]
+pub struct Utf8Chunks<'a> { rest: &'a [u8] }
+
+impl<'a> Iterator for Utf8Chunks<'a> {
+    type Item = Utf8Chunk<'a>
+    fn next(&mut self) -> Option<Utf8Chunk<'a>> {
+        let rest = self.rest
+        if rest.is_empty() {
+            return None
+        }
+        let length = rest.len()
+        let (start, bad) = unsafe {
+            let start = shiba_rt_utf8_valid_up_to(rest.as_ptr(), length)
+            if start == length {
+                (start, 0)
+            } else {
+                (start, shiba_rt_utf8_error_len(rest.as_ptr().add(start), length - start))
+            }
+        }
+        self.rest = &rest[start + bad..]
+        Some(
+            Utf8Chunk {
+                valid: unsafe {
+                    from_utf8_unchecked(&rest[..start])
+                },
+                invalid: &rest[start..start + bad],
+            },
+        )
+    }
+}
+
+impl [u8] {
+    /// The runs of valid UTF-8 in the bytes, each with the invalid bytes that end it.
+    pub fn utf8_chunks(&self) -> Utf8Chunks {
+        Utf8Chunks { rest: self }
     }
 }

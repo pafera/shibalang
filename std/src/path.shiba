@@ -16,11 +16,24 @@ use std::fs::ReadDir
 use std::hash::Hash
 use std::hash::Hasher
 use std::io
+use std::iter::DoubleEndedIterator
+use std::iter_ext::FromIterator
 use std::option::DerefView
 use std::option::Option
 use std::result::Result
 use std::string::String
 use std::vec::Vec
+
+/// Rust's name of `SEPARATOR`.
+pub const MAIN_SEPARATOR: char = SEPARATOR
+
+/// `SEPARATOR` as text.
+pub const MAIN_SEPARATOR_STR: &str = ROOT_TEXT
+
+/// Whether `c` separates path components.
+pub fn is_separator(c: char) -> bool {
+    c == '/' || (WINDOWS && c == '\\')
+}
 
 /// The separator between path components (Rust's `MAIN_SEPARATOR`).
 #[cfg(not(target_os = "windows"))]
@@ -155,6 +168,7 @@ fn ends_with_sep(text: &str) -> bool {
 // Every method on `Path` and `PathBuf` is one of these, so neither type has to
 // build a temporary `Path` and hand back something borrowed from it.
 /// One component of a path as Rust reads it, with where its text sits.
+#[derive(Clone, Copy)]
 struct Piece {
     /// 0 root, 1 `.` (only first in a relative path), 2 `..`, 3 a name,
     /// 4 a Windows prefix (always first).
@@ -740,9 +754,12 @@ impl<'a> Path<'a> {
     pub fn extension(&self) -> Option<&'a str> {
         extension_of(self.text)
     }
-    /// The path with the last component's extension replaced.
+    /// The path with the last component's extension replaced. Panics when
+    /// `extension` holds a separator.
+    #[track_caller]
     pub fn with_extension<S>(&self, extension: S) -> PathBuf where S: AsPath {
         let extension = extension.as_path().as_str()
+        check_extension(extension)
         PathBuf::from(&with_extension_of(self.text, extension))
     }
     /// The path with its file name replaced by `name`.
@@ -753,6 +770,33 @@ impl<'a> Path<'a> {
     /// The path with `other` appended; an absolute `other` replaces it.
     pub fn join<P>(&self, other: P) -> PathBuf where P: AsPath {
         PathBuf::from(&join_of(self.text, other.as_path().as_str()))
+    }
+    /// The path with `extension` added after the last component's own.
+    #[track_caller]
+    pub fn with_added_extension<S>(&self, extension: S) -> PathBuf where S: AsOsStr {
+        let mut out = PathBuf::from(self.text)
+        let _ = out.add_extension(extension)
+        out
+    }
+    /// The file name up to its first dot, a leading one aside.
+    pub fn file_prefix(&self) -> Option<&'a str> {
+        let name = file_name_of(self.text)?
+        let mut at = 1
+        while at < name.len() {
+            if name.as_bytes()[at] == 46 {
+                return Some(name.slice_range(0, at))
+            }
+            at += 1
+        }
+        Some(name)
+    }
+    /// The path, its parent, and so on up.
+    pub fn ancestors(&self) -> Ancestors<'a> {
+        Ancestors { next: Some(*self) }
+    }
+    /// The components as text.
+    pub fn iter(&self) -> Iter<'a> {
+        Iter { inner: self.components() }
     }
     /// The components of the path, skipping repeated separators.
     pub fn components(&self) -> Components<'a> {
@@ -901,6 +945,90 @@ impl PathBuf {
             os: name.into_vec(),
         }
     }
+    /// Give the last component the extension `extension`, or none when it is
+    /// empty; false when there is no file name.
+    #[track_caller]
+    pub fn set_extension<S>(&mut self, extension: S) -> bool where S: AsOsStr {
+        let extension = extension_text(extension.as_os_str())
+        let Some((begin, _)) = file_name_range(&self.text) else {
+            return false
+        }
+        let end = begin + file_stem_of(&self.text).map_or(0, fn(stem) { stem.len() })
+        self.end_at(end, &extension)
+        true
+    }
+    /// Add `extension` after the last component's own; false when there is no
+    /// file name.
+    #[track_caller]
+    pub fn add_extension<S>(&mut self, extension: S) -> bool where S: AsOsStr {
+        let extension = extension_text(extension.as_os_str())
+        let Some((_, end)) = file_name_range(&self.text) else {
+            return false
+        }
+        if !extension.is_empty() {
+            self.end_at(end, &extension)
+        }
+        true
+    }
+    /// Cut the text at `end` and add `extension`, if any.
+    fn end_at(&mut self, end: usize, extension: &str) {
+        self.text.truncate(end)
+        self.os = Vec::new()
+        if !extension.is_empty() {
+            self.text.push('.')
+            self.text.push_str(extension)
+        }
+    }
+    /// The path with `extension` added after the last component's own.
+    #[track_caller]
+    pub fn with_added_extension<S>(&self, extension: S) -> PathBuf where S: AsOsStr {
+        self.as_path().with_added_extension(extension)
+    }
+    /// Replace the last component, or add one when there is no file name.
+    pub fn set_file_name<S>(&mut self, name: S) where S: AsPath {
+        if self.file_name().is_some() {
+            let _ = self.pop()
+        }
+        self.push(name)
+    }
+    /// The file name up to its first dot, a leading one aside.
+    pub fn file_prefix(&self) -> Option<&str> {
+        self.as_path().file_prefix()
+    }
+    /// The path, its parent, and so on up.
+    pub fn ancestors(&self) -> Ancestors {
+        self.as_path().ancestors()
+    }
+    /// The components as text.
+    pub fn iter(&self) -> Iter {
+        Iter { inner: self.components() }
+    }
+    /// Append each of `parts`, as `push` does.
+    pub fn extend<P, I>(&mut self, parts: I) where I: IntoIterator<Item = P>, P: AsPath {
+        for part in parts {
+            self.push(part)
+        }
+    }
+    /// An empty path with room for `capacity` bytes.
+    pub fn with_capacity(capacity: usize) -> PathBuf {
+        PathBuf {
+            text: String::with_capacity(capacity),
+            os: Vec::new(),
+        }
+    }
+    /// How many bytes fit before the path moves.
+    pub fn capacity(&self) -> usize {
+        self.text.capacity()
+    }
+    /// Make room for `additional` more bytes.
+    pub fn reserve(&mut self, additional: usize) {
+        self.text.reserve(additional)
+    }
+    /// Make the path empty.
+    pub fn clear(&mut self) {
+        self.text.clear()
+        self.os = Vec::new()
+    }
     /// The path as a borrowed view.
     pub fn as_path(&self) -> Path {
         Path::new(&self.text)
@@ -986,9 +1114,12 @@ impl PathBuf {
     pub fn extension(&self) -> Option<&str> {
         extension_of(&self.text)
     }
-    /// The path with the last component's extension replaced.
+    /// The path with the last component's extension replaced. Panics when
+    /// `extension` holds a separator.
+    #[track_caller]
     pub fn with_extension<S>(&self, extension: S) -> PathBuf where S: AsPath {
         let extension = extension.as_path().as_str()
+        check_extension(extension)
         PathBuf {
             text: with_extension_of(&self.text, extension),
             os: Vec::new(),
@@ -1205,10 +1336,123 @@ impl Clone for PathBuf {
 
 /// The components of a path, as Rust's `Path::components`: the root first
 /// (`RootDir`), then each name, `..`, and a leading `.` only.
+#[derive(Clone)]
 pub struct Components<'a> {
     text: &'a str
+    /// `next_back` takes from the end.
     pieces: Vec<Piece>
     index: usize
+}
+
+impl<'a> Components<'a> {
+    /// The path of the components that are left.
+    pub fn as_path(&self) -> Path<'a> {
+        if self.index >= self.pieces.len() {
+            return Path::new("")
+        }
+        Path::new(
+            self.text.slice_range(self.pieces[self.index].begin, self.pieces.last().unwrap().end),
+        )
+    }
+}
+
+impl<'a> DoubleEndedIterator for Components<'a> {
+    fn next_back(&mut self) -> Option<Component<'a>> {
+        if self.index >= self.pieces.len() {
+            return None
+        }
+        let piece = self.pieces.pop()?
+        Some(component_of(self.text, &piece))
+    }
+}
+
+/// The components of a path as text; see `Path::iter`.
+#[derive(Clone)]
+pub struct Iter<'a> { inner: Components<'a> }
+
+impl<'a> Iter<'a> {
+    /// The path of the components that are left.
+    pub fn as_path(&self) -> Path<'a> {
+        self.inner.as_path()
+    }
+}
+
+impl<'a> Iterator for Iter<'a> {
+    type Item = &'a str
+    fn next(&mut self) -> Option<&'a str> {
+        Some(component_text(&self.inner.next()?))
+    }
+}
+
+impl<'a> DoubleEndedIterator for Iter<'a> {
+    fn next_back(&mut self) -> Option<&'a str> {
+        Some(component_text(&self.inner.next_back()?))
+    }
+}
+
+/// A path and its parents; see `Path::ancestors`.
+#[derive(Clone, Copy)]
+pub struct Ancestors<'a> { next: Option<Path<'a>> }
+
+impl<'a> Iterator for Ancestors<'a> {
+    type Item = Path<'a>
+    fn next(&mut self) -> Option<Path<'a>> {
+        let path = self.next?
+        self.next = path.parent()
+        Some(path)
+    }
+}
+
+impl<P> FromIterator<P> for PathBuf where P: AsPath {
+    fn from_items(items: Vec<P>) -> PathBuf {
+        let mut out = PathBuf::new()
+        out.extend(items)
+        out
+    }
+}
+
+/// `extension` as text. Panics when it holds a separator.
+#[track_caller]
+fn extension_text(extension: OsStr) -> String {
+    let text = extension.to_string_lossy()
+    check_extension(&text)
+    text
+}
+
+/// Panics when `extension` holds a separator.
+#[track_caller]
+fn check_extension(extension: &str) {
+    if extension.contains(is_separator) {
+        panic(&format("extension cannot contain path separators: {extension:?}"))
+    }
+}
+
+/// `path` from the root, without asking the disk: `..` stays, as in Rust.
+#[cfg(not(target_os = "windows"))]
+pub fn absolute<P>(path: P) -> Result<PathBuf, io::Error> where P: AsPath {
+    let given = path.as_path()
+    let text = given.as_str()
+    if text.is_empty() {
+        return Err(
+            io::Error::new(io::ErrorKind::InvalidInput, "cannot make an empty path absolute"),
+        )
+    }
+    let mut parts = Path::new(strip_prefix_of(text, ".").unwrap_or(text)).components()
+    let mut out = if !given.is_absolute() {
+        std::env::current_dir()?
+    } else if text.starts_with("//") && !text.starts_with("///") {
+        let _ = parts.next()
+        PathBuf::from("//")
+    } else {
+        PathBuf::new()
+    }
+    for part in parts {
+        out.push(part.as_str())
+    }
+    if text.ends_with('/') {
+        out.push("")
+    }
+    Ok(out)
 }
 
 impl<'a> Iterator for Components<'a> {

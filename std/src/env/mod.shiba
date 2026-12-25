@@ -321,13 +321,16 @@ pub fn var(name: &str) -> Result<String, VarError> {
 /// lock, so threads may race freely; C code calling `getenv` itself is not
 /// covered.
 #[track_caller]
-pub fn set_var<K, V>(name: K, value: V) where K: AsRef<str>, V: AsRef<str> {
-    let (name, value) = (name.as_ref(), value.as_ref())
+pub fn set_var<K, V>(name: K, value: V) where K: AsRef<str>, V: AsOsStr {
+    let (name, value) = (name.as_ref(), value.as_os_str())
     check_name(name, "set_var")
-    if value.contains('\0') {
+    if value.as_bytes().contains(&0u8) {
         panic_with("P0001", "set_var: the value holds a NUL")
     }
-    let (owned, text) = (CString::new(name).unwrap(), CString::new(value).unwrap())
+    let (owned, text) = (
+        CString::new(name).unwrap(),
+        CString::from_bytes(value.as_bytes()).unwrap(),
+    )
     unsafe {
         shiba_rt_env_set(owned.as_ptr(), text.as_ptr())
     }
