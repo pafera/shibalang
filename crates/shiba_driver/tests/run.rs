@@ -188,9 +188,10 @@ const MIN_FIXTURES: usize = 349;
 /// the 128th-133rd. `commands_take_paths` (spawns processes) the 134th.
 /// `sync_rwlock_reader_gets_in` (threads) the 135th,
 /// `closure_clone_captures` (a panic ends the process) the 136th,
-/// `thread_takes_borrow_of_static` (threads) and a panic in `Vec::retain` the 137th and 138th.
+/// `thread_takes_borrow_of_static` (threads) and a panic in `Vec::retain` the 137th and 138th,
+/// `json_from_value_fitted` (no catch point) the 139th.
 #[cfg(feature = "llvm")]
-const MAX_WASM_SKIP: usize = 138;
+const MAX_WASM_SKIP: usize = 139;
 
 /// Fixtures whose spawned thread panics under the default `panic = "abort"`,
 /// which drops nothing in its frames (SPEC §5): what they held is not a leak

@@ -2234,6 +2234,50 @@ cold = []
     }
 }
 
+/// Fields of a struct value under several conditions, two of them opposite.
+#[test]
+fn fields_under_more_than_one_condition() {
+    let source = r#"struct Size {
+    #[cfg(windows)]
+    wide: i32,
+    #[cfg(not(windows))]
+    unit: i32,
+    #[cfg(debug_assertions)]
+    checks: i32,
+    all: i32,
+}
+fn main() {
+    let size = Size {
+        #[cfg(windows)]
+        wide: 1,
+        #[cfg(not(windows))]
+        unit: 2,
+        #[cfg(debug_assertions)]
+        checks: 3,
+        all: 4,
+    };
+    #[cfg(windows)]
+    println!("{}", size.wide);
+    #[cfg(not(windows))]
+    println!("{}", size.unit);
+    #[cfg(debug_assertions)]
+    println!("{}", size.checks);
+    println!("{}", size.all);
+}
+"#;
+    let dir = tree(&[
+        ("rs/Cargo.toml", &manifest_with("")),
+        ("rs/src/main.rs", source),
+    ]);
+    import(&dir);
+    let first = if cfg!(windows) { 1 } else { 2 };
+    for (args, checks) in [(&["run"][..], "3\n"), (&["run", "--release"], "")] {
+        let (code, _, all) = shibac(&dir.path().join("out"), args);
+        assert_eq!(code, 0, "{all}");
+        assert!(all.starts_with(&format!("{first}\n{checks}4\n")), "{all}");
+    }
+}
+
 /// A default feature is off when it needs a crate with no package, also through another
 /// package of the project; what it turns on beside that stays.
 #[test]

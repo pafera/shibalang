@@ -488,49 +488,74 @@ impl Patterns<'_> {
         count(&mut self.out.counts, RULE, 1);
     }
 
-    /// A struct with fields under one `cfg`: the whole of it twice, since
+    /// A struct with fields under a `cfg`: the whole of it for each way they can be, since
     /// shiba takes no attribute there.
     fn conditional(&mut self, value: &syn::ExprStruct) -> Option<()> {
-        let cfg = |field: &syn::FieldValue| match field.attrs.as_slice() {
-            [only] if only.path().is_ident("cfg") => match &only.meta {
-                syn::Meta::List(list) => Some(self.text[range(&list.tokens)].to_string()),
-                _ => None,
-            },
-            _ => None,
+        // `not(a)` is `a`, turned off.
+        let cfg = |field: &syn::FieldValue| -> Option<(String, bool)> {
+            let [only] = field.attrs.as_slice() else {
+                return None;
+            };
+            let syn::Meta::List(list) = &only.meta else {
+                return None;
+            };
+            if !only.path().is_ident("cfg") {
+                return None;
+            }
+            if let Ok(syn::Meta::List(not)) = syn::parse2(list.tokens.clone()) {
+                if not.path.is_ident("not") {
+                    return Some((self.text[range(&not.tokens)].to_string(), false));
+                }
+            }
+            Some((self.text[range(&list.tokens)].to_string(), true))
         };
-        let mut conditions = value.fields.iter().filter_map(cfg);
-        let condition = conditions.next()?;
-        let marked = value.fields.iter().filter(|field| !field.attrs.is_empty());
-        if conditions.any(|other| other != condition) || marked.clone().count() == 0 {
-            return None;
-        }
-        if marked.clone().any(|field| cfg(field).is_none()) {
-            return None;
-        }
         let whole = range(value);
-        let (mut with, mut without) = (Edits::default(), Edits::default());
+        let mut conditions: Vec<String> = Vec::new();
+        // Where the attribute starts, the field, and where it ends; with its condition.
+        let mut marked = Vec::new();
         for pair in value.fields.pairs() {
             let field = *pair.value();
             let Some(attribute) = field.attrs.first() else {
                 continue;
             };
-            let from = range(attribute).start - whole.start;
-            let start = range(&field.member).start - whole.start;
+            let (condition, on) = cfg(field)?;
+            let at = conditions.iter().position(|other| *other == condition);
+            let at = at.unwrap_or_else(|| {
+                conditions.push(condition);
+                conditions.len() - 1
+            });
             let end = pair
                 .punct()
                 .map_or(range(field).end, |comma| range(*comma).end);
-            with.replace(from..start, "");
-            without.replace(from..end - whole.start, "");
+            let from = range(attribute).start - whole.start;
+            let start = range(&field.member).start - whole.start;
+            marked.push((from, start, end - whole.start, at, on));
+        }
+        if conditions.is_empty() || conditions.len() > 4 {
+            return None;
         }
         let text = &self.text[whole.clone()];
-        let (with, without) = (with.apply(text)?, without.apply(text)?);
-        self.edits.replace(
-            whole,
-            format!(
-                "{{\n#[cfg({condition})]\nlet value = {with};\n#[cfg(not({condition}))]\n\
-                 let value = {without};\nvalue\n}}"
-            ),
-        );
+        let mut out = "{\n".to_string();
+        for way in 0..1_usize << conditions.len() {
+            let is_on = |at: usize| way >> at & 1 == 0;
+            let mut edits = Edits::default();
+            for &(from, start, end, at, on) in &marked {
+                let until = if is_on(at) == on { start } else { end };
+                edits.replace(from..until, "");
+            }
+            let all: Vec<String> = (conditions.iter().enumerate())
+                .map(|(at, condition)| match is_on(at) {
+                    true => condition.clone(),
+                    false => format!("not({condition})"),
+                })
+                .collect();
+            let all = match all.as_slice() {
+                [one] => one.clone(),
+                _ => format!("all({})", all.join(", ")),
+            };
+            out += &format!("#[cfg({all})]\nlet value = {};\n", edits.apply(text)?);
+        }
+        self.edits.replace(whole, out + "value\n}");
         count(&mut self.out.counts, RULE, 1);
         Some(())
     }
