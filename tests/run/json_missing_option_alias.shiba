@@ -1,0 +1,43 @@
+//! stdout:
+//! None None None
+//! missing field `a`
+//! {"a\\nb":1,"c\"d":2}
+//! Names { x: 1, y: 2 }
+// A missing `Option` is `None` under any name of its type, and a name may hold `\` and `"`.
+use std::json
+
+type Maybe = Option<i32>
+
+#[derive(Deserialize)]
+struct Alias {
+    a: Maybe
+}
+
+#[derive(Deserialize)]
+struct Path {
+    a: std::option::Option<i32>
+}
+
+#[derive(Debug, Deserialize)]
+struct Generic<T> {
+    a: T
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Names {
+    #[json(rename = "a\\nb")]
+    x: i32
+    #[json(rename = "c\"d")]
+    y: i32
+}
+
+fn main() {
+    let alias: Alias = json::from_str("{}").unwrap()
+    let path: Path = json::from_str("{}").unwrap()
+    let generic: Generic<Maybe> = json::from_str("{}").unwrap()
+    println("{:?} {:?} {:?}", alias.a, path.a, generic.a)
+    println("{}", json::from_str::<Generic<i32>>("{}").unwrap_err().message())
+    let text = json::to_string(&Names { x: 1, y: 2 })
+    println("{text}")
+    println("{:?}", json::from_str::<Names>(&text).unwrap())
+}
