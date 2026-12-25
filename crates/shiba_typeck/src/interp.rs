@@ -249,7 +249,10 @@ pub(crate) fn eval_initializer(
 }
 
 /// `def`'s typeck results, checked once per context.
-fn results_of(ctxt: &GlobalCtxt<'_>, def: DefId) -> Result<Arc<TypeckResults>, ConstError> {
+pub(crate) fn results_of(
+    ctxt: &GlobalCtxt<'_>,
+    def: DefId,
+) -> Result<Arc<TypeckResults>, ConstError> {
     let cached = ctxt
         .consts
         .bodies
@@ -267,6 +270,51 @@ fn results_of(ctxt: &GlobalCtxt<'_>, def: DefId) -> Result<Arc<TypeckResults>, C
     };
     // Its errors are reported where it is checked.
     results.ok_or_else(|| error(codes::E0729, ctxt.pkg().def(def).span, ""))
+}
+
+/// The item of the impl that applies at `substs`, for an item of a trait; else `item`.
+fn impl_item(ctxt: &GlobalCtxt<'_>, item: DefId, substs: &Substs) -> DefId {
+    let pkg = ctxt.pkg();
+    let Some(trait_) = (pkg.def(item).parent).filter(|&at| pkg.def(at).kind == DefKind::Trait)
+    else {
+        return item;
+    };
+    let own = ctxt.generics_of(trait_).params.len();
+    let tys: Vec<Ty> = substs.tys().collect();
+    let Some(&self_ty) = tys.get(own) else {
+        return item;
+    };
+    let reference = TraitRef {
+        trait_,
+        self_ty,
+        substs: Substs::new(tys.iter().take(own).map(|&ty| GenericArg::Ty(ty)).collect()),
+    };
+    let infcx = InferCtxt::new(ctxt.tcx());
+    let closures = rustc_hash::FxHashMap::default();
+    let found = match Solver::new(ctxt, &infcx, &closures).select(&reference, &[]) {
+        Ok(ImplSource::Impl(imp, _)) => pkg.children(imp).iter().copied().find(|&child| {
+            let (data, wanted) = (pkg.def(child), pkg.def(item));
+            data.kind == wanted.kind && data.name == wanted.name
+        }),
+        _ => None,
+    };
+    found.unwrap_or(item)
+}
+
+/// The fn that typeck chose for the path `key`, in a body run at `at`; the resolver took it
+/// for `def`.
+pub(crate) fn named_fn(
+    ctxt: &GlobalCtxt<'_>,
+    results: &TypeckResults,
+    key: HirId,
+    def: DefId,
+    at: &Substs,
+) -> DefId {
+    let ty = (results.reified_from.get(&key).copied()).or_else(|| results.expr(key));
+    match ty.map(|ty| ctxt.tcx().kind(at.subst(ctxt.tcx(), ty))) {
+        Some(TyKind::FnDef(chosen, substs)) => impl_item(ctxt, chosen, &substs),
+        _ => def,
+    }
 }
 
 /// A local, or a field or element inside one, by index path.
@@ -1096,30 +1144,7 @@ impl<'pkg> Interp<'_, 'pkg> {
     fn picked_const(&self, expr: &HirExpr) -> Option<DefId> {
         let frame = self.frame();
         let (item, substs) = (frame.results.trait_consts).get(&HirId::new(frame.def, expr.id))?;
-        let substs = self.subst_substs(substs);
-        let pkg = self.ctxt.pkg();
-        let trait_ = pkg.def(*item).parent?;
-        // Typeck picked the impl's own already.
-        if pkg.def(trait_).kind == DefKind::Impl {
-            return Some(*item);
-        }
-        let own = self.ctxt.generics_of(trait_).params.len();
-        let tys: Vec<Ty> = substs.tys().collect();
-        let reference = TraitRef {
-            trait_,
-            self_ty: *tys.get(own)?,
-            substs: Substs::new(tys.iter().take(own).map(|&ty| GenericArg::Ty(ty)).collect()),
-        };
-        let infcx = InferCtxt::new(self.ctxt.tcx());
-        let closures = rustc_hash::FxHashMap::default();
-        let found = match Solver::new(self.ctxt, &infcx, &closures).select(&reference, &[]) {
-            Ok(ImplSource::Impl(imp, _)) => pkg.children(imp).iter().copied().find(|&child| {
-                let data = pkg.def(child);
-                data.kind == DefKind::AssocConst && data.name == pkg.def(*item).name
-            }),
-            _ => None,
-        };
-        Some(found.unwrap_or(*item))
+        Some(impl_item(self.ctxt, *item, &self.subst_substs(substs)))
     }
 
     /// A named constant, function, unit struct or unit variant.
@@ -1168,6 +1193,9 @@ impl<'pkg> Interp<'_, 'pkg> {
                 Ok(Val::C(ConstValue::Adt(index as u32, Vec::new())))
             }
             DefKind::Fn | DefKind::AssocFn => {
+                let frame = self.frame();
+                let key = HirId::new(frame.def, expr.id);
+                let def = named_fn(self.ctxt, &frame.results, key, def, &frame.substs);
                 let generics = self.ctxt.generics_of(def);
                 if generics.offset != 0 || !generics.params.is_empty() {
                     return fail(
@@ -2244,6 +2272,9 @@ impl<'pkg> Interp<'_, 'pkg> {
                     .map(|(ty, field)| self.finish(field, ty, span))
                     .collect::<Result<_, _>>()
                     .map(|fields| ConstValue::Adt(index, fields))
+            }
+            (_, ConstValue::Fn(def)) if !crate::consts::has_plain_pointer(self.ctxt, def) => {
+                Err(crate::consts::not_plain(span))
             }
             (_, value) => Ok(value),
         }

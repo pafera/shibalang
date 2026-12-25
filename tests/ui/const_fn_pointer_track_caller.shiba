@@ -1,0 +1,29 @@
+// The pointer needs a shim, which a constant does not have.
+struct Two<T> { t: T }
+
+impl Two<u8> {
+    #[track_caller]
+    fn f(x: Option<i32>) -> i32 {
+        x.unwrap()
+    }
+}
+
+impl Two<u16> {
+    #[track_caller]
+    fn f(x: Option<i32>) -> i32 {
+        x.unwrap()
+    }
+}
+
+type F = fn(Option<i32>) -> i32
+
+const fn same(f: F) -> F {
+    f
+}
+
+static ONE: [F; 1] = [Two::<u16>::f] //~ E0729 24:23
+static PASSED: [F; 1] = [same(Two::<u16>::f)] //~ E0729 25:25
+
+pub fn both() -> i32 {
+    ONE[0](None) + PASSED[0](None)
+}

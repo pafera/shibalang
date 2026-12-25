@@ -414,7 +414,9 @@ impl Lowerer<'_, '_> {
                 {
                     return None;
                 }
-                let value = shiba_typeck::eval_expr(self.ctxt, inner, ty).ok()?;
+                let value =
+                    shiba_typeck::eval_expr(self.ctxt, (self.hir_owner, self.results), inner, ty)
+                        .ok()?;
                 Some(self.promoted_place(ty, value))
             }
         }

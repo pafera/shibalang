@@ -230,7 +230,13 @@ pub fn eval_const(ctxt: &GlobalCtxt<'_>, def: DefId) -> Result<ConstValue, Const
             "this constant is defined in terms of itself",
         ));
     }
-    let result = match (Eval { ctxt, depth: 0 }.item(def, span)) {
+    let result = match (Eval {
+        ctxt,
+        depth: 0,
+        body: None,
+    }
+    .item(def, span))
+    {
         // Constants that repeat one another multiply.
         Ok(value) if value.held() > ELEMENT_LIMIT => Err(error(codes::E0729, span, TOO_LONG)),
         other => other,
@@ -283,12 +289,22 @@ fn has_rival(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
 
 /// The value of `expr` read as a constant of type `ty`, for a temporary
 /// promoted to `'static` (`&[1, 2, 3]`, `&(1, "a")`). An expression with a
-/// call in it, or one that is no constant, has none.
-pub fn eval_expr(ctxt: &GlobalCtxt<'_>, expr: &HirExpr, ty: Ty) -> Result<ConstValue, ConstError> {
+/// call in it, or one that is no constant, has none. `body` is where it stands.
+pub fn eval_expr(
+    ctxt: &GlobalCtxt<'_>,
+    body: (DefId, &TypeckResults),
+    expr: &HirExpr,
+    ty: Ty,
+) -> Result<ConstValue, ConstError> {
     if names_rival(ctxt, expr) {
         return Err(unsupported(expr.span));
     }
-    Eval { ctxt, depth: 0 }.value(expr, ty)
+    Eval {
+        ctxt,
+        depth: 0,
+        body: Some((body.0, Some(body.1))),
+    }
+    .value(expr, ty)
 }
 
 /// Rust's `arithmetic_overflow` and `unconditional_panic`: `E0759` for an
@@ -393,6 +409,7 @@ impl Arith<'_, '_> {
         let mut eval = Eval {
             ctxt: self.ctxt,
             depth: 0,
+            body: None,
         };
         let value = match eval.int(count, count_ty) {
             Ok(Int::Signed(value)) => value,
@@ -435,6 +452,7 @@ impl Arith<'_, '_> {
         let mut eval = Eval {
             ctxt: self.ctxt,
             depth: 0,
+            body: None,
         };
         let by_zero = "this operation divides by zero: it panics every time it runs";
         match eval.int(expr, ty) {
@@ -552,9 +570,27 @@ enum Int {
     Wide(u128),
 }
 
+/// Whether the address of `def` alone is its `fn` pointer: an intrinsic has none, and a
+/// `#[track_caller]` function takes a hidden argument.
+pub(crate) fn has_plain_pointer(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
+    !(ctxt.pkg().def(def).attrs.iter()).any(|attr| attr.name.name.as_str() == "track_caller")
+        && (ctxt.fn_sig(def).and_then(|sig| sig.abi))
+            .is_none_or(|abi| abi.as_str() != "shiba-intrinsic")
+}
+
+pub(crate) fn not_plain(span: Span) -> ConstError {
+    error(
+        codes::E0729,
+        span,
+        "a constant `fn` pointer names a function that is not generic, an intrinsic or `#[track_caller]`",
+    )
+}
+
 struct Eval<'a, 'pkg> {
     ctxt: &'a GlobalCtxt<'pkg>,
     depth: u32,
+    /// The body that the expression stands in, and its types where the caller has them.
+    body: Option<(DefId, Option<&'a TypeckResults>)>,
 }
 
 impl Eval<'_, '_> {
@@ -585,7 +621,9 @@ impl Eval<'_, '_> {
                 "this constant is defined in terms of itself",
             ));
         }
+        let body = self.body.replace((def, None));
         let result = self.value(value, ty);
+        self.body = body;
         self.depth -= 1;
         result
     }
@@ -918,28 +956,33 @@ impl Eval<'_, '_> {
         let ExprKind::Res(Res::Def(def), _) = &expr.kind else {
             return Err(unsupported(expr.span));
         };
-        let data = self.ctxt.pkg().def(*def);
-        let generics = self.ctxt.generics_of(*def);
+        // Of a type's fns of one name, the resolver took the first.
+        let def = match self.body {
+            Some((owner, results)) if self.ctxt.pkg().def(*def).kind == DefKind::AssocFn => {
+                let named = |results: &TypeckResults| {
+                    let key = shiba_hir::HirId::new(owner, expr.id);
+                    crate::interp::named_fn(self.ctxt, results, key, *def, &Substs::empty())
+                };
+                match results {
+                    Some(results) => named(results),
+                    None => {
+                        let results = crate::interp::results_of(self.ctxt, owner)?;
+                        named(&results)
+                    }
+                }
+            }
+            _ => *def,
+        };
+        let data = self.ctxt.pkg().def(def);
+        let generics = self.ctxt.generics_of(def);
         let plain = matches!(data.kind, DefKind::Fn | DefKind::AssocFn)
             && generics.offset == 0
             && generics.params.is_empty()
-            && !data
-                .attrs
-                .iter()
-                .any(|attr| attr.name.name.as_str() == "track_caller")
-            && self
-                .ctxt
-                .fn_sig(*def)
-                .and_then(|sig| sig.abi)
-                .is_none_or(|abi| abi.as_str() != "shiba-intrinsic");
+            && has_plain_pointer(self.ctxt, def);
         if !plain {
-            return Err(error(
-                codes::E0729,
-                expr.span,
-                "a constant `fn` pointer names a function that is not generic, an intrinsic or `#[track_caller]`",
-            ));
+            return Err(not_plain(expr.span));
         }
-        Ok(ConstValue::Fn(*def))
+        Ok(ConstValue::Fn(def))
     }
 
     /// A named constant, a field or tuple element of one, or a constant
