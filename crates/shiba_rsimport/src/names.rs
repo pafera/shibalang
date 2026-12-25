@@ -245,7 +245,7 @@ pub fn is_quoted(tokens: &[TokenTree], at: usize) -> bool {
 }
 
 /// What the rules must know of the whole crate.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Crate {
     /// The Cargo package's name and version.
     pub name: String,
@@ -353,6 +353,36 @@ impl Crate {
         words.contains(word)
             || (words.iter().filter_map(|other| self.aliases.get(other)))
                 .any(|words| words.contains(word))
+    }
+
+    /// The crate as `file` sees it, when that differs: `mod config` of the project hides the
+    /// crate `config` only where it is declared or imported.
+    pub fn seen_from(&self, file: &syn::File) -> Option<Crate> {
+        let hidden: Vec<&String> = (self.crates.keys())
+            .filter(|head| self.defined.contains(*head) && self.package(head).is_none())
+            .collect();
+        if hidden.is_empty() {
+            return None;
+        }
+        let mut brought = Brought::default();
+        Defined {
+            names: &mut brought.names,
+            parameters: true,
+        }
+        .visit_file(file);
+        brought.visit_file(file);
+        if brought.others {
+            return None;
+        }
+        let mut own = self.clone();
+        for head in hidden
+            .into_iter()
+            .filter(|head| !brought.names.contains(*head))
+        {
+            own.defined.remove(head);
+            own.imported.remove(head);
+        }
+        Some(own)
     }
 
     /// The Cargo package a path's first name stands for.
@@ -587,6 +617,37 @@ pub fn defined_in(file: &syn::File) -> BTreeSet<String> {
     }
     .visit_file(file);
     names
+}
+
+/// The names that the `use`s of a file bring in.
+#[derive(Default)]
+struct Brought {
+    names: BTreeSet<String>,
+    /// Whether a `use ..::*` may bring in others, of another file.
+    others: bool,
+    /// How many `mod name { .. }` are around.
+    depth: usize,
+}
+
+impl<'ast> Visit<'ast> for Brought {
+    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        let mut leaves = Vec::new();
+        flatten(&item.tree, &mut Vec::new(), &mut leaves);
+        for leaf in leaves {
+            let up = leaf.path.iter().take_while(|part| *part == "super").count();
+            if !leaf.glob {
+                self.names.insert(leaf.local().to_string());
+            } else if up == 0 || up > self.depth || up < leaf.path.len() {
+                self.others = true;
+            }
+        }
+    }
+
+    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+        self.depth += 1;
+        visit::visit_item_mod(self, item);
+        self.depth -= 1;
+    }
 }
 
 struct Defined<'a> {

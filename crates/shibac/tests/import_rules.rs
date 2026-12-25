@@ -2702,3 +2702,49 @@ fn main() {{
         assert_eq!(found.len(), usize::from(from == "tokio"), "{found:#?}");
     }
 }
+
+/// `mod config` of the project hides the crate `config` only where it is declared or imported.
+#[test]
+fn a_module_named_like_a_crate_hides_it_only_there() {
+    let manifest = format!("{}[dependencies]\nconfig = \"0.15\"\n", MANIFEST.1);
+    let of_crate = "pub fn len() -> usize { config::Config::builder().build().map_or(9, |_| 1) }
+#[cfg(test)]
+mod tests { use super::*; #[test] fn one() { assert_eq!(len(), 1); let _ = config::Config::builder(); } }
+";
+    let dir = tree(&[
+        (MANIFEST.0, &manifest),
+        (
+            "rs/src/main.rs",
+            "mod config;\nmod other;\nfn main() { println!(\"{} {}\", config::len(), other::len()); }\n",
+        ),
+        ("rs/src/config.rs", of_crate),
+        (
+            "rs/src/other.rs",
+            "use crate::config;\npub fn len() -> usize { config::len() + 1 }\n",
+        ),
+    ]);
+    let _ = import(&dir);
+    let (_, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert!(all.starts_with("1 2\n"), "{all}");
+}
+
+/// `log_enabled!` of `tracing_log::log` is a call.
+#[test]
+fn log_enabled_is_a_call() {
+    let manifest = format!("{}[dependencies]\ntracing-log = \"0.2\"\n", MANIFEST.1);
+    let dir = tree(&[
+        (MANIFEST.0, &manifest),
+        (
+            "rs/src/main.rs",
+            "fn main() {
+    let on = tracing_log::log::log_enabled!(target: \"db\", tracing_log::log::Level::Debug);
+    println!(\"{on} {}\", tracing_log::log::log_enabled!(tracing_log::log::Level::Error));
+    if tracing_log::log::log_enabled!(tracing_log::log::Level::Error,) { println!(\"no\"); }
+}
+",
+        ),
+    ]);
+    let _ = import(&dir);
+    let (_, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert!(all.starts_with("false false\n"), "{all}");
+}

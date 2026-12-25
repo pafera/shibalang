@@ -3,12 +3,13 @@
 use proc_macro2::{Group, TokenStream};
 use syn::ext::IdentExt;
 use syn::parse::{ParseStream, Parser};
+use syn::visit::{self, Visit};
 use syn::{Expr, LitStr, Token};
 
 use crate::calls;
 use crate::edits::Edits;
 use crate::names::Crate;
-use crate::rules::{count, range, Rewritten};
+use crate::rules::{arguments, count, range, Rewritten};
 
 const RULE: &str = "R23 tracing";
 
@@ -21,6 +22,16 @@ pub fn rewrite(
     edits: &mut Edits,
     out: &mut Rewritten,
 ) {
+    if crates.standing.contains("tracing-log") {
+        let mut asked = Asked {
+            text,
+            crates,
+            module: vec![module.to_string()],
+            edits,
+            out,
+        };
+        asked.visit_file(file);
+    }
     if !crates.standing.contains("tracing") {
         return;
     }
@@ -81,6 +92,67 @@ pub fn rewrite(
         done = end(&group);
         edits.replace(found.start..done, new);
         count(&mut out.counts, RULE, 1);
+    }
+}
+
+/// `log_enabled!` of the `log` in `tracing_log`, as a call.
+struct Asked<'a> {
+    text: &'a str,
+    crates: &'a Crate,
+    module: Vec<String>,
+    edits: &'a mut Edits,
+    out: &'a mut Rewritten,
+}
+
+impl<'ast> Visit<'ast> for Asked<'_> {
+    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+        self.module.push(item.ident.to_string());
+        visit::visit_item_mod(self, item);
+        self.module.pop();
+    }
+
+    fn visit_macro(&mut self, call: &'ast syn::Macro) {
+        let path: Vec<String> = (call.path.segments.iter())
+            .map(|part| part.ident.to_string())
+            .collect();
+        // In the arguments of another too.
+        for argument in arguments(call) {
+            Visit::visit_expr(self, &argument);
+        }
+        let [head, log, name] = path.as_slice() else {
+            return;
+        };
+        if (log.as_str(), name.as_str()) != ("log", "log_enabled")
+            || self.crates.package(head) != Some("tracing-log")
+        {
+            return;
+        }
+        let parts = |input: ParseStream| {
+            let mut target = None;
+            if input.peek(word::target) && input.peek2(Token![:]) {
+                input.parse::<word::target>()?;
+                input.parse::<Token![:]>()?;
+                target = Some(input.parse::<Expr>()?);
+                input.parse::<Token![,]>()?;
+            }
+            let level: Expr = input.parse()?;
+            input.parse::<Option<Token![,]>>()?;
+            Ok((target, level))
+        };
+        let Ok((target, level)) = call.parse_body_with(parts) else {
+            return;
+        };
+        let target = target.map_or_else(
+            || format!("{:?}", self.module.join("::")),
+            |target| self.text[range(&target)].to_string(),
+        );
+        let new = format!(
+            "{}({}, {target})",
+            &self.text[range(&call.path)],
+            &self.text[range(&level)]
+        );
+        self.edits.replace(range(call), new);
+        count(&mut self.out.counts, RULE, 1);
     }
 }
 

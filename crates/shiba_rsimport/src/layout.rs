@@ -1095,7 +1095,12 @@ impl<'a> Files<'a> {
             // shiba's own package of that name may come in by way of another.
             let own =
                 (bundled.iter()).any(|dir| dir.join(&head).join(shiba_pkg::MANIFEST).is_file());
-            if stands && (own || !mounts(&head)) {
+            // As may a module of the project at its root.
+            let module = plan
+                .modules
+                .iter()
+                .any(|placed| *placed.module.path == [head.clone()]);
+            if stands && (own || module || !mounts(&head)) {
                 let new = format!("{}_crate", head.to_lowercase());
                 let used = (package.deps.iter()).any(|dep| self::head(dep) == new);
                 if mounts(&new) && !used {
@@ -1244,7 +1249,10 @@ impl<'a> Files<'a> {
         summary.lines += text.lines().count();
         let html = expand::overlaid(&self.source.join(rust)).map_or(0, |file| file.html);
         rules::count(&mut summary.rules, maud::RULE, html);
-        let crates = &known.crates;
+        let seen = (tree::parse(&text, syn::parse_file).ok())
+            .filter(|_| package.edition >= 2018)
+            .and_then(|file| known.crates.seen_from(&file));
+        let crates = seen.as_ref().unwrap_or(&known.crates);
         let replaced = errors::replaced(&text, crates);
         if replaced {
             self.derived.insert(package.name.clone());
