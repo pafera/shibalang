@@ -285,7 +285,7 @@ fn check_const_value(ctxt: &GlobalCtxt<'_>, def: DefId, sink: &mut ErrorSink) {
         let unused = ctxt.pkg().def(def).kind == DefKind::AssocConst;
         // Its type's size first, as rustc.
         let ty = ctxt.type_of(def).unwrap_or_else(|| ctxt.tcx().error());
-        if let Some((None, _)) = crate::interp::scalar_layout(ctxt, ty) {
+        if let Some((None, _)) = crate::interp::scalar_layout(ctxt, ty, &|_| false) {
             if unused {
                 return;
             }

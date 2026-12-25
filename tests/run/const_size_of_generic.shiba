@@ -1,0 +1,42 @@
+//! stdout:
+//! 8 16 8 8 803
+//! 8 8
+// A constant of a generic impl knows the size of a pointer to what is always `Sized`.
+use std::mem::size_of
+
+struct Foo<A> { a: A }
+
+const fn pair<T, U>() -> usize {
+    size_of::<&T>() * 100 + size_of::<U>()
+}
+
+impl<A> Foo<A> {
+    const REF: usize = size_of::<&A>()
+    const SLICE: usize = size_of::<&[A]>()
+    const RAW: usize = size_of::<*mut A>()
+    const VEC: usize = size_of::<&Vec<A>>()
+    const PAIR: usize = pair::<Vec<A>, [u8; 3]>()
+    fn show(&self) {
+        println("{} {} {} {} {}", Self::REF, Self::SLICE, Self::RAW, Self::VEC, Self::PAIR)
+    }
+}
+
+struct Items<I> where I: Iterator { from: I }
+
+impl<I> Items<I> where I: Iterator {
+    const REF: usize = size_of::<&I::Item>()
+    fn show(&self) -> usize {
+        Self::REF
+    }
+}
+
+trait Own: Sized {
+    const REF: usize = size_of::<&Self>()
+}
+
+impl Own for u8 {}
+
+fn main() {
+    Foo { a: "x".to_string() }.show()
+    println("{} {}", Items { from: vec![1].into_iter() }.show(), <u8 as Own>::REF)
+}
