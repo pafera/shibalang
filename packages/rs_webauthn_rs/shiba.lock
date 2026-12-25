@@ -43,7 +43,7 @@ dependencies = ["digest", "rs_md_5"]
 name = "rs_webauthn_rs_core"
 version = "0.1.0"
 source = "path+../rs_webauthn_rs_core"
-checksum = "sha256:b50e3214d47e692f068307213408085a9aa81bddd1b6742c68b1d00d7fb69872"
+checksum = "sha256:8146fe9bd9caac4131b735351651472ba1682b8b2a85d11c6c1d9d990ea9e372"
 dependencies = ["digest", "rs_base64", "rs_url", "rs_uuid", "rs_webauthn_rs_proto"]
 
 [[package]]
