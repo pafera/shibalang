@@ -4,11 +4,16 @@
 //! 5 1000
 //! 3 7
 //! 43
+//! 3 4 9 9
 //! exit: 0
 // A fn in a block names the items of the blocks around it, the innermost
 // first, and none of a block that is closed.
 fn twice() -> i64 {
     1000
+}
+
+mod m {
+    pub const SIZE: usize = 9
 }
 
 fn main() {
@@ -87,4 +92,15 @@ fn main() {
         }
     }
     println("{}", out())
+    // A fn's own const parameter hides a `use` and a const around it.
+    use m::SIZE
+    const N: usize = 9
+    fn used<const SIZE: usize>() -> usize {
+        SIZE
+    }
+    fn beside<const N: usize>() -> usize {
+        let f = fn() -> usize { N }
+        f()
+    }
+    println("{} {} {SIZE} {N}", used::<3>(), beside::<4>())
 }

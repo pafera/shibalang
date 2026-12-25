@@ -66,7 +66,10 @@ impl<'r, 'a> Lowering<'r, 'a> {
         // declared among; inner blocks push their own.
         if self.scopes.len() == 1 {
             for &(name, id) in &self.seeds {
-                self.scopes[0].insert(name, Binding::Item(id));
+                // The fn's own `const N` parameter hides an outer `N`.
+                if !self.ctx.generics.iter().any(|(own, _)| *own == name) {
+                    self.scopes[0].insert(name, Binding::Item(id));
+                }
             }
         }
         self.use_marks.push(self.r.block_uses.len());
