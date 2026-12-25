@@ -3,6 +3,7 @@ use std::cmp::Ord
 use std::cmp::Ordering
 use std::cmp::PartialEq
 use std::cmp::PartialOrd
+use std::collections::TryReserveError
 use std::convert::FromStr
 use std::convert::Infallible
 pub use std::convert::ToString
@@ -19,6 +20,7 @@ use std::iter::Iterator
 use std::ops::Add
 use std::ops::AddAssign
 use std::ops::Deref
+use std::ops::DerefMut
 use std::ops::FnMut
 use std::ops::Index
 use std::ops::IndexMut
@@ -42,6 +44,7 @@ use std::str::RSplitN
 use std::str::Split
 use std::str::SplitN
 use std::str::SplitWhitespace
+use std::str::Utf8Error
 use std::vec::Vec
 
 extern "c" {
@@ -99,6 +102,14 @@ fn utf16(units: &[u16], lossy: bool) -> Option<String> {
 }
 
 impl FromUtf8Error {
+    /// The bytes.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    /// Where and how the bytes are wrong.
+    pub fn utf8_error(&self) -> Utf8Error {
+        str::from_utf8(&self.bytes).unwrap_err()
+    }
     /// The bytes, given back.
     pub fn into_bytes(self) -> Vec<u8> {
         self.bytes
@@ -238,6 +249,48 @@ impl String {
     #[track_caller]
     pub fn reserve(&mut self, additional: usize) {
         self.bytes.reserve(additional)
+    }
+    /// `reserve` without room to spare.
+    #[track_caller]
+    pub fn reserve_exact(&mut self, additional: usize) {
+        self.bytes.reserve_exact(additional)
+    }
+    /// `reserve`, or an error when there is no memory.
+    pub fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError> {
+        self.bytes.try_reserve(additional)
+    }
+    /// `reserve_exact`, or an error when there is no memory.
+    pub fn try_reserve_exact(&mut self, additional: usize) -> Result<(), TryReserveError> {
+        self.bytes.try_reserve_exact(additional)
+    }
+    /// Drop spare capacity beyond `least`.
+    pub fn shrink_to(&mut self, least: usize) {
+        self.bytes.shrink_to(least)
+    }
+    /// The text `bytes` spells, which must be valid UTF-8.
+    pub unsafe fn from_utf8_unchecked(bytes: Vec<u8>) -> String {
+        String { bytes }
+    }
+    /// The string of the parts of another, as `Vec::from_raw_parts`.
+    pub unsafe fn from_raw_parts(pointer: *mut u8, length: usize, capacity: usize) -> String {
+        String { bytes: unsafe {
+            Vec::from_raw_parts(pointer, length, capacity)
+        } }
+    }
+    /// The bytes, which must be valid UTF-8 again when the borrow ends.
+    pub unsafe fn as_mut_vec(&mut self) -> &mut Vec<u8> {
+        &mut self.bytes
+    }
+    /// Append a copy of the bytes in `range`, which must lie on character boundaries.
+    #[track_caller]
+    pub fn extend_from_within<R>(&mut self, range: R) where R: SliceRange {
+        let (start, end) = range.bounds(self.len())
+        let part = String::from(self.as_str().slice_range(start, end))
+        self.push_str(&part)
+    }
+    /// The text, never freed.
+    pub fn leak(self) -> &'static mut str {
+        Box::leak(self.into_boxed_str())
     }
     /// `str::get_mut_range`.
     pub fn get_mut_range<R>(&mut self, range: R) -> Option<&mut str> where R: SliceRange {
@@ -601,6 +654,14 @@ impl<'a, T> Default for &'a [T] {
     }
 }
 
+impl<'a, T> Default for &'a mut [T] {
+    fn default() -> &'a mut [T] {
+        unsafe {
+            intrinsics::slice_from_raw_parts_mut(intrinsics::align_of::<T>() as *mut T, 0)
+        }
+    }
+}
+
 impl fmt::Write for String {
     fn write_str(&mut self, text: &str) -> fmt::Result {
         self.push_str(text)
@@ -623,6 +684,12 @@ impl Deref for String {
     type Target = str
     fn deref(&self) -> &str {
         self.as_str()
+    }
+}
+
+impl DerefMut for String {
+    fn deref_mut(&mut self) -> &mut str {
+        self.as_mut_str()
     }
 }
 

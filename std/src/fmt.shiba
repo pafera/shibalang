@@ -134,6 +134,32 @@ impl Formatter {
             _ => None
         }
     }
+    /// The width the hole asks for.
+    pub fn width(&self) -> Option<usize> {
+        if self.width > 0 {
+            return Some(self.width)
+        }
+        None
+    }
+    /// The precision the hole asks for.
+    pub fn precision(&self) -> Option<usize> {
+        if self.precise {
+            return Some(self.precision)
+        }
+        None
+    }
+    /// What fills the width.
+    pub fn fill(&self) -> char {
+        self.fill
+    }
+    /// Whether the hole is `{:+}`.
+    pub fn sign_plus(&self) -> bool {
+        self.plus
+    }
+    /// Whether the hole is `{:08}`.
+    pub fn sign_aware_zero_pad(&self) -> bool {
+        self.zero
+    }
     /// Whether the hole is `{:#?}` or `{:#x}`.
     pub fn alternate(&self) -> bool {
         self.alternate
@@ -194,9 +220,7 @@ impl Formatter {
     }
     /// `write_number` with the `0x` of `{:#x}`.
     fn write_prefixed(&mut self, text: &str, prefix: &str) {
-        let zero = self.zero
-        let width = self.width
-        if width == 0 && !self.plus && prefix.len() == 0 {
+        if self.width == 0 && !self.plus && prefix.len() == 0 {
             self.text.push_str(text)
             return
         }
@@ -209,7 +233,28 @@ impl Formatter {
         } else if self.plus && !(bytes.len() > 0 && bytes[0] == 78) {
             sign = "+"
         }
-        let used = sign.len() + prefix.len() + body.len()
+        self.write_signed(sign, prefix, body)
+    }
+    /// The digits `text` of a number, as Rust's integers print: the sign, the
+    /// `prefix` of `{:#}`, zero fill after them, right-aligned.
+    pub fn pad_integral(&mut self, not_negative: bool, prefix: &str, text: &str) {
+        let mut sign = ""
+        if !not_negative {
+            sign = "-"
+        } else if self.plus {
+            sign = "+"
+        }
+        let prefix = if self.alternate {
+            prefix
+        } else {
+            ""
+        }
+        self.write_signed(sign, prefix, text)
+    }
+    fn write_signed(&mut self, sign: &str, prefix: &str, body: &str) {
+        let zero = self.zero
+        let width = self.width
+        let used = sign.len() + char_count(prefix) + body.len()
         let mut padding = 0
         if width > used {
             padding = width - used
@@ -1584,4 +1629,24 @@ pub fn eprintln(arguments: Arguments) {
 pub fn dbg<T>(value: T) -> T where T: Debug {
     eprintln("{value:?}")
     value
+}
+
+/// A value that `f` prints; see `from_fn`.
+pub struct FromFn<F> { f: F }
+
+/// A value `{}` and `{:?}` print by calling `f`.
+pub fn from_fn<F>(f: F) -> FromFn<F> where F: Fn(&mut Formatter) {
+    FromFn { f }
+}
+
+impl<F> Display for FromFn<F> where F: Fn(&mut Formatter) {
+    fn fmt(&self, formatter: &mut Formatter) {
+        (self.f)(formatter)
+    }
+}
+
+impl<F> Debug for FromFn<F> where F: Fn(&mut Formatter) {
+    fn fmt(&self, formatter: &mut Formatter) {
+        (self.f)(formatter)
+    }
 }

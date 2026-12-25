@@ -1,0 +1,91 @@
+use std::fmt::Display
+use std::fmt::Formatter
+use std::iter::DoubleEndedIterator
+// `std::ascii`: a byte as printable ASCII.
+use std::iter::ExactSizeIterator
+
+/// The bytes of one escaped byte.
+#[derive(Clone)]
+pub struct EscapeDefault {
+    text: [u8; 4]
+    at: usize
+    end: usize
+}
+
+/// `byte` as source code writes it: `\t`, `\r`, `\n`, `\'`, `\"`, `\\`, itself
+/// when printable, and `\x9d` otherwise.
+pub fn escape_default(byte: u8) -> EscapeDefault {
+    let short = match byte {
+        b'\t' => b't'
+        b'\r' => b'r'
+        b'\n' => b'n'
+        b'\'' | b'"' | b'\\' => byte
+        _ => 0
+    }
+    let (text, end) = if short != 0 {
+        ([b'\\', short, 0, 0], 2)
+    } else if byte >= 32 && byte < 127 {
+        ([byte, 0, 0, 0], 1)
+    } else {
+        ([b'\\', b'x', hex_digit(byte / 16), hex_digit(byte % 16)], 4)
+    }
+    EscapeDefault {
+        text,
+        at: 0,
+        end,
+    }
+}
+
+fn hex_digit(value: u8) -> u8 {
+    if value < 10 {
+        b'0' + value
+    } else {
+        b'a' + (value - 10)
+    }
+}
+
+impl Iterator for EscapeDefault {
+    type Item = u8
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.end - self.at
+        (len, Some(len))
+    }
+    fn next(&mut self) -> Option<u8> {
+        if self.at == self.end {
+            return None
+        }
+        self.at += 1
+        Some(self.text[self.at - 1])
+    }
+}
+
+impl DoubleEndedIterator for EscapeDefault {
+    fn next_back(&mut self) -> Option<u8> {
+        if self.at == self.end {
+            return None
+        }
+        self.end -= 1
+        Some(self.text[self.end])
+    }
+}
+
+impl ExactSizeIterator for EscapeDefault {
+    fn len(&self) -> usize {
+        self.end - self.at
+    }
+}
+
+impl Display for EscapeDefault {
+    fn fmt(&self, formatter: &mut Formatter) {
+        for byte in &self.text[self.at..self.end] {
+            formatter.write_str((*byte as char).encode_utf8(&mut [0; 4]))
+        }
+    }
+}
+
+impl u8 {
+    /// The byte as a source literal writes it: `\n`, `\x9d`.
+    pub fn escape_ascii(self) -> EscapeDefault {
+        escape_default(self)
+    }
+}

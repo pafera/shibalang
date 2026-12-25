@@ -1,5 +1,6 @@
 // `std::f32`: the constants of `f32`, in `consts`.
 use std::libc
+use std::num::FpCategory
 
 /// The difference between 1.0 and the next larger `f32`.
 pub const EPSILON: f32 = f32::EPSILON
@@ -237,5 +238,58 @@ impl f32 {
             x = max
         }
         x
+    }
+}
+
+// What Rust asks of a float's bits.
+impl f32 {
+    /// Which kind of number it is.
+    pub fn classify(self) -> FpCategory {
+        let bits = self.to_bits()
+        let exponent = bits & 0x7f80_0000
+        let mantissa = bits & 0x007f_ffff
+        if exponent == 0x7f80_0000 {
+            if mantissa == 0 {
+                return FpCategory::Infinite
+            }
+            return FpCategory::Nan
+        }
+        if exponent != 0 {
+            return FpCategory::Normal
+        }
+        if mantissa == 0 {
+            return FpCategory::Zero
+        }
+        FpCategory::Subnormal
+    }
+    /// Whether it is neither zero, infinite, subnormal nor NaN.
+    pub fn is_normal(self) -> bool {
+        self.classify() == FpCategory::Normal
+    }
+    /// Whether it is subnormal.
+    pub fn is_subnormal(self) -> bool {
+        self.classify() == FpCategory::Subnormal
+    }
+    /// The least number greater than `self`.
+    pub fn next_up(self) -> f32 {
+        let bits = self.to_bits()
+        if self.is_nan() || self == f32::INFINITY {
+            return self
+        }
+        if self == 0.0 {
+            return f32::from_bits(1)
+        }
+        if self > 0.0 {
+            return f32::from_bits(bits + 1)
+        }
+        f32::from_bits(bits - 1)
+    }
+    /// The greatest number less than `self`.
+    pub fn next_down(self) -> f32 {
+        -(-self).next_up()
+    }
+    /// Half of `self + other`, without overflow.
+    pub fn midpoint(self, other: f32) -> f32 {
+        ((self as f64 + other as f64) / 2.0) as f32
     }
 }

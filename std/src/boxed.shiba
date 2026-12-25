@@ -51,6 +51,24 @@ impl<T> Box<T> where T: ?Sized {
             &mut *pointer
         }
     }
+    /// The pointer to the value, which the caller frees with `from_raw`.
+    pub fn into_raw(b: Box<T>) -> *mut T {
+        let pointer = b.pointer
+        mem::forget(b)
+        pointer
+    }
+    /// The box of a pointer `into_raw` gave.
+    pub unsafe fn from_raw(pointer: *mut T) -> Box<T> {
+        Box { pointer }
+    }
+    /// The pointer to the value of `b`, which keeps it.
+    pub fn as_ptr(b: &Box<T>) -> *const T {
+        b.pointer as *const T
+    }
+    /// `as_ptr`, to write through.
+    pub fn as_mut_ptr(b: &mut Box<T>) -> *mut T {
+        b.pointer
+    }
 }
 
 impl<T> Box<T> {
@@ -244,6 +262,47 @@ impl<T> From<Vec<T>> for Box<[T]> {
     }
 }
 
+impl<T> From<&mut [T]> for Box<[T]> where T: Clone {
+    fn from(value: &mut [T]) -> Box<[T]> {
+        Box::from(value.to_vec())
+    }
+}
+
+impl From<&mut str> for Box<str> {
+    fn from(value: &mut str) -> Box<str> {
+        Box::from(&*value)
+    }
+}
+
+impl From<Box<str>> for Box<[u8]> {
+    fn from(value: Box<str>) -> Box<[u8]> {
+        value.into_boxed_bytes()
+    }
+}
+
+/// The array of a boxed slice of `N` values, or the box back.
+impl<T, const N: usize> TryFrom<Box<[T]>> for Box<[T; N]> {
+    type Error = Box<[T]>
+    fn try_from(value: Box<[T]>) -> Result<Box<[T; N]>, Box<[T]>> {
+        if value.len() != N {
+            return Err(value)
+        }
+        Ok(Box { pointer: Box::into_raw(value) as *mut [T; N] })
+    }
+}
+
+/// The array of a vector of `N` values, or the vector back.
+impl<T, const N: usize> TryFrom<Vec<T>> for Box<[T; N]> {
+    type Error = Vec<T>
+    fn try_from(value: Vec<T>) -> Result<Box<[T; N]>, Vec<T>> {
+        if value.len() != N {
+            return Err(value)
+        }
+        let boxed: Box<[T]> = Box::from(value)
+        Ok(Box { pointer: Box::into_raw(boxed) as *mut [T; N] })
+    }
+}
+
 impl<T> From<&[T]> for Box<[T]> where T: Clone {
     fn from(value: &[T]) -> Box<[T]> {
         Box::from(value.to_vec())
@@ -280,6 +339,10 @@ impl<T> From<Box<[T]>> for Vec<T> {
 }
 
 impl Box<str> {
+    /// The bytes of the text.
+    pub fn into_boxed_bytes(self) -> Box<[u8]> {
+        Box { pointer: Box::into_raw(self) as *mut [u8] }
+    }
     /// The text as a `String`.
     pub fn into_string(self) -> String {
         String::from(&*self)

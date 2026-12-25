@@ -39,6 +39,7 @@ use std::time::Instant
 /// word that is 0 until its first use makes the native lock (so a `static`
 /// lock needs no initialization call); the calls take the word's address.
 extern "c" {
+    fn shiba_rt_thread_sleep(nanos: u64)
     fn shiba_rt_mutex_free(mutex: *mut u8)
     fn shiba_rt_mutex_lock(slot: *mut u8) -> i32
     fn shiba_rt_mutex_lock_unpoisoned(slot: *mut u8) -> i32
@@ -58,6 +59,7 @@ extern "c" {
     fn shiba_rt_condvar_notify(slot: *mut u8, all: i32)
     fn shiba_rt_once_begin(state: *mut u32) -> i32
     fn shiba_rt_once_end(state: *mut u32)
+    fn shiba_rt_atomic_cas_32(target: *mut u32, expected: u32, desired: u32) -> u32
     fn shiba_rt_atomic_rmw_64(target: *mut u64, op: i32, value: u64) -> u64
     fn shiba_rt_atomic_load_64(target: *mut u64) -> u64
     fn shiba_rt_atomic_load_32(target: *mut u32) -> u32
@@ -780,6 +782,74 @@ impl Drop for Condvar {
     }
 }
 
+// ---- Barrier ---------------------------------------------------------------
+/// A point where a fixed number of threads wait for each other.
+pub struct Barrier {
+    state: Mutex<BarrierState>
+    ready: Condvar
+    count: usize
+}
+
+struct BarrierState {
+    waiting: usize
+    generation: usize
+}
+
+/// What `Barrier::wait` returns.
+pub struct BarrierWaitResult { leader: bool }
+
+impl Barrier {
+    /// A barrier for `count` threads.
+    pub const fn new(count: usize) -> Barrier {
+        Barrier {
+            state: Mutex::new(
+                BarrierState {
+                    waiting: 0,
+                    generation: 0,
+                },
+            ),
+            ready: Condvar::new(),
+            count,
+        }
+    }
+    /// Block until as many threads as the barrier is for have called this;
+    /// one of them is the leader. The barrier can then be used again.
+    pub fn wait(&self) -> BarrierWaitResult {
+        let mut state = self.state.lock()
+        let generation = state.generation
+        state.waiting += 1
+        if state.waiting < self.count {
+            while state.generation == generation {
+                self.ready.wait(&mut state)
+            }
+            return BarrierWaitResult { leader: false }
+        }
+        state.waiting = 0
+        state.generation = state.generation.wrapping_add(1)
+        self.ready.notify_all()
+        BarrierWaitResult { leader: true }
+    }
+}
+
+impl BarrierWaitResult {
+    /// Whether this thread is the one leader of its round.
+    pub fn is_leader(&self) -> bool {
+        self.leader
+    }
+}
+
+impl Debug for Barrier {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("Barrier { .. }")
+    }
+}
+
+impl Debug for BarrierWaitResult {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.debug_struct("BarrierWaitResult").field("is_leader", &self.leader).finish()
+    }
+}
+
 // ---- Notify --------------------------------------------------------------
 /// Wakes threads waiting in `notified`. A `notify_one` with no thread waiting
 /// stores one permit, which the next `notified` takes without waiting.
@@ -874,6 +944,35 @@ impl Notify {
 }
 
 // ---- Once ----------------------------------------------------------------
+/// The states of a `Once` (`runtime/shiba_rt/thread.c`).
+const ONCE_NEW: u32 = 0
+
+const ONCE_DONE: u32 = 2
+
+const ONCE_POISONED: u32 = 3
+
+/// What `Once::call_once_force` tells its closure.
+pub struct OnceState { poisoned: bool }
+
+impl OnceState {
+    /// Whether an earlier run panicked.
+    pub fn is_poisoned(&self) -> bool {
+        self.poisoned
+    }
+}
+
+impl Debug for OnceState {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.debug_struct("OnceState").field("poisoned", &self.poisoned).finish()
+    }
+}
+
+impl Debug for Once {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("Once { .. }")
+    }
+}
+
 /// A one-time initialization: the first `call_once` runs its closure, the
 /// others wait for it and then do nothing.
 pub struct Once { state: u32 }
@@ -897,6 +996,52 @@ impl Once {
             f()
             unsafe {
                 shiba_rt_once_end(state)
+            }
+        }
+    }
+    /// `call_once` that also runs `f` when an earlier run panicked, which the
+    /// `OnceState` it gets tells.
+    pub fn call_once_force<F>(&self, f: F) where F: FnOnce(&OnceState) {
+        let state = &self.state as *const u32 as *mut u32
+        let mut poisoned = false
+        loop {
+            let claim = unsafe {
+                shiba_rt_once_begin(state)
+            }
+            if claim == 0 {
+                return
+            }
+            if claim == 1 {
+                f(&OnceState { poisoned })
+                unsafe {
+                    shiba_rt_once_end(state)
+                }
+                return
+            }
+            // Make it new again; a thread that did so first may run instead.
+            if unsafe {
+                shiba_rt_atomic_cas_32(state, ONCE_POISONED, ONCE_NEW)
+            } == ONCE_POISONED {
+                poisoned = true
+            }
+        }
+    }
+    /// Block until a `call_once` has finished. Panics if it panicked.
+    #[track_caller]
+    pub fn wait(&self) {
+        loop {
+            let state = unsafe {
+                shiba_rt_atomic_load_32(&self.state as *const u32 as *mut u32)
+            }
+            if state == ONCE_DONE {
+                return
+            }
+            if state == ONCE_POISONED {
+                poisoned()
+            }
+            // Not `std::thread`'s: naming that would load it into every program.
+            unsafe {
+                shiba_rt_thread_sleep(50000)
             }
         }
     }
@@ -945,7 +1090,7 @@ impl<T> OnceLock<T> {
     /// Store `value` if the cell is empty; else hand it back in `Err`.
     pub fn set(&self, value: T) -> Result<(), T> {
         let mut slot = Some(value)
-        self.once.call_once(fn() { self.put(slot.take()) })
+        self.once.call_once_force(fn(_) { self.put(slot.take()) })
         match slot {
             Some(value) => {
                 Err(value)
@@ -959,8 +1104,27 @@ impl<T> OnceLock<T> {
     /// meanwhile waits for it; `f` runs once.
     #[track_caller]
     pub fn get_or_init<F>(&self, f: F) -> &T where F: FnOnce() -> T {
-        self.once.call_once(fn() { self.put(Some(f())) })
+        // As in Rust, a panic in `f` leaves the cell empty.
+        self.once.call_once_force(fn(_) { self.put(Some(f())) })
         self.get().unwrap()
+    }
+    /// The value, waiting until some thread has set it.
+    pub fn wait(&self) -> &T {
+        self.once.wait()
+        self.get().unwrap()
+    }
+    /// The value mutably, once set.
+    pub fn get_mut(&mut self) -> Option<&mut T> {
+        self.value.as_mut()
+    }
+    /// The value taken out, leaving the cell empty.
+    pub fn take(&mut self) -> Option<T> {
+        self.once = Once::new()
+        self.value.take()
+    }
+    /// The value, if set.
+    pub fn into_inner(self) -> Option<T> {
+        self.value
     }
     /// Write the value, inside the `Once`.
     fn put(&self, value: Option<T>) {
@@ -969,6 +1133,37 @@ impl<T> OnceLock<T> {
         }
     }
 }
+
+impl<T> Default for OnceLock<T> {
+    fn default() -> OnceLock<T> {
+        OnceLock::new()
+    }
+}
+
+impl<T> From<T> for OnceLock<T> {
+    fn from(value: T) -> OnceLock<T> {
+        let cell = OnceLock::new()
+        let _ = cell.set(value)
+        cell
+    }
+}
+
+impl<T> Clone for OnceLock<T> where T: Clone {
+    fn clone(&self) -> OnceLock<T> {
+        match self.get() {
+            Some(value) => OnceLock::from(value.clone())
+            None => OnceLock::new()
+        }
+    }
+}
+
+impl<T> PartialEq<OnceLock<T>> for OnceLock<T> where T: PartialEq<T> {
+    fn eq(&self, other: &OnceLock<T>) -> bool {
+        self.get() == other.get()
+    }
+}
+
+impl<T> Eq for OnceLock<T> where T: Eq {}
 
 /// A value made by `init` on first use, from any thread. Its `new` is a
 /// `const fn`, so `static TABLE: LazyLock<Map<String, u32>> =
@@ -1125,6 +1320,26 @@ impl<T> Arc<T> {
 
 /// The value may be `dyn` or `str`, as Rust's `Arc` allows.
 impl<T> Arc<T> where T: ?Sized {
+    /// The pointer to the value, which keeps its count until `from_raw`.
+    pub fn into_raw(this: Arc<T>) -> *const T {
+        let pointer = this.pointer
+        mem::forget(this)
+        pointer as *const T
+    }
+    /// The `Arc` of a pointer `into_raw` gave.
+    pub unsafe fn from_raw(pointer: *const T) -> Arc<T> {
+        Arc { pointer: pointer as *mut T }
+    }
+    /// Count one more `Arc` of the value of a pointer `into_raw` gave.
+    pub unsafe fn increment_strong_count(pointer: *const T) {
+        let this = Arc { pointer: pointer as *mut T }
+        mem::forget(this.clone())
+        mem::forget(this)
+    }
+    /// Count one `Arc` less, dropping the value with the last.
+    pub unsafe fn decrement_strong_count(pointer: *const T) {
+        drop(Arc { pointer: pointer as *mut T })
+    }
     /// The shared value (what `*` gives).
     pub fn get(&self) -> &T {
         unsafe {
@@ -1247,6 +1462,13 @@ impl<T> Arc<T> where T: ?Sized {
 }
 
 impl<T> Arc<T> where T: Clone {
+    /// The value: moved out of the only `Arc`, or a clone.
+    pub fn unwrap_or_clone(this: Arc<T>) -> T {
+        match Arc::try_unwrap(this) {
+            Ok(value) => value
+            Err(this) => (*this).clone()
+        }
+    }
     /// The value mutably: cloned into a new `Arc` first when another `Arc`
     /// shares it, moved into one when only `Weak`s do (they then upgrade to
     /// `None`), as Rust's `Arc::make_mut`.
@@ -1331,6 +1553,51 @@ impl<T> From<Vec<T>> for Arc<[T]> {
     }
 }
 
+impl<T> From<&mut [T]> for Arc<[T]> where T: Clone {
+    fn from(value: &mut [T]) -> Arc<[T]> {
+        Arc::from(value.to_vec())
+    }
+}
+
+impl<T, const N: usize> From<[T; N]> for Arc<[T]> {
+    fn from(value: [T; N]) -> Arc<[T]> {
+        Arc::from(Vec::from(value))
+    }
+}
+
+impl From<&mut str> for Arc<str> {
+    fn from(value: &mut str) -> Arc<str> {
+        Arc::from(&*value)
+    }
+}
+
+impl<T> From<Box<T>> for Arc<T> where T: Sized {
+    fn from(value: Box<T>) -> Arc<T> {
+        Arc::new(value.into_inner())
+    }
+}
+
+impl From<Arc<str>> for Arc<[u8]> {
+    fn from(value: Arc<str>) -> Arc<[u8]> {
+        let pointer = value.pointer as *mut [u8]
+        mem::forget(value)
+        Arc { pointer }
+    }
+}
+
+/// The array of a shared slice of `N` values, or the slice back.
+impl<T, const N: usize> TryFrom<Arc<[T]>> for Arc<[T; N]> {
+    type Error = Arc<[T]>
+    fn try_from(value: Arc<[T]>) -> Result<Arc<[T; N]>, Arc<[T]>> {
+        if value.len() != N {
+            return Err(value)
+        }
+        let pointer = value.pointer as *mut [T; N]
+        mem::forget(value)
+        Ok(Arc { pointer })
+    }
+}
+
 impl<T> From<&[T]> for Arc<[T]> where T: Clone {
     fn from(value: &[T]) -> Arc<[T]> {
         Arc::from(value.to_vec())
@@ -1410,6 +1677,20 @@ unsafe impl<T> Sync for Weak<T> where T: ?Sized + Send + Sync {}
 const DANGLING: usize = usize::MAX
 
 impl<T> Weak<T> where T: ?Sized {
+    /// The pointer to the value; dangling once it is gone.
+    pub fn as_ptr(&self) -> *const T {
+        self.pointer as *const T
+    }
+    /// The pointer, which keeps its weak count until `from_raw`.
+    pub fn into_raw(self) -> *const T {
+        let pointer = self.pointer
+        mem::forget(self)
+        pointer as *const T
+    }
+    /// The `Weak` of a pointer `into_raw` gave.
+    pub unsafe fn from_raw(pointer: *const T) -> Weak<T> {
+        Weak { pointer: pointer as *mut T }
+    }
     /// A `Weak` of no value: `upgrade` gives `None`.
     pub const fn new() -> Weak<T> {
         Weak { pointer: DANGLING as *mut T }
@@ -1551,12 +1832,12 @@ pub struct Sender<T> { channel: Arc<Channel<T>> }
 pub struct Receiver<T> { channel: Arc<Channel<T>> }
 
 /// A value that could not be sent because the receiver is gone.
-pub struct SendError<T> { value: T }
+pub struct SendError<T>(pub T)
 
 impl<T> SendError<T> {
     /// The value that was not sent.
     pub fn into_inner(self) -> T {
-        self.value
+        self.0
     }
 }
 
@@ -1694,7 +1975,8 @@ impl<T> Display for SendUntilError<T> {
 }
 
 /// The channel is empty and every sender is gone.
-pub struct RecvError {}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct RecvError
 
 impl Debug for RecvError {
     fn fmt(&self, formatter: &mut Formatter) {
@@ -1791,7 +2073,7 @@ impl<T> Sender<T> {
     pub fn send(&self, value: T) -> Result<(), SendError<T>> {
         match self.send_core(value, None, None) {
             Ok(_) => Ok(())
-            Err((_, value)) => Err(SendError { value })
+            Err((_, value)) => Err(SendError(value))
         }
     }
     /// `send`, giving the value back as `Timeout` if it is not queued (taken,
@@ -1968,7 +2250,7 @@ impl<T> Receiver<T> {
                 return Ok(value)
             }
             if state.deref_mut().senders == 0 {
-                return Err(RecvError {})
+                return Err(RecvError)
             }
             state.deref_mut().recv_waiting += 1
             channel.ready.wait(&mut state)
@@ -3092,3 +3374,19 @@ impl<T, F> Debug for LazyLock<T, F> where T: Debug {
         }
     }
 }
+
+impl<T> From<T> for Mutex<T> {
+    fn from(value: T) -> Mutex<T> {
+        Mutex::new(value)
+    }
+}
+
+impl<T> From<T> for RwLock<T> {
+    fn from(value: T) -> RwLock<T> {
+        RwLock::new(value)
+    }
+}
+
+impl<T> std::error::Error for SendError<T> {}
+
+impl<T> std::error::Error for TrySendError<T> {}

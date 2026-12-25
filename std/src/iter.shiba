@@ -179,7 +179,12 @@ pub trait DoubleEndedIterator: Iterator {
 /// An iterator that knows how many values are left.
 pub trait ExactSizeIterator: Iterator {
     /// How many values are left.
-    fn len(&self) -> usize
+    #[track_caller]
+    fn len(&self) -> usize {
+        let (low, high) = self.size_hint()
+        assert_eq(high, Some(low))
+        low
+    }
 }
 
 /// A type that can be iterated over.
@@ -710,7 +715,7 @@ impl RangeStep for i8 {
     }
     #[inline]
     fn steps(start: i8, end: i8) -> usize {
-        end.wrapping_sub(start) as usize
+        end.wrapping_sub(start) as u8 as usize
     }
 }
 
@@ -729,7 +734,7 @@ impl RangeStep for i16 {
     }
     #[inline]
     fn steps(start: i16, end: i16) -> usize {
-        end.wrapping_sub(start) as usize
+        end.wrapping_sub(start) as u16 as usize
     }
 }
 
@@ -748,7 +753,7 @@ impl RangeStep for i32 {
     }
     #[inline]
     fn steps(start: i32, end: i32) -> usize {
-        end.wrapping_sub(start) as usize
+        end.wrapping_sub(start) as u32 as usize
     }
 }
 
@@ -882,6 +887,74 @@ impl RangeStep for usize {
     #[inline]
     fn steps(start: usize, end: usize) -> usize {
         end.wrapping_sub(start) as usize
+    }
+}
+
+impl RangeStep for u128 {
+    fn forward(self) -> u128 {
+        self + 1
+    }
+    fn backward(self) -> u128 {
+        self - 1
+    }
+    fn forward_strict(self) -> u128 {
+        self + 1
+    }
+    fn steps(start: u128, end: u128) -> usize {
+        let steps = intrinsics::int_wrapping_sub(end as u128, start as u128)
+        if steps > usize::MAX as u128 {
+            return usize::MAX
+        }
+        steps as usize
+    }
+}
+
+impl RangeStep for i128 {
+    fn forward(self) -> i128 {
+        self + 1
+    }
+    fn backward(self) -> i128 {
+        self - 1
+    }
+    fn forward_strict(self) -> i128 {
+        self + 1
+    }
+    fn steps(start: i128, end: i128) -> usize {
+        let steps = intrinsics::int_wrapping_sub(end as u128, start as u128)
+        if steps > usize::MAX as u128 {
+            return usize::MAX
+        }
+        steps as usize
+    }
+}
+
+/// The surrogates are no chars: '\u{d7ff}' comes before '\u{e000}'.
+impl RangeStep for char {
+    fn forward(self) -> char {
+        if self == '\u{d7ff}' {
+            return '\u{e000}'
+        }
+        char::from_u32(self as u32 + 1).unwrap()
+    }
+    fn backward(self) -> char {
+        if self == '\u{e000}' {
+            return '\u{d7ff}'
+        }
+        char::from_u32(self as u32 - 1).unwrap()
+    }
+    #[track_caller]
+    fn forward_strict(self) -> char {
+        if self == char::MAX {
+            panic("overflow in `Step::forward`")
+        }
+        self.forward()
+    }
+    fn steps(start: char, end: char) -> usize {
+        let steps = (end as u32 - start as u32) as usize
+        if start < '\u{e000}' && end >= '\u{e000}' {
+            return steps - 0x800
+        }
+        steps
     }
 }
 
@@ -1020,4 +1093,52 @@ impl<T> IntoIter<T> {
     pub fn is_empty(&self) -> bool {
         self.values.len() == self.front
     }
+}
+
+/// An iterator whose values are what `f` returns, without end.
+#[derive(Clone)]
+pub struct RepeatWith<F> { f: F }
+
+/// An iterator whose values are what `f` returns, without end.
+pub fn repeat_with<T, F>(f: F) -> RepeatWith<F> where F: FnMut() -> T {
+    RepeatWith { f }
+}
+
+impl<T, F> Iterator for RepeatWith<F> where F: FnMut() -> T {
+    type Item = T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (usize::MAX, None)
+    }
+    fn next(&mut self) -> Option<T> {
+        Some((self.f)())
+    }
+}
+
+/// An iterator of one value, which `f` makes when it is asked for.
+pub struct OnceWith<F> { f: Option<F> }
+
+/// An iterator of one value, which `f` makes when it is asked for.
+pub fn once_with<T, F>(f: F) -> OnceWith<F> where F: FnOnce() -> T {
+    OnceWith { f: Some(f) }
+}
+
+impl<T, F> Iterator for OnceWith<F> where F: FnOnce() -> T {
+    type Item = T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.f.is_some() as usize
+        (len, Some(len))
+    }
+    fn next(&mut self) -> Option<T> {
+        let f = mem::replace(&mut self.f, None)?
+        Some(f())
+    }
+}
+
+/// The values of `a`, then those of `b`: `a.into_iter().chain(b)`.
+pub fn chain<T, A, B, I, J>(a: A, b: B) -> Chain<
+    I,
+    J,
+> where A: IntoIterator<Item = T, IntoIter = I>, B: IntoIterator<Item = T, IntoIter = J>,
+    I: Iterator<Item = T>, J: Iterator<Item = T> {
+    a.into_iter().chain(b)
 }

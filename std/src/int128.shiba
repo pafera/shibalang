@@ -1379,3 +1379,353 @@ impl u128 {
         Some(intrinsics::int_shl(one, 128 - zeros))
     }
 }
+
+impl i128 {
+    /// The same bits as a `u128`.
+    pub const fn cast_unsigned(self) -> u128 {
+        self as u128
+    }
+    /// `self / other` wrapped, and whether it overflowed; panics when `other` is 0.
+    #[track_caller]
+    pub fn overflowing_div(self, other: i128) -> (i128, bool) {
+        if self == i128::MIN && other == -1 {
+            return (self, true)
+        }
+        (self / other, false)
+    }
+    /// `self % other` wrapped, and whether it overflowed; panics when `other` is 0.
+    #[track_caller]
+    pub fn overflowing_rem(self, other: i128) -> (i128, bool) {
+        if self == i128::MIN && other == -1 {
+            return (0, true)
+        }
+        (self % other, false)
+    }
+    /// `self / other` wrapped, by Euclidean division, and whether it overflowed; panics when `other` is 0.
+    #[track_caller]
+    pub fn overflowing_div_euclid(self, other: i128) -> (i128, bool) {
+        if self == i128::MIN && other == -1 {
+            return (self, true)
+        }
+        (self.div_euclid(other), false)
+    }
+    /// `self % other` wrapped, by Euclidean division, and whether it overflowed; panics when `other` is 0.
+    #[track_caller]
+    pub fn overflowing_rem_euclid(self, other: i128) -> (i128, bool) {
+        if self == i128::MIN && other == -1 {
+            return (0, true)
+        }
+        (self.rem_euclid(other), false)
+    }
+    /// `self + other`; panics (P0002) on overflow.
+    #[track_caller]
+    pub fn strict_add(self, other: i128) -> i128 {
+        match self.checked_add(other) {
+            Some(value) => {
+                value
+            }
+            None => {
+                panic_with("P0002\0", "attempt to add with overflow")
+            }
+        }
+    }
+    /// `self - other`; panics (P0002) on overflow.
+    #[track_caller]
+    pub fn strict_sub(self, other: i128) -> i128 {
+        match self.checked_sub(other) {
+            Some(value) => {
+                value
+            }
+            None => {
+                panic_with("P0002\0", "attempt to subtract with overflow")
+            }
+        }
+    }
+    /// `self * other`; panics (P0002) on overflow.
+    #[track_caller]
+    pub fn strict_mul(self, other: i128) -> i128 {
+        match self.checked_mul(other) {
+            Some(value) => {
+                value
+            }
+            None => {
+                panic_with("P0002\0", "attempt to multiply with overflow")
+            }
+        }
+    }
+    /// `self raised to `exponent``; panics (P0002) on overflow.
+    #[track_caller]
+    pub fn strict_pow(self, exponent: u32) -> i128 {
+        match self.checked_pow(exponent) {
+            Some(value) => {
+                value
+            }
+            None => {
+                panic_with("P0002\0", "attempt to multiply with overflow")
+            }
+        }
+    }
+    /// `self shifted left`; panics (P0002) on overflow.
+    #[track_caller]
+    pub fn strict_shl(self, count: u32) -> i128 {
+        match self.checked_shl(count) {
+            Some(value) => {
+                value
+            }
+            None => {
+                panic_with("P0002\0", "attempt to shift left with overflow")
+            }
+        }
+    }
+    /// `self shifted right`; panics (P0002) on overflow.
+    #[track_caller]
+    pub fn strict_shr(self, count: u32) -> i128 {
+        match self.checked_shr(count) {
+            Some(value) => {
+                value
+            }
+            None => {
+                panic_with("P0002\0", "attempt to shift right with overflow")
+            }
+        }
+    }
+    /// `self negated`; panics (P0002) on overflow.
+    #[track_caller]
+    pub fn strict_neg(self) -> i128 {
+        match self.checked_neg() {
+            Some(value) => {
+                value
+            }
+            None => {
+                panic_with("P0002\0", "attempt to negate with overflow")
+            }
+        }
+    }
+    /// `self without its sign`; panics (P0002) on overflow.
+    #[track_caller]
+    pub fn strict_abs(self) -> i128 {
+        match self.checked_abs() {
+            Some(value) => {
+                value
+            }
+            None => {
+                panic_with("P0002\0", "attempt to negate with overflow")
+            }
+        }
+    }
+    /// `self / other`; panics on overflow and when `other` is 0.
+    #[track_caller]
+    pub fn strict_div(self, other: i128) -> i128 {
+        self / other
+    }
+    /// `self % other`; panics on overflow and when `other` is 0.
+    #[track_caller]
+    pub fn strict_rem(self, other: i128) -> i128 {
+        self % other
+    }
+    /// `self / other`, by Euclidean division; panics on overflow and when `other` is 0.
+    #[track_caller]
+    pub fn strict_div_euclid(self, other: i128) -> i128 {
+        self.div_euclid(other)
+    }
+    /// `self % other`, by Euclidean division; panics on overflow and when `other` is 0.
+    #[track_caller]
+    pub fn strict_rem_euclid(self, other: i128) -> i128 {
+        self.rem_euclid(other)
+    }
+    /// `self` shifted left; 0 when `count` is 128 or more.
+    pub const fn unbounded_shl(self, count: u32) -> i128 {
+        if count >= 128 {
+            return 0
+        }
+        intrinsics::int_shl(self, count)
+    }
+    /// `self` shifted right; the sign in every bit when `count` is 128 or more.
+    pub const fn unbounded_shr(self, count: u32) -> i128 {
+        if count >= 128 {
+            return intrinsics::int_shr(self, 127)
+        }
+        intrinsics::int_shr(self, count)
+    }
+}
+
+impl u128 {
+    /// The same bits as an `i128`.
+    pub const fn cast_signed(self) -> i128 {
+        self as i128
+    }
+    /// `self / other` wrapped, and whether it overflowed; panics when `other` is 0.
+    #[track_caller]
+    pub fn overflowing_div(self, other: u128) -> (u128, bool) {
+        (self / other, false)
+    }
+    /// `self % other` wrapped, and whether it overflowed; panics when `other` is 0.
+    #[track_caller]
+    pub fn overflowing_rem(self, other: u128) -> (u128, bool) {
+        (self % other, false)
+    }
+    /// `self / other` wrapped, by Euclidean division, and whether it overflowed; panics when `other` is 0.
+    #[track_caller]
+    pub fn overflowing_div_euclid(self, other: u128) -> (u128, bool) {
+        (self.div_euclid(other), false)
+    }
+    /// `self % other` wrapped, by Euclidean division, and whether it overflowed; panics when `other` is 0.
+    #[track_caller]
+    pub fn overflowing_rem_euclid(self, other: u128) -> (u128, bool) {
+        (self.rem_euclid(other), false)
+    }
+    /// `self + other`; panics (P0002) on overflow.
+    #[track_caller]
+    pub fn strict_add(self, other: u128) -> u128 {
+        match self.checked_add(other) {
+            Some(value) => {
+                value
+            }
+            None => {
+                panic_with("P0002\0", "attempt to add with overflow")
+            }
+        }
+    }
+    /// `self - other`; panics (P0002) on overflow.
+    #[track_caller]
+    pub fn strict_sub(self, other: u128) -> u128 {
+        match self.checked_sub(other) {
+            Some(value) => {
+                value
+            }
+            None => {
+                panic_with("P0002\0", "attempt to subtract with overflow")
+            }
+        }
+    }
+    /// `self * other`; panics (P0002) on overflow.
+    #[track_caller]
+    pub fn strict_mul(self, other: u128) -> u128 {
+        match self.checked_mul(other) {
+            Some(value) => {
+                value
+            }
+            None => {
+                panic_with("P0002\0", "attempt to multiply with overflow")
+            }
+        }
+    }
+    /// `self raised to `exponent``; panics (P0002) on overflow.
+    #[track_caller]
+    pub fn strict_pow(self, exponent: u32) -> u128 {
+        match self.checked_pow(exponent) {
+            Some(value) => {
+                value
+            }
+            None => {
+                panic_with("P0002\0", "attempt to multiply with overflow")
+            }
+        }
+    }
+    /// `self shifted left`; panics (P0002) on overflow.
+    #[track_caller]
+    pub fn strict_shl(self, count: u32) -> u128 {
+        match self.checked_shl(count) {
+            Some(value) => {
+                value
+            }
+            None => {
+                panic_with("P0002\0", "attempt to shift left with overflow")
+            }
+        }
+    }
+    /// `self shifted right`; panics (P0002) on overflow.
+    #[track_caller]
+    pub fn strict_shr(self, count: u32) -> u128 {
+        match self.checked_shr(count) {
+            Some(value) => {
+                value
+            }
+            None => {
+                panic_with("P0002\0", "attempt to shift right with overflow")
+            }
+        }
+    }
+    /// `self / other`; panics on overflow and when `other` is 0.
+    #[track_caller]
+    pub fn strict_div(self, other: u128) -> u128 {
+        self / other
+    }
+    /// `self % other`; panics on overflow and when `other` is 0.
+    #[track_caller]
+    pub fn strict_rem(self, other: u128) -> u128 {
+        self % other
+    }
+    /// `self / other`, by Euclidean division; panics on overflow and when `other` is 0.
+    #[track_caller]
+    pub fn strict_div_euclid(self, other: u128) -> u128 {
+        self.div_euclid(other)
+    }
+    /// `self % other`, by Euclidean division; panics on overflow and when `other` is 0.
+    #[track_caller]
+    pub fn strict_rem_euclid(self, other: u128) -> u128 {
+        self.rem_euclid(other)
+    }
+    /// `self` shifted left; 0 when `count` is 128 or more.
+    pub const fn unbounded_shl(self, count: u32) -> u128 {
+        if count >= 128 {
+            return 0
+        }
+        intrinsics::int_shl(self, count)
+    }
+    /// `self` shifted right; 0 when `count` is 128 or more.
+    pub const fn unbounded_shr(self, count: u32) -> u128 {
+        if count >= 128 {
+            return 0
+        }
+        intrinsics::int_shr(self, count)
+    }
+    /// `self - other` wrapped, and whether it overflowed.
+    pub fn overflowing_sub_signed(self, other: i128) -> (u128, bool) {
+        let (value, wrapped) = self.overflowing_sub(other as u128)
+        (value, wrapped != (other < 0))
+    }
+    /// `self - other`, or `None` on overflow.
+    pub fn checked_sub_signed(self, other: i128) -> Option<u128> {
+        let (value, wrapped) = self.overflowing_sub_signed(other)
+        if wrapped {
+            return None
+        }
+        Some(value)
+    }
+    /// `self - other`, clamped to the type's bounds.
+    pub fn saturating_sub_signed(self, other: i128) -> u128 {
+        let (value, wrapped) = self.overflowing_sub_signed(other)
+        if !wrapped {
+            return value
+        }
+        if other < 0 {
+            return u128::MAX
+        }
+        0
+    }
+    /// `self - other`, wrapping around at the type's bounds.
+    pub fn wrapping_sub_signed(self, other: i128) -> u128 {
+        intrinsics::int_wrapping_sub(self, other as u128)
+    }
+    /// `self - other` as an `i128`, or `None` when it does not fit.
+    pub fn checked_signed_diff(self, other: u128) -> Option<i128> {
+        let value = intrinsics::int_wrapping_sub(self, other) as i128
+        if (self >= other) == (value < 0) {
+            return None
+        }
+        Some(value)
+    }
+    /// `self + other + carry` wrapped, and the carry out.
+    pub fn carrying_add(self, other: u128, carry: bool) -> (u128, bool) {
+        let (sum, first) = self.overflowing_add(other)
+        let (value, second) = sum.overflowing_add(carry as u128)
+        (value, first || second)
+    }
+    /// `self - other - borrow` wrapped, and the borrow out.
+    pub fn borrowing_sub(self, other: u128, borrow: bool) -> (u128, bool) {
+        let (rest, first) = self.overflowing_sub(other)
+        let (value, second) = rest.overflowing_sub(borrow as u128)
+        (value, first || second)
+    }
+}

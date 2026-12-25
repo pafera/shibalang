@@ -431,6 +431,12 @@ impl Hasher for DefaultHasher {
 pub trait Hash {
     /// Feed `self` to `state`.
     fn hash<H>(&self, state: &mut H) where H: Hasher
+    /// Feed each of `values` to `state`, without their number.
+    fn hash_slice<H>(values: &[Self], state: &mut H) where Self: Sized, H: Hasher {
+        for value in values {
+            value.hash(state)
+        }
+    }
 }
 
 impl Hash for u8 {
@@ -538,5 +544,33 @@ impl Hash for str {
 impl Hash for String {
     fn hash<H>(&self, state: &mut H) where H: Hasher {
         self.as_str().hash(state)
+    }
+}
+
+/// Makes hashers with `H`'s default.
+pub struct BuildHasherDefault<H> { made: std::marker::PhantomData<H> }
+
+impl<H> BuildHasherDefault<H> {
+    pub const fn new() -> BuildHasherDefault<H> {
+        BuildHasherDefault { made: std::marker::PhantomData }
+    }
+}
+
+impl<H> BuildHasher for BuildHasherDefault<H> where H: Default + Hasher {
+    type Hasher = H
+    fn build_hasher(&self) -> H {
+        H::default()
+    }
+}
+
+impl<H> Default for BuildHasherDefault<H> {
+    fn default() -> BuildHasherDefault<H> {
+        BuildHasherDefault::new()
+    }
+}
+
+impl<H> Clone for BuildHasherDefault<H> {
+    fn clone(&self) -> BuildHasherDefault<H> {
+        BuildHasherDefault::new()
     }
 }

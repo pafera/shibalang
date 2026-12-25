@@ -44,6 +44,10 @@ impl<T> Vec<T> {
     pub fn into_boxed_slice(self) -> Box<[T]> {
         Box::from(self)
     }
+    /// The values, never freed.
+    pub fn leak(self) -> &'static mut [T] {
+        Box::leak(self.into_boxed_slice())
+    }
     /// An empty vector that has not allocated yet.
     pub const fn new() -> Vec<T> {
         Vec {
@@ -440,7 +444,9 @@ use std::clone::Clone
 use std::cmp::Ord
 use std::cmp::Ordering
 use std::cmp::PartialEq
-use std::iter::Drain
+use std::collections::TryReserveError
+use std::collections::try_room
+pub use std::iter::Drain
 pub use std::iter::IntoIter
 use std::iter::IntoIterator
 use std::iter_ext::IntoVec
@@ -1055,5 +1061,205 @@ impl<T, const N: usize> From<&[T; N]> for Vec<T> where T: Clone {
 impl<T> From<&Vec<T>> for Vec<T> where T: Clone {
     fn from(value: &Vec<T>) -> Vec<T> {
         value.as_slice().to_vec()
+    }
+}
+
+impl<T> Vec<T> {
+    /// Make room for just `additional` more elements.
+    #[track_caller]
+    pub fn reserve_exact(&mut self, additional: usize) {
+        let needed = self.len + additional
+        if needed > self.capacity {
+            self.reallocate(needed)
+        }
+    }
+    /// `reserve`, or an error when there is no room.
+    pub fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError> {
+        if additional <= self.capacity - self.len {
+            return Ok(())
+        }
+        try_room::<T>(self.len, additional)?
+        self.reserve_exact(additional)
+        Ok(())
+    }
+    /// `reserve_exact`, or an error when there is no room.
+    pub fn try_reserve_exact(&mut self, additional: usize) -> Result<(), TryReserveError> {
+        self.try_reserve(additional)
+    }
+    /// Move the elements to a buffer of exactly `capacity`.
+    #[track_caller]
+    fn reallocate(&mut self, capacity: usize) {
+        let size = size_of::<T>()
+        if capacity == 0 {
+            unsafe {
+                alloc::dealloc(self.pointer as *mut u8, self.capacity * size, align_of::<T>())
+            }
+            self.pointer = ptr::null_mut::<T>()
+        } else {
+            self.pointer = unsafe {
+                alloc::realloc(
+                    self.pointer as *mut u8,
+                    self.capacity * size,
+                    capacity * size,
+                    align_of::<T>(),
+                )
+            } as *mut T
+        }
+        self.capacity = capacity
+    }
+    /// Take the last element when `test` holds for it.
+    pub fn pop_if<F>(&mut self, test: F) -> Option<T> where F: FnOnce(&mut T) -> bool {
+        if test(self.last_mut()?) {
+            self.pop()
+        } else {
+            None
+        }
+    }
+    /// `push`, giving the element's place.
+    pub fn push_mut(&mut self, value: T) -> &mut T {
+        self.push(value)
+        let at = self.len - 1
+        &mut self[at]
+    }
+    /// `insert`, giving the element's place.
+    #[track_caller]
+    pub fn insert_mut(&mut self, index: usize, value: T) -> &mut T {
+        self.insert(index, value)
+        &mut self[index]
+    }
+    /// Grow to `len` with what `make` gives, or drop the elements past it.
+    pub fn resize_with<F>(&mut self, len: usize, mut make: F) where F: FnMut() -> T {
+        self.truncate(len)
+        if len > self.len {
+            self.reserve(len - self.len)
+        }
+        while self.len < len {
+            self.push(make())
+        }
+    }
+    /// Append clones of the vector's own elements in `range`.
+    #[track_caller]
+    pub fn extend_from_within<R>(&mut self, range: R) where T: Clone, R: SliceRange {
+        let (start, end) = range.bounds(self.len)
+        if start > end || end > self.len {
+            range_oob(start, end, self.len)
+        }
+        self.reserve(end - start)
+        for at in start..end {
+            let item = self[at].clone()
+            self.push(item)
+        }
+    }
+    /// Take out the elements in `range` for which `take` returns true, as they are
+    /// asked for. Those not asked for stay.
+    #[track_caller]
+    pub fn extract_if<F, R>(&mut self, range: R, take: F) -> ExtractIf<
+        '_,
+        T,
+        F,
+    > where F: FnMut(&mut T) -> bool, R: SliceRange {
+        let len = self.len
+        let (start, end) = range.bounds(len)
+        if start > end || end > len {
+            range_oob(start, end, len)
+        }
+        // Should the iterator leak, the elements it may have moved leak too.
+        self.len = 0
+        ExtractIf {
+            vec: self,
+            index: start,
+            end,
+            taken: 0,
+            len,
+            take,
+        }
+    }
+    /// The vector whose buffer is `capacity` elements at `pointer`, the first
+    /// `length` of them set: one that `as_mut_ptr` gave, and that was forgotten.
+    pub unsafe fn from_raw_parts(pointer: *mut T, length: usize, capacity: usize) -> Vec<T> {
+        Vec {
+            pointer,
+            len: length,
+            capacity,
+        }
+    }
+    /// The room past the last element.
+    pub fn spare_capacity_mut(&mut self) -> &mut [std::mem::MaybeUninit<T>] {
+        unsafe {
+            intrinsics::slice_from_raw_parts_mut(
+                self.pointer.add(self.len) as *mut std::mem::MaybeUninit<T>,
+                self.capacity - self.len,
+            )
+        }
+    }
+}
+
+impl<T, const N: usize> Vec<[T; N]> {
+    /// The elements of the arrays, one after the other.
+    pub fn into_flattened(self) -> Vec<T> {
+        let mut out: Vec<T> = Vec::with_capacity(self.len * N)
+        for part in self {
+            for item in part {
+                out.push(item)
+            }
+        }
+        out
+    }
+}
+
+/// The elements `Vec::extract_if` takes out.
+pub struct ExtractIf<'a, T, F> {
+    vec: &'a mut Vec<T>
+    /// The next element to test.
+    index: usize
+    end: usize
+    /// How many are out: each one kept moves back that far.
+    taken: usize
+    len: usize
+    take: F
+}
+
+impl<'a, T, F> Iterator for ExtractIf<'a, T, F> where F: FnMut(&mut T) -> bool {
+    type Item = T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (0, Some(self.end - self.index))
+    }
+    fn next(&mut self) -> Option<T> {
+        while self.index < self.end {
+            let at = self.vec.pointer.add(self.index)
+            let wanted = (self.take)(
+                unsafe {
+                    &mut *at
+                },
+            )
+            self.index += 1
+            if wanted {
+                self.taken += 1
+                return Some(
+                    unsafe {
+                        ptr::read(at as *const T)
+                    },
+                )
+            }
+            if self.taken > 0 {
+                unsafe {
+                    ptr::copy_nonoverlapping(at as *const T, at.sub(self.taken), 1)
+                }
+            }
+        }
+        None
+    }
+}
+
+impl<'a, T, F> Drop for ExtractIf<'a, T, F> {
+    fn drop(&mut self) {
+        // Close the gap before the elements not tested.
+        if self.taken > 0 && self.index < self.len {
+            let from = self.vec.pointer.add(self.index)
+            unsafe {
+                ptr::copy(from as *const T, from.sub(self.taken), self.len - self.index)
+            }
+        }
+        self.vec.len = self.len - self.taken
     }
 }

@@ -28,6 +28,9 @@ use std::libc
 use std::mem
 use std::mem::align_of
 use std::mem::size_of
+use std::ops::BitAnd
+use std::ops::BitOr
+use std::ops::BitXor
 use std::ops::Bound
 use std::ops::Deref
 use std::ops::DerefMut
@@ -37,6 +40,7 @@ use std::ops::FnOnce
 use std::ops::Index
 use std::ops::IndexMut
 use std::ops::RangeBounds
+use std::ops::Sub
 use std::option::Option
 use std::panic::index_oob
 use std::panic::insert_oob
@@ -633,7 +637,7 @@ impl<K, V> Map<K, V> {
         }
         let size = size_of::<Bucket<K, V>>()
         // The array is `capacity * size` bytes, which a `usize` must count.
-        if capacity > MAX_BYTES / size {
+        if size > 0 && capacity > MAX_BYTES / size {
             panic("map too large")
         }
         if self.dead as usize != 0 {
@@ -2291,26 +2295,7 @@ impl<T> VecDeque<T> {
     /// Binary search a queue in ascending order; `Ok(index)` or `Err(where
     /// it belongs)`.
     pub fn binary_search(&self, value: &T) -> Result<usize, usize> where T: Ord {
-        let mut low = 0
-        let mut high = self.len
-        while low < high {
-            let middle = low + (high - low) / 2
-            let item: &T = unsafe {
-                &*self.slot(middle)
-            }
-            match item.cmp(value) {
-                Ordering::Less => {
-                    low = middle + 1
-                }
-                Ordering::Greater => {
-                    high = middle
-                }
-                Ordering::Equal => {
-                    return Ok(middle)
-                }
-            }
-        }
-        Err(low)
+        self.binary_search_by(fn(item: &T) -> Ordering { item.cmp(value) })
     }
     /// Keep the elements for which `keep` returns true.
     pub fn retain<F>(&mut self, mut keep: F) where F: FnMut(&T) -> bool {
@@ -3342,9 +3327,9 @@ impl<K, V> BTreeMap<K, V> {
     }
     /// The entry for `key`, to read or fill in place.
     pub fn entry(&mut self, key: K) -> BTreeEntry<K, V> where K: Ord {
-        BTreeEntry {
-            map: self,
-            key,
+        match self.search(&key) {
+            Ok((chunk, at)) => BTreeEntry::Occupied(BTreeOccupiedEntry { map: self, chunk, at })
+            Err(place) => BTreeEntry::Vacant(BTreeVacantEntry { map: self, key, place })
         }
     }
 }
@@ -3375,88 +3360,161 @@ fn bound_excluded<T>(bound: Bound<&T>) -> bool where T: ?Sized {
     }
 }
 
-/// A view of one key of a `BTreeMap`.
-pub struct BTreeEntry<'a, K, V> {
+/// A view of one key of a `BTreeMap`, which may or may not have a value yet.
+pub enum BTreeEntry<'a, K, V> {
+    Vacant(BTreeVacantEntry<'a, K, V>)
+    Occupied(BTreeOccupiedEntry<'a, K, V>)
+}
+
+/// A key of a `BTreeMap` that has a value.
+pub struct BTreeOccupiedEntry<'a, K, V> {
+    map: &'a mut BTreeMap<K, V>
+    chunk: usize
+    at: usize
+}
+
+/// A key that a `BTreeMap` has no value for.
+pub struct BTreeVacantEntry<'a, K, V> {
     map: &'a mut BTreeMap<K, V>
     key: K
+    /// Where the key belongs.
+    place: (usize, usize)
+}
+
+impl<'a, K, V> BTreeOccupiedEntry<'a, K, V> {
+    /// The map's key.
+    pub fn key(&self) -> &K {
+        &self.map.chunks.as_slice()[self.chunk].keys.as_slice()[self.at]
+    }
+    /// The value.
+    pub fn get(&self) -> &V {
+        &self.map.chunks.as_slice()[self.chunk].values.as_slice()[self.at]
+    }
+    /// The value, mutably.
+    pub fn get_mut(&mut self) -> &mut V {
+        slot_mut(self.map.value_ptr(self.chunk, self.at))
+    }
+    /// The value, for as long as the map is borrowed.
+    pub fn into_mut(self) -> &'a mut V {
+        slot_mut(self.map.value_ptr(self.chunk, self.at))
+    }
+    /// Store `value` and return the old one.
+    pub fn insert(&mut self, value: V) -> V {
+        mem::replace(self.get_mut(), value)
+    }
+    /// Take the key and value out of the map.
+    pub fn remove_entry(self) -> (K, V) {
+        self.map.remove_at(self.chunk, self.at)
+    }
+    /// Take the value out of the map.
+    pub fn remove(self) -> V {
+        self.remove_entry().1
+    }
+}
+
+impl<'a, K, V> BTreeVacantEntry<'a, K, V> {
+    /// The key.
+    pub fn key(&self) -> &K {
+        &self.key
+    }
+    /// The key, by value.
+    pub fn into_key(self) -> K {
+        self.key
+    }
+    /// Store `value` for the key.
+    pub fn insert(self, value: V) -> &'a mut V {
+        self.insert_entry(value).into_mut()
+    }
+    /// Store `value` for the key and return the entry.
+    pub fn insert_entry(self, value: V) -> BTreeOccupiedEntry<'a, K, V> {
+        let map = self.map
+        let (chunk, at) = map.insert_at(self.place, self.key, value)
+        BTreeOccupiedEntry { map, chunk, at }
+    }
 }
 
 impl<'a, K, V> BTreeEntry<'a, K, V> {
     /// The key.
     pub fn key(&self) -> &K {
-        &self.key
-    }
-    /// The entry's value, inserting what `make` returns first when there is none.
-    fn place<F>(self, make: F) -> &'a mut V where K: Ord, F: FnOnce() -> V {
-        let map = self.map
-        let key = self.key
-        let found = unsafe {
-            (*map).search(&key)
-        }
-        let (chunk, at) = match found {
-            Ok(place) => {
-                place
-            }
-            Err(place) => {
-                let value = make()
-                unsafe {
-                    (*map).insert_at(place, key, value)
-                }
-            }
-        }
-        unsafe {
-            &mut *(*map).value_ptr(chunk, at)
+        match self {
+            BTreeEntry::Occupied(entry) => entry.key()
+            BTreeEntry::Vacant(entry) => entry.key()
         }
     }
     /// The value, putting `default` there first when there is none.
-    pub fn or_insert(self, default: V) -> &'a mut V where K: Ord {
-        self.place(move fn() -> V { default })
+    pub fn or_insert(self, default: V) -> &'a mut V {
+        match self {
+            BTreeEntry::Occupied(entry) => entry.into_mut()
+            BTreeEntry::Vacant(entry) => entry.insert(default)
+        }
     }
     /// The value, putting what `make` returns there first when there is none.
-    pub fn or_insert_with<F>(self, make: F) -> &'a mut V where K: Ord, F: FnOnce() -> V {
-        self.place(make)
+    pub fn or_insert_with<F>(self, make: F) -> &'a mut V where F: FnOnce() -> V {
+        match self {
+            BTreeEntry::Occupied(entry) => entry.into_mut()
+            BTreeEntry::Vacant(entry) => entry.insert(make())
+        }
+    }
+    /// `or_insert_with`, given the key.
+    pub fn or_insert_with_key<F>(self, make: F) -> &'a mut V where F: FnOnce(&K) -> V {
+        match self {
+            BTreeEntry::Occupied(entry) => entry.into_mut()
+            BTreeEntry::Vacant(entry) => {
+                let value = make(entry.key())
+                entry.insert(value)
+            }
+        }
     }
     /// The value, putting `V::default()` there first when there is none.
-    pub fn or_default(self) -> &'a mut V where K: Ord, V: Default {
-        let map = self.map
-        let key = self.key
-        let found = unsafe {
-            (*map).search(&key)
-        }
-        let (chunk, at) = match found {
-            Ok(place) => {
-                place
-            }
-            Err(place) => {
-                unsafe {
-                    (*map).insert_at(place, key, default_value())
-                }
-            }
-        }
-        unsafe {
-            &mut *(*map).value_ptr(chunk, at)
+    pub fn or_default(self) -> &'a mut V where V: Default {
+        match self {
+            BTreeEntry::Occupied(entry) => entry.into_mut()
+            BTreeEntry::Vacant(entry) => entry.insert(default_value())
         }
     }
     /// Run `f` on the value when there is one.
-    pub fn and_modify<F>(self, f: F) -> BTreeEntry<'a, K, V> where K: Ord, F: FnOnce(&mut V) {
-        let map = self.map
-        let key = self.key
-        let found = unsafe {
-            (*map).search(&key)
+    pub fn and_modify<F>(self, f: F) -> BTreeEntry<'a, K, V> where F: FnOnce(&mut V) {
+        match self {
+            BTreeEntry::Occupied(mut entry) => {
+                f(entry.get_mut())
+                BTreeEntry::Occupied(entry)
+            }
+            BTreeEntry::Vacant(entry) => BTreeEntry::Vacant(entry)
         }
-        if let Ok((chunk, at)) = found {
-            f(
-                slot_mut(
-                    unsafe {
-                        (*map).value_ptr(chunk, at)
-                    },
-                ),
-            )
+    }
+    /// Store `value` whether there was one or not, and return the entry.
+    pub fn insert_entry(self, value: V) -> BTreeOccupiedEntry<'a, K, V> {
+        match self {
+            BTreeEntry::Occupied(mut entry) => {
+                entry.insert(value)
+                entry
+            }
+            BTreeEntry::Vacant(entry) => entry.insert_entry(value)
         }
-        BTreeEntry {
-            map,
-            key,
+    }
+}
+
+impl<'a, K, V> Debug for BTreeEntry<'a, K, V> where K: Debug, V: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            BTreeEntry::Occupied(entry) => formatter.debug_tuple("Entry").field(entry).finish()
+            BTreeEntry::Vacant(entry) => formatter.debug_tuple("Entry").field(entry).finish()
         }
+    }
+}
+
+impl<'a, K, V> Debug for BTreeOccupiedEntry<'a, K, V> where K: Debug, V: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.debug_struct("OccupiedEntry").field("key", self.key()).field(
+            "value",
+            self.get(),
+        ).finish()
+    }
+}
+
+impl<'a, K, V> Debug for BTreeVacantEntry<'a, K, V> where K: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.debug_tuple("VacantEntry").field(self.key()).finish()
     }
 }
 
@@ -5046,29 +5104,70 @@ pub use std::collections::Set as HashSet
 /// Rust's `std::collections::hash_map` names.
 pub mod hash_map {
     pub use std::collections::Entry
+    pub use std::collections::ExtractIf
+    pub use std::collections::IntoKeys
+    pub use std::collections::IntoValues
+    pub use std::collections::Iter
+    pub use std::collections::IterMut
+    pub use std::collections::Keys
     pub use std::collections::Map as HashMap
+    pub use std::collections::MapIntoIter as IntoIter
     pub use std::collections::OccupiedEntry
     pub use std::collections::VacantEntry
+    pub use std::collections::Values
+    pub use std::collections::ValuesMut
     pub use std::hash::DefaultHasher
     pub use std::hash::RandomState
 }
 
 /// Rust's `std::collections::hash_set` names.
 pub mod hash_set {
+    pub use std::collections::Difference
+    pub use std::collections::Intersection
+    use std::collections::Keys
     pub use std::collections::Set as HashSet
+    pub use std::collections::SetExtractIf as ExtractIf
+    pub use std::collections::SetIntoIter as IntoIter
+    pub use std::collections::SymmetricDifference
+    pub use std::collections::Union
+
+    pub type Iter<'a, T> = Keys<'a, T, ()>
 }
 
 impl<K, V> Map<K, V> {
-    /// An empty map; `capacity` is a hint it does not act on.
+    /// An empty map with room for `capacity` entries.
+    #[track_caller]
     pub fn with_capacity(capacity: usize) -> Map<K, V> {
+        let mut map: Map<K, V> = Map::new()
+        map.make_first_room(capacity)
+        map
+    }
+    /// An empty map. A `Map` hashes in its own way, so `hasher` is not used:
+    /// it is taken because Rust's has it.
+    pub fn with_hasher<S>(hasher: S) -> Map<K, V> {
         Map::new()
+    }
+    /// An empty map with room for `capacity` entries; `hasher` as in `with_hasher`.
+    #[track_caller]
+    pub fn with_capacity_and_hasher<S>(capacity: usize, hasher: S) -> Map<K, V> {
+        Map::with_capacity(capacity)
     }
 }
 
 impl<T> Set<T> {
-    /// An empty set; `capacity` is a hint it does not act on.
+    /// An empty set with room for `capacity` members.
+    #[track_caller]
     pub fn with_capacity(capacity: usize) -> Set<T> {
+        Set { map: Map::with_capacity(capacity) }
+    }
+    /// An empty set; `hasher` is not used, as in `Map::with_hasher`.
+    pub fn with_hasher<S>(hasher: S) -> Set<T> {
         Set::new()
+    }
+    /// An empty set with room for `capacity` members; `hasher` as in `with_hasher`.
+    #[track_caller]
+    pub fn with_capacity_and_hasher<S>(capacity: usize, hasher: S) -> Set<T> {
+        Set::with_capacity(capacity)
     }
 }
 
@@ -5208,4 +5307,1155 @@ impl<T> Extend<&T> for BinaryHeap<T> where T: Ord + Clone {
     fn extend_one(&mut self, item: &T) {
         self.push(item.clone())
     }
+}
+
+/// Why `try_reserve` failed.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TryReserveError {
+    /// The size and alignment the allocator refused; `None` for a size past what
+    /// a collection can hold.
+    refused: Option<(usize, usize)>
+}
+
+impl Debug for TryReserveError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.debug_struct("TryReserveError").field("kind", &ReserveKind(self.refused)).finish()
+    }
+}
+
+/// `TryReserveError`'s field, as Rust prints it.
+struct ReserveKind(Option<(usize, usize)>)
+
+impl Debug for ReserveKind {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self.0 {
+            None => formatter.write_str("CapacityOverflow")
+            Some((size, align)) => {
+                let layout = unsafe {
+                    std::alloc::Layout::from_size_align_unchecked(size, align)
+                }
+                formatter.debug_struct("AllocError").field("layout", &layout).field(
+                    "non_exhaustive",
+                    &(),
+                ).finish()
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for TryReserveError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("memory allocation failed")
+        formatter.write_str(
+            match self.refused {
+                None => " because the computed capacity exceeded the collection's maximum"
+                Some(_) => " because the memory allocator returned an error"
+            },
+        )
+    }
+}
+
+impl std::error::Error for TryReserveError {}
+
+/// Whether a buffer of `len + additional` values can be had now.
+pub(package) fn try_room<T>(len: usize, additional: usize) -> Result<(), TryReserveError> {
+    let full = TryReserveError { refused: None }
+    let Some(count) = len.checked_add(additional) else {
+        return Err(full)
+    }
+    let Some(size) = count.checked_mul(size_of::<T>()) else {
+        return Err(full)
+    }
+    if size > isize::MAX as usize {
+        return Err(full)
+    }
+    if alloc::can_alloc(size, align_of::<T>()) {
+        Ok(())
+    } else {
+        Err(TryReserveError { refused: Some((size, align_of::<T>())) })
+    }
+}
+
+impl<K, V> Map<K, V> {
+    /// How many entries fit without growing.
+    pub fn capacity(&self) -> usize {
+        let holes = self.used - self.len
+        let slots = self.nslots / 4 * 3
+        let room = if slots < self.capacity - holes {
+            slots
+        } else {
+            self.capacity - holes
+        }
+        if room > self.len {
+            room
+        } else {
+            self.len
+        }
+    }
+    /// Make room for `additional` more entries.
+    #[track_caller]
+    pub fn reserve(&mut self, additional: usize) where K: Hash {
+        if additional <= self.capacity() - self.len {
+            return
+        }
+        let needed = self.len + additional
+        if self.used > self.len {
+            self.compact()
+            self.rehash(slots_for(self.len))
+        }
+        if self.len == 0 && self.nslots == 0 {
+            self.make_first_room(needed)
+            return
+        }
+        while self.capacity < needed {
+            self.grow_entries()
+        }
+        if !self.wide && self.capacity > wide_at() {
+            self.wide = true
+            self.rehash(slots_for(needed))
+        } else if (needed + 1) * 4 > self.nslots * 3 {
+            self.rebuild(slots_for(needed))
+        }
+    }
+    /// Give a map that never held anything room for `needed` entries.
+    #[track_caller]
+    fn make_first_room(&mut self, needed: usize) {
+        if needed == 0 {
+            return
+        }
+        if needed > MAX_SLOTS / 2 {
+            panic("map too large")
+        }
+        while self.capacity < needed {
+            self.grow_entries()
+        }
+        self.wide = self.capacity > wide_at()
+        self.rebuild(slots_for(needed))
+    }
+    /// `reserve`, or an error when there is no room.
+    pub fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError> where K: Hash {
+        // The entries double, and a slot table comes on top.
+        let Some(count) = self.len.checked_add(additional) else {
+            return Err(TryReserveError { refused: None })
+        }
+        if count > MAX_SLOTS / 4 {
+            return Err(TryReserveError { refused: None })
+        }
+        try_room::<Bucket<K, V>>(0, count * 2)?
+        self.reserve(additional)
+        Ok(())
+    }
+    /// Give back room the map does not use.
+    pub fn shrink_to_fit(&mut self) where K: Hash {
+        self.shrink_to(0)
+    }
+    /// Give back room past `min_capacity` entries.
+    pub fn shrink_to(&mut self, min_capacity: usize) where K: Hash {
+        let target = if min_capacity > self.len {
+            min_capacity
+        } else {
+            self.len
+        }
+        if target >= self.capacity() {
+            return
+        }
+        let mut fresh: Map<K, V> = Map::new()
+        fresh.reserve(target)
+        for (key, value) in mem::replace(self, Map::new()) {
+            fresh.push_entry(key, value)
+        }
+        *self = fresh
+    }
+    /// The values of `keys`, mutably, `None` for one the map lacks; panics when a
+    /// key is there twice.
+    #[track_caller]
+    pub fn get_disjoint_mut<Q, const N: usize>(
+        &mut self,
+        keys: [&Q; N],
+    ) -> [Option<&mut V>; N] where Q: ?Sized + Hash, K: PartialEq<Q> {
+        let found = keys.map(
+            fn(key: &Q) {
+                self.find(self.hash_of(key), key).map(fn(slot) { self.slot_index(slot) })
+            },
+        )
+        for at in 0..N {
+            for before in 0..at {
+                if found[at].is_some() && found[at] == found[before] {
+                    panic("duplicate keys found")
+                }
+            }
+        }
+        found.map(fn(index: Option<usize>) { index.map(fn(at) { value_mut(self.entry_at(at)) }) })
+    }
+    /// Take out the entries for which `take` returns true, as they are asked for.
+    pub fn extract_if<F>(&mut self, take: F) -> ExtractIf<
+        '_,
+        K,
+        V,
+        F,
+    > where F: FnMut(&K, &mut V) -> bool {
+        ExtractIf {
+            map: self,
+            index: 0,
+            take,
+        }
+    }
+}
+
+/// The entries `Map::extract_if` takes out.
+pub struct ExtractIf<'a, K, V, F> {
+    map: &'a mut Map<K, V>
+    index: usize
+    take: F
+}
+
+impl<'a, K, V, F> Iterator for ExtractIf<'a, K, V, F> where F: FnMut(&K, &mut V) -> bool {
+    type Item = (K, V)
+    fn next(&mut self) -> Option<(K, V)> {
+        while self.index < self.map.used {
+            let index = self.index
+            self.index += 1
+            if !self.map.live(index) {
+                continue
+            }
+            let entry = self.map.entry_at(index)
+            if (self.take)(key_ref(entry), value_mut(entry)) {
+                let slot = self.map.slot_of_entry(index)
+                self.map.kill(index)
+                self.map.len -= 1
+                self.map.unlink(slot)
+                return Some(
+                    unsafe {
+                        (ptr::read(key_ptr(entry)), ptr::read(value_ptr(entry)))
+                    },
+                )
+            }
+        }
+        None
+    }
+}
+
+impl<'a, K, V> Entry<'a, K, V> {
+    /// Store `value` whether there was one or not, and return the entry.
+    pub fn insert_entry(self, value: V) -> OccupiedEntry<'a, K, V> where K: Hash + PartialEq<K> {
+        match self {
+            Entry::Occupied(mut entry) => {
+                entry.insert(value)
+                entry
+            }
+            Entry::Vacant(entry) => entry.insert_entry(value)
+        }
+    }
+}
+
+impl<'a, K, V> VacantEntry<'a, K, V> {
+    /// Store `value` for the key and return the entry.
+    pub fn insert_entry(self, value: V) -> OccupiedEntry<'a, K, V> where K: Hash + PartialEq<K> {
+        let map = self.map
+        let index = map.push_entry(self.key, value)
+        OccupiedEntry { map, index }
+    }
+}
+
+impl<'a, K, V> Debug for Entry<'a, K, V> where K: Debug, V: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            Entry::Occupied(entry) => formatter.debug_tuple("Entry").field(entry).finish()
+            Entry::Vacant(entry) => formatter.debug_tuple("Entry").field(entry).finish()
+        }
+    }
+}
+
+impl<'a, K, V> Debug for OccupiedEntry<'a, K, V> where K: Debug, V: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.debug_struct("OccupiedEntry").field("key", self.key()).field(
+            "value",
+            self.get(),
+        ).finish_non_exhaustive()
+    }
+}
+
+impl<'a, K, V> Debug for VacantEntry<'a, K, V> where K: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.debug_tuple("VacantEntry").field(self.key()).finish()
+    }
+}
+
+impl<T> Set<T> {
+    /// How many members fit without growing.
+    pub fn capacity(&self) -> usize {
+        self.map.capacity()
+    }
+    /// Make room for `additional` more members.
+    #[track_caller]
+    pub fn reserve(&mut self, additional: usize) where T: Hash {
+        self.map.reserve(additional)
+    }
+    /// `reserve`, or an error when there is no room.
+    pub fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError> where T: Hash {
+        self.map.try_reserve(additional)
+    }
+    /// Give back room the set does not use.
+    pub fn shrink_to_fit(&mut self) where T: Hash {
+        self.map.shrink_to_fit()
+    }
+    /// Give back room past `min_capacity` members.
+    pub fn shrink_to(&mut self, min_capacity: usize) where T: Hash {
+        self.map.shrink_to(min_capacity)
+    }
+    /// The member equal to `value`.
+    pub fn get<Q>(&self, value: &Q) -> Option<&T> where Q: ?Sized + Hash, T: PartialEq<Q> {
+        Some(self.map.get_key_value(value)?.0)
+    }
+    /// Take out the member equal to `value`.
+    pub fn take<Q>(&mut self, value: &Q) -> Option<T> where Q: ?Sized + Hash, T: PartialEq<Q> {
+        Some(self.map.remove_entry(value)?.0)
+    }
+    /// Put `value` in place of the member equal to it, which comes back.
+    pub fn replace(&mut self, value: T) -> Option<T> where T: Hash + PartialEq<T> {
+        match self.map.find(self.map.hash_of(&value), &value) {
+            Some(slot) => {
+                let entry = self.map.entry_of(slot)
+                Some(
+                    unsafe {
+                        mem::replace(&mut (*entry).key, value)
+                    },
+                )
+            }
+            None => {
+                self.insert(value)
+                None
+            }
+        }
+    }
+    /// Whether every member of `other` is in `self`.
+    pub fn is_superset(&self, other: &Set<T>) -> bool where T: Hash + PartialEq<T> {
+        other.is_subset(self)
+    }
+    /// Take out the members for which `take` returns true, as they are asked for.
+    pub fn extract_if<F>(&mut self, take: F) -> SetExtractIf<'_, T, F> where F: FnMut(&T) -> bool {
+        SetExtractIf {
+            map: &mut self.map,
+            index: 0,
+            take,
+        }
+    }
+}
+
+/// The members `Set::extract_if` takes out.
+pub struct SetExtractIf<'a, T, F> {
+    map: &'a mut Map<T, ()>
+    index: usize
+    take: F
+}
+
+impl<'a, T, F> Iterator for SetExtractIf<'a, T, F> where F: FnMut(&T) -> bool {
+    type Item = T
+    fn next(&mut self) -> Option<T> {
+        let take = &mut self.take
+        let mut rest = ExtractIf {
+            map: &mut *self.map,
+            index: self.index,
+            take: fn(key: &T, _: &mut ()) -> bool { take(key) },
+        }
+        let found = rest.next()
+        self.index = rest.index
+        Some(found?.0)
+    }
+}
+
+impl<T> BitOr<&Set<T>> for &Set<T> where T: Hash + Eq + Clone {
+    type Output = Set<T>
+    fn bitor(self, other: &Set<T>) -> Set<T> {
+        self.union(other).cloned().collect()
+    }
+}
+
+impl<T> BitAnd<&Set<T>> for &Set<T> where T: Hash + Eq + Clone {
+    type Output = Set<T>
+    fn bitand(self, other: &Set<T>) -> Set<T> {
+        self.intersection(other).cloned().collect()
+    }
+}
+
+impl<T> BitXor<&Set<T>> for &Set<T> where T: Hash + Eq + Clone {
+    type Output = Set<T>
+    fn bitxor(self, other: &Set<T>) -> Set<T> {
+        self.symmetric_difference(other).cloned().collect()
+    }
+}
+
+impl<T> Sub<&Set<T>> for &Set<T> where T: Hash + Eq + Clone {
+    type Output = Set<T>
+    fn sub(self, other: &Set<T>) -> Set<T> {
+        self.difference(other).cloned().collect()
+    }
+}
+
+impl<T> BitOr<&BTreeSet<T>> for &BTreeSet<T> where T: Ord + Clone {
+    type Output = BTreeSet<T>
+    fn bitor(self, other: &BTreeSet<T>) -> BTreeSet<T> {
+        self.union(other).cloned().collect()
+    }
+}
+
+impl<T> BitAnd<&BTreeSet<T>> for &BTreeSet<T> where T: Ord + Clone {
+    type Output = BTreeSet<T>
+    fn bitand(self, other: &BTreeSet<T>) -> BTreeSet<T> {
+        self.intersection(other).cloned().collect()
+    }
+}
+
+impl<T> BitXor<&BTreeSet<T>> for &BTreeSet<T> where T: Ord + Clone {
+    type Output = BTreeSet<T>
+    fn bitxor(self, other: &BTreeSet<T>) -> BTreeSet<T> {
+        self.symmetric_difference(other).cloned().collect()
+    }
+}
+
+impl<T> Sub<&BTreeSet<T>> for &BTreeSet<T> where T: Ord + Clone {
+    type Output = BTreeSet<T>
+    fn sub(self, other: &BTreeSet<T>) -> BTreeSet<T> {
+        self.difference(other).cloned().collect()
+    }
+}
+
+impl<K, V> BTreeMap<K, V> {
+    /// Remove `key`, returning the stored key and value.
+    pub fn remove_entry<Q>(&mut self, key: &Q) -> Option<(K, V)> where Q: ?Sized,
+        K: PartialOrd<Q> {
+        match self.search_by(key) {
+            Ok((chunk, at)) => Some(self.remove_at(chunk, at))
+            Err(_) => None
+        }
+    }
+    /// The entry of the smallest key.
+    pub fn first_entry(&mut self) -> Option<BTreeOccupiedEntry<K, V>> {
+        if self.len == 0 {
+            return None
+        }
+        Some(
+            BTreeOccupiedEntry {
+                map: self,
+                chunk: 0,
+                at: 0,
+            },
+        )
+    }
+    /// The entry of the largest key.
+    pub fn last_entry(&mut self) -> Option<BTreeOccupiedEntry<K, V>> {
+        if self.len == 0 {
+            return None
+        }
+        let chunk = self.chunks.len() - 1
+        let at = self.chunks.as_slice()[chunk].keys.len() - 1
+        Some(BTreeOccupiedEntry { map: self, chunk, at })
+    }
+    /// Move every entry of `other` here, leaving it empty; one of an equal key
+    /// takes the place of the one here.
+    pub fn append(&mut self, other: &mut BTreeMap<K, V>) where K: Ord {
+        for (key, value) in mem::replace(other, BTreeMap::new()) {
+            match self.search(&key) {
+                Ok((chunk, at)) => {
+                    let found = &mut self.chunks.as_mut_slice()[chunk]
+                    found.keys.as_mut_slice()[at] = key
+                    found.values.as_mut_slice()[at] = value
+                }
+                Err(place) => {
+                    self.insert_at(place, key, value)
+                }
+            }
+        }
+    }
+    /// Keep the entries for which `keep` returns true.
+    pub fn retain<F>(&mut self, mut keep: F) where F: FnMut(&K, &mut V) -> bool {
+        let mut rest = BTreeExtractIf {
+            chunk: 0,
+            at: 0,
+            left: self.len,
+            map: self,
+            take: fn(key: &K, value: &mut V) -> bool { !keep(key, value) },
+        }
+        while let Some(entry) = rest.next() {
+            drop(entry)
+        }
+    }
+    /// Take out the entries in `range` for which `take` returns true, as they are
+    /// asked for.
+    #[track_caller]
+    pub fn extract_if<Q, F, R>(&mut self, range: R, take: F) -> BTreeExtractIf<
+        '_,
+        K,
+        V,
+        F,
+    > where Q: ?Sized, K: PartialOrd<Q>, Q: PartialOrd<Q>, R: RangeBounds<Q>,
+        F: FnMut(&K, &mut V) -> bool {
+        let span = self.range_span(&range)
+        BTreeExtractIf {
+            map: self,
+            chunk: span.front_chunk,
+            at: span.front_at,
+            left: span.left,
+            take,
+        }
+    }
+    /// `remove_at`, and where the entry after it is now.
+    fn remove_walking(&mut self, chunk: usize, at: usize) -> ((K, V), (usize, usize)) {
+        let count = self.chunks.len()
+        let before = if chunk > 0 {
+            self.chunks.as_slice()[chunk - 1].keys.len()
+        } else {
+            0
+        }
+        let entry = self.remove_at(chunk, at)
+        // The chunk is gone when it was emptied or folded into the one before.
+        let next = if self.chunks.len() < count && chunk > 0 &&
+            self.chunks.as_slice()[chunk - 1].keys.len() != before {
+            (chunk - 1, before + at)
+        } else {
+            (chunk, at)
+        }
+        (entry, next)
+    }
+}
+
+/// The entries `BTreeMap::extract_if` takes out.
+pub struct BTreeExtractIf<'a, K, V, F> {
+    map: &'a mut BTreeMap<K, V>
+    chunk: usize
+    at: usize
+    /// How many entries the test has not seen.
+    left: usize
+    take: F
+}
+
+impl<'a, K, V, F> Iterator for BTreeExtractIf<'a, K, V, F> where F: FnMut(&K, &mut V) -> bool {
+    type Item = (K, V)
+    fn next(&mut self) -> Option<(K, V)> {
+        while self.left > 0 {
+            self.left -= 1
+            if self.at == self.map.chunks.as_slice()[self.chunk].keys.len() {
+                self.chunk += 1
+                self.at = 0
+            }
+            let (key, value) = btree_pair(self.map.chunks.as_mut_ptr(), self.chunk, self.at)
+            if (self.take)(key, value) {
+                let (entry, (chunk, at)) = self.map.remove_walking(self.chunk, self.at)
+                self.chunk = chunk
+                self.at = at
+                return Some(entry)
+            }
+            self.at += 1
+        }
+        None
+    }
+}
+
+impl<T> BTreeSet<T> {
+    /// The member equal to `value`.
+    pub fn get<Q>(&self, value: &Q) -> Option<&T> where Q: ?Sized, T: PartialOrd<Q> {
+        Some(self.map.get_key_value(value)?.0)
+    }
+    /// Take out the member equal to `value`.
+    pub fn take<Q>(&mut self, value: &Q) -> Option<T> where Q: ?Sized, T: PartialOrd<Q> {
+        Some(self.map.remove_entry(value)?.0)
+    }
+    /// Put `value` in place of the member equal to it, which comes back.
+    pub fn replace(&mut self, value: T) -> Option<T> where T: Ord {
+        match self.map.search(&value) {
+            Ok((chunk, at)) => {
+                let keys = &mut self.map.chunks.as_mut_slice()[chunk].keys
+                Some(mem::replace(&mut keys.as_mut_slice()[at], value))
+            }
+            Err(place) => {
+                self.map.insert_at(place, value, ())
+                None
+            }
+        }
+    }
+    /// Whether every member of `other` is in `self`.
+    pub fn is_superset(&self, other: &BTreeSet<T>) -> bool where T: Ord {
+        other.is_subset(self)
+    }
+    /// Take out the smallest member.
+    pub fn pop_first(&mut self) -> Option<T> {
+        Some(self.map.pop_first()?.0)
+    }
+    /// Take out the largest member.
+    pub fn pop_last(&mut self) -> Option<T> {
+        Some(self.map.pop_last()?.0)
+    }
+    /// Keep the members for which `keep` returns true.
+    pub fn retain<F>(&mut self, mut keep: F) where F: FnMut(&T) -> bool {
+        self.map.retain(fn(key: &T, _: &mut ()) -> bool { keep(key) })
+    }
+    /// Move every member of `other` here, leaving it empty.
+    pub fn append(&mut self, other: &mut BTreeSet<T>) where T: Ord {
+        self.map.append(&mut other.map)
+    }
+    /// Take out the members in `range` for which `take` returns true, as they are
+    /// asked for.
+    #[track_caller]
+    pub fn extract_if<Q, F, R>(&mut self, range: R, take: F) -> BTreeSetExtractIf<
+        '_,
+        T,
+        F,
+    > where Q: ?Sized, T: PartialOrd<Q>, Q: PartialOrd<Q>, R: RangeBounds<Q>,
+        F: FnMut(&T) -> bool {
+        let span = self.map.range_span(&range)
+        BTreeSetExtractIf {
+            map: &mut self.map,
+            chunk: span.front_chunk,
+            at: span.front_at,
+            left: span.left,
+            take,
+        }
+    }
+}
+
+/// The members `BTreeSet::extract_if` takes out.
+pub struct BTreeSetExtractIf<'a, T, F> {
+    map: &'a mut BTreeMap<T, ()>
+    chunk: usize
+    at: usize
+    left: usize
+    take: F
+}
+
+impl<'a, T, F> Iterator for BTreeSetExtractIf<'a, T, F> where F: FnMut(&T) -> bool {
+    type Item = T
+    fn next(&mut self) -> Option<T> {
+        let take = &mut self.take
+        let mut rest = BTreeExtractIf {
+            map: &mut *self.map,
+            chunk: self.chunk,
+            at: self.at,
+            left: self.left,
+            take: fn(key: &T, _: &mut ()) -> bool { take(key) },
+        }
+        let found = rest.next()
+        self.chunk = rest.chunk
+        self.at = rest.at
+        self.left = rest.left
+        Some(found?.0)
+    }
+}
+
+impl<T> VecDeque<T> {
+    /// Make room for `additional` more elements.
+    #[track_caller]
+    pub fn reserve(&mut self, additional: usize) {
+        let needed = self.len + additional
+        if needed > self.capacity {
+            let doubled = self.capacity * 2
+            self.resize_to(
+                if doubled > needed {
+                    doubled
+                } else {
+                    needed
+                },
+            )
+        }
+    }
+    /// Make room for just `additional` more elements.
+    #[track_caller]
+    pub fn reserve_exact(&mut self, additional: usize) {
+        let needed = self.len + additional
+        if needed > self.capacity {
+            self.resize_to(needed)
+        }
+    }
+    /// `reserve`, or an error when there is no room.
+    pub fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError> {
+        try_room::<T>(self.len, additional)?
+        self.reserve_exact(additional)
+        Ok(())
+    }
+    /// `reserve_exact`, or an error when there is no room.
+    pub fn try_reserve_exact(&mut self, additional: usize) -> Result<(), TryReserveError> {
+        self.try_reserve(additional)
+    }
+    /// `as_slices`, mutably.
+    pub fn as_mut_slices(&mut self) -> (&mut [T], &mut [T]) {
+        let (first, second) = self.as_slices()
+        let (a, b) = (first.len(), second.len())
+        let (first, second) = (first.as_ptr() as *mut T, second.as_ptr() as *mut T)
+        unsafe {
+            (
+                intrinsics::slice_from_raw_parts_mut(first, a),
+                intrinsics::slice_from_raw_parts_mut(second, b),
+            )
+        }
+    }
+    /// The elements in `range`, front to back.
+    #[track_caller]
+    pub fn range<R>(&self, range: R) -> IterDeque<T> where R: SliceRange {
+        let (front, back) = range.bounds(self.len)
+        if front > back || back > self.len {
+            range_oob(front, back, self.len)
+        }
+        IterDeque {
+            queue: self,
+            front,
+            back,
+        }
+    }
+    /// The elements in `range`, mutably, front to back.
+    #[track_caller]
+    pub fn range_mut<R>(&mut self, range: R) -> IterMutDeque<T> where R: SliceRange {
+        let (front, back) = range.bounds(self.len)
+        if front > back || back > self.len {
+            range_oob(front, back, self.len)
+        }
+        IterMutDeque {
+            queue: self,
+            front,
+            back,
+        }
+    }
+    /// Take the front element when `test` holds for it.
+    pub fn pop_front_if<F>(&mut self, test: F) -> Option<T> where F: FnOnce(&mut T) -> bool {
+        if test(self.front_mut()?) {
+            self.pop_front()
+        } else {
+            None
+        }
+    }
+    /// Take the back element when `test` holds for it.
+    pub fn pop_back_if<F>(&mut self, test: F) -> Option<T> where F: FnOnce(&mut T) -> bool {
+        if test(self.back_mut()?) {
+            self.pop_back()
+        } else {
+            None
+        }
+    }
+    /// `push_front`, giving the element's place.
+    pub fn push_front_mut(&mut self, value: T) -> &mut T {
+        self.push_front(value)
+        slot_mut(self.slot(0))
+    }
+    /// `push_back`, giving the element's place.
+    pub fn push_back_mut(&mut self, value: T) -> &mut T {
+        self.push_back(value)
+        slot_mut(self.slot(self.len - 1))
+    }
+    /// `insert`, giving the element's place.
+    #[track_caller]
+    pub fn insert_mut(&mut self, index: usize, value: T) -> &mut T {
+        self.insert(index, value)
+        slot_mut(self.slot(index))
+    }
+    /// Take the element at `index`, whose place the front one takes.
+    pub fn swap_remove_front(&mut self, index: usize) -> Option<T> {
+        if index >= self.len {
+            return None
+        }
+        self.swap(index, 0)
+        self.pop_front()
+    }
+    /// Take the element at `index`, whose place the back one takes.
+    pub fn swap_remove_back(&mut self, index: usize) -> Option<T> {
+        if index >= self.len {
+            return None
+        }
+        self.swap(index, self.len - 1)
+        self.pop_back()
+    }
+    /// Split off the elements from `at` on.
+    #[track_caller]
+    pub fn split_off(&mut self, at: usize) -> VecDeque<T> {
+        if at > self.len {
+            panic("`at` out of bounds")
+        }
+        let count = self.len - at
+        let mut tail: VecDeque<T> = VecDeque::with_capacity(count)
+        for index in 0..count {
+            unsafe {
+                ptr::copy_nonoverlapping(self.slot(at + index) as *const T, tail.slot(index), 1)
+            }
+        }
+        // They are the tail's now.
+        self.len = at
+        tail.len = count
+        tail
+    }
+    /// Move every element of `other` to the back, leaving it empty.
+    #[track_caller]
+    pub fn append(&mut self, other: &mut VecDeque<T>) {
+        self.reserve(other.len)
+        for index in 0..other.len {
+            unsafe {
+                ptr::copy_nonoverlapping(
+                    other.slot(index) as *const T,
+                    self.slot(self.len + index),
+                    1,
+                )
+            }
+        }
+        self.len += other.len
+        other.len = 0
+        other.head = 0
+    }
+    /// `retain`, with the elements mutable.
+    pub fn retain_mut<F>(&mut self, mut keep: F) where F: FnMut(&mut T) -> bool {
+        let mut kept = 0
+        let mut index = 0
+        while index < self.len {
+            if keep(slot_mut(self.slot(index))) {
+                if kept != index {
+                    self.swap(kept, index)
+                }
+                kept += 1
+            }
+            index += 1
+        }
+        self.truncate(kept)
+    }
+    /// Grow to `len` with what `make` gives, or drop the elements past it.
+    pub fn resize_with<F>(&mut self, len: usize, mut make: F) where F: FnMut() -> T {
+        self.truncate(len)
+        while self.len < len {
+            self.push_back(make())
+        }
+    }
+    /// `binary_search` with `compare` telling how an element is to the target.
+    pub fn binary_search_by<F>(&self, mut compare: F) -> Result<
+        usize,
+        usize,
+    > where F: FnMut(&T) -> Ordering {
+        let (first, second) = self.as_slices()
+        // Which slice, by its first element, as Rust.
+        if !second.is_empty() {
+            match compare(&second[0]) {
+                Ordering::Equal => return Ok(first.len())
+                Ordering::Less => {
+                    return match second.binary_search_by(compare) {
+                        Ok(at) => Ok(first.len() + at)
+                        Err(at) => Err(first.len() + at)
+                    }
+                }
+                Ordering::Greater => {}
+            }
+        }
+        first.binary_search_by(compare)
+    }
+    /// `binary_search` over the keys `key` gives.
+    pub fn binary_search_by_key<K, F>(&self, wanted: &K, mut key: F) -> Result<
+        usize,
+        usize,
+    > where K: Ord, F: FnMut(&T) -> K {
+        self.binary_search_by(fn(item: &T) -> Ordering { key(item).cmp(wanted) })
+    }
+    /// The index of the first element `test` fails for, where it holds for a
+    /// prefix only.
+    pub fn partition_point<P>(&self, mut test: P) -> usize where P: FnMut(&T) -> bool {
+        let (first, second) = self.as_slices()
+        if !second.is_empty() && test(&second[0]) {
+            first.len() + second.partition_point(test)
+        } else {
+            first.partition_point(test)
+        }
+    }
+}
+
+/// Whether the queue holds the values of `other`, in order.
+fn deque_is<T, U>(queue: &VecDeque<T>, other: &[U]) -> bool where T: PartialEq<U> {
+    let (first, second) = queue.as_slices()
+    queue.len == other.len() && *first == other[..first.len()] && *second == other[first.len()..]
+}
+
+impl<T, U> PartialEq<Vec<U>> for VecDeque<T> where T: PartialEq<U> {
+    fn eq(&self, other: &Vec<U>) -> bool {
+        deque_is(self, other.as_slice())
+    }
+}
+
+impl<T, U> PartialEq<&[U]> for VecDeque<T> where T: PartialEq<U> {
+    fn eq(&self, other: &&[U]) -> bool {
+        deque_is(self, *other)
+    }
+}
+
+impl<T, U> PartialEq<&mut [U]> for VecDeque<T> where T: PartialEq<U> {
+    fn eq(&self, other: &&mut [U]) -> bool {
+        deque_is(self, &**other)
+    }
+}
+
+impl<T, U, const N: usize> PartialEq<[U; N]> for VecDeque<T> where T: PartialEq<U> {
+    fn eq(&self, other: &[U; N]) -> bool {
+        deque_is(self, other.as_slice())
+    }
+}
+
+impl<T, U, const N: usize> PartialEq<&[U; N]> for VecDeque<T> where T: PartialEq<U> {
+    fn eq(&self, other: &&[U; N]) -> bool {
+        deque_is(self, other.as_slice())
+    }
+}
+
+impl<T, U, const N: usize> PartialEq<&mut [U; N]> for VecDeque<T> where T: PartialEq<U> {
+    fn eq(&self, other: &&mut [U; N]) -> bool {
+        deque_is(self, other.as_slice())
+    }
+}
+
+impl<T> BinaryHeap<T> {
+    /// Make room for just `additional` more values.
+    #[track_caller]
+    pub fn reserve_exact(&mut self, additional: usize) {
+        self.items.reserve_exact(additional)
+    }
+    /// `reserve`, or an error when there is no room.
+    pub fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError> {
+        self.items.try_reserve(additional)
+    }
+    /// `reserve_exact`, or an error when there is no room.
+    pub fn try_reserve_exact(&mut self, additional: usize) -> Result<(), TryReserveError> {
+        self.items.try_reserve_exact(additional)
+    }
+    /// Give back room past `min_capacity` values.
+    pub fn shrink_to(&mut self, min_capacity: usize) {
+        self.items.shrink_to(min_capacity)
+    }
+}
+
+/// Rust's `LinkedList`. The values lie in a ring buffer, so `append` and
+/// `split_off` move them one by one.
+pub struct LinkedList<T> { items: VecDeque<T> }
+
+impl<T> LinkedList<T> {
+    /// An empty list.
+    pub const fn new() -> LinkedList<T> {
+        LinkedList { items: VecDeque::new() }
+    }
+    /// The number of values.
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+    /// Whether there are no values.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+    /// Remove every value.
+    pub fn clear(&mut self) {
+        self.items.clear()
+    }
+    /// Whether `value` is one of the values.
+    pub fn contains(&self, value: &T) -> bool where T: PartialEq<T> {
+        self.items.contains(value)
+    }
+    /// The first value.
+    pub fn front(&self) -> Option<&T> {
+        self.items.front()
+    }
+    /// The first value, mutably.
+    pub fn front_mut(&mut self) -> Option<&mut T> {
+        self.items.front_mut()
+    }
+    /// The last value.
+    pub fn back(&self) -> Option<&T> {
+        self.items.back()
+    }
+    /// The last value, mutably.
+    pub fn back_mut(&mut self) -> Option<&mut T> {
+        self.items.back_mut()
+    }
+    /// Add `value` at the front.
+    pub fn push_front(&mut self, value: T) {
+        self.items.push_front(value)
+    }
+    /// Add `value` at the back.
+    pub fn push_back(&mut self, value: T) {
+        self.items.push_back(value)
+    }
+    /// `push_front`, giving the value's place.
+    pub fn push_front_mut(&mut self, value: T) -> &mut T {
+        self.items.push_front_mut(value)
+    }
+    /// `push_back`, giving the value's place.
+    pub fn push_back_mut(&mut self, value: T) -> &mut T {
+        self.items.push_back_mut(value)
+    }
+    /// Take the first value.
+    pub fn pop_front(&mut self) -> Option<T> {
+        self.items.pop_front()
+    }
+    /// Take the last value.
+    pub fn pop_back(&mut self) -> Option<T> {
+        self.items.pop_back()
+    }
+    /// Move every value of `other` to the back, leaving it empty.
+    pub fn append(&mut self, other: &mut LinkedList<T>) {
+        self.items.append(&mut other.items)
+    }
+    /// Split off the values from `at` on.
+    #[track_caller]
+    pub fn split_off(&mut self, at: usize) -> LinkedList<T> {
+        if at > self.len() {
+            panic("Cannot split off at a nonexistent index")
+        }
+        LinkedList { items: self.items.split_off(at) }
+    }
+    /// The values, front to back.
+    pub fn iter(&self) -> IterDeque<T> {
+        self.items.iter()
+    }
+    /// The values, mutably, front to back.
+    pub fn iter_mut(&mut self) -> IterMutDeque<T> {
+        self.items.iter_mut()
+    }
+}
+
+impl<T> IntoIterator for LinkedList<T> {
+    type Item = T
+    type IntoIter = VecDequeIntoIter<T>
+    fn into_iter(self) -> VecDequeIntoIter<T> {
+        self.items.into_iter()
+    }
+}
+
+impl<'a, T> IntoIterator for &'a LinkedList<T> {
+    type Item = &'a T
+    type IntoIter = IterDeque<'a, T>
+    fn into_iter(self) -> IterDeque<'a, T> {
+        self.items.iter()
+    }
+}
+
+impl<'a, T> IntoIterator for &'a mut LinkedList<T> {
+    type Item = &'a mut T
+    type IntoIter = IterMutDeque<'a, T>
+    fn into_iter(self) -> IterMutDeque<'a, T> {
+        self.items.iter_mut()
+    }
+}
+
+impl<T> Debug for LinkedList<T> where T: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_debug(&self.items)
+    }
+}
+
+impl<T> Clone for LinkedList<T> where T: Clone {
+    fn clone(&self) -> LinkedList<T> {
+        LinkedList { items: self.items.clone() }
+    }
+}
+
+impl<T> Default for LinkedList<T> {
+    fn default() -> LinkedList<T> {
+        LinkedList::new()
+    }
+}
+
+impl<T> PartialEq<LinkedList<T>> for LinkedList<T> where T: PartialEq<T> {
+    fn eq(&self, other: &LinkedList<T>) -> bool {
+        self.items == other.items
+    }
+}
+
+impl<T> Eq for LinkedList<T> where T: Eq {}
+
+impl<T> PartialOrd<LinkedList<T>> for LinkedList<T> where T: PartialOrd<T> {
+    fn partial_cmp(&self, other: &LinkedList<T>) -> Option<Ordering> {
+        self.items.partial_cmp(&other.items)
+    }
+}
+
+impl<T> Ord for LinkedList<T> where T: Ord {
+    fn cmp(&self, other: &LinkedList<T>) -> Ordering {
+        self.items.cmp(&other.items)
+    }
+}
+
+impl<T> Hash for LinkedList<T> where T: Hash {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        self.items.hash(&mut *state)
+    }
+}
+
+impl<T> FromIterator<T> for LinkedList<T> {
+    fn from_items(items: Vec<T>) -> LinkedList<T> {
+        LinkedList { items: VecDeque::from(items) }
+    }
+}
+
+impl<T, const N: usize> From<[T; N]> for LinkedList<T> {
+    fn from(items: [T; N]) -> LinkedList<T> {
+        LinkedList { items: VecDeque::from(items) }
+    }
+}
+
+impl<T> Extend<T> for LinkedList<T> {
+    fn extend_one(&mut self, value: T) {
+        self.push_back(value)
+    }
+}
+
+impl<T> Extend<&T> for LinkedList<T> where T: Clone {
+    fn extend_one(&mut self, value: &T) {
+        self.push_back(value.clone())
+    }
+}
+
+/// Rust's `std::collections::linked_list` names.
+pub mod linked_list {
+    pub use std::collections::IterDeque as Iter
+    pub use std::collections::IterMutDeque as IterMut
+    pub use std::collections::LinkedList
+    pub use std::collections::VecDequeIntoIter as IntoIter
+}
+
+/// Rust's `std::collections::btree_map` names.
+pub mod btree_map {
+    pub use std::collections::BTreeEntry as Entry
+    pub use std::collections::BTreeExtractIf as ExtractIf
+    pub use std::collections::BTreeIntoKeys as IntoKeys
+    pub use std::collections::BTreeIntoValues as IntoValues
+    pub use std::collections::BTreeIter as Iter
+    pub use std::collections::BTreeIter as Range
+    pub use std::collections::BTreeIterMut as IterMut
+    pub use std::collections::BTreeIterMut as RangeMut
+    pub use std::collections::BTreeKeys as Keys
+    pub use std::collections::BTreeMap
+    pub use std::collections::BTreeMapIntoIter as IntoIter
+    pub use std::collections::BTreeOccupiedEntry as OccupiedEntry
+    pub use std::collections::BTreeVacantEntry as VacantEntry
+    pub use std::collections::BTreeValues as Values
+    pub use std::collections::BTreeValuesMut as ValuesMut
+}
+
+/// Rust's `std::collections::btree_set` names.
+pub mod btree_set {
+    pub use std::collections::BTreeDifference as Difference
+    pub use std::collections::BTreeIntersection as Intersection
+    use std::collections::BTreeKeys
+    use std::collections::BTreeMapIntoIter
+    pub use std::collections::BTreeSet
+    pub use std::collections::BTreeSetExtractIf as ExtractIf
+    pub use std::collections::BTreeSymmetricDifference as SymmetricDifference
+    pub use std::collections::BTreeUnion as Union
+
+    pub type Iter<'a, T> = BTreeKeys<'a, T, ()>
+
+    pub type Range<'a, T> = BTreeKeys<'a, T, ()>
+}
+
+/// Rust's `std::collections::vec_deque` names.
+pub mod vec_deque {
+    pub use std::collections::IterDeque as Iter
+    pub use std::collections::IterMutDeque as IterMut
+    pub use std::collections::VecDeque
+    pub use std::collections::VecDequeIntoIter as IntoIter
+    pub use std::iter::Drain
+}
+
+/// Rust's `std::collections::binary_heap` names.
+pub mod binary_heap {
+    pub use std::collections::BinaryHeap
+    pub use std::collections::PeekMut
+    pub use std::iter::Drain
+    pub use std::iter::IntoIter
+    pub use std::slice::Iter
 }

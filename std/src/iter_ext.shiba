@@ -3,6 +3,7 @@ use std::clone::Clone
 use std::cmp::Ord
 use std::cmp::Ordering
 use std::cmp::PartialEq
+use std::cmp::PartialOrd
 use std::default::Default
 use std::iter::DoubleEndedIterator
 use std::iter::ExactSizeIterator
@@ -292,15 +293,99 @@ impl FromIterator<()> for () {
 }
 
 /// A type that `sum` can add up values of type `A` into.
-pub trait Sum<A> {
-    /// The sum of `items`.
-    fn sum_items(items: Vec<A>) -> Self
+pub trait Sum<A = Self> {
+    /// The sum of `items`. An impl has this function or `sum`.
+    #[track_caller]
+    fn sum_items(items: Vec<A>) -> Self {
+        Self::sum(items.into_iter())
+    }
+    /// The sum of what `iter` yields (Rust's `Sum::sum`).
+    #[track_caller]
+    fn sum<I>(iter: I) -> Self where I: Iterator<Item = A> {
+        let mut iter = iter
+        Self::sum_items(iter.drain_all())
+    }
+    /// The sum of what is left in `source`: what the iterator's `sum` calls.
+    #[track_caller]
+    fn sum_source<S>(source: &mut S) -> Self where S: ?Sized + IterExt<A> {
+        Self::sum_items(source.drain_all())
+    }
 }
 
 /// A type that `product` can multiply values of type `A` into.
-pub trait Product<A> {
-    /// The product of `items`.
-    fn product_items(items: Vec<A>) -> Self
+pub trait Product<A = Self> {
+    /// The product of `items`. An impl has this function or `product`.
+    #[track_caller]
+    fn product_items(items: Vec<A>) -> Self {
+        Self::product(items.into_iter())
+    }
+    /// The product of what `iter` yields (Rust's `Product::product`).
+    #[track_caller]
+    fn product<I>(iter: I) -> Self where I: Iterator<Item = A> {
+        let mut iter = iter
+        Self::product_items(iter.drain_all())
+    }
+    /// The product of what is left in `source`.
+    #[track_caller]
+    fn product_source<S>(source: &mut S) -> Self where S: ?Sized + IterExt<A> {
+        Self::product_items(source.drain_all())
+    }
+}
+
+/// Stops at the first `Err`, which it gives.
+impl<A, C, E> Sum<Result<A, E>> for Result<C, E> where C: Sum<A> {
+    #[track_caller]
+    fn sum_items(items: Vec<Result<A, E>>) -> Result<C, E> {
+        let values: Result<Vec<A>, E> = FromIterator::from_items(items)
+        Ok(C::sum_items(values?))
+    }
+    #[track_caller]
+    fn sum_source<S>(source: &mut S) -> Result<C, E> where S: ?Sized + IterExt<Result<A, E>> {
+        let values: Result<Vec<A>, E> = FromIterator::from_source(source)
+        Ok(C::sum_items(values?))
+    }
+}
+
+/// Stops at the first `None`, which it gives.
+impl<A, C> Sum<Option<A>> for Option<C> where C: Sum<A> {
+    #[track_caller]
+    fn sum_items(items: Vec<Option<A>>) -> Option<C> {
+        let values: Option<Vec<A>> = FromIterator::from_items(items)
+        Some(C::sum_items(values?))
+    }
+    #[track_caller]
+    fn sum_source<S>(source: &mut S) -> Option<C> where S: ?Sized + IterExt<Option<A>> {
+        let values: Option<Vec<A>> = FromIterator::from_source(source)
+        Some(C::sum_items(values?))
+    }
+}
+
+/// Stops at the first `Err`, which it gives.
+impl<A, C, E> Product<Result<A, E>> for Result<C, E> where C: Product<A> {
+    #[track_caller]
+    fn product_items(items: Vec<Result<A, E>>) -> Result<C, E> {
+        let values: Result<Vec<A>, E> = FromIterator::from_items(items)
+        Ok(C::product_items(values?))
+    }
+    #[track_caller]
+    fn product_source<S>(source: &mut S) -> Result<C, E> where S: ?Sized + IterExt<Result<A, E>> {
+        let values: Result<Vec<A>, E> = FromIterator::from_source(source)
+        Ok(C::product_items(values?))
+    }
+}
+
+/// Stops at the first `None`, which it gives.
+impl<A, C> Product<Option<A>> for Option<C> where C: Product<A> {
+    #[track_caller]
+    fn product_items(items: Vec<Option<A>>) -> Option<C> {
+        let values: Option<Vec<A>> = FromIterator::from_items(items)
+        Some(C::product_items(values?))
+    }
+    #[track_caller]
+    fn product_source<S>(source: &mut S) -> Option<C> where S: ?Sized + IterExt<Option<A>> {
+        let values: Option<Vec<A>> = FromIterator::from_source(source)
+        Some(C::product_items(values?))
+    }
 }
 
 /// Iterator adapters and consumers, available on every `Iterator`.
@@ -375,6 +460,7 @@ pub trait IterExt<T> {
             iter: self,
             f,
             inner: None,
+            back: None,
         }
     }
     /// The values of every value, one after another; an `Option` gives its
@@ -383,6 +469,7 @@ pub trait IterExt<T> {
         Flatten {
             iter: self,
             inner: None,
+            back: None,
         }
     }
     /// The values `f` gives, up to its first `None`.
@@ -577,7 +664,7 @@ pub trait IterExt<T> {
         }
     }
     /// Whether each value is at least the one before it.
-    fn is_sorted(self) -> bool where T: Ord {
+    fn is_sorted(self) -> bool where T: PartialOrd<T> {
         let mut iter = self
         let Some(mut held) = iter.next_item() else {
             return true
@@ -585,7 +672,7 @@ pub trait IterExt<T> {
         loop {
             match iter.next_item() {
                 Some(value) => {
-                    if value.cmp(&held) == Ordering::Less {
+                    if !(held <= value) {
                         return false
                     }
                     held = value
@@ -595,6 +682,37 @@ pub trait IterExt<T> {
                 }
             }
         }
+    }
+    /// Whether `in_order` holds for each value and the next.
+    fn is_sorted_by<F>(self, mut in_order: F) -> bool where F: FnMut(&T, &T) -> bool {
+        let mut iter = self
+        let Some(mut held) = iter.next_item() else {
+            return true
+        }
+        while let Some(value) = iter.next_item() {
+            if !in_order(&held, &value) {
+                return false
+            }
+            held = value
+        }
+        true
+    }
+    /// Whether the keys `key` gives are sorted.
+    fn is_sorted_by_key<K, F>(self, key: F) -> bool where F: FnMut(T) -> K, K: PartialOrd<K> {
+        let mut iter = self
+        let mut key = key
+        let Some(first) = iter.next_item() else {
+            return true
+        }
+        let mut held = key(first)
+        while let Some(value) = iter.next_item() {
+            let next = key(value)
+            if !(held <= next) {
+                return false
+            }
+            held = next
+        }
+        true
     }
     /// The values in reverse order, taken from the back as they are asked for.
     fn rev(self) -> Rev<Self> where Self: DoubleEndedIterator {
@@ -666,13 +784,13 @@ pub trait IterExt<T> {
     #[track_caller]
     fn sum<S>(self) -> S where S: Sum<T> {
         let mut iter = self
-        S::sum_items(iter.drain_all())
+        S::sum_source(&mut iter)
     }
     /// The product of the values.
     #[track_caller]
     fn product<S>(self) -> S where S: Product<T> {
         let mut iter = self
-        S::product_items(iter.drain_all())
+        S::product_source(&mut iter)
     }
     /// The first value for which `predicate` holds.
     fn find<P>(&mut self, mut predicate: P) -> Option<T> where P: FnMut(&T) -> bool {
@@ -985,6 +1103,26 @@ pub trait IterBackExt: DoubleEndedIterator {
         }
         accumulator
     }
+    /// `f` folded over the values from the back until it gives a
+    /// `None`/`Err`/`Break`, which is returned at once.
+    fn try_rfold<B, F, R>(
+        &mut self,
+        initial: B,
+        mut f: F,
+    ) -> R where F: FnMut(B, Self::Item) -> R, R: TryOutput<B> {
+        let mut accumulator = initial
+        loop {
+            match self.next_back() {
+                Some(value) => {
+                    match f(accumulator, value).branch() {
+                        Ok(next) => accumulator = next
+                        Err(stop) => return stop
+                    }
+                }
+                None => return R::from_output(accumulator)
+            }
+        }
+    }
     /// The value `steps` positions from the back.
     fn nth_back(&mut self, steps: usize) -> Option<Self::Item> {
         let mut remaining = steps
@@ -1049,6 +1187,7 @@ impl<A, B, I> IterPairExt<A, B> for I where I: Iterator<Item = (A, B)> {
 }
 
 /// The values of `iter` passed through `f`; see [`IterExt::map`].
+#[derive(Clone)]
 pub struct Map<I, F> {
     iter: I
     f: F
@@ -1079,6 +1218,7 @@ impl<T, B, I, F> IntoVec<B> for Map<I, F> where I: IterExt<T>, F: FnMut(T) -> B 
 }
 
 /// The values of `iter` for which `predicate` holds; see [`IterExt::filter`].
+#[derive(Clone)]
 pub struct Filter<I, P> {
     iter: I
     predicate: P
@@ -1115,6 +1255,7 @@ impl<T, I, P> IntoVec<T> for Filter<I, P> where I: IterExt<T>, P: FnMut(&T) -> b
 
 /// The values `f` gives for `iter`'s, when it gives one; see
 /// [`IterExt::filter_map`].
+#[derive(Clone)]
 pub struct FilterMap<I, F> {
     iter: I
     f: F
@@ -1150,6 +1291,7 @@ impl<T, B, I, F> IntoVec<B> for FilterMap<I, F> where I: IterExt<T>, F: FnMut(T)
 }
 
 /// The values of `iter` with their positions; see [`IterExt::enumerate`].
+#[derive(Clone)]
 pub struct Enumerate<I> {
     iter: I
     count: usize
@@ -1182,6 +1324,7 @@ impl<T, I> IntoVec<(usize, T)> for Enumerate<I> where I: IterExt<T> {
 }
 
 /// Pairs of values from `a` and `b`, up to the shorter; see [`IterExt::zip`].
+#[derive(Clone)]
 pub struct Zip<A, B> {
     a: A
     b: B
@@ -1226,6 +1369,7 @@ impl<T, U, A, B> IntoVec<(T, U)> for Zip<A, B> where A: IterExt<T>, B: IterExt<U
 }
 
 /// The values of `a`, then those of `b`; see [`IterExt::chain`].
+#[derive(Clone)]
 pub struct Chain<A, B> {
     a: A
     b: B
@@ -1343,6 +1487,7 @@ impl<T, I> IntoVec<T> for Skip<I> where I: IterExt<T> {
 
 /// Every `step`th value of `iter`, starting with the first; see
 /// [`IterExt::step_by`].
+#[derive(Clone)]
 pub struct StepBy<I> {
     iter: I
     step: usize
@@ -1396,6 +1541,7 @@ impl<T, I> IntoVec<T> for StepBy<I> where I: IterExt<T> {
 
 /// The values of `iter` up to the first for which `predicate` fails; see
 /// [`IterExt::take_while`].
+#[derive(Clone)]
 pub struct TakeWhile<I, P> {
     iter: I
     predicate: P
@@ -1437,6 +1583,7 @@ impl<T, I, P> IntoVec<T> for TakeWhile<I, P> where I: IterExt<T>, P: FnMut(&T) -
 
 /// The values of `iter` from the first for which `predicate` fails; see
 /// [`IterExt::skip_while`].
+#[derive(Clone)]
 pub struct SkipWhile<I, P> {
     iter: I
     predicate: P
@@ -1475,6 +1622,7 @@ impl<T, I, P> IntoVec<T> for SkipWhile<I, P> where I: IterExt<T>, P: FnMut(&T) -
 }
 
 /// The values of `iter`, each shown to `f` first; see [`IterExt::inspect`].
+#[derive(Clone)]
 pub struct Inspect<I, F> {
     iter: I
     f: F
@@ -1920,21 +2068,21 @@ impl<T> IntoVec<T> for &Vec<T> where T: Clone {
 
 // ---- nested, stateful and repeating adapters --------------------------------
 /// The values of the iterators `f` gives; see [`IterExt::flat_map`].
+#[derive(Clone)]
 pub struct FlatMap<I, F, J> {
     iter: I
     f: F
     /// The iterator being drained.
     inner: Option<J>
+    /// The one being drained from the back.
+    back: Option<J>
 }
 
 impl<T, U, B, J, I, F> Iterator for FlatMap<I, F, J> where I: IterExt<T>, F: FnMut(T) -> U,
     U: IntoIterator<IntoIter = J>, J: Iterator<Item = B> {
     type Item = B
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let (low, high) = match &self.inner {
-            Some(inner) => inner.size_hint()
-            None => (0, Some(0))
-        }
+        let (low, high) = ends_hint(&self.inner, &self.back)
         match (self.iter.hint(), high) {
             ((0, Some(0)), Some(high)) => (low, Some(high))
             _ => (low, None)
@@ -1952,7 +2100,7 @@ impl<T, U, B, J, I, F> Iterator for FlatMap<I, F, J> where I: IterExt<T>, F: FnM
                     self.inner = Some((self.f)(value).into_iter())
                 }
                 None => {
-                    return None
+                    return self.back.as_mut()?.next()
                 }
             }
         }
@@ -1968,20 +2116,20 @@ impl<T, U, B, J, I, F> IntoVec<B> for FlatMap<I, F, J> where I: IterExt<T>, F: F
 }
 
 /// The values of the values of `iter`; see [`IterExt::flatten`].
+#[derive(Clone)]
 pub struct Flatten<I, J> {
     iter: I
     /// The iterator being drained.
     inner: Option<J>
+    /// The one being drained from the back.
+    back: Option<J>
 }
 
 impl<T, B, J, I> Iterator for Flatten<I, J> where I: IterExt<T>, T: IntoIterator<IntoIter = J>,
     J: Iterator<Item = B> {
     type Item = B
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let (low, high) = match &self.inner {
-            Some(inner) => inner.size_hint()
-            None => (0, Some(0))
-        }
+        let (low, high) = ends_hint(&self.inner, &self.back)
         match (self.iter.hint(), high) {
             ((0, Some(0)), Some(high)) => (low, Some(high))
             _ => (low, None)
@@ -1999,7 +2147,7 @@ impl<T, B, J, I> Iterator for Flatten<I, J> where I: IterExt<T>, T: IntoIterator
                     self.inner = Some(value.into_iter())
                 }
                 None => {
-                    return None
+                    return self.back.as_mut()?.next()
                 }
             }
         }
@@ -2015,6 +2163,7 @@ impl<T, B, J, I> IntoVec<B> for Flatten<I, J> where I: IterExt<T>, T: IntoIterat
 }
 
 /// The values `f` gives until it gives `None`; see [`IterExt::map_while`].
+#[derive(Clone)]
 pub struct MapWhile<I, F> {
     iter: I
     f: F
@@ -2054,6 +2203,7 @@ impl<T, B, I, F> IntoVec<B> for MapWhile<I, F> where I: IterExt<T>, F: FnMut(T) 
 }
 
 /// The values `f` gives from a running state; see [`IterExt::scan`].
+#[derive(Clone)]
 pub struct Scan<I, S, F> {
     iter: I
     state: S
@@ -2096,6 +2246,7 @@ impl<T, S, B, I, F> IntoVec<B> for Scan<I, S, F> where I: IterExt<T>,
 }
 
 /// The values of `iter`, then `None` for good; see [`IterExt::fuse`].
+#[derive(Clone)]
 pub struct Fuse<I> {
     iter: I
     done: bool
@@ -2126,6 +2277,7 @@ impl<T, I> IntoVec<T> for Fuse<I> where I: IterExt<T> {
 }
 
 /// The values of `start` over and over; see [`IterExt::cycle`].
+#[derive(Clone)]
 pub struct Cycle<I> {
     start: I
     iter: I
@@ -2229,6 +2381,19 @@ impl<T, I> Peekable<I> where I: Iterator<Item = T> {
             return self.next()
         }
         None
+    }
+    /// Take the next value and give what `f` makes of it; when `f` gives a
+    /// value back as an `Err`, that is the next value again.
+    pub fn next_if_map<R, F>(&mut self, f: F) -> Option<R> where F: FnOnce(T) -> Result<R, T> {
+        match f(self.next()?) {
+            Ok(made) => {
+                Some(made)
+            }
+            Err(back) => {
+                self.hold(Some(back))
+                None
+            }
+        }
     }
     /// Take the next value when it equals `expected`.
     pub fn next_if_eq(&mut self, expected: &T) -> Option<T> where T: PartialEq<T> {
@@ -2362,8 +2527,10 @@ impl<I> Clone for Skip<I> where I: Clone {
 /// A collection that takes one more value of type `A`; what `partition`
 /// fills. A `Vec<T>` takes a `T`, or a `&T` it clones.
 pub trait Extend<A> {
-    /// Add `item`.
-    fn extend_one(&mut self, item: A)
+    /// Add `item`. An impl has this function or `extend`.
+    fn extend_one(&mut self, item: A) {
+        self.extend(Some(item))
+    }
     /// Add every item of `iter`, as `extend_one` does one by one.
     fn extend<I>(&mut self, iter: I) where I: IntoIterator<Item = A> {
         for item in iter {
@@ -2407,3 +2574,88 @@ impl Extend<&str> for String {
         self.push_str(item)
     }
 }
+
+impl<T, U, B, J, I, F> DoubleEndedIterator for FlatMap<I, F, J> where I: IterExt<T> +
+    DoubleEndedIterator + Iterator<Item = T>, F: FnMut(T) -> U, U: IntoIterator<IntoIter = J>,
+    J: DoubleEndedIterator + Iterator<Item = B> {
+    fn next_back(&mut self) -> Option<B> {
+        loop {
+            if let Some(back) = &mut self.back {
+                if let Some(value) = back.next_back() {
+                    return Some(value)
+                }
+            }
+            match self.iter.next_back() {
+                Some(value) => {
+                    self.back = Some((self.f)(value).into_iter())
+                }
+                None => {
+                    return self.inner.as_mut()?.next_back()
+                }
+            }
+        }
+    }
+}
+
+impl<T, B, J, I> DoubleEndedIterator for Flatten<I, J> where I: IterExt<T> + DoubleEndedIterator +
+    Iterator<Item = T>, T: IntoIterator<IntoIter = J>,
+    J: DoubleEndedIterator + Iterator<Item = B> {
+    fn next_back(&mut self) -> Option<B> {
+        loop {
+            if let Some(back) = &mut self.back {
+                if let Some(value) = back.next_back() {
+                    return Some(value)
+                }
+            }
+            match self.iter.next_back() {
+                Some(value) => {
+                    self.back = Some(value.into_iter())
+                }
+                None => {
+                    return self.inner.as_mut()?.next_back()
+                }
+            }
+        }
+    }
+}
+
+/// How much the two iterators a `Flatten` has begun still hold.
+fn ends_hint<B, J>(front: &Option<J>, back: &Option<J>) -> (
+    usize,
+    Option<usize>,
+) where J: Iterator<Item = B> {
+    let (low, high) = match front {
+        Some(inner) => inner.size_hint()
+        None => (0, Some(0))
+    }
+    let (more, most) = match back {
+        Some(inner) => inner.size_hint()
+        None => (0, Some(0))
+    }
+    let high = match (high, most) {
+        (Some(high), Some(most)) => high.checked_add(most)
+        _ => None
+    }
+    (low.saturating_add(more), high)
+}
+
+impl<T, I> DoubleEndedIterator for StepBy<I> where I: IterExt<T> + DoubleEndedIterator +
+    Iterator<Item = T> + ExactSizeIterator {
+    fn next_back(&mut self) -> Option<T> {
+        let len = self.iter.len()
+        let over = if !self.first {
+            len % self.step
+        } else if len == 0 {
+            return None
+        } else {
+            (len - 1) % self.step
+        }
+        if !self.first && len < self.step {
+            return None
+        }
+        self.iter.nth_back(over)
+    }
+}
+
+impl<T, I> ExactSizeIterator for StepBy<I> where I: IterExt<T> + ExactSizeIterator +
+    Iterator<Item = T> {}

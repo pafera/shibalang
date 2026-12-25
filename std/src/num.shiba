@@ -6,23 +6,44 @@ use std::cmp::PartialOrd
 use std::convert::From
 use std::convert::FromStr
 use std::convert::Infallible
+use std::convert::TryFrom
 use std::default::Default
 use std::error::Error
 use std::fmt::Debug
 use std::fmt::Display
 use std::fmt::Formatter
 use std::hash::Hash
+use std::intrinsics
+use std::iter_ext::Product
+use std::iter_ext::Sum
 use std::marker::Copy
 use std::ops::Add
 use std::ops::AddAssign
+use std::ops::BitAnd
+use std::ops::BitAndAssign
+use std::ops::BitOr
+use std::ops::BitOrAssign
+use std::ops::BitXor
+use std::ops::BitXorAssign
+use std::ops::Div
+use std::ops::DivAssign
 use std::ops::Mul
 use std::ops::MulAssign
+use std::ops::Neg
+use std::ops::Not
+use std::ops::Rem
+use std::ops::RemAssign
+use std::ops::Shl
+use std::ops::ShlAssign
+use std::ops::Shr
+use std::ops::ShrAssign
 use std::ops::Sub
 use std::ops::SubAssign
 use std::option::Option
 use std::panic::panic_with
 use std::result::Result
 use std::string::String
+use std::vec::Vec
 
 extern "c" {
     /// Parse the `length` bytes at `text` as a float into `out`; 0 when they are not one.
@@ -36,6 +57,8 @@ pub enum IntErrorKind {
     InvalidDigit
     PosOverflow
     NegOverflow
+    /// The text was 0, and the type is a `NonZero` one.
+    Zero
 }
 
 /// A general parse error: `FromStr::Err` when an impl names none, and
@@ -179,6 +202,9 @@ impl Debug for IntErrorKind {
             IntErrorKind::NegOverflow => {
                 formatter.write_str("NegOverflow")
             }
+            IntErrorKind::Zero => {
+                formatter.write_str("Zero")
+            }
         }
     }
 }
@@ -231,6 +257,9 @@ impl Display for ParseError {
             }
             ParseError::Int(IntErrorKind::NegOverflow) => {
                 formatter.pad("number too small to fit in target type")
+            }
+            ParseError::Int(IntErrorKind::Zero) => {
+                formatter.pad("number would be zero for non-zero type")
             }
             ParseError::Float(empty) => {
                 if *empty {
@@ -589,31 +618,784 @@ pub fn parse_signed128(text: &str, radix: u32) -> Result<i128, ParseIntError> {
     Ok(magnitude as i128)
 }
 
+/// The kinds of float (`f64::classify`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FpCategory {
+    Nan
+    Infinite
+    Zero
+    Subnormal
+    Normal
+}
+
+/// An integer that has a type for its values other than zero.
+pub trait ZeroablePrimitive where Self: Copy {
+    /// `NonZeroU32` for `u32`.
+    type NonZeroInner
+    /// What [`nonzero`] gives.
+    fn into_nonzero(self) -> Option<Self::NonZeroInner>
+}
+
+/// A `T` that is never zero: `NonZero<u32>` is `NonZeroU32`.
+pub type NonZero<T> = <T as ZeroablePrimitive>::NonZeroInner
+
+/// `Some` for a value other than zero: `NonZeroU32::new` for any integer type.
+pub fn nonzero<T>(value: T) -> Option<NonZero<T>> where T: ZeroablePrimitive {
+    value.into_nonzero()
+}
+
+/// An `i8` that is never zero.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NonZeroI8 { value: i8 }
+
+impl NonZeroI8 {
+    /// The smallest value.
+    pub const MIN: NonZeroI8 = NonZeroI8 { value: i8::MIN }
+    /// The largest value.
+    pub const MAX: NonZeroI8 = NonZeroI8 { value: i8::MAX }
+    /// The number of bits.
+    pub const BITS: u32 = 8
+    /// `Some` for a value other than zero.
+    pub const fn new(value: i8) -> Option<NonZeroI8> {
+        if value == 0 {
+            return None
+        }
+        Some(NonZeroI8 { value })
+    }
+    /// The value, which the caller knows is not zero.
+    pub unsafe fn new_unchecked(value: i8) -> NonZeroI8 {
+        NonZeroI8 { value }
+    }
+    /// The value.
+    pub const fn get(self) -> i8 {
+        self.value
+    }
+    /// The number of zero bits before the first one bit.
+    pub const fn leading_zeros(self) -> u32 {
+        self.value.leading_zeros()
+    }
+    /// The number of zero bits after the last one bit.
+    pub const fn trailing_zeros(self) -> u32 {
+        self.value.trailing_zeros()
+    }
+    /// `self * other`, or `None` on overflow.
+    pub fn checked_mul(self, other: NonZeroI8) -> Option<NonZeroI8> {
+        NonZeroI8::new(self.value.checked_mul(other.value)?)
+    }
+    /// `self * other`, clamped to the type's bounds.
+    pub fn saturating_mul(self, other: NonZeroI8) -> NonZeroI8 {
+        NonZeroI8 { value: self.value.saturating_mul(other.value) }
+    }
+}
+
+impl ZeroablePrimitive for i8 {
+    type NonZeroInner = NonZeroI8
+    fn into_nonzero(self) -> Option<NonZeroI8> {
+        NonZeroI8::new(self)
+    }
+}
+
+impl From<NonZeroI8> for i8 {
+    fn from(value: NonZeroI8) -> i8 {
+        value.value
+    }
+}
+
+impl TryFrom<i8> for NonZeroI8 {
+    type Error = TryFromIntError
+    fn try_from(value: i8) -> Result<NonZeroI8, TryFromIntError> {
+        NonZeroI8::new(value).ok_or(TryFromIntError(false))
+    }
+}
+
+impl FromStr for NonZeroI8 {
+    type Err = ParseIntError
+    fn from_str(text: &str) -> Result<NonZeroI8, ParseIntError> {
+        NonZeroI8::new(i8::from_str(text)?).ok_or(ParseIntError { kind: IntErrorKind::Zero })
+    }
+}
+
+impl Debug for NonZeroI8 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_debug(&self.value)
+    }
+}
+
+impl Display for NonZeroI8 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_display(&self.value)
+    }
+}
+
+/// An `i16` that is never zero.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NonZeroI16 { value: i16 }
+
+impl NonZeroI16 {
+    /// The smallest value.
+    pub const MIN: NonZeroI16 = NonZeroI16 { value: i16::MIN }
+    /// The largest value.
+    pub const MAX: NonZeroI16 = NonZeroI16 { value: i16::MAX }
+    /// The number of bits.
+    pub const BITS: u32 = 16
+    /// `Some` for a value other than zero.
+    pub const fn new(value: i16) -> Option<NonZeroI16> {
+        if value == 0 {
+            return None
+        }
+        Some(NonZeroI16 { value })
+    }
+    /// The value, which the caller knows is not zero.
+    pub unsafe fn new_unchecked(value: i16) -> NonZeroI16 {
+        NonZeroI16 { value }
+    }
+    /// The value.
+    pub const fn get(self) -> i16 {
+        self.value
+    }
+    /// The number of zero bits before the first one bit.
+    pub const fn leading_zeros(self) -> u32 {
+        self.value.leading_zeros()
+    }
+    /// The number of zero bits after the last one bit.
+    pub const fn trailing_zeros(self) -> u32 {
+        self.value.trailing_zeros()
+    }
+    /// `self * other`, or `None` on overflow.
+    pub fn checked_mul(self, other: NonZeroI16) -> Option<NonZeroI16> {
+        NonZeroI16::new(self.value.checked_mul(other.value)?)
+    }
+    /// `self * other`, clamped to the type's bounds.
+    pub fn saturating_mul(self, other: NonZeroI16) -> NonZeroI16 {
+        NonZeroI16 { value: self.value.saturating_mul(other.value) }
+    }
+}
+
+impl ZeroablePrimitive for i16 {
+    type NonZeroInner = NonZeroI16
+    fn into_nonzero(self) -> Option<NonZeroI16> {
+        NonZeroI16::new(self)
+    }
+}
+
+impl From<NonZeroI16> for i16 {
+    fn from(value: NonZeroI16) -> i16 {
+        value.value
+    }
+}
+
+impl TryFrom<i16> for NonZeroI16 {
+    type Error = TryFromIntError
+    fn try_from(value: i16) -> Result<NonZeroI16, TryFromIntError> {
+        NonZeroI16::new(value).ok_or(TryFromIntError(false))
+    }
+}
+
+impl FromStr for NonZeroI16 {
+    type Err = ParseIntError
+    fn from_str(text: &str) -> Result<NonZeroI16, ParseIntError> {
+        NonZeroI16::new(i16::from_str(text)?).ok_or(ParseIntError { kind: IntErrorKind::Zero })
+    }
+}
+
+impl Debug for NonZeroI16 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_debug(&self.value)
+    }
+}
+
+impl Display for NonZeroI16 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_display(&self.value)
+    }
+}
+
+/// An `i32` that is never zero.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NonZeroI32 { value: i32 }
+
+impl NonZeroI32 {
+    /// The smallest value.
+    pub const MIN: NonZeroI32 = NonZeroI32 { value: i32::MIN }
+    /// The largest value.
+    pub const MAX: NonZeroI32 = NonZeroI32 { value: i32::MAX }
+    /// The number of bits.
+    pub const BITS: u32 = 32
+    /// `Some` for a value other than zero.
+    pub const fn new(value: i32) -> Option<NonZeroI32> {
+        if value == 0 {
+            return None
+        }
+        Some(NonZeroI32 { value })
+    }
+    /// The value, which the caller knows is not zero.
+    pub unsafe fn new_unchecked(value: i32) -> NonZeroI32 {
+        NonZeroI32 { value }
+    }
+    /// The value.
+    pub const fn get(self) -> i32 {
+        self.value
+    }
+    /// The number of zero bits before the first one bit.
+    pub const fn leading_zeros(self) -> u32 {
+        self.value.leading_zeros()
+    }
+    /// The number of zero bits after the last one bit.
+    pub const fn trailing_zeros(self) -> u32 {
+        self.value.trailing_zeros()
+    }
+    /// `self * other`, or `None` on overflow.
+    pub fn checked_mul(self, other: NonZeroI32) -> Option<NonZeroI32> {
+        NonZeroI32::new(self.value.checked_mul(other.value)?)
+    }
+    /// `self * other`, clamped to the type's bounds.
+    pub fn saturating_mul(self, other: NonZeroI32) -> NonZeroI32 {
+        NonZeroI32 { value: self.value.saturating_mul(other.value) }
+    }
+}
+
+impl ZeroablePrimitive for i32 {
+    type NonZeroInner = NonZeroI32
+    fn into_nonzero(self) -> Option<NonZeroI32> {
+        NonZeroI32::new(self)
+    }
+}
+
+impl From<NonZeroI32> for i32 {
+    fn from(value: NonZeroI32) -> i32 {
+        value.value
+    }
+}
+
+impl TryFrom<i32> for NonZeroI32 {
+    type Error = TryFromIntError
+    fn try_from(value: i32) -> Result<NonZeroI32, TryFromIntError> {
+        NonZeroI32::new(value).ok_or(TryFromIntError(false))
+    }
+}
+
+impl FromStr for NonZeroI32 {
+    type Err = ParseIntError
+    fn from_str(text: &str) -> Result<NonZeroI32, ParseIntError> {
+        NonZeroI32::new(i32::from_str(text)?).ok_or(ParseIntError { kind: IntErrorKind::Zero })
+    }
+}
+
+impl Debug for NonZeroI32 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_debug(&self.value)
+    }
+}
+
+impl Display for NonZeroI32 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_display(&self.value)
+    }
+}
+
+/// An `i64` that is never zero.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NonZeroI64 { value: i64 }
+
+impl NonZeroI64 {
+    /// The smallest value.
+    pub const MIN: NonZeroI64 = NonZeroI64 { value: i64::MIN }
+    /// The largest value.
+    pub const MAX: NonZeroI64 = NonZeroI64 { value: i64::MAX }
+    /// The number of bits.
+    pub const BITS: u32 = 64
+    /// `Some` for a value other than zero.
+    pub const fn new(value: i64) -> Option<NonZeroI64> {
+        if value == 0 {
+            return None
+        }
+        Some(NonZeroI64 { value })
+    }
+    /// The value, which the caller knows is not zero.
+    pub unsafe fn new_unchecked(value: i64) -> NonZeroI64 {
+        NonZeroI64 { value }
+    }
+    /// The value.
+    pub const fn get(self) -> i64 {
+        self.value
+    }
+    /// The number of zero bits before the first one bit.
+    pub const fn leading_zeros(self) -> u32 {
+        self.value.leading_zeros()
+    }
+    /// The number of zero bits after the last one bit.
+    pub const fn trailing_zeros(self) -> u32 {
+        self.value.trailing_zeros()
+    }
+    /// `self * other`, or `None` on overflow.
+    pub fn checked_mul(self, other: NonZeroI64) -> Option<NonZeroI64> {
+        NonZeroI64::new(self.value.checked_mul(other.value)?)
+    }
+    /// `self * other`, clamped to the type's bounds.
+    pub fn saturating_mul(self, other: NonZeroI64) -> NonZeroI64 {
+        NonZeroI64 { value: self.value.saturating_mul(other.value) }
+    }
+}
+
+impl ZeroablePrimitive for i64 {
+    type NonZeroInner = NonZeroI64
+    fn into_nonzero(self) -> Option<NonZeroI64> {
+        NonZeroI64::new(self)
+    }
+}
+
+impl From<NonZeroI64> for i64 {
+    fn from(value: NonZeroI64) -> i64 {
+        value.value
+    }
+}
+
+impl TryFrom<i64> for NonZeroI64 {
+    type Error = TryFromIntError
+    fn try_from(value: i64) -> Result<NonZeroI64, TryFromIntError> {
+        NonZeroI64::new(value).ok_or(TryFromIntError(false))
+    }
+}
+
+impl FromStr for NonZeroI64 {
+    type Err = ParseIntError
+    fn from_str(text: &str) -> Result<NonZeroI64, ParseIntError> {
+        NonZeroI64::new(i64::from_str(text)?).ok_or(ParseIntError { kind: IntErrorKind::Zero })
+    }
+}
+
+impl Debug for NonZeroI64 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_debug(&self.value)
+    }
+}
+
+impl Display for NonZeroI64 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_display(&self.value)
+    }
+}
+
+/// An `isize` that is never zero.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NonZeroIsize { value: isize }
+
+impl NonZeroIsize {
+    /// The smallest value.
+    pub const MIN: NonZeroIsize = NonZeroIsize { value: isize::MIN }
+    /// The largest value.
+    pub const MAX: NonZeroIsize = NonZeroIsize { value: isize::MAX }
+    /// The number of bits.
+    pub const BITS: u32 = 64
+    /// `Some` for a value other than zero.
+    pub const fn new(value: isize) -> Option<NonZeroIsize> {
+        if value == 0 {
+            return None
+        }
+        Some(NonZeroIsize { value })
+    }
+    /// The value, which the caller knows is not zero.
+    pub unsafe fn new_unchecked(value: isize) -> NonZeroIsize {
+        NonZeroIsize { value }
+    }
+    /// The value.
+    pub const fn get(self) -> isize {
+        self.value
+    }
+    /// The number of zero bits before the first one bit.
+    pub const fn leading_zeros(self) -> u32 {
+        self.value.leading_zeros()
+    }
+    /// The number of zero bits after the last one bit.
+    pub const fn trailing_zeros(self) -> u32 {
+        self.value.trailing_zeros()
+    }
+    /// `self * other`, or `None` on overflow.
+    pub fn checked_mul(self, other: NonZeroIsize) -> Option<NonZeroIsize> {
+        NonZeroIsize::new(self.value.checked_mul(other.value)?)
+    }
+    /// `self * other`, clamped to the type's bounds.
+    pub fn saturating_mul(self, other: NonZeroIsize) -> NonZeroIsize {
+        NonZeroIsize { value: self.value.saturating_mul(other.value) }
+    }
+}
+
+impl ZeroablePrimitive for isize {
+    type NonZeroInner = NonZeroIsize
+    fn into_nonzero(self) -> Option<NonZeroIsize> {
+        NonZeroIsize::new(self)
+    }
+}
+
+impl From<NonZeroIsize> for isize {
+    fn from(value: NonZeroIsize) -> isize {
+        value.value
+    }
+}
+
+impl TryFrom<isize> for NonZeroIsize {
+    type Error = TryFromIntError
+    fn try_from(value: isize) -> Result<NonZeroIsize, TryFromIntError> {
+        NonZeroIsize::new(value).ok_or(TryFromIntError(false))
+    }
+}
+
+impl FromStr for NonZeroIsize {
+    type Err = ParseIntError
+    fn from_str(text: &str) -> Result<NonZeroIsize, ParseIntError> {
+        NonZeroIsize::new(isize::from_str(text)?).ok_or(ParseIntError { kind: IntErrorKind::Zero })
+    }
+}
+
+impl Debug for NonZeroIsize {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_debug(&self.value)
+    }
+}
+
+impl Display for NonZeroIsize {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_display(&self.value)
+    }
+}
+
+/// An `i128` that is never zero.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NonZeroI128 { value: i128 }
+
+impl NonZeroI128 {
+    /// The smallest value.
+    pub const MIN: NonZeroI128 = NonZeroI128 { value: i128::MIN }
+    /// The largest value.
+    pub const MAX: NonZeroI128 = NonZeroI128 { value: i128::MAX }
+    /// The number of bits.
+    pub const BITS: u32 = 128
+    /// `Some` for a value other than zero.
+    pub const fn new(value: i128) -> Option<NonZeroI128> {
+        if value == 0 {
+            return None
+        }
+        Some(NonZeroI128 { value })
+    }
+    /// The value, which the caller knows is not zero.
+    pub unsafe fn new_unchecked(value: i128) -> NonZeroI128 {
+        NonZeroI128 { value }
+    }
+    /// The value.
+    pub const fn get(self) -> i128 {
+        self.value
+    }
+}
+
+impl ZeroablePrimitive for i128 {
+    type NonZeroInner = NonZeroI128
+    fn into_nonzero(self) -> Option<NonZeroI128> {
+        NonZeroI128::new(self)
+    }
+}
+
+impl From<NonZeroI128> for i128 {
+    fn from(value: NonZeroI128) -> i128 {
+        value.value
+    }
+}
+
+impl TryFrom<i128> for NonZeroI128 {
+    type Error = TryFromIntError
+    fn try_from(value: i128) -> Result<NonZeroI128, TryFromIntError> {
+        NonZeroI128::new(value).ok_or(TryFromIntError(false))
+    }
+}
+
+impl FromStr for NonZeroI128 {
+    type Err = ParseIntError
+    fn from_str(text: &str) -> Result<NonZeroI128, ParseIntError> {
+        NonZeroI128::new(i128::from_str(text)?).ok_or(ParseIntError { kind: IntErrorKind::Zero })
+    }
+}
+
+impl Debug for NonZeroI128 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_debug(&self.value)
+    }
+}
+
+impl Display for NonZeroI128 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_display(&self.value)
+    }
+}
+
+/// A `u8` that is never zero.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NonZeroU8 { value: u8 }
+
+impl NonZeroU8 {
+    /// The smallest value.
+    pub const MIN: NonZeroU8 = NonZeroU8 { value: 1 }
+    /// The largest value.
+    pub const MAX: NonZeroU8 = NonZeroU8 { value: u8::MAX }
+    /// The number of bits.
+    pub const BITS: u32 = 8
+    /// `Some` for a value other than zero.
+    pub const fn new(value: u8) -> Option<NonZeroU8> {
+        if value == 0 {
+            return None
+        }
+        Some(NonZeroU8 { value })
+    }
+    /// The value, which the caller knows is not zero.
+    pub unsafe fn new_unchecked(value: u8) -> NonZeroU8 {
+        NonZeroU8 { value }
+    }
+    /// The value.
+    pub const fn get(self) -> u8 {
+        self.value
+    }
+    /// The number of zero bits before the first one bit.
+    pub const fn leading_zeros(self) -> u32 {
+        self.value.leading_zeros()
+    }
+    /// The number of zero bits after the last one bit.
+    pub const fn trailing_zeros(self) -> u32 {
+        self.value.trailing_zeros()
+    }
+    /// `self * other`, or `None` on overflow.
+    pub fn checked_mul(self, other: NonZeroU8) -> Option<NonZeroU8> {
+        NonZeroU8::new(self.value.checked_mul(other.value)?)
+    }
+    /// `self * other`, clamped to the type's bounds.
+    pub fn saturating_mul(self, other: NonZeroU8) -> NonZeroU8 {
+        NonZeroU8 { value: self.value.saturating_mul(other.value) }
+    }
+    /// `self + other`, or `None` on overflow.
+    pub fn checked_add(self, other: u8) -> Option<NonZeroU8> {
+        NonZeroU8::new(self.value.checked_add(other)?)
+    }
+    /// `self + other`, clamped to the type's bounds.
+    pub fn saturating_add(self, other: u8) -> NonZeroU8 {
+        NonZeroU8 { value: self.value.saturating_add(other) }
+    }
+    /// Whether the value is a power of two.
+    pub const fn is_power_of_two(self) -> bool {
+        self.value.count_ones() == 1
+    }
+}
+
+impl ZeroablePrimitive for u8 {
+    type NonZeroInner = NonZeroU8
+    fn into_nonzero(self) -> Option<NonZeroU8> {
+        NonZeroU8::new(self)
+    }
+}
+
+impl From<NonZeroU8> for u8 {
+    fn from(value: NonZeroU8) -> u8 {
+        value.value
+    }
+}
+
+impl TryFrom<u8> for NonZeroU8 {
+    type Error = TryFromIntError
+    fn try_from(value: u8) -> Result<NonZeroU8, TryFromIntError> {
+        NonZeroU8::new(value).ok_or(TryFromIntError(false))
+    }
+}
+
+impl FromStr for NonZeroU8 {
+    type Err = ParseIntError
+    fn from_str(text: &str) -> Result<NonZeroU8, ParseIntError> {
+        NonZeroU8::new(u8::from_str(text)?).ok_or(ParseIntError { kind: IntErrorKind::Zero })
+    }
+}
+
+impl Debug for NonZeroU8 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_debug(&self.value)
+    }
+}
+
+impl Display for NonZeroU8 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_display(&self.value)
+    }
+}
+
+/// A `u16` that is never zero.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NonZeroU16 { value: u16 }
+
+impl NonZeroU16 {
+    /// The smallest value.
+    pub const MIN: NonZeroU16 = NonZeroU16 { value: 1 }
+    /// The largest value.
+    pub const MAX: NonZeroU16 = NonZeroU16 { value: u16::MAX }
+    /// The number of bits.
+    pub const BITS: u32 = 16
+    /// `Some` for a value other than zero.
+    pub const fn new(value: u16) -> Option<NonZeroU16> {
+        if value == 0 {
+            return None
+        }
+        Some(NonZeroU16 { value })
+    }
+    /// The value, which the caller knows is not zero.
+    pub unsafe fn new_unchecked(value: u16) -> NonZeroU16 {
+        NonZeroU16 { value }
+    }
+    /// The value.
+    pub const fn get(self) -> u16 {
+        self.value
+    }
+    /// The number of zero bits before the first one bit.
+    pub const fn leading_zeros(self) -> u32 {
+        self.value.leading_zeros()
+    }
+    /// The number of zero bits after the last one bit.
+    pub const fn trailing_zeros(self) -> u32 {
+        self.value.trailing_zeros()
+    }
+    /// `self * other`, or `None` on overflow.
+    pub fn checked_mul(self, other: NonZeroU16) -> Option<NonZeroU16> {
+        NonZeroU16::new(self.value.checked_mul(other.value)?)
+    }
+    /// `self * other`, clamped to the type's bounds.
+    pub fn saturating_mul(self, other: NonZeroU16) -> NonZeroU16 {
+        NonZeroU16 { value: self.value.saturating_mul(other.value) }
+    }
+    /// `self + other`, or `None` on overflow.
+    pub fn checked_add(self, other: u16) -> Option<NonZeroU16> {
+        NonZeroU16::new(self.value.checked_add(other)?)
+    }
+    /// `self + other`, clamped to the type's bounds.
+    pub fn saturating_add(self, other: u16) -> NonZeroU16 {
+        NonZeroU16 { value: self.value.saturating_add(other) }
+    }
+    /// Whether the value is a power of two.
+    pub const fn is_power_of_two(self) -> bool {
+        self.value.count_ones() == 1
+    }
+}
+
+impl ZeroablePrimitive for u16 {
+    type NonZeroInner = NonZeroU16
+    fn into_nonzero(self) -> Option<NonZeroU16> {
+        NonZeroU16::new(self)
+    }
+}
+
+impl From<NonZeroU16> for u16 {
+    fn from(value: NonZeroU16) -> u16 {
+        value.value
+    }
+}
+
+impl TryFrom<u16> for NonZeroU16 {
+    type Error = TryFromIntError
+    fn try_from(value: u16) -> Result<NonZeroU16, TryFromIntError> {
+        NonZeroU16::new(value).ok_or(TryFromIntError(false))
+    }
+}
+
+impl FromStr for NonZeroU16 {
+    type Err = ParseIntError
+    fn from_str(text: &str) -> Result<NonZeroU16, ParseIntError> {
+        NonZeroU16::new(u16::from_str(text)?).ok_or(ParseIntError { kind: IntErrorKind::Zero })
+    }
+}
+
+impl Debug for NonZeroU16 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_debug(&self.value)
+    }
+}
+
+impl Display for NonZeroU16 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_display(&self.value)
+    }
+}
+
 /// A `u32` that is never zero.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NonZeroU32 { value: u32 }
 
 impl NonZeroU32 {
-    /// The smallest value, 1.
+    /// The smallest value.
     pub const MIN: NonZeroU32 = NonZeroU32 { value: 1 }
     /// The largest value.
     pub const MAX: NonZeroU32 = NonZeroU32 { value: u32::MAX }
+    /// The number of bits.
+    pub const BITS: u32 = 32
     /// `Some` for a value other than zero.
-    pub fn new(value: u32) -> Option<NonZeroU32> {
+    pub const fn new(value: u32) -> Option<NonZeroU32> {
         if value == 0 {
             return None
         }
         Some(NonZeroU32 { value })
     }
+    /// The value, which the caller knows is not zero.
+    pub unsafe fn new_unchecked(value: u32) -> NonZeroU32 {
+        NonZeroU32 { value }
+    }
     /// The value.
-    pub fn get(self) -> u32 {
+    pub const fn get(self) -> u32 {
         self.value
+    }
+    /// The number of zero bits before the first one bit.
+    pub const fn leading_zeros(self) -> u32 {
+        self.value.leading_zeros()
+    }
+    /// The number of zero bits after the last one bit.
+    pub const fn trailing_zeros(self) -> u32 {
+        self.value.trailing_zeros()
+    }
+    /// `self * other`, or `None` on overflow.
+    pub fn checked_mul(self, other: NonZeroU32) -> Option<NonZeroU32> {
+        NonZeroU32::new(self.value.checked_mul(other.value)?)
+    }
+    /// `self * other`, clamped to the type's bounds.
+    pub fn saturating_mul(self, other: NonZeroU32) -> NonZeroU32 {
+        NonZeroU32 { value: self.value.saturating_mul(other.value) }
+    }
+    /// `self + other`, or `None` on overflow.
+    pub fn checked_add(self, other: u32) -> Option<NonZeroU32> {
+        NonZeroU32::new(self.value.checked_add(other)?)
+    }
+    /// `self + other`, clamped to the type's bounds.
+    pub fn saturating_add(self, other: u32) -> NonZeroU32 {
+        NonZeroU32 { value: self.value.saturating_add(other) }
+    }
+    /// Whether the value is a power of two.
+    pub const fn is_power_of_two(self) -> bool {
+        self.value.count_ones() == 1
+    }
+}
+
+impl ZeroablePrimitive for u32 {
+    type NonZeroInner = NonZeroU32
+    fn into_nonzero(self) -> Option<NonZeroU32> {
+        NonZeroU32::new(self)
     }
 }
 
 impl From<NonZeroU32> for u32 {
     fn from(value: NonZeroU32) -> u32 {
         value.value
+    }
+}
+
+impl TryFrom<u32> for NonZeroU32 {
+    type Error = TryFromIntError
+    fn try_from(value: u32) -> Result<NonZeroU32, TryFromIntError> {
+        NonZeroU32::new(value).ok_or(TryFromIntError(false))
+    }
+}
+
+impl FromStr for NonZeroU32 {
+    type Err = ParseIntError
+    fn from_str(text: &str) -> Result<NonZeroU32, ParseIntError> {
+        NonZeroU32::new(u32::from_str(text)?).ok_or(ParseIntError { kind: IntErrorKind::Zero })
     }
 }
 
@@ -634,26 +1416,81 @@ impl Display for NonZeroU32 {
 pub struct NonZeroU64 { value: u64 }
 
 impl NonZeroU64 {
-    /// The smallest value, 1.
+    /// The smallest value.
     pub const MIN: NonZeroU64 = NonZeroU64 { value: 1 }
     /// The largest value.
     pub const MAX: NonZeroU64 = NonZeroU64 { value: u64::MAX }
+    /// The number of bits.
+    pub const BITS: u32 = 64
     /// `Some` for a value other than zero.
-    pub fn new(value: u64) -> Option<NonZeroU64> {
+    pub const fn new(value: u64) -> Option<NonZeroU64> {
         if value == 0 {
             return None
         }
         Some(NonZeroU64 { value })
     }
+    /// The value, which the caller knows is not zero.
+    pub unsafe fn new_unchecked(value: u64) -> NonZeroU64 {
+        NonZeroU64 { value }
+    }
     /// The value.
-    pub fn get(self) -> u64 {
+    pub const fn get(self) -> u64 {
         self.value
+    }
+    /// The number of zero bits before the first one bit.
+    pub const fn leading_zeros(self) -> u32 {
+        self.value.leading_zeros()
+    }
+    /// The number of zero bits after the last one bit.
+    pub const fn trailing_zeros(self) -> u32 {
+        self.value.trailing_zeros()
+    }
+    /// `self * other`, or `None` on overflow.
+    pub fn checked_mul(self, other: NonZeroU64) -> Option<NonZeroU64> {
+        NonZeroU64::new(self.value.checked_mul(other.value)?)
+    }
+    /// `self * other`, clamped to the type's bounds.
+    pub fn saturating_mul(self, other: NonZeroU64) -> NonZeroU64 {
+        NonZeroU64 { value: self.value.saturating_mul(other.value) }
+    }
+    /// `self + other`, or `None` on overflow.
+    pub fn checked_add(self, other: u64) -> Option<NonZeroU64> {
+        NonZeroU64::new(self.value.checked_add(other)?)
+    }
+    /// `self + other`, clamped to the type's bounds.
+    pub fn saturating_add(self, other: u64) -> NonZeroU64 {
+        NonZeroU64 { value: self.value.saturating_add(other) }
+    }
+    /// Whether the value is a power of two.
+    pub const fn is_power_of_two(self) -> bool {
+        self.value.count_ones() == 1
+    }
+}
+
+impl ZeroablePrimitive for u64 {
+    type NonZeroInner = NonZeroU64
+    fn into_nonzero(self) -> Option<NonZeroU64> {
+        NonZeroU64::new(self)
     }
 }
 
 impl From<NonZeroU64> for u64 {
     fn from(value: NonZeroU64) -> u64 {
         value.value
+    }
+}
+
+impl TryFrom<u64> for NonZeroU64 {
+    type Error = TryFromIntError
+    fn try_from(value: u64) -> Result<NonZeroU64, TryFromIntError> {
+        NonZeroU64::new(value).ok_or(TryFromIntError(false))
+    }
+}
+
+impl FromStr for NonZeroU64 {
+    type Err = ParseIntError
+    fn from_str(text: &str) -> Result<NonZeroU64, ParseIntError> {
+        NonZeroU64::new(u64::from_str(text)?).ok_or(ParseIntError { kind: IntErrorKind::Zero })
     }
 }
 
@@ -674,26 +1511,81 @@ impl Display for NonZeroU64 {
 pub struct NonZeroUsize { value: usize }
 
 impl NonZeroUsize {
-    /// The smallest value, 1.
+    /// The smallest value.
     pub const MIN: NonZeroUsize = NonZeroUsize { value: 1 }
     /// The largest value.
     pub const MAX: NonZeroUsize = NonZeroUsize { value: usize::MAX }
+    /// The number of bits.
+    pub const BITS: u32 = 64
     /// `Some` for a value other than zero.
-    pub fn new(value: usize) -> Option<NonZeroUsize> {
+    pub const fn new(value: usize) -> Option<NonZeroUsize> {
         if value == 0 {
             return None
         }
         Some(NonZeroUsize { value })
     }
+    /// The value, which the caller knows is not zero.
+    pub unsafe fn new_unchecked(value: usize) -> NonZeroUsize {
+        NonZeroUsize { value }
+    }
     /// The value.
-    pub fn get(self) -> usize {
+    pub const fn get(self) -> usize {
         self.value
+    }
+    /// The number of zero bits before the first one bit.
+    pub const fn leading_zeros(self) -> u32 {
+        self.value.leading_zeros()
+    }
+    /// The number of zero bits after the last one bit.
+    pub const fn trailing_zeros(self) -> u32 {
+        self.value.trailing_zeros()
+    }
+    /// `self * other`, or `None` on overflow.
+    pub fn checked_mul(self, other: NonZeroUsize) -> Option<NonZeroUsize> {
+        NonZeroUsize::new(self.value.checked_mul(other.value)?)
+    }
+    /// `self * other`, clamped to the type's bounds.
+    pub fn saturating_mul(self, other: NonZeroUsize) -> NonZeroUsize {
+        NonZeroUsize { value: self.value.saturating_mul(other.value) }
+    }
+    /// `self + other`, or `None` on overflow.
+    pub fn checked_add(self, other: usize) -> Option<NonZeroUsize> {
+        NonZeroUsize::new(self.value.checked_add(other)?)
+    }
+    /// `self + other`, clamped to the type's bounds.
+    pub fn saturating_add(self, other: usize) -> NonZeroUsize {
+        NonZeroUsize { value: self.value.saturating_add(other) }
+    }
+    /// Whether the value is a power of two.
+    pub const fn is_power_of_two(self) -> bool {
+        self.value.count_ones() == 1
+    }
+}
+
+impl ZeroablePrimitive for usize {
+    type NonZeroInner = NonZeroUsize
+    fn into_nonzero(self) -> Option<NonZeroUsize> {
+        NonZeroUsize::new(self)
     }
 }
 
 impl From<NonZeroUsize> for usize {
     fn from(value: NonZeroUsize) -> usize {
         value.value
+    }
+}
+
+impl TryFrom<usize> for NonZeroUsize {
+    type Error = TryFromIntError
+    fn try_from(value: usize) -> Result<NonZeroUsize, TryFromIntError> {
+        NonZeroUsize::new(value).ok_or(TryFromIntError(false))
+    }
+}
+
+impl FromStr for NonZeroUsize {
+    type Err = ParseIntError
+    fn from_str(text: &str) -> Result<NonZeroUsize, ParseIntError> {
+        NonZeroUsize::new(usize::from_str(text)?).ok_or(ParseIntError { kind: IntErrorKind::Zero })
     }
 }
 
@@ -706,6 +1598,896 @@ impl Debug for NonZeroUsize {
 impl Display for NonZeroUsize {
     fn fmt(&self, formatter: &mut Formatter) {
         formatter.write_display(&self.value)
+    }
+}
+
+/// A `u128` that is never zero.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NonZeroU128 { value: u128 }
+
+impl NonZeroU128 {
+    /// The smallest value.
+    pub const MIN: NonZeroU128 = NonZeroU128 { value: 1 }
+    /// The largest value.
+    pub const MAX: NonZeroU128 = NonZeroU128 { value: u128::MAX }
+    /// The number of bits.
+    pub const BITS: u32 = 128
+    /// `Some` for a value other than zero.
+    pub const fn new(value: u128) -> Option<NonZeroU128> {
+        if value == 0 {
+            return None
+        }
+        Some(NonZeroU128 { value })
+    }
+    /// The value, which the caller knows is not zero.
+    pub unsafe fn new_unchecked(value: u128) -> NonZeroU128 {
+        NonZeroU128 { value }
+    }
+    /// The value.
+    pub const fn get(self) -> u128 {
+        self.value
+    }
+}
+
+impl ZeroablePrimitive for u128 {
+    type NonZeroInner = NonZeroU128
+    fn into_nonzero(self) -> Option<NonZeroU128> {
+        NonZeroU128::new(self)
+    }
+}
+
+impl From<NonZeroU128> for u128 {
+    fn from(value: NonZeroU128) -> u128 {
+        value.value
+    }
+}
+
+impl TryFrom<u128> for NonZeroU128 {
+    type Error = TryFromIntError
+    fn try_from(value: u128) -> Result<NonZeroU128, TryFromIntError> {
+        NonZeroU128::new(value).ok_or(TryFromIntError(false))
+    }
+}
+
+impl FromStr for NonZeroU128 {
+    type Err = ParseIntError
+    fn from_str(text: &str) -> Result<NonZeroU128, ParseIntError> {
+        NonZeroU128::new(u128::from_str(text)?).ok_or(ParseIntError { kind: IntErrorKind::Zero })
+    }
+}
+
+impl Debug for NonZeroU128 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_debug(&self.value)
+    }
+}
+
+impl Display for NonZeroU128 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_display(&self.value)
+    }
+}
+
+/// The arithmetic of `Wrapping`, for each integer type.
+pub trait WrapInt where Self: Copy {
+    /// `self + other`, wrapped.
+    fn wrap_add(self, other: Self) -> Self
+    /// `self - other`, wrapped.
+    fn wrap_sub(self, other: Self) -> Self
+    /// `self * other`, wrapped.
+    fn wrap_mul(self, other: Self) -> Self
+    /// `self / other`, wrapped.
+    fn wrap_div(self, other: Self) -> Self
+    /// `self % other`, wrapped.
+    fn wrap_rem(self, other: Self) -> Self
+    /// `self` shifted left by `count` modulo the number of bits.
+    fn wrap_shl(self, count: usize) -> Self
+    /// `self` shifted right by `count` modulo the number of bits.
+    fn wrap_shr(self, count: usize) -> Self
+    /// The bits both have.
+    fn wrap_and(self, other: Self) -> Self
+    /// The bits either has.
+    fn wrap_or(self, other: Self) -> Self
+    /// The bits only one has.
+    fn wrap_xor(self, other: Self) -> Self
+    /// The complement.
+    fn wrap_not(self) -> Self
+    /// 0.
+    fn wrap_zero() -> Self
+    /// 1.
+    fn wrap_one() -> Self
+}
+
+/// The arithmetic of `Saturating`, for each integer type.
+pub trait SaturateInt: WrapInt {
+    /// `self + other`, clamped.
+    fn clamp_add(self, other: Self) -> Self
+    /// `self - other`, clamped.
+    fn clamp_sub(self, other: Self) -> Self
+    /// `self * other`, clamped.
+    fn clamp_mul(self, other: Self) -> Self
+    /// `self / other`, clamped.
+    fn clamp_div(self, other: Self) -> Self
+    /// `self % other`.
+    fn clamp_rem(self, other: Self) -> Self
+}
+
+impl WrapInt for i8 {
+    fn wrap_add(self, other: i8) -> i8 {
+        intrinsics::int_wrapping_add(self, other)
+    }
+    fn wrap_sub(self, other: i8) -> i8 {
+        intrinsics::int_wrapping_sub(self, other)
+    }
+    fn wrap_mul(self, other: i8) -> i8 {
+        intrinsics::int_wrapping_mul(self, other)
+    }
+    fn wrap_and(self, other: i8) -> i8 {
+        intrinsics::int_bitand(self, other)
+    }
+    fn wrap_or(self, other: i8) -> i8 {
+        intrinsics::int_bitor(self, other)
+    }
+    fn wrap_xor(self, other: i8) -> i8 {
+        intrinsics::int_bitxor(self, other)
+    }
+    #[track_caller]
+    fn wrap_div(self, other: i8) -> i8 {
+        if other == -1 {
+            return intrinsics::int_wrapping_sub(0, self)
+        }
+        self / other
+    }
+    #[track_caller]
+    fn wrap_rem(self, other: i8) -> i8 {
+        if other == -1 {
+            return 0
+        }
+        self % other
+    }
+    fn wrap_shl(self, count: usize) -> i8 {
+        intrinsics::int_shl(self, (count % 8) as u32)
+    }
+    fn wrap_shr(self, count: usize) -> i8 {
+        intrinsics::int_shr(self, (count % 8) as u32)
+    }
+    fn wrap_not(self) -> i8 {
+        intrinsics::int_bitnot(self)
+    }
+    fn wrap_zero() -> i8 {
+        0
+    }
+    fn wrap_one() -> i8 {
+        1
+    }
+}
+
+impl SaturateInt for i8 {
+    fn clamp_add(self, other: i8) -> i8 {
+        self.saturating_add(other)
+    }
+    fn clamp_sub(self, other: i8) -> i8 {
+        self.saturating_sub(other)
+    }
+    fn clamp_mul(self, other: i8) -> i8 {
+        self.saturating_mul(other)
+    }
+    #[track_caller]
+    fn clamp_div(self, other: i8) -> i8 {
+        if self == i8::MIN && other == -1 {
+            return i8::MAX
+        }
+        self / other
+    }
+    #[track_caller]
+    fn clamp_rem(self, other: i8) -> i8 {
+        self % other
+    }
+}
+
+impl WrapInt for i16 {
+    fn wrap_add(self, other: i16) -> i16 {
+        intrinsics::int_wrapping_add(self, other)
+    }
+    fn wrap_sub(self, other: i16) -> i16 {
+        intrinsics::int_wrapping_sub(self, other)
+    }
+    fn wrap_mul(self, other: i16) -> i16 {
+        intrinsics::int_wrapping_mul(self, other)
+    }
+    fn wrap_and(self, other: i16) -> i16 {
+        intrinsics::int_bitand(self, other)
+    }
+    fn wrap_or(self, other: i16) -> i16 {
+        intrinsics::int_bitor(self, other)
+    }
+    fn wrap_xor(self, other: i16) -> i16 {
+        intrinsics::int_bitxor(self, other)
+    }
+    #[track_caller]
+    fn wrap_div(self, other: i16) -> i16 {
+        if other == -1 {
+            return intrinsics::int_wrapping_sub(0, self)
+        }
+        self / other
+    }
+    #[track_caller]
+    fn wrap_rem(self, other: i16) -> i16 {
+        if other == -1 {
+            return 0
+        }
+        self % other
+    }
+    fn wrap_shl(self, count: usize) -> i16 {
+        intrinsics::int_shl(self, (count % 16) as u32)
+    }
+    fn wrap_shr(self, count: usize) -> i16 {
+        intrinsics::int_shr(self, (count % 16) as u32)
+    }
+    fn wrap_not(self) -> i16 {
+        intrinsics::int_bitnot(self)
+    }
+    fn wrap_zero() -> i16 {
+        0
+    }
+    fn wrap_one() -> i16 {
+        1
+    }
+}
+
+impl SaturateInt for i16 {
+    fn clamp_add(self, other: i16) -> i16 {
+        self.saturating_add(other)
+    }
+    fn clamp_sub(self, other: i16) -> i16 {
+        self.saturating_sub(other)
+    }
+    fn clamp_mul(self, other: i16) -> i16 {
+        self.saturating_mul(other)
+    }
+    #[track_caller]
+    fn clamp_div(self, other: i16) -> i16 {
+        if self == i16::MIN && other == -1 {
+            return i16::MAX
+        }
+        self / other
+    }
+    #[track_caller]
+    fn clamp_rem(self, other: i16) -> i16 {
+        self % other
+    }
+}
+
+impl WrapInt for i32 {
+    fn wrap_add(self, other: i32) -> i32 {
+        intrinsics::int_wrapping_add(self, other)
+    }
+    fn wrap_sub(self, other: i32) -> i32 {
+        intrinsics::int_wrapping_sub(self, other)
+    }
+    fn wrap_mul(self, other: i32) -> i32 {
+        intrinsics::int_wrapping_mul(self, other)
+    }
+    fn wrap_and(self, other: i32) -> i32 {
+        intrinsics::int_bitand(self, other)
+    }
+    fn wrap_or(self, other: i32) -> i32 {
+        intrinsics::int_bitor(self, other)
+    }
+    fn wrap_xor(self, other: i32) -> i32 {
+        intrinsics::int_bitxor(self, other)
+    }
+    #[track_caller]
+    fn wrap_div(self, other: i32) -> i32 {
+        if other == -1 {
+            return intrinsics::int_wrapping_sub(0, self)
+        }
+        self / other
+    }
+    #[track_caller]
+    fn wrap_rem(self, other: i32) -> i32 {
+        if other == -1 {
+            return 0
+        }
+        self % other
+    }
+    fn wrap_shl(self, count: usize) -> i32 {
+        intrinsics::int_shl(self, (count % 32) as u32)
+    }
+    fn wrap_shr(self, count: usize) -> i32 {
+        intrinsics::int_shr(self, (count % 32) as u32)
+    }
+    fn wrap_not(self) -> i32 {
+        intrinsics::int_bitnot(self)
+    }
+    fn wrap_zero() -> i32 {
+        0
+    }
+    fn wrap_one() -> i32 {
+        1
+    }
+}
+
+impl SaturateInt for i32 {
+    fn clamp_add(self, other: i32) -> i32 {
+        self.saturating_add(other)
+    }
+    fn clamp_sub(self, other: i32) -> i32 {
+        self.saturating_sub(other)
+    }
+    fn clamp_mul(self, other: i32) -> i32 {
+        self.saturating_mul(other)
+    }
+    #[track_caller]
+    fn clamp_div(self, other: i32) -> i32 {
+        if self == i32::MIN && other == -1 {
+            return i32::MAX
+        }
+        self / other
+    }
+    #[track_caller]
+    fn clamp_rem(self, other: i32) -> i32 {
+        self % other
+    }
+}
+
+impl WrapInt for i64 {
+    fn wrap_add(self, other: i64) -> i64 {
+        intrinsics::int_wrapping_add(self, other)
+    }
+    fn wrap_sub(self, other: i64) -> i64 {
+        intrinsics::int_wrapping_sub(self, other)
+    }
+    fn wrap_mul(self, other: i64) -> i64 {
+        intrinsics::int_wrapping_mul(self, other)
+    }
+    fn wrap_and(self, other: i64) -> i64 {
+        intrinsics::int_bitand(self, other)
+    }
+    fn wrap_or(self, other: i64) -> i64 {
+        intrinsics::int_bitor(self, other)
+    }
+    fn wrap_xor(self, other: i64) -> i64 {
+        intrinsics::int_bitxor(self, other)
+    }
+    #[track_caller]
+    fn wrap_div(self, other: i64) -> i64 {
+        if other == -1 {
+            return intrinsics::int_wrapping_sub(0, self)
+        }
+        self / other
+    }
+    #[track_caller]
+    fn wrap_rem(self, other: i64) -> i64 {
+        if other == -1 {
+            return 0
+        }
+        self % other
+    }
+    fn wrap_shl(self, count: usize) -> i64 {
+        intrinsics::int_shl(self, (count % 64) as u32)
+    }
+    fn wrap_shr(self, count: usize) -> i64 {
+        intrinsics::int_shr(self, (count % 64) as u32)
+    }
+    fn wrap_not(self) -> i64 {
+        intrinsics::int_bitnot(self)
+    }
+    fn wrap_zero() -> i64 {
+        0
+    }
+    fn wrap_one() -> i64 {
+        1
+    }
+}
+
+impl SaturateInt for i64 {
+    fn clamp_add(self, other: i64) -> i64 {
+        self.saturating_add(other)
+    }
+    fn clamp_sub(self, other: i64) -> i64 {
+        self.saturating_sub(other)
+    }
+    fn clamp_mul(self, other: i64) -> i64 {
+        self.saturating_mul(other)
+    }
+    #[track_caller]
+    fn clamp_div(self, other: i64) -> i64 {
+        if self == i64::MIN && other == -1 {
+            return i64::MAX
+        }
+        self / other
+    }
+    #[track_caller]
+    fn clamp_rem(self, other: i64) -> i64 {
+        self % other
+    }
+}
+
+impl WrapInt for isize {
+    fn wrap_add(self, other: isize) -> isize {
+        intrinsics::int_wrapping_add(self, other)
+    }
+    fn wrap_sub(self, other: isize) -> isize {
+        intrinsics::int_wrapping_sub(self, other)
+    }
+    fn wrap_mul(self, other: isize) -> isize {
+        intrinsics::int_wrapping_mul(self, other)
+    }
+    fn wrap_and(self, other: isize) -> isize {
+        intrinsics::int_bitand(self, other)
+    }
+    fn wrap_or(self, other: isize) -> isize {
+        intrinsics::int_bitor(self, other)
+    }
+    fn wrap_xor(self, other: isize) -> isize {
+        intrinsics::int_bitxor(self, other)
+    }
+    #[track_caller]
+    fn wrap_div(self, other: isize) -> isize {
+        if other == -1 {
+            return intrinsics::int_wrapping_sub(0, self)
+        }
+        self / other
+    }
+    #[track_caller]
+    fn wrap_rem(self, other: isize) -> isize {
+        if other == -1 {
+            return 0
+        }
+        self % other
+    }
+    fn wrap_shl(self, count: usize) -> isize {
+        intrinsics::int_shl(self, (count % 64) as u32)
+    }
+    fn wrap_shr(self, count: usize) -> isize {
+        intrinsics::int_shr(self, (count % 64) as u32)
+    }
+    fn wrap_not(self) -> isize {
+        intrinsics::int_bitnot(self)
+    }
+    fn wrap_zero() -> isize {
+        0
+    }
+    fn wrap_one() -> isize {
+        1
+    }
+}
+
+impl SaturateInt for isize {
+    fn clamp_add(self, other: isize) -> isize {
+        self.saturating_add(other)
+    }
+    fn clamp_sub(self, other: isize) -> isize {
+        self.saturating_sub(other)
+    }
+    fn clamp_mul(self, other: isize) -> isize {
+        self.saturating_mul(other)
+    }
+    #[track_caller]
+    fn clamp_div(self, other: isize) -> isize {
+        if self == isize::MIN && other == -1 {
+            return isize::MAX
+        }
+        self / other
+    }
+    #[track_caller]
+    fn clamp_rem(self, other: isize) -> isize {
+        self % other
+    }
+}
+
+impl WrapInt for i128 {
+    fn wrap_add(self, other: i128) -> i128 {
+        intrinsics::int_wrapping_add(self, other)
+    }
+    fn wrap_sub(self, other: i128) -> i128 {
+        intrinsics::int_wrapping_sub(self, other)
+    }
+    fn wrap_mul(self, other: i128) -> i128 {
+        intrinsics::int_wrapping_mul(self, other)
+    }
+    fn wrap_and(self, other: i128) -> i128 {
+        intrinsics::int_bitand(self, other)
+    }
+    fn wrap_or(self, other: i128) -> i128 {
+        intrinsics::int_bitor(self, other)
+    }
+    fn wrap_xor(self, other: i128) -> i128 {
+        intrinsics::int_bitxor(self, other)
+    }
+    #[track_caller]
+    fn wrap_div(self, other: i128) -> i128 {
+        if other == -1 {
+            return intrinsics::int_wrapping_sub(0, self)
+        }
+        self / other
+    }
+    #[track_caller]
+    fn wrap_rem(self, other: i128) -> i128 {
+        if other == -1 {
+            return 0
+        }
+        self % other
+    }
+    fn wrap_shl(self, count: usize) -> i128 {
+        intrinsics::int_shl(self, (count % 128) as u32)
+    }
+    fn wrap_shr(self, count: usize) -> i128 {
+        intrinsics::int_shr(self, (count % 128) as u32)
+    }
+    fn wrap_not(self) -> i128 {
+        intrinsics::int_bitnot(self)
+    }
+    fn wrap_zero() -> i128 {
+        0
+    }
+    fn wrap_one() -> i128 {
+        1
+    }
+}
+
+impl WrapInt for u8 {
+    fn wrap_add(self, other: u8) -> u8 {
+        intrinsics::int_wrapping_add(self, other)
+    }
+    fn wrap_sub(self, other: u8) -> u8 {
+        intrinsics::int_wrapping_sub(self, other)
+    }
+    fn wrap_mul(self, other: u8) -> u8 {
+        intrinsics::int_wrapping_mul(self, other)
+    }
+    fn wrap_and(self, other: u8) -> u8 {
+        intrinsics::int_bitand(self, other)
+    }
+    fn wrap_or(self, other: u8) -> u8 {
+        intrinsics::int_bitor(self, other)
+    }
+    fn wrap_xor(self, other: u8) -> u8 {
+        intrinsics::int_bitxor(self, other)
+    }
+    #[track_caller]
+    fn wrap_div(self, other: u8) -> u8 {
+        self / other
+    }
+    #[track_caller]
+    fn wrap_rem(self, other: u8) -> u8 {
+        self % other
+    }
+    fn wrap_shl(self, count: usize) -> u8 {
+        intrinsics::int_shl(self, (count % 8) as u32)
+    }
+    fn wrap_shr(self, count: usize) -> u8 {
+        intrinsics::int_shr(self, (count % 8) as u32)
+    }
+    fn wrap_not(self) -> u8 {
+        intrinsics::int_bitnot(self)
+    }
+    fn wrap_zero() -> u8 {
+        0
+    }
+    fn wrap_one() -> u8 {
+        1
+    }
+}
+
+impl SaturateInt for u8 {
+    fn clamp_add(self, other: u8) -> u8 {
+        self.saturating_add(other)
+    }
+    fn clamp_sub(self, other: u8) -> u8 {
+        self.saturating_sub(other)
+    }
+    fn clamp_mul(self, other: u8) -> u8 {
+        self.saturating_mul(other)
+    }
+    #[track_caller]
+    fn clamp_div(self, other: u8) -> u8 {
+        self / other
+    }
+    #[track_caller]
+    fn clamp_rem(self, other: u8) -> u8 {
+        self % other
+    }
+}
+
+impl WrapInt for u16 {
+    fn wrap_add(self, other: u16) -> u16 {
+        intrinsics::int_wrapping_add(self, other)
+    }
+    fn wrap_sub(self, other: u16) -> u16 {
+        intrinsics::int_wrapping_sub(self, other)
+    }
+    fn wrap_mul(self, other: u16) -> u16 {
+        intrinsics::int_wrapping_mul(self, other)
+    }
+    fn wrap_and(self, other: u16) -> u16 {
+        intrinsics::int_bitand(self, other)
+    }
+    fn wrap_or(self, other: u16) -> u16 {
+        intrinsics::int_bitor(self, other)
+    }
+    fn wrap_xor(self, other: u16) -> u16 {
+        intrinsics::int_bitxor(self, other)
+    }
+    #[track_caller]
+    fn wrap_div(self, other: u16) -> u16 {
+        self / other
+    }
+    #[track_caller]
+    fn wrap_rem(self, other: u16) -> u16 {
+        self % other
+    }
+    fn wrap_shl(self, count: usize) -> u16 {
+        intrinsics::int_shl(self, (count % 16) as u32)
+    }
+    fn wrap_shr(self, count: usize) -> u16 {
+        intrinsics::int_shr(self, (count % 16) as u32)
+    }
+    fn wrap_not(self) -> u16 {
+        intrinsics::int_bitnot(self)
+    }
+    fn wrap_zero() -> u16 {
+        0
+    }
+    fn wrap_one() -> u16 {
+        1
+    }
+}
+
+impl SaturateInt for u16 {
+    fn clamp_add(self, other: u16) -> u16 {
+        self.saturating_add(other)
+    }
+    fn clamp_sub(self, other: u16) -> u16 {
+        self.saturating_sub(other)
+    }
+    fn clamp_mul(self, other: u16) -> u16 {
+        self.saturating_mul(other)
+    }
+    #[track_caller]
+    fn clamp_div(self, other: u16) -> u16 {
+        self / other
+    }
+    #[track_caller]
+    fn clamp_rem(self, other: u16) -> u16 {
+        self % other
+    }
+}
+
+impl WrapInt for u32 {
+    fn wrap_add(self, other: u32) -> u32 {
+        intrinsics::int_wrapping_add(self, other)
+    }
+    fn wrap_sub(self, other: u32) -> u32 {
+        intrinsics::int_wrapping_sub(self, other)
+    }
+    fn wrap_mul(self, other: u32) -> u32 {
+        intrinsics::int_wrapping_mul(self, other)
+    }
+    fn wrap_and(self, other: u32) -> u32 {
+        intrinsics::int_bitand(self, other)
+    }
+    fn wrap_or(self, other: u32) -> u32 {
+        intrinsics::int_bitor(self, other)
+    }
+    fn wrap_xor(self, other: u32) -> u32 {
+        intrinsics::int_bitxor(self, other)
+    }
+    #[track_caller]
+    fn wrap_div(self, other: u32) -> u32 {
+        self / other
+    }
+    #[track_caller]
+    fn wrap_rem(self, other: u32) -> u32 {
+        self % other
+    }
+    fn wrap_shl(self, count: usize) -> u32 {
+        intrinsics::int_shl(self, (count % 32) as u32)
+    }
+    fn wrap_shr(self, count: usize) -> u32 {
+        intrinsics::int_shr(self, (count % 32) as u32)
+    }
+    fn wrap_not(self) -> u32 {
+        intrinsics::int_bitnot(self)
+    }
+    fn wrap_zero() -> u32 {
+        0
+    }
+    fn wrap_one() -> u32 {
+        1
+    }
+}
+
+impl SaturateInt for u32 {
+    fn clamp_add(self, other: u32) -> u32 {
+        self.saturating_add(other)
+    }
+    fn clamp_sub(self, other: u32) -> u32 {
+        self.saturating_sub(other)
+    }
+    fn clamp_mul(self, other: u32) -> u32 {
+        self.saturating_mul(other)
+    }
+    #[track_caller]
+    fn clamp_div(self, other: u32) -> u32 {
+        self / other
+    }
+    #[track_caller]
+    fn clamp_rem(self, other: u32) -> u32 {
+        self % other
+    }
+}
+
+impl WrapInt for u64 {
+    fn wrap_add(self, other: u64) -> u64 {
+        intrinsics::int_wrapping_add(self, other)
+    }
+    fn wrap_sub(self, other: u64) -> u64 {
+        intrinsics::int_wrapping_sub(self, other)
+    }
+    fn wrap_mul(self, other: u64) -> u64 {
+        intrinsics::int_wrapping_mul(self, other)
+    }
+    fn wrap_and(self, other: u64) -> u64 {
+        intrinsics::int_bitand(self, other)
+    }
+    fn wrap_or(self, other: u64) -> u64 {
+        intrinsics::int_bitor(self, other)
+    }
+    fn wrap_xor(self, other: u64) -> u64 {
+        intrinsics::int_bitxor(self, other)
+    }
+    #[track_caller]
+    fn wrap_div(self, other: u64) -> u64 {
+        self / other
+    }
+    #[track_caller]
+    fn wrap_rem(self, other: u64) -> u64 {
+        self % other
+    }
+    fn wrap_shl(self, count: usize) -> u64 {
+        intrinsics::int_shl(self, (count % 64) as u32)
+    }
+    fn wrap_shr(self, count: usize) -> u64 {
+        intrinsics::int_shr(self, (count % 64) as u32)
+    }
+    fn wrap_not(self) -> u64 {
+        intrinsics::int_bitnot(self)
+    }
+    fn wrap_zero() -> u64 {
+        0
+    }
+    fn wrap_one() -> u64 {
+        1
+    }
+}
+
+impl SaturateInt for u64 {
+    fn clamp_add(self, other: u64) -> u64 {
+        self.saturating_add(other)
+    }
+    fn clamp_sub(self, other: u64) -> u64 {
+        self.saturating_sub(other)
+    }
+    fn clamp_mul(self, other: u64) -> u64 {
+        self.saturating_mul(other)
+    }
+    #[track_caller]
+    fn clamp_div(self, other: u64) -> u64 {
+        self / other
+    }
+    #[track_caller]
+    fn clamp_rem(self, other: u64) -> u64 {
+        self % other
+    }
+}
+
+impl WrapInt for usize {
+    fn wrap_add(self, other: usize) -> usize {
+        intrinsics::int_wrapping_add(self, other)
+    }
+    fn wrap_sub(self, other: usize) -> usize {
+        intrinsics::int_wrapping_sub(self, other)
+    }
+    fn wrap_mul(self, other: usize) -> usize {
+        intrinsics::int_wrapping_mul(self, other)
+    }
+    fn wrap_and(self, other: usize) -> usize {
+        intrinsics::int_bitand(self, other)
+    }
+    fn wrap_or(self, other: usize) -> usize {
+        intrinsics::int_bitor(self, other)
+    }
+    fn wrap_xor(self, other: usize) -> usize {
+        intrinsics::int_bitxor(self, other)
+    }
+    #[track_caller]
+    fn wrap_div(self, other: usize) -> usize {
+        self / other
+    }
+    #[track_caller]
+    fn wrap_rem(self, other: usize) -> usize {
+        self % other
+    }
+    fn wrap_shl(self, count: usize) -> usize {
+        intrinsics::int_shl(self, (count % 64) as u32)
+    }
+    fn wrap_shr(self, count: usize) -> usize {
+        intrinsics::int_shr(self, (count % 64) as u32)
+    }
+    fn wrap_not(self) -> usize {
+        intrinsics::int_bitnot(self)
+    }
+    fn wrap_zero() -> usize {
+        0
+    }
+    fn wrap_one() -> usize {
+        1
+    }
+}
+
+impl SaturateInt for usize {
+    fn clamp_add(self, other: usize) -> usize {
+        self.saturating_add(other)
+    }
+    fn clamp_sub(self, other: usize) -> usize {
+        self.saturating_sub(other)
+    }
+    fn clamp_mul(self, other: usize) -> usize {
+        self.saturating_mul(other)
+    }
+    #[track_caller]
+    fn clamp_div(self, other: usize) -> usize {
+        self / other
+    }
+    #[track_caller]
+    fn clamp_rem(self, other: usize) -> usize {
+        self % other
+    }
+}
+
+impl WrapInt for u128 {
+    fn wrap_add(self, other: u128) -> u128 {
+        intrinsics::int_wrapping_add(self, other)
+    }
+    fn wrap_sub(self, other: u128) -> u128 {
+        intrinsics::int_wrapping_sub(self, other)
+    }
+    fn wrap_mul(self, other: u128) -> u128 {
+        intrinsics::int_wrapping_mul(self, other)
+    }
+    fn wrap_and(self, other: u128) -> u128 {
+        intrinsics::int_bitand(self, other)
+    }
+    fn wrap_or(self, other: u128) -> u128 {
+        intrinsics::int_bitor(self, other)
+    }
+    fn wrap_xor(self, other: u128) -> u128 {
+        intrinsics::int_bitxor(self, other)
+    }
+    #[track_caller]
+    fn wrap_div(self, other: u128) -> u128 {
+        self / other
+    }
+    #[track_caller]
+    fn wrap_rem(self, other: u128) -> u128 {
+        self % other
+    }
+    fn wrap_shl(self, count: usize) -> u128 {
+        intrinsics::int_shl(self, (count % 128) as u32)
+    }
+    fn wrap_shr(self, count: usize) -> u128 {
+        intrinsics::int_shr(self, (count % 128) as u32)
+    }
+    fn wrap_not(self) -> u128 {
+        intrinsics::int_bitnot(self)
+    }
+    fn wrap_zero() -> u128 {
+        0
+    }
+    fn wrap_one() -> u128 {
+        1
     }
 }
 
@@ -725,392 +2507,434 @@ impl<T> Display for Wrapping<T> where T: Display {
     }
 }
 
-impl Add<Wrapping<i8>> for Wrapping<i8> {
-    type Output = Wrapping<i8>
-    fn add(self, rhs: Wrapping<i8>) -> Wrapping<i8> {
-        Wrapping(self.0.wrapping_add(rhs.0))
+impl<T> Add<Wrapping<T>> for Wrapping<T> where T: WrapInt {
+    type Output = Wrapping<T>
+    fn add(self, rhs: Wrapping<T>) -> Wrapping<T> {
+        Wrapping(self.0.wrap_add(rhs.0))
     }
 }
 
-impl AddAssign<Wrapping<i8>> for Wrapping<i8> {
-    fn add_assign(&mut self, rhs: Wrapping<i8>) {
-        self.0 = self.0.wrapping_add(rhs.0)
+impl<T> AddAssign<Wrapping<T>> for Wrapping<T> where T: WrapInt {
+    fn add_assign(&mut self, rhs: Wrapping<T>) {
+        self.0 = self.0.wrap_add(rhs.0)
     }
 }
 
-impl Sub<Wrapping<i8>> for Wrapping<i8> {
-    type Output = Wrapping<i8>
-    fn sub(self, rhs: Wrapping<i8>) -> Wrapping<i8> {
-        Wrapping(self.0.wrapping_sub(rhs.0))
+impl<T> Sub<Wrapping<T>> for Wrapping<T> where T: WrapInt {
+    type Output = Wrapping<T>
+    fn sub(self, rhs: Wrapping<T>) -> Wrapping<T> {
+        Wrapping(self.0.wrap_sub(rhs.0))
     }
 }
 
-impl SubAssign<Wrapping<i8>> for Wrapping<i8> {
-    fn sub_assign(&mut self, rhs: Wrapping<i8>) {
-        self.0 = self.0.wrapping_sub(rhs.0)
+impl<T> SubAssign<Wrapping<T>> for Wrapping<T> where T: WrapInt {
+    fn sub_assign(&mut self, rhs: Wrapping<T>) {
+        self.0 = self.0.wrap_sub(rhs.0)
     }
 }
 
-impl Mul<Wrapping<i8>> for Wrapping<i8> {
-    type Output = Wrapping<i8>
-    fn mul(self, rhs: Wrapping<i8>) -> Wrapping<i8> {
-        Wrapping(self.0.wrapping_mul(rhs.0))
+impl<T> Mul<Wrapping<T>> for Wrapping<T> where T: WrapInt {
+    type Output = Wrapping<T>
+    fn mul(self, rhs: Wrapping<T>) -> Wrapping<T> {
+        Wrapping(self.0.wrap_mul(rhs.0))
     }
 }
 
-impl MulAssign<Wrapping<i8>> for Wrapping<i8> {
-    fn mul_assign(&mut self, rhs: Wrapping<i8>) {
-        self.0 = self.0.wrapping_mul(rhs.0)
+impl<T> MulAssign<Wrapping<T>> for Wrapping<T> where T: WrapInt {
+    fn mul_assign(&mut self, rhs: Wrapping<T>) {
+        self.0 = self.0.wrap_mul(rhs.0)
     }
 }
 
-impl Add<Wrapping<i16>> for Wrapping<i16> {
-    type Output = Wrapping<i16>
-    fn add(self, rhs: Wrapping<i16>) -> Wrapping<i16> {
-        Wrapping(self.0.wrapping_add(rhs.0))
+impl<T> Div<Wrapping<T>> for Wrapping<T> where T: WrapInt {
+    type Output = Wrapping<T>
+    #[track_caller]
+    fn div(self, rhs: Wrapping<T>) -> Wrapping<T> {
+        Wrapping(self.0.wrap_div(rhs.0))
     }
 }
 
-impl AddAssign<Wrapping<i16>> for Wrapping<i16> {
-    fn add_assign(&mut self, rhs: Wrapping<i16>) {
-        self.0 = self.0.wrapping_add(rhs.0)
+impl<T> DivAssign<Wrapping<T>> for Wrapping<T> where T: WrapInt {
+    #[track_caller]
+    fn div_assign(&mut self, rhs: Wrapping<T>) {
+        self.0 = self.0.wrap_div(rhs.0)
     }
 }
 
-impl Sub<Wrapping<i16>> for Wrapping<i16> {
-    type Output = Wrapping<i16>
-    fn sub(self, rhs: Wrapping<i16>) -> Wrapping<i16> {
-        Wrapping(self.0.wrapping_sub(rhs.0))
+impl<T> Rem<Wrapping<T>> for Wrapping<T> where T: WrapInt {
+    type Output = Wrapping<T>
+    #[track_caller]
+    fn rem(self, rhs: Wrapping<T>) -> Wrapping<T> {
+        Wrapping(self.0.wrap_rem(rhs.0))
     }
 }
 
-impl SubAssign<Wrapping<i16>> for Wrapping<i16> {
-    fn sub_assign(&mut self, rhs: Wrapping<i16>) {
-        self.0 = self.0.wrapping_sub(rhs.0)
+impl<T> RemAssign<Wrapping<T>> for Wrapping<T> where T: WrapInt {
+    #[track_caller]
+    fn rem_assign(&mut self, rhs: Wrapping<T>) {
+        self.0 = self.0.wrap_rem(rhs.0)
     }
 }
 
-impl Mul<Wrapping<i16>> for Wrapping<i16> {
-    type Output = Wrapping<i16>
-    fn mul(self, rhs: Wrapping<i16>) -> Wrapping<i16> {
-        Wrapping(self.0.wrapping_mul(rhs.0))
+impl<T> BitAnd<Wrapping<T>> for Wrapping<T> where T: WrapInt {
+    type Output = Wrapping<T>
+    fn bitand(self, rhs: Wrapping<T>) -> Wrapping<T> {
+        Wrapping(self.0.wrap_and(rhs.0))
     }
 }
 
-impl MulAssign<Wrapping<i16>> for Wrapping<i16> {
-    fn mul_assign(&mut self, rhs: Wrapping<i16>) {
-        self.0 = self.0.wrapping_mul(rhs.0)
+impl<T> BitAndAssign<Wrapping<T>> for Wrapping<T> where T: WrapInt {
+    fn bitand_assign(&mut self, rhs: Wrapping<T>) {
+        self.0 = self.0.wrap_and(rhs.0)
     }
 }
 
-impl Add<Wrapping<i32>> for Wrapping<i32> {
-    type Output = Wrapping<i32>
-    fn add(self, rhs: Wrapping<i32>) -> Wrapping<i32> {
-        Wrapping(self.0.wrapping_add(rhs.0))
+impl<T> BitOr<Wrapping<T>> for Wrapping<T> where T: WrapInt {
+    type Output = Wrapping<T>
+    fn bitor(self, rhs: Wrapping<T>) -> Wrapping<T> {
+        Wrapping(self.0.wrap_or(rhs.0))
     }
 }
 
-impl AddAssign<Wrapping<i32>> for Wrapping<i32> {
-    fn add_assign(&mut self, rhs: Wrapping<i32>) {
-        self.0 = self.0.wrapping_add(rhs.0)
+impl<T> BitOrAssign<Wrapping<T>> for Wrapping<T> where T: WrapInt {
+    fn bitor_assign(&mut self, rhs: Wrapping<T>) {
+        self.0 = self.0.wrap_or(rhs.0)
     }
 }
 
-impl Sub<Wrapping<i32>> for Wrapping<i32> {
-    type Output = Wrapping<i32>
-    fn sub(self, rhs: Wrapping<i32>) -> Wrapping<i32> {
-        Wrapping(self.0.wrapping_sub(rhs.0))
+impl<T> BitXor<Wrapping<T>> for Wrapping<T> where T: WrapInt {
+    type Output = Wrapping<T>
+    fn bitxor(self, rhs: Wrapping<T>) -> Wrapping<T> {
+        Wrapping(self.0.wrap_xor(rhs.0))
     }
 }
 
-impl SubAssign<Wrapping<i32>> for Wrapping<i32> {
-    fn sub_assign(&mut self, rhs: Wrapping<i32>) {
-        self.0 = self.0.wrapping_sub(rhs.0)
+impl<T> BitXorAssign<Wrapping<T>> for Wrapping<T> where T: WrapInt {
+    fn bitxor_assign(&mut self, rhs: Wrapping<T>) {
+        self.0 = self.0.wrap_xor(rhs.0)
     }
 }
 
-impl Mul<Wrapping<i32>> for Wrapping<i32> {
-    type Output = Wrapping<i32>
-    fn mul(self, rhs: Wrapping<i32>) -> Wrapping<i32> {
-        Wrapping(self.0.wrapping_mul(rhs.0))
+impl<T> Shl<usize> for Wrapping<T> where T: WrapInt {
+    type Output = Wrapping<T>
+    fn shl(self, rhs: usize) -> Wrapping<T> {
+        Wrapping(self.0.wrap_shl(rhs))
     }
 }
 
-impl MulAssign<Wrapping<i32>> for Wrapping<i32> {
-    fn mul_assign(&mut self, rhs: Wrapping<i32>) {
-        self.0 = self.0.wrapping_mul(rhs.0)
+impl<T> ShlAssign<usize> for Wrapping<T> where T: WrapInt {
+    fn shl_assign(&mut self, rhs: usize) {
+        self.0 = self.0.wrap_shl(rhs)
     }
 }
 
-impl Add<Wrapping<i64>> for Wrapping<i64> {
-    type Output = Wrapping<i64>
-    fn add(self, rhs: Wrapping<i64>) -> Wrapping<i64> {
-        Wrapping(self.0.wrapping_add(rhs.0))
+impl<T> Shr<usize> for Wrapping<T> where T: WrapInt {
+    type Output = Wrapping<T>
+    fn shr(self, rhs: usize) -> Wrapping<T> {
+        Wrapping(self.0.wrap_shr(rhs))
     }
 }
 
-impl AddAssign<Wrapping<i64>> for Wrapping<i64> {
-    fn add_assign(&mut self, rhs: Wrapping<i64>) {
-        self.0 = self.0.wrapping_add(rhs.0)
+impl<T> ShrAssign<usize> for Wrapping<T> where T: WrapInt {
+    fn shr_assign(&mut self, rhs: usize) {
+        self.0 = self.0.wrap_shr(rhs)
     }
 }
 
-impl Sub<Wrapping<i64>> for Wrapping<i64> {
-    type Output = Wrapping<i64>
-    fn sub(self, rhs: Wrapping<i64>) -> Wrapping<i64> {
-        Wrapping(self.0.wrapping_sub(rhs.0))
+impl<T> Neg for Wrapping<T> where T: WrapInt {
+    type Output = Wrapping<T>
+    fn neg(self) -> Wrapping<T> {
+        Wrapping(T::wrap_zero().wrap_sub(self.0))
     }
 }
 
-impl SubAssign<Wrapping<i64>> for Wrapping<i64> {
-    fn sub_assign(&mut self, rhs: Wrapping<i64>) {
-        self.0 = self.0.wrapping_sub(rhs.0)
+impl<T> Not for Wrapping<T> where T: WrapInt {
+    type Output = Wrapping<T>
+    fn not(self) -> Wrapping<T> {
+        Wrapping(self.0.wrap_not())
     }
 }
 
-impl Mul<Wrapping<i64>> for Wrapping<i64> {
-    type Output = Wrapping<i64>
-    fn mul(self, rhs: Wrapping<i64>) -> Wrapping<i64> {
-        Wrapping(self.0.wrapping_mul(rhs.0))
+impl<T> Wrapping<T> where T: WrapInt {
+    /// `self` raised to `exponent`.
+    pub fn pow(self, exponent: u32) -> Wrapping<T> {
+        let mut result = T::wrap_one()
+        let mut base = self.0
+        let mut left = exponent
+        while left > 0 {
+            if left % 2 == 1 {
+                result = result.wrap_mul(base)
+            }
+            left = left / 2
+            if left > 0 {
+                base = base.wrap_mul(base)
+            }
+        }
+        Wrapping(result)
     }
 }
 
-impl MulAssign<Wrapping<i64>> for Wrapping<i64> {
-    fn mul_assign(&mut self, rhs: Wrapping<i64>) {
-        self.0 = self.0.wrapping_mul(rhs.0)
+impl<T> Sum<Wrapping<T>> for Wrapping<T> where T: WrapInt {
+    fn sum_items(items: Vec<Wrapping<T>>) -> Wrapping<T> {
+        let mut total = T::wrap_zero()
+        for item in items {
+            total = total.wrap_add(item.0)
+        }
+        Wrapping(total)
     }
 }
 
-impl Add<Wrapping<isize>> for Wrapping<isize> {
-    type Output = Wrapping<isize>
-    fn add(self, rhs: Wrapping<isize>) -> Wrapping<isize> {
-        Wrapping(self.0.wrapping_add(rhs.0))
+impl<T> Product<Wrapping<T>> for Wrapping<T> where T: WrapInt {
+    fn product_items(items: Vec<Wrapping<T>>) -> Wrapping<T> {
+        let mut total = T::wrap_one()
+        for item in items {
+            total = total.wrap_mul(item.0)
+        }
+        Wrapping(total)
     }
 }
 
-impl AddAssign<Wrapping<isize>> for Wrapping<isize> {
-    fn add_assign(&mut self, rhs: Wrapping<isize>) {
-        self.0 = self.0.wrapping_add(rhs.0)
+/// An integer whose `+`, `-` and `*` stop at the type's bounds instead of overflowing.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct Saturating<T>(pub T)
+
+impl<T> Debug for Saturating<T> where T: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_debug(&self.0)
     }
 }
 
-impl Sub<Wrapping<isize>> for Wrapping<isize> {
-    type Output = Wrapping<isize>
-    fn sub(self, rhs: Wrapping<isize>) -> Wrapping<isize> {
-        Wrapping(self.0.wrapping_sub(rhs.0))
+impl<T> Display for Saturating<T> where T: Display {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_display(&self.0)
     }
 }
 
-impl SubAssign<Wrapping<isize>> for Wrapping<isize> {
-    fn sub_assign(&mut self, rhs: Wrapping<isize>) {
-        self.0 = self.0.wrapping_sub(rhs.0)
+impl<T> Add<Saturating<T>> for Saturating<T> where T: SaturateInt {
+    type Output = Saturating<T>
+    fn add(self, rhs: Saturating<T>) -> Saturating<T> {
+        Saturating(self.0.clamp_add(rhs.0))
     }
 }
 
-impl Mul<Wrapping<isize>> for Wrapping<isize> {
-    type Output = Wrapping<isize>
-    fn mul(self, rhs: Wrapping<isize>) -> Wrapping<isize> {
-        Wrapping(self.0.wrapping_mul(rhs.0))
+impl<T> AddAssign<Saturating<T>> for Saturating<T> where T: SaturateInt {
+    fn add_assign(&mut self, rhs: Saturating<T>) {
+        self.0 = self.0.clamp_add(rhs.0)
     }
 }
 
-impl MulAssign<Wrapping<isize>> for Wrapping<isize> {
-    fn mul_assign(&mut self, rhs: Wrapping<isize>) {
-        self.0 = self.0.wrapping_mul(rhs.0)
+impl<T> Sub<Saturating<T>> for Saturating<T> where T: SaturateInt {
+    type Output = Saturating<T>
+    fn sub(self, rhs: Saturating<T>) -> Saturating<T> {
+        Saturating(self.0.clamp_sub(rhs.0))
     }
 }
 
-impl Add<Wrapping<u8>> for Wrapping<u8> {
-    type Output = Wrapping<u8>
-    fn add(self, rhs: Wrapping<u8>) -> Wrapping<u8> {
-        Wrapping(self.0.wrapping_add(rhs.0))
+impl<T> SubAssign<Saturating<T>> for Saturating<T> where T: SaturateInt {
+    fn sub_assign(&mut self, rhs: Saturating<T>) {
+        self.0 = self.0.clamp_sub(rhs.0)
     }
 }
 
-impl AddAssign<Wrapping<u8>> for Wrapping<u8> {
-    fn add_assign(&mut self, rhs: Wrapping<u8>) {
-        self.0 = self.0.wrapping_add(rhs.0)
+impl<T> Mul<Saturating<T>> for Saturating<T> where T: SaturateInt {
+    type Output = Saturating<T>
+    fn mul(self, rhs: Saturating<T>) -> Saturating<T> {
+        Saturating(self.0.clamp_mul(rhs.0))
     }
 }
 
-impl Sub<Wrapping<u8>> for Wrapping<u8> {
-    type Output = Wrapping<u8>
-    fn sub(self, rhs: Wrapping<u8>) -> Wrapping<u8> {
-        Wrapping(self.0.wrapping_sub(rhs.0))
+impl<T> MulAssign<Saturating<T>> for Saturating<T> where T: SaturateInt {
+    fn mul_assign(&mut self, rhs: Saturating<T>) {
+        self.0 = self.0.clamp_mul(rhs.0)
     }
 }
 
-impl SubAssign<Wrapping<u8>> for Wrapping<u8> {
-    fn sub_assign(&mut self, rhs: Wrapping<u8>) {
-        self.0 = self.0.wrapping_sub(rhs.0)
+impl<T> Div<Saturating<T>> for Saturating<T> where T: SaturateInt {
+    type Output = Saturating<T>
+    #[track_caller]
+    fn div(self, rhs: Saturating<T>) -> Saturating<T> {
+        Saturating(self.0.clamp_div(rhs.0))
     }
 }
 
-impl Mul<Wrapping<u8>> for Wrapping<u8> {
-    type Output = Wrapping<u8>
-    fn mul(self, rhs: Wrapping<u8>) -> Wrapping<u8> {
-        Wrapping(self.0.wrapping_mul(rhs.0))
+impl<T> DivAssign<Saturating<T>> for Saturating<T> where T: SaturateInt {
+    #[track_caller]
+    fn div_assign(&mut self, rhs: Saturating<T>) {
+        self.0 = self.0.clamp_div(rhs.0)
     }
 }
 
-impl MulAssign<Wrapping<u8>> for Wrapping<u8> {
-    fn mul_assign(&mut self, rhs: Wrapping<u8>) {
-        self.0 = self.0.wrapping_mul(rhs.0)
+impl<T> Rem<Saturating<T>> for Saturating<T> where T: SaturateInt {
+    type Output = Saturating<T>
+    #[track_caller]
+    fn rem(self, rhs: Saturating<T>) -> Saturating<T> {
+        Saturating(self.0.clamp_rem(rhs.0))
     }
 }
 
-impl Add<Wrapping<u16>> for Wrapping<u16> {
-    type Output = Wrapping<u16>
-    fn add(self, rhs: Wrapping<u16>) -> Wrapping<u16> {
-        Wrapping(self.0.wrapping_add(rhs.0))
+impl<T> RemAssign<Saturating<T>> for Saturating<T> where T: SaturateInt {
+    #[track_caller]
+    fn rem_assign(&mut self, rhs: Saturating<T>) {
+        self.0 = self.0.clamp_rem(rhs.0)
     }
 }
 
-impl AddAssign<Wrapping<u16>> for Wrapping<u16> {
-    fn add_assign(&mut self, rhs: Wrapping<u16>) {
-        self.0 = self.0.wrapping_add(rhs.0)
+impl<T> BitAnd<Saturating<T>> for Saturating<T> where T: SaturateInt {
+    type Output = Saturating<T>
+    fn bitand(self, rhs: Saturating<T>) -> Saturating<T> {
+        Saturating(self.0.wrap_and(rhs.0))
     }
 }
 
-impl Sub<Wrapping<u16>> for Wrapping<u16> {
-    type Output = Wrapping<u16>
-    fn sub(self, rhs: Wrapping<u16>) -> Wrapping<u16> {
-        Wrapping(self.0.wrapping_sub(rhs.0))
+impl<T> BitAndAssign<Saturating<T>> for Saturating<T> where T: SaturateInt {
+    fn bitand_assign(&mut self, rhs: Saturating<T>) {
+        self.0 = self.0.wrap_and(rhs.0)
     }
 }
 
-impl SubAssign<Wrapping<u16>> for Wrapping<u16> {
-    fn sub_assign(&mut self, rhs: Wrapping<u16>) {
-        self.0 = self.0.wrapping_sub(rhs.0)
+impl<T> BitOr<Saturating<T>> for Saturating<T> where T: SaturateInt {
+    type Output = Saturating<T>
+    fn bitor(self, rhs: Saturating<T>) -> Saturating<T> {
+        Saturating(self.0.wrap_or(rhs.0))
     }
 }
 
-impl Mul<Wrapping<u16>> for Wrapping<u16> {
-    type Output = Wrapping<u16>
-    fn mul(self, rhs: Wrapping<u16>) -> Wrapping<u16> {
-        Wrapping(self.0.wrapping_mul(rhs.0))
+impl<T> BitOrAssign<Saturating<T>> for Saturating<T> where T: SaturateInt {
+    fn bitor_assign(&mut self, rhs: Saturating<T>) {
+        self.0 = self.0.wrap_or(rhs.0)
     }
 }
 
-impl MulAssign<Wrapping<u16>> for Wrapping<u16> {
-    fn mul_assign(&mut self, rhs: Wrapping<u16>) {
-        self.0 = self.0.wrapping_mul(rhs.0)
+impl<T> BitXor<Saturating<T>> for Saturating<T> where T: SaturateInt {
+    type Output = Saturating<T>
+    fn bitxor(self, rhs: Saturating<T>) -> Saturating<T> {
+        Saturating(self.0.wrap_xor(rhs.0))
     }
 }
 
-impl Add<Wrapping<u32>> for Wrapping<u32> {
-    type Output = Wrapping<u32>
-    fn add(self, rhs: Wrapping<u32>) -> Wrapping<u32> {
-        Wrapping(self.0.wrapping_add(rhs.0))
+impl<T> BitXorAssign<Saturating<T>> for Saturating<T> where T: SaturateInt {
+    fn bitxor_assign(&mut self, rhs: Saturating<T>) {
+        self.0 = self.0.wrap_xor(rhs.0)
     }
 }
 
-impl AddAssign<Wrapping<u32>> for Wrapping<u32> {
-    fn add_assign(&mut self, rhs: Wrapping<u32>) {
-        self.0 = self.0.wrapping_add(rhs.0)
+impl<T> Neg for Saturating<T> where T: SaturateInt {
+    type Output = Saturating<T>
+    fn neg(self) -> Saturating<T> {
+        Saturating(T::wrap_zero().clamp_sub(self.0))
     }
 }
 
-impl Sub<Wrapping<u32>> for Wrapping<u32> {
-    type Output = Wrapping<u32>
-    fn sub(self, rhs: Wrapping<u32>) -> Wrapping<u32> {
-        Wrapping(self.0.wrapping_sub(rhs.0))
+impl<T> Not for Saturating<T> where T: SaturateInt {
+    type Output = Saturating<T>
+    fn not(self) -> Saturating<T> {
+        Saturating(self.0.wrap_not())
     }
 }
 
-impl SubAssign<Wrapping<u32>> for Wrapping<u32> {
-    fn sub_assign(&mut self, rhs: Wrapping<u32>) {
-        self.0 = self.0.wrapping_sub(rhs.0)
+impl<T> Saturating<T> where T: SaturateInt {
+    /// `self` raised to `exponent`.
+    pub fn pow(self, exponent: u32) -> Saturating<T> {
+        let mut result = T::wrap_one()
+        let mut base = self.0
+        let mut left = exponent
+        while left > 0 {
+            if left % 2 == 1 {
+                result = result.clamp_mul(base)
+            }
+            left = left / 2
+            if left > 0 {
+                base = base.clamp_mul(base)
+            }
+        }
+        Saturating(result)
     }
 }
 
-impl Mul<Wrapping<u32>> for Wrapping<u32> {
-    type Output = Wrapping<u32>
-    fn mul(self, rhs: Wrapping<u32>) -> Wrapping<u32> {
-        Wrapping(self.0.wrapping_mul(rhs.0))
+impl Sum<i128> for i128 {
+    #[track_caller]
+    fn sum_items(items: Vec<i128>) -> i128 {
+        let mut total: i128 = 0
+        for item in items {
+            total = total + item
+        }
+        total
     }
 }
 
-impl MulAssign<Wrapping<u32>> for Wrapping<u32> {
-    fn mul_assign(&mut self, rhs: Wrapping<u32>) {
-        self.0 = self.0.wrapping_mul(rhs.0)
+impl Sum<&i128> for i128 {
+    #[track_caller]
+    fn sum_items(items: Vec<&i128>) -> i128 {
+        let mut total: i128 = 0
+        for item in items {
+            total = total + *item
+        }
+        total
     }
 }
 
-impl Add<Wrapping<u64>> for Wrapping<u64> {
-    type Output = Wrapping<u64>
-    fn add(self, rhs: Wrapping<u64>) -> Wrapping<u64> {
-        Wrapping(self.0.wrapping_add(rhs.0))
+impl Product<i128> for i128 {
+    #[track_caller]
+    fn product_items(items: Vec<i128>) -> i128 {
+        let mut total: i128 = 1
+        for item in items {
+            total = total * item
+        }
+        total
     }
 }
 
-impl AddAssign<Wrapping<u64>> for Wrapping<u64> {
-    fn add_assign(&mut self, rhs: Wrapping<u64>) {
-        self.0 = self.0.wrapping_add(rhs.0)
+impl Product<&i128> for i128 {
+    #[track_caller]
+    fn product_items(items: Vec<&i128>) -> i128 {
+        let mut total: i128 = 1
+        for item in items {
+            total = total * *item
+        }
+        total
     }
 }
 
-impl Sub<Wrapping<u64>> for Wrapping<u64> {
-    type Output = Wrapping<u64>
-    fn sub(self, rhs: Wrapping<u64>) -> Wrapping<u64> {
-        Wrapping(self.0.wrapping_sub(rhs.0))
+impl Sum<u128> for u128 {
+    #[track_caller]
+    fn sum_items(items: Vec<u128>) -> u128 {
+        let mut total: u128 = 0
+        for item in items {
+            total = total + item
+        }
+        total
     }
 }
 
-impl SubAssign<Wrapping<u64>> for Wrapping<u64> {
-    fn sub_assign(&mut self, rhs: Wrapping<u64>) {
-        self.0 = self.0.wrapping_sub(rhs.0)
+impl Sum<&u128> for u128 {
+    #[track_caller]
+    fn sum_items(items: Vec<&u128>) -> u128 {
+        let mut total: u128 = 0
+        for item in items {
+            total = total + *item
+        }
+        total
     }
 }
 
-impl Mul<Wrapping<u64>> for Wrapping<u64> {
-    type Output = Wrapping<u64>
-    fn mul(self, rhs: Wrapping<u64>) -> Wrapping<u64> {
-        Wrapping(self.0.wrapping_mul(rhs.0))
+impl Product<u128> for u128 {
+    #[track_caller]
+    fn product_items(items: Vec<u128>) -> u128 {
+        let mut total: u128 = 1
+        for item in items {
+            total = total * item
+        }
+        total
     }
 }
 
-impl MulAssign<Wrapping<u64>> for Wrapping<u64> {
-    fn mul_assign(&mut self, rhs: Wrapping<u64>) {
-        self.0 = self.0.wrapping_mul(rhs.0)
-    }
-}
-
-impl Add<Wrapping<usize>> for Wrapping<usize> {
-    type Output = Wrapping<usize>
-    fn add(self, rhs: Wrapping<usize>) -> Wrapping<usize> {
-        Wrapping(self.0.wrapping_add(rhs.0))
-    }
-}
-
-impl AddAssign<Wrapping<usize>> for Wrapping<usize> {
-    fn add_assign(&mut self, rhs: Wrapping<usize>) {
-        self.0 = self.0.wrapping_add(rhs.0)
-    }
-}
-
-impl Sub<Wrapping<usize>> for Wrapping<usize> {
-    type Output = Wrapping<usize>
-    fn sub(self, rhs: Wrapping<usize>) -> Wrapping<usize> {
-        Wrapping(self.0.wrapping_sub(rhs.0))
-    }
-}
-
-impl SubAssign<Wrapping<usize>> for Wrapping<usize> {
-    fn sub_assign(&mut self, rhs: Wrapping<usize>) {
-        self.0 = self.0.wrapping_sub(rhs.0)
-    }
-}
-
-impl Mul<Wrapping<usize>> for Wrapping<usize> {
-    type Output = Wrapping<usize>
-    fn mul(self, rhs: Wrapping<usize>) -> Wrapping<usize> {
-        Wrapping(self.0.wrapping_mul(rhs.0))
-    }
-}
-
-impl MulAssign<Wrapping<usize>> for Wrapping<usize> {
-    fn mul_assign(&mut self, rhs: Wrapping<usize>) {
-        self.0 = self.0.wrapping_mul(rhs.0)
+impl Product<&u128> for u128 {
+    #[track_caller]
+    fn product_items(items: Vec<&u128>) -> u128 {
+        let mut total: u128 = 1
+        for item in items {
+            total = total * *item
+        }
+        total
     }
 }

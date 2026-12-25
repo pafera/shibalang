@@ -1,5 +1,6 @@
 // `std::f64`: the constants of `f64`, in `consts`.
 use std::libc
+use std::num::FpCategory
 
 /// The difference between 1.0 and the next larger `f64`.
 pub const EPSILON: f64 = f64::EPSILON
@@ -238,5 +239,69 @@ impl f64 {
             x = max
         }
         x
+    }
+}
+
+// What Rust asks of a float's bits.
+impl f64 {
+    /// Which kind of number it is.
+    pub fn classify(self) -> FpCategory {
+        let bits = self.to_bits()
+        let exponent = bits & 0x7ff0_0000_0000_0000
+        let mantissa = bits & 0x000f_ffff_ffff_ffff
+        if exponent == 0x7ff0_0000_0000_0000 {
+            if mantissa == 0 {
+                return FpCategory::Infinite
+            }
+            return FpCategory::Nan
+        }
+        if exponent != 0 {
+            return FpCategory::Normal
+        }
+        if mantissa == 0 {
+            return FpCategory::Zero
+        }
+        FpCategory::Subnormal
+    }
+    /// Whether it is neither zero, infinite, subnormal nor NaN.
+    pub fn is_normal(self) -> bool {
+        self.classify() == FpCategory::Normal
+    }
+    /// Whether it is subnormal.
+    pub fn is_subnormal(self) -> bool {
+        self.classify() == FpCategory::Subnormal
+    }
+    /// The least number greater than `self`.
+    pub fn next_up(self) -> f64 {
+        let bits = self.to_bits()
+        if self.is_nan() || self == f64::INFINITY {
+            return self
+        }
+        if self == 0.0 {
+            return f64::from_bits(1)
+        }
+        if self > 0.0 {
+            return f64::from_bits(bits + 1)
+        }
+        f64::from_bits(bits - 1)
+    }
+    /// The greatest number less than `self`.
+    pub fn next_down(self) -> f64 {
+        -(-self).next_up()
+    }
+    /// Half of `self + other`, without overflow.
+    pub fn midpoint(self, other: f64) -> f64 {
+        let low = f64::MIN_POSITIVE * 2.0
+        let high = f64::MAX / 2.0
+        if self.abs() <= high && other.abs() <= high {
+            return (self + other) / 2.0
+        }
+        if self.abs() < low {
+            return self + other / 2.0
+        }
+        if other.abs() < low {
+            return self / 2.0 + other
+        }
+        self / 2.0 + other / 2.0
     }
 }

@@ -429,3 +429,64 @@ impl<T, E> Result<Option<T>, E> {
         }
     }
 }
+
+impl<T> Option<T> {
+    /// Call `f` with a reference to the value, and pass it on.
+    pub fn inspect<F>(self, f: F) -> Option<T> where F: FnOnce(&T) {
+        if let Some(value) = &self {
+            f(value)
+        }
+        self
+    }
+    /// The value, which must be there.
+    pub unsafe fn unwrap_unchecked(self) -> T {
+        self.unwrap()
+    }
+    /// The value, first set to `T::default()` when there is none.
+    pub fn get_or_insert_default(&mut self) -> &mut T where T: Default {
+        self.get_or_insert_with(fn() { T::default() })
+    }
+    /// The value as a slice of one, or an empty slice.
+    pub fn as_slice(&self) -> &[T] {
+        match self {
+            Some(value) => std::slice::from_ref(value)
+            None => &[]
+        }
+    }
+    /// `as_slice`, to change.
+    pub fn as_mut_slice(&mut self) -> &mut [T] {
+        match self {
+            Some(value) => std::slice::from_mut(value)
+            None => unsafe {
+                std::slice::from_raw_parts_mut(std::ptr::dangling_mut::<T>(), 0)
+            }
+        }
+    }
+}
+
+impl<T, U> Option<(T, U)> {
+    /// The two halves apart.
+    pub fn unzip(self) -> (Option<T>, Option<U>) {
+        match self {
+            Some((left, right)) => (Some(left), Some(right))
+            None => (None, None)
+        }
+    }
+}
+
+impl<T> Option<&mut T> {
+    /// A clone of the referenced value.
+    pub fn cloned(self) -> Option<T> where T: Clone {
+        match self {
+            Some(value) => Some(value.clone())
+            None => None
+        }
+    }
+    /// A copy of the referenced value.
+    pub fn copied(self) -> Option<T> where T: Copy {
+        match self {
+            Some(value) => Some(*value)
+            None => None
+        }
+    }
+}

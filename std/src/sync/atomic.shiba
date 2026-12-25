@@ -1411,3 +1411,569 @@ pub enum Ordering {
     AcqRel
     SeqCst
 }
+
+impl AtomicBool {
+    /// `compare_exchange`, which never fails without a reason here.
+    pub fn compare_exchange_weak(&self, current: bool, new: bool) -> Result<bool, bool> {
+        self.compare_exchange(current, new)
+    }
+    /// `!(old & value)` stored, returning the old value.
+    pub fn fetch_nand(&self, value: bool) -> bool {
+        let mut current = self.load()
+        loop {
+            match self.compare_exchange(current, !(current & value)) {
+                Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// The pointer to the value.
+    pub fn as_ptr(&self) -> *mut bool {
+        self.target() as *mut bool
+    }
+    /// Store what `change` makes of the value, trying again when another thread
+    /// changed it: the old value, or `Err` of it when `change` gives `None`.
+    pub fn fetch_update<F>(&self, change: F) -> Result<
+        bool,
+        bool,
+    > where F: FnMut(bool) -> Option<bool> {
+        let mut change = change
+        let mut current = self.load()
+        loop {
+            let Some(next) = change(current) else {
+                return Err(current)
+            }
+            match self.compare_exchange(current, next) {
+                Ok(old) => return Ok(old)
+                Err(found) => current = found
+            }
+        }
+    }
+    /// Store the opposite, returning the old value.
+    pub fn fetch_not(&self) -> bool {
+        self.fetch_xor(true)
+    }
+}
+
+impl From<bool> for AtomicBool {
+    fn from(value: bool) -> AtomicBool {
+        AtomicBool::new(value)
+    }
+}
+
+impl AtomicI8 {
+    /// `compare_exchange`, which never fails without a reason here.
+    pub fn compare_exchange_weak(&self, current: i8, new: i8) -> Result<i8, i8> {
+        self.compare_exchange(current, new)
+    }
+    /// `!(old & value)` stored, returning the old value.
+    pub fn fetch_nand(&self, value: i8) -> i8 {
+        let mut current = self.load()
+        loop {
+            match self.compare_exchange(current, !(current & value)) {
+                Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// The pointer to the value.
+    pub fn as_ptr(&self) -> *mut i8 {
+        self.target() as *mut i8
+    }
+}
+
+impl From<i8> for AtomicI8 {
+    fn from(value: i8) -> AtomicI8 {
+        AtomicI8::new(value)
+    }
+}
+
+impl AtomicI16 {
+    /// `compare_exchange`, which never fails without a reason here.
+    pub fn compare_exchange_weak(&self, current: i16, new: i16) -> Result<i16, i16> {
+        self.compare_exchange(current, new)
+    }
+    /// `!(old & value)` stored, returning the old value.
+    pub fn fetch_nand(&self, value: i16) -> i16 {
+        let mut current = self.load()
+        loop {
+            match self.compare_exchange(current, !(current & value)) {
+                Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// The pointer to the value.
+    pub fn as_ptr(&self) -> *mut i16 {
+        self.target() as *mut i16
+    }
+}
+
+impl From<i16> for AtomicI16 {
+    fn from(value: i16) -> AtomicI16 {
+        AtomicI16::new(value)
+    }
+}
+
+impl AtomicI32 {
+    /// `compare_exchange`, which never fails without a reason here.
+    pub fn compare_exchange_weak(&self, current: i32, new: i32) -> Result<i32, i32> {
+        self.compare_exchange(current, new)
+    }
+    /// `!(old & value)` stored, returning the old value.
+    pub fn fetch_nand(&self, value: i32) -> i32 {
+        let mut current = self.load()
+        loop {
+            match self.compare_exchange(current, !(current & value)) {
+                Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// The pointer to the value.
+    pub fn as_ptr(&self) -> *mut i32 {
+        self.target() as *mut i32
+    }
+}
+
+impl From<i32> for AtomicI32 {
+    fn from(value: i32) -> AtomicI32 {
+        AtomicI32::new(value)
+    }
+}
+
+impl AtomicI64 {
+    /// `compare_exchange`, which never fails without a reason here.
+    pub fn compare_exchange_weak(&self, current: i64, new: i64) -> Result<i64, i64> {
+        self.compare_exchange(current, new)
+    }
+    /// `!(old & value)` stored, returning the old value.
+    pub fn fetch_nand(&self, value: i64) -> i64 {
+        let mut current = self.load()
+        loop {
+            match self.compare_exchange(current, !(current & value)) {
+                Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// The pointer to the value.
+    pub fn as_ptr(&self) -> *mut i64 {
+        self.target() as *mut i64
+    }
+}
+
+impl From<i64> for AtomicI64 {
+    fn from(value: i64) -> AtomicI64 {
+        AtomicI64::new(value)
+    }
+}
+
+impl AtomicU8 {
+    /// `compare_exchange`, which never fails without a reason here.
+    pub fn compare_exchange_weak(&self, current: u8, new: u8) -> Result<u8, u8> {
+        self.compare_exchange(current, new)
+    }
+    /// `!(old & value)` stored, returning the old value.
+    pub fn fetch_nand(&self, value: u8) -> u8 {
+        let mut current = self.load()
+        loop {
+            match self.compare_exchange(current, !(current & value)) {
+                Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// The pointer to the value.
+    pub fn as_ptr(&self) -> *mut u8 {
+        self.target() as *mut u8
+    }
+}
+
+impl From<u8> for AtomicU8 {
+    fn from(value: u8) -> AtomicU8 {
+        AtomicU8::new(value)
+    }
+}
+
+impl AtomicU16 {
+    /// `compare_exchange`, which never fails without a reason here.
+    pub fn compare_exchange_weak(&self, current: u16, new: u16) -> Result<u16, u16> {
+        self.compare_exchange(current, new)
+    }
+    /// `!(old & value)` stored, returning the old value.
+    pub fn fetch_nand(&self, value: u16) -> u16 {
+        let mut current = self.load()
+        loop {
+            match self.compare_exchange(current, !(current & value)) {
+                Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// The pointer to the value.
+    pub fn as_ptr(&self) -> *mut u16 {
+        self.target() as *mut u16
+    }
+}
+
+impl From<u16> for AtomicU16 {
+    fn from(value: u16) -> AtomicU16 {
+        AtomicU16::new(value)
+    }
+}
+
+impl AtomicU32 {
+    /// `compare_exchange`, which never fails without a reason here.
+    pub fn compare_exchange_weak(&self, current: u32, new: u32) -> Result<u32, u32> {
+        self.compare_exchange(current, new)
+    }
+    /// `!(old & value)` stored, returning the old value.
+    pub fn fetch_nand(&self, value: u32) -> u32 {
+        let mut current = self.load()
+        loop {
+            match self.compare_exchange(current, !(current & value)) {
+                Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// The pointer to the value.
+    pub fn as_ptr(&self) -> *mut u32 {
+        self.target() as *mut u32
+    }
+}
+
+impl From<u32> for AtomicU32 {
+    fn from(value: u32) -> AtomicU32 {
+        AtomicU32::new(value)
+    }
+}
+
+impl AtomicU64 {
+    /// `compare_exchange`, which never fails without a reason here.
+    pub fn compare_exchange_weak(&self, current: u64, new: u64) -> Result<u64, u64> {
+        self.compare_exchange(current, new)
+    }
+    /// `!(old & value)` stored, returning the old value.
+    pub fn fetch_nand(&self, value: u64) -> u64 {
+        let mut current = self.load()
+        loop {
+            match self.compare_exchange(current, !(current & value)) {
+                Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// The pointer to the value.
+    pub fn as_ptr(&self) -> *mut u64 {
+        self.target() as *mut u64
+    }
+}
+
+impl From<u64> for AtomicU64 {
+    fn from(value: u64) -> AtomicU64 {
+        AtomicU64::new(value)
+    }
+}
+
+impl AtomicUsize {
+    /// `compare_exchange`, which never fails without a reason here.
+    pub fn compare_exchange_weak(&self, current: usize, new: usize) -> Result<usize, usize> {
+        self.compare_exchange(current, new)
+    }
+    /// `!(old & value)` stored, returning the old value.
+    pub fn fetch_nand(&self, value: usize) -> usize {
+        let mut current = self.load()
+        loop {
+            match self.compare_exchange(current, !(current & value)) {
+                Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// The pointer to the value.
+    pub fn as_ptr(&self) -> *mut usize {
+        self.target() as *mut usize
+    }
+}
+
+impl From<usize> for AtomicUsize {
+    fn from(value: usize) -> AtomicUsize {
+        AtomicUsize::new(value)
+    }
+}
+
+impl<T> AtomicPtr<T> {
+    /// `compare_exchange`, which never fails without a reason here.
+    pub fn compare_exchange_weak(&self, current: *mut T, new: *mut T) -> Result<*mut T, *mut T> {
+        self.compare_exchange(current, new)
+    }
+    /// Store what `change` makes of the value, trying again when another thread
+    /// changed it: the old value, or `Err` of it when `change` gives `None`.
+    pub fn fetch_update<F>(&self, change: F) -> Result<
+        *mut T,
+        *mut T,
+    > where F: FnMut(*mut T) -> Option<*mut T> {
+        let mut change = change
+        let mut current = self.load()
+        loop {
+            let Some(next) = change(current) else {
+                return Err(current)
+            }
+            match self.compare_exchange(current, next) {
+                Ok(old) => return Ok(old)
+                Err(found) => current = found
+            }
+        }
+    }
+}
+
+impl<T> Default for AtomicPtr<T> {
+    fn default() -> AtomicPtr<T> {
+        AtomicPtr::new(std::ptr::null_mut())
+    }
+}
+
+/// Order this thread's memory operations with other threads'. Every atomic
+/// operation is sequentially consistent, and so is this.
+pub fn fence(_order: Ordering) {
+    let place = AtomicU32::new(0)
+    let _ = place.swap(1)
+}
+
+/// Keep the compiler from moving memory operations across the call.
+pub fn compiler_fence(order: Ordering) {
+    fence(order)
+}
+
+/// An `isize` that threads may share and change through `&self`.
+pub struct AtomicIsize { value: isize }
+
+impl Default for AtomicIsize {
+    fn default() -> AtomicIsize {
+        AtomicIsize::new(0)
+    }
+}
+
+impl AtomicIsize {
+    /// An atomic holding `value`.
+    pub const fn new(value: isize) -> AtomicIsize {
+        AtomicIsize { value }
+    }
+    /// The value now.
+    pub fn load(&self) -> isize {
+        let raw = unsafe {
+            shiba_rt_atomic_load_64(self.target())
+        }
+        raw as isize
+    }
+    /// Replace the value.
+    pub fn store(&self, value: isize) {
+        unsafe {
+            shiba_rt_atomic_store_64(self.target(), value as u64)
+        }
+    }
+    /// Replace the value, returning the old one.
+    pub fn swap(&self, value: isize) -> isize {
+        let raw = unsafe {
+            shiba_rt_atomic_swap_64(self.target(), value as u64)
+        }
+        raw as isize
+    }
+    /// Store `new` if the value is `current`: `Ok` with the old value when it
+    /// was stored, `Err` with the value found when it was not.
+    pub fn compare_exchange(&self, current: isize, new: isize) -> Result<isize, isize> {
+        let raw = unsafe {
+            shiba_rt_atomic_cas_64(self.target(), current as u64, new as u64)
+        }
+        let found = raw as isize
+        if found == current {
+            return Ok(found)
+        }
+        Err(found)
+    }
+    /// Keep the smaller of the value and `value`, returning the old value.
+    pub fn fetch_min(&self, value: isize) -> isize {
+        let mut current = self.load()
+        loop {
+            if current <= value {
+                return current
+            }
+            match self.compare_exchange(current, value) {
+                Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// Store what `change` makes of the value, trying again when another thread
+    /// changed it: the old value, or `Err` of it when `change` gives `None`.
+    pub fn fetch_update<F>(&self, change: F) -> Result<
+        isize,
+        isize,
+    > where F: FnMut(isize) -> Option<isize> {
+        let mut change = change
+        let mut current = self.load()
+        loop {
+            let Some(next) = change(current) else {
+                return Err(current)
+            }
+            match self.compare_exchange(current, next) {
+                Ok(old) => return Ok(old)
+                Err(found) => current = found
+            }
+        }
+    }
+    /// Keep the larger of the value and `value`, returning the old value.
+    pub fn fetch_max(&self, value: isize) -> isize {
+        let mut current = self.load()
+        loop {
+            if current >= value {
+                return current
+            }
+            match self.compare_exchange(current, value) {
+                Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// The value, taking the atomic apart.
+    pub fn into_inner(self) -> isize {
+        self.value
+    }
+    /// The value, reached through the exclusive borrow.
+    pub fn get_mut(&mut self) -> &mut isize {
+        &mut self.value
+    }
+    fn target(&self) -> *mut u64 {
+        &self.value as *const isize as *mut isize as *mut u64
+    }
+    /// Add `value`, wrapping on overflow, returning the old value.
+    pub fn fetch_add(&self, value: isize) -> isize {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_64(self.target(), 0, value as u64)
+        }
+        raw as isize
+    }
+    /// Subtract `value`, wrapping on overflow, returning the old value.
+    pub fn fetch_sub(&self, value: isize) -> isize {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_64(self.target(), 1, value as u64)
+        }
+        raw as isize
+    }
+    /// Bitwise-and with `value`, returning the old value.
+    pub fn fetch_and(&self, value: isize) -> isize {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_64(self.target(), 2, value as u64)
+        }
+        raw as isize
+    }
+    /// Bitwise-or with `value`, returning the old value.
+    pub fn fetch_or(&self, value: isize) -> isize {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_64(self.target(), 3, value as u64)
+        }
+        raw as isize
+    }
+    /// Bitwise-xor with `value`, returning the old value.
+    pub fn fetch_xor(&self, value: isize) -> isize {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_64(self.target(), 4, value as u64)
+        }
+        raw as isize
+    }
+}
+
+impl AtomicIsize {
+    /// `compare_exchange`, which never fails without a reason here.
+    pub fn compare_exchange_weak(&self, current: isize, new: isize) -> Result<isize, isize> {
+        self.compare_exchange(current, new)
+    }
+    /// `!(old & value)` stored, returning the old value.
+    pub fn fetch_nand(&self, value: isize) -> isize {
+        let mut current = self.load()
+        loop {
+            match self.compare_exchange(current, !(current & value)) {
+                Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// The pointer to the value.
+    pub fn as_ptr(&self) -> *mut isize {
+        self.target() as *mut isize
+    }
+}
+
+impl From<isize> for AtomicIsize {
+    fn from(value: isize) -> AtomicIsize {
+        AtomicIsize::new(value)
+    }
+}
+
+impl std::fmt::Debug for AtomicBool {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_debug(&self.load())
+    }
+}
+
+impl std::fmt::Debug for AtomicI8 {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_debug(&self.load())
+    }
+}
+
+impl std::fmt::Debug for AtomicI16 {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_debug(&self.load())
+    }
+}
+
+impl std::fmt::Debug for AtomicI32 {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_debug(&self.load())
+    }
+}
+
+impl std::fmt::Debug for AtomicI64 {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_debug(&self.load())
+    }
+}
+
+impl std::fmt::Debug for AtomicU8 {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_debug(&self.load())
+    }
+}
+
+impl std::fmt::Debug for AtomicU16 {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_debug(&self.load())
+    }
+}
+
+impl std::fmt::Debug for AtomicU32 {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_debug(&self.load())
+    }
+}
+
+impl std::fmt::Debug for AtomicU64 {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_debug(&self.load())
+    }
+}
+
+impl std::fmt::Debug for AtomicUsize {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_debug(&self.load())
+    }
+}
+
+impl std::fmt::Debug for AtomicIsize {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_debug(&self.load())
+    }
+}

@@ -101,6 +101,36 @@ pub enum Bound<T> {
     Unbounded
 }
 
+impl<T> Bound<T> {
+    /// The bound of a reference to the value.
+    pub fn as_ref(&self) -> Bound<&T> {
+        match self {
+            Bound::Included(value) => Bound::Included(value)
+            Bound::Excluded(value) => Bound::Excluded(value)
+            Bound::Unbounded => Bound::Unbounded
+        }
+    }
+    /// The bound of what `f` makes of the value.
+    pub fn map<U, F>(self, f: F) -> Bound<U> where F: FnOnce(T) -> U {
+        match self {
+            Bound::Included(value) => Bound::Included(f(value))
+            Bound::Excluded(value) => Bound::Excluded(f(value))
+            Bound::Unbounded => Bound::Unbounded
+        }
+    }
+}
+
+impl<T> Bound<&T> where T: Clone {
+    /// The bound of a clone of the value.
+    pub fn cloned(self) -> Bound<T> {
+        match self {
+            Bound::Included(value) => Bound::Included(value.clone())
+            Bound::Excluded(value) => Bound::Excluded(value.clone())
+            Bound::Unbounded => Bound::Unbounded
+        }
+    }
+}
+
 /// A range of `T`, whichever of the range types or a pair of `Bound`s.
 pub trait RangeBounds<T> where T: ?Sized {
     /// The start of the range.
@@ -240,6 +270,10 @@ impl<'a, T> RangeBounds<T> for (Bound<&'a T>, Bound<&'a T>) where T: ?Sized {
 }
 
 impl<T> Range<T> {
+    /// Whether the range holds nothing.
+    pub fn is_empty(&self) -> bool where T: PartialOrd<T> {
+        !is_lt(self.start.partial_cmp(&self.end))
+    }
     /// Whether `item` is in the range.
     pub fn contains<U>(&self, item: &U) -> bool where T: PartialOrd<U>, U: PartialOrd<T> {
         RangeBounds::contains(self, item)
@@ -545,6 +579,18 @@ impl<B, C> ControlFlow<B, C> {
 }
 
 impl<T> RangeInclusive<T> {
+    /// `start..=end`.
+    pub const fn new(start: T, end: T) -> RangeInclusive<T> {
+        RangeInclusive {
+            start,
+            end,
+            exhausted: false,
+        }
+    }
+    /// Whether the range holds nothing.
+    pub fn is_empty(&self) -> bool where T: PartialOrd<T> {
+        self.exhausted || !is_le(self.start.partial_cmp(&self.end))
+    }
     /// The lower bound.
     pub fn start(&self) -> &T {
         &self.start
@@ -556,5 +602,67 @@ impl<T> RangeInclusive<T> {
     /// Both bounds.
     pub fn into_inner(self) -> (T, T) {
         (self.start, self.end)
+    }
+}
+
+impl<T> PartialEq for RangeFrom<T> where T: PartialEq {
+    fn eq(&self, other: &RangeFrom<T>) -> bool {
+        self.start == other.start
+    }
+}
+
+impl<T> PartialEq for RangeTo<T> where T: PartialEq {
+    fn eq(&self, other: &RangeTo<T>) -> bool {
+        self.end == other.end
+    }
+}
+
+impl<T> PartialEq for RangeToInclusive<T> where T: PartialEq {
+    fn eq(&self, other: &RangeToInclusive<T>) -> bool {
+        self.end == other.end
+    }
+}
+
+impl<T> PartialEq for RangeInclusive<T> where T: PartialEq {
+    fn eq(&self, other: &RangeInclusive<T>) -> bool {
+        self.start == other.start && self.end == other.end && self.exhausted == other.exhausted
+    }
+}
+
+impl<T> Eq for Range<T> where T: Eq {}
+
+impl<T> Eq for RangeInclusive<T> where T: Eq {}
+
+impl<T> Eq for RangeFrom<T> where T: Eq {}
+
+impl<T> Eq for RangeTo<T> where T: Eq {}
+
+impl<T> Eq for RangeToInclusive<T> where T: Eq {}
+
+impl<T> Clone for RangeInclusive<T> where T: Clone {
+    fn clone(&self) -> RangeInclusive<T> {
+        RangeInclusive {
+            start: self.start.clone(),
+            end: self.end.clone(),
+            exhausted: self.exhausted,
+        }
+    }
+}
+
+impl<T> Clone for RangeFrom<T> where T: Clone {
+    fn clone(&self) -> RangeFrom<T> {
+        RangeFrom { start: self.start.clone() }
+    }
+}
+
+impl<T> Clone for RangeTo<T> where T: Clone {
+    fn clone(&self) -> RangeTo<T> {
+        RangeTo { end: self.end.clone() }
+    }
+}
+
+impl<T> Clone for RangeToInclusive<T> where T: Clone {
+    fn clone(&self) -> RangeToInclusive<T> {
+        RangeToInclusive { end: self.end.clone() }
     }
 }

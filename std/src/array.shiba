@@ -34,10 +34,7 @@ pub struct TryFromSliceError {
 
 impl Display for TryFromSliceError {
     fn fmt(&self, formatter: &mut Formatter) {
-        formatter.write_str("a slice of ")
-        formatter.write_display(&self.len)
-        formatter.write_str(" elements is no array of ")
-        formatter.write_display(&self.want)
+        formatter.pad("could not convert slice to array")
     }
 }
 
@@ -77,6 +74,21 @@ impl<T, const N: usize> [T; N] {
             out.push(f(item))
         }
         from_vec(out)
+    }
+    /// A reference to each element.
+    pub fn each_ref(&self) -> [&T; N] {
+        from_fn(fn(index: usize) -> &T { &self[index] })
+    }
+    /// A mutable reference to each element.
+    pub fn each_mut(&mut self) -> [&mut T; N] {
+        let base = self.as_mut_ptr()
+        from_fn(
+            fn(index: usize) -> &mut T {
+                unsafe {
+                    &mut *base.add(index)
+                }
+            },
+        )
     }
     /// The whole array as a slice.
     pub fn as_slice(&self) -> &[T] {
@@ -182,6 +194,36 @@ impl<T, const N: usize> TryFrom<Vec<T>> for [T; N] {
             return Err(value)
         }
         Ok(from_vec(value))
+    }
+}
+
+impl<'a, T, const N: usize> TryFrom<&'a [T]> for &'a [T; N] {
+    type Error = TryFromSliceError
+    fn try_from(value: &'a [T]) -> Result<&'a [T; N], TryFromSliceError> {
+        let len = value.len()
+        if len != N {
+            return Err(TryFromSliceError { len, want: N })
+        }
+        Ok(
+            unsafe {
+                &*(value.as_ptr() as *const [T; N])
+            },
+        )
+    }
+}
+
+impl<'a, T, const N: usize> TryFrom<&'a mut [T]> for &'a mut [T; N] {
+    type Error = TryFromSliceError
+    fn try_from(value: &'a mut [T]) -> Result<&'a mut [T; N], TryFromSliceError> {
+        let len = value.len()
+        if len != N {
+            return Err(TryFromSliceError { len, want: N })
+        }
+        Ok(
+            unsafe {
+                &mut *(value.as_mut_ptr() as *mut [T; N])
+            },
+        )
     }
 }
 

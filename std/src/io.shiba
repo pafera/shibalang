@@ -6,6 +6,7 @@ use std::fmt::Formatter
 use std::intrinsics
 use std::mem
 use std::ops::Deref
+use std::ops::DerefMut
 use std::option::Option
 use std::result::Result
 use std::string::String
@@ -318,9 +319,9 @@ fn kind_of(index: i32) -> ErrorKind {
 /// A failed I/O operation.
 pub struct Error {
     kind: ErrorKind
-    /// The description, or `None` for an OS error: its text is built only
-    /// when it is shown.
-    message: Option<String>
+    /// What it was made from, or `None` for an OS error: its text is built
+    /// only when it is shown.
+    cause: Option<Box<dyn std::error::Error + Send + Sync>>
     /// What was being attempted, shown before the description.
     context: Option<String>
     /// 0 when the failure has no OS code, else the positive errno.
@@ -332,15 +333,53 @@ impl Error {
     pub fn new(kind: ErrorKind, message: &str) -> Error {
         Error {
             kind,
-            message: Some(String::from(message)),
+            cause: Some(message.into()),
             context: None,
             os: 0,
         }
     }
-    /// A failure of kind `Other` described by `message`.
+    /// A failure of `kind` that holds `error`, which `get_ref` gives back:
+    /// Rust's `Error::new`.
+    pub fn from_cause<E>(
+        kind: ErrorKind,
+        error: E,
+    ) -> Error where E: Into<Box<dyn std::error::Error + Send + Sync>> {
+        Error {
+            kind,
+            cause: Some(error.into()),
+            context: None,
+            os: 0,
+        }
+    }
+    /// A failure of kind `Other` that holds `error`.
     pub fn other<E>(error: E) -> Error where E: Into<Box<dyn std::error::Error + Send + Sync>> {
-        let boxed: Box<dyn std::error::Error + Send + Sync> = error.into()
-        Error::new(ErrorKind::Other, &boxed.to_string())
+        Error::from_cause(ErrorKind::Other, error)
+    }
+    /// The error it was made from, if it was made from one.
+    pub fn get_ref(&self) -> Option<&dyn std::error::Error + Send + Sync + 'static> {
+        match &self.cause {
+            Some(cause) => {
+                Some(&**cause)
+            }
+            None => {
+                None
+            }
+        }
+    }
+    /// The error it was made from, to change.
+    pub fn get_mut(&mut self) -> Option<&mut dyn std::error::Error + Send + Sync + 'static> {
+        match &mut self.cause {
+            Some(cause) => {
+                Some(&mut **cause)
+            }
+            None => {
+                None
+            }
+        }
+    }
+    /// The error it was made from, given back.
+    pub fn into_inner(self) -> Option<Box<dyn std::error::Error + Send + Sync>> {
+        self.cause
     }
     /// The failure the positive errno `code` names, with the OS text.
     pub fn from_raw_os_error(code: i32) -> Error {
@@ -351,7 +390,7 @@ impl Error {
         )
         Error {
             kind,
-            message: None,
+            cause: None,
             context: None,
             os: code,
         }
@@ -431,7 +470,7 @@ impl Error {
         }
         Error {
             kind: self.kind,
-            message: self.message,
+            cause: self.cause,
             context: Some(text),
             os: self.os,
         }
@@ -445,9 +484,9 @@ impl Error {
             }
             _ => {}
         }
-        match &self.message {
-            Some(message) => {
-                out.push_str(message)
+        match &self.cause {
+            Some(cause) => {
+                out.push_str(&cause.to_string())
             }
             None if self.os == 0 => {
                 out.push_str(describe(self.kind))
@@ -517,7 +556,7 @@ impl std::convert::From<ErrorKind> for Error {
     fn from(kind: ErrorKind) -> Error {
         Error {
             kind,
-            message: None,
+            cause: None,
             context: None,
             os: 0,
         }
@@ -537,7 +576,7 @@ impl Display for Error {
 
 impl Debug for Error {
     fn fmt(&self, formatter: &mut Formatter) {
-        if self.message.is_none() && self.os == 0 {
+        if self.cause.is_none() && self.os == 0 {
             formatter.write_str(&format("Kind({:?})", self.kind))
             return
         }
@@ -553,9 +592,21 @@ impl Debug for Error {
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&dyn std::error::Error + 'static> {
+        match &self.cause {
+            Some(cause) => {
+                cause.source()
+            }
+            None => {
+                None
+            }
+        }
+    }
+}
 
 /// Where `File::seek` counts from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SeekFrom {
     /// A byte offset from the start.
     Start(u64)
@@ -635,6 +686,163 @@ pub trait Read {
     fn take(self, limit: u64) -> Take<Self> where Self: Sized {
         Take { inner: self, left: limit }
     }
+    /// The reader, lent to what would take it.
+    fn by_ref(&mut self) -> &mut Self where Self: Sized {
+        self
+    }
+    /// The bytes one at a time.
+    fn bytes(self) -> Bytes<Self> where Self: Sized {
+        Bytes { inner: self }
+    }
+    /// A reader of `self`, then of `next`.
+    fn chain<R>(self, next: R) -> Chain<Self, R> where Self: Sized, R: Read {
+        Chain {
+            first: self,
+            second: next,
+            done: false,
+        }
+    }
+    /// Read into each of `buffers` in turn; here it stops after the first with room.
+    fn read_vectored(&mut self, buffers: &mut [IoSliceMut<'_>]) -> Result<usize, Error> {
+        for buffer in buffers {
+            if buffer.len() > 0 {
+                return self.read(&mut **buffer)
+            }
+        }
+        self.read(&mut [])
+    }
+}
+
+/// What [`Read::bytes`] gives.
+#[derive(Debug)]
+pub struct Bytes<R> { inner: R }
+
+impl<R> Iterator for Bytes<R> where R: Read {
+    type Item = Result<u8, Error>
+    fn next(&mut self) -> Option<Result<u8, Error>> {
+        let mut byte = [0u8; 1]
+        loop {
+            match self.inner.read(&mut byte) {
+                Ok(0) => {
+                    return None
+                }
+                Ok(_) => {
+                    return Some(Ok(byte[0]))
+                }
+                Err(error) => {
+                    if error.kind() != ErrorKind::Interrupted {
+                        return Some(Err(error))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What [`Read::chain`] gives: a reader of one, then of the other.
+#[derive(Debug)]
+pub struct Chain<A, B> {
+    first: A
+    second: B
+    done: bool
+}
+
+impl<A, B> Chain<A, B> {
+    /// Both readers.
+    pub fn into_inner(self) -> (A, B) {
+        (self.first, self.second)
+    }
+    pub fn get_ref(&self) -> (&A, &B) {
+        (&self.first, &self.second)
+    }
+    pub fn get_mut(&mut self) -> (&mut A, &mut B) {
+        (&mut self.first, &mut self.second)
+    }
+}
+
+impl<A, B> Read for Chain<A, B> where A: Read, B: Read {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, Error> {
+        if !self.done {
+            let count = self.first.read(buffer)?
+            if count > 0 || buffer.len() == 0 {
+                return Ok(count)
+            }
+            self.done = true
+        }
+        self.second.read(buffer)
+    }
+}
+
+impl<A, B> BufRead for Chain<A, B> where A: BufRead, B: BufRead {
+    fn fill_buf(&mut self) -> Result<&[u8], Error> {
+        if !self.done {
+            if self.first.fill_buf()?.len() > 0 {
+                return self.first.fill_buf()
+            }
+            self.done = true
+        }
+        self.second.fill_buf()
+    }
+    fn consume(&mut self, n: usize) {
+        if self.done {
+            self.second.consume(n)
+        } else {
+            self.first.consume(n)
+        }
+    }
+}
+
+/// A block of bytes for `Write::write_vectored`.
+#[derive(Clone, Copy, Debug)]
+pub struct IoSlice<'a> { bytes: &'a [u8] }
+
+impl<'a> IoSlice<'a> {
+    pub fn new(bytes: &'a [u8]) -> IoSlice<'a> {
+        IoSlice { bytes }
+    }
+    /// Take `n` bytes off its front.
+    #[track_caller]
+    pub fn advance(&mut self, n: usize) {
+        assert(n <= self.bytes.len(), "advancing IoSlice beyond its length")
+        self.bytes = &self.bytes[n..]
+    }
+}
+
+impl<'a> Deref for IoSlice<'a> {
+    type Target = [u8]
+    fn deref(&self) -> &[u8] {
+        self.bytes
+    }
+}
+
+/// A buffer for `Read::read_vectored`.
+#[derive(Debug)]
+pub struct IoSliceMut<'a> { bytes: &'a mut [u8] }
+
+impl<'a> IoSliceMut<'a> {
+    pub fn new(bytes: &'a mut [u8]) -> IoSliceMut<'a> {
+        IoSliceMut { bytes }
+    }
+}
+
+impl<'a> Deref for IoSliceMut<'a> {
+    type Target = [u8]
+    fn deref(&self) -> &[u8] {
+        self.bytes
+    }
+}
+
+impl<'a> DerefMut for IoSliceMut<'a> {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        self.bytes
+    }
+}
+
+/// `reader`'s bytes to its end, as text.
+pub fn read_to_string<R>(mut reader: R) -> Result<String, Error> where R: Read {
+    let mut out = String::new()
+    reader.read_to_string(&mut out)?
+    Ok(out)
 }
 
 /// What [`Read::take`] gives: a reader that ends after so many bytes.
@@ -708,7 +916,7 @@ pub trait Write {
         while done < buffer.len() {
             let count = self.write(buffer.slice(done, buffer.len()))?
             if count == 0 {
-                return Err(Error::new(ErrorKind::Other, "failed to write whole buffer"))
+                return Err(Error::new(ErrorKind::WriteZero, "failed to write whole buffer"))
             }
             done += count
         }
@@ -717,6 +925,19 @@ pub trait Write {
     /// Write `text`, as `write!` does.
     fn write_fmt(&mut self, text: &str) -> Result<(), Error> {
         self.write_all(text.as_bytes())
+    }
+    /// The writer, lent to what would take it.
+    fn by_ref(&mut self) -> &mut Self where Self: Sized {
+        self
+    }
+    /// Write from each of `buffers` in turn; here it stops after the first with bytes.
+    fn write_vectored(&mut self, buffers: &[IoSlice<'_>]) -> Result<usize, Error> {
+        for buffer in buffers {
+            if buffer.len() > 0 {
+                return self.write(&**buffer)
+            }
+        }
+        self.write(&[])
     }
 }
 
@@ -740,6 +961,76 @@ impl Write for Vec<u8> {
     fn write(&mut self, buffer: &[u8]) -> Result<usize, Error> {
         self.extend_from_copy(buffer)
         Ok(buffer.len())
+    }
+    fn write_vectored(&mut self, buffers: &[IoSlice<'_>]) -> Result<usize, Error> {
+        let mut total = 0
+        for buffer in buffers {
+            self.extend_from_copy(&**buffer)
+            total += buffer.len()
+        }
+        Ok(total)
+    }
+}
+
+/// `Write` fills the slice from its front and leaves the rest of it.
+impl Write for &mut [u8] {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, Error> {
+        let count = buffer.len().min(self.len())
+        let (front, back) = mem::take(self).split_at_mut(count)
+        front.copy_from_slice(&buffer[..count])
+        *self = back
+        Ok(count)
+    }
+}
+
+impl BufRead for &[u8] {
+    fn fill_buf(&mut self) -> Result<&[u8], Error> {
+        Ok(*self)
+    }
+    fn consume(&mut self, n: usize) {
+        *self = &(*self)[n..]
+    }
+}
+
+impl<R> BufRead for &mut R where R: ?Sized + BufRead {
+    fn fill_buf(&mut self) -> Result<&[u8], Error> {
+        (**self).fill_buf()
+    }
+    fn consume(&mut self, n: usize) {
+        (**self).consume(n)
+    }
+    fn read_until(&mut self, byte: u8, buf: &mut Vec<u8>) -> Result<usize, Error> {
+        (**self).read_until(byte, buf)
+    }
+    fn read_line(&mut self, out: &mut String) -> Result<usize, Error> {
+        (**self).read_line(out)
+    }
+}
+
+impl<R> BufRead for Box<R> where R: ?Sized + BufRead {
+    fn fill_buf(&mut self) -> Result<&[u8], Error> {
+        (**self).fill_buf()
+    }
+    fn consume(&mut self, n: usize) {
+        (**self).consume(n)
+    }
+    fn read_until(&mut self, byte: u8, buf: &mut Vec<u8>) -> Result<usize, Error> {
+        (**self).read_until(byte, buf)
+    }
+    fn read_line(&mut self, out: &mut String) -> Result<usize, Error> {
+        (**self).read_line(out)
+    }
+}
+
+impl<S> Seek for &mut S where S: ?Sized + Seek {
+    fn seek(&mut self, position: SeekFrom) -> Result<u64, Error> {
+        (**self).seek(position)
+    }
+}
+
+impl<S> Seek for Box<S> where S: ?Sized + Seek {
+    fn seek(&mut self, position: SeekFrom) -> Result<u64, Error> {
+        (**self).seek(position)
     }
 }
 
@@ -807,6 +1098,7 @@ impl<W> Write for Box<W> where W: ?Sized + Write {
 }
 
 /// An in-memory buffer with a position, for `Read`, `Write` and `Seek`.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub struct Cursor<T> {
     inner: T
     pos: u64
@@ -857,13 +1149,6 @@ impl<T> Read for Cursor<T> where T: AsBytes {
     }
 }
 
-impl<T> Cursor<T> where T: AsBytes {
-    /// The lines from the position on, without their line endings.
-    pub fn lines(self) -> Lines<Cursor<T>> {
-        BufReader::new(self).lines()
-    }
-}
-
 impl<T> BufRead for Cursor<T> where T: AsBytes {
     fn fill_buf(&mut self) -> Result<&[u8], Error> {
         let data = self.inner.byte_slice()
@@ -911,24 +1196,57 @@ impl<T> Seek for Cursor<T> where T: AsBytes {
     }
 }
 
+/// Overwrite `inner` from `pos` and grow it as needed.
+fn write_in(inner: &mut Vec<u8>, pos: &mut u64, buffer: &[u8]) -> usize {
+    let start = *pos as usize
+    if inner.len() < start {
+        inner.resize(start, 0)
+    }
+    let over = buffer.len().min(inner.len() - start)
+    inner[start..start + over].copy_from_slice(&buffer[..over])
+    inner.extend_from_copy(&buffer[over..])
+    *pos += buffer.len() as u64
+    buffer.len()
+}
+
+/// Overwrite `inner` from `pos`, as far as it goes.
+fn write_over(inner: &mut [u8], pos: &mut u64, buffer: &[u8]) -> usize {
+    let start = (*pos).min(inner.len() as u64) as usize
+    let count = buffer.len().min(inner.len() - start)
+    inner[start..start + count].copy_from_slice(&buffer[..count])
+    *pos += count as u64
+    count
+}
+
 /// Writes overwrite from the position and grow the vector as needed.
 impl Write for Cursor<Vec<u8>> {
     fn write(&mut self, buffer: &[u8]) -> Result<usize, Error> {
-        let start = self.pos as usize
-        if self.inner.len() < start {
-            self.inner.resize(start, 0)
-        }
-        let mut at = 0
-        while at < buffer.len() {
-            if start + at < self.inner.len() {
-                self.inner[start + at] = buffer[at]
-            } else {
-                self.inner.push(buffer[at])
-            }
-            at += 1
-        }
-        self.pos += buffer.len() as u64
-        Ok(buffer.len())
+        Ok(write_in(&mut self.inner, &mut self.pos, buffer))
+    }
+}
+
+impl Write for Cursor<&mut Vec<u8>> {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, Error> {
+        Ok(write_in(&mut *self.inner, &mut self.pos, buffer))
+    }
+}
+
+/// Writes overwrite from the position; past the end none go.
+impl Write for Cursor<&mut [u8]> {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, Error> {
+        Ok(write_over(&mut *self.inner, &mut self.pos, buffer))
+    }
+}
+
+impl<const N: usize> Write for Cursor<[u8; N]> {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, Error> {
+        Ok(write_over(&mut self.inner, &mut self.pos, buffer))
+    }
+}
+
+impl Write for Cursor<Box<[u8]>> {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, Error> {
+        Ok(write_over(&mut *self.inner, &mut self.pos, buffer))
     }
 }
 
@@ -960,6 +1278,28 @@ impl Read for Empty {
     }
 }
 
+impl BufRead for Empty {
+    fn fill_buf(&mut self) -> Result<&[u8], Error> {
+        Ok(&[])
+    }
+    fn consume(&mut self, n: usize) {}
+}
+
+/// A reader of one byte without end: `io::repeat(0)`.
+pub struct Repeat { byte: u8 }
+
+/// A reader of `byte` without end.
+pub fn repeat(byte: u8) -> Repeat {
+    Repeat { byte }
+}
+
+impl Read for Repeat {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, Error> {
+        buffer.fill(self.byte)
+        Ok(buffer.len())
+    }
+}
+
 impl Write for Empty {
     fn write(&mut self, buffer: &[u8]) -> Result<usize, Error> {
         Ok(buffer.len())
@@ -984,7 +1324,7 @@ impl Stdin {
     }
     /// The lines standard input carries, one at a time.
     pub fn lines(&self) -> Lines<StdinLock> {
-        BufReader::new(self.lock()).lines()
+        self.lock().lines()
     }
 }
 
@@ -1510,13 +1850,6 @@ impl<R> BufReader<R> where R: Read {
             }
         }
     }
-    /// The pieces between occurrences of `byte`, without it.
-    pub fn split(self, byte: u8) -> Split<R> {
-        Split {
-            reader: self,
-            byte,
-        }
-    }
     /// Read everything left into `out`; the bytes read.
     pub fn read_to_string(&mut self, out: &mut String) -> Result<usize, Error> {
         let mut bytes: Vec<u8> = Vec::new()
@@ -1532,9 +1865,9 @@ impl<R> BufReader<R> where R: Read {
             Err(_) => Err(Error::new(ErrorKind::InvalidData, "stream did not contain valid UTF-8"))
         }
     }
-    /// The lines the reader carries, one at a time.
-    pub fn lines(self) -> Lines<R> {
-        Lines { reader: self }
+    /// The bytes read and not yet used.
+    pub fn buffer(&self) -> &[u8] {
+        &self.buffer[self.position..]
     }
 }
 
@@ -1572,9 +1905,10 @@ impl<R> Read for BufReader<R> where R: Read {
 }
 
 /// The lines of a buffered reader, without their line endings.
-pub struct Lines<R> { reader: BufReader<R> }
+#[derive(Debug)]
+pub struct Lines<B> { reader: B }
 
-impl<R> Iterator for Lines<R> where R: Read {
+impl<B> Iterator for Lines<B> where B: BufRead {
     type Item = Result<String, Error>
     fn next(&mut self) -> Option<Result<String, Error>> {
         let mut line = String::new()
@@ -1594,12 +1928,13 @@ impl<R> Iterator for Lines<R> where R: Read {
 }
 
 /// The pieces of a buffered reader between a delimiter byte.
-pub struct Split<R> {
-    reader: BufReader<R>
+#[derive(Debug)]
+pub struct Split<B> {
+    reader: B
     byte: u8
 }
 
-impl<R> Iterator for Split<R> where R: Read {
+impl<B> Iterator for Split<B> where B: BufRead {
     type Item = Result<Vec<u8>, Error>
     fn next(&mut self) -> Option<Result<Vec<u8>, Error>> {
         let mut piece: Vec<u8> = Vec::new()
@@ -1625,10 +1960,10 @@ impl<R> Iterator for Split<R> where R: Read {
 fn trim_newline(line: String) -> String {
     let mut text = line
     if text.ends_with("\n") {
-        let dropped = text.pop()
-    }
-    if text.ends_with("\x0d") {
-        let dropped = text.pop()
+        text.pop()
+        if text.ends_with("\x0d") {
+            text.pop()
+        }
     }
     text
 }
@@ -1744,11 +2079,10 @@ impl Stdin {
 impl StdinLock {
     /// Read one line into `out`, newline included; the bytes read.
     pub fn read_line(&mut self, out: &mut String) -> Result<usize, Error> {
+        if self.position < self.buffer.len() {
+            return BufRead::read_line(self, out)
+        }
         Stdin { fd: self.fd }.read_line(out)
-    }
-    /// The lines standard input carries, one at a time.
-    pub fn lines(self) -> Lines<StdinLock> {
-        BufReader::new(self).lines()
     }
 }
 
@@ -1799,6 +2133,30 @@ pub trait BufRead: Read {
         out.push_str(&text)
         let _ = count
         Ok(length)
+    }
+    /// The lines the reader carries, without their line endings.
+    fn lines(self) -> Lines<Self> where Self: Sized {
+        Lines { reader: self }
+    }
+    /// The pieces between occurrences of `byte`, without it.
+    fn split(self, byte: u8) -> Split<Self> where Self: Sized {
+        Split { reader: self, byte }
+    }
+    /// Use up everything to the next `byte`, it included; how many bytes.
+    fn skip_until(&mut self, byte: u8) -> Result<usize, Error> {
+        let mut total = 0
+        loop {
+            let chunk = self.fill_buf()?
+            let (used, found) = match chunk.iter().position(fn(one) { *one == byte }) {
+                Some(at) => (at + 1, true)
+                None => (chunk.len(), false)
+            }
+            self.consume(used)
+            total += used
+            if found || used == 0 {
+                return Ok(total)
+            }
+        }
     }
 }
 
@@ -1855,6 +2213,114 @@ impl BufRead for StdinLock {
                 return Ok(total)
             }
         }
+    }
+}
+
+/// The position is the reader's as used so far; the buffer is dropped.
+impl<R> Seek for BufReader<R> where R: Read + Seek {
+    fn seek(&mut self, position: SeekFrom) -> Result<u64, Error> {
+        let landed = match position {
+            SeekFrom::Current(by) => {
+                let left = (self.buffer.len() - self.position) as i64
+                match by.checked_sub(left) {
+                    Some(by) => {
+                        self.inner.seek(SeekFrom::Current(by))?
+                    }
+                    None => {
+                        self.inner.seek(SeekFrom::Current(0 - left))?
+                        self.buffer.clear()
+                        self.position = 0
+                        self.inner.seek(SeekFrom::Current(by))?
+                    }
+                }
+            }
+            _ => self.inner.seek(position)?
+        }
+        self.buffer.clear()
+        self.position = 0
+        Ok(landed)
+    }
+    fn stream_position(&mut self) -> Result<u64, Error> {
+        let left = (self.buffer.len() - self.position) as u64
+        Ok(self.inner.stream_position()? - left)
+    }
+}
+
+/// How much of a buffer is used, as `Debug` shows it: `3/8192`.
+struct Filled(usize, usize)
+
+impl Debug for Filled {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&format("{}/{}", self.0, self.1))
+    }
+}
+
+impl<R> Debug for BufReader<R> where R: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.debug_struct("BufReader").field("reader", &self.inner).field(
+            "buffer",
+            &Filled(self.buffer.len() - self.position, self.capacity),
+        ).finish()
+    }
+}
+
+/// The held bytes go first, then the writer moves.
+impl<W> Seek for BufWriter<W> where W: Write + Seek {
+    fn seek(&mut self, position: SeekFrom) -> Result<u64, Error> {
+        self.drain()?
+        self.inner.seek(position)
+    }
+}
+
+impl<W> Debug for BufWriter<W> where W: Write + Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.debug_struct("BufWriter").field("writer", &self.inner).field(
+            "buffer",
+            &Filled(self.buffer.len(), self.capacity),
+        ).finish()
+    }
+}
+
+/// A writer that hands bytes on at the end of each line.
+pub struct LineWriter<W> where W: Write { inner: BufWriter<W> }
+
+impl<W> LineWriter<W> where W: Write {
+    /// Wrap `inner`.
+    pub fn new(inner: W) -> LineWriter<W> {
+        LineWriter::with_capacity(1024, inner)
+    }
+    /// Wrap `inner`, holding up to `capacity` bytes of a line.
+    pub fn with_capacity(capacity: usize, inner: W) -> LineWriter<W> {
+        LineWriter { inner: BufWriter::with_capacity(capacity, inner) }
+    }
+    /// The writer underneath.
+    pub fn get_ref(&self) -> &W {
+        self.inner.get_ref()
+    }
+    /// The writer underneath, to change.
+    pub fn get_mut(&mut self) -> &mut W {
+        self.inner.get_mut()
+    }
+    /// Write the held bytes on, then give the writer back.
+    pub fn into_inner(self) -> Result<W, Error> {
+        self.inner.into_inner()
+    }
+}
+
+impl<W> Write for LineWriter<W> where W: Write {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, Error> {
+        match buffer.iter().rposition(fn(byte) { *byte == b'\n' }) {
+            Some(at) => {
+                self.inner.write_all(&buffer[..=at])?
+                self.inner.drain()?
+                self.inner.write_all(&buffer[at + 1..])?
+                Ok(buffer.len())
+            }
+            None => self.inner.write(buffer)
+        }
+    }
+    fn flush(&mut self) -> Result<(), Error> {
+        self.inner.flush()
     }
 }
 

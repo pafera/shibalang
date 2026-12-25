@@ -2382,6 +2382,14 @@ impl u8 {
         }
         *self
     }
+    /// Make an ASCII lowercase letter uppercase.
+    pub fn make_ascii_uppercase(&mut self) {
+        *self = self.to_ascii_uppercase()
+    }
+    /// Make an ASCII uppercase letter lowercase.
+    pub fn make_ascii_lowercase(&mut self) {
+        *self = self.to_ascii_lowercase()
+    }
     /// Whether the two bytes are equal, ASCII case aside.
     pub fn eq_ignore_ascii_case(&self, other: &u8) -> bool {
         self.to_ascii_lowercase() == other.to_ascii_lowercase()

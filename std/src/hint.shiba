@@ -5,3 +5,23 @@ pub use std::test::black_box
 pub fn spin_loop() {
     std::thread::yield_now()
 }
+
+/// Tell the optimizer this point is never reached; the caller knows it is not.
+pub unsafe fn unreachable_unchecked() -> ! {
+    std::intrinsics::abort()
+}
+
+/// Tell the optimizer `condition` holds; the caller knows it does.
+pub unsafe fn assert_unchecked(condition: bool) {}
+
+/// Mark the path it is on as rarely taken.
+pub fn cold_path() {}
+
+/// `if_true` or `if_false`, by `condition`; both are computed.
+pub fn select_unpredictable<T>(condition: bool, if_true: T, if_false: T) -> T {
+    if condition {
+        if_true
+    } else {
+        if_false
+    }
+}
