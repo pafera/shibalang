@@ -78,10 +78,19 @@ pub fn patterns(
         })
         .chain([String::from("std::process::id")])
         .collect();
+    let failures = (names::uses(file).iter().flat_map(|item| &item.leaves))
+        .filter_map(|leaf| match leaf.path.join("::").as_str() {
+            "std::io" => Some(format!("{}::Error", leaf.local())),
+            "std::io::Error" => Some(leaf.local().to_string()),
+            _ => None,
+        })
+        .chain([String::from("std::io::Error")])
+        .collect();
     Patterns {
         text,
         crates,
         ids,
+        failures,
         kinds: Kinds::of(file, crates),
         edits,
         out,
@@ -336,6 +345,8 @@ struct Patterns<'a> {
     crates: &'a Crate,
     /// What the file calls `std::process::id`.
     ids: BTreeSet<String>,
+    /// What the file calls `std::io::Error`.
+    failures: BTreeSet<String>,
     kinds: Kinds<'a>,
     edits: &'a mut Edits,
     out: &'a mut Rewritten,
@@ -365,6 +376,47 @@ impl Patterns<'_> {
             _ => return,
         }
         count(&mut self.out.counts, RULE, 1);
+    }
+
+    /// Whether `path` is `std::io::Error::<name>`.
+    fn fails(&self, path: &syn::Path, name: &str) -> bool {
+        let path = path.to_token_stream().to_string().replace(' ', "");
+        (path
+            .strip_suffix(name)
+            .and_then(|head| head.strip_suffix("::")))
+        .is_some_and(|head| self.failures.contains(head))
+    }
+
+    /// What an `io::Error` is made from: here it is a `&str`.
+    fn failure(&mut self, value: &Expr) {
+        let place = range(value);
+        match value {
+            Expr::Lit(_) | Expr::Reference(_) => return,
+            Expr::Macro(text) if text.mac.path.is_ident("format") => {
+                self.edits.before(place.start, "&");
+            }
+            Expr::MethodCall(call) if call.method == "to_string" => {
+                self.edits.before(place.start, "&");
+            }
+            _ => {
+                let bare = matches!(
+                    value,
+                    Expr::Path(_) | Expr::Field(_) | Expr::Call(_) | Expr::MethodCall(_)
+                );
+                let (open, close) = if bare { ("&", "") } else { ("&(", ")") };
+                self.edits.before(place.start, open);
+                self.edits.after(place.end, format!("{close}.to_string()"));
+                self.text_only(value);
+            }
+        }
+        count(&mut self.out.counts, RULE, 1);
+    }
+
+    fn text_only(&mut self, place: &impl syn::spanned::Spanned) {
+        let text = "an `io::Error` made from another error keeps its text only: `source` and \
+                    `get_ref` do not give it back";
+        let line = place.span().start().line;
+        self.out.findings.push((line, text.to_string()));
     }
 
     /// Whether no function of the crate has that name.
@@ -488,7 +540,31 @@ impl<'ast> Visit<'ast> for Patterns<'_> {
                 count(&mut self.out.counts, RULE, 1);
             }
         }
-        visit::visit_expr_call(self, call);
+        let Expr::Path(path) = &*call.func else {
+            return visit::visit_expr_call(self, call);
+        };
+        let made = match call.args.len() {
+            1 => self.fails(&path.path, "other"),
+            2 => self.fails(&path.path, "new"),
+            _ => false,
+        };
+        if let Some(value) = call.args.last().filter(|_| made) {
+            self.failure(value);
+        }
+        for argument in &call.args {
+            self.visit_expr(argument);
+        }
+    }
+
+    fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
+        // Not a call: `visit_expr_call` keeps those from here.
+        if path.qself.is_none() && self.fails(&path.path, "other") {
+            let place = range(path);
+            self.edits.before(place.start, "|e| ");
+            self.edits.after(place.end, "(&e.to_string())");
+            self.text_only(path);
+            count(&mut self.out.counts, RULE, 1);
+        }
     }
 
     fn visit_expr_let(&mut self, test: &'ast syn::ExprLet) {

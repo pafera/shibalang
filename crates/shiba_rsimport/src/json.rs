@@ -290,7 +290,39 @@ impl<'ast> Visit<'ast> for Json<'_> {
             self.edits.after(place.end, ")");
         }
         self.finite(call);
-        visit::visit_expr_call(self, call);
+        if !matches!(&*call.func, Expr::Path(_)) {
+            self.visit_expr(&call.func);
+        }
+        for argument in &call.args {
+            self.visit_expr(argument);
+        }
+    }
+
+    /// `map(Value::to_string)`: `Display` gives the method here.
+    fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
+        let item = self.item(&path.path).filter(|_| path.qself.is_none());
+        let names: Vec<String> = (path.path.segments.iter())
+            .map(|part| part.ident.to_string())
+            .collect();
+        // `use super::*;` brings it in.
+        let globbed = path.qself.is_none()
+            && matches!(names.as_slice(), [ty, method] if ty == "Value" && method == "to_string")
+            && !self.local.contains_key("Value")
+            && !self.crates.defined.contains("Value")
+            && self.crates.imported.get("Value").is_some_and(|all| {
+                all.iter().all(|path| {
+                    (path.first()).and_then(|head| self.crates.package(head)) == Some("serde_json")
+                })
+            });
+        if globbed || item.is_some_and(|item| item.rest == "Value::to_string") {
+            let place = range(path);
+            let ty = self.text[place.clone()].trim_end();
+            let ty = ty.strip_suffix("to_string").unwrap_or(ty).trim_end();
+            let ty = ty.strip_suffix("::").unwrap_or(ty).trim_end();
+            self.edits
+                .replace(place, format!("|value: &{ty}| value.to_string()"));
+            count(&mut self.out.counts, RULE, 1);
+        }
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {

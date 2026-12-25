@@ -1,0 +1,8 @@
+2 caught
+4 caught
+Ok("one 1\n")
+Ok("two 2\n")
+Ok(3) Err("3 is over 2")
+Some(Ok(0))
+[Ok(1)] Some("empty")
+Ok(10)

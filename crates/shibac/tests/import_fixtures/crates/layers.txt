@@ -1,0 +1,4 @@
+ WARN app::web: slow code=7
+DEBUG app::db: query 1 name="a b"
+ERROR other: failed ok=true at=Some(1)
+true

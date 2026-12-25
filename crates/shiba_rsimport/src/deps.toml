@@ -151,6 +151,11 @@ package = "log"
 advice = "no async: `spawn` is `std::thread::spawn`, `sync` is `std::sync` (with `mpsc`), `net` is `std::net`, `time::sleep` is `std::thread::sleep`; `select!` and `join!` need threads and a channel"
 
 [futures]
+drop = ["FutureExt"]
+advice = "no async: loop over the source, or use threads and `std::sync::mpsc`"
+
+[futures-util]
+drop = ["FutureExt"]
 advice = "no async: loop over the source, or use threads and `std::sync::mpsc`"
 
 [dirs]
