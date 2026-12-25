@@ -66,25 +66,66 @@ fn cap() -> u64 {
     mb << 20
 }
 
-/// The binary this process runs. On Linux that holds after another took its
-/// place, as an upgrade beside a running daemon does; its path is no use then.
-pub(crate) fn binary() -> Option<fs::File> {
+/// What `read` finds of the binary this process runs. On Linux that holds after
+/// another took its place, as an upgrade beside a running daemon does; its path is
+/// no use then.
+fn of_binary<T>(read: impl Fn(&Path) -> std::io::Result<T>) -> Option<T> {
     #[cfg(target_os = "linux")]
-    if let Ok(file) = fs::File::open("/proc/self/exe") {
-        return Some(file);
+    {
+        let own = Path::new("/proc/self/exe");
+        if own.symlink_metadata().is_ok() {
+            return read(own).ok();
+        }
     }
-    fs::File::open(std::env::current_exe().ok()?).ok()
+    read(&std::env::current_exe().ok()?).ok()
+}
+
+/// The metadata of the binary this process runs, which need not be readable.
+pub(crate) fn binary_meta() -> Option<fs::Metadata> {
+    of_binary(|path| fs::metadata(path))
+}
+
+/// An open binary: its bytes stay readable once another file has its path.
+struct Held {
+    file: fs::File,
+    len: u64,
+    time: SystemTime,
+}
+
+impl Held {
+    fn open(path: &Path) -> std::io::Result<Held> {
+        let file = fs::File::open(path)?;
+        let meta = file.metadata()?;
+        let (len, time) = (meta.len(), meta.modified()?);
+        Ok(Held { file, len, time })
+    }
+
+    /// Its bytes, unless it was written to since it was opened.
+    fn bytes(&self) -> Option<Vec<u8>> {
+        let mut bytes = Vec::new();
+        (&self.file).read_to_end(&mut bytes).ok()?;
+        let meta = self.file.metadata().ok()?;
+        let same = meta.len() == self.len && meta.modified().ok()? == self.time;
+        (same && !bytes.is_empty()).then_some(bytes)
+    }
+}
+
+/// The binary this process runs, opened by the first call.
+fn binary() -> Option<&'static Held> {
+    static BINARY: OnceLock<Option<Held>> = OnceLock::new();
+    BINARY.get_or_init(|| of_binary(Held::open)).as_ref()
+}
+
+/// Open the binary now, for [`compiler`] to read when it is first asked.
+pub(crate) fn hold_binary() {
+    let _ = binary();
 }
 
 /// The compiler's identity for the store: the bytes of its binary, so a copy
 /// of it is the same compiler wherever it sits. `None` when they cannot be read.
 pub(crate) fn compiler() -> Option<Key> {
     static HASH: OnceLock<Option<Key>> = OnceLock::new();
-    *HASH.get_or_init(|| {
-        let mut bytes = Vec::new();
-        binary()?.read_to_end(&mut bytes).ok()?;
-        (!bytes.is_empty()).then(|| crate::incremental::content_key(&bytes))
-    })
+    *HASH.get_or_init(|| Some(crate::incremental::content_key(&binary()?.bytes()?)))
 }
 
 fn entry(dir: &Path, key: Key) -> PathBuf {
@@ -202,6 +243,24 @@ pub(crate) fn evict(dir: &Path, cap: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An upgrade puts another file at the path: the open one is still read. One
+    /// written over in place is not.
+    #[cfg(unix)]
+    #[test]
+    fn a_held_binary_is_the_one_that_was_opened() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("shibac");
+        fs::write(&path, "old").expect("write");
+        let held = Held::open(&path).expect("open");
+        fs::write(dir.path().join("new"), "another").expect("write");
+        fs::rename(dir.path().join("new"), &path).expect("replace");
+        assert_eq!(held.bytes().as_deref(), Some(&b"old"[..]));
+
+        let held = Held::open(&path).expect("open");
+        fs::write(&path, "in place").expect("write");
+        assert_eq!(held.bytes(), None);
+    }
 
     #[test]
     fn the_default_dir_follows_shiba_home_and_empty_turns_it_off() {
