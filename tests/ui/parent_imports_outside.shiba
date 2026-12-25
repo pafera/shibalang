@@ -1,0 +1,31 @@
+// A private `use` stays hidden from modules outside the one that has it, and a
+// missing name does not hide the others of its list.
+mod page {
+    pub mod place {
+        pub struct Place {
+            pub n: i32,
+        }
+        pub fn two() -> i32 {
+            2
+        }
+    }
+    use pkg::page::place::Place;
+
+    pub fn make() -> Place {
+        Place { n: 1 }
+    }
+}
+
+mod other {
+    use pkg::page::Place; //~ E0405
+    use pkg::page::place::{two, three}; //~ E0405
+
+    pub fn sum() -> i32 {
+        two() + three() //~ E0409
+    }
+}
+
+fn main() {
+    println!("{} {}", page::make().n, other::sum());
+    let _p: pkg::page::Place = page::make(); //~ E0409
+}

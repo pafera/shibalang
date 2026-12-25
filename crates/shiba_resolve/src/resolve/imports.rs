@@ -102,15 +102,14 @@ impl Resolver<'_> {
             }
         }
         self.resolve_globs(&waiting, &globs, &pending_names);
-        let unresolved: Vec<(hir::Import, Reason)> = rest
-            .into_iter()
-            .map(|(_, import, reason)| (import, reason))
-            .collect();
-        for (import, reason) in unresolved {
+        for (module, import, reason) in rest {
             // An import of a `cfg(test)` item is unused outside tests;
             // a non-test use of the name still fails where it is used.
             if matches!(reason, Reason::Missing) && self.names_test_item(&import) {
                 continue;
+            }
+            if matches!(reason, Reason::Missing) {
+                self.bind_rest(module, &import, &mut state.named);
             }
             let diag = match reason {
                 Reason::Missing => {
@@ -160,6 +159,47 @@ impl Resolver<'_> {
             };
             self.sink.emit(diag);
         }
+    }
+
+    /// Bind the names of a `use a::{..}` that do exist, so that a missing one
+    /// is the only error.
+    fn bind_rest(&mut self, module: DefId, import: &hir::Import, named: &mut FxHashSet<Slot>) {
+        let none: FxHashMap<DefId, Vec<Symbol>> = FxHashMap::default();
+        let Some(names) = &import.list else {
+            return;
+        };
+        let Ok(base) = self.walk(module, &import.path, &none) else {
+            return;
+        };
+        let found = (names.iter())
+            .filter_map(|&name| Some((name, self.seen_child(module, base, name)?)))
+            .filter(|&(_, id)| self.visible(module, id))
+            .collect();
+        self.bind_found(module, import, found, named);
+    }
+
+    /// The item `name` of `parent`, or what `parent` itself imports as `name`
+    /// when `module` is inside it: a private `use` is visible there.
+    pub(super) fn seen_child(&self, module: DefId, parent: DefId, name: Symbol) -> Option<DefId> {
+        self.child(parent, name)
+            .or_else(|| self.inner_import(module, parent, name, true))
+            .or_else(|| self.inner_import(module, parent, name, false))
+    }
+
+    pub(super) fn inner_import(
+        &self,
+        module: DefId,
+        parent: DefId,
+        name: Symbol,
+        type_ns: bool,
+    ) -> Option<DefId> {
+        if self.package.def(parent).kind != DefKind::Mod
+            || self.ambiguous.contains(&(parent, name, type_ns))
+            || !self.is_inside(module, parent)
+        {
+            return None;
+        }
+        self.imported(parent, name, type_ns)
     }
 
     /// Whom a `use` with `vis` gives `def` to, if to any other module: its package at
@@ -365,7 +405,8 @@ impl Resolver<'_> {
             .iter()
             .any(|name| self.test_items.contains(&(module, *name)))
             && names.iter().all(|name| {
-                self.child(module, *name).is_some() || self.test_items.contains(&(module, *name))
+                self.seen_child(import.module, module, *name).is_some()
+                    || self.test_items.contains(&(module, *name))
             })
     }
 
@@ -379,7 +420,7 @@ impl Resolver<'_> {
             (&import.list, self.walk(import.module, &import.path, &none))
         {
             for (index, name) in names.iter().enumerate() {
-                if self.child(base, *name).is_none() {
+                if self.seen_child(import.module, base, *name).is_none() {
                     let span = import
                         .name_spans
                         .get(import.path.len() + index)
@@ -769,7 +810,7 @@ impl Resolver<'_> {
             // flattened import the *item's* span, so `import.span` is shared.
             let listed = import.path.len();
             for (index, name) in names.iter().enumerate() {
-                let id = self.child(base, *name).ok_or(Reason::Missing)?;
+                let id = (self.seen_child(module, base, *name)).ok_or(Reason::Missing)?;
                 let span = (import.name_spans.get(listed + index))
                     .copied()
                     .unwrap_or(import.span);
@@ -783,8 +824,12 @@ impl Resolver<'_> {
             } else {
                 self.walk(module, init, pending)?
             };
-            let id = self
-                .child(base, *last)
+            let id = if init.is_empty() {
+                self.child(base, *last)
+            } else {
+                self.seen_child(module, base, *last)
+            };
+            let id = id
                 // `pub use other as name` of a dependency itself: only the root
                 // package's top module has its dependencies as children.
                 .or_else(|| init.is_empty().then(|| self.dep_named(module, *last))?)
@@ -909,7 +954,7 @@ impl Resolver<'_> {
                 return Err(Reason::Missing);
             }
             let before = current;
-            current = self.child(current, *name).ok_or(Reason::Missing)?;
+            current = (self.seen_child(module, current, *name)).ok_or(Reason::Missing)?;
             if name.as_str() == "mod" && current == before {
                 mod_aliased = true;
             }

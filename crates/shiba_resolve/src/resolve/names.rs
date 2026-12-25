@@ -735,6 +735,9 @@ impl Resolver<'_> {
                 .flatten();
             let found = value
                 .or_else(|| self.child(current, segment.name))
+                .or_else(|| {
+                    self.inner_import(ctx.module, current, segment.name, type_ns || index != last)
+                })
                 .or_else(|| self.assoc(current, segment.name))
                 .or_else(|| {
                     let adt = self.impl_adt(current).filter(|_| index == last)?;

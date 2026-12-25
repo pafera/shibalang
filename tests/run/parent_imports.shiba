@@ -1,0 +1,51 @@
+//! stdout:
+//! 113 112
+//! 2 1 10
+//! exit: 0
+// A child module sees what its parent imports privately, in a `use` and in a path.
+mod page {
+    mod place {
+        pub struct Place {
+            pub n: i32,
+        }
+        pub(package) const SHELVES: &[i32] = &[1, 2];
+        pub mod names {
+            pub fn first() -> i32 {
+                10
+            }
+        }
+    }
+
+    mod list {
+        pub(package) fn one() -> i32 {
+            1
+        }
+    }
+
+    use pkg::page::list::one;
+    use pkg::page::place::names;
+    use pkg::page::place::{Place, SHELVES};
+
+    mod card {
+        use pkg::page::names::first;
+        use pkg::page::{one, Place, SHELVES};
+
+        pub(package) fn show(p: &Place) -> i32 {
+            p.n + SHELVES[1] + one() + first()
+        }
+
+        pub(package) fn paths(p: &pkg::page::Place) -> i32 {
+            p.n + pkg::page::SHELVES[0] + pkg::page::one() + pkg::page::names::first()
+        }
+    }
+
+    pub fn go() {
+        let p = Place { n: 100 };
+        println!("{} {}", card::show(&p), card::paths(&p));
+        println!("{} {} {}", SHELVES.len(), one(), names::first());
+    }
+}
+
+fn main() {
+    page::go();
+}
