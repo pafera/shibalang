@@ -442,6 +442,8 @@ impl<'hir> Visitor<'hir> for LoopParts<'hir> {
 struct Temps<'hir> {
     pkg: &'hir Package,
     ids: Vec<NodeId>,
+    /// The unit structs, constants and ranges among them: no call makes them.
+    plain: Vec<NodeId>,
 }
 
 impl<'hir> Visitor<'hir> for Temps<'hir> {
@@ -450,14 +452,26 @@ impl<'hir> Visitor<'hir> for Temps<'hir> {
     }
 
     fn walk_expr(&mut self, expr: &'hir HirExpr) {
-        if !is_place(expr) {
+        if is_plain(self.pkg, expr) {
+            self.plain.push(expr.id);
+        } else if !is_place(expr) {
             self.ids.push(expr.id);
         }
         walk::expr(self, expr);
     }
 }
 
-/// Whether `expr` is a place, or a value whose drop does nothing.
+/// Whether `expr` is a unit struct, a constant or a range: a value of its own, whose
+/// type says whether its drop shows.
+fn is_plain(pkg: &Package, expr: &HirExpr) -> bool {
+    match expr.kind {
+        ExprKind::Res(Res::Def(id), _) => pkg.def(id).kind != DefKind::Static,
+        ExprKind::Range(..) => true,
+        _ => false,
+    }
+}
+
+/// Whether `expr` is a place, or a value that `is_plain`, or one whose drop does nothing.
 fn is_place(expr: &HirExpr) -> bool {
     matches!(
         expr.kind,
@@ -2072,9 +2086,8 @@ impl Checker<'_, '_> {
             let ExprKind::Ref(_, inner) = &borrow.kind else {
                 return;
             };
-            let made = shiba_hir::parts(inner)
-                .last()
-                .filter(|made| !is_place(made));
+            let made = (shiba_hir::parts(inner).last())
+                .filter(|made| is_plain(pkg, made) || !is_place(made));
             alike &= made.is_none_or(|made| {
                 (self.idiom_ty(made.id)).is_some_and(|ty| self.idiom_inert(ty, &mut Vec::new()))
             });
@@ -2089,8 +2102,15 @@ impl Checker<'_, '_> {
         let mut temps = Temps {
             pkg: self.ctxt.pkg(),
             ids: Vec::new(),
+            plain: Vec::new(),
         };
         temps.walk_expr(scrutinee);
+        let shows = |&id: &NodeId| {
+            (self.idiom_ty(id)).is_some_and(|ty| !self.idiom_inert(ty, &mut Vec::new()))
+        };
+        if temps.plain.iter().any(shows) {
+            return false;
+        }
         let moved = matches!(
             &pat.kind,
             PatKind::TupleStruct(_, items) if matches!(

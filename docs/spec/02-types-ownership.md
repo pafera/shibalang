@@ -190,7 +190,7 @@ An assignment drops the value its place held, after the new value is computed an
 A temporary is dropped at the end of the statement that created it, in reverse order of creation. Exceptions:
 
 - The temporaries of a block's tail expression are dropped when the block ends, before its locals and after the value is moved out of them, as in Rust 2024. So `{ let m = Mutex::new(1); *m.lock() }` releases the guard before the mutex. A tail value that borrows such a temporary is `E0805`.
-- A temporary borrowed by a `let` initializer (`let r = &f()`, also through a tuple, array, struct literal, constructor argument, cast, or the tail of a block, `if` branch or `match` arm) lives to the end of the enclosing block. So does one borrowed by the initializer of a `let … else`, but when the pattern does not match, it drops before the `else` runs.
+- A temporary borrowed by a `let` initializer (`let r = &f()`, also through a tuple, array, struct literal, constructor argument, cast, or the tail of a block, `if` branch or `match` arm) lives to the end of the enclosing block. In a `let … else` it drops before the `else` runs.
 
 A temporary's field is a place in it: `make().name.len()` borrows it, and moving it out of a `Drop` type is `E0811`. `break` and `continue` drop the locals of every scope they leave.
 

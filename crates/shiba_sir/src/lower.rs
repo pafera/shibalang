@@ -154,6 +154,10 @@ struct Lowerer<'a, 'pkg> {
     /// so that a write reaches the caller's closure.
     env_ref: bool,
     scopes: Vec<Scope>,
+    /// The body's lists of these names, so far.
+    deaths: Vec<Local>,
+    guard_views: Vec<Local>,
+    fake_borrows: Vec<Local>,
     /// When each local was first written, so temporaries die in the
     /// reverse of that order, as Rust's, not of their declaration (a call's
     /// result is declared before its arguments).
@@ -195,12 +199,13 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
             blocks: vec![BasicBlock::new()],
             arg_count: 0,
             span,
-            guard_views: Vec::new(),
-            fake_borrows: Vec::new(),
+            guard_views: Box::default(),
+            fake_borrows: Box::default(),
             annotated: Vec::new(),
             unwind: Vec::new(),
             promoted: Vec::new(),
             user_fns: Box::default(),
+            deaths: Box::default(),
         };
         body.locals.push(LocalDecl {
             ty: ret,
@@ -225,6 +230,9 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
             tested: None,
             env_ref: false,
             scopes: Vec::new(),
+            deaths: Vec::new(),
+            guard_views: Vec::new(),
+            fake_borrows: Vec::new(),
             inited: FxHashMap::default(),
             extended: FxHashSet::default(),
             lift: None,
@@ -288,6 +296,9 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
     }
 
     fn finish(&mut self, value: Option<Operand>) {
+        self.body.deaths = std::mem::take(&mut self.deaths).into();
+        self.body.guard_views = std::mem::take(&mut self.guard_views).into();
+        self.body.fake_borrows = std::mem::take(&mut self.fake_borrows).into();
         // A body that already diverged needs no tail block.
         if self.current.is_none() {
             return;
@@ -551,11 +562,17 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
     }
 
     fn exit_scope(&mut self) {
-        if let Some(scope) = self.scopes.pop() {
-            for local in self.death_order(scope.locals.into_iter()) {
-                self.push(Stmt::StorageDead(local));
-            }
+        for local in self.pop_scope() {
+            self.push(Stmt::StorageDead(local));
         }
+    }
+
+    /// Close the innermost scope: its locals, in the order they die.
+    fn pop_scope(&mut self) -> Vec<Local> {
+        let locals = self.scopes.pop().map_or(Vec::new(), |scope| scope.locals);
+        let dead = self.death_order(locals.into_iter());
+        self.deaths.extend(&dead);
+        dead
     }
 
     /// End every scope above `depth` on a path that jumps out of them,

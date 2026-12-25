@@ -326,12 +326,13 @@ fn sample(ctxt: &GlobalCtxt<'_>, point: DefId, shape: DefId, foo: DefId) -> Body
         blocks,
         arg_count: 0,
         span: Span::DUMMY,
-        guard_views: Vec::new(),
-        fake_borrows: Vec::new(),
+        guard_views: Box::default(),
+        fake_borrows: Box::default(),
         annotated: Vec::new(),
         unwind: Vec::new(),
         promoted: Vec::new(),
         user_fns: Box::default(),
+        deaths: Box::default(),
     }
 }
 
@@ -354,12 +355,13 @@ fn display_without_a_context_prints_placeholder_types() {
         blocks: vec![block(Vec::new(), Terminator::Return)],
         arg_count: 0,
         span: Span::DUMMY,
-        guard_views: Vec::new(),
-        fake_borrows: Vec::new(),
+        guard_views: Box::default(),
+        fake_borrows: Box::default(),
         annotated: Vec::new(),
         unwind: Vec::new(),
         promoted: Vec::new(),
         user_fns: Box::default(),
+        deaths: Box::default(),
     };
     let text = body.to_string();
     assert!(text.contains("let _0: {ty};"), "{text}");
@@ -416,12 +418,13 @@ fn reverse_postorder_of_a_loop_visits_each_block_once() {
         ],
         arg_count: 0,
         span: Span::DUMMY,
-        guard_views: Vec::new(),
-        fake_borrows: Vec::new(),
+        guard_views: Box::default(),
+        fake_borrows: Box::default(),
         annotated: Vec::new(),
         unwind: Vec::new(),
         promoted: Vec::new(),
         user_fns: Box::default(),
+        deaths: Box::default(),
     };
     assert_eq!(
         body.reverse_postorder(),
@@ -451,12 +454,13 @@ fn place_ty_reads_fields_derefs_and_elements() {
         blocks: Vec::new(),
         arg_count: 0,
         span: Span::DUMMY,
-        guard_views: Vec::new(),
-        fake_borrows: Vec::new(),
+        guard_views: Box::default(),
+        fake_borrows: Box::default(),
         annotated: Vec::new(),
         unwind: Vec::new(),
         promoted: Vec::new(),
         user_fns: Box::default(),
+        deaths: Box::default(),
     };
 
     assert_eq!(Place::new(Local(1)).ty(&body, &ctxt), point_ty);
@@ -499,11 +503,12 @@ fn diamond_body(ty: Ty) -> Body {
         ],
         arg_count: 0,
         span: Span::DUMMY,
-        guard_views: Vec::new(),
-        fake_borrows: Vec::new(),
+        guard_views: Box::default(),
+        fake_borrows: Box::default(),
         annotated: Vec::new(),
         unwind: Vec::new(),
         promoted: Vec::new(),
         user_fns: Box::default(),
+        deaths: Box::default(),
     }
 }

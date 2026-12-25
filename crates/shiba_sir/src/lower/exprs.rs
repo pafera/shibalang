@@ -558,7 +558,7 @@ impl Lowerer<'_, '_> {
         if self.current.is_some() {
             self.exit_scope();
         } else {
-            self.scopes.pop();
+            self.pop_scope();
         }
         let value = match value {
             Some(value) if self.current.is_some() => Some(self.escape(value)),

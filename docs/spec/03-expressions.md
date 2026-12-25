@@ -83,11 +83,10 @@ Range ends infer like literals: `let r = 1..3; &v[r]` gives `usize`. Ends that n
 
 `if`, `match` and blocks are expressions. A block's value is its final expression, on its own line without `return`. A function or closure body is a block, so its final expression is the function's value, as in Rust. `return` leaves early; one that ends the body is a `W0006` spelling (§2.1). A function with no return type that ends with a value other than a call is `E0320`.
 
-`if let P = e { A } else { B }`, `while let P = e { A }` and `let P = e else { D }` are as in Rust. Each means its `match`, so §5.4's rules for exhaustiveness, binding by reference and drop order apply, except for what a `let … else` keeps (below).
+`if let P = e { A } else { B }`, `while let P = e { A }` and `let P = e else { D }` are as in Rust. Each means its `match`, so §5.4's rules for exhaustiveness, binding by reference and drop order apply, except that a `let … else` keeps what `e` borrows (§4.4).
 
 - `else if let` chains. A condition may join `let`s and `bool`s with `&&`, as in Rust 2024. A binding is in scope in the later parts and the body, not in the `else`. Temporaries drop before the `else`, and at the end of each `&&` or `||` operand and `format`.
 - A `let` under `||`, `!` or parentheses is `E0331`.
-- `let P = e else { D }` keeps the temporaries that `e` borrows itself to the end of the block when `P` matches, as `let x = e` does (§4.4). Its `match` drops them with the statement. They drop before `D`.
 - `D` must have type `!` (`return`, `break`, `continue`, `panic`, …); one that completes is `E0710`.
 - `let … else` is canonical for any `match` whose other arm leaves (§5.4).
 

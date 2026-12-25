@@ -285,7 +285,7 @@ impl Lowerer<'_, '_> {
             let value = self.block_value(&arm.body);
             self.assign_operand(dest.clone(), value);
             self.unwind(outside);
-            let _ = self.scopes.pop();
+            self.pop_scope();
             self.goto(join);
             current = next;
         }
@@ -335,7 +335,7 @@ impl Lowerer<'_, '_> {
         tested.dedup();
         for place in tested {
             let (shared, ty) = self.shared_borrow(&place);
-            self.body.fake_borrows.push(shared);
+            self.fake_borrows.push(shared);
             held.push((shared, ty));
         }
         for (id, _, value, span) in &binds.values {
@@ -347,7 +347,7 @@ impl Lowerer<'_, '_> {
             self.span = span;
             if binds.strict {
                 self.body.locals[shared.index()].name = self.hir.local(*id).name;
-                self.body.guard_views.push(shared);
+                self.guard_views.push(shared);
             }
             for id in self.same_binding(*id) {
                 self.guard_places.insert(id, Place::new(shared).deref());
@@ -357,7 +357,7 @@ impl Lowerer<'_, '_> {
         for (id, local, _) in &binds.ref_muts {
             let (shared, ty) = self.shared_borrow(&Place::new(*local));
             self.body.locals[shared.index()].name = self.hir.local(*id).name;
-            self.body.guard_views.push(shared);
+            self.guard_views.push(shared);
             for id in self.same_binding(*id) {
                 self.guard_places.insert(id, Place::new(shared).deref());
             }

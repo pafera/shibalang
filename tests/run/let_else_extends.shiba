@@ -66,6 +66,7 @@
 //! skip
 //! 4
 //! exit: 0
+//! wasm: skip no catch point on wasm32-wasip1 (a panic ends the process)
 // `let .. else` keeps what its initializer borrows, and drops it before the `else`.
 use std::cell::RefCell
 use std::panic
