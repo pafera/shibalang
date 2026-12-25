@@ -1,0 +1,35 @@
+//! stdout:
+//! [] ["x"]
+//! [2, 3] ["q", "r"]
+//! [1, 2, 3] []
+//! [4, 5] []
+//! true false
+// A struct without lifetimes holds what is `'static`: constants, literals of
+// them, statics and their parts.
+static ALL: [i64; 3] = [1, 2, 3]
+
+const ONE: &str = "x"
+
+#[derive(Default)]
+struct F {
+    a: &'static [i64]
+    b: &'static [&'static str]
+}
+
+struct Hit { line: String }
+
+fn main() {
+    let list = [
+        F { a: &[], b: &[ONE] },
+        F { a: &ALL[1..], b: &["q", "r"] },
+        F { a: &ALL, ..Default::default() },
+        F { a: &[4, 5], ..Default::default() },
+    ]
+    for f in &list {
+        println("{:?} {:?}", f.a, f.b)
+    }
+    // The `'static` of `"a"` is not one the `let` asks for.
+    let hits = vec![Hit { line: "b".to_string() }, Hit { line: "a".to_string() }]
+    let texts: Vec<_> = hits.iter().map(fn(h) { h.line.as_str() }).collect()
+    println("{} {}", texts.contains(&"a"), texts.contains(&"c"))
+}

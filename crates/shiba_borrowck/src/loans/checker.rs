@@ -245,6 +245,7 @@ impl LoanChecker<'_, '_> {
             let universal = self.loans.universal.as_ref();
             let Some(index) = held.iter().find(|&index| {
                 !(self.reported.contains(&index)
+                    || !self.not_static(index)
                     || declared && universal.is_some_and(|u| u.seed_of(index).is_some()))
             }) else {
                 continue;

@@ -5,8 +5,48 @@ use super::{
     HirBlock, HirExpr, HirId, HirPat, HirStmt, Lit, Local, Lowerer, Mutability, Operand, PatKind,
     Place, Region, Res, Rvalue, Span, Stmt, StmtKind, Substs, Symbol, Ty, TyKind,
 };
+use shiba_hir::{HirType, TypeKind};
 
 impl Lowerer<'_, '_> {
+    /// Whether a `let`'s written type says what its lifetimes are. What is
+    /// under a `_` is inferred: the `'static` that `v.contains(&"a")` puts
+    /// there is nobody's demand.
+    fn states_lifetimes(&self, ty: &HirType) -> bool {
+        let (infer, named) = self.lifetimes_in(ty);
+        named || !infer
+    }
+
+    /// Whether `ty` has a `_`, and whether it may name a lifetime.
+    fn lifetimes_in(&self, ty: &HirType) -> (bool, bool) {
+        let all = |types: &[HirType]| {
+            types.iter().fold((false, false), |sum, ty| {
+                let one = self.lifetimes_in(ty);
+                (sum.0 || one.0, sum.1 || one.1)
+            })
+        };
+        match &ty.kind {
+            TypeKind::Infer => (true, false),
+            TypeKind::Ref(None, _, inner)
+            | TypeKind::Array(inner, _)
+            | TypeKind::ArrayInfer(inner)
+            | TypeKind::Slice(inner) => self.lifetimes_in(inner),
+            TypeKind::Tuple(items) => all(items),
+            TypeKind::Res(res, args) => {
+                let (infer, named) = all(args);
+                let plain = match res {
+                    Res::Def(def) => matches!(
+                        self.ctxt.pkg().def(*def).kind,
+                        DefKind::Struct | DefKind::Enum
+                    ),
+                    res => matches!(res, Res::Prim(_)),
+                };
+                (infer, named || !plain)
+            }
+            TypeKind::Const(_) | TypeKind::Never => (false, false),
+            _ => (false, true),
+        }
+    }
+
     // ---- expressions ------------------------------------------------------
 
     /// The type `expr` had before typeck coerced it to `Box<dyn Trait>`.
@@ -536,6 +576,7 @@ impl Lowerer<'_, '_> {
     pub(super) fn stmt_kind(&mut self, stmt: &HirStmt) {
         match &stmt.kind {
             StmtKind::Let(pat, written, init) => {
+                let written = written.as_ref().filter(|ty| self.states_lifetimes(ty));
                 if let PatKind::Bind(ByRef::No, _, id, None) = &pat.kind {
                     let ty = self.local_ty(*id);
                     let data = self.hir.local(*id).clone();
