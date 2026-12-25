@@ -12,7 +12,6 @@ use pkg::srcset
 use pkg::tags::{is_html_tag, is_mathml_tag, is_svg_animation_tag_name, is_svg_tag, is_url_attr}
 
 struct Cleaning<'a> {
-    builder: &'a Builder<'a>
     dom: &'a Dom
     /// The parent of each node in what is kept.
     parents: Vec<Option<NodeId>>
@@ -29,14 +28,13 @@ pub(package) fn clean_dom(builder: &Builder, dom: Dom) -> Document {
     parents.resize(dom.len(), None)
     parents[root.index()] = Some(dom.document())
     let mut cleaning = Cleaning {
-        builder,
         dom: &dom,
         parents,
         children: vec![Vec::new(); dom.len()],
         attrs: vec![Vec::new(); dom.len()],
         ids: ids(&dom),
     }
-    cleaning.run(root)
+    cleaning.run(builder, root)
     let Cleaning { children, attrs, .. } = &cleaning
     Document::new(
         serialize(
@@ -152,7 +150,7 @@ fn only_allowed(classes: &str, allowed: &std::collections::HashSet<&str>) -> Str
 }
 
 impl<'a> Cleaning<'a> {
-    fn run(&mut self, root: NodeId) {
+    fn run(&mut self, builder: &Builder, root: NodeId) {
         let dom = self.dom
         let mut stack: Vec<NodeId> = dom.children(root).iter().rev().copied().collect()
         for child in &stack {
@@ -170,14 +168,14 @@ impl<'a> Cleaning<'a> {
                         inner = &[]
                     }
                     let mut attrs = attrs.clone()
-                    pass = self.allows(name, &mut attrs, parent)
-                    self.adjust(name, &mut attrs, parent)
+                    pass = self.allows(builder, name, &mut attrs, parent)
+                    self.adjust(builder, name, &mut attrs, parent)
                     self.attrs[at.index()] = attrs
-                    left_out = self.builder.clean_content_tags.contains(name.local.as_str()) ||
+                    left_out = builder.clean_content_tags.contains(name.local.as_str()) ||
                         !self.expects(parent, name)
                 }
                 NodeData::Text { .. } => pass = true
-                NodeData::Comment { .. } => pass = !self.builder.strip_comments
+                NodeData::Comment { .. } => pass = !builder.strip_comments
                 _ => {}
             }
             if left_out {
@@ -215,8 +213,7 @@ impl<'a> Cleaning<'a> {
         false
     }
     // ---- What is allowed -------------------------------------------------
-    fn is_listed(&self, tag: &str, attribute: &str, value: &str) -> bool {
-        let builder = self.builder
+    fn is_listed(&self, builder: &Builder, tag: &str, attribute: &str, value: &str) -> bool {
         builder.generic_attributes.contains(attribute) ||
             builder.generic_attribute_prefixes.as_ref().is_some_and(
                 fn(all) { all.iter().any(fn(prefix) { attribute.starts_with(*prefix) }) },
@@ -230,24 +227,31 @@ impl<'a> Cleaning<'a> {
                 },
             )
     }
-    fn allows_url(&self, url: &str) -> bool {
+    fn allows_url(&self, builder: &Builder, url: &str) -> bool {
         match Url::parse(url) {
-            Ok(url) => self.builder.url_schemes.contains(url.scheme())
-            Err(ParseError::RelativeUrlWithoutBase) => match self.builder.url_relative {
+            Ok(url) => builder.url_schemes.contains(url.scheme())
+            Err(ParseError::RelativeUrlWithoutBase) => match builder.url_relative {
                 UrlRelative::Deny => false
                 _ => true
             }
             Err(_) => false
         }
     }
-    fn allows_attribute(&self, ns: Ns, tag: &str, attribute: &str, value: &str) -> bool {
-        if !self.is_listed(tag, attribute, value) {
+    fn allows_attribute(
+        &self,
+        builder: &Builder,
+        ns: Ns,
+        tag: &str,
+        attribute: &str,
+        value: &str,
+    ) -> bool {
+        if !self.is_listed(builder, tag, attribute, value) {
             // Classes that are not allowed go later.
-            attribute == "class" && self.builder.allowed_classes.contains_key(tag)
+            attribute == "class" && builder.allowed_classes.contains_key(tag)
         } else if attribute == "srcset" {
-            srcset::parse(value).iter().all(fn(source) { self.allows_url(&source.url) })
+            srcset::parse(value).iter().all(fn(source) { self.allows_url(builder, &source.url) })
         } else if is_url_attr(ns, tag, attribute) {
-            self.allows_url(value)
+            self.allows_url(builder, value)
         } else {
             true
         }
@@ -261,13 +265,19 @@ impl<'a> Cleaning<'a> {
         }
     }
     /// Whether the element stays. Takes the attributes that are not allowed.
-    fn allows(&self, name: &QualName, attrs: &mut Vec<Attr>, parent: NodeId) -> bool {
+    fn allows(
+        &self,
+        builder: &Builder,
+        name: &QualName,
+        attrs: &mut Vec<Attr>,
+        parent: NodeId,
+    ) -> bool {
         let tag = name.local.as_str()
-        if !self.builder.tags.contains(tag) {
+        if !builder.tags.contains(tag) {
             return false
         }
         attrs.retain(
-            fn(attr) { self.allows_attribute(name.ns, tag, &attr.name.local, &attr.value) },
+            fn(attr) { self.allows_attribute(builder, name.ns, tag, &attr.name.local, &attr.value) },
         )
         if !is_svg_animation_tag_name(name.ns, tag) {
             return true
@@ -278,12 +288,14 @@ impl<'a> Cleaning<'a> {
         ) else {
             return false
         }
-        if self.builder.set_tag_attribute_values.get(target).is_some_and(
+        if builder.set_tag_attribute_values.get(target).is_some_and(
             fn(all) { all.contains_key(changed) },
         ) {
             return false
         }
-        let may = fn(value: &str) { self.allows_attribute(Ns::Html, target, changed, value) }
+        let may = fn(value: &str) {
+            self.allows_attribute(builder, Ns::Html, target, changed, value)
+        }
         match (value_of(attrs, "values"), value_of(attrs, "from"), value_of(attrs, "to")) {
             (Some(values), None, None) => values.split(';').all(may)
             (None, Some(from), Some(to)) => may(from) && may(to)
@@ -335,8 +347,7 @@ impl<'a> Cleaning<'a> {
         }
     }
     // ---- What is changed -------------------------------------------------
-    fn adjust(&self, name: &QualName, attrs: &mut Vec<Attr>, parent: NodeId) {
-        let builder = self.builder
+    fn adjust(&self, builder: &Builder, name: &QualName, attrs: &mut Vec<Attr>, parent: NodeId) {
         let tag = name.local.as_str()
         if let Some(all) = builder.set_tag_attribute_values.get(tag) {
             for (name, value) in all {
@@ -375,24 +386,24 @@ impl<'a> Cleaning<'a> {
             }
             drop_all(attrs, dropped)
         }
-        self.rewrite_urls(name, attrs)
+        self.rewrite_urls(builder, name, attrs)
         if let Some(allowed) = builder.allowed_classes.get(tag) {
             for attr in attrs.iter_mut().filter(fn(attr) { attr.name.local == "class" }) {
                 attr.value = only_allowed(&attr.value, allowed)
             }
         }
         if is_svg_animation_tag_name(name.ns, tag) {
-            self.adjust_animation(attrs, parent)
+            self.adjust_animation(builder, attrs, parent)
         }
     }
-    fn rewrite_urls(&self, name: &QualName, attrs: &mut Vec<Attr>) {
+    fn rewrite_urls(&self, builder: &Builder, name: &QualName, attrs: &mut Vec<Attr>) {
         let mut dropped = Vec::new()
         for (i, attr) in attrs.iter_mut().enumerate() {
             let new = if attr.name.local == "srcset" {
-                self.rewrite_sources(&attr.value)
+                self.rewrite_sources(builder, &attr.value)
             } else if is_url_attr(name.ns, &name.local, &attr.name.local) &&
                 is_url_relative(&attr.value) {
-                self.builder.url_relative.evaluate(&attr.value)
+                builder.url_relative.evaluate(&attr.value)
             } else {
                 continue
             }
@@ -403,11 +414,11 @@ impl<'a> Cleaning<'a> {
         }
         drop_all(attrs, dropped)
     }
-    fn rewrite_sources(&self, value: &str) -> Option<String> {
+    fn rewrite_sources(&self, builder: &Builder, value: &str) -> Option<String> {
         let mut out = String::new()
         for source in srcset::parse(value) {
             let url = if is_url_relative(&source.url) {
-                self.builder.url_relative.evaluate(&source.url)?
+                builder.url_relative.evaluate(&source.url)?
             } else {
                 source.url
             }
@@ -424,7 +435,7 @@ impl<'a> Cleaning<'a> {
         }
         Some(out)
     }
-    fn adjust_animation(&self, attrs: &mut Vec<Attr>, parent: NodeId) {
+    fn adjust_animation(&self, builder: &Builder, attrs: &mut Vec<Attr>, parent: NodeId) {
         let Some(changed) = value_of(attrs, "attributeName").map(
             fn(name) { name.to_string() },
         ) else {
@@ -433,7 +444,6 @@ impl<'a> Cleaning<'a> {
         let Some(target) = self.animated(attrs, parent) else {
             return
         }
-        let builder = self.builder
         if let Some(filter) = &builder.attribute_filter {
             change_steps(
                 attrs,
