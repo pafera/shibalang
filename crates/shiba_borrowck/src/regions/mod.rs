@@ -64,6 +64,9 @@ pub(super) struct Build<'a, 'pkg> {
     /// What `holds` related at `proved_at`, region variables and all.
     proved: FxHashMap<Goal, Option<(DefId, Substs)>>,
     proved_at: Span,
+    /// The regions of the elided lifetimes in a bound's arguments, once per
+    /// statement for the same bound on the same type.
+    elided: FxHashMap<(DefId, Ty, Vec<Ty>), Vec<Ty>>,
     has_regions: FxHashMap<Ty, bool>,
     locals: Vec<Ty>,
     next: u32,
@@ -86,6 +89,13 @@ pub(super) struct Build<'a, 'pkg> {
     /// The one type, with its regions, behind each `impl Trait` the body
     /// returns: every `return` agrees on it.
     hidden: FxHashMap<u32, Ty>,
+    /// Whether this is the check of an impl: typeck leaves it the bounds on the
+    /// type parameters that its trait's supertraits ask for.
+    of_impl: bool,
+    /// Whether the bounds that `deep_env` finds are assumed too.
+    deep: bool,
+    /// Whether nothing was found to make a bound hold, so what it asks is not known.
+    missed: bool,
     /// In the check of an impl, what it gives for the trait's item at hand.
     given: Option<Given>,
     gaps: Vec<Span>,

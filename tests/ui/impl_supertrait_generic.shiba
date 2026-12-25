@@ -1,0 +1,64 @@
+// A generic impl has its trait's supertraits, with the bounds of the impls that give
+// them.
+use std::fmt::Debug
+
+trait Runs {
+    fn run(&self)
+}
+
+trait Sub: Runs {}
+
+struct Wrap<T>(T)
+
+impl<T> Runs for Wrap<T> where T: Debug + 'static {
+    fn run(&self) {}
+}
+
+// `Runs` asks `T: 'static`: a `&dyn Sub` of a borrow would run it.
+impl<T> Sub for Wrap<T> where T: Debug {}
+
+// `Clone` needs `T: Clone`.
+trait Twin: Clone {}
+
+impl<T> Twin for (T, u8) {}
+
+impl<T> Twin for (T, u16) where T: Clone {}
+
+struct Strict<T>(T)
+
+impl<T> Runs for Strict<T> where T: Debug + 'static {
+    fn run(&self) {}
+}
+
+impl<T> Sub for Strict<T> where T: Debug + 'static {}
+
+// `T::Id: 'static` says nothing of `T`, on the impl or in the trait.
+trait Model {
+    type Id
+}
+
+trait Owned {
+    type Id: 'static
+}
+
+struct Row<T>(T)
+
+struct Cell<T>(T)
+
+impl<T> Runs for Row<T> where T: Model + 'static {
+    fn run(&self) {}
+}
+
+impl<T> Sub for Row<T> where T: Model, T::Id: 'static {}
+
+impl<T> Runs for Cell<T> where T: Owned + 'static {
+    fn run(&self) {}
+}
+
+impl<T> Sub for Cell<T> where T: Owned {}
+
+fn main() {}
+//~ E0744 18:17
+//~ E0744 23:18
+//~ E0744 52:17
+//~ E0744 58:17

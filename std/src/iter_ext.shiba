@@ -1562,7 +1562,8 @@ impl<T, I> IntoVec<T> for Rev<I> where I: DoubleEndedIterator + Iterator<Item = 
     }
 }
 
-impl<I> ExactSizeIterator for Rev<I> where I: ExactSizeIterator {
+impl<T, I> ExactSizeIterator for Rev<I> where I: ExactSizeIterator + DoubleEndedIterator +
+    Iterator<Item = T> {
     fn len(&self) -> usize {
         self.iter.len()
     }
@@ -1582,7 +1583,8 @@ impl<T, B, I, F> DoubleEndedIterator for Map<I, F> where I: DoubleEndedIterator 
     }
 }
 
-impl<I, F> ExactSizeIterator for Map<I, F> where I: ExactSizeIterator {
+impl<T, B, I, F> ExactSizeIterator for Map<I, F> where I: ExactSizeIterator + Iterator<Item = T>,
+    F: FnMut(T) -> B {
     fn len(&self) -> usize {
         self.iter.len()
     }
@@ -1758,7 +1760,8 @@ impl<T, I, F> DoubleEndedIterator for Inspect<I, F> where I: DoubleEndedIterator
     }
 }
 
-impl<I, F> ExactSizeIterator for Inspect<I, F> where I: ExactSizeIterator {
+impl<T, I, F> ExactSizeIterator for Inspect<I, F> where I: ExactSizeIterator + Iterator<Item = T>,
+    F: FnMut(&T) {
     fn len(&self) -> usize {
         self.iter.len()
     }
@@ -1778,7 +1781,8 @@ impl<'a, T, I> DoubleEndedIterator for Cloned<I> where I: DoubleEndedIterator +
     }
 }
 
-impl<I> ExactSizeIterator for Cloned<I> where I: ExactSizeIterator {
+impl<'a, T, I> ExactSizeIterator for Cloned<I> where I: ExactSizeIterator + Iterator<Item = &'a T>,
+    T: Clone + 'a {
     fn len(&self) -> usize {
         self.iter.len()
     }
@@ -1802,7 +1806,8 @@ impl<'a, T, I> DoubleEndedIterator for Copied<I> where I: DoubleEndedIterator +
     }
 }
 
-impl<I> ExactSizeIterator for Copied<I> where I: ExactSizeIterator {
+impl<'a, T, I> ExactSizeIterator for Copied<I> where I: ExactSizeIterator + Iterator<Item = &'a T>,
+    T: Copy + 'a {
     fn len(&self) -> usize {
         self.iter.len()
     }

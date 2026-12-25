@@ -2398,8 +2398,27 @@ pub fn is_copy_cx(ctxt: &GlobalCtxt<'_>, ty: Ty, cx: &CopyCx<'_>) -> bool {
         TyKind::Closure(_, substs) => substs.ty(0).is_none_or(|env| is_copy_cx(ctxt, env, cx)),
         TyKind::Adt(def, _) => memo(&|| has_copy_impl(ctxt, *def, ty, cx)),
         TyKind::Infer(_) => cx.lit.is_some_and(|lit| lit(ty).is_some()),
+        TyKind::Projection { trait_, name, .. } => declared_copy(ctxt, *trait_, *name),
         _ => false,
     }
+}
+
+/// Whether the associated type `name` of `trait_` is `Copy` in every impl: the trait
+/// declares it `type Name: Copy`, or with a trait that needs it.
+fn declared_copy(ctxt: &GlobalCtxt<'_>, trait_: DefId, name: Symbol) -> bool {
+    let pkg = ctxt.pkg();
+    let item = (pkg.children(trait_).iter().copied()).find(|&item| {
+        let data = pkg.def(item);
+        data.kind == DefKind::AssocType && data.name == name
+    });
+    let bounds = item.map_or(&[][..], |item| ctxt.predicates_of(item));
+    let is_it = |ty: Ty| {
+        matches!(ctxt.tcx().kind_ref(ty),
+            TyKind::Projection { trait_: of, name: own, .. } if (*of, *own) == (trait_, name))
+    };
+    !bounds.is_empty()
+        && (crate::check::elaborate(ctxt, bounds.to_vec()).iter())
+            .any(|bound| ctxt.lang_name(bound.trait_) == Some("Copy") && is_it(bound.self_ty))
 }
 
 /// Whether `ty`, an `adt`, has a `Copy` impl whose `Copy` bounds its type
@@ -3467,18 +3486,22 @@ fn unmet_supertraits(
             if !is_own && (bound.self_ty != self_ty || bound.trait_ == reference.trait_) {
                 continue;
             }
-            // A generic impl's other supertraits need its associated-type
-            // bindings to be proved.
+            // A generic impl's other supertraits need what its bounds bind, and
+            // give of associated types, to be proved.
             let name = ctxt.lang_name(bound.trait_);
-            // These need no bindings, so a generic impl is checked too.
             let auto = matches!(name, Some("Send" | "Sync" | "Static" | "Sized" | "Copy"));
-            if !auto && ctxt.generics_of(id).chain_len() > 0 {
-                continue;
-            }
-            if !matches!(
-                solver.select(&bound, &env),
-                Err(SelectionError::NotImplemented)
-            ) {
+            let found = if auto || ctxt.generics_of(id).chain_len() == 0 {
+                solver.select(&bound, &env)
+            } else {
+                let env = crate::check::param_env(ctxt, id);
+                match solver_with.select(&bound, &env) {
+                    Err(SelectionError::NotImplemented) => {
+                        solver_with.select(&bound, &crate::check::deep_env(ctxt, env))
+                    }
+                    found => found,
+                }
+            };
+            if !matches!(found, Err(SelectionError::NotImplemented)) {
                 continue;
             }
             let span = match ctxt.pkg().item(id) {

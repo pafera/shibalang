@@ -773,37 +773,48 @@ pub fn param_env(ctxt: &GlobalCtxt<'_>, owner: DefId) -> Vec<TraitRef> {
             _ => {}
         }
     }
-    let mut env = elaborate(ctxt, param_env);
-    // `T: Trait` with `type Item: Display` in `Trait`: `<T as Trait>::Item:
-    // Display` too.
+    complete_env(ctxt, param_env)
+}
+
+/// The bounds that the trait of `bound` declares on its associated types.
+fn item_bounds(ctxt: &GlobalCtxt<'_>, bound: &TraitRef, out: &mut Vec<TraitRef>) {
+    let tcx = ctxt.tcx();
+    let substs = bound_substs(ctxt, bound);
+    for &child in ctxt.pkg().children(bound.trait_) {
+        if ctxt.pkg().def(child).kind != DefKind::AssocType {
+            continue;
+        }
+        for assoc in ctxt.predicates_of(child) {
+            out.push(TraitRef {
+                trait_: assoc.trait_,
+                self_ty: substs.subst(tcx, assoc.self_ty),
+                substs: Substs::new(
+                    (assoc.substs.0.iter())
+                        .map(|arg| match *arg {
+                            GenericArg::Ty(ty) => GenericArg::Ty(substs.subst(tcx, ty)),
+                            GenericArg::Region(Region::Param(index)) => GenericArg::Region(
+                                substs.region(index as usize).unwrap_or(Region::Erased),
+                            ),
+                            region @ GenericArg::Region(_) => region,
+                        })
+                        .collect(),
+                ),
+            });
+        }
+    }
+}
+
+/// `bounds` and what they give: their supertraits, and for `T: Trait` with `type
+/// Item: Display` in `Trait`, `<T as Trait>::Item: Display`.
+pub fn complete_env(ctxt: &GlobalCtxt<'_>, bounds: Vec<TraitRef>) -> Vec<TraitRef> {
+    let tcx = ctxt.tcx();
+    let mut env = elaborate(ctxt, bounds);
     let mut assumed = Vec::new();
     for bound in &env {
         if !matches!(tcx.kind(bound.self_ty), TyKind::Param(..)) {
             continue;
         }
-        let substs = bound_substs(ctxt, bound);
-        for &child in ctxt.pkg().children(bound.trait_) {
-            if ctxt.pkg().def(child).kind != DefKind::AssocType {
-                continue;
-            }
-            for assoc in ctxt.predicates_of(child) {
-                assumed.push(TraitRef {
-                    trait_: assoc.trait_,
-                    self_ty: substs.subst(tcx, assoc.self_ty),
-                    substs: Substs::new(
-                        (assoc.substs.0.iter())
-                            .map(|arg| match *arg {
-                                GenericArg::Ty(ty) => GenericArg::Ty(substs.subst(tcx, ty)),
-                                GenericArg::Region(Region::Param(index)) => GenericArg::Region(
-                                    substs.region(index as usize).unwrap_or(Region::Erased),
-                                ),
-                                region @ GenericArg::Region(_) => region,
-                            })
-                            .collect(),
-                    ),
-                });
-            }
-        }
+        item_bounds(ctxt, bound, &mut assumed);
     }
     for bound in elaborate(ctxt, assumed) {
         if !env.contains(&bound) {
@@ -813,14 +824,59 @@ pub fn param_env(ctxt: &GlobalCtxt<'_>, owner: DefId) -> Vec<TraitRef> {
     env
 }
 
+/// `env` with what it gives further on: the bounds that traits declare on the
+/// associated types of associated types (`<T::Id as Key>::Raw: Debug`), four deep,
+/// for `trait Tr { type Next: Tr }` has no end of them; and `T: 'static` for a
+/// `Vec<T>: 'static`.
+pub fn deep_env(ctxt: &GlobalCtxt<'_>, mut env: Vec<TraitRef>) -> Vec<TraitRef> {
+    /// So many bounds that a trait with several such types stays cheap.
+    const MOST: usize = 512;
+    let tcx = ctxt.tcx();
+    let mut from = 0;
+    for _ in 0..4 {
+        let to = env.len();
+        let mut more = Vec::new();
+        for bound in &env[from..to] {
+            let projection = matches!(tcx.kind(bound.self_ty), TyKind::Projection { .. });
+            if ctxt.lang_name(bound.trait_) == Some("Static") {
+                // `T::Id: 'static` says nothing of `T`.
+                if projection || matches!(tcx.kind(bound.self_ty), TyKind::Opaque(..)) {
+                    continue;
+                }
+                more.extend(bound.self_ty.walk(tcx).map(|part| TraitRef {
+                    self_ty: part,
+                    ..bound.clone()
+                }));
+            } else if projection {
+                item_bounds(ctxt, bound, &mut more);
+            }
+        }
+        for bound in elaborate(ctxt, more) {
+            if env.len() < MOST && !env.contains(&bound) {
+                env.push(bound);
+            }
+        }
+        from = to;
+    }
+    env
+}
+
 /// The associated types `owner`'s body may assume bound: its where-clauses'
 /// and, for each `T: Trait` it assumes, what `Trait`'s supertraits bind on `T`
 /// and its `type Name: B<X = Y>` on `<T as Trait>::Name`.
 pub fn body_bindings(ctxt: &GlobalCtxt<'_>, owner: DefId) -> Vec<(Ty, DefId, Ty)> {
+    bindings_under(ctxt, &param_env(ctxt, owner), ctxt.bindings_of(owner))
+}
+
+/// `out`, the bindings written beside the bounds `env`, and those `env` gives.
+pub fn bindings_under(
+    ctxt: &GlobalCtxt<'_>,
+    env: &[TraitRef],
+    mut out: Vec<(Ty, DefId, Ty)>,
+) -> Vec<(Ty, DefId, Ty)> {
     let tcx = ctxt.tcx();
-    let mut out = ctxt.bindings_of(owner);
-    for bound in param_env(ctxt, owner) {
-        let substs = trait_substs(ctxt, &bound);
+    for bound in env {
+        let substs = trait_substs(ctxt, bound);
         for &(ty, assoc, value) in ctxt.own_bindings(bound.trait_) {
             // The regions of the value would be the trait's, not the body's.
             if tcx.flags(value).intersects(TyFlags::RE_PARAM) {

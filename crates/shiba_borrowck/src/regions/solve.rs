@@ -366,7 +366,7 @@ pub fn check_impl(ctxt: &GlobalCtxt<'_>, id: DefId, sink: &mut shiba_diag::Error
                 build.prove(wanted, &substs, 0);
             }
             // `type Item: Get<&'static str>` asks it of the impl's `type Item`.
-            for (item, given) in types.into_iter().zip(given) {
+            for (&item, given) in types.iter().zip(given) {
                 build.given = given;
                 for wanted in ctxt.predicates_of(item) {
                     build.prove(wanted, &substs, 0);
@@ -422,14 +422,35 @@ fn check_header<'pkg>(
     id: DefId,
     owner: DefId,
     sink: &mut shiba_diag::ErrorSink,
-    demand: impl FnOnce(&mut Build<'_, 'pkg>, &TraitRef),
+    demand: impl Fn(&mut Build<'_, 'pkg>, &TraitRef),
 ) -> bool {
-    let Some(header) = ctxt.impl_trait_ref(id) else {
+    // What the bounds give further on is a lot in some programs, and few need it.
+    let (faults, missed) = header_faults(ctxt, id, owner, false, &demand);
+    if faults.is_empty() && !missed {
         return true;
+    }
+    let (faults, _) = header_faults(ctxt, id, owner, true, &demand);
+    let clean = faults.is_empty();
+    for fault in faults {
+        sink.emit(fault);
+    }
+    clean
+}
+
+/// Why `demand` does not hold, and `Build::missed`; `deep` as in `Build`.
+fn header_faults<'pkg>(
+    ctxt: &GlobalCtxt<'pkg>,
+    id: DefId,
+    owner: DefId,
+    deep: bool,
+    demand: &impl Fn(&mut Build<'_, 'pkg>, &TraitRef),
+) -> (Vec<shiba_diag::Diagnostic>, bool) {
+    let Some(header) = ctxt.impl_trait_ref(id) else {
+        return (Vec::new(), false);
     };
     let span = match ctxt.pkg().item(id) {
-        Some(shiba_hir::ItemKind::Impl(def)) => def.self_ty.span,
-        _ => ctxt.pkg().def(id).span,
+        Some(shiba_hir::ItemKind::Impl(def)) if owner == id => def.self_ty.span,
+        _ => ctxt.pkg().def(owner).span,
     };
     let body = Body {
         locals: Vec::new(),
@@ -445,6 +466,8 @@ fn check_header<'pkg>(
     };
     let summaries = Summaries::default();
     let mut build = Build::new(ctxt, &body, &summaries, Some(owner));
+    build.of_impl = true;
+    build.deep = deep;
     // The header with this check's regions: an elided one is any lifetime,
     // the same in the type and in the supertraits.
     let own = TraitRef {
@@ -478,6 +501,7 @@ fn check_header<'pkg>(
     for long in ctxt.declared_static(owner) {
         build.known.insert((1 + long, STATIC));
     }
+    build.assume_env(shiba_typeck::param_env(ctxt, owner));
     demand(&mut build, &own);
     for v in 1..build.universals {
         build.known.insert((STATIC, v));
@@ -485,26 +509,26 @@ fn check_header<'pkg>(
     build.close();
     let mut graph = build.solve();
     let name = ctxt.tcx().def_name(header.trait_);
-    let mut fault = |message: String| {
-        sink.emit(
-            shiba_diag::Diagnostic::error(shiba_diag::codes::E0805, span, message).with_extra(
-                "note",
-                format!(
-                    "`{name}` names these lifetimes in a supertrait or in a bound of a \
-                     parameter, an associated type or an `impl Trait`"
-                ),
-            ),
+    let missed = build.missed;
+    let fault = |message: String| {
+        let note = format!(
+            "`{name}` names these lifetimes in a supertrait or in a bound of a \
+             parameter, an associated type or an `impl Trait`"
         );
+        let faults = vec![
+            shiba_diag::Diagnostic::error(shiba_diag::codes::E0805, span, message)
+                .with_extra("note", note),
+        ];
+        (faults, missed)
     };
     for from in 1..build.universals {
         for (to, _) in graph.reach(from, &|_| false) {
             if to != from && to < build.universals && !build.known.contains(&(from, to)) {
-                fault(format!(
+                return fault(format!(
                     "lifetime may not live long enough: {} must outlive {}",
                     build.describe(from),
                     build.describe(to)
                 ));
-                return false;
             }
         }
     }
@@ -514,19 +538,14 @@ fn check_header<'pkg>(
         for (to, _) in graph.reach(p, &|_| false) {
             let any = to < build.universals || build.placeholders.contains(&to);
             if to != p && any && !build.known.contains(&(p, to)) {
-                fault(
+                return fault(
                     "an elided `&` in a bound is any lifetime, and this type \
                      implements it only for some"
                         .to_string(),
                 );
-                return false;
             }
         }
     }
     let gaps = crate::regions::gap_diagnostics(std::mem::take(&mut build.gaps));
-    let clean = gaps.is_empty();
-    for diag in gaps {
-        sink.emit(diag);
-    }
-    clean
+    (gaps, missed)
 }

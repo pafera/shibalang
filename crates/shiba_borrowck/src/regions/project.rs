@@ -232,6 +232,7 @@ impl Build<'_, '_> {
                 let Some((inputs, output)) = bound.and_then(|b| split(tcx, &b)) else {
                     // A rigid callee has no `Fn` bound to read until
                     // monomorphization, as with `project`.
+                    self.missed = true;
                     if !rigid(tcx, callee) {
                         self.gap();
                     }

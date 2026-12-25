@@ -1,0 +1,32 @@
+// An impl's method is held to the bounds of the trait's, not to stricter ones of its
+// own.
+struct Name(String)
+
+trait Holds<'h> {}
+
+struct Kept<T>(T)
+
+impl<'h, T> Holds<'h> for Kept<T> where T: 'h {}
+
+trait Keep {
+    fn keep<'s, T>(&self, by: &'s str, item: T) -> impl Holds<'s>
+}
+
+impl Keep for Name {
+    fn keep<'s, T>(&self, _by: &'s str, item: T) -> impl Holds<'s> where T: 's {
+        Kept(item)
+    }
+}
+
+trait KeepLong {
+    fn keep<'s, T>(&self, by: &'s str, item: T) -> impl Holds<'s> where T: 's
+}
+
+impl KeepLong for Name {
+    fn keep<'s, T>(&self, _by: &'s str, item: T) -> impl Holds<'s> where T: 's {
+        Kept(item)
+    }
+}
+
+fn main() {}
+//~ E0805 16:5

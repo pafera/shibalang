@@ -1,13 +1,14 @@
-//! stdout: name
-//! stdout: x
-//! stdout: default
-//! stdout: two
-//! stdout: name
-//! stdout: a
-//! stdout: static
-//! stdout: static
-//! stdout: (7, 8)
-//! stdout: deep
+//! stdout:
+//! name
+//! x
+//! default
+//! two
+//! name
+//! a
+//! static
+//! static
+//! (7, 8)
+//! deep
 //! exit: 0
 //! The bounds that `tests/ui/impl_method_lifetimes.shiba` breaks, met.
 trait Get<T> {

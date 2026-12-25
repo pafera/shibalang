@@ -5,7 +5,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use shiba_hir::DefId;
 use shiba_sir::Body;
 use shiba_typeck::{GlobalCtxt, InferCtxt, OpaqueBounds};
-use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyCtxt, TyKind};
+use shiba_types::{Folder, GenericArg, Region, Substs, TraitRef, Ty, TyCtxt, TyKind};
 
 use super::relate::regions_in;
 use super::ty::{erase, is_fn_trait, map, vars_of, with_captures, Site, Summaries, Var};
@@ -22,20 +22,7 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
         let env: Vec<TraitRef> = parent
             .map(|def| shiba_typeck::param_env(ctxt, def))
             .unwrap_or_default();
-        let env_erased = env
-            .iter()
-            .map(|bound| TraitRef {
-                trait_: bound.trait_,
-                self_ty: erase(tcx, bound.self_ty),
-                substs: Substs(
-                    bound
-                        .substs
-                        .tys()
-                        .map(|ty| GenericArg::Ty(erase(tcx, ty)))
-                        .collect(),
-                ),
-            })
-            .collect();
+        let env_erased = env.iter().map(|bound| erase_bound(tcx, bound)).collect();
         let named = ctxt.lifetimes_above(parent);
         let universals = 1 + named;
         // One region variable per type parameter, numbered above the
@@ -98,6 +85,7 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
             selected: FxHashMap::default(),
             proved: FxHashMap::default(),
             proved_at: body.span,
+            elided: FxHashMap::default(),
             has_regions: FxHashMap::default(),
             locals: Vec::new(),
             next: universals + (param_vars.len() + proj_vars.len()) as u32,
@@ -114,6 +102,9 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
             named,
             opaque: None,
             hidden: FxHashMap::default(),
+            of_impl: false,
+            deep: false,
+            missed: false,
             given: None,
             gaps: Vec::new(),
             owner: parent,
@@ -231,6 +222,112 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
             }
         }
         build
+    }
+
+    /// Takes the bounds of the trait's `method` at `substs` in place of those that
+    /// the method of the impl `id` declares: a caller through the trait keeps no
+    /// others.
+    pub(super) fn assume_bounds(&mut self, id: DefId, method: DefId, substs: &Substs) {
+        let (tcx, ctxt) = (self.tcx(), self.ctxt);
+        let mut bounds = ctxt.predicates_of(id).to_vec();
+        for bound in ctxt.predicates_of(method) {
+            let args = bound.substs.0.iter().map(|arg| match *arg {
+                GenericArg::Ty(ty) => GenericArg::Ty(substs.subst(tcx, ty)),
+                GenericArg::Region(Region::Param(index)) => {
+                    GenericArg::Region(substs.region(index as usize).unwrap_or(Region::Erased))
+                }
+                region @ GenericArg::Region(_) => region,
+            });
+            bounds.push(TraitRef {
+                trait_: bound.trait_,
+                self_ty: substs.subst(tcx, bound.self_ty),
+                substs: Substs(args.collect()),
+            });
+        }
+        self.assume_env(shiba_typeck::complete_env(ctxt, bounds));
+        let mut bindings = ctxt.bindings_of(id);
+        for (ty, assoc, value) in ctxt.bindings_of(method) {
+            bindings.push((substs.subst(tcx, ty), assoc, substs.subst(tcx, value)));
+        }
+        self.bindings = shiba_typeck::bindings_under(ctxt, &self.env, bindings);
+        let params = (ctxt.declared_param_outlives(method).into_iter())
+            .filter_map(|(param, short)| Some((substs.ty(param as usize)?, short)));
+        let projections = (ctxt.declared_proj_outlives(method).into_iter())
+            .map(|(ty, short)| (substs.subst(tcx, ty), short));
+        for (ty, short) in params.chain(projections).collect::<Vec<_>>() {
+            let Some(short) = substs.region(short as usize).map(var) else {
+                continue;
+            };
+            let longs = self.given_by(ty);
+            self.known
+                .extend(longs.into_iter().map(|long| (long, short)));
+        }
+    }
+
+    /// What lasts as long as a `ty` that is known to: its lifetimes and parameters.
+    /// An associated type may last longer than what it is an associated type of.
+    fn given_by(&self, ty: Ty) -> Vec<u32> {
+        struct Owned;
+        impl Folder for Owned {
+            fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+                if matches!(tcx.kind_ref(ty), TyKind::Projection { .. }) {
+                    return tcx.unit();
+                }
+                shiba_types::fold_ty(self, tcx, ty)
+            }
+        }
+        let tcx = self.tcx();
+        let mut longs = vars_of(tcx, Owned.fold_ty(tcx, ty));
+        longs.extend(self.params_of(ty));
+        longs
+    }
+
+    /// Gives each projection in `ty` that has none a variable, for bounds on it.
+    pub(super) fn name_projections(&mut self, ty: Ty) {
+        let tcx = self.tcx();
+        let mut stack = vec![ty];
+        while let Some(ty) = stack.pop() {
+            stack.extend(super::free_parts(tcx, ty));
+            let key = erase(tcx, ty);
+            let TyKind::Projection { substs, .. } = tcx.kind(ty) else {
+                continue;
+            };
+            if self.proj_vars.contains_key(&key) {
+                continue;
+            }
+            let mut parts: Vec<u32> = regions_in(&substs).into_iter().map(var).collect();
+            for arg in substs.tys() {
+                parts.extend(vars_of(tcx, arg));
+                parts.extend(self.params_of(arg));
+            }
+            let own = self.fresh();
+            self.proj_vars.insert(key, own);
+            self.param_names.insert(own, key.display(tcx).to_string());
+            self.proj_parts.push((own, Some(parts)));
+        }
+    }
+
+    /// Takes `env` as the bounds that hold, with what it gives further on.
+    pub(super) fn assume_env(&mut self, env: Vec<TraitRef>) {
+        let (tcx, ctxt) = (self.tcx(), self.ctxt);
+        self.env = if self.deep {
+            shiba_typeck::deep_env(ctxt, env)
+        } else {
+            env
+        };
+        self.env_erased = (self.env.iter())
+            .map(|bound| erase_bound(tcx, bound))
+            .collect();
+        self.selected.clear();
+        self.proved.clear();
+        for bound in self.env.clone() {
+            if ctxt.lang_name(bound.trait_) == Some("Static") {
+                let ty = self.own(bound.self_ty);
+                let longs = self.given_by(ty);
+                self.known
+                    .extend(longs.into_iter().map(|long| (long, STATIC)));
+            }
+        }
     }
 
     pub(super) fn tcx(&self) -> &'a TyCtxt<'pkg> {
@@ -399,5 +496,15 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
 
     pub(super) fn eq(&mut self, have: Ty, want: Ty) {
         self.relate(have, want, Var::Inv);
+    }
+}
+
+/// `bound` as the solver selects by it: without its regions.
+fn erase_bound(tcx: &TyCtxt<'_>, bound: &TraitRef) -> TraitRef {
+    let args = bound.substs.tys().map(|ty| GenericArg::Ty(erase(tcx, ty)));
+    TraitRef {
+        trait_: bound.trait_,
+        self_ty: erase(tcx, bound.self_ty),
+        substs: Substs(args.collect()),
     }
 }

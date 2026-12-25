@@ -1,0 +1,109 @@
+// What `type Item<'x>` holds gives `T: 'x`, for a caller has a `&'x T` there. Nobody
+// has checked the type: it does not make a lifetime of the impl's `'static`.
+trait Get<T> {
+    fn get(&self) -> T
+}
+
+trait Mark {}
+
+impl<T> Mark for Option<T> {}
+
+struct Text<'a>(&'a str)
+
+impl<'a> Get<&'a str> for Text<'a> {
+    fn get(&self) -> &'a str {
+        self.0
+    }
+}
+
+trait Fixed: Get<&'static str> {
+    type Item<'x>: Mark
+}
+
+impl<'a> Fixed for Text<'a> {
+    type Item<'x> = Option<&'static Text<'a>>
+}
+
+// Nor the caller's `'x`, by a field that is never filled.
+struct Part<'x> {
+    text: &'x str
+    never: Option<&'static &'x str>
+}
+
+impl<'x> Get<&'x str> for Part<'x> {
+    fn get(&self) -> &'x str {
+        self.text
+    }
+}
+
+trait Lends {
+    type Item<'x>: Get<&'static str>
+
+    fn lend<'x>(&'x self) -> Self::Item<'x>
+}
+
+struct Name(String)
+
+impl Lends for Name {
+    type Item<'x> = Part<'x>
+
+    fn lend<'x>(&'x self) -> Part<'x> {
+        Part { text: self.0.as_str(), never: None }
+    }
+}
+
+// A borrow for `'x` is fine.
+trait Loose {
+    type Item<'x>: Mark
+}
+
+impl<'a> Loose for Text<'a> {
+    type Item<'x> = Option<&'x Text<'a>>
+}
+
+// The impl that gives `Shows<'z>` needs `M: 'z`, though it is found only with what
+// `Key` declares on `<M::Id as Key>::Raw`.
+trait Key {
+    type Raw: Mark
+}
+
+trait Model {
+    type Id: Key
+}
+
+struct Row<M>(M)
+
+trait Shows<'z> {}
+
+impl<'z, M> Shows<'z> for Row<M> where M: Model + 'z, <M::Id as Key>::Raw: Mark {}
+
+trait Logged<'z>: Shows<'z> {}
+
+impl<'z, M> Logged<'z> for Row<M> where M: Model {}
+
+trait Kept<'z>: Shows<'z> {}
+
+impl<'z, M> Kept<'z> for Row<M> where M: Model + 'z {}
+
+// The same for an `Fn` that the trait declares: `Run` takes a `&'static str` alone.
+trait Task {
+    type Run: Fn(&'static str) -> u8
+}
+
+trait Host {
+    type Id: Task
+}
+
+trait Feeds<M> where M: Host, <M::Id as Task>::Run: Fn(&str) -> u8 {}
+
+impl<M> Feeds<M> for Name where M: Host {}
+
+trait Starts<M> where M: Host, <M::Id as Task>::Run: Fn(&'static str) -> u8 {}
+
+impl<M> Starts<M> for Name where M: Host {}
+
+fn main() {}
+//~ E0805 23:20
+//~ E0805 47:16
+//~ E0805 82:28
+//~ E0805 99:22

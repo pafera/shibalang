@@ -142,3 +142,13 @@ compound_assign_ref W0006 let mut add = || {
 impl_lifetime_alone E0010 fn one() -> impl 'static {
 impl_lifetime_alone W0006 fn one() -> impl 'static {
 region_opaque_and_call_static W0006 fn rpit<T: Debug>(x: T) -> impl Debug + 'static {
+
+# An error in an impl's method points at the method, not at the impl's type.
+impl_method_lifetimes E0805 impl<'a> Default for Text<'a> {
+impl_method_lifetimes E0805 impl<'a> Generic for Text<'a> {
+impl_method_lifetimes E0805 impl<'a, 't> Own<'t> for Text<'a> {
+impl_method_lifetimes E0805 impl<'a> Unnamed for Text<'a> {
+impl_method_lifetimes E0805 impl<'a> Words for Text<'a> {
+impl_method_lifetimes E0805 impl Second for Name {
+impl_supertrait_lifetimes E0805 impl<'a> Makes for Holder<'a> {
+impl_supertrait_lifetimes E0805 impl Calls for Keep {

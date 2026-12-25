@@ -30,8 +30,9 @@ mod unused;
 mod variances;
 
 pub use check::{
-    body_bindings, bound_substs, capture_path, closure_info_checked, elaborate, idiom_contract,
-    late_bound, param_env, trait_where, typeck_body, upcast_refs, IdiomContract,
+    bindings_under, body_bindings, bound_substs, capture_path, closure_info_checked, complete_env,
+    deep_env, elaborate, idiom_contract, late_bound, param_env, trait_where, typeck_body,
+    upcast_refs, IdiomContract,
 };
 pub use consts::{eval_const, eval_expr, too_big_message, ConstError, ConstValue, LONG_STR};
 pub use export::{body_digest, in_std};

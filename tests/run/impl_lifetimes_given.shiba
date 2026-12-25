@@ -1,0 +1,441 @@
+//! stdout:
+//! 80
+//! 80!
+//! 3
+//! 4
+//! 3
+//! 6
+//! 5
+//! 3
+//! 7
+//! 2
+//! exit: 0
+// What an impl's method or associated type may count on when it is held to its
+// trait: the bounds of the trait's own, and that its type is well-formed.
+use std::fmt::Debug
+
+struct Port(u16)
+
+// An `impl Trait + 'static` holds no borrow of `&self`.
+trait Describe {
+    fn describe(&self) -> impl Debug + 'static
+    fn text(&self) -> impl Into<String> + 'static
+}
+
+impl Describe for Port {
+    fn describe(&self) -> impl Debug + 'static {
+        self.0
+    }
+    fn text(&self) -> impl Into<String> + 'static {
+        format("{}!", self.0)
+    }
+}
+
+struct Upper
+
+// The method's own lifetime in the bounds of its parameters.
+trait Clean {
+    fn clean<'s, I>(
+        &self,
+        words: I,
+    ) -> impl Iterator<Item = &'s str> where I: Iterator<Item = &'s str>
+    fn keep<'s, T>(&self, by: &'s str, item: T) -> impl Holds<'s> where T: Length + 's
+}
+
+impl Clean for Upper {
+    fn clean<'w, I>(
+        &self,
+        words: I,
+    ) -> impl Iterator<Item = &'w str> where I: Iterator<Item = &'w str> {
+        words.filter(fn(word) { !word.is_empty() })
+    }
+    fn keep<'s, T>(&self, by: &'s str, item: T) -> impl Holds<'s> where T: Length + 's {
+        Kept(by, item)
+    }
+}
+
+trait Length {
+    fn length(&self) -> usize
+}
+
+trait Holds<'h> {
+    fn held(&self) -> usize
+}
+
+struct Kept<'k, T>(&'k str, T)
+
+impl<'k, T> Holds<'k> for Kept<'k, T> where T: Length + 'k {
+    fn held(&self) -> usize {
+        self.0.len() + self.1.length()
+    }
+}
+
+struct Words<'a>(&'a str)
+
+impl<'a> Length for Words<'a> {
+    fn length(&self) -> usize {
+        self.0.len()
+    }
+}
+
+struct Slots<T> { items: Vec<T> }
+
+struct View<'x, T> {
+    items: &'x Vec<T>
+    at: usize
+}
+
+impl<'x, T> Iterator for View<'x, T> where T: 'x {
+    type Item = &'x T
+    fn next(&mut self) -> Option<&'x T> {
+        self.at += 1
+        self.items.get(self.at - 1)
+    }
+}
+
+// A `View<'x, T>` holds a `&'x Vec<T>`, so `T: 'x`.
+trait Views {
+    type View<'x>: Iterator
+    fn view<'x>(&'x self) -> Self::View<'x>
+}
+
+impl<T> Views for Slots<T> {
+    type View<'x> = View<'x, T>
+    fn view<'x>(&'x self) -> View<'x, T> {
+        View { items: &self.items, at: 0 }
+    }
+}
+
+// So does a `View<'x, &'a str>`: `'a: 'x`.
+struct Borrows<'a> { items: Vec<&'a str> }
+
+impl<'a> Views for Borrows<'a> {
+    type View<'x> = View<'x, &'a str>
+    fn view<'x>(&'x self) -> View<'x, &'a str> {
+        View { items: &self.items, at: 0 }
+    }
+}
+
+struct Rows<P> where P: Table { keys: Vec<P::Key> }
+
+struct Keys<'x, P> where P: Table { keys: &'x Vec<P::Key> }
+
+impl<'x, P> Iterator for Keys<'x, P> where P: Table, P::Key: 'x {
+    type Item = &'x P::Key
+    fn next(&mut self) -> Option<&'x P::Key> {
+        self.keys.first()
+    }
+}
+
+impl<P> Views for Rows<P> where P: Table {
+    type View<'x> = Keys<'x, P>
+    fn view<'x>(&'x self) -> Keys<'x, P> {
+        Keys { keys: &self.keys }
+    }
+}
+
+fn count<V>(views: &V) -> usize where V: Views {
+    views.view().count()
+}
+
+// `T::Key` is `Copy` in every impl.
+trait Table {
+    type Key: Copy
+}
+
+struct Users
+
+impl Table for Users {
+    type Key = u32
+}
+
+struct Ref<K, T> {
+    key: K
+    table: Option<T>
+}
+
+impl<K, T> Clone for Ref<K, T> where K: Copy, T: Copy {
+    fn clone(&self) -> Ref<K, T> {
+        *self
+    }
+}
+
+impl<K, T> Copy for Ref<K, T> where K: Copy, T: Copy {}
+
+trait Handle: Copy {}
+
+impl<T> Handle for Ref<T::Key, T> where T: Table + Copy {}
+
+impl Clone for Users {
+    fn clone(&self) -> Users {
+        Users
+    }
+}
+
+impl Copy for Users {}
+
+// A bound that a trait declares on the associated type of an associated type.
+trait Raw {
+    type Value: Debug
+}
+
+trait Model {
+    type Id: Raw
+    fn raw(&self) -> <Self::Id as Raw>::Value
+}
+
+impl Raw for Port {
+    type Value = u32
+}
+
+impl Model for Users {
+    type Id = Port
+    fn raw(&self) -> u32 {
+        7
+    }
+}
+
+struct Row<M>(M)
+
+trait Shows {
+    fn show(&self) -> String
+}
+
+impl<M> Shows for Row<M> where M: Model, <M::Id as Raw>::Value: Debug {
+    fn show(&self) -> String {
+        format("{:?}", self.0.raw())
+    }
+}
+
+trait Logged: Shows {}
+
+impl<M> Logged for Row<M> where M: Model {}
+
+fn log<L>(item: &L) where L: Logged {
+    println("{}", item.show())
+}
+
+// `Vec<T>: 'static` gives `T: 'static`.
+trait Lasts {
+    fn size(&self) -> usize
+}
+
+impl<T> Lasts for Vec<T> where T: 'static {
+    fn size(&self) -> usize {
+        self.len()
+    }
+}
+
+trait Stays: Lasts {}
+
+impl<T> Stays for Vec<T> where Vec<T>: 'static {}
+
+fn size<X>(item: &X) -> usize where X: Stays {
+    item.size()
+}
+
+// Each trait asks for two of the level below at one lifetime: checked once each,
+// not 2^21 times.
+trait L0<'x> {}
+
+impl<'x, 'a> L0<'x> for Words<'a> {}
+
+trait R0<'x> {}
+
+impl<'x, 'a> R0<'x> for Words<'a> {}
+
+trait L1<'x> {}
+
+impl<'x, T> L1<'x> for T where T: L0<'x> + R0<'x> {}
+
+trait R1<'x> {}
+
+impl<'x, T> R1<'x> for T where T: L0<'x> + R0<'x> {}
+
+trait L2<'x> {}
+
+impl<'x, T> L2<'x> for T where T: L1<'x> + R1<'x> {}
+
+trait R2<'x> {}
+
+impl<'x, T> R2<'x> for T where T: L1<'x> + R1<'x> {}
+
+trait L3<'x> {}
+
+impl<'x, T> L3<'x> for T where T: L2<'x> + R2<'x> {}
+
+trait R3<'x> {}
+
+impl<'x, T> R3<'x> for T where T: L2<'x> + R2<'x> {}
+
+trait L4<'x> {}
+
+impl<'x, T> L4<'x> for T where T: L3<'x> + R3<'x> {}
+
+trait R4<'x> {}
+
+impl<'x, T> R4<'x> for T where T: L3<'x> + R3<'x> {}
+
+trait L5<'x> {}
+
+impl<'x, T> L5<'x> for T where T: L4<'x> + R4<'x> {}
+
+trait R5<'x> {}
+
+impl<'x, T> R5<'x> for T where T: L4<'x> + R4<'x> {}
+
+trait L6<'x> {}
+
+impl<'x, T> L6<'x> for T where T: L5<'x> + R5<'x> {}
+
+trait R6<'x> {}
+
+impl<'x, T> R6<'x> for T where T: L5<'x> + R5<'x> {}
+
+trait L7<'x> {}
+
+impl<'x, T> L7<'x> for T where T: L6<'x> + R6<'x> {}
+
+trait R7<'x> {}
+
+impl<'x, T> R7<'x> for T where T: L6<'x> + R6<'x> {}
+
+trait L8<'x> {}
+
+impl<'x, T> L8<'x> for T where T: L7<'x> + R7<'x> {}
+
+trait R8<'x> {}
+
+impl<'x, T> R8<'x> for T where T: L7<'x> + R7<'x> {}
+
+trait L9<'x> {}
+
+impl<'x, T> L9<'x> for T where T: L8<'x> + R8<'x> {}
+
+trait R9<'x> {}
+
+impl<'x, T> R9<'x> for T where T: L8<'x> + R8<'x> {}
+
+trait L10<'x> {}
+
+impl<'x, T> L10<'x> for T where T: L9<'x> + R9<'x> {}
+
+trait R10<'x> {}
+
+impl<'x, T> R10<'x> for T where T: L9<'x> + R9<'x> {}
+
+trait L11<'x> {}
+
+impl<'x, T> L11<'x> for T where T: L10<'x> + R10<'x> {}
+
+trait R11<'x> {}
+
+impl<'x, T> R11<'x> for T where T: L10<'x> + R10<'x> {}
+
+trait L12<'x> {}
+
+impl<'x, T> L12<'x> for T where T: L11<'x> + R11<'x> {}
+
+trait R12<'x> {}
+
+impl<'x, T> R12<'x> for T where T: L11<'x> + R11<'x> {}
+
+trait L13<'x> {}
+
+impl<'x, T> L13<'x> for T where T: L12<'x> + R12<'x> {}
+
+trait R13<'x> {}
+
+impl<'x, T> R13<'x> for T where T: L12<'x> + R12<'x> {}
+
+trait L14<'x> {}
+
+impl<'x, T> L14<'x> for T where T: L13<'x> + R13<'x> {}
+
+trait R14<'x> {}
+
+impl<'x, T> R14<'x> for T where T: L13<'x> + R13<'x> {}
+
+trait L15<'x> {}
+
+impl<'x, T> L15<'x> for T where T: L14<'x> + R14<'x> {}
+
+trait R15<'x> {}
+
+impl<'x, T> R15<'x> for T where T: L14<'x> + R14<'x> {}
+
+trait L16<'x> {}
+
+impl<'x, T> L16<'x> for T where T: L15<'x> + R15<'x> {}
+
+trait R16<'x> {}
+
+impl<'x, T> R16<'x> for T where T: L15<'x> + R15<'x> {}
+
+trait L17<'x> {}
+
+impl<'x, T> L17<'x> for T where T: L16<'x> + R16<'x> {}
+
+trait R17<'x> {}
+
+impl<'x, T> R17<'x> for T where T: L16<'x> + R16<'x> {}
+
+trait L18<'x> {}
+
+impl<'x, T> L18<'x> for T where T: L17<'x> + R17<'x> {}
+
+trait R18<'x> {}
+
+impl<'x, T> R18<'x> for T where T: L17<'x> + R17<'x> {}
+
+trait L19<'x> {}
+
+impl<'x, T> L19<'x> for T where T: L18<'x> + R18<'x> {}
+
+trait R19<'x> {}
+
+impl<'x, T> R19<'x> for T where T: L18<'x> + R18<'x> {}
+
+trait L20<'x> {}
+
+impl<'x, T> L20<'x> for T where T: L19<'x> + R19<'x> {}
+
+trait R20<'x> {}
+
+impl<'x, T> R20<'x> for T where T: L19<'x> + R19<'x> {}
+
+trait L21<'x> {}
+
+impl<'x, T> L21<'x> for T where T: L20<'x> + R20<'x> {}
+
+trait R21<'x> {}
+
+impl<'x, T> R21<'x> for T where T: L20<'x> + R20<'x> {}
+
+trait Peak: L21<'static> + R21<'static> {
+    fn peak(&self) -> usize
+}
+
+impl<'a> Peak for Words<'a> {
+    fn peak(&self) -> usize {
+        self.0.len()
+    }
+}
+
+fn main() {
+    println("{:?}", Port(80).describe())
+    let text: String = Port(80).text().into()
+    println("{text}")
+    let text = "a  b c".to_string()
+    println("{}", Upper.clean(text.split(' ')).count())
+    println("{}", Upper.keep("ab", Words("cd")).held())
+    println("{}", count(&Slots { items: vec![1, 2, 3] }))
+    let one = Ref { key: 3u32, table: Some(Users) }
+    let two = one
+    println("{}", one.key + two.key)
+    println("{}", Words("peaks").peak())
+    let text = "a b c".to_string()
+    println("{}", count(&Borrows { items: text.split(' ').collect() }))
+    log(&Row(Users))
+    println("{}", size(&vec![1, 2]))
+}
