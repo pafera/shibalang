@@ -53,17 +53,19 @@ enum FlagAction {
     Set(usize, bool),
     /// A payload flag is cleared. Its own index space, not `Set`'s.
     PayloadFlag(usize),
-    /// The payload flags of a partly moved enum, written after an
-    /// assignment to it: each is `Discriminant(place) == v`.
+    /// The payload flags of an enum a move is about to take a part of: each is set
+    /// if `place` was `whole` until now and holds variant `v`. Asked no earlier: a
+    /// `&mut` may change the variant until then, as `Option::take` does.
     Payload {
         place: Place,
+        whole: usize,
         flags: Vec<(usize, u32)>,
     },
 }
 
 /// A flag for one field of one variant of a partly moved enum, which
-/// only the unwind table reads: set while the value holds that variant and
-/// the field is still there.
+/// only the unwind table reads: set from the first move out of the value, which held
+/// that variant, while the field is still there.
 #[derive(Debug)]
 struct PayloadFlag {
     /// The field the flag stands for.
@@ -126,8 +128,8 @@ pub fn elaborate_keeping(
         .plan_unwind()
         .plan_intact()
         .plan_parts()
-        .plan_updates()
         .plan_payload()
+        .plan_updates()
         .plan_payload_locals();
     let unwind = planner.unwind_table();
     let mut wholes = Vec::new();
@@ -746,14 +748,9 @@ impl Planner<'_, '_> {
         self
     }
 
-    /// The flags of a partly moved enum's payload, written before each
-    /// panic. A field is live while the value holds its variant and the field
-    /// was not moved out; the unwind table can ask a flag, not a tag.
-    ///
-    /// Last, since `plan_updates` owns the sets at a terminator's point.
+    /// One flag per droppable field of every partly moved enum: what is left of it once
+    /// a part has gone. The unwind table can ask a flag, not a tag.
     fn plan_payload(mut self) -> Self {
-        // One flag per droppable field of every partly moved enum, made first
-        // so the maintenance below can name them.
         for index in 0..self.paths.len() {
             let path = MovePathIndex(index as u32);
             let place = self.paths.place(path).clone();
@@ -797,43 +794,6 @@ impl Planner<'_, '_> {
                 }
             }
         }
-        // Maintained the way an ordinary flag is: an assignment sets the
-        // flags of its variant, a move or a `StorageDead` clears them. A
-        // panic then reads a flag that is current, wherever it happens.
-        let slots = self.payload.len();
-        for (index, block) in self.body.blocks.iter().enumerate() {
-            for (stmt_index, stmt) in block.stmts.iter().enumerate() {
-                let mut actions = Vec::new();
-                match stmt {
-                    Stmt::Assign(dest, rvalue) => {
-                        for place in moved_by_rvalue(rvalue) {
-                            self.clear_payload(place, slots, &mut actions);
-                        }
-                        self.set_payload(dest, slots, &mut actions);
-                    }
-                    Stmt::StorageDead(local) => {
-                        self.clear_payload(&Place::new(*local), slots, &mut actions);
-                    }
-                    Stmt::StorageLive(_)
-                    | Stmt::Mention(_)
-                    | Stmt::FakeRead(_)
-                    | Stmt::Ascribe(..)
-                    | Stmt::Nop => {}
-                }
-                self.sets[index][stmt_index + 1].extend(actions);
-            }
-            let position = block.stmts.len();
-            let mut actions = Vec::new();
-            for place in moved_by_terminator(&block.term) {
-                self.clear_payload(place, slots, &mut actions);
-            }
-            self.sets[index][position].extend(actions);
-            if let Terminator::Call { dest, .. } = &block.term {
-                let mut actions = Vec::new();
-                self.set_payload(dest, slots, &mut actions);
-                self.after[index].extend(actions);
-            }
-        }
         self
     }
 
@@ -856,31 +816,29 @@ impl Planner<'_, '_> {
         (root, variant)
     }
 
-    /// An assignment to `dest` sets the payload flags of the enums it holds:
-    /// which variant they are is read back at run time.
-    fn set_payload(&self, dest: &Place, slots: usize, out: &mut Vec<FlagAction>) {
-        let dest = self.paths.canon(dest);
-        let mut by_root: Vec<(Place, Vec<(usize, u32)>)> = Vec::new();
-        for slot in 0..slots {
-            let (root, variant) = self.payload_root(slot);
-            if root.local != dest.local || !root.proj.starts_with(&dest.proj) {
-                continue;
-            }
-            match by_root.iter_mut().find(|(place, _)| *place == root) {
-                Some((_, flags)) => flags.push((slot, variant)),
-                None => by_root.push((root, vec![(slot, variant)])),
-            }
-        }
-        for (place, flags) in by_root {
-            out.push(FlagAction::Payload { place, flags });
+    /// The payload flags of the enum at `root`, whose `intact` flag is `whole`, if a
+    /// move takes a part of it.
+    fn set_payload(&self, root: &Place, whole: usize, out: &mut Vec<FlagAction>) {
+        let flags: Vec<(usize, u32)> = (0..self.payload.len())
+            .filter_map(|slot| {
+                let (of, variant) = self.payload_root(slot);
+                (of == *root).then_some((slot, variant))
+            })
+            .collect();
+        if !flags.is_empty() {
+            out.push(FlagAction::Payload {
+                place: root.clone(),
+                whole,
+                flags,
+            });
         }
     }
 
-    /// A move out of `place`, or its `StorageDead`, clears the payload flags
-    /// of everything it holds.
-    fn clear_payload(&self, place: &Place, slots: usize, out: &mut Vec<FlagAction>) {
+    /// A move out of `place`, an assignment to it or its `StorageDead` clears the
+    /// payload flags of everything it holds: a new value is whole.
+    fn clear_payload(&self, place: &Place, out: &mut Vec<FlagAction>) {
         let place = self.paths.canon(place);
-        for slot in 0..slots {
+        for slot in 0..self.payload.len() {
             let field = &self.payload[slot].place;
             // A move inside a flagged part also takes it down: it leaks the
             // rest on a panic rather than dropping what was moved.
@@ -1019,24 +977,6 @@ impl Planner<'_, '_> {
             });
             return;
         }
-        // An enum's payload, field by field, each under the flag that
-        // says the value holds its variant and the field is still there.
-        if let Some(fields) = self.payload_fields(&place) {
-            for field in fields {
-                let Some(&slot) = self.payload_slots.get(&field) else {
-                    continue;
-                };
-                out.push(UnwindDrop {
-                    place: field,
-                    flag: self.payload[slot].local,
-                    unless,
-                    free: false,
-                    during: None,
-                    fill: None,
-                });
-            }
-            return;
-        }
         let Some(&whole) = self.intact.get(&slot) else {
             return;
         };
@@ -1049,6 +989,24 @@ impl Planner<'_, '_> {
             during: None,
             fill: None,
         });
+        // What is left of an enum's payload, field by field, each under the flag that
+        // says the value holds its variant and the field is still there.
+        if let Some(fields) = self.payload_fields(&place) {
+            for field in fields {
+                let Some(&slot) = self.payload_slots.get(&field) else {
+                    continue;
+                };
+                out.push(UnwindDrop {
+                    place: field,
+                    flag: self.payload[slot].local,
+                    unless: Some(intact),
+                    free: false,
+                    during: None,
+                    fill: None,
+                });
+            }
+            return;
+        }
         let part = |place: &Place| self.parts.get(place).map_or(flag, |&at| self.flags[at].1);
         for (field, child) in self.unwind_children(path) {
             match child {
@@ -1199,14 +1157,17 @@ impl Planner<'_, '_> {
                         for place in moved_by_rvalue(rvalue) {
                             self.set_flags(place, false, &mut sets);
                             self.break_into(place, &mut sets);
+                            self.clear_payload(place, &mut sets);
                         }
                         self.set_flags(dest, true, &mut sets);
                         self.mend(dest, &mut sets);
+                        self.clear_payload(dest, &mut sets);
                     }
                     // The dead local's value was dropped: a later iteration or
                     // exit must not find its flags still set.
                     Stmt::StorageDead(local) => {
                         self.set_flags(&Place::new(*local), false, &mut sets);
+                        self.clear_payload(&Place::new(*local), &mut sets);
                     }
                     Stmt::StorageLive(_)
                     | Stmt::Mention(_)
@@ -1221,12 +1182,14 @@ impl Planner<'_, '_> {
             for place in moved_by_terminator(&block.term) {
                 self.set_flags(place, false, &mut sets);
                 self.break_into(place, &mut sets);
+                self.clear_payload(place, &mut sets);
             }
             self.sets[index][position].extend(sets);
             if let Terminator::Call { dest, .. } = &block.term {
                 let mut sets = Vec::new();
                 self.set_flags(dest, true, &mut sets);
                 self.mend(dest, &mut sets);
+                self.clear_payload(dest, &mut sets);
                 self.after[index] = sets;
             }
         }
@@ -1254,6 +1217,7 @@ impl Planner<'_, '_> {
                 && above.proj.len() < place.proj.len()
                 && place.proj.starts_with(&above.proj)
             {
+                self.set_payload(above, whole, out);
                 out.push(FlagAction::Set(whole, false));
             }
         }
@@ -1536,6 +1500,11 @@ impl Rewriter<'_, '_> {
                 let temp = self.tag(Some(ty));
                 let eval = Stmt::Assign(Place::new(temp), rvalue.clone());
                 self.blocks[self.cur].push(eval, span);
+                for action in &self.sets[index][position + 1] {
+                    if matches!(action, FlagAction::Payload { .. }) {
+                        self.flag_action(action, span);
+                    }
+                }
                 // What it moved is in `temp` now, which the table never drops.
                 for &(flag, value) in &sets {
                     if !value {
@@ -1613,10 +1582,12 @@ impl Rewriter<'_, '_> {
                 let stmt = Stmt::Assign(Place::new(local), Rvalue::Use(Operand::Const(value)));
                 self.blocks[self.cur].push(stmt, span);
             }
-            FlagAction::Payload { place, flags } => {
-                if flags.is_empty() {
-                    return;
-                }
+            FlagAction::Payload {
+                place,
+                whole,
+                flags,
+            } => {
+                let whole = Place::new(self.flags[*whole].1);
                 let ty = place.ty(self.body, self.ctxt);
                 let (tag_ty, _) = self.ctxt.tag_test(ty, 0);
                 let tag = self.tag(Some(tag_ty));
@@ -1627,11 +1598,15 @@ impl Rewriter<'_, '_> {
                     let (_, test) = self.ctxt.tag_test(ty, variant as usize);
                     let at = Operand::Const(Const::int(tag_ty, test));
                     let eq = Rvalue::BinOp(BinOp::Eq, Operand::Copy(Place::new(tag)), at);
-                    let flag = self.tag(None);
-                    self.blocks[self.cur].push(Stmt::Assign(Place::new(flag), eq), span);
-                    let value = Operand::Move(Place::new(flag));
-                    let stmt = Stmt::Assign(Place::new(local), Rvalue::Use(value));
-                    self.blocks[self.cur].push(stmt, span);
+                    let same = Place::new(self.tag(Some(bool_ty)));
+                    self.blocks[self.cur].push(Stmt::Assign(same.clone(), eq), span);
+                    let local = Place::new(local);
+                    let copy = |place: &Place| Operand::Copy(place.clone());
+                    // An earlier move left the flags right, and `whole` false.
+                    let now = Rvalue::BinOp(BinOp::BitAnd, copy(&whole), copy(&same));
+                    self.blocks[self.cur].push(Stmt::Assign(same.clone(), now), span);
+                    let either = Rvalue::BinOp(BinOp::BitOr, copy(&local), copy(&same));
+                    self.blocks[self.cur].push(Stmt::Assign(local, either), span);
                 }
             }
         }
@@ -1771,6 +1746,9 @@ impl Rewriter<'_, '_> {
             DropAction::Variants { place, guard, arms } => {
                 let place = place.clone();
                 self.guarded(*guard, span, |this| {
+                    if let Some(&whole) = guard.as_ref().and_then(|slot| this.intact.get(slot)) {
+                        this.clear(this.flags[whole].1, span);
+                    }
                     this.clear_payload(&place, span);
                     this.variants(&place, arms, span);
                 });

@@ -300,6 +300,16 @@ impl Lowerer<'_, '_> {
         if matches!(op, AssignOp::Assign) {
             let value = self.rhs_value(rhs);
             let place = self.mut_place(lhs);
+            // `x = x` moves the old value out first, and has none to drop.
+            let value = match value {
+                Operand::Move(from) if from.local == place.local => {
+                    let ty = from.ty(&self.body, self.ctxt);
+                    let old = self.temp(ty);
+                    self.assign(old, Rvalue::Use(Operand::Move(from)));
+                    Operand::Move(Place::new(old))
+                }
+                value => value,
+            };
             self.assign(place, Rvalue::Use(value));
         } else {
             let in_place = resolution.as_ref().is_some_and(|resolution| {
