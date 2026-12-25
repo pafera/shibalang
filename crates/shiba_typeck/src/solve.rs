@@ -3470,8 +3470,8 @@ fn unmet_supertraits(
             // A generic impl's other supertraits need its associated-type
             // bindings to be proved.
             let name = ctxt.lang_name(bound.trait_);
-            // `Sized` needs no bindings, so a generic impl is checked too.
-            let auto = matches!(name, Some("Send" | "Sync" | "Static" | "Sized"));
+            // These need no bindings, so a generic impl is checked too.
+            let auto = matches!(name, Some("Send" | "Sync" | "Static" | "Sized" | "Copy"));
             if !auto && ctxt.generics_of(id).chain_len() > 0 {
                 continue;
             }
