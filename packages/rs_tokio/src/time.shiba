@@ -205,7 +205,8 @@ impl Interval {
         sleep_until(at)
         let now = Instant::now()
         let next = at + self.period
-        self.next = if now <= next {
+        // As in tokio, less than 5 ms is not late.
+        self.next = if now <= at + Duration::from_millis(5) {
             next
         } else {
             match self.missed {
@@ -222,6 +223,18 @@ impl Interval {
     /// The next tick is a period from now.
     pub fn reset(&mut self) {
         self.next = after(self.period)
+    }
+    /// The next tick is now.
+    pub fn reset_immediately(&mut self) {
+        self.next = Instant::now()
+    }
+    /// The next tick is `wait` from now.
+    pub fn reset_after(&mut self, wait: Duration) {
+        self.next = after(wait)
+    }
+    /// The next tick is at `at`.
+    pub fn reset_at(&mut self, at: Instant) {
+        self.next = at
     }
     pub fn period(&self) -> Duration {
         self.period

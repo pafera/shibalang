@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::ToTokens;
+use crate::rules::is_ok_of;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Token, Type};
@@ -367,9 +368,9 @@ impl Patterns<'_> {
         count(&mut self.out.counts, RULE, 1);
     }
 
-    /// Whether no function of the crate has that name.
+    /// Whether no method of the crate has that name.
     fn outside(&self, name: &str) -> bool {
-        !self.crates.functions.contains(name)
+        !self.crates.methods.contains(name)
     }
 
     /// Whether `value` is declared a `serde_json::Value`.
@@ -457,9 +458,6 @@ impl Patterns<'_> {
     }
 }
 
-fn is_ok_of(pattern: &Pat) -> bool {
-    matches!(pattern, Pat::TupleStruct(pattern) if pattern.path.is_ident("Ok"))
-}
 
 impl<'ast> Visit<'ast> for Patterns<'_> {
     fn visit_field_pat(&mut self, field: &'ast syn::FieldPat) {

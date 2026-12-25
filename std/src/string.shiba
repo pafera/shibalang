@@ -233,6 +233,18 @@ impl String {
     pub fn reserve(&mut self, additional: usize) {
         self.bytes.reserve(additional)
     }
+    /// `str::get_mut_range`.
+    pub fn get_mut_range<R>(&mut self, range: R) -> Option<&mut str> where R: SliceRange {
+        self.get_mut(range)
+    }
+    /// `str::make_ascii_uppercase`.
+    pub fn make_ascii_uppercase(&mut self) {
+        self.as_mut_str().make_ascii_uppercase()
+    }
+    /// `str::make_ascii_lowercase`.
+    pub fn make_ascii_lowercase(&mut self) {
+        self.as_mut_str().make_ascii_lowercase()
+    }
     /// `str::get_mut`.
     pub fn get_mut<R>(&mut self, range: R) -> Option<&mut str> where R: SliceRange {
         let text: &mut str = &mut self[..]

@@ -1416,6 +1416,17 @@ impl str {
         }
         out
     }
+    /// Make the ASCII letters upper case in place.
+    pub fn make_ascii_uppercase(&mut self) {
+        // Such a change keeps the text UTF-8.
+        let bytes = unsafe { intrinsics::transmute::<&mut str, &mut [u8]>(self) }
+        bytes.make_ascii_uppercase()
+    }
+    /// Make the ASCII letters lower case in place.
+    pub fn make_ascii_lowercase(&mut self) {
+        let bytes = unsafe { intrinsics::transmute::<&mut str, &mut [u8]>(self) }
+        bytes.make_ascii_lowercase()
+    }
     /// The string with ASCII letters in upper case.
     pub fn to_ascii_uppercase(&self) -> String {
         let mut out = String::new()
@@ -1493,6 +1504,14 @@ impl str {
             at += 1
         }
         at
+    }
+    /// `get`, by the name it has on a slice.
+    pub fn get_range<R>(&self, range: R) -> Option<&str> where R: SliceRange {
+        self.get(range)
+    }
+    /// `get_mut`, by the name it has on a slice.
+    pub fn get_mut_range<R>(&mut self, range: R) -> Option<&mut str> where R: SliceRange {
+        self.get_mut(range)
     }
     /// `get`, mutably.
     pub fn get_mut<R>(&mut self, range: R) -> Option<&mut str> where R: SliceRange {

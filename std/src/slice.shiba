@@ -94,6 +94,16 @@ impl<T> [T] {
         }
         Some(&mut self[index])
     }
+    /// The elements in `range`, when it fits: Rust's `get(1..3)`.
+    pub fn get_range<R>(&self, range: R) -> Option<&[T]> where R: SliceRange {
+        let (start, end) = range.try_bounds(self.len())?
+        Some(self.slice(start, end))
+    }
+    /// `get_range`, mutably.
+    pub fn get_mut_range<R>(&mut self, range: R) -> Option<&mut [T]> where R: SliceRange {
+        let (start, end) = range.try_bounds(self.len())?
+        Some(&mut self[start..end])
+    }
     /// The elements from `start` on; `str::slice_from`'s twin.
     #[track_caller]
     pub fn slice_from(&self, start: usize) -> &[T] {
@@ -2529,6 +2539,18 @@ impl [u8] {
     pub fn eq_ignore_ascii_case(&self, other: &[u8]) -> bool {
         self.len() == other.len() &&
             self.iter().zip(other).all(fn(pair) { pair.0.eq_ignore_ascii_case(pair.1) })
+    }
+    /// Make the ASCII letters upper case in place.
+    pub fn make_ascii_uppercase(&mut self) {
+        for byte in self.iter_mut() {
+            *byte = byte.to_ascii_uppercase()
+        }
+    }
+    /// Make the ASCII letters lower case in place.
+    pub fn make_ascii_lowercase(&mut self) {
+        for byte in self.iter_mut() {
+            *byte = byte.to_ascii_lowercase()
+        }
     }
     /// A copy with the ASCII letters in lower case.
     pub fn to_ascii_lowercase(&self) -> Vec<u8> {

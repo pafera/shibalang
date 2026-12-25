@@ -307,6 +307,7 @@ fn names(text: &str, file: &syn::File, crates: &Crate, edits: &mut Edits, out: &
     Names {
         text,
         given: BTreeMap::new(),
+        made: BTreeMap::new(),
         near: BTreeMap::new(),
         of: None,
         crates,
@@ -321,6 +322,8 @@ struct Names<'a> {
     text: &'a str,
     /// Locals by the function that gives them.
     given: BTreeMap<String, String>,
+    /// The words of the first value of each local of the function that is being read.
+    made: BTreeMap<String, BTreeSet<String>>,
     /// The words of the types of this function's parameters.
     near: BTreeMap<String, BTreeSet<String>>,
     /// The type whose `impl` this is.
@@ -512,6 +515,7 @@ impl<'ast> Visit<'ast> for Names<'_> {
 
     fn visit_signature(&mut self, signature: &'ast syn::Signature) {
         self.given.clear();
+        self.made.clear();
         if let Some(word) = &signature.asyncness {
             self.keyword(range(word));
         }
@@ -583,6 +587,20 @@ impl<'ast> Visit<'ast> for Names<'_> {
     }
 
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        // Here it is a number.
+        if matches!(&*call.func, Expr::Path(path) if last_name(&path.path) == "available_parallelism")
+            && call.args.is_empty()
+            && !self.crates.functions.contains("available_parallelism")
+        {
+            let place = range(call);
+            self.edits
+                .before(place.start, "std::num::NonZeroUsize::new(");
+            self.edits.after(
+                place.end,
+                ").ok_or(std::io::Error::from(std::io::ErrorKind::Unsupported))",
+            );
+            self.count("R18 `std` forms");
+        }
         if !matches!(&*call.func, Expr::Path(_)) {
             self.visit_expr(&call.func);
         }
@@ -616,6 +634,15 @@ impl<'ast> Visit<'ast> for Names<'_> {
         if call.method == "try_lock" && call.args.is_empty() && self.is_std_mutex(&call.receiver) {
             self.edits.after(range(&call.method).end, "_result");
             self.count("R16 locks as a `Result`");
+        }
+        // `v.get(1..3)`: here `get` of a slice takes a number only.
+        if (call.method == "get" || call.method == "get_mut")
+            && call.args.len() == 1
+            && matches!(call.args.first(), Some(Expr::Range(_)))
+            && !self.is_own_lock(call)
+        {
+            self.edits.after(range(&call.method).end, "_range");
+            self.count("R18 `std` forms");
         }
         self.inner_of_guard(call);
         // `b".."` is a slice.
@@ -681,12 +708,16 @@ impl<'ast> Visit<'ast> for Names<'_> {
             if let Some(from) = maker(&init.expr) {
                 self.given.insert(name.to_string(), from);
             }
+            let mut found = BTreeSet::new();
+            crate::names::words(init.expr.to_token_stream(), &mut found);
+            self.made.insert(name.to_string(), found);
         }
     }
 
     fn visit_pat_ident(&mut self, name: &'ast syn::PatIdent) {
         self.given.remove(&name.ident.to_string());
         self.near.remove(&name.ident.to_string());
+        self.made.remove(&name.ident.to_string());
         visit::visit_pat_ident(self, name);
     }
 
@@ -830,7 +861,9 @@ impl Names<'_> {
                     Expr::Path(path) if path.path.is_ident("self") => {
                         self.of.as_ref().is_some_and(has)
                     }
-                    base => owner(base).is_some_and(|name| match self.near.get(&name) {
+                    base => owner(base).is_some_and(|name| match (self.near.get(&name))
+                        .or_else(|| self.made.get(&name))
+                    {
                         Some(words) => words.iter().any(has),
                         None => (self.crates.typed.get(&name))
                             .is_some_and(|all| all.iter().all(|words| words.iter().any(has))),
@@ -862,6 +895,10 @@ impl Names<'_> {
                     .iter()
                     .any(|word| self.crates.all_have(&format!(".{word}"), kind))
         };
+        // `let a = state.a().or_err()?;`
+        if let Some(words) = self.made.get(&name) {
+            return made(words) || words.iter().any(|word| self.crates.all_return(word, kind));
+        }
         (self.crates.typed.get(&name)).is_some_and(|all| all.iter().all(made))
     }
 
@@ -990,9 +1027,15 @@ fn is_ordering(value: &Expr) -> bool {
     ))
 }
 
-/// `Ok(..)`.
-fn is_ok_of(pattern: &syn::Pat) -> bool {
-    matches!(pattern, syn::Pat::TupleStruct(pattern) if pattern.path.is_ident("Ok"))
+/// `Ok(..)`, `Ok(..) if ..` or `Ok(..) | ..`.
+pub fn is_ok_of(pattern: &syn::Pat) -> bool {
+    match pattern {
+        syn::Pat::TupleStruct(pattern) => pattern.path.is_ident("Ok"),
+        syn::Pat::Guard(pattern) => is_ok_of(&pattern.pat),
+        syn::Pat::Paren(pattern) => is_ok_of(&pattern.pat),
+        syn::Pat::Or(all) => all.cases.iter().any(is_ok_of),
+        _ => false,
+    }
 }
 
 /// `|e| e.into_inner()` or `PoisonError::into_inner`.

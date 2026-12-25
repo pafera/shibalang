@@ -98,11 +98,13 @@ struct Name {
     owns: bool,
 }
 
-/// The type parameters of a function that are futures, and that give one.
+/// The type parameters of a function that are futures, that give one, and that wait.
 #[derive(Debug, Default, Clone)]
 struct Generics {
     futures: BTreeSet<String>,
     makers: BTreeSet<String>,
+    /// Those with a bound of `AsyncFn(..)`: they wait by themselves when called.
+    works: BTreeSet<String>,
 }
 
 /// What an `.await` after a call becomes.
@@ -703,6 +705,17 @@ fn output(bound: &syn::TypeParamBound) -> Option<(&syn::Path, &Type)> {
     }
 }
 
+/// The name in a bound of `AsyncFn(..)`, `AsyncFnMut(..)` or `AsyncFnOnce(..)`.
+fn waits(bound: &syn::TypeParamBound) -> Option<&syn::Ident> {
+    let syn::TypeParamBound::Trait(bound) = bound else {
+        return None;
+    };
+    let last = bound.path.segments.last()?;
+    let is = matches!(last.arguments, syn::PathArguments::Parenthesized(_))
+        && ["AsyncFn", "AsyncFnMut", "AsyncFnOnce"].iter().any(|name| last.ident == name);
+    is.then_some(&last.ident)
+}
+
 impl Generics {
     fn add(&mut self, generics: &syn::Generics) {
         let mut all: Vec<(String, &syn::TypeParamBound)> = Vec::new();
@@ -710,6 +723,7 @@ impl Generics {
             // It hides one of the `impl`.
             self.futures.remove(&param.ident.to_string());
             self.makers.remove(&param.ident.to_string());
+            self.works.remove(&param.ident.to_string());
             all.extend((param.bounds.iter()).map(|bound| (param.ident.to_string(), bound)));
         }
         for rule in (generics.where_clause.iter()).flat_map(|clause| &clause.predicates) {
@@ -727,6 +741,9 @@ impl Generics {
             if self.gives(bound) {
                 self.makers.insert(name.clone());
             }
+            if waits(bound).is_some() {
+                self.works.insert(name.clone());
+            }
         }
     }
 
@@ -740,6 +757,18 @@ impl Generics {
             return false;
         };
         matches!(&given.output, syn::ReturnType::Type(_, ty) if self.is_future(ty))
+    }
+
+    /// Whether `ty` is an `AsyncFn(..)`, or a pointer to one.
+    fn works(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Reference(ty) => self.works(&ty.elem),
+            Type::Paren(ty) => self.works(&ty.elem),
+            Type::ImplTrait(ty) => ty.bounds.iter().any(|bound| waits(bound).is_some()),
+            Type::Path(path) => (path.path.get_ident())
+                .is_some_and(|name| self.works.contains(&name.to_string())),
+            _ => false,
+        }
     }
 
     /// Whether `ty` is a pointer to, or an `impl` of, such a function.
@@ -892,6 +921,9 @@ impl Futures<'_> {
         }
         if self.generics.makes(ty) {
             return Kind::Maker;
+        }
+        if self.generics.works(ty) {
+            return Kind::Work;
         }
         match ty {
             Type::Reference(ty) => self.of_type(&ty.elem),
@@ -1382,7 +1414,8 @@ impl Futures<'_> {
         // It takes what it is called on, by value.
         let takes = own == Some(Own::Value)
             || own.is_none()
-                && matches!(call, Expr::MethodCall(call) if self.takes(&call.method.to_string(), &called));
+                && matches!(call, Expr::MethodCall(call) if self.takes(&call.method.to_string(), &called)
+                    || self.is_query(root(&call.receiver)));
         // A `move` closure would change a copy of what is `Copy`, and drop the rest early.
         let lent = place == Place::Away
             && !detached
@@ -1579,6 +1612,17 @@ impl Futures<'_> {
             (false, Some(true)) if !known && !is_self(on) => "&mut ",
             _ => "&",
         }
+    }
+
+    /// Whether `made` is a query of `sqlx`: what runs it takes it by value.
+    fn is_query(&self, made: &Expr) -> bool {
+        let Expr::Call(call) = made else {
+            return false;
+        };
+        matches!(bare(&call.func), Expr::Path(path)
+            if self.outside(&path.path).is_some_and(|(from, name)| {
+                from == "sqlx" && name.starts_with("query")
+            }))
     }
 
     /// Whether a method `name` that is not surely the project's takes `self` by value, as far
@@ -1943,6 +1987,11 @@ impl<'ast> Visit<'ast> for Futures<'_> {
             let (path, ty) = (range(path), range(ty));
             self.edits.replace(path.start..ty.start, "FnOnce() -> ");
             self.edits.replace(ty.end..path.end, "");
+            self.count();
+        }
+        if let Some(name) = waits(bound) {
+            let start = range(name).start;
+            self.edits.replace(start..start + "Async".len(), "");
             self.count();
         }
         visit::visit_type_param_bound(self, bound);

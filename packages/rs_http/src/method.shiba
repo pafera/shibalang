@@ -135,6 +135,18 @@ impl PartialEq<str> for Method {
     }
 }
 
+impl PartialEq<&Method> for Method {
+    fn eq(&self, other: &&Method) -> bool {
+        self == *other
+    }
+}
+
+impl PartialEq<Method> for &Method {
+    fn eq(&self, other: &Method) -> bool {
+        *self == other
+    }
+}
+
 impl PartialEq<&str> for Method {
     fn eq(&self, other: &&str) -> bool {
         self.as_str() == *other
