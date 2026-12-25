@@ -6169,7 +6169,10 @@ fn landlock_new_above_the_kernel_abi_is_no_error() {
     {
         if kernel > 0 {
             let rules = std::process::LandlockRuleset::new(requested).unwrap()
-            assert(rules.status() == std::process::LandlockEnforcement::Partial, "partial")
+            // An ABI that adds no filesystem right (4, 6) is still held in full.
+            let want = std::process::landlock_enforcement(requested, false, kernel)
+            assert(want != std::process::LandlockEnforcement::None, "enforced")
+            assert(rules.status() == want, "status")
         }
     }
     #[cfg(not(target_os = "linux"))]
