@@ -490,6 +490,7 @@ impl Checker<'_, '_> {
         let mut inner_ty = self.infcx.resolve(checked);
         // A callee's `T` in `F: FnOnce() -> T` is otherwise bound only at the end.
         if matches!(self.tcx().kind(inner_ty), TyKind::Infer(_)) {
+            self.settle_waiting_result(inner_ty);
             self.match_fn_bounds(false);
             inner_ty = self.infcx.resolve(checked);
         }

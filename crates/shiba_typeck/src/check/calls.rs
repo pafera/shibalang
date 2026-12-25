@@ -2130,11 +2130,21 @@ impl Checker<'_, '_> {
     /// (`collect` into `Vec<_>`, `or_insert_with(Vec::new)`) before lookup.
     pub(super) fn settle_open_receiver(&mut self, resolved: Ty) -> bool {
         let peeled = self.peel_refs(resolved);
+        if matches!(self.infcx.var_kind_of(peeled), Some(VarKind::General)) {
+            self.settle_waiting_result(peeled);
+        }
+        self.settle_open_bounds(resolved) || self.peel_refs(resolved) != peeled
+    }
+
+    /// The same by what the bounds say alone: no literal takes its default.
+    pub(super) fn settle_open_bounds(&mut self, resolved: Ty) -> bool {
+        let peeled = self.peel_refs(resolved);
         if !matches!(self.tcx().kind(peeled), TyKind::Infer(_))
             || !matches!(self.infcx.var_kind_of(peeled), Some(VarKind::General))
         {
             return false;
         }
+        self.settle_waiting_calls(false);
         self.match_fn_bounds(false);
         self.solve_open_bounds();
         self.solve_open_selves();

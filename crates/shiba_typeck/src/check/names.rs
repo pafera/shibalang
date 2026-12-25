@@ -1,10 +1,10 @@
 //! Literals, paths and associated items.
 
 use super::{
-    codes, probe, Checker, DefId, DefKind, ExprKind, Folder, GenericArg, HirExpr, HirType,
-    ImplSource, InferCtxt, ItemKind, Lit, Mutability, Paths, Pick, Region, Res, SelectionError,
-    Span, StructKind, Substs, Symbol, TraitRef, Ty, TyCtxt, TyKind, UintTy, VarKind, VariantKind,
-    Visitor,
+    codes, probe, Checker, DefId, DefKind, ExprKind, FloatTy, Folder, GenericArg, HirExpr, HirType,
+    ImplSource, InferCtxt, IntTy, ItemKind, Lit, Mutability, Paths, Pick, Region, Res,
+    SelectionError, Span, StructKind, Substs, Symbol, TraitRef, Ty, TyCtxt, TyKind, UintTy,
+    VarKind, VariantKind, Visitor,
 };
 use shiba_types::fold_ty;
 
@@ -814,37 +814,90 @@ impl Checker<'_, '_> {
     /// The output of a call through [`Self::trait_item_through`] with the trait's
     /// `output`, once its arguments are checked. Where they do not decide the impl for
     /// a primitive type, it is the first, as where the program has none of its own.
-    /// Where only a literal is open, the impl waits for its type
-    /// ([`Self::settle_literal_calls`]).
+    /// Until something says what they are, the call waits
+    /// ([`Self::settle_waiting_calls`]).
     pub(super) fn settle_overlap(&mut self, callee: &HirExpr, output: Ty) -> Ty {
         let known = self.normalize(output);
-        if self.awaits_literal(callee.span, known) {
+        if self.awaits_argument(callee.span, known) {
             let open = self.open_output(known, callee.span);
-            self.literal_calls.push((callee.clone(), output, open));
+            self.waiting_calls.push((callee.clone(), output, open));
             return open;
         }
         self.settle_impl(callee, output)
     }
 
-    /// Settle the calls that waited for a literal; `all` once literals have their
-    /// defaults, else those whose literal has got a type.
-    pub(super) fn settle_literal_calls(&mut self, all: bool) {
-        for (callee, output, open) in std::mem::take(&mut self.literal_calls) {
-            let known = self.normalize(output);
-            if !all && self.awaits_literal(callee.span, known) {
-                self.literal_calls.push((callee, output, open));
-                continue;
+    /// Settle the calls that waited for the type of an argument; `all` once literals have
+    /// their defaults, else those that wait no more. Whether there was one.
+    pub(super) fn settle_waiting_calls(&mut self, all: bool) -> bool {
+        let calls = std::mem::take(&mut self.waiting_calls);
+        let count = calls.len();
+        for call in calls {
+            let known = self.normalize(call.1);
+            if !all && self.awaits_argument(call.0.span, known) {
+                self.waiting_calls.push(call);
+            } else {
+                self.settle_waiting_call(call);
             }
-            let settled = self.settle_impl(&callee, output);
-            if !self.infcx.unify(open, settled) {
-                self.mismatch(open, settled, callee.span);
-            }
+        }
+        self.waiting_calls.len() < count
+    }
+
+    fn settle_waiting_call(&mut self, (callee, output, open): (HirExpr, Ty, Ty)) {
+        let settled = self.settle_impl(&callee, output);
+        let settled = self.normalize(settled);
+        if !self.infcx.unify(open, settled) {
+            self.mismatch(open, settled, callee.span);
         }
     }
 
-    /// Whether the impl of this call, and with it `output`, depends on nothing but the
-    /// type of a literal.
-    fn awaits_literal(&self, callee: Span, output: Ty) -> bool {
+    /// Settle the call that gave the open `ty`, which is needed now: a literal without
+    /// a type takes its default.
+    pub(super) fn settle_waiting_result(&mut self, ty: Ty) {
+        self.settle_waiting_calls(false);
+        for var in self.open_vars(ty) {
+            let gives = |call: &(HirExpr, Ty, Ty)| self.open_vars(call.2).contains(&var);
+            let Some(index) = self.waiting_calls.iter().position(gives) else {
+                continue;
+            };
+            // Out of the list, so that a call that takes its own result ends here.
+            let call = self.waiting_calls.remove(index);
+            let mut calls = self.overlap_calls.iter().rev();
+            let reference = calls.find(|other| other.1 == call.0.span);
+            let args: Vec<Ty> =
+                reference.map_or_else(Vec::new, |found| found.0.substs.tys().collect());
+            for arg in args {
+                // Another call's result, or a literal.
+                self.settle_waiting_result(arg);
+                for var in self.open_vars(arg) {
+                    let default = match self.infcx.var_kind_of(var) {
+                        Some(VarKind::Int) => self.tcx().int(IntTy::I64),
+                        Some(VarKind::Float) => self.tcx().float(FloatTy::F64),
+                        _ => continue,
+                    };
+                    self.infcx.unify(var, default);
+                }
+            }
+            self.settle_waiting_call(call);
+        }
+    }
+
+    /// The variables in `ty`.
+    fn open_vars(&self, ty: Ty) -> Vec<Ty> {
+        let mut found = Vec::new();
+        let mut stack = vec![self.infcx.resolve(ty)];
+        while let Some(ty) = stack.pop() {
+            if matches!(self.tcx().kind(ty), TyKind::Infer(_)) {
+                found.push(ty);
+            } else {
+                stack.extend(ty.walk(self.tcx()));
+            }
+        }
+        found
+    }
+
+    /// Whether the impl of this call, and with it `output`, depends on what is not known
+    /// yet of its arguments.
+    fn awaits_argument(&self, callee: Span, output: Ty) -> bool {
         if !self.is_opaque(output) && !self.is_unsettled(output) {
             return false;
         }
@@ -852,15 +905,11 @@ impl Checker<'_, '_> {
         let Some((reference, ..)) = calls.find(|call| call.1 == callee) else {
             return false;
         };
-        let args: Vec<Ty> = (reference.substs.tys())
-            .map(|ty| self.infcx.resolve(ty))
-            .filter(|ty| ty.has_infer(self.tcx()))
-            .collect();
-        !matches!(self.tcx().kind(reference.self_ty), TyKind::Adt(..))
-            && !args.is_empty()
-            && args.iter().all(|&ty| self.only_literal_vars(ty))
+        let self_ty = reference.self_ty;
+        !matches!(self.tcx().kind(self_ty), TyKind::Adt(..))
+            && (reference.substs.tys()).any(|ty| self.infcx.resolve(ty).has_infer(self.tcx()))
             && (self.solver())
-                .source_fitting(reference, reference.self_ty, &self.param_env)
+                .source_fitting(reference, self_ty, &self.param_env)
                 .is_none()
     }
 

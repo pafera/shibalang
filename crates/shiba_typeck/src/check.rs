@@ -411,9 +411,9 @@ struct Checker<'a, 'pkg> {
     /// [`Self::overlapping_impl_item`]): its obligation, for the ambiguity error,
     /// what the resolver named, and the arguments of the method itself.
     overlap_calls: Vec<(TraitRef, Span, DefId, Vec<Ty>)>,
-    /// Calls whose impl waits for a literal's type: the callee, the trait's output
+    /// Calls whose impl waits for an argument's type: the callee, the trait's output
     /// and what the call was given for it (see [`Self::settle_overlap`]).
-    literal_calls: Vec<(HirExpr, Ty, Ty)>,
+    waiting_calls: Vec<(HirExpr, Ty, Ty)>,
     /// The callee of the call being checked.
     callee: Option<Span>,
     /// Calls whose argument was an `E0710`: an unconstrained variable inside
@@ -874,7 +874,7 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
             user_paths: Vec::new(),
             open_methods: Vec::new(),
             overlap_calls: Vec::new(),
-            literal_calls: Vec::new(),
+            waiting_calls: Vec::new(),
             callee: None,
             mismatched_calls: Vec::new(),
             formats: Vec::new(),
@@ -935,11 +935,11 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
         self.open_ref_casts();
         self.solve_literal_bounds();
         self.solve_literal_copies();
-        self.settle_literal_calls(false);
+        self.settle_waiting_calls(false);
         // A literal's default may decide what was waiting on it
         // (`let v: Vec<_> = (0..4).map(|i| i * 2).collect()`).
-        if self.infcx.default_literals() {
-            self.settle_literal_calls(true);
+        let defaulted = self.infcx.default_literals();
+        if self.settle_waiting_calls(true) || defaulted {
             self.solve_open_bounds();
             self.solve_open_selves();
             self.bind_associated_obligations();
