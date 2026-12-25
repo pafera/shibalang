@@ -1,0 +1,25 @@
+//! Where layers start.
+use rs_tracing::Event
+use rs_tracing::Level
+use rs_tracing::Subscriber
+
+/// A subscriber that lets every event through and writes none: its layers do.
+#[derive(Debug, Default)]
+pub struct Registry
+
+/// Start a stack of layers.
+pub fn registry() -> Registry {
+    Registry
+}
+
+impl Subscriber for Registry {
+    fn enabled(&self, level: Level, target: &str) -> bool {
+        true
+    }
+    fn event(&self, event: &Event) {}
+}
+
+/// Marks a subscriber that layers can ask for spans. There are none here.
+pub trait LookupSpan {}
+
+impl LookupSpan for Registry {}

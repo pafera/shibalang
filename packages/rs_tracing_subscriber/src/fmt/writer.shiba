@@ -1,16 +1,37 @@
 //! Where lines go.
+use std::fs::File
+use std::io
 use std::io::Write
+use std::sync::Arc
+use std::sync::Mutex
+use std::sync::MutexGuard
 
-/// What makes a writer for each line: a function or closure that gives one.
+/// What makes a writer for each line: a function or closure that gives one, a `Mutex` around
+/// one, an `Arc<File>`, or a type of your own.
 pub trait MakeWriter {
+    type Writer: Write
+    fn make_writer(&self) -> Self::Writer
+}
+
+impl<F, W> MakeWriter for F where F: Fn() -> W, W: Write {
+    type Writer = W
+    fn make_writer(&self) -> W {
+        self()
+    }
+}
+
+/// A `MakeWriter` without the type it makes.
+pub(package) trait Lines {
     /// Write one line, dropping an error: a log that cannot be written has
     /// nowhere to say so.
     fn write_line(&self, line: &[u8])
 }
 
-impl<F, W> MakeWriter for F where F: Fn() -> W, W: Write {
+pub(package) struct Through<M> { pub(package) make: M }
+
+impl<M> Lines for Through<M> where M: MakeWriter {
     fn write_line(&self, line: &[u8]) {
-        let mut writer = self()
+        let mut writer = self.make.make_writer()
         let _ = writer.write_all(line)
         let _ = writer.flush()
     }
@@ -23,9 +44,28 @@ pub struct Tee<A, B> {
 }
 
 impl<A, B> MakeWriter for Tee<A, B> where A: MakeWriter, B: MakeWriter {
-    fn write_line(&self, line: &[u8]) {
-        self.first.write_line(line)
-        self.second.write_line(line)
+    type Writer = Tee<A::Writer, B::Writer>
+    fn make_writer(&self) -> Tee<A::Writer, B::Writer> {
+        Tee {
+            first: self.first.make_writer(),
+            second: self.second.make_writer(),
+        }
+    }
+}
+
+/// The second gets the line also when the first fails.
+impl<A, B> Write for Tee<A, B> where A: Write, B: Write {
+    fn write(&mut self, bytes: &[u8]) -> Result<usize, io::Error> {
+        let first = self.first.write_all(bytes)
+        let second = self.second.write_all(bytes)
+        first?
+        second?
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> Result<(), io::Error> {
+        let first = self.first.flush()
+        self.second.flush()?
+        first
     }
 }
 

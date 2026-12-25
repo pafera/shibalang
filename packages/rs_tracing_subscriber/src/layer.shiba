@@ -1,0 +1,65 @@
+//! Subscribers made of layers.
+use filter::EnvFilter
+use registry::LookupSpan
+use rs_tracing::Event
+use rs_tracing::Level
+use rs_tracing::Subscriber
+
+/// Part of a subscriber `S`: it filters events, or does something with them.
+pub trait Layer<S>: Send + Sync {
+    /// Whether the event may go on, to the other layers too.
+    fn enabled(&self, level: Level, target: &str) -> bool {
+        true
+    }
+    fn on_event(&self, event: &Event) {}
+}
+
+/// `layer` around `inner`; see `SubscriberExt::with`.
+pub struct Layered<L, S> {
+    layer: L
+    inner: S
+}
+
+/// `with`, on every subscriber.
+pub trait SubscriberExt: Subscriber + Sized {
+    /// Add `layer`, which sees an event after those before it.
+    fn with<L>(self, layer: L) -> Layered<L, Self> where L: Layer<Self> {
+        Layered { layer, inner: self }
+    }
+}
+
+impl<S> SubscriberExt for S where S: Subscriber {}
+
+impl<L, S> Subscriber for Layered<L, S> where L: Layer<S>, S: Subscriber {
+    fn enabled(&self, level: Level, target: &str) -> bool {
+        self.layer.enabled(level, target) && self.inner.enabled(level, target)
+    }
+    fn event(&self, event: &Event) {
+        self.inner.event(event)
+        self.layer.on_event(event)
+    }
+}
+
+impl<L, S> LookupSpan for Layered<L, S> where S: LookupSpan {}
+
+/// A filter for the whole stack.
+impl<S> Layer<S> for EnvFilter {
+    fn enabled(&self, level: Level, target: &str) -> bool {
+        self.passes(level, target)
+    }
+}
+
+/// `None` does nothing.
+impl<L, S> Layer<S> for Option<L> where L: Layer<S> {
+    fn enabled(&self, level: Level, target: &str) -> bool {
+        match self {
+            Some(layer) => layer.enabled(level, target)
+            None => true
+        }
+    }
+    fn on_event(&self, event: &Event) {
+        if let Some(layer) = self {
+            layer.on_event(event)
+        }
+    }
+}
