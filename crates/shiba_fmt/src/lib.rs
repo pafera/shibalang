@@ -2199,8 +2199,17 @@ fn mixes_logical(op: BinOp, expr: &Expr) -> bool {
         (BinOp::And | BinOp::Or, inner) => is_bit_op(*inner),
         // One bitwise chain may not mix two of its five operators.
         (op, inner) if is_bit_op(op) && is_bit_op(*inner) => op != *inner,
-        _ => false,
+        // Nor hold a comparison.
+        (op, inner) => is_bit_op(op) && is_comparison(*inner),
     }
+}
+
+/// Whether `op` is one of `== != < <= > >=`.
+fn is_comparison(op: BinOp) -> bool {
+    matches!(
+        op,
+        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+    )
 }
 
 /// Whether `op` is one of `& | ^ << >>`.

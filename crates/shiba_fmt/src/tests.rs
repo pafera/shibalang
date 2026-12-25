@@ -194,6 +194,12 @@ fn mixed_logical_operators_keep_their_parentheses() {
 }
 
 #[test]
+fn a_comparison_in_a_bitwise_chain_keeps_its_parentheses() {
+    let text = "fn f() {\n    let x = a ^ ((f & 4) != 0)\n    let y = (a < b) | c\n}\n";
+    assert_eq!(format(text), text);
+}
+
+#[test]
 fn comments_keep_their_place() {
     assert_eq!(
         format("// Header.\nfn f() {\n    // Body.\n    let x = 1  // Trailing.\n}\n"),
