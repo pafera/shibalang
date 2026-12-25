@@ -1574,7 +1574,7 @@ impl IndexMut<RangeFull> for str {
 }
 
 impl Clone for Chars {
-    fn clone(&self) -> Chars {
+    fn clone(&self) -> Self {
         Chars {
             text: self.text,
             pointer: self.pointer,

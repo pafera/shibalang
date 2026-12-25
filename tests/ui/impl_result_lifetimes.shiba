@@ -1,0 +1,114 @@
+// An impl's result may not borrow what the trait's does not: a caller through the trait
+// would keep it after the source is gone. rustc rejects each of these too.
+struct Guard<'a> { n: &'a i64 }
+
+struct W(Box<i64>)
+
+struct Held<'x> {
+    n: i64
+    m: &'x i64
+}
+
+trait Holder<'a> {
+    fn get(&self) -> Guard<'a>
+}
+
+impl<'a> Holder<'a> for W {
+    fn get(&self) -> Guard<'_> {
+//~ E0805 17:5
+        // ~^ E0805
+        Guard { n: &*self.0 }
+    }
+}
+
+trait Plain<'a, T> {
+    fn get(&self) -> &'a T
+}
+
+impl<'a> Plain<'a, i64> for W {
+    fn get(&self) -> &i64 {
+//~ E0805 29:5
+        // ~^ E0805
+        &*self.0
+    }
+}
+
+trait Mixed<'a> {
+    fn get<'m>(&'m self, x: &'a i64) -> (Guard<'a>, Guard<'m>)
+}
+
+impl<'a> Mixed<'a> for W {
+    fn get<'m>(&'m self, x: &'a i64) -> (Guard<'m>, Guard<'m>) {
+//~ E0805 41:5
+        // ~^ E0805
+        (Guard { n: &*self.0 }, Guard { n: &*self.0 })
+    }
+}
+
+trait Swapped<'a> {
+    fn both<'m>(&self, x: &'a i64, y: &'m i64) -> (Guard<'a>, Guard<'m>)
+}
+
+impl<'a> Swapped<'a> for W {
+    fn both<'m>(&self, x: &'a i64, y: &'m i64) -> (Guard<'m>, Guard<'a>) {
+//~ E0805 53:5
+        // ~^ E0805
+        (Guard { n: y }, Guard { n: x })
+    }
+}
+
+trait Show {
+    fn show(&self) -> i64
+}
+
+impl Show for &i64 {
+    fn show(&self) -> i64 {
+        **self
+    }
+}
+
+trait Boxed<'a> {
+    fn boxed(&self) -> Box<dyn Show + 'a>
+}
+
+impl<'a> Boxed<'a> for W {
+    fn boxed(&self) -> Box<dyn Show + '_> {
+//~ E0805 75:5
+        // ~^ E0805
+        Box::new(&*self.0)
+    }
+}
+
+// `Self` is a `Held` of the header's lifetime, not of the receiver's.
+trait Same {
+    fn same(&self) -> Self
+}
+
+impl Same for Held<'_> {
+    fn same(&self) -> Held<'_> {
+//~ E0805 88:5
+        // ~^ E0805
+        Held { n: 1, m: &self.n }
+    }
+}
+
+impl<'x> Iterator for Held<'x> {
+    type Item = &'x i64
+    fn next(&mut self) -> Option<&i64> {
+//~ E0805 97:5
+        // ~^ E0805
+        Some(&self.n)
+    }
+}
+
+impl<'x> DoubleEndedIterator for Held<'x> {
+//~ W0006 104:10
+//~ fix: use std::iter::DoubleEndedIterator
+    fn next_back(&mut self) -> Option<&i64> {
+//~ E0805 107:5
+        // ~^ E0805
+        Some(&self.n)
+    }
+}
+
+fn main() {}
