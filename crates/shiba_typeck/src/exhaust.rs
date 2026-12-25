@@ -147,9 +147,15 @@ fn patterns_at(ctxt: &GlobalCtxt, pat: &HirPat, ty: Ty) -> Option<Vec<Pat>> {
         },
         PatKind::Lit(lit) => leaf(literal(ctxt, lit, ty)?),
         PatKind::Range(low, high, inclusive) => {
-            match (bound_value(ctxt, low, ty), bound_value(ctxt, high, ty)) {
+            let end = high;
+            let open = |bound: &HirPat| matches!(bound.kind, PatKind::Wild);
+            let edge = |bound: &HirPat, edge: fn((i128, i128)) -> i128| match open(bound) {
+                true => domain(ctxt, ty).map(edge),
+                false => bound_value(ctxt, bound, ty),
+            };
+            match (edge(low, |all| all.0), edge(high, |all| all.1)) {
                 (Some(low), Some(high)) => {
-                    let high = if *inclusive {
+                    let high = if *inclusive || open(end) {
                         high
                     } else {
                         high.saturating_sub(1)
@@ -158,7 +164,11 @@ fn patterns_at(ctxt: &GlobalCtxt, pat: &HirPat, ty: Ty) -> Option<Vec<Pat>> {
                 }
                 _ if is_float(ctxt, ty) => {
                     let dots = if *inclusive { "..=" } else { ".." };
-                    let (low, high) = (bound_key(ctxt, low)?, bound_key(ctxt, high)?);
+                    let bound = |bound: &HirPat| match open(bound) {
+                        true => Some(String::new()),
+                        false => bound_key(ctxt, bound),
+                    };
+                    let (low, high) = (bound(low)?, bound(high)?);
                     leaf(Ctor::Opaque(format!("{low}{dots}{high}")))
                 }
                 _ => None,
@@ -326,10 +336,16 @@ fn literal(ctxt: &GlobalCtxt, lit: &Lit, ty: Ty) -> Option<Ctor> {
     }
 }
 
+/// A `u128` as an `i128`, in the same order.
+pub(crate) fn shifted(value: u128) -> i128 {
+    (value ^ (1 << 127)) as i128
+}
+
 /// The value an integer literal has at an integer type, or a `char` literal
 /// at `char`.
 fn int_value(ctxt: &GlobalCtxt, lit: &Lit, ty: Ty) -> Option<i128> {
     match (lit, ctxt.tcx().kind(ty)) {
+        (Lit::Int { value, .. }, TyKind::Uint(UintTy::U128)) => Some(shifted(*value)),
         (Lit::Int { value, .. }, TyKind::Int(_) | TyKind::Uint(_)) => Some(*value as i128),
         (Lit::NegInt { value, .. }, TyKind::Int(_) | TyKind::Uint(_)) => {
             Some((*value as i128).wrapping_neg())
@@ -916,7 +932,7 @@ fn domain(ctxt: &GlobalCtxt, ty: Ty) -> Option<(i128, i128)> {
             UintTy::U16 => (0, i128::from(u16::MAX)),
             UintTy::U32 => (0, i128::from(u32::MAX)),
             UintTy::U64 => (0, i128::from(u64::MAX)),
-            UintTy::U128 => (0, i128::MAX),
+            UintTy::U128 => (i128::MIN, i128::MAX),
             UintTy::Usize => (0, (1i128 << bits) - 1),
         }),
         TyKind::Char => Some((0, char::MAX as i128)),
@@ -1000,7 +1016,10 @@ fn render_range(ctxt: &GlobalCtxt, low: i128, high: i128, ty: Option<Ty>) -> Str
         if char {
             char_literal(value)
         } else {
-            value.to_string()
+            match ty.map(|ty| ctxt.tcx().kind(ty)) {
+                Some(TyKind::Uint(UintTy::U128)) => (value as u128 ^ (1 << 127)).to_string(),
+                _ => value.to_string(),
+            }
         }
     };
     if low == high {

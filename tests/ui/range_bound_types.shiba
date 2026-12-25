@@ -1,0 +1,17 @@
+//! check-fail
+// Only numbers and characters have an order in a pattern, as in Rust.
+fn f(x: bool) -> i32 {
+    match x {
+        false..=true => 1 //~ E0710
+    }
+}
+
+fn g(x: u8) -> i32 {
+    match x {
+        1.. => 1 //~ E0330
+    }
+}
+
+fn main() {
+    println("{} {}", f(true), g(1))
+}

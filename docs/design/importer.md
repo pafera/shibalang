@@ -137,7 +137,7 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R30 | put a value in a block of its own: that of an object in a `json!`, where Rust drops what it leaves, such as a lock, at the end of the value; and `e` in `let P: T = e else { D }`, as shiba does not read that type |
 | R31 | make a function that only tests use, and that needs a crate with no form here, panic with the name of that crate, so that the other tests run |
 | R32 | write out each call of the project's own `macro_rules!`, and drop the definitions; the macro's locals keep apart from the caller's names. This runs before every other rule. A call that cannot be written out stays, and `PORT.md` names it (R10) |
-| R33 | `const _: () = check` is a test, or a statement in a function; `const { x }` is `x`; `pub(in path)` is `pub(crate)`; a raw byte string gets escapes; `LazyLock::new(Default::default)` gets a closure |
+| R33 | `const _: () = check` is a test, or a statement in a function; `const { x }` is `x`; `pub(in path)` is `pub(crate)`; a raw byte string gets escapes; `LazyLock::new(Default::default)` gets a closure; `use {a, b}` is two; `'a: { .. }` is a loop that ends in its first round; two statements on a line are two lines |
 | R34 | with `--run-macros`, a derive of the project's own macro crate is run on each type that has it, and what it writes goes after the type; a derive that panics, writes `compile_error!` or is on a type with a `cfg` is reported. Without the flag a finding names the derives |
 | R35 | `for<'a>` goes from bounds and function types, with its lifetimes; `Unpin` goes; `Deserialize<'a>` in a bound is `Deserialize` |
 

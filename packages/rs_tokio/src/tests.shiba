@@ -11,6 +11,7 @@ use pkg::KeptTask
 use pkg::Select2
 use pkg::Select3
 use pkg::WaitTask
+use pkg::biased
 use pkg::io::AsyncReadExt
 use pkg::io::AsyncWriteExt
 use pkg::join2
@@ -153,6 +154,28 @@ fn a_timeout_reaches_into_a_select() {
     )
     assert(late.is_err())
     assert_eq(drops.load(), 2)
+}
+
+#[test]
+fn a_biased_select_takes_the_first_that_is_ready() {
+    for _ in 0..200 {
+        let won = biased(fn() { select3(fn() { None::<()> }, fn() { Some(1) }, fn() { Some(2) }) })
+        assert(
+            match won {
+                Select3::B(1) => true
+                _ => false
+            },
+        )
+    }
+    // The next one is not.
+    let mut second = false
+    for _ in 0..200 {
+        second |= match select2(fn() { Some(1) }, fn() { Some(2) }) {
+            Select2::B(2) => true
+            _ => false
+        }
+    }
+    assert(second)
 }
 
 #[test]

@@ -1015,11 +1015,17 @@ impl<'a> Fmt<'a> {
         match &pattern.kind {
             PatKind::Wild => text("_"),
             PatKind::Lit(lit) => self.lit(lit, pattern.span, true),
-            PatKind::Range(start, end, inclusive) => concat([
-                self.pattern(start),
-                text(if *inclusive { "..=" } else { ".." }),
-                self.pattern(end),
-            ]),
+            PatKind::Range(start, end, inclusive) => {
+                let bound = |this: &mut Self, bound: &Pattern| match bound.kind {
+                    PatKind::Wild => text(""),
+                    _ => this.pattern(bound),
+                };
+                concat([
+                    bound(self, start),
+                    text(if *inclusive { "..=" } else { ".." }),
+                    bound(self, end),
+                ])
+            }
             PatKind::Bind(by_ref, mutability, ident, sub) => {
                 let mut parts = Vec::new();
                 match by_ref {

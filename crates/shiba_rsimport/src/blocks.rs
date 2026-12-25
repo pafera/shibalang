@@ -1,6 +1,7 @@
 //! R33: forms shiba has no spelling for, whose value is known without them:
-//! `const _: () = ..`, `const { .. }`, `pub(in path)`, raw byte strings and
-//! `LazyLock::new(Default::default)`.
+//! `const _: () = ..`, `const { .. }`, `pub(in path)`, raw byte strings,
+//! `LazyLock::new(Default::default)`, `use {a, b}`, `'a: { .. }`, `<[_]>::to_vec` as
+//! a value, and two statements on one line.
 
 use std::collections::HashSet;
 
@@ -40,11 +41,81 @@ impl Blocks<'_> {
         visit(self);
         self.depth -= 1;
     }
+
+    /// `<[_]>::to_vec` given as a value.
+    fn value(&mut self, given: &Expr) {
+        let Expr::Path(path) = given else {
+            return;
+        };
+        let Some(own) = &path.qself else {
+            return;
+        };
+        if own.as_token.is_none() && matches!(&*own.ty, syn::Type::Slice(_)) {
+            if let Some(name) = path.path.segments.last() {
+                (self.edits).replace(range(given), format!("|it| it.{}()", name.ident));
+                self.rust += 1;
+            }
+        }
+    }
 }
 
 impl<'ast> Visit<'ast> for Blocks<'_> {
     fn visit_block(&mut self, block: &'ast syn::Block) {
+        for pair in block.stmts.windows(2) {
+            let ends = matches!(&pair[0], Stmt::Expr(_, None))
+                || matches!(&pair[0], Stmt::Macro(call) if call.semi_token.is_none());
+            let next = range(&pair[1]).start;
+            if ends && !self.text[range(&pair[0]).end..next].contains('\n') {
+                self.edits.after(next, "\n");
+                self.rust += 1;
+            }
+        }
         self.function(|this| visit::visit_block(this, block));
+    }
+
+    /// `'a: { .. }` is a loop that ends in its first round.
+    fn visit_expr_block(&mut self, of: &'ast syn::ExprBlock) {
+        let Some(label) = &of.label else {
+            return visit::visit_expr_block(self, of);
+        };
+        let name = &label.name.ident;
+        let braces = &of.block.brace_token.span;
+        self.edits.before(
+            braces.open().byte_range().start,
+            format!("loop {{ break '{name} "),
+        );
+        self.edits.after(braces.close().byte_range().end, " }");
+        self.rust += 1;
+        visit::visit_expr_block(self, of);
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        call.args.iter().for_each(|given| self.value(given));
+        visit::visit_expr_method_call(self, call);
+    }
+
+    /// `use {a::b, c};`
+    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        let syn::UseTree::Group(group) = &item.tree else {
+            return visit::visit_item_use(self, item);
+        };
+        let mut head = self.text[range(item).start..range(&item.tree).start].to_string();
+        if let syn::Visibility::Restricted(vis) = &item.vis {
+            if vis.in_token.is_some() {
+                head = head.replace(&self.text[range(vis)], "pub(crate)");
+            }
+        }
+        let colons = if item.leading_colon.is_some() {
+            "::"
+        } else {
+            ""
+        };
+        let head = head.trim_end().trim_end_matches("::").trim_end();
+        let each: Vec<String> = (group.items.iter())
+            .map(|tree| format!("{head} {colons}{};", &self.text[range(tree)]))
+            .collect();
+        self.edits.replace(range(item), each.join("\n"));
+        self.rust += 1;
     }
 
     /// A check the compiler made is a test, or a statement in a function.
@@ -85,8 +156,9 @@ impl<'ast> Visit<'ast> for Blocks<'_> {
         };
         let (open, close) = (braces.open().byte_range(), braces.close().byte_range());
         if lone {
-            self.edits.replace(keyword.start..open.end, "");
-            self.edits.replace(close, "");
+            let inside = range(&block.block.stmts[0]);
+            self.edits.replace(keyword.start..inside.start, "");
+            self.edits.replace(inside.end..close.end, "");
         } else {
             self.edits.replace(keyword.start..open.start, "");
         }
@@ -185,6 +257,22 @@ mod tests {
     fn each_form_and_its_other_spelling() {
         for (rust, wanted) in [
             (
+                "pub(in crate::x) use {a::b, c::{d, e}};\n",
+                "pub(crate) use a::b;\npub(crate) use c::{d, e};\n",
+            ),
+            (
+                "fn f(v: V) -> W { v.chunks(2).map(<[_]>::to_vec).collect() }\n",
+                "fn f(v: V) -> W { v.chunks(2).map(|it| it.to_vec()).collect() }\n",
+            ),
+            (
+                "fn f(a: bool) -> i32 { if a { g() } h() }\n",
+                "fn f(a: bool) -> i32 { if a { g() } \nh() }\n",
+            ),
+            (
+                "fn f() { 'a: { if g() { break 'a; } h() } }\n",
+                "fn f() { 'a: loop { break 'a { if g() { break 'a; } \nh() } } }\n",
+            ),
+            (
                 "const _: () = assert!(A < 4);\n",
                 "#[test]\nfn const_check_1() { assert(A < 4); }\n",
             ),
@@ -194,11 +282,11 @@ mod tests {
             ),
             (
                 "fn f() { const { assert!(A < 4) }; }\n",
-                "fn f() {  assert(A < 4) ; }\n",
+                "fn f() { assert(A < 4); }\n",
             ),
             (
-                "fn f() -> i32 { const { A + 1 } * 2 }\n",
-                "fn f() -> i32 { { A + 1 } * 2 }\n",
+                "fn f() -> i32 { 2 * const { A + 1 } }\n",
+                "fn f() -> i32 { 2 * { A + 1 } }\n",
             ),
             (
                 "mod m { pub(in crate::a) fn f() {} }\n",

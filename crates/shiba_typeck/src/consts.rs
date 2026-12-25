@@ -519,6 +519,7 @@ pub(crate) fn const_int(ctxt: &GlobalCtxt<'_>, def: DefId, ty: Ty) -> Option<i12
             let shift = 128 - mask(ctxt, ctxt.tcx().kind(ty)).count_ones();
             Some(((bits << shift) as i128) >> shift)
         }
+        (ConstValue::Int(bits), TyKind::Uint(UintTy::U128)) => Some(crate::exhaust::shifted(bits)),
         (ConstValue::Int(bits), TyKind::Uint(_)) => Some(i128::try_from(bits).unwrap_or(i128::MAX)),
         (ConstValue::Char(value), TyKind::Char) => Some(i128::from(u32::from(value))),
         _ => None,

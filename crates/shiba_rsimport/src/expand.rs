@@ -91,6 +91,15 @@ pub fn expand(
     changed
 }
 
+/// The last part of the path of the module in `file`.
+fn module(file: &Path) -> Option<&str> {
+    let own = file.file_stem()?.to_str()?;
+    match own {
+        "mod" | "lib" | "main" => file.parent()?.file_name()?.to_str(),
+        _ => Some(own),
+    }
+}
+
 /// The Rust files of the package in `dir`, sorted.
 pub fn files_of(source: &Path, dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
@@ -326,9 +335,19 @@ impl Macros {
         // The path was read backwards. Another crate's macro is not one of ours.
         if let Some(root) = path.last() {
             if !matches!(root.as_str(), "crate" | "self" | "super") {
-                return (named.iter())
-                    .find(|m| m.exported && m.krate == *root)
-                    .map(|found| Ok(*found));
+                if let Some(found) = named.iter().find(|m| m.exported && m.krate == *root) {
+                    return Some(Ok(found));
+                }
+                // One that is re-exported from the module it is written in.
+                let mut there = named.iter().filter(|m| {
+                    m.package == package
+                        && m.scope.is_none()
+                        && module(&m.file) == path.first().map(String::as_str)
+                });
+                return match (there.next(), there.next()) {
+                    (Some(found), None) => Some(Ok(found)),
+                    _ => None,
+                };
             }
         }
         // The nearest one above it in the file, then the crate's only one.

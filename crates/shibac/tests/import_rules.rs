@@ -1615,6 +1615,49 @@ pub fn named(input: TokenStream) -> TokenStream {
     assert_eq!(all.get(..rust.len()), Some(rust), "{all}");
 }
 
+/// R33: labelled blocks and what else has another spelling.
+#[test]
+fn forms_with_another_spelling_mean_the_same() {
+    same(
+        r#"
+mod a { pub fn one() -> i32 { 1 } pub mod b { pub fn two() -> i32 { 2 } } }
+use {a::one, a::b::two};
+struct Loud(i32);
+impl Drop for Loud { fn drop(&mut self) { print!("drop {} ", self.0); } }
+fn early(n: i32) -> i32 {
+    let _outer = Loud(n);
+    let got = 'found: {
+        let _inner = Loud(-n);
+        if n == 1 { break 'found 10; }
+        if n == 2 { return 20; }
+        n * 100
+    };
+    got + 1
+}
+fn rounds() {
+    let mut seen = 0;
+    'all: for i in 0..6 {
+        'step: {
+            if i == 1 { continue 'all; }
+            if i == 4 { break 'all; }
+            for j in 0..3 { if j == 1 { break; } if i == 3 { break 'step; } }
+            seen += i;
+        }
+        seen += 100;
+    }
+    println!("{seen}");
+}
+fn main() {
+    println!("{} {} {}", early(1), early(2), early(3));
+    rounds();
+    let parts: Vec<Vec<i32>> = [1, 2, 3].chunks(2).map(<[_]>::to_vec).collect();
+    println!("{parts:?} {} {}", one(), two());
+    if one() == 1 { println!("a") } println!("b");
+}
+"#,
+    );
+}
+
 /// R35.
 #[test]
 fn bounds_without_for_and_unpin_mean_the_same() {

@@ -1,6 +1,7 @@
 //! `shibac import --run-macros`: builds a proc-macro crate of the project with
 //! cargo, in a temporary directory, and keeps what its derives write.
 
+use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::fs;
 use std::path::Path;
@@ -24,6 +25,7 @@ pub fn run(given: &MacroCrate<'_>, asked: &[(String, String)]) -> Result<Vec<Wri
 
     let own = given.source.join(given.dir);
     copy(&own, &at.join("macros"))?;
+    own_sources(given.source)?;
     put(&at.join("Cargo.toml"), &workspace(given.source)?)?;
     let manifest = at.join("macros/Cargo.toml");
     let text = fs::read_to_string(&manifest).map_err(|why| show(&manifest, why))?;
@@ -34,8 +36,10 @@ pub fn run(given: &MacroCrate<'_>, asked: &[(String, String)]) -> Result<Vec<Wri
     }
     absolute(&mut table, &own);
     put(&manifest, &table.to_string())?;
-    // The same versions as the project's, where the cache has them.
-    let _ = fs::copy(given.source.join("Cargo.lock"), at.join("Cargo.lock"));
+    let lock = fs::read_to_string(given.source.join("Cargo.lock")).ok();
+    if let Some(lock) = &lock {
+        put(&at.join("Cargo.lock"), lock)?;
+    }
 
     // A crate can call its own macros as functions, and only there.
     let lib = given.lib.strip_prefix(given.dir).unwrap_or(given.lib);
@@ -90,27 +94,37 @@ pub fn run(given: &MacroCrate<'_>, asked: &[(String, String)]) -> Result<Vec<Wri
 
     let out = at.join("out");
     fs::create_dir(&out).map_err(|why| show(&out, why))?;
-    let build = |offline: bool| {
-        let mut command = Command::new("cargo");
-        command
+    let cargo = |args: &[&str]| {
+        let done = Command::new("cargo")
             .current_dir(at)
-            .args(["check", "--quiet", "--package", "shibac-macros-probe"])
-            .args(offline.then_some("--offline"))
+            .args(args)
+            .args(["--quiet", "--package", "shibac-macros-probe"])
             .env("CARGO_TARGET_DIR", at.join("target"))
             .env("SHIBAC_MACROS_OUT", &out)
             .env("RUSTFLAGS", "--cap-lints allow")
-            .env_remove("CARGO_ENCODED_RUSTFLAGS");
-        command.output().map_err(|why| format!("`cargo`: {why}"))
-    };
-    let mut done = build(true)?;
-    if !done.status.success() {
-        done = build(false)?;
-    }
-    if !done.status.success() {
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .output()
+            .map_err(|why| format!("`cargo`: {why}"))?;
+        if done.status.success() {
+            return Ok(());
+        }
         let text = String::from_utf8_lossy(&done.stderr);
         let line = text.lines().find(|line| line.starts_with("error"));
-        return Err(line.unwrap_or("cargo failed").to_string());
+        Err(line.unwrap_or("cargo failed").to_string())
+    };
+    // This resolves and downloads, and runs nothing yet.
+    cargo(&["tree", "--offline"]).or_else(|_| cargo(&["tree"]))?;
+    if let Some(lock) = &lock {
+        let made = at.join("Cargo.lock");
+        let made = fs::read_to_string(&made).map_err(|why| show(&made, why))?;
+        let known = locked(lock)?;
+        if let Some((name, ..)) = locked(&made)?.difference(&known).next() {
+            return Err(format!(
+                "`{name}` would not be the one that the project's `Cargo.lock` names"
+            ));
+        }
     }
+    cargo(&["check", "--offline", "--locked"])?;
     let read = |number: usize| {
         let text = fs::read_to_string(out.join(number.to_string()))
             .map_err(|_| "it was not run".to_string())?;
@@ -140,21 +154,85 @@ fn workspace(source: &Path) -> Result<String, String> {
     table.insert("members".into(), Value::Array(members));
     let mut whole = Table::new();
     whole.insert("workspace".into(), Value::Table(table));
+    if let Some(Value::Table(patch)) = root.get("patch") {
+        let mut patch = patch.clone();
+        for (_, list) in patch.iter_mut() {
+            if let Value::Table(list) = list {
+                rooted(list, source);
+            }
+        }
+        whole.insert("patch".into(), Value::Table(patch));
+    }
     Ok(whole.to_string())
 }
 
 /// Path dependencies are looked for from `base`, wherever the manifest is now.
 fn absolute(table: &mut Table, base: &Path) {
     for kind in ["dependencies", "build-dependencies"] {
-        let Some(Value::Table(list)) = table.get_mut(kind) else {
-            continue;
-        };
-        for (_, dependency) in list.iter_mut() {
-            if let Some(Value::String(path)) = dependency.get_mut("path") {
-                *path = base.join(&*path).to_string_lossy().into_owned();
+        if let Some(Value::Table(list)) = table.get_mut(kind) {
+            rooted(list, base);
+        }
+    }
+}
+
+fn rooted(list: &mut Table, base: &Path) {
+    for (_, dependency) in list.iter_mut() {
+        if let Some(Value::String(path)) = dependency.get_mut("path") {
+            *path = base.join(&*path).to_string_lossy().into_owned();
+        }
+    }
+}
+
+type Pinned = (String, String, String, String);
+
+/// The packages of a lock file that come from outside.
+fn locked(text: &str) -> Result<BTreeSet<Pinned>, String> {
+    let lock: Table = text.parse().map_err(|why| format!("`Cargo.lock`: {why}"))?;
+    let packages = lock.get("package").and_then(Value::as_array);
+    Ok(packages
+        .into_iter()
+        .flatten()
+        .filter(|package| package.get("source").is_some())
+        .map(|package| {
+            let of = |key: &str| {
+                let text = package.get(key).and_then(Value::as_str);
+                text.unwrap_or_default().to_string()
+            };
+            (of("name"), of("version"), of("source"), of("checksum"))
+        })
+        .collect())
+}
+
+/// Refuse a project whose crates come from where only its own directory says:
+/// the build is elsewhere, and would take others of the same names.
+fn own_sources(source: &Path) -> Result<(), String> {
+    let refuse = |path: &Path, key: &str| {
+        Err(format!(
+            "`{}` has `{key}`, which `--run-macros` cannot follow",
+            path.display()
+        ))
+    };
+    let manifest = source.join("Cargo.toml");
+    let text = fs::read_to_string(&manifest).unwrap_or_default();
+    let table: Table = text.parse().map_err(|why| format!("{why}"))?;
+    if table.contains_key("replace") {
+        return refuse(&manifest, "replace");
+    }
+    for dir in source.ancestors() {
+        for name in [".cargo/config.toml", ".cargo/config"] {
+            let path = dir.join(name);
+            let Ok(text) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let table: Table = text.parse().map_err(|why| format!("{why}"))?;
+            for key in ["source", "registry", "registries", "paths", "patch"] {
+                if table.contains_key(key) {
+                    return refuse(&path, key);
+                }
             }
         }
     }
+    Ok(())
 }
 
 /// The files of a crate, but no build output, links or hidden ones.

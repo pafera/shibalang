@@ -39,6 +39,7 @@ The program needs `panic = "unwind"` in its profile, which `shibac import` write
 | `timeout(limit, m.lock().await.work()).await` | `time::timeout(limit, on(&mut m.lock(), move fn(g) { g.work() }))`: the lock is held to the end of the statement |
 | `join!(a(), b())` | `join2(fn() { a() }, fn() { b() })`, up to `join6` |
 | `select! { x = a() => .., Some(y) = b() => .. }` | a `match` on `select2(fn() { Some(a()) }, fn() { b() })`, up to `select6`; a branch that gives `None` is out |
+| `select! { biased; .. }` | `biased(fn() { select2(..) })` |
 | `#[tokio::test(start_paused = true)]` | `#[test]`, with the body in `time::paused(fn() { .. })` |
 | `let mut f = pin!(work())`, then `&mut f` | `let mut f = s.task(fn() { work() })` in a `task_scope(fn(s) { .. })`, then `f.wait_task()` |
 

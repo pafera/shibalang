@@ -961,6 +961,7 @@ pub enum PatKind {
     Wild,
     Lit(Lit),
     /// `lo..hi` or `lo..=hi`; each bound is a `Lit` or `Path` pattern.
+    /// Both bounds, and whether the end is in it. One that is left out is `Wild`.
     Range(P<Pattern>, P<Pattern>, bool),
     /// `[ref [mut]] [mut] name [@ pat]`.
     Bind(ByRef, Mutability, Ident, Option<P<Pattern>>),
