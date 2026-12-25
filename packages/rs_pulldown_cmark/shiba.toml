@@ -1,0 +1,5 @@
+[package]
+name = "rs_pulldown_cmark"
+version = "0.1.0"
+description = "the Rust crate pulldown-cmark, converted, for programs made by `shibac import`"
+license = "GPL-3.0-or-later AND MIT" # GPL with the exception in RUNTIME-EXCEPTION.md; see NOTICE

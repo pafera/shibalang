@@ -98,6 +98,8 @@ every_package!(
     natsort,
     pdf,
     regex,
+    rs_percent_encoding,
+    rs_pulldown_cmark,
     sherpa,
     sqlite,
     term,

@@ -72,6 +72,15 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`vt`](vt/README.md) | turns terminal output into a screen |
 | [`webview`](webview/README.md) | a window with a web page; macOS and Windows |
 
+## For imported Rust programs
+
+`shibac import` uses these. Each has the API of the Rust crate it is named after.
+
+| package | what it does |
+|---|---|
+| [`rs_percent_encoding`](rs_percent_encoding/README.md) | percent-encoding, as `percent-encoding` 2 |
+| [`rs_pulldown_cmark`](rs_pulldown_cmark/README.md) | Markdown to events and HTML, as `pulldown-cmark` 0.12 |
+
 ## Working on a package
 
 Run these in the package's folder:
