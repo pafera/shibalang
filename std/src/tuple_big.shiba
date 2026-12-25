@@ -115,10 +115,67 @@ impl<A, B, C, D, E, F, G> PartialEq<(A, B, C, D, E, F, G)> for (
 impl<A, B, C, D, E, F, G> Eq for (A, B, C, D, E, F, G) where A: PartialEq<A>, B: PartialEq<B>,
     C: PartialEq<C>, D: PartialEq<D>, E: PartialEq<E>, F: PartialEq<F>, G: PartialEq<G> {}
 
-impl<A, B, C, D, E, F, G> PartialOrd<(A, B, C, D, E, F, G)> for (A, B, C, D, E, F, G) where A: Ord,
-    B: Ord, C: Ord, D: Ord, E: Ord, F: Ord, G: Ord {
+impl<A, B, C, D, E, F, G> PartialOrd<(A, B, C, D, E, F, G)> for (
+    A,
+    B,
+    C,
+    D,
+    E,
+    F,
+    G,
+) where A: PartialOrd<A>, B: PartialOrd<B>, C: PartialOrd<C>, D: PartialOrd<D>, E: PartialOrd<E>,
+    F: PartialOrd<F>, G: PartialOrd<G> {
     fn partial_cmp(&self, other: &(A, B, C, D, E, F, G)) -> Option<Ordering> {
-        Some(self.cmp(other))
+        let order0 = self.0.partial_cmp(&other.0)
+        match order0 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order0
+            }
+        }
+        let order1 = self.1.partial_cmp(&other.1)
+        match order1 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order1
+            }
+        }
+        let order2 = self.2.partial_cmp(&other.2)
+        match order2 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order2
+            }
+        }
+        let order3 = self.3.partial_cmp(&other.3)
+        match order3 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order3
+            }
+        }
+        let order4 = self.4.partial_cmp(&other.4)
+        match order4 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order4
+            }
+        }
+        let order5 = self.5.partial_cmp(&other.5)
+        match order5 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order5
+            }
+        }
+        let order6 = self.6.partial_cmp(&other.6)
+        match order6 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order6
+            }
+        }
+        Some(Ordering::Equal)
     }
 }
 
@@ -279,9 +336,66 @@ impl<A, B, C, D, E, F, G, H> PartialOrd<(A, B, C, D, E, F, G, H)> for (
     F,
     G,
     H,
-) where A: Ord, B: Ord, C: Ord, D: Ord, E: Ord, F: Ord, G: Ord, H: Ord {
+) where A: PartialOrd<A>, B: PartialOrd<B>, C: PartialOrd<C>, D: PartialOrd<D>, E: PartialOrd<E>,
+    F: PartialOrd<F>, G: PartialOrd<G>, H: PartialOrd<H> {
     fn partial_cmp(&self, other: &(A, B, C, D, E, F, G, H)) -> Option<Ordering> {
-        Some(self.cmp(other))
+        let order0 = self.0.partial_cmp(&other.0)
+        match order0 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order0
+            }
+        }
+        let order1 = self.1.partial_cmp(&other.1)
+        match order1 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order1
+            }
+        }
+        let order2 = self.2.partial_cmp(&other.2)
+        match order2 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order2
+            }
+        }
+        let order3 = self.3.partial_cmp(&other.3)
+        match order3 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order3
+            }
+        }
+        let order4 = self.4.partial_cmp(&other.4)
+        match order4 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order4
+            }
+        }
+        let order5 = self.5.partial_cmp(&other.5)
+        match order5 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order5
+            }
+        }
+        let order6 = self.6.partial_cmp(&other.6)
+        match order6 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order6
+            }
+        }
+        let order7 = self.7.partial_cmp(&other.7)
+        match order7 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order7
+            }
+        }
+        Some(Ordering::Equal)
     }
 }
 
@@ -457,9 +571,73 @@ impl<A, B, C, D, E, F, G, H, I> PartialOrd<(A, B, C, D, E, F, G, H, I)> for (
     G,
     H,
     I,
-) where A: Ord, B: Ord, C: Ord, D: Ord, E: Ord, F: Ord, G: Ord, H: Ord, I: Ord {
+) where A: PartialOrd<A>, B: PartialOrd<B>, C: PartialOrd<C>, D: PartialOrd<D>, E: PartialOrd<E>,
+    F: PartialOrd<F>, G: PartialOrd<G>, H: PartialOrd<H>, I: PartialOrd<I> {
     fn partial_cmp(&self, other: &(A, B, C, D, E, F, G, H, I)) -> Option<Ordering> {
-        Some(self.cmp(other))
+        let order0 = self.0.partial_cmp(&other.0)
+        match order0 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order0
+            }
+        }
+        let order1 = self.1.partial_cmp(&other.1)
+        match order1 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order1
+            }
+        }
+        let order2 = self.2.partial_cmp(&other.2)
+        match order2 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order2
+            }
+        }
+        let order3 = self.3.partial_cmp(&other.3)
+        match order3 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order3
+            }
+        }
+        let order4 = self.4.partial_cmp(&other.4)
+        match order4 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order4
+            }
+        }
+        let order5 = self.5.partial_cmp(&other.5)
+        match order5 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order5
+            }
+        }
+        let order6 = self.6.partial_cmp(&other.6)
+        match order6 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order6
+            }
+        }
+        let order7 = self.7.partial_cmp(&other.7)
+        match order7 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order7
+            }
+        }
+        let order8 = self.8.partial_cmp(&other.8)
+        match order8 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order8
+            }
+        }
+        Some(Ordering::Equal)
     }
 }
 
@@ -649,9 +827,80 @@ impl<A, B, C, D, E, F, G, H, I, J> PartialOrd<(A, B, C, D, E, F, G, H, I, J)> fo
     H,
     I,
     J,
-) where A: Ord, B: Ord, C: Ord, D: Ord, E: Ord, F: Ord, G: Ord, H: Ord, I: Ord, J: Ord {
+) where A: PartialOrd<A>, B: PartialOrd<B>, C: PartialOrd<C>, D: PartialOrd<D>, E: PartialOrd<E>,
+    F: PartialOrd<F>, G: PartialOrd<G>, H: PartialOrd<H>, I: PartialOrd<I>, J: PartialOrd<J> {
     fn partial_cmp(&self, other: &(A, B, C, D, E, F, G, H, I, J)) -> Option<Ordering> {
-        Some(self.cmp(other))
+        let order0 = self.0.partial_cmp(&other.0)
+        match order0 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order0
+            }
+        }
+        let order1 = self.1.partial_cmp(&other.1)
+        match order1 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order1
+            }
+        }
+        let order2 = self.2.partial_cmp(&other.2)
+        match order2 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order2
+            }
+        }
+        let order3 = self.3.partial_cmp(&other.3)
+        match order3 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order3
+            }
+        }
+        let order4 = self.4.partial_cmp(&other.4)
+        match order4 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order4
+            }
+        }
+        let order5 = self.5.partial_cmp(&other.5)
+        match order5 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order5
+            }
+        }
+        let order6 = self.6.partial_cmp(&other.6)
+        match order6 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order6
+            }
+        }
+        let order7 = self.7.partial_cmp(&other.7)
+        match order7 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order7
+            }
+        }
+        let order8 = self.8.partial_cmp(&other.8)
+        match order8 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order8
+            }
+        }
+        let order9 = self.9.partial_cmp(&other.9)
+        match order9 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order9
+            }
+        }
+        Some(Ordering::Equal)
     }
 }
 
@@ -881,9 +1130,88 @@ impl<A, B, C, D, E, F, G, H, I, J, K> PartialOrd<(A, B, C, D, E, F, G, H, I, J, 
     I,
     J,
     K,
-) where A: Ord, B: Ord, C: Ord, D: Ord, E: Ord, F: Ord, G: Ord, H: Ord, I: Ord, J: Ord, K: Ord {
+) where A: PartialOrd<A>, B: PartialOrd<B>, C: PartialOrd<C>, D: PartialOrd<D>, E: PartialOrd<E>,
+    F: PartialOrd<F>, G: PartialOrd<G>, H: PartialOrd<H>, I: PartialOrd<I>, J: PartialOrd<J>,
+    K: PartialOrd<K> {
     fn partial_cmp(&self, other: &(A, B, C, D, E, F, G, H, I, J, K)) -> Option<Ordering> {
-        Some(self.cmp(other))
+        let order0 = self.0.partial_cmp(&other.0)
+        match order0 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order0
+            }
+        }
+        let order1 = self.1.partial_cmp(&other.1)
+        match order1 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order1
+            }
+        }
+        let order2 = self.2.partial_cmp(&other.2)
+        match order2 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order2
+            }
+        }
+        let order3 = self.3.partial_cmp(&other.3)
+        match order3 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order3
+            }
+        }
+        let order4 = self.4.partial_cmp(&other.4)
+        match order4 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order4
+            }
+        }
+        let order5 = self.5.partial_cmp(&other.5)
+        match order5 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order5
+            }
+        }
+        let order6 = self.6.partial_cmp(&other.6)
+        match order6 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order6
+            }
+        }
+        let order7 = self.7.partial_cmp(&other.7)
+        match order7 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order7
+            }
+        }
+        let order8 = self.8.partial_cmp(&other.8)
+        match order8 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order8
+            }
+        }
+        let order9 = self.9.partial_cmp(&other.9)
+        match order9 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order9
+            }
+        }
+        let order10 = self.10.partial_cmp(&other.10)
+        match order10 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order10
+            }
+        }
+        Some(Ordering::Equal)
     }
 }
 
@@ -1166,10 +1494,95 @@ impl<A, B, C, D, E, F, G, H, I, J, K, L> PartialOrd<(A, B, C, D, E, F, G, H, I, 
     J,
     K,
     L,
-) where A: Ord, B: Ord, C: Ord, D: Ord, E: Ord, F: Ord, G: Ord, H: Ord, I: Ord, J: Ord, K: Ord,
-    L: Ord {
+) where A: PartialOrd<A>, B: PartialOrd<B>, C: PartialOrd<C>, D: PartialOrd<D>, E: PartialOrd<E>,
+    F: PartialOrd<F>, G: PartialOrd<G>, H: PartialOrd<H>, I: PartialOrd<I>, J: PartialOrd<J>,
+    K: PartialOrd<K>, L: PartialOrd<L> {
     fn partial_cmp(&self, other: &(A, B, C, D, E, F, G, H, I, J, K, L)) -> Option<Ordering> {
-        Some(self.cmp(other))
+        let order0 = self.0.partial_cmp(&other.0)
+        match order0 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order0
+            }
+        }
+        let order1 = self.1.partial_cmp(&other.1)
+        match order1 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order1
+            }
+        }
+        let order2 = self.2.partial_cmp(&other.2)
+        match order2 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order2
+            }
+        }
+        let order3 = self.3.partial_cmp(&other.3)
+        match order3 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order3
+            }
+        }
+        let order4 = self.4.partial_cmp(&other.4)
+        match order4 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order4
+            }
+        }
+        let order5 = self.5.partial_cmp(&other.5)
+        match order5 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order5
+            }
+        }
+        let order6 = self.6.partial_cmp(&other.6)
+        match order6 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order6
+            }
+        }
+        let order7 = self.7.partial_cmp(&other.7)
+        match order7 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order7
+            }
+        }
+        let order8 = self.8.partial_cmp(&other.8)
+        match order8 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order8
+            }
+        }
+        let order9 = self.9.partial_cmp(&other.9)
+        match order9 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order9
+            }
+        }
+        let order10 = self.10.partial_cmp(&other.10)
+        match order10 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order10
+            }
+        }
+        let order11 = self.11.partial_cmp(&other.11)
+        match order11 {
+            Some(Ordering::Equal) => {}
+            _ => {
+                return order11
+            }
+        }
+        Some(Ordering::Equal)
     }
 }
 

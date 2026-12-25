@@ -53,7 +53,9 @@ def impls(n):
     w("}")
     w("")
     w(f"impl<{gen}> Hash for {ty} where {where('Hash')} {{")
-    w("    fn hash<S>(&self, state: &mut S) where S: Hasher {")
+    # `H` is the eighth element's type.
+    state = "S" if "H" in names else "H"
+    w(f"    fn hash<{state}>(&self, state: &mut {state}) where {state}: Hasher {{")
     for i in range(n):
         w(f"        self.{i}.hash(&mut *state)")
     w("    }")
@@ -71,9 +73,18 @@ def impls(n):
     w("")
     w(f"impl<{gen}> Eq for {ty} where {', '.join(f'{x}: PartialEq<{x}>' for x in names)} {{}}")
     w("")
-    w(f"impl<{gen}> PartialOrd<{ty}> for {ty} where {where('Ord')} {{")
+    bounds = ", ".join(f"{x}: PartialOrd<{x}>" for x in names)
+    w(f"impl<{gen}> PartialOrd<{ty}> for {ty} where {bounds} {{")
     w(f"    fn partial_cmp(&self, other: &{ty}) -> Option<Ordering> {{")
-    w("        return Some(self.cmp(other))")
+    for i in range(n):
+        w(f"        let order{i} = self.{i}.partial_cmp(&other.{i})")
+        w(f"        match order{i} {{")
+        w("            Some(Ordering::Equal) => {}")
+        w("            _ => {")
+        w(f"                return order{i}")
+        w("            }")
+        w("        }")
+    w("        return Some(Ordering::Equal)")
     w("    }")
     w("}")
     w("")
