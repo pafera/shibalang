@@ -34,6 +34,8 @@ pub struct CargoPackage {
     pub tests: Vec<Target>,
     pub deps: Vec<Dep>,
     pub features: BTreeMap<String, Vec<String>>,
+    /// The optional dependencies each feature turns on itself.
+    pub needs: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// A crate root.
@@ -60,6 +62,17 @@ pub struct Dep {
     pub target: Option<String>,
     /// Its directory, when it is in the source tree.
     pub path: Option<PathBuf>,
+}
+
+impl Dep {
+    /// Its key in Cargo.toml, not the name of its library.
+    pub fn name(&self) -> &str {
+        if self.renamed {
+            &self.key
+        } else {
+            &self.package
+        }
+    }
 }
 
 /// A dependency with no shiba package yet.
@@ -308,7 +321,7 @@ impl Reader<'_> {
         let text = |key: &str| self.field(package, key, &place);
         let lib = self.library(dir, &name, &table, findings);
         let bins = self.programs(dir, &name, &table);
-        let (deps, features) = self.dependencies(dir, &table, &place, findings)?;
+        let (deps, (features, needs)) = self.dependencies(dir, &table, &place, findings)?;
 
         for key in ["default-run", "links"] {
             if package.contains_key(key) {
@@ -344,6 +357,7 @@ impl Reader<'_> {
             tests: self.found(dir, &table, "test", "tests"),
             deps,
             features,
+            needs,
             name,
         })
     }
@@ -521,7 +535,7 @@ impl Reader<'_> {
         table: &Table,
         place: &str,
         findings: &mut Vec<Finding>,
-    ) -> Result<(Vec<Dep>, BTreeMap<String, Vec<String>>), String> {
+    ) -> Result<(Vec<Dep>, (Features, Needs)), String> {
         let mut deps = Vec::new();
         let mut tables = vec![(None, table)];
         if let Some(targets) = table.get("target").and_then(Value::as_table) {
@@ -638,6 +652,9 @@ fn listed<'a>(table: &'a Table, kind: &str) -> impl Iterator<Item = &'a Table> {
         .filter_map(Value::as_table)
 }
 
+type Features = BTreeMap<String, Vec<String>>;
+type Needs = BTreeMap<String, BTreeSet<String>>;
+
 /// `[features]` without the entries that turn on a dependency, plus the feature each
 /// optional dependency is. A `dep/feature` stays, for a dependency in the project.
 fn features(
@@ -645,7 +662,7 @@ fn features(
     table: &Table,
     deps: &[Dep],
     findings: &mut Vec<Finding>,
-) -> BTreeMap<String, Vec<String>> {
+) -> (Features, Needs) {
     let mut features: BTreeMap<String, Vec<String>> = table
         .get("features")
         .and_then(Value::as_table)
@@ -660,16 +677,28 @@ fn features(
         .filter_map(|on| on.strip_prefix("dep:").map(str::to_string))
         .collect();
     for dep in deps.iter().filter(|dep| dep.optional) {
-        // Its key in Cargo.toml, not the name of its library.
-        let key = if dep.renamed { &dep.key } else { &dep.package };
+        let key = dep.name();
         findings.push(note(
             dir,
             format!("`{key}` is optional in Cargo and always on here"),
         ));
         if !explicit.contains(key) {
-            features.entry(key.clone()).or_default();
+            features.entry(key.to_string()).or_default();
         }
     }
+    let needs = (features.iter())
+        .map(|(name, on)| {
+            let on = on.iter().map(|on| match on.split_once('/') {
+                Some((dep, _)) => dep,
+                None => on.strip_prefix("dep:").unwrap_or_default(),
+            });
+            let own = Some(name.as_str()).filter(|name| !explicit.contains(*name));
+            let named: BTreeSet<&str> = on.chain(own).collect();
+            let deps = deps.iter().filter(|dep| dep.optional);
+            let all = deps.map(Dep::name).filter(|dep| named.contains(dep));
+            (name.clone(), all.map(str::to_string).collect())
+        })
+        .collect();
     let known: BTreeSet<String> = features.keys().cloned().collect();
     for (name, on) in &mut features {
         // `dep/feature` turns on the feature `dep` too, if that is one.
@@ -698,7 +727,7 @@ fn features(
             keep
         });
     }
-    features
+    (features, needs)
 }
 
 #[cfg(test)]

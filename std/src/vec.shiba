@@ -1,7 +1,6 @@
 use std::alloc
 use std::convert::From
 use std::convert::Into
-use std::hint::black_box
 use std::intrinsics
 use std::libc
 use std::mem
@@ -28,6 +27,10 @@ use std::ptr
 use std::slice
 use std::slice::Concat
 use std::slice::SliceRange
+
+extern "c" {
+    fn shiba_rt_black_box(pointer: *mut u8)
+}
 
 /// A growable array on the heap.
 pub struct Vec<T> {
@@ -992,7 +995,10 @@ impl<'a, T> Sieve<'a, T> {
                 // Where a panic drops nothing (`panic = "abort"` in a thread, and LLVM's code
                 // on Windows) the vector stays this short, and the rest leaks.
                 self.vec.len = self.write
-                let _ = black_box(&self.vec.len)
+                // The optimizer must not move that store past the drop.
+                unsafe {
+                    shiba_rt_black_box(&mut self.vec.len as *mut usize as *mut u8)
+                }
             }
             unsafe {
                 ptr::drop_in_place(from)

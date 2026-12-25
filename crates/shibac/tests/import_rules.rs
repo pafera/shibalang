@@ -2228,6 +2228,78 @@ cold = []
     }
 }
 
+/// A default feature is off when it needs a crate with no package, also through another
+/// package of the project; what it turns on beside that stays.
+#[test]
+fn default_features_without_their_crate_are_off() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[workspace]\nmembers = [\"finder\", \"app\"]\n",
+        ),
+        (
+            "rs/finder/Cargo.toml",
+            r#"[package]
+name = "finder"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+nobody-has-this = { version = "1", optional = true }
+[features]
+default = []
+model = ["dep:nobody-has-this"]
+"#,
+        ),
+        (
+            "rs/finder/src/lib.rs",
+            r#"#[cfg(feature = "model")]
+pub fn find() -> String { nobody_has_this::find() }
+#[cfg(not(feature = "model"))]
+pub fn find() -> String { "no model".to_string() }
+"#,
+        ),
+        (
+            "rs/app/Cargo.toml",
+            r#"[package]
+name = "app"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+finder = { path = "../finder" }
+other-missing = { path = "../../elsewhere/other", optional = true }
+[features]
+default = ["search", "full"]
+search = ["finder/model"]
+full = ["coder", "plain"]
+coder = ["other-missing"]
+plain = []
+"#,
+        ),
+        (
+            "rs/app/src/main.rs",
+            r#"#[cfg(feature = "coder")]
+use other_missing::code;
+fn main() {
+    #[cfg(feature = "coder")]
+    code();
+    println!("{} {} {}", finder::find(), cfg!(feature = "search"), cfg!(feature = "plain"));
+}
+"#,
+        ),
+    ]);
+    import(&dir);
+    let (code, _, all) = shibac(&dir.path().join("out/app"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    assert!(all.starts_with("no model false true\n"), "{all}");
+    let port = std::fs::read_to_string(dir.path().join("out/PORT.md")).expect("PORT.md");
+    for text in [
+        "the default feature `search` is off: the crate `nobody-has-this` has no shiba package",
+        "the default feature `coder` is off: the crate `other-missing` has no shiba package",
+    ] {
+        assert!(port.contains(text), "{port}");
+    }
+}
+
 /// The crate brought in whole, and an import that also names a function or a module.
 #[test]
 fn templates_are_found_through_the_project() {

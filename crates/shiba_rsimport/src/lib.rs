@@ -17,6 +17,7 @@ mod edits;
 mod elses;
 mod errors;
 mod expand;
+mod features;
 mod foreign;
 mod forms;
 mod futures;
@@ -209,6 +210,7 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     let mut findings = Vec::new();
     let mut project =
         cargo::read(source, &options.members, &mut findings).map_err(Error::Project)?;
+    features::turn_off(&mut project.packages, &options.bundled, &mut findings);
     let mut expanded = expand::expand(source, &project.packages, &mut findings);
     derives::run(
         source,
