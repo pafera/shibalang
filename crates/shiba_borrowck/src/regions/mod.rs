@@ -15,8 +15,8 @@ pub(crate) use assign::{
     function_of, hides_any, hides_fn, opaque_regions, same_head, split, unsizes,
 };
 pub(crate) use closure::summaries;
-pub use solve::check_valued;
 pub(crate) use solve::solve;
+pub use solve::{check_impl, check_valued};
 
 pub(crate) use ty::Summaries;
 
@@ -67,6 +67,9 @@ pub(super) struct Build<'a, 'pkg> {
     /// What `holds` related at `proved_at`, region variables and all.
     proved: FxHashMap<Goal, Option<(DefId, Substs)>>,
     proved_at: Span,
+    /// The regions of the elided lifetimes in a bound's arguments, once per
+    /// statement for the same bound on the same type.
+    elided: FxHashMap<(DefId, Ty, Vec<Ty>), Vec<Ty>>,
     has_regions: FxHashMap<Ty, bool>,
     locals: Vec<Ty>,
     next: u32,
@@ -89,6 +92,15 @@ pub(super) struct Build<'a, 'pkg> {
     /// The one type, with its regions, behind each `impl Trait` the body
     /// returns: every `return` agrees on it.
     hidden: FxHashMap<u32, Ty>,
+    /// Whether this is the check of an impl: typeck leaves it the bounds on the
+    /// type parameters that its trait's supertraits ask for.
+    of_impl: bool,
+    /// Whether the bounds that `deep_env` finds are assumed too.
+    deep: bool,
+    /// Whether nothing was found to make a bound hold, so what it asks is not known.
+    missed: bool,
+    /// In the check of an impl, what it gives for the trait's item at hand.
+    given: Option<Given>,
     gaps: Vec<Span>,
     /// The fn whose declared lifetimes `describe` names, and whose
     /// arguments name an elided one.
@@ -99,6 +111,8 @@ pub(super) struct Build<'a, 'pkg> {
     param_vars: FxHashMap<u32, u32>,
     /// The name of each such variable, for `describe`.
     param_names: FxHashMap<u32, String>,
+    /// What `describe` calls a region of a trait's item that an impl is held to.
+    region_names: FxHashMap<u32, String>,
     /// Per projection (erased), or parameter `param_vars` lacks, its
     /// own variable, as `param_vars`.
     proj_vars: FxHashMap<Ty, u32>,
@@ -111,6 +125,19 @@ pub(super) struct Build<'a, 'pkg> {
     /// the fixpoint only ever grows it, so a cycle settles instead of
     /// flipping between two orderings of the same bounds.
     implied: FxHashMap<DefId, FxHashSet<(u32, u32)>>,
+}
+
+/// The type an impl's method returns where its trait says `impl Trait`, or its
+/// `type Item<'x>` is for any `'x`.
+struct Given {
+    trait_: DefId,
+    /// The associated type's, a hidden one for `impl Trait`.
+    name: shiba_ast::Symbol,
+    /// The impl's, erased.
+    self_ty: Ty,
+    ty: Ty,
+    /// What an elided region in the trait's bounds is, when not any.
+    elided: Option<Region>,
 }
 
 /// One report per body, at each maximal span the checker could not
@@ -253,6 +280,9 @@ impl Build<'_, '_> {
         // A type parameter's own variable.
         if let Some(name) = self.param_names.get(&v) {
             return format!("the type `{name}`");
+        }
+        if let Some(name) = self.region_names.get(&v) {
+            return name.clone();
         }
         if v <= self.named {
             // The name the source wrote, as rustc prints it.

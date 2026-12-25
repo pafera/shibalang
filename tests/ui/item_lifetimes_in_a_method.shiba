@@ -1,0 +1,26 @@
+// The impl's result must live as long as the trait's `Self::View<'x>` says.
+struct View<'x> { item: &'x String }
+
+trait Views {
+    type View<'x>
+    fn view<'a, 'x>(&'x self, by: &'a String) -> Self::View<'x>
+    fn short(&self, by: &String) -> Self::View<'_>
+    fn long(&self) -> Self::View<'static>
+}
+
+struct Two { item: String }
+
+impl Views for Two {
+    type View<'x> = View<'x>
+    fn view<'a, 'x>(&'x self, by: &'a String) -> View<'a> { //~ E0805 15:5
+        View { item: by }
+    }
+    fn short<'a>(&self, by: &'a String) -> Self::View<'a> { //~ E0805 18:5
+        View { item: by }
+    }
+    fn long(&self) -> View<'_> { //~ E0805 21:5
+        View { item: &self.item }
+    }
+}
+
+fn main() {}

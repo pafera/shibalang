@@ -1,0 +1,125 @@
+//! stdout:
+//! got a
+//! got b
+//! got c
+//! got d
+//! got e
+//! got f
+//! got g 1
+//! exit: 0
+// An impl whose type has the supertraits of its trait, and whose associated
+// types have their bounds, at the lifetimes the impl gives.
+trait Get<T> {
+    fn get(&self) -> T
+}
+
+trait Named<'n>: Get<&'n str> {}
+
+trait Fixed: Get<&'static str> {}
+
+trait Deep<T>: Middle<T> {}
+
+trait Middle<T>: Get<T> {}
+
+trait Has<T> {
+    type Item: Get<T>
+    fn item(&self) -> Self::Item
+}
+
+struct Text<'a>(&'a str)
+
+impl<'a> Get<&'a str> for Text<'a> {
+    fn get(&self) -> &'a str {
+        self.0
+    }
+}
+
+impl<'a> Named<'a> for Text<'a> {}
+
+impl Fixed for Text<'static> {}
+
+impl<'a> Middle<&'a str> for Text<'a> {}
+
+impl<'a> Deep<&'a str> for Text<'a> {}
+
+struct Holder<'a>(&'a str)
+
+impl<'a> Has<&'a str> for Holder<'a> {
+    type Item = Text<'a>
+    fn item(&self) -> Text<'a> {
+        Text(self.0)
+    }
+}
+
+struct Wrap<T>(T)
+
+impl<T> Get<T> for Wrap<T> where T: Clone {
+    fn get(&self) -> T {
+        self.0.clone()
+    }
+}
+
+impl<'w> Named<'w> for Wrap<&'w str> {}
+
+fn named<'n>(from: &dyn Named<'n>) -> &'n str {
+    from.get()
+}
+
+fn fixed(from: &dyn Fixed) -> &'static str {
+    from.get()
+}
+
+fn deep<'d, T>(from: &T) -> &'d str where T: Deep<&'d str> {
+    from.get()
+}
+
+fn item<'h, T>(from: &T) -> &'h str where T: Has<&'h str> {
+    from.item().get()
+}
+
+trait Makes<T> {
+    fn make(&self) -> impl Get<T>
+}
+
+impl<'a> Makes<&'a str> for Holder<'a> {
+    fn make(&self) -> impl Get<&'a str> {
+        Text(self.0)
+    }
+}
+
+fn made<'m, T>(from: &T) -> &'m str where T: Makes<&'m str> {
+    from.make().get()
+}
+
+trait Shows<X>: Fn() -> X {}
+
+impl<X, F> Shows<X> for F where F: Fn() -> X {}
+
+fn shown<X, F>(show: F) -> X where F: Shows<X> {
+    show()
+}
+
+trait Calls {
+    fn call(&self) -> impl Fn(&'static str) -> usize
+}
+
+impl Calls for i32 {
+    fn call(&self) -> impl Fn(&str) -> usize {
+        fn(text) { text.len() }
+    }
+}
+
+fn main() {
+    let a = "a".to_string()
+    println("got {}", named(&Text(&a)))
+    println("got {}", fixed(&Text("b")))
+    let c = "c".to_string()
+    println("got {}", deep(&Text(&c)))
+    let d = "d".to_string()
+    println("got {}", item(&Holder(&d)))
+    let e = "e".to_string()
+    println("got {}", named(&Wrap(e.as_str())))
+    let f = "f".to_string()
+    println("got {}", made(&Holder(&f)))
+    println("got {} {}", shown(fn() { "g" }), 1.call()("g"))
+}

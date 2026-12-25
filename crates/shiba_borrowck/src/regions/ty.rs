@@ -299,7 +299,7 @@ pub(super) enum Site {
 /// How many regions an `impl Trait` that `def` returns captures: what an elided
 /// one in its bounds is, the lifetimes in scope, and each one written or elided
 /// in a parameter.
-fn captures(ctxt: &GlobalCtxt<'_>, def: DefId) -> usize {
+pub(super) fn captures(ctxt: &GlobalCtxt<'_>, def: DefId) -> usize {
     let inputs = ctxt.fn_sig(def).map_or(&[][..], |sig| &sig.inputs);
     let elided: usize = (inputs.iter())
         .map(|&ty| map(ctxt, ty, Site::Plain, false, &mut |_| Region::UNNAMED))

@@ -1,0 +1,104 @@
+// An impl gives its trait's supertraits, and the bounds of its associated
+// types, the lifetimes that the trait names: bodies take them as given.
+trait Get<T> {
+    fn get(&self) -> T
+}
+
+trait Put<T> {
+    fn put(&self, item: T)
+}
+
+trait Fixed: Get<&'static str> {}
+
+trait Named<'n>: Get<&'n str> {}
+
+trait Takes<T>: Put<T> {}
+
+trait TakesAny: Put<&str> {}
+
+trait Middle<T>: Get<T> {}
+
+trait Deep: Middle<&'static str> {}
+
+trait Has {
+    type Item: Get<&'static str>
+}
+
+struct Text<'a>(&'a str)
+
+impl<'a> Get<&'a str> for Text<'a> {
+    fn get(&self) -> &'a str {
+        self.0
+    }
+}
+
+struct Keep
+
+impl Put<&'static str> for Keep {
+    fn put(&self, _item: &'static str) {}
+}
+
+struct Drops
+
+impl<'a> Put<&'a str> for Drops {
+    fn put(&self, _item: &'a str) {}
+}
+
+impl<'a> Fixed for Text<'a> {}
+
+impl<'a, 'n> Named<'n> for Text<'a> {}
+
+impl<'a> Takes<&'a str> for Keep {}
+
+impl TakesAny for Keep {}
+
+impl TakesAny for Drops {}
+
+impl<'a> Middle<&'a str> for Text<'a> {}
+
+impl<'a> Deep for Text<'a> {}
+
+struct Holder<'a>(&'a str)
+
+impl<'a> Has for Holder<'a> {
+    type Item = Text<'a>
+}
+
+trait Makes {
+    fn make(&self) -> impl Get<&'static str>
+}
+
+impl<'a> Makes for Holder<'a> {
+    fn make(&self) -> impl Get<&'a str> {
+        Text(self.0)
+    }
+}
+
+trait Calls {
+    fn call(&self) -> impl Fn(&str) -> i64
+}
+
+impl Calls for Keep {
+    fn call(&self) -> impl Fn(&'static str) -> i64 {
+        fn(_text) { 1 }
+    }
+}
+
+trait Gives {
+    type Give: Fn() -> &'static str
+}
+
+impl<'a> Gives for Holder<'a> {
+    type Give = fn() -> &'a str
+}
+
+fn main() {}
+//~ E0805 47:20
+//~ E0805 49:28
+//~ E0805 51:29
+//~ E0805 53:19
+//~ E0805 59:19
+//~ E0805 63:18
+//~ E0805 72:5
+//~ E0805 82:5
+//~ E0805 91:20

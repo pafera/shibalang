@@ -591,11 +591,10 @@ impl Checker<'_, '_> {
     pub(super) fn copies_with(&self, ty: Ty, commit: bool) -> bool {
         let ty = self.infcx.resolve(ty);
         let copies = crate::solve::copy_env_tys(self.ctxt, &self.param_env);
-        let lit = |ty| {
-            matches!(
-                self.infcx.var_kind_of(ty),
-                Some(VarKind::Int | VarKind::Float)
-            )
+        let lit = |ty| match self.infcx.var_kind_of(ty)? {
+            VarKind::Int => Some(self.tcx().int(shiba_types::IntTy::I32)),
+            VarKind::Float => Some(self.tcx().float(shiba_types::FloatTy::F64)),
+            _ => None,
         };
         let pending = std::cell::RefCell::new(Vec::new());
         let cx = crate::solve::CopyCx {

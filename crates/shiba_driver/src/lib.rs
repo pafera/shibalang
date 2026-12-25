@@ -4836,6 +4836,18 @@ impl Session {
         let indexing = self.index.is_some();
         let mut raw = Vec::new();
         let digesting = self.digests.is_some();
+        let impls: Vec<DefId> = (ctxt.impls().iter().copied())
+            .filter(|&id| !self.std_files.contains(&package.def(id).span.file))
+            .collect();
+        for mut sink in parallel_map(self.threads, &impls, |&id| {
+            let mut sink = ErrorSink::new();
+            shiba_borrowck::check_impl(ctxt, id, &mut sink);
+            sink
+        }) {
+            for diag in sink.take() {
+                self.emit(diag);
+            }
+        }
         shiba_diag::progress::count("", defs.len(), 0.0, 1.0);
         let all = parallel_map(self.threads, &defs, |&def| {
             let own = digesting

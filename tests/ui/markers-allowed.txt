@@ -165,3 +165,13 @@ parent_imports_outside E0405 use pkg::page::place::{two, three};
 parent_imports_outside E0409 let _p: pkg::page::Place = page::make();
 # A merge had moved the fixture by a line; the marker is on `drop(s)` again.
 stores_args_in_a_boxed_object E0804 let d: Box<dyn Show> = Box::new(b)
+
+# An error in an impl's method points at the method, not at the impl's type.
+impl_method_lifetimes E0805 impl<'a> Default for Text<'a> {
+impl_method_lifetimes E0805 impl<'a> Generic for Text<'a> {
+impl_method_lifetimes E0805 impl<'a, 't> Own<'t> for Text<'a> {
+impl_method_lifetimes E0805 impl<'a> Unnamed for Text<'a> {
+impl_method_lifetimes E0805 impl<'a> Words for Text<'a> {
+impl_method_lifetimes E0805 impl Second for Name {
+impl_supertrait_lifetimes E0805 impl<'a> Makes for Holder<'a> {
+impl_supertrait_lifetimes E0805 impl Calls for Keep {

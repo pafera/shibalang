@@ -1,0 +1,67 @@
+//! stdout:
+//! 1
+//! by
+//! 2
+//! word
+//! exit: 0
+// The lifetime a trait's method gives to `Self::View<'x>` is the one the impl's type has.
+struct View<'x> { item: &'x String }
+
+trait Views {
+    type View<'x>
+    fn view<'x>(&'x self) -> Self::View<'x>
+    // The second of the method's lifetimes, by the impl's own name for it.
+    fn other<'a, 'x>(&'a self, by: &'x String) -> Self::View<'x>
+    fn short(&self) -> Self::View<'_>
+    fn show(view: Self::View<'_>)
+}
+
+struct Two { item: String }
+
+impl Views for Two {
+    type View<'x> = View<'x>
+    fn view<'x>(&'x self) -> View<'x> {
+        View { item: &self.item }
+    }
+    fn other<'a, 'x>(&'a self, by: &'x String) -> Self::View<'x> {
+        View { item: by }
+    }
+    fn short(&self) -> View<'_> {
+        View { item: &self.item }
+    }
+    fn show(view: View<'_>) {
+        println("{}", view.item)
+    }
+}
+
+struct Of<T> { items: Vec<T> }
+
+impl<T> Views for Of<T> {
+    type View<'x> = &'x Vec<T>
+    fn view<'x>(&'x self) -> &'x Vec<T> {
+        &self.items
+    }
+    fn other<'a, 'x>(&'a self, by: &'x String) -> &'x Vec<T> {
+        std::process::exit(i32::from(by.is_empty()))
+    }
+    fn short(&self) -> Self::View<'_> {
+        &self.items
+    }
+    fn show(view: &Vec<T>) {
+        println("{}", view.len())
+    }
+}
+
+fn main() {
+    let one = Of { items: Vec::from([5]) }
+    println("{}", one.view().len())
+    let by = String::from("by")
+    let held = {
+        let two = Two { item: String::from("gone") }
+        two.other(&by)
+    }
+    println("{}", held.item)
+    Of::<u8>::show(Of { items: Vec::from([1u8, 2]) }.short())
+    let two = Two { item: String::from("word") }
+    Two::show(two.view())
+}

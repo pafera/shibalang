@@ -1,0 +1,19 @@
+// A generic impl of a trait with the supertrait `Copy` is for a type that is `Copy`:
+// `twice` would drop a `String` two times.
+trait Twice: Copy {
+    fn twice(self) -> (Self, Self) {
+        (self, self)
+    }
+}
+
+struct Keep<T>(T)
+
+impl<T> Twice for (T, u8) {}
+//~ E0744 11:19
+
+impl<T> Twice for Keep<T> where T: Copy {}
+//~ E0744 14:19
+
+impl<T> Twice for [T; 2] where T: Copy {}
+
+fn main() {}

@@ -1,10 +1,11 @@
 //! Normalizing a projection to the type an impl says, and relating a call's
 //! arguments to its signature.
 
-use shiba_hir::DefId;
+use shiba_hir::{DefId, DefKind};
 use shiba_types::{GenericArg, Region, Substs, Ty, TyFlags, TyKind};
 
-use super::ty::{erase, is_fn_trait};
+use super::relate::regions_in;
+use super::ty::{capture, captures, erase, is_fn_trait, opaque_method};
 use super::{infer, split, Build, STATIC};
 
 impl Build<'_, '_> {
@@ -84,6 +85,11 @@ impl Build<'_, '_> {
         let tcx = self.tcx();
         let pkg = self.ctxt.pkg();
         let self_ty = substs.ty(0)?;
+        if let Some(own) = &self.given {
+            if (own.trait_, own.name) == (trait_, name) && own.self_ty == erase(tcx, self_ty) {
+                return Some(own.ty);
+            }
+        }
         let args: Vec<Ty> = substs.tys().skip(1).collect();
         let is = |assoc: DefId| {
             let data = pkg.def(assoc);
@@ -134,7 +140,22 @@ impl Build<'_, '_> {
         named.truncate(self.ctxt.lifetimes_above(Some(trait_)) as usize);
         let found = (|| {
             let (id, own) = self.holds(trait_, self_ty, &args, &named, 0)?;
-            let ty = self.ctxt.impl_assoc_ty(id, name)?;
+            let mut ty = self.ctxt.impl_assoc_ty(id, name)?;
+            // The `impl Trait` of the impl's method holds the impl's lifetimes.
+            if let Some((method, _)) = opaque_method(self.ctxt, trait_, name) {
+                let named = pkg.def(method).name;
+                let item = (pkg.children(id).iter().copied()).find(|&item| {
+                    let data = pkg.def(item);
+                    data.kind == DefKind::AssocFn && data.name == named
+                });
+                if let Some(item) = item {
+                    let mut captured = vec![Region::UNNAMED; 1 + captures(self.ctxt, item)];
+                    for (at, region) in captured.iter_mut().skip(2).zip(regions_in(&own)) {
+                        *at = region;
+                    }
+                    ty = capture(self.ctxt, item, ty, &captured);
+                }
+            }
             Some(self.put(ty, &own))
         })();
         // A projection of a type with a concrete head that no impl
@@ -211,6 +232,7 @@ impl Build<'_, '_> {
                 let Some((inputs, output)) = bound.and_then(|b| split(tcx, &b)) else {
                     // A rigid callee has no `Fn` bound to read until
                     // monomorphization, as with `project`.
+                    self.missed = true;
                     if !rigid(tcx, callee) {
                         self.gap();
                     }

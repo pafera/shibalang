@@ -1,0 +1,36 @@
+// A tuple or an array is `Copy` when each part is, by the bounds in scope.
+struct Pin<'a> {
+    s: &'a str
+}
+
+impl Clone for Pin<'static> {
+    fn clone(&self) -> Pin<'static> {
+        Pin { s: self.s }
+    }
+}
+
+impl Copy for Pin<'static> {}
+
+fn need<X>(_value: X) where X: Copy {}
+
+fn cloned<T>(value: T) where T: Clone {
+    need((value, 1u8))
+}
+
+fn one<T, U>(value: T, other: U) where T: Copy {
+    need((value, other))
+}
+
+fn mutable<T>(value: T, other: &mut u8) where T: Copy {
+    need((value, other))
+}
+
+fn short<'a, T>(value: T, s: &'a str) where T: Copy {
+    need((value, Pin { s: s }))
+}
+
+fn main() {}
+//~ E0744 17:5
+//~ E0744 21:5
+//~ E0744 25:5
+//~ E0805 29:5

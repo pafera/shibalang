@@ -1,0 +1,62 @@
+//! stdout:
+//! twice 7 1
+//! twice 8 8
+//! copied 9
+//! literals 3 4.5 9
+//! exit: 0
+// A tuple or an array of a `T: Copy` is `Copy`, and so `Clone`.
+fn twice<X>(value: X) -> (X, X) where X: Copy {
+    (value, value)
+}
+
+struct Pair<T>(T)
+
+impl<T> Clone for Pair<(T, u8)> where T: Copy {
+    fn clone(&self) -> Pair<(T, u8)> {
+        Pair(self.0)
+    }
+}
+
+impl<T> Copy for Pair<(T, u8)> where T: Copy {}
+
+trait Mark {}
+
+impl Mark for i32 {}
+
+impl Mark for f64 {}
+
+struct Marked<T>(T)
+
+impl<T> Clone for Marked<T> where T: Copy + Mark {
+    fn clone(&self) -> Marked<T> {
+        Marked(self.0)
+    }
+}
+
+impl<T> Copy for Marked<T> where T: Copy + Mark {}
+
+fn tuple<T>(value: T) -> (T, u8) where T: Copy {
+    let (first, _) = twice((value, 1u8))
+    first
+}
+
+fn array<T>(value: T) -> [T; 2] where T: Copy {
+    let (_, second) = twice([value, value])
+    second
+}
+
+fn main() {
+    let (a, b) = tuple(7)
+    println("twice {a} {b}")
+    let both = array(8)
+    println("twice {} {}", both[0], both[1])
+    let (pair, _) = twice(Pair((9, 1u8)))
+    println("copied {}", pair.0.0)
+    // A literal that nothing fixes meets an impl's bounds as `i32` or `f64`.
+    let whole = Marked(3)
+    let part = Marked(4.5)
+    let (_, _) = (whole, part)
+    let pair = Pair((9, 1u8))
+    let _ = pair
+    println("literals {} {} {}", whole.0, part.0, pair.0.0)
+}

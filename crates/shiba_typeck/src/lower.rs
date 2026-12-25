@@ -523,7 +523,7 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
                             Some(TypeKind::Qualifier(_)) => Some(self.ty(owner, &args[0])),
                             _ => None,
                         };
-                        self.projection(owner, id, name, span, base)
+                        self.projection(owner, id, args, span, base)
                     }
                     DefKind::TypeAlias => {
                         let substs = self.instantiate(owner, span, id, args);
@@ -574,11 +574,12 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
         &mut self,
         owner: DefId,
         id: DefId,
-        name: Symbol,
+        args: &[HirType],
         span: Span,
         base: Option<Ty>,
     ) -> Ty {
         let data = self.ctxt.pkg().def(id);
+        let name = data.name;
         let impl_owned = data
             .parent
             .is_some_and(|parent| self.ctxt.pkg().def(parent).kind == DefKind::Impl);
@@ -591,7 +592,16 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
                     self.stack.push(id);
                     let ty = self.ty(id, &ty);
                     self.stack.pop();
-                    return ty;
+                    let mut own = OwnLifetimes {
+                        above: self.ctxt.lifetimes_above(data.parent),
+                        regions: Vec::new(),
+                    };
+                    for arg in args {
+                        if let TypeKind::Lifetime(name) = arg.kind {
+                            own.regions.push(self.region(owner, arg.span, Some(name)));
+                        }
+                    }
+                    return own.fold_ty(self.ctxt.tcx(), ty);
                 }
             }
         }
@@ -1314,4 +1324,22 @@ fn has_supertrait(pkg: &shiba_hir::Package, trait_: DefId, wanted: DefId, depth:
     depth < 64
         && (def.supertraits.iter())
             .any(|of| of.trait_ == wanted || has_supertrait(pkg, of.trait_, wanted, depth + 1))
+}
+
+/// Puts `regions` in place of the lifetimes an impl's `type Item<'x> = ..` declares.
+pub(crate) struct OwnLifetimes {
+    pub(crate) above: u32,
+    pub(crate) regions: Vec<Region>,
+}
+
+impl Folder for OwnLifetimes {
+    fn fold_region(&mut self, _tcx: &TyCtxt, region: Region) -> Region {
+        match region {
+            Region::Param(index) if index >= self.above => {
+                let own = self.regions.get((index - self.above) as usize);
+                own.copied().unwrap_or(Region::Erased)
+            }
+            _ => region,
+        }
+    }
 }
