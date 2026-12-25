@@ -842,12 +842,18 @@ impl Checker<'_, '_> {
     pub(super) fn solve_open_selves(&mut self) {
         let tcx = self.tcx();
         for index in 0..self.obligations.len() {
-            let obligation = self.obligations[index].0.clone();
+            let mut obligation = self.obligations[index].0.clone();
             let self_ty = self.normalize(self.infcx.resolve(obligation.self_ty));
             let bare = matches!(tcx.kind(self.infcx.shallow(self_ty)), TyKind::Infer(_));
             if bare || !self_ty.has_infer(tcx) {
                 continue;
             }
+            // `<S as Stream>::Item` would become the element's type as it is.
+            obligation.substs = Substs::new(
+                (obligation.substs.tys())
+                    .map(|ty| GenericArg::Ty(self.normalize(ty)))
+                    .collect(),
+            );
             // A literal's variable still picks one impl
             // (`Vec<_>: FromIterator<JoinHandle<{integer}>>`).
             if (obligation.substs.tys()).any(|ty| {

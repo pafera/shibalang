@@ -337,6 +337,7 @@ impl LoanChecker<'_, '_> {
             if !static_only(tcx, field.ty)
                 || !may_borrow(tcx, field.ty)
                 || self.reborrows_static(operand)
+                || self.reads_static_field(operand)
             {
                 continue;
             }
@@ -392,6 +393,36 @@ impl LoanChecker<'_, '_> {
         super::pointers(self.body, self.ctxt, place)
             .next()
             .map(|pointer| pointer.ty(self.body, self.ctxt))
+    }
+
+    /// Whether `operand` is read out of a field that is declared `'static`, which was
+    /// checked when it was filled: `M { on: true, ..M::new(target) }`.
+    pub(super) fn reads_static_field(&self, operand: &Operand) -> bool {
+        let (Operand::Move(place) | Operand::Copy(place)) = operand else {
+            return false;
+        };
+        let tcx = self.ctxt.tcx();
+        (0..place.proj.len()).any(|at| {
+            let Proj::Field(index) = place.proj[at] else {
+                return false;
+            };
+            // A field of a variant is behind a `Downcast`.
+            let (variant, of) = match at.checked_sub(1).map(|last| &place.proj[last]) {
+                Some(&Proj::Downcast(variant)) => (variant as usize, at - 1),
+                _ => (0, at),
+            };
+            let base = Place {
+                local: place.local,
+                proj: place.proj[..of].to_vec(),
+            };
+            let TyKind::Adt(def, _) = tcx.kind(base.ty(self.body, self.ctxt)) else {
+                return false;
+            };
+            self.ctxt
+                .adt_def(def)
+                .and_then(|adt| adt.variants.get(variant)?.fields.get(index as usize))
+                .is_some_and(|field| static_only(tcx, field.ty))
+        })
     }
 
     /// Whether `operand` is a temporary reborrowing through a

@@ -1,0 +1,40 @@
+//! stdout:
+//! ["a", "b", "c"] [1, 2, 3] [("a", 1), ("b", 2), ("c", 3)]
+//! ["b", "c"] Some(
+//!     (
+//!         "a",
+//!         1,
+//!     ),
+//! ) 2
+//! ["b"] [
+//!     "b",
+//! ]
+//! [1] ['x'] [(1, 'x')]
+//! []
+//! hi yo
+//! exit: 0
+
+use std::borrow::Cow
+use std::collections::BTreeMap
+use std::collections::HashMap
+
+fn main() {
+    let mut m = BTreeMap::new()
+    m.insert("a", 1)
+    m.insert("b", 2)
+    m.insert("c", 3)
+    println("{:?} {:?} {:?}", m.keys(), m.values(), m.iter())
+    let mut k = m.keys()
+    k.next()
+    println("{:?} {:#?} {}", k, m.iter().next(), k.len())
+    k.next_back()
+    println("{:?} {:#?}", k, k)
+    let h: HashMap<i32, char> = [(1, 'x')].into_iter().collect()
+    println("{:?} {:?} {:?}", h.keys(), h.values(), h.iter())
+    let e: HashMap<i32, i32> = HashMap::new()
+    println("{:?}", e.keys())
+    let c: Cow<str> = "hi".into()
+    let s: String = c.into()
+    let t = String::from(Cow::<str>::Owned("yo".to_string()))
+    println("{} {}", s, t)
+}

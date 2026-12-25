@@ -1,0 +1,42 @@
+//! stdout:
+//! drop 4
+//! drop 5
+//! end
+//! drop 3
+//! drop 2
+//! drop 1
+//! exit: 0
+
+struct D(i32)
+
+impl Drop for D {
+    fn drop(&mut self) {
+        println("drop {}", self.0)
+    }
+}
+
+struct S {
+    a: Option<Box<D>>,
+}
+
+struct T {
+    s: Option<S>,
+    n: i32,
+}
+
+enum E {
+    A(Option<T>),
+    B,
+}
+
+fn main() {
+    let _s = Some(S { a: Some(Box::new(D(1))) })
+    let _t = Some(T { s: Some(S { a: Some(Box::new(D(2))) }), n: 1 })
+    let _e = Some(E::A(Some(T { s: Some(S { a: Some(Box::new(D(3))) }), n: 1 })))
+    let v = vec![Some(S { a: Some(Box::new(D(4))) })]
+    drop(v)
+    let mut x = Some(S { a: Some(Box::new(D(5))) })
+    x = None
+    println("end")
+    let _ = (x, E::B)
+}

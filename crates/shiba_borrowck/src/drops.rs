@@ -169,8 +169,8 @@ pub fn needs_drop(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
 }
 
 /// `stack` holds the ADTs being expanded with their type sizes, `done` the
-/// types found not to need a drop. An ADT met again with a type no smaller
-/// is a cycle or polymorphic recursion (`E0727`) and adds nothing.
+/// types found not to need a drop, or being expanded: only an infinite type
+/// (`E0727`) holds itself, and it adds nothing.
 fn needs_drop_in(
     ctxt: &GlobalCtxt<'_>,
     ty: Ty,
@@ -184,8 +184,12 @@ fn needs_drop_in(
                 return true;
             }
             let size = type_size(tcx, ty);
-            if stack.iter().any(|&(d, s)| d == def && s <= size) || done.contains(&ty) {
+            if !done.insert(ty) {
                 return false;
+            }
+            // Glue for nothing is empty; a drop left out is a leak.
+            if shiba_typeck::grows(stack, def, size) {
+                return true;
             }
             let Some(adt) = ctxt.adt_def(def) else {
                 return false;
@@ -198,9 +202,6 @@ fn needs_drop_in(
                     .any(|field| needs_drop_in(ctxt, ctxt.field_ty(field, &substs), stack, done))
             });
             stack.pop();
-            if !needs {
-                done.insert(ty);
-            }
             needs
         }
         // A closure's arguments are its upvars after its parameters, and

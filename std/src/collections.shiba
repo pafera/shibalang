@@ -855,6 +855,20 @@ pub struct Keys<'a, K, V> {
     left: usize
 }
 
+/// The ones that are left.
+impl<'a, K, V> Debug for Keys<'a, K, V> where K: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let left = Keys { map: self.map, index: self.index, left: self.left }
+        let mut first = true
+        for item in left {
+            formatter.debug_entry(first, "[", false)
+            formatter.write_debug(item)
+            first = false
+        }
+        formatter.debug_close(!first, "[", "]", false)
+    }
+}
+
 impl<'a, K, V> Iterator for Keys<'a, K, V> {
     type Item = &'a K
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -886,6 +900,20 @@ pub struct Values<'a, K, V> {
     left: usize
 }
 
+/// The ones that are left.
+impl<'a, K, V> Debug for Values<'a, K, V> where V: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let left = Values { map: self.map, index: self.index, left: self.left }
+        let mut first = true
+        for item in left {
+            formatter.debug_entry(first, "[", false)
+            formatter.write_debug(item)
+            first = false
+        }
+        formatter.debug_close(!first, "[", "]", false)
+    }
+}
+
 impl<'a, K, V> Iterator for Values<'a, K, V> {
     type Item = &'a V
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -910,6 +938,20 @@ pub struct Iter<'a, K, V> {
     /// The next entry to look at.
     index: usize
     left: usize
+}
+
+/// The ones that are left.
+impl<'a, K, V> Debug for Iter<'a, K, V> where K: Debug, V: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let left = Iter { map: self.map, index: self.index, left: self.left }
+        let mut first = true
+        for item in left {
+            formatter.debug_entry(first, "[", false)
+            formatter.write_debug(&item)
+            first = false
+        }
+        formatter.debug_close(!first, "[", "]", false)
+    }
 }
 
 impl<'a, K, V> Iterator for Iter<'a, K, V> {
@@ -2746,6 +2788,7 @@ impl<K, V> Clone for BTreeChunk<K, V> where K: Clone, V: Clone {
 
 /// The positions `(chunk, offset)` of a `BTreeMap` from the front
 /// one up to the back one (exclusive), `left` of them.
+#[derive(Clone, Copy)]
 struct BTreeSpan {
     front_chunk: usize
     front_at: usize
@@ -3607,6 +3650,20 @@ pub struct BTreeKeys<'a, K, V> {
     span: BTreeSpan
 }
 
+/// The ones that are left.
+impl<'a, K, V> Debug for BTreeKeys<'a, K, V> where K: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let left = BTreeKeys { map: self.map, span: self.span }
+        let mut first = true
+        for item in left {
+            formatter.debug_entry(first, "[", false)
+            formatter.write_debug(item)
+            first = false
+        }
+        formatter.debug_close(!first, "[", "]", false)
+    }
+}
+
 impl<'a, K, V> Iterator for BTreeKeys<'a, K, V> {
     type Item = &'a K
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -3638,6 +3695,20 @@ impl<'a, K, V> ExactSizeIterator for BTreeKeys<'a, K, V> {
 pub struct BTreeValues<'a, K, V> {
     map: &'a BTreeMap<K, V>
     span: BTreeSpan
+}
+
+/// The ones that are left.
+impl<'a, K, V> Debug for BTreeValues<'a, K, V> where V: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let left = BTreeValues { map: self.map, span: self.span }
+        let mut first = true
+        for item in left {
+            formatter.debug_entry(first, "[", false)
+            formatter.write_debug(item)
+            first = false
+        }
+        formatter.debug_close(!first, "[", "]", false)
+    }
 }
 
 impl<'a, K, V> Iterator for BTreeValues<'a, K, V> {
@@ -3702,6 +3773,20 @@ impl<'a, K, V> ExactSizeIterator for BTreeValuesMut<'a, K, V> {
 pub struct BTreeIter<'a, K, V> {
     map: &'a BTreeMap<K, V>
     span: BTreeSpan
+}
+
+/// The ones that are left.
+impl<'a, K, V> Debug for BTreeIter<'a, K, V> where K: Debug, V: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let left = BTreeIter { map: self.map, span: self.span }
+        let mut first = true
+        for item in left {
+            formatter.debug_entry(first, "[", false)
+            formatter.write_debug(&item)
+            first = false
+        }
+        formatter.debug_close(!first, "[", "]", false)
+    }
 }
 
 impl<'a, K, V> Iterator for BTreeIter<'a, K, V> {

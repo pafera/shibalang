@@ -1,0 +1,73 @@
+//! stdout:
+//! 2
+//! 2
+//! 2
+//! 2
+//! 2
+//! 3
+//! exit: 0
+trait St {
+    type Item
+    fn nx(&mut self) -> Option<Self::Item>
+    fn coll<C>(self) -> C where Self: Sized, C: FromIterator<Self::Item> {
+        let mut s = self
+        std::iter::from_fn(fn() { s.nx() }).collect()
+    }
+    fn all(self) -> Vec<Self::Item> where Self: Sized {
+        self.coll()
+    }
+}
+
+struct S { n: u8 }
+
+impl St for S {
+    type Item = Vec<u8>
+    fn nx(&mut self) -> Option<Vec<u8>> {
+        if self.n == 0 {
+            return None
+        }
+        self.n -= 1
+        Some(vec![1u8])
+    }
+}
+
+fn plain(n: u8) -> impl St<Item = Vec<u8>> {
+    S { n }
+}
+
+fn it(n: u8) -> impl Iterator<Item = Vec<u8>> {
+    std::iter::repeat_n(vec![1u8], n as usize)
+}
+
+fn main() {
+    let a = it(2).collect::<Vec<_>>()
+    println("{}", a.iter().map(fn(c) { c.len() }).sum::<usize>())
+    let d = plain(2).all()
+    println("{}", d.iter().map(fn(c) { c.len() }).sum::<usize>())
+    let e: Vec<Vec<u8>> = plain(2).coll::<Vec<_>>()
+    println("{}", e.iter().map(fn(c) { c.len() }).sum::<usize>())
+    let s = S { n: 2 }.coll::<Vec<_>>()
+    println("{}", s.iter().map(fn(c) { c.len() }).sum::<usize>())
+    let v = plain(2).coll::<Vec<_>>()
+    println("{}", v.iter().map(fn(c) { c.len() }).sum::<usize>())
+    let w = grown(2).collect::<Vec<_>>()
+    println(
+        "{}",
+        w.iter().map(fn(c) { c.iter().max().copied().unwrap_or(0) + 1 }).max().unwrap_or(0),
+    )
+}
+
+struct Grow<I> { of: I }
+
+impl<I> St for Grow<I> where I: St {
+    type Item = (I::Item, u8)
+    fn nx(&mut self) -> Option<(I::Item, u8)> {
+        self.of.nx().map(fn(v) { (v, 2u8) })
+    }
+}
+
+fn grown(n: u8) -> impl Iterator<Item = Vec<u8>> {
+    std::iter::empty::<Vec<u8>>().chain(
+        Grow { of: plain(n) }.coll::<Vec<_>>().into_iter().map(fn(p) { vec![p.1] }),
+    )
+}

@@ -48,7 +48,7 @@ pub use method_regions::{
     chosen_result, invariant as invariant_std, strengthens, INVARIANT_BY_NAME, OWNS_POINTEE,
 };
 pub use probe::match_ty;
-pub use sized::{frozen, type_size};
+pub use sized::{frozen, grows, type_size};
 pub use solve::{
     copy_env_tys, copy_params, copy_static_regions, dyn_binding, is_copy, is_copy_cx, is_copy_in,
     object_methods, BuiltinImpl, CopyCx, ImplSource, SelectionError, Solver, DEPTH_LIMIT,

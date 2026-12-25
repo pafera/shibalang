@@ -722,7 +722,14 @@ impl<'ast> Visit<'ast> for Names<'_> {
     }
 
     fn visit_local(&mut self, local: &'ast syn::Local) {
-        visit::visit_local(self, local);
+        // `let seen = seen.into_inner()`: the value is read before the name is new.
+        for attribute in &local.attrs {
+            self.visit_attribute(attribute);
+        }
+        if let Some(init) = &local.init {
+            self.visit_local_init(init);
+        }
+        self.visit_pat(&local.pat);
         if let Some(init) = local.init.as_ref().filter(|_| is_ok_of(&local.pat)) {
             self.guard(&init.expr);
         }

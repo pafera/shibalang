@@ -18,6 +18,13 @@ pub fn type_size(tcx: &shiba_types::TyCtxt<'_>, ty: Ty) -> usize {
     }
 }
 
+/// Whether `def`, met with a type of `size`, recurses through growing arguments
+/// (`W<T>` in `W<Vec<T>>`). `path` holds the ADTs around it. A few of one ADT are
+/// plain nesting: `Option<S>`, where `S` has an `Option<Box<T>>`.
+pub fn grows(path: &[(DefId, usize)], def: DefId, size: usize) -> bool {
+    path.iter().filter(|&&(d, s)| d == def && s < size).count() >= 16
+}
+
 /// Report every struct or enum that contains itself by value, once per cycle.
 pub(crate) fn check(ctxt: &GlobalCtxt<'_>, scope: Scope<'_>, sink: &mut ErrorSink) {
     let mut reported = FxHashSet::default();
@@ -79,11 +86,9 @@ impl Search<'_, '_> {
         let TyKind::Adt(def, substs) = tcx.kind(ty) else {
             return false;
         };
-        // An ADT met again on the path with a type no smaller holds itself
-        // through growing arguments (`W<T>` in `W<Vec<T>>`): the infinite
-        // type is reported on its own, so this branch ends.
+        // The infinite type is reported on its own, so this branch ends.
         let size = type_size(tcx, ty);
-        if self.sizes.iter().any(|&(d, s)| d == def && s <= size) || !self.seen.insert(ty) {
+        if grows(&self.sizes, def, size) || !self.seen.insert(ty) {
             return false;
         }
         let Some(adt) = self.ctxt.adt_def(def) else {

@@ -234,6 +234,12 @@ impl<'a> From<String> for Cow<'a, str> {
     }
 }
 
+impl<'a> From<Cow<'a, str>> for String {
+    fn from(value: Cow<'a, str>) -> String {
+        value.into_owned()
+    }
+}
+
 impl<'a> From<&'a String> for Cow<'a, str> {
     fn from(value: &'a String) -> Cow<'a, str> {
         Cow::Borrowed(value.as_str())

@@ -1,0 +1,27 @@
+//! stdout:
+//! x f
+//! exit: 0
+
+struct M<'a> {
+    file: Option<&'static str>,
+    target: &'a str,
+    on: bool,
+}
+
+impl<'a> M<'a> {
+    fn new(target: &'a str, file: Option<&'static str>) -> M<'a> {
+        M { file, target, on: false }
+    }
+
+    fn of(target: &'a str) -> M<'a> {
+        M { on: true, ..M::new(target, None) }
+    }
+
+    fn lit(self) -> M<'a> {
+        M { on: true, ..self }
+    }
+}
+
+fn main() {
+    println("{} {}", M::of("x").target, M::new("y", Some("f")).lit().file.unwrap_or("-"))
+}

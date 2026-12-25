@@ -76,6 +76,9 @@ pub fn rewrite(
     futures.module(&file.items, |futures| visit::visit_file(futures, file));
 }
 
+/// What `let nap = gap();` becomes, where `gap` is `|| sleep(second)`.
+const LATER: &str = "the time of this `sleep` or `timeout` runs from the `.await`, not from here";
+
 /// What a name or a value is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -102,6 +105,10 @@ struct Name {
     typed: bool,
     /// Whether it is a closure that has values of its own, which go when it was awaited.
     owns: bool,
+    /// The stream it gives, if it is a closure that gives one.
+    stream: Option<Ty>,
+    /// Whether it is a closure that gives a `sleep` or `timeout`.
+    timed: bool,
 }
 
 /// The type parameters of a function that are futures, that give one, and that wait.
@@ -1134,6 +1141,8 @@ impl Futures<'_> {
                     refers,
                     typed: false,
                     owns: false,
+                    stream: None,
+                    timed: false,
                 },
             );
         }
@@ -1327,6 +1336,9 @@ impl Futures<'_> {
         if let Expr::Call(call) = root {
             if call.func.to_token_stream().to_string() == "Box :: pin" {
                 return self.stream(call.args.first()?);
+            }
+            if let Some(local) = ident(&call.func).and_then(|name| self.find(&name)) {
+                return local.stream.clone();
             }
         }
         let Called::Outside(mut path) = self.called(root) else {
@@ -1577,6 +1589,24 @@ impl Futures<'_> {
                 && self.is_async(bare(body))
                 && is_pure(&call.receiver)
                 && call.args.iter().all(is_pure))
+    }
+
+    /// Whether `body` is a call from outside that waits as it is: `|| sleep(second)`.
+    fn is_wait(&self, body: &Expr) -> bool {
+        let Expr::Call(call) = bare(body) else {
+            return false;
+        };
+        call.args.iter().all(is_pure)
+            && matches!(self.called(bare(body)), Called::Outside(_))
+            && self.way(bare(body)) == Way::Runs
+    }
+
+    /// `std::future::pending()`
+    fn is_pending(&self, call: &Expr) -> bool {
+        matches!(call, Expr::Call(_))
+            && matches!(self.called(call), Called::Outside(path)
+                if path.last().is_some_and(|last| last == "pending")
+                    && path.iter().any(|part| part == "future"))
     }
 
     fn kind(&self, expr: &Expr) -> Kind {
@@ -2446,10 +2476,26 @@ impl<'ast> Visit<'ast> for Futures<'_> {
     fn visit_local(&mut self, local: &'ast syn::Local) {
         let mut kind = Kind::Other;
         let mut ty = Ty::Unknown;
+        let mut gives = None;
+        let mut wakes = false;
         let picked = scopes::picked(&local.attrs);
         if let Some(init) = &local.init {
             let made = bare(&init.expr);
             kind = self.kind(made);
+            if let Expr::Closure(closure) = made {
+                gives = self.stream(tail(&closure.body));
+                if kind == Kind::Other && self.is_wait(&closure.body) {
+                    kind = Kind::Work;
+                    wakes = self.clock(bare(&closure.body)).is_some();
+                }
+            }
+            if let Expr::Call(call) = made {
+                if (ident(&call.func).and_then(|name| self.find(&name))).is_some_and(|at| at.timed)
+                {
+                    let line = local.span().start().line;
+                    self.out.differ.push((line, LATER.to_string()));
+                }
+            }
             ty = self.type_of(made);
             if ty == Ty::Unknown {
                 ty = self.stream(made).unwrap_or(ty);
@@ -2492,6 +2538,8 @@ impl<'ast> Visit<'ast> for Futures<'_> {
                         refers: false,
                         typed: false,
                         owns: false,
+                        stream: None,
+                        timed: false,
                     };
                     let before = scope.insert(format!("#[cfg] {}", name.ident), mark);
                     before.is_some_and(|before| before.kind == Kind::Future) && kind == Kind::Future
@@ -2512,6 +2560,8 @@ impl<'ast> Visit<'ast> for Futures<'_> {
                     .and_then(|scope| scope.get_mut(&name.ident.to_string()));
                 if let Some(bound) = bound {
                     bound.owns = owns;
+                    bound.stream = gives.filter(|_| !picked);
+                    bound.timed = wakes;
                 }
             }
             other => {
@@ -2801,7 +2851,8 @@ impl<'ast> Visit<'ast> for Futures<'_> {
         if is_block_on(expr) && !self.awaited {
             return self.awaiting(true, |futures| futures.visit_expr(expr));
         }
-        if call && !self.settled.contains(&key(expr)) && self.is_work(expr) {
+        let waits = call && (self.is_work(expr) || self.is_pending(expr));
+        if waits && !self.settled.contains(&key(expr)) {
             let place = match expr {
                 Expr::MethodCall(call) if !is_self(&call.receiver) && is_place(&call.receiver) => {
                     Place::Here
@@ -3200,6 +3251,25 @@ mod tests {
             let new = new(&text(&old));
             assert!(new.contains(wanted), "{new}");
         }
+    }
+
+    #[test]
+    fn a_closure_may_give_what_waits_or_a_stream() {
+        let nap = body("let nap = || tokio::time::sleep(D); nap().await; let n = nap(); n.await;");
+        assert!(
+            nap.contains("let nap = || tokio::time::sleep(D); nap();"),
+            "{nap}"
+        );
+        assert!(nap.contains("let n = || nap();"), "{nap}");
+        let cut = body(
+            "let cut = || { let v = vec![1]; futures::stream::iter(v) }; go(Box::pin(cut())); \
+             go(Box::pin(other()));",
+        );
+        assert!(cut.contains("go(Box::new(cut()))"), "{cut}");
+        assert!(cut.contains("go(Box::pin(other()))"), "{cut}");
+        let never = body("go(1, std::future::pending()); std::future::pending::<()>().await;");
+        assert!(never.contains("go(1, move || tokio::pending())"), "{never}");
+        assert!(never.contains("; tokio::pending::<()>();"), "{never}");
     }
 
     #[test]
