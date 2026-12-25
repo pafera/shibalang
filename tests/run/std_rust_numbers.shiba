@@ -1,0 +1,68 @@
+//! stdout:
+//! None None 255
+//! Some(-5) -2147483648
+//! true
+//! empty too large other ok
+//! 4 44
+//! 255 -128
+//! 4294967295 0
+//! None (4, true)
+//! -56 65535
+//! 0 -1 1
+//! (-2147483648, true) (0, true)
+//! Some(-10) None
+//! Zero false false
+//! Normal true false
+//! Nan false false
+//! Infinite false false
+//! Subnormal false true
+//! true
+//! 5e-324 0.99999994 2.5
+//! 255 60000
+//! "edcba" 4
+//! Ok(4) Err(7)
+//! exit: 0
+// `std::num` and the integer and float methods as in Rust.
+use std::num::{FpCategory, IntErrorKind, NonZeroI32, NonZeroU8, Saturating, Wrapping}
+
+fn sum_of(bytes: &[u8]) -> Wrapping<u8> {
+    bytes.iter().map(fn(b) { Wrapping(*b) }).sum()
+}
+
+fn main() {
+    let small = NonZeroU8::new(250).unwrap()
+    println("{:?} {:?} {}", NonZeroU8::new(0), small.checked_add(10), small.saturating_add(10))
+    println("{:?} {:?}", NonZeroI32::new(-5), NonZeroI32::MIN)
+    println("{:?}", "0".parse::<NonZeroU8>().is_err())
+    let kind = fn(text: &str) {
+        match text.parse::<u8>() {
+            Ok(_) => "ok"
+            Err(e) => match e.kind() {
+                IntErrorKind::Empty => "empty"
+                IntErrorKind::PosOverflow => "too large"
+                _ => "other"
+            }
+        }
+    }
+    println("{} {} {} {}", kind(""), kind("256"), kind("x"), kind("7"))
+    println("{} {}", Wrapping(250u8) + Wrapping(10), sum_of(&[200, 100]))
+    println("{} {}", Saturating(250u8) + Saturating(10), Saturating(-100i8) - Saturating(100))
+    let mut turn = Wrapping(1u32)
+    turn -= Wrapping(2)
+    println("{turn:?} {}", !turn)
+    println("{:?} {:?}", 7u8.checked_sub_signed(8), 250u8.overflowing_add_signed(10))
+    println("{} {}", 200u8.cast_signed(), (-1i16).cast_unsigned())
+    println("{} {} {}", 1u8.unbounded_shl(8), (-8i32).unbounded_shr(40), 0x81u8.unbounded_shr(7))
+    println("{:?} {:?}", i32::MIN.overflowing_div(-1), i32::MIN.overflowing_rem(-1))
+    println("{:?} {:?}", 10u8.checked_signed_diff(20), 200u8.checked_signed_diff(10))
+    for x in [0.0f64, -1.5, f64::NAN, f64::INFINITY, 1e-310] {
+        println("{:?} {} {}", x.classify(), x.is_normal(), x.is_subnormal())
+    }
+    println("{}", 1f32.classify() == FpCategory::Normal)
+    println("{:e} {} {}", 0f64.next_up(), 1f32.next_down(), 1f64.midpoint(4.0))
+    // More values than half the type holds.
+    println("{} {}", (i8::MIN..i8::MAX).len(), (-30000i16..30000).len())
+    println("{:?} {}", ('a'..='e').rev().collect::<String>(), ('\u{d7fe}'..'\u{e002}').count())
+    let sorted = [1, 2, 2, 2, 2, 3, 3]
+    println("{:?} {:?}", sorted.binary_search(&2), sorted.binary_search(&4))
+}

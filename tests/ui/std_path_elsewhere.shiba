@@ -1,11 +1,9 @@
 // A std name under Rust's path that shiba keeps elsewhere.
-// Rust's `hash_map::HashMap` path resolves.
+// Rust's `hash_map::HashMap` and `btree_map::Entry` paths resolve.
 use std::collections::hash_map::HashMap
 use std::collections::btree_map::Entry
-//~ E0405 4:1
-//~ fix: std::collections::BTreeEntry as Entry
 use std::io::Peekable
-//~ E0405 7:1
+//~ E0405 5:1
 //~ fix: std::iter::Peekable
 
 fn main() {

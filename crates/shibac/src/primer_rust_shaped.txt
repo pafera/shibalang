@@ -18,7 +18,6 @@ fn dbg
 fn Stdin::read_line
 fn Stdin::lock
 fn BufReader<R>::new
-fn BufReader<R>::lines
 fn BufReader<R>::read_line
 [env]
 fn var
