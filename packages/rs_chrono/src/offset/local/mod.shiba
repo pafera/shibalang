@@ -1,0 +1,67 @@
+//! The local (system) time zone.
+use std::time::{SystemTime, local_offset_at}
+
+use pkg::naive::{NaiveDate, NaiveDateTime, NaiveTime}
+use pkg::offset::fixed::FixedOffset
+use pkg::offset::{MappedLocalTime, TimeZone}
+use pkg::{DateTime, Utc}
+
+/// The local timescale.
+#[derive(Copy, Clone, Debug)]
+pub struct Local
+
+impl Local {
+    /// Returns a `DateTime<Local>` which corresponds to the current date, time and offset from
+    /// UTC.
+    pub fn now() -> DateTime<Local> {
+        Utc::now().with_timezone(&Local)
+    }
+}
+
+impl TimeZone for Local {
+    type Offset = FixedOffset
+    fn from_offset(_offset: &FixedOffset) -> Local {
+        Local
+    }
+    fn offset_from_local_date(&self, local: &NaiveDate) -> MappedLocalTime<FixedOffset> {
+        // Get the offset at local midnight.
+        self.offset_from_local_datetime(&local.and_time(NaiveTime::MIN))
+    }
+    fn offset_from_local_datetime(&self, local: &NaiveDateTime) -> MappedLocalTime<FixedOffset> {
+        let wall = local.and_utc().timestamp()
+        // No zone changes its offset twice in two days, so these are the only candidates.
+        let before = seconds_at(wall - 86_400)
+        let after = seconds_at(wall + 86_400)
+        if before == after {
+            return MappedLocalTime::Single(offset(before))
+        }
+        // As the crate has it: the second of the change still belongs to the offset before it.
+        let is_before = seconds_at(wall - before as i64 - 1) == before
+        let is_after = seconds_at(wall - after as i64) == after
+        match (is_before, is_after) {
+            (true, true) => MappedLocalTime::Ambiguous(
+                offset(before.min(after)),
+                offset(before.max(after)),
+            )
+            (true, false) => MappedLocalTime::Single(offset(before))
+            (false, true) => MappedLocalTime::Single(offset(after))
+            (false, false) => MappedLocalTime::None
+        }
+    }
+    fn offset_from_utc_date(&self, utc: &NaiveDate) -> FixedOffset {
+        // Get the offset at midnight.
+        self.offset_from_utc_datetime(&utc.and_time(NaiveTime::MIN))
+    }
+    fn offset_from_utc_datetime(&self, utc: &NaiveDateTime) -> FixedOffset {
+        offset(seconds_at(utc.and_utc().timestamp()))
+    }
+}
+
+/// The system's offset at a Unix time, in seconds east of UTC.
+fn seconds_at(unix: i64) -> i32 {
+    local_offset_at(SystemTime::from_unix(unix, 0))
+}
+
+fn offset(seconds: i32) -> FixedOffset {
+    FixedOffset::east_opt(seconds).expect("the system's offset is under a day")
+}

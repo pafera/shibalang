@@ -1,0 +1,152 @@
+//! Modules for `#[json(with = "..")]` on a `NaiveDateTime` field.
+/// `NaiveDateTime` as a number: the nanoseconds since the Unix epoch.
+pub mod ts_nanoseconds {
+    use std::json::{JsonError, Value}
+
+    use pkg::json::read_timestamp
+    use pkg::{NaiveDateTime}
+
+    pub fn to_json(dt: &NaiveDateTime) -> Value {
+        Value::from(
+            dt.and_utc().timestamp_nanos_opt().expect(
+                "value out of range for a timestamp with nanosecond precision",
+            ),
+        )
+    }
+
+    pub fn from_json(value: &Value) -> Result<NaiveDateTime, JsonError> {
+        Ok(read_timestamp(value, 1_000_000_000, "a unix timestamp")?.naive_utc())
+    }
+}
+
+/// The same for an `Option`, with `None` as `null`.
+pub mod ts_nanoseconds_option {
+    use std::json::{JsonError, Value}
+
+    use pkg::{NaiveDateTime}
+
+    pub fn to_json(opt: &Option<NaiveDateTime>) -> Value {
+        match opt {
+            Some(dt) => pkg::naive::serde::ts_nanoseconds::to_json(dt)
+            None => Value::Null
+        }
+    }
+
+    pub fn from_json(value: &Value) -> Result<Option<NaiveDateTime>, JsonError> {
+        if value.is_null() {
+            return Ok(None)
+        }
+        Ok(Some(pkg::naive::serde::ts_nanoseconds::from_json(value)?))
+    }
+}
+
+/// `NaiveDateTime` as a number: the microseconds since the Unix epoch.
+pub mod ts_microseconds {
+    use std::json::{JsonError, Value}
+
+    use pkg::json::read_timestamp
+    use pkg::{NaiveDateTime}
+
+    pub fn to_json(dt: &NaiveDateTime) -> Value {
+        Value::from(dt.and_utc().timestamp_micros())
+    }
+
+    pub fn from_json(value: &Value) -> Result<NaiveDateTime, JsonError> {
+        Ok(read_timestamp(value, 1_000_000, "a unix timestamp")?.naive_utc())
+    }
+}
+
+/// The same for an `Option`, with `None` as `null`.
+pub mod ts_microseconds_option {
+    use std::json::{JsonError, Value}
+
+    use pkg::{NaiveDateTime}
+
+    pub fn to_json(opt: &Option<NaiveDateTime>) -> Value {
+        match opt {
+            Some(dt) => pkg::naive::serde::ts_microseconds::to_json(dt)
+            None => Value::Null
+        }
+    }
+
+    pub fn from_json(value: &Value) -> Result<Option<NaiveDateTime>, JsonError> {
+        if value.is_null() {
+            return Ok(None)
+        }
+        Ok(Some(pkg::naive::serde::ts_microseconds::from_json(value)?))
+    }
+}
+
+/// `NaiveDateTime` as a number: the milliseconds since the Unix epoch.
+pub mod ts_milliseconds {
+    use std::json::{JsonError, Value}
+
+    use pkg::json::read_timestamp
+    use pkg::{NaiveDateTime}
+
+    pub fn to_json(dt: &NaiveDateTime) -> Value {
+        Value::from(dt.and_utc().timestamp_millis())
+    }
+
+    pub fn from_json(value: &Value) -> Result<NaiveDateTime, JsonError> {
+        Ok(read_timestamp(value, 1_000, "a unix timestamp")?.naive_utc())
+    }
+}
+
+/// The same for an `Option`, with `None` as `null`.
+pub mod ts_milliseconds_option {
+    use std::json::{JsonError, Value}
+
+    use pkg::{NaiveDateTime}
+
+    pub fn to_json(opt: &Option<NaiveDateTime>) -> Value {
+        match opt {
+            Some(dt) => pkg::naive::serde::ts_milliseconds::to_json(dt)
+            None => Value::Null
+        }
+    }
+
+    pub fn from_json(value: &Value) -> Result<Option<NaiveDateTime>, JsonError> {
+        if value.is_null() {
+            return Ok(None)
+        }
+        Ok(Some(pkg::naive::serde::ts_milliseconds::from_json(value)?))
+    }
+}
+
+/// `NaiveDateTime` as a number: the seconds since the Unix epoch.
+pub mod ts_seconds {
+    use std::json::{JsonError, Value}
+
+    use pkg::json::read_timestamp
+    use pkg::{NaiveDateTime}
+
+    pub fn to_json(dt: &NaiveDateTime) -> Value {
+        Value::from(dt.and_utc().timestamp())
+    }
+
+    pub fn from_json(value: &Value) -> Result<NaiveDateTime, JsonError> {
+        Ok(read_timestamp(value, 1, "a unix timestamp")?.naive_utc())
+    }
+}
+
+/// The same for an `Option`, with `None` as `null`.
+pub mod ts_seconds_option {
+    use std::json::{JsonError, Value}
+
+    use pkg::{NaiveDateTime}
+
+    pub fn to_json(opt: &Option<NaiveDateTime>) -> Value {
+        match opt {
+            Some(dt) => pkg::naive::serde::ts_seconds::to_json(dt)
+            None => Value::Null
+        }
+    }
+
+    pub fn from_json(value: &Value) -> Result<Option<NaiveDateTime>, JsonError> {
+        if value.is_null() {
+            return Ok(None)
+        }
+        Ok(Some(pkg::naive::serde::ts_seconds::from_json(value)?))
+    }
+}

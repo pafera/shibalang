@@ -1,0 +1,553 @@
+//! ISO 8601 date and time without timezone.
+use std::borrow::Borrow
+use std::fmt::Write
+use std::ops::{Add, AddAssign, Sub, SubAssign}
+use std::time::Duration
+use std::{fmt, str}
+
+use pkg::format::DelayedFormat
+use pkg::format::{Fixed, Item, Numeric, Pad}
+use pkg::format::{ParseError, ParseResult, Parsed, StrftimeItems, parse, parse_and_remainder}
+use pkg::naive::{Days, IsoWeek, NaiveDate, NaiveTime}
+use pkg::offset::Utc
+use pkg::time_delta::NANOS_PER_SEC
+use pkg::{DateTime, Datelike, FixedOffset, MappedLocalTime, Months, TimeDelta, TimeZone, Timelike, Weekday, expect}
+
+pub const MIN_DATETIME: NaiveDateTime = NaiveDateTime::MIN
+
+pub const MAX_DATETIME: NaiveDateTime = NaiveDateTime::MAX
+
+/// ISO 8601 combined date and time without timezone.
+#[derive(PartialEq, Eq, Hash, PartialOrd, Ord, Copy, Clone)]
+pub struct NaiveDateTime {
+    date: NaiveDate
+    time: NaiveTime
+}
+
+impl NaiveDateTime {
+    pub const fn new(date: NaiveDate, time: NaiveTime) -> NaiveDateTime {
+        NaiveDateTime { date, time }
+    }
+    pub const fn from_timestamp(secs: i64, nsecs: u32) -> NaiveDateTime {
+        let datetime = expect(
+            DateTime::from_timestamp(secs, nsecs),
+            "invalid or out-of-range datetime",
+        )
+        datetime.naive_utc()
+    }
+    pub const fn from_timestamp_millis(millis: i64) -> Option<NaiveDateTime> {
+        Some(
+            match DateTime::from_timestamp_millis(millis) {
+                Some(v) => v
+                None => return None
+            }.naive_utc(),
+        )
+    }
+    pub const fn from_timestamp_micros(micros: i64) -> Option<NaiveDateTime> {
+        let secs = micros.div_euclid(1_000_000)
+        let nsecs = micros.rem_euclid(1_000_000) as u32 * 1000
+        Some(
+            match DateTime::<Utc>::from_timestamp(secs, nsecs) {
+                Some(v) => v
+                None => return None
+            }.naive_utc(),
+        )
+    }
+    pub const fn from_timestamp_nanos(nanos: i64) -> Option<NaiveDateTime> {
+        let secs = nanos.div_euclid(NANOS_PER_SEC as i64)
+        let nsecs = nanos.rem_euclid(NANOS_PER_SEC as i64) as u32
+        Some(
+            match DateTime::from_timestamp(secs, nsecs) {
+                Some(v) => v
+                None => return None
+            }.naive_utc(),
+        )
+    }
+    pub const fn from_timestamp_opt(secs: i64, nsecs: u32) -> Option<NaiveDateTime> {
+        Some(
+            match DateTime::from_timestamp(secs, nsecs) {
+                Some(v) => v
+                None => return None
+            }.naive_utc(),
+        )
+    }
+    /// Parses a string with the specified format string and returns a new `NaiveDateTime`.
+    /// See the [`format::strftime` module](crate::format::strftime)
+    /// on the supported escape sequences.
+    pub fn parse_from_str(s: &str, fmt: &str) -> ParseResult<NaiveDateTime> {
+        let mut parsed = Parsed::new()
+        parse(&mut parsed, s, StrftimeItems::new(fmt))?
+        parsed.to_naive_datetime_with_offset(0)  // no offset adjustment
+    }
+    /// Parses a string with the specified format string and returns a new `NaiveDateTime`, and a
+    /// slice with the remaining portion of the string.
+    /// See the [`format::strftime` module](crate::format::strftime)
+    /// on the supported escape sequences.
+    pub fn parse_and_remainder<'a>(s: &'a str, fmt: &str) -> ParseResult<(NaiveDateTime, &'a str)> {
+        let mut parsed = Parsed::new()
+        let remainder = parse_and_remainder(&mut parsed, s, StrftimeItems::new(fmt))?
+        parsed.to_naive_datetime_with_offset(0).map(
+            fn(d) { (d, remainder) },
+        )  // no offset adjustment
+    }
+    pub const fn date(&self) -> NaiveDate {
+        self.date
+    }
+    pub const fn time(&self) -> NaiveTime {
+        self.time
+    }
+    pub const fn timestamp(&self) -> i64 {
+        self.and_utc().timestamp()
+    }
+    pub const fn timestamp_millis(&self) -> i64 {
+        self.and_utc().timestamp_millis()
+    }
+    pub const fn timestamp_micros(&self) -> i64 {
+        self.and_utc().timestamp_micros()
+    }
+    pub const fn timestamp_nanos(&self) -> i64 {
+        self.and_utc().timestamp_nanos()
+    }
+    pub const fn timestamp_nanos_opt(&self) -> Option<i64> {
+        self.and_utc().timestamp_nanos_opt()
+    }
+    pub const fn timestamp_subsec_millis(&self) -> u32 {
+        self.and_utc().timestamp_subsec_millis()
+    }
+    pub const fn timestamp_subsec_micros(&self) -> u32 {
+        self.and_utc().timestamp_subsec_micros()
+    }
+    pub const fn timestamp_subsec_nanos(&self) -> u32 {
+        self.and_utc().timestamp_subsec_nanos()
+    }
+    pub const fn checked_add_signed(self, rhs: TimeDelta) -> Option<NaiveDateTime> {
+        let (time, remainder) = self.time.overflowing_add_signed(rhs)
+        let remainder = match TimeDelta::try_seconds(remainder) {
+            Some(v) => v
+            None => return None
+        }
+        let date = match self.date.checked_add_signed(remainder) {
+            Some(v) => v
+            None => return None
+        }
+        Some(NaiveDateTime { date, time })
+    }
+    pub const fn checked_add_months(self, rhs: Months) -> Option<NaiveDateTime> {
+        Some(
+            Self {
+                date: match self.date.checked_add_months(rhs) {
+                    Some(v) => v
+                    None => return None
+                },
+                time: self.time,
+            },
+        )
+    }
+    pub const fn checked_add_offset(self, rhs: FixedOffset) -> Option<NaiveDateTime> {
+        let (time, days) = self.time.overflowing_add_offset(rhs)
+        let date = match days {
+            -1 => match self.date.pred_opt() {
+                Some(v) => v
+                None => return None
+            }
+            1 => match self.date.succ_opt() {
+                Some(v) => v
+                None => return None
+            }
+            _ => self.date
+        }
+        Some(NaiveDateTime { date, time })
+    }
+    /// Subtracts given `FixedOffset` from the current datetime.
+    /// Returns `None` if the result would be outside the valid range for [`NaiveDateTime`].
+    pub const fn checked_sub_offset(self, rhs: FixedOffset) -> Option<NaiveDateTime> {
+        let (time, days) = self.time.overflowing_sub_offset(rhs)
+        let date = match days {
+            -1 => match self.date.pred_opt() {
+                Some(v) => v
+                None => return None
+            }
+            1 => match self.date.succ_opt() {
+                Some(v) => v
+                None => return None
+            }
+            _ => self.date
+        }
+        Some(NaiveDateTime { date, time })
+    }
+    pub(package) fn overflowing_add_offset(self, rhs: FixedOffset) -> NaiveDateTime {
+        let (time, days) = self.time.overflowing_add_offset(rhs)
+        let date = match days {
+            -1 => self.date.pred_opt().unwrap_or(NaiveDate::BEFORE_MIN)
+            1 => self.date.succ_opt().unwrap_or(NaiveDate::AFTER_MAX)
+            _ => self.date
+        }
+        NaiveDateTime { date, time }
+    }
+    // currently only used in `Local` but not on all platforms
+    pub(package) fn overflowing_sub_offset(self, rhs: FixedOffset) -> NaiveDateTime {
+        let (time, days) = self.time.overflowing_sub_offset(rhs)
+        let date = match days {
+            -1 => self.date.pred_opt().unwrap_or(NaiveDate::BEFORE_MIN)
+            1 => self.date.succ_opt().unwrap_or(NaiveDate::AFTER_MAX)
+            _ => self.date
+        }
+        NaiveDateTime { date, time }
+    }
+    pub const fn checked_sub_signed(self, rhs: TimeDelta) -> Option<NaiveDateTime> {
+        let (time, remainder) = self.time.overflowing_sub_signed(rhs)
+        let remainder = match TimeDelta::try_seconds(remainder) {
+            Some(v) => v
+            None => return None
+        }
+        let date = match self.date.checked_sub_signed(remainder) {
+            Some(v) => v
+            None => return None
+        }
+        Some(NaiveDateTime { date, time })
+    }
+    pub const fn checked_sub_months(self, rhs: Months) -> Option<NaiveDateTime> {
+        Some(
+            Self {
+                date: match self.date.checked_sub_months(rhs) {
+                    Some(v) => v
+                    None => return None
+                },
+                time: self.time,
+            },
+        )
+    }
+    pub const fn checked_add_days(self, days: Days) -> Option<Self> {
+        Some(
+            Self {
+                date: match self.date.checked_add_days(days) {
+                    Some(v) => v
+                    None => return None
+                },
+                ..self
+            },
+        )
+    }
+    pub const fn checked_sub_days(self, days: Days) -> Option<Self> {
+        Some(
+            Self {
+                date: match self.date.checked_sub_days(days) {
+                    Some(v) => v
+                    None => return None
+                },
+                ..self
+            },
+        )
+    }
+    pub const fn signed_duration_since(self, rhs: NaiveDateTime) -> TimeDelta {
+        expect(
+            self.date.signed_duration_since(rhs.date).checked_add(
+                &self.time.signed_duration_since(rhs.time),
+            ),
+            "always in range",
+        )
+    }
+    pub fn format_with_items<'a, I, B>(
+        &self,
+        items: I,
+    ) -> DelayedFormat<I> where I: Iterator<Item = B> + Clone, B: Borrow<Item<'a>> {
+        DelayedFormat::new(Some(self.date), Some(self.time), items)
+    }
+    pub fn format<'a>(&self, fmt: &'a str) -> DelayedFormat<StrftimeItems<'a>> {
+        self.format_with_items(StrftimeItems::new(fmt))
+    }
+    pub fn and_local_timezone<Tz>(
+        &self,
+        tz: Tz,
+    ) -> MappedLocalTime<DateTime<Tz>> where Tz: TimeZone {
+        tz.from_local_datetime(self)
+    }
+    pub const fn and_utc(&self) -> DateTime<Utc> {
+        DateTime::from_naive_utc_and_offset(*self, Utc)
+    }
+    /// The minimum possible `NaiveDateTime`.
+    pub const MIN: Self = Self { date: NaiveDate::MIN, time: NaiveTime::MIN }
+    /// The maximum possible `NaiveDateTime`.
+    pub const MAX: Self = Self { date: NaiveDate::MAX, time: NaiveTime::MAX }
+    pub const UNIX_EPOCH: Self = Self { date: NaiveDate::UNIX_EPOCH, time: NaiveTime::MIN }
+}
+
+impl From<NaiveDate> for NaiveDateTime {
+    /// Converts a `NaiveDate` to a `NaiveDateTime` of the same date but at midnight.
+    fn from(date: NaiveDate) -> Self {
+        date.and_hms_opt(0, 0, 0).unwrap()
+    }
+}
+
+impl Datelike for NaiveDateTime {
+    fn year(&self) -> i32 {
+        self.date.year()
+    }
+    fn month(&self) -> u32 {
+        self.date.month()
+    }
+    fn month0(&self) -> u32 {
+        self.date.month0()
+    }
+    fn day(&self) -> u32 {
+        self.date.day()
+    }
+    fn day0(&self) -> u32 {
+        self.date.day0()
+    }
+    fn ordinal(&self) -> u32 {
+        self.date.ordinal()
+    }
+    fn ordinal0(&self) -> u32 {
+        self.date.ordinal0()
+    }
+    fn weekday(&self) -> Weekday {
+        self.date.weekday()
+    }
+    fn iso_week(&self) -> IsoWeek {
+        self.date.iso_week()
+    }
+    fn with_year(&self, year: i32) -> Option<NaiveDateTime> {
+        self.date.with_year(year).map(fn(d) { NaiveDateTime { date: d, ..*self } })
+    }
+    fn with_month(&self, month: u32) -> Option<NaiveDateTime> {
+        self.date.with_month(month).map(fn(d) { NaiveDateTime { date: d, ..*self } })
+    }
+    fn with_month0(&self, month0: u32) -> Option<NaiveDateTime> {
+        self.date.with_month0(month0).map(fn(d) { NaiveDateTime { date: d, ..*self } })
+    }
+    fn with_day(&self, day: u32) -> Option<NaiveDateTime> {
+        self.date.with_day(day).map(fn(d) { NaiveDateTime { date: d, ..*self } })
+    }
+    fn with_day0(&self, day0: u32) -> Option<NaiveDateTime> {
+        self.date.with_day0(day0).map(fn(d) { NaiveDateTime { date: d, ..*self } })
+    }
+    fn with_ordinal(&self, ordinal: u32) -> Option<NaiveDateTime> {
+        self.date.with_ordinal(ordinal).map(fn(d) { NaiveDateTime { date: d, ..*self } })
+    }
+    fn with_ordinal0(&self, ordinal0: u32) -> Option<NaiveDateTime> {
+        self.date.with_ordinal0(ordinal0).map(fn(d) { NaiveDateTime { date: d, ..*self } })
+    }
+}
+
+impl Timelike for NaiveDateTime {
+    fn hour(&self) -> u32 {
+        self.time.hour()
+    }
+    fn minute(&self) -> u32 {
+        self.time.minute()
+    }
+    fn second(&self) -> u32 {
+        self.time.second()
+    }
+    fn nanosecond(&self) -> u32 {
+        self.time.nanosecond()
+    }
+    fn with_hour(&self, hour: u32) -> Option<NaiveDateTime> {
+        self.time.with_hour(hour).map(fn(t) { NaiveDateTime { time: t, ..*self } })
+    }
+    fn with_minute(&self, min: u32) -> Option<NaiveDateTime> {
+        self.time.with_minute(min).map(fn(t) { NaiveDateTime { time: t, ..*self } })
+    }
+    fn with_second(&self, sec: u32) -> Option<NaiveDateTime> {
+        self.time.with_second(sec).map(fn(t) { NaiveDateTime { time: t, ..*self } })
+    }
+    fn with_nanosecond(&self, nano: u32) -> Option<NaiveDateTime> {
+        self.time.with_nanosecond(nano).map(fn(t) { NaiveDateTime { time: t, ..*self } })
+    }
+}
+
+/// Add `TimeDelta` to `NaiveDateTime`.
+impl Add<TimeDelta> for NaiveDateTime {
+    type Output = NaiveDateTime
+    #[track_caller]
+    fn add(self, rhs: TimeDelta) -> NaiveDateTime {
+        self.checked_add_signed(rhs).expect("`NaiveDateTime + TimeDelta` overflowed")
+    }
+}
+
+/// Add `std::time::Duration` to `NaiveDateTime`.
+impl Add<Duration> for NaiveDateTime {
+    type Output = NaiveDateTime
+    #[track_caller]
+    fn add(self, rhs: Duration) -> NaiveDateTime {
+        let rhs = TimeDelta::from_std(rhs).expect(
+            "overflow converting from core::time::Duration to TimeDelta",
+        )
+        self.checked_add_signed(rhs).expect("`NaiveDateTime + TimeDelta` overflowed")
+    }
+}
+
+/// Add-assign `TimeDelta` to `NaiveDateTime`.
+impl AddAssign<TimeDelta> for NaiveDateTime {
+    #[track_caller]
+    fn add_assign(&mut self, rhs: TimeDelta) {
+        *self = self.add(rhs)
+    }
+}
+
+/// Add-assign `std::time::Duration` to `NaiveDateTime`.
+impl AddAssign<Duration> for NaiveDateTime {
+    #[track_caller]
+    fn add_assign(&mut self, rhs: Duration) {
+        *self = self.add(rhs)
+    }
+}
+
+/// Add `FixedOffset` to `NaiveDateTime`.
+impl Add<FixedOffset> for NaiveDateTime {
+    type Output = NaiveDateTime
+    #[track_caller]
+    fn add(self, rhs: FixedOffset) -> NaiveDateTime {
+        self.checked_add_offset(rhs).expect("`NaiveDateTime + FixedOffset` out of range")
+    }
+}
+
+/// Add `Months` to `NaiveDateTime`.
+impl Add<Months> for NaiveDateTime {
+    type Output = NaiveDateTime
+    #[track_caller]
+    fn add(self, rhs: Months) -> Self::Output {
+        self.checked_add_months(rhs).expect("`NaiveDateTime + Months` out of range")
+    }
+}
+
+/// Subtract `TimeDelta` from `NaiveDateTime`.
+impl Sub<TimeDelta> for NaiveDateTime {
+    type Output = NaiveDateTime
+    #[track_caller]
+    fn sub(self, rhs: TimeDelta) -> NaiveDateTime {
+        self.checked_sub_signed(rhs).expect("`NaiveDateTime - TimeDelta` overflowed")
+    }
+}
+
+/// Subtract `std::time::Duration` from `NaiveDateTime`.
+impl Sub<Duration> for NaiveDateTime {
+    type Output = NaiveDateTime
+    #[track_caller]
+    fn sub(self, rhs: Duration) -> NaiveDateTime {
+        let rhs = TimeDelta::from_std(rhs).expect(
+            "overflow converting from core::time::Duration to TimeDelta",
+        )
+        self.checked_sub_signed(rhs).expect("`NaiveDateTime - TimeDelta` overflowed")
+    }
+}
+
+/// Subtract-assign `TimeDelta` from `NaiveDateTime`.
+impl SubAssign<TimeDelta> for NaiveDateTime {
+    #[track_caller]
+    fn sub_assign(&mut self, rhs: TimeDelta) {
+        *self = self.sub(rhs)
+    }
+}
+
+/// Subtract-assign `std::time::Duration` from `NaiveDateTime`.
+impl SubAssign<Duration> for NaiveDateTime {
+    #[track_caller]
+    fn sub_assign(&mut self, rhs: Duration) {
+        *self = self.sub(rhs)
+    }
+}
+
+/// Subtract `FixedOffset` from `NaiveDateTime`.
+impl Sub<FixedOffset> for NaiveDateTime {
+    type Output = NaiveDateTime
+    #[track_caller]
+    fn sub(self, rhs: FixedOffset) -> NaiveDateTime {
+        self.checked_sub_offset(rhs).expect("`NaiveDateTime - FixedOffset` out of range")
+    }
+}
+
+/// Subtract `Months` from `NaiveDateTime`.
+impl Sub<Months> for NaiveDateTime {
+    type Output = NaiveDateTime
+    #[track_caller]
+    fn sub(self, rhs: Months) -> Self::Output {
+        self.checked_sub_months(rhs).expect("`NaiveDateTime - Months` out of range")
+    }
+}
+
+/// Subtracts another `NaiveDateTime` from the current date and time.
+/// This does not overflow or underflow at all.
+impl Sub<NaiveDateTime> for NaiveDateTime {
+    type Output = TimeDelta
+    fn sub(self, rhs: NaiveDateTime) -> TimeDelta {
+        self.signed_duration_since(rhs)
+    }
+}
+
+/// Add `Days` to `NaiveDateTime`.
+impl Add<Days> for NaiveDateTime {
+    type Output = NaiveDateTime
+    #[track_caller]
+    fn add(self, days: Days) -> Self::Output {
+        self.checked_add_days(days).expect("`NaiveDateTime + Days` out of range")
+    }
+}
+
+/// Subtract `Days` from `NaiveDateTime`.
+impl Sub<Days> for NaiveDateTime {
+    type Output = NaiveDateTime
+    #[track_caller]
+    fn sub(self, days: Days) -> Self::Output {
+        self.checked_sub_days(days).expect("`NaiveDateTime - Days` out of range")
+    }
+}
+
+/// The `Debug` output of the naive date and time `dt` is the same as
+/// [`dt.format("%Y-%m-%dT%H:%M:%S%.f")`](crate::format::strftime).
+impl fmt::Debug for NaiveDateTime {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        self.date.fmt(f)
+        f.write_str("T")
+        self.time.fmt(f)
+    }
+}
+
+/// The `Display` output of the naive date and time `dt` is the same as
+/// [`dt.format("%Y-%m-%d %H:%M:%S%.f")`](crate::format::strftime).
+impl fmt::Display for NaiveDateTime {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        self.date.fmt(f)
+        f.write_str(" ")
+        self.time.fmt(f)
+    }
+}
+
+/// Parsing a `str` into a `NaiveDateTime` uses the same format,
+/// [`%Y-%m-%dT%H:%M:%S%.f`](crate::format::strftime), as in `Debug`.
+impl std::str::FromStr for NaiveDateTime {
+    type Err = ParseError
+    fn from_str(s: &str) -> ParseResult<NaiveDateTime> {
+        const ITEMS: &[Item<'static>] = &[
+            Item::Numeric(Numeric::Year, Pad::Zero),
+            Item::Space(""),
+            Item::Literal("-"),
+            Item::Numeric(Numeric::Month, Pad::Zero),
+            Item::Space(""),
+            Item::Literal("-"),
+            Item::Numeric(Numeric::Day, Pad::Zero),
+            Item::Space(""),
+            Item::Literal("T"),  // XXX shouldn't this be case-insensitive?
+            Item::Numeric(Numeric::Hour, Pad::Zero),
+            Item::Space(""),
+            Item::Literal(":"),
+            Item::Numeric(Numeric::Minute, Pad::Zero),
+            Item::Space(""),
+            Item::Literal(":"),
+            Item::Numeric(Numeric::Second, Pad::Zero),
+            Item::Fixed(Fixed::Nanosecond),
+            Item::Space(""),
+        ]
+        let mut parsed = Parsed::new()
+        parse(&mut parsed, s, ITEMS.iter())?
+        parsed.to_naive_datetime_with_offset(0)
+    }
+}
+
+/// The default value for a NaiveDateTime is 1st of January 1970 at 00:00:00.
+impl Default for NaiveDateTime {
+    fn default() -> Self {
+        DateTime::UNIX_EPOCH.naive_local()
+    }
+}

@@ -1,0 +1,100 @@
+//! The time zone which has a fixed offset from UTC.
+use std::fmt
+use std::str::FromStr
+
+use pkg::format::{OUT_OF_RANGE, ParseError, scan}
+use pkg::naive::{NaiveDate, NaiveDateTime}
+use pkg::offset::{MappedLocalTime, Offset, TimeZone}
+
+/// The time zone with fixed offset, from UTC-23:59:59 to UTC+23:59:59.
+#[derive(PartialEq, Eq, Hash, Copy, Clone)]
+pub struct FixedOffset { local_minus_utc: i32 }
+
+impl FixedOffset {
+    pub fn east(secs: i32) -> FixedOffset {
+        FixedOffset::east_opt(secs).expect("FixedOffset::east out of bounds")
+    }
+    pub const fn east_opt(secs: i32) -> Option<FixedOffset> {
+        if -86_400 < secs && secs < 86_400 {
+            Some(FixedOffset { local_minus_utc: secs })
+        } else {
+            None
+        }
+    }
+    pub fn west(secs: i32) -> FixedOffset {
+        FixedOffset::west_opt(secs).expect("FixedOffset::west out of bounds")
+    }
+    pub const fn west_opt(secs: i32) -> Option<FixedOffset> {
+        if -86_400 < secs && secs < 86_400 {
+            Some(FixedOffset { local_minus_utc: -secs })
+        } else {
+            None
+        }
+    }
+    pub const fn local_minus_utc(&self) -> i32 {
+        self.local_minus_utc
+    }
+    pub const fn utc_minus_local(&self) -> i32 {
+        -self.local_minus_utc
+    }
+}
+
+/// Parsing a `str` into a `FixedOffset` uses the format [`%z`](crate::format::strftime).
+impl FromStr for FixedOffset {
+    type Err = ParseError
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let (_, offset) = scan::timezone_offset(s, scan::colon_or_space, false, false, true)?
+        Self::east_opt(offset).ok_or(OUT_OF_RANGE)
+    }
+}
+
+impl TimeZone for FixedOffset {
+    type Offset = FixedOffset
+    fn from_offset(offset: &FixedOffset) -> FixedOffset {
+        *offset
+    }
+    fn offset_from_local_date(&self, _local: &NaiveDate) -> MappedLocalTime<FixedOffset> {
+        MappedLocalTime::Single(*self)
+    }
+    fn offset_from_local_datetime(&self, _local: &NaiveDateTime) -> MappedLocalTime<FixedOffset> {
+        MappedLocalTime::Single(*self)
+    }
+    fn offset_from_utc_date(&self, _utc: &NaiveDate) -> FixedOffset {
+        *self
+    }
+    fn offset_from_utc_datetime(&self, _utc: &NaiveDateTime) -> FixedOffset {
+        *self
+    }
+}
+
+impl Offset for FixedOffset {
+    fn fix(&self) -> FixedOffset {
+        *self
+    }
+}
+
+impl fmt::Debug for FixedOffset {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        let offset = self.local_minus_utc
+        let (sign, offset) = if offset < 0 {
+            ('-', -offset)
+        } else {
+            ('+', offset)
+        }
+        let sec = offset.rem_euclid(60)
+        let mins = offset.div_euclid(60)
+        let min = mins.rem_euclid(60)
+        let hour = mins.div_euclid(60)
+        if sec == 0 {
+            f.write_str(&format("{sign}{hour:02}:{min:02}"))
+        } else {
+            f.write_str(&format("{sign}{hour:02}:{min:02}:{sec:02}"))
+        }
+    }
+}
+
+impl fmt::Display for FixedOffset {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        fmt::Debug::fmt(self, f)
+    }
+}

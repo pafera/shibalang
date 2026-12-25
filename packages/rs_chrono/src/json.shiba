@@ -1,0 +1,164 @@
+//! The JSON form of the types, as with chrono's feature `serde`.
+use std::fmt::{Debug, Display}
+use std::json::{Deserialize, JsonError, Serialize, Value}
+use std::str::FromStr
+
+use pkg::format::SecondsFormat
+use pkg::{DateTime, FixedOffset, Local, Month, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta}
+use pkg::{TimeZone, Utc, Weekday}
+
+/// The error for a value of another kind, in serde's words.
+fn mismatch(value: &Value, expected: &str) -> JsonError {
+    let found = match value {
+        Value::Null => String::from("null")
+        Value::Bool(b) => format("boolean `{b}`")
+        Value::Number(number) => {
+            if number.is_f64() {
+                format("floating point `{number}`")
+            } else {
+                format("integer `{number}`")
+            }
+        }
+        Value::String(text) => format("string {text:?}")
+        Value::Array(_) => "sequence"
+        Value::Object(_) => "map"
+    }
+    JsonError::of(&format("invalid type: {found}, expected {expected}"))
+}
+
+fn text<'a>(value: &'a Value, expected: &str) -> Result<&'a str, JsonError> {
+    value.as_str().ok_or_else(fn() { mismatch(value, expected) })
+}
+
+fn parse<T>(value: &Value, expected: &str) -> Result<T, JsonError> where T: FromStr,
+    <T as FromStr>::Err: Display {
+    text(value, expected)?.parse::<T>().map_err(fn(error) { JsonError::of(&error.to_string()) })
+}
+
+/// A count of units since the Unix epoch, `per_second` of them in a second.
+pub(package) fn read_timestamp(value: &Value, per_second: i64, expected: &str) -> Result<
+    DateTime<Utc>,
+    JsonError,
+> {
+    let nanos = 1_000_000_000 / per_second
+    let made = if let Some(count) = value.as_i64() {
+        let below = count.rem_euclid(per_second) * nanos
+        DateTime::from_timestamp(count.div_euclid(per_second), below as u32)
+    } else if let Some(count) = value.as_u64() {
+        let per_second = per_second as u64
+        if per_second == 1 {
+            // past what the crate can read, too
+            None
+        } else {
+            let below = (count % per_second) as i64 * nanos
+            DateTime::from_timestamp((count / per_second) as i64, below as u32)
+        }
+    } else {
+        return Err(mismatch(value, expected))
+    }
+    made.ok_or_else(fn() { JsonError::of(&format("value is not a legal timestamp: {value}")) })
+}
+
+impl<Tz> Serialize for DateTime<Tz> where Tz: TimeZone {
+    fn to_json(&self) -> Value {
+        Value::from(self.to_rfc3339_opts(SecondsFormat::AutoSi, true))
+    }
+}
+
+impl Deserialize for DateTime<FixedOffset> {
+    fn from_json(value: &Value) -> Result<DateTime<FixedOffset>, JsonError> {
+        parse(value, "an RFC 3339 formatted date and time string")
+    }
+}
+
+impl Deserialize for DateTime<Utc> {
+    fn from_json(value: &Value) -> Result<DateTime<Utc>, JsonError> {
+        Ok(<DateTime<FixedOffset> as Deserialize>::from_json(value)?.with_timezone(&Utc))
+    }
+}
+
+impl Deserialize for DateTime<Local> {
+    fn from_json(value: &Value) -> Result<DateTime<Local>, JsonError> {
+        Ok(<DateTime<FixedOffset> as Deserialize>::from_json(value)?.with_timezone(&Local))
+    }
+}
+
+impl Serialize for NaiveDate {
+    fn to_json(&self) -> Value {
+        Value::from(format("{:?}", self))
+    }
+}
+
+impl Deserialize for NaiveDate {
+    fn from_json(value: &Value) -> Result<NaiveDate, JsonError> {
+        parse(value, "a formatted date string")
+    }
+}
+
+impl Serialize for NaiveTime {
+    fn to_json(&self) -> Value {
+        Value::from(format("{}", self))
+    }
+}
+
+impl Deserialize for NaiveTime {
+    fn from_json(value: &Value) -> Result<NaiveTime, JsonError> {
+        parse(value, "a formatted time string")
+    }
+}
+
+impl Serialize for NaiveDateTime {
+    fn to_json(&self) -> Value {
+        Value::from(format("{:?}", self))
+    }
+}
+
+impl Deserialize for NaiveDateTime {
+    fn from_json(value: &Value) -> Result<NaiveDateTime, JsonError> {
+        parse(value, "a formatted date and time string")
+    }
+}
+
+impl Serialize for Weekday {
+    fn to_json(&self) -> Value {
+        Value::from(self.to_string())
+    }
+}
+
+impl Deserialize for Weekday {
+    fn from_json(value: &Value) -> Result<Weekday, JsonError> {
+        text(value, "Weekday")?.parse::<Weekday>().map_err(
+            fn(_) { JsonError::of("short or long weekday names expected") },
+        )
+    }
+}
+
+impl Serialize for Month {
+    fn to_json(&self) -> Value {
+        Value::from(self.name())
+    }
+}
+
+impl Deserialize for Month {
+    fn from_json(value: &Value) -> Result<Month, JsonError> {
+        text(value, "Month")?.parse::<Month>().map_err(
+            fn(_) { JsonError::of("short (3-letter) or full month names expected") },
+        )
+    }
+}
+
+impl Serialize for TimeDelta {
+    fn to_json(&self) -> Value {
+        let (secs, nanos) = self.parts()
+        (secs, nanos).to_json()
+    }
+}
+
+impl Deserialize for TimeDelta {
+    fn from_json(value: &Value) -> Result<TimeDelta, JsonError> {
+        let (secs, nanos) = <(i64, i32) as Deserialize>::from_json(value)?
+        TimeDelta::new(secs, nanos as u32).ok_or_else(
+            fn() { JsonError::of("TimeDelta out of bounds") },
+        )
+    }
+}
