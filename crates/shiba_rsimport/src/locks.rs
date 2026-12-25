@@ -57,6 +57,12 @@ const FOREIGN: [&str; 8] = [
     "spin",
 ];
 
+/// Whether `path` is of one of those.
+pub fn is_foreign(path: &[String]) -> bool {
+    path.first()
+        .is_some_and(|first| FOREIGN.contains(&first.as_str()))
+}
+
 /// What makes a value of the type before it.
 const MAKERS: [&str; 4] = ["new", "default", "from", "const_new"];
 
@@ -166,7 +172,14 @@ impl Crate {
                 }
                 // It may come through a `use super::*`.
                 _ => match self.imported.get(last) {
-                    Some(all) if all.iter().any(|path| path[0] != "std") => Sort::Unknown,
+                    Some(all)
+                        if all
+                            .iter()
+                            .any(|path| path.first().is_none_or(|first| first != "std")) =>
+                    {
+                        Sort::Unknown
+                    }
+                    None if self.starred => Sort::Unknown,
                     _ => Sort::Lock,
                 },
             };
@@ -206,7 +219,11 @@ impl Crate {
                 self.sort_of_type(ty, scope)
             }
             (ty @ [_, ..], None) => self.sort_of_type(ty, scope),
-            (_, Some(function)) => self.sort_of_function(function),
+            // `std::mem::take` is not the project's `take`.
+            (_, Some(function)) => match self.sort_of_function(function) {
+                Sort::Other if path.len() > 1 => Sort::Unknown,
+                sort => sort,
+            },
             _ => Sort::Unknown,
         }
     }
@@ -316,7 +333,10 @@ impl Locals {
                     .nth(1)
                     .is_some_and(|of| ["Arc", "Rc", "Box"].contains(&of.as_str()));
                 let last = path.last().map(String::as_str);
+                let swaps = path.ends_with(&["mem".to_string(), "take".to_string()])
+                    || path.ends_with(&["mem".to_string(), "replace".to_string()]);
                 match call.args.first() {
+                    Some(given) if swaps => sort(given),
                     Some(given) if is_shared && matches!(last, Some("new" | "clone")) => {
                         sort(given)
                     }

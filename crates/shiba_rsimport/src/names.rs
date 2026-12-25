@@ -290,6 +290,8 @@ pub struct Crate {
     pub gives: BTreeMap<String, Vec<Held>>,
     /// Whether it names a lock.
     pub locks: bool,
+    /// Whether a `use ..::*` is of a crate with locks of its own.
+    pub starred: bool,
     /// The words of what each function returns.
     pub returns: BTreeMap<String, Vec<BTreeSet<String>>>,
     /// The functions that are `async`, of the whole project.
@@ -311,6 +313,8 @@ impl Crate {
             self.heads
                 .extend(path.parts.into_iter().next().map(|(name, _)| name));
         }
+        self.starred |= (uses.iter().flat_map(|item| &item.leaves))
+            .any(|leaf| leaf.glob && locks::is_foreign(&leaf.path));
         for item in uses {
             for leaf in item.leaves.into_iter().filter(|leaf| !leaf.glob) {
                 let local = leaf.local().to_string();

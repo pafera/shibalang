@@ -2527,9 +2527,15 @@ struct W { b: i32 }
 impl W { fn into_inner(self) -> i32 { self.b } }
 struct S { a: Mutex<Option<i32>>, c: Mutex<RefCell<i32>>, w: Mutex<W>, j: Arc<Mutex<Result<i32, String>>> }
 struct P(Mutex<Option<i32>>, Cell<Option<i32>>);
+struct Q { kept: Option<W> }
+impl Q { fn take(&mut self) -> W { self.kept.take().unwrap() } }
 fn taken(m: RwLock<Option<i32>>) -> Option<i32> { m.into_inner().unwrap() }
 fn main() {
     let s = S { a: Mutex::new(None), c: Mutex::new(RefCell::new(3)), w: Mutex::new(W { b: 4 }), j: Arc::new(Mutex::new(Err("x".into()))) };
+    println!("{}", Q { kept: Some(W { b: 6 }) }.take().b);
+    let mut t = P(Mutex::new(Some(8)), Cell::new(None));
+    let k = std::mem::take(&mut t.0);
+    println!("{:?}", k.into_inner().unwrap());
     let r = &s.j;
     println!("{}", r.lock().is_ok());
     let q = s.j.clone();
@@ -2616,6 +2622,13 @@ impl Lk for Own { fn lock(&self) -> LockResult<MutexGuard<'_, i32>> { self.0.loc
 fn main() {
     println!("{}", Own(Mutex::new(1)).lock().is_ok());
     for m in [Mutex::new(Some(1))] { println!("{:?}", m.into_inner().unwrap()); }
+    match Mutex::new(5).lock() {
+        Ok(g) => {
+            let Err(m) = Err::<i32, _>(Mutex::new(Some(*g))) else { return };
+            println!("{:?}", m.into_inner().unwrap());
+        }
+        Err(_) => {}
+    };
 }
 "#,
         ),
@@ -2627,6 +2640,7 @@ fn main() {
         "src/main.rs:5 a call written as `lock_result` goes past this `lock`",
     );
     has(&found, "src/main.rs:8 if this is of a lock");
+    has(&found, "src/main.rs:12 if this is of a lock");
 }
 
 /// A lock through a module of the project, or an `Err` that is not of a lock, is not known; one
@@ -2657,6 +2671,11 @@ fn main() {
     );
     has(&found, &format!("src/main.rs:4 {unknown}"));
     has(&found, &format!("src/main.rs:5 {unknown}"));
+    let (_, all) = run(
+        "use tokio::sync::*;\nmod other;\nfn main() { println!(\"{}\", other::six()); }\n",
+        "use super::*;\npub fn six() -> i32 { let m = Mutex::new(6); m.into_inner() }\n",
+    );
+    assert!(all.starts_with("6\n"), "{all}");
     for from in ["std", "tokio"] {
         let unwrap = if from == "std" { ".unwrap()" } else { "" };
         let (found, all) = run(

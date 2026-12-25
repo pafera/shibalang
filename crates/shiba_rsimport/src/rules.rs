@@ -641,7 +641,15 @@ impl<'ast> Visit<'ast> for Names<'_> {
     }
 
     fn visit_arm(&mut self, arm: &'ast syn::Arm) {
-        self.scoped(|names| visit::visit_arm(names, arm));
+        self.scoped(|names| {
+            for attribute in &arm.attrs {
+                names.visit_attribute(attribute);
+            }
+            names.visit_pat(&arm.pat);
+            // Not for the patterns inside.
+            names.errs = false;
+            names.visit_expr(&arm.body);
+        });
     }
 
     fn visit_expr_await(&mut self, wait: &'ast syn::ExprAwait) {
@@ -851,7 +859,10 @@ impl<'ast> Visit<'ast> for Names<'_> {
             let of = value.and_then(|value| self.sorts.made_with(value));
             (value.map_or(Sort::Unknown, |value| self.sort(value)), of)
         });
+        let outer = self.errs;
+        self.errs = (local.init.as_ref()).is_some_and(|init| locks::fails(&init.expr));
         self.visit_pat(&local.pat);
+        self.errs = outer;
         if let (Some((sort, of)), syn::Pat::Ident(_) | syn::Pat::TupleStruct(_)) =
             (known, &local.pat)
         {
