@@ -636,9 +636,10 @@ impl Checker<'_, '_> {
     pub(super) fn def_ty(&mut self, id: DefId, args: &Option<Vec<HirType>>, span: Span) -> Ty {
         let data = self.ctxt.pkg().def(id);
         match data.kind {
-            DefKind::AssocFn if self.overlapping_impl_item(id).is_some() => {
-                let (method, self_ty) = self.overlapping_impl_item(id).expect("checked above");
-                self.trait_item_through(method, self_ty, args, span)
+            DefKind::AssocFn if self.overlapping_impl_item(id, span).is_some() => {
+                let found = self.overlapping_impl_item(id, span);
+                let (method, self_ty) = found.expect("checked above");
+                self.trait_item_through(id, method, self_ty, args, span)
             }
             DefKind::Fn | DefKind::AssocFn | DefKind::ExternFn => {
                 let substs = self.instantiate(id, args, span);
@@ -718,31 +719,57 @@ impl Checker<'_, '_> {
     /// `Object::from` where the resolver named the first of several impls of
     /// one trait for that type: the trait's item and the type, so selection
     /// picks the impl from the arguments, as `<Object as From<_>>::from`.
-    pub(super) fn overlapping_impl_item(&self, id: DefId) -> Option<(DefId, DefId)> {
+    /// `i32::try_from(x)` too, where the program adds an impl to those of `std`.
+    /// Not called, or without one, it stays the first: `i32::add` is a
+    /// `fn(i32, i32) -> i32`.
+    fn overlapping_impl_item(&self, id: DefId, span: Span) -> Option<(DefId, Ty)> {
         let pkg = self.ctxt.pkg();
         let name = pkg.def(id).name;
         let imp = pkg.def(id).parent?;
         let head = self.ctxt.impl_trait_ref(imp)?;
-        let TyKind::Adt(adt, _) = self.tcx().kind(head.self_ty) else {
-            return None;
-        };
         let has = |imp: DefId| pkg.children(imp).iter().any(|&c| pkg.def(c).name == name);
-        let impls = self.ctxt.impls_of_trait_for(head.trait_, adt);
+        let impls = self.impls_for_head(head.trait_, head.self_ty);
         if impls.iter().filter(|&&imp| has(imp)).count() < 2 {
+            return None;
+        }
+        let of_std = |&imp: &DefId| crate::export::in_std(self.ctxt, imp);
+        let primitive = !matches!(self.tcx().kind(head.self_ty), TyKind::Adt(..));
+        if primitive && (self.callee != Some(span) || impls.iter().all(of_std)) {
             return None;
         }
         let method = pkg.children(head.trait_).iter().copied().find(|&child| {
             let data = pkg.def(child);
             data.kind == DefKind::AssocFn && data.name == name
         })?;
-        Some((method, adt))
+        Some((method, head.self_ty))
     }
 
-    /// The trait method `method` at `Self` = `adt` with fresh arguments.
+    /// The impls of `trait_` for the struct, enum or primitive type `self_ty`,
+    /// whatever its arguments.
+    fn impls_for_head(&self, trait_: DefId, self_ty: Ty) -> Vec<DefId> {
+        match self.tcx().kind(self_ty) {
+            TyKind::Adt(adt, _) => self.ctxt.impls_of_trait_for(trait_, adt).to_vec(),
+            TyKind::Int(_)
+            | TyKind::Uint(_)
+            | TyKind::Float(_)
+            | TyKind::Bool
+            | TyKind::Char
+            | TyKind::Str => (self.ctxt.impls_of_trait(trait_).iter().copied())
+                .filter(|&imp| {
+                    (self.ctxt.impl_trait_ref(imp)).is_some_and(|head| head.self_ty == self_ty)
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The trait method `method` at `Self` = the type of `head`, with fresh
+    /// arguments.
     pub(super) fn trait_item_through(
         &mut self,
+        named: DefId,
         method: DefId,
-        adt: DefId,
+        head: Ty,
         args: &Option<Vec<HirType>>,
         span: Span,
     ) -> Ty {
@@ -754,14 +781,18 @@ impl Checker<'_, '_> {
             .parent
             .expect("a trait's method");
         let own = self.ctxt.generics_of(trait_).params.len();
-        let generics = self.ctxt.generics_of(adt);
-        let mut adt_args: Vec<GenericArg> = (0..generics.lifetimes.len())
-            .map(|_| GenericArg::Region(Region::Erased))
-            .collect();
-        for _ in 0..generics.params.len() {
-            adt_args.push(GenericArg::Ty(self.infcx.var_at(VarKind::General, span)));
-        }
-        let self_ty = self.tcx().intern(TyKind::Adt(adt, Substs::new(adt_args)));
+        let self_ty = if let TyKind::Adt(adt, _) = self.tcx().kind(head) {
+            let generics = self.ctxt.generics_of(adt);
+            let mut adt_args: Vec<GenericArg> = (0..generics.lifetimes.len())
+                .map(|_| GenericArg::Region(Region::Erased))
+                .collect();
+            for _ in 0..generics.params.len() {
+                adt_args.push(GenericArg::Ty(self.infcx.var_at(VarKind::General, span)));
+            }
+            self.tcx().intern(TyKind::Adt(adt, Substs::new(adt_args)))
+        } else {
+            head
+        };
         if let Some(slot) = substs.tys().nth(own) {
             self.infcx.unify(slot, self_ty);
         }
@@ -771,8 +802,95 @@ impl Checker<'_, '_> {
             self_ty,
             substs: Substs::new(substs.0[..own].to_vec()),
         };
-        self.overlap_calls.push((reference, span));
+        // After the trait's and `Self` come the method's own.
+        let method_args = substs.tys().skip(own + 1).collect();
+        self.overlap_calls
+            .push((reference, span, named, method_args));
         self.tcx().intern(TyKind::FnDef(method, substs))
+    }
+
+    /// The output of a call through [`Self::trait_item_through`] with the trait's
+    /// `output`, once its arguments are checked. Where they do not decide the impl for
+    /// a primitive type, it is the first, as where the program has none of its own.
+    pub(super) fn settle_overlap(&mut self, callee: &HirExpr, output: Ty) -> Ty {
+        let known = self.normalize(output);
+        let settled = self.settled_impl_method(callee.span, known);
+        let Some((id, reference, method_args)) = settled else {
+            return output;
+        };
+        let pkg = self.ctxt.pkg();
+        let head = (pkg.def(id).parent).and_then(|imp| self.ctxt.impl_trait_ref(imp));
+        let (Some(head), Some(sig)) = (head, self.ctxt.fn_sig(id)) else {
+            return output;
+        };
+        let substs = self.instantiate(id, &None, callee.span);
+        // The method's own are those of the call, written or not.
+        let given = substs.tys().count().saturating_sub(method_args.len());
+        for (own, ty) in substs.tys().skip(given).zip(method_args) {
+            self.infcx.unify(own, ty);
+        }
+        self.register_predicates(id, &substs, callee.span);
+        for (open, ty) in reference.substs.tys().zip(head.substs.tys()) {
+            let ty = substs.subst(self.tcx(), ty);
+            self.infcx.unify(open, ty);
+        }
+        if self.is_opaque(output) {
+            // The impl's type is another than the trait's, so its method is the callee.
+            let ty = self.tcx().intern(TyKind::FnDef(id, substs.clone()));
+            self.record(callee.id, ty);
+        }
+        let output = self.instantiate_ty(id, &substs, sig.output);
+        self.normalize(output)
+    }
+
+    /// The impl's method [`Self::settle_overlap`] takes, the trait and the method's
+    /// own arguments.
+    fn settled_impl_method(&self, callee: Span, output: Ty) -> Option<(DefId, TraitRef, Vec<Ty>)> {
+        let mut calls = self.overlap_calls.iter().rev();
+        let (reference, _, first, method_args) = calls.find(|call| call.1 == callee)?;
+        if matches!(self.tcx().kind(reference.self_ty), TyKind::Adt(..)) {
+            return None;
+        }
+        let mut open = reference.substs.tys().map(|ty| self.infcx.resolve(ty));
+        let unknown = |ty: Ty| self.infcx.var_kind_of(ty) == Some(VarKind::General);
+        let id = if reference.substs.tys().next().is_some() && open.all(unknown) {
+            *first
+        } else if self.is_opaque(output) || self.is_unsettled(output) {
+            let pkg = self.ctxt.pkg();
+            let solver = self.solver();
+            let (self_ty, env) = (reference.self_ty, &self.param_env);
+            match solver.source_fitting(reference, self_ty, env) {
+                Some(ImplSource::Impl(imp, _)) => {
+                    let name = pkg.def(*first).name;
+                    (pkg.children(imp).iter().copied())
+                        .find(|&child| pkg.def(child).name == name)?
+                }
+                Some(_) => return None,
+                // More than one fits, as for a `Vec<_>`. The type of the result would stay
+                // open and differ from that of a call whose arguments are known.
+                None => {
+                    let imp = pkg.def(*first).parent?;
+                    let fits = solver.may_apply(imp, reference, self_ty, env, 4);
+                    fits.then_some(*first)?
+                }
+            }
+        } else {
+            return None;
+        };
+        Some((id, reference.clone(), method_args.clone()))
+    }
+
+    /// Whether `ty` has an associated type of an impl not decided yet.
+    fn is_unsettled(&self, ty: Ty) -> bool {
+        let ty = self.infcx.resolve(ty);
+        self.tcx()
+            .flags(ty)
+            .intersects(shiba_types::TyFlags::PROJECTION)
+            && ty.has_infer(self.tcx())
+    }
+
+    fn is_opaque(&self, ty: Ty) -> bool {
+        matches!(self.tcx().kind(self.infcx.resolve(ty)), TyKind::Opaque(..))
     }
 
     /// `E0722` for an [`Self::overlapping_impl_item`] call whose arguments
@@ -780,7 +898,7 @@ impl Checker<'_, '_> {
     /// generic "never constrained" does not repeat it.
     pub(super) fn check_overlap_calls(&mut self) {
         let tcx = self.tcx();
-        for (reference, span) in std::mem::take(&mut self.overlap_calls) {
+        for (reference, span, ..) in std::mem::take(&mut self.overlap_calls) {
             let open: Vec<Ty> = (reference.substs.tys())
                 .map(|ty| self.infcx.resolve(ty))
                 .filter(|ty| ty.has_infer(tcx))
@@ -789,11 +907,7 @@ impl Checker<'_, '_> {
                 continue;
             }
             let self_ty = self.infcx.resolve(reference.self_ty);
-            let TyKind::Adt(adt, _) = tcx.kind(self_ty) else {
-                continue;
-            };
-            let impls: Vec<String> = (self.ctxt.impls_of_trait_for(reference.trait_, adt))
-                .iter()
+            let impls: Vec<String> = (self.impls_for_head(reference.trait_, self_ty).iter())
                 .filter_map(|&imp| self.ctxt.impl_trait_ref(imp))
                 .map(|head| format!("`{}`", head.display(tcx)))
                 .collect();

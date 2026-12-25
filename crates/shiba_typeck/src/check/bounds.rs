@@ -668,9 +668,10 @@ impl Checker<'_, '_> {
                 self.open_bounds.push(index);
                 continue;
             }
-            let actual = self
-                .solver()
-                .trait_args_of(&obligation, self_ty, &self.param_env);
+            let solver = self.solver();
+            let actual = solver
+                .trait_args_of(&obligation, self_ty, &self.param_env)
+                .or_else(|| solver.trait_args_fitting(&obligation, self_ty, &self.param_env));
             let Some(actual) = actual.filter(|actual| actual.len() == args.len()) else {
                 self.open_bounds.push(index);
                 continue;

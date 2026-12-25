@@ -922,6 +922,7 @@ impl Shared<'_> {
             cfg_shadow: None,
             lone_name: false,
             block_uses: Vec::new(),
+            block_consts: Vec::new(),
             body_seeds: Vec::new(),
             not_prelude: std::cell::OnceCell::new(),
             collected: self.collected,
@@ -1070,6 +1071,9 @@ struct Resolver<'a> {
     lone_name: bool,
     /// The names `use` binds in the enclosing blocks, innermost last.
     block_uses: Vec<(Symbol, DefId)>,
+    /// The constants of the enclosing blocks, each with the length `block_uses`
+    /// had: what comes after is further in.
+    block_consts: Vec<(DefId, usize)>,
     /// What [`Lowering`] seeds a body's outermost scope with; see
     /// [`Lowering::local_item`]. Empty outside a block-item lowering.
     body_seeds: Vec<(Symbol, DefId)>,
@@ -1378,6 +1382,7 @@ impl<'a> Resolver<'a> {
             cfg_shadow: None,
             lone_name: false,
             block_uses: Vec::new(),
+            block_consts: Vec::new(),
             body_seeds: Vec::new(),
             not_prelude: std::cell::OnceCell::new(),
             owners: Vec::new(),
@@ -2194,7 +2199,7 @@ struct Lowering<'r, 'a> {
     /// block items over the whole block, bodies included).
     seeds: Vec<(Symbol, DefId)>,
     /// How many block `use` names each scope started with.
-    use_marks: Vec<usize>,
+    use_marks: Vec<(usize, usize)>,
     /// One entry per enclosing loop, holding its label.
     loops: Vec<Option<Symbol>>,
     /// The parameters of this fn or closure, so a repeat is an error.

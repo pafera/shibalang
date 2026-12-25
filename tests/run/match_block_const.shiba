@@ -1,0 +1,140 @@
+//! stdout:
+//! small limit other
+//! in range, out of range
+//! key other
+//! inner outer
+//! before its line
+//! 1 other
+//! 10 20 10 20 10 20 20 10
+//! exit: 0
+// A constant of a function or block is a pattern in all of its block, as one of
+// a module is.
+const LIMIT: i32 = 100
+
+fn name(n: i32) -> &'static str {
+    const SMALL: i32 = 1
+    const LIMIT: i32 = 7
+    match n {
+        SMALL => "small"
+        LIMIT => "limit"
+        _ => "other"
+    }
+}
+
+fn ranged(n: u8) -> &'static str {
+    const LOW: u8 = b'a'
+    const HIGH: u8 = b'f'
+    match n {
+        LOW..=HIGH => "in range"
+        _ => "out of range"
+    }
+}
+
+fn text(s: &str) -> &'static str {
+    const KEY: &str = "key"
+    if let KEY = s {
+        return "key"
+    }
+    "other"
+}
+
+fn nested(n: i32) -> &'static str {
+    {
+        const LIMIT: i32 = 3
+        fn inner(n: i32) -> bool {
+            match n {
+                LIMIT => true
+                _ => false
+            }
+        }
+        if inner(n) {
+            return "inner"
+        }
+    }
+    match n {
+        LIMIT => "outer"
+        _ => "none"
+    }
+}
+
+fn later(n: Option<i32>) -> &'static str {
+    let found = match n {
+        Some(LAST) => "before its line"
+        _ => "none"
+    }
+    const LAST: i32 = 9
+    found
+}
+
+#[derive(PartialEq, Eq)]
+enum E {
+    A
+    B
+}
+
+// A `use` further in than the constant names the variant, one further out does not.
+fn variant(e: E) -> i32 {
+    const A: E = E::B
+    {
+        use E::A
+        match e {
+            A => 10
+            _ => 20
+        }
+    }
+}
+
+fn glob(e: E) -> i32 {
+    const A: i32 = 7
+    fn inner(e: E) -> i32 {
+        use E::*
+        match e {
+            A => 10
+            B => 20
+        }
+    }
+    inner(e)
+}
+
+fn around(e: E) -> i32 {
+    const A: E = E::B
+    {
+        use E::A
+        fn inner(e: E) -> i32 {
+            match e {
+                A => 10
+                _ => 20
+            }
+        }
+        inner(e)
+    }
+}
+
+fn constant(e: E) -> i32 {
+    use E::A
+    {
+        const A: E = E::B
+        match e {
+            A => 10
+            _ => 20
+        }
+    }
+}
+
+fn main() {
+    println("{} {} {}", name(1), name(7), name(100))
+    println("{}, {}", ranged(b'c'), ranged(b'z'))
+    println("{} {}", text("key"), text("no"))
+    println("{} {}", nested(3), nested(100))
+    println("{}", later(Some(9)))
+    let pick = fn(pair: (i32, i32)) {
+        const ONE: i32 = 1
+        match pair {
+            (ONE, _) | (_, ONE) => "1"
+            _ => "other"
+        }
+    }
+    println("{} {}", pick((5, 1)), pick((2, 2)))
+    print("{} {} {} {} ", variant(E::A), variant(E::B), glob(E::A), glob(E::B))
+    println("{} {} {} {}", around(E::A), around(E::B), constant(E::A), constant(E::B))
+}

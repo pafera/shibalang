@@ -69,13 +69,15 @@ impl<'r, 'a> Lowering<'r, 'a> {
                 self.scopes[0].insert(name, Binding::Item(id));
             }
         }
-        self.use_marks.push(self.r.block_uses.len());
+        let marks = (self.r.block_uses.len(), self.r.block_consts.len());
+        self.use_marks.push(marks);
     }
 
     pub(super) fn pop_scope(&mut self) {
         self.scopes.pop();
-        if let Some(mark) = self.use_marks.pop() {
-            self.r.block_uses.truncate(mark);
+        if let Some((uses, consts)) = self.use_marks.pop() {
+            self.r.block_uses.truncate(uses);
+            self.r.block_consts.truncate(consts);
         }
     }
 
@@ -217,6 +219,10 @@ impl<'r, 'a> Lowering<'r, 'a> {
                 if plain {
                     if let Some(id) = self.r.alloc_item(self.owner, item) {
                         self.local_items.insert(item.id, id);
+                        if matches!(item.kind, ast::ItemKind::Const(_)) {
+                            let uses = self.r.block_uses.len();
+                            self.r.block_consts.push((id, uses));
+                        }
                         let name = self.r.package.def(id).name;
                         if let Some(scope) = self.scopes.last_mut() {
                             scope.insert(name, Binding::Item(id));
@@ -1546,6 +1552,9 @@ impl<'r, 'a> Lowering<'r, 'a> {
         // A constant lives in the value namespace.
         if path.segments.len() == 1 {
             let name = path.segments[0].name;
+            if let Some(id) = self.block_const(name) {
+                return hir::PatKind::Res(Res::Def(id));
+            }
             let ctx = &self.ctx;
             let in_types = self.r.item_in_scope(ctx.module, name, true).is_some()
                 || self.r.item_in_scope(self.r.root(), name, true).is_some();
@@ -1556,6 +1565,28 @@ impl<'r, 'a> Lowering<'r, 'a> {
         let res = self.r.path_res(&self.ctx, path, true);
         let res = self.ambiguous_pat_const(path, res);
         hir::PatKind::Res(res)
+    }
+
+    /// The constant of a block that `name` is in a pattern. A `use` further in
+    /// may have named a variant, a struct or another constant so.
+    fn block_const(&self, name: Symbol) -> Option<DefId> {
+        let Some(Binding::Item(id)) = self.lookup(name) else {
+            return None;
+        };
+        if self.r.package.def(id).kind != DefKind::Const {
+            return None;
+        }
+        let uses = &self.r.block_uses;
+        let own = self.r.block_consts.iter().rfind(|(own, _)| *own == id);
+        let from = match own {
+            Some(&(_, from)) => from,
+            None => uses.iter().rposition(|&bound| bound == (name, id))? + 1,
+        };
+        let hidden = uses[from..].iter().any(|&(bound, other)| {
+            let kind = self.r.package.def(other).kind;
+            bound == name && matches!(kind, DefKind::Variant | DefKind::Struct | DefKind::Const)
+        });
+        (!hidden).then_some(id)
     }
 
     /// `H::S` as a pattern where two traits in scope give `H` a const

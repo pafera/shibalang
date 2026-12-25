@@ -1,0 +1,149 @@
+//! stdout:
+//! 5 5 6 6 5
+//! 3 b
+//! conv true
+//! conv true
+//! conv true
+//! exit: 0
+// `&W<i32>: Borrow<W<_>>`: what is known of the bound's argument decides
+// between `Borrow<T> for T` and `Borrow<T> for &T`, and so gives the rest.
+use std::borrow::Borrow
+use std::fmt::Display
+
+struct W<T>(T)
+
+fn shown<T>(x: impl Borrow<W<T>>) -> String where T: Display {
+    let w: &W<T> = x.borrow()
+    w.0.to_string()
+}
+
+fn named<X, T>(x: X) -> String where X: Borrow<W<T>>, T: Display {
+    let w: &W<T> = x.borrow()
+    shown(w)
+}
+
+fn first<T>(x: impl Borrow<[T]>) -> Option<T> where T: Clone {
+    x.borrow().first().cloned()
+}
+
+impl<T> W<T> {
+    fn with<U>(&self, other: impl Borrow<W<U>>) -> (&T, U) where U: Clone {
+        (&self.0, other.borrow().0.clone())
+    }
+}
+
+// Two impls can give `Tag<Pair<_, _>>` here, though the first has a `where` that
+// is still open, so the one for `String` is not it.
+struct Pair<A, B>(A, B)
+
+struct Y<S>(S)
+
+trait Conv<T> {}
+
+impl Conv<i32> for u8 {}
+
+impl Conv<i64> for u8 {}
+
+trait Tag<A> {
+    fn tag(&self) -> &'static str
+}
+
+impl<T, S> Tag<Pair<T, u8>> for Y<S> where S: Conv<T> {
+    fn tag(&self) -> &'static str {
+        "conv"
+    }
+}
+
+// The same with that `where` behind another impl.
+struct Z<S>(S)
+
+trait Mid<T> {}
+
+impl<T, S> Mid<T> for S where S: Conv<T> {}
+
+impl<T, S> Tag<Pair<T, u8>> for Z<S> where S: Mid<T> {
+    fn tag(&self) -> &'static str {
+        "conv"
+    }
+}
+
+impl Tag<Pair<String, u16>> for Z<u8> {
+    fn tag(&self) -> &'static str {
+        "string"
+    }
+}
+
+impl Tag<Vec<u8>> for Z<u8> {
+    fn tag(&self) -> &'static str {
+        "vec"
+    }
+}
+
+impl Tag<Pair<String, u16>> for Y<u8> {
+    fn tag(&self) -> &'static str {
+        "string"
+    }
+}
+
+impl Tag<Vec<u8>> for Y<u8> {
+    fn tag(&self) -> &'static str {
+        "vec"
+    }
+}
+
+// And for a type that the `where` names by an associated one.
+struct Held<K>(K)
+
+struct Hold
+
+trait Has {
+    type A
+}
+
+impl Has for Hold {
+    type A = Held<u8>
+}
+
+impl<T, K> Mid<T> for Held<K> where K: Conv<T> {}
+
+struct X<S>(S)
+
+impl<T, S> Tag<Pair<T, u8>> for X<S> where S: Has, S::A: Mid<T> {
+    fn tag(&self) -> &'static str {
+        "conv"
+    }
+}
+
+impl Tag<Pair<String, u16>> for X<Hold> {
+    fn tag(&self) -> &'static str {
+        "string"
+    }
+}
+
+impl Tag<Vec<u8>> for X<Hold> {
+    fn tag(&self) -> &'static str {
+        "vec"
+    }
+}
+
+fn tagged<A, B, X>(x: X) -> (Option<Pair<A, B>>, &'static str) where X: Tag<Pair<A, B>> {
+    (None, x.tag())
+}
+
+fn main() {
+    let w = W(5)
+    let six = Box::new(W(6u8))
+    println("{} {} {} {} {}", shown(&w), named(&w), shown(W(6)), named(six), shown(&mut W(5)))
+    let (a, b) = W(3).with(&W("b"))
+    println("{a} {b}")
+    assert(first(vec![1, 2]) == Some(1) && first([3]) == Some(3))
+    let (pair, tag) = tagged(Y(1u8))
+    let pair: Option<Pair<i32, u8>> = pair
+    println("{tag} {}", pair.is_none())
+    let (pair, tag) = tagged(Z(1u8))
+    let pair: Option<Pair<i32, u8>> = pair
+    println("{tag} {}", pair.is_none())
+    let (pair, tag) = tagged(X(Hold))
+    let pair: Option<Pair<i32, u8>> = pair
+    println("{tag} {}", pair.is_none())
+}

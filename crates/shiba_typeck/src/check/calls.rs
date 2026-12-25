@@ -204,6 +204,7 @@ impl Checker<'_, '_> {
     ) -> Ty {
         let span = expr.span;
         let captured: Vec<usize> = self.captures.iter().map(|(_, used)| used.len()).collect();
+        self.callee = Some(callee.span);
         let callee_ty = self.check_expr(callee, None);
         let callee_ty = self.callable_target(callee_ty, callee.span);
         if let TyKind::Closure(id, _) = self.tcx().kind(callee_ty) {
@@ -253,7 +254,10 @@ impl Checker<'_, '_> {
             return output;
         }
         match self.tcx().kind(callee_ty) {
-            TyKind::FnDef(id, substs) => self.call_fn(id, &substs, args, span, expected),
+            TyKind::FnDef(id, substs) => {
+                let output = self.call_fn(id, &substs, args, span, expected);
+                self.settle_overlap(callee, output)
+            }
             TyKind::FnPtr(inputs, output) => {
                 if inputs.len() != args.len() {
                     self.arity(inputs.len(), args.len(), span);
