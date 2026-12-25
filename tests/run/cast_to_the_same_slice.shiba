@@ -1,4 +1,5 @@
-//! stdout: [97, 98] 2 x
+//! stdout:
+//! [97, 98] 2 x
 //! exit: 0
 // A cast that changes nothing keeps the length of a slice, also in LLVM code.
 fn main() {

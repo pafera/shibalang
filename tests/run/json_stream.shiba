@@ -1,4 +1,5 @@
-//! stdout: 1 [2] "x" | 9
+//! stdout:
+//! 1 [2] "x" | 9
 //! [1] true
 //! Ok(1) Ok(2) Err 4
 //! Err Err 1

@@ -1,4 +1,5 @@
-//! stdout: 4 3 4 4
+//! stdout:
+//! 4 3 4 4
 //! 1
 //! true false false
 //! {"a":1,"b_r":"x"} 1

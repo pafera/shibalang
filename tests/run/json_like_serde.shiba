@@ -1,4 +1,5 @@
-//! stdout: Some(U)
+//! stdout:
+//! Some(U)
 //! Some(U)
 //! None
 //! None
