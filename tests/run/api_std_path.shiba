@@ -64,9 +64,13 @@
 //! "x//y/."
 //! "x//y.md" "x/md"
 //! exit: 0
-// `Path` arguments.
+// `Path` arguments. Windows joins with a `\`.
 use std::path::Path
 use std::path::PathBuf
+
+fn shown(path: PathBuf) -> String {
+    format("{path:?}").replace("\\\\", "/")
+}
 
 fn main() {
     let n = String::from("x.rs")
@@ -75,34 +79,34 @@ fn main() {
     for base in ["a/b.txt", "a/", "/", "", "..", ".h", "a.tar.gz", "x//y/."] {
         let p = Path::new(base)
         println(
-            "{:?} {:?} {:?}",
-            p.with_extension("o"),
-            p.with_extension(&e),
-            p.with_extension(e.clone()),
+            "{} {} {}",
+            shown(p.with_extension("o")),
+            shown(p.with_extension(&e)),
+            shown(p.with_extension(e.clone())),
         )
         println(
-            "{:?} {:?} {:?}",
-            p.with_extension(""),
-            p.with_extension(Path::new("p")),
-            p.with_extension(&PathBuf::from("q")),
+            "{} {} {}",
+            shown(p.with_extension("")),
+            shown(p.with_extension(Path::new("p"))),
+            shown(p.with_extension(&PathBuf::from("q"))),
         )
         println(
-            "{:?} {:?} {:?}",
-            p.with_file_name("n"),
-            p.with_file_name(&n),
-            p.with_file_name(&pb),
+            "{} {} {}",
+            shown(p.with_file_name("n")),
+            shown(p.with_file_name(&n)),
+            shown(p.with_file_name(&pb)),
         )
         println(
-            "{:?} {:?} {:?}",
-            p.with_file_name(n.clone()),
-            p.with_file_name(pb.clone()),
-            p.with_file_name(Path::new("w")),
+            "{} {} {}",
+            shown(p.with_file_name(n.clone())),
+            shown(p.with_file_name(pb.clone())),
+            shown(p.with_file_name(Path::new("w"))),
         )
-        println("{:?} {:?} {:?}", p.join(&n), p.join(&pb), p.join(Path::new("w")))
+        println("{} {} {}", shown(p.join(&n)), shown(p.join(&pb)), shown(p.join(Path::new("w"))))
         println("{} {} {}", p.starts_with(&n), p.starts_with("a"), p.starts_with(&pb))
         let owned: PathBuf = p.to_owned()
-        println("{owned:?}")
+        println("{}", shown(owned.clone()))
         let q = owned.with_extension(&e)
-        println("{q:?} {:?}", owned.with_file_name(e.clone()))
+        println("{} {}", shown(q), shown(owned.with_file_name(e.clone())))
     }
 }
