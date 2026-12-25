@@ -6,7 +6,7 @@
 
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
@@ -29,12 +29,14 @@ const EVERY: u32 = 16;
 #[must_use]
 pub(crate) fn dir(default_on: bool) -> Option<PathBuf> {
     use std::env::var_os;
+    // A compiler that cannot tell which it is shares nothing.
     resolve(
         default_on,
         var_os("SHIBA_SHARED_CACHE"),
         var_os("SHIBA_HOME"),
         var_os("HOME"),
     )
+    .filter(|_| compiler().is_some())
 }
 
 fn resolve(
@@ -64,16 +66,24 @@ fn cap() -> u64 {
     mb << 20
 }
 
-/// The compiler's identity for the store: the bytes of its resolved binary,
-/// so a copy of it is the same compiler wherever it sits.
-pub(crate) fn compiler() -> Key {
-    static HASH: OnceLock<Key> = OnceLock::new();
+/// The binary this process runs. On Linux that holds after another took its
+/// place, as an upgrade beside a running daemon does; its path is no use then.
+pub(crate) fn binary() -> Option<fs::File> {
+    #[cfg(target_os = "linux")]
+    if let Ok(file) = fs::File::open("/proc/self/exe") {
+        return Some(file);
+    }
+    fs::File::open(std::env::current_exe().ok()?).ok()
+}
+
+/// The compiler's identity for the store: the bytes of its binary, so a copy
+/// of it is the same compiler wherever it sits. `None` when they cannot be read.
+pub(crate) fn compiler() -> Option<Key> {
+    static HASH: OnceLock<Option<Key>> = OnceLock::new();
     *HASH.get_or_init(|| {
-        let exe = std::env::current_exe()
-            .ok()
-            .map(|exe| exe.canonicalize().unwrap_or(exe));
-        let bytes = exe.and_then(|exe| fs::read(exe).ok()).unwrap_or_default();
-        crate::incremental::content_key(&bytes)
+        let mut bytes = Vec::new();
+        binary()?.read_to_end(&mut bytes).ok()?;
+        (!bytes.is_empty()).then(|| crate::incremental::content_key(&bytes))
     })
 }
 

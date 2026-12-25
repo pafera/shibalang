@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use std::hash::Hasher;
@@ -153,17 +153,18 @@ pub(crate) fn compiler(hasher: &mut KeyHash) {
     let exe = std::env::current_exe()
         .ok()
         .map(|exe| exe.canonicalize().unwrap_or(exe));
-    let meta = exe.as_ref().and_then(|exe| fs::metadata(exe).ok());
     field(hasher, format!("{exe:?}").as_bytes());
-    field(
-        hasher,
-        &meta.as_ref().map_or(0, fs::Metadata::len).to_le_bytes(),
-    );
-    let mtime = meta
-        .and_then(|meta| meta.modified().ok())
-        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |time| time.as_nanos());
-    field(hasher, &mtime.to_le_bytes());
+    // The first answer is kept: a binary put in this one's place is not it.
+    static STAMP: OnceLock<(u64, u128)> = OnceLock::new();
+    let (len, time) = STAMP.get_or_init(|| {
+        let meta = crate::store::binary().and_then(|file| file.metadata().ok());
+        let stamp = meta.and_then(|meta| Some((meta.len(), meta.modified().ok()?)));
+        // An unknown compiler is no other one.
+        let (len, time) = stamp.unwrap_or_else(|| (0, SystemTime::now()));
+        (len, mtime_nanos(time))
+    });
+    field(hasher, &len.to_le_bytes());
+    field(hasher, &time.to_le_bytes());
 }
 
 /// The bindings of one `import c`, kept while the compiler, the header's
@@ -264,7 +265,9 @@ impl GlobalKey<'_> {
 pub fn shared_global(options: &Options, llvm: bool, mut files: Vec<PathBuf>) -> Key {
     let mut hasher = KeyHash::new();
     field(&mut hasher, &CACHE_FORMAT.to_le_bytes());
-    field(&mut hasher, &crate::store::compiler().0);
+    // Without a compiler key the store is off.
+    let compiler = crate::store::compiler().map(|key| key.0);
+    field(&mut hasher, compiler.as_ref().map_or(&[], |key| &key[..]));
     field(&mut hasher, options.target.to_string().as_bytes());
     field(&mut hasher, format!("{:?}", options.profile).as_bytes());
     field(

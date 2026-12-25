@@ -5226,6 +5226,63 @@ fn a_dev_profile_opt_2_inlines_and_keeps_its_checks() {
     );
 }
 
+/// A compiler whose binary was replaced while it runs, as an upgrade does to a
+/// daemon's, is still the compiler it was: it finds what a copy of it stored, and
+/// stores nothing under a key that other versions would share.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_replaced_compiler_keeps_its_key_in_the_shared_store() {
+    use std::os::fd::AsRawFd;
+
+    let store = tempfile::tempdir().expect("store");
+    let bin = tempfile::tempdir().expect("bin");
+    let copy = bin.path().join("shibac");
+    crate::copy_executable(env!("CARGO_BIN_EXE_shibac"), &copy);
+    let build = |exe: &Path| {
+        let dir = tempfile::tempdir().expect("dir");
+        fs::create_dir_all(dir.path().join("src")).expect("src");
+        fs::write(
+            dir.path().join("shiba.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        )
+        .expect("manifest");
+        fs::write(
+            dir.path().join("src/main.shiba"),
+            "fn main() {\n    println(\"hi\")\n}\n",
+        )
+        .expect("main");
+        let output = Command::new(exe)
+            .current_dir(dir.path())
+            .args(["build", "--std-path"])
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std"))
+            .env("SHIBA_DAEMON", "0")
+            .env("SHIBA_SHARED_CACHE", store.path())
+            .output()
+            .expect("run shibac");
+        assert!(output.status.success(), "{output:?}");
+        let mut units: Vec<PathBuf> = (fs::read_dir(store.path()).expect("store").flatten())
+            .filter(|entry| entry.path().is_dir())
+            .flat_map(|entry| fs::read_dir(entry.path()).expect("entries").flatten())
+            .map(|entry| entry.path())
+            .collect();
+        units.sort();
+        units
+    };
+    let stored = build(&copy);
+    assert!(!stored.is_empty(), "nothing was stored");
+    // The open file outlives its name, so it runs as a replaced one does.
+    let held = fs::File::open(&copy).expect("open");
+    let other = bin.path().join("other");
+    fs::write(&other, "another version").expect("other");
+    fs::rename(&other, &copy).expect("replace the binary");
+    let replaced = PathBuf::from(format!(
+        "/proc/{}/fd/{}",
+        std::process::id(),
+        held.as_raw_fd()
+    ));
+    assert_eq!(build(&replaced), stored);
+}
+
 /// With `[profile.dev] opt = 2` the whole package is one object, so a
 /// second checkout at another path takes it from `SHIBA_SHARED_CACHE` and
 /// links the same binary.
