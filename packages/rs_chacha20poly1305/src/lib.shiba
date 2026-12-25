@@ -1,14 +1,21 @@
-//! ChaCha20-Poly1305 with the API of the Rust crate `chacha20poly1305`.
+//! ChaCha20-Poly1305 and XChaCha20-Poly1305 over the package `aead`, with the names of the
+//! Rust crate `chacha20poly1305`.
 use aead::Aead
+use aead::AeadCore
 use aead::Error
 use aead::KeyInit
+use aead::OsRng
 use aead::Payload
+use array::Bytes
 
 /// 32 bytes.
-pub type Key = [u8; 32]
+pub type Key = Bytes<32>
 
 /// 12 bytes, never used twice under one key.
-pub type Nonce = [u8; 12]
+pub type Nonce = Bytes<12>
+
+/// 24 bytes, never used twice under one key: long enough to be random.
+pub type XNonce = Bytes<24>
 
 /// A cipher with its key.
 #[derive(Clone)]
@@ -16,7 +23,14 @@ pub struct ChaCha20Poly1305 { inner: ciphers::ChaCha20Poly1305 }
 
 impl KeyInit for ChaCha20Poly1305 {
     fn new(key: &Key) -> ChaCha20Poly1305 {
-        ChaCha20Poly1305 { inner: ciphers::ChaCha20Poly1305::new(key) }
+        ChaCha20Poly1305 { inner: ciphers::ChaCha20Poly1305::new(key.array()) }
+    }
+}
+
+impl AeadCore for ChaCha20Poly1305 {
+    type Nonce = Nonce
+    fn generate_nonce(rng: &mut OsRng) -> Nonce {
+        rng.bytes()
     }
 }
 
@@ -26,13 +40,47 @@ impl Aead for ChaCha20Poly1305 {
         Error,
     > where P: Into<Payload<'m>> {
         let payload = plaintext.into()
-        Ok(self.inner.seal(nonce, payload.aad, payload.msg))
+        Ok(self.inner.seal(nonce.array(), payload.aad, payload.msg))
     }
     fn decrypt<'m, P>(&self, nonce: &Nonce, ciphertext: P) -> Result<
         Vec<u8>,
         Error,
     > where P: Into<Payload<'m>> {
         let payload = ciphertext.into()
-        self.inner.open(nonce, payload.aad, payload.msg).map_err(fn(_) { Error {} })
+        self.inner.open(nonce.array(), payload.aad, payload.msg).map_err(fn(_) { Error })
+    }
+}
+
+/// The same with a longer nonce.
+#[derive(Clone)]
+pub struct XChaCha20Poly1305 { inner: ciphers::XChaCha20Poly1305 }
+
+impl KeyInit for XChaCha20Poly1305 {
+    fn new(key: &Key) -> XChaCha20Poly1305 {
+        XChaCha20Poly1305 { inner: ciphers::XChaCha20Poly1305::new(key.array()) }
+    }
+}
+
+impl AeadCore for XChaCha20Poly1305 {
+    type Nonce = XNonce
+    fn generate_nonce(rng: &mut OsRng) -> XNonce {
+        rng.bytes()
+    }
+}
+
+impl Aead for XChaCha20Poly1305 {
+    fn encrypt<'m, P>(&self, nonce: &XNonce, plaintext: P) -> Result<
+        Vec<u8>,
+        Error,
+    > where P: Into<Payload<'m>> {
+        let payload = plaintext.into()
+        Ok(self.inner.seal(nonce.array(), payload.aad, payload.msg))
+    }
+    fn decrypt<'m, P>(&self, nonce: &XNonce, ciphertext: P) -> Result<
+        Vec<u8>,
+        Error,
+    > where P: Into<Payload<'m>> {
+        let payload = ciphertext.into()
+        self.inner.open(nonce.array(), payload.aad, payload.msg).map_err(fn(_) { Error })
     }
 }

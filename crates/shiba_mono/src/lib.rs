@@ -14,7 +14,7 @@ pub use instance::{
     VTABLE_ALIGN, VTABLE_DROP, VTABLE_FIRST_METHOD, VTABLE_SIZE, WIDE_CONST,
 };
 pub use layout::{
-    align_of, const_bytes, const_data_hash, frozen, growth, growth_of, is_sized, layout_of,
+    align_of, const_bytes, const_data_hash, frozen, growth, growth_of, is_sized, layout_of, unwrapped,
     pointer_size, size_of, static_writable, too_big, Abi, ConstData, Layout, Reloc, ScalarTy,
     VariantLayout, Variants,
 };

@@ -68,7 +68,7 @@ package = "http"
 advice = "its `ws` module"
 
 [rand]
-differs = "`rand`: every draw reads the operating system's random source, so it is slower and no generator has a state of its own"
+differs = "`rand`: every draw reads the operating system's random source, so it is slower; a seeded `StdRng` gives the numbers of `rand` 0.9 and 0.10, not those of 0.8"
 advice = "`std::random`: free functions, integer ranges"
 api = ["std::random"]
 
@@ -161,6 +161,11 @@ package = "log"
 advice = "no async: `spawn` is `std::thread::spawn`, `sync` is `std::sync` (with `mpsc`), `net` is `std::net`, `time::sleep` is `std::thread::sleep`; `select!` and `join!` need threads and a channel"
 
 [futures]
+drop = ["FutureExt"]
+advice = "no async: loop over the source, or use threads and `std::sync::mpsc`"
+
+[futures-util]
+drop = ["FutureExt"]
 advice = "no async: loop over the source, or use threads and `std::sync::mpsc`"
 
 [dirs]
@@ -207,7 +212,7 @@ advice = "`std::libc`, or an `extern \"C\"` block"
 differs = "`calamine`: reads only .xlsx and .xlsm, other files are an error; `Error` has `Io`, `Msg` and `WorksheetNotFound`"
 
 [chacha20poly1305]
-differs = "`chacha20poly1305`: `Key` and `Nonce` are plain arrays; no `XChaCha20Poly1305`, `AeadInPlace`, `generate_key` or `generate_nonce`"
+differs = "`chacha20poly1305`: a cipher does not wipe its key from memory when it is dropped; no `AeadInPlace`"
 
 [getrandom]
 differs = "`getrandom`: the program panics if the system's random source fails, where Rust gives an `Err`"

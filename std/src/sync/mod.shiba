@@ -92,6 +92,12 @@ fn deadlock(what: &str) -> ! {
 /// is its guard, and dropping the error releases it.
 pub struct PoisonError<G> { guard: G }
 
+/// What `lock_result` gives.
+pub type LockResult<G> = Result<G, PoisonError<G>>
+
+/// What `try_lock_result` gives.
+pub type TryLockResult<G> = Result<G, TryLockError<G>>
+
 impl<G> PoisonError<G> {
     /// The guard.
     pub fn into_inner(self) -> G {

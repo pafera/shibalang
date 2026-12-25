@@ -2133,33 +2133,7 @@ impl Checker<'_, '_> {
     /// Whether `item` is visible from the body being checked: a private one where the
     /// body sits in the item's module or one nested in it, a `pub(package)` one in its package.
     pub(super) fn visible_from_here(&self, item: DefId) -> bool {
-        match self.ctxt.pkg().def(item).vis {
-            shiba_ast::Vis::Public => return true,
-            shiba_ast::Vis::Package => {
-                let pkg = self.ctxt.pkg();
-                return pkg.package_of(item) == pkg.package_of(self.owner);
-            }
-            shiba_ast::Vis::Private => {}
-        }
-        let Some(parent) = self.ctxt.pkg().def(item).parent else {
-            return true;
-        };
-        let Some(home) = self.module_of(parent) else {
-            return true;
-        };
-        let mut current = self.module_of(self.owner);
-        while let Some(module) = current {
-            if module == home {
-                return true;
-            }
-            current = self
-                .ctxt
-                .pkg()
-                .def(module)
-                .parent
-                .and_then(|parent| self.module_of(parent));
-        }
-        false
+        probe::visible_in(self.ctxt.pkg(), self.owner, item)
     }
 
     /// `ty` with every reference layer peeled.

@@ -1,0 +1,106 @@
+//! Kinds of random values, for `sample` and `sample_iter`.
+use pkg::RngCore
+use pkg::SampleRange
+use pkg::Standard
+
+/// What gives random values of type `T`.
+pub trait Distribution<T> {
+    fn sample<R>(&self, rng: &mut R) -> T where R: RngCore
+    /// Values without end.
+    fn sample_iter<R>(self, rng: R) -> Iter<Self, R, T> where R: RngCore, Self: Sized {
+        Iter {
+            distr: self,
+            rng,
+            item: std::marker::PhantomData,
+        }
+    }
+}
+
+/// Text of random characters.
+pub trait SampleString {
+    fn append_string<R>(&self, rng: &mut R, string: &mut String, len: usize) where R: RngCore
+    fn sample_string<R>(&self, rng: &mut R, len: usize) -> String where R: RngCore {
+        let mut string = String::new()
+        self.append_string(rng, &mut string, len)
+        string
+    }
+}
+
+/// What `random` gives.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StandardUniform
+
+/// The ASCII letters and digits, as `u8`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Alphanumeric
+
+/// The ASCII letters, as `u8`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Alphabetic
+
+impl<T> Distribution<T> for StandardUniform where T: Standard {
+    fn sample<R>(&self, rng: &mut R) -> T where R: RngCore {
+        T::sample(rng)
+    }
+}
+
+impl Distribution<u8> for Alphanumeric {
+    fn sample<R>(&self, rng: &mut R) -> u8 where R: RngCore {
+        let all = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+        loop {
+            let at = (rng.next_u32() >> 26) as usize
+            if at < all.len() {
+                return all[at]
+            }
+        }
+    }
+}
+
+impl Distribution<u8> for Alphabetic {
+    fn sample<R>(&self, rng: &mut R) -> u8 where R: RngCore {
+        let at: u8 = (0u8..52).sample_single(rng)
+        if at < 26 {
+            b'A' + at
+        } else {
+            b'a' + at - 26
+        }
+    }
+}
+
+impl SampleString for StandardUniform {
+    fn append_string<R>(&self, rng: &mut R, string: &mut String, len: usize) where R: RngCore {
+        for _ in 0..len {
+            string.push(char::sample(rng))
+        }
+    }
+}
+
+impl SampleString for Alphanumeric {
+    fn append_string<R>(&self, rng: &mut R, string: &mut String, len: usize) where R: RngCore {
+        for _ in 0..len {
+            string.push(self.sample(rng) as char)
+        }
+    }
+}
+
+impl SampleString for Alphabetic {
+    fn append_string<R>(&self, rng: &mut R, string: &mut String, len: usize) where R: RngCore {
+        for _ in 0..len {
+            string.push(self.sample(rng) as char)
+        }
+    }
+}
+
+/// See `Distribution::sample_iter`.
+pub struct Iter<D, R, T> {
+    distr: D
+    rng: R
+    item: std::marker::PhantomData<T>
+}
+
+impl<D, R, T> Iterator for Iter<D, R, T> where D: Distribution<T>, R: RngCore {
+    type Item = T
+    fn next(&mut self) -> Option<T> {
+        Some(self.distr.sample(&mut self.rng))
+    }
+}

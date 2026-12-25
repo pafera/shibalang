@@ -89,6 +89,7 @@ pub fn build(
             name: plan.name.clone(),
             dir: plan.dir.clone(),
             cargo: package.name.clone(),
+            edition: package.edition,
             files: plan.modules.len(),
             lines: 0,
             tests: 0,

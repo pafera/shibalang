@@ -100,6 +100,8 @@ pub struct Solver<'a, 'pkg> {
     bindings: &'a [(Ty, DefId, Ty)],
     /// The item whose `Param`s these are, for their `?Sized`.
     owner: Option<DefId>,
+    /// Method lookup passes over the inherent methods `owner` may not name.
+    visible_only: Cell<bool>,
     /// The `#[not_prelude]` traits in scope at the call being looked up.
     scope: &'pkg [DefId],
     /// Every `#[not_prelude]` trait counts as in scope (for a hint).
@@ -155,6 +157,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             sigs: None,
             bindings: &[],
             owner: None,
+            visible_only: Cell::new(false),
             scope: &[],
             any_scope: false,
             depth: Cell::new(0),
@@ -1838,12 +1841,30 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
     /// Every method called `name` that `ty` accepts, as rustc probes: at each
     /// dereference `T` (references, `Box`, user `Deref`, then an array's
     /// slice), those whose `self` is `T`, then `&T`, then `&mut T`.
+    ///
+    /// A private one gives way to any other, as in Rust; alone it is found, for the error.
     pub fn method_candidates(
         &self,
         ty: Ty,
         name: Symbol,
         param_env: &[TraitRef],
     ) -> Vec<probe::Candidate> {
+        let found = self.candidates(ty, name, param_env);
+        let hidden = |def| (self.owner).is_some_and(|at| !probe::visible_in(self.ctxt.pkg(), at, def));
+        if !(found.iter()).any(|one| one.trait_.is_none() && hidden(one.def)) {
+            return found;
+        }
+        self.visible_only.set(true);
+        let seen = self.candidates(ty, name, param_env);
+        self.visible_only.set(false);
+        if seen.is_empty() {
+            found
+        } else {
+            seen
+        }
+    }
+
+    fn candidates(&self, ty: Ty, name: Symbol, param_env: &[TraitRef]) -> Vec<probe::Candidate> {
         let tcx = self.tcx();
         let mut steps = vec![self.infcx.resolve(ty)];
         while let Some(&step) = steps.last() {
@@ -1964,6 +1985,11 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         let mut out = Vec::new();
         for &(id, def, how) in self.impls_named(name).iter() {
             if takes.is_some_and(|takes| takes != how) || self.ctxt.impl_trait_ref(id).is_some() {
+                continue;
+            }
+            if self.visible_only.get()
+                && (self.owner).is_some_and(|at| !probe::visible_in(self.ctxt.pkg(), at, def))
+            {
                 continue;
             }
             let Some(self_ty) = self.ctxt.type_of(id) else {

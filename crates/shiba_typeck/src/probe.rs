@@ -36,6 +36,39 @@ pub(crate) fn named(ctxt: &GlobalCtxt<'_>, name: &str, kind: DefKind) -> Option<
 /// How many steps one autoderef takes (SPEC §3.6), as SIR peels.
 pub(crate) const AUTODEREF_STEPS: usize = 8;
 
+/// The module `id` is, or is declared in. A block's items are as visible as their function's.
+pub(crate) fn module_of(pkg: &shiba_hir::Package, mut id: DefId) -> Option<DefId> {
+    loop {
+        let data = pkg.def(id);
+        if data.kind == DefKind::Mod && !data.is_block() {
+            return Some(id);
+        }
+        id = data.parent?;
+    }
+}
+
+/// Whether the body of `owner` may name `item`: a private one where the body sits in the
+/// item's module or one nested in it, a `pub(package)` one in its package.
+pub(crate) fn visible_in(pkg: &shiba_hir::Package, owner: DefId, item: DefId) -> bool {
+    let data = pkg.def(item);
+    match data.vis {
+        shiba_ast::Vis::Public => return true,
+        shiba_ast::Vis::Package => return pkg.package_of(item) == pkg.package_of(owner),
+        shiba_ast::Vis::Private => {}
+    }
+    let Some(home) = data.parent.and_then(|parent| module_of(pkg, parent)) else {
+        return true;
+    };
+    let mut current = module_of(pkg, owner);
+    while let Some(module) = current {
+        if module == home {
+            return true;
+        }
+        current = (pkg.def(module).parent).and_then(|parent| module_of(pkg, parent));
+    }
+    false
+}
+
 /// `ty` with one reference, pointer or `Box` peeled off.
 pub(crate) fn deref_once(ctxt: &GlobalCtxt<'_>, ty: Ty) -> Option<Ty> {
     let tcx = ctxt.tcx();

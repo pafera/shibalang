@@ -404,6 +404,11 @@ const ALWAYS: [&str; 4] = [
      dropped, `main`'s values included",
 ];
 
+/// True of every program before Rust's 2024 edition.
+const EDITION_2021: &str = "Temporary values are dropped as in Rust's 2024 edition: those of an \
+     `if let` before its `else` runs, and those of a block's last expression before its locals. \
+     It matters where a `Drop` has an effect, such as a lock's; the places known are listed";
+
 /// Why an error is there.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Cause {
@@ -611,10 +616,12 @@ pub fn write(
         }
     }
     let places = Places::new(dest, imported);
+    let old = imported.packages.iter().any(|one| one.edition < 2024);
+    let edition = old.then_some(&EDITION_2021);
     sections.push(Section {
         title: "Check these first",
         intro: "This code may compile and behave differently from the Rust.".to_string(),
-        lines: (ALWAYS.iter().map(|text| format!("- {text}")))
+        lines: (ALWAYS.iter().chain(edition).map(|text| format!("- {text}")))
             .chain(places.lines(&first, PLACES))
             .collect(),
         limit: 3584,

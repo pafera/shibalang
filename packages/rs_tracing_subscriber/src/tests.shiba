@@ -1,11 +1,17 @@
 use std::io::Write
+use std::sync::Arc
 use std::sync::Mutex
 
 use rs_tracing::Event
 use rs_tracing::Level
+use rs_tracing::Subscriber
 
 use pkg::EnvFilter
+use pkg::fmt::MakeWriter
 use pkg::fmt::writer::MakeWriterExt
+use pkg::layer::SubscriberExt
+use pkg::registry::LookupSpan
+use pkg::util::SubscriberInitExt
 
 static LINES: Mutex<Vec<u8>> = Mutex::new(Vec::new())
 
@@ -46,12 +52,12 @@ fn a_line_reads_as_tracings_does() {
         message: "slow",
         fields: &fields,
     }
-    let plain = pkg::fmt().with_ansi(false)
+    let plain = pkg::fmt::layer().with_ansi(false)
     assert_eq(
         plain.line(&event, "T").as_str(),
         "T  WARN app::db: slow error=no file sql=\"a \\\"b\\\"\"\n",
     )
-    let short = pkg::fmt().with_ansi(false).without_time().with_target(false)
+    let short = pkg::fmt::layer().with_ansi(false).without_time().with_target(false)
     let bare = Event {
         level: Level::ERROR,
         target: "app",
@@ -59,7 +65,7 @@ fn a_line_reads_as_tracings_does() {
         fields: &fields[..1],
     }
     assert_eq(short.line(&bare, "T").as_str(), "ERROR error=no file\n")
-    assert(pkg::fmt().with_ansi(true).line(&bare, "T").contains("\u{1b}[31mERROR\u{1b}[0m"))
+    assert(pkg::fmt::layer().with_ansi(true).line(&bare, "T").contains("\u{1b}[31mERROR\u{1b}[0m"))
 }
 
 #[test]
@@ -78,4 +84,65 @@ fn events_reach_every_writer_once_installed() {
     // `2026-01-31T09:37:00.123456Z`.
     assert_eq(text.find("Z").unwrap(), 26)
     assert(pkg::fmt().try_init().is_err())
+    let again = pkg::registry().with(EnvFilter::new("off")).try_init().unwrap_err()
+    assert_eq(again.to_string(), "a global default trace dispatcher has already been set")
+}
+
+/// Lines kept in memory.
+#[derive(Clone, Default)]
+struct Kettle(Arc<Mutex<Vec<u8>>>)
+
+impl Write for Kettle {
+    fn write(&mut self, bytes: &[u8]) -> Result<usize, std::io::Error> {
+        self.0.lock().extend_from_slice(bytes)
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> Result<(), std::io::Error> {
+        Ok(())
+    }
+}
+
+impl MakeWriter for Kettle {
+    type Writer = Kettle
+    fn make_writer(&self) -> Kettle {
+        self.clone()
+    }
+}
+
+fn stack<W>(
+    filter: EnvFilter,
+    writer: W,
+) -> impl Subscriber + LookupSpan + Send + Sync where W: MakeWriter + Send + Sync + 'static {
+    let lines = pkg::fmt::layer().with_ansi(false).without_time().with_writer(writer)
+    pkg::registry().with(filter).with(lines)
+}
+
+fn say(to: &impl Subscriber, level: Level, target: &str) {
+    if to.enabled(level, target) {
+        to.event(
+            &Event {
+                level,
+                target,
+                message: "hi",
+                fields: &[],
+            },
+        )
+    }
+}
+
+#[test]
+fn a_filter_in_a_stack_is_for_every_layer() {
+    let (one, two) = (Kettle::default(), Kettle::default())
+    let kept = two.clone()
+    let more = pkg::fmt::layer().with_ansi(false).without_time().with_level(false)
+    let none: Option<pkg::fmt::Layer> = None
+    let all = stack("warn,app=info".into(), one.clone()).with(
+        Some(more.with_writer(move fn() { kept.clone() })),
+    ).with(none)
+    say(&all, Level::INFO, "app")
+    say(&all, Level::INFO, "other")
+    say(&all, Level::WARN, "other")
+    let text = fn(from: &Kettle) { String::from_utf8(from.0.lock().clone()).unwrap() }
+    assert_eq(text(&one).as_str(), " INFO app: hi\n WARN other: hi\n")
+    assert_eq(text(&two).as_str(), "app: hi\nother: hi\n")
 }

@@ -86,6 +86,7 @@ pub struct Package {
     pub dir: PathBuf,
     /// The Cargo package it came from.
     pub cargo: String,
+    pub edition: u16,
     pub files: usize,
     pub lines: usize,
     /// `#[test]` and `#[…::test]` functions.

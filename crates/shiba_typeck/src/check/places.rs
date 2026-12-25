@@ -210,15 +210,8 @@ impl Checker<'_, '_> {
         ))
     }
 
-    pub(super) fn module_of(&self, mut id: DefId) -> Option<DefId> {
-        loop {
-            let data = self.ctxt.pkg().def(id);
-            // A block's items are as visible as their function's.
-            if data.kind == DefKind::Mod && !data.is_block() {
-                return Some(id);
-            }
-            id = data.parent?;
-        }
+    pub(super) fn module_of(&self, id: DefId) -> Option<DefId> {
+        probe::module_of(self.ctxt.pkg(), id)
     }
 
     pub(super) fn index(&mut self, expr: &HirExpr, base: &HirExpr, index: &HirExpr) -> Ty {

@@ -34,3 +34,22 @@ fn files_processes_locks_tokens_and_streams() {
         );
     }
 }
+
+#[test]
+fn caught_panics_kept_commands_and_boxed_streams() {
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+                    [dependencies]\ntokio = { version = \"1\", features = [\"full\"] }\n\
+                    futures = \"0.3\"\n";
+    let dir = tree(&[
+        ("rs/Cargo.toml", manifest),
+        (
+            "rs/src/main.rs",
+            include_str!("import_fixtures/futures/main.rs"),
+        ),
+    ]);
+    let _ = import(&dir);
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    let wanted = include_str!("import_fixtures/futures/main.txt");
+    assert!(all.starts_with(wanted), "{all}");
+}

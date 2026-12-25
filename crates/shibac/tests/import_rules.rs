@@ -991,6 +991,59 @@ fn main() {
 }
 
 #[test]
+fn a_lock_of_the_projects_own_gives_its_result() {
+    same(
+        r#"
+use std::sync::{LockResult, Mutex, MutexGuard};
+type Held<'a, T> = LockResult<MutexGuard<'a, Vec<T>>>;
+struct Kept<T>(Mutex<Vec<T>>);
+impl<T> Kept<T> {
+    fn lock(&self) -> Held<'_, T> {
+        self.0.lock()
+    }
+}
+static KEPT: Kept<i32> = Kept(Mutex::new(Vec::new()));
+fn main() {
+    KEPT.lock().unwrap_or_else(|e| e.into_inner()).push(2);
+    let _ = std::thread::spawn(|| {
+        let _held = KEPT.lock();
+        panic!("on purpose");
+    })
+    .join();
+    println!("{}", KEPT.lock().is_err());
+    println!("{:?}", KEPT.lock().unwrap_or_else(|e| e.into_inner()));
+}
+"#,
+    );
+}
+
+#[test]
+fn an_io_error_of_another_error_has_its_text() {
+    same_but(
+        r#"
+use std::io;
+fn number(text: &str) -> io::Result<i32> {
+    text.parse::<i32>().map_err(io::Error::other)
+}
+fn small(text: &str) -> Result<u8, io::Error> {
+    match text.parse::<u8>() {
+        Ok(n) => Ok(n),
+        Err(e) => Err(std::io::Error::new(io::ErrorKind::InvalidData, e)),
+    }
+}
+fn main() {
+    println!("{:?} {}", number("4").ok(), number("x").unwrap_err());
+    let e = small("300").unwrap_err();
+    println!("{e} {}", e.kind() == io::ErrorKind::InvalidData);
+    println!("{}", io::Error::other(format!("a{}", 1)));
+    println!("{}", io::Error::other("b"));
+}
+"#,
+        &["keeps its text only", "keeps its text only"],
+    );
+}
+
+#[test]
 fn a_lock_used_as_a_result_still_locks() {
     same(
         r#"

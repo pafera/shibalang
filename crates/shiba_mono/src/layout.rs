@@ -724,17 +724,46 @@ fn closure_layout(ctxt: &GlobalCtxt<'_>, _def: DefId, substs: &Substs) -> Layout
     }
 }
 
+/// The field a transparent `adt` is laid out as: the first that has a size, else the first.
+fn wrapped_field(ctxt: &GlobalCtxt<'_>, adt: &AdtDef, substs: &Substs, depth: u32) -> Option<Ty> {
+    let fields = &adt.variants.first()?.fields;
+    let mut tys = fields.iter().map(|field| ctxt.field_ty(field, substs));
+    let first = tys.next()?;
+    let sized = |ty: Ty| !matches!(layout_at(ctxt, ty, depth + 1).abi, Abi::Zst);
+    if sized(first) {
+        return Some(first);
+    }
+    Some(tys.find(|&ty| sized(ty)).unwrap_or(first))
+}
+
+/// `ty` without its transparent wrappers: the type it is passed as.
+#[must_use]
+pub fn unwrapped(ctxt: &GlobalCtxt<'_>, mut ty: Ty) -> Ty {
+    while let TyKind::Adt(def, substs) = ctxt.tcx().kind(ty) {
+        let inner = (ctxt.adt_def(def))
+            .filter(|adt| adt.repr.transparent)
+            .and_then(|adt| wrapped_field(ctxt, adt, &substs, 0));
+        match inner {
+            Some(inner) if inner != ty => ty = inner,
+            _ => break,
+        }
+    }
+    ty
+}
+
 fn adt(ctxt: &GlobalCtxt<'_>, def: DefId, substs: &Substs, depth: u32) -> Layout {
     let Some(adt) = ctxt.adt_def(def) else {
         return Layout::zst();
     };
     if adt.repr.transparent {
-        let field = adt
-            .variants
-            .first()
-            .and_then(|variant| variant.fields.first());
-        return match field {
-            Some(field) => layout_at(ctxt, ctxt.field_ty(field, substs), depth + 1),
+        // Laid out as what it wraps, whose own fields and shapes are not its.
+        let count = adt.variants.first().map_or(0, |one| one.fields.len());
+        return match wrapped_field(ctxt, adt, substs, depth) {
+            Some(inner) => Layout {
+                fields: vec![0; count],
+                variants: Variants::Single,
+                ..layout_at(ctxt, inner, depth + 1)
+            },
             None => Layout::zst(),
         };
     }

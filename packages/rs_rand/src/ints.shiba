@@ -1,0 +1,386 @@
+//! Whole numbers over their type and in a range, drawn as `rand` 0.9 and 0.10 draw them.
+use std::ops::Range
+use std::ops::RangeInclusive
+use std::ops::RangeTo
+use std::ops::RangeToInclusive
+
+use pkg::RngCore
+use pkg::SampleRange
+use pkg::Standard
+
+/// A number below `range`, or any for 0. Like `rand`, this takes at most two draws, which
+/// leaves a bias too small to see.
+fn below_u32<R>(rng: &mut R, range: u32) -> u32 where R: RngCore {
+    if range == 0 {
+        return rng.next_u32()
+    }
+    let wide = rng.next_u32() as u64 * range as u64
+    let result = (wide >> 32) as u32
+    let low = wide as u32
+    if low > range.wrapping_neg() {
+        let next = ((rng.next_u32() as u64 * range as u64) >> 32) as u32
+        if low.checked_add(next).is_none() {
+            return result + 1
+        }
+    }
+    result
+}
+
+/// `below_u32` for 64 bits.
+fn below_u64<R>(rng: &mut R, range: u64) -> u64 where R: RngCore {
+    if range == 0 {
+        return rng.next_u64()
+    }
+    let wide = rng.next_u64() as u128 * range as u128
+    let result = (wide >> 64) as u64
+    let low = wide as u64
+    if low > range.wrapping_neg() {
+        let next = ((rng.next_u64() as u128 * range as u128) >> 64) as u64
+        if low.checked_add(next).is_none() {
+            return result + 1
+        }
+    }
+    result
+}
+
+/// An index below `len`, which is not 0.
+pub(package) fn index<R>(rng: &mut R, len: usize) -> usize where R: RngCore {
+    (0..len).sample_single(rng)
+}
+
+impl Standard for u8 {
+    fn sample<R>(rng: &mut R) -> u8 where R: RngCore {
+        rng.next_u32() as u8
+    }
+}
+
+fn pick_u8<R>(rng: &mut R, low: u8, high: u8) -> u8 where R: RngCore {
+    low.wrapping_add(below_u32(rng, high.wrapping_sub(low).wrapping_add(1) as u32) as u8)
+}
+
+impl SampleRange<u8> for Range<u8> {
+    fn sample_single<R>(self, rng: &mut R) -> u8 where R: RngCore {
+        assert(self.start < self.end, "cannot sample empty range")
+        pick_u8(rng, self.start, self.end - 1)
+    }
+}
+
+impl SampleRange<u8> for RangeInclusive<u8> {
+    fn sample_single<R>(self, rng: &mut R) -> u8 where R: RngCore {
+        assert(self.start <= self.end, "cannot sample empty range")
+        pick_u8(rng, self.start, self.end)
+    }
+}
+
+impl SampleRange<u8> for RangeTo<u8> {
+    fn sample_single<R>(self, rng: &mut R) -> u8 where R: RngCore {
+        (0..self.end).sample_single(rng)
+    }
+}
+
+impl SampleRange<u8> for RangeToInclusive<u8> {
+    fn sample_single<R>(self, rng: &mut R) -> u8 where R: RngCore {
+        (0..=self.end).sample_single(rng)
+    }
+}
+
+impl Standard for u16 {
+    fn sample<R>(rng: &mut R) -> u16 where R: RngCore {
+        rng.next_u32() as u16
+    }
+}
+
+fn pick_u16<R>(rng: &mut R, low: u16, high: u16) -> u16 where R: RngCore {
+    low.wrapping_add(below_u32(rng, high.wrapping_sub(low).wrapping_add(1) as u32) as u16)
+}
+
+impl SampleRange<u16> for Range<u16> {
+    fn sample_single<R>(self, rng: &mut R) -> u16 where R: RngCore {
+        assert(self.start < self.end, "cannot sample empty range")
+        pick_u16(rng, self.start, self.end - 1)
+    }
+}
+
+impl SampleRange<u16> for RangeInclusive<u16> {
+    fn sample_single<R>(self, rng: &mut R) -> u16 where R: RngCore {
+        assert(self.start <= self.end, "cannot sample empty range")
+        pick_u16(rng, self.start, self.end)
+    }
+}
+
+impl SampleRange<u16> for RangeTo<u16> {
+    fn sample_single<R>(self, rng: &mut R) -> u16 where R: RngCore {
+        (0..self.end).sample_single(rng)
+    }
+}
+
+impl SampleRange<u16> for RangeToInclusive<u16> {
+    fn sample_single<R>(self, rng: &mut R) -> u16 where R: RngCore {
+        (0..=self.end).sample_single(rng)
+    }
+}
+
+impl Standard for u32 {
+    fn sample<R>(rng: &mut R) -> u32 where R: RngCore {
+        rng.next_u32()
+    }
+}
+
+fn pick_u32<R>(rng: &mut R, low: u32, high: u32) -> u32 where R: RngCore {
+    low.wrapping_add(below_u32(rng, high.wrapping_sub(low).wrapping_add(1)))
+}
+
+impl SampleRange<u32> for Range<u32> {
+    fn sample_single<R>(self, rng: &mut R) -> u32 where R: RngCore {
+        assert(self.start < self.end, "cannot sample empty range")
+        pick_u32(rng, self.start, self.end - 1)
+    }
+}
+
+impl SampleRange<u32> for RangeInclusive<u32> {
+    fn sample_single<R>(self, rng: &mut R) -> u32 where R: RngCore {
+        assert(self.start <= self.end, "cannot sample empty range")
+        pick_u32(rng, self.start, self.end)
+    }
+}
+
+impl SampleRange<u32> for RangeTo<u32> {
+    fn sample_single<R>(self, rng: &mut R) -> u32 where R: RngCore {
+        (0..self.end).sample_single(rng)
+    }
+}
+
+impl SampleRange<u32> for RangeToInclusive<u32> {
+    fn sample_single<R>(self, rng: &mut R) -> u32 where R: RngCore {
+        (0..=self.end).sample_single(rng)
+    }
+}
+
+impl Standard for u64 {
+    fn sample<R>(rng: &mut R) -> u64 where R: RngCore {
+        rng.next_u64()
+    }
+}
+
+fn pick_u64<R>(rng: &mut R, low: u64, high: u64) -> u64 where R: RngCore {
+    low.wrapping_add(below_u64(rng, high.wrapping_sub(low).wrapping_add(1)))
+}
+
+impl SampleRange<u64> for Range<u64> {
+    fn sample_single<R>(self, rng: &mut R) -> u64 where R: RngCore {
+        assert(self.start < self.end, "cannot sample empty range")
+        pick_u64(rng, self.start, self.end - 1)
+    }
+}
+
+impl SampleRange<u64> for RangeInclusive<u64> {
+    fn sample_single<R>(self, rng: &mut R) -> u64 where R: RngCore {
+        assert(self.start <= self.end, "cannot sample empty range")
+        pick_u64(rng, self.start, self.end)
+    }
+}
+
+impl SampleRange<u64> for RangeTo<u64> {
+    fn sample_single<R>(self, rng: &mut R) -> u64 where R: RngCore {
+        (0..self.end).sample_single(rng)
+    }
+}
+
+impl SampleRange<u64> for RangeToInclusive<u64> {
+    fn sample_single<R>(self, rng: &mut R) -> u64 where R: RngCore {
+        (0..=self.end).sample_single(rng)
+    }
+}
+
+impl Standard for i8 {
+    fn sample<R>(rng: &mut R) -> i8 where R: RngCore {
+        rng.next_u32() as i8
+    }
+}
+
+fn pick_i8<R>(rng: &mut R, low: i8, high: i8) -> i8 where R: RngCore {
+    if low == i8::MIN && high == i8::MAX {
+        return i8::sample(rng)
+    }
+    low.wrapping_add(below_u32(rng, high.wrapping_sub(low).wrapping_add(1) as u8 as u32) as i8)
+}
+
+impl SampleRange<i8> for Range<i8> {
+    fn sample_single<R>(self, rng: &mut R) -> i8 where R: RngCore {
+        assert(self.start < self.end, "cannot sample empty range")
+        pick_i8(rng, self.start, self.end - 1)
+    }
+}
+
+impl SampleRange<i8> for RangeInclusive<i8> {
+    fn sample_single<R>(self, rng: &mut R) -> i8 where R: RngCore {
+        assert(self.start <= self.end, "cannot sample empty range")
+        pick_i8(rng, self.start, self.end)
+    }
+}
+
+impl Standard for i16 {
+    fn sample<R>(rng: &mut R) -> i16 where R: RngCore {
+        rng.next_u32() as i16
+    }
+}
+
+fn pick_i16<R>(rng: &mut R, low: i16, high: i16) -> i16 where R: RngCore {
+    if low == i16::MIN && high == i16::MAX {
+        return i16::sample(rng)
+    }
+    low.wrapping_add(below_u32(rng, high.wrapping_sub(low).wrapping_add(1) as u16 as u32) as i16)
+}
+
+impl SampleRange<i16> for Range<i16> {
+    fn sample_single<R>(self, rng: &mut R) -> i16 where R: RngCore {
+        assert(self.start < self.end, "cannot sample empty range")
+        pick_i16(rng, self.start, self.end - 1)
+    }
+}
+
+impl SampleRange<i16> for RangeInclusive<i16> {
+    fn sample_single<R>(self, rng: &mut R) -> i16 where R: RngCore {
+        assert(self.start <= self.end, "cannot sample empty range")
+        pick_i16(rng, self.start, self.end)
+    }
+}
+
+impl Standard for i32 {
+    fn sample<R>(rng: &mut R) -> i32 where R: RngCore {
+        rng.next_u32() as i32
+    }
+}
+
+fn pick_i32<R>(rng: &mut R, low: i32, high: i32) -> i32 where R: RngCore {
+    if low == i32::MIN && high == i32::MAX {
+        return i32::sample(rng)
+    }
+    low.wrapping_add(below_u32(rng, high.wrapping_sub(low).wrapping_add(1) as u32) as i32)
+}
+
+impl SampleRange<i32> for Range<i32> {
+    fn sample_single<R>(self, rng: &mut R) -> i32 where R: RngCore {
+        assert(self.start < self.end, "cannot sample empty range")
+        pick_i32(rng, self.start, self.end - 1)
+    }
+}
+
+impl SampleRange<i32> for RangeInclusive<i32> {
+    fn sample_single<R>(self, rng: &mut R) -> i32 where R: RngCore {
+        assert(self.start <= self.end, "cannot sample empty range")
+        pick_i32(rng, self.start, self.end)
+    }
+}
+
+impl Standard for i64 {
+    fn sample<R>(rng: &mut R) -> i64 where R: RngCore {
+        rng.next_u64() as i64
+    }
+}
+
+fn pick_i64<R>(rng: &mut R, low: i64, high: i64) -> i64 where R: RngCore {
+    if low == i64::MIN && high == i64::MAX {
+        return i64::sample(rng)
+    }
+    low.wrapping_add(below_u64(rng, high.wrapping_sub(low).wrapping_add(1) as u64) as i64)
+}
+
+impl SampleRange<i64> for Range<i64> {
+    fn sample_single<R>(self, rng: &mut R) -> i64 where R: RngCore {
+        assert(self.start < self.end, "cannot sample empty range")
+        pick_i64(rng, self.start, self.end - 1)
+    }
+}
+
+impl SampleRange<i64> for RangeInclusive<i64> {
+    fn sample_single<R>(self, rng: &mut R) -> i64 where R: RngCore {
+        assert(self.start <= self.end, "cannot sample empty range")
+        pick_i64(rng, self.start, self.end)
+    }
+}
+
+impl Standard for usize {
+    fn sample<R>(rng: &mut R) -> usize where R: RngCore {
+        rng.next_u64() as usize
+    }
+}
+
+fn pick_usize<R>(rng: &mut R, low: usize, high: usize, wide: bool) -> usize where R: RngCore {
+    let range = (high - low).wrapping_add(1)
+    // Small ones take 32 bits, so that a seed gives the same on every machine.
+    if wide {
+        low.wrapping_add(below_u64(rng, range as u64) as usize)
+    } else {
+        low.wrapping_add(below_u32(rng, range as u32) as usize)
+    }
+}
+
+impl SampleRange<usize> for Range<usize> {
+    fn sample_single<R>(self, rng: &mut R) -> usize where R: RngCore {
+        assert(self.start < self.end, "cannot sample empty range")
+        pick_usize(rng, self.start, self.end - 1, self.end > u32::MAX as usize)
+    }
+}
+
+impl SampleRange<usize> for RangeInclusive<usize> {
+    fn sample_single<R>(self, rng: &mut R) -> usize where R: RngCore {
+        assert(self.start <= self.end, "cannot sample empty range")
+        pick_usize(rng, self.start, self.end, self.end > u32::MAX as usize)
+    }
+}
+
+impl SampleRange<usize> for RangeTo<usize> {
+    fn sample_single<R>(self, rng: &mut R) -> usize where R: RngCore {
+        (0..self.end).sample_single(rng)
+    }
+}
+
+impl SampleRange<usize> for RangeToInclusive<usize> {
+    fn sample_single<R>(self, rng: &mut R) -> usize where R: RngCore {
+        (0..=self.end).sample_single(rng)
+    }
+}
+
+impl Standard for isize {
+    fn sample<R>(rng: &mut R) -> isize where R: RngCore {
+        rng.next_u64() as isize
+    }
+}
+
+fn pick_isize<R>(rng: &mut R, low: isize, high: isize) -> isize where R: RngCore {
+    if low == isize::MIN && high == isize::MAX {
+        return isize::sample(rng)
+    }
+    low.wrapping_add(below_u64(rng, high.wrapping_sub(low).wrapping_add(1) as u64) as isize)
+}
+
+impl SampleRange<isize> for Range<isize> {
+    fn sample_single<R>(self, rng: &mut R) -> isize where R: RngCore {
+        assert(self.start < self.end, "cannot sample empty range")
+        pick_isize(rng, self.start, self.end - 1)
+    }
+}
+
+impl SampleRange<isize> for RangeInclusive<isize> {
+    fn sample_single<R>(self, rng: &mut R) -> isize where R: RngCore {
+        assert(self.start <= self.end, "cannot sample empty range")
+        pick_isize(rng, self.start, self.end)
+    }
+}
+
+impl Standard for u128 {
+    fn sample<R>(rng: &mut R) -> u128 where R: RngCore {
+        let low = rng.next_u64() as u128
+        let high = rng.next_u64() as u128
+        (high << 64) | low
+    }
+}
+
+impl Standard for i128 {
+    fn sample<R>(rng: &mut R) -> i128 where R: RngCore {
+        let low = rng.next_u64() as u128
+        let high = rng.next_u64() as u128
+        ((high << 64) | low) as i128
+    }
+}

@@ -1,0 +1,56 @@
+//! stdout:
+//! 1 2 3
+//! 4 5 6
+//! 8
+//! Some(9) None
+//! ab
+//! (1, 2)
+//! 7 str
+//! true Some("s")
+//! exit: 0
+// A `#[repr(transparent)]` struct is laid out as its field; that field's own fields are not
+// the struct's.
+use std::marker::PhantomData
+
+struct In {
+    a: u8
+    b: u64
+    c: u8
+}
+
+#[repr(transparent)]
+struct W {
+    inner: In
+}
+
+#[repr(transparent)]
+struct G<T> {
+    inner: T
+}
+
+#[repr(transparent)]
+struct Marked<T, U> {
+    mark: PhantomData<U>
+    inner: T
+}
+
+fn make<T>(t: T) -> G<T> {
+    G { inner: t }
+}
+
+fn mark<T>(t: T) -> Marked<T, In> {
+    Marked { mark: PhantomData, inner: t }
+}
+
+fn main() {
+    let w = W { inner: In { a: 1, b: 2, c: 3 } }
+    println("{} {} {}", w.inner.a, w.inner.b, w.inner.c)
+    let g = make(In { a: 4, b: 5, c: 6 })
+    println("{} {} {}", g.inner.a, g.inner.b, g.inner.c)
+    println("{}", make([7u8, 8]).inner[1])
+    println("{:?} {:?}", make(Some(9i32)).inner, make(None::<i32>).inner)
+    println("{}", make("ab".to_string()).inner)
+    println("{:?}", make((1u8, 2u64)).inner)
+    println("{} {}", mark(7i32).inner, mark("str").inner)
+    println("{} {:?}", make(Some(make(Box::new(1)))).inner.is_some(), mark(Some("s".to_string())).inner)
+}

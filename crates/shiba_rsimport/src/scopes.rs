@@ -916,7 +916,7 @@ impl Calls {
         let Some(last) = path.segments.last() else {
             return Ty::Unknown;
         };
-        let inner = first_type(last).filter(|_| is_pointer(last));
+        let inner = first_type(last).filter(|_| is_pointer(last) || last.ident == "Pin");
         match (find(&names), inner) {
             (Full::Outside(_) | Full::Missing, Some(inner)) => self.ty(inner, owner, depth, find),
             (Full::Item(key), _) => self.alias(&key, depth),

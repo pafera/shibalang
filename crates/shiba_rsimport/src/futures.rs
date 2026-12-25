@@ -288,6 +288,28 @@ const WAITING: [&str; 17] = [
     "deadpool-redis",
 ];
 
+/// Crates that name the trait `Stream`.
+const STREAMS: [&str; 4] = ["futures", "futures-core", "futures-util", "tokio-stream"];
+
+/// The methods of a stream that wait.
+const STREAM_WAITS: [&str; 15] = [
+    "all",
+    "any",
+    "collect",
+    "concat",
+    "count",
+    "fold",
+    "for_each",
+    "for_each_concurrent",
+    "next",
+    "select_next_some",
+    "try_collect",
+    "try_fold",
+    "try_for_each",
+    "try_for_each_concurrent",
+    "try_next",
+];
+
 /// What waits in `axum` and `tower`, by name.
 const SERVES: [&str; 8] = [
     "call",
@@ -1204,7 +1226,7 @@ impl Futures<'_> {
         if self.gives(call) {
             return Way::Gives;
         }
-        if self.is_work(call) || self.folds_stream(call) {
+        if self.is_work(call) || self.asks_stream(call) {
             return Way::Runs;
         }
         let own = &self.crates.asyncs;
@@ -1266,28 +1288,51 @@ impl Futures<'_> {
         }
     }
 
-    /// Whether `call` is the `fold` of a stream that is made in the same expression: that of an
-    /// iterator gives what its closure gives.
-    fn folds_stream(&self, call: &Expr) -> bool {
-        matches!(call, Expr::MethodCall(call) if call.method == "fold" && self.is_stream(&call.receiver))
+    /// Whether `call` is of a method of `StreamExt` that waits, on what is surely a stream.
+    fn asks_stream(&self, call: &Expr) -> bool {
+        matches!(call, Expr::MethodCall(call)
+            if STREAM_WAITS.iter().any(|name| call.method == name)
+                && self.is_stream(&call.receiver))
     }
 
-    /// Whether `made` is a stream made by a function of `futures` or `tokio-stream`, or one of
-    /// that.
+    /// Whether `made` is a stream by its type, or made by a function of `futures` or
+    /// `tokio-stream`, or one of that.
     fn is_stream(&self, made: &Expr) -> bool {
+        self.stream(made).is_some()
+    }
+
+    /// The type of the stream `made`, by the name its crate has here.
+    fn stream(&self, made: &Expr) -> Option<Ty> {
         let mut root = bare(made);
-        while let Expr::MethodCall(call) = root {
+        loop {
+            if let Ty::Outside(path) = self.type_of(root) {
+                let from = path.first().and_then(|head| self.crates.package(head));
+                let is = path.last().is_some_and(|last| last == "Stream");
+                if is && from.is_some_and(|from| STREAMS.contains(&from)) {
+                    return Some(Ty::Outside(path));
+                }
+            }
+            let Expr::MethodCall(call) = root else {
+                break;
+            };
             root = bare(&call.receiver);
         }
-        let Called::Outside(path) = self.called(root) else {
-            return false;
-        };
-        let from = path.first().and_then(|head| self.crates.package(head));
-        match from {
-            Some("futures" | "futures-util") => path.iter().any(|part| part == "stream"),
-            Some("tokio-stream") => true,
-            _ => false,
+        if let Expr::Call(call) = root {
+            if call.func.to_token_stream().to_string() == "Box :: pin" {
+                return self.stream(call.args.first()?);
+            }
         }
+        let Called::Outside(mut path) = self.called(root) else {
+            return None;
+        };
+        let is = match self.crates.package(path.first()?)? {
+            "futures" | "futures-util" => path.iter().any(|part| part == "stream"),
+            "tokio-stream" => true,
+            _ => false,
+        };
+        path.truncate(1);
+        path.push("Stream".to_string());
+        is.then_some(Ty::Outside(path))
     }
 
     /// Whether `call` gives a request of `axum-test`, which has yet to be waited for: what waits
@@ -1603,7 +1648,8 @@ impl Futures<'_> {
             return false;
         };
         (is_place(&call.receiver) || is_part(&call.receiver))
-            && self.may_change(&call.method.to_string())
+            && (runs_command(&self.called(&Expr::MethodCall(call.clone())))
+                || self.may_change(&call.method.to_string()))
     }
 
     /// Whether a method `name` may change what it is called on.
@@ -1660,7 +1706,10 @@ impl Futures<'_> {
             _ => None,
         };
         let mutable = own.map_or_else(
-            || matches!(call, Expr::MethodCall(call) if self.may_change(&call.method.to_string())),
+            || {
+                matches!(call, Expr::MethodCall(call)
+                if runs_command(&called) || self.may_change(&call.method.to_string()))
+            },
             |own| own == Own::Changed,
         );
         // It takes what it is called on, by value.
@@ -1946,6 +1995,32 @@ impl Futures<'_> {
         ident(value).is_some_and(|name| scope.is_some_and(|scope| scope.contains_key(&name)))
     }
 
+    /// `AssertUnwindSafe(work)` and `work` of `AssertUnwindSafe(work).catch_unwind()`.
+    fn caught<'e>(&self, made: &'e Expr) -> Option<(&'e Expr, &'e Expr)> {
+        let Expr::MethodCall(catch) = made else {
+            return None;
+        };
+        let guard = bare(&catch.receiver);
+        let Expr::Call(call) = guard else {
+            return None;
+        };
+        let known = ident_of(&call.func).is_some_and(|name| name == "AssertUnwindSafe")
+            && method(catch, "catch_unwind")
+            && !matches!(self.called(made), Called::Own(_));
+        (known && catch.args.is_empty() && call.args.len() == 1).then(|| (guard, &call.args[0]))
+    }
+
+    /// `std::panic::catch_unwind(AssertUnwindSafe(|| work()))` for the future's.
+    fn catch(&mut self, wait: &syn::ExprAwait, guard: &Expr, work: &Expr) {
+        self.count();
+        self.edits
+            .before(range(wait).start, "std::panic::catch_unwind(");
+        let end = range(&wait.await_token).end;
+        comments::erase(self.text, range(guard).end..end, &self.holders, self.edits);
+        self.edits.after(end, ")");
+        self.awaiting(true, |futures| futures.future(work, Place::Here));
+    }
+
     /// Whether `call` is of the `join_all` of `futures`.
     fn joins_all(&self, call: &Expr) -> bool {
         let Expr::Call(call) = call else {
@@ -2087,6 +2162,33 @@ impl Futures<'_> {
 
 fn is_self(expr: &Expr) -> bool {
     matches!(expr, Expr::Path(path) if path.path.is_ident("self"))
+}
+
+/// `Result<_, E>` for a block that ends in `Ok::<_, E>(..)`.
+fn told(block: &syn::Block, text: &str) -> Option<String> {
+    let Some(Stmt::Expr(Expr::Call(call), None)) = block.stmts.last() else {
+        return None;
+    };
+    let Expr::Path(path) = &*call.func else {
+        return None;
+    };
+    let ok = path
+        .path
+        .segments
+        .last()
+        .filter(|_| path.path.segments.len() == 1)?;
+    let syn::PathArguments::AngleBracketed(types) = &ok.arguments else {
+        return None;
+    };
+    (ok.ident == "Ok" && types.args.len() == 2)
+        .then(|| format!("Result<{}>", &text[range(&types.args)]))
+}
+
+/// Whether `called` runs tokio's `Command`, which takes `&mut self`.
+fn runs_command(called: &Called) -> bool {
+    matches!(called, Called::Outside(path)
+        if matches!(path.as_slice(), [.., ty, name]
+            if ty == "Command" && matches!(name.as_str(), "output" | "status")))
 }
 
 fn method(call: &syn::ExprMethodCall, name: &str) -> bool {
@@ -2309,6 +2411,9 @@ impl<'ast> Visit<'ast> for Futures<'_> {
             let made = bare(&init.expr);
             kind = self.kind(made);
             ty = self.type_of(made);
+            if ty == Ty::Unknown {
+                ty = self.stream(made).unwrap_or(ty);
+            }
             // A `sleep` or `timeout` that is awaited later runs out from now.
             let timed = self.waited.contains(&range(local).start) && self.clock(made).is_some();
             let work = if self.is_work(made) || timed {
@@ -2431,6 +2536,13 @@ impl<'ast> Visit<'ast> for Futures<'_> {
             }
             let last = tail(&closure.body);
             if futures.flat.contains(&key(last)) {
+                // `?` in it would tell the error's type first.
+                if let (Expr::Async(work), syn::ReturnType::Default) = (last, &closure.output) {
+                    if let Some(ty) = told(&work.block, futures.text) {
+                        let end = range(&closure.inputs_end).end;
+                        futures.edits.after(end, format!(" -> {ty}"));
+                    }
+                }
                 match last {
                     // What the block moves, the closure must have.
                     Expr::Async(block) if block.capture.is_some() && closure.capture.is_none() => {
@@ -2476,6 +2588,9 @@ impl<'ast> Visit<'ast> for Futures<'_> {
 
     fn visit_expr_await(&mut self, wait: &'ast syn::ExprAwait) {
         let base = bare(&wait.base);
+        if let Some((guard, work)) = self.caught(base) {
+            return self.catch(wait, guard, work);
+        }
         let end = range(&*wait.base).end;
         let word = range(&wait.await_token);
         // `true` calls the closure; `false` waits for a task.
@@ -2934,6 +3049,100 @@ mod tests {
             ("work(s, 1).await;", "work(s, 1);"),
         ] {
             assert_eq!(body(old), wanted, "{old}");
+        }
+    }
+
+    #[test]
+    fn a_caught_future_is_a_caught_closure() {
+        for (old, wanted) in [
+            (
+                "AssertUnwindSafe(work(s, 1)).catch_unwind().await;",
+                "std::panic::catch_unwind(AssertUnwindSafe(|| work(s, 1)));",
+            ),
+            (
+                "let a = AssertUnwindSafe(async move { g().await }).catch_unwind().await;",
+                "let a = std::panic::catch_unwind(AssertUnwindSafe(move || { g() }));",
+            ),
+            (
+                "std::panic::AssertUnwindSafe(made())\n        .catch_unwind()\n        .await;",
+                "std::panic::catch_unwind(std::panic::AssertUnwindSafe(made()));",
+            ),
+            (
+                "Own(work(s, 1)).catch_unwind().await;",
+                "Own(move || work(s, 1)).catch_unwind().wait_task();",
+            ),
+        ] {
+            assert_eq!(body(old), wanted, "{old}");
+        }
+    }
+
+    #[test]
+    fn a_stream_is_known_by_its_type() {
+        let own = "use futures::Stream;\nuse std::pin::Pin;\ntype Body = Pin<Box<dyn Stream<Item = u8> + Send>>;\n\
+                   struct Own;\nimpl Own {\n    fn next(&self) -> JoinHandle<()> {}\n}\n\
+                   async fn open() -> Result<Body> {}\nfn fewer(b: impl Stream<Item = u8>) -> impl Stream<Item = u8> {}\n";
+        for (code, wanted) in [
+            ("b.next().await;", "b.next();"),
+            ("i.map(h).count().await;", "i.map(h).count();"),
+            (
+                "let mut c = open().await?;\n    c.next().await;",
+                "let mut c = open()?;\n    c.next();",
+            ),
+            ("fewer(b).next().await;", "fewer(b).next();"),
+            ("Box::pin(fewer(b));", "Box::new(fewer(b));"),
+            (
+                "Box::pin(fewer(Box::pin(i)));",
+                "Box::new(fewer(Box::new(i)));",
+            ),
+            (
+                "let c = futures::stream::iter(x);\n    Box::pin(c);",
+                "let c = futures::stream::iter(x);\n    Box::new(c);",
+            ),
+            ("o.next().await;", "o.next().wait_task();"),
+            ("Box::pin(o);", "Box::pin(o);"),
+        ] {
+            let text = format!(
+                "{own}async fn f(mut b: Body, i: impl Stream<Item = u8>, o: Own) {{\n    {code}\n}}\n"
+            );
+            let out = new(&text);
+            assert!(out.contains(&format!("    {wanted}\n}}")), "{code}: {out}");
+        }
+    }
+
+    #[test]
+    fn a_closure_says_the_error_its_block_tells() {
+        let of = |body: &str| {
+            new(&format!(
+                "fn f(a: A) {{\n    futures::stream::try_unfold(a, |a| async move {{ {body} }});\n}}\n"
+            ))
+        };
+        let out = of("g(a)?; Ok::<_, E>(None)");
+        assert!(
+            out.contains("move |a| -> Result<_, E> { g(a)?; Ok::<_, E>(None) }"),
+            "{out}"
+        );
+        let out = of("g(a)?; Ok(None)");
+        assert!(out.contains("move |a| { g(a)?; Ok(None) }"), "{out}");
+    }
+
+    #[test]
+    fn a_kept_command_is_changed_when_it_runs() {
+        let own = "use tokio::process::Command;\nfn echo(a: u8) -> Command {}\n";
+        for (code, wanted) in [
+            (
+                "let c = echo(1).output();\n    timeout(D, c).await;",
+                "let c = { let mut a0 = echo(1); move || a0.output() };\n    timeout(D, c);",
+            ),
+            (
+                "let c = kept.status();\n    timeout(D, c).await;",
+                "let mut c = || kept.status();\n    timeout(D, c);",
+            ),
+        ] {
+            let text = format!(
+                "use tokio::time::timeout;\n{own}async fn f(mut kept: Command) {{\n    {code}\n}}\n"
+            );
+            let out = new(&text);
+            assert!(out.contains(wanted), "{code}: {out}");
         }
     }
 

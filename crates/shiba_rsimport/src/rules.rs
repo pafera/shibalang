@@ -2096,6 +2096,72 @@ mod tests {
     }
 
     #[test]
+    fn r5_keeps_an_adjacent_tag() {
+        let new = |options: &str| {
+            let text = format!(
+                "use serde::Serialize;\n#[derive(Serialize)]\n#[serde({options})]\nenum E {{ A }}\n"
+            );
+            let file = tree::parse(&text, syn::parse_file).expect("Rust");
+            let mut crates = crate::names::Crate::default();
+            crates.crates.insert("serde".into(), "serde".into());
+            crates.add(&file, text.parse().expect("tokens"));
+            let out = super::rewrite(&text, &crates)
+                .expect("Rust")
+                .expect("still Rust");
+            (out.text, out.findings.len())
+        };
+        let (text, said) = new("tag = \"t\", content = \"c\"");
+        assert!(
+            text.contains("#[json(tag = \"t\", content = \"c\")]"),
+            "{text}"
+        );
+        assert_eq!(said, 0);
+        let (text, said) = new("tag = \"t\", bound = \"\"");
+        assert!(text.contains("#[serde(bound = \"\")]"), "{text}");
+        assert_eq!(said, 1);
+    }
+
+    #[test]
+    fn r19_makes_an_io_error_from_text() {
+        let new = |body: &str| {
+            let text = format!("use std::io;\nfn f() {{\n{body}\n}}\n");
+            let out = super::rewrite(&text, &crate::names::Crate::default())
+                .expect("Rust")
+                .expect("still Rust");
+            let start = out.text.find("{\n").expect("f") + 2;
+            let body = out.text[start..].trim_end_matches("\n}\n").to_string();
+            (body, out.findings.len())
+        };
+        for (rust, wanted, said) in [
+            (
+                "io::Error::other(e);",
+                "io::Error::other(&e.to_string());",
+                1,
+            ),
+            (
+                "std::io::Error::new(k, *e);",
+                "std::io::Error::new(k, &(*e).to_string());",
+                1,
+            ),
+            (
+                "io::Error::other(e.to_string());",
+                "io::Error::other(&e.to_string());",
+                0,
+            ),
+            (
+                "a.map_err(io::Error::other);",
+                "a.map_err(|e| io::Error::other(&e.to_string()));",
+                1,
+            ),
+            ("io::Error::other(\"a\");", "io::Error::other(\"a\");", 0),
+            ("own::Error::other(e);", "own::Error::other(e);", 0),
+            ("a.map_err(own::other);", "a.map_err(own::other);", 0),
+        ] {
+            assert_eq!(new(rust), (wanted.to_string(), said));
+        }
+    }
+
+    #[test]
     fn r17_gives_back_what_serde_json_would() {
         let uses = "use serde_json::{json, Map, Value};\nuse serde_json as sj;\n";
         let new = |body: &str| {
@@ -2123,12 +2189,15 @@ mod tests {
             ("let s: T = serde_json::from_value(v).unwrap();", "let s: T = std::json::from_value(&v).unwrap();".to_string()),
             ("let s = match v { Value::Number(n) => n.as_f64(), _ => None };", "let s = match v { Value::Number(n) => Some(n.as_f64()), _ => None };".to_string()),
             ("let s = if let Some(Value::Number(n)) = v { n.as_f64() } else { n.as_f64() };", "let s = if let Some(Value::Number(n)) = v { Some(n.as_f64()) } else { n.as_f64() };".to_string()),
+            ("let s = a.map(Value::to_string);", "let s = a.map(|value: &Value| value.to_string());".to_string()),
+            ("let s = a.map(sj::Value::to_string);", "let s = a.map(|value: &std::json::Value| value.to_string());".to_string()),
             ("let s = json!({\"a\": {k: [1, 2], \"b\": T::c}});", "let s = json!({\"a\": ({ let mut json_object = std::json::Object::new(); json_object.insert((k).into(), json!([1, 2])); json_object.insert((\"b\").into(), json!(T::c)); std::json::Value::Object(json_object) })});".to_string()),
         ] {
             assert_eq!(new(rust), wanted, "from {rust}");
         }
         for same in [
             "let s = v.as_f64();",
+            "let s = Value::to_string(&v);",
             "let s = other::to_string(&v).unwrap();",
             "let s = match v { Value::Number(n) => { let n = h(n); n.as_f64() } _ => None };",
             "let s = match v { Value::String(n) => n.as_f64(), _ => None };",

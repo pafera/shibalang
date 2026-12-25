@@ -43,6 +43,8 @@ struct Json {
     allow: Vec<String>,
     /// The member naming the variant of an internally tagged enum.
     tag: Option<String>,
+    /// The member beside `tag` holding the payload of an adjacently tagged enum.
+    content: Option<String>,
     untagged: bool,
     /// The unit variant an unknown name reads as.
     other: bool,
@@ -272,6 +274,11 @@ fn json_of(attrs: &[Attr], place: Place, is_enum: bool, sink: &mut ErrorSink) ->
                         json.tag = Some(text);
                     }
                 }
+                "content" if place == Place::Container && is_enum => {
+                    if let Some(text) = option_text(arg, sink) {
+                        json.content = Some(text);
+                    }
+                }
                 "untagged" if place == Place::Container && is_enum => {
                     if option_bare(arg, sink) {
                         json.untagged = true;
@@ -287,7 +294,7 @@ fn json_of(attrs: &[Attr], place: Place, is_enum: bool, sink: &mut ErrorSink) ->
 /// Why `name` is not a `#[json(...)]` option where it was written.
 fn refusal_of(name: &str) -> String {
     let where_ = match name {
-        "tag" | "untagged" => Some("only valid on an enum"),
+        "tag" | "content" | "untagged" => Some("only valid on an enum"),
         "rename" => Some("valid on a field or a variant"),
         "default" => Some("valid on a field or a struct"),
         "lenient" => Some("valid on a field or a struct"),
@@ -941,6 +948,20 @@ fn refusal(target: &Target, trait_: &str, asked: &[&str]) -> Option<(shiba_diag:
             ),
         ));
     }
+    if target.json.content.is_some() && target.json.content == target.json.tag {
+        return Some((
+            codes::E0505,
+            format!(
+                "cannot derive `{trait_}` for `{name}`: `tag` and `content` name the same member"
+            ),
+        ));
+    }
+    if target.json.content.is_some() && target.json.tag.is_none() {
+        return Some((
+            codes::E0505,
+            format!("cannot derive `{trait_}` for `{name}`: `content` needs a `tag` beside it"),
+        ));
+    }
     if matches!(trait_, "Serialize" | "Deserialize") {
         let others: Vec<&VariantRef> = target.variants.iter().filter(|v| v.json.other).collect();
         let why = match others.as_slice() {
@@ -961,7 +982,7 @@ fn refusal(target: &Target, trait_: &str, asked: &[&str]) -> Option<(shiba_diag:
                 format!("cannot derive `{trait_}` for `{name}`: {why}"),
             ));
         }
-        if let Some(tag) = &target.json.tag {
+        if let (Some(tag), None) = (&target.json.tag, &target.json.content) {
             if let Some(variant) = target
                 .variants
                 .iter()
@@ -972,7 +993,7 @@ fn refusal(target: &Target, trait_: &str, asked: &[&str]) -> Option<(shiba_diag:
                     format!(
                         "cannot derive `{trait_}` for `{name}`: the internally tagged variant \
                          `{}` has unnamed fields, which a `{tag}` member cannot carry; name its \
-                         fields or use `untagged`",
+                         fields, or use `content` or `untagged`",
                         variant.name
                     ),
                 ));
@@ -1662,7 +1683,7 @@ fn compare_fields(out: &mut Out, variant: &VariantRef, left: Side, right: Side, 
 
 /// The body of a derived `to_json`: a unit variant is a string, a newtype its
 /// field's JSON, a longer tuple an array, a named one an object, and an enum wraps a payload in a one-member
-/// object named after the variant unless it is internally tagged or untagged.
+/// object named after the variant unless it is tagged or untagged.
 fn serialize(out: &mut Out, target: &Target, variant: &VariantRef, side: Side) {
     let tag = target.json.tag.as_deref();
     let untagged = target.json.untagged;
@@ -1683,6 +1704,8 @@ fn serialize(out: &mut Out, target: &Target, variant: &VariantRef, side: Side) {
         ));
         return;
     }
+    let adjacent = tag.zip(target.json.content.as_deref());
+    let tag = tag.filter(|_| adjacent.is_none());
     if variant.shape == Shape::Tuple && variant.fields.len() == 1 {
         let field = &variant.fields[0];
         out.line(&format!(
@@ -1708,6 +1731,15 @@ fn serialize(out: &mut Out, target: &Target, variant: &VariantRef, side: Side) {
     }
     if !target.is_enum || untagged || tag.is_some() {
         out.line("return payload");
+        return;
+    }
+    if let Some((tag, content)) = adjacent {
+        out.line("let mut fields = std::json::Object::new()");
+        push_tag(out, tag, &target.variant_name(variant));
+        out.line(&format!(
+            "fields.insert(std::string::String::from(\"{content}\"), payload)"
+        ));
+        out.line("return std::json::Value::Object(fields)");
         return;
     }
     out.line("let mut members = std::json::Object::new()");
@@ -1986,7 +2018,7 @@ fn field_values(out: &mut Out, target: &Target, variant: &VariantRef, source: &s
     if variant.fields.iter().any(|field| field.json.flatten) {
         // serde: a flattened field sees what no other field reads, the tag too.
         let mut known = members_read(target, variant);
-        if target.is_enum {
+        if target.is_enum && target.json.content.is_none() {
             known.extend(target.json.tag.clone());
         }
         out.line(&format!(
@@ -2147,6 +2179,10 @@ fn newtype_read(out: &mut Out, field: &FieldRef) {
 
 /// The body of a derived `from_json` for an enum.
 fn deserialize_enum(out: &mut Out, target: &Target) {
+    if let (Some(tag), Some(content)) = (&target.json.tag, &target.json.content) {
+        deserialize_adjacent(out, target, tag, content);
+        return;
+    }
     if let Some(tag) = target.json.tag.as_deref() {
         deserialize_tagged(out, target, tag);
         return;
@@ -2256,6 +2292,73 @@ fn deserialize_tagged(out: &mut Out, target: &Target, tag: &str) {
             "if name == \"{}\" {{",
             target.variant_name(variant)
         ));
+        let values = field_values(out, target, variant, "value");
+        out.line(&format!(
+            "return std::result::Result::Ok({})",
+            construct(target, variant, &values)
+        ));
+        out.line("}");
+    }
+    out.line("return std::result::Result::Err(std::json::JsonError::of(\"unknown variant\"))");
+}
+
+/// Adjacently tagged: `{"<tag>": "Variant", "<content>": payload}`.
+fn deserialize_adjacent(out: &mut Out, target: &Target, tag: &str, content: &str) {
+    let names: Vec<String> = (target.variants.iter())
+        .map(|variant| target.variant_name(variant))
+        .collect();
+    let name = &target.name;
+    out.line(&format!(
+        "let (name, content) = std::json::read_adjacent(value, \"{tag}\", \"{content}\", \"{name}\", &[{}], {})?",
+        quoted(&names),
+        target.json.deny_unknown_fields
+    ));
+    for variant in &target.variants {
+        out.line(&format!(
+            "if name == \"{}\" {{",
+            target.variant_name(variant)
+        ));
+        let path = format!("{name}::{}", variant.name);
+        let missing = match variant.shape {
+            Shape::Unit => format!("return std::result::Result::Ok({})", path_of(target, variant)),
+            Shape::Tuple if variant.fields.len() == 1 && is_option(variant.fields[0].ty) => {
+                let none = vec!["std::option::Option::None".to_string()];
+                let made = construct(target, variant, &none);
+                format!("return std::result::Result::Ok({made})")
+            }
+            _ => format!(
+                "return std::result::Result::Err(std::json::JsonError::of(\"missing field `{content}`\"))"
+            ),
+        };
+        out.line("let value = match content {");
+        out.line("std::option::Option::Some(value) => {");
+        out.line("value");
+        out.line("}");
+        out.line("std::option::Option::None => {");
+        out.line(&missing);
+        out.line("}");
+        out.line("}");
+        match variant.shape {
+            Shape::Unit => {
+                out.line("if !value.is_null() {");
+                out.line(&format!(
+                    "return std::result::Result::Err(std::json::wrong_type(value, \"unit variant {path}\"))"
+                ));
+                out.line("}");
+            }
+            Shape::Tuple if variant.fields.len() == 1 => {}
+            Shape::Tuple => out.line(&format!(
+                "std::json::check_length(value, \"tuple variant {path}\", {})?",
+                variant.fields.len()
+            )),
+            Shape::Named => {
+                object_or(
+                    out,
+                    &format!("std::json::wrong_type(value, \"struct variant {path}\")"),
+                );
+                unknown_check(out, target, variant);
+            }
+        }
         let values = field_values(out, target, variant, "value");
         out.line(&format!(
             "return std::result::Result::Ok({})",

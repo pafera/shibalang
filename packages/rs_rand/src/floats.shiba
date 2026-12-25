@@ -1,0 +1,61 @@
+//! Fractions, drawn as `rand` 0.9 and 0.10 draw them.
+use std::ops::Range
+use std::ops::RangeInclusive
+
+use pkg::RngCore
+use pkg::SampleRange
+use pkg::Standard
+
+/// The top 53 bits as a multiple of 2^-53 in `0..1`.
+impl Standard for f64 {
+    fn sample<R>(rng: &mut R) -> f64 where R: RngCore {
+        (rng.next_u64() >> 11) as f64 / 9007199254740992.0
+    }
+}
+
+impl Standard for f32 {
+    fn sample<R>(rng: &mut R) -> f32 where R: RngCore {
+        (rng.next_u32() >> 8) as f32 / 16777216.0
+    }
+}
+
+/// `rand` lets rounding reach `high`, also where the range leaves it out.
+fn pick_f64<R>(rng: &mut R, low: f64, high: f64) -> f64 where R: RngCore {
+    let scale = high - low
+    assert(scale.is_finite(), "range overflow")
+    (rng.next_u64() >> 12) as f64 / 4503599627370496.0 * scale + low
+}
+
+fn pick_f32<R>(rng: &mut R, low: f32, high: f32) -> f32 where R: RngCore {
+    let scale = high - low
+    assert(scale.is_finite(), "range overflow")
+    (rng.next_u32() >> 9) as f32 / 8388608.0 * scale + low
+}
+
+impl SampleRange<f64> for Range<f64> {
+    fn sample_single<R>(self, rng: &mut R) -> f64 where R: RngCore {
+        assert(self.start < self.end, "cannot sample empty range")
+        pick_f64(rng, self.start, self.end)
+    }
+}
+
+impl SampleRange<f64> for RangeInclusive<f64> {
+    fn sample_single<R>(self, rng: &mut R) -> f64 where R: RngCore {
+        assert(self.start <= self.end, "cannot sample empty range")
+        pick_f64(rng, self.start, self.end)
+    }
+}
+
+impl SampleRange<f32> for Range<f32> {
+    fn sample_single<R>(self, rng: &mut R) -> f32 where R: RngCore {
+        assert(self.start < self.end, "cannot sample empty range")
+        pick_f32(rng, self.start, self.end)
+    }
+}
+
+impl SampleRange<f32> for RangeInclusive<f32> {
+    fn sample_single<R>(self, rng: &mut R) -> f32 where R: RngCore {
+        assert(self.start <= self.end, "cannot sample empty range")
+        pick_f32(rng, self.start, self.end)
+    }
+}

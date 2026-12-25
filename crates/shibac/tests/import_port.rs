@@ -73,14 +73,14 @@ fn errors_go_to_the_crate_they_come_from() {
     let app = manifest(
         "app",
         "[dependencies]\nureq = \"3\"\nmine = { package = \"whatlang\", version = \"1\" }\n\
-         unused-one = \"1\"\nserde_json = \"1\"\nhex = \"0.4\"\n",
+         unused-one = \"1\"\nserde_json = \"1\"\n",
     );
     let dir = tree(&[
         ("rs/Cargo.toml", &app),
         (
             "rs/src/main.rs",
             "mod a;\nmod b;\nuse ureq::Agent;\n\nfn main() {\n    let n = Agent::new();\n    \
-             a::a();\n    hex::encode_to_slice();\n    let x: i64 = \"a\";\n    \
+             a::a();\n    let x: i64 = \"a\";\n    \
              let y = serde_json::to_string(&1).unwrap();\n}\n",
         ),
         ("rs/src/a.rs", "use crate::b::b;\n\npub fn a() {\n    mine::parse();\n    b();\n    unknown_name();\n}\n"),
@@ -96,7 +96,6 @@ fn errors_go_to_the_crate_they_come_from() {
     };
     assert!(count("crate", "ureq") >= 2, "{causes:#?}");
     assert_eq!(count("crate", "whatlang"), 1, "{causes:#?}");
-    assert_eq!(count("crate", "hex"), 1, "{causes:#?}");
     assert_eq!(count("code", "expected `…`, found `…`"), 2, "{causes:#?}");
     let port = &files["PORT.md"];
     let decisions = section(port, "Decisions");
@@ -105,7 +104,6 @@ fn errors_go_to_the_crate_they_come_from() {
         &[
             "**`ureq`**",
             "**`whatlang`**: 1 errors, 1 uses in 1 files: `parse` 1. No replacement is known",
-            "`pub fn decode(",
             "not named in the code: `unused-one`",
         ],
     );

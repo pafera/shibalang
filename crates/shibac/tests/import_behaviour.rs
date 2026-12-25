@@ -87,9 +87,14 @@ fn what_every_program_is_told_once() {
         "is `i64`, not `i32`",
         "A shift by the type's width",
         "exit code 134, not 101",
+        "dropped as in Rust's 2024 edition",
     ] {
         assert_eq!(files["PORT.md"].matches(text).count(), 1, "{text}");
     }
+    let app = format!("{app}edition = \"2024\"\n");
+    let dir = tree(&[("rs/Cargo.toml", app.as_str()), ("rs/src/main.rs", "fn main() {}\n")]);
+    let (_, files) = crate::import::import(&dir);
+    assert!(!files["PORT.md"].contains("2024 edition"));
 }
 
 #[test]

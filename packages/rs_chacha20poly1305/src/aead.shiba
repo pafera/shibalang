@@ -2,22 +2,40 @@
 use std::fmt::Formatter
 
 use pkg::Key
-use pkg::Nonce
+use pkg::array::Bytes
 
 /// Making a cipher from its key.
 pub trait KeyInit: Sized {
     fn new(key: &Key) -> Self
+    /// `new`, if `key` has the right length.
+    fn new_from_slice(key: &[u8]) -> Result<Self, InvalidLength> {
+        if key.len() != 32 {
+            return Err(InvalidLength)
+        }
+        Ok(Self::new(Key::from_slice(key)))
+    }
+    /// A random key.
+    fn generate_key(rng: &mut OsRng) -> Key {
+        rng.bytes()
+    }
+}
+
+/// What is known of a cipher.
+pub trait AeadCore {
+    type Nonce
+    /// A random nonce. One of 12 bytes repeats too soon for more than 2^32 messages.
+    fn generate_nonce(rng: &mut OsRng) -> Self::Nonce
 }
 
 /// Encrypting and decrypting whole messages.
-pub trait Aead {
+pub trait Aead: AeadCore {
     /// The ciphertext and then the tag.
-    fn encrypt<'m, P>(&self, nonce: &Nonce, plaintext: P) -> Result<
+    fn encrypt<'m, P>(&self, nonce: &Self::Nonce, plaintext: P) -> Result<
         Vec<u8>,
         Error,
     > where P: Into<Payload<'m>>
     /// The plaintext, or an error when the tag does not match.
-    fn decrypt<'m, P>(&self, nonce: &Nonce, ciphertext: P) -> Result<
+    fn decrypt<'m, P>(&self, nonce: &Self::Nonce, ciphertext: P) -> Result<
         Vec<u8>,
         Error,
     > where P: Into<Payload<'m>>
@@ -42,9 +60,21 @@ impl<'a> From<&'a Vec<u8>> for Payload<'a> {
     }
 }
 
+/// The system's source of random bytes, for `generate_key` and `generate_nonce`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct OsRng
+
+impl OsRng {
+    pub(package) fn bytes<const N: usize>(&self) -> Bytes<N> {
+        let mut bytes = [0u8; N]
+        std::random::fill(&mut bytes)
+        bytes.into()
+    }
+}
+
 /// A failure, which does not say what failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Error {}
+pub struct Error
 
 impl Display for Error {
     fn fmt(&self, formatter: &mut Formatter) {
@@ -53,3 +83,15 @@ impl Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+/// The key given to `new_from_slice` is not 32 bytes long.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidLength
+
+impl Display for InvalidLength {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("Invalid Length")
+    }
+}
+
+impl std::error::Error for InvalidLength {}

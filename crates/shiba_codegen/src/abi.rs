@@ -37,6 +37,7 @@ pub fn scalar_type(kind: ScalarTy, ptr_ty: Type) -> Option<Type> {
 
 /// The two halves of a `ScalarPair`: their types and the offset of the second.
 pub fn pair_types(ctxt: &GlobalCtxt<'_>, ty: Ty, ptr_ty: Type) -> Option<(Type, Type, u64)> {
+    let ty = shiba_mono::unwrapped(ctxt, ty);
     let layout = layout_of(ctxt, ty);
     let word = pointer_size(ctxt);
     if layout.size != 2 * word {

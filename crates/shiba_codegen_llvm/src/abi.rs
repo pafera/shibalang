@@ -70,6 +70,7 @@ fn ptr_sized<'ctx>(cx: &'ctx Context, ctxt: &GlobalCtxt<'_>) -> BasicTypeEnum<'c
 /// The two halves of a `ScalarPair` and the offset of the second.
 #[must_use]
 pub fn pair_types(ctxt: &GlobalCtxt<'_>, ty: Ty) -> Option<(ScalarTy, ScalarTy, u64)> {
+    let ty = shiba_mono::unwrapped(ctxt, ty);
     let layout = layout_of(ctxt, ty);
     let fields = field_types(ctxt, ty);
     match fields.as_slice() {

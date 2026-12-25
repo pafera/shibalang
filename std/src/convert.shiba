@@ -44,6 +44,12 @@ impl AsRef<str> for str {
 }
 
 /// A reference gives what it points to does, as in Rust.
+impl<T> AsRef<[T]> for [T] {
+    fn as_ref(&self) -> &[T] {
+        self
+    }
+}
+
 impl<T, U> AsRef<U> for &T where T: ?Sized + AsRef<U>, U: ?Sized {
     fn as_ref(&self) -> &U {
         (**self).as_ref()
@@ -171,6 +177,18 @@ pub trait AsMut<T> where T: ?Sized {
 impl<T> AsMut<[T]> for Vec<T> {
     fn as_mut(&mut self) -> &mut [T] {
         self.as_mut_slice()
+    }
+}
+
+impl<T> AsMut<[T]> for [T] {
+    fn as_mut(&mut self) -> &mut [T] {
+        self
+    }
+}
+
+impl<T, const N: usize> AsMut<[T]> for [T; N] {
+    fn as_mut(&mut self) -> &mut [T] {
+        self
     }
 }
 
