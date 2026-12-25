@@ -6,14 +6,14 @@ struct Bag {
 
 impl Bag {
     fn all(&self) -> impl Iterator<Item = &i32> + '_ { //~ W0006 8:51
-        //~ fix:
+        //~ fix: 
         //~ fix-ok
         self.items.iter()
     }
 }
 
 fn first<'a>(v: &'a [i32]) -> impl 'a + Iterator<Item = &'a i32> { //~ W0006 15:36
-    //~ fix:
+    //~ fix: 
     v.iter()
 }
 

@@ -1,0 +1,354 @@
+//! What can go wrong.
+use std::borrow::Cow
+use std::error::Error as StdError
+use std::fmt::Formatter
+use std::io
+
+use rs_tokio_postgres::error::DbError
+use rs_tokio_postgres::error::ErrorPosition
+use rs_tokio_postgres::error::Severity
+
+pub type BoxDynError = Box<dyn StdError + Send + Sync>
+
+pub type Result<T, E = Error> = std::result::Result<T, E>
+
+/// A null came for a type that is not an `Option`.
+#[derive(Debug)]
+pub struct UnexpectedNullError
+
+impl Display for UnexpectedNullError {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str("unexpected null; try decoding as an `Option`")
+    }
+}
+
+impl StdError for UnexpectedNullError {}
+
+/// Any failure of this package.
+#[derive(Debug)]
+pub enum Error {
+    Configuration(BoxDynError)
+    InvalidArgument(String)
+    /// The server refused.
+    Database(Box<dyn DatabaseError>)
+    Io(io::Error)
+    Tls(BoxDynError)
+    Protocol(String)
+    RowNotFound
+    TypeNotFound { type_name: String }
+    ColumnIndexOutOfBounds {
+        index: usize
+        len: usize
+    }
+    ColumnNotFound(String)
+    ColumnDecode {
+        index: String
+        source: BoxDynError
+    }
+    Encode(BoxDynError)
+    Decode(BoxDynError)
+    AnyDriverError(BoxDynError)
+    PoolTimedOut
+    PoolClosed
+    WorkerCrashed
+    InvalidSavePointStatement
+    BeginFailed
+}
+
+impl Error {
+    pub fn into_database_error(self) -> Option<Box<dyn DatabaseError>> {
+        match self {
+            Error::Database(e) => Some(e)
+            _ => None
+        }
+    }
+    pub fn as_database_error(&self) -> Option<&dyn DatabaseError + 'static> {
+        match self {
+            Error::Database(e) => Some(&**e)
+            _ => None
+        }
+    }
+}
+
+impl Display for Error {
+    fn fmt(&self, f: &mut Formatter) {
+        let text = match self {
+            Error::Configuration(e) => format("error with configuration: {e}")
+            Error::InvalidArgument(text) => text.clone()
+            Error::Database(e) => format("error returned from database: {e}")
+            Error::Io(e) => format("error communicating with database: {e}")
+            Error::Tls(e) => format(
+                "error occurred while attempting to establish a TLS connection: {e}",
+            )
+            Error::Protocol(text) => format("encountered unexpected or invalid data: {text}")
+            Error::RowNotFound => "no rows returned by a query that expected to return at least one row".to_string()
+            Error::TypeNotFound { type_name } => format("type named {type_name} not found")
+            Error::ColumnIndexOutOfBounds { index, len } => format(
+                "column index out of bounds: the len is {len}, but the index is {index}",
+            )
+            Error::ColumnNotFound(name) => format("no column found for name: {name}")
+            Error::ColumnDecode { index, source } => format(
+                "error occurred while decoding column {index}: {source}",
+            )
+            Error::Encode(e) => format("error occurred while encoding a value: {e}")
+            Error::Decode(e) => format("error occurred while decoding: {e}")
+            Error::AnyDriverError(e) => format("error in Any driver mapping: {e}")
+            Error::PoolTimedOut => "pool timed out while waiting for an open connection".to_string()
+            Error::PoolClosed => "attempted to acquire a connection on a closed pool".to_string()
+            Error::WorkerCrashed => "attempted to communicate with a crashed background worker".to_string()
+            Error::InvalidSavePointStatement => "attempted to call begin_with at non-zero transaction depth".to_string()
+            Error::BeginFailed => "got unexpected connection status after attempting to begin transaction".to_string()
+        }
+        f.write_str(&text)
+    }
+}
+
+impl StdError for Error {
+    fn source(&self) -> Option<&dyn StdError + 'static> {
+        match self {
+            Error::Configuration(e) => Some(&**e)
+            Error::Database(e) => Some(e.as_error())
+            Error::Io(e) => Some(e)
+            Error::Tls(e) => Some(&**e)
+            Error::ColumnDecode { index: _, source } => Some(&**source)
+            Error::Encode(e) => Some(&**e)
+            Error::Decode(e) => Some(&**e)
+            Error::AnyDriverError(e) => Some(&**e)
+            _ => None
+        }
+    }
+}
+
+impl From<io::Error> for Error {
+    fn from(e: io::Error) -> Error {
+        Error::Io(e)
+    }
+}
+
+impl From<PgDatabaseError> for Error {
+    fn from(e: PgDatabaseError) -> Error {
+        Error::Database(Box::new(e))
+    }
+}
+
+/// Which rule of the database was broken.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ErrorKind {
+    UniqueViolation
+    ForeignKeyViolation
+    NotNullViolation
+    CheckViolation
+    ExclusionViolation
+    Other
+}
+
+/// What the server said.
+pub trait DatabaseError: StdError + Send + Sync {
+    fn message(&self) -> &str
+    fn code(&self) -> Option<Cow<'_, str>> {
+        None
+    }
+    fn as_error(&self) -> &dyn StdError + 'static
+    /// Whether a new connection may be tried again.
+    fn is_transient_in_connect_phase(&self) -> bool {
+        false
+    }
+    fn constraint(&self) -> Option<&str> {
+        None
+    }
+    fn table(&self) -> Option<&str> {
+        None
+    }
+    fn kind(&self) -> ErrorKind
+    fn is_unique_violation(&self) -> bool {
+        self.kind() == ErrorKind::UniqueViolation
+    }
+    fn is_foreign_key_violation(&self) -> bool {
+        self.kind() == ErrorKind::ForeignKeyViolation
+    }
+    fn is_check_violation(&self) -> bool {
+        self.kind() == ErrorKind::CheckViolation
+    }
+}
+
+impl dyn DatabaseError + 'static {
+    pub fn try_downcast_ref<E>(&self) -> Option<&E> where E: DatabaseError + 'static {
+        self.as_error().downcast_ref::<E>()
+    }
+    /// Panics if it is another type.
+    pub fn downcast_ref<E>(&self) -> &E where E: DatabaseError + 'static {
+        match self.try_downcast_ref::<E>() {
+            Some(e) => e
+            None => panic(&format("downcast to wrong DatabaseError type; original error: {}", self))
+        }
+    }
+}
+
+/// How bad an error is.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum PgSeverity {
+    Panic
+    Fatal
+    Error
+    Warning
+    Notice
+    Debug
+    Info
+    Log
+}
+
+/// Where in a query an error is, in characters from 1.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PgErrorPosition<'a> {
+    Original(usize)
+    Internal {
+        position: usize
+        query: &'a str
+    }
+}
+
+/// What PostgreSQL said.
+pub struct PgDatabaseError { inner: DbError }
+
+impl PgDatabaseError {
+    pub(package) fn parse(body: &[u8]) -> std::result::Result<PgDatabaseError, Error> {
+        match DbError::parse(body) {
+            Ok(inner) => Ok(PgDatabaseError { inner })
+            Err(e) => Err(Error::Protocol(e.to_string()))
+        }
+    }
+    pub fn severity(&self) -> PgSeverity {
+        match self.inner.parsed_severity() {
+            Some(Severity::Panic) => PgSeverity::Panic
+            Some(Severity::Fatal) => PgSeverity::Fatal
+            Some(Severity::Error) => PgSeverity::Error
+            Some(Severity::Warning) => PgSeverity::Warning
+            Some(Severity::Notice) => PgSeverity::Notice
+            Some(Severity::Debug) => PgSeverity::Debug
+            Some(Severity::Info) => PgSeverity::Info
+            Some(Severity::Log) => PgSeverity::Log
+            // A server before 9.6 gives only the word in its own language.
+            None => match self.inner.severity() {
+                "PANIC" => PgSeverity::Panic
+                "FATAL" => PgSeverity::Fatal
+                "WARNING" => PgSeverity::Warning
+                "NOTICE" => PgSeverity::Notice
+                "DEBUG" => PgSeverity::Debug
+                "INFO" => PgSeverity::Info
+                "LOG" => PgSeverity::Log
+                _ => PgSeverity::Error
+            }
+        }
+    }
+    pub fn code(&self) -> &str {
+        self.inner.code().code()
+    }
+    pub fn message(&self) -> &str {
+        self.inner.message()
+    }
+    pub fn detail(&self) -> Option<&str> {
+        self.inner.detail()
+    }
+    pub fn hint(&self) -> Option<&str> {
+        self.inner.hint()
+    }
+    pub fn position(&self) -> Option<PgErrorPosition<'_>> {
+        match self.inner.position()? {
+            ErrorPosition::Original(at) => Some(PgErrorPosition::Original(*at as usize))
+            ErrorPosition::Internal { position, query } => Some(
+                PgErrorPosition::Internal { position: *position as usize, query },
+            )
+        }
+    }
+    pub fn r#where(&self) -> Option<&str> {
+        self.inner.where_()
+    }
+    pub fn schema(&self) -> Option<&str> {
+        self.inner.schema()
+    }
+    pub fn table(&self) -> Option<&str> {
+        self.inner.table()
+    }
+    pub fn column(&self) -> Option<&str> {
+        self.inner.column()
+    }
+    pub fn data_type(&self) -> Option<&str> {
+        self.inner.datatype()
+    }
+    pub fn constraint(&self) -> Option<&str> {
+        self.inner.constraint()
+    }
+    pub fn file(&self) -> Option<&str> {
+        self.inner.file()
+    }
+    pub fn line(&self) -> Option<usize> {
+        self.inner.line().map(fn(n) { n as usize })
+    }
+    pub fn routine(&self) -> Option<&str> {
+        self.inner.routine()
+    }
+}
+
+impl Debug for PgDatabaseError {
+    fn fmt(&self, f: &mut Formatter) {
+        f.debug_struct("PgDatabaseError").field("severity", &self.severity()).field(
+            "code",
+            &self.code(),
+        ).field("message", &self.message()).field("detail", &self.detail()).field(
+            "hint",
+            &self.hint(),
+        ).field("position", &self.position()).field("where", &self.r#where()).field(
+            "schema",
+            &self.schema(),
+        ).field("table", &self.table()).field("column", &self.column()).field(
+            "data_type",
+            &self.data_type(),
+        ).field("constraint", &self.constraint()).field("file", &self.file()).field(
+            "line",
+            &self.line(),
+        ).field("routine", &self.routine()).finish()
+    }
+}
+
+impl Display for PgDatabaseError {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(self.message())
+        if let Some(line) = self.line() {
+            f.write_str(&format(" at line {line}"))
+        }
+    }
+}
+
+impl StdError for PgDatabaseError {}
+
+impl DatabaseError for PgDatabaseError {
+    fn message(&self) -> &str {
+        self.inner.message()
+    }
+    fn code(&self) -> Option<Cow<'_, str>> {
+        Some(Cow::Borrowed(self.inner.code().code()))
+    }
+    fn as_error(&self) -> &dyn StdError + 'static {
+        self
+    }
+    fn is_transient_in_connect_phase(&self) -> bool {
+        // Too many connections, or still starting.
+        ["53300", "57P03"].contains(&self.inner.code().code())
+    }
+    fn constraint(&self) -> Option<&str> {
+        self.inner.constraint()
+    }
+    fn table(&self) -> Option<&str> {
+        self.inner.table()
+    }
+    fn kind(&self) -> ErrorKind {
+        match self.inner.code().code() {
+            "23505" => ErrorKind::UniqueViolation
+            "23503" => ErrorKind::ForeignKeyViolation
+            "23502" => ErrorKind::NotNullViolation
+            "23514" => ErrorKind::CheckViolation
+            "23P01" => ErrorKind::ExclusionViolation
+            _ => ErrorKind::Other
+        }
+    }
+}

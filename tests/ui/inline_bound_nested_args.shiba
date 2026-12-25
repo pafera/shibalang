@@ -2,7 +2,7 @@
 use std::ops::Add
 
 fn sum<T: Add<Output = T>>(a: T, b: T) -> T { //~ W0006 4:9
-    //~ fix:
+    //~ fix: 
     a + b
 }
 

@@ -1,0 +1,397 @@
+//! How values go to the server and come back.
+use std::fmt::Formatter
+use std::ops::Deref
+use std::ops::DerefMut
+
+use error::BoxDynError
+use error::UnexpectedNullError
+use type_info::PgTypeInfo
+
+/// A kind of database. Only [`Postgres`] is one here.
+pub trait Database: Sized {
+    type Row
+    type Connection
+    type Arguments
+    type QueryResult
+    type TypeInfo
+    type Column
+    type ArgumentBuffer
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Postgres
+
+impl Database for Postgres {
+    type Row = row::PgRow
+    type Connection = connection::PgConnection
+    type Arguments = PgArguments
+    type QueryResult = connection::PgQueryResult
+    type TypeInfo = PgTypeInfo
+    type Column = row::PgColumn
+    type ArgumentBuffer = PgArgumentBuffer
+}
+
+/// Which type of the database a type is.
+pub trait Type<DB> {
+    fn type_info() -> PgTypeInfo
+    /// Whether a column of type `ty` can be read as this.
+    fn compatible(ty: &PgTypeInfo) -> bool {
+        Self::type_info() == *ty
+    }
+    /// Its name in Rust, for messages.
+    fn rust_name() -> String {
+        std::any::type_name::<Self>().to_string()
+    }
+}
+
+/// What a column can be read as.
+pub trait Decode<'r, DB>: Sized {
+    fn decode(value: PgValueRef<'r>) -> Result<Self, BoxDynError>
+}
+
+/// Whether a value was null.
+#[derive(Debug)]
+pub enum IsNull {
+    Yes
+    No
+}
+
+impl IsNull {
+    pub fn is_null(&self) -> bool {
+        match self {
+            IsNull::Yes => true
+            IsNull::No => false
+        }
+    }
+}
+
+/// What a parameter can be made of.
+pub trait Encode<'q, DB> {
+    fn encode(self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> where Self: Sized {
+        self.encode_by_ref(buf)
+    }
+    /// Append the value in the binary format.
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError>
+    /// Its type, if that depends on the value.
+    fn produces(&self) -> Option<PgTypeInfo> {
+        None
+    }
+    fn size_hint(&self) -> usize {
+        0
+    }
+}
+
+/// What an array can hold.
+pub trait PgHasArrayType {
+    fn array_type_info() -> PgTypeInfo
+    fn array_compatible(ty: &PgTypeInfo) -> bool {
+        *ty == Self::array_type_info()
+    }
+}
+
+impl<T, DB> Type<DB> for &T where T: ?Sized + Type<DB> {
+    fn type_info() -> PgTypeInfo {
+        <T as Type<DB>>::type_info()
+    }
+    fn compatible(ty: &PgTypeInfo) -> bool {
+        <T as Type<DB>>::compatible(ty)
+    }
+    fn rust_name() -> String {
+        format("&{}", <T as Type<DB>>::rust_name())
+    }
+}
+
+impl<T, DB> Type<DB> for Option<T> where T: Type<DB> {
+    fn type_info() -> PgTypeInfo {
+        <T as Type<DB>>::type_info()
+    }
+    fn compatible(ty: &PgTypeInfo) -> bool {
+        <T as Type<DB>>::compatible(ty)
+    }
+    fn rust_name() -> String {
+        format("core::option::Option<{}>", <T as Type<DB>>::rust_name())
+    }
+}
+
+impl<'r, T> Decode<'r, Postgres> for Option<T> where T: Decode<'r, Postgres> {
+    fn decode(value: PgValueRef<'r>) -> Result<Option<T>, BoxDynError> {
+        if value.is_null() {
+            Ok(None)
+        } else {
+            Ok(Some(T::decode(value)?))
+        }
+    }
+}
+
+impl<'q, T, DB> Encode<'q, DB> for &T where T: Encode<'q, DB> {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        (**self).encode_by_ref(buf)
+    }
+    fn produces(&self) -> Option<PgTypeInfo> {
+        (**self).produces()
+    }
+}
+
+impl<'q, T> Encode<'q, Postgres> for Option<T> where T: Encode<'q, Postgres> + Type<Postgres> {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        match self {
+            Some(value) => value.encode_by_ref(buf)
+            None => Ok(IsNull::Yes)
+        }
+    }
+    fn produces(&self) -> Option<PgTypeInfo> {
+        match self {
+            Some(value) => value.produces()
+            None => Some(T::type_info())
+        }
+    }
+}
+
+impl<T> PgHasArrayType for &T where T: ?Sized + PgHasArrayType {
+    fn array_type_info() -> PgTypeInfo {
+        T::array_type_info()
+    }
+    fn array_compatible(ty: &PgTypeInfo) -> bool {
+        T::array_compatible(ty)
+    }
+}
+
+impl<T> PgHasArrayType for Option<T> where T: PgHasArrayType {
+    fn array_type_info() -> PgTypeInfo {
+        T::array_type_info()
+    }
+    fn array_compatible(ty: &PgTypeInfo) -> bool {
+        T::array_compatible(ty)
+    }
+}
+
+/// How the server wrote a value: as text in the answer to a simple query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PgValueFormat {
+    Text
+    Binary
+}
+
+/// A value in a row.
+#[derive(Clone)]
+pub struct PgValueRef<'r> {
+    value: Option<&'r [u8]>
+    type_info: PgTypeInfo
+    format: PgValueFormat
+}
+
+impl<'r> PgValueRef<'r> {
+    pub(package) fn new(
+        value: Option<&'r [u8]>,
+        type_info: PgTypeInfo,
+        format: PgValueFormat,
+    ) -> PgValueRef<'r> {
+        PgValueRef { value, type_info, format }
+    }
+    pub fn format(&self) -> PgValueFormat {
+        self.format
+    }
+    pub fn type_info(&self) -> &PgTypeInfo {
+        &self.type_info
+    }
+    pub fn is_null(&self) -> bool {
+        self.value.is_none()
+    }
+    pub fn as_bytes(&self) -> Result<&'r [u8], BoxDynError> {
+        match self.value {
+            Some(bytes) => Ok(bytes)
+            None => Err(Box::new(UnexpectedNullError))
+        }
+    }
+    pub fn as_str(&self) -> Result<&'r str, BoxDynError> {
+        match std::str::from_utf8(self.as_bytes()?) {
+            Ok(text) => Ok(text)
+            Err(e) => Err(Box::new(e))
+        }
+    }
+}
+
+/// Reads the numbers in a value.
+pub(package) struct Fields<'r> {
+    bytes: &'r [u8]
+    at: usize
+}
+
+impl<'r> Fields<'r> {
+    pub(package) fn new(bytes: &'r [u8]) -> Fields<'r> {
+        Fields { bytes, at: 0 }
+    }
+    pub(package) fn is_empty(&self) -> bool {
+        self.at >= self.bytes.len()
+    }
+    pub(package) fn take(&mut self, len: usize) -> Result<&'r [u8], BoxDynError> {
+        if len > self.bytes.len() - self.at {
+            return Err("a value ends too early".into())
+        }
+        let from = self.at
+        self.at += len
+        Ok(&self.bytes[from..from + len])
+    }
+    pub(package) fn u16(&mut self) -> Result<u16, BoxDynError> {
+        let b = self.take(2)?
+        Ok(u16::from_be_bytes([b[0], b[1]]))
+    }
+    pub(package) fn i16(&mut self) -> Result<i16, BoxDynError> {
+        let b = self.take(2)?
+        Ok(i16::from_be_bytes([b[0], b[1]]))
+    }
+    pub(package) fn i32(&mut self) -> Result<i32, BoxDynError> {
+        let b = self.take(4)?
+        Ok(i32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    }
+    pub(package) fn u32(&mut self) -> Result<u32, BoxDynError> {
+        let b = self.take(4)?
+        Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    }
+    /// An element with its length before it.
+    pub(package) fn element(&mut self) -> Result<Option<&'r [u8]>, BoxDynError> {
+        let len = self.i32()?
+        if len == -1 {
+            return Ok(None)
+        }
+        let Ok(len) = usize::try_from(len) else {
+            return Err(format("overflow converting element_len ({len}) to usize").into())
+        }
+        Ok(Some(self.take(len)?))
+    }
+}
+
+/// The bytes of the parameters, each with its length before it.
+#[derive(Default, Debug, Clone)]
+pub struct PgArgumentBuffer {
+    bytes: Vec<u8>
+    count: usize
+    /// Where a JSON value starts, and in which parameter: `json` has no version byte.
+    json: Vec<(usize, usize)>
+    /// Where the number of a type goes that only its name is known of.
+    holes: Vec<(usize, PgTypeInfo)>
+}
+
+impl Deref for PgArgumentBuffer {
+    type Target = Vec<u8>
+    fn deref(&self) -> &Vec<u8> {
+        &self.bytes
+    }
+}
+
+impl DerefMut for PgArgumentBuffer {
+    fn deref_mut(&mut self) -> &mut Vec<u8> {
+        &mut self.bytes
+    }
+}
+
+impl PgArgumentBuffer {
+    /// Append a value with its length before it.
+    pub(package) fn push_value<'q, T>(&mut self, value: &T) -> Result<
+        (),
+        BoxDynError,
+    > where T: Encode<'q, Postgres> {
+        let at = self.bytes.len()
+        self.bytes.extend_from_slice(&[0, 0, 0, 0])
+        let len = match value.encode_by_ref(self)? {
+            IsNull::Yes => {
+                self.bytes.truncate(at + 4)
+                -1i32
+            }
+            IsNull::No => {
+                let size = self.bytes.len() - at - 4
+                match i32::try_from(size) {
+                    Ok(len) => len
+                    Err(_) => return Err(
+                        format(
+                            "value size would overflow in the binary protocol encoding: {size} > {}",
+                            i32::MAX,
+                        ).into(),
+                    )
+                }
+            }
+        }
+        self.bytes[at..at + 4].copy_from_slice(&len.to_be_bytes())
+        Ok(())
+    }
+    pub(package) fn mark_json(&mut self) {
+        self.json.push((self.bytes.len(), self.count))
+    }
+    /// Append the number of a type, now or once the server told it.
+    pub(package) fn push_type(&mut self, ty: PgTypeInfo) {
+        let oid = ty.number()
+        if oid.is_none() {
+            self.holes.push((self.bytes.len(), ty))
+        }
+        self.bytes.extend_from_slice(&oid.unwrap_or(0).to_be_bytes())
+    }
+    pub(package) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub(package) fn holes(&self) -> Vec<PgTypeInfo> {
+        self.holes.iter().map(fn(h) { h.1.clone() }).collect()
+    }
+    /// Fill in what was not known when the values were given.
+    pub(package) fn settle(&mut self, parameters: &[PgTypeInfo], oids: &[u32]) {
+        for (at, parameter) in self.json.iter() {
+            if let Some(ty) = parameters.get(*parameter) {
+                if ty.is(PgTypeInfo::JSON) || ty.is(PgTypeInfo::JSON_ARRAY) {
+                    self.bytes[*at] = b' '
+                }
+            }
+        }
+        for (hole, oid) in self.holes.iter().zip(oids.iter()) {
+            self.bytes[hole.0..hole.0 + 4].copy_from_slice(&oid.to_be_bytes())
+        }
+    }
+}
+
+/// The parameters of a query.
+#[derive(Default, Debug, Clone)]
+pub struct PgArguments {
+    pub(package) types: Vec<PgTypeInfo>
+    pub(package) buffer: PgArgumentBuffer
+}
+
+impl PgArguments {
+    pub fn add<'q, T>(&mut self, value: T) -> Result<
+        (),
+        BoxDynError,
+    > where T: Encode<'q, Postgres> + Type<Postgres> {
+        let ty = value.produces().unwrap_or_else(fn() { T::type_info() })
+        let buffer = &mut self.buffer
+        let before = (buffer.bytes.len(), buffer.json.len(), buffer.holes.len())
+        if let Err(e) = buffer.push_value(&value) {
+            buffer.bytes.truncate(before.0)
+            buffer.json.truncate(before.1)
+            buffer.holes.truncate(before.2)
+            return Err(e)
+        }
+        self.types.push(ty)
+        buffer.count += 1
+        Ok(())
+    }
+    pub fn len(&self) -> usize {
+        self.types.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.types.is_empty()
+    }
+}
+
+/// `PgArguments` under the name that `sqlx`'s functions ask for.
+pub trait Arguments: Default {
+    fn add<'q, T>(&mut self, value: T) -> Result<(), BoxDynError> where T: Encode<'q, Postgres> +
+        Type<Postgres>
+    fn len(&self) -> usize
+}
+
+impl Arguments for PgArguments {
+    fn add<'q, T>(&mut self, value: T) -> Result<(), BoxDynError> where T: Encode<'q, Postgres> +
+        Type<Postgres> {
+        PgArguments::add(self, value)
+    }
+    fn len(&self) -> usize {
+        PgArguments::len(self)
+    }
+}

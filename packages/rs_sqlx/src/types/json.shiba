@@ -1,0 +1,164 @@
+//! JSON.
+use std::json
+use std::json::Deserialize
+use std::json::JsonError
+use std::json::Serialize
+use std::json::Value
+use std::ops::Deref
+use std::ops::DerefMut
+
+use error::BoxDynError
+use type_info::PgTypeInfo
+use types::array
+use value::Decode
+use value::Encode
+use value::IsNull
+use value::PgArgumentBuffer
+use value::PgHasArrayType
+use value::PgValueFormat
+use value::PgValueRef
+use value::Postgres
+use value::Type
+
+/// A value kept as `json` or `jsonb`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct Json<T>(pub T)
+
+impl<T> Json<T> {
+    pub fn into_inner(self) -> T {
+        self.0
+    }
+}
+
+impl<T> From<T> for Json<T> {
+    fn from(value: T) -> Json<T> {
+        Json(value)
+    }
+}
+
+impl<T> Deref for Json<T> {
+    type Target = T
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> DerefMut for Json<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.0
+    }
+}
+
+impl<T> AsRef<T> for Json<T> {
+    fn as_ref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> AsMut<T> for Json<T> {
+    fn as_mut(&mut self) -> &mut T {
+        &mut self.0
+    }
+}
+
+impl<T> Serialize for Json<T> where T: Serialize {
+    fn to_json(&self) -> Value {
+        self.0.to_json()
+    }
+}
+
+impl<T> Deserialize for Json<T> where T: Deserialize {
+    fn from_json(value: &Value) -> Result<Json<T>, JsonError> {
+        Ok(Json(T::from_json(value)?))
+    }
+}
+
+fn write<T>(value: &T, buf: &mut PgArgumentBuffer) where T: Serialize {
+    buf.mark_json()
+    // The version of `jsonb`.
+    buf.push(1)
+    buf.extend_from_slice(json::to_string(value).as_bytes())
+}
+
+fn read<T>(value: PgValueRef) -> Result<T, BoxDynError> where T: Deserialize {
+    let mut bytes = value.as_bytes()?
+    if value.format() == PgValueFormat::Binary && value.type_info().is(PgTypeInfo::JSONB) {
+        let version = bytes.first().copied().unwrap_or(0)
+        if version != 1 {
+            return Err(format("unsupported JSONB format version {version} (expected 1)").into())
+        }
+        bytes = &bytes[1..]
+    }
+    match json::from_slice::<T>(bytes) {
+        Ok(value) => Ok(value)
+        Err(e) => Err(Box::new(e))
+    }
+}
+
+impl<T> Type<Postgres> for Json<T> {
+    fn type_info() -> PgTypeInfo {
+        PgTypeInfo::JSONB
+    }
+    fn compatible(ty: &PgTypeInfo) -> bool {
+        ty.is(PgTypeInfo::JSON) || ty.is(PgTypeInfo::JSONB)
+    }
+    fn rust_name() -> String {
+        format("sqlx_core::types::json::Json<{}>", std::any::type_name::<T>())
+    }
+}
+
+impl<T> PgHasArrayType for Json<T> {
+    fn array_type_info() -> PgTypeInfo {
+        PgTypeInfo::JSONB_ARRAY
+    }
+    fn array_compatible(ty: &PgTypeInfo) -> bool {
+        array::of_compatible::<Json<T>>(ty)
+    }
+}
+
+impl Type<Postgres> for Value {
+    fn type_info() -> PgTypeInfo {
+        PgTypeInfo::JSONB
+    }
+    fn compatible(ty: &PgTypeInfo) -> bool {
+        ty.is(PgTypeInfo::JSON) || ty.is(PgTypeInfo::JSONB)
+    }
+    fn rust_name() -> String {
+        "serde_json::value::Value".to_string()
+    }
+}
+
+impl PgHasArrayType for Value {
+    fn array_type_info() -> PgTypeInfo {
+        PgTypeInfo::JSONB_ARRAY
+    }
+    fn array_compatible(ty: &PgTypeInfo) -> bool {
+        array::of_compatible::<Value>(ty)
+    }
+}
+
+impl<'q, T> Encode<'q, Postgres> for Json<T> where T: Serialize {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        write(&self.0, buf)
+        Ok(IsNull::No)
+    }
+}
+
+impl<'r, T> Decode<'r, Postgres> for Json<T> where T: Deserialize {
+    fn decode(value: PgValueRef<'r>) -> Result<Json<T>, BoxDynError> {
+        Ok(Json(read::<T>(value)?))
+    }
+}
+
+impl<'q> Encode<'q, Postgres> for Value {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        write(self, buf)
+        Ok(IsNull::No)
+    }
+}
+
+impl<'r> Decode<'r, Postgres> for Value {
+    fn decode(value: PgValueRef<'r>) -> Result<Value, BoxDynError> {
+        read::<Value>(value)
+    }
+}

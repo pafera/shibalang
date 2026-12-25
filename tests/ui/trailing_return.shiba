@@ -4,7 +4,7 @@
 fn value() -> i32 {
     return 1
 //~ W0006 5:5
-//~ fix:
+//~ fix: 
 //~ fix-ok
 }
 
@@ -12,11 +12,11 @@ fn pick(a: bool) -> i32 {
     if a {
         return 1
 //~ W0006 13:9
-//~ fix:
+//~ fix: 
     } else {
         return 2
 //~ W0006 17:9
-//~ fix:
+//~ fix: 
     }
 }
 
@@ -27,11 +27,11 @@ fn kind(a: i32) -> i32 {
     match a {
         0 => return 10
 //~ W0006 28:14
-//~ fix:
+//~ fix: 
         _ => {
             return 20
 //~ W0006 32:13
-//~ fix:
+//~ fix: 
         }
     }
 }
@@ -42,7 +42,7 @@ fn name(short: bool) -> String {
     }
     return "shiba"
 //~ W0006 43:5
-//~ fix:
+//~ fix: 
 }
 
 fn nothing(a: i32) {
@@ -52,7 +52,7 @@ fn nothing(a: i32) {
     println("{a}")
     return
 //~ W0006 53:5
-//~ fix:
+//~ fix: 
 }
 
 // A closure that ends in `!` keeps its `return`: nothing else types it.
@@ -66,10 +66,10 @@ fn forever() {
 fn main() {
     let double = fn(x: i32) -> i32 { return x * 2 }
 //~ W0006 67:38
-//~ fix:
+//~ fix: 
     let make = fn() -> fn(i32) -> i32 { return fn(x: i32) -> i32 { x + 1 } }
 //~ W0006 70:41
-//~ fix:
+//~ fix: 
 //~ W0008 70:48
 //~ fix: fn(x)
     println("{} {} {} {}", value(), pick(true), kind(0), name(false))

@@ -4661,20 +4661,40 @@ fn a_cross_build_runs_under_rosetta() {
     if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         return;
     }
-    let rosetta = Command::new("arch")
-        .args(["-x86_64", "/usr/bin/true"])
-        .status()
-        .is_ok_and(|status| status.success());
+    // One it has not seen before: its service can hang on those alone.
+    let home = tempfile::tempdir().expect("tempdir");
+    let source = home.path().join("probe.c");
+    std::fs::write(&source, "int main(void) { return 0; }\n").expect("write the probe");
+    let probe = home.path().join("probe");
     let sdk = Command::new("cc")
-        .args(["-arch", "x86_64", "-x", "c", "-c", "-o", "/dev/null", "-"])
-        .stdin(std::process::Stdio::null())
+        .args(["-arch", "x86_64", "-o"])
+        .args([&probe, &source])
         .status()
         .is_ok_and(|status| status.success());
-    if !rosetta || !sdk {
+    let rosetta = sdk
+        && Command::new("arch")
+            .arg("-x86_64")
+            .arg(&probe)
+            .spawn()
+            .is_ok_and(|mut child| {
+                let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                loop {
+                    match child.try_wait() {
+                        Ok(Some(status)) => return status.success(),
+                        Ok(None) if std::time::Instant::now() < end => {
+                            std::thread::sleep(std::time::Duration::from_millis(50));
+                        }
+                        _ => {
+                            let _ = child.kill();
+                            return false;
+                        }
+                    }
+                }
+            });
+    if !rosetta {
         eprintln!("skipping the cross build: rosetta={rosetta} sdk={sdk}");
         return;
     }
-    let home = tempfile::tempdir().expect("tempdir");
     let dir = package("fn main() {\n    println(\"cross\")\n}\n");
     let home_text = home.path().display().to_string();
     let env = [

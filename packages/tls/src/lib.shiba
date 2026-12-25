@@ -382,6 +382,11 @@ impl<S> TlsOverStream<S> where S: io::Read + io::Write {
     pub fn connect(inner: S, host: &str) -> Result<TlsOverStream<S>, String> {
         TlsOverStream::open(inner, host, true, &[])
     }
+    /// Encrypts without asking who the peer is: whoever is between can read it all.
+    /// For protocols whose default says so, as `sslmode=prefer` of PostgreSQL does.
+    pub fn connect_unverified(inner: S, host: &str) -> Result<TlsOverStream<S>, String> {
+        TlsOverStream::open(inner, host, false, &[])
+    }
     /// [`TlsOverStream::connect`], named for a caller that also pins.
     pub fn connect_verified(inner: S, host: &str) -> Result<TlsOverStream<S>, String> {
         TlsOverStream::open(inner, host, true, &[])

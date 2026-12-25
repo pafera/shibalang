@@ -1,0 +1,84 @@
+//! Passwords from the file of `PGPASSFILE` or `~/.pgpass`.
+use std::path::Path
+
+/// The password of the first line that fits.
+pub(package) fn load(host: &str, port: u16, user: &str, database: &str) -> Option<String> {
+    if let Ok(path) = std::env::var("PGPASSFILE") {
+        if let Some(found) = in_file(Path::new(&path), host, port, user, database) {
+            return Some(found)
+        }
+    }
+    let home = std::env::var("HOME").ok()?
+    in_file(&Path::new(&home).join(".pgpass"), host, port, user, database)
+}
+
+fn in_file(path: &Path, host: &str, port: u16, user: &str, database: &str) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?
+    if cfg(target_os = "linux") && !private(path) {
+        return None
+    }
+    in_text(&text, host, port, user, database)
+}
+
+/// Whether only its owner can read the file: `libpq` ignores one that others can.
+fn private(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt
+    match std::fs::metadata(path) {
+        Ok(data) => (data.permissions().mode() & 0o77) == 0
+        Err(_) => false
+    }
+}
+
+pub(package) fn in_text(
+    text: &str,
+    host: &str,
+    port: u16,
+    user: &str,
+    database: &str,
+) -> Option<String> {
+    let port = port.to_string()
+    for line in text.lines() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue
+        }
+        if let Some(password) = in_line(line, &[host, &port, database, user]) {
+            return Some(password)
+        }
+    }
+    None
+}
+
+fn in_line(line: &str, wanted: &[&str]) -> Option<String> {
+    let mut chars = line.chars()
+    for value in wanted.iter() {
+        let mut field = String::new()
+        let mut plain = true
+        loop {
+            // A line without all of the fields fits nothing.
+            let c = chars.next()?
+            if c == ':' {
+                break
+            }
+            if c == '\\' {
+                plain = false
+                field.push(chars.next()?)
+            } else {
+                field.push(c)
+            }
+        }
+        if !(plain && field == "*") && field != *value {
+            return None
+        }
+    }
+    let mut password = String::new()
+    while let Some(c) = chars.next() {
+        password.push(
+            if c == '\\' {
+                chars.next().unwrap_or('\\')
+            } else {
+                c
+            },
+        )
+    }
+    Some(password)
+}

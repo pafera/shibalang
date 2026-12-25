@@ -2637,8 +2637,24 @@ fn no_generics(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
     matches!(ctxt.pkg().def(def).kind, DefKind::Fn | DefKind::AssocFn)
         && std::iter::successors(Some(def), |&id| ctxt.pkg().def(id).parent).all(|id| {
             let generics = ctxt.generics_of(id);
-            generics.params.is_empty() && generics.lifetimes.is_empty() && generics.offset == 0
+            generics.params.is_empty()
+                && generics.lifetimes.is_empty()
+                && generics.offset == 0
+                && !elides_lifetime(ctxt, id)
         })
+}
+
+/// Whether `id` is an impl of a trait for a type with lifetimes. Drop glue asks for the
+/// `drop` of `X<'_>` at the lifetimes of `X`, which the impl does not declare.
+fn elides_lifetime(ctxt: &GlobalCtxt<'_>, id: DefId) -> bool {
+    let self_ty = ctxt.impl_trait_ref(id).map(|reference| reference.self_ty);
+    self_ty.is_some_and(|ty| match ctxt.tcx().kind(ty) {
+        TyKind::Adt(_, substs) => substs
+            .0
+            .iter()
+            .any(|arg| matches!(arg, GenericArg::Region(_))),
+        _ => false,
+    })
 }
 
 /// `body` with each generic parameter replaced by the argument for it.

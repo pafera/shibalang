@@ -275,14 +275,19 @@ fn postgres_bin() -> Option<String> {
 /// A server of this test, which stops and is deleted with it.
 struct Postgres {
     child: std::process::Child
+    bin: String
     dir: String
     port: u16
 }
 
 impl Drop for Postgres {
     fn drop(&mut self) {
-        // SIGQUIT: killed, it would leave its shared memory behind.
-        let _ = self.child.signal(3)
+        // `kill` would leave its shared memory behind, of which a system has only so much.
+        let data = format("{}/data", self.dir)
+        let _ = Command::new(&format("{}/pg_ctl", self.bin)).args(
+            &["-D", &data, "-m", "immediate", "stop"],
+        ).stdout(Stdio::null()).stderr(Stdio::null()).status()
+        let _ = self.child.kill()
         let _ = self.child.wait()
         let _ = fs::remove_dir_all(&self.dir)
     }
@@ -338,7 +343,7 @@ impl Postgres {
                 "fsync=off",
             ],
         ).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
-        let server = Postgres { child, dir, port }
+        let server = Postgres { child, bin, dir, port }
         for _ in 0..300 {
             if server.config().connect(NoTls).is_ok() {
                 return Some(server)

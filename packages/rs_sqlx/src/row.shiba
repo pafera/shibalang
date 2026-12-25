@@ -1,0 +1,765 @@
+//! Rows and what is in their columns.
+use std::collections::Map
+
+use error::BoxDynError
+use error::Error
+use rs_bytes::Bytes
+use type_info::PgTypeInfo
+use value::Database
+use value::Decode
+use value::PgValueFormat
+use value::PgValueRef
+use value::Postgres
+use value::Type
+
+/// A column of an answer.
+#[derive(Debug, Clone)]
+pub struct PgColumn {
+    pub(package) ordinal: usize
+    pub(package) name: String
+    pub(package) type_info: PgTypeInfo
+    pub(package) relation: u32
+    pub(package) attribute: i16
+}
+
+impl PgColumn {
+    pub fn ordinal(&self) -> usize {
+        self.ordinal
+    }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn type_info(&self) -> &PgTypeInfo {
+        &self.type_info
+    }
+    /// The number of the table that it comes from.
+    pub fn relation_id(&self) -> Option<types::Oid> {
+        if self.relation == 0 {
+            None
+        } else {
+            Some(types::Oid(self.relation))
+        }
+    }
+    /// Its number in that table.
+    pub fn relation_attribute_no(&self) -> Option<i16> {
+        if self.attribute == 0 {
+            None
+        } else {
+            Some(self.attribute)
+        }
+    }
+}
+
+/// `sqlx::Column`.
+pub trait Column {
+    fn ordinal(&self) -> usize
+    fn name(&self) -> &str
+    fn type_info(&self) -> &PgTypeInfo
+}
+
+impl Column for PgColumn {
+    fn ordinal(&self) -> usize {
+        self.ordinal
+    }
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn type_info(&self) -> &PgTypeInfo {
+        &self.type_info
+    }
+}
+
+/// `sqlx::TypeInfo`.
+pub trait TypeInfo {
+    fn is_null(&self) -> bool {
+        false
+    }
+    fn name(&self) -> &str
+}
+
+impl TypeInfo for PgTypeInfo {
+    fn name(&self) -> &str {
+        PgTypeInfo::name(self)
+    }
+}
+
+/// `sqlx::ValueRef`.
+pub trait ValueRef {
+    fn is_null(&self) -> bool
+}
+
+impl ValueRef for PgValueRef<'_> {
+    fn is_null(&self) -> bool {
+        PgValueRef::is_null(self)
+    }
+}
+
+/// What the server told about a statement.
+#[derive(Default)]
+pub(package) struct Metadata {
+    pub(package) parameters: Vec<PgTypeInfo>
+    pub(package) columns: Vec<PgColumn>
+    /// Of two columns with one name, the last.
+    pub(package) names: Map<String, usize>
+}
+
+/// One row of an answer.
+pub struct PgRow {
+    body: Bytes
+    /// Where each value is in `body`.
+    values: Vec<Option<(usize, usize)>>
+    format: PgValueFormat
+    metadata: Arc<Metadata>
+}
+
+impl Debug for PgRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.write_str("PgRow { ")
+        for column in self.metadata.columns.iter() {
+            f.write_str(&format("{}: {:?}, ", column.name, column.type_info))
+        }
+        f.write_str("}")
+    }
+}
+
+impl PgRow {
+    pub(package) fn new(
+        body: Bytes,
+        values: Vec<Option<(usize, usize)>>,
+        format: PgValueFormat,
+        metadata: Arc<Metadata>,
+    ) -> PgRow {
+        PgRow { body, values, format, metadata }
+    }
+    pub fn columns(&self) -> &[PgColumn] {
+        &self.metadata.columns
+    }
+    pub fn len(&self) -> usize {
+        self.metadata.columns.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.metadata.columns.is_empty()
+    }
+    /// The column of this place or name; panics without one.
+    pub fn column<I>(&self, index: I) -> &PgColumn where I: ColumnIndex<PgRow> {
+        self.try_column(index).unwrap()
+    }
+    pub fn try_column<I>(&self, index: I) -> Result<&PgColumn, Error> where I: ColumnIndex<PgRow> {
+        Ok(&self.metadata.columns[index.index(self)?])
+    }
+    pub fn try_get_raw<I>(&self, index: I) -> Result<
+        PgValueRef<'_>,
+        Error,
+    > where I: ColumnIndex<PgRow> {
+        Ok(self.raw(index.index(self)?))
+    }
+    fn raw(&self, at: usize) -> PgValueRef<'_> {
+        let value = match self.values[at] {
+            Some((from, to)) => {
+                let body: &[u8] = &*self.body
+                Some(&body[from..to])
+            }
+            None => None
+        }
+        PgValueRef::new(value, self.metadata.columns[at].type_info.clone(), self.format)
+    }
+    /// The value of a column; panics if it is not a `T`.
+    pub fn get<'r, T, I>(
+        &'r self,
+        index: I,
+    ) -> T where I: ColumnIndex<PgRow>, T: Decode<'r, Postgres> + Type<Postgres> {
+        self.try_get::<T, I>(index).unwrap()
+    }
+    /// The value of a column, if its type fits a `T`.
+    pub fn try_get<'r, T, I>(&'r self, index: I) -> Result<T, Error> where I: ColumnIndex<PgRow>,
+        T: Decode<'r, Postgres> + Type<Postgres> {
+        T::decode(self.checked::<T, I>(&index)?).map_err(fn(e) { undecoded(&index, e) })
+    }
+    /// The raw value of a column whose type fits a `T`.
+    pub(package) fn checked<T, I>(&self, index: &I) -> Result<
+        PgValueRef<'_>,
+        Error,
+    > where I: ColumnIndex<PgRow>, T: Type<Postgres> {
+        let value = self.raw(index.index(self)?)
+        if !value.is_null() && !T::compatible(value.type_info()) {
+            return Err(
+                Error::ColumnDecode {
+                    index: format("{index:?}"),
+                    source: mismatched::<T>(value.type_info()),
+                },
+            )
+        }
+        Ok(value)
+    }
+    /// `try_get` that does not look at the column's type.
+    pub fn try_get_unchecked<'r, T, I>(&'r self, index: I) -> Result<
+        T,
+        Error,
+    > where I: ColumnIndex<PgRow>, T: Decode<'r, Postgres> {
+        T::decode(self.raw(index.index(self)?)).map_err(fn(e) { undecoded(&index, e) })
+    }
+}
+
+pub(package) fn undecoded<I>(index: &I, e: BoxDynError) -> Error where I: Debug {
+    Error::ColumnDecode { index: format("{index:?}"), source: e }
+}
+
+pub(package) fn mismatched<T>(ty: &PgTypeInfo) -> BoxDynError where T: Type<Postgres> {
+    format(
+        "mismatched types; Rust type `{}` (as SQL type `{}`) is not compatible with SQL type `{}`",
+        T::rust_name(),
+        T::type_info().name(),
+        ty.name(),
+    ).into()
+}
+
+/// `sqlx::Row`; [`PgRow`] has all of it without the trait too.
+pub trait Row: Sized {
+    type Database: Database
+    fn columns(&self) -> &[PgColumn]
+    fn len(&self) -> usize
+    fn try_get<'r, T, I>(&'r self, index: I) -> Result<T, Error> where I: ColumnIndex<Self>,
+        T: Decode<'r, Self::Database> + Type<Self::Database>
+    fn get<'r, T, I>(
+        &'r self,
+        index: I,
+    ) -> T where I: ColumnIndex<Self>, T: Decode<'r, Self::Database> + Type<Self::Database> {
+        self.try_get::<T, I>(index).unwrap()
+    }
+}
+
+impl Row for PgRow {
+    type Database = Postgres
+    fn columns(&self) -> &[PgColumn] {
+        PgRow::columns(self)
+    }
+    fn len(&self) -> usize {
+        PgRow::len(self)
+    }
+    fn try_get<'r, T, I>(&'r self, index: I) -> Result<T, Error> where I: ColumnIndex<PgRow>,
+        T: Decode<'r, Postgres> + Type<Postgres> {
+        PgRow::try_get::<T, I>(self, index)
+    }
+}
+
+/// What names a column: its place or its name.
+pub trait ColumnIndex<R>: Debug {
+    fn index(&self, row: &R) -> Result<usize, Error>
+}
+
+impl ColumnIndex<PgRow> for usize {
+    fn index(&self, row: &PgRow) -> Result<usize, Error> {
+        let len = row.len()
+        if *self >= len {
+            return Err(Error::ColumnIndexOutOfBounds { index: *self, len })
+        }
+        Ok(*self)
+    }
+}
+
+/// A literal without a type is an `i64` here.
+impl ColumnIndex<PgRow> for i64 {
+    fn index(&self, row: &PgRow) -> Result<usize, Error> {
+        ColumnIndex::index(&usize::saturating_from(*self), row)
+    }
+}
+
+impl ColumnIndex<PgRow> for str {
+    fn index(&self, row: &PgRow) -> Result<usize, Error> {
+        match row.metadata.names.get(self) {
+            Some(at) => Ok(*at)
+            None => Err(Error::ColumnNotFound(self.to_string()))
+        }
+    }
+}
+
+impl<I, R> ColumnIndex<R> for &I where I: ?Sized + ColumnIndex<R> {
+    fn index(&self, row: &R) -> Result<usize, Error> {
+        (**self).index(row)
+    }
+}
+
+/// What a row can be made into. `#[derive(sqlx::FromRow)]` of an imported struct becomes an
+/// impl of this.
+pub trait FromRow<'r, R>: Sized {
+    fn from_row(row: &'r R) -> Result<Self, Error>
+}
+
+impl<'r> FromRow<'r, PgRow> for () {
+    fn from_row(_row: &'r PgRow) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+impl<'r, T1> FromRow<'r, PgRow> for (T1,) where T1: Decode<'r, Postgres> + Type<Postgres> {
+    fn from_row(row: &'r PgRow) -> Result<(T1,), Error> {
+        Ok((row.try_get(0usize)?,))
+    }
+}
+
+impl<'r, T1, T2> FromRow<'r, PgRow> for (T1, T2) where T1: Decode<'r, Postgres> + Type<Postgres>,
+    T2: Decode<'r, Postgres> + Type<Postgres> {
+    fn from_row(row: &'r PgRow) -> Result<(T1, T2), Error> {
+        Ok((row.try_get(0usize)?, row.try_get(1usize)?))
+    }
+}
+
+impl<'r, T1, T2, T3> FromRow<'r, PgRow> for (T1, T2, T3) where T1: Decode<'r, Postgres> +
+    Type<Postgres>, T2: Decode<'r, Postgres> + Type<Postgres>,
+    T3: Decode<'r, Postgres> + Type<Postgres> {
+    fn from_row(row: &'r PgRow) -> Result<(T1, T2, T3), Error> {
+        Ok((row.try_get(0usize)?, row.try_get(1usize)?, row.try_get(2usize)?))
+    }
+}
+
+impl<'r, T1, T2, T3, T4> FromRow<'r, PgRow> for (T1, T2, T3, T4) where T1: Decode<'r, Postgres> +
+    Type<Postgres>, T2: Decode<'r, Postgres> + Type<Postgres>,
+    T3: Decode<'r, Postgres> + Type<Postgres>, T4: Decode<'r, Postgres> + Type<Postgres> {
+    fn from_row(row: &'r PgRow) -> Result<(T1, T2, T3, T4), Error> {
+        Ok((row.try_get(0usize)?, row.try_get(1usize)?, row.try_get(2usize)?, row.try_get(3usize)?))
+    }
+}
+
+impl<'r, T1, T2, T3, T4, T5> FromRow<'r, PgRow> for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+) where T1: Decode<'r, Postgres> + Type<Postgres>, T2: Decode<'r, Postgres> + Type<Postgres>,
+    T3: Decode<'r, Postgres> + Type<Postgres>, T4: Decode<'r, Postgres> + Type<Postgres>,
+    T5: Decode<'r, Postgres> + Type<Postgres> {
+    fn from_row(row: &'r PgRow) -> Result<(T1, T2, T3, T4, T5), Error> {
+        Ok(
+            (
+                row.try_get(0usize)?,
+                row.try_get(1usize)?,
+                row.try_get(2usize)?,
+                row.try_get(3usize)?,
+                row.try_get(4usize)?,
+            ),
+        )
+    }
+}
+
+impl<'r, T1, T2, T3, T4, T5, T6> FromRow<'r, PgRow> for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+) where T1: Decode<'r, Postgres> + Type<Postgres>, T2: Decode<'r, Postgres> + Type<Postgres>,
+    T3: Decode<'r, Postgres> + Type<Postgres>, T4: Decode<'r, Postgres> + Type<Postgres>,
+    T5: Decode<'r, Postgres> + Type<Postgres>, T6: Decode<'r, Postgres> + Type<Postgres> {
+    fn from_row(row: &'r PgRow) -> Result<(T1, T2, T3, T4, T5, T6), Error> {
+        Ok(
+            (
+                row.try_get(0usize)?,
+                row.try_get(1usize)?,
+                row.try_get(2usize)?,
+                row.try_get(3usize)?,
+                row.try_get(4usize)?,
+                row.try_get(5usize)?,
+            ),
+        )
+    }
+}
+
+impl<'r, T1, T2, T3, T4, T5, T6, T7> FromRow<'r, PgRow> for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+) where T1: Decode<'r, Postgres> + Type<Postgres>, T2: Decode<'r, Postgres> + Type<Postgres>,
+    T3: Decode<'r, Postgres> + Type<Postgres>, T4: Decode<'r, Postgres> + Type<Postgres>,
+    T5: Decode<'r, Postgres> + Type<Postgres>, T6: Decode<'r, Postgres> + Type<Postgres>,
+    T7: Decode<'r, Postgres> + Type<Postgres> {
+    fn from_row(row: &'r PgRow) -> Result<(T1, T2, T3, T4, T5, T6, T7), Error> {
+        Ok(
+            (
+                row.try_get(0usize)?,
+                row.try_get(1usize)?,
+                row.try_get(2usize)?,
+                row.try_get(3usize)?,
+                row.try_get(4usize)?,
+                row.try_get(5usize)?,
+                row.try_get(6usize)?,
+            ),
+        )
+    }
+}
+
+impl<'r, T1, T2, T3, T4, T5, T6, T7, T8> FromRow<'r, PgRow> for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+) where T1: Decode<'r, Postgres> + Type<Postgres>, T2: Decode<'r, Postgres> + Type<Postgres>,
+    T3: Decode<'r, Postgres> + Type<Postgres>, T4: Decode<'r, Postgres> + Type<Postgres>,
+    T5: Decode<'r, Postgres> + Type<Postgres>, T6: Decode<'r, Postgres> + Type<Postgres>,
+    T7: Decode<'r, Postgres> + Type<Postgres>, T8: Decode<'r, Postgres> + Type<Postgres> {
+    fn from_row(row: &'r PgRow) -> Result<(T1, T2, T3, T4, T5, T6, T7, T8), Error> {
+        Ok(
+            (
+                row.try_get(0usize)?,
+                row.try_get(1usize)?,
+                row.try_get(2usize)?,
+                row.try_get(3usize)?,
+                row.try_get(4usize)?,
+                row.try_get(5usize)?,
+                row.try_get(6usize)?,
+                row.try_get(7usize)?,
+            ),
+        )
+    }
+}
+
+impl<'r, T1, T2, T3, T4, T5, T6, T7, T8, T9> FromRow<'r, PgRow> for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+) where T1: Decode<'r, Postgres> + Type<Postgres>, T2: Decode<'r, Postgres> + Type<Postgres>,
+    T3: Decode<'r, Postgres> + Type<Postgres>, T4: Decode<'r, Postgres> + Type<Postgres>,
+    T5: Decode<'r, Postgres> + Type<Postgres>, T6: Decode<'r, Postgres> + Type<Postgres>,
+    T7: Decode<'r, Postgres> + Type<Postgres>, T8: Decode<'r, Postgres> + Type<Postgres>,
+    T9: Decode<'r, Postgres> + Type<Postgres> {
+    fn from_row(row: &'r PgRow) -> Result<(T1, T2, T3, T4, T5, T6, T7, T8, T9), Error> {
+        Ok(
+            (
+                row.try_get(0usize)?,
+                row.try_get(1usize)?,
+                row.try_get(2usize)?,
+                row.try_get(3usize)?,
+                row.try_get(4usize)?,
+                row.try_get(5usize)?,
+                row.try_get(6usize)?,
+                row.try_get(7usize)?,
+                row.try_get(8usize)?,
+            ),
+        )
+    }
+}
+
+impl<'r, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10> FromRow<'r, PgRow> for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+) where T1: Decode<'r, Postgres> + Type<Postgres>, T2: Decode<'r, Postgres> + Type<Postgres>,
+    T3: Decode<'r, Postgres> + Type<Postgres>, T4: Decode<'r, Postgres> + Type<Postgres>,
+    T5: Decode<'r, Postgres> + Type<Postgres>, T6: Decode<'r, Postgres> + Type<Postgres>,
+    T7: Decode<'r, Postgres> + Type<Postgres>, T8: Decode<'r, Postgres> + Type<Postgres>,
+    T9: Decode<'r, Postgres> + Type<Postgres>, T10: Decode<'r, Postgres> + Type<Postgres> {
+    fn from_row(row: &'r PgRow) -> Result<(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10), Error> {
+        Ok(
+            (
+                row.try_get(0usize)?,
+                row.try_get(1usize)?,
+                row.try_get(2usize)?,
+                row.try_get(3usize)?,
+                row.try_get(4usize)?,
+                row.try_get(5usize)?,
+                row.try_get(6usize)?,
+                row.try_get(7usize)?,
+                row.try_get(8usize)?,
+                row.try_get(9usize)?,
+            ),
+        )
+    }
+}
+
+impl<'r, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11> FromRow<'r, PgRow> for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+) where T1: Decode<'r, Postgres> + Type<Postgres>, T2: Decode<'r, Postgres> + Type<Postgres>,
+    T3: Decode<'r, Postgres> + Type<Postgres>, T4: Decode<'r, Postgres> + Type<Postgres>,
+    T5: Decode<'r, Postgres> + Type<Postgres>, T6: Decode<'r, Postgres> + Type<Postgres>,
+    T7: Decode<'r, Postgres> + Type<Postgres>, T8: Decode<'r, Postgres> + Type<Postgres>,
+    T9: Decode<'r, Postgres> + Type<Postgres>, T10: Decode<'r, Postgres> + Type<Postgres>,
+    T11: Decode<'r, Postgres> + Type<Postgres> {
+    fn from_row(row: &'r PgRow) -> Result<(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11), Error> {
+        Ok(
+            (
+                row.try_get(0usize)?,
+                row.try_get(1usize)?,
+                row.try_get(2usize)?,
+                row.try_get(3usize)?,
+                row.try_get(4usize)?,
+                row.try_get(5usize)?,
+                row.try_get(6usize)?,
+                row.try_get(7usize)?,
+                row.try_get(8usize)?,
+                row.try_get(9usize)?,
+                row.try_get(10usize)?,
+            ),
+        )
+    }
+}
+
+impl<'r, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12> FromRow<'r, PgRow> for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+) where T1: Decode<'r, Postgres> + Type<Postgres>, T2: Decode<'r, Postgres> + Type<Postgres>,
+    T3: Decode<'r, Postgres> + Type<Postgres>, T4: Decode<'r, Postgres> + Type<Postgres>,
+    T5: Decode<'r, Postgres> + Type<Postgres>, T6: Decode<'r, Postgres> + Type<Postgres>,
+    T7: Decode<'r, Postgres> + Type<Postgres>, T8: Decode<'r, Postgres> + Type<Postgres>,
+    T9: Decode<'r, Postgres> + Type<Postgres>, T10: Decode<'r, Postgres> + Type<Postgres>,
+    T11: Decode<'r, Postgres> + Type<Postgres>, T12: Decode<'r, Postgres> + Type<Postgres> {
+    fn from_row(row: &'r PgRow) -> Result<
+        (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12),
+        Error,
+    > {
+        Ok(
+            (
+                row.try_get(0usize)?,
+                row.try_get(1usize)?,
+                row.try_get(2usize)?,
+                row.try_get(3usize)?,
+                row.try_get(4usize)?,
+                row.try_get(5usize)?,
+                row.try_get(6usize)?,
+                row.try_get(7usize)?,
+                row.try_get(8usize)?,
+                row.try_get(9usize)?,
+                row.try_get(10usize)?,
+                row.try_get(11usize)?,
+            ),
+        )
+    }
+}
+
+impl<'r, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13> FromRow<'r, PgRow> for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+) where T1: Decode<'r, Postgres> + Type<Postgres>, T2: Decode<'r, Postgres> + Type<Postgres>,
+    T3: Decode<'r, Postgres> + Type<Postgres>, T4: Decode<'r, Postgres> + Type<Postgres>,
+    T5: Decode<'r, Postgres> + Type<Postgres>, T6: Decode<'r, Postgres> + Type<Postgres>,
+    T7: Decode<'r, Postgres> + Type<Postgres>, T8: Decode<'r, Postgres> + Type<Postgres>,
+    T9: Decode<'r, Postgres> + Type<Postgres>, T10: Decode<'r, Postgres> + Type<Postgres>,
+    T11: Decode<'r, Postgres> + Type<Postgres>, T12: Decode<'r, Postgres> + Type<Postgres>,
+    T13: Decode<'r, Postgres> + Type<Postgres> {
+    fn from_row(row: &'r PgRow) -> Result<
+        (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13),
+        Error,
+    > {
+        Ok(
+            (
+                row.try_get(0usize)?,
+                row.try_get(1usize)?,
+                row.try_get(2usize)?,
+                row.try_get(3usize)?,
+                row.try_get(4usize)?,
+                row.try_get(5usize)?,
+                row.try_get(6usize)?,
+                row.try_get(7usize)?,
+                row.try_get(8usize)?,
+                row.try_get(9usize)?,
+                row.try_get(10usize)?,
+                row.try_get(11usize)?,
+                row.try_get(12usize)?,
+            ),
+        )
+    }
+}
+
+impl<'r, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14> FromRow<'r, PgRow> for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+    T14,
+) where T1: Decode<'r, Postgres> + Type<Postgres>, T2: Decode<'r, Postgres> + Type<Postgres>,
+    T3: Decode<'r, Postgres> + Type<Postgres>, T4: Decode<'r, Postgres> + Type<Postgres>,
+    T5: Decode<'r, Postgres> + Type<Postgres>, T6: Decode<'r, Postgres> + Type<Postgres>,
+    T7: Decode<'r, Postgres> + Type<Postgres>, T8: Decode<'r, Postgres> + Type<Postgres>,
+    T9: Decode<'r, Postgres> + Type<Postgres>, T10: Decode<'r, Postgres> + Type<Postgres>,
+    T11: Decode<'r, Postgres> + Type<Postgres>, T12: Decode<'r, Postgres> + Type<Postgres>,
+    T13: Decode<'r, Postgres> + Type<Postgres>, T14: Decode<'r, Postgres> + Type<Postgres> {
+    fn from_row(row: &'r PgRow) -> Result<
+        (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14),
+        Error,
+    > {
+        Ok(
+            (
+                row.try_get(0usize)?,
+                row.try_get(1usize)?,
+                row.try_get(2usize)?,
+                row.try_get(3usize)?,
+                row.try_get(4usize)?,
+                row.try_get(5usize)?,
+                row.try_get(6usize)?,
+                row.try_get(7usize)?,
+                row.try_get(8usize)?,
+                row.try_get(9usize)?,
+                row.try_get(10usize)?,
+                row.try_get(11usize)?,
+                row.try_get(12usize)?,
+                row.try_get(13usize)?,
+            ),
+        )
+    }
+}
+
+impl<'r, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15> FromRow<'r, PgRow> for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+    T14,
+    T15,
+) where T1: Decode<'r, Postgres> + Type<Postgres>, T2: Decode<'r, Postgres> + Type<Postgres>,
+    T3: Decode<'r, Postgres> + Type<Postgres>, T4: Decode<'r, Postgres> + Type<Postgres>,
+    T5: Decode<'r, Postgres> + Type<Postgres>, T6: Decode<'r, Postgres> + Type<Postgres>,
+    T7: Decode<'r, Postgres> + Type<Postgres>, T8: Decode<'r, Postgres> + Type<Postgres>,
+    T9: Decode<'r, Postgres> + Type<Postgres>, T10: Decode<'r, Postgres> + Type<Postgres>,
+    T11: Decode<'r, Postgres> + Type<Postgres>, T12: Decode<'r, Postgres> + Type<Postgres>,
+    T13: Decode<'r, Postgres> + Type<Postgres>, T14: Decode<'r, Postgres> + Type<Postgres>,
+    T15: Decode<'r, Postgres> + Type<Postgres> {
+    fn from_row(row: &'r PgRow) -> Result<
+        (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15),
+        Error,
+    > {
+        Ok(
+            (
+                row.try_get(0usize)?,
+                row.try_get(1usize)?,
+                row.try_get(2usize)?,
+                row.try_get(3usize)?,
+                row.try_get(4usize)?,
+                row.try_get(5usize)?,
+                row.try_get(6usize)?,
+                row.try_get(7usize)?,
+                row.try_get(8usize)?,
+                row.try_get(9usize)?,
+                row.try_get(10usize)?,
+                row.try_get(11usize)?,
+                row.try_get(12usize)?,
+                row.try_get(13usize)?,
+                row.try_get(14usize)?,
+            ),
+        )
+    }
+}
+
+impl<'r, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16> FromRow<
+    'r,
+    PgRow,
+> for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+    T14,
+    T15,
+    T16,
+) where T1: Decode<'r, Postgres> + Type<Postgres>, T2: Decode<'r, Postgres> + Type<Postgres>,
+    T3: Decode<'r, Postgres> + Type<Postgres>, T4: Decode<'r, Postgres> + Type<Postgres>,
+    T5: Decode<'r, Postgres> + Type<Postgres>, T6: Decode<'r, Postgres> + Type<Postgres>,
+    T7: Decode<'r, Postgres> + Type<Postgres>, T8: Decode<'r, Postgres> + Type<Postgres>,
+    T9: Decode<'r, Postgres> + Type<Postgres>, T10: Decode<'r, Postgres> + Type<Postgres>,
+    T11: Decode<'r, Postgres> + Type<Postgres>, T12: Decode<'r, Postgres> + Type<Postgres>,
+    T13: Decode<'r, Postgres> + Type<Postgres>, T14: Decode<'r, Postgres> + Type<Postgres>,
+    T15: Decode<'r, Postgres> + Type<Postgres>, T16: Decode<'r, Postgres> + Type<Postgres> {
+    fn from_row(row: &'r PgRow) -> Result<
+        (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16),
+        Error,
+    > {
+        Ok(
+            (
+                row.try_get(0usize)?,
+                row.try_get(1usize)?,
+                row.try_get(2usize)?,
+                row.try_get(3usize)?,
+                row.try_get(4usize)?,
+                row.try_get(5usize)?,
+                row.try_get(6usize)?,
+                row.try_get(7usize)?,
+                row.try_get(8usize)?,
+                row.try_get(9usize)?,
+                row.try_get(10usize)?,
+                row.try_get(11usize)?,
+                row.try_get(12usize)?,
+                row.try_get(13usize)?,
+                row.try_get(14usize)?,
+                row.try_get(15usize)?,
+            ),
+        )
+    }
+}

@@ -130,6 +130,9 @@ impl Parser<'_> {
                     | Punct::AndAnd
                     | Punct::DotDot
                     | Punct::DotDotEq
+                    // `<T as Tr>::f()`
+                    | Punct::Lt
+                    | Punct::Shl
             ),
             TokenKind::Kw(keyword) => matches!(
                 keyword,

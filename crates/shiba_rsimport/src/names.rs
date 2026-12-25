@@ -270,6 +270,8 @@ pub struct Crate {
     pub asyncs: Asyncs,
     /// The words of what each `type` alias stands for.
     pub aliases: BTreeMap<String, BTreeSet<String>>,
+    /// The last name of each type with an `impl From<S>`, and `S` as written.
+    pub froms: BTreeSet<(String, String)>,
 }
 
 impl Crate {
@@ -374,16 +376,25 @@ impl<'ast> Visit<'ast> for Typed<'_> {
         visit::visit_item_trait(self, item);
     }
 
+    fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
+        self.add(&item.ident, &item.ty);
+        visit::visit_item_static(self, item);
+    }
+
     fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
         self.0.serdes |= item.trait_.is_none()
             && (item.items.iter())
                 .any(|item| matches!(item, syn::ImplItem::Fn(item) if is_serde(&item.sig)));
+        if let (Some((of, _)), syn::Type::Path(ty)) = (&item.trait_, &*item.self_ty) {
+            let source = of.segments.last().filter(|last| last.ident == "From");
+            if let (Some(last), Some(ty)) = (source, ty.path.segments.last()) {
+                if let syn::PathArguments::AngleBracketed(given) = &last.arguments {
+                    let source = given.args.to_token_stream().to_string();
+                    self.0.froms.insert((ty.ident.to_string(), source));
+                }
+            }
+        }
         visit::visit_item_impl(self, item);
-    }
-
-    fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
-        self.add(&item.ident, &item.ty);
-        visit::visit_item_static(self, item);
     }
 
     fn visit_item_type(&mut self, item: &'ast syn::ItemType) {

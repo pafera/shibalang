@@ -1,0 +1,70 @@
+//! A line for each statement that ran.
+use std::time::Duration
+use std::time::Instant
+
+use options::LogSettings
+use rs_tracing::Level
+use sql::SqlStr
+
+/// Counts what one statement did, and logs it when it is dropped.
+pub(package) struct Logger {
+    sql: SqlStr
+    settings: LogSettings
+    start: Instant
+    pub(package) returned: u64
+    pub(package) affected: u64
+}
+
+impl Logger {
+    pub(package) fn new(sql: SqlStr, settings: LogSettings) -> Logger {
+        Logger { sql, settings, start: Instant::now(), returned: 0, affected: 0 }
+    }
+}
+
+/// The first words of a statement.
+pub(package) fn summary(sql: &str) -> String {
+    sql.split_whitespace().take(4).collect::<Vec<&str>>().join(" ")
+}
+
+impl Drop for Logger {
+    fn drop(&mut self) {
+        let elapsed = self.start.elapsed()
+        let slow = elapsed >= self.settings.slow_after
+        let level = if slow {
+            self.settings.slow
+        } else {
+            self.settings.statements
+        }
+        let Some(level) = level else {
+            return
+        }
+        if !rs_tracing::enabled(level, "sqlx::query") {
+            return
+        }
+        let sql = self.sql.as_str()
+        let mut short = summary(sql)
+        let mut whole = String::new()
+        if short != sql {
+            short.push_str(" …")
+            whole = format("\n\n{sql}\n")
+        }
+        let mut fields = vec![
+            ("summary", rs_tracing::value(&short)),
+            ("db.statement", rs_tracing::value(&whole)),
+            ("rows_affected", self.affected.to_string()),
+            ("rows_returned", self.returned.to_string()),
+            ("elapsed", format("{elapsed:?}")),
+            ("elapsed_secs", seconds(elapsed)),
+        ]
+        let mut message = ""
+        if slow {
+            fields.push(("slow_threshold", format("{:?}", self.settings.slow_after)))
+            message = "slow statement: execution time exceeded alert threshold"
+        }
+        rs_tracing::event(level, "sqlx::query", message, &fields)
+    }
+}
+
+pub(package) fn seconds(time: Duration) -> String {
+    rs_tracing::value(&time.as_secs_f64())
+}

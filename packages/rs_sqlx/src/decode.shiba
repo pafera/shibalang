@@ -1,0 +1,2 @@
+//! `sqlx::decode`.
+pub use value::Decode

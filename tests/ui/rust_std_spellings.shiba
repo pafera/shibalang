@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering
 static COUNT: AtomicUsize = AtomicUsize::new(0)
 
 fn read() -> io::Result<i32> { //~ W0006 12:14
-    //~ fix:
+    //~ fix: 
     Ok(1)
 }
 
@@ -18,13 +18,13 @@ fn main() {
     let lock = Mutex::new(1)
     let shared = RwLock::new(2)
     let a = *lock.lock().unwrap() //~ W0006 20:26
-    //~ fix:
+    //~ fix: 
     let b = *shared.read().expect("poisoned") //~ W0006 22:28
-    //~ fix:
+    //~ fix: 
     COUNT.fetch_add(1, Ordering::SeqCst) //~ W0006 24:24
-    //~ fix:
+    //~ fix: 
     let c = COUNT.load(Ordering::Relaxed) //~ W0006 26:24
-    //~ fix:
+    //~ fix: 
     let mut text = String::new()
     text += "x"
     // `+=` on a `String` is `AddAssign`
@@ -34,7 +34,7 @@ fn main() {
     let flipped: Vec<i32> = nums.iter().map(fn(x: &i32) -> i32 { -x }).collect() //~ W0006 34:67
     //~ fix: *
 //~ W0008 34:45
-//~ fix:
+//~ fix: 
     println("{a} {b} {c} {text} {} {flipped:?} {:?}", rest.len(), read().is_ok())
 }
 //~ fix-ok

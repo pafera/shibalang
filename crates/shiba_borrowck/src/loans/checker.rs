@@ -69,27 +69,9 @@ impl LoanChecker<'_, '_> {
         if own.inputs.len() != trait_sig.inputs.len() {
             return;
         }
-        // A result naming `Self`, a parameter or an associated type is the
-        // impl's to choose.
-        let mut stack = vec![trait_sig.output];
-        while let Some(ty) = stack.pop() {
-            if matches!(
-                tcx.kind(ty),
-                TyKind::Param(..) | TyKind::Projection { .. } | TyKind::Opaque(..)
-            ) {
-                return;
-            }
-            // A trait takes lifetime parameters, and the impl chooses
-            // what each is instantiated at — `trait Wrap<'a> { fn get(&self)
-            // -> &'a str }` is `W`'s `'a` in the impl, not a borrow of `self`.
-            // A lifetime the *method* declares is not the trait's, so it does
-            // not count (`trait_base` is the first of the method's own).
-            if let TyKind::Ref(Region::Param(index), _, _) = tcx.kind(ty) {
-                if index < trait_base {
-                    return;
-                }
-            }
-            stack.extend(ty.walk(tcx));
+        // What the impl chooses is compared with the types.
+        if shiba_typeck::chosen_result(ctxt, method) {
+            return;
         }
         let allowed = tied_inputs(
             tcx,

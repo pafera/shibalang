@@ -1,0 +1,214 @@
+//! What can run a query, and reading its answer.
+use connection::PgConnection
+use connection::PgQueryResult
+use connection::Run
+use connection::Step
+use error::BoxDynError
+use error::Error
+use pool::Pool
+use pool::PoolConnection
+use row::FromRow
+use row::PgRow
+use rs_futures::Stream
+use sql::SqlSafeStr
+use sql::SqlStr
+use value::Database
+use value::PgArguments
+use value::Postgres
+
+/// A statement on its way to the server.
+pub struct Request {
+    pub(package) sql: SqlStr
+    /// `None` runs it as text, with no values.
+    pub(package) arguments: Option<PgArguments>
+    pub(package) persistent: bool
+}
+
+/// What can be run: a query, or SQL as text.
+pub trait Execute<'q, DB>: Sized {
+    fn sql(self) -> SqlStr
+    fn into_request(self) -> Result<Request, Error>
+}
+
+impl<'q, S, DB> Execute<'q, DB> for S where S: SqlSafeStr {
+    fn sql(self) -> SqlStr {
+        self.into_sql_str()
+    }
+    fn into_request(self) -> Result<Request, Error> {
+        Ok(Request { sql: self.into_sql_str(), arguments: None, persistent: true })
+    }
+}
+
+/// A connection that is borrowed, or one that goes back to its pool.
+pub trait Held {
+    fn held(&mut self) -> &mut PgConnection
+}
+
+impl Held for &mut PgConnection {
+    fn held(&mut self) -> &mut PgConnection {
+        &mut **self
+    }
+}
+
+impl Held for PoolConnection<Postgres> {
+    fn held(&mut self) -> &mut PgConnection {
+        &mut **self
+    }
+}
+
+pub(package) fn held<H>(this: &mut H) -> &mut PgConnection where H: Held {
+    this.held()
+}
+
+/// What runs queries: `&pool` or `&mut connection`.
+pub trait Executor<'c>: Sized {
+    type Database: Database
+    type C: Held
+    fn conn(self) -> Result<Self::C, Error>
+    /// Run it; how many rows changed.
+    fn execute<'q, Q>(self, query: Q) -> Result<
+        PgQueryResult,
+        Error,
+    > where Q: Execute<'q, Self::Database> {
+        let request = query.into_request()?
+        let mut conn = self.conn()?
+        let conn = held(&mut conn)
+        let mut run = conn.run(request)?
+        let mut count = 0u64
+        while let Some(step) = run.next(conn)? {
+            if let Step::Done(rows) = step {
+                count += rows
+            }
+        }
+        Ok(PgQueryResult::new(count))
+    }
+    fn fetch_optional<'q, Q>(self, query: Q) -> Result<
+        Option<PgRow>,
+        Error,
+    > where Q: Execute<'q, Self::Database> {
+        let request = query.into_request()?
+        let mut conn = self.conn()?
+        let conn = held(&mut conn)
+        let mut run = conn.run(request)?
+        let mut found = None
+        while let Some(step) = run.next(conn)? {
+            if let Step::Row(row) = step {
+                if found.is_none() {
+                    found = Some(row)
+                }
+            }
+        }
+        Ok(found)
+    }
+    fn fetch_one<'q, Q>(self, query: Q) -> Result<
+        PgRow,
+        Error,
+    > where Q: Execute<'q, Self::Database> {
+        self.fetch_optional(query)?.ok_or(Error::RowNotFound)
+    }
+    fn fetch_all<'q, Q>(self, query: Q) -> Result<
+        Vec<PgRow>,
+        Error,
+    > where Q: Execute<'q, Self::Database> {
+        all(self, query.into_request()?, fn(row) { Ok(row) })
+    }
+    /// The rows one after another; nothing runs before the first is asked for.
+    fn fetch<'q, Q>(self, query: Q) -> Rows<'c, Self, PgRow> where Q: Execute<'q, Self::Database> {
+        Rows::new(self, query.into_request(), Box::new(fn(row) { Ok(row) }))
+    }
+}
+
+/// Each row as `make` makes it.
+pub(package) fn all<'c, E, F, O>(executor: E, request: Request, make: F) -> Result<
+    Vec<O>,
+    Error,
+> where E: Executor<'c>, F: FnMut(PgRow) -> Result<O, Error> {
+    let mut make = make
+    let mut conn = executor.conn()?
+    let conn = held(&mut conn)
+    let mut run = conn.run(request)?
+    let mut found = Vec::new()
+    while let Some(step) = run.next(conn)? {
+        if let Step::Row(row) = step {
+            found.push(make(row)?)
+        }
+    }
+    Ok(found)
+}
+
+impl<'c> Executor<'c> for &'c mut PgConnection {
+    type Database = Postgres
+    type C = &'c mut PgConnection
+    fn conn(self) -> Result<&'c mut PgConnection, Error> {
+        Ok(self)
+    }
+}
+
+impl<'c> Executor<'c> for &Pool<Postgres> {
+    type Database = Postgres
+    type C = PoolConnection<Postgres>
+    fn conn(self) -> Result<PoolConnection<Postgres>, Error> {
+        self.acquire()
+    }
+}
+
+/// An [`Executor`] of PostgreSQL, as `sqlx::PgExecutor`.
+pub trait PgExecutor<'c>: Executor<'c, Database = Postgres> {}
+
+impl<'c, T> PgExecutor<'c> for T where T: Executor<'c, Database = Postgres> {}
+
+type Make<'c, O> = Box<dyn FnMut(PgRow) -> Result<O, Error> + 'c>
+
+/// The rows of a running query, a `Stream`.
+pub struct Rows<'c, E, O> where E: Executor<'c> {
+    executor: Option<E>
+    request: Option<Result<Request, Error>>
+    conn: Option<E::C>
+    run: Option<Run>
+    make: Make<'c, O>
+}
+
+impl<'c, E, O> Rows<'c, E, O> where E: Executor<'c> {
+    pub(package) fn new(executor: E, request: Result<Request, Error>, make: Make<'c, O>) -> Rows<
+        'c,
+        E,
+        O,
+    > {
+        Rows { executor: Some(executor), request: Some(request), conn: None, run: None, make }
+    }
+    fn step(&mut self) -> Result<Option<O>, Error> {
+        if let Some(executor) = self.executor.take() {
+            let mut conn = executor.conn()?
+            if let Some(request) = self.request.take() {
+                self.run = Some(held(&mut conn).run(request?)?)
+            }
+            self.conn = Some(conn)
+        }
+        if let (Some(run), Some(conn)) = (&mut self.run, &mut self.conn) {
+            while let Some(step) = run.next(held(conn))? {
+                if let Step::Row(row) = step {
+                    return Ok(Some((self.make)(row)?))
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+impl<'c, E, O> Stream for Rows<'c, E, O> where E: Executor<'c> {
+    type Item = Result<O, Error>
+    fn wait_next(&mut self) -> Option<Result<O, Error>> {
+        let step = self.step()
+        match step {
+            Ok(Some(row)) => return Some(Ok(row))
+            _ => {}
+        }
+        // The end, or an error, which is one too: the connection goes back.
+        self.run = None
+        self.conn = None
+        match step {
+            Err(e) => Some(Err(e))
+            _ => None
+        }
+    }
+}

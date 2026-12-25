@@ -3,7 +3,7 @@
 fn main() {
     let format = fn(text: &str, n: i32) { n }
     let n = format!("{}", 1) //~ W0006 5:19
-    //~ fix:
+    //~ fix: 
     println("{n}")
     //~ fix-ok
 }

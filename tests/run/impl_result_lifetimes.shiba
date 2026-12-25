@@ -1,0 +1,82 @@
+//! stdout:
+//! 1 2 3 4 5 1 1 1
+// Results that last as long as the trait says, or longer.
+struct Guard<'a> { n: &'a i64 }
+
+struct W<'x> {
+    m: &'x i64
+    n: i64
+}
+
+trait Plain<'a> {
+    fn plain(&self) -> &'a i64
+    fn text(&self) -> &'a str
+    fn pair(&self) -> (Guard<'a>, &i64)
+    fn longer(&self) -> (Guard<'a>, &i64)
+    fn given<'m>(&self, a: &'a i64, b: &'m i64) -> (Guard<'a>, Guard<'m>)
+}
+
+impl<'x> Plain<'x> for W<'x> {
+    fn plain(&self) -> &'x i64 {
+        self.m
+    }
+    fn text(&self) -> &'static str {
+        "2"
+    }
+    fn pair(&self) -> (Guard<'x>, &i64) {
+        (Guard { n: self.m }, &self.n)
+    }
+    fn longer(&self) -> (Guard<'x>, &'x i64) {
+        (Guard { n: self.m }, self.m)
+    }
+    fn given<'m>(&self, a: &'x i64, b: &'m i64) -> (Guard<'x>, Guard<'m>) {
+        (Guard { n: a }, Guard { n: b })
+    }
+}
+
+trait Own<'a> {
+    fn own(&'a self) -> &'a i64
+}
+
+impl<'a> Own<'a> for i64 {
+    fn own(&self) -> &i64 {
+        self
+    }
+}
+
+impl Clone for W<'_> {
+    fn clone(&self) -> Self {
+        W { m: self.m, n: self.n }
+    }
+}
+
+impl<'x> Iterator for W<'x> {
+    type Item = &'x i64
+    fn next(&mut self) -> Option<&'x i64> {
+        Some(self.m)
+    }
+}
+
+impl<'x> DoubleEndedIterator for W<'x> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        Some(self.m)
+    }
+}
+
+fn main() {
+    let (one, four, five) = (1, 4, 5)
+    let w = W { m: &one, n: 3 }
+    let (_, n) = w.pair()
+    let given = w.given(&four, &five)
+    let mut copy = w.clone()
+    let next = copy.next().unwrap()
+    let back = copy.next_back().unwrap()
+    println(
+        "{} {} {n} {} {} {next} {back} {}",
+        w.plain(),
+        w.text(),
+        given.0.n.own(),
+        given.1.n,
+        w.longer().1,
+    )
+}

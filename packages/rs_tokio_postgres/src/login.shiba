@@ -162,7 +162,7 @@ fn authenticate(door: &mut Door, config: &Config, user: &str) -> Result<(), Erro
     }
 }
 
-pub(package) fn md5_answer(user: &[u8], password: &[u8], salt: &[u8]) -> String {
+pub fn md5_answer(user: &[u8], password: &[u8], salt: &[u8]) -> String {
     let inner = digest::to_hex(&md5::md5(&[password, user].concat()))
     format("md5{}", digest::to_hex(&md5::md5(&[inner.as_bytes(), salt].concat())))
 }

@@ -6,7 +6,7 @@ fn main() {
     }
     else {
         //~ W0006 7:5
-        //~ fix:
+        //~ fix: 
         println("y")
     }
     if let Some(b) = Some(a) {
@@ -14,7 +14,7 @@ fn main() {
     }
     else if a > 3 {
         //~ W0006 15:5
-        //~ fix:
+        //~ fix: 
         println("z")
     }
 }

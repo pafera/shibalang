@@ -12,7 +12,7 @@ const MOST_ROUNDS: u32 = 100_000
 
 const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
-pub(package) fn to_base64(bytes: &[u8]) -> String {
+pub fn to_base64(bytes: &[u8]) -> String {
     let mut out = String::new()
     for part in bytes.chunks(3) {
         let at = fn(i: usize) -> u32 { part.get(i).copied().unwrap_or(0) as u32 }
@@ -28,7 +28,7 @@ pub(package) fn to_base64(bytes: &[u8]) -> String {
     out
 }
 
-pub(package) fn from_base64(text: &str) -> Result<Vec<u8>, io::Error> {
+pub fn from_base64(text: &str) -> Result<Vec<u8>, io::Error> {
     let wrong = fn() -> io::Error { bad("invalid base64 in a SCRAM message") }
     let bytes = text.as_bytes()
     if bytes.len() % 4 != 0 {
@@ -91,7 +91,7 @@ fn salted(password: &[u8], salt: &[u8], rounds: u32) -> [u8; 32] {
 }
 
 /// The client's side of one login.
-pub(package) struct Scram {
+pub struct Scram {
     password: Vec<u8>
     nonce: String
     /// What the server has to prove that it knows, once it is asked.
@@ -99,18 +99,18 @@ pub(package) struct Scram {
 }
 
 impl Scram {
-    pub(package) fn new(password: &[u8], nonce: &str) -> Scram {
+    pub fn new(password: &[u8], nonce: &str) -> Scram {
         Scram { password: prepare(password), nonce: nonce.to_string(), expected: None }
     }
     /// The first message; `n` says that this client has no channel binding.
-    pub(package) fn first(&self) -> String {
+    pub fn first(&self) -> String {
         format("n,,{}", self.first_bare())
     }
     fn first_bare(&self) -> String {
         format("n=,r={}", self.nonce)
     }
     /// The answer to the server's first message.
-    pub(package) fn answer(&mut self, challenge: &[u8]) -> Result<String, io::Error> {
+    pub fn answer(&mut self, challenge: &[u8]) -> Result<String, io::Error> {
         let wrong = fn() -> io::Error { bad("invalid SCRAM message from the server") }
         let Ok(challenge) = std::str::from_utf8(challenge) else {
             return Err(wrong())
@@ -148,7 +148,7 @@ impl Scram {
         Ok(format("{bare},p={}", to_base64(&proof)))
     }
     /// Check that the server knows the password too.
-    pub(package) fn finish(&self, last: &[u8]) -> Result<(), io::Error> {
+    pub fn finish(&self, last: &[u8]) -> Result<(), io::Error> {
         let wrong = fn() -> io::Error { bad("invalid SCRAM message from the server") }
         let Ok(last) = std::str::from_utf8(last) else {
             return Err(wrong())

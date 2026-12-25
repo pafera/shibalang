@@ -307,13 +307,15 @@ fn is_inherent(path: &[String]) -> bool {
 
 /// Methods of those crates that wait, by name: no method of `std` with the name gives
 /// what was stored.
-const WAITS: [&str; 60] = [
+const WAITS: [&str; 67] = [
     "accept",
     "acquire",
     "acquire_many",
     "acquire_many_owned",
     "acquire_owned",
     "batch_execute",
+    "begin",
+    "begin_with",
     "bytes",
     "cancel_query",
     "cancelled",
@@ -326,6 +328,9 @@ const WAITS: [&str; 60] = [
     "connect",
     "copy_out",
     "execute",
+    "fetch_all",
+    "fetch_one",
+    "fetch_optional",
     "fill_buf",
     "flush",
     "get_or_init",
@@ -340,6 +345,7 @@ const WAITS: [&str; 60] = [
     "notified",
     "output",
     "peek",
+    "ping",
     "prepare",
     "query",
     "query_one",
@@ -367,6 +373,7 @@ const WAITS: [&str; 60] = [
     "status",
     "text",
     "tick",
+    "try_next",
     "wait",
 ];
 

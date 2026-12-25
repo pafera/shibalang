@@ -148,6 +148,7 @@ every_package!(
     rs_serde,
     rs_sha2,
     rs_sqlparser,
+    rs_sqlx,
     rs_sysinfo,
     rs_tauri,
     rs_tauri_plugin_dialog,
@@ -453,6 +454,66 @@ fn a_tokio_guard_of_a_cell_stays_on_its_thread() {
         let (ok, text) = shibac(dir.path(), &["check"]);
         assert_eq!(ok, fits, "{value} {take}: {text}");
         assert!(fits || text.contains("E0747"), "{value} {take}: {text}");
+    }
+}
+
+/// A row is dropped once it is read, so what `rs_sqlx` makes of it keeps nothing of it.
+#[test]
+fn a_value_of_rs_sqlx_does_not_borrow_its_row() {
+    let sqlx = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../packages/rs_sqlx")
+        .canonicalize()
+        .expect("packages/rs_sqlx");
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir(dir.path().join("src")).expect("src");
+    std::fs::write(
+        dir.path().join("shiba.toml"),
+        format!(
+            "[package]\nname = \"consumer\"\nversion = \"0.1.0\"\n\n\
+             [profile.dev]\npanic = \"unwind\"\n\n\
+             [dependencies]\nrs_sqlx = {{ path = \"{}\" }}\n",
+            crate::toml_path(&sqlx)
+        ),
+    )
+    .expect("manifest");
+    let kept = "impl rs_sqlx::FromRow<'static, PgRow> for Kept {\n    \
+                fn from_row(row: &'static PgRow) -> Result<Kept, Error> {\n        \
+                Ok(Kept { text: row.try_get(\"t\")? })\n    }\n}\n";
+    let owned = |given: &str| {
+        format!(
+            "impl rs_sqlx::FromRowOwned for Kept {{\n    \
+             fn from_row(row: {given}) -> Result<Kept, Error> {{\n        \
+             Ok(Kept {{ text: row.try_get(\"t\")? }})\n    }}\n}}\n"
+        )
+    };
+    let query = |call: &str, ty: &str| {
+        format!("fn f(pool: &PgPool) -> {ty} {{\n    rs_sqlx::{call}(\"SELECT 'a'\").fetch_one(pool).unwrap()\n}}\n")
+    };
+    for (code, wrong) in [
+        (query("query_as", "(String, Option<i32>)"), None),
+        (query("query_scalar", "Vec<Option<String>>"), None),
+        (format!("{kept}{}", query("query_as", "Kept")), Some("E0744")),
+        (query("query_scalar", "&'static str"), Some("E0744")),
+        (query("query_as", "(Option<&'static str>, i32)"), Some("E0744")),
+        (query("query_scalar", "Vec<&'static str>"), Some("E0744")),
+        (owned("&PgRow"), Some("E0805")),
+        (owned("&'static PgRow"), Some("E0805")),
+        (
+            format!("{kept}fn f(row: PgRow) -> Kept {{\n    <Kept as rs_sqlx::FromRow<PgRow>>::from_row(&row).unwrap()\n}}\n"),
+            Some("E0805"),
+        ),
+    ] {
+        std::fs::write(
+            dir.path().join("src/main.shiba"),
+            format!(
+                "use rs_sqlx::Error\nuse rs_sqlx::PgPool\nuse rs_sqlx::postgres::PgRow\n\n\
+                 struct Kept {{\n    text: &'static str\n}}\n\n{code}\nfn main() {{}}\n"
+            ),
+        )
+        .expect("main");
+        let (ok, text) = shibac(dir.path(), &["check", "--errors-only"]);
+        assert_eq!(ok, wrong.is_none(), "{code}: {text}");
+        assert!(wrong.is_none_or(|wrong| text.contains(wrong)), "{code}: {text}");
     }
 }
 

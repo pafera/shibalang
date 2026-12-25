@@ -1,0 +1,60 @@
+//! `rust_decimal`.
+use error::BoxDynError
+use owned::DecodeOwned
+pub use rs_rust_decimal::Decimal
+use type_info::PgTypeInfo
+use types::numeric::Number
+use value::Decode
+use value::Encode
+use value::IsNull
+use value::PgArgumentBuffer
+use value::PgHasArrayType
+use value::PgValueFormat
+use value::PgValueRef
+use value::Postgres
+use value::Type
+
+impl Type<Postgres> for Decimal {
+    fn type_info() -> PgTypeInfo {
+        PgTypeInfo::NUMERIC
+    }
+    fn rust_name() -> String {
+        "rust_decimal::decimal::Decimal".to_string()
+    }
+}
+
+impl PgHasArrayType for Decimal {
+    fn array_type_info() -> PgTypeInfo {
+        PgTypeInfo::NUMERIC_ARRAY
+    }
+}
+
+impl<'q> Encode<'q, Postgres> for Decimal {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        let number = Number {
+            is_negative: self.is_sign_negative(),
+            mantissa: self.mantissa().unsigned_abs(),
+            scale: self.scale(),
+        }
+        number.write(buf)
+        Ok(IsNull::No)
+    }
+}
+
+impl<'r> Decode<'r, Postgres> for Decimal {
+    fn decode(value: PgValueRef<'r>) -> Result<Decimal, BoxDynError> {
+        if value.format() == PgValueFormat::Text {
+            return Ok(value.as_str()?.parse::<Decimal>()?)
+        }
+        let number = Number::read(value.as_bytes()?)?
+        let mut decimal = Decimal::from_i128_with_scale(number.mantissa as i128, number.scale)
+        decimal.set_sign_negative(number.is_negative)
+        Ok(decimal)
+    }
+}
+
+impl DecodeOwned for Decimal {
+    fn decode(value: PgValueRef<'_>) -> Result<Decimal, BoxDynError> {
+        <Decimal as Decode<Postgres>>::decode(value)
+    }
+}

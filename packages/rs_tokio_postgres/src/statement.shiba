@@ -22,7 +22,7 @@ struct Prepared {
 }
 
 impl Statement {
-    pub(package) fn new(
+    pub fn new(
         client: Weak<Shared>,
         name: String,
         params: Vec<Type>,
@@ -30,7 +30,7 @@ impl Statement {
     ) -> Statement {
         Statement { inner: Arc::new(Prepared { client, name, params, columns }) }
     }
-    pub(package) fn name(&self) -> &str {
+    pub fn name(&self) -> &str {
         &self.inner.name
     }
     pub fn params(&self) -> &[Type] {
@@ -91,15 +91,15 @@ impl ToStatement for String {
 }
 
 /// A column as the server describes it.
-pub(package) struct Field {
-    pub(package) name: String
-    pub(package) table: u32
-    pub(package) column: i16
-    pub(package) kind: u32
-    pub(package) modifier: i32
+pub struct Field {
+    pub name: String
+    pub table: u32
+    pub column: i16
+    pub kind: u32
+    pub modifier: i32
 }
 
-pub(package) fn fields(body: &[u8]) -> Result<Vec<Field>, io::Error> {
+pub fn fields(body: &[u8]) -> Result<Vec<Field>, io::Error> {
     let mut reader = Reader::new(body)
     let mut found = Vec::new()
     for _ in 0..reader.count()? {

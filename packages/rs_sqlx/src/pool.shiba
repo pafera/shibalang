@@ -1,0 +1,863 @@
+//! Connections that are kept and shared.
+use std::collections::VecDeque
+use std::marker::PhantomData
+use std::ops::Deref
+use std::ops::DerefMut
+use std::sync::Mutex
+use std::sync::Weak
+use std::sync::atomic::AtomicBool
+use std::sync::atomic::AtomicU32
+use std::sync::atomic::Ordering
+use std::time::Duration
+use std::time::Instant
+
+use connection::PgConnection
+use error::Error
+use options::PgConnectOptions
+use rs_tokio::sync::Notify
+use rs_tokio::sync::Semaphore
+use rs_tokio::time
+use rs_tracing::Level
+use sql::SqlSafeStr
+use sql::SqlStr
+use transaction::Held
+use transaction::Transaction
+use value::Postgres
+
+/// How old a connection is, for the functions of [`PoolOptions`].
+#[derive(Debug, Clone)]
+pub struct PoolConnectionMetadata {
+    pub age: Duration
+    pub idle_for: Duration
+}
+
+type Hook<T> = Arc<dyn Fn(&mut PgConnection, PoolConnectionMetadata) -> Result<
+    T,
+    Error,
+> + Send + Sync>
+
+/// How many connections a pool has, and how long it keeps them.
+pub struct PoolOptions<DB> {
+    max_connections: u32
+    min_connections: u32
+    acquire_timeout: Duration
+    acquire_slow_threshold: Duration
+    idle_timeout: Option<Duration>
+    max_lifetime: Option<Duration>
+    test_before_acquire: bool
+    after_connect: Option<Hook<()>>
+    before_acquire: Option<Hook<bool>>
+    after_release: Option<Hook<bool>>
+    kind: PhantomData<DB>
+}
+
+impl<DB> Clone for PoolOptions<DB> {
+    fn clone(&self) -> PoolOptions<DB> {
+        PoolOptions {
+            max_connections: self.max_connections,
+            min_connections: self.min_connections,
+            acquire_timeout: self.acquire_timeout,
+            acquire_slow_threshold: self.acquire_slow_threshold,
+            idle_timeout: self.idle_timeout,
+            max_lifetime: self.max_lifetime,
+            test_before_acquire: self.test_before_acquire,
+            after_connect: self.after_connect.clone(),
+            before_acquire: self.before_acquire.clone(),
+            after_release: self.after_release.clone(),
+            kind: PhantomData,
+        }
+    }
+}
+
+impl<DB> Debug for PoolOptions<DB> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.debug_struct("PoolOptions").field("max_connections", &self.max_connections).field(
+            "min_connections",
+            &self.min_connections,
+        ).field("connect_timeout", &self.acquire_timeout).field(
+            "max_lifetime",
+            &self.max_lifetime,
+        ).field("idle_timeout", &self.idle_timeout).field(
+            "test_before_acquire",
+            &self.test_before_acquire,
+        ).finish()
+    }
+}
+
+impl Default for PoolOptions<Postgres> {
+    fn default() -> PoolOptions<Postgres> {
+        PoolOptions::new()
+    }
+}
+
+impl PoolOptions<Postgres> {
+    pub fn new() -> PoolOptions<Postgres> {
+        PoolOptions {
+            max_connections: 10,
+            min_connections: 0,
+            acquire_timeout: Duration::from_secs(30),
+            acquire_slow_threshold: Duration::from_secs(2),
+            idle_timeout: Some(Duration::from_secs(600)),
+            max_lifetime: Some(Duration::from_secs(1800)),
+            test_before_acquire: true,
+            after_connect: None,
+            before_acquire: None,
+            after_release: None,
+            kind: PhantomData,
+        }
+    }
+    pub fn max_connections(self, max: u32) -> PoolOptions<Postgres> {
+        let mut this = self
+        this.max_connections = max
+        this
+    }
+    pub fn get_max_connections(&self) -> u32 {
+        self.max_connections
+    }
+    /// How many connections are opened before they are needed, and kept.
+    pub fn min_connections(self, min: u32) -> PoolOptions<Postgres> {
+        let mut this = self
+        this.min_connections = min
+        this
+    }
+    pub fn get_min_connections(&self) -> u32 {
+        self.min_connections
+    }
+    /// How long `acquire` waits in all, with the time to open a connection.
+    pub fn acquire_timeout(self, timeout: Duration) -> PoolOptions<Postgres> {
+        let mut this = self
+        this.acquire_timeout = timeout
+        this
+    }
+    pub fn get_acquire_timeout(&self) -> Duration {
+        self.acquire_timeout
+    }
+    /// From how long an `acquire` on is logged.
+    pub fn acquire_slow_threshold(self, threshold: Duration) -> PoolOptions<Postgres> {
+        let mut this = self
+        this.acquire_slow_threshold = threshold
+        this
+    }
+    pub fn get_acquire_slow_threshold(&self) -> Duration {
+        self.acquire_slow_threshold
+    }
+    pub fn max_lifetime<D>(
+        self,
+        lifetime: D,
+    ) -> PoolOptions<Postgres> where D: Into<Option<Duration>> {
+        let mut this = self
+        this.max_lifetime = lifetime.into()
+        this
+    }
+    pub fn get_max_lifetime(&self) -> Option<Duration> {
+        self.max_lifetime
+    }
+    pub fn idle_timeout<D>(
+        self,
+        timeout: D,
+    ) -> PoolOptions<Postgres> where D: Into<Option<Duration>> {
+        let mut this = self
+        this.idle_timeout = timeout.into()
+        this
+    }
+    pub fn get_idle_timeout(&self) -> Option<Duration> {
+        self.idle_timeout
+    }
+    /// Whether an idle connection is asked for a sign of life before it is given out.
+    pub fn test_before_acquire(self, test: bool) -> PoolOptions<Postgres> {
+        let mut this = self
+        this.test_before_acquire = test
+        this
+    }
+    pub fn get_test_before_acquire(&self) -> bool {
+        self.test_before_acquire
+    }
+    /// Runs on each new connection; an error closes it. Rust's gives a future, this one waits.
+    pub fn after_connect<F>(
+        self,
+        callback: F,
+    ) -> PoolOptions<Postgres> where F: Fn(&mut PgConnection, PoolConnectionMetadata) -> Result<(), Error> +
+        Send + Sync + 'static {
+        let mut this = self
+        this.after_connect = Some(Arc::new(callback))
+        this
+    }
+    /// Runs on an idle connection before it is given out; `false` closes it.
+    pub fn before_acquire<F>(
+        self,
+        callback: F,
+    ) -> PoolOptions<Postgres> where F: Fn(&mut PgConnection, PoolConnectionMetadata) -> Result<bool, Error> +
+        Send + Sync + 'static {
+        let mut this = self
+        this.before_acquire = Some(Arc::new(callback))
+        this
+    }
+    /// Runs on a connection that comes back; `false` closes it.
+    pub fn after_release<F>(
+        self,
+        callback: F,
+    ) -> PoolOptions<Postgres> where F: Fn(&mut PgConnection, PoolConnectionMetadata) -> Result<bool, Error> +
+        Send + Sync + 'static {
+        let mut this = self
+        this.after_release = Some(Arc::new(callback))
+        this
+    }
+    /// Make the pool and open a first connection, or `min_connections`.
+    pub fn connect(self, url: &str) -> Result<Pool<Postgres>, Error> {
+        self.connect_with(url.parse::<PgConnectOptions>()?)
+    }
+    pub fn connect_with(self, options: PgConnectOptions) -> Result<Pool<Postgres>, Error> {
+        let deadline = Instant::now() + self.acquire_timeout
+        let min = self.min_connections
+        let shared = Shared::make(self, options)
+        if min > 0 {
+            shared.open_min(deadline)?
+        }
+        // This shows that the server can be reached, and goes back at once.
+        let first = shared.acquire()?
+        first.release()
+        Ok(Pool { shared, kind: PhantomData })
+    }
+    /// Make the pool; it connects when a connection is first asked for.
+    pub fn connect_lazy(self, url: &str) -> Result<Pool<Postgres>, Error> {
+        Ok(self.connect_lazy_with(url.parse::<PgConnectOptions>()?))
+    }
+    pub fn connect_lazy_with(self, options: PgConnectOptions) -> Pool<Postgres> {
+        Pool { shared: Shared::make(self, options), kind: PhantomData }
+    }
+}
+
+struct Live {
+    conn: PgConnection
+    created: Instant
+}
+
+struct Idle {
+    live: Live
+    since: Instant
+}
+
+struct Shared {
+    options: PoolOptions<Postgres>
+    connect: Mutex<Arc<PgConnectOptions>>
+    /// The longest idle first.
+    idle: Mutex<VecDeque<Idle>>
+    /// One for each connection that may be out.
+    permits: Semaphore
+    /// How many connections there are, idle or not.
+    size: AtomicU32
+    closed: AtomicBool
+    /// Tells the upkeep that the pool is closed, and `close` that a connection is back.
+    news: Arc<Notify>
+}
+
+/// The right to have one connection, which counts in the pool's size.
+struct Seat {
+    shared: Arc<Shared>
+    is_held: bool
+}
+
+impl Seat {
+    /// The connection stays: only the permit goes back.
+    fn keep(self) {
+        let mut this = self
+        this.is_held = false
+        this.shared.give_back()
+    }
+    /// Someone else has it from here on.
+    fn forget(self) {
+        let mut this = self
+        this.is_held = false
+    }
+}
+
+impl Drop for Seat {
+    fn drop(&mut self) {
+        if self.is_held {
+            let _ = self.shared.size.fetch_sub(1, Ordering::AcqRel)
+            self.shared.give_back()
+        }
+    }
+}
+
+/// A connection with its seat. Dropping it closes the socket and frees the seat.
+struct Taken {
+    live: Live
+    seat: Seat
+}
+
+impl Taken {
+    /// Put it among the idle ones.
+    fn release(self) {
+        let Taken { live, seat } = self
+        seat.shared.idle.lock().push_back(Idle { live, since: Instant::now() })
+        seat.keep()
+    }
+    fn close(self) {
+        let Taken { live, seat } = self
+        let _ = live.conn.close()
+        drop(seat)
+    }
+    fn close_hard(self) {
+        let Taken { live, seat } = self
+        let _ = live.conn.close_hard()
+        drop(seat)
+    }
+    /// Test it and put it among the idle ones, or close it. Whether it was kept.
+    fn come_back(self) -> bool {
+        let mut this = self
+        let shared = this.seat.shared.clone()
+        if shared.is_closed() || shared.is_too_old(&this.live) {
+            this.close()
+            return false
+        }
+        if let Some(test) = &shared.options.after_release {
+            let about = this.live.about(Duration::ZERO)
+            match test(&mut this.live.conn, about) {
+                Ok(true) => {}
+                Ok(false) => {
+                    this.close()
+                    return false
+                }
+                Err(e) => {
+                    warn("error from `after_release`", &e)
+                    this.close_hard()
+                    return false
+                }
+            }
+        }
+        if let Err(e) = this.live.conn.ping() {
+            warn("error occurred while testing the connection on-release", &e)
+            this.close_hard()
+            return false
+        }
+        this.release()
+        true
+    }
+}
+
+impl Live {
+    fn about(&self, idle_for: Duration) -> PoolConnectionMetadata {
+        PoolConnectionMetadata { age: self.created.elapsed(), idle_for }
+    }
+}
+
+const TARGET: &'static str = "sqlx_core::pool::inner"
+
+fn warn(message: &str, e: &Error) {
+    rs_tracing::event(Level::WARN, TARGET, message, &[("error", e.to_string())])
+}
+
+impl Shared {
+    fn make(options: PoolOptions<Postgres>, connect: PgConnectOptions) -> Arc<Shared> {
+        let shared = Arc::new(
+            Shared {
+                permits: Semaphore::new(options.max_connections as usize),
+                options,
+                connect: Mutex::new(Arc::new(connect)),
+                idle: Mutex::new(VecDeque::new()),
+                size: AtomicU32::new(0),
+                closed: AtomicBool::new(false),
+                news: Arc::new(Notify::new()),
+            },
+        )
+        start_upkeep(&shared)
+        shared
+    }
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+    fn mark_closed(&self) {
+        self.closed.store(true, Ordering::Release)
+        self.permits.close()
+        self.news.notify_waiters()
+    }
+    fn give_back(&self) {
+        self.permits.add_permits(1)
+        if self.is_closed() {
+            self.news.notify_waiters()
+        }
+    }
+    fn is_too_old(&self, live: &Live) -> bool {
+        self.options.max_lifetime.is_some_and(fn(max) { live.created.elapsed() > max })
+    }
+    /// Take a seat for a new connection; the caller has a permit.
+    fn new_seat(self: &Arc<Shared>) -> Option<Seat> {
+        let max = self.options.max_connections
+        let mut size = self.size.load(Ordering::Acquire)
+        loop {
+            if self.is_closed() || size >= max {
+                return None
+            }
+            match self.size.compare_exchange(size, size + 1, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return Some(Seat { shared: self.clone(), is_held: true })
+                Err(now) => size = now
+            }
+        }
+    }
+    /// The longest idle connection; the caller has a permit.
+    fn pop(self: &Arc<Shared>) -> Option<(Taken, Duration)> {
+        let Idle { live, since } = self.idle.lock().pop_front()?
+        Some((Taken { live, seat: Seat { shared: self.clone(), is_held: true } }, since.elapsed()))
+    }
+    fn try_acquire(self: &Arc<Shared>) -> Option<(Taken, Duration)> {
+        if self.is_closed() {
+            return None
+        }
+        let permit = self.permits.try_acquire().ok()?
+        let taken = self.pop()?
+        permit.forget()
+        Some(taken)
+    }
+    fn acquire(self: &Arc<Shared>) -> Result<Taken, Error> {
+        if self.is_closed() {
+            return Err(Error::PoolClosed)
+        }
+        let start = Instant::now()
+        let limit = self.options.acquire_timeout
+        let taken = match time::timeout(limit, fn() { self.acquire_within(start + limit) }) {
+            Ok(taken) => taken?
+            Err(_) => return Err(Error::PoolTimedOut)
+        }
+        let took = start.elapsed()
+        let slow = self.options.acquire_slow_threshold
+        if took > slow {
+            rs_tracing::event(
+                Level::WARN,
+                "sqlx::pool::acquire",
+                "acquired connection, but time to acquire exceeded slow threshold",
+                &[
+                    ("acquired_after_secs", log::seconds(took)),
+                    ("slow_acquire_threshold_secs", log::seconds(slow)),
+                ],
+            )
+        }
+        Ok(taken)
+    }
+    fn acquire_within(self: &Arc<Shared>, deadline: Instant) -> Result<Taken, Error> {
+        loop {
+            let Ok(permit) = self.permits.acquire() else {
+                return Err(Error::PoolClosed)
+            }
+            // A stop between two waits cannot happen, so the permit is not lost here.
+            let seat = match self.pop() {
+                Some((taken, idle_for)) => {
+                    permit.forget()
+                    match self.check(taken, idle_for) {
+                        Ok(taken) => return Ok(taken)
+                        Err(seat) => seat
+                    }
+                }
+                None => match self.new_seat() {
+                    Some(seat) => {
+                        permit.forget()
+                        seat
+                    }
+                    None => {
+                        drop(permit)
+                        rs_tokio::task::yield_now()
+                        continue
+                    }
+                }
+            }
+            return self.open(deadline, seat)
+        }
+    }
+    /// See if an idle connection still works; else its seat is for a new one.
+    fn check(&self, taken: Taken, idle_for: Duration) -> Result<Taken, Seat> {
+        let mut taken = taken
+        if self.options.test_before_acquire {
+            if let Err(e) = taken.live.conn.ping() {
+                rs_tracing::event(
+                    Level::INFO,
+                    TARGET,
+                    "ping on idle connection returned error",
+                    &[("error", e.to_string())],
+                )
+                return Err(closed(taken, false))
+            }
+        }
+        if let Some(test) = &self.options.before_acquire {
+            let about = taken.live.about(idle_for)
+            match test(&mut taken.live.conn, about) {
+                Ok(true) => {}
+                Ok(false) => return Err(closed(taken, true))
+                Err(e) => {
+                    warn("error from `before_acquire`", &e)
+                    return Err(closed(taken, false))
+                }
+            }
+        }
+        Ok(taken)
+    }
+    /// Open a connection, again and again while the server is not there yet.
+    fn open(self: &Arc<Shared>, deadline: Instant, seat: Seat) -> Result<Taken, Error> {
+        if self.is_closed() {
+            return Err(Error::PoolClosed)
+        }
+        let mut pause = Duration::from_millis(10)
+        let longest = left(deadline)? / 5
+        loop {
+            let options = self.connect.lock().clone()
+            match time::timeout(left(deadline)?, fn() { PgConnection::connect_with(&options) }) {
+                Ok(Ok(conn)) => {
+                    let mut live = Live { conn, created: Instant::now() }
+                    let Some(callback) = &self.options.after_connect else {
+                        return Ok(Taken { live, seat })
+                    }
+                    let about = PoolConnectionMetadata {
+                        age: Duration::ZERO,
+                        idle_for: Duration::ZERO,
+                    }
+                    match callback(&mut live.conn, about) {
+                        Ok(()) => return Ok(Taken { live, seat })
+                        Err(e) => {
+                            rs_tracing::event(
+                                Level::ERROR,
+                                TARGET,
+                                "error returned from after_connect",
+                                &[("error", e.to_string())],
+                            )
+                            let _ = live.conn.close_hard()
+                        }
+                    }
+                }
+                Ok(Err(e)) => {
+                    if !is_too_early(&e) {
+                        return Err(e)
+                    }
+                }
+                Err(_) => return Err(Error::PoolTimedOut)
+            }
+            time::sleep(pause)
+            pause = (pause * 2).min(longest)
+        }
+    }
+    fn open_min(self: &Arc<Shared>, deadline: Instant) -> Result<(), Error> {
+        while self.size.load(Ordering::Acquire) < self.options.min_connections {
+            let Ok(permit) = self.permits.try_acquire() else {
+                return Ok(())
+            }
+            let Some(seat) = self.new_seat() else {
+                return Ok(())
+            }
+            permit.forget()
+            self.open(deadline, seat)?.release()
+        }
+        Ok(())
+    }
+    /// `open_min` in the background, where nobody hears of an error.
+    fn refill(self: &Arc<Shared>, deadline: Instant) {
+        if let Err(e) = self.open_min(deadline) {
+            rs_tracing::event(
+                Level::DEBUG,
+                TARGET,
+                "error while maintaining min_connections",
+                &[("error", e.to_string())],
+            )
+        }
+    }
+    /// Close what is idle for too long or too old.
+    fn tidy(self: &Arc<Shared>, next: Instant) {
+        let count = self.idle.lock().len()
+        for _ in 0..count {
+            let Some((taken, idle_for)) = self.try_acquire() else {
+                continue
+            }
+            let is_unused = self.options.idle_timeout.is_some_and(fn(max) { idle_for > max })
+            if is_unused || self.is_too_old(&taken.live) {
+                taken.close()
+                self.refill(next)
+            } else {
+                // Back with the time that it has been idle.
+                let Taken { live, seat } = taken
+                let since = Instant::now().checked_sub(idle_for).unwrap_or_else(Instant::now)
+                self.idle.lock().push_back(Idle { live, since })
+                seat.keep()
+            }
+        }
+    }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        self.mark_closed()
+    }
+}
+
+fn closed(taken: Taken, politely: bool) -> Seat {
+    let Taken { live, seat } = taken
+    let _ = if politely {
+        live.conn.close()
+    } else {
+        live.conn.close_hard()
+    }
+    seat
+}
+
+fn left(deadline: Instant) -> Result<Duration, Error> {
+    deadline.checked_duration_since(Instant::now()).ok_or(Error::PoolTimedOut)
+}
+
+/// Whether the server may answer if it is asked a little later.
+fn is_too_early(e: &Error) -> bool {
+    match e {
+        Error::Io(e) => e.kind() == std::io::ErrorKind::ConnectionRefused
+        Error::Database(e) => e.is_transient_in_connect_phase()
+        _ => false
+    }
+}
+
+/// Tidy up now and then, until the pool is closed or gone.
+fn start_upkeep(shared: &Arc<Shared>) {
+    let options = &shared.options
+    let period = match (options.max_lifetime, options.idle_timeout) {
+        (Some(a), Some(b)) => Some(a.min(b))
+        (a, b) => a.or(b)
+    }
+    if period.is_none() && options.min_connections == 0 {
+        return
+    }
+    let weak = Arc::downgrade(shared)
+    let news = shared.news.clone()
+    let _ = rs_tokio::spawn(move fn() { upkeep(weak, news, period) })
+}
+
+fn upkeep(weak: Weak<Shared>, news: Arc<Notify>, period: Option<Duration>) {
+    let Some(period) = period else {
+        if let Some(shared) = weak.upgrade() {
+            shared.refill(Instant::now() + Duration::from_secs(300))
+        }
+        return
+    }
+    loop {
+        let next = Instant::now() + period
+        let closed = news.listen()
+        // The pool lives on only while someone else holds it too.
+        match weak.upgrade() {
+            Some(shared) if !shared.is_closed() => shared.tidy(next)
+            _ => return
+        }
+        let wait = next.checked_duration_since(Instant::now()).unwrap_or(Duration::ZERO)
+        if time::timeout(wait, move fn() { rs_tokio::WaitTask::wait_task(closed) }).is_ok() {
+            return
+        }
+    }
+}
+
+/// Connections to one database, which clones share.
+pub struct Pool<DB> {
+    shared: Arc<Shared>
+    kind: PhantomData<DB>
+}
+
+impl<DB> Clone for Pool<DB> {
+    fn clone(&self) -> Pool<DB> {
+        Pool { shared: self.shared.clone(), kind: PhantomData }
+    }
+}
+
+impl<DB> Debug for Pool<DB> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.debug_struct("Pool").field("size", &self.size()).field(
+            "num_idle",
+            &self.num_idle(),
+        ).field("is_closed", &self.is_closed()).field("options", &self.shared.options).finish()
+    }
+}
+
+impl<DB> Pool<DB> {
+    pub fn is_closed(&self) -> bool {
+        self.shared.is_closed()
+    }
+    /// How many connections there are, idle or not.
+    pub fn size(&self) -> u32 {
+        self.shared.size.load(Ordering::Acquire)
+    }
+    pub fn num_idle(&self) -> usize {
+        self.shared.idle.lock().len()
+    }
+    /// Give out no more connections, wait for those that are out, and close all.
+    pub fn close(&self) {
+        let shared = &self.shared
+        shared.mark_closed()
+        loop {
+            let news = shared.news.listen()
+            if shared.permits.available_permits() >= shared.options.max_connections as usize {
+                break
+            }
+            rs_tokio::WaitTask::wait_task(news)
+        }
+        loop {
+            let idle = shared.idle.lock().pop_front()
+            let Some(idle) = idle else {
+                break
+            }
+            let _ = idle.live.conn.close()
+        }
+        shared.size.store(0, Ordering::Release)
+    }
+}
+
+impl Pool<Postgres> {
+    /// Connect with the settings of [`PoolOptions::new`].
+    pub fn connect(url: &str) -> Result<Pool<Postgres>, Error> {
+        PoolOptions::new().connect(url)
+    }
+    pub fn connect_with(options: PgConnectOptions) -> Result<Pool<Postgres>, Error> {
+        PoolOptions::new().connect_with(options)
+    }
+    pub fn connect_lazy(url: &str) -> Result<Pool<Postgres>, Error> {
+        PoolOptions::new().connect_lazy(url)
+    }
+    pub fn connect_lazy_with(options: PgConnectOptions) -> Pool<Postgres> {
+        PoolOptions::new().connect_lazy_with(options)
+    }
+    /// A connection, which goes back when it is dropped. Waits while all are out;
+    /// `Error::PoolTimedOut` after `acquire_timeout`.
+    pub fn acquire(&self) -> Result<PoolConnection<Postgres>, Error> {
+        Ok(PoolConnection::over(self.shared.acquire()?))
+    }
+    /// An idle connection, if there is one now.
+    pub fn try_acquire(&self) -> Option<PoolConnection<Postgres>> {
+        Some(PoolConnection::over(self.shared.try_acquire()?.0))
+    }
+    pub fn begin(&self) -> Result<Transaction<'static, Postgres>, Error> {
+        Transaction::over(Held::Pooled(self.acquire()?), None)
+    }
+    pub fn try_begin(&self) -> Result<Option<Transaction<'static, Postgres>>, Error> {
+        match self.try_acquire() {
+            Some(conn) => Ok(Some(Transaction::over(Held::Pooled(conn), None)?))
+            None => Ok(None)
+        }
+    }
+    /// Start a transaction with a statement of its own, such as `BEGIN READ ONLY`.
+    pub fn begin_with(&self, statement: impl SqlSafeStr) -> Result<
+        Transaction<'static, Postgres>,
+        Error,
+    > {
+        let statement: SqlStr = statement.into_sql_str()
+        Transaction::over(Held::Pooled(self.acquire()?), Some(statement))
+    }
+    pub fn connect_options(&self) -> Arc<PgConnectOptions> {
+        self.shared.connect.lock().clone()
+    }
+    /// How connections are made from now on.
+    pub fn set_connect_options(&self, options: PgConnectOptions) {
+        *self.shared.connect.lock() = Arc::new(options)
+    }
+    pub fn options(&self) -> &PoolOptions<Postgres> {
+        &self.shared.options
+    }
+}
+
+/// A connection of a pool, to which it goes back when it is dropped.
+pub struct PoolConnection<DB> {
+    /// `None` once it is given away.
+    live: Option<Live>
+    shared: Arc<Shared>
+    close_on_drop: bool
+    kind: PhantomData<DB>
+}
+
+impl PoolConnection<Postgres> {
+    fn over(taken: Taken) -> PoolConnection<Postgres> {
+        let Taken { live, seat } = taken
+        let shared = seat.shared.clone()
+        seat.forget()
+        PoolConnection { live: Some(live), shared, close_on_drop: false, kind: PhantomData }
+    }
+    /// Close it instead of giving it back.
+    pub fn close(self) -> Result<(), Error> {
+        let mut this = self
+        match this.take() {
+            Some(Taken { live, seat }) => {
+                let done = live.conn.close()
+                drop(seat)
+                done
+            }
+            None => Ok(())
+        }
+    }
+    pub fn close_on_drop(&mut self) {
+        self.close_on_drop = true
+    }
+    /// The connection without its pool, which may open another in its place.
+    pub fn detach(self) -> PgConnection {
+        let mut this = self
+        let Taken { live, seat } = this.take().expect(GONE)
+        drop(seat)
+        live.conn
+    }
+    /// The connection without its pool, which keeps its place empty.
+    pub fn leak(self) -> PgConnection {
+        let mut this = self
+        let Taken { live, seat } = this.take().expect(GONE)
+        seat.forget()
+        live.conn
+    }
+}
+
+const GONE: &'static str = "BUG: inner connection already taken!"
+
+impl<DB> PoolConnection<DB> {
+    fn take(&mut self) -> Option<Taken> {
+        let live = self.live.take()?
+        Some(Taken { live, seat: Seat { shared: self.shared.clone(), is_held: true } })
+    }
+}
+
+impl<DB> Deref for PoolConnection<DB> {
+    type Target = PgConnection
+    fn deref(&self) -> &PgConnection {
+        &self.live.as_ref().expect(GONE).conn
+    }
+}
+
+impl<DB> DerefMut for PoolConnection<DB> {
+    fn deref_mut(&mut self) -> &mut PgConnection {
+        &mut self.live.as_mut().expect(GONE).conn
+    }
+}
+
+impl<DB> Debug for PoolConnection<DB> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.write_str("PoolConnection")
+    }
+}
+
+impl<DB> Drop for PoolConnection<DB> {
+    fn drop(&mut self) {
+        let shared = self.shared.clone()
+        let close = self.close_on_drop
+        let Some(taken) = self.take() else {
+            if shared.options.min_connections > 0 {
+                let _ = rs_tokio::spawn(move fn() { shared.refill(soon()) })
+            }
+            return
+        }
+        // Nothing to read, write or test: it is back before the next statement, and no task
+        // is needed for it. `acquire` still tests it.
+        if !close && taken.live.conn.is_quiet() && shared.options.after_release.is_none() &&
+            !shared.is_closed() &&
+            !shared.is_too_old(&taken.live) {
+            taken.release()
+            return
+        }
+        let _ = rs_tokio::spawn(
+            move fn() {
+                if close {
+                    let _ = time::timeout(Duration::from_secs(5), move fn() { taken.close() })
+                } else if taken.come_back() {
+                    return
+                }
+                shared.refill(soon())
+            },
+        )
+    }
+}
+
+/// How long the background tries to have `min_connections` again.
+fn soon() -> Instant {
+    Instant::now() + Duration::from_secs(300)
+}

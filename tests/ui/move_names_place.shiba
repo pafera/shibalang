@@ -3,7 +3,7 @@
 struct P {
     a: String,
     b: i32 //~ W0006 4:14
-    //~ fix:
+    //~ fix: 
 }
 fn deref(b: Box<String>) -> usize {
     let s = *b

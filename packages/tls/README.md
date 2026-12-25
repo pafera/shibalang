@@ -30,6 +30,7 @@ fn main() {
 | `TlsStream::connect(socket, host)` | the certificate chain, and that it is for `host` |
 | `TlsStream::connect_verified(socket, host)` | the same |
 | `TlsStream::connect_pinned(socket, host, &pin)` | only that the certificate has the SHA-256 `pin` |
+| `TlsOverStream::connect_unverified(stream, host)` | nothing: whoever is between can read it all |
 | `TlsStream::peer_fingerprint(socket, host)` | nothing; returns the SHA-256 of the certificate and sends no data |
 
 ## Server

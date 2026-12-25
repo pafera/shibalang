@@ -10,13 +10,21 @@ use syn::visit::{self, Visit};
 use syn::{GenericArgument, GenericParam, Token, TypeParamBound};
 
 use crate::edits::Edits;
+use crate::names::Crate;
 use crate::rules::{count, range, Rewritten};
 
 const RULE: &str = "R35 bounds";
 
-pub fn rewrite(text: &str, file: &syn::File, edits: &mut Edits, out: &mut Rewritten) {
+pub fn rewrite(
+    text: &str,
+    file: &syn::File,
+    crates: &Crate,
+    edits: &mut Edits,
+    out: &mut Rewritten,
+) {
     let mut bounds = Bounds {
         text,
+        rows: crates.standing.contains("sqlx"),
         edits,
         done: 0,
     };
@@ -26,6 +34,8 @@ pub fn rewrite(text: &str, file: &syn::File, edits: &mut Edits, out: &mut Rewrit
 
 struct Bounds<'a> {
     text: &'a str,
+    /// Whether `rs_sqlx` is there, with traits for what borrows no row.
+    rows: bool,
     edits: &'a mut Edits,
     done: usize,
 }
@@ -58,6 +68,7 @@ impl Bounds<'_> {
             names,
             bounds: &mut Bounds {
                 text: self.text,
+                rows: self.rows,
                 edits: self.edits,
                 done: 0,
             },
@@ -101,6 +112,15 @@ impl<'ast> Visit<'ast> for Bounds<'_> {
     fn visit_trait_bound(&mut self, bound: &'ast syn::TraitBound) {
         visit::visit_trait_bound(self, bound);
         if let Some(lifetimes) = &bound.lifetimes {
+            let last = bound.path.segments.last();
+            let last = last.filter(|last| last.ident == "FromRow" || last.ident == "Decode");
+            if let Some(last) = last.filter(|_| self.rows) {
+                self.cut(range(lifetimes));
+                let new = format!("sqlx::{}Owned", last.ident);
+                self.edits.replace(range(&bound.path), new);
+                self.done += 1;
+                return;
+            }
             self.lifetimes(lifetimes, |strip| strip.visit_path(&bound.path));
         } else if let Some(last) = bound.path.segments.last() {
             let syn::PathArguments::AngleBracketed(args) = &last.arguments else {
@@ -240,6 +260,16 @@ impl<'ast> Visit<'ast> for Strip<'_, '_> {
 #[cfg(test)]
 mod tests {
     use crate::names::Crate;
+
+    #[test]
+    fn a_row_that_is_not_borrowed_has_its_own_trait() {
+        let mut crates = Crate::default();
+        crates.standing.insert("sqlx".into());
+        crates.crates.insert("sqlx".into(), "sqlx".into());
+        let rust = "fn f<T: for<'r> FromRow<'r, PgRow> + Send>() {}\n";
+        let made = crate::rules::rewrite(rust, &crates).unwrap().unwrap().text;
+        assert_eq!(made, "fn f<T: sqlx::FromRowOwned + Send>() {}\n");
+    }
 
     #[test]
     fn a_bound_loses_what_shiba_leaves_out() {

@@ -483,18 +483,32 @@ fn check_method(
     let mut mark = Mark::default();
     let count = want.inputs.len();
     let mut broken = None;
+    // The other results are borrowck's.
+    let chosen = crate::method_regions::chosen_result(ctxt, wanted);
+    let receiver = want.has_self
+        && matches!(
+            want.inputs.first().map(|&ty| tcx.kind(ty)),
+            Some(TyKind::Ref(..))
+        );
     for (index, (what, w, h)) in pairs.into_iter().enumerate() {
-        // The parameters' lifetimes; the result's are borrowck's.
         let marked = folder.fold_ty(tcx, mark.fold_ty(tcx, w));
-        if index < count && broken.is_none() && !marked.has_error(tcx) && !h.has_error(tcx) {
+        if (index < count || chosen)
+            && broken.is_none()
+            && !marked.has_error(tcx)
+            && !h.has_error(tcx)
+        {
             let have = if tcx.flags(h).intersects(TyFlags::PROJECTION) {
                 solver.normalize(h, &param_env)
             } else {
                 h
             };
-            regions.param(marked, have);
+            if index < count {
+                regions.param(marked, have);
+            } else {
+                regions.result(method, w, (marked, have), receiver);
+            }
             if !regions.hold() {
-                broken = Some((what.clone(), h));
+                broken = Some((what.clone(), h, index < count));
             }
         }
         let w = erase.fold_ty(tcx, folder.fold_ty(tcx, w));
@@ -515,15 +529,20 @@ fn check_method(
             w.display(tcx)
         ));
     }
-    if let Some((what, h)) = broken {
+    if let Some((what, h, param)) = broken {
+        let wrong = if param {
+            "whose lifetime the trait `{}` does not require"
+        } else {
+            "which may not live as long as the trait `{}` promises"
+        };
         sink.emit(
             Diagnostic::error(
                 codes::E0805,
                 span,
                 format!(
-                    "`impl` method signature doesn't match `trait` method signature: {what} is `{}`, whose lifetime the trait `{}` does not require",
+                    "`impl` method signature doesn't match `trait` method signature: {what} is `{}`, {}",
                     h.display(tcx),
-                    pkg.def(reference.trait_).name
+                    wrong.replace("{}", pkg.def(reference.trait_).name.as_str())
                 ),
             )
             .with_span(pkg.def(wanted).span, "the trait declares it here"),

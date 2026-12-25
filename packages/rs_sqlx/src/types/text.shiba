@@ -1,0 +1,233 @@
+//! Text.
+use std::borrow::Cow
+use std::str::FromStr
+
+use error::BoxDynError
+use type_info::PgTypeInfo
+use types::array
+use value::Decode
+use value::Encode
+use value::IsNull
+use value::PgArgumentBuffer
+use value::PgHasArrayType
+use value::PgValueRef
+use value::Postgres
+use value::Type
+
+impl Type<Postgres> for str {
+    fn type_info() -> PgTypeInfo {
+        PgTypeInfo::TEXT
+    }
+    fn compatible(ty: &PgTypeInfo) -> bool {
+        [
+            PgTypeInfo::TEXT,
+            PgTypeInfo::NAME,
+            PgTypeInfo::BPCHAR,
+            PgTypeInfo::VARCHAR,
+            PgTypeInfo::UNKNOWN,
+            PgTypeInfo::with_name("citext"),
+        ].contains(ty)
+    }
+}
+
+impl PgHasArrayType for str {
+    fn array_type_info() -> PgTypeInfo {
+        PgTypeInfo::TEXT_ARRAY
+    }
+    fn array_compatible(ty: &PgTypeInfo) -> bool {
+        array::of_compatible::<str>(ty)
+    }
+}
+
+impl<'q> Encode<'q, Postgres> for &str {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        buf.extend_from_slice(self.as_bytes())
+        Ok(IsNull::No)
+    }
+}
+
+impl<'r> Decode<'r, Postgres> for &'r str {
+    fn decode(value: PgValueRef<'r>) -> Result<&'r str, BoxDynError> {
+        value.as_str()
+    }
+}
+
+impl Type<Postgres> for String {
+    fn type_info() -> PgTypeInfo {
+        <str as Type<Postgres>>::type_info()
+    }
+    fn compatible(ty: &PgTypeInfo) -> bool {
+        <str as Type<Postgres>>::compatible(ty)
+    }
+    fn rust_name() -> String {
+        "alloc::string::String".to_string()
+    }
+}
+
+impl PgHasArrayType for String {
+    fn array_type_info() -> PgTypeInfo {
+        PgTypeInfo::TEXT_ARRAY
+    }
+    fn array_compatible(ty: &PgTypeInfo) -> bool {
+        array::of_compatible::<str>(ty)
+    }
+}
+
+impl<'q> Encode<'q, Postgres> for String {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        buf.extend_from_slice(self.as_bytes())
+        Ok(IsNull::No)
+    }
+}
+
+impl<'r> Decode<'r, Postgres> for String {
+    fn decode(value: PgValueRef<'r>) -> Result<String, BoxDynError> {
+        Ok(value.as_str()?.to_string())
+    }
+}
+
+impl Type<Postgres> for Cow<'_, str> {
+    fn type_info() -> PgTypeInfo {
+        <str as Type<Postgres>>::type_info()
+    }
+    fn compatible(ty: &PgTypeInfo) -> bool {
+        <str as Type<Postgres>>::compatible(ty)
+    }
+    fn rust_name() -> String {
+        "alloc::borrow::Cow<str>".to_string()
+    }
+}
+
+impl PgHasArrayType for Cow<'_, str> {
+    fn array_type_info() -> PgTypeInfo {
+        PgTypeInfo::TEXT_ARRAY
+    }
+    fn array_compatible(ty: &PgTypeInfo) -> bool {
+        array::of_compatible::<str>(ty)
+    }
+}
+
+impl<'q> Encode<'q, Postgres> for Cow<'_, str> {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        buf.extend_from_slice(self.as_bytes())
+        Ok(IsNull::No)
+    }
+}
+
+impl Type<Postgres> for Box<str> {
+    fn type_info() -> PgTypeInfo {
+        <str as Type<Postgres>>::type_info()
+    }
+    fn compatible(ty: &PgTypeInfo) -> bool {
+        <str as Type<Postgres>>::compatible(ty)
+    }
+    fn rust_name() -> String {
+        "alloc::boxed::Box<str>".to_string()
+    }
+}
+
+impl PgHasArrayType for Box<str> {
+    fn array_type_info() -> PgTypeInfo {
+        PgTypeInfo::TEXT_ARRAY
+    }
+    fn array_compatible(ty: &PgTypeInfo) -> bool {
+        array::of_compatible::<str>(ty)
+    }
+}
+
+impl<'q> Encode<'q, Postgres> for Box<str> {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        buf.extend_from_slice(self.as_bytes())
+        Ok(IsNull::No)
+    }
+}
+
+impl<'r> Decode<'r, Postgres> for Box<str> {
+    fn decode(value: PgValueRef<'r>) -> Result<Box<str>, BoxDynError> {
+        Ok(Box::from(value.as_str()?))
+    }
+}
+
+impl Type<Postgres> for Arc<str> {
+    fn type_info() -> PgTypeInfo {
+        <str as Type<Postgres>>::type_info()
+    }
+    fn compatible(ty: &PgTypeInfo) -> bool {
+        <str as Type<Postgres>>::compatible(ty)
+    }
+    fn rust_name() -> String {
+        "alloc::sync::Arc<str>".to_string()
+    }
+}
+
+impl PgHasArrayType for Arc<str> {
+    fn array_type_info() -> PgTypeInfo {
+        PgTypeInfo::TEXT_ARRAY
+    }
+    fn array_compatible(ty: &PgTypeInfo) -> bool {
+        array::of_compatible::<str>(ty)
+    }
+}
+
+impl<'q> Encode<'q, Postgres> for Arc<str> {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        buf.extend_from_slice(self.as_bytes())
+        Ok(IsNull::No)
+    }
+}
+
+impl<'r> Decode<'r, Postgres> for Arc<str> {
+    fn decode(value: PgValueRef<'r>) -> Result<Arc<str>, BoxDynError> {
+        Ok(Arc::from(value.as_str()?))
+    }
+}
+
+impl<'r> Decode<'r, Postgres> for Cow<'r, str> {
+    fn decode(value: PgValueRef<'r>) -> Result<Cow<'r, str>, BoxDynError> {
+        Ok(Cow::Borrowed(value.as_str()?))
+    }
+}
+
+/// A value kept as the text that it prints.
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Text<T>(pub T)
+
+impl<T> Text<T> {
+    pub fn into_inner(self) -> T {
+        self.0
+    }
+}
+
+impl<T> Type<Postgres> for Text<T> {
+    fn type_info() -> PgTypeInfo {
+        PgTypeInfo::TEXT
+    }
+    fn compatible(ty: &PgTypeInfo) -> bool {
+        <str as Type<Postgres>>::compatible(ty)
+    }
+}
+
+impl<T> PgHasArrayType for Text<T> {
+    fn array_type_info() -> PgTypeInfo {
+        PgTypeInfo::TEXT_ARRAY
+    }
+    fn array_compatible(ty: &PgTypeInfo) -> bool {
+        array::of_compatible::<str>(ty)
+    }
+}
+
+impl<'q, T> Encode<'q, Postgres> for Text<T> where T: Display {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        buf.extend_from_slice(self.0.to_string().as_bytes())
+        Ok(IsNull::No)
+    }
+}
+
+impl<'r, T> Decode<'r, Postgres> for Text<T> where T: FromStr, T::Err: Into<BoxDynError> {
+    fn decode(value: PgValueRef<'r>) -> Result<Text<T>, BoxDynError> {
+        match value.as_str()?.parse::<T>() {
+            Ok(value) => Ok(Text(value))
+            Err(e) => Err(e.into())
+        }
+    }
+}

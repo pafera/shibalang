@@ -1,0 +1,160 @@
+//! Bytes and uuids.
+use std::borrow::Cow
+
+use error::BoxDynError
+use type_info::PgTypeInfo
+use uuid::Uuid
+use value::Decode
+use value::Encode
+use value::IsNull
+use value::PgArgumentBuffer
+use value::PgHasArrayType
+use value::PgValueFormat
+use value::PgValueRef
+use value::Postgres
+use value::Type
+
+/// The bytes of a `bytea` that came as text: `\x` and two digits for each.
+fn from_hex(value: &PgValueRef) -> Result<Vec<u8>, BoxDynError> {
+    let Some(digits) = value.as_bytes()?.strip_prefix(b"\\x") else {
+        return Err("text does not start with \\x".into())
+    }
+    if digits.len() % 2 != 0 {
+        return Err("Odd number of digits".into())
+    }
+    let mut bytes = Vec::with_capacity(digits.len() / 2)
+    for (at, digit) in digits.iter().enumerate() {
+        let Some(n) = (*digit as char).to_digit(16).and_then(fn(n) { u8::try_from(n).ok() }) else {
+            return Err(format("Invalid character {:?} at position {at}", *digit as char).into())
+        }
+        if at % 2 == 0 {
+            bytes.push(n * 16)
+        } else {
+            bytes[at / 2] |= n
+        }
+    }
+    Ok(bytes)
+}
+
+impl PgHasArrayType for u8 {
+    fn array_type_info() -> PgTypeInfo {
+        PgTypeInfo::BYTEA
+    }
+}
+
+impl PgHasArrayType for [u8] {
+    fn array_type_info() -> PgTypeInfo {
+        PgTypeInfo::BYTEA_ARRAY
+    }
+}
+
+impl PgHasArrayType for Vec<u8> {
+    fn array_type_info() -> PgTypeInfo {
+        PgTypeInfo::BYTEA_ARRAY
+    }
+}
+
+impl<const N: usize> PgHasArrayType for [u8; N] {
+    fn array_type_info() -> PgTypeInfo {
+        PgTypeInfo::BYTEA_ARRAY
+    }
+}
+
+impl<'q> Encode<'q, Postgres> for &[u8] {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        buf.extend_from_slice(*self)
+        Ok(IsNull::No)
+    }
+}
+
+impl<'q> Encode<'q, Postgres> for Vec<u8> {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        buf.extend_from_slice(self)
+        Ok(IsNull::No)
+    }
+}
+
+impl<'q, const N: usize> Encode<'q, Postgres> for [u8; N] {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        buf.extend_from_slice(self)
+        Ok(IsNull::No)
+    }
+}
+
+impl Type<Postgres> for Cow<'_, [u8]> {
+    fn type_info() -> PgTypeInfo {
+        PgTypeInfo::BYTEA
+    }
+}
+
+impl<'q> Encode<'q, Postgres> for Cow<'_, [u8]> {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        buf.extend_from_slice(self)
+        Ok(IsNull::No)
+    }
+}
+
+impl<'r> Decode<'r, Postgres> for &'r [u8] {
+    fn decode(value: PgValueRef<'r>) -> Result<&'r [u8], BoxDynError> {
+        if value.format() == PgValueFormat::Text {
+            return Err(
+                "unsupported decode to `&[u8]` of BYTEA in a simple query; use a prepared query or decode to `Vec<u8>`".into(),
+            )
+        }
+        value.as_bytes()
+    }
+}
+
+impl<'r> Decode<'r, Postgres> for Vec<u8> {
+    fn decode(value: PgValueRef<'r>) -> Result<Vec<u8>, BoxDynError> {
+        if value.format() == PgValueFormat::Text {
+            return from_hex(&value)
+        }
+        Ok(value.as_bytes()?.to_vec())
+    }
+}
+
+impl<'r, const N: usize> Decode<'r, Postgres> for [u8; N] {
+    fn decode(value: PgValueRef<'r>) -> Result<[u8; N], BoxDynError> {
+        let bytes = Vec::<u8>::decode(value)?
+        match bytes.try_into() {
+            Ok(bytes) => Ok(bytes)
+            Err(_) => Err("could not convert slice to array".into())
+        }
+    }
+}
+
+impl Type<Postgres> for Uuid {
+    fn type_info() -> PgTypeInfo {
+        PgTypeInfo::UUID
+    }
+    fn rust_name() -> String {
+        "uuid::Uuid".to_string()
+    }
+}
+
+impl PgHasArrayType for Uuid {
+    fn array_type_info() -> PgTypeInfo {
+        PgTypeInfo::UUID_ARRAY
+    }
+}
+
+impl<'q> Encode<'q, Postgres> for Uuid {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        buf.extend_from_slice(self.as_bytes())
+        Ok(IsNull::No)
+    }
+}
+
+impl<'r> Decode<'r, Postgres> for Uuid {
+    fn decode(value: PgValueRef<'r>) -> Result<Uuid, BoxDynError> {
+        if value.format() == PgValueFormat::Text {
+            return uuid::parse(value.as_str()?).map_err(fn(e) { e.into() })
+        }
+        let bytes = value.as_bytes()?
+        match bytes.try_into() {
+            Ok(bytes) => Ok(Uuid::from_bytes(bytes))
+            Err(_) => Err(format("invalid length: expected 16 bytes, found {}", bytes.len()).into())
+        }
+    }
+}

@@ -73,7 +73,7 @@ pub struct DbError {
 
 impl DbError {
     /// The fields of an `ErrorResponse`.
-    pub(package) fn parse(body: &[u8]) -> Result<DbError, io::Error> {
+    pub fn parse(body: &[u8]) -> Result<DbError, io::Error> {
         let mut fields: Vec<(u8, String)> = Vec::new()
         let mut reader = Reader::new(body)
         loop {

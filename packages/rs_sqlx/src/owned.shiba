@@ -1,0 +1,614 @@
+//! What a value or a row becomes when it outlives the row it came from.
+use std::json::Value
+use std::sync::Arc
+
+use error::BoxDynError
+use error::Error
+use row::ColumnIndex
+use row::FromRow
+use row::PgRow
+use types::Oid
+use types::Text
+use types::json::Json
+use uuid::Uuid
+use value::Decode
+use value::PgValueRef
+use value::Postgres
+use value::Type
+
+/// A [`Decode`] that keeps nothing of the row: Rust's `for<'r> Decode<'r, Postgres>`.
+pub trait DecodeOwned: Sized {
+    fn decode(value: PgValueRef<'_>) -> Result<Self, BoxDynError>
+}
+
+/// A [`FromRow`] that keeps nothing of the row: Rust's `for<'r> FromRow<'r, PgRow>`.
+pub trait FromRowOwned: Sized {
+    fn from_row(row: &PgRow) -> Result<Self, Error>
+}
+
+impl<T> DecodeOwned for Option<T> where T: DecodeOwned {
+    fn decode(value: PgValueRef<'_>) -> Result<Option<T>, BoxDynError> {
+        if value.is_null() {
+            Ok(None)
+        } else {
+            Ok(Some(T::decode(value)?))
+        }
+    }
+}
+
+/// The value of the column at `at`.
+fn column<T>(row: &PgRow, at: usize) -> Result<T, Error> where T: DecodeOwned + Type<Postgres> {
+    T::decode(row.checked::<T, usize>(&at)?).map_err(fn(e) { row::undecoded(&at, e) })
+}
+
+impl FromRowOwned for () {
+    fn from_row(_row: &PgRow) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+impl DecodeOwned for () {
+    fn decode(value: PgValueRef<'_>) -> Result<(), BoxDynError> {
+        <() as Decode<Postgres>>::decode(value)
+    }
+}
+
+impl DecodeOwned for bool {
+    fn decode(value: PgValueRef<'_>) -> Result<bool, BoxDynError> {
+        <bool as Decode<Postgres>>::decode(value)
+    }
+}
+
+impl DecodeOwned for i8 {
+    fn decode(value: PgValueRef<'_>) -> Result<i8, BoxDynError> {
+        <i8 as Decode<Postgres>>::decode(value)
+    }
+}
+
+impl DecodeOwned for i16 {
+    fn decode(value: PgValueRef<'_>) -> Result<i16, BoxDynError> {
+        <i16 as Decode<Postgres>>::decode(value)
+    }
+}
+
+impl DecodeOwned for i32 {
+    fn decode(value: PgValueRef<'_>) -> Result<i32, BoxDynError> {
+        <i32 as Decode<Postgres>>::decode(value)
+    }
+}
+
+impl DecodeOwned for i64 {
+    fn decode(value: PgValueRef<'_>) -> Result<i64, BoxDynError> {
+        <i64 as Decode<Postgres>>::decode(value)
+    }
+}
+
+impl DecodeOwned for f32 {
+    fn decode(value: PgValueRef<'_>) -> Result<f32, BoxDynError> {
+        <f32 as Decode<Postgres>>::decode(value)
+    }
+}
+
+impl DecodeOwned for f64 {
+    fn decode(value: PgValueRef<'_>) -> Result<f64, BoxDynError> {
+        <f64 as Decode<Postgres>>::decode(value)
+    }
+}
+
+impl DecodeOwned for Oid {
+    fn decode(value: PgValueRef<'_>) -> Result<Oid, BoxDynError> {
+        <Oid as Decode<Postgres>>::decode(value)
+    }
+}
+
+impl DecodeOwned for String {
+    fn decode(value: PgValueRef<'_>) -> Result<String, BoxDynError> {
+        <String as Decode<Postgres>>::decode(value)
+    }
+}
+
+impl DecodeOwned for Box<str> {
+    fn decode(value: PgValueRef<'_>) -> Result<Box<str>, BoxDynError> {
+        <Box<str> as Decode<Postgres>>::decode(value)
+    }
+}
+
+impl DecodeOwned for Arc<str> {
+    fn decode(value: PgValueRef<'_>) -> Result<Arc<str>, BoxDynError> {
+        <Arc<str> as Decode<Postgres>>::decode(value)
+    }
+}
+
+impl DecodeOwned for Vec<u8> {
+    fn decode(value: PgValueRef<'_>) -> Result<Vec<u8>, BoxDynError> {
+        <Vec<u8> as Decode<Postgres>>::decode(value)
+    }
+}
+
+impl DecodeOwned for Uuid {
+    fn decode(value: PgValueRef<'_>) -> Result<Uuid, BoxDynError> {
+        <Uuid as Decode<Postgres>>::decode(value)
+    }
+}
+
+impl DecodeOwned for Value {
+    fn decode(value: PgValueRef<'_>) -> Result<Value, BoxDynError> {
+        <Value as Decode<Postgres>>::decode(value)
+    }
+}
+
+impl<const N: usize> DecodeOwned for [u8; N] {
+    fn decode(value: PgValueRef<'_>) -> Result<[u8; N], BoxDynError> {
+        <[u8; N] as Decode<Postgres>>::decode(value)
+    }
+}
+
+impl<T> DecodeOwned for Text<T> where T: FromStr, T::Err: Into<BoxDynError> {
+    fn decode(value: PgValueRef<'_>) -> Result<Text<T>, BoxDynError> {
+        <Text<T> as Decode<Postgres>>::decode(value)
+    }
+}
+
+impl<T> DecodeOwned for Json<T> where T: Deserialize {
+    fn decode(value: PgValueRef<'_>) -> Result<Json<T>, BoxDynError> {
+        <Json<T> as Decode<Postgres>>::decode(value)
+    }
+}
+
+impl<T> DecodeOwned for Vec<T> where T: DecodeOwned + Type<Postgres> {
+    fn decode(value: PgValueRef<'_>) -> Result<Vec<T>, BoxDynError> {
+        <Vec<T> as Decode<Postgres>>::decode(value)
+    }
+}
+
+impl<T, const N: usize> DecodeOwned for [T; N] where T: DecodeOwned + Type<Postgres> {
+    fn decode(value: PgValueRef<'_>) -> Result<[T; N], BoxDynError> {
+        <[T; N] as Decode<Postgres>>::decode(value)
+    }
+}
+
+impl<T1> FromRowOwned for (T1,) where T1: DecodeOwned + Type<Postgres> {
+    fn from_row(row: &PgRow) -> Result<(T1,), Error> {
+        Ok((column(row, 0)?,))
+    }
+}
+
+impl<T1, T2> FromRowOwned for (T1, T2) where T1: DecodeOwned + Type<Postgres>,
+    T2: DecodeOwned + Type<Postgres> {
+    fn from_row(row: &PgRow) -> Result<(T1, T2), Error> {
+        Ok((column(row, 0)?, column(row, 1)?))
+    }
+}
+
+impl<T1, T2, T3> FromRowOwned for (T1, T2, T3) where T1: DecodeOwned + Type<Postgres>,
+    T2: DecodeOwned + Type<Postgres>, T3: DecodeOwned + Type<Postgres> {
+    fn from_row(row: &PgRow) -> Result<(T1, T2, T3), Error> {
+        Ok((column(row, 0)?, column(row, 1)?, column(row, 2)?))
+    }
+}
+
+impl<T1, T2, T3, T4> FromRowOwned for (T1, T2, T3, T4) where T1: DecodeOwned + Type<Postgres>,
+    T2: DecodeOwned + Type<Postgres>, T3: DecodeOwned + Type<Postgres>,
+    T4: DecodeOwned + Type<Postgres> {
+    fn from_row(row: &PgRow) -> Result<(T1, T2, T3, T4), Error> {
+        Ok((column(row, 0)?, column(row, 1)?, column(row, 2)?, column(row, 3)?))
+    }
+}
+
+impl<T1, T2, T3, T4, T5> FromRowOwned for (T1, T2, T3, T4, T5) where T1: DecodeOwned +
+    Type<Postgres>, T2: DecodeOwned + Type<Postgres>, T3: DecodeOwned + Type<Postgres>,
+    T4: DecodeOwned + Type<Postgres>, T5: DecodeOwned + Type<Postgres> {
+    fn from_row(row: &PgRow) -> Result<(T1, T2, T3, T4, T5), Error> {
+        Ok((column(row, 0)?, column(row, 1)?, column(row, 2)?, column(row, 3)?, column(row, 4)?))
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6> FromRowOwned for (T1, T2, T3, T4, T5, T6) where T1: DecodeOwned +
+    Type<Postgres>, T2: DecodeOwned + Type<Postgres>, T3: DecodeOwned + Type<Postgres>,
+    T4: DecodeOwned + Type<Postgres>, T5: DecodeOwned + Type<Postgres>,
+    T6: DecodeOwned + Type<Postgres> {
+    fn from_row(row: &PgRow) -> Result<(T1, T2, T3, T4, T5, T6), Error> {
+        Ok(
+            (
+                column(row, 0)?,
+                column(row, 1)?,
+                column(row, 2)?,
+                column(row, 3)?,
+                column(row, 4)?,
+                column(row, 5)?,
+            ),
+        )
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7> FromRowOwned for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+) where T1: DecodeOwned + Type<Postgres>, T2: DecodeOwned + Type<Postgres>,
+    T3: DecodeOwned + Type<Postgres>, T4: DecodeOwned + Type<Postgres>,
+    T5: DecodeOwned + Type<Postgres>, T6: DecodeOwned + Type<Postgres>,
+    T7: DecodeOwned + Type<Postgres> {
+    fn from_row(row: &PgRow) -> Result<(T1, T2, T3, T4, T5, T6, T7), Error> {
+        Ok(
+            (
+                column(row, 0)?,
+                column(row, 1)?,
+                column(row, 2)?,
+                column(row, 3)?,
+                column(row, 4)?,
+                column(row, 5)?,
+                column(row, 6)?,
+            ),
+        )
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8> FromRowOwned for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+) where T1: DecodeOwned + Type<Postgres>, T2: DecodeOwned + Type<Postgres>,
+    T3: DecodeOwned + Type<Postgres>, T4: DecodeOwned + Type<Postgres>,
+    T5: DecodeOwned + Type<Postgres>, T6: DecodeOwned + Type<Postgres>,
+    T7: DecodeOwned + Type<Postgres>, T8: DecodeOwned + Type<Postgres> {
+    fn from_row(row: &PgRow) -> Result<(T1, T2, T3, T4, T5, T6, T7, T8), Error> {
+        Ok(
+            (
+                column(row, 0)?,
+                column(row, 1)?,
+                column(row, 2)?,
+                column(row, 3)?,
+                column(row, 4)?,
+                column(row, 5)?,
+                column(row, 6)?,
+                column(row, 7)?,
+            ),
+        )
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9> FromRowOwned for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+) where T1: DecodeOwned + Type<Postgres>, T2: DecodeOwned + Type<Postgres>,
+    T3: DecodeOwned + Type<Postgres>, T4: DecodeOwned + Type<Postgres>,
+    T5: DecodeOwned + Type<Postgres>, T6: DecodeOwned + Type<Postgres>,
+    T7: DecodeOwned + Type<Postgres>, T8: DecodeOwned + Type<Postgres>,
+    T9: DecodeOwned + Type<Postgres> {
+    fn from_row(row: &PgRow) -> Result<(T1, T2, T3, T4, T5, T6, T7, T8, T9), Error> {
+        Ok(
+            (
+                column(row, 0)?,
+                column(row, 1)?,
+                column(row, 2)?,
+                column(row, 3)?,
+                column(row, 4)?,
+                column(row, 5)?,
+                column(row, 6)?,
+                column(row, 7)?,
+                column(row, 8)?,
+            ),
+        )
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10> FromRowOwned for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+) where T1: DecodeOwned + Type<Postgres>, T2: DecodeOwned + Type<Postgres>,
+    T3: DecodeOwned + Type<Postgres>, T4: DecodeOwned + Type<Postgres>,
+    T5: DecodeOwned + Type<Postgres>, T6: DecodeOwned + Type<Postgres>,
+    T7: DecodeOwned + Type<Postgres>, T8: DecodeOwned + Type<Postgres>,
+    T9: DecodeOwned + Type<Postgres>, T10: DecodeOwned + Type<Postgres> {
+    fn from_row(row: &PgRow) -> Result<(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10), Error> {
+        Ok(
+            (
+                column(row, 0)?,
+                column(row, 1)?,
+                column(row, 2)?,
+                column(row, 3)?,
+                column(row, 4)?,
+                column(row, 5)?,
+                column(row, 6)?,
+                column(row, 7)?,
+                column(row, 8)?,
+                column(row, 9)?,
+            ),
+        )
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11> FromRowOwned for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+) where T1: DecodeOwned + Type<Postgres>, T2: DecodeOwned + Type<Postgres>,
+    T3: DecodeOwned + Type<Postgres>, T4: DecodeOwned + Type<Postgres>,
+    T5: DecodeOwned + Type<Postgres>, T6: DecodeOwned + Type<Postgres>,
+    T7: DecodeOwned + Type<Postgres>, T8: DecodeOwned + Type<Postgres>,
+    T9: DecodeOwned + Type<Postgres>, T10: DecodeOwned + Type<Postgres>,
+    T11: DecodeOwned + Type<Postgres> {
+    fn from_row(row: &PgRow) -> Result<(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11), Error> {
+        Ok(
+            (
+                column(row, 0)?,
+                column(row, 1)?,
+                column(row, 2)?,
+                column(row, 3)?,
+                column(row, 4)?,
+                column(row, 5)?,
+                column(row, 6)?,
+                column(row, 7)?,
+                column(row, 8)?,
+                column(row, 9)?,
+                column(row, 10)?,
+            ),
+        )
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12> FromRowOwned for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+) where T1: DecodeOwned + Type<Postgres>, T2: DecodeOwned + Type<Postgres>,
+    T3: DecodeOwned + Type<Postgres>, T4: DecodeOwned + Type<Postgres>,
+    T5: DecodeOwned + Type<Postgres>, T6: DecodeOwned + Type<Postgres>,
+    T7: DecodeOwned + Type<Postgres>, T8: DecodeOwned + Type<Postgres>,
+    T9: DecodeOwned + Type<Postgres>, T10: DecodeOwned + Type<Postgres>,
+    T11: DecodeOwned + Type<Postgres>, T12: DecodeOwned + Type<Postgres> {
+    fn from_row(row: &PgRow) -> Result<(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12), Error> {
+        Ok(
+            (
+                column(row, 0)?,
+                column(row, 1)?,
+                column(row, 2)?,
+                column(row, 3)?,
+                column(row, 4)?,
+                column(row, 5)?,
+                column(row, 6)?,
+                column(row, 7)?,
+                column(row, 8)?,
+                column(row, 9)?,
+                column(row, 10)?,
+                column(row, 11)?,
+            ),
+        )
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13> FromRowOwned for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+) where T1: DecodeOwned + Type<Postgres>, T2: DecodeOwned + Type<Postgres>,
+    T3: DecodeOwned + Type<Postgres>, T4: DecodeOwned + Type<Postgres>,
+    T5: DecodeOwned + Type<Postgres>, T6: DecodeOwned + Type<Postgres>,
+    T7: DecodeOwned + Type<Postgres>, T8: DecodeOwned + Type<Postgres>,
+    T9: DecodeOwned + Type<Postgres>, T10: DecodeOwned + Type<Postgres>,
+    T11: DecodeOwned + Type<Postgres>, T12: DecodeOwned + Type<Postgres>,
+    T13: DecodeOwned + Type<Postgres> {
+    fn from_row(row: &PgRow) -> Result<
+        (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13),
+        Error,
+    > {
+        Ok(
+            (
+                column(row, 0)?,
+                column(row, 1)?,
+                column(row, 2)?,
+                column(row, 3)?,
+                column(row, 4)?,
+                column(row, 5)?,
+                column(row, 6)?,
+                column(row, 7)?,
+                column(row, 8)?,
+                column(row, 9)?,
+                column(row, 10)?,
+                column(row, 11)?,
+                column(row, 12)?,
+            ),
+        )
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14> FromRowOwned for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+    T14,
+) where T1: DecodeOwned + Type<Postgres>, T2: DecodeOwned + Type<Postgres>,
+    T3: DecodeOwned + Type<Postgres>, T4: DecodeOwned + Type<Postgres>,
+    T5: DecodeOwned + Type<Postgres>, T6: DecodeOwned + Type<Postgres>,
+    T7: DecodeOwned + Type<Postgres>, T8: DecodeOwned + Type<Postgres>,
+    T9: DecodeOwned + Type<Postgres>, T10: DecodeOwned + Type<Postgres>,
+    T11: DecodeOwned + Type<Postgres>, T12: DecodeOwned + Type<Postgres>,
+    T13: DecodeOwned + Type<Postgres>, T14: DecodeOwned + Type<Postgres> {
+    fn from_row(row: &PgRow) -> Result<
+        (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14),
+        Error,
+    > {
+        Ok(
+            (
+                column(row, 0)?,
+                column(row, 1)?,
+                column(row, 2)?,
+                column(row, 3)?,
+                column(row, 4)?,
+                column(row, 5)?,
+                column(row, 6)?,
+                column(row, 7)?,
+                column(row, 8)?,
+                column(row, 9)?,
+                column(row, 10)?,
+                column(row, 11)?,
+                column(row, 12)?,
+                column(row, 13)?,
+            ),
+        )
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15> FromRowOwned for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+    T14,
+    T15,
+) where T1: DecodeOwned + Type<Postgres>, T2: DecodeOwned + Type<Postgres>,
+    T3: DecodeOwned + Type<Postgres>, T4: DecodeOwned + Type<Postgres>,
+    T5: DecodeOwned + Type<Postgres>, T6: DecodeOwned + Type<Postgres>,
+    T7: DecodeOwned + Type<Postgres>, T8: DecodeOwned + Type<Postgres>,
+    T9: DecodeOwned + Type<Postgres>, T10: DecodeOwned + Type<Postgres>,
+    T11: DecodeOwned + Type<Postgres>, T12: DecodeOwned + Type<Postgres>,
+    T13: DecodeOwned + Type<Postgres>, T14: DecodeOwned + Type<Postgres>,
+    T15: DecodeOwned + Type<Postgres> {
+    fn from_row(row: &PgRow) -> Result<
+        (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15),
+        Error,
+    > {
+        Ok(
+            (
+                column(row, 0)?,
+                column(row, 1)?,
+                column(row, 2)?,
+                column(row, 3)?,
+                column(row, 4)?,
+                column(row, 5)?,
+                column(row, 6)?,
+                column(row, 7)?,
+                column(row, 8)?,
+                column(row, 9)?,
+                column(row, 10)?,
+                column(row, 11)?,
+                column(row, 12)?,
+                column(row, 13)?,
+                column(row, 14)?,
+            ),
+        )
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16> FromRowOwned for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+    T14,
+    T15,
+    T16,
+) where T1: DecodeOwned + Type<Postgres>, T2: DecodeOwned + Type<Postgres>,
+    T3: DecodeOwned + Type<Postgres>, T4: DecodeOwned + Type<Postgres>,
+    T5: DecodeOwned + Type<Postgres>, T6: DecodeOwned + Type<Postgres>,
+    T7: DecodeOwned + Type<Postgres>, T8: DecodeOwned + Type<Postgres>,
+    T9: DecodeOwned + Type<Postgres>, T10: DecodeOwned + Type<Postgres>,
+    T11: DecodeOwned + Type<Postgres>, T12: DecodeOwned + Type<Postgres>,
+    T13: DecodeOwned + Type<Postgres>, T14: DecodeOwned + Type<Postgres>,
+    T15: DecodeOwned + Type<Postgres>, T16: DecodeOwned + Type<Postgres> {
+    fn from_row(row: &PgRow) -> Result<
+        (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16),
+        Error,
+    > {
+        Ok(
+            (
+                column(row, 0)?,
+                column(row, 1)?,
+                column(row, 2)?,
+                column(row, 3)?,
+                column(row, 4)?,
+                column(row, 5)?,
+                column(row, 6)?,
+                column(row, 7)?,
+                column(row, 8)?,
+                column(row, 9)?,
+                column(row, 10)?,
+                column(row, 11)?,
+                column(row, 12)?,
+                column(row, 13)?,
+                column(row, 14)?,
+                column(row, 15)?,
+            ),
+        )
+    }
+}

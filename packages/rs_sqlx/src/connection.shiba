@@ -1,0 +1,906 @@
+//! One connection: its login, its prepared statements and the types it learned.
+use std::collections::Map
+
+use error::Error
+use error::PgDatabaseError
+use executor::Request
+use log::Logger
+use options::LogSettings
+use options::PgConnectOptions
+use row::Metadata
+use row::PgColumn
+use row::PgRow
+use rs_tokio_postgres::login
+use rs_tokio_postgres::scram
+use rs_tokio_postgres::scram::Scram
+use rs_tokio_postgres::statement::Field
+use rs_tokio_postgres::statement::fields
+use rs_tokio_postgres::wire
+use rs_tokio_postgres::wire::Frame
+use rs_tokio_postgres::wire::Reader
+use sql::SqlSafeStr
+use sql::SqlStr
+use stream::PgStream
+use transaction::Transaction
+use type_info::PgTypeInfo
+use type_info::PgTypeKind
+use value::PgArguments
+use value::PgValueFormat
+use value::Postgres
+
+/// What a statement did.
+#[derive(Debug, Default, Clone)]
+pub struct PgQueryResult { rows_affected: u64 }
+
+impl PgQueryResult {
+    pub(package) fn new(rows_affected: u64) -> PgQueryResult {
+        PgQueryResult { rows_affected }
+    }
+    pub fn rows_affected(&self) -> u64 {
+        self.rows_affected
+    }
+}
+
+impl Extend<PgQueryResult> for PgQueryResult {
+    fn extend_one(&mut self, item: PgQueryResult) {
+        self.rows_affected += item.rows_affected
+    }
+}
+
+/// A prepared statement; its server knows it as `sqlx_s_` and the number, or by no name at 0.
+#[derive(Clone)]
+struct Prepared {
+    id: u32
+    metadata: Arc<Metadata>
+}
+
+/// The prepared statements of a connection, of which the longest unused goes first.
+struct Statements {
+    most: usize
+    clock: u64
+    of: Map<String, (Prepared, u64)>
+}
+
+impl Statements {
+    fn get(&mut self, sql: &str) -> Option<Prepared> {
+        self.clock += 1
+        let found = self.of.get_mut(sql)?
+        found.1 = self.clock
+        Some(found.0.clone())
+    }
+    /// Keep one more; which had to go for it?
+    fn insert(&mut self, sql: &str, statement: Prepared) -> Option<Prepared> {
+        let gone = if self.of.len() >= self.most {
+            self.oldest()
+        } else {
+            None
+        }
+        self.clock += 1
+        let _ = self.of.insert(sql.to_string(), (statement, self.clock))
+        gone
+    }
+    fn oldest(&mut self) -> Option<Prepared> {
+        let mut found: Option<(&String, u64)> = None
+        for (sql, statement) in self.of.iter() {
+            if found.is_none_or(fn(f) { statement.1 < f.1 }) {
+                found = Some((sql, statement.1))
+            }
+        }
+        let sql = found?.0.clone()
+        self.remove(&sql)
+    }
+    fn remove(&mut self, sql: &str) -> Option<Prepared> {
+        self.of.remove(sql).map(fn(s) { s.0 })
+    }
+}
+
+/// A connection to PostgreSQL.
+pub struct PgConnection { inner: Box<Inner> }
+
+struct Inner {
+    stream: PgStream
+    next_id: u32
+    statements: Statements
+    /// The types that are not built in, by number, and the numbers by name.
+    types: Map<u32, PgTypeInfo>
+    numbers: Map<String, u32>
+    /// How many answers the server still ends with `ReadyForQuery`.
+    pending: usize
+    /// `I`, `T` in a transaction, or `E` in one that failed.
+    status: u8
+    depth: usize
+    log: LogSettings
+}
+
+impl Debug for PgConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.write_str("PgConnection")
+    }
+}
+
+/// How a statement's answer is read: `next` after `next` until it is `None`.
+pub(package) struct Run {
+    format: PgValueFormat
+    metadata: Arc<Metadata>
+    first: Option<Frame>
+    done: bool
+    logger: Logger
+}
+
+pub(package) enum Step {
+    /// A statement ended, and changed so many rows.
+    Done(u64)
+    Row(PgRow)
+}
+
+fn unexpected(frame: &Frame) -> Error {
+    Error::Protocol(format("execute: unexpected message: {:?}", frame.kind as char))
+}
+
+/// The rows of a `CommandComplete` such as `INSERT 0 5`.
+fn affected(body: &[u8]) -> Result<u64, Error> {
+    let tag = Reader::new(body).text().map_err(fn(e) { Error::Protocol(e.to_string()) })?
+    Ok(tag.rsplit(' ').next().and_then(fn(n) { n.parse::<u64>().ok() }).unwrap_or(0))
+}
+
+fn bad_message(e: std::io::Error) -> Error {
+    Error::Protocol(e.to_string())
+}
+
+const DESCRIBE: &'static str = "SELECT t.oid, t.oid::pg_catalog.regtype::text, t.typtype::text, t.typcategory::text, t.typelem, t.typbasetype, coalesce(r.rngsubtype, 0::pg_catalog.oid), ARRAY(SELECT e.enumlabel::text FROM pg_catalog.pg_enum e WHERE e.enumtypid = t.oid ORDER BY e.enumsortorder), ARRAY(SELECT a.attname::text FROM pg_catalog.pg_attribute a WHERE a.attrelid = t.typrelid AND NOT a.attisdropped AND a.attnum > 0 ORDER BY a.attnum), ARRAY(SELECT a.atttypid FROM pg_catalog.pg_attribute a WHERE a.attrelid = t.typrelid AND NOT a.attisdropped AND a.attnum > 0 ORDER BY a.attnum) FROM pg_catalog.pg_type t LEFT JOIN pg_catalog.pg_range r ON r.rngtypid = t.oid WHERE t.oid = ANY($1)"
+
+const NUMBERS: &'static str = "SELECT n, pg_catalog.to_regtype(n)::pg_catalog.oid FROM pg_catalog.unnest($1::text[]) n"
+
+/// One answer to `DESCRIBE`.
+struct Described {
+    oid: u32
+    name: String
+    kind: String
+    category: String
+    element: u32
+    base: u32
+    range_of: u32
+    labels: Vec<String>
+    fields: Vec<String>
+    field_types: Vec<u32>
+}
+
+impl Described {
+    fn read(row: &PgRow) -> Result<Described, Error> {
+        let number = fn(at: usize) -> Result<u32, Error> { Ok(row.try_get::<types::Oid, _>(at)?.0) }
+        Ok(
+            Described {
+                oid: number(0)?,
+                name: row.try_get(1usize)?,
+                kind: row.try_get(2usize)?,
+                category: row.try_get(3usize)?,
+                element: number(4)?,
+                base: number(5)?,
+                range_of: number(6)?,
+                labels: row.try_get(7usize)?,
+                fields: row.try_get(8usize)?,
+                field_types: row.try_get::<Vec<types::Oid>, _>(9usize)?.iter().map(
+                    fn(o) { o.0 },
+                ).collect(),
+            },
+        )
+    }
+    /// The types that this one is made of.
+    fn parts(&self) -> Vec<u32> {
+        match self.kind.as_str() {
+            "d" => vec![self.base]
+            "b" if self.category == "A" => vec![self.element]
+            "r" => vec![self.range_of]
+            "c" => self.field_types.clone()
+            _ => Vec::new()
+        }
+    }
+}
+
+impl PgConnection {
+    /// Connect to the server of a URL, `postgres://user:password@host/database`.
+    pub fn connect(url: &str) -> Result<PgConnection, Error> {
+        PgConnection::connect_with(&url.parse::<PgConnectOptions>()?)
+    }
+    pub fn connect_with(options: &PgConnectOptions) -> Result<PgConnection, Error> {
+        options.check()?
+        let mut stream = PgStream::connect(options)?
+        let status = log_in(&mut stream, options)?
+        Ok(
+            PgConnection { inner: Box::new(
+                Inner {
+                    stream,
+                    next_id: 1,
+                    statements: Statements {
+                        most: options.statement_cache_capacity,
+                        clock: 0,
+                        of: Map::new(),
+                    },
+                    types: Map::new(),
+                    numbers: Map::new(),
+                    pending: 0,
+                    status,
+                    depth: 0,
+                    log: options.log,
+                },
+            ) },
+        )
+    }
+    /// The server's version, 170002 for 17.2.
+    pub fn server_version_num(&self) -> Option<u32> {
+        self.inner.stream.version
+    }
+    /// Tell the server that this is the end.
+    pub fn close(self) -> Result<(), Error> {
+        let mut this = self
+        this.inner.stream.write(b'X', fn(_) { Ok(()) })?
+        this.inner.stream.flush()?
+        this.inner.stream.shutdown()
+    }
+    /// Close the socket without a word.
+    pub fn close_hard(self) -> Result<(), Error> {
+        let mut this = self
+        this.inner.stream.shutdown()
+    }
+    pub fn ping(&mut self) -> Result<(), Error> {
+        self.write_sync()?
+        self.wait_until_ready()
+    }
+    /// Start a transaction, or a savepoint in one.
+    pub fn begin(&mut self) -> Result<Transaction<'_, Postgres>, Error> {
+        Transaction::over(transaction::Held::Borrowed(self), None)
+    }
+    /// Start a transaction with a statement of its own, such as `BEGIN READ ONLY`.
+    pub fn begin_with<S>(&mut self, statement: S) -> Result<
+        Transaction<'_, Postgres>,
+        Error,
+    > where S: SqlSafeStr {
+        Transaction::over(transaction::Held::Borrowed(self), Some(statement.into_sql_str()))
+    }
+    pub fn is_in_transaction(&self) -> bool {
+        self.inner.depth != 0
+    }
+    pub fn cached_statements_size(&self) -> usize {
+        self.inner.statements.of.len()
+    }
+    pub fn clear_cached_statements(&mut self) -> Result<(), Error> {
+        self.inner.numbers.clear()
+        self.wait_until_ready()?
+        let mut ids = Vec::new()
+        while let Some(statement) = self.inner.statements.oldest() {
+            ids.push(statement.id)
+        }
+        self.close_statements(&ids)
+    }
+    pub(package) fn depth(&self) -> usize {
+        self.inner.depth
+    }
+    pub(package) fn set_depth(&mut self, depth: usize) {
+        self.inner.depth = depth
+    }
+    pub(package) fn in_transaction(&self) -> bool {
+        self.inner.status == b'T'
+    }
+    /// Whether nothing is left to send or to read.
+    pub(package) fn is_quiet(&self) -> bool {
+        self.inner.pending == 0 && self.inner.stream.is_flushed()
+    }
+    /// Read to the end of what was asked before.
+    pub(package) fn wait_until_ready(&mut self) -> Result<(), Error> {
+        if !self.inner.stream.is_flushed() {
+            self.inner.stream.flush()?
+        }
+        while self.inner.pending > 0 {
+            let frame = self.inner.stream.recv()?
+            if frame.kind == b'Z' {
+                self.ready(&frame)?
+            }
+        }
+        Ok(())
+    }
+    fn ready(&mut self, frame: &Frame) -> Result<(), Error> {
+        if self.inner.pending == 0 {
+            return Err(
+                Error::Protocol("received more ReadyForQuery messages than expected".to_string()),
+            )
+        }
+        self.inner.pending -= 1
+        self.inner.status = Reader::new(&frame.body).u8().map_err(bad_message)?
+        Ok(())
+    }
+    fn expect_ready(&mut self) -> Result<(), Error> {
+        let frame = self.inner.stream.expect(b'Z')?
+        self.ready(&frame)
+    }
+    fn write_sync(&mut self) -> Result<(), Error> {
+        self.inner.stream.write(b'S', fn(_) { Ok(()) })?
+        self.inner.pending += 1
+        Ok(())
+    }
+    /// Queue text for the server to run; its answer is still to be read.
+    pub(package) fn queue_simple(&mut self, sql: &str) -> Result<(), Error> {
+        self.inner.stream.write(b'Q', fn(m) { m.text(sql) })?
+        self.inner.pending += 1
+        Ok(())
+    }
+    /// The connection is ready when this is called.
+    fn close_statements(&mut self, ids: &[u32]) -> Result<(), Error> {
+        if ids.is_empty() {
+            return Ok(())
+        }
+        for id in ids.iter() {
+            self.inner.stream.write(
+                b'C',
+                fn(m) {
+                    m.u8(b'S')
+                    m.text(&statement_name(*id))
+                },
+            )?
+        }
+        self.write_sync()?
+        self.inner.stream.flush()?
+        for _ in 0..ids.len() {
+            let _ = self.inner.stream.expect(b'3')?
+        }
+        self.expect_ready()
+    }
+    /// The statement of `sql`, from the cache or a new one.
+    fn statement(&mut self, sql: &str, types: &[PgTypeInfo], persistent: bool) -> Result<
+        Prepared,
+        Error,
+    > {
+        if let Some(statement) = self.inner.statements.get(sql) {
+            return Ok(statement)
+        }
+        let keep = persistent && self.inner.statements.most > 0
+        let mut id = 0u32
+        if keep {
+            id = self.inner.next_id
+            self.inner.next_id += 1
+        }
+        let oids = self.type_numbers(types)?
+        self.wait_until_ready()?
+        self.write_parse(id, sql, &oids)?
+        self.inner.stream.write(
+            b'D',
+            fn(m) {
+                m.u8(b'S')
+                m.text(&statement_name(id))
+            },
+        )?
+        self.write_sync()?
+        self.inner.stream.flush()?
+        let _ = self.inner.stream.expect(b'1')?
+        let parameters = self.inner.stream.expect(b't')?
+        let columns = self.inner.stream.recv()?
+        if columns.kind != b'T' && columns.kind != b'n' {
+            return Err(
+                Error::Protocol(
+                    format(
+                        "expecting RowDescription or NoData but received {:?}",
+                        columns.kind as char,
+                    ),
+                ),
+            )
+        }
+        self.expect_ready()?
+        let mut wanted = Vec::new()
+        let mut reader = Reader::new(&parameters.body)
+        for _ in 0..reader.count().map_err(bad_message)? {
+            wanted.push(reader.oid().map_err(bad_message)?)
+        }
+        let columns = if columns.kind == b'T' {
+            fields(&columns.body).map_err(bad_message)?
+        } else {
+            Vec::new()
+        }
+        let mut unknown = wanted.clone()
+        unknown.extend(columns.iter().map(fn(c) { c.kind }))
+        let asked = self.learn(unknown)?
+        self.wait_until_ready()?
+        if !keep && asked {
+            // The questions about the types took the place of the unnamed statement.
+            self.write_parse(id, sql, &oids)?
+            self.write_sync()?
+            self.inner.stream.flush()?
+            let _ = self.inner.stream.expect(b'1')?
+            self.expect_ready()?
+        }
+        let statement = Prepared { id, metadata: Arc::new(self.metadata(&wanted, columns)) }
+        if keep {
+            if let Some(gone) = self.inner.statements.insert(sql, statement.clone()) {
+                self.close_statements(&[gone.id])?
+            }
+        }
+        Ok(statement)
+    }
+    fn write_parse(&mut self, id: u32, sql: &str, oids: &[u32]) -> Result<(), Error> {
+        self.inner.stream.write(
+            b'P',
+            fn(m) {
+                m.text(&statement_name(id))?
+                m.text(sql)?
+                m.count(oids.len())?
+                for oid in oids.iter() {
+                    m.raw(&oid.to_be_bytes())
+                }
+                Ok(())
+            },
+        )
+    }
+    fn metadata(&self, parameters: &[u32], columns: Vec<Field>) -> Metadata {
+        let mut found = Metadata::default()
+        for oid in parameters.iter() {
+            found.parameters.push(self.type_of(*oid))
+        }
+        for column in columns {
+            let ordinal = found.columns.len()
+            let _ = found.names.insert(column.name.clone(), ordinal)
+            found.columns.push(
+                PgColumn {
+                    ordinal,
+                    name: column.name,
+                    type_info: self.type_of(column.kind),
+                    relation: column.table,
+                    attribute: column.column,
+                },
+            )
+        }
+        found
+    }
+    fn type_of(&self, oid: u32) -> PgTypeInfo {
+        self.known(oid).unwrap_or_else(fn() { PgTypeInfo::with_oid(types::Oid(oid)) })
+    }
+    fn known(&self, oid: u32) -> Option<PgTypeInfo> {
+        PgTypeInfo::from_oid(oid).or_else(fn() { self.inner.types.get(&oid).cloned() })
+    }
+    /// Ask the server about the types that are not known yet, and what they are made of.
+    /// Whether anything was asked.
+    fn learn(&mut self, oids: Vec<u32>) -> Result<bool, Error> {
+        let mut found: Map<u32, Described> = Map::new()
+        let mut asked: Vec<u32> = Vec::new()
+        let mut next = oids
+        loop {
+            let mut unknown: Vec<types::Oid> = Vec::new()
+            for oid in next.iter() {
+                if self.known(*oid).is_none() && !asked.contains(oid) {
+                    asked.push(*oid)
+                    unknown.push(types::Oid(*oid))
+                }
+            }
+            next = Vec::new()
+            if unknown.is_empty() {
+                break
+            }
+            for row in self.ask(DESCRIBE, &unknown)?.iter() {
+                let described = Described::read(row)?
+                next.extend(described.parts())
+                let _ = found.insert(described.oid, described)
+            }
+        }
+        // A type comes after those that it is made of, as they were asked for later.
+        for oid in asked.iter().rev() {
+            self.keep_type(*oid, &found, 0)
+        }
+        Ok(!asked.is_empty())
+    }
+    fn keep_type(&mut self, oid: u32, found: &Map<u32, Described>, depth: usize) {
+        let Some(this) = found.get(&oid) else {
+            return
+        }
+        if self.known(oid).is_some() || depth > 64 {
+            return
+        }
+        for part in this.parts() {
+            self.keep_type(part, found, depth + 1)
+        }
+        let kind = match this.kind.as_str() {
+            "d" => PgTypeKind::Domain(self.type_of(this.base))
+            "b" if this.category == "A" => PgTypeKind::Array(self.type_of(this.element))
+            "p" => PgTypeKind::Pseudo
+            "r" => PgTypeKind::Range(self.type_of(this.range_of))
+            "e" => PgTypeKind::Enum(Arc::new(this.labels.clone()))
+            "c" => {
+                let mut fields = Vec::new()
+                for (name, ty) in this.fields.iter().zip(this.field_types.iter()) {
+                    fields.push((name.clone(), self.type_of(*ty)))
+                }
+                PgTypeKind::Composite(Arc::new(fields))
+            }
+            _ => PgTypeKind::Simple
+        }
+        let _ = self.inner.types.insert(oid, PgTypeInfo::custom(oid, this.name.clone(), kind))
+    }
+    /// The numbers of these types; the server is asked about the names.
+    fn type_numbers(&mut self, types: &[PgTypeInfo]) -> Result<Vec<u32>, Error> {
+        let mut unknown: Vec<String> = Vec::new()
+        for ty in types.iter() {
+            if ty.number().is_none() && !self.inner.numbers.contains_key(ty.name()) {
+                unknown.push(ty.name().to_string())
+            }
+        }
+        if !unknown.is_empty() {
+            for row in self.ask(NUMBERS, &unknown)?.iter() {
+                if let Some(oid) = row.try_get::<Option<types::Oid>, _>(1usize)? {
+                    let _ = self.inner.numbers.insert(row.try_get(0usize)?, oid.0)
+                }
+            }
+        }
+        let mut found = Vec::with_capacity(types.len())
+        for ty in types.iter() {
+            match ty.number().or_else(fn() { self.inner.numbers.get(ty.name()).copied() }) {
+                Some(oid) => found.push(oid)
+                None => return Err(Error::TypeNotFound { type_name: ty.name().to_string() })
+            }
+        }
+        Ok(found)
+    }
+    /// The rows of a question about types. It has no types of its own to ask about.
+    fn ask<'q, T>(&mut self, sql: &str, about: &[T]) -> Result<
+        Vec<PgRow>,
+        Error,
+    > where T: value::Encode<'q, Postgres> + value::Type<Postgres> + value::PgHasArrayType {
+        let mut arguments = PgArguments::default()
+        arguments.add(about).map_err(Error::Encode)?
+        self.wait_until_ready()?
+        let statement = self.statement(sql, &arguments.types, false)?
+        self.write_bind(&statement, &arguments)?
+        self.inner.stream.flush()?
+        let mut rows = Vec::new()
+        loop {
+            let frame = self.inner.stream.recv()?
+            match frame.kind {
+                b'D' => rows.push(data_row(&frame, PgValueFormat::Binary, &statement.metadata)?)
+                b'Z' => {
+                    self.ready(&frame)?
+                    return Ok(rows)
+                }
+                _ => {}
+            }
+        }
+    }
+    fn write_bind(&mut self, statement: &Prepared, arguments: &PgArguments) -> Result<(), Error> {
+        self.inner.stream.write(
+            b'B',
+            fn(m) {
+                m.text("")?
+                m.text(&statement_name(statement.id))?
+                // All parameters and all columns are in the binary format.
+                m.count(1)?
+                m.i16(1)
+                m.count(arguments.len())?
+                m.raw(arguments.buffer.bytes())
+                m.count(1)?
+                m.i16(1)
+                Ok(())
+            },
+        )?
+        self.inner.stream.write(
+            b'E',
+            fn(m) {
+                m.text("")?
+                m.i32(0)
+                Ok(())
+            },
+        )?
+        self.inner.stream.write(
+            b'C',
+            fn(m) {
+                m.u8(b'P')
+                m.text("")
+            },
+        )?
+        self.write_sync()
+    }
+    /// Send a statement with its values, or as text when it has none.
+    fn send(&mut self, sql: &str, arguments: Option<&mut PgArguments>, persistent: bool) -> Result<
+        (PgValueFormat, Arc<Metadata>),
+        Error,
+    > {
+        let Some(arguments) = arguments else {
+            self.queue_simple(sql)?
+            self.inner.stream.flush()?
+            return Ok((PgValueFormat::Text, Arc::new(Metadata::default())))
+        }
+        if arguments.len() > u16::MAX as usize {
+            return Err(
+                Error::Protocol(
+                    format("PgConnection::run(): too many arguments for query: {}", arguments.len()),
+                ),
+            )
+        }
+        // Before the statement, whose place without a name a question would take.
+        let holes = self.type_numbers(&arguments.buffer.holes())?
+        let statement = self.statement(sql, &arguments.types, persistent)?
+        arguments.buffer.settle(&statement.metadata.parameters, &holes)
+        self.wait_until_ready()?
+        self.write_bind(&statement, arguments)?
+        self.inner.stream.flush()?
+        Ok((PgValueFormat::Binary, statement.metadata))
+    }
+    /// Start a request; `Run::next` reads what it answers.
+    pub(package) fn run(&mut self, request: Request) -> Result<Run, Error> {
+        let Request { sql, arguments, persistent } = request
+        let mut arguments = arguments
+        let logger = Logger::new(sql.clone(), self.inner.log)
+        let sql = sql.as_str()
+        self.wait_until_ready()?
+        let (format, metadata) = self.send(sql, arguments.as_mut(), persistent)?
+        let e = match self.inner.stream.recv() {
+            Ok(frame) => return Ok(
+                Run { format, metadata, first: Some(frame), done: false, logger },
+            )
+            Err(e) => e
+        }
+        let Some(is_kept) = is_stale(&e) else {
+            return Err(e)
+        }
+        // The tables changed since the statement was prepared: once more with a new one,
+        // unless that is in a transaction, which has failed.
+        let was_in_transaction = self.in_transaction()
+        self.wait_until_ready()?
+        if let Some(statement) = self.inner.statements.remove(sql) {
+            if is_kept {
+                self.close_statements(&[statement.id])?
+            }
+        }
+        if was_in_transaction {
+            return Err(e)
+        }
+        let (format, metadata) = self.send(sql, arguments.as_mut(), persistent)?
+        let first = self.inner.stream.recv()?
+        Ok(Run { format, metadata, first: Some(first), done: false, logger })
+    }
+}
+
+impl Run {
+    pub(package) fn next(&mut self, conn: &mut PgConnection) -> Result<Option<Step>, Error> {
+        while !self.done {
+            let frame = match self.first.take() {
+                Some(frame) => frame
+                None => match conn.inner.stream.recv() {
+                    Ok(frame) => frame
+                    Err(e) => {
+                        self.done = true
+                        return Err(e)
+                    }
+                }
+            }
+            match frame.kind {
+                b'2' | b'1' | b't' | b'n' | b'3' | b'I' | b's' => {}
+                b'C' => {
+                    let count = affected(&frame.body)?
+                    self.logger.affected += count
+                    return Ok(Some(Step::Done(count)))
+                }
+                b'T' => {
+                    let columns = fields(&frame.body).map_err(bad_message)?
+                    self.metadata = Arc::new(conn.metadata(&[], columns))
+                }
+                b'D' => {
+                    self.logger.returned += 1
+                    return Ok(Some(Step::Row(data_row(&frame, self.format, &self.metadata)?)))
+                }
+                b'Z' => {
+                    conn.ready(&frame)?
+                    self.done = true
+                }
+                _ => {
+                    self.done = true
+                    return Err(unexpected(&frame))
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn data_row(frame: &Frame, format: PgValueFormat, metadata: &Arc<Metadata>) -> Result<
+    PgRow,
+    Error,
+> {
+    let values = wire::values(&frame.body, metadata.columns.len()).map_err(bad_message)?
+    Ok(PgRow::new(frame.body.clone(), values, format, metadata.clone()))
+}
+
+fn statement_name(id: u32) -> String {
+    if id == 0 {
+        String::new()
+    } else {
+        format("sqlx_s_{id}")
+    }
+}
+
+/// Whether the server says that a prepared statement no longer fits its tables, and if so,
+/// whether it still has the statement.
+fn is_stale(e: &Error) -> Option<bool> {
+    let e = e.as_database_error()?.try_downcast_ref::<PgDatabaseError>()?
+    match (e.code(), e.routine()) {
+        ("0A000", Some("RevalidateCachedQuery")) => Some(true)
+        ("26000", _) => Some(false)
+        _ => None
+    }
+}
+
+/// Log in; the status of the connection after it.
+fn log_in(stream: &mut PgStream, options: &PgConnectOptions) -> Result<u8, Error> {
+    stream.write(
+        0,
+        fn(m) {
+            m.i32(0x3_0000)
+            let settings = [
+                ("user", Some(options.username.as_str())),
+                ("database", options.database.as_deref()),
+                ("DateStyle", Some("ISO, MDY")),
+                ("client_encoding", Some("UTF8")),
+                ("TimeZone", Some("UTC")),
+                ("extra_float_digits", options.extra_float_digits.as_deref()),
+                ("application_name", options.application_name.as_deref()),
+                ("options", options.options.as_deref()),
+            ]
+            for (name, value) in settings {
+                if let Some(value) = value {
+                    m.text(name)?
+                    m.text(value)?
+                }
+            }
+            m.u8(0)
+            Ok(())
+        },
+    )?
+    stream.flush()?
+    let password = options.password.as_deref().unwrap_or("")
+    loop {
+        let frame = stream.recv()?
+        let mut body = Reader::new(&frame.body)
+        match frame.kind {
+            b'R' => match body.i32().map_err(bad_message)? {
+                0 => {}
+                3 => answer(stream, password)?
+                5 => {
+                    let salt = body.take(4).map_err(bad_message)?
+                    answer(
+                        stream,
+                        &login::md5_answer(options.username.as_bytes(), password.as_bytes(), salt),
+                    )?
+                }
+                10 => scram_login(stream, password, &mut body)?
+                method => return Err(
+                    Error::Protocol(format("unsupported authentication method: {method}")),
+                )
+            }
+            b'K' => {}
+            b'Z' => return body.u8().map_err(bad_message)
+            _ => return Err(
+                Error::Protocol(format("establish: unexpected message: {:?}", frame.kind as char)),
+            )
+        }
+    }
+}
+
+fn answer(stream: &mut PgStream, password: &str) -> Result<(), Error> {
+    stream.write(b'p', fn(m) { m.text(password) })?
+    stream.flush()
+}
+
+fn scram_login(stream: &mut PgStream, password: &str, offered: &mut Reader) -> Result<(), Error> {
+    let mut names = Vec::new()
+    loop {
+        let name = offered.text().map_err(bad_message)?
+        if name.is_empty() {
+            break
+        }
+        names.push(name)
+    }
+    if !names.iter().any(fn(n) { n == "SCRAM-SHA-256" }) {
+        return Err(
+            Error::Protocol(
+                format("unsupported SASL authentication mechanisms: {}", names.join(", ")),
+            ),
+        )
+    }
+    let mut nonce = [0u8; 24]
+    if let Err(e) = rs_getrandom::fill(&mut nonce) {
+        return Err(Error::Protocol(e.to_string()))
+    }
+    let mut scram = Scram::new(password.as_bytes(), &scram::to_base64(&nonce))
+    let first = scram.first()
+    stream.write(
+        b'p',
+        fn(m) {
+            m.text("SCRAM-SHA-256")?
+            m.sized(
+                false,
+                fn(m) {
+                    m.raw(first.as_bytes())
+                    Ok(())
+                },
+            )
+        },
+    )?
+    stream.flush()?
+    let reply = scram.answer(&sasl_part(stream, 11)?).map_err(bad_message)?
+    stream.write(
+        b'p',
+        fn(m) {
+            m.raw(reply.as_bytes())
+            Ok(())
+        },
+    )?
+    stream.flush()?
+    scram.finish(&sasl_part(stream, 12)?).map_err(bad_message)
+}
+
+/// The server's part of the exchange, which must be step `step`.
+fn sasl_part(stream: &mut PgStream, step: i32) -> Result<Vec<u8>, Error> {
+    let frame = stream.expect(b'R')?
+    let mut body = Reader::new(&frame.body)
+    let got = body.i32().map_err(bad_message)?
+    if got != step {
+        return Err(
+            Error::Protocol(format("expected step {step} of the SASL exchange but received {got}")),
+        )
+    }
+    let whole: &[u8] = &*frame.body
+    Ok(whole[4..].to_vec())
+}
+
+/// `sqlx::Connection`; [`PgConnection`] has all of it without the trait too.
+pub trait Connection: Sized {
+    type Database: value::Database
+    type Options
+    fn connect(url: &str) -> Result<Self, Error>
+    fn connect_with(options: &Self::Options) -> Result<Self, Error>
+    fn close(self) -> Result<(), Error>
+    fn close_hard(self) -> Result<(), Error>
+    fn ping(&mut self) -> Result<(), Error>
+    fn begin(&mut self) -> Result<Transaction<'_, Postgres>, Error>
+    fn cached_statements_size(&self) -> usize
+    fn clear_cached_statements(&mut self) -> Result<(), Error>
+}
+
+impl Connection for PgConnection {
+    type Database = Postgres
+    type Options = PgConnectOptions
+    fn connect(url: &str) -> Result<PgConnection, Error> {
+        PgConnection::connect(url)
+    }
+    fn connect_with(options: &PgConnectOptions) -> Result<PgConnection, Error> {
+        PgConnection::connect_with(options)
+    }
+    fn close(self) -> Result<(), Error> {
+        PgConnection::close(self)
+    }
+    fn close_hard(self) -> Result<(), Error> {
+        PgConnection::close_hard(self)
+    }
+    fn ping(&mut self) -> Result<(), Error> {
+        PgConnection::ping(self)
+    }
+    fn begin(&mut self) -> Result<Transaction<'_, Postgres>, Error> {
+        PgConnection::begin(self)
+    }
+    fn cached_statements_size(&self) -> usize {
+        PgConnection::cached_statements_size(self)
+    }
+    fn clear_cached_statements(&mut self) -> Result<(), Error> {
+        PgConnection::clear_cached_statements(self)
+    }
+}
+
+/// `sqlx::ConnectOptions`.
+pub trait ConnectOptions: Sized {
+    type Connection: Connection
+    fn connect(&self) -> Result<Self::Connection, Error>
+    fn disable_statement_logging(self) -> Self
+}
+
+impl ConnectOptions for PgConnectOptions {
+    type Connection = PgConnection
+    fn connect(&self) -> Result<PgConnection, Error> {
+        PgConnection::connect_with(self)
+    }
+    fn disable_statement_logging(self) -> PgConnectOptions {
+        PgConnectOptions::disable_statement_logging(self)
+    }
+}

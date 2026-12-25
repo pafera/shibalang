@@ -1,0 +1,26 @@
+//! stdout:
+//! 2
+// An impl may give the trait's own lifetime to what it borrows from `self`.
+struct Guard<'a> { n: &'a mut i64 }
+
+trait Take<'a>: Sized {
+    fn take(self) -> Result<Guard<'a>, String>
+}
+
+impl<'a> Take<'a> for &'a mut i64 {
+    fn take(self) -> Result<Guard<'a>, String> {
+        Ok(Guard { n: self })
+    }
+}
+
+fn add<'a, T>(from: T) where T: Take<'a> {
+    let guard = from.take().unwrap()
+    *guard.n += 1
+}
+
+fn main() {
+    let mut n = 0
+    add(&mut n)
+    add(&mut n)
+    println("{n}")
+}

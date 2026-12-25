@@ -1,0 +1,312 @@
+//! What the types of the database are called, and when two are the same.
+use std::fmt::Formatter
+
+use types::Oid
+
+/// A type of the database.
+#[derive(Clone)]
+pub struct PgTypeInfo(Known)
+
+#[derive(Clone)]
+enum Known {
+    /// One of `builtin`.
+    Builtin(u32)
+    /// One the server described.
+    Custom(Arc<Custom>)
+    /// One the program names; its number is asked for when it is needed.
+    Name(String)
+    Array {
+        element: String
+        name: String
+    }
+    Oid(u32)
+}
+
+struct Custom {
+    oid: u32
+    name: String
+    kind: PgTypeKind
+}
+
+/// What sort of type it is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PgTypeKind {
+    Simple
+    Pseudo
+    Domain(PgTypeInfo)
+    Composite(Arc<Vec<(String, PgTypeInfo)>>)
+    Array(PgTypeInfo)
+    Enum(Arc<Vec<String>>)
+    Range(PgTypeInfo)
+}
+
+impl PgTypeInfo {
+    pub(package) const fn builtin(oid: u32) -> PgTypeInfo {
+        PgTypeInfo(Known::Builtin(oid))
+    }
+    pub(package) fn from_oid(oid: u32) -> Option<PgTypeInfo> {
+        builtin::known(oid).map(fn(_) { PgTypeInfo::builtin(oid) })
+    }
+    pub(package) fn custom(oid: u32, name: String, kind: PgTypeKind) -> PgTypeInfo {
+        PgTypeInfo(Known::Custom(Arc::new(Custom { oid, name, kind })))
+    }
+    /// The type of this name, by the server's rules for names.
+    pub fn with_name(name: &'static str) -> PgTypeInfo {
+        PgTypeInfo(Known::Name(name.to_string()))
+    }
+    /// The array of the type of this name.
+    pub fn array_of(element: &'static str) -> PgTypeInfo {
+        PgTypeInfo(Known::Array { element: element.to_string(), name: format("{element}[]") })
+    }
+    pub fn with_oid(oid: Oid) -> PgTypeInfo {
+        PgTypeInfo(Known::Oid(oid.0))
+    }
+    pub fn oid(&self) -> Option<Oid> {
+        self.number().map(fn(n) { Oid(n) })
+    }
+    pub(package) fn number(&self) -> Option<u32> {
+        match &self.0 {
+            Known::Builtin(oid) => Some(*oid)
+            Known::Custom(custom) => Some(custom.oid)
+            Known::Oid(oid) => Some(*oid)
+            _ => None
+        }
+    }
+    pub fn kind(&self) -> PgTypeKind {
+        match &self.0 {
+            Known::Custom(custom) => custom.kind.clone()
+            Known::Builtin(oid) => {
+                let element = builtin::known(*oid).map_or(0, fn(k) { k.2 })
+                let of = builtin::range_of(*oid)
+                if element != 0 {
+                    PgTypeKind::Array(PgTypeInfo::builtin(element))
+                } else if of != 0 {
+                    PgTypeKind::Range(PgTypeInfo::builtin(of))
+                } else {
+                    PgTypeKind::Simple
+                }
+            }
+            _ => PgTypeKind::Simple
+        }
+    }
+    /// The type's name in messages.
+    pub fn name(&self) -> &str {
+        match &self.0 {
+            Known::Builtin(oid) => builtin::known(*oid).map_or("?", fn(k) { k.0 })
+            _ => self.plain()
+        }
+    }
+    /// The type's name in the catalogue.
+    fn plain(&self) -> &str {
+        match &self.0 {
+            Known::Builtin(oid) => builtin::known(*oid).map_or("?", fn(k) { k.1 })
+            Known::Custom(custom) => &custom.name
+            Known::Name(name) => name
+            Known::Array { element: _, name } => name
+            Known::Oid(_) => "?"
+        }
+    }
+    pub fn is_void(&self) -> bool {
+        self.number() == Some(2278)
+    }
+    /// The element's name, for an array that the program names.
+    pub(package) fn named_element(&self) -> Option<&str> {
+        match &self.0 {
+            Known::Array { element, name: _ } => Some(element)
+            _ => None
+        }
+    }
+    pub(package) fn element(&self) -> Option<PgTypeInfo> {
+        if let Some(name) = self.named_element() {
+            return Some(PgTypeInfo(Known::Name(name.to_string())))
+        }
+        match self.kind() {
+            PgTypeKind::Array(element) => Some(element)
+            _ => None
+        }
+    }
+    /// Its number, or that of the type a domain is made of.
+    fn base(&self) -> Option<u32> {
+        if let Known::Custom(custom) = &self.0 {
+            if let PgTypeKind::Domain(of) = &custom.kind {
+                return of.number()
+            }
+        }
+        self.number()
+    }
+    fn is_number(&self) -> bool {
+        match &self.0 {
+            Known::Oid(_) => true
+            _ => false
+        }
+    }
+    pub(package) fn is(&self, other: PgTypeInfo) -> bool {
+        *self == other
+    }
+    fn same(&self, other: &PgTypeInfo, soft: bool) -> bool {
+        if let (Some(a), Some(b)) = (self.base(), other.base()) {
+            return a == b
+        }
+        // A bare number has no name to compare: only a simple query gives one.
+        if soft && (self.is_number() || other.is_number()) {
+            return true
+        }
+        if let (Some(a), Some(b)) = (self.element(), other.element()) {
+            return a == b
+        }
+        same_name(self.plain(), other.plain())
+    }
+    pub fn type_eq(&self, other: &PgTypeInfo) -> bool {
+        self.same(other, false)
+    }
+    pub const BOOL: PgTypeInfo = PgTypeInfo::builtin(16)
+    pub const BOOL_ARRAY: PgTypeInfo = PgTypeInfo::builtin(1000)
+    pub const BYTEA: PgTypeInfo = PgTypeInfo::builtin(17)
+    pub const BYTEA_ARRAY: PgTypeInfo = PgTypeInfo::builtin(1001)
+    pub const UUID: PgTypeInfo = PgTypeInfo::builtin(2950)
+    pub const UUID_ARRAY: PgTypeInfo = PgTypeInfo::builtin(2951)
+    pub const RECORD: PgTypeInfo = PgTypeInfo::builtin(2249)
+    pub const RECORD_ARRAY: PgTypeInfo = PgTypeInfo::builtin(2287)
+    pub const JSON: PgTypeInfo = PgTypeInfo::builtin(114)
+    pub const JSON_ARRAY: PgTypeInfo = PgTypeInfo::builtin(199)
+    pub const JSONB: PgTypeInfo = PgTypeInfo::builtin(3802)
+    pub const JSONB_ARRAY: PgTypeInfo = PgTypeInfo::builtin(3807)
+    pub const JSONPATH: PgTypeInfo = PgTypeInfo::builtin(4072)
+    pub const JSONPATH_ARRAY: PgTypeInfo = PgTypeInfo::builtin(4073)
+    pub const CIDR: PgTypeInfo = PgTypeInfo::builtin(650)
+    pub const CIDR_ARRAY: PgTypeInfo = PgTypeInfo::builtin(651)
+    pub const INET: PgTypeInfo = PgTypeInfo::builtin(869)
+    pub const INET_ARRAY: PgTypeInfo = PgTypeInfo::builtin(1041)
+    pub const MACADDR: PgTypeInfo = PgTypeInfo::builtin(829)
+    pub const MACADDR_ARRAY: PgTypeInfo = PgTypeInfo::builtin(1040)
+    pub const MACADDR8: PgTypeInfo = PgTypeInfo::builtin(774)
+    pub const MACADDR8_ARRAY: PgTypeInfo = PgTypeInfo::builtin(775)
+    pub const NAME: PgTypeInfo = PgTypeInfo::builtin(19)
+    pub const NAME_ARRAY: PgTypeInfo = PgTypeInfo::builtin(1003)
+    pub const BPCHAR: PgTypeInfo = PgTypeInfo::builtin(1042)
+    pub const BPCHAR_ARRAY: PgTypeInfo = PgTypeInfo::builtin(1014)
+    pub const VARCHAR: PgTypeInfo = PgTypeInfo::builtin(1043)
+    pub const VARCHAR_ARRAY: PgTypeInfo = PgTypeInfo::builtin(1015)
+    pub const TEXT: PgTypeInfo = PgTypeInfo::builtin(25)
+    pub const TEXT_ARRAY: PgTypeInfo = PgTypeInfo::builtin(1009)
+    pub const UNKNOWN: PgTypeInfo = PgTypeInfo::builtin(705)
+    pub const CHAR: PgTypeInfo = PgTypeInfo::builtin(18)
+    pub const CHAR_ARRAY: PgTypeInfo = PgTypeInfo::builtin(1002)
+    pub const OID: PgTypeInfo = PgTypeInfo::builtin(26)
+    pub const OID_ARRAY: PgTypeInfo = PgTypeInfo::builtin(1028)
+    pub const INT2: PgTypeInfo = PgTypeInfo::builtin(21)
+    pub const INT2_ARRAY: PgTypeInfo = PgTypeInfo::builtin(1005)
+    pub const INT4: PgTypeInfo = PgTypeInfo::builtin(23)
+    pub const INT4_ARRAY: PgTypeInfo = PgTypeInfo::builtin(1007)
+    pub const INT8: PgTypeInfo = PgTypeInfo::builtin(20)
+    pub const INT8_ARRAY: PgTypeInfo = PgTypeInfo::builtin(1016)
+    pub const FLOAT4: PgTypeInfo = PgTypeInfo::builtin(700)
+    pub const FLOAT4_ARRAY: PgTypeInfo = PgTypeInfo::builtin(1021)
+    pub const FLOAT8: PgTypeInfo = PgTypeInfo::builtin(701)
+    pub const FLOAT8_ARRAY: PgTypeInfo = PgTypeInfo::builtin(1022)
+    pub const NUMERIC: PgTypeInfo = PgTypeInfo::builtin(1700)
+    pub const NUMERIC_ARRAY: PgTypeInfo = PgTypeInfo::builtin(1231)
+    pub const MONEY: PgTypeInfo = PgTypeInfo::builtin(790)
+    pub const MONEY_ARRAY: PgTypeInfo = PgTypeInfo::builtin(791)
+    pub const TIMESTAMP: PgTypeInfo = PgTypeInfo::builtin(1114)
+    pub const TIMESTAMP_ARRAY: PgTypeInfo = PgTypeInfo::builtin(1115)
+    pub const TIMESTAMPTZ: PgTypeInfo = PgTypeInfo::builtin(1184)
+    pub const TIMESTAMPTZ_ARRAY: PgTypeInfo = PgTypeInfo::builtin(1185)
+    pub const DATE: PgTypeInfo = PgTypeInfo::builtin(1082)
+    pub const DATE_ARRAY: PgTypeInfo = PgTypeInfo::builtin(1182)
+    pub const TIME: PgTypeInfo = PgTypeInfo::builtin(1083)
+    pub const TIME_ARRAY: PgTypeInfo = PgTypeInfo::builtin(1183)
+    pub const TIMETZ: PgTypeInfo = PgTypeInfo::builtin(1266)
+    pub const TIMETZ_ARRAY: PgTypeInfo = PgTypeInfo::builtin(1270)
+    pub const INTERVAL: PgTypeInfo = PgTypeInfo::builtin(1186)
+    pub const INTERVAL_ARRAY: PgTypeInfo = PgTypeInfo::builtin(1187)
+    pub const POINT: PgTypeInfo = PgTypeInfo::builtin(600)
+    pub const POINT_ARRAY: PgTypeInfo = PgTypeInfo::builtin(1017)
+    pub const LINE: PgTypeInfo = PgTypeInfo::builtin(628)
+    pub const LINE_ARRAY: PgTypeInfo = PgTypeInfo::builtin(629)
+    pub const LSEG: PgTypeInfo = PgTypeInfo::builtin(601)
+    pub const LSEG_ARRAY: PgTypeInfo = PgTypeInfo::builtin(1018)
+    pub const BOX: PgTypeInfo = PgTypeInfo::builtin(603)
+    pub const BOX_ARRAY: PgTypeInfo = PgTypeInfo::builtin(1020)
+    pub const PATH: PgTypeInfo = PgTypeInfo::builtin(602)
+    pub const PATH_ARRAY: PgTypeInfo = PgTypeInfo::builtin(1019)
+    pub const POLYGON: PgTypeInfo = PgTypeInfo::builtin(604)
+    pub const POLYGON_ARRAY: PgTypeInfo = PgTypeInfo::builtin(1027)
+    pub const CIRCLE: PgTypeInfo = PgTypeInfo::builtin(718)
+    pub const CIRCLE_ARRAY: PgTypeInfo = PgTypeInfo::builtin(719)
+    pub const BIT: PgTypeInfo = PgTypeInfo::builtin(1560)
+    pub const BIT_ARRAY: PgTypeInfo = PgTypeInfo::builtin(1561)
+    pub const VARBIT: PgTypeInfo = PgTypeInfo::builtin(1562)
+    pub const VARBIT_ARRAY: PgTypeInfo = PgTypeInfo::builtin(1563)
+    pub const INT4_RANGE: PgTypeInfo = PgTypeInfo::builtin(3904)
+    pub const INT4_RANGE_ARRAY: PgTypeInfo = PgTypeInfo::builtin(3905)
+    pub const NUM_RANGE: PgTypeInfo = PgTypeInfo::builtin(3906)
+    pub const NUM_RANGE_ARRAY: PgTypeInfo = PgTypeInfo::builtin(3907)
+    pub const TS_RANGE: PgTypeInfo = PgTypeInfo::builtin(3908)
+    pub const TS_RANGE_ARRAY: PgTypeInfo = PgTypeInfo::builtin(3909)
+    pub const TSTZ_RANGE: PgTypeInfo = PgTypeInfo::builtin(3910)
+    pub const TSTZ_RANGE_ARRAY: PgTypeInfo = PgTypeInfo::builtin(3911)
+    pub const DATE_RANGE: PgTypeInfo = PgTypeInfo::builtin(3912)
+    pub const DATE_RANGE_ARRAY: PgTypeInfo = PgTypeInfo::builtin(3913)
+    pub const INT8_RANGE: PgTypeInfo = PgTypeInfo::builtin(3926)
+    pub const INT8_RANGE_ARRAY: PgTypeInfo = PgTypeInfo::builtin(3927)
+    pub const VOID: PgTypeInfo = PgTypeInfo::builtin(2278)
+}
+
+impl PartialEq for PgTypeInfo {
+    fn eq(&self, other: &PgTypeInfo) -> bool {
+        self.same(other, true)
+    }
+}
+
+impl Display for PgTypeInfo {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(self.name())
+    }
+}
+
+impl Debug for PgTypeInfo {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(&format("PgTypeInfo({})", self.name()))
+    }
+}
+
+/// Whether two names are one to the server: what is in quotes keeps its case.
+pub(package) fn same_name(a: &str, b: &str) -> bool {
+    if a.starts_with("U&") {
+        return a == b
+    }
+    let (a, b) = (letters(a), letters(b))
+    a.len() == b.len() &&
+        a.iter().zip(b.iter()).all(
+            fn(pair) {
+                let ((x, x_exact), (y, y_exact)) = pair
+                if *x_exact || *y_exact {
+                    x == y
+                } else {
+                    x.eq_ignore_ascii_case(y)
+                }
+            },
+        )
+}
+
+/// The characters of a name without its quotes, each with whether its case counts.
+fn letters(name: &str) -> Vec<(char, bool)> {
+    let mut found = Vec::new()
+    let mut exact = false
+    let mut after_quote = false
+    for c in name.chars() {
+        if c == '"' {
+            if !after_quote {
+                after_quote = true
+                continue
+            }
+            after_quote = false
+        } else if after_quote {
+            after_quote = false
+            exact = !exact
+        }
+        found.push((c, exact))
+    }
+    found
+}

@@ -33,6 +33,7 @@ mod rusqlite;
 mod scopes;
 mod selects;
 mod serdes;
+mod sqlx;
 mod tauri;
 mod threads;
 mod tracing;

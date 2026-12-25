@@ -8,6 +8,7 @@ use std::convert::AsRef
 use std::convert::From
 use std::convert::TryFrom
 use std::default::Default
+use std::error::Error
 use std::fmt::Debug
 use std::fmt::Display
 use std::fmt::Formatter
@@ -39,6 +40,8 @@ impl Display for TryFromSliceError {
         formatter.write_display(&self.want)
     }
 }
+
+impl Error for TryFromSliceError {}
 
 /// `[f(0), f(1), .., f(N - 1)]`.
 pub fn from_fn<T, const N: usize, F>(f: F) -> [T; N] where F: FnMut(usize) -> T {
