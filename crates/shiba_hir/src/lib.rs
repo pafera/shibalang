@@ -4,6 +4,7 @@
 //! definition whose body owns it; that pair keys the per-body maps typeck
 //! produces.
 
+mod applies;
 mod def_path;
 mod extend;
 mod item;
@@ -11,6 +12,7 @@ mod node;
 mod rehome;
 pub mod visit;
 
+pub use applies::{put_self, Applies, Around, Fit, Headers};
 pub use def_path::{def_path_hashes, DefPathHash};
 pub use extend::{extending, let_else_operand, parts};
 pub use item::*;

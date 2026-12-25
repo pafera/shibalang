@@ -123,6 +123,7 @@ impl Resolver<'_> {
                         continue;
                     };
                     if decl.trait_.is_some() {
+                        self.trait_impls.push(id);
                         continue;
                     }
                     if let Some(head) = self.quiet_head(module, &decl.self_ty) {
@@ -147,10 +148,26 @@ impl Resolver<'_> {
                 ast::ItemKind::Trait(decl) => {
                     if let Some(id) = self.next_item(&mut cursor) {
                         self.file_supertraits(module, id, decl);
+                        self.file_consts(id);
                     }
                 }
                 _ => {
                     self.next_item(&mut cursor);
+                }
+            }
+        }
+    }
+
+    /// Add a block's trait to those that `const_traits` has.
+    fn file_consts(&mut self, trait_: DefId) {
+        if let Some(known) = self.const_traits.get_mut() {
+            for &item in self.package.children(trait_) {
+                let data = self.package.def(item);
+                if data.kind == DefKind::AssocConst {
+                    let of = known.entry(data.name).or_default();
+                    if !of.contains(&trait_) {
+                        of.push(trait_);
+                    }
                 }
             }
         }

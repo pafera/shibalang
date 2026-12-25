@@ -513,11 +513,13 @@ impl Infer<'_, '_, '_> {
                 }
             }
             ExprKind::Call(callee, args) => {
-                if let ExprKind::Res(Res::Def(def), generics) = &callee.kind {
-                    self.call(*def, generics.as_deref(), args, false)
-                } else {
+                let ExprKind::Res(Res::Def(def), generics) = &callee.kind else {
                     self.opened(callee);
-                    self.all_opened(args)
+                    return self.all_opened(args);
+                };
+                match self.len.picked_fn(*def, generics.as_deref()) {
+                    Some((def, generics)) => self.call(def, Some(generics), args, false),
+                    None => self.all_opened(args),
                 }
             }
             ExprKind::Block(block) => self.block(block),
@@ -603,11 +605,16 @@ impl Infer<'_, '_, '_> {
             }
             // An assoc const spelled with arguments (`Grid::SIDE`,
             // `G::<u8>::S`) still has its declared type.
-            ExprKind::Res(Res::Def(def), Some(_)) => {
+            ExprKind::Res(Res::Def(def), args @ Some(written)) => {
                 let ctxt = self.len.ctxt;
                 if ctxt.pkg().def(*def).kind == DefKind::AssocConst {
-                    match ctxt.pkg().item(*def) {
-                        Some(ItemKind::Const(data)) => self.lower_in(*def, &data.ty),
+                    let def = if self.len.open_impl(*def, args) {
+                        self.len.picked_const(*def, written)
+                    } else {
+                        Some(*def)
+                    };
+                    match def.map(|def| (def, ctxt.pkg().item(def))) {
+                        Some((def, Some(ItemKind::Const(data)))) => self.lower_in(def, &data.ty),
                         _ => self.unknown(),
                     }
                 } else {

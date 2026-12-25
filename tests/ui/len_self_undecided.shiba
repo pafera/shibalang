@@ -1,0 +1,30 @@
+// Two traits in scope give `Self` a `Q`, by impls further on: no length is taken.
+struct B
+
+trait Has {
+    type Out
+}
+
+trait Other {
+    const Q: usize
+}
+
+trait Another {
+    const Q: usize
+}
+
+// Each of the two further on has a `Q`.
+impl Has for B {
+    type Out = [u8; Self::Q]
+//~ E0703 18:21
+}
+
+impl Other for B {
+    const Q: usize = 1
+}
+
+impl Another for B {
+    const Q: usize = 2
+}
+
+fn main() {}
