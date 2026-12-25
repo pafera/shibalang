@@ -47,7 +47,18 @@ impl<'r> rs_sqlx::FromRow<'r, rs_sqlx::postgres::PgRow> for Customer {
         Ok(Customer { id: row.try_get("id")?, name: row.try_get("name")? })
     }
 }
+
+impl rs_sqlx::FromRowOwned for Customer {
+    fn from_row(row: &rs_sqlx::postgres::PgRow) -> Result<Customer, rs_sqlx::Error> {
+        <Customer as rs_sqlx::FromRow<rs_sqlx::postgres::PgRow>>::from_row(row)
+    }
+}
 ```
+
+`query_as` and `query_scalar` drop each row, so they ask for `FromRowOwned` and `DecodeOwned`, which
+a type that borrows cannot have. They stand for Rust's `for<'r> FromRow<'r, PgRow>` and
+`for<'r> Decode<'r, Postgres>`, which shiba cannot write. The importer adds them, to an impl of
+`FromRow` or `Decode` written by hand too. Elements of an array need `DecodeOwned` as well.
 
 ## Dates and decimals
 
@@ -64,6 +75,11 @@ impl<'r> rs_sqlx::FromRow<'r, rs_sqlx::postgres::PgRow> for Customer {
 - `prefer` and `require` encrypt without a check of the certificate, as in `sqlx`; `verify-full`
   checks it with the system's roots. `verify-ca`, a root of one's own and a client's certificate
   are an `Error::Tls`.
+- A `PGSSLMODE` that is not a mode is an error when a URL is read or a connection is made, unless the
+  URL or `ssl_mode` gives one. `sqlx` ignores it and uses `prefer`, which may not encrypt.
+- A name given to `options` that is empty or has a space or a `=` in it is an error, and every kind
+  of white space in a value is escaped. `sqlx` escapes only spaces and backslashes.
+- The error of a URL that cannot be read does not say why, since its text may hold the password.
 - No Unix sockets: a `socket` gives an `Error::Io`, and without a host it is `localhost`.
 - A whole number without a type is an `i64`, which PostgreSQL knows as `INT8`; write `5i32`.
 - A `try_from` whose error is a text shows that text.

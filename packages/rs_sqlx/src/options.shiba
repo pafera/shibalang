@@ -1,4 +1,5 @@
 //! Where the server is and who is asking.
+use std::env::VarError
 use std::io
 use std::net::IpAddr
 use std::path::Path
@@ -63,6 +64,10 @@ pub struct PgConnectOptions {
     pub(package) extra_float_digits: Option<String>
     pub(package) options: Option<String>
     pub(package) log: LogSettings
+    /// Why `PGSSLMODE` cannot be used; an `ssl_mode` set later takes its place.
+    pub(package) ssl_fault: Option<String>
+    /// Why a setting cannot be sent.
+    fault: Option<String>
 }
 
 /// Leaves the password out.
@@ -82,6 +87,31 @@ fn var(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
+/// The variable `PGSSLMODE`: its mode, or what is wrong with it.
+pub(package) fn ssl_mode_of(value: Result<String, VarError>) -> (PgSslMode, Option<String>) {
+    match value {
+        Ok(text) => match text.parse::<PgSslMode>() {
+            Ok(mode) => (mode, None)
+            Err(_) => (PgSslMode::Prefer, Some(format("unknown value {text:?} for `PGSSLMODE`")))
+        }
+        Err(VarError::NotPresent) => (PgSslMode::Prefer, None)
+        Err(e) => (PgSslMode::Prefer, Some(format("`PGSSLMODE`: {e}")))
+    }
+}
+
+/// The error of a URL, whose text may hold a password.
+fn bad_url<E>(_e: E) -> Error {
+    Error::Configuration("invalid database URL".into())
+}
+
+/// Where the server ends an argument of `options`.
+fn is_space(c: char) -> bool {
+    match c {
+        ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c' => true
+        _ => false
+    }
+}
+
 fn wrong<E>(e: E) -> Error where E: Display {
     Error::Configuration(e.to_string().into())
 }
@@ -97,6 +127,7 @@ impl PgConnectOptions {
         PgConnectOptions::new_without_pgpass().apply_pgpass()
     }
     pub fn new_without_pgpass() -> PgConnectOptions {
+        let (ssl_mode, ssl_fault) = ssl_mode_of(std::env::var("PGSSLMODE"))
         PgConnectOptions {
             host: var("PGHOST").unwrap_or_else(fn() { "localhost".to_string() }),
             port: var("PGPORT").and_then(fn(v) { v.parse::<u16>().ok() }).unwrap_or(5432),
@@ -107,9 +138,7 @@ impl PgConnectOptions {
             ).unwrap_or_else(fn() { "unknown".to_string() }),
             password: var("PGPASSWORD"),
             database: var("PGDATABASE"),
-            ssl_mode: var("PGSSLMODE").and_then(fn(v) { v.parse::<PgSslMode>().ok() }).unwrap_or(
-                PgSslMode::Prefer,
-            ),
+            ssl_mode,
             ssl_root: var("PGSSLROOTCERT").is_some(),
             ssl_client: var("PGSSLCERT").is_some() || var("PGSSLKEY").is_some(),
             statement_cache_capacity: 100,
@@ -121,6 +150,8 @@ impl PgConnectOptions {
                 slow: Some(Level::WARN),
                 slow_after: Duration::from_secs(1),
             },
+            ssl_fault,
+            fault: None,
         }
     }
     fn apply_pgpass(self) -> PgConnectOptions {
@@ -136,9 +167,9 @@ impl PgConnectOptions {
         this
     }
     fn parse(text: &str) -> Result<PgConnectOptions, Error> {
-        let url = url::parse(text).map_err(wrong)?
+        let url = url::parse(text).map_err(bad_url)?
         let mut this = PgConnectOptions::new_without_pgpass()
-        let host = url::percent_decode(&url.host).map_err(wrong)?
+        let host = url::percent_decode(&url.host).map_err(bad_url)?
         if host.starts_with('/') {
             this.socket = Some(PathBuf::from(host))
         } else if !host.is_empty() {
@@ -150,25 +181,33 @@ impl PgConnectOptions {
         let info = url.userinfo.clone().unwrap_or_default()
         let (user, password) = info.split_once(':').unwrap_or((info.as_str(), ""))
         if !user.is_empty() {
-            this.username = url::percent_decode(user).map_err(wrong)?
+            this.username = url::percent_decode(user).map_err(bad_url)?
         }
         if !password.is_empty() {
-            this.password = Some(url::percent_decode(password).map_err(wrong)?)
+            this.password = Some(url::percent_decode(password).map_err(bad_url)?)
         }
         let path = url.path.trim_start_matches('/')
         if !path.is_empty() {
-            this.database = Some(url::percent_decode(path).map_err(wrong)?)
+            this.database = Some(url::percent_decode(path).map_err(bad_url)?)
         }
         for (key, value) in url.query_pairs() {
             this = this.set(&key, &value)?
         }
+        this.check()?
         Ok(this.apply_pgpass())
+    }
+    /// An error for what could not be set.
+    pub(package) fn check(&self) -> Result<(), Error> {
+        match self.ssl_fault.as_ref().or(self.fault.as_ref()) {
+            Some(fault) => Err(Error::Configuration(fault.clone().into()))
+            None => Ok(())
+        }
     }
     /// One pair of the URL's query.
     fn set(self, key: &str, value: &str) -> Result<PgConnectOptions, Error> {
         let mut this = self
         match key {
-            "sslmode" | "ssl-mode" => this.ssl_mode = value.parse::<PgSslMode>().map_err(wrong)?
+            "sslmode" | "ssl-mode" => this = this.ssl_mode(value.parse::<PgSslMode>()?)
             "sslrootcert" | "ssl-root-cert" | "ssl-ca" => this.ssl_root = true
             "sslcert" | "ssl-cert" | "sslkey" | "ssl-key" => this.ssl_client = true
             "statement-cache-capacity" => this.statement_cache_capacity = value.parse::<usize>().map_err(
@@ -249,6 +288,7 @@ impl PgConnectOptions {
     pub fn ssl_mode(self, mode: PgSslMode) -> PgConnectOptions {
         let mut this = self
         this.ssl_mode = mode
+        this.ssl_fault = None
         this
     }
     /// How many prepared statements a connection keeps; 0 for none.
@@ -268,7 +308,8 @@ impl PgConnectOptions {
         this.extra_float_digits = digits.map(fn(d) { d.to_string() })
         this
     }
-    /// Settings for the session, such as `search_path`.
+    /// Settings for the session, such as `search_path`. One whose name is empty or has a space
+    /// or a `=` in it is an error when this connects.
     pub fn options<K, V, I>(
         self,
         options: I,
@@ -276,12 +317,17 @@ impl PgConnectOptions {
         let mut this = self
         let mut all = this.options.take().unwrap_or_default()
         for (key, value) in options {
+            let key = key.to_string()
+            if key.is_empty() || key.contains(fn(c: char) { c == '=' || is_space(c) }) {
+                this.fault = Some(format("invalid name {key:?} of a setting in `options`"))
+                continue
+            }
             if !all.is_empty() {
                 all.push(' ')
             }
             all.push_str("-c ")
             for c in format("{key}={value}").chars() {
-                if c == ' ' || c == '\\' {
+                if is_space(c) || c == '\\' {
                     all.push('\\')
                 }
                 all.push(c)

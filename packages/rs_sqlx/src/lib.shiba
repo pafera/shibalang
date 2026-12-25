@@ -12,6 +12,8 @@ pub use executor::Execute
 pub use executor::Executor
 pub use executor::PgExecutor
 pub use options::PgConnectOptions
+pub use owned::DecodeOwned
+pub use owned::FromRowOwned
 pub use pool::Pool
 pub use query::query
 pub use query::query_as

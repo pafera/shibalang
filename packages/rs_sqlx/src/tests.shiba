@@ -160,6 +160,12 @@ impl<'r> FromRow<'r, PgRow> for User {
     }
 }
 
+impl pkg::FromRowOwned for User {
+    fn from_row(row: &PgRow) -> Result<User, Error> {
+        <User as FromRow<PgRow>>::from_row(row)
+    }
+}
+
 /// An enum of the database, as the importer writes `#[derive(sqlx::Type)]`.
 #[derive(Debug, PartialEq, Clone, Copy)]
 enum Mood {
@@ -196,6 +202,12 @@ impl<'r> Decode<'r, Postgres> for Mood {
     }
 }
 
+impl pkg::DecodeOwned for Mood {
+    fn decode(value: PgValueRef<'_>) -> Result<Mood, error::BoxDynError> {
+        <Mood as Decode<Postgres>>::decode(value)
+    }
+}
+
 impl value::PgHasArrayType for Mood {
     fn array_type_info() -> PgTypeInfo {
         PgTypeInfo::array_of("mood")
@@ -216,6 +228,7 @@ fn a_real_server_answers() {
     transactions(&pool)
     statements(&pool)
     pools(&server)
+    settings(&server)
     pool.close()
     assert(
         match pool.acquire() {
@@ -241,12 +254,11 @@ fn md5_logs_in() {
 
 /// The value goes to the server and back, as itself and as text. The statement is not kept:
 /// as with `sqlx`, a kept one stays with the types of its first values.
-fn there_and_back<'q, 'r, T>(
+fn there_and_back<'q, T>(
     pool: &PgPool,
     value: T,
     text: &str,
-) where T: Static + Debug + PartialEq + Clone + Encode<'q, Postgres> + Decode<'r, Postgres> +
-    Type<Postgres> {
+) where T: Debug + PartialEq + Clone + Encode<'q, Postgres> + pkg::DecodeOwned + Type<Postgres> {
     let (back, shown, is_same): (T, Option<String>, Option<bool>) = query_as(
         "SELECT $1, $1::text, $1::text IS NOT DISTINCT FROM $2",
     ).persistent(false).bind(value.clone()).bind(text).fetch_one(pool).expect(text)
@@ -659,6 +671,16 @@ fn until_idle(pool: &PgPool, count: usize) {
     panic(&format("{} idle connections, not {count}", pool.num_idle()))
 }
 
+fn settings(server: &Server) {
+    let options: PgConnectOptions = server.url().parse().unwrap()
+    let text = "a b\t-c\nc=d\r\x0b\x0c\\e"
+    let mut conn = PgConnection::connect_with(&options.options([("my.text", text)])).unwrap()
+    let back: String = query_scalar("SELECT current_setting('my.text')").fetch_one(
+        &mut conn,
+    ).unwrap()
+    assert_eq(back, text)
+}
+
 fn pools(server: &Server) {
     let url = server.url()
     let pool = PoolOptions::new().max_connections(2).acquire_timeout(
@@ -776,6 +798,57 @@ fn a_url_says_where_and_who() {
         e,
         "error communicating with database: this package has no Unix sockets; give a host and a port",
     )
+}
+
+#[test]
+fn a_bad_url_is_not_quoted() {
+    for url in [
+        "postgres://me:hunter2 @h:x/d",
+        "postgres://me:hunter2#@h/d",
+        "postgres://me:hunter2/@h/d",
+        "postgres://me:hunter2%zz@h/d",
+        "me:hunter2@h",
+    ] {
+        let Err(e) = url.parse::<PgConnectOptions>() else {
+            continue
+        }
+        assert_eq(e.to_string(), "error with configuration: invalid database URL", url)
+        assert(!format("{e:?}").contains("hunter2"), url)
+    }
+    assert("postgres://me:hunter2%zz@h/d".parse::<PgConnectOptions>().is_err())
+    assert("postgres://me:hunter2#@h/d".parse::<PgConnectOptions>().is_err())
+}
+
+#[test]
+fn a_setting_stays_one_argument() {
+    let options = PgConnectOptions::new_without_pgpass()
+    let mut options = options
+    options.options = None
+    let good = options.clone().options([("a.b", "1 2\t3\n4\r5\x0b6\x0c7\\8")])
+    assert_eq(good.get_options(), Some("-c a.b=1\\ 2\\\t3\\\n4\\\r5\\\x0b6\\\x0c7\\\\8"))
+    good.check().unwrap()
+    for name in ["", "a b", "a\tb", "a=b", "a\x0b"] {
+        let bad = options.clone().options([(name, "1")])
+        assert_eq(bad.get_options(), Some(""))
+        assert(PgConnection::connect_with(&bad).unwrap_err().to_string().contains("invalid name"))
+    }
+    assert("postgres://h/d?options[a%20b]=1".parse::<PgConnectOptions>().is_err())
+}
+
+#[test]
+fn an_unknown_ssl_mode_is_an_error() {
+    let ssl_mode_of = options::ssl_mode_of
+    assert_eq(ssl_mode_of(Ok("Verify-Full".to_string())), (PgSslMode::VerifyFull, None))
+    assert_eq(ssl_mode_of(Err(std::env::VarError::NotPresent)), (PgSslMode::Prefer, None))
+    for text in ["", "verify_full", "on"] {
+        let (mode, fault) = ssl_mode_of(Ok(text.to_string()))
+        let mut options = PgConnectOptions::new_without_pgpass().ssl_mode(mode)
+        options.ssl_fault = fault
+        let e = PgConnection::connect_with(&options).unwrap_err().to_string()
+        assert(e.contains("PGSSLMODE"), &e)
+        // A mode that the program sets is the one used.
+        options.ssl_mode(PgSslMode::Require).check().unwrap()
+    }
 }
 
 #[test]

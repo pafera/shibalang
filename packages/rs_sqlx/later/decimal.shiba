@@ -1,5 +1,6 @@
 //! `rust_decimal`.
 use error::BoxDynError
+use owned::DecodeOwned
 pub use rs_rust_decimal::Decimal
 use type_info::PgTypeInfo
 use types::numeric::Number
@@ -49,5 +50,11 @@ impl<'r> Decode<'r, Postgres> for Decimal {
         let mut decimal = Decimal::from_i128_with_scale(number.mantissa as i128, number.scale)
         decimal.set_sign_negative(number.is_negative)
         Ok(decimal)
+    }
+}
+
+impl DecodeOwned for Decimal {
+    fn decode(value: PgValueRef<'_>) -> Result<Decimal, BoxDynError> {
+        <Decimal as Decode<Postgres>>::decode(value)
     }
 }

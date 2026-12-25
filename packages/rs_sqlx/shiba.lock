@@ -35,7 +35,7 @@ checksum = "sha256:087b56995f5e723322446a8af70f7943907695cdd6d6e555e41c552046ec2
 name = "rs_tokio_postgres"
 version = "0.1.0"
 source = "path+../rs_tokio_postgres"
-checksum = "sha256:31b9bcd439c1a62c803bd9436611d9e409fac8ab60e0ba6b69c69158edbb5a71"
+checksum = "sha256:16bcc6e7b88b919f6b53a7d5bfd4f77497988978c7d966c0d7458d2734ab9111"
 dependencies = ["digest", "rs_bytes", "rs_futures", "rs_getrandom", "rs_tokio"]
 
 [[package]]

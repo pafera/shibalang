@@ -9,13 +9,12 @@ use executor::Executor
 use executor::Request
 use executor::Rows
 use executor::all
-use executor::read
-use row::FromRow
+use owned::DecodeOwned
+use owned::FromRowOwned
 use row::PgRow
 use sql::SqlSafeStr
 use sql::SqlStr
 use value::Database
-use value::Decode
 use value::Encode
 use value::PgArguments
 use value::Postgres
@@ -235,41 +234,40 @@ impl<'q, O> QueryAs<'q, Postgres, O, PgArguments> {
         QueryAs { inner: self.inner.persistent(value), output: PhantomData }
     }
     /// The rows one after another; nothing runs before the first is asked for.
-    pub fn fetch<'c, 'r, E>(self, executor: E) -> Rows<
+    pub fn fetch<'c, E>(self, executor: E) -> Rows<
         'c,
         E,
         O,
-    > where E: Executor<'c, Database = Postgres>, O: Static + FromRow<'r, PgRow> {
-        Rows::new(executor, self.inner.into_request(), Box::new(fn(row) { read::<O>(row) }))
+    > where E: Executor<'c, Database = Postgres>, O: FromRowOwned {
+        Rows::new(executor, self.inner.into_request(), Box::new(fn(row) { O::from_row(&row) }))
     }
-    pub fn fetch_all<'c, 'r, E>(self, executor: E) -> Result<
+    pub fn fetch_all<'c, E>(self, executor: E) -> Result<
         Vec<O>,
         Error,
-    > where E: Executor<'c, Database = Postgres>, O: Static + FromRow<'r, PgRow> {
-        all(executor, self.inner.into_request()?, fn(row) { read::<O>(row) })
+    > where E: Executor<'c, Database = Postgres>, O: FromRowOwned {
+        all(executor, self.inner.into_request()?, fn(row) { O::from_row(&row) })
     }
     /// The first row; without one, `Error::RowNotFound`.
-    pub fn fetch_one<'c, 'r, E>(self, executor: E) -> Result<
+    pub fn fetch_one<'c, E>(self, executor: E) -> Result<
         O,
         Error,
-    > where E: Executor<'c, Database = Postgres>, O: Static + FromRow<'r, PgRow> {
+    > where E: Executor<'c, Database = Postgres>, O: FromRowOwned {
         self.fetch_optional(executor)?.ok_or(Error::RowNotFound)
     }
-    pub fn fetch_optional<'c, 'r, E>(self, executor: E) -> Result<
+    pub fn fetch_optional<'c, E>(self, executor: E) -> Result<
         Option<O>,
         Error,
-    > where E: Executor<'c, Database = Postgres>, O: Static + FromRow<'r, PgRow> {
+    > where E: Executor<'c, Database = Postgres>, O: FromRowOwned {
         match executor.fetch_optional(self.inner)? {
-            Some(row) => Ok(Some(read::<O>(row)?))
+            Some(row) => Ok(Some(O::from_row(&row)?))
             None => Ok(None)
         }
     }
 }
 
 /// The first column of a row.
-fn first<'r, O>(row: PgRow) -> Result<O, Error> where O: Static + Decode<'r, Postgres> +
-    Type<Postgres> {
-    Ok(read::<(O,)>(row)?.0)
+fn first<O>(row: PgRow) -> Result<O, Error> where O: DecodeOwned + Type<Postgres> {
+    Ok(<(O,) as FromRowOwned>::from_row(&row)?.0)
 }
 
 impl<'q, O> QueryScalar<'q, Postgres, O, PgArguments> {
@@ -301,34 +299,30 @@ impl<'q, O> QueryScalar<'q, Postgres, O, PgArguments> {
         QueryScalar { inner: self.inner.persistent(value) }
     }
     /// The values one after another; nothing runs before the first is asked for.
-    pub fn fetch<'c, 'r, E>(self, executor: E) -> Rows<
+    pub fn fetch<'c, E>(self, executor: E) -> Rows<
         'c,
         E,
         O,
-    > where E: Executor<'c, Database = Postgres>,
-        O: Static + Decode<'r, Postgres> + Type<Postgres> {
+    > where E: Executor<'c, Database = Postgres>, O: DecodeOwned + Type<Postgres> {
         Rows::new(executor, self.inner.inner.into_request(), Box::new(fn(row) { first::<O>(row) }))
     }
-    pub fn fetch_all<'c, 'r, E>(self, executor: E) -> Result<
+    pub fn fetch_all<'c, E>(self, executor: E) -> Result<
         Vec<O>,
         Error,
-    > where E: Executor<'c, Database = Postgres>,
-        O: Static + Decode<'r, Postgres> + Type<Postgres> {
+    > where E: Executor<'c, Database = Postgres>, O: DecodeOwned + Type<Postgres> {
         all(executor, self.inner.inner.into_request()?, fn(row) { first::<O>(row) })
     }
     /// The value of the first row; without one, `Error::RowNotFound`.
-    pub fn fetch_one<'c, 'r, E>(self, executor: E) -> Result<
+    pub fn fetch_one<'c, E>(self, executor: E) -> Result<
         O,
         Error,
-    > where E: Executor<'c, Database = Postgres>,
-        O: Static + Decode<'r, Postgres> + Type<Postgres> {
+    > where E: Executor<'c, Database = Postgres>, O: DecodeOwned + Type<Postgres> {
         self.fetch_optional(executor)?.ok_or(Error::RowNotFound)
     }
-    pub fn fetch_optional<'c, 'r, E>(self, executor: E) -> Result<
+    pub fn fetch_optional<'c, E>(self, executor: E) -> Result<
         Option<O>,
         Error,
-    > where E: Executor<'c, Database = Postgres>,
-        O: Static + Decode<'r, Postgres> + Type<Postgres> {
+    > where E: Executor<'c, Database = Postgres>, O: DecodeOwned + Type<Postgres> {
         match executor.fetch_optional(self.inner.inner)? {
             Some(row) => Ok(Some(first::<O>(row)?))
             None => Ok(None)

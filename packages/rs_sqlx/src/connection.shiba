@@ -203,6 +203,7 @@ impl PgConnection {
         PgConnection::connect_with(&url.parse::<PgConnectOptions>()?)
     }
     pub fn connect_with(options: &PgConnectOptions) -> Result<PgConnection, Error> {
+        options.check()?
         let mut stream = PgStream::connect(options)?
         let status = log_in(&mut stream, options)?
         Ok(

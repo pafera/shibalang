@@ -104,6 +104,14 @@ fn derives(text: &str, file: &syn::File, crates: &Crate, edits: &mut Edits, out:
         edits.after(range(input).end, made);
         count(&mut out.counts, RULE, 1);
     }
+    let mut written = Impls(Vec::new());
+    written.visit_file(file);
+    for item in &written.0 {
+        if let Some(made) = owned_twin(text, item, which, head(crates)) {
+            edits.after(range(item).end, made);
+            count(&mut out.counts, RULE, 1);
+        }
+    }
     let Ok(tokens) = text.parse() else {
         return;
     };
@@ -157,6 +165,109 @@ impl<'ast> Visit<'ast> for Types {
     fn visit_item_enum(&mut self, item: &'ast syn::ItemEnum) {
         self.0.push(item.clone().into());
         visit::visit_item_enum(self, item);
+    }
+}
+
+/// Every impl of a trait, in blocks too.
+struct Impls(Vec<syn::ItemImpl>);
+
+impl<'ast> Visit<'ast> for Impls {
+    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+        if item.trait_.is_some() {
+            self.0.push(item.clone());
+        }
+        visit::visit_item_impl(self, item);
+    }
+}
+
+/// Of a type that keeps nothing of its row: shiba has no `for<'r> FromRow<'r, PgRow>`,
+/// so `rs_sqlx` has a trait that says it.
+fn owned(derive: &str, of: &str, head: &str) -> String {
+    let (name, method, given) = if derive == "FromRow" {
+        let row = format!("{head}::postgres::PgRow");
+        let method = format!("from_row(row: &{row}) -> std::result::Result<Self, {head}::Error>");
+        (format!("FromRow<{row}>"), method, "row")
+    } else {
+        let value = format!("{head}::postgres::PgValueRef<'_>");
+        let error = format!("{head}::error::BoxDynError");
+        let method = format!("decode(value: {value}) -> std::result::Result<Self, {error}>");
+        (format!("Decode<{head}::Postgres>"), method, "value")
+    };
+    let call = method.split('(').next().unwrap_or_default();
+    format!(
+        "\n\nimpl {head}::{derive}Owned for {of} {{\n    fn {method} {{\n        \
+         <Self as {head}::{name}>::{call}({given})\n    }}\n}}"
+    )
+}
+
+/// The same for `impl<'r> FromRow<'r, PgRow> for A` and that of `Decode`, written by hand.
+fn owned_twin<'a>(
+    text: &str,
+    item: &syn::ItemImpl,
+    which: impl Fn(&syn::Path) -> Option<&'a str>,
+    head: &str,
+) -> Option<String> {
+    let (path, _) = item.trait_.as_ref()?;
+    let derive = which(path)?;
+    let of = match derive {
+        "FromRow" => "PgRow",
+        "Decode" => "Postgres",
+        _ => return None,
+    };
+    let syn::PathArguments::AngleBracketed(given) = &path.segments.last()?.arguments else {
+        return None;
+    };
+    let mut given = given.args.iter();
+    let (Some(syn::GenericArgument::Lifetime(row)), Some(syn::GenericArgument::Type(from))) =
+        (given.next(), given.next())
+    else {
+        return None;
+    };
+    let syn::Type::Path(from) = from else {
+        return None;
+    };
+    let from = &from.path.segments.last()?.ident;
+    let of_all = |param: &syn::GenericParam| match param {
+        syn::GenericParam::Lifetime(one) => one.lifetime == *row,
+        // `impl<'r, R: Row> FromRow<'r, R>`.
+        syn::GenericParam::Type(one) => one.ident == *from,
+        syn::GenericParam::Const(_) => false,
+    };
+    let is_any = item.generics.type_params().next().is_some();
+    if row.ident == "static"
+        || !item.generics.params.iter().all(of_all)
+        || !is_any && from != of
+        || Lifetimes::any_in(&item.self_ty)
+    {
+        return None;
+    }
+    let cfg = (item.attrs.iter())
+        .filter(|one| one.path().is_ident("cfg"))
+        .map(|one| format!("{}\n", &text[range(one)]))
+        .collect::<String>();
+    let made = owned(derive, &text[range(&item.self_ty)], head);
+    Some(made.replacen("\n\n", &format!("\n\n{cfg}"), 1))
+}
+
+/// Whether a type names a lifetime or leaves one out.
+#[derive(Default)]
+struct Lifetimes(bool);
+
+impl Lifetimes {
+    fn any_in(ty: &syn::Type) -> bool {
+        let mut found = Lifetimes::default();
+        found.visit_type(ty);
+        found.0
+    }
+}
+
+impl<'ast> Visit<'ast> for Lifetimes {
+    fn visit_lifetime(&mut self, _: &'ast syn::Lifetime) {
+        self.0 = true;
+    }
+
+    fn visit_type_reference(&mut self, _: &'ast syn::TypeReference) {
+        self.0 = true;
     }
 }
 
@@ -258,7 +369,7 @@ fn one(text: &str, input: &DeriveInput, derive: &str, crates: &Crate) -> Option<
     if conditional {
         return None;
     }
-    let made = if derive == "FromRow" {
+    let mut made = if derive == "FromRow" {
         from_row(text, input, crates)?
     } else {
         let codec = Codec::of(text, input, head(crates))?;
@@ -270,6 +381,17 @@ fn one(text: &str, input: &DeriveInput, derive: &str, crates: &Crate) -> Option<
         }
         made
     };
+    if input.generics.params.is_empty() && ["FromRow", "Type", "Decode"].contains(&derive) {
+        made.push_str(&owned(
+            if derive == "FromRow" {
+                derive
+            } else {
+                "Decode"
+            },
+            &input.ident.to_string(),
+            head(crates),
+        ));
+    }
     let cfg = (input.attrs.iter())
         .filter(|one| one.path().is_ident("cfg"))
         .map(|one| format!("{}\n", &text[range(one)]))
@@ -283,9 +405,10 @@ fn generics(input: &DeriveInput, first: &str) -> (String, String) {
         .map(|one| one.lifetime.to_string())
         .collect();
     let name = &input.ident;
-    let of = match own.is_empty() {
-        true => name.to_string(),
-        false => format!("{name}<{}>", own.join(", ")),
+    let of = if own.is_empty() {
+        name.to_string()
+    } else {
+        format!("{name}<{}>", own.join(", "))
     };
     let mut all = own;
     if !all.iter().any(|one| one == first) {
@@ -497,9 +620,10 @@ impl Codec {
             [one] => one.clone(),
             _ => return None,
         };
-        let plain = match own.is_empty() {
-            true => String::new(),
-            false => format!("<{}>", own.join(", ")),
+        let plain = if own.is_empty() {
+            String::new()
+        } else {
+            format!("<{}>", own.join(", "))
         };
         Some(Codec {
             head: head.to_string(),
@@ -861,7 +985,10 @@ mod tests {
              let b: B = <B as sqlx::FromRow<sqlx::postgres::PgRow>>::from_row(__row)?;\n        \
              let c: C = match __row.try_get::<sqlx::types::Json<C>, _>(\"c\")? {\n            \
              value => value.0,\n        };\n        \
-             Ok(Self { id, kind, is_new, seen, b, c })\n    }\n}\n"
+             Ok(Self { id, kind, is_new, seen, b, c })\n    }\n}\n\n\
+             impl sqlx::FromRowOwned for A {\n    \
+             fn from_row(row: &sqlx::postgres::PgRow) -> std::result::Result<Self, sqlx::Error> {\n        \
+             <Self as sqlx::FromRow<sqlx::postgres::PgRow>>::from_row(row)\n    }\n}\n"
         );
     }
 
@@ -954,6 +1081,39 @@ mod tests {
         ] {
             assert!(new.contains(part), "{part} in {new}");
         }
+    }
+
+    #[test]
+    fn only_what_borrows_nothing_is_owned() {
+        let owned = |text: &str| after(text).contains("Owned for A {");
+        for (text, is_owned) in [
+            ("#[derive(sqlx::Type)]\nstruct A(i64);\n", true),
+            ("#[derive(sqlx::Decode)]\nstruct A(i64);\n", true),
+            ("#[derive(sqlx::Encode)]\nstruct A(i64);\n", false),
+            ("#[derive(sqlx::FromRow)]\nstruct A<'a>(&'a str);\n", false),
+            ("impl<'r> sqlx::FromRow<'r, PgRow> for A {}\n", true),
+            (
+                "impl sqlx::FromRow<'_, sqlx::postgres::PgRow> for A {}\n",
+                true,
+            ),
+            ("impl<'r, R: Row> sqlx::FromRow<'r, R> for A {}\n", true),
+            ("impl<'r> sqlx::Decode<'r, Postgres> for A {}\n", true),
+            ("impl sqlx::FromRow<'static, PgRow> for A {}\n", false),
+            ("impl<'r> sqlx::FromRow<'r, SqliteRow> for A {}\n", false),
+            ("impl<'r> sqlx::FromRow<'r, PgRow> for A<'r> {}\n", false),
+            ("impl<'r, T> sqlx::FromRow<'r, PgRow> for A<T> {}\n", false),
+            ("impl<'r> other::FromRow<'r, PgRow> for A {}\n", false),
+        ] {
+            assert_eq!(owned(text), is_owned, "{text}");
+        }
+        assert_eq!(
+            after("use sqlx::Decode;\n#[cfg(a)]\nimpl<'r> Decode<'r, Postgres> for A {}\n"),
+            "use sqlx::Decode;\n#[cfg(a)]\nimpl<'r> Decode<'r, Postgres> for A {}\n\n\
+             #[cfg(a)]\nimpl sqlx::DecodeOwned for A {\n    \
+             fn decode(value: sqlx::postgres::PgValueRef<'_>) -> \
+             std::result::Result<Self, sqlx::error::BoxDynError> {\n        \
+             <Self as sqlx::Decode<sqlx::Postgres>>::decode(value)\n    }\n}\n"
+        );
     }
 
     #[test]

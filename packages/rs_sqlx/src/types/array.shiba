@@ -1,5 +1,6 @@
 //! Arrays of one dimension.
 use error::BoxDynError
+use owned::DecodeOwned
 use type_info::PgTypeInfo
 use type_info::PgTypeKind
 use value::Decode
@@ -101,8 +102,7 @@ impl<'q, T, const N: usize> Encode<'q, Postgres> for [T; N] where T: Encode<'q, 
     }
 }
 
-impl<'r, T> Decode<'r, Postgres> for Vec<T> where T: Static + Decode<'r, Postgres> +
-    Type<Postgres> {
+impl<'r, T> Decode<'r, Postgres> for Vec<T> where T: DecodeOwned + Type<Postgres> {
     fn decode(value: PgValueRef<'r>) -> Result<Vec<T>, BoxDynError> {
         if value.format() == PgValueFormat::Text {
             read_text(value.as_str()?)
@@ -112,10 +112,9 @@ impl<'r, T> Decode<'r, Postgres> for Vec<T> where T: Static + Decode<'r, Postgre
     }
 }
 
-impl<'r, T, const N: usize> Decode<'r, Postgres> for [T; N] where T: Static + Decode<'r, Postgres> +
-    Type<Postgres> {
+impl<'r, T, const N: usize> Decode<'r, Postgres> for [T; N] where T: DecodeOwned + Type<Postgres> {
     fn decode(value: PgValueRef<'r>) -> Result<[T; N], BoxDynError> {
-        let items = Vec::<T>::decode(value)?
+        let items = <Vec<T> as DecodeOwned>::decode(value)?
         match items.try_into() {
             Ok(items) => Ok(items)
             Err(_) => Err("wrong number of elements".into())
@@ -123,10 +122,7 @@ impl<'r, T, const N: usize> Decode<'r, Postgres> for [T; N] where T: Static + De
     }
 }
 
-fn read_binary<'r, T>(value: PgValueRef<'r>) -> Result<
-    Vec<T>,
-    BoxDynError,
-> where T: Decode<'r, Postgres> {
+fn read_binary<T>(value: PgValueRef) -> Result<Vec<T>, BoxDynError> where T: DecodeOwned {
     let mut fields = Fields::new(value.as_bytes()?)
     let dimensions = fields.i32()?
     if dimensions == 0 {
@@ -166,8 +162,7 @@ fn read_binary<'r, T>(value: PgValueRef<'r>) -> Result<
     Ok(items)
 }
 
-fn read_text<'r, T>(text: &str) -> Result<Vec<T>, BoxDynError> where T: Static +
-    Decode<'r, Postgres> + Type<Postgres> {
+fn read_text<T>(text: &str) -> Result<Vec<T>, BoxDynError> where T: DecodeOwned + Type<Postgres> {
     let Some(inner) = text.strip_prefix("{").and_then(fn(t) { t.strip_suffix("}") }) else {
         return Err(format("unexpected array {text:?}").into())
     }
@@ -205,13 +200,7 @@ fn read_text<'r, T>(text: &str) -> Result<Vec<T>, BoxDynError> where T: Static +
         let bytes: Option<&[u8]> = if !quoted && word == "NULL" {
             None
         } else {
-            // SAFETY: `T` is `Static`, so the value made of `word` keeps no borrow of it.
-            let bytes: *const [u8] = word.as_bytes()
-            Some(
-                unsafe {
-                    &*bytes
-                },
-            )
+            Some(word.as_bytes())
         }
         items.push(T::decode(PgValueRef::new(bytes, element.clone(), PgValueFormat::Text))?)
     }

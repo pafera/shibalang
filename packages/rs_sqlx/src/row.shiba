@@ -173,8 +173,14 @@ impl PgRow {
     /// The value of a column, if its type fits a `T`.
     pub fn try_get<'r, T, I>(&'r self, index: I) -> Result<T, Error> where I: ColumnIndex<PgRow>,
         T: Decode<'r, Postgres> + Type<Postgres> {
-        let at = index.index(self)?
-        let value = self.raw(at)
+        T::decode(self.checked::<T, I>(&index)?).map_err(fn(e) { undecoded(&index, e) })
+    }
+    /// The raw value of a column whose type fits a `T`.
+    pub(package) fn checked<T, I>(&self, index: &I) -> Result<
+        PgValueRef<'_>,
+        Error,
+    > where I: ColumnIndex<PgRow>, T: Type<Postgres> {
+        let value = self.raw(index.index(self)?)
         if !value.is_null() && !T::compatible(value.type_info()) {
             return Err(
                 Error::ColumnDecode {
@@ -183,7 +189,7 @@ impl PgRow {
                 },
             )
         }
-        T::decode(value).map_err(fn(e) { undecoded(&index, e) })
+        Ok(value)
     }
     /// `try_get` that does not look at the column's type.
     pub fn try_get_unchecked<'r, T, I>(&'r self, index: I) -> Result<
@@ -194,7 +200,7 @@ impl PgRow {
     }
 }
 
-fn undecoded<I>(index: &I, e: BoxDynError) -> Error where I: Debug {
+pub(package) fn undecoded<I>(index: &I, e: BoxDynError) -> Error where I: Debug {
     Error::ColumnDecode { index: format("{index:?}"), source: e }
 }
 

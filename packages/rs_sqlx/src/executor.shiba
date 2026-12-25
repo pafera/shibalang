@@ -136,17 +136,6 @@ pub(package) fn all<'c, E, F, O>(executor: E, request: Request, make: F) -> Resu
     Ok(found)
 }
 
-/// Read a row as an `O`.
-pub(package) fn read<'r, O>(row: PgRow) -> Result<O, Error> where O: Static + FromRow<'r, PgRow> {
-    let kept: *const PgRow = &row
-    // SAFETY: an `O` is `Static`, so nothing of the row is borrowed once it is made.
-    O::from_row(
-        unsafe {
-            &*kept
-        },
-    )
-}
-
 impl<'c> Executor<'c> for &'c mut PgConnection {
     type Database = Postgres
     type C = &'c mut PgConnection
