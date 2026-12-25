@@ -169,6 +169,21 @@ impl<K, V> Map<K, V> {
             }
         }
     }
+    /// The stored key and its value.
+    pub fn get_key_value<Q>(&self, key: &Q) -> Option<(&K, &V)> where Q: ?Sized + Hash,
+        K: PartialEq<Q> {
+        match self.find(self.hash_of(key), key) {
+            Some(slot) => {
+                unsafe {
+                    let entry = self.entry_of(slot)
+                    Some((&(*entry).key, &(*entry).value))
+                }
+            }
+            None => {
+                None
+            }
+        }
+    }
     /// The value stored for `key`, mutably.
     pub fn get_mut<Q>(
         &mut self,
@@ -2999,6 +3014,18 @@ impl<K, V> BTreeMap<K, V> {
         match self.search_by(key) {
             Ok((chunk, at)) => {
                 self.chunks.as_slice()[chunk].values.get(at)
+            }
+            Err(_) => {
+                None
+            }
+        }
+    }
+    /// The stored key and its value.
+    pub fn get_key_value<Q>(&self, key: &Q) -> Option<(&K, &V)> where Q: ?Sized, K: PartialOrd<Q> {
+        match self.search_by(key) {
+            Ok((chunk, at)) => {
+                let found = &self.chunks.as_slice()[chunk]
+                Some((&found.keys.as_slice()[at], &found.values.as_slice()[at]))
             }
             Err(_) => {
                 None

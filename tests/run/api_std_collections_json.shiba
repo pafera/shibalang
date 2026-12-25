@@ -1,0 +1,93 @@
+//! stdout:
+//! Some(("b", 1)) None
+//! Some(("c", 2)) None
+//! {"x":10,"y":[1,2],"z":null}
+//! {"x":10,"y":[1,2],"z":true}
+//! {"x":10,"z":true}
+//! "new" 2
+//! true false true true
+//! false false false
+//! {"a":{"b":1,"c":{"d":"e"}}}
+//! [1,2,3]
+//! ["a","b"]
+//! [[1.5,null]]
+//! [true,null]
+//! ["s"]
+//! [3]
+//! ["a","b"]
+//! ["a","b"]
+//! invalid type: map, expected a sequence
+//! true
+//! {"j":2,"k":1}
+//! {"only":1}
+//! {"n":"v"}
+//! true
+//! exit: 0
+// Map, set and JSON additions.
+use std::collections::BTreeMap
+use std::collections::BTreeSet
+use std::collections::HashMap
+use std::collections::HashSet
+use std::json
+use std::json::Value
+
+fn main() {
+    let mut b: BTreeMap<String, i32> = BTreeMap::new()
+    let mut h: HashMap<String, i32> = HashMap::new()
+    for (i, k) in ["a", "b", "c"].iter().enumerate() {
+        b.insert(k.to_string(), i32::saturating_from(i))
+        h.insert(k.to_string(), i32::saturating_from(i))
+    }
+    println("{:?} {:?}", b.get_key_value("b"), b.get_key_value("z"))
+    println("{:?} {:?}", h.get_key_value("c"), h.get_key_value("z"))
+    let mut v: Value = json::parse("{\"x\": 1, \"y\": [1, 2], \"z\": null}").unwrap()
+    for m in v.as_object_mut().unwrap().values_mut() {
+        if m.is_i64() {
+            *m = Value::from(10)
+        }
+    }
+    println("{v}")
+    for (k, m) in v.as_object_mut().unwrap().iter_mut() {
+        if k == "z" {
+            *m = Value::from(true)
+        }
+    }
+    println("{v}")
+    v.as_object_mut().unwrap().retain(fn(k, m) { k != "y" && !m.is_null() })
+    println("{v}")
+    {
+        let o = v.as_object_mut().unwrap()
+        o["x"] = Value::from("new")
+        println("{} {}", o["x"], o.len())
+    }
+    println("{} {} {} {}", v["z"].is_boolean(), v.is_boolean(), v.is_object(), v["nope"].is_null())
+    println("{} {} {}", v.is_number(), v.is_string(), v.is_array())
+    let mut n = json::parse("{}").unwrap()
+    n["a"]["b"] = Value::from(1)
+    n["a"]["c"]["d"] = json::parse("\"e\"").unwrap()
+    println("{n}")
+    println("{}", Value::from(vec![1, 2, 3]))
+    println("{}", Value::from(vec!["a", "b"]))
+    println("{}", Value::from(vec![vec![Some(1.5), None]]))
+    println("{}", Value::from(vec![Value::from(true), Value::Null]))
+    println("{}", Value::from(vec![String::from("s")]))
+    let hs: HashSet<i32> = json::from_str("[3,3]").unwrap()
+    println("{}", json::to_string(&hs))
+    let bs: BTreeSet<String> = json::from_str("[\"b\",\"a\",\"b\"]").unwrap()
+    println("{}", json::to_string(&bs))
+    println("{}", json::to_value(&bs))
+    println("{}", json::from_str::<HashSet<i32>>("{}").unwrap_err())
+    println("{}", json::from_str::<BTreeSet<i32>>("[1,\"x\"]").is_err())
+    let mut m: BTreeMap<&str, i64> = BTreeMap::new()
+    m.insert("k", 1)
+    m.insert("j", 2)
+    println("{}", json::to_string(&m))
+    let mut q: HashMap<&str, i64> = HashMap::new()
+    q.insert("only", 1)
+    println("{}", json::to_string(&q))
+    let mut st: BTreeMap<&'static str, String> = BTreeMap::new()
+    st.insert("n", "v".to_string())
+    println("{}", json::to_string(&st))
+    let o2 = json::parse("{\"a\": 1}").unwrap()
+    println("{}", o2["missing"].is_null())
+}

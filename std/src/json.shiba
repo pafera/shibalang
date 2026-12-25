@@ -2,10 +2,14 @@ use std::borrow::Cow
 use std::borrow::ToOwned
 use std::cell::Cell
 use std::clone::Clone
+use std::cmp::Eq
+use std::cmp::Ord
 use std::cmp::Ordering
 use std::cmp::PartialEq
 use std::collections::BTreeMap
+use std::collections::BTreeSet
 use std::collections::Map
+use std::collections::Set
 use std::convert::From
 use std::convert::Into
 use std::default::Default
@@ -18,6 +22,7 @@ use std::fmt::int128_text
 use std::fmt::int_text
 use std::fmt::uint128_text
 use std::fmt::uint_text
+use std::hash::Hash
 use std::hash::Hasher
 use std::hash::KeyedHasher
 use std::intrinsics
@@ -447,6 +452,21 @@ impl Object {
             values: self.values.iter_mut(),
         }
     }
+    /// The member values, each mutable.
+    pub fn values_mut(&mut self) -> std::slice::IterMut<'_, Value> {
+        self.values.iter_mut()
+    }
+    /// Keep the members `keep` accepts, in order.
+    pub fn retain<F>(&mut self, mut keep: F) where F: std::ops::FnMut(&String, &mut Value) -> bool {
+        let keys = mem::replace(&mut self.keys, Vec::new())
+        let values = mem::replace(&mut self.values, Vec::new())
+        self.slots = Vec::new()
+        for (key, mut value) in keys.into_iter().zip(values.into_iter()) {
+            if keep(&key, &mut value) {
+                self.insert(key, value)
+            }
+        }
+    }
     /// Take every member out.
     pub fn clear(&mut self) {
         self.keys.clear()
@@ -843,6 +863,10 @@ impl Value {
         }
     }
     /// Whether the value is a boolean.
+    pub fn is_boolean(&self) -> bool {
+        self.is_bool()
+    }
+    /// `is_boolean`.
     pub fn is_bool(&self) -> bool {
         self.as_bool().is_some()
     }
@@ -1191,6 +1215,16 @@ impl Index<&str> for Object {
     }
 }
 
+/// Panics on a missing member, as serde_json's `Map`.
+impl IndexMut<&str> for Object {
+    fn index_mut(&mut self, key: &str) -> &mut Value {
+        match self.get_mut(key) {
+            Some(found) => found
+            None => panic("no entry found for key")
+        }
+    }
+}
+
 impl Index<&str> for Value {
     type Output = Value
     fn index(&self, key: &str) -> &Value {
@@ -1372,9 +1406,13 @@ impl<'a> IntoValue for &'a str {
     }
 }
 
-impl IntoValue for Vec<Value> {
+impl<T> IntoValue for Vec<T> where T: Into<Value> {
     fn into_value(self) -> Value {
-        Value::Array(self)
+        let mut items: Vec<Value> = Vec::with_capacity(self.len())
+        for item in self {
+            items.push(item.into())
+        }
+        Value::Array(items)
     }
 }
 
@@ -2815,6 +2853,68 @@ impl<T> Deserialize for Vec<T> where T: Deserialize {
             out.push(item(items, at)?)
         }
         Ok(out)
+    }
+}
+
+impl<T> Serialize for Set<T> where T: Serialize {
+    fn to_json(&self) -> Value {
+        let mut items: Vec<Value> = Vec::new()
+        for value in self.iter() {
+            items.push(value.to_json())
+        }
+        Value::Array(items)
+    }
+}
+
+impl<T> Deserialize for Set<T> where T: Deserialize + Hash + Eq {
+    fn from_json(value: &Value) -> Result<Set<T>, JsonError> {
+        let items = value.as_array().ok_or_else(fn() { mismatch(value, "a sequence") })?
+        let mut out: Set<T> = Set::new()
+        for at in 0..items.len() {
+            out.insert(item(items, at)?)
+        }
+        Ok(out)
+    }
+}
+
+impl<T> Serialize for BTreeSet<T> where T: Serialize {
+    fn to_json(&self) -> Value {
+        let mut items: Vec<Value> = Vec::new()
+        for value in self.iter() {
+            items.push(value.to_json())
+        }
+        Value::Array(items)
+    }
+}
+
+impl<T> Deserialize for BTreeSet<T> where T: Deserialize + Ord {
+    fn from_json(value: &Value) -> Result<BTreeSet<T>, JsonError> {
+        let items = value.as_array().ok_or_else(fn() { mismatch(value, "a sequence") })?
+        let mut out: BTreeSet<T> = BTreeSet::new()
+        for at in 0..items.len() {
+            out.insert(item(items, at)?)
+        }
+        Ok(out)
+    }
+}
+
+impl<'a, V> Serialize for Map<&'a str, V> where V: Serialize {
+    fn to_json(&self) -> Value {
+        let mut members = Object::new()
+        for (key, value) in self.iter() {
+            members.insert(String::from(*key), value.to_json())
+        }
+        Value::Object(members)
+    }
+}
+
+impl<'a, V> Serialize for BTreeMap<&'a str, V> where V: Serialize {
+    fn to_json(&self) -> Value {
+        let mut members = Object::new()
+        for (key, value) in self.iter() {
+            members.insert(String::from(*key), value.to_json())
+        }
+        Value::Object(members)
     }
 }
 
