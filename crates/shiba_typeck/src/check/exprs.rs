@@ -395,6 +395,11 @@ impl Checker<'_, '_> {
         // Asked before the call is checked: checking it may fix `expected`.
         let wants_string = self.is_string(expected);
         let mut natural = self.expr_kind(expr, expected);
+        // `one::<S>()` of `fn one<T: Has>() -> T::Out` is what `S` sets `Out`
+        // to: a field or a pattern asks for its shape.
+        if matches!(expr.kind, ExprKind::Call(..) | ExprKind::MethodCall(..)) {
+            natural = self.normalize(natural);
+        }
         if let Some(by_value) = self.view_callable(expected, natural, expr.span) {
             natural = by_value;
         }
