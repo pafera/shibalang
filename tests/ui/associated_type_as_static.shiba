@@ -1,0 +1,31 @@
+// A type that may borrow stays refused where `'static` is asked, though its lifetime is hidden.
+use std::fmt::Display
+
+trait Get {
+    type Out
+    fn get(&self) -> Self::Out
+}
+
+trait Views {
+    type View<'x>: Display
+    fn view(&self) -> Self::View<'_>
+}
+
+fn opaque<X>(x: &X) -> impl Display + 'static where X: Get, X::Out: Display { x.get() }
+//~ E0748 14:24
+
+fn boxed<X>(x: &X) -> Box<dyn Display> where X: Get, X::Out: Display { Box::new(x.get()) }
+//~ E0805 17:72
+
+fn opaque_view<X>(x: &X) -> impl Display + 'static where X: Views + 'static { x.view() }
+//~ E0748 20:29
+
+fn boxed_view<X>(x: &X) -> Box<dyn Display> where X: Views + 'static { Box::new(x.view()) }
+//~ E0805 23:72
+
+fn other<'a, 'b, X>(x: &'a X, _y: &'b X) -> Box<dyn Display + 'b> where X: Views {
+    Box::new(x.view())
+//~ E0805 27:5
+}
+
+fn main() {}

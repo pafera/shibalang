@@ -183,10 +183,17 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
             let pv = build.proj_vars[&erase(tcx, ty)];
             // A parameter's own variable has no components: no rule.
             let mut own: Option<Vec<u32>> = None;
-            if let TyKind::Projection { substs, .. } = tcx.kind(ty) {
+            if let TyKind::Projection {
+                trait_,
+                substs,
+                name,
+            } = tcx.kind(ty)
+            {
                 let mut list = Vec::new();
                 let mut regions = Vec::new();
-                for arg in &substs.0 {
+                // Not the lifetimes of `type Item<'x>`: uses with others share the
+                // variable, and each has to outlive `'r` itself.
+                for arg in ctxt.split_projection(trait_, name, &substs).0 {
                     match arg {
                         GenericArg::Region(region) => regions.push(*region),
                         GenericArg::Ty(ty) => {

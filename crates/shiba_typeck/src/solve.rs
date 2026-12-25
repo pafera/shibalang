@@ -1202,8 +1202,15 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             // A trait method's `-> impl Trait` at an unknown `Self`
             // (`<T as Mk>::mk::{impl}`): only what it names, which `select`
             // has already looked for.
-            // Any projection left undecided fails closed too.
-            TyKind::Projection { .. } => false,
+            // Any projection left undecided fails closed too, but it outlives what its
+            // arguments do.
+            TyKind::Projection { substs, .. } => {
+                static_
+                    && substs.0.iter().all(|arg| match *arg {
+                        GenericArg::Ty(ty) => holds(ty),
+                        GenericArg::Region(region) => region == Region::Static,
+                    })
+            }
             // A parameter meets it only through a where-clause, which
             // `select` has already looked for.
             TyKind::Param(..) => false,
