@@ -6,6 +6,7 @@
 #include <process.h>
 
 #include <errno.h>
+#include <limits.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdlib.h>
@@ -46,6 +47,11 @@ static unsigned __stdcall trampoline(void *raw) {
 
 int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
                    void *(*start)(void *), void *arg) {
+  size_t stack = attr != NULL ? attr->stack_size : 0;
+  // `_beginthreadex` takes 32 bits, and would start the thread with the rest.
+  if (stack > UINT_MAX) {
+    return EAGAIN;
+  }
   struct shiba_win_thread *t = calloc(1, sizeof *t);
   if (t == NULL) {
     return EAGAIN;
@@ -53,7 +59,6 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
   t->start = start;
   t->arg = arg;
   t->refs = 2;
-  size_t stack = attr != NULL ? attr->stack_size : 0;
   unsigned id = 0;
   // Reserve, not commit, the stack: what pthreads does with a stack size.
   uintptr_t handle = _beginthreadex(NULL, (unsigned)stack, trampoline, t,
