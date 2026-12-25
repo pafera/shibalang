@@ -1,0 +1,24 @@
+//! stdout:
+//! 2 7 0 3
+// `<T as Trait>::f()` may stand after `=>`, `return`, `break` and `..`.
+fn pick(n: i64) -> i64 {
+    if n == 7 {
+        return <i64 as From<i32>>::from(7i32)
+    }
+    match n {
+        1 => <i64 as From<i32>>::from(2i32)
+        _ => <i64 as Default>::default()
+    }
+}
+
+fn main() {
+    let three = loop {
+        break <i64 as From<u8>>::from(3u8)
+    }
+    let mut count = 0
+    for _ in 0..<i64 as From<u8>>::from(3u8) {
+        count += 1
+    }
+    assert_eq(three, count)
+    println("{} {} {} {count}", pick(1), pick(7), pick(9))
+}
