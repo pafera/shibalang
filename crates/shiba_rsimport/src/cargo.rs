@@ -596,12 +596,6 @@ impl Reader<'_> {
             }
         }
         let defaults = of("default-features").and_then(Value::as_bool) != Some(false);
-        if path.is_some() && !defaults {
-            findings.push(note(
-                dir,
-                format!("`{key}` has `default-features = false`, which shiba cannot say"),
-            ));
-        }
         Ok(Dep {
             key: key.to_string(),
             package: package.unwrap_or(key).to_string(),
@@ -642,8 +636,8 @@ fn listed<'a>(table: &'a Table, kind: &str) -> impl Iterator<Item = &'a Table> {
         .filter_map(Value::as_table)
 }
 
-/// `[features]` without the entries that name a dependency, plus the feature
-/// each optional dependency is.
+/// `[features]` without the entries that turn on a dependency, plus the feature each
+/// optional dependency is. A `dep/feature` stays, for a dependency in the project.
 fn features(
     dir: &Path,
     table: &Table,
@@ -674,7 +668,21 @@ fn features(
     }
     let known: BTreeSet<String> = features.keys().cloned().collect();
     for (name, on) in &mut features {
+        // `dep/feature` turns on the feature `dep` too, if that is one.
+        let more: Vec<String> = (on.iter())
+            .filter_map(|other| Some(other.split_once('/')?.0.to_string()))
+            .filter(|dep| known.contains(dep) && !on.contains(dep) && dep != name)
+            .filter(|dep| deps.iter().any(|other| other.optional && other.key == *dep))
+            .collect();
+        on.extend(more);
         on.retain(|other| {
+            if other.contains('/') {
+                return true;
+            }
+            // It is always there.
+            if (other.strip_prefix("dep:")).is_some_and(|dep| deps.iter().any(|it| it.key == dep)) {
+                return false;
+            }
             // An optional build dependency is a feature in Cargo; it is left out here.
             let keep = known.contains(other);
             if !keep {

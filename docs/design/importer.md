@@ -96,7 +96,7 @@ Read the manifests, find the targets by Cargo's rules, and follow `mod x;` from 
 ### 5.3 Manifest
 
 - `-` becomes `_` in package names. Program names keep hyphens.
-- Features carry over, except those that name a dropped dependency.
+- Features carry over, also `dep/feature` and `default-features = false`. An optional dependency is always on, which `PORT.md` lists. A feature of a crate that a bundled package stands in for goes with it if that package has it. A program beside its package's library passes its features on to that.
 - Profiles come from the workspace root. A program package gets `panic = "unwind"` unless Cargo says `abort`; a library always does, for its own tests.
 - `[target.'cfg(..)'.dependencies]` merges into `[dependencies]`, and `PORT.md` lists the condition.
 - Path dependencies on members stay path dependencies. A crate with a bundled `rs_` package (§6) becomes a dependency on it, under the name the code uses. For other crates, `PORT.md` gives the `shibac add` command.

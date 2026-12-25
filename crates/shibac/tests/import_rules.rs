@@ -1805,3 +1805,99 @@ berlin Asia/Tokyo UTC
 "#;
     assert_eq!(all.get(..wanted.len()), Some(wanted), "{all}");
 }
+
+/// What Cargo gives for the same two runs.
+#[test]
+fn features_reach_the_packages_they_name() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            r#"[workspace]
+members = ["app", "low", "mid-lib"]
+resolver = "2"
+"#,
+        ),
+        (
+            "rs/low/Cargo.toml",
+            r#"[package]
+name = "low"
+version = "0.1.0"
+edition = "2021"
+[features]
+default = ["loud"]
+loud = []
+blue = []
+red = []
+"#,
+        ),
+        (
+            "rs/low/src/lib.rs",
+            r#"pub fn says() -> String {
+    let mut out = String::new();
+    #[cfg(feature = "loud")]
+    out.push_str("loud ");
+    #[cfg(feature = "blue")]
+    out.push_str("blue ");
+    #[cfg(feature = "red")]
+    out.push_str("red ");
+    out
+}
+"#,
+        ),
+        (
+            "rs/mid-lib/Cargo.toml",
+            r#"[package]
+name = "mid-lib"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+low = { path = "../low", default-features = false, optional = true }
+[features]
+default = ["low", "low/blue"]
+crimson = ["low?/red"]
+"#,
+        ),
+        (
+            "rs/mid-lib/src/lib.rs",
+            r#"pub fn says() -> String { format!("mid {}", low::says()) }
+"#,
+        ),
+        (
+            "rs/app/Cargo.toml",
+            r#"[package]
+name = "app"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+mid-lib = { path = "../mid-lib" }
+[features]
+default = ["warm"]
+warm = ["mid-lib/crimson"]
+cold = []
+"#,
+        ),
+        (
+            "rs/app/src/lib.rs",
+            r#"pub fn warm() -> bool { cfg!(feature = "warm") }
+"#,
+        ),
+        (
+            "rs/app/src/main.rs",
+            r#"fn main() { println!("{} {} {}", mid_lib::says(), app::warm(), cfg!(feature = "cold")); }
+"#,
+        ),
+    ]);
+    import(&dir);
+    let app = dir.path().join("out/app-bin");
+    for (args, wanted) in [
+        (&["run"][..], "mid blue red  true false\n"),
+        (
+            &["run", "--no-default-features", "--features", "cold"],
+            "mid blue  false true\n",
+        ),
+    ] {
+        let (code, _, all) = shibac(&app, args);
+        assert_eq!(code, 0, "{all}");
+        assert!(all.starts_with(wanted), "{all}");
+    }
+}

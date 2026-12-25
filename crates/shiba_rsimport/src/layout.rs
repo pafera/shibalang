@@ -126,6 +126,7 @@ pub fn build(
             deps.push(dep);
         }
         files.differences(package, &summary);
+        let features = features(package, &deps, files.findings);
         let text = manifest::write(&ManifestOut {
             name: &plan.name,
             version: &package.version,
@@ -133,7 +134,7 @@ pub fn build(
             license: package.license.as_deref(),
             shibac: &options.shibac,
             deps,
-            features: package.features.clone().into_iter().collect(),
+            features,
             bins: plan.bins.clone(),
             profiles: if plan.library {
                 manifest::LIBRARY_PROFILES
@@ -686,7 +687,12 @@ impl Layout<'_> {
             let package = &packages[self.plans[at].cargo];
             let own = library.get(package.dir.as_path()).filter(|own| **own != at);
             if let (Some(own), Some(lib)) = (own, &package.lib) {
-                let dep = self.link(at, *own, &lib.name, Vec::new(), false);
+                // Its features turn on the library's.
+                let dep = DepOut {
+                    defaults: false,
+                    known: package.features.keys().cloned().collect(),
+                    ..self.link(at, *own, &lib.name, Vec::new(), false)
+                };
                 self.reserved(&package.dir.join("Cargo.toml"), &lib.name);
                 self.plans[at].deps.push(dep);
             }
@@ -730,10 +736,16 @@ impl Layout<'_> {
                     format!("`{}` has no feature `{feature}` here", dep.key),
                 ));
             }
-            let link = self.link(at, to, &name, known, dep.dev);
+            let link = DepOut {
+                defaults: dep.defaults,
+                cargo: Some(dep.key.clone()),
+                known: target.features.keys().cloned().collect(),
+                ..self.link(at, to, &name, known, dep.dev)
+            };
             let deps = &mut self.plans[at].deps;
             match deps.iter_mut().find(|other| other.key == link.key) {
                 Some(other) => {
+                    other.defaults |= link.defaults;
                     for feature in link.features {
                         if !other.features.contains(&feature) {
                             other.features.push(feature);
@@ -765,9 +777,48 @@ impl Layout<'_> {
             path: paths::relative(&self.plans[at].dir, &target.dir),
             key,
             features,
+            defaults: true,
             dev,
+            cargo: None,
+            stands: false,
+            known: BTreeSet::new(),
         }
     }
+}
+
+/// `[features]`, with each `dep/feature` under the name the dependency has here. A
+/// program beside its package's library passes its features on.
+fn features(
+    package: &CargoPackage,
+    deps: &[DepOut],
+    findings: &mut Vec<Finding>,
+) -> Vec<(String, Vec<String>)> {
+    let own = deps.iter().find(|dep| dep.cargo.is_none());
+    let mut out = Vec::new();
+    for (name, on) in &package.features {
+        let mut new = Vec::new();
+        for other in on {
+            let Some((dep, feature)) = other.split_once('/') else {
+                new.push(other.clone());
+                continue;
+            };
+            let dep = dep.trim_end_matches('?');
+            let to = (deps.iter()).find(|to| to.cargo.as_deref() == Some(dep));
+            if let Some(to) = to.filter(|to| to.known.contains(feature)) {
+                new.push(format!("{}/{feature}", to.key));
+            // A crate that a package stands in for has all it has.
+            } else if to.is_none_or(|to| !to.stands) {
+                let text = format!("feature `{name}` no longer turns on `{other}`");
+                let found = Finding::new(Kind::Manifest, &package.dir.join("Cargo.toml"), 0, text);
+                if !findings.contains(&found) {
+                    findings.push(found);
+                }
+            }
+        }
+        new.extend(own.map(|own| format!("{}/{name}", own.key)));
+        out.push((name.clone(), new));
+    }
+    out
 }
 
 const TABLES: [&str; 4] = ["c", "go", "zig", "rust"];
@@ -819,6 +870,16 @@ fn beside(name: &str, bundled: &[PathBuf]) -> Option<(String, PathBuf)> {
     Some((own, dir))
 }
 
+/// The features of the bundled package in `dir`.
+fn offered(dir: &Path) -> BTreeSet<String> {
+    let text = std::fs::read_to_string(dir.join(shiba_pkg::MANIFEST)).unwrap_or_default();
+    let table: toml::Table = text.parse().unwrap_or_default();
+    let features = table.get("features").and_then(toml::Value::as_table);
+    features
+        .map(|table| table.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
 /// The crates the package names that a bundled one stands in for: the Cargo
 /// package, the bundled one, the dependency.
 fn stand_ins(
@@ -835,23 +896,36 @@ fn stand_ins(
         let Some((own, dir)) = stand_in(name, bundled).or_else(aside) else {
             continue;
         };
-        // By the name the code uses; dev only if every entry is.
-        let mut keys: BTreeMap<String, bool> = BTreeMap::new();
+        let known = offered(&dir);
+        // By the name the code uses.
+        let mut deps: BTreeMap<String, DepOut> = BTreeMap::new();
         for dep in (package.deps.iter()).filter(|dep| dep.path.is_none() && dep.package == *name) {
-            *keys.entry(dep.key.replace('-', "_")).or_insert(true) &= dep.dev;
-        }
-        for (key, dev) in keys {
+            let key = dep.key.replace('-', "_");
             let key = crates.renamed.get(&key).cloned().unwrap_or(key);
             if !mounts(&key) {
                 continue;
             }
-            let dep = DepOut {
+            let out = deps.entry(key.clone()).or_insert_with(|| DepOut {
                 key,
                 package: Some(own.clone()),
                 path: dir.to_string_lossy().into_owned(),
                 features: Vec::new(),
-                dev,
-            };
+                defaults: false,
+                dev: true,
+                cargo: Some(dep.key.clone()),
+                stands: true,
+                known: known.clone(),
+            });
+            // Dev only if every entry is.
+            out.dev &= dep.dev;
+            out.defaults |= dep.defaults;
+            for feature in dep.features.iter().filter(|one| known.contains(*one)) {
+                if !out.features.contains(feature) {
+                    out.features.push(feature.clone());
+                }
+            }
+        }
+        for dep in deps.into_values() {
             found.push((name.clone(), own.clone(), dep));
         }
     }

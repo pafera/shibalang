@@ -1,5 +1,6 @@
 //! Writing `shiba.toml`.
 
+use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::path::Path;
 
@@ -32,7 +33,15 @@ pub struct DepOut {
     pub package: Option<String>,
     pub path: String,
     pub features: Vec<String>,
+    /// Whether it takes the default features.
+    pub defaults: bool,
     pub dev: bool,
+    /// Its key in `Cargo.toml`; none for the package's own library.
+    pub cargo: Option<String>,
+    /// Whether it is a bundled package in place of a crate.
+    pub stands: bool,
+    /// The features it has.
+    pub known: BTreeSet<String>,
 }
 
 fn quoted(text: &str) -> String {
@@ -74,6 +83,9 @@ pub fn write(manifest: &ManifestOut) -> Result<String, String> {
             }
             if !dep.features.is_empty() {
                 let _ = write!(text, ", features = {}", list(&dep.features));
+            }
+            if !dep.defaults && dep.known.contains("default") {
+                text.push_str(", default-features = false");
             }
             text.push_str(" }\n");
         }
