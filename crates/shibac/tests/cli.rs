@@ -3476,17 +3476,22 @@ fn version_names_the_commit() {
     assert!(json.stdout.contains("\"commit\":"), "{}", json.stdout);
     let head = Command::new("git")
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-        .args(["rev-parse", "--short", "HEAD"])
+        .args(["rev-parse", "HEAD"])
         .output()
         .ok()
         .filter(|output| output.status.success())
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string());
     if let Some(head) = head {
+        // How much of the hash git shortens it to grows with the repository, so it
+        // may differ between the build and now.
+        let named = (version.split_once('('))
+            .and_then(|(_, rest)| rest.split([' ', ')', '-', '+']).next())
+            .unwrap_or_default();
         assert!(
-            version.contains(&head),
+            named.len() >= 7 && head.starts_with(named),
             "`--version` does not name commit {head}: {version}"
         );
-        assert!(json.stdout.contains(&head), "{}", json.stdout);
+        assert!(json.stdout.contains(named), "{}", json.stdout);
     }
 }
 

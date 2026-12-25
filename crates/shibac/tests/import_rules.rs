@@ -2271,7 +2271,11 @@ fn main() {
     ]);
     import(&dir);
     let first = if cfg!(windows) { 1 } else { 2 };
-    for (args, checks) in [(&["run"][..], "3\n"), (&["run", "--release"], "")] {
+    let mut runs = vec![(&["run"][..], "3\n")];
+    if cfg!(feature = "llvm") {
+        runs.push((&["run", "--release"], ""));
+    }
+    for (args, checks) in runs {
         let (code, _, all) = shibac(&dir.path().join("out"), args);
         assert_eq!(code, 0, "{all}");
         assert!(all.starts_with(&format!("{first}\n{checks}4\n")), "{all}");
