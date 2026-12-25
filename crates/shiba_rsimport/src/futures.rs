@@ -504,7 +504,7 @@ fn is_inherent(path: &[String]) -> bool {
 
 /// Methods of those crates that wait, by name: no method of `std` with the name gives
 /// what was stored.
-const WAITS: [&str; 120] = [
+const WAITS: [&str; 121] = [
     "accept",
     "acquire",
     "acquire_many",
@@ -526,6 +526,7 @@ const WAITS: [&str; 120] = [
     "collect",
     "commit",
     "connect",
+    "connect_with",
     "copy_out",
     "count",
     "create",

@@ -24,6 +24,15 @@ pub fn items(text: &str, file: &syn::File, edits: &mut Edits, out: &mut Rewritte
     Items { text, edits, out }.visit_file(file);
 }
 
+/// `x: Vec<i32>=v`: shiba reads `>=` as one token.
+fn closed(items: &mut Items, mark: &syn::Token![>]) {
+    let end = range(mark).end;
+    if items.text[end..].starts_with('=') {
+        items.edits.before(end, " ".to_string());
+        items.count();
+    }
+}
+
 /// Doc comments go above the attributes they come after.
 fn docs(text: &str, tokens: TokenStream, edits: &mut Edits, out: &mut Rewritten) {
     let mut run: Vec<Range<usize>> = Vec::new();
@@ -271,6 +280,21 @@ fn concat(call: &syn::Macro) -> Option<String> {
 }
 
 impl<'ast> Visit<'ast> for Items<'_> {
+    fn visit_generics(&mut self, generics: &'ast syn::Generics) {
+        if let Some(mark) = &generics.gt_token {
+            closed(self, mark);
+        }
+        visit::visit_generics(self, generics);
+    }
+
+    fn visit_angle_bracketed_generic_arguments(
+        &mut self,
+        list: &'ast syn::AngleBracketedGenericArguments,
+    ) {
+        closed(self, &list.gt_token);
+        visit::visit_angle_bracketed_generic_arguments(self, list);
+    }
+
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
         self.function(&item.sig, Some(&item.block));
         visit::visit_item_fn(self, item);

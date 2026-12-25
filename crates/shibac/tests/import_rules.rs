@@ -622,6 +622,63 @@ fn paths_of_core_and_of_mapped_crates_move() {
     has(&findings(&data), "`CARGO_MANIFEST_DIR` is `.` now");
 }
 
+/// An allocator that is only faster goes; one of the project's own stays.
+#[test]
+fn a_faster_allocator_is_dropped() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nmimalloc = \"0.1\"\n\
+             tikv-jemallocator = \"0.6\"\n",
+        ),
+        (
+            "rs/src/main.rs",
+            "mod own;\nmod sys;\n#[cfg(not(target_env = \"msvc\"))]\nuse tikv_jemallocator::Jemalloc;\n\
+             /// Faster.\n#[cfg(windows)]\n#[global_allocator]\n\
+             static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;\n\
+             #[cfg(not(target_env = \"msvc\"))]\n#[global_allocator]\nstatic JE: Jemalloc = Jemalloc;\n\
+             fn main() {}\n",
+        ),
+        (
+            "rs/src/sys.rs",
+            "use std::alloc::System;\n#[global_allocator]\nstatic A: System = System;\n",
+        ),
+        (
+            "rs/src/own.rs",
+            "struct Counting;\n#[global_allocator]\nstatic A: Counting = Counting;\n",
+        ),
+    ]);
+    let (data, files) = import(&dir);
+    for file in ["src/main.shiba", "src/sys.shiba"] {
+        let text = &files[file];
+        for gone in ["alloc", "cfg", "Faster"] {
+            assert!(!text.contains(gone), "{gone} in {text}");
+        }
+    }
+    assert!(files["src/own.shiba"].contains("#[global_allocator]"));
+    has(&findings(&data), "`#[global_allocator]` was dropped");
+}
+
+/// `>=` is one token in shiba.
+#[test]
+fn a_type_before_an_equals_sign_gets_a_space() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        ),
+        (
+            "rs/src/main.rs",
+            "type L<T>=Vec<T>;\nconst N: Option<i32>=Some(2);\nfn main() {\n    \
+             let x: L<i32>=vec![3];\n    \
+             println!(\"{} {}\", x[0], N.unwrap_or(0));\n}\n",
+        ),
+    ]);
+    let (_, files) = import(&dir);
+    let text = &files["src/main.shiba"];
+    assert_eq!(text.matches("> =").count(), 3, "{text}");
+}
+
 /// Every place the crate table leads to exists.
 #[test]
 fn the_crate_table_names_what_std_has() {

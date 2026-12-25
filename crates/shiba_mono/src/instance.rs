@@ -1729,10 +1729,7 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
         let own = ctxt.generics_of(trait_).params.len();
         let tys: Vec<Ty> = substs.tys().collect();
         let receiver = *tys.get(own)?;
-        if matches!(
-            self.tcx().kind(receiver),
-            TyKind::Param(..) | TyKind::Dyn(..)
-        ) {
+        if matches!(self.tcx().kind(receiver), TyKind::Param(..)) {
             return None;
         }
         let name = ctxt.pkg().def(def).name;
@@ -1802,14 +1799,16 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
         }
         if let TyKind::Dyn(refs, ..) = tcx.kind(receiver) {
             let reference = refs.first()?.clone();
-            let trait_ = reference.trait_;
-            let slot = VTABLE_FIRST_METHOD + method_index(ctxt, &reference, def)?;
-            let inputs = sig.inputs.iter().map(|&ty| substs.subst(tcx, ty));
-            let fn_ty = tcx.intern(TyKind::FnPtr(
-                inputs.collect(),
-                substs.subst(tcx, sig.output),
-            ));
-            return Some(Target::Vtable(trait_, slot, fn_ty));
+            // Without a slot it is a method of an `impl Other for dyn Trait`.
+            if let Some(index) = method_index(ctxt, &reference, def) {
+                let inputs = sig.inputs.iter().map(|&ty| substs.subst(tcx, ty));
+                let fn_ty = tcx.intern(TyKind::FnPtr(
+                    inputs.collect(),
+                    substs.subst(tcx, sig.output),
+                ));
+                let slot = VTABLE_FIRST_METHOD + index;
+                return Some(Target::Vtable(reference.trait_, slot, fn_ty));
+            }
         }
         let name = ctxt.pkg().def(def).name;
         let reference = TraitRef {
@@ -2416,16 +2415,9 @@ pub fn vtable_methods(ctxt: &GlobalCtxt<'_>, ty: Ty, reference: &TraitRef) -> Ve
 /// The slot of the trait method `def`; two supertraits may both have a
 /// method of its name (`Debug::fmt`, `Display::fmt`).
 fn method_index(ctxt: &GlobalCtxt<'_>, reference: &TraitRef, def: DefId) -> Option<u32> {
-    let methods = object_methods(ctxt, reference);
-    let name = ctxt.pkg().def(def).name;
-    methods
+    object_methods(ctxt, reference)
         .iter()
         .position(|(_, child)| *child == def)
-        .or_else(|| {
-            methods
-                .iter()
-                .position(|(_, child)| ctxt.pkg().def(*child).name == name)
-        })
         .map(|index| index as u32)
 }
 

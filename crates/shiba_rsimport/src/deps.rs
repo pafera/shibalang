@@ -124,7 +124,51 @@ fn target(crates: &Crate, path: &[String]) -> Option<Target> {
 }
 
 /// Names of `std` that only an idiom R8 rewrites needs.
-const DROPPED: &[&str] = &["std::sync::PoisonError"];
+const DROPPED: &[&str] = &["std::sync::PoisonError", "std::alloc::System"];
+
+/// Crates whose type is an allocator with no settings.
+const ALLOCATORS: &[&str] = &[
+    "jemallocator",
+    "mimalloc",
+    "snmalloc-rs",
+    "tikv-jemallocator",
+];
+
+/// The `#[global_allocator]` items that only choose a faster allocator.
+fn allocators(file: &syn::File, crates: &Crate) -> Vec<(Range<usize>, usize)> {
+    struct Found<'a>(&'a Crate, Vec<(Range<usize>, usize)>);
+    use syn::spanned::Spanned;
+    impl<'ast> Visit<'ast> for Found<'_> {
+        fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
+            let mark = |attribute: &&syn::Attribute| attribute.path().is_ident("global_allocator");
+            let Some(mark) = item.attrs.iter().find(mark) else {
+                return;
+            };
+            let syn::Type::Path(ty) = &*item.ty else {
+                return;
+            };
+            let mut path: Vec<String> = (ty.path.segments.iter())
+                .map(|part| part.ident.to_string())
+                .collect();
+            if let [name] = path.as_slice() {
+                let mut from = self.0.imported.get(name).into_iter().flatten();
+                let Some(whole) = from.next() else {
+                    return;
+                };
+                path = whole.clone();
+            }
+            let known = path.join("::") == "std::alloc::System"
+                || (path.first().and_then(|head| self.0.package(head)))
+                    .is_some_and(|package| ALLOCATORS.contains(&package));
+            if known {
+                self.1.push((range(item), mark.span().start().line));
+            }
+        }
+    }
+    let mut found = Found(crates, Vec::new());
+    found.visit_file(file);
+    found.1
+}
 
 fn last(path: &str) -> &str {
     path.rsplit("::").next().unwrap_or(path)
@@ -141,7 +185,13 @@ pub fn rewrite(
         return;
     };
     let uses = names::uses(file);
-    let skip: Vec<_> = uses.iter().map(|item| item.place.clone()).collect();
+    let mut skip: Vec<_> = uses.iter().map(|item| item.place.clone()).collect();
+    for (place, line) in allocators(file, crates) {
+        edits.replace(crate::rules::whole_line(text, place.clone()), "");
+        let why = "`#[global_allocator]` was dropped: shiba uses the system's allocator";
+        out.differ.push((line, why.to_string()));
+        skip.push(place);
+    }
     let written = names::paths(tokens.clone(), &skip);
     let mut rule = Rule {
         text,

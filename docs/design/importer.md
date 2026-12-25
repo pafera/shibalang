@@ -114,7 +114,7 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R4 | rename constants and statics to `UPPER_CASE` in the whole project |
 | R5 | turn `serde` derives and attributes into `std::json` ones, `tag` with `content` too |
 | R6 | write a module with a `cfg` inline in its parent |
-| R7 | replace crate paths by the table of §6 |
+| R7 | replace crate paths by the table of §6; drop a `#[global_allocator]` of mimalloc, jemalloc, snmalloc or `System`, with a finding |
 | R8 | turn `lock().unwrap_or_else(\|e\| e.into_inner())` into `lock_ignore_poison()`, and the same for `read` and `write` |
 | R9 | replace `env!("CARGO_PKG_NAME")` and `CARGO_PKG_VERSION` by their text, and `CARGO_MANIFEST_DIR` by `.`, which `PORT.md` reports |
 | R10 | comment out `macro_rules!` and list each use |
@@ -125,7 +125,7 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R16 | write `lock_result()` for `lock()`, and the same for `read` and `write`, where the code uses a `Result`, if every declaration of the name is a `Mutex` or `RwLock`; write `try_lock_result()` for `try_lock()` of a `std` `Mutex`, and `wait_result(guard)` and the like for the waits of a `std` `Condvar` |
 | R17 | make `serde_json` calls fit `std::json`, whose `to_string`, `to_value` and `Number::from_f64` cannot fail; build a `json!` object with a computed key by `insert` |
 | R18 | write `std` forms that shiba names otherwise: `str::to_string` or `Value::to_string` as a value, `*r.start()` of a `RangeInclusive`, `fetch_update` without its orderings |
-| R19 | write syntax that shiba lacks another way: a pattern as a parameter, `S { mut a }`, `Self` in a field's type, `impl T + ?Sized`, a `cfg` on a field of a struct value, `concat!` of raw strings; also a `Result` for `Metadata::modified`, `SystemTime::elapsed` and `duration_since`, a `u32` for `process::id`, `as_ref().map(..)` for `as_deref` of an `Option<PathBuf>`, `args(&[..])` for `args([..])`, and `at(0)` for `get(0)` of a JSON value; doc comments go above attributes; the text of what `io::Error::other` and `io::Error::new` are given, as `&e.to_string()` |
+| R19 | write syntax that shiba lacks another way: a pattern as a parameter, `x: Vec<i32>=v`, `S { mut a }`, `Self` in a field's type, `impl T + ?Sized`, a `cfg` on a field of a struct value, `concat!` of raw strings; also a `Result` for `Metadata::modified`, `SystemTime::elapsed` and `duration_since`, a `u32` for `process::id`, `as_ref().map(..)` for `as_deref` of an `Option<PathBuf>`, `args(&[..])` for `args([..])`, and `at(0)` for `get(0)` of a JSON value; doc comments go above attributes; the text of what `io::Error::other` and `io::Error::new` are given, as `&e.to_string()` |
 | R20 | give a private foreign function shiba's casing, with its symbol in `#[export(name = "..")]`; `link_name` becomes the same attribute; the type `extern "C" fn(..)` becomes `fn(..)`, also for `f as *const () as usize`; a field of a struct that the project does not define gets the casing too |
 | R21 | write the `Display`, `Error` and `From` impls that `#[derive(thiserror::Error)]` stands for; a type with a type parameter, a `Backtrace` or `fmt = ..` keeps the derive |
 | R22 | with a bundled `rs_anyhow`: write `anyhow!`, `bail!`, `ensure!` and `anyhow::Ok` as calls |

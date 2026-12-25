@@ -190,6 +190,18 @@ differs = "`anyhow`: `chain()` gives the text of each error; `{:?}` does not ind
 drop = ["anyhow", "bail", "ensure"]
 advice = "`Result<T, Error>` with `std::error::Error`; `bail!(..)` is `return Err(..)`"
 
+[jemallocator]
+drop = ["Jemalloc"]
+
+[mimalloc]
+drop = ["MiMalloc"]
+
+[snmalloc-rs]
+drop = ["SnMalloc"]
+
+[tikv-jemallocator]
+drop = ["Jemalloc"]
+
 [async-trait]
 drop = ["async_trait"]
 

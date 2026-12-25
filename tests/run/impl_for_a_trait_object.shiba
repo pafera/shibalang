@@ -1,0 +1,109 @@
+//! stdout:
+//! box T3, ref T3, Some(T3) [T3] B { f: Some(T3) }
+//! 4 4 7
+//! other own
+//! dyn A
+//! default 3
+//! exit: 0
+use std::fmt
+use std::rc::Rc
+
+trait T {
+    fn go(&self) -> i32
+    fn name(&self) -> String {
+        "own".to_string()
+    }
+}
+
+struct A
+
+impl T for A {
+    fn go(&self) -> i32 {
+        3
+    }
+}
+
+impl fmt::Debug for dyn T {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("T{}", self.go()))
+    }
+}
+
+// Shares a method name with `T`.
+trait Other {
+    fn name(&self) -> String
+    fn kind() -> &'static str
+    fn more(&self) -> i32
+}
+
+impl Other for dyn T {
+    fn name(&self) -> String {
+        "other".to_string()
+    }
+    fn kind() -> &'static str {
+        "dyn"
+    }
+    fn more(&self) -> i32 {
+        self.go() + 1
+    }
+}
+
+impl Other for A {
+    fn name(&self) -> String {
+        "a".to_string()
+    }
+    fn kind() -> &'static str {
+        "A"
+    }
+    fn more(&self) -> i32 {
+        7
+    }
+}
+
+trait Default1 {
+    fn say(&self) -> String {
+        format("default {}", self.value())
+    }
+    fn value(&self) -> i32
+}
+
+impl Default1 for dyn T {
+    fn value(&self) -> i32 {
+        self.go()
+    }
+}
+
+#[derive(Debug)]
+struct B { f: Option<Rc<dyn T>> }
+
+fn more<X>(x: &X) -> i32 where X: ?Sized + Other {
+    x.more()
+}
+
+fn name<X>(x: &X) -> String where X: ?Sized + Other {
+    x.name()
+}
+
+fn own<X>(x: &X) -> String where X: ?Sized + T {
+    x.name()
+}
+
+fn kind<X>(_x: &X) -> &'static str where X: ?Sized + Other {
+    X::kind()
+}
+
+fn say<X>(x: &X) -> String where X: ?Sized + Default1 {
+    x.say()
+}
+
+fn main() {
+    let b: Box<dyn T> = Box::new(A)
+    let some: Option<Box<dyn T>> = Some(Box::new(A))
+    let list: Vec<Box<dyn T>> = vec![Box::new(A)]
+    let whole = B { f: Some(Rc::new(A)) }
+    println("box {b:?}, ref {:?}, {some:?} {list:?} {whole:?}", &*b)
+    println("{} {} {}", b.more(), more(&*b), more(&A))
+    println("{} {}", name(&*b), own(&*b))
+    println("{} {}", kind(&*b), kind(&A))
+    println("{}", say(&*b))
+}
