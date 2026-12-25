@@ -3552,18 +3552,45 @@ int shiba_rt_poll_read(int fd, int timeout_ms) {
 
 /// `places` values that ask for the shortest round-trip text (f64 / f32).
 #define SHIBA_FMT_SHORT_F32 ((size_t)-2)
+/// The same for JSON (-3 is f64), where a tie goes to the even digit.
+#define SHIBA_FMT_JSON_F32 ((size_t)-4)
 
-/// Shortest positional decimal that parses back to `value` (as a float when
-/// `single`); a whole number keeps a `.0`.
-static size_t shiba_fmt_shortest(double value, int single, char *out, size_t cap) {
-  char text[48];
-  for (int digits = 0; digits <= 17; digits++) {
-    snprintf(text, sizeof text, "%.*e", digits, value);
+/// The fewest digits that read back as `value`, as `%e` writes them. Halfway
+/// between two such texts `up` takes the one away from zero, as Rust's
+/// `Display` does, and otherwise the even one, as `serde_json` does.
+static void shiba_short_digits(double value, int single, int up, char *text, size_t cap) {
+  int digits = 0;
+  for (; digits <= 17; digits++) {
+    snprintf(text, cap, "%.*e", digits, value);
     double back = strtod(text, NULL);
     if (single ? (float)back == (float)value : back == value) {
       break;
     }
   }
+  // Only a value with one digit more than a type always keeps can be halfway.
+  if (!up || digits > 17 || digits < (single ? 5 : 14)) {
+    return;
+  }
+  char exact[80];
+  snprintf(exact, sizeof exact, "%.*e", digits + 40, value);
+  size_t last = (size_t)(value < 0) + 1 + (size_t)digits;
+  const char *rest = exact + last + 1;
+  if (rest[0] != '5' || strspn(rest + 1, "0") != 39 || exact[last] != text[last]) {
+    return;
+  }
+  // `%e` rounded down to an even digit, so one more does not carry.
+  text[last]++;
+  double back = strtod(text, NULL);
+  if (single ? (float)back != (float)value : back != value) {
+    text[last]--;
+  }
+}
+
+/// Shortest positional decimal that parses back to `value` (as a float when
+/// `single`); a whole number keeps a `.0`.
+static size_t shiba_fmt_shortest(double value, int single, char *out, size_t cap) {
+  char text[48];
+  shiba_short_digits(value, single, 1, text, sizeof text);
   char *p = text;
   char buf[400];
   size_t n = 0;
@@ -3655,15 +3682,9 @@ size_t shiba_rt_fmt_f64_exp(double value, size_t places, char *out, size_t cap) 
     n = strlen(word);
     memcpy(buf, word, n);
   } else {
-    if (places >= SHIBA_FMT_SHORT_F32) {
-      int single = places == SHIBA_FMT_SHORT_F32;
-      for (int digits = 0; digits <= 17; digits++) {
-        snprintf(text, sizeof text, "%.*e", digits, value);
-        double back = strtod(text, NULL);
-        if (single ? (float)back == (float)value : back == value) {
-          break;
-        }
-      }
+    if (places >= SHIBA_FMT_JSON_F32) {
+      int single = places == SHIBA_FMT_SHORT_F32 || places == SHIBA_FMT_JSON_F32;
+      shiba_short_digits(value, single, places >= SHIBA_FMT_SHORT_F32, text, sizeof text);
     } else {
       if (places > 300) {
         places = 300;

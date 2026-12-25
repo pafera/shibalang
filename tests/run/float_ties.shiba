@@ -1,0 +1,12 @@
+//! stdout:
+//! 1641990139878428.3 1641990139878428.8 -1641990139878428.3 1.6419901398784283e15
+//! 2251799813685248.5 1125899906842624.5 9007199254740992 1.0
+//! 1641990139878428.2
+// A value halfway between two shortest texts prints the one away from zero,
+// as Rust does; JSON takes the even one, as serde_json does.
+fn main() {
+    let v = 1641990139878428.25
+    println("{v} {} {} {v:e}", 1641990139878428.75, -v)
+    println("{} {} {} {:?}", 2251799813685248.5, 1125899906842624.375, 9007199254740992.0, 1.0)
+    println("{}", std::json::to_string(&v))
+}
