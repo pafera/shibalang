@@ -1,0 +1,13 @@
+[package]
+name = "rs_stripe_types"
+version = "0.1.0"
+description = "the types of the Rust crate async-stripe-types 1.0.0-rc.8, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies]
+
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"

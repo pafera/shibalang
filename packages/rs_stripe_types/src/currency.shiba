@@ -1,0 +1,457 @@
+// Written by generate.py from async-stripe 1.0.0-rc.8. Do not edit.
+use std::convert::Infallible
+use std::fmt::{Display, Formatter}
+use std::str::FromStr
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Currency {
+    BYN
+    MMK
+    AED
+    AFN
+    ALL
+    AMD
+    ANG
+    AOA
+    ARS
+    AUD
+    AWG
+    AZN
+    BAM
+    BBD
+    BDT
+    BGN
+    BIF
+    BMD
+    BND
+    BOB
+    BRL
+    BSD
+    BWP
+    BZD
+    CAD
+    CDF
+    CHF
+    CLP
+    CNY
+    COP
+    CRC
+    CVE
+    CZK
+    DJF
+    DKK
+    DOP
+    DZD
+    EEK
+    EGP
+    ETB
+    EUR
+    FJD
+    FKP
+    GBP
+    GEL
+    GIP
+    GMD
+    GNF
+    GTQ
+    GYD
+    HKD
+    HNL
+    HRK
+    HTG
+    HUF
+    IDR
+    ILS
+    INR
+    ISK
+    JMD
+    JPY
+    KES
+    KGS
+    KHR
+    KMF
+    KRW
+    KYD
+    KZT
+    LAK
+    LBP
+    LKR
+    LRD
+    LSL
+    LTL
+    LVL
+    MAD
+    MDL
+    MGA
+    MKD
+    MNT
+    MOP
+    MRO
+    MUR
+    MVR
+    MWK
+    MXN
+    MYR
+    MZN
+    NAD
+    NGN
+    NIO
+    NOK
+    NPR
+    NZD
+    PAB
+    PEN
+    PGK
+    PHP
+    PKR
+    PLN
+    PYG
+    QAR
+    RON
+    RSD
+    RUB
+    RWF
+    SAR
+    SBD
+    SCR
+    SEK
+    SGD
+    SHP
+    SLL
+    SOS
+    SRD
+    STD
+    SVC
+    SZL
+    THB
+    TJS
+    TOP
+    TRY
+    TTD
+    TWD
+    TZS
+    UAH
+    UGX
+    USD
+    UYU
+    UZS
+    VEF
+    VND
+    VUV
+    WST
+    XAF
+    XCD
+    XOF
+    XPF
+    YER
+    ZAR
+    ZMW
+    Unknown(String)
+}
+
+impl Currency {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Currency::BYN => "byn"
+            Currency::MMK => "mmk"
+            Currency::AED => "aed"
+            Currency::AFN => "afn"
+            Currency::ALL => "all"
+            Currency::AMD => "amd"
+            Currency::ANG => "ang"
+            Currency::AOA => "aoa"
+            Currency::ARS => "ars"
+            Currency::AUD => "aud"
+            Currency::AWG => "awg"
+            Currency::AZN => "azn"
+            Currency::BAM => "bam"
+            Currency::BBD => "bbd"
+            Currency::BDT => "bdt"
+            Currency::BGN => "bgn"
+            Currency::BIF => "bif"
+            Currency::BMD => "bmd"
+            Currency::BND => "bnd"
+            Currency::BOB => "bob"
+            Currency::BRL => "brl"
+            Currency::BSD => "bsd"
+            Currency::BWP => "bwp"
+            Currency::BZD => "bzd"
+            Currency::CAD => "cad"
+            Currency::CDF => "cdf"
+            Currency::CHF => "chf"
+            Currency::CLP => "clp"
+            Currency::CNY => "cny"
+            Currency::COP => "cop"
+            Currency::CRC => "crc"
+            Currency::CVE => "cve"
+            Currency::CZK => "czk"
+            Currency::DJF => "djf"
+            Currency::DKK => "dkk"
+            Currency::DOP => "dop"
+            Currency::DZD => "dzd"
+            Currency::EEK => "eek"
+            Currency::EGP => "egp"
+            Currency::ETB => "etb"
+            Currency::EUR => "eur"
+            Currency::FJD => "fjd"
+            Currency::FKP => "fkp"
+            Currency::GBP => "gbp"
+            Currency::GEL => "gel"
+            Currency::GIP => "gip"
+            Currency::GMD => "gmd"
+            Currency::GNF => "gnf"
+            Currency::GTQ => "gtq"
+            Currency::GYD => "gyd"
+            Currency::HKD => "hkd"
+            Currency::HNL => "hnl"
+            Currency::HRK => "hrk"
+            Currency::HTG => "htg"
+            Currency::HUF => "huf"
+            Currency::IDR => "idr"
+            Currency::ILS => "ils"
+            Currency::INR => "inr"
+            Currency::ISK => "isk"
+            Currency::JMD => "jmd"
+            Currency::JPY => "jpy"
+            Currency::KES => "kes"
+            Currency::KGS => "kgs"
+            Currency::KHR => "khr"
+            Currency::KMF => "kmf"
+            Currency::KRW => "krw"
+            Currency::KYD => "kyd"
+            Currency::KZT => "kzt"
+            Currency::LAK => "lak"
+            Currency::LBP => "lbp"
+            Currency::LKR => "lkr"
+            Currency::LRD => "lrd"
+            Currency::LSL => "lsl"
+            Currency::LTL => "ltl"
+            Currency::LVL => "lvl"
+            Currency::MAD => "mad"
+            Currency::MDL => "mdl"
+            Currency::MGA => "mga"
+            Currency::MKD => "mkd"
+            Currency::MNT => "mnt"
+            Currency::MOP => "mop"
+            Currency::MRO => "mro"
+            Currency::MUR => "mur"
+            Currency::MVR => "mvr"
+            Currency::MWK => "mwk"
+            Currency::MXN => "mxn"
+            Currency::MYR => "myr"
+            Currency::MZN => "mzn"
+            Currency::NAD => "nad"
+            Currency::NGN => "ngn"
+            Currency::NIO => "nio"
+            Currency::NOK => "nok"
+            Currency::NPR => "npr"
+            Currency::NZD => "nzd"
+            Currency::PAB => "pab"
+            Currency::PEN => "pen"
+            Currency::PGK => "pgk"
+            Currency::PHP => "php"
+            Currency::PKR => "pkr"
+            Currency::PLN => "pln"
+            Currency::PYG => "pyg"
+            Currency::QAR => "qar"
+            Currency::RON => "ron"
+            Currency::RSD => "rsd"
+            Currency::RUB => "rub"
+            Currency::RWF => "rwf"
+            Currency::SAR => "sar"
+            Currency::SBD => "sbd"
+            Currency::SCR => "scr"
+            Currency::SEK => "sek"
+            Currency::SGD => "sgd"
+            Currency::SHP => "shp"
+            Currency::SLL => "sll"
+            Currency::SOS => "sos"
+            Currency::SRD => "srd"
+            Currency::STD => "std"
+            Currency::SVC => "svc"
+            Currency::SZL => "szl"
+            Currency::THB => "thb"
+            Currency::TJS => "tjs"
+            Currency::TOP => "top"
+            Currency::TRY => "try"
+            Currency::TTD => "ttd"
+            Currency::TWD => "twd"
+            Currency::TZS => "tzs"
+            Currency::UAH => "uah"
+            Currency::UGX => "ugx"
+            Currency::USD => "usd"
+            Currency::UYU => "uyu"
+            Currency::UZS => "uzs"
+            Currency::VEF => "vef"
+            Currency::VND => "vnd"
+            Currency::VUV => "vuv"
+            Currency::WST => "wst"
+            Currency::XAF => "xaf"
+            Currency::XCD => "xcd"
+            Currency::XOF => "xof"
+            Currency::XPF => "xpf"
+            Currency::YER => "yer"
+            Currency::ZAR => "zar"
+            Currency::ZMW => "zmw"
+            Currency::Unknown(v) => v.as_str()
+        }
+    }
+}
+
+impl Display for Currency {
+    fn fmt(&self, f: &mut Formatter<'_>) {
+        f.write_str(&format("{}", format("{:?}", self).to_ascii_lowercase()))
+    }
+}
+
+impl FromStr for Currency {
+    type Err = Infallible
+    fn from_str(s: &str) -> Result<Currency, Infallible> {
+        Ok(
+            match s {
+                "byn" => Currency::BYN
+                "mmk" => Currency::MMK
+                "aed" => Currency::AED
+                "afn" => Currency::AFN
+                "all" => Currency::ALL
+                "amd" => Currency::AMD
+                "ang" => Currency::ANG
+                "aoa" => Currency::AOA
+                "ars" => Currency::ARS
+                "aud" => Currency::AUD
+                "awg" => Currency::AWG
+                "azn" => Currency::AZN
+                "bam" => Currency::BAM
+                "bbd" => Currency::BBD
+                "bdt" => Currency::BDT
+                "bgn" => Currency::BGN
+                "bif" => Currency::BIF
+                "bmd" => Currency::BMD
+                "bnd" => Currency::BND
+                "bob" => Currency::BOB
+                "brl" => Currency::BRL
+                "bsd" => Currency::BSD
+                "bwp" => Currency::BWP
+                "bzd" => Currency::BZD
+                "cad" => Currency::CAD
+                "cdf" => Currency::CDF
+                "chf" => Currency::CHF
+                "clp" => Currency::CLP
+                "cny" => Currency::CNY
+                "cop" => Currency::COP
+                "crc" => Currency::CRC
+                "cve" => Currency::CVE
+                "czk" => Currency::CZK
+                "djf" => Currency::DJF
+                "dkk" => Currency::DKK
+                "dop" => Currency::DOP
+                "dzd" => Currency::DZD
+                "eek" => Currency::EEK
+                "egp" => Currency::EGP
+                "etb" => Currency::ETB
+                "eur" => Currency::EUR
+                "fjd" => Currency::FJD
+                "fkp" => Currency::FKP
+                "gbp" => Currency::GBP
+                "gel" => Currency::GEL
+                "gip" => Currency::GIP
+                "gmd" => Currency::GMD
+                "gnf" => Currency::GNF
+                "gtq" => Currency::GTQ
+                "gyd" => Currency::GYD
+                "hkd" => Currency::HKD
+                "hnl" => Currency::HNL
+                "hrk" => Currency::HRK
+                "htg" => Currency::HTG
+                "huf" => Currency::HUF
+                "idr" => Currency::IDR
+                "ils" => Currency::ILS
+                "inr" => Currency::INR
+                "isk" => Currency::ISK
+                "jmd" => Currency::JMD
+                "jpy" => Currency::JPY
+                "kes" => Currency::KES
+                "kgs" => Currency::KGS
+                "khr" => Currency::KHR
+                "kmf" => Currency::KMF
+                "krw" => Currency::KRW
+                "kyd" => Currency::KYD
+                "kzt" => Currency::KZT
+                "lak" => Currency::LAK
+                "lbp" => Currency::LBP
+                "lkr" => Currency::LKR
+                "lrd" => Currency::LRD
+                "lsl" => Currency::LSL
+                "ltl" => Currency::LTL
+                "lvl" => Currency::LVL
+                "mad" => Currency::MAD
+                "mdl" => Currency::MDL
+                "mga" => Currency::MGA
+                "mkd" => Currency::MKD
+                "mnt" => Currency::MNT
+                "mop" => Currency::MOP
+                "mro" => Currency::MRO
+                "mur" => Currency::MUR
+                "mvr" => Currency::MVR
+                "mwk" => Currency::MWK
+                "mxn" => Currency::MXN
+                "myr" => Currency::MYR
+                "mzn" => Currency::MZN
+                "nad" => Currency::NAD
+                "ngn" => Currency::NGN
+                "nio" => Currency::NIO
+                "nok" => Currency::NOK
+                "npr" => Currency::NPR
+                "nzd" => Currency::NZD
+                "pab" => Currency::PAB
+                "pen" => Currency::PEN
+                "pgk" => Currency::PGK
+                "php" => Currency::PHP
+                "pkr" => Currency::PKR
+                "pln" => Currency::PLN
+                "pyg" => Currency::PYG
+                "qar" => Currency::QAR
+                "ron" => Currency::RON
+                "rsd" => Currency::RSD
+                "rub" => Currency::RUB
+                "rwf" => Currency::RWF
+                "sar" => Currency::SAR
+                "sbd" => Currency::SBD
+                "scr" => Currency::SCR
+                "sek" => Currency::SEK
+                "sgd" => Currency::SGD
+                "shp" => Currency::SHP
+                "sll" => Currency::SLL
+                "sos" => Currency::SOS
+                "srd" => Currency::SRD
+                "std" => Currency::STD
+                "svc" => Currency::SVC
+                "szl" => Currency::SZL
+                "thb" => Currency::THB
+                "tjs" => Currency::TJS
+                "top" => Currency::TOP
+                "try" => Currency::TRY
+                "ttd" => Currency::TTD
+                "twd" => Currency::TWD
+                "tzs" => Currency::TZS
+                "uah" => Currency::UAH
+                "ugx" => Currency::UGX
+                "usd" => Currency::USD
+                "uyu" => Currency::UYU
+                "uzs" => Currency::UZS
+                "vef" => Currency::VEF
+                "vnd" => Currency::VND
+                "vuv" => Currency::VUV
+                "wst" => Currency::WST
+                "xaf" => Currency::XAF
+                "xcd" => Currency::XCD
+                "xof" => Currency::XOF
+                "xpf" => Currency::XPF
+                "yer" => Currency::YER
+                "zar" => Currency::ZAR
+                "zmw" => Currency::ZMW
+                other => Currency::Unknown(other.to_string())
+            },
+        )
+    }
+}
