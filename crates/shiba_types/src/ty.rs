@@ -411,3 +411,12 @@ pub struct TraitRef {
     pub self_ty: Ty,
     pub substs: Substs,
 }
+
+impl TraitRef {
+    /// Whether the type or a trait argument is itself an unresolved type.
+    pub fn is_broken(&self, tcx: &TyCtxt) -> bool {
+        let error = |ty: Ty| matches!(tcx.kind_ref(ty), TyKind::Error);
+        let mut args = self.substs.0.iter();
+        error(self.self_ty) || args.any(|arg| matches!(arg, GenericArg::Ty(ty) if error(*ty)))
+    }
+}

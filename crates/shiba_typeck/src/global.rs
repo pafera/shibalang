@@ -2004,6 +2004,10 @@ impl<'pkg> GlobalCtxt<'pkg> {
                 continue;
             }
             if let Some(reference) = self.impl_traits.get(&id) {
+                // An unresolved type would unify with every other one.
+                if reference.is_broken(&self.tcx) {
+                    continue;
+                }
                 trait_impls.entry(reference.trait_).or_default().push(id);
                 if let TyKind::Adt(adt, _) = *self.tcx.kind_ref(reference.self_ty) {
                     let key = (reference.trait_, adt);

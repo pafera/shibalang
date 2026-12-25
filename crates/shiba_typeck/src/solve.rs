@@ -3284,7 +3284,8 @@ pub(crate) fn coherence(ctxt: &GlobalCtxt<'_>, scope: Scope<'_>, sink: &mut Erro
         .collect();
     let overlapping = |index: usize| -> Vec<Diagnostic> {
         let left = impls[index];
-        let Some(a) = ctxt.impl_trait_ref(left) else {
+        let whole = |id| (ctxt.impl_trait_ref(id)).filter(|r| !r.is_broken(ctxt.tcx()));
+        let Some(a) = whole(left) else {
             return Vec::new();
         };
         let mut rights: Vec<DefId> = if scope.visits(left) {
@@ -3306,7 +3307,7 @@ pub(crate) fn coherence(ctxt: &GlobalCtxt<'_>, scope: Scope<'_>, sink: &mut Erro
         rights.dedup();
         let mut found = Vec::new();
         for right in rights {
-            let Some(b) = ctxt.impl_trait_ref(right) else {
+            let Some(b) = whole(right) else {
                 continue;
             };
             let Some(bindings) = overlaps(ctxt, a, b, &shifts[&right]) else {

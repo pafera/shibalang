@@ -1,0 +1,22 @@
+// An impl that names an unknown type reports only that: the other impls of the
+// trait still apply.
+struct A
+struct B
+struct Mine { pub n: i32 }
+
+impl From<A> for Mine {
+    fn from(_a: A) -> Self { Mine { n: 1 } }
+}
+impl From<Missing> for Mine { //~ E0409
+    fn from(_a: Missing) -> Self { Mine { n: 2 } } //~ E0409
+}
+impl From<B> for Mine {
+    fn from(_b: B) -> Self { Mine { n: 3 } }
+}
+
+fn a() -> Result<i32, A> { Err(A) }
+fn go() -> Result<i32, Mine> { Ok(a()?) }
+
+fn main() {
+    println("{}", go().is_ok())
+}
