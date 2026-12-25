@@ -4326,9 +4326,7 @@ fn variant_tag<'a>(value: &'a Value, variants: &[&str]) -> Result<&'a str, JsonE
             match members.iter().next() {
                 Some((name, unit)) if members.len() == 1 => (name.as_str(), Some(unit))
                 _ => {
-                    return Err(
-                        JsonError::of("invalid value: map, expected map with a single key"),
-                    )
+                    return Err(JsonError::of("invalid value: map, expected map with a single key"))
                 }
             }
         }
@@ -4360,9 +4358,7 @@ pub fn check_length(value: &Value, expected: &str, count: usize) -> Result<(), J
     }
     if found > count {
         return Err(
-            JsonError::of(
-                &format("invalid length {found}, expected {count} elements in sequence"),
-            ),
+            JsonError::of(&format("invalid length {found}, expected {count} elements in sequence")),
         )
     }
     Ok(())
