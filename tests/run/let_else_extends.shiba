@@ -1,3 +1,4 @@
+//! windows-llvm: skip a panic skips drops in LLVM code on Windows (docs/windows.md)
 //! panic: unwind
 //! stdout:
 //! free true

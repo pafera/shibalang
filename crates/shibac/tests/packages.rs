@@ -35,10 +35,11 @@ fn shibac(dir: &Path, args: &[&str]) -> (bool, String) {
 }
 
 /// Packages with no Windows backend: `fonts` loads fontconfig and CoreText
-/// through `dlfcn.h`, and `usernotify` is `UserNotifications` through the
-/// Objective-C runtime (`pthread.h`, `objc/message.h`). They stay canonical
-/// on every system, but their tests build C that only Unix compilers accept.
-const NO_WINDOWS_BACKEND: &[&str] = &["fonts", "usernotify"];
+/// through `dlfcn.h`, `usernotify` is `UserNotifications` through the
+/// Objective-C runtime (`pthread.h`, `objc/message.h`), and `rs_sysinfo` has
+/// code for Linux and macOS only. They stay canonical on every system, but
+/// their tests build only on Unix.
+const NO_WINDOWS_BACKEND: &[&str] = &["fonts", "rs_sysinfo", "usernotify"];
 
 /// The features a package's tests also run with.
 const FEATURES: &[(&str, &str)] = &[

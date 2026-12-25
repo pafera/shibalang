@@ -229,20 +229,24 @@ fn write_all(conn: &mut Conn, head: Vec<u8>, body: &mut Body, length: Option<u64
     let (stream, taken) = (conn.stream.clone(), early.clone())
     let look = move fn() -> Look {
         let mut part = vec![0u8; 16384]
-        match stream.try_read(&mut part) {
-            Ok(0) => {
-                taken.lock().1 = true
-                Look::Gone
+        // Not without end: a timeout has to get its turn.
+        for _ in 0..64 {
+            match stream.try_read(&mut part) {
+                Ok(0) => {
+                    taken.lock().1 = true
+                    return Look::Gone
+                }
+                Ok(count) => taken.lock().0.extend_from_slice(&part[..count])
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Look::Again
+                // The write says so.
+                Err(_) => return Look::Enough
             }
-            Ok(count) => {
-                taken.lock().0.extend_from_slice(&part[..count])
-                Look::Again
-            }
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Look::Again
-            // The write says so.
-            Err(_) => Look::Enough
         }
+        Look::Again
     }
+    // On Windows a write to a closed connection can discard an answer that is not yet read.
+    let before = look.clone()
+    let answered = fn() { cfg(windows) && before() == Look::Gone }
     let sent = raw::unless_gone(
         conn.stream.fd(),
         look,
@@ -260,10 +264,14 @@ fn write_all(conn: &mut Conn, head: Vec<u8>, body: &mut Body, length: Option<u64
                 if part.is_empty() {
                     continue
                 }
+                if answered() {
+                    return Ok(())
+                }
                 if length.is_none() {
-                    conn.write(format("{:X}\r\n", part.len()).as_bytes()).map_err(io)?
-                    conn.write(&part).map_err(io)?
-                    conn.write(b"\r\n").map_err(io)?
+                    let mut chunk = format("{:X}\r\n", part.len()).into_bytes()
+                    chunk.extend_from_slice(&part)
+                    chunk.extend_from_slice(b"\r\n")
+                    conn.write(&chunk).map_err(io)?
                     continue
                 }
                 let count = usize::saturating_from(left).min(part.len())
@@ -274,6 +282,9 @@ fn write_all(conn: &mut Conn, head: Vec<u8>, body: &mut Body, length: Option<u64
                 }
             }
             if length.is_none() {
+                if answered() {
+                    return Ok(())
+                }
                 return conn.write(b"0\r\n\r\n").map_err(io)
             }
             Err(caused(NOT_SENT, "user body write aborted"))
@@ -416,26 +427,31 @@ mod tests {
 
     use super::*
 
-    #[test]
-    fn an_answer_before_the_end_of_the_body_counts() {
+    /// The answer to a body of five parts from a server that answers and closes after some.
+    fn answered_after(count: usize) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap()
         let address = listener.local_addr().unwrap()
         let server = std::thread::spawn(
             move fn() {
                 let (mut stream, _) = listener.accept().unwrap()
+                let mut read = String::new()
                 let mut part = [0u8; 4096]
-                let _ = io::Read::read(&mut stream, &mut part)
+                while read.is_empty() || read.matches("\r\nx\r\n").count() < count {
+                    let got = io::Read::read(&mut stream, &mut part).unwrap()
+                    assert(got > 0, "the client hung up")
+                    read += &String::from_utf8_lossy(&part[..got])
+                }
                 io::Write::write_all(
                     &mut stream,
                     b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok",
                 ).unwrap()
             },
         )
-        // The parts are written one by one, most of them to a closed connection.
-        let parts = (0..5).map(
-            fn(_) {
+        // The parts are written one by one, and then the end.
+        let parts = (0..6).filter_map(
+            fn(n) {
                 std::thread::sleep(Duration::from_millis(20))
-                Ok::<Bytes, io::Error>(Bytes::from("x"))
+                (n < 5).then(fn() { Ok::<Bytes, io::Error>(Bytes::from("x")) })
             },
         )
         let body = Body::from_stream(rs_futures::stream::iter(parts))
@@ -443,5 +459,11 @@ mod tests {
         let response = send(request).unwrap()
         assert_eq(response.status(), StatusCode::OK)
         server.join().unwrap()
+    }
+
+    #[test]
+    fn an_answer_before_the_end_of_the_body_counts() {
+        answered_after(0)
+        answered_after(5)
     }
 }

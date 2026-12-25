@@ -1,11 +1,17 @@
 //! wasm: skip processes
+#[cfg(unix)]
 use std::process::Command
 
+#[cfg(unix)]
 use pkg::CLOCK_MONOTONIC
+#[cfg(unix)]
 use pkg::CLOCK_THREAD_CPUTIME_ID
+#[cfg(unix)]
 use pkg::SIGKILL
+#[cfg(unix)]
 use pkg::Timespec
 
+#[cfg(unix)]
 #[test]
 fn a_child_is_found_and_killed() {
     let mut child = Command::new("sleep").arg("30").spawn().unwrap()
@@ -25,6 +31,7 @@ fn a_child_is_found_and_killed() {
     )
 }
 
+#[cfg(unix)]
 #[test]
 fn the_ids_are_this_process() {
     unsafe {
@@ -34,6 +41,7 @@ fn the_ids_are_this_process() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn clocks_advance() {
     for clock in [CLOCK_MONOTONIC, CLOCK_THREAD_CPUTIME_ID] {
