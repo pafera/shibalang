@@ -1,0 +1,50 @@
+// Nothing decides which impl these calls use: an error, not the first impl.
+trait O<X> {
+    type R
+    fn o(x: X) -> Self::R
+}
+
+impl O<Vec<u8>> for i32 {
+    type R = u8
+    fn o(x: Vec<u8>) -> u8 {
+        x.len() as u8
+//~ W0008 10:9
+    }
+}
+
+impl O<Vec<u16>> for i32 {
+    type R = String
+    fn o(x: Vec<u16>) -> String {
+        format("s{}", x.len())
+    }
+}
+
+trait N<X> {
+    fn n(x: X) -> i64
+}
+
+impl N<Vec<u8>> for i32 {
+    fn n(_x: Vec<u8>) -> i64 {
+        1
+    }
+}
+
+impl N<Vec<u16>> for i32 {
+    fn n(_x: Vec<u16>) -> i64 {
+        2
+    }
+}
+
+fn main() {
+    println("{}", i32::o(Vec::new()))
+//~ E0722 39:19
+    let v = Vec::new()
+    let r = i32::o(v)
+//~ E0722 42:13
+    println("{r}")
+    println("{}", i32::n(Vec::new()))
+//~ E0722 45:19
+    let f = fn() { i32::o(Default::default()) }
+//~ E0722 47:20
+    println("{}", f())
+}

@@ -986,10 +986,9 @@ impl Checker<'_, '_> {
     }
 
     /// The output of a call through [`Self::trait_item_through`] with the trait's
-    /// `output`, once its arguments are checked. Where they do not decide the impl for
-    /// a primitive type, it is the first, as where the program has none of its own.
-    /// Until something says what they are, the call waits
-    /// ([`Self::settle_waiting_calls`]).
+    /// `output`, once its arguments are checked. Until something says what they are, the
+    /// call waits ([`Self::settle_waiting_calls`]); it is an error if nothing does
+    /// ([`Self::check_overlap_calls`]).
     pub(super) fn settle_overlap(&mut self, callee: &HirExpr, output: Ty) -> Ty {
         let known = self.normalize(output);
         if self.awaits_argument(callee.span, known) {
@@ -1020,16 +1019,6 @@ impl Checker<'_, '_> {
                 return self.waiting_calls.len() < count;
             }
         }
-    }
-
-    /// Nothing decides the calls that still wait: the first takes the first impl.
-    pub(super) fn settle_first_waiting(&mut self) -> bool {
-        if self.waiting_calls.is_empty() {
-            return false;
-        }
-        let call = self.waiting_calls.remove(0);
-        self.settle_waiting_call(call);
-        true
     }
 
     /// Settle the calls whose result is in `ty` and that wait no more.
@@ -1102,7 +1091,12 @@ impl Checker<'_, '_> {
                     self.infcx.unify(var, default);
                 }
             }
-            self.settle_waiting_call(call);
+            let known = self.normalize(call.1);
+            if self.awaits_argument(call.0.span, known) {
+                self.waiting_calls.push(call);
+            } else {
+                self.settle_waiting_call(call);
+            }
         }
     }
 
@@ -1201,11 +1195,7 @@ impl Checker<'_, '_> {
         if matches!(self.tcx().kind(reference.self_ty), TyKind::Adt(..)) {
             return None;
         }
-        let mut open = reference.substs.tys().map(|ty| self.infcx.resolve(ty));
-        let unknown = |ty: Ty| self.infcx.var_kind_of(ty) == Some(VarKind::General);
-        let id = if reference.substs.tys().next().is_some() && open.all(unknown) {
-            *first
-        } else if self.is_opaque(output) || self.is_unsettled(output) {
+        let id = if self.is_opaque(output) || self.is_unsettled(output) {
             let pkg = self.ctxt.pkg();
             let solver = self.solver();
             let (self_ty, env) = (reference.self_ty, &self.param_env);
@@ -1215,14 +1205,7 @@ impl Checker<'_, '_> {
                     (pkg.children(imp).iter().copied())
                         .find(|&child| pkg.def(child).name == name)?
                 }
-                Some(_) => return None,
-                // More than one fits, as for a `Vec<_>`. The type of the result would stay
-                // open and differ from that of a call whose arguments are known.
-                None => {
-                    let imp = pkg.def(*first).parent?;
-                    let fits = solver.may_apply(imp, reference, self_ty, env, 4);
-                    fits.then_some(*first)?
-                }
+                Some(_) | None => return None,
             }
         } else {
             return None;
@@ -1248,11 +1231,14 @@ impl Checker<'_, '_> {
     /// generic "never constrained" does not repeat it.
     pub(super) fn check_overlap_calls(&mut self) {
         let tcx = self.tcx();
+        let waiting = std::mem::take(&mut self.waiting_calls);
         for (reference, span, ..) in std::mem::take(&mut self.overlap_calls) {
-            let open: Vec<Ty> = (reference.substs.tys())
+            let mut open: Vec<Ty> = (reference.substs.tys())
                 .map(|ty| self.infcx.resolve(ty))
                 .filter(|ty| ty.has_infer(tcx))
                 .collect();
+            // What the call gives is open with them; no other error names it.
+            open.extend((waiting.iter().filter(|call| call.0.span == span)).map(|call| call.2));
             if open.is_empty() {
                 continue;
             }
@@ -1268,16 +1254,8 @@ impl Checker<'_, '_> {
                 impls.join(", ")
             );
             self.emit(codes::E0722, span, message);
-            for ty in open {
-                let mut stack = vec![ty];
-                while let Some(ty) = stack.pop() {
-                    let ty = self.infcx.resolve(ty);
-                    if let TyKind::Infer(_) = tcx.kind(ty) {
-                        self.infcx.bind_error(ty);
-                    } else {
-                        stack.extend(ty.walk(tcx));
-                    }
-                }
+            for var in open.into_iter().flat_map(|ty| self.open_vars(ty)) {
+                self.infcx.bind_error(var);
             }
         }
     }

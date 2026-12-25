@@ -1054,28 +1054,15 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
         // (`let v: Vec<_> = (0..4).map(|i| i * 2).collect()`).
         settled |= self.infcx.default_literals();
         settled |= self.settle_waiting_calls();
-        loop {
-            if settled {
-                self.solve_open_bounds();
-                self.solve_open_selves();
-                self.bind_associated_obligations();
-            }
-            // Only once the bounds say no more does a call take the first impl.
-            settled = self.settle_waiting_calls() || self.settle_first_waiting();
-            if !settled {
-                break;
-            }
+        if settled {
+            self.settle_rest();
         }
-        if self.extend_by_value() {
-            self.solve_open_bounds();
-            self.solve_open_selves();
-            self.bind_associated_obligations();
+        while self.extend_by_value(false) {
+            self.settle_rest();
         }
         let open = std::mem::take(&mut self.open_units);
         if self.default_to_unit(open) {
-            self.solve_open_bounds();
-            self.solve_open_selves();
-            self.bind_associated_obligations();
+            self.settle_rest();
         }
         self.settle_closures();
         self.check_overlap_calls();
@@ -1102,6 +1089,18 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
         }
         self.check_decided();
         self.check_sized_args();
+    }
+
+    /// What the bounds say after something was decided, and the calls that waited for it.
+    fn settle_rest(&mut self) {
+        loop {
+            self.solve_open_bounds();
+            self.solve_open_selves();
+            self.bind_associated_obligations();
+            if !self.settle_waiting_calls() {
+                break;
+            }
+        }
     }
 
     /// Make those of `types` that are still open `()`; whether there were any.

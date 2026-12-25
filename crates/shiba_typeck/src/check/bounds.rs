@@ -685,8 +685,9 @@ impl Checker<'_, '_> {
     }
 
     /// `v.extend(["a".into()])`: std's collections take items and references
-    /// to them. What nothing has said is an item. Whether there was one.
-    pub(super) fn extend_by_value(&mut self) -> bool {
+    /// to them. What nothing has said is an item. Whether there was one. If `sure`, only
+    /// where the items are not `Copy`, for which there is no `Extend` by reference.
+    pub(super) fn extend_by_value(&mut self, sure: bool) -> bool {
         let mut any = false;
         for index in 0..self.obligations.len() {
             let obligation = self.obligations[index].0.clone();
@@ -707,8 +708,11 @@ impl Checker<'_, '_> {
             let [GenericArg::Ty(own)] = substs.0[..] else {
                 continue;
             };
+            let own = self.infcx.resolve(own);
             if crate::solve::in_std(self.ctxt, id)
                 && matches!(self.infcx.var_kind_of(item), Some(VarKind::General))
+                && own != item
+                && !(sure && (own.has_infer(self.tcx()) || self.copies(own)))
             {
                 any |= self.infcx.unify(item, own);
             }

@@ -730,7 +730,7 @@ impl Checker<'_, '_> {
         let boxed_fn =
             expected.filter(|&ty| self.boxed_dyn(ty).is_some() && self.fn_bound_sig(ty).is_some());
         let before = self.sink.len();
-        for (index, arg) in args.iter().enumerate() {
+        for (index, arg) in closures_last(args) {
             let expected = inputs
                 .get(index)
                 .copied()
@@ -1410,7 +1410,7 @@ impl Checker<'_, '_> {
         if inputs.len() != args.len() {
             self.arity(inputs.len(), args.len(), name.span);
         }
-        for (index, arg) in args.iter().enumerate() {
+        for (index, arg) in closures_last(args) {
             let expected = inputs
                 .get(index)
                 .copied()
@@ -2195,6 +2195,7 @@ impl Checker<'_, '_> {
 
     fn solve_open_receiver(&mut self, resolved: Ty) {
         self.match_fn_bounds(false);
+        self.extend_by_value(true);
         self.solve_open_bounds();
         self.solve_open_selves();
         self.bind_new_associated();
@@ -2314,4 +2315,15 @@ fn safe_intrinsic(name: &str) -> bool {
                 | "slice_ptr_mut"
                 | "str_bytes"
         )
+}
+
+/// `args` with their places, closures after the others: as in rustc, those may say what
+/// a closure's parameters are.
+fn closures_last(args: &[HirExpr]) -> impl Iterator<Item = (usize, &HirExpr)> {
+    let closure = |arg: &HirExpr| matches!(arg.kind, ExprKind::Closure(..));
+    let others = args
+        .iter()
+        .enumerate()
+        .filter(move |(_, arg)| !closure(arg));
+    others.chain(args.iter().enumerate().filter(move |(_, arg)| closure(arg)))
 }

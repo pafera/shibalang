@@ -1,0 +1,101 @@
+//! stdout:
+//! s0
+//! s2
+//! 2
+//! 2
+//! 0 3
+//! 4 10
+//! 3
+//! exit: 0
+// A call that two impls fit takes the one that later code decides, not the first.
+trait O<X> {
+    type R
+    fn o(x: X) -> Self::R
+}
+
+impl O<Vec<u8>> for i32 {
+    type R = u8
+    fn o(x: Vec<u8>) -> u8 {
+        x.len() as u8
+    }
+}
+
+impl O<Vec<u16>> for i32 {
+    type R = String
+    fn o(x: Vec<u16>) -> String {
+        format("s{}", x.len())
+    }
+}
+
+trait N<X> {
+    fn n(x: X) -> i64
+}
+
+impl N<Vec<u8>> for i32 {
+    fn n(_x: Vec<u8>) -> i64 {
+        1
+    }
+}
+
+impl N<Vec<u16>> for i32 {
+    fn n(_x: Vec<u16>) -> i64 {
+        2
+    }
+}
+
+trait Q<X> {
+    type R
+    fn q(x: X) -> Self::R
+}
+
+impl Q<i64> for i32 {
+    type R = i64
+    fn q(x: i64) -> i64 {
+        x
+    }
+}
+
+impl Q<u8> for i32 {
+    type R = u8
+    fn q(x: u8) -> u8 {
+        x.wrapping_add(250)
+    }
+}
+
+// `*` on a reference decides nothing about what it refers to.
+fn through_references() {
+    let x = 10
+    let r = i32::q(x)
+    let k = &r
+    let d = *k
+    let y: u8 = x
+    println("{d} {y}")
+    let z = 10
+    let mut m = i32::q(z)
+    let k = &mut m
+    *k = 3
+    let _y: u8 = z
+    println("{m}")
+}
+
+fn main() {
+    let mut v = Vec::new()
+    let r = i32::o(v.clone())
+    v.push(3u16)
+    println("{r}")
+    let two: Vec<u16> = vec![1, 2]
+    // A closure's parameter is not known yet.
+    let f = fn(x) { i32::o(x) }
+    println("{}", f(two.clone()))
+    let g = fn(x) { i32::n(x) }
+    println("{}", g(two))
+    let mut w = Vec::new()
+    let n = i32::n(w.clone())
+    w.push(7u16)
+    println("{n}")
+    let mut b = Vec::new()
+    let k = i32::o(b.clone())
+    b.push(1u8)
+    println("{k} {}", k + 3)
+    through_references()
+}

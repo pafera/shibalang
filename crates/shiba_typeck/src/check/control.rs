@@ -882,7 +882,7 @@ impl Checker<'_, '_> {
 
     pub(super) fn iter_elem(&mut self, ty: Ty, span: Span) -> Ty {
         self.default_range_elem(ty);
-        self.settle_waiting_result(ty);
+        self.settle_open_receiver(ty);
         let ty = self.infcx.resolve(ty);
         if let Some(obligation) = self.obligation("IntoIterator", ty, &[]) {
             if self.solver().select(&obligation, &self.param_env).is_ok() {

@@ -418,6 +418,13 @@ impl Checker<'_, '_> {
 
     pub(super) fn deref(&mut self, inner: &HirExpr, span: Span) -> Ty {
         let checked = self.check_expr(inner, None);
+        // Of a `&_` only the reference matters here.
+        if matches!(
+            self.tcx().kind(self.infcx.resolve(checked)),
+            TyKind::Infer(_)
+        ) {
+            self.settle_open_receiver(checked);
+        }
         // `*it.next().unwrap()`: the bound's `Item = &T` decides the type.
         let ty = self.normalize(self.infcx.resolve(checked));
         if ty.has_error(self.tcx()) {
@@ -486,9 +493,10 @@ impl Checker<'_, '_> {
         // A callee's `T` in `F: FnOnce() -> T` is otherwise bound only at the end.
         if matches!(self.tcx().kind(inner_ty), TyKind::Infer(_)) {
             self.settle_waiting_result(inner_ty);
-            self.match_fn_bounds(false);
+            self.settle_open_bounds(inner_ty);
             inner_ty = self.infcx.resolve(checked);
         }
+        inner_ty = self.normalize(inner_ty);
         if inner_ty.has_error(self.tcx()) {
             return self.error_ty();
         }
