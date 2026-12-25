@@ -2757,11 +2757,11 @@ fn a_renamed_crate_takes_no_name() {
         (MANIFEST.0, &manifest),
         (
             "rs/src/main.rs",
-            "mod config;\nmod config_crate;\nmod other;\nfn main() { println!(\"{} {}\", config_crate::Config::builder(), other::two()); }\n",
+            "mod config;\nmod config_crate;\nmod other;\nmod part;\nfn main() { println!(\"{} {} {}\", config_crate::Config::builder(), other::two(), part::own() + part::two()); }\n",
         ),
         (
             "rs/src/config.rs",
-            "use Kind::*;\nenum Kind { A }\npub fn len() -> usize { let _ = A; config::Config::builder().build().map_or(9, |_| 1) }\n",
+            "use Kind::*;\nmod inner { pub mod config_crate2 {} }\nenum Kind { A }\npub fn len() -> usize { let _ = A; config::Config::builder().build().map_or(9, |_| 1) }\n",
         ),
         (
             "rs/src/config_crate.rs",
@@ -2771,12 +2771,20 @@ fn a_renamed_crate_takes_no_name() {
             "rs/src/other.rs",
             "use super::*;\npub fn two() -> usize { config::len() + 1 }\n",
         ),
+        (
+            "rs/src/part.rs",
+            "pub fn own() -> usize { use crate::config; config::len() }\npub fn two() -> usize { config::len() }\n",
+        ),
     ]);
     let (data, _) = import(&dir);
     has(
         &findings(&data),
         "src/other.rs:2 `config::` is taken for the module `config` of the project",
     );
+    has(
+        &findings(&data),
+        "src/part.rs:2 `config::` is taken for the module `config` of the project",
+    );
     let (_, _, all) = shibac(&dir.path().join("out"), &["run"]);
-    assert!(all.starts_with("7 2\n"), "{all}");
+    assert!(all.starts_with("7 2 2\n"), "{all}");
 }

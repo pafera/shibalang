@@ -1083,6 +1083,25 @@ impl<'a> Files<'a> {
             version: package.version.clone(),
             ..Crate::default()
         };
+        let mut files = Vec::new();
+        for placed in &plan.modules {
+            if let Ok(text) = tree::read(self.source, &placed.module.rust) {
+                let file = tree::parse(&text, syn::parse_file).ok();
+                files.push((placed.module.path.as_slice(), text, file));
+            }
+        }
+        let words: BTreeSet<&str> = (files.iter())
+            .flat_map(|(_, text, _)| text.split(|c: char| c != '_' && !c.is_alphanumeric()))
+            .collect();
+        // Those the root holds as `mod name { .. }`.
+        let held: BTreeSet<String> = (files.iter())
+            .filter(|(path, ..)| path.is_empty())
+            .flat_map(|(_, _, file)| file.iter().flat_map(|file| &file.items))
+            .filter_map(|item| match item {
+                syn::Item::Mod(item) => Some(item.ident.to_string()),
+                _ => None,
+            })
+            .collect();
         for dep in package.deps.iter().filter(|dep| dep.path.is_none()) {
             let head = head(dep);
             let stands = stand_in(&dep.package, bundled).is_some();
@@ -1096,15 +1115,14 @@ impl<'a> Files<'a> {
             let own =
                 (bundled.iter()).any(|dir| dir.join(&head).join(shiba_pkg::MANIFEST).is_file());
             // As may a module of the project at its root.
-            let module = plan
-                .modules
-                .iter()
-                .any(|placed| *placed.module.path == [head.clone()]);
+            let module = held.contains(&head)
+                || (plan.modules.iter()).any(|placed| *placed.module.path == [head.clone()]);
             if stands && (own || module || !mounts(&head)) {
                 let new = format!("{}_crate", head.to_lowercase());
                 let taken = |new: &String| {
                     (package.deps.iter()).any(|dep| self::head(dep) == *new)
-                        || (plan.modules.iter()).any(|placed| *placed.module.path == [new.clone()])
+                        || (plan.modules.iter()).any(|placed| placed.module.path.contains(new))
+                        || words.contains(new.as_str())
                 };
                 let (mut free, mut count) = (new.clone(), 1);
                 while taken(&free) {
@@ -1117,19 +1135,16 @@ impl<'a> Files<'a> {
             }
             crates.crates.insert(head, dep.package.clone());
         }
-        for placed in &plan.modules {
-            let Ok(text) = tree::read(self.source, &placed.module.rust) else {
-                continue;
-            };
-            if let Ok(file) = tree::parse(&text, syn::parse_file) {
+        for (path, text, file) in &files {
+            if let Some(file) = file {
                 // One in the root is seen in every file.
-                let root = placed.module.path.is_empty();
-                for (name, alias, _) in deps::extern_crates(&file).into_iter().filter(|_| root) {
+                let root = path.is_empty();
+                for (name, alias, _) in deps::extern_crates(file).into_iter().filter(|_| root) {
                     if let (Some(alias), Some(package)) = (alias, crates.crates.get(&name)) {
                         crates.crates.insert(alias, package.clone());
                     }
                 }
-                crates.add(&file, text.parse().unwrap_or_default());
+                crates.add(file, text.parse().unwrap_or_default());
             }
         }
         crates

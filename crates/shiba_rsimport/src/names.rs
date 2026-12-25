@@ -368,13 +368,16 @@ impl Crate {
         }
         let mut brought = Brought::default();
         Defined {
-            names: &mut brought.names,
+            names: &mut brought.inner,
             parameters: true,
         }
         .visit_file(file);
         for item in &file.items {
             if let syn::Item::Enum(item) = item {
                 brought.enums.insert(item.ident.to_string());
+            }
+            if let Some(name) = defined(item) {
+                brought.names.insert(name.to_string());
             }
         }
         brought.visit_file(file);
@@ -636,13 +639,14 @@ pub fn defined_in(file: &syn::File) -> BTreeSet<String> {
 #[derive(Default)]
 struct Brought {
     names: BTreeSet<String>,
-    /// Those of a `mod name { .. }` in it.
+    /// Those of a part of it: a `mod name { .. }` or a block.
     inner: BTreeSet<String>,
     enums: BTreeSet<String>,
     /// Whether a `use ..::*` may bring in others, of another file.
     others: bool,
     /// How many `mod name { .. }` are around.
     depth: usize,
+    blocks: usize,
 }
 
 impl<'ast> Visit<'ast> for Brought {
@@ -652,7 +656,7 @@ impl<'ast> Visit<'ast> for Brought {
         for leaf in leaves {
             let up = leaf.path.iter().take_while(|part| *part == "super").count();
             if !leaf.glob {
-                let names = match self.depth {
+                let names = match self.depth + self.blocks {
                     0 => &mut self.names,
                     _ => &mut self.inner,
                 };
@@ -670,6 +674,26 @@ impl<'ast> Visit<'ast> for Brought {
         visit::visit_item_mod(self, item);
         self.depth -= 1;
     }
+
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        self.blocks += 1;
+        visit::visit_block(self, block);
+        self.blocks -= 1;
+    }
+}
+
+/// The name of the type or module `item` defines.
+fn defined(item: &syn::Item) -> Option<&syn::Ident> {
+    Some(match item {
+        syn::Item::Struct(item) => &item.ident,
+        syn::Item::Enum(item) => &item.ident,
+        syn::Item::Union(item) => &item.ident,
+        syn::Item::Trait(item) => &item.ident,
+        syn::Item::TraitAlias(item) => &item.ident,
+        syn::Item::Type(item) => &item.ident,
+        syn::Item::Mod(item) => &item.ident,
+        _ => return None,
+    })
 }
 
 struct Defined<'a> {
@@ -680,17 +704,9 @@ struct Defined<'a> {
 
 impl<'ast> Visit<'ast> for Defined<'_> {
     fn visit_item(&mut self, item: &'ast syn::Item) {
-        let name = match item {
-            syn::Item::Struct(item) => &item.ident,
-            syn::Item::Enum(item) => &item.ident,
-            syn::Item::Union(item) => &item.ident,
-            syn::Item::Trait(item) => &item.ident,
-            syn::Item::TraitAlias(item) => &item.ident,
-            syn::Item::Type(item) => &item.ident,
-            syn::Item::Mod(item) => &item.ident,
-            _ => return visit::visit_item(self, item),
-        };
-        self.names.insert(name.to_string());
+        if let Some(name) = defined(item) {
+            self.names.insert(name.to_string());
+        }
         visit::visit_item(self, item);
     }
 
