@@ -1,0 +1,293 @@
+//! `application/x-www-form-urlencoded` text, with the API of the Rust crate
+//! `form_urlencoded` 1.
+use std::borrow::{Borrow, Cow}
+use std::convert::AsRef
+
+/// The pairs of name and value in `input`, decoded.
+pub fn parse(input: &[u8]) -> Parse<'_> {
+    Parse { input }
+}
+
+/// What [`parse`] returns.
+#[derive(Copy, Clone)]
+pub struct Parse<'a> { input: &'a [u8] }
+
+impl<'a> Iterator for Parse<'a> {
+    type Item = (Cow<'a, str>, Cow<'a, str>)
+    fn next(&mut self) -> Option<(Cow<'a, str>, Cow<'a, str>)> {
+        loop {
+            if self.input.is_empty() {
+                return None
+            }
+            let (sequence, rest) = cut(self.input, b'&')
+            self.input = rest
+            if !sequence.is_empty() {
+                let (name, value) = cut(sequence, b'=')
+                return Some((decode(name), decode(value)))
+            }
+        }
+    }
+}
+
+impl<'a> Parse<'a> {
+    /// The same pairs as `String`s.
+    pub fn into_owned(self) -> ParseIntoOwned<'a> {
+        ParseIntoOwned { inner: self }
+    }
+}
+
+/// What [`Parse::into_owned`] returns.
+pub struct ParseIntoOwned<'a> { inner: Parse<'a> }
+
+impl<'a> Iterator for ParseIntoOwned<'a> {
+    type Item = (String, String)
+    fn next(&mut self) -> Option<(String, String)> {
+        let (name, value) = self.inner.next()?
+        Some((name.into_owned(), value.into_owned()))
+    }
+}
+
+/// `input` before and after its first `byte`; all and nothing without one.
+fn cut<'a>(input: &'a [u8], byte: u8) -> (&'a [u8], &'a [u8]) {
+    let at = std::mem::find_byte(input, byte, 0)
+    if at == input.len() {
+        return (input, &[])
+    }
+    (&input[..at], &input[at + 1..])
+}
+
+fn digit(byte: Option<&u8>) -> Option<u8> {
+    match *byte? {
+        b @ b'0'..=b'9' => Some(b - b'0')
+        b @ b'a'..=b'f' => Some(b - b'a' + 10)
+        b @ b'A'..=b'F' => Some(b - b'A' + 10)
+        _ => None
+    }
+}
+
+/// `+` is a space, `%41` an `A`, and what is not UTF-8 then U+FFFD.
+fn decode(input: &[u8]) -> Cow<'_, str> {
+    let changes = fn(at: usize) -> bool {
+        input[at] == b'+' ||
+            (input[at] == b'%' && digit(input.get(at + 1)).is_some() &&
+                digit(input.get(at + 2)).is_some())
+    }
+    let Some(first) = (0..input.len()).find(
+        fn(item) {
+            let &at = item
+            changes(at)
+        },
+    ) else {
+        return match std::str::from_utf8(input) {
+            Ok(text) => Cow::Borrowed(text)
+            Err(_) => Cow::Owned(String::from_utf8_lossy(input))
+        }
+    }
+    let mut out = input[..first].to_vec()
+    let mut at = first
+    while at < input.len() {
+        if input[at] == b'+' {
+            out.push(b' ')
+        } else if input[at] == b'%' {
+            if let (Some(high), Some(low)) = (digit(input.get(at + 1)), digit(input.get(at + 2))) {
+                out.push(high * 16 + low)
+                at += 2
+            } else {
+                out.push(b'%')
+            }
+        } else {
+            out.push(input[at])
+        }
+        at += 1
+    }
+    Cow::Owned(String::from_utf8_lossy(&out))
+}
+
+/// `input` encoded, in parts.
+pub fn byte_serialize(input: &[u8]) -> ByteSerialize<'_> {
+    ByteSerialize { bytes: input }
+}
+
+/// What [`byte_serialize`] returns.
+#[derive(Debug)]
+pub struct ByteSerialize<'a> { bytes: &'a [u8] }
+
+fn kept(byte: u8) -> bool {
+    match byte {
+        b'*' | b'-' | b'.' | b'0'..=b'9' | b'A'..=b'Z' | b'_' | b'a'..=b'z' => true
+        _ => false
+    }
+}
+
+/// `%00` to `%FF`.
+const ESCAPES: &str = "%00%01%02%03%04%05%06%07%08%09%0A%0B%0C%0D%0E%0F%10%11%12%13%14%15%16%17%18%19%1A%1B%1C%1D%1E%1F%20%21%22%23%24%25%26%27%28%29%2A%2B%2C%2D%2E%2F%30%31%32%33%34%35%36%37%38%39%3A%3B%3C%3D%3E%3F%40%41%42%43%44%45%46%47%48%49%4A%4B%4C%4D%4E%4F%50%51%52%53%54%55%56%57%58%59%5A%5B%5C%5D%5E%5F%60%61%62%63%64%65%66%67%68%69%6A%6B%6C%6D%6E%6F%70%71%72%73%74%75%76%77%78%79%7A%7B%7C%7D%7E%7F%80%81%82%83%84%85%86%87%88%89%8A%8B%8C%8D%8E%8F%90%91%92%93%94%95%96%97%98%99%9A%9B%9C%9D%9E%9F%A0%A1%A2%A3%A4%A5%A6%A7%A8%A9%AA%AB%AC%AD%AE%AF%B0%B1%B2%B3%B4%B5%B6%B7%B8%B9%BA%BB%BC%BD%BE%BF%C0%C1%C2%C3%C4%C5%C6%C7%C8%C9%CA%CB%CC%CD%CE%CF%D0%D1%D2%D3%D4%D5%D6%D7%D8%D9%DA%DB%DC%DD%DE%DF%E0%E1%E2%E3%E4%E5%E6%E7%E8%E9%EA%EB%EC%ED%EE%EF%F0%F1%F2%F3%F4%F5%F6%F7%F8%F9%FA%FB%FC%FD%FE%FF"
+
+impl<'a> Iterator for ByteSerialize<'a> {
+    type Item = &'a str
+    fn next(&mut self) -> Option<&'a str> {
+        let bytes = self.bytes
+        let first = *bytes.first()?
+        if !kept(first) {
+            self.bytes = &bytes[1..]
+            let at = first as usize * 3
+            return Some(
+                if first == b' ' {
+                    "+"
+                } else {
+                    &ESCAPES[at..at + 3]
+                },
+            )
+        }
+        let end = bytes.iter().position(
+            fn(item) {
+                let &b = item
+                !kept(b)
+            },
+        ).unwrap_or(bytes.len())
+        self.bytes = &bytes[end..]
+        Some(std::str::from_utf8(&bytes[..end]).unwrap())
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        if self.bytes.is_empty() {
+            (0, Some(0))
+        } else {
+            (1, Some(self.bytes.len()))
+        }
+    }
+}
+
+/// Gives the bytes of a name or a value in another encoding.
+pub type EncodingOverride<'a> = Option<&'a dyn Fn(&str) -> Cow<'_, [u8]>>
+
+/// A name and a value: Rust's `Borrow<(K, V)>`, which leaves `K` and `V` open here.
+pub trait Pair {
+    fn name(&self) -> &str
+    fn value(&self) -> &str
+}
+
+impl<K, V> Pair for (K, V) where K: AsRef<str>, V: AsRef<str> {
+    fn name(&self) -> &str {
+        self.0.as_ref()
+    }
+    fn value(&self) -> &str {
+        self.1.as_ref()
+    }
+}
+
+impl<T> Pair for &T where T: Pair {
+    fn name(&self) -> &str {
+        (**self).name()
+    }
+    fn value(&self) -> &str {
+        (**self).value()
+    }
+}
+
+/// Where a [`Serializer`] writes.
+pub trait Target {
+    type Finished
+    fn as_mut_string(&mut self) -> &mut String
+    fn finish(self) -> Self::Finished
+}
+
+impl Target for String {
+    type Finished = String
+    fn as_mut_string(&mut self) -> &mut String {
+        self
+    }
+    fn finish(self) -> String {
+        self
+    }
+}
+
+impl<'a> Target for &'a mut String {
+    type Finished = &'a mut String
+    fn as_mut_string(&mut self) -> &mut String {
+        self
+    }
+    fn finish(self) -> &'a mut String {
+        self
+    }
+}
+
+/// Writes pairs of name and value.
+pub struct Serializer<'a, T> where T: Target {
+    target: Option<T>
+    start_position: usize
+    encoding: EncodingOverride<'a>
+}
+
+impl<'a, T> Serializer<'a, T> where T: Target {
+    /// What `target` holds is taken as pairs already written.
+    pub fn new(target: T) -> Serializer<'a, T> {
+        Serializer::for_suffix(target, 0)
+    }
+    /// The same for what `target` holds after `start_position`, or its end.
+    pub fn for_suffix(mut target: T, start_position: usize) -> Serializer<'a, T> {
+        let start_position = start_position.min(target.as_mut_string().len())
+        Serializer { target: Some(target), start_position, encoding: None }
+    }
+    fn string(&mut self) -> &mut String {
+        self.target.as_mut().expect("url::form_urlencoded::Serializer finished").as_mut_string()
+    }
+    /// Removes every pair. Panics after `finish`, as the methods below do.
+    pub fn clear(&mut self) -> &mut Serializer<'a, T> {
+        let start = self.start_position
+        self.string().truncate(start)
+        self
+    }
+    /// The encoding of the names and values from now on.
+    pub fn encoding_override(&mut self, new: EncodingOverride<'a>) -> &mut Serializer<'a, T> {
+        self.encoding = new
+        self
+    }
+    pub fn append_pair(&mut self, name: &str, value: &str) -> &mut Serializer<'a, T> {
+        self.append_key_only(name)
+        self.string().push('=')
+        self.append_encoded(value)
+        self
+    }
+    pub fn append_key_only(&mut self, name: &str) -> &mut Serializer<'a, T> {
+        let start = self.start_position
+        let string = self.string()
+        if string.len() > start {
+            string.push('&')
+        }
+        self.append_encoded(name)
+        self
+    }
+    fn append_encoded(&mut self, text: &str) {
+        let encoding = self.encoding
+        let bytes = match encoding {
+            Some(encode) => encode(text)
+            None => Cow::Borrowed(text.as_bytes())
+        }
+        let string = self.string()
+        for part in byte_serialize(&bytes) {
+            string.push_str(part)
+        }
+    }
+    pub fn extend_pairs<I>(&mut self, iter: I) -> &mut Serializer<'a, T> where I: IntoIterator,
+        I::Item: Pair {
+        self.string()
+        for pair in iter {
+            self.append_pair(pair.name(), pair.value())
+        }
+        self
+    }
+    pub fn extend_keys_only<I, K>(&mut self, iter: I) -> &mut Serializer<
+        'a,
+        T,
+    > where I: IntoIterator, I::Item: Borrow<K>, K: AsRef<str> {
+        self.string()
+        for key in iter {
+            let key: &K = key.borrow()
+            self.append_key_only(key.as_ref())
+        }
+        self
+    }
+    /// The target. Panics the second time.
+    pub fn finish(&mut self) -> T::Finished {
+        self.target.take().expect("url::form_urlencoded::Serializer double finish").finish()
+    }
+}

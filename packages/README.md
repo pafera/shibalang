@@ -89,11 +89,13 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_chrono_tz`](rs_chrono_tz/README.md) | the zones of the tz database, as `chrono-tz` 0.10 |
 | [`rs_dirs`](rs_dirs/README.md) | the user's directories, as `dirs` 6 |
 | [`rs_fancy_regex`](rs_fancy_regex/README.md) | regular expressions with look-around, as `fancy-regex` |
+| [`rs_form_urlencoded`](rs_form_urlencoded/README.md) | form and query text, as `form_urlencoded` 1 |
 | [`rs_futures`](rs_futures/README.md) | streams, sinks and `join_all` on threads, as `futures` 0.3 |
 | [`rs_getrandom`](rs_getrandom/README.md) | random bytes, as `getrandom` |
 | [`rs_http`](rs_http/README.md) | the types of `http` 1 |
 | [`rs_keyring_core`](rs_keyring_core/README.md) | passwords, as `keyring-core` 1 |
 | [`rs_libc`](rs_libc/README.md) | process, user and clock calls of `libc` |
+| [`rs_memchr`](rs_memchr/README.md) | byte and substring search, as `memchr` 2 |
 | [`rs_plist`](rs_plist/README.md) | property lists, as `plist` |
 | [`rs_portable_pty`](rs_portable_pty/README.md) | programs in a terminal, as `portable-pty` |
 | [`rs_rand`](rs_rand/README.md) | the common part of `rand` 0.9 |
