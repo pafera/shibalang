@@ -1,0 +1,70 @@
+//! SHA-1 with the API of the Rust crate `sha1`, over `digest`.
+use std::convert::AsBytes
+use std::fmt::{Debug, Formatter}
+use std::io::{Error, Write}
+
+pub use rs_sha2::Digest
+
+/// SHA-1. Two texts with the same hash are cheap to make: it is for old formats.
+#[derive(Clone)]
+pub struct Sha1 { inner: digest::sha1::Sha1 }
+
+impl Digest for Sha1 {
+    type Output = [u8; 20]
+    fn new() -> Sha1 {
+        Sha1 { inner: digest::sha1::Sha1::new() }
+    }
+    fn update<T>(&mut self, data: T) where T: AsBytes {
+        self.inner.update(data.byte_slice())
+    }
+    fn block_size() -> usize {
+        64
+    }
+    fn output_size() -> usize {
+        20
+    }
+    fn finalize(self) -> [u8; 20] {
+        self.inner.finish()
+    }
+}
+
+impl Default for Sha1 {
+    fn default() -> Sha1 {
+        Sha1::new()
+    }
+}
+
+impl Debug for Sha1 {
+    fn fmt(&self, f: &mut Formatter<'_>) {
+        f.write_str("Sha1 { .. }")
+    }
+}
+
+/// Takes in what is written, so `std::io::copy` hashes a file.
+impl Write for Sha1 {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, Error> {
+        self.update(buffer)
+        Ok(buffer.len())
+    }
+}
+
+/// The vectors of FIPS 180-4 and RFC 3174.
+#[test]
+fn standard_vectors() {
+    let hex = fn(hash: [u8; 20]) -> String {
+        hash.iter().map(fn(b) { format("{b:02x}") }).collect()
+    }
+    assert_eq(hex(Sha1::digest("abc")), "a9993e364706816aba3e25717850c26c9cd0d89d")
+    assert_eq(hex(Sha1::digest("")), "da39a3ee5e6b4b0d3255bfef95601890afd80709")
+    let long = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+    assert_eq(hex(Sha1::digest(long)), "84983e441c3bd26ebaae4aa1f95129e5e54670f1")
+    let mut hasher = Sha1::new()
+    for _ in 0..1000 {
+        hasher.update("a".repeat(1000))
+    }
+    assert_eq(hex(hasher.finalize_reset()), "34aa973cd4c4daa4f61eeb2bdbad27316534016f")
+    assert_eq(
+        hex(hasher.chain_update("a").chain_update("bc").finalize()),
+        "a9993e364706816aba3e25717850c26c9cd0d89d",
+    )
+}

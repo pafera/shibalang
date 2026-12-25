@@ -1,0 +1,551 @@
+//! Codes that change with time, RFC 6238, with the API of the Rust crate `totp-rs` 5.7.
+use std::convert::AsRef
+use std::fmt
+use std::time::{SystemTime, UNIX_EPOCH}
+
+use digest::ct_eq
+#[cfg(feature = "otpauth")]
+pub use link::ParseError
+pub use rfc::{Rfc6238, Rfc6238Error}
+use rs_hmac::{Hmac, Mac}
+use rs_sha1::Sha1
+use rs_sha2::{Sha256, Sha512}
+pub use secret::{Secret, SecretParseError}
+pub use url_error::TotpUrlError
+
+/// Alphabet for Steam tokens.
+#[cfg(feature = "steam")]
+const STEAM_CHARS: &str = "23456789BCDFGHJKMNPQRTVWXY"
+
+/// Algorithm enum holds the three standards algorithms for TOTP as per the [reference implementation](https://tools.ietf.org/html/rfc6238#appendix-A)
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub enum Algorithm {
+    /// HMAC-SHA1 is the default algorithm of most TOTP implementations.
+    /// Some will outright ignore the algorithm parameter to force using SHA1, leading to confusion.
+    SHA1
+    /// HMAC-SHA256. Supported in theory according to [yubico](https://docs.yubico.com/yesdk/users-manual/application-oath/uri-string-format.html).
+    /// Ignored in practice by most.
+    SHA256
+    /// HMAC-SHA512. Supported in theory according to [yubico](https://docs.yubico.com/yesdk/users-manual/application-oath/uri-string-format.html).
+    /// Ignored in practice by most.
+    SHA512
+    /// Steam TOTP token algorithm.
+    #[cfg(feature = "steam")]
+    Steam
+}
+
+impl Default for Algorithm {
+    fn default() -> Self {
+        Algorithm::SHA1
+    }
+}
+
+impl fmt::Display for Algorithm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        match self {
+            Algorithm::SHA1 => f.write_str("SHA1")
+            Algorithm::SHA256 => f.write_str("SHA256")
+            Algorithm::SHA512 => f.write_str("SHA512")
+            #[cfg(feature = "steam")]
+            Algorithm::Steam => f.write_str("SHA1")
+        }
+    }
+}
+
+impl Algorithm {
+    fn hash<D>(mut digest: D, data: &[u8]) -> Vec<u8> where D: Mac {
+        digest.update(data)
+        digest.finalize().into_bytes().as_ref().to_vec()
+    }
+    fn sign(&self, key: &[u8], data: &[u8]) -> Vec<u8> {
+        match self {
+            Algorithm::SHA1 => Algorithm::hash(Hmac::<Sha1>::new_from_slice(key).unwrap(), data)
+            Algorithm::SHA256 => Algorithm::hash(Hmac::<Sha256>::new_from_slice(key).unwrap(), data)
+            Algorithm::SHA512 => Algorithm::hash(Hmac::<Sha512>::new_from_slice(key).unwrap(), data)
+            #[cfg(feature = "steam")]
+            Algorithm::Steam => Algorithm::hash(Hmac::<Sha1>::new_from_slice(key).unwrap(), data)
+        }
+    }
+}
+
+/// The clock is before 1970.
+#[derive(Clone, Debug)]
+pub struct SystemTimeError
+
+impl fmt::Display for SystemTimeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.write_str("second time provided was later than self")
+    }
+}
+
+impl std::error::Error for SystemTimeError {}
+
+fn system_time() -> Result<u64, SystemTimeError> {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(fn(t) { t.as_secs() }).ok_or(SystemTimeError)
+}
+
+/// TOTP holds informations as to how to generate an auth code and validate it. Its [secret](struct.TOTP.html#structfield.secret) field is sensitive data, treat it accordingly
+#[derive(Debug, Clone)]
+pub struct TOTP {
+    /// SHA-1 is the most widespread algorithm used, and for totp pursposes, SHA-1 hash collisions are [not a problem](https://tools.ietf.org/html/rfc4226#appendix-B.2) as HMAC-SHA-1 is not impacted. It's also the main one cited in [rfc-6238](https://tools.ietf.org/html/rfc6238#section-3) even though the [reference implementation](https://tools.ietf.org/html/rfc6238#appendix-A) permits the use of SHA-1, SHA-256 and SHA-512. Not all clients support other algorithms then SHA-1
+    pub algorithm: Algorithm
+    /// The number of digits composing the auth code. Per [rfc-4226](https://tools.ietf.org/html/rfc4226#section-5.3), this can oscilate between 6 and 8 digits
+    pub digits: usize
+    /// Number of steps allowed as network delay. 1 would mean one step before current step and one step after are valids. The recommended value per [rfc-6238](https://tools.ietf.org/html/rfc6238#section-5.2) is 1. Anything more is sketchy, and anyone recommending more is, by definition, ugly and stupid
+    pub skew: u8
+    /// Duration in seconds of a step. The recommended value per [rfc-6238](https://tools.ietf.org/html/rfc6238#section-5.2) is 30 seconds
+    pub step: u64
+    /// As per [rfc-4226](https://tools.ietf.org/html/rfc4226#section-4) the secret should come from a strong source, most likely a CSPRNG. It should be at least 128 bits, but 160 are recommended
+    ///
+    /// non-encoded value
+    pub secret: Vec<u8>
+    /// The "Github" part of "Github:constantoine@github.com". Must not contain a colon `:`
+    /// For example, the name of your service/website.
+    /// Not mandatory, but strongly recommended!
+    #[cfg(feature = "otpauth")]
+    pub issuer: Option<String>
+    /// The "constantoine@github.com" part of "Github:constantoine@github.com". Must not contain a colon `:`
+    /// For example, the name of your user's account.
+    #[cfg(feature = "otpauth")]
+    pub account_name: String
+}
+
+impl PartialEq for TOTP {
+    /// Will not check for issuer and account_name equality
+    /// As they aren't taken in account for token generation/token checking
+    fn eq(&self, other: &Self) -> bool {
+        if self.algorithm != other.algorithm {
+            return false
+        }
+        if self.digits != other.digits {
+            return false
+        }
+        if self.skew != other.skew {
+            return false
+        }
+        if self.step != other.step {
+            return false
+        }
+        ct_eq(&self.secret, &other.secret)
+    }
+}
+
+#[cfg(feature = "otpauth")]
+impl std::fmt::Display for TOTP {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.write_str(
+            &format(
+                "digits: {}; step: {}; alg: {}; issuer: <{}>({})",
+                self.digits,
+                self.step,
+                self.algorithm,
+                self.issuer.clone().unwrap_or_else(fn() { "None".to_string() }),
+                self.account_name,
+            ),
+        )
+    }
+}
+
+#[cfg(not(feature = "otpauth"))]
+impl std::fmt::Display for TOTP {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.write_str(
+            &format("digits: {}; step: {}; alg: {}", self.digits, self.step, self.algorithm),
+        )
+    }
+}
+
+#[cfg(all(feature = "gen_secret", not(feature = "otpauth")))]
+// because `Default` is implemented regardless of `otpauth` feature we don't specify it here
+impl Default for TOTP {
+    fn default() -> Self {
+        TOTP::new(Algorithm::SHA1, 6, 1, 30, Secret::generate_secret().to_bytes().unwrap()).unwrap()
+    }
+}
+
+#[cfg(all(feature = "gen_secret", feature = "otpauth"))]
+impl Default for TOTP {
+    fn default() -> Self {
+        TOTP::new(
+            Algorithm::SHA1,
+            6,
+            1,
+            30,
+            Secret::generate_secret().to_bytes().unwrap(),
+            None,
+            "".to_string(),
+        ).unwrap()
+    }
+}
+
+impl TOTP {
+    /// Will create a new instance of TOTP with given parameters. See [the doc](struct.TOTP.html#fields) for reference as to how to choose those values
+    ///
+    /// # Description
+    /// * `secret`: expect a non-encoded value, to pass in base32 string use `Secret::Encoded(String)`
+    /// * `digits`: MUST be between 6 & 8
+    /// * `secret`: Must have bitsize of at least 128
+    /// * `account_name`: Must not contain `:`
+    /// * `issuer`: Must not contain `:`
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use totp_rs::{Secret, TOTP, Algorithm};
+    /// let secret = Secret::Encoded("OBWGC2LOFVZXI4TJNZTS243FMNZGK5BNGEZDG".to_string());
+    /// let totp = TOTP::new(Algorithm::SHA1, 6, 1, 30, secret.to_bytes().unwrap(), None, "".to_string()).unwrap();
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Will return an error if the `digit` or `secret` size is invalid or if `issuer` or `label` contain the character ':'
+    #[cfg(feature = "otpauth")]
+    pub fn new(
+        algorithm: Algorithm,
+        digits: usize,
+        skew: u8,
+        step: u64,
+        mut secret: Vec<u8>,
+        issuer: Option<String>,
+        account_name: String,
+    ) -> Result<TOTP, TotpUrlError> {
+        let validate = fn() {
+            pkg::rfc::assert_digits(&digits)?
+            pkg::rfc::assert_secret_length(&secret)?
+            if issuer.is_some() && issuer.as_ref().unwrap().contains(':') {
+                return Err(TotpUrlError::Issuer(issuer.as_ref().unwrap().to_string()))
+            }
+            if account_name.contains(':') {
+                return Err(TotpUrlError::AccountName(account_name.clone()))
+            }
+            Ok(())
+        }
+        if let Err(e) = validate() {
+            return Err(e)
+        }
+        Ok(Self::new_unchecked(algorithm, digits, skew, step, secret, issuer, account_name))
+    }
+    /// Will create a new instance of TOTP with given parameters. See [the doc](struct.TOTP.html#fields) for reference as to how to choose those values. This is unchecked and does not check the `digits` and `secret` size
+    ///
+    /// # Description
+    /// * `secret`: expect a non-encoded value, to pass in base32 string use `Secret::Encoded(String)`
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use totp_rs::{Secret, TOTP, Algorithm};
+    /// let secret = Secret::Encoded("OBWGC2LOFVZXI4TJNZTS243FMNZGK5BNGEZDG".to_string());
+    /// let totp = TOTP::new_unchecked(Algorithm::SHA1, 6, 1, 30, secret.to_bytes().unwrap(), None, "".to_string());
+    /// ```
+    #[cfg(feature = "otpauth")]
+    pub fn new_unchecked(
+        algorithm: Algorithm,
+        digits: usize,
+        skew: u8,
+        step: u64,
+        secret: Vec<u8>,
+        issuer: Option<String>,
+        account_name: String,
+    ) -> TOTP {
+        TOTP {
+            algorithm,
+            digits,
+            skew,
+            step,
+            secret,
+            issuer,
+            account_name,
+        }
+    }
+    /// Will create a new instance of TOTP with given parameters. See [the doc](struct.TOTP.html#fields) for reference as to how to choose those values
+    ///
+    /// # Description
+    /// * `secret`: expect a non-encoded value, to pass in base32 string use `Secret::Encoded(String)`
+    /// * `digits`: MUST be between 6 & 8
+    /// * `secret`: Must have bitsize of at least 128
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use totp_rs::{Secret, TOTP, Algorithm};
+    /// let secret = Secret::Encoded("OBWGC2LOFVZXI4TJNZTS243FMNZGK5BNGEZDG".to_string());
+    /// let totp = TOTP::new(Algorithm::SHA1, 6, 1, 30, secret.to_bytes().unwrap()).unwrap();
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Will return an error if the `digit` or `secret` size is invalid
+    #[cfg(not(feature = "otpauth"))]
+    pub fn new(
+        algorithm: Algorithm,
+        digits: usize,
+        skew: u8,
+        step: u64,
+        mut secret: Vec<u8>,
+    ) -> Result<TOTP, TotpUrlError> {
+        let validate = fn() {
+            pkg::rfc::assert_digits(&digits)?
+            pkg::rfc::assert_secret_length(&secret)?
+            Ok(())
+        }
+        if let Err(e) = validate() {
+            return Err(e)
+        }
+        Ok(Self::new_unchecked(algorithm, digits, skew, step, secret))
+    }
+    /// Will create a new instance of TOTP with given parameters. See [the doc](struct.TOTP.html#fields) for reference as to how to choose those values. This is unchecked and does not check the `digits` and `secret` size
+    ///
+    /// # Description
+    /// * `secret`: expect a non-encoded value, to pass in base32 string use `Secret::Encoded(String)`
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use totp_rs::{Secret, TOTP, Algorithm};
+    /// let secret = Secret::Encoded("OBWGC2LOFVZXI4TJNZTS243FMNZGK5BNGEZDG".to_string());
+    /// let totp = TOTP::new_unchecked(Algorithm::SHA1, 6, 1, 30, secret.to_bytes().unwrap());
+    /// ```
+    #[cfg(not(feature = "otpauth"))]
+    pub fn new_unchecked(
+        algorithm: Algorithm,
+        digits: usize,
+        skew: u8,
+        step: u64,
+        secret: Vec<u8>,
+    ) -> TOTP {
+        TOTP {
+            algorithm,
+            digits,
+            skew,
+            step,
+            secret,
+        }
+    }
+    /// Will create a new instance of TOTP from the given [Rfc6238](struct.Rfc6238.html) struct
+    ///
+    /// # Errors
+    ///
+    /// Will return an error in case issuer or label contain the character ':'
+    pub fn from_rfc6238(rfc: Rfc6238) -> Result<TOTP, TotpUrlError> {
+        TOTP::try_from(rfc)
+    }
+    /// Will sign the given timestamp
+    pub fn sign(&self, time: u64) -> Vec<u8> {
+        self.algorithm.sign(&self.secret, (time / self.step).to_be_bytes().as_ref())
+    }
+    /// Will generate a token given the provided timestamp in seconds
+    pub fn generate(&self, time: u64) -> String {
+        let result: &[u8] = &self.sign(time)
+        let offset = (*result.last().unwrap() & 15) as usize
+        let mut result = u32::from_be_bytes(result[offset..offset + 4].try_into().unwrap()) &
+            0x7fff_ffff
+        match self.algorithm {
+            Algorithm::SHA1 | Algorithm::SHA256 | Algorithm::SHA512 => format(
+                "{1:00$}",
+                self.digits,
+                result % 10_u32.wrapping_pow(u32::saturating_from(self.digits)),
+            )
+            #[cfg(feature = "steam")]
+            Algorithm::Steam => (0..self.digits).map(
+                fn(_) {
+                    let c = STEAM_CHARS.chars().nth((result % 26) as usize).unwrap()
+                    result /= 26
+                    c
+                },
+            ).collect()
+        }
+    }
+    /// Returns the timestamp of the first second for the next step
+    /// given the provided timestamp in seconds
+    pub fn next_step(&self, time: u64) -> u64 {
+        (time / self.step).wrapping_add(1).wrapping_mul(self.step)
+    }
+    /// Returns the timestamp of the first second of the next step
+    /// According to system time
+    pub fn next_step_current(&self) -> Result<u64, SystemTimeError> {
+        let t = system_time()?
+        Ok(self.next_step(t))
+    }
+    /// Give the ttl (in seconds) of the current token
+    pub fn ttl(&self) -> Result<u64, SystemTimeError> {
+        let t = system_time()?
+        Ok(self.step - t % self.step)
+    }
+    /// Generate a token from the current system time
+    pub fn generate_current(&self) -> Result<String, SystemTimeError> {
+        let t = system_time()?
+        Ok(self.generate(t))
+    }
+    /// Will check if token is valid given the provided timestamp in seconds, accounting [skew](struct.TOTP.html#structfield.skew)
+    pub fn check(&self, token: &str, time: u64) -> bool {
+        // Rust's release build wraps too: near 1970 some steps are before it.
+        let basestep = (time / self.step).wrapping_sub(self.skew as u64)
+        for i in 0..self.skew as u16 * 2 + 1 {
+            let step_time = basestep.wrapping_add(i as u64).wrapping_mul(self.step)
+            if ct_eq(self.generate(step_time).as_bytes(), token.as_bytes()) {
+                return true
+            }
+        }
+        false
+    }
+    /// Will check if token is valid by current system time, accounting [skew](struct.TOTP.html#structfield.skew)
+    pub fn check_current(&self, token: &str) -> Result<bool, SystemTimeError> {
+        let t = system_time()?
+        Ok(self.check(token, t))
+    }
+    /// Will return the base32 representation of the secret, which might be useful when users want to manually add the secret to their authenticator
+    pub fn get_secret_base32(&self) -> String {
+        base32::base32_encode(&self.secret)
+    }
+    /// Generate a TOTP from the standard otpauth URL
+    #[cfg(feature = "otpauth")]
+    pub fn from_url<S>(url: S) -> Result<TOTP, TotpUrlError> where S: AsRef<str> {
+        let (algorithm, digits, skew, step, secret, issuer, account_name) = Self::parts_from_url(
+            url,
+        )?
+        TOTP::new(algorithm, digits, skew, step, secret, issuer, account_name)
+    }
+    /// Generate a TOTP from the standard otpauth URL, using `TOTP::new_unchecked` internally
+    #[cfg(feature = "otpauth")]
+    pub fn from_url_unchecked<S>(url: S) -> Result<TOTP, TotpUrlError> where S: AsRef<str> {
+        let (algorithm, digits, skew, step, secret, issuer, account_name) = Self::parts_from_url(
+            url,
+        )?
+        Ok(TOTP::new_unchecked(algorithm, digits, skew, step, secret, issuer, account_name))
+    }
+    /// Parse the TOTP parts from the standard otpauth URL
+    #[cfg(feature = "otpauth")]
+    fn parts_from_url<S>(url: S) -> Result<
+        (Algorithm, usize, u8, u64, Vec<u8>, Option<String>, String),
+        TotpUrlError,
+    > where S: AsRef<str> {
+        let mut algorithm = Algorithm::SHA1
+        let mut digits = 6
+        let mut step = 30
+        let mut secret = Vec::new()
+        let mut issuer: Option<String> = None
+        let mut account_name: String
+        let url = link::Link::parse(url.as_ref()).map_err(TotpUrlError::Url)?
+        if url.scheme != "otpauth" {
+            return Err(TotpUrlError::Scheme(url.scheme))
+        }
+        match url.host {
+            "totp" => {}
+            #[cfg(feature = "steam")]
+            "steam" => {
+                algorithm = Algorithm::Steam
+            }
+            _ => {
+                return Err(TotpUrlError::Host(url.host))
+            }
+        }
+        let path = url.path.trim_start_matches('/')
+        let path = link::url_decode(path).ok_or_else(
+            fn() { TotpUrlError::AccountNameDecoding(path.to_string()) },
+        )?
+        if let Some((before, after)) = path.split_once(':') {
+            issuer = Some(before.to_string())
+            account_name = after.to_string()
+        } else {
+            account_name = path
+        }
+        account_name = link::url_decode(&account_name).ok_or_else(
+            fn() { TotpUrlError::AccountName(account_name.clone()) },
+        )?
+        for (key, value) in url.pairs() {
+            match key {
+                #[cfg(feature = "steam")]
+                "algorithm" if algorithm == Algorithm::Steam => {
+                    // Do not change used algorithm if this is Steam
+                }
+                "algorithm" => {
+                    algorithm = match value.to_uppercase().as_str() {
+                        "SHA1" => Algorithm::SHA1
+                        "SHA256" => Algorithm::SHA256
+                        "SHA512" => Algorithm::SHA512
+                        _ => return Err(TotpUrlError::Algorithm(value.to_string()))
+                    }
+                }
+                "digits" => {
+                    digits = value.parse::<usize>().map_err(
+                        fn(_) { TotpUrlError::Digits(value.to_string()) },
+                    )?
+                }
+                "period" => {
+                    step = value.parse::<u64>().map_err(
+                        fn(_) { TotpUrlError::Step(value.to_string()) },
+                    )?
+                }
+                "secret" => {
+                    secret = base32::base32_decode(&value).ok_or_else(
+                        fn() { TotpUrlError::Secret(value.clone()) },
+                    )?
+                }
+                #[cfg(feature = "steam")]
+                "issuer" if value.to_lowercase() == "steam" => {
+                    algorithm = Algorithm::Steam
+                    digits = 5
+                    issuer = Some(value.into())
+                }
+                "issuer" => {
+                    let param_issuer: String = value.into()
+                    if issuer.is_some() && param_issuer.as_str() != issuer.as_ref().unwrap() {
+                        return Err(
+                            TotpUrlError::IssuerMistmatch(
+                                issuer.as_ref().unwrap().to_string(),
+                                param_issuer,
+                            ),
+                        )
+                    }
+                    issuer = Some(param_issuer)
+                    #[cfg(feature = "steam")]
+                    if issuer == Some("Steam".into()) {
+                        algorithm = Algorithm::Steam
+                    }
+                }
+                _ => {}
+            }
+        }
+        #[cfg(feature = "steam")]
+        if algorithm == Algorithm::Steam {
+            digits = 5
+            step = 30
+            issuer = Some("Steam".into())
+        }
+        if secret.is_empty() {
+            return Err(TotpUrlError::Secret("".to_string()))
+        }
+        Ok((algorithm, digits, 1, step, std::mem::take(&mut secret), issuer, account_name))
+    }
+    /// Will generate a standard URL used to automatically add TOTP auths. Usually used with qr codes
+    ///
+    /// Label and issuer will be URL-encoded if needed be
+    /// Secret will be base 32'd without padding, as per RFC.
+    #[cfg(feature = "otpauth")]
+    pub fn get_url(&self) -> String {
+        let mut host = "totp"
+        #[cfg(feature = "steam")]
+        if self.algorithm == Algorithm::Steam {
+            host = "steam"
+        }
+        let account_name = link::url_encode(&self.account_name)
+        let mut params = vec![format("secret={}", self.get_secret_base32())]
+        if self.digits != 6 {
+            params.push(format("digits={}", self.digits))
+        }
+        if self.algorithm != Algorithm::SHA1 {
+            params.push(format("algorithm={}", self.algorithm))
+        }
+        let label = if let Some(issuer) = &self.issuer {
+            let issuer = link::url_encode(issuer)
+            params.push(format("issuer={issuer}"))
+            format("{issuer}:{account_name}")
+        } else {
+            account_name
+        }
+        if self.step != 30 {
+            params.push(format("period={}", self.step))
+        }
+        format("otpauth://{host}/{label}?{}", params.join("&"))
+    }
+}

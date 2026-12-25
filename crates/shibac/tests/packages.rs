@@ -40,7 +40,14 @@ fn shibac(dir: &Path, args: &[&str]) -> (bool, String) {
 /// on every system, but their tests build C that only Unix compilers accept.
 const NO_WINDOWS_BACKEND: &[&str] = &["fonts", "usernotify"];
 
-/// `name` is canonical and its tests pass.
+/// The features a package's tests also run with.
+const FEATURES: &[(&str, &str)] = &[
+    ("rs_totp_rs", "otpauth"),
+    ("rs_totp_rs", "gen_secret,steam"),
+    ("rs_totp_rs", "otpauth,gen_secret,steam"),
+];
+
+/// `name` is canonical and its tests pass, with each set of its features.
 fn canonical_and_green(name: &str) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../packages")
@@ -56,9 +63,16 @@ fn canonical_and_green(name: &str) {
     } else {
         &["test"]
     };
-    let (ok, text) = shibac(&dir, args);
-    assert!(ok, "{name} fails its tests:\n{text}");
-    assert!(text.contains("0 failed"), "{name}:\n{text}");
+    let sets = (FEATURES.iter()).filter(|(package, _)| *package == name);
+    for features in std::iter::once("").chain(sets.map(|(_, set)| *set)) {
+        let mut args = args.to_vec();
+        if !features.is_empty() {
+            args.extend(["--features", features]);
+        }
+        let (ok, text) = shibac(&dir, &args);
+        assert!(ok, "{name} fails its tests with [{features}]:\n{text}");
+        assert!(text.contains("0 failed"), "{name} [{features}]:\n{text}");
+    }
     works_as_a_dependency(name, &dir);
 }
 
@@ -127,6 +141,7 @@ every_package!(
     rs_fancy_regex,
     rs_futures,
     rs_getrandom,
+    rs_hmac,
     rs_http,
     rs_keyring_core,
     rs_libc,
@@ -136,6 +151,7 @@ every_package!(
     rs_regex,
     rs_rusqlite,
     rs_rust_decimal,
+    rs_sha1,
     rs_sha2,
     rs_sqlparser,
     rs_sysinfo,
@@ -143,6 +159,7 @@ every_package!(
     rs_tokio_postgres,
     rs_tokio_util,
     rs_toml,
+    rs_totp_rs,
     rs_tracing,
     rs_tracing_subscriber,
     rs_tungstenite,

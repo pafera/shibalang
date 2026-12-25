@@ -1,14 +1,39 @@
 //! SHA-2 with the API of the Rust crate `sha2`, over `digest`.
 use std::convert::AsBytes
+use std::convert::AsRef
+use std::fmt::{Debug, Formatter}
+use std::io::{Error, Write}
 
 /// A hash function and its state.
-pub trait Digest: Sized {
-    type Output
+pub trait Digest: Sized + Clone {
+    type Output: AsRef<[u8]>
     fn new() -> Self
     /// Take in more bytes.
     fn update<T>(&mut self, data: T) where T: AsBytes
     /// The hash of everything taken in.
     fn finalize(self) -> Self::Output
+    /// The bytes the function takes in at a time.
+    fn block_size() -> usize
+    /// The length of a hash.
+    fn output_size() -> usize
+    /// A state that has taken in `data`.
+    fn new_with_prefix<T>(data: T) -> Self where T: AsBytes {
+        Self::new().chain_update(data)
+    }
+    /// [`Digest::update`] for a chain of calls.
+    fn chain_update<T>(self, data: T) -> Self where T: AsBytes {
+        let mut hasher = self
+        hasher.update(data)
+        hasher
+    }
+    /// Forgets what was taken in.
+    fn reset(&mut self) {
+        *self = Self::new()
+    }
+    /// The hash, and a state that is new again.
+    fn finalize_reset(&mut self) -> Self::Output {
+        std::mem::replace(self, Self::new()).finalize()
+    }
     /// The hash of `data`.
     fn digest<T>(data: T) -> Self::Output where T: AsBytes {
         let mut hasher = Self::new()
@@ -18,6 +43,7 @@ pub trait Digest: Sized {
 }
 
 /// SHA-256.
+#[derive(Clone)]
 pub struct Sha256 { inner: digest::sha256::Sha256 }
 
 impl Digest for Sha256 {
@@ -28,12 +54,39 @@ impl Digest for Sha256 {
     fn update<T>(&mut self, data: T) where T: AsBytes {
         self.inner.update(data.byte_slice())
     }
+    fn block_size() -> usize {
+        64
+    }
+    fn output_size() -> usize {
+        32
+    }
     fn finalize(self) -> [u8; 32] {
         self.inner.finish()
     }
 }
 
+impl Default for Sha256 {
+    fn default() -> Sha256 {
+        Sha256::new()
+    }
+}
+
+impl Debug for Sha256 {
+    fn fmt(&self, f: &mut Formatter<'_>) {
+        f.write_str("Sha256 { .. }")
+    }
+}
+
+/// Takes in what is written, so `std::io::copy` hashes a file.
+impl Write for Sha256 {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, Error> {
+        self.update(buffer)
+        Ok(buffer.len())
+    }
+}
+
 /// SHA-512.
+#[derive(Clone)]
 pub struct Sha512 { inner: digest::sha512::Sha512 }
 
 impl Digest for Sha512 {
@@ -44,7 +97,33 @@ impl Digest for Sha512 {
     fn update<T>(&mut self, data: T) where T: AsBytes {
         self.inner.update(data.byte_slice())
     }
+    fn block_size() -> usize {
+        128
+    }
+    fn output_size() -> usize {
+        64
+    }
     fn finalize(self) -> [u8; 64] {
         self.inner.finish()
+    }
+}
+
+impl Default for Sha512 {
+    fn default() -> Sha512 {
+        Sha512::new()
+    }
+}
+
+impl Debug for Sha512 {
+    fn fmt(&self, f: &mut Formatter<'_>) {
+        f.write_str("Sha512 { .. }")
+    }
+}
+
+/// Takes in what is written, so `std::io::copy` hashes a file.
+impl Write for Sha512 {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, Error> {
+        self.update(buffer)
+        Ok(buffer.len())
     }
 }
