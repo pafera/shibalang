@@ -53,13 +53,16 @@ fn a_waiting_writer_goes_before_later_readers() {
     tasks.push(
         spawn(
             move fn() {
-                shared.write().push(1)
+                let mut held = shared.write()
+                held.push(1)
                 told.lock().push("write")
             },
         ),
     )
-    time::sleep(ms(20))
-    assert(lock.try_read().is_err())
+    // Until the writer waits.
+    while lock.try_read().is_ok() {
+        time::sleep(ms(1))
+    }
     let (shared, told) = (lock.clone(), order.clone())
     tasks.push(
         spawn(
