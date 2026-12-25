@@ -1,0 +1,15 @@
+[package]
+name = "rs_deadpool_redis"
+version = "0.1.0"
+description = "the connection pool of the Rust crate deadpool-redis 0.18, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies]
+rs_redis = { path = "../rs_redis" }
+rs_tokio = { path = "../rs_tokio" }
+
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"

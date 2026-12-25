@@ -95,6 +95,14 @@ package = "csv"
 [rusqlite]
 package = "sqlite"
 
+[redis]
+package = "rs_redis"
+advice = "the same names, and each call waits for its answer; without TLS, clusters and streams"
+
+[deadpool-redis]
+package = "rs_deadpool_redis"
+advice = "the same names, and `get` waits for a connection; without hooks"
+
 [keyring-core]
 package = "keyring"
 

@@ -1,0 +1,203 @@
+//! A connection for messages.
+use std::collections::VecDeque
+use std::sync::Mutex
+
+use aio::multiplexed::Task
+use args::ToRedisArgs
+use client::Line
+use cmd::cmd
+use error::RedisError
+use error::RedisResult
+use msg::Msg
+use parser::Reader
+use rs_futures::Stream
+use rs_tokio::io::AsyncReadExt
+use rs_tokio::io::AsyncWriteExt
+use rs_tokio::net::OwnedReadHalf
+use rs_tokio::net::OwnedWriteHalf
+use rs_tokio::sync::mpsc
+use rs_tokio::sync::oneshot
+use value::PushInfo
+use value::Value
+
+struct Request {
+    bytes: Vec<u8>
+    answer: oneshot::Sender<RedisResult<()>>
+}
+
+/// The half that chooses the channels.
+#[derive(Clone)]
+pub struct PubSubSink { requests: mpsc::UnboundedSender<Request> }
+
+/// The half that the messages come from. The connection ends with it.
+pub struct PubSubStream {
+    messages: mpsc::UnboundedReceiver<Msg>
+    _task: Task
+}
+
+/// A connection that gets the messages of the channels it asked for.
+pub struct PubSub {
+    sink: PubSubSink
+    stream: PubSubStream
+}
+
+impl PubSubSink {
+    fn change<T>(&self, name: &str, channels: T) -> RedisResult<()> where T: ToRedisArgs {
+        let (answer, answered) = oneshot::channel()
+        let bytes = cmd(name).arg(channels).get_packed_command()
+        self.requests.send(Request { bytes, answer }).map_err(fn(_) { RedisError::closed() })?
+        answered.wait_task().unwrap_or_else(fn(_) { Err(RedisError::closed()) })
+    }
+    /// Get the messages of a channel from now on.
+    pub fn subscribe<T>(&mut self, channel_name: T) -> RedisResult<()> where T: ToRedisArgs {
+        self.change("SUBSCRIBE", channel_name)
+    }
+    pub fn unsubscribe<T>(&mut self, channel_name: T) -> RedisResult<()> where T: ToRedisArgs {
+        self.change("UNSUBSCRIBE", channel_name)
+    }
+    /// Get the messages of all channels whose names match, as `news.*`.
+    pub fn psubscribe<T>(&mut self, channel_pattern: T) -> RedisResult<()> where T: ToRedisArgs {
+        self.change("PSUBSCRIBE", channel_pattern)
+    }
+    pub fn punsubscribe<T>(&mut self, channel_pattern: T) -> RedisResult<()> where T: ToRedisArgs {
+        self.change("PUNSUBSCRIBE", channel_pattern)
+    }
+}
+
+impl PubSub {
+    pub(package) fn start(line: Line) -> PubSub {
+        let (requests, asked) = mpsc::unbounded_channel()
+        let (sender, messages) = mpsc::unbounded_channel()
+        let task = rs_tokio::spawn(move fn() { serve(line, asked, sender) })
+        PubSub {
+            sink: PubSubSink { requests },
+            stream: PubSubStream { messages, _task: Task(task.abort_handle()) },
+        }
+    }
+    /// Get the messages of a channel from now on.
+    pub fn subscribe<T>(&mut self, channel_name: T) -> RedisResult<()> where T: ToRedisArgs {
+        self.sink.subscribe(channel_name)
+    }
+    pub fn unsubscribe<T>(&mut self, channel_name: T) -> RedisResult<()> where T: ToRedisArgs {
+        self.sink.unsubscribe(channel_name)
+    }
+    /// Get the messages of all channels whose names match, as `news.*`.
+    pub fn psubscribe<T>(&mut self, channel_pattern: T) -> RedisResult<()> where T: ToRedisArgs {
+        self.sink.psubscribe(channel_pattern)
+    }
+    pub fn punsubscribe<T>(&mut self, channel_pattern: T) -> RedisResult<()> where T: ToRedisArgs {
+        self.sink.punsubscribe(channel_pattern)
+    }
+    /// The messages, those that came already first. `next` gives `None` once the
+    /// connection has ended.
+    pub fn on_message(&mut self) -> &mut PubSubStream {
+        &mut self.stream
+    }
+    pub fn into_on_message(self) -> PubSubStream {
+        self.stream
+    }
+    /// The two halves, for two tasks.
+    pub fn split(self) -> (PubSubSink, PubSubStream) {
+        (self.sink, self.stream)
+    }
+}
+
+impl Stream for PubSubStream {
+    type Item = Msg
+    fn wait_next(&mut self) -> Option<Msg> {
+        self.messages.recv()
+    }
+}
+
+type Queue = Mutex<VecDeque<oneshot::Sender<RedisResult<()>>>>
+
+fn serve(
+    line: Line,
+    asked: mpsc::UnboundedReceiver<Request>,
+    messages: mpsc::UnboundedSender<Msg>,
+) {
+    let Line { stream, reader } = line
+    let (input, output) = stream.into_split()
+    let mut asked = asked
+    let queue: Queue = Mutex::new(VecDeque::new())
+    // Without a sink the messages go on, so the first may end alone.
+    let ended = rs_tokio::select2(
+        fn() { write_requests(output, &mut asked, &queue).err() },
+        fn() { Some(read_messages(input, reader, &queue, &messages)) },
+    )
+    let error = match ended {
+        rs_tokio::Select2::A(error) => error
+        rs_tokio::Select2::B(error) => error
+    }
+    let first = queue.lock().pop_front()
+    if let Some(first) = first {
+        let _ = first.send(Err(error))
+    }
+}
+
+fn write_requests(
+    output: OwnedWriteHalf,
+    asked: &mut mpsc::UnboundedReceiver<Request>,
+    queue: &Queue,
+) -> RedisResult<()> {
+    let mut output = output
+    while let Some(request) = asked.recv() {
+        queue.lock().push_back(request.answer)
+        output.write_all(&request.bytes)?
+    }
+    // Dropping this half would end the connection.
+    rs_tokio::pending()
+}
+
+/// Read until the connection ends; why it did.
+fn read_messages(
+    input: OwnedReadHalf,
+    reader: Reader,
+    queue: &Queue,
+    messages: &mpsc::UnboundedSender<Msg>,
+) -> RedisError {
+    let mut input = input
+    let mut reader = reader
+    let mut part = vec![0u8; 65536]
+    loop {
+        loop {
+            match reader.next() {
+                Ok(Some(value)) => take(value, queue, messages)
+                Ok(None) => break
+                Err(error) => return error
+            }
+        }
+        match input.read(&mut part) {
+            Ok(0) => return RedisError::closed()
+            Ok(len) => reader.push(&part[..len])
+            Err(error) => return RedisError::from(error)
+        }
+    }
+}
+
+/// A message goes to the stream, all else answers the first that waits.
+fn take(value: Value, queue: &Queue, messages: &mpsc::UnboundedSender<Msg>) {
+    let result = match value {
+        Value::ServerError(error) => Err(RedisError::from(error))
+        Value::Push { kind, data } => {
+            if !kind.has_reply() {
+                if let Some(message) = Msg::from_push_info(PushInfo { kind, data }) {
+                    let _ = messages.send(message)
+                }
+                return
+            }
+            Ok(())
+        }
+        other => {
+            if let Some(message) = Msg::from_owned_value(other) {
+                let _ = messages.send(message)
+                return
+            }
+            Ok(())
+        }
+    }
+    let first = queue.lock().pop_front()
+    if let Some(first) = first {
+        let _ = first.send(result)
+    }
+}

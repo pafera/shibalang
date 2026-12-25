@@ -1,0 +1,88 @@
+//! Lua scripts that the server keeps.
+use aio::ConnectionLike
+use args::ToRedisArgs
+use cmd::Cmd
+use cmd::cmd
+use digest::sha1::sha1
+use digest::to_hex
+use error::ErrorKind
+use error::RedisResult
+use reply::FromRedisValue
+
+/// A script. It is sent once, and called by its hash after that.
+#[derive(Clone, Debug)]
+pub struct Script {
+    code: String
+    hash: String
+}
+
+impl Script {
+    pub fn new(code: &str) -> Script {
+        Script { code: code.to_string(), hash: to_hex(&sha1(code.as_bytes())) }
+    }
+    /// The SHA-1 of the script in hexadecimal.
+    pub fn get_hash(&self) -> &str {
+        &self.hash
+    }
+    /// Begin a call with a key.
+    pub fn key<T>(&self, key: T) -> ScriptInvocation<'_> where T: ToRedisArgs {
+        ScriptInvocation { script: self, args: Vec::new(), keys: key.to_redis_args() }
+    }
+    /// Begin a call with an argument.
+    pub fn arg<T>(&self, arg: T) -> ScriptInvocation<'_> where T: ToRedisArgs {
+        ScriptInvocation { script: self, args: arg.to_redis_args(), keys: Vec::new() }
+    }
+    /// Begin a call.
+    pub fn prepare_invoke(&self) -> ScriptInvocation<'_> {
+        ScriptInvocation { script: self, args: Vec::new(), keys: Vec::new() }
+    }
+    /// Call it without keys and arguments.
+    pub fn invoke_async<C, T>(
+        &self,
+        con: &mut C,
+    ) -> RedisResult<T> where C: ConnectionLike, T: FromRedisValue {
+        self.prepare_invoke().invoke_async(con)
+    }
+}
+
+/// A call of a script.
+pub struct ScriptInvocation<'a> {
+    script: &'a Script
+    args: Vec<Vec<u8>>
+    keys: Vec<Vec<u8>>
+}
+
+impl<'a> ScriptInvocation<'a> {
+    pub fn arg<T>(&mut self, arg: T) -> &mut ScriptInvocation<'a> where T: ToRedisArgs {
+        arg.write_redis_args(&mut self.args)
+        self
+    }
+    pub fn key<T>(&mut self, key: T) -> &mut ScriptInvocation<'a> where T: ToRedisArgs {
+        key.write_redis_args(&mut self.keys)
+        self
+    }
+    /// Call it and wait for the answer. A server that does not have the script gets it.
+    pub fn invoke_async<T>(
+        &self,
+        con: &mut dyn ConnectionLike,
+    ) -> RedisResult<T> where T: FromRedisValue {
+        let call = self.call()
+        match call.query_async(con) {
+            Err(error) if error.kind() == ErrorKind::NoScriptError => {
+                let _ = self.load_async(con)?
+                call.query_async(con)
+            }
+            result => result
+        }
+    }
+    /// Give the script to the server; its hash.
+    pub fn load_async(&self, con: &mut dyn ConnectionLike) -> RedisResult<String> {
+        cmd("SCRIPT").arg("LOAD").arg(&self.script.code).query_async(con)
+    }
+    fn call(&self) -> Cmd {
+        let mut out = cmd("EVALSHA")
+        // Bytes are one argument, so a list of them is one for each.
+        let _ = out.arg(&self.script.hash).arg(self.keys.len()).arg(&self.keys).arg(&self.args)
+        out
+    }
+}

@@ -1,0 +1,331 @@
+//! Where a server is, and how to log in to it.
+use std::path::PathBuf
+use std::str::FromStr
+
+use cmd::Cmd
+use cmd::cmd
+use error::ErrorKind
+use error::RedisError
+use error::RedisResult
+use pipeline::Pipeline
+use value::Value
+
+/// The port of a URL that names none.
+pub const DEFAULT_PORT: u16 = 6379
+
+/// Which form of answers the server is asked for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ProtocolVersion {
+    #[default]
+    RESP2
+    RESP3
+}
+
+/// Where the server listens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConnectionAddr {
+    Tcp(String, u16)
+    /// Can be named, but not connected to.
+    Unix(PathBuf)
+}
+
+impl ConnectionAddr {
+    pub fn is_supported(&self) -> bool {
+        match self {
+            ConnectionAddr::Tcp(_, _) => true
+            ConnectionAddr::Unix(_) => false
+        }
+    }
+}
+
+impl Display for ConnectionAddr {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        match self {
+            ConnectionAddr::Tcp(host, port) => f.write_str(&format("{host}:{port}"))
+            ConnectionAddr::Unix(path) => f.write_str(&path.display().to_string())
+        }
+    }
+}
+
+/// A server and what to tell it first.
+#[derive(Clone, Debug)]
+pub struct ConnectionInfo {
+    pub addr: ConnectionAddr
+    pub redis: RedisConnectionInfo
+}
+
+/// What to tell a server first.
+#[derive(Clone, Debug, Default)]
+pub struct RedisConnectionInfo {
+    pub db: i64
+    pub username: Option<String>
+    pub password: Option<String>
+    pub protocol: ProtocolVersion
+}
+
+/// What names a server.
+pub trait IntoConnectionInfo {
+    fn into_connection_info(self) -> RedisResult<ConnectionInfo>
+}
+
+impl IntoConnectionInfo for ConnectionInfo {
+    fn into_connection_info(self) -> RedisResult<ConnectionInfo> {
+        Ok(self)
+    }
+}
+
+impl IntoConnectionInfo for &str {
+    fn into_connection_info(self) -> RedisResult<ConnectionInfo> {
+        from_url(self)
+    }
+}
+
+impl IntoConnectionInfo for String {
+    fn into_connection_info(self) -> RedisResult<ConnectionInfo> {
+        from_url(&self)
+    }
+}
+
+impl IntoConnectionInfo for &String {
+    fn into_connection_info(self) -> RedisResult<ConnectionInfo> {
+        from_url(self)
+    }
+}
+
+impl<T> IntoConnectionInfo for (T, u16) where T: Into<String> {
+    fn into_connection_info(self) -> RedisResult<ConnectionInfo> {
+        Ok(
+            ConnectionInfo {
+                addr: ConnectionAddr::Tcp(self.0.into(), self.1),
+                redis: RedisConnectionInfo::default(),
+            },
+        )
+    }
+}
+
+impl FromStr for ConnectionInfo {
+    type Err = RedisError
+    fn from_str(s: &str) -> Result<ConnectionInfo, RedisError> {
+        from_url(s)
+    }
+}
+
+fn config_error<T>(what: &'static str) -> RedisResult<T> {
+    Err(RedisError::from((ErrorKind::InvalidClientConfig, what)))
+}
+
+/// `text` with its `%41`s read. A `%` that begins none stands for itself.
+fn decoded(text: &str, wrong: &'static str) -> RedisResult<String> {
+    let mut whole = String::new()
+    let mut rest = text
+    while let Some((before, after)) = rest.split_once('%') {
+        whole.push_str(before)
+        let hex = after.bytes().take(2).filter(u8::is_ascii_hexdigit).count() == 2
+        whole.push_str(
+            if hex {
+                "%"
+            } else {
+                "%25"
+            },
+        )
+        rest = after
+    }
+    whole.push_str(rest)
+    match url::percent_decode(&whole) {
+        Ok(text) => Ok(text)
+        Err(_) => config_error(wrong)
+    }
+}
+
+fn from_url(text: &str) -> RedisResult<ConnectionInfo> {
+    // A blank in a password is often written as it is.
+    let text = text.trim().replace(" ", "%20")
+    let Ok(url) = url::parse(&text) else {
+        return config_error("Redis URL did not parse")
+    }
+    let query = url.query_pairs()
+    let asked = fn(name: &str) {
+        query.iter().rev().find(fn(pair) { pair.0 == name }).map(fn(pair) { pair.1.clone() })
+    }
+    let protocol = match asked("protocol").as_deref() {
+        None | Some("2" | "resp2") => ProtocolVersion::RESP2
+        Some("3" | "resp3") => ProtocolVersion::RESP3
+        Some(other) => return Err(
+            RedisError::from(
+                (ErrorKind::InvalidClientConfig, "Invalid protocol version", other.to_string()),
+            ),
+        )
+    }
+    match url.scheme {
+        "redis" => {}
+        "rediss" => return config_error("can't connect with TLS, the feature is not enabled")
+        "redis+unix" | "unix" => {
+            let db = match asked("db") {
+                Some(db) => match db.parse::<i64>() {
+                    Ok(db) => db
+                    Err(_) => return config_error("Invalid database number")
+                }
+                None => 0
+            }
+            let path = decoded(&url.path, "Socket path is not valid UTF-8 string")?
+            return Ok(
+                ConnectionInfo {
+                    addr: ConnectionAddr::Unix(PathBuf::from(path)),
+                    redis: RedisConnectionInfo {
+                        db,
+                        username: asked("user"),
+                        password: asked("pass"),
+                        protocol,
+                    },
+                },
+            )
+        }
+        _ => return config_error("Redis URL did not parse")
+    }
+    if url.host.is_empty() {
+        return config_error("Missing hostname")
+    }
+    if url.host.contains(['%', '\\']) {
+        return config_error("Redis URL did not parse")
+    }
+    let db = match url.path.trim_matches('/') {
+        "" => 0
+        path => match path.parse::<i64>() {
+            Ok(db) => db
+            Err(_) => return config_error("Invalid database number")
+        }
+    }
+    let (user, password) = match &url.userinfo {
+        Some(info) => match info.split_once(':') {
+            Some((user, password)) => (user, Some(password))
+            None => (info.as_str(), None)
+        }
+        None => ("", None)
+    }
+    Ok(
+        ConnectionInfo {
+            addr: ConnectionAddr::Tcp(url.host.clone(), url.port.unwrap_or(DEFAULT_PORT)),
+            redis: RedisConnectionInfo {
+                db,
+                username: if user.is_empty() {
+                    None
+                } else {
+                    Some(decoded(user, "Username is not valid UTF-8 string")?)
+                },
+                password: match password {
+                    Some("") | None => None
+                    Some(text) => Some(decoded(text, "Password is not valid UTF-8 string")?)
+                },
+                protocol,
+            },
+        },
+    )
+}
+
+/// The first commands of a connection, and which of them have to go well.
+pub(package) struct Login {
+    pub(package) pipeline: Pipeline
+    auth: Option<ProtocolVersion>
+    select: Option<usize>
+}
+
+impl Login {
+    pub(package) fn new(info: &RedisConnectionInfo, with_username: bool) -> Login {
+        let mut pipeline = Pipeline::new()
+        let auth = match (info.protocol, &info.password) {
+            (ProtocolVersion::RESP3, _) => {
+                let _ = pipeline.add_command(hello(info))
+                Some(ProtocolVersion::RESP3)
+            }
+            (_, Some(password)) => {
+                let _ = pipeline.cmd("AUTH")
+                if with_username {
+                    let _ = pipeline.arg(&info.username)
+                }
+                let _ = pipeline.arg(password)
+                Some(ProtocolVersion::RESP2)
+            }
+            _ => None
+        }
+        let select = if info.db == 0 {
+            None
+        } else {
+            let _ = pipeline.cmd("SELECT").arg(info.db)
+            Some(
+                if auth.is_some() {
+                    1
+                } else {
+                    0
+                },
+            )
+        }
+        // An old server does not know these, so their answers do not count.
+        for (name, value) in [("LIB-NAME", "rs_redis"), ("LIB-VER", "0.1.0")] {
+            let _ = pipeline.cmd("CLIENT").arg("SETINFO").arg(name).arg(value)
+        }
+        Login { pipeline, auth, select }
+    }
+    /// Whether it went well; `false` when the server is too old for a user name.
+    pub(package) fn check(&self, answers: &[Value]) -> RedisResult<bool> {
+        match (self.auth, answers.first()) {
+            (Some(ProtocolVersion::RESP3), Some(Value::ServerError(error))) => {
+                let old = error.details().unwrap_or("").starts_with("unknown command `HELLO`")
+                if old {
+                    return Err(
+                        RedisError::from(
+                            (
+                                ErrorKind::RESP3NotSupported,
+                                "Redis Server doesn't support HELLO command therefore resp3 cannot be used",
+                            ),
+                        ),
+                    )
+                }
+                return Err(RedisError::from(error.clone()))
+            }
+            (Some(ProtocolVersion::RESP2), Some(Value::ServerError(error))) => {
+                let old = error.details().unwrap_or("").contains(
+                    "wrong number of arguments for 'auth' command",
+                )
+                if old {
+                    return Ok(false)
+                }
+                return Err(
+                    RedisError::from(
+                        (ErrorKind::AuthenticationFailed, "Password authentication failed"),
+                    ),
+                )
+            }
+            (Some(ProtocolVersion::RESP2), Some(Value::Okay)) => {}
+            (Some(ProtocolVersion::RESP2), _) => return Err(
+                RedisError::from(
+                    (
+                        ErrorKind::ResponseError,
+                        "Redis server refused to authenticate, returns Ok() != Value::Okay",
+                    ),
+                ),
+            )
+            _ => {}
+        }
+        let selected = self.select.and_then(fn(index) { answers.get(index) })
+        let Some(Value::ServerError(error)) = selected else {
+            return Ok(true)
+        }
+        let what = "Redis server refused to switch database"
+        match error.details() {
+            Some(detail) => Err(
+                RedisError::from((ErrorKind::ResponseError, what, detail.to_string())),
+            )
+            None => Err(RedisError::from((ErrorKind::ResponseError, what)))
+        }
+    }
+}
+
+fn hello(info: &RedisConnectionInfo) -> Cmd {
+    let mut out = cmd("HELLO")
+    let _ = out.arg("3")
+    if let Some(password) = &info.password {
+        let user = info.username.as_deref().unwrap_or("default")
+        let _ = out.arg("AUTH").arg(user).arg(password)
+    }
+    out
+}

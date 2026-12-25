@@ -1,0 +1,299 @@
+//! A connection that its clones share.
+//!
+//! A task writes the requests in turn and gives each answer to the first that waits. So
+//! a caller that stops waiting loses only its own answer.
+use std::collections::VecDeque
+use std::fmt::Formatter
+use std::sync::Arc
+use std::sync::Mutex
+use std::time::Duration
+
+use aio::ConnectionLike
+use args::ToRedisArgs
+use client::AsyncConnectionConfig
+use client::Line
+use client::check_resp3
+use cmd::Cmd
+use cmd::cmd
+use connection::ProtocolVersion
+use connection::RedisConnectionInfo
+use error::RedisError
+use error::RedisResult
+use parser::Reader
+use pipeline::Pipeline
+use rs_tokio::io::AsyncReadExt
+use rs_tokio::io::AsyncWriteExt
+use rs_tokio::net::OwnedReadHalf
+use rs_tokio::net::OwnedWriteHalf
+use rs_tokio::sync::mpsc
+use rs_tokio::sync::oneshot
+use rs_tokio::task::AbortHandle
+use rs_tokio::time::timeout
+use value::PushInfo
+use value::PushKind
+use value::Value
+
+/// How many requests can wait to be written.
+const BUFFER_SIZE: usize = 50
+
+pub(package) const NEEDS_RESP3: &'static str = "RESP3 is required for this command"
+
+struct Request {
+    bytes: Vec<u8>
+    skip: usize
+    count: usize
+    transaction: bool
+    answer: oneshot::Sender<RedisResult<Vec<Value>>>
+}
+
+/// A request whose answers are still to come.
+struct Waiting {
+    skip: usize
+    count: usize
+    transaction: bool
+    values: Vec<Value>
+    failed: Option<RedisError>
+    answer: oneshot::Sender<RedisResult<Vec<Value>>>
+}
+
+/// Ends the task of a connection when the last clone goes.
+pub(package) struct Task(pub(package) AbortHandle)
+
+impl Drop for Task {
+    fn drop(&mut self) {
+        self.0.abort()
+    }
+}
+
+/// A connection. Its clones send over the same socket.
+#[derive(Clone)]
+pub struct MultiplexedConnection {
+    requests: mpsc::Sender<Request>
+    db: i64
+    response_timeout: Option<Duration>
+    protocol: ProtocolVersion
+    _task: Arc<Task>
+}
+
+impl MultiplexedConnection {
+    pub(package) fn start(
+        line: Line,
+        info: &RedisConnectionInfo,
+        config: &AsyncConnectionConfig,
+    ) -> MultiplexedConnection {
+        let (sender, requests) = mpsc::channel(BUFFER_SIZE)
+        let push = config.push_sender.clone()
+        let task = rs_tokio::spawn(move fn() { serve(line, requests, push) })
+        MultiplexedConnection {
+            requests: sender,
+            db: info.db,
+            response_timeout: config.response_timeout,
+            protocol: info.protocol,
+            _task: Arc::new(Task(task.abort_handle())),
+        }
+    }
+    /// How long to wait for each answer from now on.
+    pub fn set_response_timeout(&mut self, timeout: Duration) {
+        self.response_timeout = Some(timeout)
+    }
+    pub fn send_packed_command(&mut self, cmd: &Cmd) -> RedisResult<Value> {
+        let mut values = self.request(cmd.get_packed_command(), 0, 1, false)?
+        values.pop().ok_or_else(RedisError::closed)
+    }
+    pub fn send_packed_commands(
+        &mut self,
+        cmd: &Pipeline,
+        offset: usize,
+        count: usize,
+    ) -> RedisResult<Vec<Value>> {
+        self.request(cmd.get_packed_pipeline(), offset, count, cmd.is_transaction())
+    }
+    fn request(
+        &self,
+        bytes: Vec<u8>,
+        skip: usize,
+        count: usize,
+        transaction: bool,
+    ) -> RedisResult<Vec<Value>> {
+        let (answer, answered) = oneshot::channel()
+        self.requests.send(Request { bytes, skip, count, transaction, answer }).map_err(
+            fn(_) { RedisError::closed() },
+        )?
+        let result = match self.response_timeout {
+            Some(limit) => timeout(limit, fn() { answered.wait_task() }).map_err(
+                fn(_) { RedisError::timeout() },
+            )?
+            None => answered.wait_task()
+        }
+        result.unwrap_or_else(fn(_) { Err(RedisError::closed()) })
+    }
+    fn change_channels<T>(
+        &mut self,
+        name: &str,
+        channels: T,
+    ) -> RedisResult<()> where T: ToRedisArgs {
+        check_resp3(self.protocol, NEEDS_RESP3)?
+        cmd(name).arg(channels).exec_async(self)
+    }
+    /// Let the messages of a channel go to the push sender. RESP3 only.
+    pub fn subscribe<T>(&mut self, channel_name: T) -> RedisResult<()> where T: ToRedisArgs {
+        self.change_channels("SUBSCRIBE", channel_name)
+    }
+    pub fn unsubscribe<T>(&mut self, channel_name: T) -> RedisResult<()> where T: ToRedisArgs {
+        self.change_channels("UNSUBSCRIBE", channel_name)
+    }
+    pub fn psubscribe<T>(&mut self, channel_pattern: T) -> RedisResult<()> where T: ToRedisArgs {
+        self.change_channels("PSUBSCRIBE", channel_pattern)
+    }
+    pub fn punsubscribe<T>(&mut self, channel_pattern: T) -> RedisResult<()> where T: ToRedisArgs {
+        self.change_channels("PUNSUBSCRIBE", channel_pattern)
+    }
+}
+
+impl ConnectionLike for MultiplexedConnection {
+    fn req_packed_command(&mut self, cmd: &Cmd) -> RedisResult<Value> {
+        self.send_packed_command(cmd)
+    }
+    fn req_packed_commands(
+        &mut self,
+        cmd: &Pipeline,
+        offset: usize,
+        count: usize,
+    ) -> RedisResult<Vec<Value>> {
+        self.send_packed_commands(cmd, offset, count)
+    }
+    fn get_db(&self) -> i64 {
+        self.db
+    }
+}
+
+impl Debug for MultiplexedConnection {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(&format("MultiplexedConnection {{ db: {} }}", self.db))
+    }
+}
+
+type Queue = Mutex<VecDeque<Waiting>>
+
+/// The task. Whoever still waits when it ends learns that the connection is closed.
+fn serve(
+    line: Line,
+    requests: mpsc::Receiver<Request>,
+    push: Option<mpsc::UnboundedSender<PushInfo>>,
+) {
+    let Line { stream, reader } = line
+    let (input, output) = stream.into_split()
+    let mut requests = requests
+    let queue: Queue = Mutex::new(VecDeque::new())
+    let ended = rs_tokio::select2(
+        fn() { Some(write_requests(output, &mut requests, &queue)) },
+        fn() { Some(read_answers(input, reader, &queue, &push)) },
+    )
+    let result = match ended {
+        rs_tokio::Select2::A(result) => result
+        rs_tokio::Select2::B(result) => result
+    }
+    if let Some(push) = &push {
+        // An error is a reader that has gone.
+        let _ = push.send(PushInfo { kind: PushKind::Disconnection, data: Vec::new() })
+    }
+    // The first learns why.
+    let first = queue.lock().pop_front()
+    if let (Err(error), Some(first)) = (result, first) {
+        let _ = first.answer.send(Err(error))
+    }
+}
+
+fn write_requests(
+    output: OwnedWriteHalf,
+    requests: &mut mpsc::Receiver<Request>,
+    queue: &Queue,
+) -> RedisResult<()> {
+    let mut output = output
+    while let Some(request) = requests.recv() {
+        let mut bytes = Vec::new()
+        let mut next = Some(request)
+        // What waits already goes in one write.
+        while let Some(request) = next {
+            // Nobody waits for it any more, and the server has not seen it.
+            if !request.answer.is_closed() {
+                bytes.extend_from_slice(&request.bytes)
+                queue.lock().push_back(
+                    Waiting {
+                        skip: request.skip,
+                        count: request.count,
+                        transaction: request.transaction,
+                        values: Vec::new(),
+                        failed: None,
+                        answer: request.answer,
+                    },
+                )
+            }
+            next = if bytes.len() < 65536 {
+                requests.try_recv().ok()
+            } else {
+                None
+            }
+        }
+        output.write_all(&bytes)?
+    }
+    Ok(())
+}
+
+fn read_answers(
+    input: OwnedReadHalf,
+    reader: Reader,
+    queue: &Queue,
+    push: &Option<mpsc::UnboundedSender<PushInfo>>,
+) -> RedisResult<()> {
+    let mut input = input
+    let mut reader = reader
+    let mut part = vec![0u8; 65536]
+    loop {
+        while let Some(value) = reader.next()? {
+            if let Value::Push { kind, data } = &value {
+                if let Some(push) = push {
+                    let _ = push.send(PushInfo { kind: kind.clone(), data: data.clone() })
+                }
+                if !kind.has_reply() {
+                    continue
+                }
+            }
+            answer(value, queue)
+        }
+        let len = input.read(&mut part)?
+        if len == 0 {
+            return Err(RedisError::closed())
+        }
+        reader.push(&part[..len])
+    }
+}
+
+/// Give a value to the first that waits.
+fn answer(value: Value, queue: &Queue) {
+    let mut queue = queue.lock()
+    let Some(first) = queue.front_mut() else {
+        return
+    }
+    if first.skip > 0 {
+        first.skip -= 1
+        // A command that a transaction refuses is told here, not by `EXEC`.
+        if first.transaction && first.failed.is_none() {
+            first.failed = value.extract_error().err()
+        }
+        return
+    }
+    first.values.push(value)
+    if first.values.len() < first.count {
+        return
+    }
+    let Some(first) = queue.pop_front() else {
+        return
+    }
+    drop(queue)
+    let result = match first.failed {
+        Some(error) => Err(error)
+        None => Ok(first.values)
+    }
+    let _ = first.answer.send(result)
+}

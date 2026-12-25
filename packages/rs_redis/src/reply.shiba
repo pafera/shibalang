@@ -1,0 +1,1124 @@
+//! What an answer can be read as.
+use std::collections::BTreeMap
+use std::collections::BTreeSet
+use std::collections::Map
+use std::collections::Set
+use std::hash::Hash
+use std::rc::Rc
+use std::sync::Arc
+
+use error::RedisResult
+use value::Value
+
+/// What can be made of an answer.
+pub trait FromRedisValue: Sized {
+    fn from_redis_value(v: &Value) -> RedisResult<Self>
+    fn from_owned_redis_value(v: Value) -> RedisResult<Self> {
+        Self::from_redis_value(&v)
+    }
+    fn from_redis_values(items: &[Value]) -> RedisResult<Vec<Self>> {
+        items.iter().map(fn(item) { Self::from_redis_value(item) }).collect()
+    }
+    fn from_owned_redis_values(items: Vec<Value>) -> RedisResult<Vec<Self>> {
+        items.into_iter().map(fn(item) { Self::from_owned_redis_value(item) }).collect()
+    }
+    /// A list from one string: its bytes, or the string as the only item.
+    fn from_byte_vec(bytes: &[u8]) -> Option<Vec<Self>> {
+        match Self::from_owned_redis_value(Value::BulkString(bytes.to_vec())) {
+            Ok(value) => Some(vec![value])
+            Err(_) => None
+        }
+    }
+    fn from_owned_byte_vec(bytes: Vec<u8>) -> RedisResult<Vec<Self>> {
+        Ok(vec![Self::from_owned_redis_value(Value::BulkString(bytes))?])
+    }
+}
+
+pub fn from_redis_value<T>(v: &Value) -> RedisResult<T> where T: FromRedisValue {
+    T::from_redis_value(v)
+}
+
+pub fn from_owned_redis_value<T>(v: Value) -> RedisResult<T> where T: FromRedisValue {
+    T::from_owned_redis_value(v)
+}
+
+/// The digits in a string. (An integer that does not fit loses its high bits, as in the
+/// crate `redis`: a time to live of -1 is a large `u64`.)
+fn digits(v: &Value) -> RedisResult<&str> {
+    match v {
+        Value::SimpleString(text) => Ok(text.as_str())
+        Value::BulkString(bytes) => Ok(std::str::from_utf8(bytes)?)
+        _ => v.mismatch("Response type not convertible to numeric.")
+    }
+}
+
+impl FromRedisValue for u8 {
+    fn from_redis_value(v: &Value) -> RedisResult<u8> {
+        let v = v.inner()
+        match v {
+            Value::Int(n) => Ok((i128::from(*n) & 0xff) as u8)
+            Value::Double(n) => Ok(*n as u8)
+            _ => match digits(v)?.parse::<u8>() {
+                Ok(n) => Ok(n)
+                Err(_) => v.mismatch("Could not convert from string.")
+            }
+        }
+    }
+    fn from_byte_vec(bytes: &[u8]) -> Option<Vec<u8>> {
+        Some(bytes.to_vec())
+    }
+    fn from_owned_byte_vec(bytes: Vec<u8>) -> RedisResult<Vec<u8>> {
+        Ok(bytes)
+    }
+}
+
+impl FromRedisValue for i8 {
+    fn from_redis_value(v: &Value) -> RedisResult<i8> {
+        let v = v.inner()
+        match v {
+            Value::Int(n) => Ok(((*n << 56) >> 56) as i8)
+            Value::Double(n) => Ok(*n as i8)
+            _ => match digits(v)?.parse::<i8>() {
+                Ok(n) => Ok(n)
+                Err(_) => v.mismatch("Could not convert from string.")
+            }
+        }
+    }
+}
+
+impl FromRedisValue for i16 {
+    fn from_redis_value(v: &Value) -> RedisResult<i16> {
+        let v = v.inner()
+        match v {
+            Value::Int(n) => Ok(((*n << 48) >> 48) as i16)
+            Value::Double(n) => Ok(*n as i16)
+            _ => match digits(v)?.parse::<i16>() {
+                Ok(n) => Ok(n)
+                Err(_) => v.mismatch("Could not convert from string.")
+            }
+        }
+    }
+}
+
+impl FromRedisValue for u16 {
+    fn from_redis_value(v: &Value) -> RedisResult<u16> {
+        let v = v.inner()
+        match v {
+            Value::Int(n) => Ok((i128::from(*n) & 0xffff) as u16)
+            Value::Double(n) => Ok(*n as u16)
+            _ => match digits(v)?.parse::<u16>() {
+                Ok(n) => Ok(n)
+                Err(_) => v.mismatch("Could not convert from string.")
+            }
+        }
+    }
+}
+
+impl FromRedisValue for i32 {
+    fn from_redis_value(v: &Value) -> RedisResult<i32> {
+        let v = v.inner()
+        match v {
+            Value::Int(n) => Ok(((*n << 32) >> 32) as i32)
+            Value::Double(n) => Ok(*n as i32)
+            _ => match digits(v)?.parse::<i32>() {
+                Ok(n) => Ok(n)
+                Err(_) => v.mismatch("Could not convert from string.")
+            }
+        }
+    }
+}
+
+impl FromRedisValue for u32 {
+    fn from_redis_value(v: &Value) -> RedisResult<u32> {
+        let v = v.inner()
+        match v {
+            Value::Int(n) => Ok((i128::from(*n) & 0xffffffff) as u32)
+            Value::Double(n) => Ok(*n as u32)
+            _ => match digits(v)?.parse::<u32>() {
+                Ok(n) => Ok(n)
+                Err(_) => v.mismatch("Could not convert from string.")
+            }
+        }
+    }
+}
+
+impl FromRedisValue for i64 {
+    fn from_redis_value(v: &Value) -> RedisResult<i64> {
+        let v = v.inner()
+        match v {
+            Value::Int(n) => Ok(*n as i64)
+            Value::Double(n) => Ok(*n as i64)
+            _ => match digits(v)?.parse::<i64>() {
+                Ok(n) => Ok(n)
+                Err(_) => v.mismatch("Could not convert from string.")
+            }
+        }
+    }
+}
+
+impl FromRedisValue for u64 {
+    fn from_redis_value(v: &Value) -> RedisResult<u64> {
+        let v = v.inner()
+        match v {
+            Value::Int(n) => Ok((i128::from(*n) & 0xffffffffffffffff) as u64)
+            Value::Double(n) => Ok(*n as u64)
+            _ => match digits(v)?.parse::<u64>() {
+                Ok(n) => Ok(n)
+                Err(_) => v.mismatch("Could not convert from string.")
+            }
+        }
+    }
+}
+
+impl FromRedisValue for isize {
+    fn from_redis_value(v: &Value) -> RedisResult<isize> {
+        let v = v.inner()
+        match v {
+            Value::Int(n) => Ok(isize::saturating_from(*n))
+            Value::Double(n) => Ok(*n as isize)
+            _ => match digits(v)?.parse::<isize>() {
+                Ok(n) => Ok(n)
+                Err(_) => v.mismatch("Could not convert from string.")
+            }
+        }
+    }
+}
+
+impl FromRedisValue for usize {
+    fn from_redis_value(v: &Value) -> RedisResult<usize> {
+        let v = v.inner()
+        match v {
+            Value::Int(n) => Ok(usize::saturating_from(i128::from(*n) & usize::MAX as i128))
+            Value::Double(n) => Ok(*n as usize)
+            _ => match digits(v)?.parse::<usize>() {
+                Ok(n) => Ok(n)
+                Err(_) => v.mismatch("Could not convert from string.")
+            }
+        }
+    }
+}
+
+impl FromRedisValue for i128 {
+    fn from_redis_value(v: &Value) -> RedisResult<i128> {
+        let v = v.inner()
+        match v {
+            Value::Int(n) => Ok(*n as i128)
+            Value::Double(n) => Ok(*n as i128)
+            _ => match digits(v)?.parse::<i128>() {
+                Ok(n) => Ok(n)
+                Err(_) => v.mismatch("Could not convert from string.")
+            }
+        }
+    }
+}
+
+impl FromRedisValue for u128 {
+    fn from_redis_value(v: &Value) -> RedisResult<u128> {
+        let v = v.inner()
+        match v {
+            Value::Int(n) => Ok(u128::from_ne_bytes(i128::from(*n).to_ne_bytes()))
+            Value::Double(n) => Ok(*n as u128)
+            _ => match digits(v)?.parse::<u128>() {
+                Ok(n) => Ok(n)
+                Err(_) => v.mismatch("Could not convert from string.")
+            }
+        }
+    }
+}
+
+impl FromRedisValue for f32 {
+    fn from_redis_value(v: &Value) -> RedisResult<f32> {
+        let v = v.inner()
+        match v {
+            Value::Int(n) => Ok(*n as f32)
+            Value::Double(n) => Ok(*n as f32)
+            _ => match digits(v)?.parse::<f32>() {
+                Ok(n) => Ok(n)
+                Err(_) => v.mismatch("Could not convert from string.")
+            }
+        }
+    }
+}
+
+impl FromRedisValue for f64 {
+    fn from_redis_value(v: &Value) -> RedisResult<f64> {
+        let v = v.inner()
+        match v {
+            Value::Int(n) => Ok(*n as f64)
+            Value::Double(n) => Ok(*n as f64)
+            _ => match digits(v)?.parse::<f64>() {
+                Ok(n) => Ok(n)
+                Err(_) => v.mismatch("Could not convert from string.")
+            }
+        }
+    }
+}
+
+impl FromRedisValue for bool {
+    fn from_redis_value(v: &Value) -> RedisResult<bool> {
+        let v = v.inner()
+        match v {
+            Value::Nil => Ok(false)
+            Value::Int(n) => Ok(*n != 0)
+            Value::Boolean(on) => Ok(*on)
+            Value::Okay => Ok(true)
+            Value::SimpleString(text) => match text {
+                "1" => Ok(true)
+                "0" => Ok(false)
+                _ => v.mismatch("Response status not valid boolean")
+            }
+            Value::BulkString(bytes) => match bytes.as_slice() {
+                [b'1'] => Ok(true)
+                [b'0'] => Ok(false)
+                _ => v.mismatch("Response type not bool compatible.")
+            }
+            _ => v.mismatch("Response type not bool compatible.")
+        }
+    }
+}
+
+impl FromRedisValue for String {
+    fn from_redis_value(v: &Value) -> RedisResult<String> {
+        let v = v.inner()
+        match v {
+            Value::BulkString(bytes) => Ok(std::str::from_utf8(bytes)?.to_string())
+            Value::Okay => Ok("OK".to_string())
+            Value::SimpleString(text) => Ok(text.clone())
+            Value::VerbatimString { format: _, text } => Ok(text.clone())
+            Value::Double(n) => Ok(n.to_string())
+            Value::Int(n) => Ok(n.to_string())
+            _ => v.mismatch("Response type not string compatible.")
+        }
+    }
+    fn from_owned_redis_value(v: Value) -> RedisResult<String> {
+        match v.into_inner() {
+            Value::BulkString(bytes) => Ok(String::from_utf8(bytes)?)
+            Value::SimpleString(text) => Ok(text)
+            Value::VerbatimString { format: _, text } => Ok(text)
+            other => String::from_redis_value(&other)
+        }
+    }
+}
+
+impl FromRedisValue for Value {
+    fn from_redis_value(v: &Value) -> RedisResult<Value> {
+        Ok(v.clone())
+    }
+    fn from_owned_redis_value(v: Value) -> RedisResult<Value> {
+        Ok(v)
+    }
+}
+
+impl FromRedisValue for () {
+    fn from_redis_value(_v: &Value) -> RedisResult<()> {
+        Ok(())
+    }
+}
+
+impl<T> FromRedisValue for Option<T> where T: FromRedisValue {
+    fn from_redis_value(v: &Value) -> RedisResult<Option<T>> {
+        match v.inner() {
+            Value::Nil => Ok(None)
+            other => Ok(Some(T::from_redis_value(other)?))
+        }
+    }
+    fn from_owned_redis_value(v: Value) -> RedisResult<Option<T>> {
+        match v.into_inner() {
+            Value::Nil => Ok(None)
+            other => Ok(Some(T::from_owned_redis_value(other)?))
+        }
+    }
+}
+
+impl<T> FromRedisValue for Vec<T> where T: FromRedisValue {
+    fn from_redis_value(v: &Value) -> RedisResult<Vec<T>> {
+        match v {
+            Value::BulkString(bytes) => match T::from_byte_vec(bytes) {
+                Some(items) => Ok(items)
+                None => v.mismatch(
+                    &format("Conversion to alloc::vec::Vec<{}> failed.", std::any::type_name::<T>()),
+                )
+            }
+            Value::Array(items) | Value::Set(items) => T::from_redis_values(items)
+            Value::Map(items) => items.iter().map(
+                fn(item) { T::from_owned_redis_value(Value::Map(vec![item.clone()])) },
+            ).collect()
+            Value::Nil => Ok(Vec::new())
+            _ => v.mismatch("Response type not vector compatible.")
+        }
+    }
+    fn from_owned_redis_value(v: Value) -> RedisResult<Vec<T>> {
+        match v {
+            Value::BulkString(bytes) => T::from_owned_byte_vec(bytes)
+            Value::Array(items) | Value::Set(items) => T::from_owned_redis_values(items)
+            Value::Map(items) => items.into_iter().map(
+                fn(item) { T::from_owned_redis_value(Value::Map(vec![item])) },
+            ).collect()
+            other => Vec::from_redis_value(&other)
+        }
+    }
+}
+
+impl<T, const N: usize> FromRedisValue for [T; N] where T: FromRedisValue {
+    fn from_redis_value(v: &Value) -> RedisResult<[T; N]> {
+        let items: Vec<T> = match v {
+            Value::BulkString(bytes) => match T::from_byte_vec(bytes) {
+                Some(items) => items
+                None => return v.mismatch(
+                    &format("Conversion to Array[{}; {N}] failed", std::any::type_name::<T>()),
+                )
+            }
+            Value::Array(items) => T::from_redis_values(items)?
+            Value::Nil => Vec::new()
+            _ => return v.mismatch("Response type not array compatible")
+        }
+        match items.try_into() {
+            Ok(array) => Ok(array)
+            Err(items) => v.mismatch(
+                &format("Response has wrong dimension, expected {N}, got {}", items.len()),
+            )
+        }
+    }
+}
+
+impl<T> FromRedisValue for Box<T> where T: FromRedisValue {
+    fn from_redis_value(v: &Value) -> RedisResult<Box<T>> {
+        Ok(Box::new(T::from_redis_value(v)?))
+    }
+    fn from_owned_redis_value(v: Value) -> RedisResult<Box<T>> {
+        Ok(Box::new(T::from_owned_redis_value(v)?))
+    }
+}
+
+impl<T> FromRedisValue for Arc<T> where T: FromRedisValue {
+    fn from_redis_value(v: &Value) -> RedisResult<Arc<T>> {
+        Ok(Arc::new(T::from_redis_value(v)?))
+    }
+    fn from_owned_redis_value(v: Value) -> RedisResult<Arc<T>> {
+        Ok(Arc::new(T::from_owned_redis_value(v)?))
+    }
+}
+
+impl<T> FromRedisValue for Rc<T> where T: FromRedisValue {
+    fn from_redis_value(v: &Value) -> RedisResult<Rc<T>> {
+        Ok(Rc::new(T::from_redis_value(v)?))
+    }
+    fn from_owned_redis_value(v: Value) -> RedisResult<Rc<T>> {
+        Ok(Rc::new(T::from_owned_redis_value(v)?))
+    }
+}
+
+impl<K, V> FromRedisValue for Map<K, V> where K: FromRedisValue + Eq + Hash, V: FromRedisValue {
+    fn from_redis_value(v: &Value) -> RedisResult<Map<K, V>> {
+        let v = v.inner()
+        if let Value::Nil = v {
+            return Ok(Map::new())
+        }
+        let Some(pairs) = v.pairs() else {
+            return v.mismatch("Response type not map compatible")
+        }
+        let mut out = Map::new()
+        for (key, value) in pairs {
+            let _ = out.insert(K::from_redis_value(key)?, V::from_redis_value(value)?)
+        }
+        Ok(out)
+    }
+}
+
+impl<K, V> FromRedisValue for BTreeMap<K, V> where K: FromRedisValue + Ord, V: FromRedisValue {
+    fn from_redis_value(v: &Value) -> RedisResult<BTreeMap<K, V>> {
+        let v = v.inner()
+        if let Value::Nil = v {
+            return Ok(BTreeMap::new())
+        }
+        let Some(pairs) = v.pairs() else {
+            return v.mismatch("Response type not map compatible")
+        }
+        let mut out = BTreeMap::new()
+        for (key, value) in pairs {
+            let _ = out.insert(K::from_redis_value(key)?, V::from_redis_value(value)?)
+        }
+        Ok(out)
+    }
+}
+
+impl<T> FromRedisValue for Set<T> where T: FromRedisValue + Eq + Hash {
+    fn from_redis_value(v: &Value) -> RedisResult<Set<T>> {
+        let v = v.inner()
+        let Some(items) = v.as_sequence() else {
+            return v.mismatch("Response type not map compatible")
+        }
+        let mut out = Set::new()
+        for item in items {
+            let _ = out.insert(T::from_redis_value(item)?)
+        }
+        Ok(out)
+    }
+}
+
+impl<T> FromRedisValue for BTreeSet<T> where T: FromRedisValue + Ord {
+    fn from_redis_value(v: &Value) -> RedisResult<BTreeSet<T>> {
+        let v = v.inner()
+        let Some(items) = v.as_sequence() else {
+            return v.mismatch("Response type not map compatible")
+        }
+        let mut out = BTreeSet::new()
+        for item in items {
+            let _ = out.insert(T::from_redis_value(item)?)
+        }
+        Ok(out)
+    }
+}
+
+/// The `count` values of a tuple.
+fn tuple_items(v: &Value, count: usize) -> RedisResult<Vec<&Value>> {
+    match v.inner() {
+        Value::Array(items) => {
+            if items.len() != count {
+                return v.inner().mismatch("Array response of wrong dimension")
+            }
+            Ok(items.iter().collect())
+        }
+        Value::Map(items) => {
+            // A map of more than one pair gives its first.
+            if count != 2 || items.is_empty() {
+                return v.inner().mismatch("Map response of wrong dimension")
+            }
+            Ok(vec![&items[0].0, &items[0].1])
+        }
+        other => other.mismatch("Not a Array response")
+    }
+}
+
+/// The values of each tuple in a list: lists of `count`, or all in one row.
+fn tuple_rows(items: &[Value], count: usize) -> RedisResult<Vec<Vec<&Value>>> {
+    let mut rows = Vec::new()
+    for item in items {
+        if let Value::Array(_) = item {
+            rows.push(tuple_items(item, count)?)
+        }
+    }
+    if rows.is_empty() {
+        for part in items.chunks(count) {
+            if part.len() != count {
+                return Value::Array(items.to_vec()).mismatch("Array response of wrong dimension")
+            }
+            rows.push(part.iter().collect())
+        }
+    }
+    Ok(rows)
+}
+
+impl<T1> FromRedisValue for (T1,) where T1: FromRedisValue {
+    fn from_redis_value(v: &Value) -> RedisResult<(T1,)> {
+        let items = tuple_items(v, 1)?
+        Ok((T1::from_redis_value(items[0])?,))
+    }
+    fn from_redis_values(items: &[Value]) -> RedisResult<Vec<(T1,)>> {
+        let mut out = Vec::new()
+        for row in tuple_rows(items, 1)? {
+            out.push((T1::from_redis_value(row[0])?,))
+        }
+        Ok(out)
+    }
+    fn from_owned_redis_values(items: Vec<Value>) -> RedisResult<Vec<(T1,)>> {
+        Self::from_redis_values(&items)
+    }
+}
+
+impl<T1, T2> FromRedisValue for (T1, T2) where T1: FromRedisValue, T2: FromRedisValue {
+    fn from_redis_value(v: &Value) -> RedisResult<(T1, T2)> {
+        let items = tuple_items(v, 2)?
+        Ok((T1::from_redis_value(items[0])?, T2::from_redis_value(items[1])?))
+    }
+    fn from_redis_values(items: &[Value]) -> RedisResult<Vec<(T1, T2)>> {
+        let mut out = Vec::new()
+        for row in tuple_rows(items, 2)? {
+            out.push((T1::from_redis_value(row[0])?, T2::from_redis_value(row[1])?))
+        }
+        Ok(out)
+    }
+    fn from_owned_redis_values(items: Vec<Value>) -> RedisResult<Vec<(T1, T2)>> {
+        Self::from_redis_values(&items)
+    }
+}
+
+impl<T1, T2, T3> FromRedisValue for (T1, T2, T3) where T1: FromRedisValue, T2: FromRedisValue,
+    T3: FromRedisValue {
+    fn from_redis_value(v: &Value) -> RedisResult<(T1, T2, T3)> {
+        let items = tuple_items(v, 3)?
+        Ok(
+            (
+                T1::from_redis_value(items[0])?,
+                T2::from_redis_value(items[1])?,
+                T3::from_redis_value(items[2])?,
+            ),
+        )
+    }
+    fn from_redis_values(items: &[Value]) -> RedisResult<Vec<(T1, T2, T3)>> {
+        let mut out = Vec::new()
+        for row in tuple_rows(items, 3)? {
+            out.push(
+                (
+                    T1::from_redis_value(row[0])?,
+                    T2::from_redis_value(row[1])?,
+                    T3::from_redis_value(row[2])?,
+                ),
+            )
+        }
+        Ok(out)
+    }
+    fn from_owned_redis_values(items: Vec<Value>) -> RedisResult<Vec<(T1, T2, T3)>> {
+        Self::from_redis_values(&items)
+    }
+}
+
+impl<T1, T2, T3, T4> FromRedisValue for (T1, T2, T3, T4) where T1: FromRedisValue,
+    T2: FromRedisValue, T3: FromRedisValue, T4: FromRedisValue {
+    fn from_redis_value(v: &Value) -> RedisResult<(T1, T2, T3, T4)> {
+        let items = tuple_items(v, 4)?
+        Ok(
+            (
+                T1::from_redis_value(items[0])?,
+                T2::from_redis_value(items[1])?,
+                T3::from_redis_value(items[2])?,
+                T4::from_redis_value(items[3])?,
+            ),
+        )
+    }
+    fn from_redis_values(items: &[Value]) -> RedisResult<Vec<(T1, T2, T3, T4)>> {
+        let mut out = Vec::new()
+        for row in tuple_rows(items, 4)? {
+            out.push(
+                (
+                    T1::from_redis_value(row[0])?,
+                    T2::from_redis_value(row[1])?,
+                    T3::from_redis_value(row[2])?,
+                    T4::from_redis_value(row[3])?,
+                ),
+            )
+        }
+        Ok(out)
+    }
+    fn from_owned_redis_values(items: Vec<Value>) -> RedisResult<Vec<(T1, T2, T3, T4)>> {
+        Self::from_redis_values(&items)
+    }
+}
+
+impl<T1, T2, T3, T4, T5> FromRedisValue for (T1, T2, T3, T4, T5) where T1: FromRedisValue,
+    T2: FromRedisValue, T3: FromRedisValue, T4: FromRedisValue, T5: FromRedisValue {
+    fn from_redis_value(v: &Value) -> RedisResult<(T1, T2, T3, T4, T5)> {
+        let items = tuple_items(v, 5)?
+        Ok(
+            (
+                T1::from_redis_value(items[0])?,
+                T2::from_redis_value(items[1])?,
+                T3::from_redis_value(items[2])?,
+                T4::from_redis_value(items[3])?,
+                T5::from_redis_value(items[4])?,
+            ),
+        )
+    }
+    fn from_redis_values(items: &[Value]) -> RedisResult<Vec<(T1, T2, T3, T4, T5)>> {
+        let mut out = Vec::new()
+        for row in tuple_rows(items, 5)? {
+            out.push(
+                (
+                    T1::from_redis_value(row[0])?,
+                    T2::from_redis_value(row[1])?,
+                    T3::from_redis_value(row[2])?,
+                    T4::from_redis_value(row[3])?,
+                    T5::from_redis_value(row[4])?,
+                ),
+            )
+        }
+        Ok(out)
+    }
+    fn from_owned_redis_values(items: Vec<Value>) -> RedisResult<Vec<(T1, T2, T3, T4, T5)>> {
+        Self::from_redis_values(&items)
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6> FromRedisValue for (T1, T2, T3, T4, T5, T6) where T1: FromRedisValue,
+    T2: FromRedisValue, T3: FromRedisValue, T4: FromRedisValue, T5: FromRedisValue,
+    T6: FromRedisValue {
+    fn from_redis_value(v: &Value) -> RedisResult<(T1, T2, T3, T4, T5, T6)> {
+        let items = tuple_items(v, 6)?
+        Ok(
+            (
+                T1::from_redis_value(items[0])?,
+                T2::from_redis_value(items[1])?,
+                T3::from_redis_value(items[2])?,
+                T4::from_redis_value(items[3])?,
+                T5::from_redis_value(items[4])?,
+                T6::from_redis_value(items[5])?,
+            ),
+        )
+    }
+    fn from_redis_values(items: &[Value]) -> RedisResult<Vec<(T1, T2, T3, T4, T5, T6)>> {
+        let mut out = Vec::new()
+        for row in tuple_rows(items, 6)? {
+            out.push(
+                (
+                    T1::from_redis_value(row[0])?,
+                    T2::from_redis_value(row[1])?,
+                    T3::from_redis_value(row[2])?,
+                    T4::from_redis_value(row[3])?,
+                    T5::from_redis_value(row[4])?,
+                    T6::from_redis_value(row[5])?,
+                ),
+            )
+        }
+        Ok(out)
+    }
+    fn from_owned_redis_values(items: Vec<Value>) -> RedisResult<Vec<(T1, T2, T3, T4, T5, T6)>> {
+        Self::from_redis_values(&items)
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7> FromRedisValue for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+) where T1: FromRedisValue, T2: FromRedisValue, T3: FromRedisValue, T4: FromRedisValue,
+    T5: FromRedisValue, T6: FromRedisValue, T7: FromRedisValue {
+    fn from_redis_value(v: &Value) -> RedisResult<(T1, T2, T3, T4, T5, T6, T7)> {
+        let items = tuple_items(v, 7)?
+        Ok(
+            (
+                T1::from_redis_value(items[0])?,
+                T2::from_redis_value(items[1])?,
+                T3::from_redis_value(items[2])?,
+                T4::from_redis_value(items[3])?,
+                T5::from_redis_value(items[4])?,
+                T6::from_redis_value(items[5])?,
+                T7::from_redis_value(items[6])?,
+            ),
+        )
+    }
+    fn from_redis_values(items: &[Value]) -> RedisResult<Vec<(T1, T2, T3, T4, T5, T6, T7)>> {
+        let mut out = Vec::new()
+        for row in tuple_rows(items, 7)? {
+            out.push(
+                (
+                    T1::from_redis_value(row[0])?,
+                    T2::from_redis_value(row[1])?,
+                    T3::from_redis_value(row[2])?,
+                    T4::from_redis_value(row[3])?,
+                    T5::from_redis_value(row[4])?,
+                    T6::from_redis_value(row[5])?,
+                    T7::from_redis_value(row[6])?,
+                ),
+            )
+        }
+        Ok(out)
+    }
+    fn from_owned_redis_values(items: Vec<Value>) -> RedisResult<Vec<(
+        T1,
+        T2,
+        T3,
+        T4,
+        T5,
+        T6,
+        T7,
+    )>> {
+        Self::from_redis_values(&items)
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8> FromRedisValue for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+) where T1: FromRedisValue, T2: FromRedisValue, T3: FromRedisValue, T4: FromRedisValue,
+    T5: FromRedisValue, T6: FromRedisValue, T7: FromRedisValue, T8: FromRedisValue {
+    fn from_redis_value(v: &Value) -> RedisResult<(T1, T2, T3, T4, T5, T6, T7, T8)> {
+        let items = tuple_items(v, 8)?
+        Ok(
+            (
+                T1::from_redis_value(items[0])?,
+                T2::from_redis_value(items[1])?,
+                T3::from_redis_value(items[2])?,
+                T4::from_redis_value(items[3])?,
+                T5::from_redis_value(items[4])?,
+                T6::from_redis_value(items[5])?,
+                T7::from_redis_value(items[6])?,
+                T8::from_redis_value(items[7])?,
+            ),
+        )
+    }
+    fn from_redis_values(items: &[Value]) -> RedisResult<Vec<(T1, T2, T3, T4, T5, T6, T7, T8)>> {
+        let mut out = Vec::new()
+        for row in tuple_rows(items, 8)? {
+            out.push(
+                (
+                    T1::from_redis_value(row[0])?,
+                    T2::from_redis_value(row[1])?,
+                    T3::from_redis_value(row[2])?,
+                    T4::from_redis_value(row[3])?,
+                    T5::from_redis_value(row[4])?,
+                    T6::from_redis_value(row[5])?,
+                    T7::from_redis_value(row[6])?,
+                    T8::from_redis_value(row[7])?,
+                ),
+            )
+        }
+        Ok(out)
+    }
+    fn from_owned_redis_values(items: Vec<Value>) -> RedisResult<Vec<(
+        T1,
+        T2,
+        T3,
+        T4,
+        T5,
+        T6,
+        T7,
+        T8,
+    )>> {
+        Self::from_redis_values(&items)
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9> FromRedisValue for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+) where T1: FromRedisValue, T2: FromRedisValue, T3: FromRedisValue, T4: FromRedisValue,
+    T5: FromRedisValue, T6: FromRedisValue, T7: FromRedisValue, T8: FromRedisValue,
+    T9: FromRedisValue {
+    fn from_redis_value(v: &Value) -> RedisResult<(T1, T2, T3, T4, T5, T6, T7, T8, T9)> {
+        let items = tuple_items(v, 9)?
+        Ok(
+            (
+                T1::from_redis_value(items[0])?,
+                T2::from_redis_value(items[1])?,
+                T3::from_redis_value(items[2])?,
+                T4::from_redis_value(items[3])?,
+                T5::from_redis_value(items[4])?,
+                T6::from_redis_value(items[5])?,
+                T7::from_redis_value(items[6])?,
+                T8::from_redis_value(items[7])?,
+                T9::from_redis_value(items[8])?,
+            ),
+        )
+    }
+    fn from_redis_values(items: &[Value]) -> RedisResult<Vec<(
+        T1,
+        T2,
+        T3,
+        T4,
+        T5,
+        T6,
+        T7,
+        T8,
+        T9,
+    )>> {
+        let mut out = Vec::new()
+        for row in tuple_rows(items, 9)? {
+            out.push(
+                (
+                    T1::from_redis_value(row[0])?,
+                    T2::from_redis_value(row[1])?,
+                    T3::from_redis_value(row[2])?,
+                    T4::from_redis_value(row[3])?,
+                    T5::from_redis_value(row[4])?,
+                    T6::from_redis_value(row[5])?,
+                    T7::from_redis_value(row[6])?,
+                    T8::from_redis_value(row[7])?,
+                    T9::from_redis_value(row[8])?,
+                ),
+            )
+        }
+        Ok(out)
+    }
+    fn from_owned_redis_values(items: Vec<Value>) -> RedisResult<Vec<(
+        T1,
+        T2,
+        T3,
+        T4,
+        T5,
+        T6,
+        T7,
+        T8,
+        T9,
+    )>> {
+        Self::from_redis_values(&items)
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10> FromRedisValue for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+) where T1: FromRedisValue, T2: FromRedisValue, T3: FromRedisValue, T4: FromRedisValue,
+    T5: FromRedisValue, T6: FromRedisValue, T7: FromRedisValue, T8: FromRedisValue,
+    T9: FromRedisValue, T10: FromRedisValue {
+    fn from_redis_value(v: &Value) -> RedisResult<(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10)> {
+        let items = tuple_items(v, 10)?
+        Ok(
+            (
+                T1::from_redis_value(items[0])?,
+                T2::from_redis_value(items[1])?,
+                T3::from_redis_value(items[2])?,
+                T4::from_redis_value(items[3])?,
+                T5::from_redis_value(items[4])?,
+                T6::from_redis_value(items[5])?,
+                T7::from_redis_value(items[6])?,
+                T8::from_redis_value(items[7])?,
+                T9::from_redis_value(items[8])?,
+                T10::from_redis_value(items[9])?,
+            ),
+        )
+    }
+    fn from_redis_values(items: &[Value]) -> RedisResult<Vec<(
+        T1,
+        T2,
+        T3,
+        T4,
+        T5,
+        T6,
+        T7,
+        T8,
+        T9,
+        T10,
+    )>> {
+        let mut out = Vec::new()
+        for row in tuple_rows(items, 10)? {
+            out.push(
+                (
+                    T1::from_redis_value(row[0])?,
+                    T2::from_redis_value(row[1])?,
+                    T3::from_redis_value(row[2])?,
+                    T4::from_redis_value(row[3])?,
+                    T5::from_redis_value(row[4])?,
+                    T6::from_redis_value(row[5])?,
+                    T7::from_redis_value(row[6])?,
+                    T8::from_redis_value(row[7])?,
+                    T9::from_redis_value(row[8])?,
+                    T10::from_redis_value(row[9])?,
+                ),
+            )
+        }
+        Ok(out)
+    }
+    fn from_owned_redis_values(items: Vec<Value>) -> RedisResult<Vec<(
+        T1,
+        T2,
+        T3,
+        T4,
+        T5,
+        T6,
+        T7,
+        T8,
+        T9,
+        T10,
+    )>> {
+        Self::from_redis_values(&items)
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11> FromRedisValue for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+) where T1: FromRedisValue, T2: FromRedisValue, T3: FromRedisValue, T4: FromRedisValue,
+    T5: FromRedisValue, T6: FromRedisValue, T7: FromRedisValue, T8: FromRedisValue,
+    T9: FromRedisValue, T10: FromRedisValue, T11: FromRedisValue {
+    fn from_redis_value(v: &Value) -> RedisResult<(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11)> {
+        let items = tuple_items(v, 11)?
+        Ok(
+            (
+                T1::from_redis_value(items[0])?,
+                T2::from_redis_value(items[1])?,
+                T3::from_redis_value(items[2])?,
+                T4::from_redis_value(items[3])?,
+                T5::from_redis_value(items[4])?,
+                T6::from_redis_value(items[5])?,
+                T7::from_redis_value(items[6])?,
+                T8::from_redis_value(items[7])?,
+                T9::from_redis_value(items[8])?,
+                T10::from_redis_value(items[9])?,
+                T11::from_redis_value(items[10])?,
+            ),
+        )
+    }
+    fn from_redis_values(items: &[Value]) -> RedisResult<Vec<(
+        T1,
+        T2,
+        T3,
+        T4,
+        T5,
+        T6,
+        T7,
+        T8,
+        T9,
+        T10,
+        T11,
+    )>> {
+        let mut out = Vec::new()
+        for row in tuple_rows(items, 11)? {
+            out.push(
+                (
+                    T1::from_redis_value(row[0])?,
+                    T2::from_redis_value(row[1])?,
+                    T3::from_redis_value(row[2])?,
+                    T4::from_redis_value(row[3])?,
+                    T5::from_redis_value(row[4])?,
+                    T6::from_redis_value(row[5])?,
+                    T7::from_redis_value(row[6])?,
+                    T8::from_redis_value(row[7])?,
+                    T9::from_redis_value(row[8])?,
+                    T10::from_redis_value(row[9])?,
+                    T11::from_redis_value(row[10])?,
+                ),
+            )
+        }
+        Ok(out)
+    }
+    fn from_owned_redis_values(items: Vec<Value>) -> RedisResult<Vec<(
+        T1,
+        T2,
+        T3,
+        T4,
+        T5,
+        T6,
+        T7,
+        T8,
+        T9,
+        T10,
+        T11,
+    )>> {
+        Self::from_redis_values(&items)
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12> FromRedisValue for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+) where T1: FromRedisValue, T2: FromRedisValue, T3: FromRedisValue, T4: FromRedisValue,
+    T5: FromRedisValue, T6: FromRedisValue, T7: FromRedisValue, T8: FromRedisValue,
+    T9: FromRedisValue, T10: FromRedisValue, T11: FromRedisValue, T12: FromRedisValue {
+    fn from_redis_value(v: &Value) -> RedisResult<(
+        T1,
+        T2,
+        T3,
+        T4,
+        T5,
+        T6,
+        T7,
+        T8,
+        T9,
+        T10,
+        T11,
+        T12,
+    )> {
+        let items = tuple_items(v, 12)?
+        Ok(
+            (
+                T1::from_redis_value(items[0])?,
+                T2::from_redis_value(items[1])?,
+                T3::from_redis_value(items[2])?,
+                T4::from_redis_value(items[3])?,
+                T5::from_redis_value(items[4])?,
+                T6::from_redis_value(items[5])?,
+                T7::from_redis_value(items[6])?,
+                T8::from_redis_value(items[7])?,
+                T9::from_redis_value(items[8])?,
+                T10::from_redis_value(items[9])?,
+                T11::from_redis_value(items[10])?,
+                T12::from_redis_value(items[11])?,
+            ),
+        )
+    }
+    fn from_redis_values(items: &[Value]) -> RedisResult<Vec<(
+        T1,
+        T2,
+        T3,
+        T4,
+        T5,
+        T6,
+        T7,
+        T8,
+        T9,
+        T10,
+        T11,
+        T12,
+    )>> {
+        let mut out = Vec::new()
+        for row in tuple_rows(items, 12)? {
+            out.push(
+                (
+                    T1::from_redis_value(row[0])?,
+                    T2::from_redis_value(row[1])?,
+                    T3::from_redis_value(row[2])?,
+                    T4::from_redis_value(row[3])?,
+                    T5::from_redis_value(row[4])?,
+                    T6::from_redis_value(row[5])?,
+                    T7::from_redis_value(row[6])?,
+                    T8::from_redis_value(row[7])?,
+                    T9::from_redis_value(row[8])?,
+                    T10::from_redis_value(row[9])?,
+                    T11::from_redis_value(row[10])?,
+                    T12::from_redis_value(row[11])?,
+                ),
+            )
+        }
+        Ok(out)
+    }
+    fn from_owned_redis_values(items: Vec<Value>) -> RedisResult<Vec<(
+        T1,
+        T2,
+        T3,
+        T4,
+        T5,
+        T6,
+        T7,
+        T8,
+        T9,
+        T10,
+        T11,
+        T12,
+    )>> {
+        Self::from_redis_values(&items)
+    }
+}

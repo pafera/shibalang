@@ -1,0 +1,272 @@
+//! What can go wrong.
+use std::error::Error
+use std::fmt::Formatter
+use std::io
+
+use value::ServerError
+
+#[derive(PartialEq, Eq, Debug, Clone, Copy)]
+pub enum ErrorKind {
+    ResponseError
+    ParseError
+    AuthenticationFailed
+    TypeError
+    ExecAbortError
+    BusyLoadingError
+    NoScriptError
+    InvalidClientConfig
+    Moved
+    Ask
+    TryAgain
+    ClusterDown
+    CrossSlot
+    MasterDown
+    IoError
+    ClientError
+    ExtensionError
+    ReadOnly
+    MasterNameNotFoundBySentinel
+    NoValidReplicasFoundBySentinel
+    EmptySentinelList
+    NotBusy
+    ClusterConnectionNotFound
+    NoSub
+    RESP3NotSupported
+}
+
+/// The errors of the server that have a kind of their own.
+const CODES: [(&'static str, ErrorKind); 13] = [
+    ("ERR", ErrorKind::ResponseError),
+    ("EXECABORT", ErrorKind::ExecAbortError),
+    ("LOADING", ErrorKind::BusyLoadingError),
+    ("NOSCRIPT", ErrorKind::NoScriptError),
+    ("MOVED", ErrorKind::Moved),
+    ("ASK", ErrorKind::Ask),
+    ("TRYAGAIN", ErrorKind::TryAgain),
+    ("CLUSTERDOWN", ErrorKind::ClusterDown),
+    ("CROSSSLOT", ErrorKind::CrossSlot),
+    ("MASTERDOWN", ErrorKind::MasterDown),
+    ("READONLY", ErrorKind::ReadOnly),
+    ("NOTBUSY", ErrorKind::NotBusy),
+    ("NOSUB", ErrorKind::NoSub),
+]
+
+pub type RedisResult<T> = Result<T, RedisError>
+
+/// An error of the server, the connection or this package.
+pub struct RedisError { repr: Repr }
+
+enum Repr {
+    Described(ErrorKind, &'static str)
+    Detailed(ErrorKind, &'static str, String)
+    Extension(String, String)
+    Io(io::Error)
+}
+
+impl RedisError {
+    pub fn kind(&self) -> ErrorKind {
+        match &self.repr {
+            Repr::Described(kind, _) | Repr::Detailed(kind, _, _) => *kind
+            Repr::Extension(_, _) => ErrorKind::ExtensionError
+            Repr::Io(_) => ErrorKind::IoError
+        }
+    }
+    /// What the server said, or more about the error.
+    pub fn detail(&self) -> Option<&str> {
+        match &self.repr {
+            Repr::Detailed(_, _, detail) | Repr::Extension(_, detail) => Some(detail.as_str())
+            _ => None
+        }
+    }
+    /// The word that an error of the server begins with.
+    pub fn code(&self) -> Option<&str> {
+        if let Repr::Extension(code, _) = &self.repr {
+            return Some(code.as_str())
+        }
+        let kind = self.kind()
+        CODES.iter().find(fn(known) { known.1 == kind && kind != ErrorKind::NoSub }).map(
+            fn(known) { known.0 },
+        )
+    }
+    /// The kind in words.
+    pub fn category(&self) -> &str {
+        match self.kind() {
+            ErrorKind::ResponseError => "response error"
+            ErrorKind::AuthenticationFailed => "authentication failed"
+            ErrorKind::TypeError => "type error"
+            ErrorKind::ExecAbortError => "script execution aborted"
+            ErrorKind::BusyLoadingError => "busy loading"
+            ErrorKind::NoScriptError => "no script"
+            ErrorKind::InvalidClientConfig => "invalid client config"
+            ErrorKind::Moved => "key moved"
+            ErrorKind::Ask => "key moved (ask)"
+            ErrorKind::TryAgain => "try again"
+            ErrorKind::ClusterDown => "cluster down"
+            ErrorKind::CrossSlot => "cross-slot"
+            ErrorKind::MasterDown => "master down"
+            ErrorKind::IoError => "I/O error"
+            ErrorKind::ExtensionError => "extension error"
+            ErrorKind::ClientError => "client error"
+            ErrorKind::ReadOnly => "read-only"
+            ErrorKind::MasterNameNotFoundBySentinel => "master name not found by sentinel"
+            ErrorKind::NoValidReplicasFoundBySentinel => "no valid replicas found by sentinel"
+            ErrorKind::EmptySentinelList => "empty sentinel list"
+            ErrorKind::NotBusy => "not busy"
+            ErrorKind::ClusterConnectionNotFound => "connection to node in cluster not found"
+            ErrorKind::RESP3NotSupported => "resp3 is not supported by server"
+            ErrorKind::ParseError => "parse error"
+            ErrorKind::NoSub => "Server declined unsubscribe related command in non-subscribed mode"
+        }
+    }
+    pub fn is_io_error(&self) -> bool {
+        self.kind() == ErrorKind::IoError
+    }
+    pub fn is_cluster_error(&self) -> bool {
+        match self.kind() {
+            ErrorKind::Moved | ErrorKind::Ask | ErrorKind::TryAgain | ErrorKind::ClusterDown => true
+            _ => false
+        }
+    }
+    fn io_kind(&self) -> Option<io::ErrorKind> {
+        match &self.repr {
+            Repr::Io(error) => Some(error.kind())
+            _ => None
+        }
+    }
+    /// Whether nothing listens at the address.
+    pub fn is_connection_refusal(&self) -> bool {
+        match self.io_kind() {
+            Some(io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound) => true
+            _ => false
+        }
+    }
+    pub fn is_timeout(&self) -> bool {
+        match self.io_kind() {
+            Some(io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => true
+            _ => false
+        }
+    }
+    pub fn is_connection_dropped(&self) -> bool {
+        match self.io_kind() {
+            Some(
+                io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset | io::ErrorKind::UnexpectedEof,
+            ) => true
+            _ => false
+        }
+    }
+    /// Whether the connection is of no more use.
+    pub fn is_unrecoverable_error(&self) -> bool {
+        match self.kind() {
+            ErrorKind::ParseError | ErrorKind::AuthenticationFailed | ErrorKind::ClusterConnectionNotFound => true
+            ErrorKind::IoError => match self.io_kind() {
+                Some(
+                    io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported | io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock,
+                ) => false
+                _ => true
+            }
+            _ => false
+        }
+    }
+    /// The same again, but for the error under an I/O error, which is told in words.
+    pub(package) fn again(&self, about: &str) -> RedisError {
+        let repr = match &self.repr {
+            Repr::Described(kind, text) => Repr::Described(*kind, *text)
+            Repr::Detailed(kind, text, detail) => Repr::Detailed(*kind, *text, detail.clone())
+            Repr::Extension(code, detail) => Repr::Extension(code.clone(), detail.clone())
+            Repr::Io(error) => Repr::Io(io::Error::new(error.kind(), &format("{about}: {error}")))
+        }
+        RedisError { repr }
+    }
+    /// The connection has ended.
+    pub(package) fn closed() -> RedisError {
+        RedisError::from(io::Error::from(io::ErrorKind::BrokenPipe))
+    }
+    pub(package) fn timeout() -> RedisError {
+        RedisError::from(io::Error::from(io::ErrorKind::TimedOut))
+    }
+}
+
+impl PartialEq for RedisError {
+    fn eq(&self, other: &RedisError) -> bool {
+        match (&self.repr, &other.repr) {
+            (Repr::Described(a, _), Repr::Described(b, _)) => a == b
+            (Repr::Detailed(a, _, _), Repr::Detailed(b, _, _)) => a == b
+            (Repr::Extension(a, _), Repr::Extension(b, _)) => a == b
+            _ => false
+        }
+    }
+}
+
+impl From<(ErrorKind, &'static str)> for RedisError {
+    fn from(from: (ErrorKind, &'static str)) -> RedisError {
+        RedisError { repr: Repr::Described(from.0, from.1) }
+    }
+}
+
+impl From<(ErrorKind, &'static str, String)> for RedisError {
+    fn from(from: (ErrorKind, &'static str, String)) -> RedisError {
+        RedisError { repr: Repr::Detailed(from.0, from.1, from.2) }
+    }
+}
+
+impl From<io::Error> for RedisError {
+    fn from(from: io::Error) -> RedisError {
+        RedisError { repr: Repr::Io(from) }
+    }
+}
+
+impl From<std::str::Utf8Error> for RedisError {
+    fn from(_: std::str::Utf8Error) -> RedisError {
+        RedisError::from((ErrorKind::TypeError, "Invalid UTF-8"))
+    }
+}
+
+impl From<std::string::FromUtf8Error> for RedisError {
+    fn from(_: std::string::FromUtf8Error) -> RedisError {
+        RedisError::from((ErrorKind::TypeError, "Cannot convert from UTF-8"))
+    }
+}
+
+impl From<ServerError> for RedisError {
+    fn from(from: ServerError) -> RedisError {
+        let ServerError { code, detail } = from
+        let Some((_, kind)) = CODES.iter().find(fn(known) { known.0 == code.as_str() }) else {
+            let detail = detail.unwrap_or_else(
+                fn() { "Unknown extension error encountered".to_string() },
+            )
+            return RedisError { repr: Repr::Extension(code, detail) }
+        }
+        let text = "An error was signalled by the server"
+        match detail {
+            Some(detail) => RedisError::from((*kind, text, detail))
+            None => RedisError::from((*kind, text))
+        }
+    }
+}
+
+impl Display for RedisError {
+    fn fmt(&self, f: &mut Formatter) {
+        let text = match &self.repr {
+            Repr::Described(kind, text) => format("{text}- {kind:?}")
+            Repr::Detailed(kind, text, detail) => format("{text} - {kind:?}: {detail}")
+            Repr::Extension(code, detail) => format("{code}: {detail}")
+            Repr::Io(error) => error.to_string()
+        }
+        f.write_str(&text)
+    }
+}
+
+impl Debug for RedisError {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(&self.to_string())
+    }
+}
+
+impl Error for RedisError {
+    fn source(&self) -> Option<&dyn Error + 'static> {
+        match &self.repr {
+            Repr::Io(error) => Some(error)
+            _ => None
+        }
+    }
+}

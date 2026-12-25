@@ -1,0 +1,189 @@
+//! A server to connect to.
+use std::time::Duration
+
+use aio::ConnectionManager
+use aio::ConnectionManagerConfig
+use aio::MultiplexedConnection
+use aio::PubSub
+use connection::ConnectionAddr
+use connection::ConnectionInfo
+use connection::IntoConnectionInfo
+use connection::Login
+use connection::ProtocolVersion
+use connection::RedisConnectionInfo
+use error::ErrorKind
+use error::RedisError
+use error::RedisResult
+use parser::Reader
+use rs_tokio::io::AsyncReadExt
+use rs_tokio::io::AsyncWriteExt
+use rs_tokio::net::TcpStream
+use rs_tokio::sync::mpsc
+use rs_tokio::time::timeout
+use value::PushInfo
+
+/// Where a server is. It is not connected yet.
+#[derive(Clone, Debug)]
+pub struct Client { pub(package) connection_info: ConnectionInfo }
+
+/// What a connection does beside sending commands.
+#[derive(Clone, Default)]
+pub struct AsyncConnectionConfig {
+    pub(package) connection_timeout: Option<Duration>
+    pub(package) response_timeout: Option<Duration>
+    pub(package) push_sender: Option<mpsc::UnboundedSender<PushInfo>>
+}
+
+impl AsyncConnectionConfig {
+    pub fn new() -> AsyncConnectionConfig {
+        AsyncConnectionConfig::default()
+    }
+    /// How long connecting and logging in may take.
+    pub fn set_connection_timeout(mut self, connection_timeout: Duration) -> AsyncConnectionConfig {
+        self.connection_timeout = Some(connection_timeout)
+        self
+    }
+    /// How long to wait for each answer.
+    pub fn set_response_timeout(mut self, response_timeout: Duration) -> AsyncConnectionConfig {
+        self.response_timeout = Some(response_timeout)
+        self
+    }
+    /// Where push messages of a RESP3 connection go.
+    pub fn set_push_sender(
+        mut self,
+        sender: mpsc::UnboundedSender<PushInfo>,
+    ) -> AsyncConnectionConfig {
+        self.push_sender = Some(sender)
+        self
+    }
+}
+
+/// A connection after the login, and what came of an answer.
+pub(package) struct Line {
+    pub(package) stream: TcpStream
+    pub(package) reader: Reader
+}
+
+/// Fails unless `protocol` is RESP3, which `what` needs.
+pub(package) fn check_resp3(protocol: ProtocolVersion, what: &'static str) -> RedisResult<()> {
+    if protocol == ProtocolVersion::RESP3 {
+        return Ok(())
+    }
+    Err(RedisError::from((ErrorKind::InvalidClientConfig, what)))
+}
+
+impl Client {
+    /// For the server at `params`, as `redis://user:password@host:6379/0`.
+    pub fn open<T>(params: T) -> RedisResult<Client> where T: IntoConnectionInfo {
+        Ok(Client { connection_info: params.into_connection_info()? })
+    }
+    pub fn get_connection_info(&self) -> &ConnectionInfo {
+        &self.connection_info
+    }
+    /// Connect. The clones of the connection share it.
+    pub fn get_multiplexed_async_connection(&self) -> RedisResult<MultiplexedConnection> {
+        self.get_multiplexed_async_connection_with_config(&AsyncConnectionConfig::new())
+    }
+    pub fn get_multiplexed_tokio_connection(&self) -> RedisResult<MultiplexedConnection> {
+        self.get_multiplexed_async_connection()
+    }
+    pub fn get_multiplexed_async_connection_with_timeouts(
+        &self,
+        response_timeout: Duration,
+        connection_timeout: Duration,
+    ) -> RedisResult<MultiplexedConnection> {
+        let config = AsyncConnectionConfig::new().set_connection_timeout(
+            connection_timeout,
+        ).set_response_timeout(response_timeout)
+        self.get_multiplexed_async_connection_with_config(&config)
+    }
+    pub fn get_multiplexed_async_connection_with_config(
+        &self,
+        config: &AsyncConnectionConfig,
+    ) -> RedisResult<MultiplexedConnection> {
+        let info = &self.connection_info.redis
+        if config.push_sender.is_some() {
+            check_resp3(info.protocol, "Can only pass push sender to a connection using RESP3")?
+        }
+        let connect = fn() { self.connect(config.response_timeout) }
+        let line = match config.connection_timeout {
+            Some(limit) => match timeout(limit, connect) {
+                Ok(line) => line?
+                Err(_) => return Err(RedisError::timeout())
+            }
+            None => connect()?
+        }
+        Ok(MultiplexedConnection::start(line, info, config))
+    }
+    /// A connection that is made anew when it breaks.
+    pub fn get_connection_manager(&self) -> RedisResult<ConnectionManager> {
+        ConnectionManager::new(self.clone())
+    }
+    pub fn get_tokio_connection_manager(&self) -> RedisResult<ConnectionManager> {
+        ConnectionManager::new(self.clone())
+    }
+    pub fn get_connection_manager_with_config(
+        &self,
+        config: ConnectionManagerConfig,
+    ) -> RedisResult<ConnectionManager> {
+        ConnectionManager::new_with_config(self.clone(), config)
+    }
+    /// A connection for messages.
+    pub fn get_async_pubsub(&self) -> RedisResult<PubSub> {
+        Ok(PubSub::start(self.connect(None)?))
+    }
+    /// Connect and log in, waiting for the login's answer for at most `limit`.
+    fn connect(&self, limit: Option<Duration>) -> RedisResult<Line> {
+        let ConnectionAddr::Tcp(host, port) = &self.connection_info.addr else {
+            return Err(
+                RedisError::from(
+                    (
+                        ErrorKind::InvalidClientConfig,
+                        "Cannot connect to unix sockets, rs_tokio does not have them",
+                    ),
+                ),
+            )
+        }
+        let stream = TcpStream::connect((host.as_str(), *port))?
+        // Each request is written whole, so there is nothing to collect.
+        stream.set_nodelay(true)?
+        let mut line = Line { stream, reader: Reader::new() }
+        let info = &self.connection_info.redis
+        let mut login = fn() {
+            if !line.login(info, true)? {
+                let _ = line.login(info, false)?
+            }
+            Ok(())
+        }
+        match limit {
+            Some(limit) => match timeout(limit, login) {
+                Ok(result) => result?
+                Err(_) => return Err(RedisError::timeout())
+            }
+            None => login()?
+        }
+        Ok(line)
+    }
+}
+
+impl Line {
+    fn login(&mut self, info: &RedisConnectionInfo, with_username: bool) -> RedisResult<bool> {
+        let login = Login::new(info, with_username)
+        self.stream.write_all(&login.pipeline.get_packed_pipeline())?
+        let mut answers = Vec::new()
+        let count = login.pipeline.cmd_iter().count()
+        let mut part = [0u8; 4096]
+        while answers.len() < count {
+            if let Some(answer) = self.reader.next()? {
+                answers.push(answer)
+                continue
+            }
+            let len = self.stream.read(&mut part)?
+            if len == 0 {
+                return Err(RedisError::closed())
+            }
+            self.reader.push(&part[..len])
+        }
+        login.check(&answers)
+    }
+}

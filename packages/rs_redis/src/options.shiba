@@ -1,0 +1,214 @@
+//! What a command can be told beside its keys and values.
+use args::RedisWrite
+use args::ToRedisArgs
+
+/// When a key is to end, for `get_ex`.
+#[derive(Clone, Copy)]
+pub enum Expiry {
+    /// In so many seconds.
+    EX(u64)
+    /// In so many milliseconds.
+    PX(u64)
+    /// At this Unix time in seconds.
+    EXAT(u64)
+    /// At this Unix time in milliseconds.
+    PXAT(u64)
+    /// Never.
+    PERSIST
+}
+
+/// When a key is to end, for `set_options`.
+#[derive(Clone, Copy)]
+pub enum SetExpiry {
+    /// In so many seconds.
+    EX(u64)
+    /// In so many milliseconds.
+    PX(u64)
+    /// At this Unix time in seconds.
+    EXAT(u64)
+    /// At this Unix time in milliseconds.
+    PXAT(u64)
+    /// When it would have ended before.
+    KEEPTTL
+}
+
+/// Whether the key must be there.
+#[derive(Clone, Copy)]
+pub enum ExistenceCheck {
+    /// It must not.
+    NX
+    /// It must.
+    XX
+}
+
+/// Whether to change when a field ends.
+#[derive(Clone, Copy)]
+pub enum ExpireOption {
+    /// Always.
+    NONE
+    /// If it had no end.
+    NX
+    /// If it had one.
+    XX
+    /// If the new end is later.
+    GT
+    /// If the new end is earlier.
+    LT
+}
+
+impl ToRedisArgs for ExpireOption {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        match self {
+            ExpireOption::NONE => {}
+            ExpireOption::NX => out.write_arg(b"NX")
+            ExpireOption::XX => out.write_arg(b"XX")
+            ExpireOption::GT => out.write_arg(b"GT")
+            ExpireOption::LT => out.write_arg(b"LT")
+        }
+    }
+}
+
+/// An end of a list.
+#[derive(Clone, Copy)]
+pub enum Direction {
+    Left
+    Right
+}
+
+impl ToRedisArgs for Direction {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        match self {
+            Direction::Left => out.write_arg(b"LEFT")
+            Direction::Right => out.write_arg(b"RIGHT")
+        }
+    }
+}
+
+/// A word and its value, if it has one.
+fn write_option<W, T>(
+    out: &mut W,
+    word: &str,
+    value: &Option<T>,
+) where W: ?Sized + RedisWrite, T: Display {
+    if let Some(value) = value {
+        out.write_arg(word.as_bytes())
+        out.write_arg(value.to_string().as_bytes())
+    }
+}
+
+/// What `scan_options` is to look for.
+#[derive(Default)]
+pub struct ScanOptions {
+    pattern: Option<String>
+    count: Option<usize>
+    scan_type: Option<String>
+}
+
+impl ScanOptions {
+    /// About how many keys the server looks at for each answer.
+    pub fn with_count(mut self, n: usize) -> ScanOptions {
+        self.count = Some(n)
+        self
+    }
+    pub fn with_pattern<P>(mut self, p: P) -> ScanOptions where P: Into<String> {
+        self.pattern = Some(p.into())
+        self
+    }
+    pub fn with_type<P>(mut self, t: P) -> ScanOptions where P: Into<String> {
+        self.scan_type = Some(t.into())
+        self
+    }
+}
+
+impl ToRedisArgs for ScanOptions {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        write_option(out, "MATCH", &self.pattern)
+        write_option(out, "COUNT", &self.count)
+        write_option(out, "TYPE", &self.scan_type)
+    }
+    fn num_of_args(&self) -> usize {
+        self.to_redis_args().len()
+    }
+}
+
+/// How `lpos` is to search.
+#[derive(Default)]
+pub struct LposOptions {
+    count: Option<usize>
+    maxlen: Option<usize>
+    rank: Option<isize>
+}
+
+impl LposOptions {
+    /// How many places to find, 0 for all.
+    pub fn count(mut self, n: usize) -> LposOptions {
+        self.count = Some(n)
+        self
+    }
+    /// Which match to begin with, from the end if negative.
+    pub fn rank(mut self, n: isize) -> LposOptions {
+        self.rank = Some(n)
+        self
+    }
+    /// How many items to look at.
+    pub fn maxlen(mut self, n: usize) -> LposOptions {
+        self.maxlen = Some(n)
+        self
+    }
+}
+
+impl ToRedisArgs for LposOptions {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        write_option(out, "COUNT", &self.count)
+        write_option(out, "RANK", &self.rank)
+        write_option(out, "MAXLEN", &self.maxlen)
+    }
+    fn num_of_args(&self) -> usize {
+        self.to_redis_args().len()
+    }
+}
+
+/// How `set_options` is to set a key.
+#[derive(Clone, Copy, Default)]
+pub struct SetOptions {
+    conditional_set: Option<ExistenceCheck>
+    get: bool
+    expiration: Option<SetExpiry>
+}
+
+impl SetOptions {
+    pub fn conditional_set(mut self, existence_check: ExistenceCheck) -> SetOptions {
+        self.conditional_set = Some(existence_check)
+        self
+    }
+    /// Answer with the value it had.
+    pub fn get(mut self, get: bool) -> SetOptions {
+        self.get = get
+        self
+    }
+    pub fn with_expiration(mut self, expiration: SetExpiry) -> SetOptions {
+        self.expiration = Some(expiration)
+        self
+    }
+}
+
+impl ToRedisArgs for SetOptions {
+    fn write_redis_args<W>(&self, out: &mut W) where W: ?Sized + RedisWrite {
+        match self.conditional_set {
+            Some(ExistenceCheck::NX) => out.write_arg(b"NX")
+            Some(ExistenceCheck::XX) => out.write_arg(b"XX")
+            None => {}
+        }
+        if self.get {
+            out.write_arg(b"GET")
+        }
+        match self.expiration {
+            Some(SetExpiry::EX(at)) => write_option(out, "EX", &Some(at))
+            Some(SetExpiry::PX(at)) => write_option(out, "PX", &Some(at))
+            Some(SetExpiry::EXAT(at)) => write_option(out, "EXAT", &Some(at))
+            Some(SetExpiry::PXAT(at)) => write_option(out, "PXAT", &Some(at))
+            Some(SetExpiry::KEEPTTL) => out.write_arg(b"KEEPTTL")
+            None => {}
+        }
+    }
+}

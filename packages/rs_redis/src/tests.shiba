@@ -1,0 +1,628 @@
+//! Tests against the bytes of a server's answers and a small server in this process.
+use std::collections::BTreeMap
+use std::collections::BTreeSet
+use std::sync::Arc
+use std::sync::Mutex
+use std::time::Duration
+
+use rs_futures::StreamExt
+use rs_tokio::io::AsyncReadExt
+use rs_tokio::io::AsyncWriteExt
+use rs_tokio::net::TcpListener
+use rs_tokio::net::TcpStream
+use rs_tokio::spawn
+use rs_tokio::sync::mpsc
+use rs_tokio::time::sleep
+use rs_tokio::time::timeout
+
+use pkg::AsyncCommands
+use pkg::AsyncConnectionConfig
+use pkg::Client
+use pkg::Cmd
+use pkg::ConnectionInfo
+use pkg::ErrorKind
+use pkg::FromRedisValue
+use pkg::IntoConnectionInfo
+use pkg::PushKind
+use pkg::RedisError
+use pkg::RedisResult
+use pkg::Script
+use pkg::ToRedisArgs
+use pkg::Value
+use pkg::aio::ConnectionManager
+use pkg::aio::ConnectionManagerConfig
+use pkg::aio::MultiplexedConnection
+use pkg::cmd
+use pkg::from_redis_value
+use pkg::parse_redis_value
+use pkg::parser::Reader
+use pkg::pipe
+
+fn parsed(text: &str) -> String {
+    match parse_redis_value(text.as_bytes()) {
+        Ok(value) => format("{value:?}")
+        Err(error) => format("{error}")
+    }
+}
+
+#[test]
+fn every_kind_of_answer_is_read() {
+    for (text, shown) in [
+        ("+OK\r\n", "ok"),
+        ("+PONG\r\n", "simple-string(\"PONG\")"),
+        (":-12\r\n", "int(-12)"),
+        ("$5\r\na\r\nbc\r\n", "bulk-string('\"a\\r\\nbc\"')"),
+        ("$0\r\n\r\n", "bulk-string('\"\"')"),
+        ("$-1\r\n", "nil"),
+        ("*-1\r\n", "nil"),
+        ("_\r\n", "nil"),
+        ("*0\r\n", "array([])"),
+        ("*2\r\n:1\r\n*1\r\n+x\r\n", "array([int(1), array([simple-string(\"x\")])])"),
+        ("~1\r\n:1\r\n", "set([int(1)])"),
+        ("%1\r\n+k\r\n:1\r\n", "map([(simple-string(\"k\"), int(1))])"),
+        ("|1\r\n+k\r\n:1\r\n:7\r\n", "attribute(int(7))"),
+        (">2\r\n$7\r\nmessage\r\n:1\r\n", "push(Message, [int(1)])"),
+        (",1.5\r\n", "double(1.5)"),
+        (",inf\r\n", "double(inf)"),
+        ("#t\r\n", "boolean(true)"),
+        ("(-00123456789012345678901234567890\r\n", "big-number(-123456789012345678901234567890)"),
+        ("=8\r\ntxt:hi\r\n\r\n", "verbatim-string(Text,\"hi\\r\\n\")"),
+        ("-ERR no\r\n", "Server error: `ERR: no`"),
+        ("!7\r\nMY oops\r\n", "Server error: `MY: oops`"),
+    ] {
+        assert_eq(parsed(text), shown)
+        // It is the same when it comes byte by byte, and nothing comes too early.
+        let mut reader = Reader::new()
+        let bytes = text.as_bytes()
+        for byte in &bytes[..bytes.len() - 1] {
+            reader.push(&[*byte])
+            assert(reader.next().unwrap().is_none(), &format("{text:?}"))
+        }
+        reader.push(&bytes[bytes.len() - 1..])
+        assert_eq(format("{:?}", reader.next().unwrap().unwrap()), shown)
+        assert(reader.is_empty())
+    }
+}
+
+#[test]
+fn a_broken_answer_is_an_error() {
+    for text in [
+        "\r\n",
+        "x\r\n",
+        ":1x\r\n",
+        ":99999999999999999999\r\n",
+        "$3\r\nabcd\r\n",
+        "!-1\r\n",
+        "%-1\r\n",
+        "#x\r\n",
+        ",x\r\n",
+        "(1x\r\n",
+        "(\r\n",
+        "=2\r\nhi\r\n",
+        ">1\r\n:1\r\n",
+    ] {
+        let error = parse_redis_value(text.as_bytes()).err().expect(text)
+        assert_eq(error.kind(), ErrorKind::ParseError, "{text:?}")
+        assert(error.is_unrecoverable_error())
+    }
+}
+
+#[test]
+fn lists_are_not_read_deeper_than_a_limit() {
+    let deep = fn(depth: usize) { format("{}:1\r\n", "*1\r\n".repeat(depth)) }
+    assert(parse_redis_value(deep(99).as_bytes()).is_ok())
+    let error = parse_redis_value(deep(100).as_bytes()).unwrap_err()
+    assert(error.to_string().contains("depth"), &format("{error}"))
+    // A long list takes no room before its items come.
+    let error = parse_redis_value(b"*4611686018427387904\r\n:1\r\n").unwrap_err()
+    assert(error.is_connection_dropped(), &format("{error}"))
+}
+
+#[test]
+fn many_answers_in_one_read_come_in_turn() {
+    let mut reader = Reader::new()
+    let mut text = String::new()
+    for n in 0..1000 {
+        text.push_str(&format("*2\r\n:{n}\r\n$1\r\nx\r\n"))
+    }
+    let mut next = 0i64
+    for part in text.as_bytes().chunks(777) {
+        reader.push(part)
+        while let Some(value) = reader.next().unwrap() {
+            assert_eq(from_redis_value::<(i64, String)>(&value).unwrap(), (next, "x".to_string()))
+            next += 1
+        }
+    }
+    assert_eq(next, 1000)
+    assert(reader.is_empty())
+}
+
+fn packed<T>(arg: T) -> String where T: ToRedisArgs {
+    let parts: Vec<String> = arg.to_redis_args().iter().map(
+        fn(part) { String::from_utf8_lossy(part) },
+    ).collect()
+    parts.join("|")
+}
+
+#[test]
+fn values_become_arguments() {
+    assert_eq(cmd("GET").arg("é").get_packed_command(), "*2\r\n$3\r\nGET\r\n$2\r\né\r\n".as_bytes())
+    assert_eq(packed(7u8), "7")
+    assert_eq(packed(&[104u8, 105][..]), "hi")
+    assert_eq(packed(vec![104u16, 105]), "104|105")
+    assert_eq(packed(vec![vec![104u8], vec![105u8]]), "h|i")
+    assert_eq(packed(&["a", "b"]), "a|b")
+    assert_eq(packed((1, "x", None::<i32>, Some(true), 1.5)), "1|x|1|1.5")
+    assert_eq(packed(&[("k", 1), ("l", 2)]), "k|1|l|2")
+    assert_eq(packed(BTreeMap::from([("a", 1), ("b", 2)])), "a|1|b|2")
+    assert_eq(packed(&&String::from("s")), "s")
+    assert_eq(packed(1.0f64), "1.0")
+    // One value is one argument, and a list is as many as it has.
+    assert_eq("abc".num_of_args(), 1)
+    assert_eq([1u8, 2].num_of_args(), 1)
+    assert_eq([1u16, 2].num_of_args(), 2)
+    assert_eq(cmd("MGET").arg(&["a"]).args_iter().count(), 2)
+}
+
+fn read<T>(value: Value) -> Result<T, String> where T: FromRedisValue {
+    let borrowed = from_redis_value::<T>(&value).map_err(fn(error) { error.to_string() })
+    let owned = T::from_owned_redis_value(value).map_err(fn(error) { error.to_string() })
+    assert_eq(borrowed.is_ok(), owned.is_ok())
+    owned
+}
+
+fn text(text: &str) -> Value {
+    Value::BulkString(text.as_bytes().to_vec())
+}
+
+#[test]
+fn answers_become_values() {
+    assert_eq(read::<i64>(text("-3")), Ok(-3))
+    assert_eq(read::<u8>(Value::Int(300)), Ok(44))
+    assert_eq(read::<i8>(Value::Int(200)), Ok(-56))
+    assert_eq(read::<u64>(Value::Int(-1)), Ok(u64::MAX))
+    assert_eq(read::<u128>(Value::Int(-1)), Ok(u128::MAX))
+    assert_eq(read::<f64>(text("1e3")), Ok(1000.0))
+    assert_eq(read::<bool>(Value::Okay), Ok(true))
+    assert_eq(read::<bool>(Value::Nil), Ok(false))
+    assert_eq(read::<String>(Value::Okay), Ok("OK".to_string()))
+    assert_eq(read::<String>(Value::Int(5)), Ok("5".to_string()))
+    assert_eq(read::<Option<String>>(Value::Nil), Ok(None))
+    assert_eq(read::<Vec<u8>>(text("hi")), Ok(b"hi".to_vec()))
+    assert_eq(read::<Vec<String>>(text("hi")), Ok(vec!["hi".to_string()]))
+    assert_eq(read::<Vec<i32>>(Value::Nil), Ok(Vec::new()))
+    let list = Value::Array(vec![text("a"), text("1"), text("b"), text("2")])
+    let pairs = vec![("a".to_string(), 1), ("b".to_string(), 2)]
+    assert_eq(read::<Vec<(String, i32)>>(list.clone()), Ok(pairs.clone()))
+    assert_eq(read::<BTreeMap<String, i32>>(list.clone()), Ok(pairs.into_iter().collect()))
+    assert_eq(read::<BTreeSet<String>>(list.clone()).unwrap().len(), 4)
+    assert_eq(read::<[String; 4]>(list.clone()).unwrap().last().unwrap(), "2")
+    let nested = Value::Array(vec![list.clone(), Value::Int(1)])
+    assert_eq(read::<((String, i32, String, i32), bool)>(nested).unwrap().0.3, 2)
+    let map = Value::Map(vec![(text("a"), Value::Int(1))])
+    assert_eq(read::<Vec<(String, i32)>>(map.clone()), Ok(vec![("a".to_string(), 1)]))
+    assert_eq(read::<(String, i32)>(map), Ok(("a".to_string(), 1)))
+    let why = read::<i64>(text("x")).unwrap_err()
+    assert_eq(
+        why,
+        "Response was of incompatible type - TypeError: \"Could not convert from string.\" (response was bulk-string('\"x\"'))",
+    )
+    assert(read::<String>(Value::Nil).is_err())
+    assert(read::<(String, String)>(list).is_err())
+    assert(read::<String>(Value::BulkString(vec![255])).unwrap_err().contains("UTF-8"))
+    assert(read::<BTreeMap<String, String>>(Value::Array(vec![Value::Nil])).is_err())
+    // Lists of the wrong length among pairs are an error, not a panic.
+    let uneven = Value::Array(vec![Value::Array(vec![Value::Int(1)])])
+    assert(read::<Vec<(i32, i32)>>(uneven).is_err())
+    let odd = Value::Array(vec![Value::Int(1), Value::Int(2), Value::Int(3)])
+    assert(read::<Vec<(i32, i32)>>(odd).is_err())
+}
+
+#[test]
+fn a_servers_error_keeps_its_words() {
+    let error = cmd_error("-MOVED 3999 127.0.0.1:6381\r\n")
+    assert_eq(error.kind(), ErrorKind::Moved)
+    assert_eq(error.code(), Some("MOVED"))
+    assert(error.is_cluster_error())
+    let error = cmd_error("*2\r\n:1\r\n-WRONGTYPE not that\r\n")
+    assert_eq(error.kind(), ErrorKind::ExtensionError)
+    assert_eq(error.to_string(), "WRONGTYPE: not that")
+    assert_eq(error.detail(), Some("not that"))
+    assert(!error.is_unrecoverable_error())
+    assert_eq(
+        cmd_error("-LOADING\r\n").to_string(),
+        "An error was signalled by the server- BusyLoadingError",
+    )
+}
+
+fn cmd_error(bytes: &str) -> RedisError {
+    parse_redis_value(bytes.as_bytes()).unwrap().extract_error().unwrap_err()
+}
+
+#[test]
+fn urls_name_a_server() {
+    let of = fn(url: &str) {
+        match url.into_connection_info() {
+            Ok(ConnectionInfo { addr, redis }) => format(
+                "{addr} {} {:?} {:?} {:?}",
+                redis.db,
+                redis.username,
+                redis.password,
+                redis.protocol,
+            )
+            Err(error) => format("{error}")
+        }
+    }
+    assert_eq(of("redis://host"), "host:6379 0 None None RESP2")
+    assert_eq(
+        of("redis://u:p%40w@host:7/2?protocol=resp3"),
+        "host:7 2 Some(\"u\") Some(\"p@w\") RESP3",
+    )
+    assert_eq(of("redis://:pw@host/"), "host:6379 0 None Some(\"pw\") RESP2")
+    assert_eq(of("unix:///run/r.sock?db=2"), "/run/r.sock 2 None None RESP2")
+    assert(of("redis://host/x").starts_with("Invalid database number"))
+    assert(of("http://host").starts_with("Redis URL did not parse"))
+    // Marks that a URL would write as `%25` and `%20` are often left as they are.
+    assert_eq(of("redis://u:5%zz%2@h"), "h:6379 0 Some(\"u\") Some(\"5%zz%2\") RESP2")
+    assert_eq(of("redis://:p w@h"), "h:6379 0 None Some(\"p w\") RESP2")
+    assert(of("redis://u:%ff@h").starts_with("Password is not valid UTF-8"))
+    assert(of("redis://h\\1").starts_with("Redis URL did not parse"))
+    // Without encryption there is no secure connection to give.
+    assert(of("rediss://host").contains("TLS"))
+    let unix = Client::open("unix:///run/r.sock").unwrap()
+    assert_eq(
+        unix.get_multiplexed_async_connection().unwrap_err().kind(),
+        ErrorKind::InvalidClientConfig,
+    )
+}
+
+#[test]
+fn counts_of_keys_and_of_members_are_apart() {
+    let words = fn(command: Cmd) {
+        let mut reader = Reader::new()
+        reader.push(&command.get_packed_command())
+        from_redis_value::<Vec<String>>(&reader.next().unwrap().unwrap()).unwrap().join(" ")
+    }
+    assert_eq(words(Cmd::zmpop_min("z", 2)), "ZMPOP 1 z MIN COUNT 2")
+    assert_eq(words(Cmd::zmpop_max(&["a", "b", "c"], 1)), "ZMPOP 3 a b c MAX COUNT 1")
+    assert_eq(words(Cmd::bzmpop_min(0.5, "z", 2)), "BZMPOP 0.5 1 z MIN COUNT 2")
+    assert_eq(words(Cmd::bzmpop_max(1.0, &["a", "b"], 3)), "BZMPOP 1.0 2 a b MAX COUNT 3")
+}
+
+/// What the server does with a command.
+enum Does {
+    Answers(&'static str)
+    Hangs
+    Closes
+}
+
+type Says = fn(&str) -> Does
+
+/// A server that answers each command by `says`, which gets it as words.
+struct Server {
+    port: u16
+    heard: Arc<Mutex<Vec<String>>>
+}
+
+fn server(says: Says) -> Server {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let heard = Arc::new(Mutex::new(Vec::new()))
+    let log = heard.clone()
+    let _ = spawn(
+        move fn() {
+            while let Ok((stream, _)) = listener.accept() {
+                let log = log.clone()
+                let _ = spawn(move fn() { talk(stream, says, &log) })
+            }
+        },
+    )
+    Server { port, heard }
+}
+
+fn talk(stream: TcpStream, says: Says, log: &Mutex<Vec<String>>) {
+    let mut stream = stream
+    let mut reader = Reader::new()
+    let mut part = [0u8; 4096]
+    loop {
+        while let Some(command) = reader.next().unwrap() {
+            let command = from_redis_value::<Vec<String>>(&command).unwrap().join(" ")
+            if command.starts_with("CLIENT SETINFO") {
+                // As an old server.
+                stream.write_all(b"-ERR unknown subcommand\r\n").unwrap()
+                continue
+            }
+            log.lock().push(command.clone())
+            match says(&command) {
+                Does::Answers(bytes) => if stream.write_all(bytes.as_bytes()).is_err() {
+                    return
+                }
+                Does::Hangs => {}
+                Does::Closes => return
+            }
+        }
+        match stream.read(&mut part) {
+            Ok(0) | Err(_) => return
+            Ok(len) => reader.push(&part[..len])
+        }
+    }
+}
+
+impl Server {
+    fn client(&self) -> Client {
+        Client::open(("127.0.0.1", self.port)).unwrap()
+    }
+    fn at(&self, user: &str, path: &str) -> RedisResult<MultiplexedConnection> {
+        let url = format("redis://{user}127.0.0.1:{}{path}", self.port)
+        Client::open(url)?.get_multiplexed_async_connection()
+    }
+    fn heard(&self) -> Vec<String> {
+        std::mem::take(&mut *self.heard.lock())
+    }
+}
+
+#[test]
+fn a_login_is_checked() {
+    let ok = server(fn(_) { Does::Answers("+OK\r\n") })
+    assert(ok.at("me:pw@", "/3").is_ok())
+    assert_eq(ok.heard(), ["AUTH me pw", "SELECT 3"])
+    // A server before version 6 knows only the password.
+    let old = server(
+        fn(command) {
+            match command {
+                "AUTH me pw" => Does::Answers(
+                    "-ERR wrong number of arguments for 'auth' command\r\n",
+                )
+                _ => Does::Answers("+OK\r\n")
+            }
+        },
+    )
+    assert(old.at("me:pw@", "").is_ok())
+    assert_eq(old.heard(), ["AUTH me pw", "AUTH pw"])
+    let no = server(
+        fn(command) {
+            if command.starts_with("AUTH") {
+                Does::Answers("-WRONGPASS invalid\r\n")
+            } else {
+                Does::Answers("-ERR DB index is out of range\r\n")
+            }
+        },
+    )
+    assert_eq(no.at(":pw@", "").unwrap_err().kind(), ErrorKind::AuthenticationFailed)
+    let error = no.at("", "/99").unwrap_err()
+    assert_eq(error.detail(), Some("DB index is out of range"))
+    let error = no.at("", "/?protocol=resp3").unwrap_err()
+    assert_eq(error.kind(), ErrorKind::ResponseError)
+    let closes = server(fn(_) { Does::Closes })
+    assert(closes.at("", "/1").unwrap_err().is_connection_dropped())
+    let hangs = server(fn(_) { Does::Hangs })
+    let limit = Duration::from_millis(50)
+    let config = AsyncConnectionConfig::new().set_connection_timeout(limit)
+    let url = format("redis://127.0.0.1:{}/1", hangs.port)
+    let error = Client::open(url).unwrap().get_multiplexed_async_connection_with_config(
+        &config,
+    ).unwrap_err()
+    assert(error.is_timeout())
+}
+
+#[test]
+fn a_transaction_gives_its_answers_or_nothing() {
+    let server = server(
+        fn(command) {
+            match command {
+                "MULTI" => Does::Answers("+OK\r\n")
+                "NOPE" => Does::Answers("-ERR unknown command\r\n")
+                "EXEC" => Does::Answers("*2\r\n+OK\r\n:2\r\n")
+                _ => Does::Answers("+QUEUED\r\n")
+            }
+        },
+    )
+    let mut con = server.client().get_multiplexed_async_connection().unwrap()
+    let mut good = pipe()
+    let _ = good.atomic().cmd("SET").arg("a").arg(1).ignore().cmd("INCR").arg("a")
+    assert_eq(good.query_async::<(i32,)>(&mut con).unwrap(), (2,))
+    assert_eq(server.heard(), ["MULTI", "SET a 1", "INCR a", "EXEC"])
+    let error = pipe().atomic().cmd("NOPE").query_async::<()>(&mut con).unwrap_err()
+    assert_eq(error.detail(), Some("unknown command"))
+    // Nothing is sent for nothing.
+    let _ = server.heard()
+    pipe().atomic().exec_async(&mut con).unwrap()
+    assert(server.heard().is_empty())
+}
+
+#[test]
+fn a_caller_that_stops_waiting_loses_only_its_answer() {
+    let server = server(
+        fn(command) {
+            match command {
+                "SLOW" => Does::Hangs
+                "GO" => Does::Answers("+slow\r\n+go\r\n")
+                _ => Does::Answers(":1\r\n")
+            }
+        },
+    )
+    let mut con = server.client().get_multiplexed_async_connection().unwrap()
+    let short = Duration::from_millis(30)
+    assert(timeout(short, fn() { cmd("SLOW").exec_async(&mut con) }).is_err())
+    assert_eq(cmd("GO").query_async::<String>(&mut con).unwrap(), "go")
+    let mut limited = con.clone()
+    limited.set_response_timeout(short)
+    assert(cmd("SLOW").exec_async(&mut limited).unwrap_err().is_timeout())
+    assert_eq(cmd("GO").query_async::<String>(&mut con).unwrap(), "go")
+    // Clones share the connection from many tasks.
+    let tasks: Vec<_> = (0..20).map(
+        fn(_) {
+            let mut con = con.clone()
+            spawn(move fn() { (0..20).all(fn(_) { con.incr::<_, _, i32>("n", 1).unwrap() == 1 }) })
+        },
+    ).collect()
+    for task in tasks {
+        assert(task.wait_task().unwrap())
+    }
+}
+
+#[test]
+fn a_lost_connection_fails_whoever_waits() {
+    let server = server(
+        fn(command) {
+            if command == "END" {
+                Does::Closes
+            } else {
+                Does::Hangs
+            }
+        },
+    )
+    let mut con = server.client().get_multiplexed_async_connection().unwrap()
+    let mut other = con.clone()
+    let waits = spawn(move fn() { cmd("WAIT").exec_async(&mut other) })
+    while !server.heard.lock().contains(&"WAIT".to_string()) {
+        sleep(Duration::from_millis(1))
+    }
+    assert(cmd("END").exec_async(&mut con).unwrap_err().is_connection_dropped())
+    assert(waits.wait_task().unwrap().unwrap_err().is_connection_dropped())
+    assert(cmd("PING").exec_async(&mut con).unwrap_err().is_connection_dropped())
+    let garbage = server_that_talks_nonsense()
+    let mut con = garbage.client().get_multiplexed_async_connection().unwrap()
+    assert_eq(cmd("X").exec_async(&mut con).unwrap_err().kind(), ErrorKind::ParseError)
+}
+
+fn server_that_talks_nonsense() -> Server {
+    server(fn(_) { Does::Answers("nonsense\r\n") })
+}
+
+#[test]
+fn a_manager_connects_anew() {
+    let server = server(
+        fn(command) {
+            if command == "END" {
+                Does::Closes
+            } else {
+                Does::Answers("+PONG\r\n")
+            }
+        },
+    )
+    let config = ConnectionManagerConfig::new().set_number_of_retries(2).set_max_delay(5)
+    let mut manager = ConnectionManager::new_with_config(server.client(), config.clone()).unwrap()
+    for _ in 0..3 {
+        // The command that finds the connection broken is not sent again.
+        assert(cmd("END").exec_async(&mut manager).unwrap_err().is_connection_dropped())
+        assert_eq(cmd("PING").query_async::<String>(&mut manager).unwrap(), "PONG")
+    }
+    assert_eq(server.heard(), ["END", "PING", "END", "PING", "END", "PING"])
+    let nobody = Client::open("redis://127.0.0.1:1/").unwrap()
+    assert(ConnectionManager::new_with_config(nobody, config).unwrap_err().is_connection_refusal())
+}
+
+#[test]
+fn a_script_is_sent_once() {
+    let server = server(
+        fn(command) {
+            if command.starts_with("SCRIPT LOAD") {
+                return Does::Answers("$1\r\nx\r\n")
+            }
+            if command.ends_with(" known") {
+                Does::Answers(":1\r\n")
+            } else {
+                Does::Answers("-NOSCRIPT No matching script.\r\n")
+            }
+        },
+    )
+    let mut con = server.client().get_multiplexed_async_connection().unwrap()
+    let script = Script::new("return 1")
+    assert_eq(script.get_hash(), "e0e1f9fabfc9d4800c877a703b823ac0578ff8db")
+    let known = script.key("k").arg("known").invoke_async::<i32>(&mut con)
+    assert_eq(known.unwrap(), 1)
+    let missing = script.prepare_invoke().key("k").key("l").arg(7).invoke_async::<i32>(&mut con)
+    assert_eq(missing.unwrap_err().kind(), ErrorKind::NoScriptError)
+    let hash = script.get_hash()
+    assert_eq(
+        server.heard(),
+        [
+            format("EVALSHA {hash} 1 k known"),
+            format("EVALSHA {hash} 2 k l 7"),
+            "SCRIPT LOAD return 1".to_string(),
+            format("EVALSHA {hash} 2 k l 7"),
+        ],
+    )
+}
+
+#[test]
+fn messages_come_in_turn() {
+    let server = server(
+        fn(command) {
+            match command {
+                "SUBSCRIBE a" => Does::Answers(
+                    "*3\r\n$9\r\nsubscribe\r\n$1\r\na\r\n:1\r\n*3\r\n$7\r\nmessage\r\n$1\r\na\r\n$2\r\n10\r\n",
+                )
+                "PSUBSCRIBE b*" => Does::Answers(
+                    "*4\r\n$8\r\npmessage\r\n$2\r\nb*\r\n$2\r\nbc\r\n$1\r\nx\r\n*3\r\n$10\r\npsubscribe\r\n$2\r\nb*\r\n:2\r\n",
+                )
+                "UNSUBSCRIBE a" => Does::Answers("-ERR not now\r\n")
+                _ => Does::Closes
+            }
+        },
+    )
+    let mut pubsub = server.client().get_async_pubsub().unwrap()
+    pubsub.subscribe("a").unwrap()
+    pubsub.psubscribe("b*").unwrap()
+    {
+        let messages = pubsub.on_message()
+        let first = messages.next().unwrap()
+        assert_eq(first.get_channel_name(), "a")
+        assert_eq(first.get_payload::<i32>().unwrap(), 10)
+        assert(!first.from_pattern())
+        let second = messages.next().unwrap()
+        assert_eq(second.get_pattern::<String>().unwrap(), "b*")
+        assert_eq(second.get_channel::<String>().unwrap(), "bc")
+        // Waiting for a message can be stopped, as `select` does.
+        assert(timeout(Duration::from_millis(20), fn() { messages.next() }).is_err())
+    }
+    assert_eq(pubsub.unsubscribe("a").unwrap_err().detail(), Some("not now"))
+    let (mut sink, mut messages) = pubsub.split()
+    assert(sink.subscribe("end").unwrap_err().is_connection_dropped())
+    assert(messages.next().is_none())
+}
+
+#[test]
+fn a_resp3_connection_passes_messages_on() {
+    let server = server(
+        fn(command) {
+            match command {
+                "HELLO 3" => Does::Answers("%1\r\n+proto\r\n:3\r\n")
+                "SUBSCRIBE a" => Does::Answers(
+                    ">3\r\n$9\r\nsubscribe\r\n$1\r\na\r\n:1\r\n>3\r\n$7\r\nmessage\r\n$1\r\na\r\n$2\r\nhi\r\n",
+                )
+                _ => Does::Answers("#t\r\n")
+            }
+        },
+    )
+    let (sender, mut pushes) = mpsc::unbounded_channel()
+    let config = AsyncConnectionConfig::new().set_push_sender(sender)
+    let refused = server.client().get_multiplexed_async_connection_with_config(&config)
+    assert_eq(refused.unwrap_err().kind(), ErrorKind::InvalidClientConfig)
+    let url = format("redis://127.0.0.1:{}/?protocol=3", server.port)
+    let mut con = Client::open(url).unwrap().get_multiplexed_async_connection_with_config(
+        &config,
+    ).unwrap()
+    con.subscribe("a").unwrap()
+    assert(con.exists::<_, bool>("k").unwrap())
+    assert_eq(pushes.recv().unwrap().kind, PushKind::Subscribe)
+    assert_eq(pushes.recv().unwrap().data, [text("a"), text("hi")])
+}
+
+#[test]
+fn a_scan_asks_until_the_cursor_is_zero() {
+    let server = server(
+        fn(command) {
+            match command {
+                "SCAN 0 MATCH k*" => Does::Answers("*2\r\n$2\r\n17\r\n*1\r\n$2\r\nk1\r\n")
+                "SCAN 17 MATCH k*" => Does::Answers("*2\r\n$2\r\n18\r\n*0\r\n")
+                _ => Does::Answers("*2\r\n$1\r\n0\r\n*2\r\n$2\r\nk2\r\n$2\r\nk3\r\n")
+            }
+        },
+    )
+    let mut con = server.client().get_multiplexed_async_connection().unwrap()
+    let keys: Vec<String> = con.scan_match("k*").unwrap().collect()
+    assert_eq(keys, ["k1", "k2", "k3"])
+    assert_eq(server.heard(), ["SCAN 0 MATCH k*", "SCAN 17 MATCH k*", "SCAN 18 MATCH k*"])
+}

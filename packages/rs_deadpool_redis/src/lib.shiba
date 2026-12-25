@@ -1,0 +1,24 @@
+//! The API of the Rust crate `deadpool-redis` 0.18, on threads: `Pool::get` waits for a
+//! connection. Without hooks, weak pools, clusters and sentinels.
+pub use config::BuildError
+pub use config::Config
+pub use config::ConfigError
+pub use config::ConnectionAddr
+pub use config::ConnectionInfo
+pub use config::CreatePoolError
+pub use config::PoolBuilder
+pub use config::PoolConfig
+pub use config::ProtocolVersion
+pub use config::QueueMode
+pub use config::RedisConnectionInfo
+pub use config::Runtime
+pub use config::Timeouts
+pub use pool::Connection
+pub use pool::Manager
+pub use pool::Metrics
+pub use pool::Pool
+pub use pool::PoolError
+pub use pool::RetainResult
+pub use pool::Status
+pub use pool::TimeoutType
+pub use rs_redis as redis

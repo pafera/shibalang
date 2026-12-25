@@ -1,0 +1,324 @@
+//! What a pool is made from.
+use std::error::Error
+use std::fmt::Formatter
+use std::path::PathBuf
+use std::time::Duration
+
+use pool::Manager
+use pool::Pool
+use rs_redis::IntoConnectionInfo
+use rs_redis::RedisError
+use rs_redis::RedisResult
+
+/// What a pool waits with. There is only one here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Runtime {
+    Tokio1
+}
+
+/// How long the parts of `get` may take. `None` is as long as it takes.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Timeouts {
+    /// Waiting until a connection is free.
+    pub wait: Option<Duration>
+    /// Making a new one.
+    pub create: Option<Duration>
+    /// Seeing whether an old one still works.
+    pub recycle: Option<Duration>
+}
+
+impl Timeouts {
+    pub fn new() -> Timeouts {
+        Timeouts::default()
+    }
+    pub fn wait_millis(wait: u64) -> Timeouts {
+        Timeouts { create: None, wait: Some(Duration::from_millis(wait)), recycle: None }
+    }
+}
+
+/// Which free connection is given out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum QueueMode {
+    /// The one that has been free for the longest time.
+    #[default]
+    Fifo
+    /// The one that was given back last.
+    Lifo
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PoolConfig {
+    /// How many connections there can be, two for each processor by default.
+    pub max_size: usize
+    pub timeouts: Timeouts
+    pub queue_mode: QueueMode
+}
+
+impl PoolConfig {
+    pub fn new(max_size: usize) -> PoolConfig {
+        PoolConfig {
+            max_size,
+            timeouts: Timeouts::default(),
+            queue_mode: QueueMode::default(),
+        }
+    }
+}
+
+impl Default for PoolConfig {
+    fn default() -> PoolConfig {
+        PoolConfig::new(std::thread::available_parallelism() * 2)
+    }
+}
+
+/// Where the server is, and how large the pool: `url` or `connection`, not both.
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub url: Option<String>
+    pub connection: Option<ConnectionInfo>
+    pub pool: Option<PoolConfig>
+}
+
+impl Default for Config {
+    /// The server on this machine.
+    fn default() -> Config {
+        Config { url: None, connection: Some(ConnectionInfo::default()), pool: None }
+    }
+}
+
+impl Config {
+    pub fn from_url<T>(url: T) -> Config where T: Into<String> {
+        Config { url: Some(url.into()), connection: None, pool: None }
+    }
+    pub fn from_connection_info<T>(connection_info: T) -> Config where T: Into<ConnectionInfo> {
+        Config { url: None, connection: Some(connection_info.into()), pool: None }
+    }
+    /// A pool without connections; `get` makes them.
+    pub fn create_pool(&self, runtime: Option<Runtime>) -> Result<Pool, CreatePoolError> {
+        let mut builder = self.builder().map_err(CreatePoolError::Config)?
+        if let Some(runtime) = runtime {
+            builder = builder.runtime(runtime)
+        }
+        builder.build().map_err(CreatePoolError::Build)
+    }
+    pub fn builder(&self) -> Result<PoolBuilder, ConfigError> {
+        let manager = match (&self.url, &self.connection) {
+            (Some(url), None) => Manager::new(url.as_str())?
+            (None, Some(connection)) => Manager::new(connection.clone())?
+            (None, None) => Manager::new(ConnectionInfo::default())?
+            (Some(_), Some(_)) => return Err(ConfigError::UrlAndConnectionSpecified)
+        }
+        Ok(Pool::builder(manager).config(self.get_pool_config()))
+    }
+    pub fn get_pool_config(&self) -> PoolConfig {
+        self.pool.unwrap_or_default()
+    }
+}
+
+/// Settings of a pool to be made.
+#[derive(Debug)]
+pub struct PoolBuilder {
+    pub(package) manager: Manager
+    pub(package) config: PoolConfig
+    pub(package) runtime: Option<Runtime>
+}
+
+impl PoolBuilder {
+    /// Fails when there is a timeout but no runtime.
+    pub fn build(self) -> Result<Pool, BuildError> {
+        let Timeouts { wait, create, recycle } = self.config.timeouts
+        let timed = wait.is_some() || create.is_some() || recycle.is_some()
+        if timed && self.runtime.is_none() {
+            return Err(BuildError::NoRuntimeSpecified)
+        }
+        Ok(Pool::from_builder(self))
+    }
+    pub fn config(mut self, value: PoolConfig) -> PoolBuilder {
+        self.config = value
+        self
+    }
+    pub fn max_size(mut self, value: usize) -> PoolBuilder {
+        self.config.max_size = value
+        self
+    }
+    pub fn timeouts(mut self, value: Timeouts) -> PoolBuilder {
+        self.config.timeouts = value
+        self
+    }
+    pub fn wait_timeout(mut self, value: Option<Duration>) -> PoolBuilder {
+        self.config.timeouts.wait = value
+        self
+    }
+    pub fn create_timeout(mut self, value: Option<Duration>) -> PoolBuilder {
+        self.config.timeouts.create = value
+        self
+    }
+    pub fn recycle_timeout(mut self, value: Option<Duration>) -> PoolBuilder {
+        self.config.timeouts.recycle = value
+        self
+    }
+    pub fn queue_mode(mut self, value: QueueMode) -> PoolBuilder {
+        self.config.queue_mode = value
+        self
+    }
+    pub fn runtime(mut self, value: Runtime) -> PoolBuilder {
+        self.runtime = Some(value)
+        self
+    }
+}
+
+/// Where the server listens.
+#[derive(Clone, Debug)]
+pub enum ConnectionAddr {
+    Tcp(String, u16)
+    /// Can be named, but not connected to.
+    Unix(PathBuf)
+}
+
+impl Default for ConnectionAddr {
+    fn default() -> ConnectionAddr {
+        ConnectionAddr::Tcp("127.0.0.1".to_string(), 6379)
+    }
+}
+
+impl From<ConnectionAddr> for rs_redis::ConnectionAddr {
+    fn from(addr: ConnectionAddr) -> rs_redis::ConnectionAddr {
+        match addr {
+            ConnectionAddr::Tcp(host, port) => rs_redis::ConnectionAddr::Tcp(host, port)
+            ConnectionAddr::Unix(path) => rs_redis::ConnectionAddr::Unix(path)
+        }
+    }
+}
+
+impl From<rs_redis::ConnectionAddr> for ConnectionAddr {
+    fn from(addr: rs_redis::ConnectionAddr) -> ConnectionAddr {
+        match addr {
+            rs_redis::ConnectionAddr::Tcp(host, port) => ConnectionAddr::Tcp(host, port)
+            rs_redis::ConnectionAddr::Unix(path) => ConnectionAddr::Unix(path)
+        }
+    }
+}
+
+/// A server and what to tell it first.
+#[derive(Clone, Debug, Default)]
+pub struct ConnectionInfo {
+    pub addr: ConnectionAddr
+    pub redis: RedisConnectionInfo
+}
+
+impl From<ConnectionInfo> for rs_redis::ConnectionInfo {
+    fn from(info: ConnectionInfo) -> rs_redis::ConnectionInfo {
+        rs_redis::ConnectionInfo { addr: info.addr.into(), redis: info.redis.into() }
+    }
+}
+
+impl From<rs_redis::ConnectionInfo> for ConnectionInfo {
+    fn from(info: rs_redis::ConnectionInfo) -> ConnectionInfo {
+        ConnectionInfo { addr: info.addr.into(), redis: info.redis.into() }
+    }
+}
+
+impl IntoConnectionInfo for ConnectionInfo {
+    fn into_connection_info(self) -> RedisResult<rs_redis::ConnectionInfo> {
+        Ok(self.into())
+    }
+}
+
+/// What to tell a server first.
+#[derive(Clone, Debug, Default)]
+pub struct RedisConnectionInfo {
+    pub db: i64
+    pub username: Option<String>
+    pub password: Option<String>
+    pub protocol: ProtocolVersion
+}
+
+/// Which form of answers the server is asked for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ProtocolVersion {
+    #[default]
+    RESP2
+    RESP3
+}
+
+impl From<RedisConnectionInfo> for rs_redis::RedisConnectionInfo {
+    fn from(info: RedisConnectionInfo) -> rs_redis::RedisConnectionInfo {
+        rs_redis::RedisConnectionInfo {
+            db: info.db,
+            username: info.username,
+            password: info.password,
+            protocol: match info.protocol {
+                ProtocolVersion::RESP2 => rs_redis::ProtocolVersion::RESP2
+                ProtocolVersion::RESP3 => rs_redis::ProtocolVersion::RESP3
+            },
+        }
+    }
+}
+
+impl From<rs_redis::RedisConnectionInfo> for RedisConnectionInfo {
+    fn from(info: rs_redis::RedisConnectionInfo) -> RedisConnectionInfo {
+        RedisConnectionInfo {
+            db: info.db,
+            username: info.username,
+            password: info.password,
+            protocol: match info.protocol {
+                rs_redis::ProtocolVersion::RESP2 => ProtocolVersion::RESP2
+                rs_redis::ProtocolVersion::RESP3 => ProtocolVersion::RESP3
+            },
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum ConfigError {
+    UrlAndConnectionSpecified
+    Redis(RedisError)
+}
+
+impl From<RedisError> for ConfigError {
+    fn from(error: RedisError) -> ConfigError {
+        ConfigError::Redis(error)
+    }
+}
+
+impl Display for ConfigError {
+    fn fmt(&self, f: &mut Formatter) {
+        match self {
+            ConfigError::UrlAndConnectionSpecified => {
+                f.write_str("url and connection must not be specified at the same time.")
+            }
+            ConfigError::Redis(error) => f.write_str(&format("Redis: {error}"))
+        }
+    }
+}
+
+impl Error for ConfigError {}
+
+#[derive(Clone, Copy, Debug)]
+pub enum BuildError {
+    NoRuntimeSpecified
+}
+
+impl Display for BuildError {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str("Error occurred while building the pool: Timeouts require a runtime")
+    }
+}
+
+impl Error for BuildError {}
+
+#[derive(Debug)]
+pub enum CreatePoolError {
+    Config(ConfigError)
+    Build(BuildError)
+}
+
+impl Display for CreatePoolError {
+    fn fmt(&self, f: &mut Formatter) {
+        match self {
+            CreatePoolError::Config(error) => f.write_str(&format("Config: {error}"))
+            CreatePoolError::Build(error) => f.write_str(&format("Build: {error}"))
+        }
+    }
+}
+
+impl Error for CreatePoolError {}

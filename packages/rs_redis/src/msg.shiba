@@ -1,0 +1,76 @@
+//! A message that somebody published.
+use error::RedisResult
+use reply::FromRedisValue
+use reply::from_redis_value
+use value::PushInfo
+use value::PushKind
+use value::Value
+
+/// A message and the channel it came on.
+#[derive(Clone, Debug)]
+pub struct Msg {
+    payload: Value
+    channel: Value
+    pattern: Option<Value>
+}
+
+impl Msg {
+    /// `None` if the value is not a message.
+    pub fn from_value(value: &Value) -> Option<Msg> {
+        Msg::from_owned_value(value.clone())
+    }
+    pub fn from_owned_value(value: Value) -> Option<Msg> {
+        match value {
+            Value::Push { kind, data } => Msg::from_push_info(PushInfo { kind, data })
+            Value::Array(items) => {
+                let mut items = items.into_iter()
+                let Value::BulkString(kind) = items.next()? else {
+                    return None
+                }
+                let kind = PushKind::named(String::from_utf8(kind).ok()?)
+                Msg::from_push_info(PushInfo { kind, data: items.collect() })
+            }
+            _ => None
+        }
+    }
+    pub fn from_push_info(push_info: PushInfo) -> Option<Msg> {
+        let mut items = push_info.data.into_iter()
+        let pattern = match push_info.kind {
+            PushKind::Message | PushKind::SMessage => None
+            PushKind::PMessage => Some(items.next()?)
+            _ => return None
+        }
+        let channel = items.next()?
+        let payload = items.next()?
+        Some(Msg { payload, channel, pattern })
+    }
+    pub fn get_channel<T>(&self) -> RedisResult<T> where T: FromRedisValue {
+        from_redis_value(&self.channel)
+    }
+    /// The channel, or `?` if its name is not UTF-8.
+    pub fn get_channel_name(&self) -> &str {
+        match &self.channel {
+            Value::BulkString(name) => std::str::from_utf8(name).unwrap_or("?")
+            _ => "?"
+        }
+    }
+    pub fn get_payload<T>(&self) -> RedisResult<T> where T: FromRedisValue {
+        from_redis_value(&self.payload)
+    }
+    pub fn get_payload_bytes(&self) -> &[u8] {
+        match &self.payload {
+            Value::BulkString(bytes) => bytes
+            _ => &[]
+        }
+    }
+    /// Whether it came by a pattern.
+    pub fn from_pattern(&self) -> bool {
+        self.pattern.is_some()
+    }
+    pub fn get_pattern<T>(&self) -> RedisResult<T> where T: FromRedisValue {
+        match &self.pattern {
+            Some(pattern) => from_redis_value(pattern)
+            None => from_redis_value(&Value::Nil)
+        }
+    }
+}
