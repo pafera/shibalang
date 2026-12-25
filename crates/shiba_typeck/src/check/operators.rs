@@ -25,6 +25,8 @@ impl Checker<'_, '_> {
     pub(super) fn unary(&mut self, expr: &HirExpr, op: UnOp, inner: &HirExpr) -> Ty {
         let span = expr.span;
         let ty = self.check_expr(inner, None);
+        // `-<i32 as O>::R` is what the impl says.
+        let ty = self.normalize(ty);
         let resolved = self.infcx.resolve(ty);
         if op == UnOp::Neg {
             if let ExprKind::Lit(Lit::Int { .. }) = inner.kind {
