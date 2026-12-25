@@ -27,6 +27,7 @@ mod json;
 mod kinds;
 mod layout;
 mod locals;
+mod locks;
 mod manifest;
 mod maud;
 mod maxmind;

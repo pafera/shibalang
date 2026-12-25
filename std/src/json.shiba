@@ -2341,7 +2341,7 @@ pub fn read_flat<T>(rest: &mut Value, name: &str) -> Result<T, JsonError> where 
         // An `Option` is `None` where its members do not make one, as in serde.
         Err(error) => match T::__json_missing() {
             Some(none) => {
-                give_back::<T>(&own, &error, &mut other)
+                give_back(&own, &error, &mut other)
                 Ok(none)
             }
             None => Err(JsonError::at(name, error))
@@ -2352,24 +2352,18 @@ pub fn read_flat<T>(rest: &mut Value, name: &str) -> Result<T, JsonError> where 
 }
 
 /// As serde, the members after the one that stopped the read stay for the next field.
-fn give_back<T>(own: &Value, error: &JsonError, other: &mut Object) where T: Deserialize {
-    let Some(members) = own.as_object() else {
+fn give_back(own: &Value, error: &JsonError, other: &mut Object) {
+    let path = error.message.strip_prefix("field `").and_then(fn(rest) { rest.split_once('`') })
+    let (Some((path, _)), Some(members)) = (path, own.as_object()) else {
         return
     }
-    if error.message.starts_with("missing field") {
-        return
-    }
+    let name = path.split(['.', '[']).next().unwrap_or(path)
     let mut stopped = false
     for (key, member) in members.iter() {
         if stopped {
             other.insert(key.clone(), member.clone())
-            continue
         }
-        let last = Object::from_iter([(key.clone(), member.clone())])
-        stopped = match read_as_written::<T>(&Value::Object(last)) {
-            Err(found) => found.message == error.message
-            Ok(_) => false
-        }
+        stopped = stopped || key == name
     }
 }
 

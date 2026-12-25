@@ -2514,7 +2514,8 @@ fn the_rest_of_a_feature_of_another_member_stays_on() {
 /// beside a type with a `lock` of its own.
 #[test]
 fn a_lock_is_taken_apart_as_in_rust() {
-    same(
+    let unknown = "if this is of a lock, write `into_inner_result()`";
+    same_but(
         r#"
 use std::cell::{Cell, RefCell};
 use std::ops::Deref;
@@ -2545,5 +2546,85 @@ fn main() {
     println!("{}", Own(Mutex::new(1)).lock().unwrap_or_else(|e| e.into_inner()));
 }
 "#,
+        // What the locks held.
+        &[unknown, unknown],
     );
+}
+
+/// What names a lock without being one, beside tokio's locks, and a type with a `get` or `lock`
+/// of its own under a `cfg`.
+#[test]
+fn what_only_names_a_lock_is_left() {
+    same(
+        r#"
+use std::cell::Cell;
+use std::ops::{Deref, Range};
+use std::sync::{LockResult, Mutex, MutexGuard};
+struct Pool { b: i32 }
+impl Pool {
+    fn into_inner(self) -> i32 { self.b }
+    fn slot() -> Mutex<Option<i32>> { Mutex::new(Some(1)) }
+}
+struct Kv(Vec<(String, i32)>);
+impl Deref for Kv { type Target = Vec<(String, i32)>; fn deref(&self) -> &Self::Target { &self.0 } }
+impl Kv {
+    pub fn get(&self, key: &str) -> Option<&i32> { self.0.iter().find(|p| p.0 == key).map(|p| &p.1) }
+    pub fn get_range(&self, a: &str, b: &str) -> usize { a.len() + b.len() }
+}
+type Held<'a> = LockResult<MutexGuard<'a, i32>>;
+struct Own(Mutex<i32>);
+impl Deref for Own { type Target = Mutex<i32>; fn deref(&self) -> &Mutex<i32> { &self.0 } }
+impl Own {
+    #[cfg(not(any()))]
+    fn lock(&self) -> Held<'_> { println!("own"); self.0.lock() }
+    #[cfg(any())]
+    fn lock(&self) -> Held<'_> { self.0.lock() }
+}
+struct Row(Vec<i32>);
+impl Deref for Row { type Target = Vec<i32>; fn deref(&self) -> &Vec<i32> { &self.0 } }
+impl Row { fn get(&self, r: Range<usize>) -> Option<usize> { Some(r.len() * 10) } }
+fn made(m: &Mutex<i32>) -> Cell<i32> { Cell::new(*m.lock().unwrap()) }
+fn first(e: &Mutex<i32>) -> i32 { *e.lock().unwrap() }
+fn second(m: &Mutex<i32>) -> i32 { match m.lock() { Ok(g) => *g, Err(e) => *e.into_inner() } }
+fn main() {
+    let m = Pool::slot();
+    println!("{:?} {}", m.into_inner().unwrap(), Pool { b: 2 }.into_inner());
+    let k = Kv(vec![("a".into(), 1)]);
+    println!("{:?} {}", k.get("a"), k.get_range("a", "b"));
+    let c = made(&Mutex::new(4));
+    println!("{} {} {}", c.into_inner(), first(&Mutex::new(5)), second(&Mutex::new(6)));
+    let o = Own(Mutex::new(7));
+    println!("{} {}", o.lock().is_ok(), Row(vec![1]).get(0..2).unwrap());
+    if let Ok(g) = o.lock() { println!("{g}"); };
+}
+"#,
+    );
+}
+
+/// A method of a trait cannot have a second name, and a value from a loop is not known.
+#[test]
+fn a_lock_that_may_be_missed_is_reported() {
+    let dir = tree(&[
+        MANIFEST,
+        (
+            "rs/src/main.rs",
+            r#"use std::{ops::Deref, sync::{LockResult, Mutex, MutexGuard}};
+struct Own(Mutex<i32>);
+impl Deref for Own { type Target = Mutex<i32>; fn deref(&self) -> &Mutex<i32> { &self.0 } }
+trait Lk { fn lock(&self) -> LockResult<MutexGuard<'_, i32>>; }
+impl Lk for Own { fn lock(&self) -> LockResult<MutexGuard<'_, i32>> { self.0.lock() } }
+fn main() {
+    println!("{}", Own(Mutex::new(1)).lock().is_ok());
+    for m in [Mutex::new(Some(1))] { println!("{:?}", m.into_inner().unwrap()); }
+}
+"#,
+        ),
+    ]);
+    let (data, _) = import(&dir);
+    let found = findings(&data);
+    has(
+        &found,
+        "src/main.rs:5 a call written as `lock_result` goes past this `lock`",
+    );
+    has(&found, "src/main.rs:8 if this is of a lock");
 }

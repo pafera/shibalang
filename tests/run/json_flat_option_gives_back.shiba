@@ -1,6 +1,7 @@
 //! stdout:
 //! Ok(Q { x: 1, page: None, rest: {"at": Number(4)} })
 //! Ok(Q { x: 1, page: None, rest: {} })
+//! Ok(Q { x: 1, page: None, rest: {"limit": Number(4)} })
 //! Ok(R { x: 1, t: None })
 //! Ok(R { x: 1, t: Some(A { n: 3 }) })
 //! Ok(M { x: 1, m: None })
@@ -57,6 +58,7 @@ enum Adj {
 fn main() {
     println("{:?}", json::from_str::<Q>("{\"x\":1,\"limit\":\"q\",\"at\":4}"))
     println("{:?}", json::from_str::<Q>("{\"x\":1,\"limit\":2}"))
+    println("{:?}", json::from_str::<Q>("{\"x\":1,\"at\":\"r\",\"limit\":4}"))
     println("{:?}", json::from_str::<R>("{\"x\":1}"))
     println("{:?}", json::from_str::<R>("{\"x\":1,\"t\":\"A\",\"n\":3}"))
     println("{:?}", json::from_str::<M>("{\"x\":1,\"y\":\"s\"}"))

@@ -12,6 +12,7 @@ use syn::visit::{self, Visit};
 use syn::{BinOp, Expr, Stmt, Token};
 
 use crate::edits::Edits;
+use crate::locks::{self, Locals, Scope, Sort};
 use crate::names::Crate;
 use crate::scopes::Here;
 use crate::{
@@ -312,7 +313,9 @@ fn names(text: &str, file: &syn::File, crates: &Crate, edits: &mut Edits, out: &
         given: BTreeMap::new(),
         made: BTreeMap::new(),
         near: BTreeMap::new(),
-        outer: BTreeMap::new(),
+        sorts: Locals::default(),
+        scope: Scope::of(file),
+        poison: BTreeSet::new(),
         of: None,
         crates,
         holders: comments::holders(file),
@@ -330,8 +333,11 @@ struct Names<'a> {
     made: BTreeMap<String, BTreeSet<String>>,
     /// The words of the types of this function's parameters.
     near: BTreeMap<String, BTreeSet<String>>,
-    /// The path that the type or first value of each of those starts with.
-    outer: BTreeMap<String, Vec<String>>,
+    /// What the names of this function are, for `into_inner`.
+    sorts: Locals,
+    scope: Scope,
+    /// Where the closures start that are given an error.
+    poison: BTreeSet<usize>,
     /// The type whose `impl` this is.
     of: Option<String>,
     crates: &'a Crate,
@@ -350,9 +356,9 @@ impl Names<'_> {
         let given = self.given.clone();
         let made = self.made.clone();
         let near = self.near.clone();
-        let outer = self.outer.clone();
+        let sorts = self.sorts.clone();
         visit(self);
-        (self.given, self.made, self.near, self.outer) = (given, made, near, outer);
+        (self.given, self.made, self.near, self.sorts) = (given, made, near, sorts);
     }
 
     /// Delete an attribute, and its line when it has one of its own.
@@ -444,7 +450,7 @@ impl<'ast> Visit<'ast> for Names<'_> {
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
         self.ignored_there(item);
         self.paused(item);
-        visit::visit_item_fn(self, item);
+        self.scoped(|names| visit::visit_item_fn(names, item));
     }
 
     fn visit_attribute(&mut self, attribute: &'ast syn::Attribute) {
@@ -532,7 +538,7 @@ impl<'ast> Visit<'ast> for Names<'_> {
     fn visit_signature(&mut self, signature: &'ast syn::Signature) {
         self.given.clear();
         self.made.clear();
-        self.outer.clear();
+        self.sorts.clear();
         if let Some(word) = &signature.asyncness {
             self.keyword(range(word));
         }
@@ -544,8 +550,6 @@ impl<'ast> Visit<'ast> for Names<'_> {
                     let mut found = BTreeSet::new();
                     crate::names::words(input.ty.to_token_stream(), &mut found);
                     self.near.insert(name.to_string(), found);
-                    self.outer
-                        .insert(name.to_string(), crate::names::outer(&input.ty));
                 }
             }
         }
@@ -578,7 +582,51 @@ impl<'ast> Visit<'ast> for Names<'_> {
         if let Some(word) = &closure.asyncness {
             self.keyword(range(word));
         }
-        self.scoped(|names| visit::visit_expr_closure(names, closure));
+        self.scoped(|names| {
+            for input in &closure.inputs {
+                names.visit_pat(input);
+                // `|e| e.into_inner()`
+                if let (syn::Pat::Ident(name), true) =
+                    (input, names.poison.contains(&range(closure).start))
+                {
+                    names.sorts.put(&name.ident, Sort::Other, None);
+                }
+            }
+            names.visit_return_type(&closure.output);
+            names.visit_expr(&closure.body);
+        });
+    }
+
+    fn visit_pat_type(&mut self, typed: &'ast syn::PatType) {
+        visit::visit_pat_type(self, typed);
+        if let syn::Pat::Ident(name) = &*typed.pat {
+            let path = self.scope.full(locks::held(&typed.ty));
+            let sort = self.crates.sort_of_type(&path, &self.scope);
+            self.sorts.put(&name.ident, sort, path.last().cloned());
+        }
+    }
+
+    fn visit_field_pat(&mut self, field: &'ast syn::FieldPat) {
+        visit::visit_field_pat(self, field);
+        if let (syn::Pat::Ident(name), syn::Member::Named(of)) = (&*field.pat, &field.member) {
+            let sort = self.crates.sort_of_field(&format!(".{of}"));
+            self.sorts.put(&name.ident, sort, None);
+        }
+    }
+
+    fn visit_pat_tuple_struct(&mut self, pattern: &'ast syn::PatTupleStruct) {
+        visit::visit_pat_tuple_struct(self, pattern);
+        let on = last_name(&pattern.path);
+        for (at, part) in pattern.elems.iter().enumerate() {
+            if let syn::Pat::Ident(name) = part {
+                let sort = match on.as_str() {
+                    // The error of a lock.
+                    "Err" | "Poisoned" => Sort::Other,
+                    _ => self.crates.sort_of_field(&format!("{on}.{at}")),
+                };
+                self.sorts.put(&name.ident, sort, None);
+            }
+        }
     }
 
     fn visit_block(&mut self, block: &'ast syn::Block) {
@@ -676,6 +724,13 @@ impl<'ast> Visit<'ast> for Names<'_> {
             ));
             return;
         }
+        if ["unwrap_or_else", "map_err", "or_else", "map_or_else"]
+            .iter()
+            .any(|name| call.method == name)
+        {
+            self.poison
+                .extend(call.args.first().map(|given| range(given).start));
+        }
         visit::visit_expr_method_call(self, call);
         if matches!(
             call.method.to_string().as_str(),
@@ -767,7 +822,25 @@ impl<'ast> Visit<'ast> for Names<'_> {
         if let Some(init) = &local.init {
             self.visit_local_init(init);
         }
+        let known = local.init.as_ref().map(|init| {
+            let value = match &local.pat {
+                // `let Ok(m) = Arc::try_unwrap(m) else ..`
+                syn::Pat::TupleStruct(_) => locks::taken(&init.expr),
+                syn::Pat::Ident(_) => Some(&*init.expr),
+                _ => None,
+            };
+            let of = value.and_then(|value| self.sorts.made_with(value));
+            (value.map_or(Sort::Unknown, |value| self.sort(value)), of)
+        });
         self.visit_pat(&local.pat);
+        if let (Some((sort, of)), syn::Pat::Ident(_) | syn::Pat::TupleStruct(_)) =
+            (known, &local.pat)
+        {
+            if let Some(name) = single(&local.pat).filter(|_| sort != Sort::Unknown || of.is_some())
+            {
+                self.sorts.put(name, sort, of);
+            }
+        }
         if let Some(init) = local.init.as_ref().filter(|_| is_ok_of(&local.pat)) {
             self.guard(&init.expr);
         }
@@ -778,8 +851,6 @@ impl<'ast> Visit<'ast> for Names<'_> {
             let mut found = BTreeSet::new();
             crate::names::words(init.expr.to_token_stream(), &mut found);
             self.made.insert(name.to_string(), found);
-            self.outer
-                .insert(name.to_string(), crate::names::outer(&init.expr));
         }
     }
 
@@ -787,7 +858,7 @@ impl<'ast> Visit<'ast> for Names<'_> {
         self.given.remove(&name.ident.to_string());
         self.near.remove(&name.ident.to_string());
         self.made.remove(&name.ident.to_string());
-        self.outer.remove(&name.ident.to_string());
+        self.sorts.put(&name.ident, Sort::Unknown, None);
         visit::visit_pat_ident(self, name);
     }
 
@@ -838,109 +909,33 @@ impl Names<'_> {
 
     /// `m.into_inner()`: here a lock gives what it held, not a `Result`.
     fn apart(&mut self, call: &syn::ExprMethodCall) {
-        if call.method == "into_inner" && call.args.is_empty() && self.is_lock(&call.receiver) {
-            self.edits.after(range(&call.method).end, "_result");
-            self.count("R16 locks as a `Result`");
-        }
-        // Not known to be one: silent if it holds an `Option` or a `Result`.
-        let Expr::MethodCall(inner) = &*call.receiver else {
+        if call.method != "into_inner" || !call.args.is_empty() {
             return;
-        };
-        let unwraps = call.method == "unwrap" || call.method == "expect";
-        let taken = inner.method == "into_inner" && inner.args.is_empty();
-        let locks = (["Mutex", "RwLock"].iter())
-            .any(|kind| self.crates.imported.contains_key(*kind) && self.is_std(kind));
-        if unwraps && taken && locks && !self.is_lock(&inner.receiver) {
-            let value = inside(&inner.receiver);
-            if !self.is_other(value) {
-                self.out.differ.push((
-                    inner.method.span().start().line,
-                    "if this is of a lock, write `into_inner_result()`: `into_inner()` gives what \
-                     the lock held"
-                        .to_string(),
-                ));
+        }
+        match self.sort(&call.receiver) {
+            Sort::Lock => {
+                self.edits.after(range(&call.method).end, "_result");
+                self.count("R16 locks as a `Result`");
             }
+            Sort::Unknown if self.crates.locks => self.out.differ.push((
+                call.method.span().start().line,
+                "if this is of a lock, write `into_inner_result()`: `into_inner()` gives what the \
+                 lock held"
+                    .to_string(),
+            )),
+            _ => {}
         }
     }
 
-    /// Whether `kind`, a lock, may be the one of `std` in this project.
-    fn is_std(&self, kind: &str) -> bool {
-        (self.crates.imported.get(kind)).is_none_or(|all| {
-            all.iter()
-                .any(|path| path.first().is_some_and(|it| it == "std"))
-        })
-    }
-
-    /// Whether `value` is known to be a lock of `std`, maybe out of an `Arc`.
-    fn is_lock(&self, value: &Expr) -> bool {
-        let value = inside(value);
-        let is_new = |kind: &str| {
-            matches!(value, Expr::Call(call) if matches!(&*call.func, Expr::Path(path)
-                if path.path.segments.iter().rev().nth(1).is_some_and(|of| of.ident == kind)))
-        };
-        ["Mutex", "RwLock"]
-            .iter()
-            .any(|kind| (self.holds(value, kind) || is_new(kind)) && self.is_std(kind))
-            && !self.is_other(value)
-    }
-
-    /// Whether `value` is known to be something else with an `into_inner`, whatever it holds.
-    fn is_other(&self, value: &Expr) -> bool {
-        const OTHERS: [&str; 15] = [
-            "Cell",
-            "RefCell",
-            "UnsafeCell",
-            "OnceCell",
-            "OnceLock",
-            "BufReader",
-            "BufWriter",
-            "LineWriter",
-            "Cursor",
-            "Pin",
-            "PoisonError",
-            "TryLockError",
-            "tokio",
-            "parking_lot",
-            "futures",
-        ];
-        let own = self.crates.having.get("into_inner");
-        let other = |path: &Vec<String>| {
-            path.iter().any(|name| {
-                OTHERS.contains(&name.as_str()) || own.is_some_and(|own| own.contains(name))
-            })
-        };
-        let named = |name: &str| {
-            (self.crates.outers.get(name))
-                .is_some_and(|all| !all.is_empty() && all.iter().all(other))
-        };
-        match value {
-            Expr::Path(path) => path.path.get_ident().is_some_and(|name| {
-                let name = name.to_string();
-                match self.outer.get(&name) {
-                    Some(path) => other(path),
-                    None => named(&name),
-                }
-            }),
-            Expr::Field(field) => match (&field.member, &*field.base) {
-                (syn::Member::Unnamed(at), Expr::Path(path)) if path.path.is_ident("self") => self
-                    .of
-                    .as_ref()
-                    .is_some_and(|of| named(&format!("{of}.{}", at.index))),
-                (syn::Member::Unnamed(at), base) => (owner(base))
-                    .and_then(|name| self.outer.get(&name))
-                    .is_some_and(|path| path.iter().any(|of| named(&format!("{of}.{}", at.index)))),
-                (syn::Member::Named(name), _) => named(&format!(".{name}")),
-            },
-            Expr::Call(call) => other(&crate::names::outer(&call.func)),
-            _ => false,
-        }
+    fn sort(&self, value: &Expr) -> Sort {
+        (self.sorts).sort(value, self.of.as_deref(), self.crates, &self.scope)
     }
 
     /// A type that derefs to a lock or a list has its own `lock` or `get` under the name that
     /// the calls get too.
     fn also(&mut self, item: &syn::ItemImpl) {
         let on = match &*item.self_ty {
-            syn::Type::Path(ty) if item.trait_.is_none() => last_name(&ty.path),
+            syn::Type::Path(ty) => last_name(&ty.path),
             _ => return,
         };
         if !self.crates.derefs.contains(&on) {
@@ -953,12 +948,22 @@ impl Names<'_> {
             let sig = &method.sig;
             let name = sig.ident.to_string();
             let given: Vec<_> = sig.inputs.iter().skip(1).collect();
-            let output = sig.output.to_token_stream().to_string();
+            let mut words = BTreeSet::new();
+            crate::names::words(sig.output.to_token_stream(), &mut words);
+            let fails = ["Result", "LockResult"]
+                .iter()
+                .any(|name| self.crates.in_words(&words, name));
+            // It may be given a range.
+            let ranged = given.first().is_some_and(|given| {
+                let text = given.to_token_stream().to_string();
+                let generic = sig.generics.type_params().next().is_some();
+                text.contains("Range") || text.contains("impl ") || generic
+            });
             let (end, passed) = match (name.as_str(), given.as_slice()) {
-                ("lock" | "read" | "write" | "into_inner", []) if output.contains("Result") => {
+                ("lock" | "read" | "write" | "into_inner", []) if fails => {
                     ("_result", String::new())
                 }
-                ("get" | "get_mut", [syn::FnArg::Typed(at)]) => match &*at.pat {
+                ("get" | "get_mut", [syn::FnArg::Typed(at)]) if ranged => match &*at.pat {
                     syn::Pat::Ident(at) => ("_range", at.ident.to_string()),
                     _ => continue,
                 },
@@ -967,11 +972,29 @@ impl Names<'_> {
             if sig.receiver().is_none() || sig.asyncness.is_some() {
                 continue;
             }
+            let other = format!("{name}{end}");
+            let taken = [&self.crates.having, &self.crates.through]
+                .iter()
+                .any(|all| all.get(&other).is_some_and(|all| all.contains(&on)));
+            if taken || item.trait_.is_some() {
+                self.out.differ.push((
+                    sig.ident.span().start().line,
+                    format!(
+                        "a call written as `{other}` goes past this `{name}`, to what `{on}` \
+                         derefs to"
+                    ),
+                ));
+                continue;
+            }
+            let conditions: String = (method.attrs.iter())
+                .filter(|attribute| attribute.path().is_ident("cfg"))
+                .map(|attribute| format!("{}\n    ", &self.text[range(attribute)]))
+                .collect();
             let place = range(sig);
             let named = range(&sig.ident);
             let vis = &self.text[range(&method.vis)];
             let text = format!(
-                "\n\n    {vis} {}{name}{end}{} {{\n        self.{name}({passed})\n    }}",
+                "\n\n    {conditions}{vis} {}{other}{} {{\n        self.{name}({passed})\n    }}",
                 &self.text[place.start..named.start],
                 &self.text[named.end..place.end]
             );
@@ -1204,43 +1227,6 @@ pub fn owner(value: &Expr) -> Option<String> {
         Expr::Paren(inner) => owner(&inner.expr),
         Expr::Reference(inner) => owner(&inner.expr),
         _ => None,
-    }
-}
-
-/// `m` of `Arc::try_unwrap(m).unwrap()`, or `value` itself.
-fn inside(value: &Expr) -> &Expr {
-    let out = match value {
-        Expr::MethodCall(call) if call.method == "unwrap" || call.method == "expect" => {
-            &*call.receiver
-        }
-        Expr::Try(exit) => &*exit.expr,
-        _ => return value,
-    };
-    match out {
-        Expr::Call(call) if call.args.len() == 1 => match &*call.func {
-            Expr::Path(path)
-                if path.path.segments.len() > 1
-                    && matches!(
-                        last_name(&path.path).as_str(),
-                        "try_unwrap" | "into_inner" | "unwrap_or_clone"
-                    ) =>
-            {
-                // `Arc::new(m)`
-                match &call.args[0] {
-                    Expr::Call(new)
-                        if new.args.len() == 1
-                            && matches!(&*new.func, Expr::Path(path)
-                                if path.path.segments.iter().rev().nth(1)
-                                    .is_some_and(|of| of.ident == "Arc" || of.ident == "Rc")) =>
-                    {
-                        &new.args[0]
-                    }
-                    given => given,
-                }
-            }
-            _ => value,
-        },
-        _ => value,
     }
 }
 

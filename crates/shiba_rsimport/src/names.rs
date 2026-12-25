@@ -8,6 +8,7 @@ use quote::ToTokens;
 use syn::visit::{self, Visit};
 
 use crate::behaviour::Asyncs;
+use crate::locks::{self, Scope};
 use crate::rules::range;
 
 /// One name a `use` brings in.
@@ -270,6 +271,8 @@ pub struct Crate {
     pub derefs: BTreeSet<String>,
     /// The types with each method in an `impl` of their own.
     pub having: BTreeMap<String, BTreeSet<String>>,
+    /// The types with each method of a trait.
+    pub through: BTreeMap<String, BTreeSet<String>>,
     /// Every name a path of the crate starts with, or a `use` brings in.
     pub heads: BTreeSet<String>,
     /// The types, traits, modules and aliases it defines.
@@ -281,8 +284,12 @@ pub struct Crate {
     /// The words of the type or first value of each static, function, parameter
     /// and local, and of each field by `.name` (`Type.0`): one set for each declaration.
     pub typed: BTreeMap<String, Vec<BTreeSet<String>>>,
-    /// For each set in `typed`, the names of the path it starts with.
-    pub outers: BTreeMap<String, BTreeSet<Vec<String>>>,
+    /// What each field, by `.name` or `Type.0`, and each static is.
+    pub outers: BTreeMap<String, Vec<Held>>,
+    /// What each function gives.
+    pub gives: BTreeMap<String, Vec<Held>>,
+    /// Whether it names a lock.
+    pub locks: bool,
     /// The words of what each function returns.
     pub returns: BTreeMap<String, Vec<BTreeSet<String>>>,
     /// The functions that are `async`, of the whole project.
@@ -296,6 +303,8 @@ pub struct Crate {
 impl Crate {
     /// Add one file of the crate.
     pub fn add(&mut self, file: &syn::File, tokens: TokenStream) {
+        let text = tokens.to_string();
+        self.locks |= text.contains("Mutex") || text.contains("RwLock");
         let uses = uses(file);
         let skip: Vec<_> = uses.iter().map(|item| item.place.clone()).collect();
         for path in paths(tokens, &skip) {
@@ -316,6 +325,12 @@ impl Crate {
         .visit_file(file);
         Variants(&mut self.variants).visit_file(file);
         Typed(self).visit_file(file);
+        let mut sorts = Sorts {
+            scope: Scope::of(file),
+            of: None,
+            crates: self,
+        };
+        sorts.visit_file(file);
     }
 
     /// Whether every `name` of the crate has a type that names `word`.
@@ -363,27 +378,64 @@ fn is_serde(signature: &syn::Signature) -> bool {
     signature.ident == "serialize" || signature.ident == "deserialize"
 }
 
-/// The names of the path that `of`, a type or a value, starts with.
-pub fn outer(of: &impl ToTokens) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut tokens = of.to_token_stream().into_iter().peekable();
-    while let Some(token) = tokens.next() {
-        match token {
-            TokenTree::Punct(mark) if mark.as_char() == '\'' => {
-                tokens.next();
+/// What a field, a static or a function has: the full path of a type, and the file's names.
+#[derive(Debug, Clone)]
+pub struct Held(pub Vec<String>, pub Scope);
+
+/// Finds what each field and static is and what each function gives.
+struct Sorts<'a> {
+    crates: &'a mut Crate,
+    scope: Scope,
+    of: Option<String>,
+}
+
+impl Sorts<'_> {
+    fn held(&self, ty: &syn::Type) -> Held {
+        let mut path = locks::held(ty);
+        if let ([only], Some(of)) = (path.as_slice(), &self.of) {
+            if only == "Self" {
+                path = vec![of.clone()];
             }
-            TokenTree::Punct(mark) if matches!(mark.as_char(), '&' | ':') => {}
-            TokenTree::Ident(name) if name == "mut" => {}
-            TokenTree::Ident(name) => {
-                found.push(name.to_string());
-                if !matches!(tokens.peek(), Some(TokenTree::Punct(mark)) if mark.as_char() == ':') {
-                    break;
-                }
+        }
+        Held(self.scope.full(path), self.scope.clone())
+    }
+
+    fn field(&mut self, name: String, ty: &syn::Type) {
+        let held = self.held(ty);
+        self.crates.outers.entry(name).or_default().push(held);
+    }
+}
+
+impl<'ast> Visit<'ast> for Sorts<'_> {
+    fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
+        for (at, field) in item.fields.iter().enumerate() {
+            match &field.ident {
+                Some(name) => self.field(format!(".{name}"), &field.ty),
+                None => self.field(format!("{}.{at}", item.ident), &field.ty),
             }
-            _ => break,
         }
     }
-    found
+
+    fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
+        self.field(item.ident.to_string(), &item.ty);
+        visit::visit_item_static(self, item);
+    }
+
+    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+        let of = locks::held(&item.self_ty).pop();
+        let outer = std::mem::replace(&mut self.of, of);
+        visit::visit_item_impl(self, item);
+        self.of = outer;
+    }
+
+    fn visit_signature(&mut self, signature: &'ast syn::Signature) {
+        let held = match &signature.output {
+            syn::ReturnType::Type(_, ty) => self.held(ty),
+            syn::ReturnType::Default => Held(Vec::new(), Scope::default()),
+        };
+        let all = self.crates.gives.entry(signature.ident.to_string());
+        all.or_default().push(held);
+    }
 }
 
 struct Typed<'a>(&'a mut Crate);
@@ -392,8 +444,6 @@ impl Typed<'_> {
     fn add(&mut self, name: &impl ToString, of: &impl ToTokens) {
         let mut found = BTreeSet::new();
         words(of.to_token_stream(), &mut found);
-        let outers = self.0.outers.entry(name.to_string()).or_default();
-        outers.insert(outer(of));
         let all = self.0.typed.entry(name.to_string()).or_default();
         if !all.contains(&found) {
             all.push(found);
@@ -451,11 +501,15 @@ impl<'ast> Visit<'ast> for Typed<'_> {
                 }
             }
         }
-        if let (None, syn::Type::Path(ty)) = (&item.trait_, &*item.self_ty) {
+        if let syn::Type::Path(ty) = &*item.self_ty {
+            let having = match item.trait_ {
+                None => &mut self.0.having,
+                Some(_) => &mut self.0.through,
+            };
             let on = ty.path.segments.last().map(|last| last.ident.to_string());
             for item in &item.items {
                 if let (syn::ImplItem::Fn(item), Some(on)) = (item, &on) {
-                    let all = self.0.having.entry(item.sig.ident.to_string());
+                    let all = having.entry(item.sig.ident.to_string());
                     all.or_default().insert(on.clone());
                 }
             }
