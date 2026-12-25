@@ -231,13 +231,20 @@ pub fn forward(cli: &Cli) -> Option<u8> {
         "target_dir": cli.globals.target_dir.as_ref().and_then(|dir| dir.to_str()),
         "stdout_tty": std::io::IsTerminal::is_terminal(&std::io::stdout()),
     });
-    // Tests run with the client's whole environment.
-    if matches!(cli.command, Command::Test { .. }) {
-        let vars: Option<BTreeMap<String, String>> = std::env::vars_os()
-            .map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
-            .collect();
-        request["child_env"] = json!(vars?);
+    // Tests run with the client's whole environment, and `env("N")` reads it.
+    let strict = matches!(cli.command, Command::Test { .. });
+    let mut vars = BTreeMap::new();
+    for (key, value) in std::env::vars_os() {
+        match (key.into_string(), value.into_string()) {
+            (Ok(key), Ok(value)) => {
+                vars.insert(key, value);
+            }
+            _ if strict => return None,
+            // `env` takes one that is not UTF-8 for unset.
+            _ => {}
+        }
     }
+    request["child_env"] = json!(vars);
     // The daemon sends its passes; this process draws them.
     if let Some(check) = crate::cli::progress_wanted(&cli.command, &cli.globals) {
         request["progress"] = json!(if check { "check" } else { "build" });
@@ -1822,6 +1829,14 @@ impl Server {
         if matches!(command, Command::Check { .. }) {
             globals.error_limit = 0;
         }
+        let vars: Option<BTreeMap<String, String>> =
+            request["child_env"].as_object().and_then(|vars| {
+                (vars.iter())
+                    .map(|(key, value)| Some((key.clone(), value.as_str()?.to_string())))
+                    .collect()
+            });
+        let vars = vars.ok_or("a malformed request")?;
+        shiba_resolve::include::set_env(vars.clone());
         let mut start = Instant::now();
         let ctx = match Context::load_at(globals.clone(), root.clone()) {
             Ok(ctx) => ctx,
@@ -1836,15 +1851,7 @@ impl Server {
         let client_cwd = cwd.clone();
         let mut ctx = ctx;
         if test {
-            let vars: Option<Vec<(String, String)>> =
-                request["child_env"].as_object().and_then(|vars| {
-                    (vars.iter())
-                        .map(|(key, value)| Some((key.clone(), value.as_str()?.to_string())))
-                        .collect()
-                });
-            let Some(vars) = vars else {
-                return Err("a malformed request".into());
-            };
+            let vars = vars.into_iter().collect();
             ctx.child = Some(crate::context::ChildEnv { cwd, vars });
         }
         let kept = if test {

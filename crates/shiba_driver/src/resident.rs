@@ -207,6 +207,10 @@ impl CachedFile {
             .as_ref()
             .is_some_and(|expanded| expanded.id == id && expanded.config == config)
             && (self.includes.iter().zip(&mut self.include_stamps)).all(|((path, hash), stamp)| {
+                // It could not be read: look again, whatever its stamp.
+                if *hash == [0; 32] {
+                    return false;
+                }
                 let now = Stamp::of(path);
                 if stamp.is_some() && now == *stamp {
                     return true;
