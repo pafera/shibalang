@@ -156,7 +156,7 @@ fn workspace(source: &Path) -> Result<String, String> {
     whole.insert("workspace".into(), Value::Table(table));
     if let Some(Value::Table(patch)) = root.get("patch") {
         let mut patch = patch.clone();
-        for (_, list) in patch.iter_mut() {
+        for (_, list) in &mut patch {
             if let Value::Table(list) = list {
                 rooted(list, source);
             }

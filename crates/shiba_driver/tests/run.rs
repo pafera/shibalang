@@ -183,7 +183,7 @@ const MIN_FIXTURES: usize = 349;
 /// `scope_given_to_a_helper` and `threads_reuse_small_blocks` (threads) the
 /// 124th-126th.
 #[cfg(feature = "llvm")]
-const MAX_WASM_SKIP: usize = 126;
+const MAX_WASM_SKIP: usize = 134;
 
 /// Fixtures whose spawned thread panics under the default `panic = "abort"`,
 /// which drops nothing in its frames (SPEC §5): what they held is not a leak

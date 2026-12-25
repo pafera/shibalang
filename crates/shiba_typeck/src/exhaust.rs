@@ -149,9 +149,12 @@ fn patterns_at(ctxt: &GlobalCtxt, pat: &HirPat, ty: Ty) -> Option<Vec<Pat>> {
         PatKind::Range(low, high, inclusive) => {
             let end = high;
             let open = |bound: &HirPat| matches!(bound.kind, PatKind::Wild);
-            let edge = |bound: &HirPat, edge: fn((i128, i128)) -> i128| match open(bound) {
-                true => domain(ctxt, ty).map(edge),
-                false => bound_value(ctxt, bound, ty),
+            let edge = |bound: &HirPat, edge: fn((i128, i128)) -> i128| {
+                if open(bound) {
+                    domain(ctxt, ty).map(edge)
+                } else {
+                    bound_value(ctxt, bound, ty)
+                }
             };
             match (edge(low, |all| all.0), edge(high, |all| all.1)) {
                 (Some(low), Some(high)) => {
@@ -164,9 +167,12 @@ fn patterns_at(ctxt: &GlobalCtxt, pat: &HirPat, ty: Ty) -> Option<Vec<Pat>> {
                 }
                 _ if is_float(ctxt, ty) => {
                     let dots = if *inclusive { "..=" } else { ".." };
-                    let bound = |bound: &HirPat| match open(bound) {
-                        true => Some(String::new()),
-                        false => bound_key(ctxt, bound),
+                    let bound = |bound: &HirPat| {
+                        if open(bound) {
+                            Some(String::new())
+                        } else {
+                            bound_key(ctxt, bound)
+                        }
                     };
                     let (low, high) = (bound(low)?, bound(high)?);
                     leaf(Ctor::Opaque(format!("{low}{dots}{high}")))
