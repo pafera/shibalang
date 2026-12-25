@@ -1,9 +1,11 @@
 //! package-manager file safety.
 
+#[cfg(unix)]
 use std::fs;
 use std::path::Path;
 use std::process::Output;
 
+#[cfg(unix)]
 use tempfile::TempDir;
 
 fn run(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> (Output, String) {
@@ -21,12 +23,14 @@ fn run(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> (Output, String) {
     (output, all)
 }
 
+#[cfg(unix)]
 fn write(path: &Path, text: &str) {
     fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
     fs::write(path, text).expect("write");
 }
 
 /// `app` with `[dependencies]` as given, and a package `libp` beside it.
+#[cfg(unix)]
 fn app(deps: &str) -> TempDir {
     let dir = tempfile::tempdir().expect("dir");
     let manifest = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n");
@@ -40,6 +44,7 @@ fn app(deps: &str) -> TempDir {
     dir
 }
 
+#[cfg(unix)]
 const LIBP: &str = "libp = { path = \"../libp\" }\n";
 
 #[cfg(unix)]

@@ -5316,18 +5316,21 @@ fn a_shared_object_store_serves_llvm_partitions() {
         assert_eq!(ran.code, 0, "{}", ran.stderr);
         dir
     };
+    let exe_of = |dir: &TempDir| {
+        fs::read(
+            dir.path()
+                .join("target/shiba/release")
+                .join(crate::exe_name("app")),
+        )
+        .expect("exe")
+    };
     // The same edit in a copy: `tag` differs from what it holds, so the
     // partitions it reaches are rebuilt — unless the store has them.
     let edit = |dir: &TempDir, tag: &str| {
         fs::write(dir.path().join("src/main.shiba"), main(tag)).expect("edit");
         let ran = shibac_env(dir.path(), &["build", "--release"], &env);
         assert_eq!(ran.code, 0, "{}", ran.stderr);
-        let exe = fs::read(
-            dir.path()
-                .join("target/shiba/release")
-                .join(crate::exe_name("app")),
-        )
-        .expect("exe");
+        let exe = exe_of(dir);
         (ran, exe)
     };
     let shared_of = |run: &Run| -> usize {
@@ -5346,7 +5349,16 @@ fn a_shared_object_store_serves_llvm_partitions() {
     let b = copy("");
     let (shared, shared_exe) = edit(&b, "+ 1");
     assert!(shared_of(&shared) > 0, "{}", shared.stderr);
-    assert!(built_exe == shared_exe, "a shared build differs");
+    // B's first build came whole from the store, so its edit is a whole build:
+    // the same as a fresh one. A's edit keeps the placement of its last
+    // plan, which can differ.
+    let fresh = package(&main("+ 1"));
+    let mut off = env;
+    off[0].1 = "";
+    let ran = shibac_env(fresh.path(), &["build", "--release"], &off);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert_eq!(shared_of(&ran), 0, "{}", ran.stderr);
+    assert!(exe_of(&fresh) == shared_exe, "a shared build differs");
     // A torn entry is a miss, and the object rebuilt for it is the same.
     let mut torn = 0;
     for shard in fs::read_dir(store.path()).expect("store").flatten() {
