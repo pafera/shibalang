@@ -1,6 +1,6 @@
 # Shibalang Language Specification
 
-Version 0.2.2
+Version 0.2.3
 
 This is the specification of the shibalang language and of its compiler, `shibac`. It has these parts, in order. A change to the language updates the part that describes it.
 

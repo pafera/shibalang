@@ -1,6 +1,6 @@
 {
   "name": "shiba",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "shiba language support: the shibac language server, plus the primer and the check/fix loop an agent needs to write shiba.",
   "keywords": ["shiba", "language", "lsp", "language-server"],
   "license": "GPL-3.0-or-later"
