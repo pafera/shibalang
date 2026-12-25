@@ -114,9 +114,12 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
             if long < own_from && short < own_from {
                 given.insert((Node::Impl(long), Node::Impl(short)));
             } else {
-                let node = |index| match index < own_from {
-                    true => Node::Impl(index),
-                    false => Node::Own(index),
+                let node = |index| {
+                    if index < own_from {
+                        Node::Impl(index)
+                    } else {
+                        Node::Own(index)
+                    }
                 };
                 declared.push((node(long), node(short)));
             }

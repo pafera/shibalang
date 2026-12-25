@@ -530,9 +530,10 @@ fn check_method(
         ));
     }
     if let Some((what, h, param)) = broken {
-        let wrong = match param {
-            true => "whose lifetime the trait `{}` does not require",
-            false => "which may not live as long as the trait `{}` promises",
+        let wrong = if param {
+            "whose lifetime the trait `{}` does not require"
+        } else {
+            "which may not live as long as the trait `{}` promises"
         };
         sink.emit(
             Diagnostic::error(
