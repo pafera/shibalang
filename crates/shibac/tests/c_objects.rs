@@ -180,6 +180,43 @@ fn c_sources_compile_in_parallel() {
     assert!(!names.iter().any(|n| n.starts_with("alone.")), "{names:?}");
 }
 
+/// A header replaced by an older one is compiled: a Windows copy keeps the dates of its source.
+#[test]
+fn an_older_header_is_a_change() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = tmp.path().join("app");
+    package(&dir, 1);
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(30);
+    let header = |n: i32| {
+        let path = tmp.path().join(format!("{n}.h"));
+        fs::write(&path, format!("#define N {n}\n")).expect("older");
+        let file = fs::File::options().write(true).open(&path);
+        file.and_then(|file| file.set_modified(old)).expect("age");
+        // Two ticks of the clock that dates files.
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        path
+    };
+    let (older, same_date) = (header(2), header(3));
+    fs::write(dir.join("c/n.h"), "#define N 1\n").expect("header");
+    let source = "#include \"n.h\"\nlong part0(void) { return N; }\n";
+    fs::write(dir.join("c/v0.c"), source).expect("source");
+    let run = || {
+        let output = crate::shibac_cmd()
+            .current_dir(&dir)
+            .args(["run", "--no-daemon"])
+            .env("SHIBA_C_CACHE", "0")
+            .output()
+            .expect("run shibac");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    assert_eq!(run(), "1");
+    assert_eq!(run(), "1");
+    fs::copy(&older, dir.join("c/n.h")).expect("replace");
+    assert_eq!(run(), "2");
+    fs::copy(&same_date, dir.join("c/n.h")).expect("replace");
+    assert_eq!(run(), "3");
+}
+
 /// `shibac run` in `dir` with the C cache under `home`: stdout, and the
 /// `c-objects hit N miss M` line.
 fn run_cached(dir: &Path, home: &Path, env: &[(&str, &str)]) -> (String, String) {

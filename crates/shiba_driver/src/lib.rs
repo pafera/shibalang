@@ -593,10 +593,20 @@ fn real_dir(path: &Path) -> bool {
 }
 
 /// Whether `program` is on `PATH`.
-/// Whether a C object can be kept: `stamp` holds the command that made it,
+/// Whether a C object can be kept: `stamp` holds what [`c_stamp`] gives now,
 /// and it is newer than every file its depfile (`cc -MD`) lists.
 fn c_object_is_fresh(object: &Path, deps: &Path, stamp: &Path, command: &str) -> bool {
-    fs::read_to_string(stamp).ok().as_deref() == Some(command) && c_inputs_older(object, deps)
+    let Ok(kept) = fs::read_to_string(stamp) else {
+        return false;
+    };
+    kept.starts_with(command) && kept == c_stamp(deps, command) && c_inputs_older(object, deps)
+}
+
+/// The command that made a C object, and the dates of the files its depfile lists.
+fn c_stamp(deps: &Path, command: &str) -> String {
+    let inputs = fs::read_to_string(deps).map_or_else(|_| Vec::new(), |text| depfile_inputs(&text));
+    let dates = resident::dates(inputs.iter().map(PathBuf::as_path));
+    format!("{command}{dates}")
 }
 
 /// Compile one C source; why not (an `E1014`) when there is no compiler or
@@ -645,7 +655,7 @@ fn compile_c(
                 .open(object)
                 .and_then(|file| file.set_modified(started));
             if dated.is_ok() {
-                let _ = fs::write(&stamp, &command);
+                let _ = fs::write(&stamp, c_stamp(&deps, &command));
             }
             Ok(object.to_path_buf())
         }

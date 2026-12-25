@@ -112,15 +112,11 @@ pub(crate) fn write_time() -> SystemTime {
         unsafe extern "system" {
             fn GetSystemTimeAsFileTime(time: *mut FileTime);
         }
-        /// 1601 to 1970, in units of 100 ns.
-        const TO_UNIX: u64 = 116_444_736_000_000_000;
         let mut now = FileTime { low: 0, high: 0 };
         // SAFETY: `now` is a writable `FILETIME`; the call cannot fail.
         unsafe { GetSystemTimeAsFileTime(&raw mut now) };
-        let ticks = (u64::from(now.high) << 32 | u64::from(now.low)).checked_sub(TO_UNIX);
-        let time =
-            ticks.map(|ticks| Duration::new(ticks / 10_000_000, (ticks % 10_000_000) as u32 * 100));
-        if let Some(time) = time.and_then(|time| UNIX_EPOCH.checked_add(time)) {
+        let time = from_file_time(u64::from(now.high) << 32 | u64::from(now.low));
+        if let Some(time) = time {
             return time;
         }
     }
@@ -153,7 +149,10 @@ pub(crate) fn changed_since(path: &Path, start: SystemTime) -> bool {
         let secs = u64::try_from(meta.ctime()).unwrap_or(0);
         UNIX_EPOCH.checked_add(Duration::new(secs, meta.ctime_nsec() as u32))
     };
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    let changed =
+        (attributes(path).and_then(|file| change_time(&file))).or_else(|| meta.modified().ok());
+    #[cfg(not(any(unix, windows)))]
     let changed = meta.modified().ok();
     let Some(changed) = changed else {
         return true;
@@ -162,6 +161,90 @@ pub(crate) fn changed_since(path: &Path, start: SystemTime) -> bool {
     let whole = nanos(changed).is_multiple_of(1_000_000_000);
     let margin = if whole { RACY } else { Duration::ZERO };
     changed.checked_add(margin).is_none_or(|end| end > start)
+}
+
+/// A Windows file time, which counts units of 100 ns from 1601.
+#[cfg(windows)]
+fn from_file_time(ticks: u64) -> Option<SystemTime> {
+    const TO_UNIX: u64 = 116_444_736_000_000_000;
+    let ticks = ticks.checked_sub(TO_UNIX)?;
+    let since = Duration::new(ticks / 10_000_000, (ticks % 10_000_000) as u32 * 100);
+    UNIX_EPOCH.checked_add(since)
+}
+
+/// The file or directory `path`, opened to ask about it.
+#[cfg(windows)]
+fn attributes(path: &Path) -> Option<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    /// Opens a directory too.
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    fs::File::options()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .ok()
+}
+
+/// When the file or its attributes last changed, where the file system keeps that.
+#[cfg(windows)]
+fn change_time(file: &fs::File) -> Option<SystemTime> {
+    use std::os::windows::io::AsRawHandle;
+    #[repr(C)]
+    #[derive(Default)]
+    struct BasicInfo {
+        created: i64,
+        read: i64,
+        written: i64,
+        changed: i64,
+        attributes: u32,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileInformationByHandleEx(
+            file: *mut std::ffi::c_void,
+            class: i32,
+            info: *mut BasicInfo,
+            size: u32,
+        ) -> i32;
+    }
+    const FILE_BASIC_INFO: i32 = 0;
+    let mut info = BasicInfo::default();
+    // SAFETY: the handle is open, and `info` is writable and as long as said.
+    let done = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FILE_BASIC_INFO,
+            &raw mut info,
+            size_of::<BasicInfo>() as u32,
+        )
+    };
+    let ticks = u64::try_from(info.changed).ok().filter(|_| done != 0)?;
+    from_file_time(ticks)
+}
+
+/// The size and dates of each file, a line each, for a record to compare with a later call.
+/// A Windows copy keeps the modified and change times of its source, so a file replaced by an
+/// older one is not [`changed_since`]. Elsewhere the change time tells, and this is empty.
+pub(crate) fn dates<'a>(paths: impl Iterator<Item = &'a Path>) -> String {
+    #[cfg(windows)]
+    {
+        let line = |path: &Path| {
+            let file = attributes(path)?;
+            let meta = file.metadata().ok()?;
+            let changed = change_time(&file).map_or(0, nanos);
+            let modified = nanos(meta.modified().ok()?);
+            Some(format!("\n{} {modified} {changed}", meta.len()))
+        };
+        paths
+            .map(|path| line(path).unwrap_or_else(|| "\n-".into()))
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = paths;
+        String::new()
+    }
 }
 
 /// `time` as nanoseconds since the epoch, `0` before it.
