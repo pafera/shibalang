@@ -1976,11 +1976,7 @@ fn field_values(out: &mut Out, target: &Target, variant: &VariantRef, source: &s
             .fields
             .iter()
             .enumerate()
-            .map(|(index, _)| {
-                format!(
-                    "std::json::Deserialize::from_json(std::json::element({source}, {index})?)?"
-                )
-            })
+            .map(|(index, _)| format!("std::json::read_element({source}, {index})?"))
             .collect();
     }
     if variant.fields.iter().any(|field| field.json.flatten) {

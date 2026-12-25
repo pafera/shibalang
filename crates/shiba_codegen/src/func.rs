@@ -2174,7 +2174,9 @@ impl<'a, 'b, 'pkg> Func<'a, 'b, 'pkg> {
             _ => {
                 // Typeck creates no other unsizing cast: `&[T; N]` to `&[T]`,
                 // and `&T` or `&Box<T>` to `&dyn Trait`.
-                unreachable!("an unsizing cast `codegen` has no lowering for")
+                let tcx = self.ctxt.tcx();
+                let (source, target) = (source.display(tcx), target.display(tcx));
+                unreachable!("an unsizing cast `codegen` has no lowering for: {source} to {target}")
             }
         }
     }

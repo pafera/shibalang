@@ -36,7 +36,7 @@
 //! mixed null -> Nothing -> null
 //! mixed 1.5 -> error: data did not match any variant of untagged enum Mixed
 //! vec [1,"a",2] -> [Int(1), Text("a"), Int(2)] -> [1,"a",2]
-//! vec [1,null] -> error: data did not match any variant of untagged enum Id
+//! vec [1,null] -> error: field `[1]`: data did not match any variant of untagged enum Id
 //! option null -> None -> null
 //! option "a" -> Some(Text("a")) -> "a"
 //! map {"x":1,"y":"b"} -> {"x": Int(1), "y": Text("b")} -> {"x":1,"y":"b"}

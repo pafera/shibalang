@@ -2654,7 +2654,14 @@ fn no_generics(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
     matches!(ctxt.pkg().def(def).kind, DefKind::Fn | DefKind::AssocFn)
         && std::iter::successors(Some(def), |&id| ctxt.pkg().def(id).parent).all(|id| {
             let generics = ctxt.generics_of(id);
-            generics.params.is_empty() && generics.lifetimes.is_empty() && generics.offset == 0
+            // The drop glue of a `Place<'_>` names its region, `impl Drop for Place<'_>` none.
+            let regions = ctxt.impl_trait_ref(id).is_some_and(|reference| {
+                matches!(ctxt.tcx().kind(reference.self_ty), TyKind::Adt(_, substs) if !substs.0.is_empty())
+            });
+            !regions
+                && generics.params.is_empty()
+                && generics.lifetimes.is_empty()
+                && generics.offset == 0
         })
 }
 

@@ -297,6 +297,12 @@ impl Lowerer<'_, '_> {
             self.assign(dest, Rvalue::Use(Operand::Move(Place::new(temp))));
             return;
         }
+        // `T::Item` and what a bound says it is are one type.
+        let (from, to) = (self.adt_of(source), self.adt_of(referent));
+        if from.is_some() && from.map(|adt| adt.0) == to.map(|adt| adt.0) {
+            self.assign(dest, Rvalue::Ref(mutability, place));
+            return;
+        }
         let source_ty = self
             .tcx()
             .intern(TyKind::Ref(Region::Erased, mutability, source));
