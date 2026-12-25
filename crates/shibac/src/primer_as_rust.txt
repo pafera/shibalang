@@ -993,6 +993,11 @@ fn split_paths
 struct JoinPathsError
 fn join_paths
 [fs]
+fn File::set_times
+struct FileTimes
+fn FileTimes::new
+fn FileTimes::set_accessed
+fn FileTimes::set_modified
 fn File::set_permissions
 struct DirBuilder
 fn DirBuilder::new

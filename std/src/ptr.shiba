@@ -15,6 +15,22 @@ pub const fn null_mut<T>() -> *mut T {
     0 as *mut T
 }
 
+/// Whether two pointers are the same: the address, and the length or the vtable of one
+/// that has it. `&a` and `&b` compare where they point, not what is there.
+pub fn eq<T>(a: *const T, b: *const T) -> bool where T: ?Sized {
+    if a as *const u8 as usize != b as *const u8 as usize {
+        return false
+    }
+    let words = size_of::<*const T>() / size_of::<usize>()
+    if words == 1 {
+        return true
+    }
+    let (a, b) = (&a as *const *const T as *const usize, &b as *const *const T as *const usize)
+    unsafe {
+        read(a.add(1)) == read(b.add(1))
+    }
+}
+
 /// The value `source` points at.
 pub unsafe fn read<T>(source: *const T) -> T {
     unsafe {

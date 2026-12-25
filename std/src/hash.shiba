@@ -281,14 +281,59 @@ fn sip_round(v0: &mut u64, v1: &mut u64, v2: &mut u64, v3: &mut u64) {
     *v2 = v2.rotate_left(32)
 }
 
+/// What makes hashers that agree with each other, Rust's `std::hash::BuildHasher`.
+pub trait BuildHasher {
+    type Hasher: Hasher
+    /// A hasher with the starting state.
+    fn build_hasher(&self) -> Self::Hasher
+    /// The hash of `value` alone.
+    fn hash_one<T>(&self, value: T) -> u64 where T: Hash {
+        let mut hasher = self.build_hasher()
+        value.hash(&mut hasher)
+        hasher.finish()
+    }
+}
+
+/// Makes `DefaultHasher`s with random keys, new ones for each `RandomState`.
+#[derive(Clone)]
+pub struct RandomState {
+    k0: u64
+    k1: u64
+}
+
+impl RandomState {
+    pub fn new() -> RandomState {
+        RandomState {
+            k0: std::random::u64(),
+            k1: std::random::u64(),
+        }
+    }
+}
+
+impl Default for RandomState {
+    fn default() -> RandomState {
+        RandomState::new()
+    }
+}
+
+impl BuildHasher for RandomState {
+    type Hasher = DefaultHasher
+    fn build_hasher(&self) -> DefaultHasher {
+        DefaultHasher::keyed(self.k0, self.k1)
+    }
+}
+
 impl DefaultHasher {
     /// The hasher Rust's `DefaultHasher::new` is: SipHash-1-3, keys 0 and 0.
     pub fn new() -> DefaultHasher {
+        DefaultHasher::keyed(0, 0)
+    }
+    fn keyed(k0: u64, k1: u64) -> DefaultHasher {
         DefaultHasher {
-            v0: 0x736f6d6570736575,
-            v1: 0x646f72616e646f6d,
-            v2: 0x6c7967656e657261,
-            v3: 0x7465646279746573,
+            v0: 0x736f6d6570736575 ^ k0,
+            v1: 0x646f72616e646f6d ^ k1,
+            v2: 0x6c7967656e657261 ^ k0,
+            v3: 0x7465646279746573 ^ k1,
             tail: 0,
             ntail: 0,
             length: 0,

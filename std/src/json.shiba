@@ -188,6 +188,66 @@ impl Number {
     }
 }
 
+impl From<i8> for Number {
+    fn from(value: i8) -> Number {
+        Number::from_i64(value as i64)
+    }
+}
+
+impl From<i16> for Number {
+    fn from(value: i16) -> Number {
+        Number::from_i64(value as i64)
+    }
+}
+
+impl From<i32> for Number {
+    fn from(value: i32) -> Number {
+        Number::from_i64(value as i64)
+    }
+}
+
+impl From<i64> for Number {
+    fn from(value: i64) -> Number {
+        Number::from_i64(value as i64)
+    }
+}
+
+impl From<isize> for Number {
+    fn from(value: isize) -> Number {
+        Number::from_i64(value as i64)
+    }
+}
+
+impl From<u8> for Number {
+    fn from(value: u8) -> Number {
+        Number::from_u64(value as u64)
+    }
+}
+
+impl From<u16> for Number {
+    fn from(value: u16) -> Number {
+        Number::from_u64(value as u64)
+    }
+}
+
+impl From<u32> for Number {
+    fn from(value: u32) -> Number {
+        Number::from_u64(value as u64)
+    }
+}
+
+impl From<u64> for Number {
+    fn from(value: u64) -> Number {
+        Number::from_u64(value as u64)
+    }
+}
+
+impl From<usize> for Number {
+    fn from(value: usize) -> Number {
+        Number::from_u64(value as u64)
+    }
+}
+
 impl PartialEq<Number> for Number {
     fn eq(&self, other: &Number) -> bool {
         match self.repr {

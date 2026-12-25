@@ -4992,6 +4992,7 @@ pub mod hash_map {
     pub use std::collections::OccupiedEntry
     pub use std::collections::VacantEntry
     pub use std::hash::DefaultHasher
+    pub use std::hash::RandomState
 }
 
 /// Rust's `std::collections::hash_set` names.

@@ -60,6 +60,12 @@ pub struct FromUtf8Error { bytes: Vec<u8> }
 #[derive(Debug)]
 pub struct FromUtf16Error {}
 
+impl From<String> for Vec<u8> {
+    fn from(text: String) -> Vec<u8> {
+        text.into_bytes()
+    }
+}
+
 impl std::fmt::Display for FromUtf16Error {
     fn fmt(&self, formatter: &mut std::fmt::Formatter) {
         formatter.write_str("invalid utf-16: lone surrogate found")

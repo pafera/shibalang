@@ -344,6 +344,28 @@ fn open_bytes_extra(path: &[u8], flags: i32, mode: u32, extra: i32) -> Result<Fi
 #[derive(Debug)]
 pub struct File { fd: i32 }
 
+/// The times that `File::set_times` sets.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileTimes {
+    accessed: Option<SystemTime>
+    modified: Option<SystemTime>
+}
+
+impl FileTimes {
+    /// None of them.
+    pub fn new() -> FileTimes {
+        FileTimes { accessed: None, modified: None }
+    }
+    pub fn set_accessed(mut self, time: SystemTime) -> FileTimes {
+        self.accessed = Some(time)
+        self
+    }
+    pub fn set_modified(mut self, time: SystemTime) -> FileTimes {
+        self.modified = Some(time)
+        self
+    }
+}
+
 impl File {
     /// Open `path` for reading.
     pub fn open<P>(path: P) -> Result<File, io::Error> where P: AsPath {
@@ -485,8 +507,16 @@ impl File {
     }
     /// Set when the file was last modified, leaving its access time alone.
     pub fn set_modified(&self, time: SystemTime) -> Result<(), io::Error> {
+        self.set_times(FileTimes::new().set_modified(time))
+    }
+    /// Set the times that `times` has, leaving the others alone.
+    pub fn set_times(&self, times: FileTimes) -> Result<(), io::Error> {
+        let of = fn(time: Option<SystemTime>) {
+            time.map_or((0, -1), fn(time) { (time.unix_seconds(), time.subsec_nanos() as i64) })
+        }
+        let ((atime, atime_ns), (mtime, mtime_ns)) = (of(times.accessed), of(times.modified))
         let code = unsafe {
-            shiba_rt_futimens(self.fd, 0, -1, time.unix_seconds(), time.subsec_nanos() as i64)
+            shiba_rt_futimens(self.fd, atime, atime_ns, mtime, mtime_ns)
         }
         if code != 0 {
             return Err(io::Error::from_code(code))

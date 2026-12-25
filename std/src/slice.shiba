@@ -2176,6 +2176,16 @@ impl<T> Concat<Vec<T>> for Vec<T> where T: Clone {
     }
 }
 
+impl<T, const N: usize> Concat<Vec<T>> for [T; N] where T: Clone {
+    fn concat_all(items: &[[T; N]]) -> Vec<T> {
+        let mut out = Vec::with_capacity(items.len() * N)
+        for item in items {
+            out.extend_from_slice(item)
+        }
+        out
+    }
+}
+
 impl<T> Concat<Vec<T>> for &[T] where T: Clone {
     fn concat_all(items: &[&[T]]) -> Vec<T> {
         let mut out: Vec<T> = Vec::new()

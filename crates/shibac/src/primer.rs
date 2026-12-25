@@ -188,6 +188,9 @@ fn names_item(line: &str, prefix: &str) -> bool {
 /// Items the primer omits: a line starting with one of these (then no
 /// identifier character) is dropped. Rare, platform-level or internal.
 pub const LEAN_OMIT: &[&str] = &[
+    // Exactly Rust's; no map takes one.
+    "trait BuildHasher",
+    "struct RandomState",
     // Called by the compiler only.
     "fn assigned_by_ref",
     // The bound of `Option::as_deref`.
