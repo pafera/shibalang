@@ -191,6 +191,7 @@ every_package!(
     rs_tracing,
     rs_tracing_subscriber,
     rs_tungstenite,
+    rs_url,
     rs_zip,
     sherpa,
     sqlite,

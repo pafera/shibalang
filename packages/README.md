@@ -134,6 +134,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_tracing`](rs_tracing/README.md) | events and levels, as `tracing` 0.1 |
 | [`rs_tracing_subscriber`](rs_tracing_subscriber/README.md) | events as text, as `tracing-subscriber` 0.3 |
 | [`rs_tungstenite`](rs_tungstenite/README.md) | WebSockets, as `tungstenite` 0.27 |
+| [`rs_url`](rs_url/README.md) | URLs, as `url` 2 |
 | [`rs_zip`](rs_zip/README.md) | ZIP archives, as `zip` |
 
 ## Working on a package

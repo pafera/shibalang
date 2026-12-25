@@ -1,0 +1,142 @@
+use pkg::ParseError
+use pkg::Url
+use pkg::form_urlencoded
+
+fn parsed(text: &str) -> Url {
+    Url::parse(text).unwrap()
+}
+
+#[test]
+fn text_is_brought_to_its_normal_form() {
+    for (text, normal) in [
+        ("http://a/b/../c?x#y", "http://a/c?x#y"),
+        (
+            " HTTP:\\\\EXAMPLE.Com:80\\a b\\%2E%2e\\\"'?'\"#é` ",
+            "http://example.com/%22'?%27%22#%C3%A9%60",
+        ),
+        ("https:/1.2.3:0443/", "https://1.2.0.3/"),
+        ("http://0x7f.1/", "http://127.0.0.1/"),
+        ("http://u%40:p%3a@[1:2:0:0:0:3:4:5]:8080", "http://u%40:p%3a@[1:2::3:4:5]:8080/"),
+        ("ftp://a@b@h", "ftp://a%40b@h/"),
+        ("foo://H//b/./c|?'", "foo://H//b/c|?'"),
+        ("foo:/.//a", "foo:/.//a"),
+        ("mailto:a b@c", "mailto:a b@c"),
+        ("file://localhost/C|/../a", "file:///C|/a"),
+        ("ja\tva\nscript:x", "javascript:x"),
+    ] {
+        assert_eq(parsed(text).as_str(), normal)
+        assert_eq(parsed(normal).as_str(), normal)
+    }
+}
+
+#[test]
+fn what_is_no_url_is_an_error() {
+    for (text, error) in [
+        ("a/b", ParseError::RelativeUrlWithoutBase),
+        ("http://", ParseError::EmptyHost),
+        ("http://h:65536", ParseError::InvalidPort),
+        ("http://256.1.1.1", ParseError::InvalidIpv4Address),
+        ("http://[1::2::3]", ParseError::InvalidIpv6Address),
+        ("http://a b", ParseError::IdnaError),
+        ("foo://a b", ParseError::InvalidDomainCharacter),
+        ("http://é", ParseError::IdnaError),
+    ] {
+        assert_eq(Url::parse(text).unwrap_err(), error, "{text}")
+    }
+    assert_eq(Url::parse("").unwrap_err().to_string(), "relative URL without a base")
+}
+
+#[test]
+fn a_reference_is_read_from_its_base() {
+    let base = parsed("http://u:p@h:81/a/b?q#f")
+    for (text, joined) in [
+        ("", "http://u:p@h:81/a/b?q"),
+        ("#x", "http://u:p@h:81/a/b?q#x"),
+        ("?x", "http://u:p@h:81/a/b?x"),
+        ("c", "http://u:p@h:81/a/c"),
+        ("../../c/", "http://u:p@h:81/c/"),
+        ("/c", "http://u:p@h:81/c"),
+        ("//i/c", "http://i/c"),
+        ("http:c", "http://u:p@h:81/a/c"),
+        ("https:c", "https://c/"),
+    ] {
+        assert_eq(base.join(text).unwrap().as_str(), joined)
+    }
+    assert_eq(
+        parsed("mailto:a").join("b").unwrap_err(),
+        ParseError::RelativeUrlWithCannotBeABaseBase,
+    )
+}
+
+#[test]
+fn its_parts() {
+    let url = parsed("https://u:p@Example.com/a%20b/c?x=1&y=a+b%26#z")
+    assert_eq(url.scheme(), "https")
+    assert_eq((url.username(), url.password()), ("u", Some("p")))
+    assert_eq((url.host_str(), url.domain()), (Some("example.com"), Some("example.com")))
+    assert_eq((url.port(), url.port_or_known_default()), (None, Some(443)))
+    assert_eq(url.path_segments().unwrap().collect::<Vec<_>>(), ["a%20b", "c"])
+    assert_eq((url.query(), url.fragment()), (Some("x=1&y=a+b%26"), Some("z")))
+    let pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect()
+    assert_eq(pairs[1], ("y".to_string(), "a b&".to_string()))
+    assert(
+        url.query_pairs().any(
+            fn(item) {
+                let (name, value) = item
+                name == "y" && value == "a b&"
+            },
+        ),
+    )
+    assert_eq(url.origin().ascii_serialization(), "https://example.com")
+    assert_eq(parsed("foo://h:1").origin().ascii_serialization(), "null")
+    assert(parsed("data:x").cannot_be_a_base() && !url.cannot_be_a_base())
+    assert_eq(parsed("file:///a%20b").to_file_path().unwrap().display().to_string(), "/a b")
+    assert_eq(
+        format("{:?}", parsed("ftp://1.2.3.4")),
+        "Url { scheme: \"ftp\", cannot_be_a_base: false, username: \"\", password: None, host: Some(Ipv4(1.2.3.4)), port: None, path: \"/\", query: None, fragment: None }",
+    )
+}
+
+#[test]
+fn a_part_can_be_changed() {
+    let mut url = parsed("http://h/a?b#c")
+    url.set_path("x y/../é")
+    url.set_query(Some("p q"))
+    url.set_fragment(None)
+    url.set_port(Some(80)).unwrap()
+    assert_eq(url.as_str(), "http://h/%C3%A9?p%20q")
+    url.set_scheme("https").unwrap()
+    url.set_port(Some(80)).unwrap()
+    url.set_username("a:b").unwrap()
+    url.set_password(Some("@")).unwrap()
+    url.set_host(Some("I.J")).unwrap()
+    assert_eq(url.as_str(), "https://a%3Ab:%40@i.j:80/%C3%A9?p%20q")
+    assert(url.set_scheme("foo").is_err() && url.set_host(None).is_err())
+    url.query_pairs_mut().clear().append_pair("k", "a b&é").extend_pairs([("x", "1")])
+    url.path_segments_mut().unwrap().pop().push("a/b").extend(["..", "c"])
+    assert_eq(url.as_str(), "https://a%3Ab:%40@i.j:80/a%2Fb/c?k=a+b%26%C3%A9&x=1")
+    let with = Url::parse_with_params("http://h/?a", [("b", "c d")]).unwrap()
+    assert_eq(with.as_str(), "http://h/?a&b=c+d")
+}
+
+#[test]
+fn a_form_goes_there_and_back() {
+    let text = form_urlencoded::Serializer::new(String::new()).append_pair(
+        "a b",
+        "é*~",
+    ).append_key_only("k").finish()
+    assert_eq(text, "a+b=%C3%A9*%7E&k")
+    let pairs: Vec<(String, String)> = form_urlencoded::parse(
+        text.as_bytes(),
+    ).into_owned().collect()
+    assert_eq(pairs, [("a b".to_string(), "é*~".to_string()), ("k".to_string(), String::new())])
+}
+
+#[test]
+fn json_holds_it_as_text() {
+    let url = parsed("http://h/a")
+    let text = std::json::to_string(&url)
+    assert_eq(text, "\"http://h/a\"")
+    assert_eq(std::json::from_str::<Url>(&text).unwrap(), url)
+    assert(std::json::from_str::<Url>("\"a\"").is_err())
+}

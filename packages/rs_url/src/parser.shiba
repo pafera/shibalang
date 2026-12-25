@@ -1,0 +1,536 @@
+//! The URL Standard's parser, on the parts of a URL.
+use pkg::Host
+use pkg::ParseError
+use pkg::encode::Set
+use pkg::encode::encode
+
+/// The parts of a URL, encoded as they are written.
+#[derive(Clone)]
+pub(package) struct Parts {
+    pub(package) scheme: String
+    /// Whether `//` follows the scheme.
+    pub(package) slashes: bool
+    pub(package) username: String
+    pub(package) password: Option<String>
+    pub(package) host: Option<Host<String>>
+    pub(package) port: Option<u16>
+    pub(package) path: String
+    pub(package) query: Option<String>
+    pub(package) fragment: Option<String>
+}
+
+pub(package) fn is_special(scheme: &str) -> bool {
+    scheme == "file" || default_port(scheme).is_some()
+}
+
+pub(package) fn default_port(scheme: &str) -> Option<u16> {
+    match scheme {
+        "http" | "ws" => Some(80)
+        "https" | "wss" => Some(443)
+        "ftp" => Some(21)
+        _ => None
+    }
+}
+
+impl Parts {
+    pub(package) fn special(&self) -> bool {
+        is_special(&self.scheme)
+    }
+    /// Whether the path is only text, as in `mailto:a@b`.
+    pub(package) fn opaque(&self) -> bool {
+        !self.slashes && !self.path.starts_with("/")
+    }
+    pub(package) fn write(&self) -> String {
+        let mut text = self.scheme.clone()
+        text.push(':')
+        if self.slashes {
+            text.push_str("//")
+            text.push_str(&self.username)
+            if let Some(password) = &self.password {
+                text.push(':')
+                text.push_str(password)
+            }
+            if !self.username.is_empty() || self.password.is_some() {
+                text.push('@')
+            }
+            if let Some(host) = &self.host {
+                text.push_str(&host.to_string())
+            }
+            if let Some(port) = self.port {
+                text.push_str(&format(":{port}"))
+            }
+        } else if self.path.starts_with("//") {
+            // So that the path does not look like a host.
+            text.push_str("/.")
+        }
+        text.push_str(&self.path)
+        if let Some(query) = &self.query {
+            text.push('?')
+            text.push_str(query)
+        }
+        if let Some(fragment) = &self.fragment {
+            text.push('#')
+            text.push_str(fragment)
+        }
+        text
+    }
+    pub(package) fn set_fragment(&mut self, text: &str) {
+        let mut fragment = String::new()
+        encode(&mut fragment, &without_breaks(text), Set::Fragment)
+        self.fragment = Some(fragment)
+    }
+    pub(package) fn set_query(&mut self, text: &str) {
+        let set = if self.special() {
+            Set::SpecialQuery
+        } else {
+            Set::Query
+        }
+        let mut query = String::new()
+        encode(&mut query, &without_breaks(text), set)
+        self.query = Some(query)
+    }
+    /// The query and the fragment, from a text that starts with `?`, `#` or is empty.
+    fn finish(mut self, rest: &str) -> Parts {
+        let (query, fragment) = match rest.split_once("#") {
+            Some((query, fragment)) => (query, Some(fragment))
+            None => (rest, None)
+        }
+        self.query = None
+        self.fragment = None
+        if let Some(query) = query.strip_prefix("?") {
+            self.set_query(query)
+        }
+        if let Some(fragment) = fragment {
+            self.set_fragment(fragment)
+        }
+        self
+    }
+    pub(package) fn replace_path(&mut self, text: &str) {
+        if !self.opaque() {
+            // A `?` or `#` in it is no end of the path.
+            self.start_path(text)
+            return
+        }
+        self.path = String::new()
+        let rest = match text.strip_prefix("/") {
+            Some(rest) => {
+                self.path.push_str("%2F")
+                rest
+            }
+            None => text
+        }
+        encode(&mut self.path, rest, Set::Controls)
+    }
+    pub(package) fn replace_host(&mut self, host: Option<&str>) -> Result<(), ParseError> {
+        if self.opaque() {
+            return Err(ParseError::SetHostOnCannotBeABaseUrl)
+        }
+        let needed = default_port(&self.scheme).is_some()
+        let Some(host) = host.filter(fn(text) { needed || !text.is_empty() }) else {
+            if self.host.is_none() && host.is_none() {
+                return Ok(())
+            }
+            if needed {
+                return Err(ParseError::EmptyHost)
+            }
+            if host.is_none() {
+                self.slashes = self.scheme == "file"
+                self.username = String::new()
+                self.password = None
+                self.port = None
+                if self.path.is_empty() {
+                    self.path.push('/')
+                }
+            }
+            self.host = None
+            return Ok(())
+        }
+        if host.is_empty() {
+            return Err(ParseError::EmptyHost)
+        }
+        let mut name = host
+        if !host.starts_with("[") || !host.ends_with("]") {
+            if host.starts_with(":") {
+                return Err(ParseError::InvalidDomainCharacter)
+            }
+            name = host.split(':').next().unwrap_or(host)
+        }
+        self.host = Some(
+            if self.special() {
+                Host::parse(name)?
+            } else {
+                Host::parse_opaque(name)?
+            },
+        )
+        self.slashes = true
+        Ok(())
+    }
+    /// The path after a host.
+    pub(package) fn start_path(&mut self, text: &str) {
+        self.path = String::new()
+        let slash = text.starts_with("/") || (self.special() && text.starts_with("\\"))
+        if self.special() {
+            self.path.push('/')
+            self.add_path(
+                if slash {
+                    &text[1..]
+                } else {
+                    text
+                },
+            )
+        } else if !text.is_empty() {
+            if !slash {
+                self.path.push('/')
+            }
+            self.add_path(text)
+        }
+    }
+    /// Read `text`, which has no query, on from the path there is.
+    fn add_path(&mut self, text: &str) {
+        let special = self.special()
+        let file = self.scheme == "file"
+        let mut rest = text
+        loop {
+            let end = rest.find(fn(c) { c == '/' || (special && c == '\\') })
+            let segment = &rest[..end.unwrap_or(rest.len())]
+            if file && !segment.is_empty() && self.path.len() > 1 && is_drive(&self.path[1..]) {
+                self.path.push('/')
+            }
+            let start = self.path.len()
+            encode(&mut self.path, segment, Set::Path)
+            self.end_segment(start, end.is_some())
+            let Some(at) = end else {
+                break
+            }
+            rest = &rest[at + 1..]
+        }
+        if file {
+            self.path = format("/{}", self.path.trim_start_matches('/'))
+        }
+    }
+    /// What the segment from `start` on means, now that it is complete.
+    pub(package) fn end_segment(&mut self, start: usize, slash: bool) {
+        let segment = self.path[start..].to_string()
+        match segment.to_ascii_lowercase().replace("%2e", ".").as_str() {
+            ".." => {
+                self.path.truncate(start)
+                if self.path.ends_with("/") && self.may_leave() {
+                    self.path.truncate(self.path.len() - 1)
+                }
+                self.pop()
+                if slash && !self.path.ends_with("/") {
+                    self.path.push('/')
+                }
+            }
+            "." => {
+                self.path.truncate(start)
+                if !self.path.ends_with("/") {
+                    self.path.push('/')
+                }
+            }
+            _ => {
+                if self.scheme == "file" && start == 1 && is_drive_letter(&segment) {
+                    self.path.truncate(start + 1)
+                    self.path.push(':')
+                }
+                if slash {
+                    self.path.push('/')
+                }
+            }
+        }
+    }
+    /// Whether `..` may go above the last segment: not above the root or a drive.
+    fn may_leave(&self) -> bool {
+        match self.path[..self.path.len() - 1].rfind('/') {
+            Some(at) => !starts_with_drive(&self.path[at + 1..])
+            None => false
+        }
+    }
+    /// Remove what follows the last `/`, unless it is a drive.
+    fn pop(&mut self) {
+        if let Some(at) = self.path.rfind('/') {
+            if self.scheme != "file" || !is_drive(&self.path[at + 1..]) {
+                self.path.truncate(at + 1)
+            }
+        }
+    }
+    fn authority(mut self, text: &str) -> Result<Parts, ParseError> {
+        let special = self.special()
+        let end = text.find(fn(c) { "/?#".contains(c) || (special && c == '\\') })
+        let (authority, rest) = text.split_at(end.unwrap_or(text.len()))
+        self.slashes = true
+        self.username = String::new()
+        self.password = None
+        let mut address = authority
+        if let Some((user, host)) = authority.rsplit_once("@") {
+            if user.is_empty() && host.is_empty() && end.is_some() {
+                return Err(ParseError::EmptyHost)
+            }
+            let (name, password) = user.split_once(":").unwrap_or((user, ""))
+            encode(&mut self.username, name, Set::Userinfo)
+            if !password.is_empty() {
+                let mut encoded = String::new()
+                encode(&mut encoded, password, Set::Userinfo)
+                self.password = Some(encoded)
+            }
+            address = host
+        }
+        let (host, port) = split_port(address)
+        let host = if special {
+            if host.is_empty() {
+                return Err(ParseError::EmptyHost)
+            }
+            Some(Host::parse(host)?)
+        } else if host.is_empty() {
+            if port.is_some() || !self.username.is_empty() || self.password.is_some() {
+                return Err(ParseError::EmptyHost)
+            }
+            None
+        } else {
+            Some(Host::parse_opaque(host)?)
+        }
+        self.host = host
+        self.port = match port {
+            Some(port) => parse_port(port, &self.scheme)?
+            None => None
+        }
+        let (path, rest) = split_path(rest)
+        self.start_path(path)
+        Ok(self.finish(rest))
+    }
+    fn file(mut self, text: &str, base: Option<&Parts>) -> Result<Parts, ParseError> {
+        let slash = fn(at: usize) -> bool {
+            match text.as_bytes().get(at) {
+                Some(b'/' | b'\\') => {
+                    true
+                }
+                _ => {
+                    false
+                }
+            }
+        }
+        self.slashes = true
+        let (path, rest) = split_path(text)
+        if slash(0) && slash(1) {
+            let after = &path[2..]
+            let end = after.find(fn(c) { c == '/' || c == '\\' }).unwrap_or(after.len())
+            let name = &after[..end]
+            if is_drive_letter(name) || name.is_empty() {
+                self.path.push('/')
+                self.add_path(after)
+                return Ok(self.finish(rest))
+            }
+            let after = &after[end..]
+            match Host::parse(name)? {
+                Host::Domain(name) if name == "localhost" => {
+                    self.path.push('/')
+                    self.add_path(after)
+                }
+                host => {
+                    self.host = Some(host)
+                    self.start_path(after)
+                }
+            }
+            return Ok(self.finish(rest))
+        }
+        if slash(0) {
+            if let Some(base) = base {
+                if !starts_with_drive(&text[1..]) {
+                    let first = base.path[1..].split('/').next().unwrap_or("")
+                    if is_drive(first) {
+                        self.path = format("/{first}")
+                    } else {
+                        self.host = base.host.clone()
+                    }
+                }
+            }
+            self.add_path(path)
+            return Ok(self.finish(rest))
+        }
+        match base {
+            Some(base) if !starts_with_drive(text) => {
+                let mut parts = base.clone()
+                if path.is_empty() {
+                    return Ok(parts.only_after_path(rest))
+                }
+                parts.pop()
+                parts.add_path(path)
+                return Ok(parts.finish(rest))
+            }
+            _ => {
+                self.path.push('/')
+                self.add_path(path)
+            }
+        }
+        Ok(self.finish(rest))
+    }
+    /// A reference without a path: the base's query stays if it has none.
+    fn only_after_path(mut self, rest: &str) -> Parts {
+        if rest.starts_with("?") {
+            return self.finish(rest)
+        }
+        self.fragment = None
+        if let Some(fragment) = rest.strip_prefix("#") {
+            self.set_fragment(fragment)
+        }
+        self
+    }
+    /// `text` as seen from this base, which is not a `file`.
+    fn relative(self, text: &str) -> Result<Parts, ParseError> {
+        let mut parts = self
+        let (path, rest) = split_path(text)
+        if path.is_empty() {
+            return Ok(parts.only_after_path(rest))
+        }
+        if path.starts_with("/") || path.starts_with("\\") {
+            let after = text.trim_start_matches(fn(c) { c == '/' || c == '\\' })
+            if text.len() - after.len() >= 2 {
+                return parts.authority(text.strip_prefix("//").unwrap_or(after))
+            }
+            parts.path = "/"
+            parts.add_path(&path[1..])
+        } else {
+            parts.pop()
+            if parts.path.is_empty() {
+                parts.path.push('/')
+            }
+            parts.add_path(path)
+        }
+        Ok(parts.finish(rest))
+    }
+}
+
+/// `text` up to a `?` or `#`, and the rest.
+fn split_path(text: &str) -> (&str, &str) {
+    text.split_at(text.find(fn(c) { c == '?' || c == '#' }).unwrap_or(text.len()))
+}
+
+/// The host and what follows its `:`, which may be inside of brackets.
+fn split_port(text: &str) -> (&str, Option<&str>) {
+    let mut inside = false
+    for (at, c) in text.char_indices() {
+        match c {
+            '[' => {
+                inside = true
+            }
+            ']' => {
+                inside = false
+            }
+            ':' if !inside => return (&text[..at], Some(&text[at + 1..]))
+            _ => {}
+        }
+    }
+    (text, None)
+}
+
+fn parse_port(text: &str, scheme: &str) -> Result<Option<u16>, ParseError> {
+    if text.is_empty() {
+        return Ok(None)
+    }
+    let mut port = 0u32
+    for c in text.chars() {
+        let Some(digit) = c.to_digit(10) else {
+            return Err(ParseError::InvalidPort)
+        }
+        port = port * 10 + digit
+        if port > 65535 {
+            return Err(ParseError::InvalidPort)
+        }
+    }
+    let port = port as u16
+    Ok(
+        if default_port(scheme) == Some(port) {
+            None
+        } else {
+            Some(port)
+        },
+    )
+}
+
+/// `C:` or `C|`.
+fn is_drive_letter(text: &str) -> bool {
+    let b = text.as_bytes()
+    b.len() == 2 && b[0].is_ascii_alphabetic() && (b[1] == b':' || b[1] == b'|')
+}
+
+/// `C:`.
+fn is_drive(text: &str) -> bool {
+    is_drive_letter(text) && text.ends_with(":")
+}
+
+fn starts_with_drive(text: &str) -> bool {
+    let b = text.as_bytes()
+    b.len() >= 2 && b[0].is_ascii_alphabetic() && (b[1] == b':' || b[1] == b'|') &&
+        (b.len() == 2 || b"/\\?#".contains(&b[2]))
+}
+
+/// The standard drops tabs and line ends wherever they are.
+pub(package) fn without_breaks(text: &str) -> String {
+    text.replace("\t", "").replace("\n", "").replace("\r", "")
+}
+
+/// The scheme in lower case, and what follows its `:`.
+pub(package) fn split_scheme(text: &str) -> Option<(String, &str)> {
+    let (scheme, rest) = text.split_once(":")?
+    let valid = scheme.bytes().all(fn(b) { b.is_ascii_alphanumeric() || b"+-.".contains(&b) })
+    if !valid || !scheme.as_bytes().first().is_some_and(fn(b) { b.is_ascii_alphabetic() }) {
+        return None
+    }
+    Some((scheme.to_ascii_lowercase(), rest))
+}
+
+pub(package) fn parse(input: &str, base: Option<&Parts>) -> Result<Parts, ParseError> {
+    let text = without_breaks(input.trim_matches(fn(c) { c <= ' ' }))
+    let Some((scheme, rest)) = split_scheme(&text) else {
+        let Some(base) = base else {
+            return Err(ParseError::RelativeUrlWithoutBase)
+        }
+        if text.starts_with("#") {
+            return Ok(base.clone().only_after_path(&text))
+        }
+        if base.opaque() {
+            return Err(ParseError::RelativeUrlWithCannotBeABaseBase)
+        }
+        if base.scheme == "file" {
+            return blank("file").file(&text, Some(base))
+        }
+        return base.clone().relative(&text)
+    }
+    let base = base.filter(fn(base) { base.scheme == scheme })
+    let mut parts = blank(&scheme)
+    if scheme == "file" {
+        return parts.file(rest, base)
+    }
+    if is_special(&scheme) {
+        let after = rest.trim_start_matches(fn(c) { c == '/' || c == '\\' })
+        return match base {
+            Some(base) if rest.len() - after.len() < 2 => base.clone().relative(rest)
+            _ => parts.authority(after)
+        }
+    }
+    if let Some(after) = rest.strip_prefix("//") {
+        return parts.authority(after)
+    }
+    let (path, rest) = split_path(rest)
+    if let Some(path) = path.strip_prefix("/") {
+        parts.path = "/"
+        parts.add_path(path)
+    } else {
+        encode(&mut parts.path, path, Set::Controls)
+    }
+    Ok(parts.finish(rest))
+}
+
+fn blank(scheme: &str) -> Parts {
+    Parts {
+        scheme: scheme.to_string(),
+        slashes: false,
+        username: String::new(),
+        password: None,
+        host: None,
+        port: None,
+        path: String::new(),
+        query: None,
+        fragment: None,
+    }
+}

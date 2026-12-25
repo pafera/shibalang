@@ -1,0 +1,466 @@
+//! The API of the Rust crate `url` 2: URLs as browsers read them, for programs made
+//! by `shibac import`.
+use std::cmp::Ordering
+use std::convert::AsRef
+use std::fmt::Formatter
+use std::hash::Hash
+use std::hash::Hasher
+use std::json::Deserialize
+use std::json::JsonError
+use std::json::Serialize
+use std::json::Value
+use std::path::Path
+use std::path::PathBuf
+use std::str::FromStr
+use std::str::Split
+
+pub use host::Host
+pub use origin::Origin
+pub use pairs::IntoPair
+pub use pairs::PathSegmentsMut
+pub use pairs::QueryPairsMut
+use parser::Parts
+
+pub mod form_urlencoded {
+    pub use pkg::encode::Parse
+    pub use pkg::encode::ParseIntoOwned
+    pub use pkg::pairs::Serializer
+    pub use pkg::pairs::byte_serialize
+
+    /// The pairs of a form or a query, in order.
+    pub fn parse(input: &[u8]) -> Parse<'_> {
+        Parse { rest: input }
+    }
+}
+
+/// Why a text is no URL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParseError {
+    EmptyHost
+    IdnaError
+    InvalidPort
+    InvalidIpv4Address
+    InvalidIpv6Address
+    InvalidDomainCharacter
+    RelativeUrlWithoutBase
+    RelativeUrlWithCannotBeABaseBase
+    SetHostOnCannotBeABaseUrl
+    Overflow
+}
+
+impl std::fmt::Display for ParseError {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(
+            match self {
+                ParseError::EmptyHost => "empty host"
+                ParseError::IdnaError => "invalid international domain name"
+                ParseError::InvalidPort => "invalid port number"
+                ParseError::InvalidIpv4Address => "invalid IPv4 address"
+                ParseError::InvalidIpv6Address => "invalid IPv6 address"
+                ParseError::InvalidDomainCharacter => "invalid domain character"
+                ParseError::RelativeUrlWithoutBase => "relative URL without a base"
+                ParseError::RelativeUrlWithCannotBeABaseBase => "relative URL with a cannot-be-a-base base"
+                ParseError::SetHostOnCannotBeABaseUrl => "a cannot-be-a-base URL doesn’t have a host to set"
+                ParseError::Overflow => "URLs more than 4 GB are not supported"
+            },
+        )
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+/// A parsed URL.
+#[derive(Clone)]
+pub struct Url {
+    pub(package) parts: Parts
+    /// `parts` as one text.
+    text: String
+}
+
+impl Url {
+    fn of(parts: Parts) -> Url {
+        let text = parts.write()
+        Url { parts, text }
+    }
+    /// Write the text again, after a change of the parts.
+    pub(package) fn changed(&mut self) {
+        self.text = self.parts.write()
+    }
+    pub fn parse(input: &str) -> Result<Url, ParseError> {
+        parser::parse(input, None).map(Url::of)
+    }
+    /// `input` with these pairs added to its query.
+    pub fn parse_with_params<I>(input: &str, pairs: I) -> Result<
+        Url,
+        ParseError,
+    > where I: IntoIterator, <I as IntoIterator>::Item: IntoPair {
+        let mut url = Url::parse(input)?
+        url.query_pairs_mut().extend_pairs(pairs)
+        Ok(url)
+    }
+    /// What the reference `input` means on a page at this URL.
+    pub fn join(&self, input: &str) -> Result<Url, ParseError> {
+        parser::parse(input, Some(&self.parts)).map(Url::of)
+    }
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+    pub fn scheme(&self) -> &str {
+        &self.parts.scheme
+    }
+    /// Whether its scheme is one the URL Standard has rules for.
+    pub fn is_special(&self) -> bool {
+        self.parts.special()
+    }
+    pub fn has_authority(&self) -> bool {
+        self.parts.slashes
+    }
+    /// User, password, host and port as written.
+    pub fn authority(&self) -> &str {
+        if !self.parts.slashes {
+            return ""
+        }
+        let rest = &self.text[self.parts.scheme.len() + 3..]
+        &rest[..rest.find(fn(c: char) { "/?#".contains(c) }).unwrap_or(rest.len())]
+    }
+    pub fn cannot_be_a_base(&self) -> bool {
+        self.parts.opaque()
+    }
+    /// The user name, still percent-encoded; empty if there is none.
+    pub fn username(&self) -> &str {
+        &self.parts.username
+    }
+    pub fn password(&self) -> Option<&str> {
+        self.parts.password.as_deref()
+    }
+    pub fn has_host(&self) -> bool {
+        self.parts.host.is_some()
+    }
+    pub fn host_str(&self) -> Option<&str> {
+        self.parts.host.as_ref()?
+        let authority = self.authority()
+        let host = match authority.rfind('@') {
+            Some(at) => &authority[at + 1..]
+            None => authority
+        }
+        let port = match self.parts.port {
+            Some(port) => format(":{port}").len()
+            None => 0
+        }
+        Some(&host[..host.len() - port])
+    }
+    pub fn host(&self) -> Option<Host<&str>> {
+        match self.parts.host.as_ref()? {
+            Host::Domain(name) => Some(Host::Domain(name.as_str()))
+            Host::Ipv4(address) => Some(Host::Ipv4(*address))
+            Host::Ipv6(address) => Some(Host::Ipv6(*address))
+        }
+    }
+    /// The host, unless it is an address.
+    pub fn domain(&self) -> Option<&str> {
+        match &self.parts.host {
+            Some(Host::Domain(name)) => Some(name.as_str())
+            _ => None
+        }
+    }
+    /// The port, if it is not the one of the scheme.
+    pub fn port(&self) -> Option<u16> {
+        self.parts.port
+    }
+    pub fn port_or_known_default(&self) -> Option<u16> {
+        self.parts.port.or(parser::default_port(self.scheme()))
+    }
+    pub fn path(&self) -> &str {
+        &self.parts.path
+    }
+    /// The parts of the path between `/`; `None` if it is only text.
+    pub fn path_segments(&self) -> Option<Split<'_, char>> {
+        self.parts.path.strip_prefix("/").map(fn(path) { path.split('/') })
+    }
+    pub fn query(&self) -> Option<&str> {
+        self.parts.query.as_deref()
+    }
+    /// The decoded pairs of the query, in order.
+    pub fn query_pairs(&self) -> form_urlencoded::Parse<'_> {
+        form_urlencoded::parse(self.query().unwrap_or("").as_bytes())
+    }
+    pub fn fragment(&self) -> Option<&str> {
+        self.parts.fragment.as_deref()
+    }
+    pub fn origin(&self) -> Origin {
+        origin::of(self)
+    }
+    pub fn set_fragment(&mut self, fragment: Option<&str>) {
+        match fragment {
+            Some(text) => self.parts.set_fragment(text)
+            None => {
+                self.parts.fragment = None
+                self.trim_opaque()
+            }
+        }
+        self.changed()
+    }
+    pub fn set_query(&mut self, query: Option<&str>) {
+        match query {
+            Some(text) => self.parts.set_query(text)
+            None => {
+                self.parts.query = None
+                self.trim_opaque()
+            }
+        }
+        self.changed()
+    }
+    /// Spaces that end an opaque path stay only before a query or fragment.
+    fn trim_opaque(&mut self) {
+        let parts = &mut self.parts
+        if parts.opaque() && parts.query.is_none() && parts.fragment.is_none() {
+            parts.path = parts.path.trim_end_matches(' ').to_string()
+        }
+    }
+    /// Add pairs to the query, or replace it.
+    pub fn query_pairs_mut(&mut self) -> QueryPairsMut<'_> {
+        if self.parts.query.is_none() {
+            self.parts.query = Some(String::new())
+            self.changed()
+        }
+        QueryPairsMut { url: self }
+    }
+    pub fn set_path(&mut self, path: &str) {
+        let path = parser::without_breaks(path)
+        self.parts.replace_path(&path)
+        self.changed()
+    }
+    /// Change single segments of the path; an error if it is only text.
+    pub fn path_segments_mut(&mut self) -> Result<PathSegmentsMut<'_>, ()> {
+        if self.cannot_be_a_base() {
+            return Err(())
+        }
+        Ok(PathSegmentsMut { url: self })
+    }
+    /// Whether it can have a port, a user name and a password.
+    fn takes_login(&self) -> Result<(), ()> {
+        if self.has_host() && self.scheme() != "file" {
+            Ok(())
+        } else {
+            Err(())
+        }
+    }
+    pub fn set_port(&mut self, port: Option<u16>) -> Result<(), ()> {
+        self.takes_login()?
+        self.parts.port = port.filter(fn(p) { parser::default_port(self.scheme()) != Some(*p) })
+        self.changed()
+        Ok(())
+    }
+    pub fn set_host(&mut self, host: Option<&str>) -> Result<(), ParseError> {
+        self.parts.replace_host(host)?
+        self.changed()
+        Ok(())
+    }
+    pub fn set_ip_host(&mut self, address: std::net::IpAddr) -> Result<(), ()> {
+        if self.cannot_be_a_base() {
+            return Err(())
+        }
+        self.parts.slashes = true
+        self.parts.host = Some(
+            match address {
+                std::net::IpAddr::V4(address) => Host::Ipv4(address)
+                std::net::IpAddr::V6(address) => Host::Ipv6(address)
+            },
+        )
+        self.changed()
+        Ok(())
+    }
+    pub fn set_username(&mut self, name: &str) -> Result<(), ()> {
+        self.takes_login()?
+        let mut encoded = String::new()
+        encode::encode(&mut encoded, name, encode::Set::Userinfo)
+        // A name that is there already is not encoded again.
+        if name != self.parts.username {
+            self.parts.username = encoded
+            self.changed()
+        }
+        Ok(())
+    }
+    pub fn set_password(&mut self, password: Option<&str>) -> Result<(), ()> {
+        self.takes_login()?
+        self.parts.password = password.filter(fn(text) { !text.is_empty() }).map(
+            fn(text) {
+                let mut encoded = String::new()
+                encode::encode(&mut encoded, text, encode::Set::Userinfo)
+                encoded
+            },
+        )
+        self.changed()
+        Ok(())
+    }
+    /// Change the scheme to another of its kind, special or not.
+    pub fn set_scheme(&mut self, scheme: &str) -> Result<(), ()> {
+        let scheme = parser::without_breaks(scheme)
+        let text = if scheme.contains(":") {
+            scheme
+        } else {
+            scheme + ":"
+        }
+        let Some((new, "")) = parser::split_scheme(&text) else {
+            return Err(())
+        }
+        let special = parser::is_special(&new)
+        if special != self.is_special() || (new == "file" && self.has_authority()) ||
+            (special && !self.has_host()) {
+            return Err(())
+        }
+        self.parts.scheme = new
+        let _ = self.set_port(self.port())
+        self.changed()
+        Ok(())
+    }
+    /// The file a `file` URL without a host names.
+    pub fn to_file_path(&self) -> Result<PathBuf, ()> {
+        let local = match self.host_str() {
+            None | Some("localhost") => {
+                true
+            }
+            _ => {
+                false
+            }
+        }
+        if !local || !self.path().starts_with("/") {
+            return Err(())
+        }
+        let mut path = String::from_utf8(encode::decode(self.path().as_bytes())).map_err(
+            fn(_) { () },
+        )?
+        // A drive letter ends with a slash.
+        if let [_, .., letter, b':' | b'|'] = path.as_bytes() {
+            if letter.is_ascii_alphabetic() {
+                path.push('/')
+            }
+        }
+        Ok(PathBuf::from(path))
+    }
+    /// The `file` URL of an absolute path.
+    pub fn from_file_path<P>(path: P) -> Result<Url, ()> where P: AsRef<Path> {
+        let path = path.as_ref()
+        if !path.is_absolute() {
+            return Err(())
+        }
+        let mut url = Url::parse("file:///").unwrap()
+        let text = path.to_str().ok_or(())?
+        let mut encoded = String::new()
+        for part in text.split('/').filter(fn(part) { !part.is_empty() }) {
+            encoded.push('/')
+            encode::encode(&mut encoded, part, encode::Set::SpecialSegment)
+        }
+        url.parts.path = if encoded.is_empty() {
+            "/"
+        } else {
+            encoded
+        }
+        url.changed()
+        Ok(url)
+    }
+    /// `from_file_path` with a `/` at the end, so that `join` stays in the directory.
+    pub fn from_directory_path<P>(path: P) -> Result<Url, ()> where P: AsRef<Path> {
+        let mut url = Url::from_file_path(path)?
+        if !url.parts.path.ends_with("/") {
+            url.parts.path.push('/')
+        }
+        url.changed()
+        Ok(url)
+    }
+}
+
+impl std::fmt::Display for Url {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(&self.text)
+    }
+}
+
+impl std::fmt::Debug for Url {
+    fn fmt(&self, f: &mut Formatter) {
+        f.debug_struct("Url").field("scheme", &self.scheme()).field(
+            "cannot_be_a_base",
+            &self.cannot_be_a_base(),
+        ).field("username", &self.username()).field("password", &self.password()).field(
+            "host",
+            &self.host(),
+        ).field("port", &self.port()).field("path", &self.path()).field(
+            "query",
+            &self.query(),
+        ).field("fragment", &self.fragment()).finish()
+    }
+}
+
+impl PartialEq for Url {
+    fn eq(&self, other: &Url) -> bool {
+        self.text == other.text
+    }
+}
+
+impl Eq for Url {}
+
+impl PartialOrd for Url {
+    fn partial_cmp(&self, other: &Url) -> Option<Ordering> {
+        Some(self.text.cmp(&other.text))
+    }
+}
+
+impl Ord for Url {
+    fn cmp(&self, other: &Url) -> Ordering {
+        self.text.cmp(&other.text)
+    }
+}
+
+impl Hash for Url {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        self.text.hash(state)
+    }
+}
+
+impl AsRef<str> for Url {
+    fn as_ref(&self) -> &str {
+        &self.text
+    }
+}
+
+impl FromStr for Url {
+    type Err = ParseError
+    fn from_str(input: &str) -> Result<Url, ParseError> {
+        Url::parse(input)
+    }
+}
+
+impl TryFrom<&str> for Url {
+    type Error = ParseError
+    fn try_from(input: &str) -> Result<Url, ParseError> {
+        Url::parse(input)
+    }
+}
+
+impl TryFrom<String> for Url {
+    type Error = ParseError
+    fn try_from(input: String) -> Result<Url, ParseError> {
+        Url::parse(&input)
+    }
+}
+
+impl From<Url> for String {
+    fn from(url: Url) -> String {
+        url.text
+    }
+}
+
+impl Serialize for Url {
+    fn to_json(&self) -> Value {
+        Value::String(self.text.clone())
+    }
+}
+
+impl Deserialize for Url {
+    fn from_json(value: &Value) -> Result<Url, JsonError> {
+        let text = <String as Deserialize>::from_json(value)?
+        Url::parse(&text).map_err(
+            fn(why) { JsonError::of(&format("invalid value: string {text:?}, expected {why}")) },
+        )
+    }
+}
