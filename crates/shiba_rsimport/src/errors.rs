@@ -96,7 +96,7 @@ fn names_it(path: &syn::Path, named: &[&str], crates: &Crate) -> bool {
     }
 }
 
-type Paths = syn::punctuated::Punctuated<syn::Path, syn::Token![,]>;
+pub type Paths = syn::punctuated::Punctuated<syn::Path, syn::Token![,]>;
 
 fn derive<'a>(
     input: &'a DeriveInput,
@@ -113,7 +113,7 @@ fn derive<'a>(
 }
 
 /// Every struct and enum, in blocks too.
-struct Types(Vec<DeriveInput>);
+pub struct Types(pub Vec<DeriveInput>);
 
 impl<'ast> Visit<'ast> for Types {
     fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {

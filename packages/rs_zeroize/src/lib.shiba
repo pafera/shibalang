@@ -1,0 +1,392 @@
+//! Wiping secrets from memory, with the API of the Rust crate `zeroize` 1.
+use std::convert::{AsBytes, AsRef}
+use std::fmt::{Debug, Formatter}
+use std::json::{Deserialize, JsonError, Serialize, Value}
+use std::marker::PhantomData
+use std::mem::size_of
+use std::ops::{Deref, DerefMut}
+use std::test::black_box
+
+/// Overwriting a value with zeros, which the compiler does not leave out.
+pub trait Zeroize {
+    fn zeroize(&mut self)
+}
+
+/// A type that wipes itself when it is dropped.
+pub trait ZeroizeOnDrop {}
+
+/// A type whose `Default` is its wiped value.
+pub trait DefaultIsZeroes: Copy + Default + Sized {}
+
+/// Wiping that may not be possible, as for a shared value.
+pub trait TryZeroize {
+    fn try_zeroize(&mut self) -> bool
+}
+
+/// The writes before this stay: the code that `black_box` calls may read them.
+fn keep<T>(place: *mut T) {
+    let _ = black_box(place)
+}
+
+/// Overwrites `size` bytes.
+unsafe fn wipe(place: *mut u8, size: usize) {
+    for i in 0..size {
+        unsafe {
+            *place.add(i) = 0
+        }
+    }
+    keep(place)
+}
+
+impl<Z> Zeroize for Z where Z: DefaultIsZeroes {
+    fn zeroize(&mut self) {
+        *self = Z::default()
+        keep(self as *mut Z)
+    }
+}
+
+impl DefaultIsZeroes for () {}
+
+impl DefaultIsZeroes for bool {}
+
+impl DefaultIsZeroes for char {}
+
+impl DefaultIsZeroes for f32 {}
+
+impl DefaultIsZeroes for f64 {}
+
+impl DefaultIsZeroes for i8 {}
+
+impl DefaultIsZeroes for i16 {}
+
+impl DefaultIsZeroes for i32 {}
+
+impl DefaultIsZeroes for i64 {}
+
+impl DefaultIsZeroes for i128 {}
+
+impl DefaultIsZeroes for isize {}
+
+impl DefaultIsZeroes for u8 {}
+
+impl DefaultIsZeroes for u16 {}
+
+impl DefaultIsZeroes for u32 {}
+
+impl DefaultIsZeroes for u64 {}
+
+impl DefaultIsZeroes for u128 {}
+
+impl DefaultIsZeroes for usize {}
+
+impl<Z> Zeroize for [Z] where Z: Zeroize {
+    fn zeroize(&mut self) {
+        for item in self.iter_mut() {
+            item.zeroize()
+        }
+    }
+}
+
+impl<Z, const N: usize> Zeroize for [Z; N] where Z: Zeroize {
+    fn zeroize(&mut self) {
+        for item in self.iter_mut() {
+            item.zeroize()
+        }
+    }
+}
+
+impl<Z, const N: usize> ZeroizeOnDrop for [Z; N] where Z: ZeroizeOnDrop {}
+
+/// Also wipes the room for more elements, and leaves an empty vector. What an earlier
+/// growth left elsewhere in memory stays.
+impl<Z> Zeroize for Vec<Z> where Z: Zeroize {
+    fn zeroize(&mut self) {
+        for item in self.iter_mut() {
+            item.zeroize()
+        }
+        self.clear()
+        let size = self.capacity() * size_of::<Z>()
+        // The memory is the vector's own, and no element is left in it.
+        unsafe {
+            wipe(self.as_mut_ptr() as *mut u8, size)
+        }
+    }
+}
+
+impl<Z> ZeroizeOnDrop for Vec<Z> where Z: ZeroizeOnDrop {}
+
+/// Leaves as many zero characters.
+impl Zeroize for str {
+    fn zeroize(&mut self) {
+        let place = self as *mut str
+        // Zeros are UTF-8.
+        unsafe {
+            wipe(place as *mut u8, self.len())
+        }
+    }
+}
+
+/// Like a vector.
+impl Zeroize for String {
+    fn zeroize(&mut self) {
+        let mut bytes = std::mem::take(self).into_bytes()
+        bytes.zeroize()
+        *self = String::from_utf8(bytes).unwrap()
+    }
+}
+
+/// Wipes the value and leaves `None`.
+impl<Z> Zeroize for Option<Z> where Z: Zeroize {
+    fn zeroize(&mut self) {
+        if let Some(value) = self.as_mut() {
+            value.zeroize()
+        }
+        *self = None
+        let place = (self as *mut Option<Z>)
+        // `None` has nothing to drop, and is written again.
+        unsafe {
+            wipe(place as *mut u8, size_of::<Option<Z>>())
+            std::ptr::write(place, None)
+        }
+        keep(place)
+    }
+}
+
+impl<Z> ZeroizeOnDrop for Option<Z> where Z: ZeroizeOnDrop {}
+
+impl<Z> Zeroize for Box<Z> where Z: ?Sized + Zeroize {
+    fn zeroize(&mut self) {
+        (**self).zeroize()
+    }
+}
+
+impl<Z> Zeroize for PhantomData<Z> {
+    fn zeroize(&mut self) {}
+}
+
+impl<Z> ZeroizeOnDrop for PhantomData<Z> {}
+
+impl<A> Zeroize for (A,) where A: Zeroize {
+    fn zeroize(&mut self) {
+        self.0.zeroize()
+    }
+}
+
+impl<A, B> Zeroize for (A, B) where A: Zeroize, B: Zeroize {
+    fn zeroize(&mut self) {
+        self.0.zeroize()
+        self.1.zeroize()
+    }
+}
+
+impl<A, B, C> Zeroize for (A, B, C) where A: Zeroize, B: Zeroize, C: Zeroize {
+    fn zeroize(&mut self) {
+        self.0.zeroize()
+        self.1.zeroize()
+        self.2.zeroize()
+    }
+}
+
+impl<A, B, C, D> Zeroize for (A, B, C, D) where A: Zeroize, B: Zeroize, C: Zeroize, D: Zeroize {
+    fn zeroize(&mut self) {
+        self.0.zeroize()
+        self.1.zeroize()
+        self.2.zeroize()
+        self.3.zeroize()
+    }
+}
+
+impl<A, B, C, D, E> Zeroize for (A, B, C, D, E) where A: Zeroize, B: Zeroize, C: Zeroize,
+    D: Zeroize, E: Zeroize {
+    fn zeroize(&mut self) {
+        self.0.zeroize()
+        self.1.zeroize()
+        self.2.zeroize()
+        self.3.zeroize()
+        self.4.zeroize()
+    }
+}
+
+impl<A, B, C, D, E, F> Zeroize for (A, B, C, D, E, F) where A: Zeroize, B: Zeroize, C: Zeroize,
+    D: Zeroize, E: Zeroize, F: Zeroize {
+    fn zeroize(&mut self) {
+        self.0.zeroize()
+        self.1.zeroize()
+        self.2.zeroize()
+        self.3.zeroize()
+        self.4.zeroize()
+        self.5.zeroize()
+    }
+}
+
+impl<A, B, C, D, E, F, G> Zeroize for (A, B, C, D, E, F, G) where A: Zeroize, B: Zeroize,
+    C: Zeroize, D: Zeroize, E: Zeroize, F: Zeroize, G: Zeroize {
+    fn zeroize(&mut self) {
+        self.0.zeroize()
+        self.1.zeroize()
+        self.2.zeroize()
+        self.3.zeroize()
+        self.4.zeroize()
+        self.5.zeroize()
+        self.6.zeroize()
+    }
+}
+
+impl<A, B, C, D, E, F, G, H> Zeroize for (A, B, C, D, E, F, G, H) where A: Zeroize, B: Zeroize,
+    C: Zeroize, D: Zeroize, E: Zeroize, F: Zeroize, G: Zeroize, H: Zeroize {
+    fn zeroize(&mut self) {
+        self.0.zeroize()
+        self.1.zeroize()
+        self.2.zeroize()
+        self.3.zeroize()
+        self.4.zeroize()
+        self.5.zeroize()
+        self.6.zeroize()
+        self.7.zeroize()
+    }
+}
+
+impl<A, B, C, D, E, F, G, H, I> Zeroize for (A, B, C, D, E, F, G, H, I) where A: Zeroize,
+    B: Zeroize, C: Zeroize, D: Zeroize, E: Zeroize, F: Zeroize, G: Zeroize, H: Zeroize,
+    I: Zeroize {
+    fn zeroize(&mut self) {
+        self.0.zeroize()
+        self.1.zeroize()
+        self.2.zeroize()
+        self.3.zeroize()
+        self.4.zeroize()
+        self.5.zeroize()
+        self.6.zeroize()
+        self.7.zeroize()
+        self.8.zeroize()
+    }
+}
+
+impl<A, B, C, D, E, F, G, H, I, J> Zeroize for (A, B, C, D, E, F, G, H, I, J) where A: Zeroize,
+    B: Zeroize, C: Zeroize, D: Zeroize, E: Zeroize, F: Zeroize, G: Zeroize, H: Zeroize, I: Zeroize,
+    J: Zeroize {
+    fn zeroize(&mut self) {
+        self.0.zeroize()
+        self.1.zeroize()
+        self.2.zeroize()
+        self.3.zeroize()
+        self.4.zeroize()
+        self.5.zeroize()
+        self.6.zeroize()
+        self.7.zeroize()
+        self.8.zeroize()
+        self.9.zeroize()
+    }
+}
+
+/// A value that is wiped when it is dropped.
+pub struct Zeroizing<Z>(Z) where Z: Zeroize
+
+impl<Z> Zeroizing<Z> where Z: Zeroize {
+    pub fn new(value: Z) -> Zeroizing<Z> {
+        Zeroizing(value)
+    }
+}
+
+/// The value itself is not shown.
+impl<Z> Debug for Zeroizing<Z> where Z: Zeroize {
+    fn fmt(&self, f: &mut Formatter<'_>) {
+        f.write_str("Zeroizing { .. }")
+    }
+}
+
+impl<Z> Clone for Zeroizing<Z> where Z: Zeroize + Clone {
+    fn clone(&self) -> Zeroizing<Z> {
+        Zeroizing(self.0.clone())
+    }
+}
+
+impl<Z> Default for Zeroizing<Z> where Z: Zeroize + Default {
+    fn default() -> Zeroizing<Z> {
+        Zeroizing(Z::default())
+    }
+}
+
+impl<Z> PartialEq for Zeroizing<Z> where Z: Zeroize + PartialEq {
+    fn eq(&self, other: &Zeroizing<Z>) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl<Z> Eq for Zeroizing<Z> where Z: Zeroize + Eq {}
+
+impl<Z> From<Z> for Zeroizing<Z> where Z: Zeroize {
+    fn from(value: Z) -> Zeroizing<Z> {
+        Zeroizing(value)
+    }
+}
+
+impl<Z> Deref for Zeroizing<Z> where Z: Zeroize {
+    type Target = Z
+    fn deref(&self) -> &Z {
+        &self.0
+    }
+}
+
+impl<Z> DerefMut for Zeroizing<Z> where Z: Zeroize {
+    fn deref_mut(&mut self) -> &mut Z {
+        &mut self.0
+    }
+}
+
+impl<Z> AsBytes for Zeroizing<Z> where Z: Zeroize + AsBytes {
+    fn byte_slice(&self) -> &[u8] {
+        self.0.byte_slice()
+    }
+}
+
+impl<Z> Zeroize for Zeroizing<Z> where Z: Zeroize {
+    fn zeroize(&mut self) {
+        self.0.zeroize()
+    }
+}
+
+impl<Z> ZeroizeOnDrop for Zeroizing<Z> where Z: Zeroize {}
+
+impl<Z> Drop for Zeroizing<Z> where Z: Zeroize {
+    fn drop(&mut self) {
+        self.0.zeroize()
+    }
+}
+
+impl<Z> Serialize for Zeroizing<Z> where Z: Zeroize + Serialize {
+    fn to_json(&self) -> Value {
+        self.0.to_json()
+    }
+}
+
+impl<Z> Deserialize for Zeroizing<Z> where Z: Zeroize + Deserialize {
+    fn from_json(value: &Value) -> Result<Zeroizing<Z>, JsonError> {
+        Ok(Zeroizing(Z::from_json(value)?))
+    }
+}
+
+/// For the `Drop` that the importer writes for `#[derive(ZeroizeOnDrop)]`: `wipe_or_leave` on
+/// a `&mut` field wipes it, or leaves one that is only `ZeroizeOnDrop` to its own drop.
+pub mod derive {
+    use pkg::{Zeroize, ZeroizeOnDrop}
+
+    pub trait Wipe {
+        fn wipe_or_leave(&mut self)
+    }
+
+    impl<Z> Wipe for Z where Z: Zeroize {
+        fn wipe_or_leave(&mut self) {
+            self.zeroize()
+        }
+    }
+
+    pub trait Leave {
+        fn wipe_or_leave(self)
+    }
+
+    /// Found after [`Wipe`], for it takes one more `&`.
+    impl<Z> Leave for &&mut Z where Z: ZeroizeOnDrop {
+        fn wipe_or_leave(self) {}
+    }
+}

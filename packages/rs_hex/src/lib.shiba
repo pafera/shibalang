@@ -1,0 +1,178 @@
+//! Hexadecimal text with the API of the Rust crate `hex` 0.4.
+use std::convert::AsBytes
+use std::fmt
+use std::iter::FromIterator
+use std::json::{JsonError, Value}
+
+/// Why a text is not hexadecimal.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FromHexError {
+    /// Something else than `0-9`, `a-f` and `A-F`; `c` is one byte of the text.
+    InvalidHexCharacter {
+        c: char
+        index: usize
+    }
+    OddLength
+    /// The text has not twice the length of the bytes.
+    InvalidStringLength
+}
+
+impl std::error::Error for FromHexError {}
+
+impl fmt::Display for FromHexError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        match *self {
+            FromHexError::InvalidHexCharacter { c, index } => {
+                f.write_str(&format("Invalid character {c:?} at position {index}"))
+            }
+            FromHexError::OddLength => f.write_str("Odd number of digits")
+            FromHexError::InvalidStringLength => f.write_str("Invalid string length")
+        }
+    }
+}
+
+const LOWER: &[u8] = b"0123456789abcdef"
+
+const UPPER: &[u8] = b"0123456789ABCDEF"
+
+fn digits<T>(table: &'static [u8], bytes: &[u8]) -> T where T: FromIterator<char> {
+    bytes.iter().flat_map(
+        fn(byte) { [table[(*byte >> 4) as usize] as char, table[(*byte & 15) as usize] as char] },
+    ).collect()
+}
+
+/// Bytes as hexadecimal characters.
+pub trait ToHex {
+    fn encode_hex<T>(&self) -> T where T: FromIterator<char>
+    fn encode_hex_upper<T>(&self) -> T where T: FromIterator<char>
+}
+
+impl<B> ToHex for B where B: AsBytes {
+    fn encode_hex<T>(&self) -> T where T: FromIterator<char> {
+        digits(LOWER, self.byte_slice())
+    }
+    fn encode_hex_upper<T>(&self) -> T where T: FromIterator<char> {
+        digits(UPPER, self.byte_slice())
+    }
+}
+
+/// What hexadecimal text can be read into: a `Vec<u8>`, or an array whose length
+/// must fit.
+pub trait FromHex: Sized {
+    type Error
+    fn from_hex<T>(hex: T) -> Result<Self, Self::Error> where T: AsBytes
+}
+
+impl FromHex for Vec<u8> {
+    type Error = FromHexError
+    fn from_hex<T>(hex: T) -> Result<Vec<u8>, FromHexError> where T: AsBytes {
+        let hex = hex.byte_slice()
+        if hex.len() % 2 != 0 {
+            return Err(FromHexError::OddLength)
+        }
+        let mut out = vec![0u8; hex.len() / 2]
+        fill(hex, &mut out)?
+        Ok(out)
+    }
+}
+
+impl<const N: usize> FromHex for [u8; N] {
+    type Error = FromHexError
+    fn from_hex<T>(hex: T) -> Result<[u8; N], FromHexError> where T: AsBytes {
+        let mut out = [0u8; N]
+        decode_to_slice(hex, &mut out)?
+        Ok(out)
+    }
+}
+
+/// `hex` has twice the length of `out`.
+fn fill(hex: &[u8], out: &mut [u8]) -> Result<(), FromHexError> {
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = (digit(hex, 2 * i)? << 4) | digit(hex, 2 * i + 1)?
+    }
+    Ok(())
+}
+
+fn digit(hex: &[u8], index: usize) -> Result<u8, FromHexError> {
+    match hex[index] {
+        c @ b'A'..=b'F' => Ok(c - b'A' + 10)
+        c @ b'a'..=b'f' => Ok(c - b'a' + 10)
+        c @ b'0'..=b'9' => Ok(c - b'0')
+        c => Err(FromHexError::InvalidHexCharacter { c: c as char, index })
+    }
+}
+
+/// `data` in small hexadecimal digits.
+pub fn encode<T>(data: T) -> String where T: AsBytes {
+    std::encoding::hex::encode(data.byte_slice())
+}
+
+/// `data` in capital hexadecimal digits.
+pub fn encode_upper<T>(data: T) -> String where T: AsBytes {
+    std::encoding::hex::encode_upper(data.byte_slice())
+}
+
+/// The bytes that `data` is the hexadecimal form of.
+pub fn decode<T>(data: T) -> Result<Vec<u8>, FromHexError> where T: AsBytes {
+    FromHex::from_hex(data)
+}
+
+/// [`decode`] into `out`, which must have the right length.
+pub fn decode_to_slice<T>(data: T, out: &mut [u8]) -> Result<(), FromHexError> where T: AsBytes {
+    let data = data.byte_slice()
+    if data.len() % 2 != 0 {
+        return Err(FromHexError::OddLength)
+    }
+    if data.len() / 2 != out.len() {
+        return Err(FromHexError::InvalidStringLength)
+    }
+    fill(data, out)
+}
+
+/// [`encode`] into `output`, which must have twice the length of `input`.
+pub fn encode_to_slice<T>(input: T, output: &mut [u8]) -> Result<
+    (),
+    FromHexError,
+> where T: AsBytes {
+    let input = input.byte_slice()
+    if input.len() * 2 != output.len() {
+        return Err(FromHexError::InvalidStringLength)
+    }
+    for (i, byte) in input.iter().enumerate() {
+        output[2 * i] = LOWER[(*byte >> 4) as usize]
+        output[2 * i + 1] = LOWER[(*byte & 15) as usize]
+    }
+    Ok(())
+}
+
+/// `hex::serde`, the same two functions.
+pub mod serde {
+    pub use pkg::{from_json, to_json}
+}
+
+/// For `#[json(with = "rs_hex")]`, as `#[serde(with = "hex")]`.
+pub fn to_json<T>(data: &T) -> Value where T: ToHex {
+    Value::from(data.encode_hex::<String>())
+}
+
+pub fn from_json<T>(value: &Value) -> Result<T, JsonError> where T: FromHex,
+    T::Error: fmt::Display {
+    let found = match value {
+        Value::String(text) => {
+            return T::from_hex(text).map_err(fn(error) { JsonError::of(&error.to_string()) })
+        }
+        Value::Null => "null".to_string()
+        Value::Bool(b) => format("boolean `{b}`")
+        Value::Array(_) => "sequence".to_string()
+        Value::Object(_) => "map".to_string()
+        Value::Number(n) => {
+            let kind = if n.is_f64() {
+                "floating point"
+            } else {
+                "integer"
+            }
+            format("{kind} `{n}`")
+        }
+    }
+    Err(JsonError::of(&format("invalid type: {found}, expected a hex encoded string")))
+}

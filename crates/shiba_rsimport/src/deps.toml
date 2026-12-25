@@ -120,7 +120,17 @@ differs = "`zip`: a `ZipArchive` holds the whole archive in memory; a `ZipWriter
 package = "flate"
 
 [uuid]
+differs = "`uuid`: no `{id:x}` and `{id:X}`: `encode_upper` gives capitals; `as_fields` gives its last field as an array; no versions 1 and 6, and no `Timestamp`"
 package = "uuid"
+
+[md-5]
+library = "md5"
+
+[scopeguard]
+drop = ["defer", "defer_on_success", "defer_on_unwind"]
+
+[zeroize]
+differs = "`zeroize`: `ZeroizeOnDrop` is not implemented for tuples, and there is no `zeroize_stack`"
 
 [url]
 package = "url"

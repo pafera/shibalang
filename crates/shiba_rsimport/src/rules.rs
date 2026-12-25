@@ -16,7 +16,7 @@ use crate::names::Crate;
 use crate::scopes::Here;
 use crate::{
     absent, anyhow, axum, blocks, bounds, comments, deps, elses, errors, foreign, forms, futures,
-    hashes, json, locals, rusqlite, selects, serdes, sqlx, tauri, threads, tracing, tree,
+    guards, hashes, json, locals, rusqlite, selects, serdes, sqlx, tauri, threads, tracing, tree,
 };
 
 /// How often each rule was used.
@@ -62,7 +62,7 @@ pub fn rewrite_in(
 ) -> Option<Result<Rewritten, &'static str>> {
     let mut out = Rewritten::default();
     let mut text = text.to_string();
-    let passes: [&Pass<'_>; 27] = [
+    let passes: [&Pass<'_>; 28] = [
         &blocks::rewrite,
         &|text, file, edits, out| bounds::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| serdes::rewrite(text, file, crates, edits, out),
@@ -82,6 +82,7 @@ pub fn rewrite_in(
         &|text, file, edits, out| tracing::rewrite(text, file, crates, module, edits, out),
         &|text, file, edits, out| anyhow::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| errors::rewrite(text, file, crates, edits, out),
+        &|text, file, edits, out| guards::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| foreign::rewrite(text, file, crates, edits, out),
         &forms::items,
         &|text, file, edits, out| forms::patterns(text, file, crates, edits, out),

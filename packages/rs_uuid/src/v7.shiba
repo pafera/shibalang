@@ -1,0 +1,58 @@
+//! Version 7 in order: a counter of 42 bits after the time.
+use std::sync::Mutex
+use std::time::SystemTime
+
+use pkg::{Builder, Uuid}
+
+/// The last time given out, in milliseconds, and its counter.
+static LAST: Mutex<(u64, u64)> = Mutex::new((0, 0))
+
+const COUNTER_BITS: u32 = 42
+
+fn seed() -> u64 {
+    let mut bytes = [0u8; 8]
+    std::random::fill(&mut bytes)
+    // The top bit of the counter starts as 0, so that it has room to count.
+    u64::from_le_bytes(bytes) >> 65 - COUNTER_BITS
+}
+
+/// A clock that stands still or goes back leaves the time and counts on.
+fn step(last: (u64, u64), millis: u64) -> (u64, u64) {
+    if millis > last.0 {
+        (millis, seed())
+    } else if last.1 + 1 < (1 << COUNTER_BITS) {
+        (last.0, last.1 + 1)
+    } else {
+        (last.0 + 1, seed())
+    }
+}
+
+pub(package) fn now() -> Uuid {
+    let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default()
+    let (millis, counter) = {
+        let mut last = LAST.lock()
+        *last = step(*last, since.as_millis() as u64)
+        *last
+    }
+    let mut bytes = [0u8; 10]
+    std::random::fill(&mut bytes)
+    // 12 bits before the bits of the variant, 30 after.
+    let high = (counter >> 30) as u16
+    let low = (counter & 0x3fff_ffff) as u32
+    bytes[..2].copy_from_slice(&high.to_be_bytes())
+    bytes[2..6].copy_from_slice(&low.to_be_bytes())
+    Builder::from_unix_timestamp_millis(millis, &bytes).into_uuid()
+}
+
+#[test]
+fn the_counter() {
+    let (millis, start) = step((5, 9), 6)
+    assert_eq(millis, 6)
+    assert(start < (1 << 41), &format("{start}"))
+    assert_eq(step((6, 9), 6), (6, 10))
+    assert_eq(step((6, 9), 5), (6, 10))
+    let full = (1 << COUNTER_BITS) - 1
+    let (millis, start) = step((6, full), 6)
+    assert_eq(millis, 7)
+    assert(start < (1 << 41), &format("{start}"))
+}

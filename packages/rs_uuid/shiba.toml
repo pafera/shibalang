@@ -1,0 +1,9 @@
+[package]
+name = "rs_uuid"
+version = "0.1.0"
+description = "UUIDs with the API of the Rust crate uuid, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies]
+digest = { path = "../digest" }
+rs_md_5 = { path = "../rs_md_5" }

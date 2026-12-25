@@ -18,6 +18,8 @@ use crate::{comments, serdes, tree, zones};
 #[serde(default, deny_unknown_fields)]
 pub struct Entry {
     pub to: Option<String>,
+    /// The name of its library, where that is not the package's.
+    pub library: Option<String>,
     pub items: BTreeMap<String, String>,
     pub names: BTreeMap<String, String>,
     pub changed: BTreeMap<String, Changed>,
@@ -798,11 +800,11 @@ fn json(option: &syn::Meta, text: &str) -> Option<String> {
 }
 
 /// Crates whose bundled package has its `with` modules in shiba's form.
-const WITH: &[&str] = &["chrono", "rust_decimal"];
+const WITH: &[&str] = &["chrono", "hex", "rust_decimal", "uuid"];
 
 impl Externs<'_, '_> {
     /// `with = "chrono::serde::ts_seconds"`.
-    fn with(&self, option: &syn::Meta, text: &str) -> Option<String> {
+    fn with(&self, option: &syn::Meta) -> Option<String> {
         let syn::Meta::NameValue(pair) = option else {
             return None;
         };
@@ -819,14 +821,13 @@ impl Externs<'_, '_> {
         let package = crates.package(head)?;
         let ours = pair.path.is_ident("with")
             && WITH.contains(&package)
-            && crates.standing.contains(package)
-            && !crates.renamed.contains_key(head);
-        ours.then(|| {
-            format!(
-                "with = {}",
-                text[range(&pair.value)].replacen("\"::", "\"", 1)
-            )
-        })
+            && crates.standing.contains(package);
+        let path = module.trim_start_matches("::");
+        let new = match crates.renamed.get(head) {
+            Some(new) => path.replacen(head, new, 1),
+            None => path.to_string(),
+        };
+        ours.then(|| format!("with = {new:?}"))
     }
 
     /// R5: what `#[json(..)]` has goes there; the rest stays and is reported.
@@ -845,7 +846,7 @@ impl Externs<'_, '_> {
             // `#[json(..)]` renames an enum's variants, not one's fields.
             let lacks = content && option.path().is_ident("tag")
                 || self.1 && option.path().is_ident("rename_all");
-            let new_form = json(option, text).or_else(|| self.with(option, text));
+            let new_form = json(option, text).or_else(|| self.with(option));
             match new_form.filter(|_| !lacks) {
                 Some(option) => new.push(option),
                 None => kept.push(text[range(option)].to_string()),
@@ -883,6 +884,50 @@ impl Externs<'_, '_> {
     }
 }
 
+/// The crates that `#[serde(with = "hex")]` names, which no path does.
+fn withs(file: &syn::File, crates: &Crate) -> Vec<(String, String, usize)> {
+    struct Withs<'a>(&'a Crate, Vec<(String, String, usize)>);
+    impl<'ast> Visit<'ast> for Withs<'_> {
+        fn visit_attribute(&mut self, attribute: &'ast syn::Attribute) {
+            if !attribute.path().is_ident("serde") {
+                return;
+            }
+            // An error ends it at an option that is not `name` or `name = value`.
+            let _ = attribute.parse_nested_meta(|meta| {
+                let Ok(value) = meta.value() else {
+                    return Ok(());
+                };
+                let value: syn::Lit = value.parse()?;
+                let syn::Lit::Str(value) = value else {
+                    return Ok(());
+                };
+                let name = (meta.path.get_ident()).map_or(String::new(), ToString::to_string);
+                if matches!(
+                    name.as_str(),
+                    "with" | "serialize_with" | "deserialize_with"
+                ) {
+                    let path = value.value();
+                    let path = path.trim_start_matches("::");
+                    let (head, rest) = path.split_once("::").unwrap_or((path, ""));
+                    if let Some(package) = self.0.package(head) {
+                        let item = if rest.is_empty() {
+                            format!("#[serde({name})]")
+                        } else {
+                            rest.to_string()
+                        };
+                        let line = value.span().start().line;
+                        self.1.push((package.to_string(), item, line));
+                    }
+                }
+                Ok(())
+            });
+        }
+    }
+    let mut found = Withs(crates, Vec::new());
+    found.visit_file(file);
+    found.1
+}
+
 /// Where a file uses an outside crate: the Cargo package, what of it, the line.
 pub fn sites(text: &str, crates: &Crate) -> Vec<(String, String, usize)> {
     let Ok(file) = tree::parse(text, syn::parse_file) else {
@@ -894,13 +939,13 @@ pub fn sites(text: &str, crates: &Crate) -> Vec<(String, String, usize)> {
     let uses = names::uses(&file);
     let skip: Vec<_> = uses.iter().map(|item| item.place.clone()).collect();
     let externs = extern_crates(&file);
+    let mut found = withs(&file, crates);
     let mut local: BTreeMap<String, Vec<String>> = uses
         .iter()
         .flat_map(|item| &item.leaves)
         .filter(|leaf| !leaf.glob)
         .map(|leaf| (leaf.local().to_string(), leaf.path.clone()))
         .collect();
-    let mut found = Vec::new();
     let written = names::paths(tokens, &skip);
     for (name, alias, macros) in externs {
         if let Some(package) = crates.package(&name).filter(|_| macros) {

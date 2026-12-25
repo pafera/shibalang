@@ -21,6 +21,17 @@ pub struct Found {
 
 /// Each `head::name`, and each macro a `use` brings in.
 pub fn of(text: &str, file: &syn::File, crates: &Crate, package: &str) -> Vec<Found> {
+    of_these(text, file, crates, package, &[])
+}
+
+/// [`of`], where a `use package::*` or `#[macro_use]` brings in `macros`.
+pub fn of_these(
+    text: &str,
+    file: &syn::File,
+    crates: &Crate,
+    package: &str,
+    macros: &[&str],
+) -> Vec<Found> {
     let Ok(tokens) = text.parse::<TokenStream>() else {
         return Vec::new();
     };
@@ -30,6 +41,11 @@ pub fn of(text: &str, file: &syn::File, crates: &Crate, package: &str) -> Vec<Fo
             if crates.package(head) == Some(package) {
                 local.insert(leaf.local().to_string(), (head.clone(), name.clone()));
             }
+        }
+    }
+    for head in names::starred(file, crates, package) {
+        for name in macros {
+            (local.entry((*name).to_string())).or_insert((head.clone(), (*name).to_string()));
         }
     }
     let mut calls = Calls {

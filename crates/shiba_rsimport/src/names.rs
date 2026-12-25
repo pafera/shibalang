@@ -57,6 +57,19 @@ pub fn uses(file: &syn::File) -> Vec<Use> {
     found.0
 }
 
+/// The names of the crate `package` whose items `use name::*` or `#[macro_use]` brings in.
+pub fn starred(file: &syn::File, crates: &Crate, package: &str) -> Vec<String> {
+    let globs = (uses(file).into_iter().flat_map(|item| item.leaves))
+        .filter(|leaf| leaf.glob && leaf.path.len() == 1)
+        .map(|leaf| leaf.path[0].clone());
+    let externs = (crate::deps::extern_crates(file).into_iter())
+        .filter(|(_, _, macros)| *macros)
+        .map(|(name, alias, _)| alias.unwrap_or(name));
+    (globs.chain(externs))
+        .filter(|head| crates.package(head) == Some(package))
+        .collect()
+}
+
 pub fn flatten(tree: &syn::UseTree, path: &mut Vec<String>, leaves: &mut Vec<Leaf>) {
     let mut leaf = |name: Option<&syn::Ident>, alias: Option<&syn::Ident>, path: &[String]| {
         let mut path = path.to_vec();

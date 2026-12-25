@@ -1,0 +1,5 @@
+[package]
+name = "rs_hex"
+version = "0.1.0"
+description = "hexadecimal text with the API of the Rust crate hex, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md

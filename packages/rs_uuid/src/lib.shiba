@@ -1,0 +1,314 @@
+//! UUIDs with the API of the Rust crate `uuid` 1.
+use std::borrow::Borrow
+use std::convert::{AsBytes, AsRef, TryFrom}
+use std::fmt::{Debug, Display, Formatter}
+use std::hash::{Hash, Hasher}
+use std::str::FromStr
+
+pub use builder::Builder
+pub use error::Error
+pub use non_nil::NonNilUuid
+use rs_md_5::{Digest, Md5}
+
+/// The 16 bytes of a UUID.
+pub type Bytes = [u8; 16]
+
+/// How a UUID was made.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Version {
+    Nil = 0
+    Mac = 1
+    Dce = 2
+    Md5 = 3
+    Random = 4
+    Sha1 = 5
+    SortMac = 6
+    SortRand = 7
+    Custom = 8
+    Max = 15
+}
+
+/// Who laid out a UUID.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Variant {
+    NCS
+    RFC4122
+    Microsoft
+    Future
+}
+
+impl Display for Variant {
+    fn fmt(&self, f: &mut Formatter<'_>) {
+        f.write_str(&format("{:?}", self))
+    }
+}
+
+/// A UUID. Its `Debug` and `Display` text is the one with hyphens.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Uuid(Bytes)
+
+/// A namespace of RFC 9562; they differ in one byte.
+const fn namespace(byte: u8) -> Uuid {
+    Uuid([107, 167, 184, byte, 157, 173, 17, 209, 128, 180, 0, 192, 79, 212, 48, 200])
+}
+
+impl Uuid {
+    pub const NAMESPACE_DNS: Uuid = namespace(0x10)
+    pub const NAMESPACE_URL: Uuid = namespace(0x11)
+    pub const NAMESPACE_OID: Uuid = namespace(0x12)
+    pub const NAMESPACE_X500: Uuid = namespace(0x14)
+    /// The UUID of zeros.
+    pub const fn nil() -> Uuid {
+        Uuid([0; 16])
+    }
+    /// The UUID of ones.
+    pub const fn max() -> Uuid {
+        Uuid([255; 16])
+    }
+    /// A random UUID, from the system's secure source.
+    pub fn new_v4() -> Uuid {
+        Builder::from_random_bytes(random()).into_uuid()
+    }
+    /// The UUID that MD5 gives `name` in `namespace`.
+    pub fn new_v3(namespace: &Uuid, name: &[u8]) -> Uuid {
+        let hash = Md5::new_with_prefix(&namespace.0).chain_update(name).finalize()
+        Builder::from_md5_bytes(hash).into_uuid()
+    }
+    /// The UUID that SHA-1 gives `name` in `namespace`.
+    pub fn new_v5(namespace: &Uuid, name: &[u8]) -> Uuid {
+        let mut hasher = digest::sha1::Sha1::new()
+        hasher.update(&namespace.0)
+        hasher.update(name)
+        let mut bytes = [0u8; 16]
+        bytes.copy_from_slice(&hasher.finish()[..16])
+        Builder::from_sha1_bytes(bytes).into_uuid()
+    }
+    /// A UUID that starts with the time in milliseconds. Those of one program are in
+    /// order.
+    pub fn now_v7() -> Uuid {
+        v7::now()
+    }
+    /// A UUID of the caller's own kind.
+    pub const fn new_v8(buf: [u8; 16]) -> Uuid {
+        Builder::from_custom_bytes(buf).into_uuid()
+    }
+    /// Reads 32 digits, or the form with hyphens alone, in `{}` or after `urn:uuid:`.
+    pub fn parse_str(input: &str) -> Result<Uuid, Error> {
+        error::read(input.as_bytes()).map_err(fn(asked) { error::explain(input, asked) })
+    }
+    /// [`Uuid::parse_str`] with one error for everything.
+    pub fn try_parse(input: &str) -> Result<Uuid, Error> {
+        Uuid::try_parse_ascii(input.as_bytes())
+    }
+    pub fn try_parse_ascii(input: &[u8]) -> Result<Uuid, Error> {
+        error::read(input).map_err(fn(_) { Error::other() })
+    }
+    pub const fn from_bytes(bytes: Bytes) -> Uuid {
+        Uuid(bytes)
+    }
+    /// From the form of Microsoft, whose first three fields are little-endian.
+    pub const fn from_bytes_le(b: Bytes) -> Uuid {
+        Uuid([
+            b[3],
+            b[2],
+            b[1],
+            b[0],
+            b[5],
+            b[4],
+            b[7],
+            b[6],
+            b[8],
+            b[9],
+            b[10],
+            b[11],
+            b[12],
+            b[13],
+            b[14],
+            b[15],
+        ])
+    }
+    pub fn from_slice(b: &[u8]) -> Result<Uuid, Error> {
+        if b.len() != 16 {
+            return Err(Error::byte_length(b.len()))
+        }
+        let mut bytes = [0u8; 16]
+        bytes.copy_from_slice(b)
+        Ok(Uuid(bytes))
+    }
+    pub fn from_slice_le(b: &[u8]) -> Result<Uuid, Error> {
+        Ok(Uuid::from_bytes_le(Uuid::from_slice(b)?.0))
+    }
+    pub const fn from_fields(d1: u32, d2: u16, d3: u16, d4: &[u8; 8]) -> Uuid {
+        let high = ((d1 as u64) << 32) | ((d2 as u64) << 16) | d3 as u64
+        Uuid::from_u64_pair(high, u64::from_be_bytes(*d4))
+    }
+    pub const fn from_fields_le(d1: u32, d2: u16, d3: u16, d4: &[u8; 8]) -> Uuid {
+        Uuid::from_fields(d1.swap_bytes(), d2.swap_bytes(), d3.swap_bytes(), d4)
+    }
+    pub const fn from_u128(v: u128) -> Uuid {
+        Uuid(v.to_be_bytes())
+    }
+    pub const fn from_u128_le(v: u128) -> Uuid {
+        Uuid(v.to_le_bytes())
+    }
+    pub const fn from_u64_pair(high_bits: u64, low_bits: u64) -> Uuid {
+        Uuid::from_u128(((high_bits as u128) << 64) | low_bits as u128)
+    }
+    pub const fn as_bytes(&self) -> &Bytes {
+        &self.0
+    }
+    pub const fn into_bytes(self) -> Bytes {
+        self.0
+    }
+    pub const fn to_bytes_le(&self) -> Bytes {
+        Uuid::from_bytes_le(self.0).0
+    }
+    pub const fn as_u128(&self) -> u128 {
+        u128::from_be_bytes(self.0)
+    }
+    pub const fn to_u128_le(&self) -> u128 {
+        u128::from_le_bytes(self.0)
+    }
+    pub const fn as_u64_pair(&self) -> (u64, u64) {
+        let value = self.as_u128()
+        ((value >> 64) as u64, value as u64)
+    }
+    /// The four fields. The last is a copy, not a reference into the UUID.
+    pub fn as_fields(&self) -> (u32, u16, u16, [u8; 8]) {
+        let (high, low) = self.as_u64_pair()
+        ((high >> 32) as u32, (high >> 16) as u16, high as u16, low.to_be_bytes())
+    }
+    pub fn to_fields_le(&self) -> (u32, u16, u16, [u8; 8]) {
+        let (d1, d2, d3, d4) = self.as_fields()
+        (d1.swap_bytes(), d2.swap_bytes(), d3.swap_bytes(), d4)
+    }
+    pub const fn is_nil(&self) -> bool {
+        self.as_u128() == 0
+    }
+    pub const fn is_max(&self) -> bool {
+        self.as_u128() == u128::MAX
+    }
+    pub const fn get_variant(&self) -> Variant {
+        match self.0[8] >> 5 {
+            0..=3 => Variant::NCS
+            4 | 5 => Variant::RFC4122
+            6 => Variant::Microsoft
+            _ => Variant::Future
+        }
+    }
+    pub const fn get_version_num(&self) -> usize {
+        (self.0[6] >> 4) as usize
+    }
+    /// `None` for a number that no version has.
+    pub const fn get_version(&self) -> Option<Version> {
+        match self.get_version_num() {
+            0 if self.is_nil() => Some(Version::Nil)
+            1 => Some(Version::Mac)
+            2 => Some(Version::Dce)
+            3 => Some(Version::Md5)
+            4 => Some(Version::Random)
+            5 => Some(Version::Sha1)
+            6 => Some(Version::SortMac)
+            7 => Some(Version::SortRand)
+            8 => Some(Version::Custom)
+            15 if self.is_max() => Some(Version::Max)
+            _ => None
+        }
+    }
+    /// The last six bytes of version 1 or 6.
+    pub const fn get_node_id(&self) -> Option<[u8; 6]> {
+        match self.get_version() {
+            Some(Version::Mac | Version::SortMac) => {
+                let b = self.0
+                Some([b[10], b[11], b[12], b[13], b[14], b[15]])
+            }
+            _ => None
+        }
+    }
+    /// Room for any text form.
+    pub const fn encode_buffer() -> [u8; 45] {
+        [0; 45]
+    }
+}
+
+fn random() -> Bytes {
+    let mut bytes = [0u8; 16]
+    std::random::fill(&mut bytes)
+    bytes
+}
+
+impl Default for Uuid {
+    fn default() -> Uuid {
+        Uuid::nil()
+    }
+}
+
+impl Hash for Uuid {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        state.write(&self.0)
+    }
+}
+
+impl Debug for Uuid {
+    fn fmt(&self, f: &mut Formatter<'_>) {
+        Display::fmt(&self.hyphenated(), f)
+    }
+}
+
+impl Display for Uuid {
+    fn fmt(&self, f: &mut Formatter<'_>) {
+        Display::fmt(&self.hyphenated(), f)
+    }
+}
+
+impl AsBytes for Uuid {
+    fn byte_slice(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl AsRef<Uuid> for Uuid {
+    fn as_ref(&self) -> &Uuid {
+        self
+    }
+}
+
+impl From<Uuid> for String {
+    fn from(uuid: Uuid) -> String {
+        uuid.to_string()
+    }
+}
+
+impl From<Uuid> for Vec<u8> {
+    fn from(value: Uuid) -> Vec<u8> {
+        value.0.to_vec()
+    }
+}
+
+impl FromStr for Uuid {
+    type Err = Error
+    fn from_str(uuid_str: &str) -> Result<Uuid, Error> {
+        Uuid::parse_str(uuid_str)
+    }
+}
+
+impl TryFrom<&str> for Uuid {
+    type Error = Error
+    fn try_from(uuid_str: &str) -> Result<Uuid, Error> {
+        Uuid::parse_str(uuid_str)
+    }
+}
+
+impl TryFrom<String> for Uuid {
+    type Error = Error
+    fn try_from(uuid_str: String) -> Result<Uuid, Error> {
+        Uuid::parse_str(&uuid_str)
+    }
+}
+
+impl TryFrom<Vec<u8>> for Uuid {
+    type Error = Error
+    fn try_from(value: Vec<u8>) -> Result<Uuid, Error> {
+        Uuid::from_slice(&value)
+    }
+}
