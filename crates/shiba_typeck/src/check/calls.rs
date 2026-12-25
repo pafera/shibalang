@@ -203,6 +203,7 @@ impl Checker<'_, '_> {
         expected: Option<Ty>,
     ) -> Ty {
         let span = expr.span;
+        let captured: Vec<usize> = self.captures.iter().map(|(_, used)| used.len()).collect();
         let callee_ty = self.check_expr(callee, None);
         let callee_ty = self.callable_target(callee_ty, callee.span);
         if let TyKind::Closure(id, _) = self.tcx().kind(callee_ty) {
@@ -308,6 +309,12 @@ impl Checker<'_, '_> {
             }
             TyKind::Error => self.error_ty(),
             _ => {
+                if self.shadowed_builtin(callee).is_some() {
+                    // The local is not what is called, so no closure captures it here.
+                    for ((_, used), len) in self.captures.iter_mut().zip(captured) {
+                        used.truncate(len);
+                    }
+                }
                 if let Some(ty) = self.builtin_for_local(expr, callee, args, expected) {
                     return ty;
                 }

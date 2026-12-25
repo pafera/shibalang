@@ -6,7 +6,9 @@ use shiba_ast::Symbol;
 use shiba_diag::{codes, Diagnostic, ErrorSink};
 use shiba_hir::{DefId, DefKind, ItemKind};
 use shiba_span::Span;
-use shiba_types::{fold_ty, Folder, Region, TraitRef, Ty, TyCtxt, TyFlags, TyKind};
+use shiba_types::{
+    fold_ty, Folder, GenericArg, Region, Substs, TraitRef, Ty, TyCtxt, TyFlags, TyKind,
+};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -498,7 +500,11 @@ fn check_method(
             && !h.has_error(tcx)
         {
             let have = if tcx.flags(h).intersects(TyFlags::PROJECTION) {
-                solver.normalize(h, &param_env)
+                let mut named = Named {
+                    solver: &solver,
+                    env: &param_env,
+                };
+                solver.normalize(named.fold_ty(tcx, h), &param_env)
             } else {
                 h
             };
@@ -708,7 +714,7 @@ impl ToImpl<'_, '_> {
             if !declares {
                 return None;
             }
-            solver.assoc_type_of(bound, name.as_str(), self.impl_env)
+            solver.assoc_type_in(bound, name, self.impl_env)
         })
     }
 }
@@ -748,6 +754,36 @@ impl Folder for ToImpl<'_, '_> {
         // An associated type the opaque-parameter lowering named; anything
         // else is one of the impl's own parameters, which stays as it is.
         self.assoc_value(name).unwrap_or(ty)
+    }
+}
+
+/// Puts in each associated type with the lifetimes of its impl's header, which
+/// `normalize` erases.
+struct Named<'s, 'a, 'pkg> {
+    solver: &'s Solver<'a, 'pkg>,
+    env: &'s [TraitRef],
+}
+
+impl Folder for Named<'_, '_, '_> {
+    fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+        let ty = fold_ty(self, tcx, ty);
+        let TyKind::Projection {
+            trait_,
+            substs,
+            name,
+        } = tcx.kind(ty)
+        else {
+            return ty;
+        };
+        let Some((GenericArg::Ty(self_ty), rest)) = substs.0.split_first() else {
+            return ty;
+        };
+        let reference = TraitRef {
+            trait_,
+            self_ty: *self_ty,
+            substs: Substs(rest.to_vec()),
+        };
+        (self.solver.assoc_type_in(&reference, name, self.env)).unwrap_or(ty)
     }
 }
 

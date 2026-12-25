@@ -1572,7 +1572,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
 
     /// [`Self::assoc_type_of`] with the regions the impl's header fixes, which
     /// selection erases.
-    fn assoc_type_in(
+    pub(crate) fn assoc_type_in(
         &self,
         reference: &TraitRef,
         name: Symbol,

@@ -1343,7 +1343,9 @@ impl Checker<'_, '_> {
                 } else {
                     Ctx::Read
                 };
-                self.expr_uses(callee, ctx, cx);
+                if !(self.results.builtin_callees).contains_key(&self.hir(callee.id)) {
+                    self.expr_uses(callee, ctx, cx);
+                }
                 for arg in args {
                     self.expr_uses(arg, if holes { Ctx::Read } else { Ctx::Value }, cx);
                 }

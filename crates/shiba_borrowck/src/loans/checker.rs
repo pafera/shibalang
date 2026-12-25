@@ -333,7 +333,11 @@ impl LoanChecker<'_, '_> {
         };
         let state = &self.before[loc.block.index()][loc.stmt];
         for (field, operand) in fields.iter().zip(operands) {
-            if !static_only(tcx, field.ty) || !may_borrow(tcx, field.ty) {
+            // `source` of a `&&'static str` is a borrow of what the inner one refers to.
+            if !static_only(tcx, field.ty)
+                || !may_borrow(tcx, field.ty)
+                || self.reborrows_static(operand)
+            {
                 continue;
             }
             let held = operand_loans(self.paths, self.loans, state, operand);
