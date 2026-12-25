@@ -1,0 +1,11 @@
+//! `tokio::sync`.
+pub use mutex::Mutex
+pub use mutex::MutexGuard
+pub use mutex::OwnedMutexGuard
+pub use mutex::TryLockError
+pub use notify::Notify
+pub use semaphore::AcquireError
+pub use semaphore::OwnedSemaphorePermit
+pub use semaphore::Semaphore
+pub use semaphore::SemaphorePermit
+pub use semaphore::TryAcquireError

@@ -1,0 +1,107 @@
+use pkg::{IsoWeek, Month, Weekday}
+
+/// The common set of methods for date component.
+pub trait Datelike: Sized {
+    /// Returns the year number in the [calendar date](./naive/struct.NaiveDate.html#calendar-date).
+    fn year(&self) -> i32
+    fn year_ce(&self) -> (bool, u32) {
+        let year = self.year()
+        if year < 1 {
+            (false, (1 - year) as u32)
+        } else {
+            (true, year as u32)
+        }
+    }
+    fn quarter(&self) -> u32 {
+        (self.month() - 1).div_euclid(3) + 1
+    }
+    /// Returns the month number starting from 1.
+    fn month(&self) -> u32
+    /// Returns the month number starting from 0.
+    fn month0(&self) -> u32
+    /// Returns the day of month starting from 1.
+    fn day(&self) -> u32
+    /// Returns the day of month starting from 0.
+    fn day0(&self) -> u32
+    /// Returns the day of year starting from 1.
+    fn ordinal(&self) -> u32
+    /// Returns the day of year starting from 0.
+    fn ordinal0(&self) -> u32
+    /// Returns the day of week.
+    fn weekday(&self) -> Weekday
+    /// Returns the ISO week.
+    fn iso_week(&self) -> IsoWeek
+    /// Makes a new value with the year number changed, while keeping the same month and day.
+    fn with_year(&self, year: i32) -> Option<Self>
+    /// Makes a new value with the month number (starting from 1) changed.
+    fn with_month(&self, month: u32) -> Option<Self>
+    /// Makes a new value with the month number (starting from 0) changed.
+    fn with_month0(&self, month0: u32) -> Option<Self>
+    /// Makes a new value with the day of month (starting from 1) changed.
+    fn with_day(&self, day: u32) -> Option<Self>
+    /// Makes a new value with the day of month (starting from 0) changed.
+    fn with_day0(&self, day0: u32) -> Option<Self>
+    /// Makes a new value with the day of year (starting from 1) changed.
+    fn with_ordinal(&self, ordinal: u32) -> Option<Self>
+    /// Makes a new value with the day of year (starting from 0) changed.
+    fn with_ordinal0(&self, ordinal0: u32) -> Option<Self>
+    /// Counts the days in the proleptic Gregorian calendar, with January 1, Year 1 (CE) as day 1.
+    fn num_days_from_ce(&self) -> i32 {
+        // See test_num_days_from_ce_against_alternative_impl below for a more straightforward
+        // implementation.
+        // we know this wouldn't overflow since year is limited to 1/2^13 of i32's full range.
+        let mut year = self.year() - 1
+        let mut ndays = 0
+        if year < 0 {
+            let excess = 1 + -year / 400
+            year += excess * 400
+            ndays -= excess * 146_097
+        }
+        let div_100 = year / 100
+        ndays += (year * 1461 >> 2) - div_100 + (div_100 >> 2)
+        ndays + self.ordinal() as i32
+    }
+    /// Get the length in days of the month
+    fn num_days_in_month(&self) -> u8 {
+        // The value returned from `self.month()` is guaranteed to be in the
+        // range [1,12], which will never result in a `None` value here.
+        let month = Month::try_from(self.month() as u8).unwrap()
+        // `Month::num_days` will only return `None` if the provided year is out
+        // of range. Since we are passing it directly from a verified date, we
+        // know it is in range, and the result will never be `None`.
+        month.num_days(self.year()).unwrap()
+    }
+}
+
+/// The common set of methods for time component.
+pub trait Timelike: Sized {
+    /// Returns the hour number from 0 to 23.
+    fn hour(&self) -> u32
+    fn hour12(&self) -> (bool, u32) {
+        let hour = self.hour()
+        let mut hour12 = hour % 12
+        if hour12 == 0 {
+            hour12 = 12
+        }
+        (hour >= 12, hour12)
+    }
+    /// Returns the minute number from 0 to 59.
+    fn minute(&self) -> u32
+    /// Returns the second number from 0 to 59.
+    fn second(&self) -> u32
+    /// Returns the number of nanoseconds since the whole non-leap second.
+    /// The range from 1,000,000,000 to 1,999,999,999 represents
+    /// the [leap second](./naive/struct.NaiveTime.html#leap-second-handling).
+    fn nanosecond(&self) -> u32
+    /// Makes a new value with the hour number changed.
+    fn with_hour(&self, hour: u32) -> Option<Self>
+    /// Makes a new value with the minute number changed.
+    fn with_minute(&self, min: u32) -> Option<Self>
+    /// Makes a new value with the second number changed.
+    fn with_second(&self, sec: u32) -> Option<Self>
+    /// Makes a new value with nanoseconds since the whole non-leap second changed.
+    fn with_nanosecond(&self, nano: u32) -> Option<Self>
+    fn num_seconds_from_midnight(&self) -> u32 {
+        self.hour() * 3600 + self.minute() * 60 + self.second()
+    }
+}

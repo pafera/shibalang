@@ -1,0 +1,155 @@
+//! stdout:
+//! a 1, b yy
+//! a 1, b s
+//! ca cb
+//! wa wb
+//! 1 2
+//! 3 4
+//! exit: 0
+// Types and traits of one name in two modules are told apart everywhere: in
+// generic functions, in impls and in vtables.
+mod a {
+    pub trait T {
+        fn go(&self) -> i32
+    }
+
+    pub struct X(pub i32)
+
+    impl T for X {
+        fn go(&self) -> i32 {
+            self.0
+        }
+    }
+}
+
+mod b {
+    pub trait T {
+        fn name(&self) -> String
+        fn go(&self) -> i32
+    }
+
+    pub struct X(pub String)
+
+    impl T for X {
+        fn name(&self) -> String {
+            self.0.clone()
+        }
+        fn go(&self) -> i32 {
+            7
+        }
+    }
+}
+
+trait Say {
+    fn say(&self) -> String
+}
+
+impl Say for Box<dyn a::T> {
+    fn say(&self) -> String {
+        format("a {}", self.go())
+    }
+}
+
+impl Say for Box<dyn b::T> {
+    fn say(&self) -> String {
+        format("b {}", self.name())
+    }
+}
+
+impl Say for a::X {
+    fn say(&self) -> String {
+        format("a {}", self.0)
+    }
+}
+
+impl Say for b::X {
+    fn say(&self) -> String {
+        format("b {}", self.0)
+    }
+}
+
+trait Conv<A> {
+    fn conv(&self) -> String
+}
+
+impl Conv<a::X> for i32 {
+    fn conv(&self) -> String {
+        "ca".to_string()
+    }
+}
+
+impl Conv<b::X> for i32 {
+    fn conv(&self) -> String {
+        "cb".to_string()
+    }
+}
+
+struct W<T>(T)
+
+impl Say for W<a::X> {
+    fn say(&self) -> String {
+        let text = fn() { "wa".to_string() }
+        text()
+    }
+}
+
+impl Say for W<b::X> {
+    fn say(&self) -> String {
+        let text = fn() { "wb".to_string() }
+        text()
+    }
+}
+
+struct Both
+
+impl a::T for Both {
+    fn go(&self) -> i32 {
+        1
+    }
+}
+
+impl b::T for Both {
+    fn name(&self) -> String {
+        String::new()
+    }
+    fn go(&self) -> i32 {
+        2
+    }
+}
+
+fn show<S>(value: &S) -> String where S: Say {
+    value.say()
+}
+
+fn three() -> String {
+    struct X(i32)
+    impl Say for X {
+        fn say(&self) -> String {
+            self.0.to_string()
+        }
+    }
+    show(&X(3))
+}
+
+fn four() -> String {
+    struct X(String)
+    impl Say for X {
+        fn say(&self) -> String {
+            self.0.clone()
+        }
+    }
+    show(&X("4".to_string()))
+}
+
+fn main() {
+    let x: Box<dyn a::T> = Box::new(a::X(1))
+    let y: Box<dyn b::T> = Box::new(b::X("yy".to_string()))
+    println("{}, {}", show(&x), show(&y))
+    println("{}, {}", show(&a::X(1)), show(&b::X("s".to_string())))
+    println("{} {}", <i32 as Conv<a::X>>::conv(&1), <i32 as Conv<b::X>>::conv(&1))
+    println("{} {}", W(a::X(1)).say(), W(b::X("s".to_string())).say())
+    let p: Box<dyn a::T> = Box::new(Both)
+    let q: Box<dyn b::T> = Box::new(Both)
+    println("{} {}", p.go(), q.go())
+    println("{} {}", three(), four())
+}

@@ -1,6 +1,7 @@
 // `std::os::unix::fs`, as Rust spells it. The methods these traits name
-// are inherent on `Permissions`, `Metadata` and `OpenOptions`, so the traits
-// are empty and importing them is harmless.
+// are inherent on `Permissions`, `Metadata` and `OpenOptions`, so importing a
+// trait is harmless. Most are empty; one with methods can be called by its path.
+use std::fs::OpenOptions
 pub use std::fs::symlink
 
 /// `Permissions::mode`, `set_mode`, `from_mode`.
@@ -10,7 +11,20 @@ pub trait PermissionsExt {}
 pub trait MetadataExt {}
 
 /// `OpenOptions::mode` and `custom_flags`.
-pub trait OpenOptionsExt {}
+#[not_prelude]
+pub trait OpenOptionsExt {
+    fn mode(&mut self, mode: u32) -> &mut Self
+    fn custom_flags(&mut self, flags: i32) -> &mut Self
+}
+
+impl OpenOptionsExt for OpenOptions {
+    fn mode(&mut self, mode: u32) -> &mut OpenOptions {
+        OpenOptions::mode(self, mode)
+    }
+    fn custom_flags(&mut self, flags: i32) -> &mut OpenOptions {
+        OpenOptions::custom_flags(self, flags)
+    }
+}
 
 /// `DirBuilder::mode`.
 pub trait DirBuilderExt {}

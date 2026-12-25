@@ -1023,22 +1023,9 @@ impl SocketAddr {
         }
         IpAddr::V6(Ipv6Addr::from_bytes(&raw))
     }
-    /// The IP address as text, without the port or brackets.
-    pub fn ip(&self) -> String {
-        let text = self.text()
-        let full = text.as_str()
-        let colon = match full.rfind(':') {
-            Some(at) => {
-                at
-            }
-            None => {
-                full.len()
-            }
-        }
-        if self.family == 6 {
-            return String::from(full.slice_range(1, colon - 1))
-        }
-        String::from(full.slice_range(0, colon))
+    /// The address without its port, as Rust names it.
+    pub fn ip(&self) -> IpAddr {
+        self.ip_addr()
     }
     /// The address in `ip:port` or `[ip]:port` form.
     fn text(&self) -> String {
@@ -2789,6 +2776,14 @@ impl From<Ipv4Addr> for u32 {
 impl From<u32> for Ipv4Addr {
     fn from(number: u32) -> Ipv4Addr {
         Ipv4Addr { octets: number.to_be_bytes() }
+    }
+}
+
+/// An address and a port: `SocketAddr::from(([127, 0, 0, 1], 80))`.
+impl<I> From<(I, u16)> for SocketAddr where I: Into<IpAddr> {
+    fn from(parts: (I, u16)) -> SocketAddr {
+        let (ip, port) = parts
+        SocketAddr::new(ip.into(), port)
     }
 }
 

@@ -1,0 +1,182 @@
+//! Types known at run time: `TypeId`, and `Any`, a value whose type is asked for.
+use std::boxed::Box
+use std::clone::Clone
+use std::cmp::Eq
+use std::cmp::Ord
+use std::cmp::Ordering
+use std::cmp::PartialEq
+use std::cmp::PartialOrd
+use std::error::Error
+use std::fmt::Debug
+use std::fmt::Formatter
+use std::hash::Hash
+use std::hash::Hasher
+use std::intrinsics
+use std::marker::Copy
+use std::marker::Send
+use std::marker::Static
+use std::marker::Sync
+use std::option::Option
+use std::result::Result
+
+/// Which type a value has. Two ids are equal exactly when the types are.
+#[derive(Clone, Copy)]
+pub struct TypeId { key: &'static str }
+
+impl TypeId {
+    /// The id of `T`.
+    pub fn of<T>() -> TypeId where T: ?Sized + Static {
+        TypeId { key: intrinsics::type_key::<T>() }
+    }
+}
+
+impl PartialEq for TypeId {
+    fn eq(&self, other: &TypeId) -> bool {
+        self.key == other.key
+    }
+}
+
+impl Eq for TypeId {}
+
+impl PartialOrd for TypeId {
+    fn partial_cmp(&self, other: &TypeId) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for TypeId {
+    fn cmp(&self, other: &TypeId) -> Ordering {
+        self.key.cmp(other.key)
+    }
+}
+
+impl Hash for TypeId {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        self.key.hash(state)
+    }
+}
+
+impl Debug for TypeId {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("TypeId(")
+        formatter.write_str(self.key)
+        formatter.write_str(")")
+    }
+}
+
+/// The name of `T` as the source has it. For messages only: two types can have
+/// one name.
+pub fn type_name<T>() -> &'static str {
+    intrinsics::type_name::<T>()
+}
+
+/// The name of the type of `value`.
+pub fn type_name_of_val<T>(_value: &T) -> &'static str {
+    intrinsics::type_name::<T>()
+}
+
+/// A value of any type that holds no borrow. `&dyn Any` gives it back when it
+/// is asked for with the right type:
+///
+/// ```
+/// let value: Box<dyn std::any::Any> = Box::new(5i32)
+/// assert_eq(value.downcast_ref::<i32>(), Some(&5))
+/// assert(value.downcast_ref::<u8>().is_none())
+/// ```
+pub trait Any: Static {
+    /// The type's id. Of a `Box<dyn Any>` this is the box's: use `(*boxed).type_id()`.
+    fn type_id(&self) -> TypeId
+}
+
+impl<T> Any for T where T: Static {
+    fn type_id(&self) -> TypeId {
+        TypeId::of::<T>()
+    }
+}
+
+impl dyn Any {
+    /// Whether the value is a `T`.
+    pub fn is<T>(&self) -> bool where T: Any {
+        self.type_id() == TypeId::of::<T>()
+    }
+    /// The value, if it is a `T`.
+    pub fn downcast_ref<T>(&self) -> Option<&T> where T: Any {
+        if !self.is::<T>() {
+            return None
+        }
+        Some(
+            unsafe {
+                &*(self as *const dyn Any as *const T)
+            },
+        )
+    }
+    /// The value to change, if it is a `T`.
+    pub fn downcast_mut<T>(&mut self) -> Option<&mut T> where T: Any {
+        if !self.is::<T>() {
+            return None
+        }
+        Some(
+            unsafe {
+                &mut *(self as *mut dyn Any as *mut T)
+            },
+        )
+    }
+}
+
+impl dyn Any + Send {
+    /// Whether the value is a `T`.
+    pub fn is<T>(&self) -> bool where T: Any {
+        self.type_id() == TypeId::of::<T>()
+    }
+    /// The value, if it is a `T`.
+    pub fn downcast_ref<T>(&self) -> Option<&T> where T: Any {
+        if !self.is::<T>() {
+            return None
+        }
+        Some(
+            unsafe {
+                &*(self as *const Self as *const T)
+            },
+        )
+    }
+    /// The value to change, if it is a `T`.
+    pub fn downcast_mut<T>(&mut self) -> Option<&mut T> where T: Any {
+        if !self.is::<T>() {
+            return None
+        }
+        Some(
+            unsafe {
+                &mut *(self as *mut Self as *mut T)
+            },
+        )
+    }
+}
+
+impl dyn Any + Send + Sync {
+    /// Whether the value is a `T`.
+    pub fn is<T>(&self) -> bool where T: Any {
+        self.type_id() == TypeId::of::<T>()
+    }
+    /// The value, if it is a `T`.
+    pub fn downcast_ref<T>(&self) -> Option<&T> where T: Any {
+        if !self.is::<T>() {
+            return None
+        }
+        Some(
+            unsafe {
+                &*(self as *const Self as *const T)
+            },
+        )
+    }
+    /// The value to change, if it is a `T`.
+    pub fn downcast_mut<T>(&mut self) -> Option<&mut T> where T: Any {
+        if !self.is::<T>() {
+            return None
+        }
+        Some(
+            unsafe {
+                &mut *(self as *mut Self as *mut T)
+            },
+        )
+    }
+}

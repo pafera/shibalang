@@ -1,0 +1,8 @@
+//! `futures::future`.
+pub use rs_tokio::join_all
+
+/// A boxed future: a boxed call that waits.
+pub type BoxFuture<'a, T> = Box<dyn FnOnce() -> T + Send + 'a>
+
+/// One that stays on its thread.
+pub type LocalBoxFuture<'a, T> = Box<dyn FnOnce() -> T + 'a>

@@ -13,6 +13,8 @@ use std::fmt::Display
 use std::fmt::Formatter
 use std::hash::Hash
 use std::hash::Hasher
+use std::intrinsics
+use std::iter_ext::FromIterator
 use std::marker::Send
 use std::marker::Static
 use std::marker::Sync
@@ -22,6 +24,7 @@ use std::mem::size_of
 use std::ops::Deref
 use std::ops::DerefMut
 use std::ops::Drop
+use std::ops::FnMut
 use std::ops::FnOnce
 use std::option::Option
 use std::panic::panic
@@ -41,11 +44,13 @@ extern "c" {
     fn shiba_rt_mutex_lock_unpoisoned(slot: *mut u8) -> i32
     fn shiba_rt_mutex_poison(slot: *mut u8)
     fn shiba_rt_mutex_try_lock(slot: *mut u8) -> i32
+    fn shiba_rt_mutex_try_lock_unpoisoned(slot: *mut u8) -> i32
     fn shiba_rt_mutex_unlock(slot: *mut u8)
     fn shiba_rt_mutex_poisoned(slot: *mut u8) -> i32
     fn shiba_rt_rwlock_free(lock: *mut u8)
     fn shiba_rt_rwlock_lock(slot: *mut u8, write: i32, attempt: i32) -> i32
     fn shiba_rt_rwlock_lock_unpoisoned(slot: *mut u8, write: i32) -> i32
+    fn shiba_rt_rwlock_try_lock_unpoisoned(slot: *mut u8, write: i32) -> i32
     fn shiba_rt_rwlock_unlock(slot: *mut u8, write: i32)
     fn shiba_rt_rwlock_poisoned(slot: *mut u8) -> i32
     fn shiba_rt_condvar_free(condvar: *mut u8)
@@ -116,6 +121,40 @@ impl<G> Debug for PoisonError<G> {
 
 impl<G> std::error::Error for PoisonError<G> {}
 
+/// Why `try_lock_result` gives no guard.
+pub enum TryLockError<G> {
+    /// A panicking holder left it behind. It is held all the same.
+    Poisoned(PoisonError<G>)
+    /// Somebody holds it.
+    WouldBlock
+}
+
+impl<G> Display for TryLockError<G> {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            TryLockError::Poisoned(error) => formatter.write_display(error)
+            TryLockError::WouldBlock => formatter.write_str("the lock is held")
+        }
+    }
+}
+
+impl<G> Debug for TryLockError<G> {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            TryLockError::Poisoned(_) => formatter.write_str("Poisoned(..)")
+            TryLockError::WouldBlock => formatter.write_str("WouldBlock")
+        }
+    }
+}
+
+impl<G> std::error::Error for TryLockError<G> {}
+
+impl<G> From<PoisonError<G>> for TryLockError<G> {
+    fn from(error: PoisonError<G>) -> TryLockError<G> {
+        TryLockError::Poisoned(error)
+    }
+}
+
 // ---- Mutex ---------------------------------------------------------------
 /// A value only one thread at a time may reach, through `lock`.
 ///
@@ -169,6 +208,22 @@ impl<T> Mutex<T> {
             return None
         }
         Some(MutexGuard { lock: self })
+    }
+    /// `try_lock` as Rust has it: a poisoned lock is an `Err` that holds the
+    /// guard, not a panic.
+    pub fn try_lock_result(&self) -> Result<MutexGuard<T>, TryLockError<MutexGuard<T>>> {
+        let state = unsafe {
+            shiba_rt_mutex_try_lock_unpoisoned(slot(&self.raw))
+        }
+        if state != 0 {
+            return Err(TryLockError::WouldBlock)
+        }
+        let guard = MutexGuard { lock: self }
+        // Read while the lock is held, so no holder can panic in between.
+        if self.is_poisoned() {
+            return Err(TryLockError::Poisoned(PoisonError { guard }))
+        }
+        Ok(guard)
     }
     /// Whether a thread panicked while holding the lock.
     pub fn is_poisoned(&self) -> bool {
@@ -356,6 +411,36 @@ impl<T> RwLock<T> {
         let guard = self.write_ignore_poison()
         if self.is_poisoned() {
             return Err(PoisonError { guard })
+        }
+        Ok(guard)
+    }
+    /// `read_result` without blocking: `WouldBlock` when a thread writes, or waits
+    /// to.
+    pub fn try_read_result(&self) -> Result<RwLockReadGuard<T>, TryLockError<RwLockReadGuard<T>>> {
+        if unsafe {
+            shiba_rt_rwlock_try_lock_unpoisoned(slot(&self.raw), 0)
+        } != 0 {
+            return Err(TryLockError::WouldBlock)
+        }
+        let guard = RwLockReadGuard { lock: self }
+        if self.is_poisoned() {
+            return Err(TryLockError::Poisoned(PoisonError { guard }))
+        }
+        Ok(guard)
+    }
+    /// `write_result` without blocking.
+    pub fn try_write_result(&self) -> Result<
+        RwLockWriteGuard<T>,
+        TryLockError<RwLockWriteGuard<T>>,
+    > {
+        if unsafe {
+            shiba_rt_rwlock_try_lock_unpoisoned(slot(&self.raw), 1)
+        } != 0 {
+            return Err(TryLockError::WouldBlock)
+        }
+        let guard = RwLockWriteGuard { lock: self }
+        if self.is_poisoned() {
+            return Err(TryLockError::Poisoned(PoisonError { guard }))
         }
         Ok(guard)
     }
@@ -558,6 +643,73 @@ impl Condvar {
             self.wait_timeout(&mut guard, timeout - waited)
         }
         (guard, WaitTimeoutResult { timed_out: false })
+    }
+    /// `wait` as Rust has it: it takes the guard and gives it back, in an `Err` when a
+    /// panicking thread poisoned the lock meanwhile.
+    pub fn wait_result<'a, T>(&self, guard: MutexGuard<'a, T>) -> Result<
+        MutexGuard<'a, T>,
+        PoisonError<MutexGuard<'a, T>>,
+    > {
+        let _ = self.wait_raw(&guard, 18446744073709551615)
+        if guard.lock.is_poisoned() {
+            return Err(PoisonError { guard })
+        }
+        Ok(guard)
+    }
+    /// `wait_result` while `condition` holds.
+    pub fn wait_while_result<'a, T, F>(&self, guard: MutexGuard<'a, T>, condition: F) -> Result<
+        MutexGuard<'a, T>,
+        PoisonError<MutexGuard<'a, T>>,
+    > where F: FnMut(&mut T) -> bool {
+        let mut guard = guard
+        let mut condition = condition
+        while condition(&mut *guard) {
+            guard = self.wait_result(guard)?
+        }
+        Ok(guard)
+    }
+    /// `wait_result`, giving up after `timeout`.
+    pub fn wait_timeout_result<'a, T>(&self, guard: MutexGuard<'a, T>, timeout: Duration) -> Result<
+        (MutexGuard<'a, T>, WaitTimeoutResult),
+        PoisonError<(MutexGuard<'a, T>, WaitTimeoutResult)>,
+    > {
+        // `u64::MAX` means no timeout to the runtime.
+        let nanos = timeout.saturating_nanos().min(18446744073709551614)
+        let timed_out = self.wait_raw(&guard, nanos)
+        let poisoned = guard.lock.is_poisoned()
+        let found = (guard, WaitTimeoutResult { timed_out })
+        if poisoned {
+            return Err(PoisonError { guard: found })
+        }
+        Ok(found)
+    }
+    /// `wait_result` while `condition` holds, at most `timeout` in all.
+    pub fn wait_timeout_while_result<'a, T, F>(
+        &self,
+        guard: MutexGuard<'a, T>,
+        timeout: Duration,
+        condition: F,
+    ) -> Result<
+        (MutexGuard<'a, T>, WaitTimeoutResult),
+        PoisonError<(MutexGuard<'a, T>, WaitTimeoutResult)>,
+    > where F: FnMut(&mut T) -> bool {
+        let mut guard = guard
+        let mut condition = condition
+        let start = Instant::now()
+        while condition(&mut *guard) {
+            let waited = start.elapsed()
+            if waited >= timeout {
+                return Ok((guard, WaitTimeoutResult { timed_out: true }))
+            }
+            guard = self.wait_timeout_result(guard, timeout - waited)?.0
+        }
+        Ok((guard, WaitTimeoutResult { timed_out: false }))
+    }
+    /// Release `guard`'s lock, wait and lock it again: whether `nanos` passed first.
+    fn wait_raw<T>(&self, guard: &MutexGuard<T>, nanos: u64) -> bool {
+        unsafe {
+            shiba_rt_condvar_wait(slot(&self.raw), slot(&guard.lock.raw), nanos)
+        } != 0
     }
     /// Wake one waiting thread.
     pub fn notify_one(&self) {
@@ -1105,6 +1257,69 @@ impl<T> AsRef<T> for Arc<T> where T: ?Sized {
 impl<T> From<T> for Arc<T> {
     fn from(value: T) -> Arc<T> {
         Arc::new(value)
+    }
+}
+
+/// A slice moves into the shared block, and text is copied, as in Rust.
+impl<T> From<Vec<T>> for Arc<[T]> {
+    fn from(value: Vec<T>) -> Arc<[T]> {
+        let mut value = value
+        let length = value.len()
+        let align = if align_of::<T>() > 8 {
+            align_of::<T>()
+        } else {
+            8
+        }
+        let block = alloc::alloc(ARC_HEAD + size_of::<T>() * length, align)
+        let first = block.add(ARC_HEAD) as *mut T
+        let pointer = unsafe {
+            ptr::write(block as *mut u64, 1)
+            ptr::write((block as *mut u64).add(1), 1)
+            ptr::copy_nonoverlapping(value.as_ptr(), first, length)
+            // They are the new block's now.
+            value.set_len(0)
+            intrinsics::slice_from_raw_parts_mut(first, length) as *mut [T]
+        }
+        Arc { pointer }
+    }
+}
+
+impl<T> From<&[T]> for Arc<[T]> where T: Clone {
+    fn from(value: &[T]) -> Arc<[T]> {
+        Arc::from(value.to_vec())
+    }
+}
+
+impl<T> From<Box<[T]>> for Arc<[T]> {
+    fn from(value: Box<[T]>) -> Arc<[T]> {
+        Arc::from(value.into_vec())
+    }
+}
+
+impl<T> FromIterator<T> for Arc<[T]> {
+    fn from_items(items: Vec<T>) -> Arc<[T]> {
+        Arc::from(items)
+    }
+}
+
+impl From<&str> for Arc<str> {
+    fn from(value: &str) -> Arc<str> {
+        let bytes: Arc<[u8]> = Arc::from(value.as_bytes())
+        let pointer = bytes.pointer as *mut str
+        mem::forget(bytes)
+        Arc { pointer }
+    }
+}
+
+impl From<String> for Arc<str> {
+    fn from(value: String) -> Arc<str> {
+        Arc::from(value.as_str())
+    }
+}
+
+impl From<Box<str>> for Arc<str> {
+    fn from(value: Box<str>) -> Arc<str> {
+        Arc::from(&*value)
     }
 }
 

@@ -1,0 +1,27 @@
+//! panic: unwind
+//! stdout:
+//! drop caught inner
+//! main caught outer
+//! exit: 0
+//! wasm: skip no catch point on wasm32-wasip1 (a panic ends the process)
+// A panic caught inside a drop that another panic runs does not take the
+// place of that panic's message.
+
+use std::panic
+
+struct Catches
+
+impl Drop for Catches {
+    fn drop(&mut self) {
+        let inner = panic::catch(fn() { panic("inner") })
+        println("drop caught {}", inner.unwrap_err().message())
+    }
+}
+
+fn main() {
+    let outer = panic::catch(fn() {
+        let _held = Catches
+        panic("outer")
+    })
+    println("main caught {}", outer.unwrap_err().message())
+}

@@ -161,6 +161,9 @@ struct Lowerer<'a, 'pkg> {
     /// The `&` expressions of a `let` initializer whose operand lives to the
     /// end of the block (SPEC §4.4).
     extended: FxHashSet<shiba_ast::NodeId>,
+    /// What a `&` being lowered borrows and is a part of, and the scope of the
+    /// `let` that keeps it.
+    lift: Option<(Vec<shiba_ast::NodeId>, usize)>,
     /// The scope of the `let` statement being lowered.
     let_scope: Option<usize>,
     loops: Vec<LoopTarget>,
@@ -224,6 +227,7 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
             scopes: Vec::new(),
             inited: FxHashMap::default(),
             extended: FxHashSet::default(),
+            lift: None,
             let_scope: None,
             loops: Vec::new(),
             closures: Vec::new(),
@@ -385,16 +389,22 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
         } else {
             self.tcx().intern(TyKind::Tuple(upvar_tys))
         };
-        // An `FnMut` body writes its environment, which the caller still owns:
-        // it takes `&mut` to it, and upvar places deref it.
-        let by_mut = matches!(kind, ClosureKind::FnMut) && env_ty != self.tcx().unit();
-        let env_ty = if by_mut {
-            self.tcx()
-                .intern(TyKind::Ref(Region::Erased, Mutability::Mut, env_ty))
-        } else {
-            env_ty
+        // The caller still owns the environment of an `Fn` or `FnMut` body,
+        // which takes a reference to it: a copy would lose what the body writes
+        // through a `Cell`. Upvar places deref it.
+        let mutability = match kind {
+            ClosureKind::Fn => Some(Mutability::Not),
+            ClosureKind::FnMut => Some(Mutability::Mut),
+            ClosureKind::FnOnce => None,
+        }
+        .filter(|_| env_ty != self.tcx().unit());
+        let env_ty = match mutability {
+            Some(mutability) => self
+                .tcx()
+                .intern(TyKind::Ref(Region::Erased, mutability, env_ty)),
+            None => env_ty,
         };
-        inner.env_ref = by_mut;
+        inner.env_ref = mutability.is_some();
         let env = inner.declare(env_ty, false, Some(Symbol::intern("env")), span);
         debug_assert_eq!(env, ENV);
         inner.env = upvars.to_vec();
@@ -1127,12 +1137,17 @@ fn collect_expr_locals(pkg: &Package, expr: &HirExpr, out: &mut Vec<LocalId>) {
 
 /// Collect the `&` expressions whose operand a `let` initializer extends to
 /// the end of the enclosing block: `&` itself, and the operands of tuples,
-/// arrays, struct literals, call arguments, casts and block tails.
+/// arrays, struct literals, constructor arguments, casts and the tails of
+/// blocks, `if` branches and `match` arms.
 fn extending(pkg: &Package, expr: &HirExpr, out: &mut FxHashSet<shiba_ast::NodeId>) {
     match &expr.kind {
         ExprKind::Ref(_, inner) => {
             out.insert(expr.id);
-            extending(pkg, inner, out);
+            // `&(&make())[1..]` keeps `make()` too.
+            match convert::parts(inner).last() {
+                Some(root) if matches!(root.kind, ExprKind::Ref(..)) => extending(pkg, root, out),
+                _ => extending(pkg, inner, out),
+            }
         }
         // A real call's arguments are NOT extending positions. Rust
         // extends a temporary only through `&expr` itself, a tuple/array
@@ -1170,12 +1185,25 @@ fn extending(pkg: &Package, expr: &HirExpr, out: &mut FxHashSet<shiba_ast::NodeI
             }
         }
         ExprKind::Cast(inner, _) => extending(pkg, inner, out),
-        ExprKind::Block(block) | ExprKind::Unsafe(block) => {
-            if let Some(tail) = &block.tail {
-                extending(pkg, tail, out);
+        ExprKind::Block(block) | ExprKind::Unsafe(block) => extending_tail(pkg, block, out),
+        ExprKind::If(_, then, otherwise) | ExprKind::IfChain(_, then, otherwise) => {
+            extending_tail(pkg, then, out);
+            if let Some(otherwise) = otherwise {
+                extending(pkg, otherwise, out);
+            }
+        }
+        ExprKind::Match(_, arms) => {
+            for arm in arms {
+                extending_tail(pkg, &arm.body, out);
             }
         }
         _ => {}
+    }
+}
+
+fn extending_tail(pkg: &Package, block: &HirBlock, out: &mut FxHashSet<shiba_ast::NodeId>) {
+    if let Some(tail) = &block.tail {
+        extending(pkg, tail, out);
     }
 }
 

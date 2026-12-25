@@ -1,0 +1,50 @@
+//! `futures::sink`.
+/// Something values are sent to, waiting while it is full.
+pub trait Sink<Item> {
+    type Error
+    /// Wait until it can take a value.
+    fn wait_ready(&mut self) -> Result<(), Self::Error>
+    /// Give it one.
+    fn start_send(&mut self, item: Item) -> Result<(), Self::Error>
+    /// Wait until all it was given has gone out.
+    fn wait_flush(&mut self) -> Result<(), Self::Error>
+    /// Flush, and end it.
+    fn wait_close(&mut self) -> Result<(), Self::Error>
+}
+
+impl<S, Item> Sink<Item> for &mut S where S: ?Sized + Sink<Item> {
+    type Error = S::Error
+    fn wait_ready(&mut self) -> Result<(), S::Error> {
+        (**self).wait_ready()
+    }
+    fn start_send(&mut self, item: Item) -> Result<(), S::Error> {
+        (**self).start_send(item)
+    }
+    fn wait_flush(&mut self) -> Result<(), S::Error> {
+        (**self).wait_flush()
+    }
+    fn wait_close(&mut self) -> Result<(), S::Error> {
+        (**self).wait_close()
+    }
+}
+
+pub trait SinkExt<Item>: Sink<Item> {
+    /// Send `item` and wait until it has gone out.
+    fn send(&mut self, item: Item) -> Result<(), Self::Error> {
+        self.feed(item)?
+        self.wait_flush()
+    }
+    /// Send `item`, to go out with a later `flush`.
+    fn feed(&mut self, item: Item) -> Result<(), Self::Error> {
+        self.wait_ready()?
+        self.start_send(item)
+    }
+    fn flush(&mut self) -> Result<(), Self::Error> {
+        self.wait_flush()
+    }
+    fn close(&mut self) -> Result<(), Self::Error> {
+        self.wait_close()
+    }
+}
+
+impl<S, Item> SinkExt<Item> for S where S: ?Sized + Sink<Item> {}

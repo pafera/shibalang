@@ -1,0 +1,77 @@
+//! Names of zones, and their JSON form, as with chrono-tz's feature `serde`.
+use std::collections::HashMap
+use std::fmt
+use std::json::{Deserialize, JsonError, Serialize, Value}
+use std::str::FromStr
+use std::sync::LazyLock
+
+use pkg::tz::{NAMES, TZ_VARIANTS, Tz}
+
+/// The error of a text that names no zone.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ParseError(())
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("failed to parse timezone")
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+static BY_NAME: LazyLock<HashMap<&'static str, Tz>> = LazyLock::new(by_name)
+
+fn by_name() -> HashMap<&'static str, Tz> {
+    let mut all = HashMap::new()
+    for tz in TZ_VARIANTS.iter() {
+        all.insert(tz.name(), *tz)
+    }
+    all
+}
+
+impl FromStr for Tz {
+    type Err = ParseError
+    fn from_str(s: &str) -> Result<Tz, ParseError> {
+        BY_NAME.get(s).copied().ok_or(ParseError(()))
+    }
+}
+
+impl Tz {
+    /// The name in the tz database, as `Europe/Berlin`.
+    pub fn name(self) -> &'static str {
+        NAMES[self as usize].0
+    }
+}
+
+impl fmt::Debug for Tz {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(self.name())
+    }
+}
+
+impl fmt::Display for Tz {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(self.name())
+    }
+}
+
+impl Default for Tz {
+    fn default() -> Tz {
+        Tz::UTC
+    }
+}
+
+impl Serialize for Tz {
+    fn to_json(&self) -> Value {
+        Value::from(self.name())
+    }
+}
+
+impl Deserialize for Tz {
+    fn from_json(value: &Value) -> Result<Tz, JsonError> {
+        let name = String::from_json(value)?
+        name.parse::<Tz>().map_err(
+            fn(_) { JsonError::of(&format("failed to parse timezone: '{name}'")) },
+        )
+    }
+}

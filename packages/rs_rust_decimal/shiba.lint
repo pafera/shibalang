@@ -1,0 +1,12 @@
+# Warnings this package accepts: `code idiom path count`.
+# `shibac check --update-lint` rewrites this file; a line that matches
+# fewer sites than it records is reported as stale.
+W0008 as_truncating src/decimal.shiba 15
+W0008 as_truncating src/ops/add.shiba 18
+W0008 as_truncating src/ops/array.shiba 11
+W0008 as_truncating src/ops/cmp.shiba 7
+W0008 as_truncating src/ops/common.shiba 18
+W0008 as_truncating src/ops/div.shiba 32
+W0008 as_truncating src/ops/mul.shiba 11
+W0008 as_truncating src/ops/rem.shiba 15
+W0008 as_truncating src/text.shiba 12

@@ -1,0 +1,116 @@
+// A borrow through a local `Box`, by a method or a field, ends with the box,
+// also when the box is reached through a reference, a `Vec` or an `Option`.
+trait Say {
+    fn say(&self) -> String
+}
+
+struct Text<'a> { text: &'a str }
+
+impl Say for Text<'_> {
+    fn say(&self) -> String { self.text.to_string() }
+}
+
+trait Make {
+    fn make(&self) -> Box<dyn Say + '_>
+}
+
+struct Owner { s: String }
+
+impl Owner {
+    fn text(&self) -> &str { &self.s }
+    fn text_mut(&mut self) -> &mut String { &mut self.s }
+}
+
+impl Make for Owner {
+    fn make(&self) -> Box<dyn Say + '_> { Box::new(Text { text: &self.s }) }
+}
+
+fn owner() -> Owner { Owner { s: "x".to_string() } }
+
+fn boxed_trait() -> Box<dyn Say> {
+    let b: Box<dyn Make> = Box::new(owner())
+    b.make()
+//~ E0805 32:5
+}
+
+fn method() -> &'static str {
+    let b = Box::new(owner())
+    b.text()
+//~ E0805 38:5
+}
+
+fn method_mut() -> &'static mut String {
+    let mut b = Box::new(owner())
+    b.text_mut()
+//~ E0805 44:5
+}
+
+fn field() -> &'static str {
+    let b = Box::new(owner())
+    &b.s
+//~ E0805 50:5
+}
+
+fn nested() -> &'static str {
+    let b = Box::new(Box::new(owner()))
+    b.text()
+//~ E0805 56:5
+}
+
+fn argument(b: Box<Owner>) -> &'static str {
+    b.text()
+//~ E0805 61:5
+}
+
+fn block() {
+    let r: &str
+    {
+        let b = Box::new(owner())
+        r = b.text()
+//~ E0805 69:13
+    }
+    println("{r}")
+}
+
+fn by_reference() -> &'static str {
+    let b = Box::new(owner())
+    let r = &b
+//~ E0805 77:13
+    r.text()
+}
+
+fn field_by_reference() -> &'static str {
+    let b = Box::new(owner())
+    let r = &b
+//~ E0805 84:13
+    &r.s
+}
+
+fn by_vec() -> &'static str {
+    let v = vec![Box::new(owner())]
+    v[0].text()
+//~ E0805 91:5
+}
+
+fn by_option() -> &'static str {
+    let b = Some(Box::new(owner()))
+    match &b {
+//~ E0805 97:11
+        Some(inner) => inner.text()
+        None => ""
+    }
+}
+
+fn by_reference_argument(r: &Box<Owner>) -> &'static str {
+    r.text()
+//~ E0805 105:5
+}
+
+fn captured() -> &'static str {
+    let b = Box::new(owner())
+    let c = move fn() { b.text() }
+//~ E0805 111:23
+    c()
+}
+
+fn main() {}

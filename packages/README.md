@@ -82,10 +82,14 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_anyhow`](rs_anyhow/README.md) | one error type with context, as `anyhow` 1 |
 | [`rs_apple_native_keyring_store`](rs_apple_native_keyring_store/README.md) | the macOS keychain, as `apple-native-keyring-store` 1 |
 | [`rs_base64`](rs_base64/README.md) | base64 engines, as `base64` |
+| [`rs_bytes`](rs_bytes/README.md) | buffers that are cheap to share and cut, as `bytes` 1 |
 | [`rs_calamine`](rs_calamine/README.md) | reading xlsx files, as `calamine` 0.40 |
 | [`rs_chacha20poly1305`](rs_chacha20poly1305/README.md) | ChaCha20-Poly1305, as `chacha20poly1305` |
+| [`rs_chrono`](rs_chrono/README.md) | dates, times and time zones, as `chrono` 0.4 |
+| [`rs_chrono_tz`](rs_chrono_tz/README.md) | the zones of the tz database, as `chrono-tz` 0.10 |
 | [`rs_dirs`](rs_dirs/README.md) | the user's directories, as `dirs` 6 |
 | [`rs_fancy_regex`](rs_fancy_regex/README.md) | regular expressions with look-around, as `fancy-regex` |
+| [`rs_futures`](rs_futures/README.md) | streams, sinks and `join_all` on threads, as `futures` 0.3 |
 | [`rs_getrandom`](rs_getrandom/README.md) | random bytes, as `getrandom` |
 | [`rs_http`](rs_http/README.md) | the types of `http` 1 |
 | [`rs_keyring_core`](rs_keyring_core/README.md) | passwords, as `keyring-core` 1 |
@@ -95,9 +99,13 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_rand`](rs_rand/README.md) | the common part of `rand` 0.9 |
 | [`rs_regex`](rs_regex/README.md) | regular expressions, as `regex` |
 | [`rs_rusqlite`](rs_rusqlite/README.md) | SQLite, as `rusqlite` |
+| [`rs_rust_decimal`](rs_rust_decimal/README.md) | decimal numbers, as `rust_decimal` 1.43 |
 | [`rs_sha2`](rs_sha2/README.md) | SHA-256 and SHA-512, as `sha2` |
 | [`rs_sqlparser`](rs_sqlparser/README.md) | SQL to a syntax tree, as `sqlparser` 0.63 |
 | [`rs_sysinfo`](rs_sysinfo/README.md) | processes and the system, as `sysinfo` |
+| [`rs_tokio`](rs_tokio/README.md) | tasks, time, sync and TCP on threads, as `tokio` 1 |
+| [`rs_tokio_postgres`](rs_tokio_postgres/README.md) | PostgreSQL client, as `tokio-postgres` 0.7 |
+| [`rs_tokio_util`](rs_tokio_util/README.md) | the codecs of `tokio-util` 0.7 |
 | [`rs_toml`](rs_toml/README.md) | TOML, as `toml` |
 | [`rs_tracing`](rs_tracing/README.md) | events and levels, as `tracing` 0.1 |
 | [`rs_tracing_subscriber`](rs_tracing_subscriber/README.md) | events as text, as `tracing-subscriber` 0.3 |

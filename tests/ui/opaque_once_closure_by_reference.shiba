@@ -1,0 +1,35 @@
+// A closure returned as `impl FnOnce` can be called once: a `&mut` to it, or to
+// a box of it, does not stand for it, whatever the closure does.
+struct Slot<T> { op: T }
+
+fn once<F, T>(f: F) -> impl FnOnce() -> T where F: FnOnce() -> T { f }
+
+fn call<F>(f: F) -> i32 where F: FnOnce() -> i32 { f() }
+
+fn main() {
+    let n = 1
+    let mut bare = once(fn() { n })
+    call(&mut bare)
+//~ E0744 12:5
+    let mut op = Box::new(once(fn() { n }))
+    call(&mut op)
+//~ E0744 15:5
+    call(&mut *op)
+//~ E0744 17:5
+    let mut some = Some(Box::new(once(fn() { n })))
+    if let Some(f) = some.as_mut() {
+        call(f)
+//~ E0744 21:9
+    }
+    let mut pair = (Box::new(once(fn() { n })), 1)
+    call(&mut pair.0)
+//~ E0744 25:5
+    let mut slot = Slot { op: Box::new(once(fn() { n })) }
+    call(&mut slot.op)
+//~ E0744 28:5
+    let mut list = vec![Box::new(once(fn() { n }))]
+    call(&mut list[0])
+//~ E0744 31:5
+    call(&op)
+//~ E0744 33:5
+}

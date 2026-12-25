@@ -1,0 +1,30 @@
+// `#[stores_args]` outside `std`: what the argument borrows has to outlive the
+// receiver.
+struct Jobs { list: std::cell::RefCell<Vec<Box<dyn Fn() -> usize>>> }
+
+impl Jobs {
+    #[stores_args]
+    fn keep<F>(&self, f: F) where F: Fn() -> usize {
+        let job: Box<dyn Fn() -> usize + '_> = Box::new(f)
+        let job: Box<dyn Fn() -> usize> = unsafe {
+            std::intrinsics::transmute(job)
+        }
+        self.list.borrow_mut().push(job)
+    }
+}
+
+fn jobs<F>(f: F) where F: FnOnce(&Jobs) {
+    f(&Jobs { list: std::cell::RefCell::new(Vec::new()) })
+}
+
+fn main() {
+    let outer = "outer".to_string()
+    jobs(fn(j) { j.keep(fn() { outer.len() }) })
+    jobs(
+        fn(j) {
+            let inner = "inner".to_string()
+            j.keep(fn() { inner.len() })
+            //~ E0805 26:20
+        },
+    )
+}

@@ -2,13 +2,13 @@
 
 [[package]]
 name = "regex"
-version = "0.1.0"
+version = "0.1.1"
 source = "path+../regex"
-checksum = "sha256:1860f0b9e71893557fe1b17422d91372960b09788eb951ad31a902aadbd33e48"
+checksum = "sha256:8b5a88f7129fb0030fbddfedf25cbf828014990bdd305aea067ebea2a084398f"
 
 [[package]]
 name = "rs_regex"
-version = "0.1.0"
+version = "0.1.1"
 source = "path+../rs_regex"
-checksum = "sha256:9c2c9fca669e23410c540666fe8a7086696b9ce23bc28d8b5c40324eea06a83c"
+checksum = "sha256:c7954281b0350ab235b6932c4b0b1b232026428b91a4dc6564ae65fe2e0354e9"
 dependencies = ["regex"]

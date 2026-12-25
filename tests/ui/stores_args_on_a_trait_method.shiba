@@ -1,0 +1,18 @@
+// Only a type's own method can say that it keeps what its arguments borrow.
+trait Keep {
+    #[stores_args]
+    //~ E0501 3:5
+    fn keep<F>(&self, f: F) where F: Fn() -> usize
+}
+
+struct Jobs
+
+impl Keep for Jobs {
+    #[stores_args]
+    //~ E0501 11:5
+    fn keep<F>(&self, f: F) where F: Fn() -> usize {}
+}
+
+fn main() {
+    Jobs.keep(fn() { 1 })
+}

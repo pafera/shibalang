@@ -34,6 +34,14 @@ extern "c" {
         line: u32,
         col: u32,
     ) -> !
+    /// Raise a panic nothing prints; return when nothing would catch it.
+    fn shiba_rt_panic_quiet(
+        code: *const u8,
+        code_len: usize,
+        message: *const u8,
+        message_len: usize,
+        cancel: i32,
+    )
     /// Stop the program with `code`. The entry point of a `main` that
     /// returns `Err` calls it, so every program declares it, not only one
     /// that loads `std::process`.
@@ -46,6 +54,8 @@ extern "c" {
     fn shiba_rt_clear_panic_hook()
     /// Whether this thread runs the hook or a panic's drops.
     fn shiba_rt_panicking() -> i32
+    /// Whether this thread runs a cancel's drops.
+    fn shiba_rt_cancelling() -> i32
     /// Entering (1) or leaving (-1) the hook.
     fn shiba_rt_hook_running(delta: i32)
     fn shiba_rt_thread_yield()
@@ -54,6 +64,8 @@ extern "c" {
     /// The last caught panic's code; its message length in `*message_len`.
     fn shiba_rt_caught(code_len: *mut usize, message_len: *mut usize) -> *const u8
     fn shiba_rt_caught_message() -> *const u8
+    /// Whether it was a cancel, not a panic.
+    fn shiba_rt_caught_cancel() -> i32
     /// The default panic record.
     fn shiba_rt_panic_record(
         code: *const u8,
@@ -308,9 +320,38 @@ pub fn catch<F, R>(call: F) -> Result<R, Panic> where F: FnOnce() -> R {
     catch_unwind(AssertUnwindSafe(call))
 }
 
-/// Raise `payload` again, as the panic it was (its code and message).
+/// Leave every call up to the nearest [`catch`], dropping what they hold, to
+/// stop work rather than report a fault: unlike a panic it prints nothing,
+/// poisons no lock and `thread::panicking` stays false. `catch` returns
+/// `reason`. With nothing to catch it, it is a panic.
+#[track_caller]
+pub fn cancel(reason: Panic) -> ! {
+    raise(reason, true)
+}
+
+/// Whether this thread is dropping what a call stopped by [`cancel`] held.
+pub fn cancelling() -> bool {
+    unsafe {
+        shiba_rt_cancelling() != 0
+    }
+}
+
+/// Raise `payload` again, as the panic it was (its code and message), without
+/// a second record or hook call. With nothing to catch it, the record prints and
+/// the program ends.
 #[track_caller]
 pub fn resume_unwind(payload: Panic) -> ! {
+    let cancelled = payload.cancelled
+    raise(payload, cancelled)
+}
+
+#[track_caller]
+fn raise(payload: Panic, cancel: bool) -> ! {
+    let code = payload.code.as_bytes()
+    let text = payload.message.as_bytes()
+    unsafe {
+        shiba_rt_panic_quiet(code.as_ptr(), code.len(), text.as_ptr(), text.len(), cancel as i32)
+    }
     panic_with(payload.code(), payload.message())
 }
 
@@ -553,9 +594,19 @@ fn raw_text(at: *const u8, len: usize) -> &'static str {
 pub struct Panic {
     code: String
     message: String
+    /// Raised by [`cancel`].
+    cancelled: bool
 }
 
 impl Panic {
+    /// A panic to raise with [`resume_unwind`].
+    pub fn new(code: &str, message: &str) -> Panic {
+        Panic {
+            code: String::from(code),
+            message: String::from(message),
+            cancelled: false,
+        }
+    }
     /// The panic code, such as `P0007`.
     pub fn code(&self) -> &str {
         &self.code
@@ -582,7 +633,7 @@ impl error::Error for Panic {}
 
 /// A panic from its code and message.
 pub(package) fn panic_of(code: String, message: String) -> Panic {
-    Panic { code, message }
+    Panic { code, message, cancelled: false }
 }
 
 /// A call `catch_contained` runs.
@@ -605,11 +656,15 @@ pub(package) fn catch_contained(call: &mut Contained) -> Option<Panic> {
     let raw_message = unsafe {
         shiba_rt_caught_message()
     }
+    let cancelled = unsafe {
+        shiba_rt_caught_cancel() != 0
+    }
     Some(
-        panic_of(
-            String::from(raw_text(raw_code, code_len)),
-            String::from(raw_text(raw_message, message_len)),
-        ),
+        Panic {
+            code: String::from(raw_text(raw_code, code_len)),
+            message: String::from(raw_text(raw_message, message_len)),
+            cancelled,
+        },
     )
 }
 

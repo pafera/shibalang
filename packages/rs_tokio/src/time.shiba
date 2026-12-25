@@ -1,0 +1,231 @@
+//! `tokio::time`.
+use std::error::Error
+use std::fmt
+use std::fmt::Debug
+use std::fmt::Display
+use std::ops::Add
+use std::ops::AddAssign
+use std::ops::Sub
+use std::ops::SubAssign
+pub use std::time::Duration
+
+use pkg::task
+use pkg::wait
+use pkg::wait::Interest
+
+/// A time on the clock of the runtime, which [`pause`] can stop.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Instant { std: std::time::Instant }
+
+impl Instant {
+    pub fn now() -> Instant {
+        Instant { std: wait::now() }
+    }
+    pub fn from_std(std: std::time::Instant) -> Instant {
+        Instant { std }
+    }
+    pub fn into_std(self) -> std::time::Instant {
+        self.std
+    }
+    /// The time since `earlier`; none if that is later.
+    pub fn duration_since(&self, earlier: Instant) -> Duration {
+        self.saturating_duration_since(earlier)
+    }
+    pub fn checked_duration_since(&self, earlier: Instant) -> Option<Duration> {
+        (self.std >= earlier.std).then(fn() { self.saturating_duration_since(earlier) })
+    }
+    pub fn saturating_duration_since(&self, earlier: Instant) -> Duration {
+        self.std.saturating_duration_since(earlier.std)
+    }
+    pub fn elapsed(&self) -> Duration {
+        Instant::now().saturating_duration_since(*self)
+    }
+    pub fn checked_add(&self, duration: Duration) -> Option<Instant> {
+        self.std.checked_add(duration).map(Instant::from_std)
+    }
+    pub fn checked_sub(&self, duration: Duration) -> Option<Instant> {
+        self.std.checked_sub(duration).map(Instant::from_std)
+    }
+}
+
+impl From<std::time::Instant> for Instant {
+    fn from(std: std::time::Instant) -> Instant {
+        Instant { std }
+    }
+}
+
+impl From<Instant> for std::time::Instant {
+    fn from(time: Instant) -> std::time::Instant {
+        time.std
+    }
+}
+
+impl Add<Duration> for Instant {
+    type Output = Instant
+    fn add(self, rhs: Duration) -> Instant {
+        Instant { std: self.std + rhs }
+    }
+}
+
+impl AddAssign<Duration> for Instant {
+    fn add_assign(&mut self, rhs: Duration) {
+        self.std += rhs
+    }
+}
+
+impl Sub<Duration> for Instant {
+    type Output = Instant
+    fn sub(self, rhs: Duration) -> Instant {
+        Instant { std: self.std - rhs }
+    }
+}
+
+impl SubAssign<Duration> for Instant {
+    fn sub_assign(&mut self, rhs: Duration) {
+        self.std -= rhs
+    }
+}
+
+impl Sub<Instant> for Instant {
+    type Output = Duration
+    fn sub(self, rhs: Instant) -> Duration {
+        self.saturating_duration_since(rhs)
+    }
+}
+
+impl Debug for Instant {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        self.std.fmt(f)
+    }
+}
+
+/// Run `f` with a clock that stands still, as `#[tokio::test(start_paused = true)]`
+/// runs a test: see [`pause`].
+pub fn paused<F, T>(f: F) -> T where F: FnOnce() -> T {
+    wait::with_frozen_clock(f)
+}
+
+/// Stop the clock of this task and those it spawns from now on. When all of them wait,
+/// it goes to the next time one of them waits for. Work of `spawn_blocking` keeps it
+/// from that. Panics if it stands still.
+pub fn pause() {
+    assert(wait::pause_clock(), "time is already frozen")
+}
+
+/// Let the clock go on. Panics if it does.
+pub fn resume() {
+    assert(wait::resume_clock(), "time is not frozen")
+}
+
+/// Put a clock that stands still forward. Panics if it does not.
+pub fn advance(duration: Duration) {
+    assert(wait::advance_clock(duration), "time is not frozen")
+    task::yield_now()
+}
+
+/// `duration` from now; one too long for the clock is 30 years, as in tokio.
+pub fn after(duration: Duration) -> Instant {
+    let now = Instant::now()
+    now.checked_add(duration).unwrap_or_else(fn() { now + Duration::from_secs(86400 * 365 * 30) })
+}
+
+/// Wait for `duration`.
+pub fn sleep(duration: Duration) {
+    sleep_until(after(duration))
+}
+
+/// Wait until `deadline`.
+pub fn sleep_until(deadline: Instant) {
+    let _: Option<()> = wait::until_at(Interest::Wake, Some(deadline.std), fn(_) { None })
+}
+
+/// Run `f`, for at most `limit`: past it `f` ends at its wait, dropping what it
+/// holds. Work that does not wait is not interrupted.
+pub fn timeout<F, T>(limit: Duration, f: F) -> Result<T, Elapsed> where F: FnOnce() -> T {
+    timeout_at(after(limit), f)
+}
+
+/// [`timeout`] with the time it ends.
+pub fn timeout_at<F, T>(deadline: Instant, f: F) -> Result<T, Elapsed> where F: FnOnce() -> T {
+    wait::limited(deadline.std, f).ok_or(Elapsed(()))
+}
+
+/// A `timeout` that passed.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Elapsed(())
+
+impl Display for Elapsed {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("deadline has elapsed")
+    }
+}
+
+impl Error for Elapsed {}
+
+/// What an [`Interval`] does about ticks nobody waited for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum MissedTickBehavior {
+    /// They follow at once.
+    #[default]
+    Burst
+    /// The next is a period from now.
+    Delay
+    /// They are left out; the next is where it would have been.
+    Skip
+}
+
+/// Ticks a period apart, the first at once.
+#[derive(Debug)]
+pub struct Interval {
+    next: Instant
+    period: Duration
+    missed: MissedTickBehavior
+}
+
+/// Ticks every `period`. Panics if it is zero.
+pub fn interval(period: Duration) -> Interval {
+    interval_at(Instant::now(), period)
+}
+
+/// Ticks every `period` from `start`.
+pub fn interval_at(start: Instant, period: Duration) -> Interval {
+    assert(!period.is_zero(), "`period` must be non-zero.")
+    Interval {
+        next: start,
+        period,
+        missed: MissedTickBehavior::Burst,
+    }
+}
+
+impl Interval {
+    /// Wait for the next tick.
+    pub fn tick(&mut self) -> Instant {
+        let at = self.next
+        sleep_until(at)
+        let now = Instant::now()
+        let next = at + self.period
+        self.next = if now <= next {
+            next
+        } else {
+            match self.missed {
+                MissedTickBehavior::Burst => next
+                MissedTickBehavior::Delay => now + self.period
+                MissedTickBehavior::Skip => {
+                    let late = now.duration_since(at).as_nanos() % self.period.as_nanos()
+                    now + self.period - Duration::from_nanos(u64::saturating_from(late))
+                }
+            }
+        }
+        at
+    }
+    /// The next tick is a period from now.
+    pub fn reset(&mut self) {
+        self.next = after(self.period)
+    }
+    pub fn period(&self) -> Duration {
+        self.period
+    }
+    pub fn set_missed_tick_behavior(&mut self, behavior: MissedTickBehavior) {
+        self.missed = behavior
+    }
+}

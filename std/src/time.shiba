@@ -267,6 +267,18 @@ impl Duration {
             },
         )
     }
+    /// `self + other`, or `MAX` when that is more.
+    pub fn saturating_add(&self, other: Duration) -> Duration {
+        self.checked_add(other).unwrap_or(Duration::MAX)
+    }
+    /// `self - other`, or none when `other` is longer.
+    pub fn saturating_sub(&self, other: Duration) -> Duration {
+        self.checked_sub(other).unwrap_or(Duration::ZERO)
+    }
+    /// How far apart the two are.
+    pub fn abs_diff(&self, other: Duration) -> Duration {
+        self.checked_sub(other).unwrap_or_else(fn() { other.saturating_sub(*self) })
+    }
     /// `self - other`, or `None` when `other` is longer.
     pub fn checked_sub(&self, other: Duration) -> Option<Duration> {
         if other > *self {

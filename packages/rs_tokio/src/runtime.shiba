@@ -1,0 +1,166 @@
+//! `tokio::runtime`: a task is a thread, so there is little to run.
+use std::fmt
+use std::fmt::Display
+use std::io
+use std::sync::Arc
+use std::sync::Mutex
+
+use pkg::task
+use pkg::task::JoinHandle
+use pkg::wait
+use pkg::wait::Home
+use pkg::wait::KeepClock
+
+/// Where tasks run.
+#[derive(Debug)]
+pub struct Runtime { handle: Handle }
+
+impl Runtime {
+    pub fn new() -> Result<Runtime, io::Error> {
+        Ok(Runtime { handle: Handle { home: Arc::new(Home::new()) } })
+    }
+    pub fn handle(&self) -> &Handle {
+        &self.handle
+    }
+    /// Run `f` here as a task.
+    pub fn block_on<F, T>(&self, f: F) -> T where F: FnOnce() -> T {
+        self.handle.block_on(f)
+    }
+    pub fn spawn<F, T>(
+        &self,
+        f: F,
+    ) -> JoinHandle<T> where F: FnOnce() -> T + Send + 'static, T: Send + 'static {
+        self.handle.spawn(f)
+    }
+    pub fn spawn_blocking<F, T>(
+        &self,
+        f: F,
+    ) -> JoinHandle<T> where F: FnOnce() -> T + Send + 'static, T: Send + 'static {
+        self.handle.spawn_blocking(f)
+    }
+    pub fn enter(&self) -> EnterGuard {
+        self.handle.enter()
+    }
+}
+
+/// A [`Runtime`], to share.
+#[derive(Clone)]
+pub struct Handle { home: Arc<Mutex<Home>> }
+
+impl fmt::Debug for Handle {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("Handle")
+    }
+}
+
+impl Handle {
+    /// The runtime of the task this is called in. Panics outside one.
+    pub fn current() -> Handle {
+        match Handle::try_current() {
+            Ok(handle) => handle
+            Err(e) => panic(&e.to_string())
+        }
+    }
+    /// The runtime of the task this is called in: the main thread, or one this
+    /// package started.
+    pub fn try_current() -> Result<Handle, TryCurrentError> {
+        if wait::inside() {
+            Ok(Handle { home: Arc::new(Home::current()) })
+        } else {
+            Err(TryCurrentError(()))
+        }
+    }
+    pub fn spawn<F, T>(
+        &self,
+        f: F,
+    ) -> JoinHandle<T> where F: FnOnce() -> T + Send + 'static, T: Send + 'static {
+        let _guard = self.enter()
+        task::spawn(f)
+    }
+    pub fn spawn_blocking<F, T>(
+        &self,
+        f: F,
+    ) -> JoinHandle<T> where F: FnOnce() -> T + Send + 'static, T: Send + 'static {
+        let _guard = self.enter()
+        task::spawn_blocking(f)
+    }
+    pub fn block_on<F, T>(&self, f: F) -> T where F: FnOnce() -> T {
+        let _guard = self.enter()
+        f()
+    }
+    /// Make this thread one of the runtime's until the guard is dropped.
+    pub fn enter(&self) -> EnterGuard {
+        EnterGuard { before: wait::set_inside(true), _clock: wait::enter_clock(&self.home) }
+    }
+}
+
+/// Leaves the runtime when dropped.
+pub struct EnterGuard {
+    before: bool
+    _clock: KeepClock
+}
+
+impl fmt::Debug for EnterGuard {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("EnterGuard")
+    }
+}
+
+impl Drop for EnterGuard {
+    fn drop(&mut self) {
+        let _ = wait::set_inside(self.before)
+    }
+}
+
+/// There is no runtime on this thread.
+#[derive(Debug)]
+pub struct TryCurrentError(())
+
+impl TryCurrentError {
+    pub fn is_missing_context(&self) -> bool {
+        true
+    }
+}
+
+impl Display for TryCurrentError {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(
+            "there is no reactor running, must be called from the context of a Tokio 1.x runtime",
+        )
+    }
+}
+
+impl std::error::Error for TryCurrentError {}
+
+/// Sets up a [`Runtime`]. What it is told is accepted and has no effect.
+#[derive(Debug)]
+pub struct Builder(())
+
+impl Builder {
+    pub fn new_multi_thread() -> Builder {
+        Builder(())
+    }
+    pub fn new_current_thread() -> Builder {
+        Builder(())
+    }
+    pub fn worker_threads(&mut self, count: usize) -> &mut Builder {
+        let _ = count
+        self
+    }
+    pub fn thread_name(&mut self, name: impl Into<String>) -> &mut Builder {
+        let _: String = name.into()
+        self
+    }
+    pub fn enable_all(&mut self) -> &mut Builder {
+        self
+    }
+    pub fn enable_io(&mut self) -> &mut Builder {
+        self
+    }
+    pub fn enable_time(&mut self) -> &mut Builder {
+        self
+    }
+    pub fn build(&mut self) -> Result<Runtime, io::Error> {
+        Runtime::new()
+    }
+}

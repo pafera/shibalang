@@ -1,0 +1,120 @@
+//! stdout:
+//! b
+//! 7 0
+//! drop 2
+//! 1
+//! drop 1
+//! 2
+//! 5
+//! drop 9
+//! 6
+//! 3
+//! 7
+//! 20 bc 2 7
+//! 9 3 [4]
+//! exit: 0
+// A `let` keeps the value a `&` borrows, not what an index or an argument in it makes.
+use std::cell::Cell
+use std::cell::RefCell
+use std::collections::Map
+use std::sync::Mutex
+
+struct D(usize)
+
+impl Drop for D {
+    fn drop(&mut self) {
+        println("drop {}", self.0)
+    }
+}
+
+struct Add<'a>(&'a mut i32)
+
+impl Drop for Add<'_> {
+    fn drop(&mut self) {
+        *self.0 += 1
+    }
+}
+
+fn ix(d: &D) -> usize {
+    d.0
+}
+
+fn zero(a: &Add) -> usize {
+    usize::saturating_from(*a.0) - 1
+}
+
+struct Pair {
+    a: usize
+    b: Cell<i32>
+}
+
+const K: [i32; 3] = [1, 2, 3]
+
+fn text() -> String {
+    "abc".to_string()
+}
+
+fn pick<'a>(v: &'a [Pair], d: &D) -> &'a Pair {
+    &v[d.0]
+}
+
+fn main() {
+    let table = vec!["a", "b"]
+    let m = Mutex::new(1usize)
+    let hot = true
+    let s = if hot {
+        &table[*m.lock()]
+    } else {
+        &table[0]
+    }
+    *m.lock() = 0
+    println("{s}")
+    let mut map = Map::new()
+    let _ = map.insert("k".to_string(), 7)
+    let key = RefCell::new("k".to_string())
+    let v = if hot {
+        &map[key.borrow().as_str()]
+    } else {
+        &0
+    }
+    key.borrow_mut().clear()
+    println("{v} {}", key.borrow().len())
+    let part = match table.len() {
+        2 => &table[..ix(&D(2)) - 1]
+        _ => &table[..]
+    }
+    println("{}", part.len())
+    let pairs = vec![Pair { a: 1, b: Cell::new(1) }, Pair { a: 2, b: Cell::new(2) }]
+    let a = &pick(&pairs, &D(1)).a
+    println("{a}")
+    // The value itself is kept, through a field, an index and a method's result.
+    let n = &Pair { a: 5, b: Cell::new(0) }.a
+    println("{n}")
+    let mut count = 1
+    let first = &vec![6, 5][ix(&D(9)) - 9]
+    println("{first}")
+    let w = if hot {
+        &table[zero(&Add(&mut count))]
+    } else {
+        &table[1]
+    }
+    count += 1
+    println("{count}")
+    let b = if hot {
+        &mut Pair { a: 0, b: Cell::new(6) }.b
+    } else {
+        &mut Cell::new(0)
+    }
+    b.set(b.get() + i32::saturating_from(w.len()))
+    println("{}", b.get())
+    let n = table.len()
+    let x = &[n + 9, 20][n - 1]
+    let y = &(&text())[1..]
+    let z = &mut K[1]
+    let held = &(*Box::new(Pair { a: 7, b: Cell::new(0) })).a
+    println("{x} {y} {z} {held}")
+    *z = 9
+    let list = &mut *&mut vec![3]
+    list.push(4)
+    println("{z} {} {:?}", list[0], &(&list)[1..])
+}

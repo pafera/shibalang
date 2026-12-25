@@ -1,0 +1,147 @@
+//! stdout:
+//! abc abc
+//! one one
+//! one
+//! two
+//! three
+//! abc abc
+//! one! one! one! one!
+//! four abc
+//! exit: 0
+// A borrow through a `Box` ends with the box, but what the box's value itself
+// borrows does not.
+trait Say {
+    fn say(&self) -> String
+}
+
+struct Text<'a> { text: &'a str }
+
+impl<'a> Text<'a> {
+    fn whole(&self) -> &'a str {
+        self.text
+    }
+}
+
+impl Say for Text<'_> {
+    fn say(&self) -> String {
+        self.text.to_string()
+    }
+}
+
+struct Node {
+    name: String
+    next: Option<Box<Node>>
+}
+
+impl Node {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn next_mut(&mut self) -> &mut Option<Box<Node>> {
+        &mut self.next
+    }
+}
+
+fn out_of_a_box(s: &str) -> &str {
+    let b = Box::new(Text { text: s })
+    b.whole()
+}
+
+fn field_of_a_box(s: &str) -> &str {
+    let b = Box::new(Text { text: s })
+    b.text
+}
+
+fn field_of_a_boxed_argument<'a>(b: Box<Text<'a>>) -> &'a str {
+    b.text
+}
+
+fn method_of_a_boxed_argument<'a>(b: Box<Text<'a>>) -> &'a str {
+    let whole = b.whole()
+    whole
+}
+
+struct Holder<'a> { node: &'a mut Node }
+
+fn through_a_boxed_mut<'a>(b: Box<Holder<'a>>) -> &'a mut String {
+    &mut b.node.name
+}
+
+struct Shared<'a> { node: &'a Box<Node> }
+
+impl<'a> Shared<'a> {
+    fn name(&self) -> &'a str {
+        self.node.name()
+    }
+    fn field(&self) -> &'a str {
+        &self.node.name
+    }
+}
+
+fn first<'a>(nodes: &[&'a Box<Node>]) -> &'a str {
+    for node in nodes {
+        return node.name()
+    }
+    ""
+}
+
+fn twice<'a>(node: &&'a Box<Node>) -> &'a str {
+    &(***node).name
+}
+
+fn boxed_reference(n: &Node) -> &str {
+    let b = Box::new(n)
+    b.name()
+}
+
+fn of_an_argument(b: &Box<Node>) -> &str {
+    b.name()
+}
+
+fn leaked(name: &str) -> &'static mut Node {
+    let b = Box::new(Node { name: name.to_string(), next: None })
+    Box::leak(b)
+}
+
+fn last(node: &mut Node) -> &mut Node {
+    let mut at = node
+    while at.next.is_some() {
+        at = at.next.as_mut().unwrap()
+    }
+    at
+}
+
+fn push(node: &mut Node, name: &str) {
+    *last(node).next_mut() = Some(Box::new(Node { name: name.to_string(), next: None }))
+}
+
+fn make(s: &str) -> Box<dyn Say + '_> {
+    let b = Box::new(Text { text: s })
+    Box::new(Text { text: b.whole() })
+}
+
+fn main() {
+    let s = "abc".to_string()
+    println("{} {}", out_of_a_box(&s), field_of_a_box(&s))
+    let mut b = Box::new(Node { name: "one".to_string(), next: None })
+    println("{} {}", boxed_reference(&b), of_an_argument(&b))
+    push(&mut b, "two")
+    push(&mut b, "three")
+    let mut at = &b
+    loop {
+        println("{}", at.name())
+        let Some(next) = &at.next else {
+            break
+        }
+        at = next
+    }
+    println(
+        "{} {}",
+        field_of_a_boxed_argument(Box::new(Text { text: &s })),
+        method_of_a_boxed_argument(Box::new(Text { text: &s })),
+    )
+    through_a_boxed_mut(Box::new(Holder { node: &mut b })).push_str("!")
+    let shared = Shared { node: &b }
+    println("{} {} {} {}", shared.name(), shared.field(), first(&[&b]), twice(&&b))
+    println("{} {}", leaked("four").name(), make(&s).say())
+}

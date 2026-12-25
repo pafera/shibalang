@@ -142,7 +142,12 @@ impl Checker<'_, '_> {
                     // `map.insert(..)` is the idiom, and a warning there is
                     // noise that trains the reader to ignore it. `W0004`
                     // (`#[must_use]`, e.g. `Result`) applies everywhere.
-                    let warned = self.check_discarded(tail, natural);
+                    let mut warned = self.check_discarded(tail, natural);
+                    if matches!(self.tcx().kind(resolved), TyKind::Infer(_)) {
+                        // Only the use can tell: `()`, if nothing else does.
+                        self.open_units.push(natural);
+                        warned = true;
+                    }
                     if fn_body && !warned && !self.routinely_ignored(tail, resolved) {
                         self.warn(
                             codes::W0007,

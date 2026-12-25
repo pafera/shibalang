@@ -1,0 +1,29 @@
+//! stdout:
+//! Ok(Some("PY"))
+//! exit: 0
+// `?` in a closure whose result only its last expression gives.
+fn py() -> Option<String> {
+    Some("py".to_string())
+}
+
+fn why(p: &str) -> Option<String> {
+    Some(p.to_uppercase())
+}
+
+fn run<F, T>(f: F) -> Result<T, String> where F: FnOnce() -> T {
+    Ok(f())
+}
+
+fn all() -> Result<Option<String>, String> {
+    let r = run(
+        move fn() {
+            let p = py()?
+            why(&p)
+        },
+    )?
+    Ok(r)
+}
+
+fn main() {
+    println("{:?}", all())
+}

@@ -299,6 +299,12 @@ pub enum Region {
     Infer(RegionVar),
 }
 
+impl Region {
+    /// A lifetime that nothing names, inside a `fn` type: `Erased` would read
+    /// there as one of that type's own, for any caller to choose.
+    pub const UNNAMED: Region = Region::Infer(RegionVar(u32::MAX));
+}
+
 /// An inference variable standing for a type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct InferVar(pub u32);

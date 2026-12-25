@@ -1,0 +1,240 @@
+//! `LengthDelimitedCodec`.
+use std::fmt
+use std::fmt::Display
+use std::io
+
+use rs_bytes::Buf
+use rs_bytes::BufMut
+use rs_bytes::Bytes
+use rs_bytes::BytesMut
+use rs_tokio::io::AsyncRead
+use rs_tokio::io::AsyncWrite
+
+use pkg::codec::framed::Decoder
+use pkg::codec::framed::Encoder
+use pkg::codec::framed::Framed
+use pkg::codec::framed::FramedRead
+use pkg::codec::framed::FramedWrite
+
+/// Says how the length before each message is written.
+#[derive(Clone, Copy, Debug)]
+pub struct Builder {
+    max_frame_len: usize
+    length_field_len: usize
+    length_field_offset: usize
+    length_adjustment: isize
+    num_skip: Option<usize>
+    big_endian: bool
+}
+
+impl Builder {
+    /// Four bytes, the highest first, and messages of up to 8 MiB.
+    pub fn new() -> Builder {
+        Builder {
+            max_frame_len: 8 * 1024 * 1024,
+            length_field_len: 4,
+            length_field_offset: 0,
+            length_adjustment: 0,
+            num_skip: None,
+            big_endian: true,
+        }
+    }
+    pub fn big_endian(&mut self) -> &mut Builder {
+        self.big_endian = true
+        self
+    }
+    pub fn little_endian(&mut self) -> &mut Builder {
+        self.big_endian = false
+        self
+    }
+    pub fn native_endian(&mut self) -> &mut Builder {
+        self.big_endian = 1u16.to_ne_bytes()[1] == 1
+        self
+    }
+    /// The longest message there may be.
+    pub fn max_frame_length(&mut self, length: usize) -> &mut Builder {
+        self.max_frame_len = length
+        self
+    }
+    /// How many bytes the length takes, 1 to 8.
+    pub fn length_field_length(&mut self, length: usize) -> &mut Builder {
+        assert(length > 0 && length <= 8, "invalid length field length")
+        self.length_field_len = length
+        self
+    }
+    /// How many bytes come before the length.
+    pub fn length_field_offset(&mut self, offset: usize) -> &mut Builder {
+        self.length_field_offset = offset
+        self
+    }
+    /// What to add to the length to get that of the message.
+    pub fn length_adjustment(&mut self, adjustment: isize) -> &mut Builder {
+        self.length_adjustment = adjustment
+        self
+    }
+    /// How many bytes to drop before the message, if not all up to the length's end.
+    pub fn num_skip(&mut self, count: usize) -> &mut Builder {
+        self.num_skip = Some(count)
+        self
+    }
+    pub fn new_codec(&self) -> LengthDelimitedCodec {
+        let mut codec = LengthDelimitedCodec {
+            builder: *self,
+            waiting_for: None,
+        }
+        codec.set_max_frame_length(self.max_frame_len)
+        codec
+    }
+    pub fn new_read<T>(&self, io: T) -> FramedRead<T, LengthDelimitedCodec> where T: AsyncRead {
+        FramedRead::new(io, self.new_codec())
+    }
+    pub fn new_write<T>(&self, io: T) -> FramedWrite<T, LengthDelimitedCodec> where T: AsyncWrite {
+        FramedWrite::new(io, self.new_codec())
+    }
+    pub fn new_framed<T>(&self, io: T) -> Framed<T, LengthDelimitedCodec> where T: AsyncRead +
+        AsyncWrite {
+        Framed::new(io, self.new_codec())
+    }
+    /// The longest message whose length fits its bytes.
+    fn longest(&self) -> usize {
+        let bits = 8 * u32::try_from(self.length_field_len).unwrap_or(8)
+        let field = if bits >= 64 {
+            u64::MAX
+        } else {
+            (1 << bits) - 1
+        }
+        usize::saturating_from(field).saturating_add_signed(self.length_adjustment)
+    }
+    fn skip(&self) -> usize {
+        self.num_skip.unwrap_or(self.length_field_offset + self.length_field_len)
+    }
+}
+
+impl Default for Builder {
+    fn default() -> Builder {
+        Builder::new()
+    }
+}
+
+/// Messages with their length before them.
+#[derive(Clone, Debug)]
+pub struct LengthDelimitedCodec {
+    builder: Builder
+    /// The length of the message whose length has been taken out of the buffer.
+    waiting_for: Option<usize>
+}
+
+fn too_long() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, "provided length would overflow after adjustment")
+}
+
+fn too_big(kind: io::ErrorKind) -> io::Error {
+    io::Error::new(kind, &LengthDelimitedCodecError(()).to_string())
+}
+
+impl LengthDelimitedCodec {
+    pub fn new() -> LengthDelimitedCodec {
+        Builder::new().new_codec()
+    }
+    pub fn builder() -> Builder {
+        Builder::new()
+    }
+    pub fn max_frame_length(&self) -> usize {
+        self.builder.max_frame_len
+    }
+    /// At most `length` bytes, or as many as the length's bytes can tell.
+    pub fn set_max_frame_length(&mut self, length: usize) {
+        self.builder.max_frame_len = length.min(self.builder.longest())
+    }
+    fn decode_head(&mut self, buffer: &mut BytesMut) -> Result<Option<usize>, io::Error> {
+        let builder = &self.builder
+        let field_end = builder.length_field_offset + builder.length_field_len
+        if buffer.len() < field_end.max(builder.num_skip.unwrap_or(0)) {
+            return Ok(None)
+        }
+        let mut field = &buffer[builder.length_field_offset..field_end]
+        let length = if builder.big_endian {
+            field.get_uint(builder.length_field_len)
+        } else {
+            field.get_uint_le(builder.length_field_len)
+        }
+        if length > u64::saturating_from(builder.max_frame_len) {
+            return Err(too_big(io::ErrorKind::InvalidData))
+        }
+        let Some(length) = usize::try_from(length).ok().and_then(
+            fn(length) { length.checked_add_signed(builder.length_adjustment) },
+        ) else {
+            return Err(too_long())
+        }
+        buffer.advance(builder.skip())
+        buffer.reserve(length.saturating_sub(buffer.len()))
+        Ok(Some(length))
+    }
+}
+
+impl Default for LengthDelimitedCodec {
+    fn default() -> LengthDelimitedCodec {
+        LengthDelimitedCodec::new()
+    }
+}
+
+impl Decoder for LengthDelimitedCodec {
+    type Item = BytesMut
+    type Error = io::Error
+    fn decode(&mut self, buffer: &mut BytesMut) -> Result<Option<BytesMut>, io::Error> {
+        let length = match self.waiting_for {
+            Some(length) => length
+            None => {
+                let Some(length) = self.decode_head(buffer)? else {
+                    return Ok(None)
+                }
+                self.waiting_for = Some(length)
+                length
+            }
+        }
+        if buffer.len() < length {
+            return Ok(None)
+        }
+        self.waiting_for = None
+        Ok(Some(buffer.split_to(length)))
+    }
+}
+
+impl Encoder<Bytes> for LengthDelimitedCodec {
+    type Error = io::Error
+    fn encode(&mut self, item: Bytes, buffer: &mut BytesMut) -> Result<(), io::Error> {
+        let builder = &self.builder
+        if item.len() > builder.max_frame_len {
+            return Err(too_big(io::ErrorKind::InvalidInput))
+        }
+        let adjustment = builder.length_adjustment
+        let length = if adjustment < 0 {
+            item.len().checked_add(adjustment.unsigned_abs())
+        } else {
+            item.len().checked_sub(adjustment.unsigned_abs())
+        }
+        let Some(length) = length else {
+            return Err(too_long())
+        }
+        buffer.reserve(builder.length_field_len + item.len())
+        if builder.big_endian {
+            buffer.put_uint(u64::saturating_from(length), builder.length_field_len)
+        } else {
+            buffer.put_uint_le(u64::saturating_from(length), builder.length_field_len)
+        }
+        buffer.put_slice(&item)
+        Ok(())
+    }
+}
+
+/// A message was longer than allowed.
+#[derive(Debug)]
+pub struct LengthDelimitedCodecError(())
+
+impl Display for LengthDelimitedCodecError {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("frame size too big")
+    }
+}
+
+impl std::error::Error for LengthDelimitedCodecError {}

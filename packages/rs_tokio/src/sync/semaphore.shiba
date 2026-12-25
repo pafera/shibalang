@@ -1,0 +1,235 @@
+//! `tokio::sync::Semaphore`: permits, given in the order they were asked for.
+use std::collections::VecDeque
+use std::error::Error
+use std::fmt
+use std::fmt::Display
+use std::sync::Arc
+use std::sync::Mutex
+
+use pkg::wait
+use pkg::wait::Interest
+use pkg::wait::Waiters
+
+/// Permits to share out.
+pub struct Semaphore { state: Mutex<Permits> }
+
+struct Permits {
+    free: usize
+    closed: bool
+    /// Who waits, by number, in order.
+    queue: VecDeque<u64>
+    waiters: Waiters
+}
+
+/// A place in the queue, given up when the wait ends either way.
+struct Place<'a> {
+    of: &'a Semaphore
+    id: u64
+}
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        let mut state = self.of.state.lock()
+        state.queue.retain(fn(id) { *id != self.id })
+        state.waiters.wake()
+    }
+}
+
+impl Semaphore {
+    pub const fn new(permits: usize) -> Semaphore {
+        Semaphore { state: Mutex::new(
+            Permits {
+                free: permits,
+                closed: false,
+                queue: VecDeque::new(),
+                waiters: Waiters::new(),
+            },
+        ) }
+    }
+    pub const fn const_new(permits: usize) -> Semaphore {
+        Semaphore::new(permits)
+    }
+    /// How many permits nobody holds.
+    pub fn available_permits(&self) -> usize {
+        self.state.lock().free
+    }
+    pub fn add_permits(&self, count: usize) {
+        let mut state = self.state.lock()
+        state.free += count
+        state.waiters.wake()
+    }
+    /// Give no more permits: whoever waits gets an error.
+    pub fn close(&self) {
+        let mut state = self.state.lock()
+        state.closed = true
+        state.waiters.wake()
+    }
+    pub fn is_closed(&self) -> bool {
+        self.state.lock().closed
+    }
+    /// Take `count` permits, in turn.
+    pub(package) fn take(&self, count: usize) -> Result<(), AcquireError> {
+        let place = Place {
+            of: self,
+            id: wait::fresh_id(),
+        }
+        self.state.lock().queue.push_back(place.id)
+        wait::until(
+            Interest::Wake,
+            fn(me) {
+                let mut state = self.state.lock()
+                if state.closed {
+                    return Some(Err(AcquireError(())))
+                }
+                if state.queue.front() == Some(&place.id) && state.free >= count {
+                    state.free -= count
+                    return Some(Ok(()))
+                }
+                state.waiters.add(me)
+                None
+            },
+        )
+    }
+    pub(package) fn try_take(&self, count: usize) -> Result<(), TryAcquireError> {
+        let mut state = self.state.lock()
+        if state.closed {
+            return Err(TryAcquireError::Closed)
+        }
+        if state.free < count || !state.queue.is_empty() {
+            return Err(TryAcquireError::NoPermits)
+        }
+        state.free -= count
+        Ok(())
+    }
+    /// Wait for a permit, given back when dropped.
+    pub fn acquire(&self) -> Result<SemaphorePermit, AcquireError> {
+        self.acquire_many(1)
+    }
+    pub fn acquire_many(&self, count: u32) -> Result<SemaphorePermit, AcquireError> {
+        self.take(count as usize)?
+        Ok(
+            SemaphorePermit {
+                of: self,
+                count: count as usize,
+            },
+        )
+    }
+    pub fn try_acquire(&self) -> Result<SemaphorePermit, TryAcquireError> {
+        self.try_acquire_many(1)
+    }
+    pub fn try_acquire_many(&self, count: u32) -> Result<SemaphorePermit, TryAcquireError> {
+        self.try_take(count as usize)?
+        Ok(
+            SemaphorePermit {
+                of: self,
+                count: count as usize,
+            },
+        )
+    }
+    /// [`acquire`](Semaphore::acquire), with a permit that keeps the semaphore.
+    pub fn acquire_owned(self: Arc<Semaphore>) -> Result<OwnedSemaphorePermit, AcquireError> {
+        self.take(1)?
+        Ok(
+            OwnedSemaphorePermit {
+                of: self,
+                count: 1,
+            },
+        )
+    }
+    pub fn try_acquire_owned(self: Arc<Semaphore>) -> Result<
+        OwnedSemaphorePermit,
+        TryAcquireError,
+    > {
+        self.try_take(1)?
+        Ok(
+            OwnedSemaphorePermit {
+                of: self,
+                count: 1,
+            },
+        )
+    }
+}
+
+impl fmt::Debug for Semaphore {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("Semaphore {{ permits: {} }}", self.available_permits()))
+    }
+}
+
+/// Permits, given back when dropped.
+#[derive(Debug)]
+pub struct SemaphorePermit<'a> {
+    of: &'a Semaphore
+    count: usize
+}
+
+impl SemaphorePermit<'_> {
+    /// Never give it back.
+    pub fn forget(self) {
+        let mut permit = self
+        permit.count = 0
+    }
+}
+
+impl Drop for SemaphorePermit<'_> {
+    fn drop(&mut self) {
+        if self.count > 0 {
+            self.of.add_permits(self.count)
+        }
+    }
+}
+
+/// Permits of a shared semaphore, given back when dropped.
+#[derive(Debug)]
+pub struct OwnedSemaphorePermit {
+    of: Arc<Semaphore>
+    count: usize
+}
+
+impl OwnedSemaphorePermit {
+    /// Never give it back.
+    pub fn forget(self) {
+        let mut permit = self
+        permit.count = 0
+    }
+}
+
+impl Drop for OwnedSemaphorePermit {
+    fn drop(&mut self) {
+        if self.count > 0 {
+            self.of.add_permits(self.count)
+        }
+    }
+}
+
+/// The semaphore was closed.
+#[derive(Debug)]
+pub struct AcquireError(())
+
+impl Display for AcquireError {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("semaphore closed")
+    }
+}
+
+impl Error for AcquireError {}
+
+/// Why there is no permit now.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TryAcquireError {
+    Closed
+    NoPermits
+}
+
+impl Display for TryAcquireError {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(
+            match self {
+                TryAcquireError::Closed => "semaphore closed"
+                TryAcquireError::NoPermits => "no permits available"
+            },
+        )
+    }
+}
+
+impl Error for TryAcquireError {}

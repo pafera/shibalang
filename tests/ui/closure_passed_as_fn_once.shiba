@@ -1,0 +1,36 @@
+// A closure that runs once may hand on the `&mut` it holds, once, and for no
+// longer than what it borrows.
+fn once<F, R>(f: F) -> R where F: FnOnce() -> R { f() }
+
+fn same<F>(f: F) -> F where F: FnOnce() { f }
+
+fn of_a_local() -> &'static mut i32 {
+    let mut n = 1
+    once(fn() { &mut n })
+//~ E0805 9:10
+}
+
+fn of_its_own() {
+    let mut v = vec![1]
+    let held = once(move fn() { &mut v })
+//~ E0805 15:31
+    held.push(2)
+}
+
+fn used_while_lent() {
+    let mut v = vec![1]
+    let held = once(fn() { &mut v })
+    v.push(2)
+//~ E0802 23:5
+    held.push(3)
+}
+
+fn twice() {
+    let mut n = 1
+    let f = same(fn() { n += 1 })
+    f()
+    f()
+//~ E0801 32:5
+}
+
+fn main() {}

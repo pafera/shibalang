@@ -238,14 +238,15 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
         self.next - 1
     }
 
-    /// Every region a fresh variable.
+    /// Every region of an inferred type a fresh variable.
     pub(super) fn renumber(&mut self, ty: Ty) -> Ty {
         let mut next = self.next;
-        let out = map(self.ctxt, ty, Site::Plain, false, &mut |_| {
+        let out = map(self.ctxt, ty, Site::Inferred, false, &mut |_| {
             next += 1;
             infer(next - 1)
         });
         self.next = next;
+        self.objects_outlive(out);
         out
     }
 
@@ -261,7 +262,7 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
             &mut |region| match region {
                 Region::Static => infer(STATIC),
                 Region::Param(index) if index < named => infer(1 + index),
-                Region::Infer(_) => region,
+                Region::Infer(_) if region != Region::UNNAMED => region,
                 _ => {
                     next += 1;
                     infer(next - 1)
@@ -272,13 +273,27 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
         out
     }
 
+    /// `&'r (dyn Tr + 'x)` needs `'x: 'r`, for each such type in `ty`.
+    fn objects_outlive(&mut self, ty: Ty) {
+        let tcx = self.tcx();
+        let mut stack = vec![ty];
+        while let Some(ty) = stack.pop() {
+            if let TyKind::Ref(Region::Infer(short), _, inner) = tcx.kind(ty) {
+                if let TyKind::Dyn(_, _, Region::Infer(long)) = tcx.kind(inner) {
+                    self.outlives(long.0, short.0);
+                }
+            }
+            stack.extend(super::free_parts(tcx, ty));
+        }
+    }
+
     /// A named region of the body's own, as `own` gives it (`Param` below the
     /// body's own count is one of them; anything else is fresh).
     pub(super) fn own_region(&mut self, region: Region) -> Region {
         match region {
             Region::Static => infer(STATIC),
             Region::Param(index) if index < self.named => infer(1 + index),
-            Region::Infer(_) => region,
+            Region::Infer(_) if region != Region::UNNAMED => region,
             _ => infer(self.fresh()),
         }
     }

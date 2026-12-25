@@ -1,0 +1,6 @@
+//! The zones of `Chile`; made by tools/generate.py.
+use pkg::Tz
+
+pub const CONTINENTAL: Tz = Tz::ChileContinental
+
+pub const EASTER_ISLAND: Tz = Tz::ChileEasterIsland

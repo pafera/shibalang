@@ -1,0 +1,360 @@
+//! The zones of `America`; made by tools/generate.py.
+use pkg::Tz
+
+pub const ADAK: Tz = Tz::AmericaAdak
+
+pub const ANCHORAGE: Tz = Tz::AmericaAnchorage
+
+pub const ANGUILLA: Tz = Tz::AmericaAnguilla
+
+pub const ANTIGUA: Tz = Tz::AmericaAntigua
+
+pub const ARAGUAINA: Tz = Tz::AmericaAraguaina
+
+pub const ARUBA: Tz = Tz::AmericaAruba
+
+pub const ASUNCION: Tz = Tz::AmericaAsuncion
+
+pub const ATIKOKAN: Tz = Tz::AmericaAtikokan
+
+pub const ATKA: Tz = Tz::AmericaAtka
+
+pub const BAHIA: Tz = Tz::AmericaBahia
+
+pub const BAHIA_BANDERAS: Tz = Tz::AmericaBahiaBanderas
+
+pub const BARBADOS: Tz = Tz::AmericaBarbados
+
+pub const BELEM: Tz = Tz::AmericaBelem
+
+pub const BELIZE: Tz = Tz::AmericaBelize
+
+pub const BLANC_SABLON: Tz = Tz::AmericaBlancSablon
+
+pub const BOA_VISTA: Tz = Tz::AmericaBoaVista
+
+pub const BOGOTA: Tz = Tz::AmericaBogota
+
+pub const BOISE: Tz = Tz::AmericaBoise
+
+pub const BUENOS_AIRES: Tz = Tz::AmericaBuenosAires
+
+pub const CAMBRIDGE_BAY: Tz = Tz::AmericaCambridgeBay
+
+pub const CAMPO_GRANDE: Tz = Tz::AmericaCampoGrande
+
+pub const CANCUN: Tz = Tz::AmericaCancun
+
+pub const CARACAS: Tz = Tz::AmericaCaracas
+
+pub const CATAMARCA: Tz = Tz::AmericaCatamarca
+
+pub const CAYENNE: Tz = Tz::AmericaCayenne
+
+pub const CAYMAN: Tz = Tz::AmericaCayman
+
+pub const CHICAGO: Tz = Tz::AmericaChicago
+
+pub const CHIHUAHUA: Tz = Tz::AmericaChihuahua
+
+pub const CIUDAD_JUAREZ: Tz = Tz::AmericaCiudadJuarez
+
+pub const CORAL_HARBOUR: Tz = Tz::AmericaCoralHarbour
+
+pub const CORDOBA: Tz = Tz::AmericaCordoba
+
+pub const COSTA_RICA: Tz = Tz::AmericaCostaRica
+
+pub const COYHAIQUE: Tz = Tz::AmericaCoyhaique
+
+pub const CRESTON: Tz = Tz::AmericaCreston
+
+pub const CUIABA: Tz = Tz::AmericaCuiaba
+
+pub const CURACAO: Tz = Tz::AmericaCuracao
+
+pub const DANMARKSHAVN: Tz = Tz::AmericaDanmarkshavn
+
+pub const DAWSON: Tz = Tz::AmericaDawson
+
+pub const DAWSON_CREEK: Tz = Tz::AmericaDawsonCreek
+
+pub const DENVER: Tz = Tz::AmericaDenver
+
+pub const DETROIT: Tz = Tz::AmericaDetroit
+
+pub const DOMINICA: Tz = Tz::AmericaDominica
+
+pub const EDMONTON: Tz = Tz::AmericaEdmonton
+
+pub const EIRUNEPE: Tz = Tz::AmericaEirunepe
+
+pub const EL_SALVADOR: Tz = Tz::AmericaElSalvador
+
+pub const ENSENADA: Tz = Tz::AmericaEnsenada
+
+pub const FORT_NELSON: Tz = Tz::AmericaFortNelson
+
+pub const FORT_WAYNE: Tz = Tz::AmericaFortWayne
+
+pub const FORTALEZA: Tz = Tz::AmericaFortaleza
+
+pub const GLACE_BAY: Tz = Tz::AmericaGlaceBay
+
+pub const GODTHAB: Tz = Tz::AmericaGodthab
+
+pub const GOOSE_BAY: Tz = Tz::AmericaGooseBay
+
+pub const GRAND_TURK: Tz = Tz::AmericaGrandTurk
+
+pub const GRENADA: Tz = Tz::AmericaGrenada
+
+pub const GUADELOUPE: Tz = Tz::AmericaGuadeloupe
+
+pub const GUATEMALA: Tz = Tz::AmericaGuatemala
+
+pub const GUAYAQUIL: Tz = Tz::AmericaGuayaquil
+
+pub const GUYANA: Tz = Tz::AmericaGuyana
+
+pub const HALIFAX: Tz = Tz::AmericaHalifax
+
+pub const HAVANA: Tz = Tz::AmericaHavana
+
+pub const HERMOSILLO: Tz = Tz::AmericaHermosillo
+
+pub const INDIANAPOLIS: Tz = Tz::AmericaIndianapolis
+
+pub const INUVIK: Tz = Tz::AmericaInuvik
+
+pub const IQALUIT: Tz = Tz::AmericaIqaluit
+
+pub const JAMAICA: Tz = Tz::AmericaJamaica
+
+pub const JUJUY: Tz = Tz::AmericaJujuy
+
+pub const JUNEAU: Tz = Tz::AmericaJuneau
+
+pub const KNOX_IN: Tz = Tz::AmericaKnoxIN
+
+pub const KRALENDIJK: Tz = Tz::AmericaKralendijk
+
+pub const LA_PAZ: Tz = Tz::AmericaLaPaz
+
+pub const LIMA: Tz = Tz::AmericaLima
+
+pub const LOS_ANGELES: Tz = Tz::AmericaLosAngeles
+
+pub const LOUISVILLE: Tz = Tz::AmericaLouisville
+
+pub const LOWER_PRINCES: Tz = Tz::AmericaLowerPrinces
+
+pub const MACEIO: Tz = Tz::AmericaMaceio
+
+pub const MANAGUA: Tz = Tz::AmericaManagua
+
+pub const MANAUS: Tz = Tz::AmericaManaus
+
+pub const MARIGOT: Tz = Tz::AmericaMarigot
+
+pub const MARTINIQUE: Tz = Tz::AmericaMartinique
+
+pub const MATAMOROS: Tz = Tz::AmericaMatamoros
+
+pub const MAZATLAN: Tz = Tz::AmericaMazatlan
+
+pub const MENDOZA: Tz = Tz::AmericaMendoza
+
+pub const MENOMINEE: Tz = Tz::AmericaMenominee
+
+pub const MERIDA: Tz = Tz::AmericaMerida
+
+pub const METLAKATLA: Tz = Tz::AmericaMetlakatla
+
+pub const MEXICO_CITY: Tz = Tz::AmericaMexicoCity
+
+pub const MIQUELON: Tz = Tz::AmericaMiquelon
+
+pub const MONCTON: Tz = Tz::AmericaMoncton
+
+pub const MONTERREY: Tz = Tz::AmericaMonterrey
+
+pub const MONTEVIDEO: Tz = Tz::AmericaMontevideo
+
+pub const MONTREAL: Tz = Tz::AmericaMontreal
+
+pub const MONTSERRAT: Tz = Tz::AmericaMontserrat
+
+pub const NASSAU: Tz = Tz::AmericaNassau
+
+pub const NEW_YORK: Tz = Tz::AmericaNewYork
+
+pub const NIPIGON: Tz = Tz::AmericaNipigon
+
+pub const NOME: Tz = Tz::AmericaNome
+
+pub const NORONHA: Tz = Tz::AmericaNoronha
+
+pub const NUUK: Tz = Tz::AmericaNuuk
+
+pub const OJINAGA: Tz = Tz::AmericaOjinaga
+
+pub const PANAMA: Tz = Tz::AmericaPanama
+
+pub const PANGNIRTUNG: Tz = Tz::AmericaPangnirtung
+
+pub const PARAMARIBO: Tz = Tz::AmericaParamaribo
+
+pub const PHOENIX: Tz = Tz::AmericaPhoenix
+
+pub const PORTAU_PRINCE: Tz = Tz::AmericaPortauPrince
+
+pub const PORT_OF_SPAIN: Tz = Tz::AmericaPortOfSpain
+
+pub const PORTO_ACRE: Tz = Tz::AmericaPortoAcre
+
+pub const PORTO_VELHO: Tz = Tz::AmericaPortoVelho
+
+pub const PUERTO_RICO: Tz = Tz::AmericaPuertoRico
+
+pub const PUNTA_ARENAS: Tz = Tz::AmericaPuntaArenas
+
+pub const RAINY_RIVER: Tz = Tz::AmericaRainyRiver
+
+pub const RANKIN_INLET: Tz = Tz::AmericaRankinInlet
+
+pub const RECIFE: Tz = Tz::AmericaRecife
+
+pub const REGINA: Tz = Tz::AmericaRegina
+
+pub const RESOLUTE: Tz = Tz::AmericaResolute
+
+pub const RIO_BRANCO: Tz = Tz::AmericaRioBranco
+
+pub const ROSARIO: Tz = Tz::AmericaRosario
+
+pub const SANTA_ISABEL: Tz = Tz::AmericaSantaIsabel
+
+pub const SANTAREM: Tz = Tz::AmericaSantarem
+
+pub const SANTIAGO: Tz = Tz::AmericaSantiago
+
+pub const SANTO_DOMINGO: Tz = Tz::AmericaSantoDomingo
+
+pub const SAO_PAULO: Tz = Tz::AmericaSaoPaulo
+
+pub const SCORESBYSUND: Tz = Tz::AmericaScoresbysund
+
+pub const SHIPROCK: Tz = Tz::AmericaShiprock
+
+pub const SITKA: Tz = Tz::AmericaSitka
+
+pub const ST_BARTHELEMY: Tz = Tz::AmericaStBarthelemy
+
+pub const ST_JOHNS: Tz = Tz::AmericaStJohns
+
+pub const ST_KITTS: Tz = Tz::AmericaStKitts
+
+pub const ST_LUCIA: Tz = Tz::AmericaStLucia
+
+pub const ST_THOMAS: Tz = Tz::AmericaStThomas
+
+pub const ST_VINCENT: Tz = Tz::AmericaStVincent
+
+pub const SWIFT_CURRENT: Tz = Tz::AmericaSwiftCurrent
+
+pub const TEGUCIGALPA: Tz = Tz::AmericaTegucigalpa
+
+pub const THULE: Tz = Tz::AmericaThule
+
+pub const THUNDER_BAY: Tz = Tz::AmericaThunderBay
+
+pub const TIJUANA: Tz = Tz::AmericaTijuana
+
+pub const TORONTO: Tz = Tz::AmericaToronto
+
+pub const TORTOLA: Tz = Tz::AmericaTortola
+
+pub const VANCOUVER: Tz = Tz::AmericaVancouver
+
+pub const VIRGIN: Tz = Tz::AmericaVirgin
+
+pub const WHITEHORSE: Tz = Tz::AmericaWhitehorse
+
+pub const WINNIPEG: Tz = Tz::AmericaWinnipeg
+
+pub const YAKUTAT: Tz = Tz::AmericaYakutat
+
+pub const YELLOWKNIFE: Tz = Tz::AmericaYellowknife
+
+/// The zones of `America/Argentina`.
+pub mod argentina {
+    use pkg::Tz
+
+    pub const BUENOS_AIRES: Tz = Tz::AmericaArgentinaBuenosAires
+
+    pub const CATAMARCA: Tz = Tz::AmericaArgentinaCatamarca
+
+    pub const COMOD_RIVADAVIA: Tz = Tz::AmericaArgentinaComodRivadavia
+
+    pub const CORDOBA: Tz = Tz::AmericaArgentinaCordoba
+
+    pub const JUJUY: Tz = Tz::AmericaArgentinaJujuy
+
+    pub const LA_RIOJA: Tz = Tz::AmericaArgentinaLaRioja
+
+    pub const MENDOZA: Tz = Tz::AmericaArgentinaMendoza
+
+    pub const RIO_GALLEGOS: Tz = Tz::AmericaArgentinaRioGallegos
+
+    pub const SALTA: Tz = Tz::AmericaArgentinaSalta
+
+    pub const SAN_JUAN: Tz = Tz::AmericaArgentinaSanJuan
+
+    pub const SAN_LUIS: Tz = Tz::AmericaArgentinaSanLuis
+
+    pub const TUCUMAN: Tz = Tz::AmericaArgentinaTucuman
+
+    pub const USHUAIA: Tz = Tz::AmericaArgentinaUshuaia
+}
+
+/// The zones of `America/Indiana`.
+pub mod indiana {
+    use pkg::Tz
+
+    pub const INDIANAPOLIS: Tz = Tz::AmericaIndianaIndianapolis
+
+    pub const KNOX: Tz = Tz::AmericaIndianaKnox
+
+    pub const MARENGO: Tz = Tz::AmericaIndianaMarengo
+
+    pub const PETERSBURG: Tz = Tz::AmericaIndianaPetersburg
+
+    pub const TELL_CITY: Tz = Tz::AmericaIndianaTellCity
+
+    pub const VEVAY: Tz = Tz::AmericaIndianaVevay
+
+    pub const VINCENNES: Tz = Tz::AmericaIndianaVincennes
+
+    pub const WINAMAC: Tz = Tz::AmericaIndianaWinamac
+}
+
+/// The zones of `America/Kentucky`.
+pub mod kentucky {
+    use pkg::Tz
+
+    pub const LOUISVILLE: Tz = Tz::AmericaKentuckyLouisville
+
+    pub const MONTICELLO: Tz = Tz::AmericaKentuckyMonticello
+}
+
+/// The zones of `America/North_Dakota`.
+pub mod north_dakota {
+    use pkg::Tz
+
+    pub const BEULAH: Tz = Tz::AmericaNorthDakotaBeulah
+
+    pub const CENTER: Tz = Tz::AmericaNorthDakotaCenter
+
+    pub const NEW_SALEM: Tz = Tz::AmericaNorthDakotaNewSalem
+}

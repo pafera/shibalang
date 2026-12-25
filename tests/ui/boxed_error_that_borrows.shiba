@@ -1,0 +1,112 @@
+// A `dyn` that borrows cannot leave as one that is `'static`, also when it is taken
+// out of the `Err` beside a borrowed `Ok`.
+struct Bad<'a> { text: &'a str }
+trait Say { fn say(&self) -> String }
+impl Say for Bad<'_> { fn say(&self) -> String { self.text.to_string() } }
+// the object borrows the argument; elided region
+fn e1(raw: &str) -> Result<usize, Box<dyn Say + '_>> { Err(Box::new(Bad { text: raw })) }
+fn n1<'a>(raw: &'a str) -> Result<usize, Box<dyn Say>> {
+    match e1(raw) {
+//~ E0805 9:5
+        Ok(n) => Ok(n)
+        Err(e) => Err(e)
+    }
+}
+// named region
+fn e2<'a>(raw: &'a str) -> Result<usize, Box<dyn Say + 'a>> { Err(Box::new(Bad { text: raw })) }
+fn n2<'a>(raw: &'a str) -> Result<usize, Box<dyn Say>> {
+    Err(match e2(raw) {
+//~ E0805 18:5
+        Ok(_) => panic("")
+        Err(e) => e
+    })
+}
+// a local's borrow escapes by a drop order
+fn n3() -> Option<Box<dyn Say>> {
+    let text = "x".to_string()
+    let got = match e2(&text) {
+//~ E0805 27:24
+        Ok(_) => None
+        Err(e) => Some(e)
+    }
+    got
+}
+// generic passes it through
+fn id<T>(t: T) -> T { t }
+fn n4() -> Box<dyn Say> {
+    let text = "x".to_string()
+    let b = id(Box::new(Bad { text: &text }))
+//~ E0805 38:37
+    let c: Box<dyn Say> = b
+    c
+}
+// generic with the object inside
+fn n5() -> Box<dyn Say> {
+    let text = "x".to_string()
+    let r = id(e2(&text))
+//~ E0805 46:19
+    match r {
+        Ok(n) => panic(&n.to_string())
+        Err(e) => e
+    }
+}
+// annotated as static
+fn n6() -> usize {
+    let mut out: Vec<Box<dyn Say>> = Vec::new()
+    {
+        let text = "x".to_string()
+        let r: Result<usize, Box<dyn Say>> = e2(&text)
+//~ E0805 58:49
+        if let Err(e) = r { out.push(e) }
+    }
+    out[0].say().len()
+}
+// annotated through a closure
+fn n7() -> usize {
+    let mut out: Vec<Box<dyn Say>> = Vec::new()
+    {
+        let text = "x".to_string()
+        let f = fn() -> Result<usize, Box<dyn Say>> { Err(Box::new(Bad { text: &text })) }
+//~ E0805 69:17
+        if let Err(e) = f() { out.push(e) }
+    }
+    out[0].say().len()
+}
+// reassigned after the call
+fn e8() -> Result<usize, Box<dyn Say>> { Ok(1) }
+fn n8() -> usize {
+    let mut out: Vec<Box<dyn Say>> = Vec::new()
+    {
+        let text = "x".to_string()
+        let mut r = e8()
+        r = e2(&text)
+//~ E0805 82:16
+        if let Err(e) = r { out.push(e) }
+    }
+    out[0].say().len()
+}
+// from a struct with a lifetime
+struct Keep<'a> { s: Option<Box<dyn Say + 'a>> }
+fn keep<'a>(t: &'a str) -> Keep<'a> { Keep { s: Some(Box::new(Bad { text: t })) } }
+fn n9() -> Option<Box<dyn Say>> {
+    let text = "x".to_string()
+    let k = keep(&text)
+//~ E0805 93:18
+    k.s
+}
+// iterator / map_err
+fn n10<'a>(raw: &'a str) -> Result<usize, Box<dyn Say>> {
+    e2(raw).map_err(fn(e) { e })
+//~ E0805 99:5
+}
+// closures behind Box<dyn Fn>
+fn e11<'a>(raw: &'a str) -> Result<usize, Box<dyn Fn() -> usize + 'a>> { Err(Box::new(move fn() { raw.len() })) }
+fn n11() -> Option<Box<dyn Fn() -> usize>> {
+    let text = "x".to_string()
+    match e11(&text) {
+//~ E0805 106:15
+        Ok(_) => None
+        Err(e) => Some(e)
+    }
+}
+fn main() {}

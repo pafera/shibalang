@@ -1,0 +1,187 @@
+//! How to reach a server.
+use std::convert::AsBytes
+use std::convert::AsRef
+use std::io
+use std::time::Duration
+
+use client::Client
+use connection::Connection
+use error::Error
+use rs_tokio::net::TcpStream
+use rs_tokio::time
+
+/// A connection without encryption.
+#[derive(Debug, Copy, Clone)]
+pub struct NoTls
+
+/// The settings of a connection.
+#[derive(Clone)]
+pub struct Config {
+    pub(package) user: Option<String>
+    pub(package) password: Option<Vec<u8>>
+    pub(package) dbname: Option<String>
+    pub(package) options: Option<String>
+    pub(package) application_name: Option<String>
+    hosts: Vec<String>
+    ports: Vec<u16>
+    connect_timeout: Option<Duration>
+}
+
+impl Default for Config {
+    fn default() -> Config {
+        Config::new()
+    }
+}
+
+impl Config {
+    pub fn new() -> Config {
+        Config {
+            user: None,
+            password: None,
+            dbname: None,
+            options: None,
+            application_name: None,
+            hosts: Vec::new(),
+            ports: Vec::new(),
+            connect_timeout: None,
+        }
+    }
+    /// The name of the current user of the system unless it is set.
+    pub fn user<S>(&mut self, user: S) -> &mut Config where S: AsRef<str> {
+        self.user = Some(user.as_ref().to_string())
+        self
+    }
+    pub fn password<S>(&mut self, password: S) -> &mut Config where S: AsBytes {
+        self.password = Some(password.byte_slice().to_vec())
+        self
+    }
+    /// The user's name unless it is set.
+    pub fn dbname<S>(&mut self, name: S) -> &mut Config where S: AsRef<str> {
+        self.dbname = Some(name.as_ref().to_string())
+        self
+    }
+    /// Options for the server's command line.
+    pub fn options<S>(&mut self, options: S) -> &mut Config where S: AsRef<str> {
+        self.options = Some(options.as_ref().to_string())
+        self
+    }
+    pub fn application_name<S>(&mut self, name: S) -> &mut Config where S: AsRef<str> {
+        self.application_name = Some(name.as_ref().to_string())
+        self
+    }
+    /// Add a host. They are tried in turn. A folder with a Unix socket fails when
+    /// it is tried.
+    pub fn host(&mut self, host: &str) -> &mut Config {
+        self.hosts.push(host.to_string())
+        self
+    }
+    /// Add a port: one for each host, or one for all; 5432 without any.
+    pub fn port(&mut self, port: u16) -> &mut Config {
+        self.ports.push(port)
+        self
+    }
+    /// The longest wait for each address to answer, no login included. Without it,
+    /// or with zero, the system decides.
+    pub fn connect_timeout(&mut self, limit: Duration) -> &mut Config {
+        self.connect_timeout = Some(limit)
+        self
+    }
+    /// Connect and log in. Nothing the client asks is answered until another task
+    /// waits for the `Connection`.
+    pub fn connect(&self, _tls: NoTls) -> Result<(Client, Connection), Error> {
+        if self.hosts.is_empty() {
+            return Err(Error::config("both host and hostaddr are missing"))
+        }
+        if self.ports.len() > 1 && self.ports.len() != self.hosts.len() {
+            return Err(Error::config("invalid number of ports"))
+        }
+        let mut last = None
+        for (at, host) in self.hosts.iter().enumerate() {
+            let port = self.ports.get(at).or_else(fn() { self.ports.first() }).copied().unwrap_or(
+                5432,
+            )
+            match self.connect_host(host, port) {
+                Ok(found) => return Ok(found)
+                Err(e) => last = Some(e)
+            }
+        }
+        Err(last.unwrap_or_else(Error::closed))
+    }
+    fn connect_host(&self, host: &str, port: u16) -> Result<(Client, Connection), Error> {
+        if host.starts_with('/') {
+            return Err(
+                Error::connect(
+                    io::Error::new(io::ErrorKind::Unsupported, "Unix sockets are not supported"),
+                ),
+            )
+        }
+        let mut last = Error::connect(
+            io::Error::new(io::ErrorKind::InvalidInput, "could not resolve any addresses"),
+        )
+        for address in look_up(host, port).map_err(Error::connect)? {
+            let result = match open(address, self.connect_timeout) {
+                Ok(stream) => login::login(stream, self, address, self.connect_timeout)
+                Err(e) => Err(e)
+            }
+            match result {
+                Ok(found) => return Ok(found)
+                Err(e) => last = e
+            }
+        }
+        Err(last)
+    }
+}
+
+impl Debug for Config {
+    /// Without the password.
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.write_str(
+            &format(
+                "Config {{ user: {:?}, password: {}, dbname: {:?}, options: {:?}, application_name: {:?}, host: {:?}, port: {:?}, connect_timeout: {:?} }}",
+                self.user,
+                if self.password.is_some() {
+                    "Some(_)"
+                } else {
+                    "None"
+                },
+                self.dbname,
+                self.options,
+                self.application_name,
+                self.hosts,
+                self.ports,
+                self.connect_timeout,
+            ),
+        )
+    }
+}
+
+/// The addresses of a host. The lookup cannot be cut short, but the wait for it can.
+fn look_up(host: &str, port: u16) -> Result<Vec<std::net::SocketAddr>, io::Error> {
+    let name = host.to_string()
+    let task = rs_tokio::task::spawn_blocking(
+        move fn() -> Result<Vec<std::net::SocketAddr>, io::Error> {
+            use std::net::ToSocketAddrs
+            Ok((name.as_str(), port).to_socket_addrs()?.collect())
+        },
+    )
+    match task.wait_task() {
+        Ok(found) => found
+        Err(e) => Err(io::Error::new(io::ErrorKind::Other, &e.to_string()))
+    }
+}
+
+pub(package) fn open(address: std::net::SocketAddr, limit: Option<Duration>) -> Result<
+    TcpStream,
+    Error,
+> {
+    let stream = match limit {
+        Some(limit) if limit > Duration::from_secs(0) => {
+            time::timeout(limit, fn() { TcpStream::connect(address) }).unwrap_or_else(
+                fn(_) { Err(io::Error::new(io::ErrorKind::TimedOut, "connection timed out")) },
+            )
+        }
+        _ => TcpStream::connect(address)
+    }.map_err(Error::connect)?
+    stream.set_nodelay(true).map_err(Error::connect)?
+    Ok(stream)
+}

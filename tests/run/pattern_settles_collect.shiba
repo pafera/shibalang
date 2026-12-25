@@ -1,0 +1,41 @@
+//! stdout:
+//! Some(0) Some(0) 2
+//! [1, 2]
+//! first 1
+//! exit: 0
+// A pattern takes the type `collect` gives an open `Vec<_>`, as a method does.
+fn main() {
+    let toks = vec![(1, 'a', "x"), (2, 'b', "y")]
+    let kept: Vec<_> = toks.iter().filter(fn(item) { item.0 < 9 }).collect()
+    let at = kept.iter().rposition(
+        fn(item) {
+            let (n, ..) = item
+            *n != 2
+        },
+    )
+    let named = kept.iter().position(
+        fn(item) {
+            let (_, c, _) = item
+            c.is_alphabetic()
+        },
+    )
+    println(
+        "{at:?} {named:?} {}",
+        kept.iter().filter(
+            fn(item) {
+                let (.., s) = item
+                s.len() == 1
+            },
+        ).count(),
+    )
+    let pairs: Vec<_> = toks.iter().map(fn(item) { (item.0, item.1) }).collect()
+    let mut numbers = Vec::new()
+    for (n, _) in &pairs {
+        numbers.push(*n)
+    }
+    println("{numbers:?}")
+    let some: Vec<_> = toks.iter().map(fn(item) { Some(item.0) }).collect()
+    if let Some(n) = some[0] {
+        println("first {n}")
+    }
+}

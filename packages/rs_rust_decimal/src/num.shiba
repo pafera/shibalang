@@ -1,0 +1,1184 @@
+//! The traits of the crate num-traits that the prelude names.
+use std::ops::{Add, Div, Mul, Neg, Rem, Sub}
+
+/// Numbers made from other numbers; `None` where the value does not fit.
+pub trait FromPrimitive: Sized {
+    fn from_i64(n: i64) -> Option<Self>
+    fn from_u64(n: u64) -> Option<Self>
+    fn from_isize(n: isize) -> Option<Self> {
+        Self::from_i64(n as i64)
+    }
+    fn from_i8(n: i8) -> Option<Self> {
+        Self::from_i64(n as i64)
+    }
+    fn from_i16(n: i16) -> Option<Self> {
+        Self::from_i64(n as i64)
+    }
+    fn from_i32(n: i32) -> Option<Self> {
+        Self::from_i64(n as i64)
+    }
+    fn from_i128(n: i128) -> Option<Self> {
+        i64::try_from(n).ok().and_then(fn(n) { Self::from_i64(n) })
+    }
+    fn from_usize(n: usize) -> Option<Self> {
+        Self::from_u64(n as u64)
+    }
+    fn from_u8(n: u8) -> Option<Self> {
+        Self::from_u64(n as u64)
+    }
+    fn from_u16(n: u16) -> Option<Self> {
+        Self::from_u64(n as u64)
+    }
+    fn from_u32(n: u32) -> Option<Self> {
+        Self::from_u64(n as u64)
+    }
+    fn from_u128(n: u128) -> Option<Self> {
+        u64::try_from(n).ok().and_then(fn(n) { Self::from_u64(n) })
+    }
+    fn from_f32(n: f32) -> Option<Self> {
+        Self::from_f64(n as f64)
+    }
+    fn from_f64(n: f64) -> Option<Self> {
+        let signed = <f64 as ToPrimitive>::to_i64(&n)
+        let unsigned = <f64 as ToPrimitive>::to_u64(&n)
+        match signed {
+            Some(n) => Self::from_i64(n)
+            None => unsigned.and_then(fn(n) { Self::from_u64(n) })
+        }
+    }
+}
+
+/// Numbers read as other numbers; `None` where the value does not fit.
+pub trait ToPrimitive {
+    fn to_i64(&self) -> Option<i64>
+    fn to_u64(&self) -> Option<u64>
+    fn to_isize(&self) -> Option<isize> {
+        self.to_i64().and_then(fn(n) { isize::try_from(n).ok() })
+    }
+    fn to_i8(&self) -> Option<i8> {
+        self.to_i64().and_then(fn(n) { i8::try_from(n).ok() })
+    }
+    fn to_i16(&self) -> Option<i16> {
+        self.to_i64().and_then(fn(n) { i16::try_from(n).ok() })
+    }
+    fn to_i32(&self) -> Option<i32> {
+        self.to_i64().and_then(fn(n) { i32::try_from(n).ok() })
+    }
+    fn to_i128(&self) -> Option<i128> {
+        self.to_i64().map(fn(n) { n as i128 })
+    }
+    fn to_usize(&self) -> Option<usize> {
+        self.to_u64().and_then(fn(n) { usize::try_from(n).ok() })
+    }
+    fn to_u8(&self) -> Option<u8> {
+        self.to_u64().and_then(fn(n) { u8::try_from(n).ok() })
+    }
+    fn to_u16(&self) -> Option<u16> {
+        self.to_u64().and_then(fn(n) { u16::try_from(n).ok() })
+    }
+    fn to_u32(&self) -> Option<u32> {
+        self.to_u64().and_then(fn(n) { u32::try_from(n).ok() })
+    }
+    fn to_u128(&self) -> Option<u128> {
+        self.to_u64().map(fn(n) { n as u128 })
+    }
+    fn to_f32(&self) -> Option<f32> {
+        self.to_f64().map(fn(n) { n as f32 })
+    }
+    fn to_f64(&self) -> Option<f64> {
+        match self.to_i64() {
+            Some(n) => Some(n as f64)
+            None => self.to_u64().map(fn(n) { n as f64 })
+        }
+    }
+}
+
+/// Numbers with a zero.
+pub trait Zero: Sized + Add<Self, Output = Self> {
+    fn zero() -> Self
+    fn is_zero(&self) -> bool
+    fn set_zero(&mut self) {
+        *self = Self::zero()
+    }
+}
+
+/// Numbers with a one.
+pub trait One: Sized + Mul<Self, Output = Self> {
+    fn one() -> Self
+    fn is_one(&self) -> bool
+    fn set_one(&mut self) {
+        *self = Self::one()
+    }
+}
+
+/// Numbers with a sign.
+pub trait Signed: Sized + PartialEq + Zero + One + Sub<Self, Output = Self> + Div<
+    Self,
+    Output = Self,
+> + Rem<Self, Output = Self> + Neg<Output = Self> {
+    fn abs(&self) -> Self
+    /// What `self` is above `other`, or zero.
+    fn abs_sub(&self, other: &Self) -> Self
+    fn signum(&self) -> Self
+    fn is_positive(&self) -> bool
+    fn is_negative(&self) -> bool
+}
+
+// The primitive types.
+impl ToPrimitive for i8 {
+    fn to_i64(&self) -> Option<i64> {
+        i64::try_from(*self).ok()
+    }
+    fn to_u64(&self) -> Option<u64> {
+        u64::try_from(*self).ok()
+    }
+    fn to_i128(&self) -> Option<i128> {
+        i128::try_from(*self).ok()
+    }
+    fn to_u128(&self) -> Option<u128> {
+        u128::try_from(*self).ok()
+    }
+    fn to_f32(&self) -> Option<f32> {
+        Some(*self as f32)
+    }
+    fn to_f64(&self) -> Option<f64> {
+        Some(*self as f64)
+    }
+}
+
+impl FromPrimitive for i8 {
+    fn from_i64(n: i64) -> Option<i8> {
+        <i64 as ToPrimitive>::to_i8(&n)
+    }
+    fn from_u64(n: u64) -> Option<i8> {
+        <u64 as ToPrimitive>::to_i8(&n)
+    }
+    fn from_i128(n: i128) -> Option<i8> {
+        <i128 as ToPrimitive>::to_i8(&n)
+    }
+    fn from_u128(n: u128) -> Option<i8> {
+        <u128 as ToPrimitive>::to_i8(&n)
+    }
+    fn from_f32(n: f32) -> Option<i8> {
+        <f32 as ToPrimitive>::to_i8(&n)
+    }
+    fn from_f64(n: f64) -> Option<i8> {
+        <f64 as ToPrimitive>::to_i8(&n)
+    }
+}
+
+impl Zero for i8 {
+    fn zero() -> i8 {
+        0
+    }
+    fn is_zero(&self) -> bool {
+        *self == 0
+    }
+}
+
+impl One for i8 {
+    fn one() -> i8 {
+        1
+    }
+    fn is_one(&self) -> bool {
+        *self == 1
+    }
+}
+
+impl Signed for i8 {
+    fn abs(&self) -> i8 {
+        i8::abs(*self)
+    }
+    fn abs_sub(&self, other: &i8) -> i8 {
+        if *self <= *other {
+            0
+        } else {
+            *self - *other
+        }
+    }
+    fn signum(&self) -> i8 {
+        i8::signum(*self)
+    }
+    fn is_positive(&self) -> bool {
+        *self > 0
+    }
+    fn is_negative(&self) -> bool {
+        *self < 0
+    }
+}
+
+impl ToPrimitive for i16 {
+    fn to_i64(&self) -> Option<i64> {
+        i64::try_from(*self).ok()
+    }
+    fn to_u64(&self) -> Option<u64> {
+        u64::try_from(*self).ok()
+    }
+    fn to_i128(&self) -> Option<i128> {
+        i128::try_from(*self).ok()
+    }
+    fn to_u128(&self) -> Option<u128> {
+        u128::try_from(*self).ok()
+    }
+    fn to_f32(&self) -> Option<f32> {
+        Some(*self as f32)
+    }
+    fn to_f64(&self) -> Option<f64> {
+        Some(*self as f64)
+    }
+}
+
+impl FromPrimitive for i16 {
+    fn from_i64(n: i64) -> Option<i16> {
+        <i64 as ToPrimitive>::to_i16(&n)
+    }
+    fn from_u64(n: u64) -> Option<i16> {
+        <u64 as ToPrimitive>::to_i16(&n)
+    }
+    fn from_i128(n: i128) -> Option<i16> {
+        <i128 as ToPrimitive>::to_i16(&n)
+    }
+    fn from_u128(n: u128) -> Option<i16> {
+        <u128 as ToPrimitive>::to_i16(&n)
+    }
+    fn from_f32(n: f32) -> Option<i16> {
+        <f32 as ToPrimitive>::to_i16(&n)
+    }
+    fn from_f64(n: f64) -> Option<i16> {
+        <f64 as ToPrimitive>::to_i16(&n)
+    }
+}
+
+impl Zero for i16 {
+    fn zero() -> i16 {
+        0
+    }
+    fn is_zero(&self) -> bool {
+        *self == 0
+    }
+}
+
+impl One for i16 {
+    fn one() -> i16 {
+        1
+    }
+    fn is_one(&self) -> bool {
+        *self == 1
+    }
+}
+
+impl Signed for i16 {
+    fn abs(&self) -> i16 {
+        i16::abs(*self)
+    }
+    fn abs_sub(&self, other: &i16) -> i16 {
+        if *self <= *other {
+            0
+        } else {
+            *self - *other
+        }
+    }
+    fn signum(&self) -> i16 {
+        i16::signum(*self)
+    }
+    fn is_positive(&self) -> bool {
+        *self > 0
+    }
+    fn is_negative(&self) -> bool {
+        *self < 0
+    }
+}
+
+impl ToPrimitive for i32 {
+    fn to_i64(&self) -> Option<i64> {
+        i64::try_from(*self).ok()
+    }
+    fn to_u64(&self) -> Option<u64> {
+        u64::try_from(*self).ok()
+    }
+    fn to_i128(&self) -> Option<i128> {
+        i128::try_from(*self).ok()
+    }
+    fn to_u128(&self) -> Option<u128> {
+        u128::try_from(*self).ok()
+    }
+    fn to_f32(&self) -> Option<f32> {
+        Some(*self as f32)
+    }
+    fn to_f64(&self) -> Option<f64> {
+        Some(*self as f64)
+    }
+}
+
+impl FromPrimitive for i32 {
+    fn from_i64(n: i64) -> Option<i32> {
+        <i64 as ToPrimitive>::to_i32(&n)
+    }
+    fn from_u64(n: u64) -> Option<i32> {
+        <u64 as ToPrimitive>::to_i32(&n)
+    }
+    fn from_i128(n: i128) -> Option<i32> {
+        <i128 as ToPrimitive>::to_i32(&n)
+    }
+    fn from_u128(n: u128) -> Option<i32> {
+        <u128 as ToPrimitive>::to_i32(&n)
+    }
+    fn from_f32(n: f32) -> Option<i32> {
+        <f32 as ToPrimitive>::to_i32(&n)
+    }
+    fn from_f64(n: f64) -> Option<i32> {
+        <f64 as ToPrimitive>::to_i32(&n)
+    }
+}
+
+impl Zero for i32 {
+    fn zero() -> i32 {
+        0
+    }
+    fn is_zero(&self) -> bool {
+        *self == 0
+    }
+}
+
+impl One for i32 {
+    fn one() -> i32 {
+        1
+    }
+    fn is_one(&self) -> bool {
+        *self == 1
+    }
+}
+
+impl Signed for i32 {
+    fn abs(&self) -> i32 {
+        i32::abs(*self)
+    }
+    fn abs_sub(&self, other: &i32) -> i32 {
+        if *self <= *other {
+            0
+        } else {
+            *self - *other
+        }
+    }
+    fn signum(&self) -> i32 {
+        i32::signum(*self)
+    }
+    fn is_positive(&self) -> bool {
+        *self > 0
+    }
+    fn is_negative(&self) -> bool {
+        *self < 0
+    }
+}
+
+impl ToPrimitive for i64 {
+    fn to_i64(&self) -> Option<i64> {
+        Some(*self)
+    }
+    fn to_u64(&self) -> Option<u64> {
+        u64::try_from(*self).ok()
+    }
+    fn to_i128(&self) -> Option<i128> {
+        i128::try_from(*self).ok()
+    }
+    fn to_u128(&self) -> Option<u128> {
+        u128::try_from(*self).ok()
+    }
+    fn to_f32(&self) -> Option<f32> {
+        Some(*self as f32)
+    }
+    fn to_f64(&self) -> Option<f64> {
+        Some(*self as f64)
+    }
+}
+
+impl FromPrimitive for i64 {
+    fn from_i64(n: i64) -> Option<i64> {
+        <i64 as ToPrimitive>::to_i64(&n)
+    }
+    fn from_u64(n: u64) -> Option<i64> {
+        <u64 as ToPrimitive>::to_i64(&n)
+    }
+    fn from_i128(n: i128) -> Option<i64> {
+        <i128 as ToPrimitive>::to_i64(&n)
+    }
+    fn from_u128(n: u128) -> Option<i64> {
+        <u128 as ToPrimitive>::to_i64(&n)
+    }
+    fn from_f32(n: f32) -> Option<i64> {
+        <f32 as ToPrimitive>::to_i64(&n)
+    }
+    fn from_f64(n: f64) -> Option<i64> {
+        <f64 as ToPrimitive>::to_i64(&n)
+    }
+}
+
+impl Zero for i64 {
+    fn zero() -> i64 {
+        0
+    }
+    fn is_zero(&self) -> bool {
+        *self == 0
+    }
+}
+
+impl One for i64 {
+    fn one() -> i64 {
+        1
+    }
+    fn is_one(&self) -> bool {
+        *self == 1
+    }
+}
+
+impl Signed for i64 {
+    fn abs(&self) -> i64 {
+        i64::abs(*self)
+    }
+    fn abs_sub(&self, other: &i64) -> i64 {
+        if *self <= *other {
+            0
+        } else {
+            *self - *other
+        }
+    }
+    fn signum(&self) -> i64 {
+        i64::signum(*self)
+    }
+    fn is_positive(&self) -> bool {
+        *self > 0
+    }
+    fn is_negative(&self) -> bool {
+        *self < 0
+    }
+}
+
+impl ToPrimitive for i128 {
+    fn to_i64(&self) -> Option<i64> {
+        i64::try_from(*self).ok()
+    }
+    fn to_u64(&self) -> Option<u64> {
+        u64::try_from(*self).ok()
+    }
+    fn to_i128(&self) -> Option<i128> {
+        Some(*self)
+    }
+    fn to_u128(&self) -> Option<u128> {
+        u128::try_from(*self).ok()
+    }
+    fn to_f32(&self) -> Option<f32> {
+        Some(*self as f32)
+    }
+    fn to_f64(&self) -> Option<f64> {
+        Some(*self as f64)
+    }
+}
+
+impl FromPrimitive for i128 {
+    fn from_i64(n: i64) -> Option<i128> {
+        <i64 as ToPrimitive>::to_i128(&n)
+    }
+    fn from_u64(n: u64) -> Option<i128> {
+        <u64 as ToPrimitive>::to_i128(&n)
+    }
+    fn from_i128(n: i128) -> Option<i128> {
+        <i128 as ToPrimitive>::to_i128(&n)
+    }
+    fn from_u128(n: u128) -> Option<i128> {
+        <u128 as ToPrimitive>::to_i128(&n)
+    }
+    fn from_f32(n: f32) -> Option<i128> {
+        <f32 as ToPrimitive>::to_i128(&n)
+    }
+    fn from_f64(n: f64) -> Option<i128> {
+        <f64 as ToPrimitive>::to_i128(&n)
+    }
+}
+
+impl Zero for i128 {
+    fn zero() -> i128 {
+        0
+    }
+    fn is_zero(&self) -> bool {
+        *self == 0
+    }
+}
+
+impl One for i128 {
+    fn one() -> i128 {
+        1
+    }
+    fn is_one(&self) -> bool {
+        *self == 1
+    }
+}
+
+impl Signed for i128 {
+    fn abs(&self) -> i128 {
+        i128::abs(*self)
+    }
+    fn abs_sub(&self, other: &i128) -> i128 {
+        if *self <= *other {
+            0
+        } else {
+            *self - *other
+        }
+    }
+    fn signum(&self) -> i128 {
+        i128::signum(*self)
+    }
+    fn is_positive(&self) -> bool {
+        *self > 0
+    }
+    fn is_negative(&self) -> bool {
+        *self < 0
+    }
+}
+
+impl ToPrimitive for isize {
+    fn to_i64(&self) -> Option<i64> {
+        i64::try_from(*self).ok()
+    }
+    fn to_u64(&self) -> Option<u64> {
+        u64::try_from(*self).ok()
+    }
+    fn to_i128(&self) -> Option<i128> {
+        i128::try_from(*self).ok()
+    }
+    fn to_u128(&self) -> Option<u128> {
+        u128::try_from(*self).ok()
+    }
+    fn to_f32(&self) -> Option<f32> {
+        Some(*self as f32)
+    }
+    fn to_f64(&self) -> Option<f64> {
+        Some(*self as f64)
+    }
+}
+
+impl FromPrimitive for isize {
+    fn from_i64(n: i64) -> Option<isize> {
+        <i64 as ToPrimitive>::to_isize(&n)
+    }
+    fn from_u64(n: u64) -> Option<isize> {
+        <u64 as ToPrimitive>::to_isize(&n)
+    }
+    fn from_i128(n: i128) -> Option<isize> {
+        <i128 as ToPrimitive>::to_isize(&n)
+    }
+    fn from_u128(n: u128) -> Option<isize> {
+        <u128 as ToPrimitive>::to_isize(&n)
+    }
+    fn from_f32(n: f32) -> Option<isize> {
+        <f32 as ToPrimitive>::to_isize(&n)
+    }
+    fn from_f64(n: f64) -> Option<isize> {
+        <f64 as ToPrimitive>::to_isize(&n)
+    }
+}
+
+impl Zero for isize {
+    fn zero() -> isize {
+        0
+    }
+    fn is_zero(&self) -> bool {
+        *self == 0
+    }
+}
+
+impl One for isize {
+    fn one() -> isize {
+        1
+    }
+    fn is_one(&self) -> bool {
+        *self == 1
+    }
+}
+
+impl Signed for isize {
+    fn abs(&self) -> isize {
+        isize::abs(*self)
+    }
+    fn abs_sub(&self, other: &isize) -> isize {
+        if *self <= *other {
+            0
+        } else {
+            *self - *other
+        }
+    }
+    fn signum(&self) -> isize {
+        isize::signum(*self)
+    }
+    fn is_positive(&self) -> bool {
+        *self > 0
+    }
+    fn is_negative(&self) -> bool {
+        *self < 0
+    }
+}
+
+impl ToPrimitive for u8 {
+    fn to_i64(&self) -> Option<i64> {
+        i64::try_from(*self).ok()
+    }
+    fn to_u64(&self) -> Option<u64> {
+        u64::try_from(*self).ok()
+    }
+    fn to_i128(&self) -> Option<i128> {
+        i128::try_from(*self).ok()
+    }
+    fn to_u128(&self) -> Option<u128> {
+        u128::try_from(*self).ok()
+    }
+    fn to_f32(&self) -> Option<f32> {
+        Some(*self as f32)
+    }
+    fn to_f64(&self) -> Option<f64> {
+        Some(*self as f64)
+    }
+}
+
+impl FromPrimitive for u8 {
+    fn from_i64(n: i64) -> Option<u8> {
+        <i64 as ToPrimitive>::to_u8(&n)
+    }
+    fn from_u64(n: u64) -> Option<u8> {
+        <u64 as ToPrimitive>::to_u8(&n)
+    }
+    fn from_i128(n: i128) -> Option<u8> {
+        <i128 as ToPrimitive>::to_u8(&n)
+    }
+    fn from_u128(n: u128) -> Option<u8> {
+        <u128 as ToPrimitive>::to_u8(&n)
+    }
+    fn from_f32(n: f32) -> Option<u8> {
+        <f32 as ToPrimitive>::to_u8(&n)
+    }
+    fn from_f64(n: f64) -> Option<u8> {
+        <f64 as ToPrimitive>::to_u8(&n)
+    }
+}
+
+impl Zero for u8 {
+    fn zero() -> u8 {
+        0
+    }
+    fn is_zero(&self) -> bool {
+        *self == 0
+    }
+}
+
+impl One for u8 {
+    fn one() -> u8 {
+        1
+    }
+    fn is_one(&self) -> bool {
+        *self == 1
+    }
+}
+
+impl ToPrimitive for u16 {
+    fn to_i64(&self) -> Option<i64> {
+        i64::try_from(*self).ok()
+    }
+    fn to_u64(&self) -> Option<u64> {
+        u64::try_from(*self).ok()
+    }
+    fn to_i128(&self) -> Option<i128> {
+        i128::try_from(*self).ok()
+    }
+    fn to_u128(&self) -> Option<u128> {
+        u128::try_from(*self).ok()
+    }
+    fn to_f32(&self) -> Option<f32> {
+        Some(*self as f32)
+    }
+    fn to_f64(&self) -> Option<f64> {
+        Some(*self as f64)
+    }
+}
+
+impl FromPrimitive for u16 {
+    fn from_i64(n: i64) -> Option<u16> {
+        <i64 as ToPrimitive>::to_u16(&n)
+    }
+    fn from_u64(n: u64) -> Option<u16> {
+        <u64 as ToPrimitive>::to_u16(&n)
+    }
+    fn from_i128(n: i128) -> Option<u16> {
+        <i128 as ToPrimitive>::to_u16(&n)
+    }
+    fn from_u128(n: u128) -> Option<u16> {
+        <u128 as ToPrimitive>::to_u16(&n)
+    }
+    fn from_f32(n: f32) -> Option<u16> {
+        <f32 as ToPrimitive>::to_u16(&n)
+    }
+    fn from_f64(n: f64) -> Option<u16> {
+        <f64 as ToPrimitive>::to_u16(&n)
+    }
+}
+
+impl Zero for u16 {
+    fn zero() -> u16 {
+        0
+    }
+    fn is_zero(&self) -> bool {
+        *self == 0
+    }
+}
+
+impl One for u16 {
+    fn one() -> u16 {
+        1
+    }
+    fn is_one(&self) -> bool {
+        *self == 1
+    }
+}
+
+impl ToPrimitive for u32 {
+    fn to_i64(&self) -> Option<i64> {
+        i64::try_from(*self).ok()
+    }
+    fn to_u64(&self) -> Option<u64> {
+        u64::try_from(*self).ok()
+    }
+    fn to_i128(&self) -> Option<i128> {
+        i128::try_from(*self).ok()
+    }
+    fn to_u128(&self) -> Option<u128> {
+        u128::try_from(*self).ok()
+    }
+    fn to_f32(&self) -> Option<f32> {
+        Some(*self as f32)
+    }
+    fn to_f64(&self) -> Option<f64> {
+        Some(*self as f64)
+    }
+}
+
+impl FromPrimitive for u32 {
+    fn from_i64(n: i64) -> Option<u32> {
+        <i64 as ToPrimitive>::to_u32(&n)
+    }
+    fn from_u64(n: u64) -> Option<u32> {
+        <u64 as ToPrimitive>::to_u32(&n)
+    }
+    fn from_i128(n: i128) -> Option<u32> {
+        <i128 as ToPrimitive>::to_u32(&n)
+    }
+    fn from_u128(n: u128) -> Option<u32> {
+        <u128 as ToPrimitive>::to_u32(&n)
+    }
+    fn from_f32(n: f32) -> Option<u32> {
+        <f32 as ToPrimitive>::to_u32(&n)
+    }
+    fn from_f64(n: f64) -> Option<u32> {
+        <f64 as ToPrimitive>::to_u32(&n)
+    }
+}
+
+impl Zero for u32 {
+    fn zero() -> u32 {
+        0
+    }
+    fn is_zero(&self) -> bool {
+        *self == 0
+    }
+}
+
+impl One for u32 {
+    fn one() -> u32 {
+        1
+    }
+    fn is_one(&self) -> bool {
+        *self == 1
+    }
+}
+
+impl ToPrimitive for u64 {
+    fn to_i64(&self) -> Option<i64> {
+        i64::try_from(*self).ok()
+    }
+    fn to_u64(&self) -> Option<u64> {
+        Some(*self)
+    }
+    fn to_i128(&self) -> Option<i128> {
+        i128::try_from(*self).ok()
+    }
+    fn to_u128(&self) -> Option<u128> {
+        u128::try_from(*self).ok()
+    }
+    fn to_f32(&self) -> Option<f32> {
+        Some(*self as f32)
+    }
+    fn to_f64(&self) -> Option<f64> {
+        Some(*self as f64)
+    }
+}
+
+impl FromPrimitive for u64 {
+    fn from_i64(n: i64) -> Option<u64> {
+        <i64 as ToPrimitive>::to_u64(&n)
+    }
+    fn from_u64(n: u64) -> Option<u64> {
+        <u64 as ToPrimitive>::to_u64(&n)
+    }
+    fn from_i128(n: i128) -> Option<u64> {
+        <i128 as ToPrimitive>::to_u64(&n)
+    }
+    fn from_u128(n: u128) -> Option<u64> {
+        <u128 as ToPrimitive>::to_u64(&n)
+    }
+    fn from_f32(n: f32) -> Option<u64> {
+        <f32 as ToPrimitive>::to_u64(&n)
+    }
+    fn from_f64(n: f64) -> Option<u64> {
+        <f64 as ToPrimitive>::to_u64(&n)
+    }
+}
+
+impl Zero for u64 {
+    fn zero() -> u64 {
+        0
+    }
+    fn is_zero(&self) -> bool {
+        *self == 0
+    }
+}
+
+impl One for u64 {
+    fn one() -> u64 {
+        1
+    }
+    fn is_one(&self) -> bool {
+        *self == 1
+    }
+}
+
+impl ToPrimitive for u128 {
+    fn to_i64(&self) -> Option<i64> {
+        i64::try_from(*self).ok()
+    }
+    fn to_u64(&self) -> Option<u64> {
+        u64::try_from(*self).ok()
+    }
+    fn to_i128(&self) -> Option<i128> {
+        i128::try_from(*self).ok()
+    }
+    fn to_u128(&self) -> Option<u128> {
+        Some(*self)
+    }
+    fn to_f32(&self) -> Option<f32> {
+        Some(*self as f32)
+    }
+    fn to_f64(&self) -> Option<f64> {
+        Some(*self as f64)
+    }
+}
+
+impl FromPrimitive for u128 {
+    fn from_i64(n: i64) -> Option<u128> {
+        <i64 as ToPrimitive>::to_u128(&n)
+    }
+    fn from_u64(n: u64) -> Option<u128> {
+        <u64 as ToPrimitive>::to_u128(&n)
+    }
+    fn from_i128(n: i128) -> Option<u128> {
+        <i128 as ToPrimitive>::to_u128(&n)
+    }
+    fn from_u128(n: u128) -> Option<u128> {
+        <u128 as ToPrimitive>::to_u128(&n)
+    }
+    fn from_f32(n: f32) -> Option<u128> {
+        <f32 as ToPrimitive>::to_u128(&n)
+    }
+    fn from_f64(n: f64) -> Option<u128> {
+        <f64 as ToPrimitive>::to_u128(&n)
+    }
+}
+
+impl Zero for u128 {
+    fn zero() -> u128 {
+        0
+    }
+    fn is_zero(&self) -> bool {
+        *self == 0
+    }
+}
+
+impl One for u128 {
+    fn one() -> u128 {
+        1
+    }
+    fn is_one(&self) -> bool {
+        *self == 1
+    }
+}
+
+impl ToPrimitive for usize {
+    fn to_i64(&self) -> Option<i64> {
+        i64::try_from(*self).ok()
+    }
+    fn to_u64(&self) -> Option<u64> {
+        u64::try_from(*self).ok()
+    }
+    fn to_i128(&self) -> Option<i128> {
+        i128::try_from(*self).ok()
+    }
+    fn to_u128(&self) -> Option<u128> {
+        u128::try_from(*self).ok()
+    }
+    fn to_f32(&self) -> Option<f32> {
+        Some(*self as f32)
+    }
+    fn to_f64(&self) -> Option<f64> {
+        Some(*self as f64)
+    }
+}
+
+impl FromPrimitive for usize {
+    fn from_i64(n: i64) -> Option<usize> {
+        <i64 as ToPrimitive>::to_usize(&n)
+    }
+    fn from_u64(n: u64) -> Option<usize> {
+        <u64 as ToPrimitive>::to_usize(&n)
+    }
+    fn from_i128(n: i128) -> Option<usize> {
+        <i128 as ToPrimitive>::to_usize(&n)
+    }
+    fn from_u128(n: u128) -> Option<usize> {
+        <u128 as ToPrimitive>::to_usize(&n)
+    }
+    fn from_f32(n: f32) -> Option<usize> {
+        <f32 as ToPrimitive>::to_usize(&n)
+    }
+    fn from_f64(n: f64) -> Option<usize> {
+        <f64 as ToPrimitive>::to_usize(&n)
+    }
+}
+
+impl Zero for usize {
+    fn zero() -> usize {
+        0
+    }
+    fn is_zero(&self) -> bool {
+        *self == 0
+    }
+}
+
+impl One for usize {
+    fn one() -> usize {
+        1
+    }
+    fn is_one(&self) -> bool {
+        *self == 1
+    }
+}
+
+impl ToPrimitive for f32 {
+    fn to_i64(&self) -> Option<i64> {
+        let n = *self as f64
+        if n >= -9223372036854775808.0 && n < 9223372036854775808.0 {
+            Some(n as i64)
+        } else {
+            None
+        }
+    }
+    fn to_u64(&self) -> Option<u64> {
+        let n = *self as f64
+        if n > -1.0 && n < 18446744073709551616.0 {
+            Some(n as u64)
+        } else {
+            None
+        }
+    }
+    fn to_i128(&self) -> Option<i128> {
+        let n = *self as f64
+        if n >= -170141183460469231731687303715884105728.0 &&
+            n < 170141183460469231731687303715884105728.0 {
+            Some(n as i128)
+        } else {
+            None
+        }
+    }
+    fn to_u128(&self) -> Option<u128> {
+        let n = *self as f64
+        if n > -1.0 && n < 340282366920938463463374607431768211456.0 {
+            Some(n as u128)
+        } else {
+            None
+        }
+    }
+    fn to_f32(&self) -> Option<f32> {
+        Some(*self)
+    }
+    fn to_f64(&self) -> Option<f64> {
+        Some(*self as f64)
+    }
+}
+
+impl FromPrimitive for f32 {
+    fn from_i64(n: i64) -> Option<f32> {
+        <i64 as ToPrimitive>::to_f32(&n)
+    }
+    fn from_u64(n: u64) -> Option<f32> {
+        <u64 as ToPrimitive>::to_f32(&n)
+    }
+    fn from_i128(n: i128) -> Option<f32> {
+        <i128 as ToPrimitive>::to_f32(&n)
+    }
+    fn from_u128(n: u128) -> Option<f32> {
+        <u128 as ToPrimitive>::to_f32(&n)
+    }
+    fn from_f32(n: f32) -> Option<f32> {
+        <f32 as ToPrimitive>::to_f32(&n)
+    }
+    fn from_f64(n: f64) -> Option<f32> {
+        <f64 as ToPrimitive>::to_f32(&n)
+    }
+}
+
+impl Zero for f32 {
+    fn zero() -> f32 {
+        0.0
+    }
+    fn is_zero(&self) -> bool {
+        *self == 0.0
+    }
+}
+
+impl One for f32 {
+    fn one() -> f32 {
+        1.0
+    }
+    fn is_one(&self) -> bool {
+        *self == 1.0
+    }
+}
+
+impl Signed for f32 {
+    fn abs(&self) -> f32 {
+        f32::abs(*self)
+    }
+    fn abs_sub(&self, other: &f32) -> f32 {
+        if *self <= *other {
+            0.0
+        } else {
+            *self - *other
+        }
+    }
+    fn signum(&self) -> f32 {
+        f32::signum(*self)
+    }
+    fn is_positive(&self) -> bool {
+        self.is_sign_positive()
+    }
+    fn is_negative(&self) -> bool {
+        self.is_sign_negative()
+    }
+}
+
+impl ToPrimitive for f64 {
+    fn to_i64(&self) -> Option<i64> {
+        let n = *self as f64
+        if n >= -9223372036854775808.0 && n < 9223372036854775808.0 {
+            Some(n as i64)
+        } else {
+            None
+        }
+    }
+    fn to_u64(&self) -> Option<u64> {
+        let n = *self as f64
+        if n > -1.0 && n < 18446744073709551616.0 {
+            Some(n as u64)
+        } else {
+            None
+        }
+    }
+    fn to_i128(&self) -> Option<i128> {
+        let n = *self as f64
+        if n >= -170141183460469231731687303715884105728.0 &&
+            n < 170141183460469231731687303715884105728.0 {
+            Some(n as i128)
+        } else {
+            None
+        }
+    }
+    fn to_u128(&self) -> Option<u128> {
+        let n = *self as f64
+        if n > -1.0 && n < 340282366920938463463374607431768211456.0 {
+            Some(n as u128)
+        } else {
+            None
+        }
+    }
+    fn to_f32(&self) -> Option<f32> {
+        Some(*self as f32)
+    }
+    fn to_f64(&self) -> Option<f64> {
+        Some(*self)
+    }
+}
+
+impl FromPrimitive for f64 {
+    fn from_i64(n: i64) -> Option<f64> {
+        <i64 as ToPrimitive>::to_f64(&n)
+    }
+    fn from_u64(n: u64) -> Option<f64> {
+        <u64 as ToPrimitive>::to_f64(&n)
+    }
+    fn from_i128(n: i128) -> Option<f64> {
+        <i128 as ToPrimitive>::to_f64(&n)
+    }
+    fn from_u128(n: u128) -> Option<f64> {
+        <u128 as ToPrimitive>::to_f64(&n)
+    }
+    fn from_f32(n: f32) -> Option<f64> {
+        <f32 as ToPrimitive>::to_f64(&n)
+    }
+    fn from_f64(n: f64) -> Option<f64> {
+        <f64 as ToPrimitive>::to_f64(&n)
+    }
+}
+
+impl Zero for f64 {
+    fn zero() -> f64 {
+        0.0
+    }
+    fn is_zero(&self) -> bool {
+        *self == 0.0
+    }
+}
+
+impl One for f64 {
+    fn one() -> f64 {
+        1.0
+    }
+    fn is_one(&self) -> bool {
+        *self == 1.0
+    }
+}
+
+impl Signed for f64 {
+    fn abs(&self) -> f64 {
+        f64::abs(*self)
+    }
+    fn abs_sub(&self, other: &f64) -> f64 {
+        if *self <= *other {
+            0.0
+        } else {
+            *self - *other
+        }
+    }
+    fn signum(&self) -> f64 {
+        f64::signum(*self)
+    }
+    fn is_positive(&self) -> bool {
+        self.is_sign_positive()
+    }
+    fn is_negative(&self) -> bool {
+        self.is_sign_negative()
+    }
+}

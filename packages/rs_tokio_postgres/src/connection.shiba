@@ -1,0 +1,157 @@
+//! The task that reads and writes the socket.
+//!
+//! A request carries the channel for its answer. The writing half sends the requests
+//! in turn and queues their channels; the reading half gives each answer to the first
+//! channel in the queue. So a client that stops waiting loses only its own answer.
+use std::collections::Map
+use std::collections::VecDeque
+use std::sync::Mutex
+
+use client::Canceller
+use client::Client
+use error::Error
+use rs_bytes::BytesMut
+use rs_tokio::io::AsyncReadExt
+use rs_tokio::io::AsyncWriteExt
+use rs_tokio::net::OwnedReadHalf
+use rs_tokio::net::OwnedWriteHalf
+use rs_tokio::net::TcpStream
+use rs_tokio::sync::Notify
+use rs_tokio::sync::mpsc
+use wire::Frame
+use wire::Reader
+
+pub(package) struct Request {
+    pub(package) bytes: Vec<u8>
+    pub(package) answer: mpsc::Sender<Vec<Frame>>
+}
+
+/// The answers that are still to come, first the one that is next.
+struct Waiting {
+    queue: Mutex<VecDeque<mpsc::Sender<Vec<Frame>>>>
+    empty: Notify
+}
+
+/// The socket's side of a client. The client is answered only while a task waits for
+/// this: `spawn(move fn() { connection.wait_task() })`. Dropping it closes the socket.
+pub struct Connection {
+    stream: TcpStream
+    buffer: BytesMut
+    parameters: Mutex<Map<String, String>>
+    requests: mpsc::UnboundedReceiver<Request>
+}
+
+pub(package) fn start(
+    stream: TcpStream,
+    buffer: BytesMut,
+    parameters: Map<String, String>,
+    canceller: Canceller,
+) -> (Client, Connection) {
+    let (sender, requests) = mpsc::unbounded_channel()
+    (
+        Client::new(sender, canceller),
+        Connection { stream, buffer, parameters: Mutex::new(parameters), requests },
+    )
+}
+
+impl Connection {
+    /// A setting the server reported at the login, such as `server_version`.
+    pub fn parameter(&self, name: &str) -> Option<String> {
+        self.parameters.lock().get(name).cloned()
+    }
+    /// Serve the client until it is dropped and answered, or the connection fails.
+    pub fn wait_task(self) -> Result<(), Error> {
+        let Connection { stream, buffer, parameters: _, requests } = self
+        let (reader, writer) = stream.into_split()
+        let waiting = Waiting { queue: Mutex::new(VecDeque::new()), empty: Notify::new() }
+        let mut requests = requests
+        let ended = rs_tokio::select2(
+            fn() { Some(write_requests(writer, &mut requests, &waiting)) },
+            fn() { Some(read_answers(reader, buffer, &waiting)) },
+        )
+        match ended {
+            rs_tokio::Select2::A(result) => result
+            rs_tokio::Select2::B(result) => result
+        }
+    }
+}
+
+impl Debug for Connection {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.write_str("Connection")
+    }
+}
+
+fn write_requests(
+    writer: OwnedWriteHalf,
+    requests: &mut mpsc::UnboundedReceiver<Request>,
+    waiting: &Waiting,
+) -> Result<(), Error> {
+    let mut writer = writer
+    while let Some(request) = requests.recv() {
+        waiting.queue.lock().push_back(request.answer)
+        writer.write_all(&request.bytes).map_err(Error::io)?
+    }
+    // Every client is gone, but someone may still read an answer.
+    loop {
+        if waiting.queue.lock().is_empty() {
+            break
+        }
+        waiting.empty.notified()
+    }
+    writer.write_all(&[b'X', 0, 0, 0, 4]).map_err(Error::io)?
+    writer.shutdown().map_err(Error::io)
+}
+
+fn read_answers(reader: OwnedReadHalf, buffer: BytesMut, waiting: &Waiting) -> Result<(), Error> {
+    let mut reader = reader
+    let mut buffer = buffer
+    let mut part = vec![0u8; 65536]
+    loop {
+        let mut frames = Vec::new()
+        while let Some(frame) = wire::take_frame(&mut buffer, i32::MAX as usize).map_err(
+            Error::io,
+        )? {
+            match frame.kind {
+                // A notice, a notification or a setting: no answer to a request.
+                b'N' | b'A' | b'S' => {}
+                b'Z' => {
+                    frames.push(frame)
+                    answer(std::mem::take(&mut frames), true, waiting)?
+                }
+                _ => frames.push(frame)
+            }
+        }
+        if !frames.is_empty() {
+            answer(frames, false, waiting)?
+        }
+        let len = reader.read(&mut part).map_err(Error::io)?
+        if len == 0 {
+            return Err(Error::closed())
+        }
+        buffer.extend_from_slice(&part[..len])
+    }
+}
+
+/// Hand `frames` to the first that waits; `complete` when they are the last for it.
+/// This waits until the reader has room, so a slow one slows the server.
+fn answer(frames: Vec<Frame>, complete: bool, waiting: &Waiting) -> Result<(), Error> {
+    let first = waiting.queue.lock().front().cloned()
+    let Some(first) = first else {
+        // The server says why it ends the connection.
+        return match frames.first() {
+            Some(frame) if frame.kind == b'E' => Err(Error::db(&frame.body))
+            _ => Err(Error::unexpected())
+        }
+    }
+    // An error is a reader that has gone.
+    let _ = first.send(frames)
+    if complete {
+        let mut queue = waiting.queue.lock()
+        let _ = queue.pop_front()
+        if queue.is_empty() {
+            waiting.empty.notify_one()
+        }
+    }
+    Ok(())
+}

@@ -384,12 +384,7 @@ impl LoanChecker<'_, '_> {
             return false;
         }
         // A signature region's seed.
-        if self
-            .loans
-            .universal
-            .as_ref()
-            .is_some_and(|universal| universal.seed_of(index).is_some())
-        {
+        if self.stands_for_argument(index) {
             return true;
         }
         let place = &self.loans.get(index).place;
@@ -404,17 +399,12 @@ impl LoanChecker<'_, '_> {
         }
     }
 
-    /// The type of the pointer `place` last dereferences.
+    /// The type of the reference or raw pointer `place` last dereferences. A
+    /// `Box` is part of the place that holds it.
     pub(super) fn pointer_ty(&self, place: &Place) -> Option<Ty> {
-        let last = place
-            .proj
-            .iter()
-            .rposition(|proj| matches!(proj, Proj::Deref))?;
-        let pointer = Place {
-            local: place.local,
-            proj: place.proj[..last].to_vec(),
-        };
-        Some(pointer.ty(self.body, self.ctxt))
+        super::pointers(self.body, self.ctxt, place)
+            .next()
+            .map(|pointer| pointer.ty(self.body, self.ctxt))
     }
 
     /// Whether `operand` is a temporary reborrowing through a
@@ -845,7 +835,11 @@ impl LoanChecker<'_, '_> {
             }) else {
                 continue;
             };
-            let held = operand_loans(self.paths, self.loans, state, arg);
+            // The bound is about the type: the `&` of a `&self` may be short.
+            let mut held = operand_loans(self.paths, self.loans, state, arg);
+            for _ in 0..behind_elided(tcx, input).0 {
+                held = referent_loans(self.paths, self.loans, state, &held);
+            }
             let Some(index) = held.iter().find(|&index| self.not_static(index)) else {
                 continue;
             };
@@ -915,12 +909,7 @@ impl LoanChecker<'_, '_> {
     /// In a closure's body, a reborrow through any other reference may
     /// reach its function's locals.
     pub(super) fn local_loan(&self, index: u32, keys: &[crate::universal::Key]) -> bool {
-        if self
-            .loans
-            .universal
-            .as_ref()
-            .is_some_and(|universal| universal.seed_of(index).is_some())
-        {
+        if self.stands_for_argument(index) {
             return false;
         }
         let place = &self.loans.get(index).place;
@@ -1369,8 +1358,6 @@ impl LoanChecker<'_, '_> {
     /// box, so `&*b` of a local `Box` is a borrow of the local: returning it
     /// is rustc's E0515.
     pub(super) fn box_derefs_only(&self, place: &Place) -> bool {
-        let tcx = self.ctxt.tcx();
-        let std_box = self.ctxt.lang_item("Box");
         for (at, proj) in place.proj.iter().enumerate() {
             if !matches!(proj, Proj::Deref) {
                 continue;
@@ -1379,9 +1366,8 @@ impl LoanChecker<'_, '_> {
                 local: place.local,
                 proj: place.proj[..at].to_vec(),
             };
-            match tcx.kind(prefix.ty(self.body, self.ctxt)) {
-                TyKind::Adt(adt, _) if Some(adt) == std_box => {}
-                _ => return false,
+            if !crate::places::box_deref(self.ctxt, self.body, &prefix) {
+                return false;
             }
         }
         true
@@ -1395,6 +1381,12 @@ impl LoanChecker<'_, '_> {
             return self.owned_local(loan);
         }
         !crate::places::is_env(self.body, local) && self.box_derefs_only(&loan.place)
+    }
+
+    /// Whether loan `index` stands for what an argument borrows by its type
+    /// (the `'a` of a `Box<Text<'a>>`), which outlives the argument.
+    fn stands_for_argument(&self, index: u32) -> bool {
+        (self.loans.universal.as_ref()).is_some_and(|universal| universal.seed_of(index).is_some())
     }
 
     /// Whether `local` is a temporary of a `const`'s or `static`'s initializer:
@@ -1440,7 +1432,10 @@ impl LoanChecker<'_, '_> {
                 && loan.place.proj.is_empty()
                 && loan.place.local != Local::RETURN
                 && !crate::places::is_env(self.body, loan.place.local);
-            if !(self.owned_or_param(loan) || argument) || self.reported.contains(&index) {
+            if !(self.owned_or_param(loan) || argument)
+                || self.stands_for_argument(index)
+                || self.reported.contains(&index)
+            {
                 continue;
             }
             // A promoted constant lives for `'static`, so a shared
@@ -1540,6 +1535,11 @@ impl LoanChecker<'_, '_> {
             return;
         }
         let tcx = self.ctxt.tcx();
+        // One that runs once can hand on the `&mut` it holds.
+        let once = self
+            .closure
+            .and_then(|def| self.ctxt.closure_info(def))
+            .is_some_and(|(kind, ..)| kind == shiba_typeck::ClosureKind::FnOnce);
         for index in held.iter() {
             let loan = self.loans.get(index);
             if loan.place.local != Local(1) || self.reported.contains(&index) {
@@ -1565,6 +1565,9 @@ impl LoanChecker<'_, '_> {
                     local: Local(1),
                     proj: loan.place.proj[..at].to_vec(),
                 };
+                if crate::places::box_deref(self.ctxt, self.body, &prefix) {
+                    continue;
+                }
                 match tcx.kind(prefix.ty(self.body, self.ctxt)) {
                     TyKind::Ref(_, Mutability::Not, _) | TyKind::Ptr(..) => {
                         unique = Some(false);
@@ -1579,6 +1582,7 @@ impl LoanChecker<'_, '_> {
             }
             let message = match unique {
                 Some(false) => continue,
+                Some(true) if once => continue,
                 Some(true) => "captured variable cannot escape `FnMut` closure body",
                 None => "returns a reference to a captured variable which escapes the closure body",
             };
@@ -1944,7 +1948,10 @@ impl LoanChecker<'_, '_> {
             if !loan.mutable && self.promoted(loan.place.local) {
                 continue;
             }
-            if self.owned_local(loan) || (region.contains(index) && self.owned_or_param(loan)) {
+            let param = region.contains(index)
+                && self.owned_or_param(loan)
+                && !self.stands_for_argument(index);
+            if self.owned_local(loan) || param {
                 self.outlives(index, loc);
                 return;
             }

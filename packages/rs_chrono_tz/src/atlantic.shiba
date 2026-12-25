@@ -1,0 +1,26 @@
+//! The zones of `Atlantic`; made by tools/generate.py.
+use pkg::Tz
+
+pub const AZORES: Tz = Tz::AtlanticAzores
+
+pub const BERMUDA: Tz = Tz::AtlanticBermuda
+
+pub const CANARY: Tz = Tz::AtlanticCanary
+
+pub const CAPE_VERDE: Tz = Tz::AtlanticCapeVerde
+
+pub const FAEROE: Tz = Tz::AtlanticFaeroe
+
+pub const FAROE: Tz = Tz::AtlanticFaroe
+
+pub const JAN_MAYEN: Tz = Tz::AtlanticJanMayen
+
+pub const MADEIRA: Tz = Tz::AtlanticMadeira
+
+pub const REYKJAVIK: Tz = Tz::AtlanticReykjavik
+
+pub const SOUTH_GEORGIA: Tz = Tz::AtlanticSouthGeorgia
+
+pub const ST_HELENA: Tz = Tz::AtlanticStHelena
+
+pub const STANLEY: Tz = Tz::AtlanticStanley

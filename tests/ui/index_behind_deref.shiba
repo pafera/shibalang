@@ -1,0 +1,26 @@
+// An index through a `Deref` borrows, writes and moves as `*` does.
+use std::rc::Rc
+use std::sync::Mutex
+
+fn shared() {
+    let a = Rc::new([1, 2])
+    a[0] = 3
+//~ E0809 7:5
+}
+
+fn moved() {
+    let s: Rc<[String]> = vec!["a".to_string()].into()
+    let t = s[0]
+//~ E0806 13:13
+}
+
+fn held() {
+    let m = Mutex::new([1, 2])
+    let mut g = m.lock()
+    let r = &g[0]
+    g[1] = 2
+//~ E0802 21:5
+    println("{r}")
+}
+
+fn main() {}

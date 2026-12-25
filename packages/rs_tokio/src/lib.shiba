@@ -1,0 +1,22 @@
+//! The API of the Rust crate `tokio`, on threads.
+//!
+//! `shibac import` points a program's `tokio::` paths here. A future is a call
+//! that waits, so what took a future takes a closure: `spawn(|| ..)`,
+//! `timeout(limit, || ..)`, `join2(|| .., || ..)`, `select2(|| .., || ..)`. A
+//! handle that was awaited is asked with `wait_task`. A future kept in a variable and
+//! awaited by reference, again and again, is a task of a `task_scope`.
+pub use kept::KeptTask
+pub use kept::task_scope
+pub use macros::*
+pub use task::spawn
+pub use wait::WaitTask
+pub use wait::once
+
+/// Wait forever, or until the task, `timeout` or `select` around it ends.
+pub fn pending<T>() -> T {
+    wait::until(wait::Interest::Wake, fn(_) { None })
+}
+
+/// A stop unwinds: with `panic = "abort"` a `timeout` would end the program.
+#[cfg(not(panic = "unwind"))]
+const NEEDS_UNWIND: () = panic("rs_tokio needs `panic = \"unwind\"` in the profile")

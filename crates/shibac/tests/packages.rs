@@ -118,10 +118,14 @@ every_package!(
     rs_anyhow,
     rs_apple_native_keyring_store,
     rs_base64,
+    rs_bytes,
     rs_calamine,
     rs_chacha20poly1305,
+    rs_chrono,
+    rs_chrono_tz,
     rs_dirs,
     rs_fancy_regex,
+    rs_futures,
     rs_getrandom,
     rs_http,
     rs_keyring_core,
@@ -131,9 +135,13 @@ every_package!(
     rs_rand,
     rs_regex,
     rs_rusqlite,
+    rs_rust_decimal,
     rs_sha2,
     rs_sqlparser,
     rs_sysinfo,
+    rs_tokio,
+    rs_tokio_postgres,
+    rs_tokio_util,
     rs_toml,
     rs_tracing,
     rs_tracing_subscriber,
@@ -351,6 +359,83 @@ fn a_renamed_dependency_mounts_under_its_key() {
     assert!(ok && text.contains("1\n203\n200\n"), "{text}");
     let relocked = std::fs::read_to_string(dir.path().join("shiba.lock")).expect("lock");
     assert_eq!(relocked, lock);
+}
+
+/// `pub use rs_bytes as bytes` in the root of a dependency names that
+/// package's own dependency, which the program need not list.
+#[test]
+fn a_dependency_reexports_its_own_dependency() {
+    let util = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../packages/rs_tokio_util")
+        .canonicalize()
+        .expect("packages/rs_tokio_util");
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir(dir.path().join("src")).expect("src");
+    std::fs::write(
+        dir.path().join("shiba.toml"),
+        format!(
+            "[package]\nname = \"consumer\"\nversion = \"0.1.0\"\n\n\
+             [profile.dev]\npanic = \"unwind\"\n\n\
+             [dependencies]\nrs_tokio_util = {{ path = \"{}\" }}\n",
+            crate::toml_path(&util)
+        ),
+    )
+    .expect("manifest");
+    std::fs::write(
+        dir.path().join("src/main.shiba"),
+        "use rs_tokio_util::bytes::BytesMut\n\
+         use rs_tokio_util::codec::Decoder\n\
+         use rs_tokio_util::codec::LinesCodec\n\n\
+         fn main() {\n    let mut text = BytesMut::from(\"one\\ntwo\")\n    \
+         println(\"{:?} {}\", LinesCodec::new().decode(&mut text).unwrap(), text.len())\n}\n",
+    )
+    .expect("main");
+    let (ok, text) = shibac(dir.path(), &["run"]);
+    assert!(ok && text.contains("Some(\"one\") 3\n"), "{text}");
+}
+
+/// A guard of `rs_tokio`'s mutex gives `&T`, so threads share it only when they
+/// may share a `T`.
+#[test]
+fn a_tokio_guard_of_a_cell_stays_on_its_thread() {
+    let tokio = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../packages/rs_tokio")
+        .canonicalize()
+        .expect("packages/rs_tokio");
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir(dir.path().join("src")).expect("src");
+    std::fs::write(
+        dir.path().join("shiba.toml"),
+        format!(
+            "[package]\nname = \"consumer\"\nversion = \"0.1.0\"\n\n\
+             [profile.dev]\npanic = \"unwind\"\n\n\
+             [dependencies]\nrs_tokio = {{ path = \"{}\" }}\n",
+            crate::toml_path(&tokio)
+        ),
+    )
+    .expect("manifest");
+    for (value, take, fits) in [
+        ("Cell::new(0)", "lock.lock()", false),
+        ("Cell::new(0)", "lock.clone().lock_owned()", false),
+        ("1", "lock.lock()", true),
+        ("1", "lock.clone().lock_owned()", true),
+    ] {
+        std::fs::write(
+            dir.path().join("src/main.shiba"),
+            format!(
+                "use rs_tokio::sync::Mutex\nuse std::cell::Cell\nuse std::sync::Arc\n\
+                 use std::thread\n\nfn main() {{\n    let _ = Cell::new(1)\n    \
+                 let lock = Arc::new(Mutex::new({value}))\n    \
+                 let guard = {take}\n    \
+                 thread::scope(fn(s) {{\n        \
+                 let _ = s.spawn(fn() {{ let _ = &*guard }})\n    }})\n}}\n"
+            ),
+        )
+        .expect("main");
+        let (ok, text) = shibac(dir.path(), &["check"]);
+        assert_eq!(ok, fits, "{value} {take}: {text}");
+        assert!(fits || text.contains("E0747"), "{value} {take}: {text}");
+    }
 }
 
 /// `mod parse` beside `pub use parse::parse`: a value names the

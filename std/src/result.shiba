@@ -108,6 +108,20 @@ impl<T, E> Result<T, E> {
             }
         }
     }
+    /// The same result, after `f` has seen the value, if there is one.
+    pub fn inspect<O>(self, f: O) -> Result<T, E> where O: FnOnce(&T) {
+        if let Ok(value) = &self {
+            f(value)
+        }
+        self
+    }
+    /// The same result, after `f` has seen the error, if there is one.
+    pub fn inspect_err<O>(self, f: O) -> Result<T, E> where O: FnOnce(&E) {
+        if let Err(error) = &self {
+            f(error)
+        }
+        self
+    }
     /// The error tagged with `code`, for `?` in a function whose type is
     /// `FromResidual<Coded<E>>`: `parse(x).or_code("invalid-request")?`.
     pub fn or_code(self, code: &'static str) -> Result<T, Coded<E>> {

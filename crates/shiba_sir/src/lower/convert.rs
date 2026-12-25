@@ -245,22 +245,15 @@ impl Lowerer<'_, '_> {
         inner: &HirExpr,
         dest: Place,
     ) {
-        // `&*guard` through a user `Deref` is not an extending position: the
-        // guard stays a temporary of this statement, so a reference to it may
-        // not outlive them (E0805).
-        let through_deref = match &inner.kind {
-            ExprKind::Deref(base) => self.overloaded(self.ty_of(base)).is_some(),
-            _ => false,
+        // An extended operand goes to the block holding the `let`: the value it
+        // is a part of, not what an index or an argument in it makes.
+        let lift = match self.let_scope {
+            Some(at) if self.extended.remove(&expr.id) => {
+                Some((parts(inner).map(|part| part.id).collect(), at))
+            }
+            _ => None,
         };
-        // An extended operand's temporaries go to the block holding the `let`.
-        let lifted = match self.let_scope {
-            Some(at) if self.extended.remove(&expr.id) && !through_deref => at,
-            _ => self.scopes.len(),
-        };
-        let held: Vec<bool> = self.scopes[lifted..]
-            .iter_mut()
-            .map(|scope| std::mem::replace(&mut scope.temps, false))
-            .collect();
+        let outer = std::mem::replace(&mut self.lift, lift);
         // `&*pointer` borrows what the pointer points at; reading `*pointer`
         // into a temporary first would move the value out instead.
         let promoted = (mutability == Mutability::Not)
@@ -282,9 +275,7 @@ impl Lowerer<'_, '_> {
             (_, Mutability::Mut) => self.mut_place(inner),
             (_, Mutability::Not) => self.base_place(inner),
         };
-        for (scope, temps) in self.scopes[lifted..].iter_mut().zip(held) {
-            scope.temps = temps;
-        }
+        self.lift = outer;
         let source = place.ty(&self.body, self.ctxt);
         let target = self.ty_of(expr);
         let referent = match self.tcx().kind(target) {
@@ -618,4 +609,16 @@ impl Lowerer<'_, '_> {
         }
         upvars
     }
+}
+
+/// `expr` and what it is a part of: `a.b[i]`, `a.b`, `a`. The last is the value
+/// a `&` of `expr` borrows from.
+pub(super) fn parts(expr: &HirExpr) -> impl Iterator<Item = &HirExpr> {
+    std::iter::successors(Some(expr), |expr| match &expr.kind {
+        ExprKind::Field(base, _)
+        | ExprKind::TupleField(base, _)
+        | ExprKind::Index(base, _)
+        | ExprKind::Deref(base) => Some(&**base),
+        _ => None,
+    })
 }

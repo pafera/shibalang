@@ -7,8 +7,7 @@ use shiba_ast::{Mutability, Symbol};
 use shiba_diag::{codes, Diagnostic, ErrorSink};
 use shiba_hir::{DefId, DefKind, ItemKind};
 use shiba_types::{
-    FloatTy, Folder, GenericArg, IntTy, Memo, Region, RegionVar, Substs, TraitRef, Ty, TyCtxt,
-    TyFlags, TyKind,
+    FloatTy, Folder, GenericArg, IntTy, Memo, Region, Substs, TraitRef, Ty, TyCtxt, TyFlags, TyKind,
 };
 
 use crate::global::{GlobalCtxt, Scope};
@@ -37,7 +36,14 @@ const NOT_SEND: [&str; 7] = [
 ];
 
 /// `std` types that are never `Sync`, whatever their fields.
-const NOT_SYNC: [&str; 5] = ["Rc", "Cell", "RefCell", "Receiver", "PhantomNotSend"];
+const NOT_SYNC: [&str; 6] = [
+    "Rc",
+    "Cell",
+    "RefCell",
+    "UnsafeCell",
+    "Receiver",
+    "PhantomNotSend",
+];
 
 /// How an obligation was satisfied.
 #[derive(Debug, Clone)]
@@ -112,6 +118,9 @@ pub struct Solver<'a, 'pkg> {
     defaults: RefCell<Option<(Symbol, NamedMethods)>>,
     /// The search passed the limit: all of it is an overflow, as in rustc.
     overflowed: Cell<bool>,
+    /// What a callable's signature is read through, for a caller whose types
+    /// name what is behind each `-> impl Trait`.
+    reveal: Option<&'a dyn Fn(Ty) -> Ty>,
 }
 
 /// Impls, each with its method of one name and how that takes `self`.
@@ -151,7 +160,15 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             named: RefCell::default(),
             defaults: RefCell::default(),
             overflowed: Cell::new(false),
+            reveal: None,
         }
+    }
+
+    /// This solver, reading each callable's signature through `reveal`.
+    #[must_use]
+    pub fn revealing(mut self, reveal: &'a dyn Fn(Ty) -> Ty) -> Solver<'a, 'pkg> {
+        self.reveal = Some(reveal);
+        self
     }
 
     /// This solver, also reading closure signatures from `sigs`.
@@ -334,7 +351,8 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         } else {
             tcx.intern(TyKind::Tuple(inputs))
         };
-        Some(vec![args, self.infcx.resolve(output)])
+        let reveal = |ty| self.reveal.map_or(ty, |reveal| reveal(ty));
+        Some(vec![reveal(args), reveal(self.infcx.resolve(output))])
     }
 
     /// The self type the one impl gives whose trait arguments are this
@@ -990,7 +1008,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                         // A type has no binder: `fn(&'a str) -> &'a str` with the
                         // enclosing fn's `'a` looks the same as a bound one.
                         Region::Param(_) => own.contains(&region),
-                        UNNAMED => !own.is_empty(),
+                        Region::UNNAMED => !own.is_empty(),
                         Region::Infer(_) => false,
                     })
             }
@@ -2184,10 +2202,6 @@ pub fn object_methods(ctxt: &GlobalCtxt<'_>, reference: &TraitRef) -> Vec<(Trait
     out
 }
 
-/// The lifetime a closure's `dyn` names (`dyn Fn() + 'a`), counted only as
-/// not `'static`.
-const UNNAMED: Region = Region::Infer(RegionVar(u32::MAX));
-
 /// Where in a type a part sits: which way its lifetimes may move.
 #[derive(Clone, Copy, PartialEq)]
 enum Pos {
@@ -2228,7 +2242,7 @@ fn regions_of(ctxt: &GlobalCtxt<'_>, tys: Vec<Ty>, at: Pos) -> Vec<Region> {
                 let names = |name: &str| refs.iter().any(|r| ctxt.is_lang(r.trait_, name));
                 let closure = names("Fn") || names("FnMut") || names("FnOnce");
                 if closure && !behind && region != Region::Static {
-                    regions.push(UNNAMED);
+                    regions.push(Region::UNNAMED);
                 }
             }
             TyKind::Tuple(_) | TyKind::Array(..) | TyKind::Slice(_) => {}
@@ -3587,7 +3601,7 @@ pub(crate) fn in_std(ctxt: &GlobalCtxt<'_>, id: DefId) -> bool {
 /// the case this checker can settle: the trait is `std`'s and the
 /// fundamental base of the self type is a `std` type, so neither is this
 /// package's (the local type, if any, hides in an argument: `Option<D>`,
-/// `Vec<V>`). A pair meeting at a local type (`From<S> for Box<S>`:
+/// `Vec<V>`), and nor is an argument of the trait. A pair meeting at a local type (`From<S> for Box<S>`:
 /// fundamentals peel to `S`) is an overlap, not an orphan.
 fn orphan_impl(ctxt: &GlobalCtxt<'_>, id: DefId) -> bool {
     if in_std(ctxt, id) {
@@ -3599,10 +3613,24 @@ fn orphan_impl(ctxt: &GlobalCtxt<'_>, id: DefId) -> bool {
     if !in_std(ctxt, reference.trait_) {
         return false;
     }
-    matches!(
-        ctxt.tcx().kind(fundamental_base(ctxt, reference.self_ty)),
-        TyKind::Adt(adt, _) if in_std(ctxt, adt)
-    )
+    let tcx = ctxt.tcx();
+    let foreign = |ty: Ty| matches!(tcx.kind(ty), TyKind::Adt(adt, _) if in_std(ctxt, adt));
+    if !foreign(fundamental_base(ctxt, reference.self_ty)) {
+        return false;
+    }
+    // `From<Own> for String` is no orphan: one of the trait's own arguments is
+    // this package's, and no bare parameter comes before it.
+    for ty in reference.substs.tys() {
+        match tcx.kind(fundamental_base(ctxt, ty)) {
+            TyKind::Adt(adt, _) if !in_std(ctxt, adt) => return false,
+            TyKind::Dyn(refs, ..) if refs.iter().any(|r| !in_std(ctxt, r.trait_)) => {
+                return false;
+            }
+            TyKind::Param(..) => return true,
+            _ => {}
+        }
+    }
+    true
 }
 
 fn orphan_side(

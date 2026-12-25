@@ -1,0 +1,160 @@
+//! Answers as they come.
+use std::collections::VecDeque
+
+use error::Error
+use row::Row
+use row::SimpleColumn
+use row::SimpleQueryRow
+use rs_bytes::Bytes
+use rs_futures::Stream
+use rs_tokio::sync::mpsc
+use statement::Statement
+use wire::Frame
+use wire::Reader
+
+/// The messages that answer one request.
+pub(package) struct Answers {
+    receiver: mpsc::Receiver<Vec<Frame>>
+    ready: VecDeque<Frame>
+}
+
+impl Answers {
+    pub(package) fn new(receiver: mpsc::Receiver<Vec<Frame>>) -> Answers {
+        Answers { receiver, ready: VecDeque::new() }
+    }
+    /// Wait for the next; the server's error is an `Err`.
+    pub(package) fn next(&mut self) -> Result<Frame, Error> {
+        loop {
+            if let Some(frame) = self.ready.pop_front() {
+                return if frame.kind == b'E' {
+                    Err(Error::db(&frame.body))
+                } else {
+                    Ok(frame)
+                }
+            }
+            let Some(frames) = self.receiver.recv() else {
+                return Err(Error::closed())
+            }
+            self.ready = frames.into_iter().collect()
+        }
+    }
+    /// Wait for a message of this kind.
+    pub(package) fn expect(&mut self, kind: u8) -> Result<Frame, Error> {
+        let frame = self.next()?
+        if frame.kind == kind {
+            Ok(frame)
+        } else {
+            Err(Error::unexpected())
+        }
+    }
+}
+
+/// The number at the end of a `CommandComplete`; 0 when there is none.
+pub(package) fn affected(body: &[u8]) -> Result<u64, Error> {
+    let tag = Reader::new(body).text().map_err(Error::parse)?
+    Ok(tag.rsplit(' ').next().unwrap_or("").parse::<u64>().unwrap_or(0))
+}
+
+/// What a simple query gives.
+#[derive(Debug)]
+pub enum SimpleQueryMessage {
+    Row(SimpleQueryRow)
+    /// A statement has ended; how many rows it gave or changed.
+    CommandComplete(u64)
+    /// The columns of the rows that follow.
+    RowDescription(Arc<Vec<SimpleColumn>>)
+}
+
+/// The answer to [`Client::simple_query_raw`](client::Client::simple_query_raw).
+pub struct SimpleQueryStream {
+    pub(package) answers: Answers
+    pub(package) columns: Option<Arc<Vec<SimpleColumn>>>
+}
+
+impl SimpleQueryStream {
+    fn read(&mut self) -> Result<Option<SimpleQueryMessage>, Error> {
+        let frame = self.answers.next()?
+        match frame.kind {
+            b'C' => Ok(Some(SimpleQueryMessage::CommandComplete(affected(&frame.body)?)))
+            b'I' => Ok(Some(SimpleQueryMessage::CommandComplete(0)))
+            b'T' => {
+                let fields = statement::fields(&frame.body).map_err(Error::parse)?
+                let names: Vec<SimpleColumn> = fields.into_iter().map(
+                    fn(f) { SimpleColumn { name: f.name } },
+                ).collect()
+                let columns: Arc<Vec<SimpleColumn>> = Arc::new(names)
+                self.columns = Some(columns.clone())
+                Ok(Some(SimpleQueryMessage::RowDescription(columns)))
+            }
+            b'D' => match &self.columns {
+                Some(columns) => {
+                    Ok(
+                        Some(
+                            SimpleQueryMessage::Row(
+                                SimpleQueryRow::new(columns.clone(), frame.body)?,
+                            ),
+                        ),
+                    )
+                }
+                None => Err(Error::unexpected())
+            }
+            b'Z' => Ok(None)
+            _ => Err(Error::unexpected())
+        }
+    }
+}
+
+impl Stream for SimpleQueryStream {
+    type Item = Result<SimpleQueryMessage, Error>
+    fn wait_next(&mut self) -> Option<Result<SimpleQueryMessage, Error>> {
+        self.read().transpose()
+    }
+}
+
+/// The rows of a prepared query.
+pub struct RowStream {
+    pub(package) answers: Answers
+    pub(package) statement: Statement
+    pub(package) affected: Option<u64>
+}
+
+impl RowStream {
+    /// How many rows the query gave or changed, once every row has been read.
+    pub fn rows_affected(&self) -> Option<u64> {
+        self.affected
+    }
+    fn read(&mut self) -> Result<Option<Row>, Error> {
+        loop {
+            let frame = self.answers.next()?
+            match frame.kind {
+                b'D' => return Ok(Some(Row::new(self.statement.clone(), frame.body)?))
+                b'C' => self.affected = Some(affected(&frame.body)?)
+                b'I' => {}
+                b'Z' => return Ok(None)
+                _ => return Err(Error::unexpected())
+            }
+        }
+    }
+}
+
+impl Stream for RowStream {
+    type Item = Result<Row, Error>
+    fn wait_next(&mut self) -> Option<Result<Row, Error>> {
+        self.read().transpose()
+    }
+}
+
+/// The data of `COPY ... TO STDOUT`, in pieces that the server chose.
+pub struct CopyOutStream { pub(package) answers: Answers }
+
+impl Stream for CopyOutStream {
+    type Item = Result<Bytes, Error>
+    fn wait_next(&mut self) -> Option<Result<Bytes, Error>> {
+        match self.answers.next() {
+            Ok(frame) if frame.kind == b'd' => Some(Ok(frame.body))
+            Ok(frame) if frame.kind == b'c' => None
+            Ok(_) => Some(Err(Error::unexpected()))
+            Err(e) => Some(Err(e))
+        }
+    }
+}

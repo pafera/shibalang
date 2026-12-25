@@ -42,7 +42,7 @@ fn k5(s: &str) -> &'static str {
     let f: fn(&str) -> &'static str = fn(x: &str) -> &str { x }
 //~ E0805 42:39
 //~ W0008 42:39
-//~ fix: 
+//~ fix: fn(x)
     f(s)
 }
 

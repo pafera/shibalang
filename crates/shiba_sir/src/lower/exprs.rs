@@ -318,7 +318,12 @@ impl Lowerer<'_, '_> {
                         return;
                     }
                 }
-                if self.format_into(expr, callee, args, &dest) {
+                // As at the end of Rust's `format!` and `println!`, the
+                // arguments' temporaries die with the call.
+                self.enter_temps();
+                let formatted = self.format_into(expr, callee, args, &dest);
+                self.exit_scope();
+                if formatted {
                     return;
                 }
                 if self.assert_into(expr, callee, args, &dest) {

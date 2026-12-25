@@ -191,6 +191,8 @@ static const char *shiba_default_message(const char *code, size_t code_len) {
 void shiba_rt_thread_record(const char *code, size_t code_len,
                             const char *message, size_t message_len);
 void shiba_rt_thread_unwind(void);
+int shiba_rt_thread_catches(void);
+void shiba_rt_thread_cancelling(int on);
 
 /// Runs the cleanup records of this thread's live frames (thread.c). Returns 0
 /// when a drop that was already running panicked.
@@ -287,6 +289,24 @@ _Noreturn void shiba_rt_panic_coded(const char *code, size_t code_len,
     shiba_rt_die();
   }
   // In a spawned thread this does not return: `join` reports the panic.
+  shiba_rt_thread_unwind();
+  shiba_rt_die();
+}
+
+/// Raise a panic nothing prints and no hook sees, when a `catch` or a spawned
+/// thread's `join` will report it; return when neither would. With `cancel`
+/// it stops a call and is no panic: locks are not poisoned.
+void shiba_rt_panic_quiet(const char *code, size_t code_len,
+                          const char *message, size_t message_len,
+                          int32_t cancel) {
+  if (!shiba_rt_thread_catches()) {
+    return;
+  }
+  shiba_rt_thread_record(code, code_len, message, message_len);
+  shiba_rt_thread_cancelling(cancel);
+  if (!shiba_rt_cleanup_run()) {
+    shiba_rt_die();
+  }
   shiba_rt_thread_unwind();
   shiba_rt_die();
 }
@@ -1000,8 +1020,17 @@ static uintptr_t small_base = 0;
 // 0 until the region exists, so no address is in it.
 static uintptr_t small_span = 0;
 static size_t small_next[SMALL_CLASSES];
-// Lists left by threads that exited.
-static void *small_orphans[SMALL_CLASSES];
+// Lists left by threads that exited, one for each: the first block of a list
+// holds the next block and then the next list. A thread takes one at a time, so
+// it hoards no memory and none is walked.
+static void **small_orphans[SMALL_CLASSES];
+// The unused rest of a chunk such a thread had, written at its own start: the
+// smallest block has room for it.
+typedef struct small_rest {
+  struct small_rest *next;
+  char *end;
+} small_rest;
+static small_rest *small_rests[SMALL_CLASSES];
 static pthread_mutex_t small_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_once_t small_once = PTHREAD_ONCE_INIT;
 
@@ -1039,12 +1068,27 @@ __attribute__((noinline)) static void *small_refill(size_t c, size_t size) {
   }
   if (__atomic_load_n(&small_orphans[c], __ATOMIC_RELAXED) != NULL) {
     pthread_mutex_lock(&small_lock);
-    void *list = small_orphans[c];
-    small_orphans[c] = NULL;
+    void **list = small_orphans[c];
+    if (list != NULL) {
+      __atomic_store_n(&small_orphans[c], (void **)list[1], __ATOMIC_RELAXED);
+    }
     pthread_mutex_unlock(&small_lock);
     if (list != NULL) {
-      t->free[c] = *(void **)list;
+      t->free[c] = list[0];
       return list;
+    }
+  }
+  if (__atomic_load_n(&small_rests[c], __ATOMIC_RELAXED) != NULL) {
+    pthread_mutex_lock(&small_lock);
+    small_rest *rest = small_rests[c];
+    if (rest != NULL) {
+      __atomic_store_n(&small_rests[c], rest->next, __ATOMIC_RELAXED);
+    }
+    pthread_mutex_unlock(&small_lock);
+    if (rest != NULL) {
+      t->end[c] = rest->end;
+      t->bump[c] = (char *)rest + step;
+      return rest;
     }
   }
   pthread_once(&small_once, small_init);
@@ -1090,21 +1134,26 @@ static inline void small_free(void *ptr, size_t c) {
 
 void shiba_rt_alloc_trim(int system);
 
-/// Hand the exiting thread's free lists to the other threads.
+/// Hand the exiting thread's free lists and unused chunks to the other threads.
 void shiba_rt_small_release(void) {
   shiba_rt_alloc_trim(0);
   for (size_t c = 0; c < SMALL_CLASSES; c++) {
-    void *list = cache.free[c];
+    if (cache.bump[c] != cache.end[c]) {
+      small_rest *rest = (small_rest *)cache.bump[c];
+      rest->end = cache.end[c];
+      pthread_mutex_lock(&small_lock);
+      rest->next = small_rests[c];
+      __atomic_store_n(&small_rests[c], rest, __ATOMIC_RELAXED);
+      pthread_mutex_unlock(&small_lock);
+      cache.bump[c] = cache.end[c];
+    }
+    void **list = (void **)cache.free[c];
     if (list == NULL) {
       continue;
     }
-    void *last = list;
-    while (*(void **)last != NULL) {
-      last = *(void **)last;
-    }
     pthread_mutex_lock(&small_lock);
-    *(void **)last = small_orphans[c];
-    small_orphans[c] = list;
+    list[1] = small_orphans[c];
+    __atomic_store_n(&small_orphans[c], list, __ATOMIC_RELAXED);
     pthread_mutex_unlock(&small_lock);
     cache.free[c] = NULL;
   }

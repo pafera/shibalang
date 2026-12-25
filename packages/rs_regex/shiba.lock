@@ -2,6 +2,6 @@
 
 [[package]]
 name = "regex"
-version = "0.1.0"
+version = "0.1.1"
 source = "path+../regex"
-checksum = "sha256:1860f0b9e71893557fe1b17422d91372960b09788eb951ad31a902aadbd33e48"
+checksum = "sha256:8b5a88f7129fb0030fbddfedf25cbf828014990bdd305aea067ebea2a084398f"

@@ -1,6 +1,6 @@
 # rs_zip
 
-ZIP archives with the API of the Rust crate `zip`, for programs made by
+ZIP archives with the API of version 9 of the Rust crate `zip`, for programs made by
 `shibac import`. In a new program, use [`flate`](../flate/README.md).
 
 ```shiba
@@ -18,8 +18,8 @@ fn main() {
 ```
 
 - `ZipWriter`: `new`, `start_file`, `finish` and `Write`.
-- `ZipArchive`: `new`, `len`, `file_names`, `by_name` and `by_index`, which give a
-  `ZipFile` to read.
+- `ZipArchive`: `new`, `len`, `file_names`, `extract`, and `by_name`, `by_index` and
+  `by_index_raw`, which give a `ZipFile` to read.
 - `SimpleFileOptions`: `compression_method`, `Stored` or `Deflated`.
 
 Differences from Rust:
@@ -28,6 +28,9 @@ Differences from Rust:
 - `Deflated` stores an entry as it is when deflating would not make it smaller.
 - `ZipArchive` reads the whole archive into memory, and an entry is unpacked and
   checked when it is asked for. The type has no parameter.
+- `extract` refuses an archive with a symbolic link in it, and a name or a directory
+  that leads out of the target. It writes through a hard link that is in the target
+  already.
 - An entry of 4 GiB or more is an error.
 
 Left out: directories, links, times, permissions, encryption and other methods.

@@ -1,0 +1,15 @@
+// Only the last expression of a branch itself is kept, and only by a `let`.
+fn id(s: &String) -> &String {
+    s
+}
+
+fn main() {
+    let n = 1
+    let a = if n == 0 { id(&String::new()) } else { &String::new() }
+//~ E0805 8:28
+    println("{a}")
+    let mut o: Option<&String> = None
+    o = if n == 0 { Some(&String::new()) } else { None }
+//~ E0805 12:26
+    println("{o:?}")
+}

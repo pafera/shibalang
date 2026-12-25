@@ -203,6 +203,8 @@ pub(crate) struct Lowerer<'a, 'pkg> {
     /// `static`/`const` item's type (there is no caller to elide from), and is
     /// erased in a function signature.
     pub(crate) elide_static: bool,
+    /// Inside a `fn` type or a `dyn Fn(..)`, whose elided lifetimes are its own.
+    in_fn: bool,
 }
 
 /// The first index of an associated type's parameter. Substitutions never reach
@@ -233,6 +235,7 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
             stack: Vec::new(),
             hole: None,
             elide_static: false,
+            in_fn: false,
         }
     }
 
@@ -300,6 +303,7 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
                 // `static F: fn(&str) -> &'static str` is `for<'a> fn(&'a str)`.
                 let enclosing = self.elide_static;
                 self.elide_static = false;
+                let in_fn = std::mem::replace(&mut self.in_fn, true);
                 let mut lowered = Vec::with_capacity(inputs.len());
                 for input in inputs {
                     lowered.push(self.ty(owner, input));
@@ -309,6 +313,7 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
                     None => self.ctxt.tcx().unit(),
                 };
                 self.elide_static = enclosing;
+                self.in_fn = in_fn;
                 self.ctxt.tcx().intern(TyKind::FnPtr(lowered, output))
             }
             TypeKind::Dyn(refs, bound) => self.dyn_ty(owner, ty.span, refs, *bound, None),
@@ -403,17 +408,20 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
             // `static`'s type — `static F: Arc<dyn Fn(&str)>` is
             // `Arc<dyn for<'a> Fn(&'a str)>`, as in rustc.
             let enclosing = self.elide_static;
+            let in_fn = self.in_fn;
             if matches!(
                 self.ctxt.lang_name(reference.trait_),
                 Some("Fn" | "FnMut" | "FnOnce")
             ) {
                 self.elide_static = false;
+                self.in_fn = true;
             }
             lowered.push(self.trait_ref_for(owner, reference, self_ty, true));
             self.elide_static = enclosing;
             for binding in &reference.bindings {
                 bindings.push((binding.assoc, self.ty(owner, &binding.ty)));
             }
+            self.in_fn = in_fn;
         }
         bindings.sort_by_key(|&(assoc, _)| assoc);
         let static_ = probe::named(self.ctxt, "Static", DefKind::Trait);
@@ -423,7 +431,11 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
             _ if written => Region::Static,
             Some(name) => self.region(owner, span, Some(name)),
             // In a body an unwritten one is inferred, as in Rust.
-            None if self.hole.is_some() => behind.unwrap_or(Region::Erased),
+            None if self.hole.is_some() => behind.unwrap_or(if self.in_fn {
+                Region::UNNAMED
+            } else {
+                Region::Erased
+            }),
             None => behind.unwrap_or(Region::Static),
         };
         // `dyn Send + T` is `dyn T + Send`: the principal trait comes first.

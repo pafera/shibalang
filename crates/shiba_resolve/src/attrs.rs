@@ -39,10 +39,9 @@ const KNOWN: &[&str] = &[
 ];
 
 /// Report every attribute in `attrs` whose name is not one the compiler reads.
-/// `#[stores_args]` is the compiler's own and belongs to std: a user method
-/// that claimed it could store a caller's borrow into `*self` would break the
-/// rule that a borrow outlives what it points at, so it is `E0501` anywhere
-/// else. `#[default]` marks the `Default` variant, so it is known on a
+/// `#[stores_args]` says that a method keeps in `*self` what its arguments
+/// borrow. It only adds checks for the caller, and only a type's own methods
+/// have them: [`check_trait_member`] refuses it on a trait's. `#[default]` marks the `Default` variant, so it is known on a
 /// variant only.
 pub fn check(attrs: &[Attr], in_std: bool, variant: bool, sink: &mut ErrorSink) {
     for attr in attrs {
@@ -64,7 +63,7 @@ pub fn check(attrs: &[Attr], in_std: bool, variant: bool, sink: &mut ErrorSink) 
             continue;
         }
         if KNOWN.contains(&name) {
-            if matches!(name, "stores_args" | "may_dangle" | "not_prelude") && !in_std {
+            if matches!(name, "may_dangle" | "not_prelude") && !in_std {
                 sink.emit(Diagnostic::error(
                     codes::E0501,
                     attr.span,
@@ -79,5 +78,19 @@ pub fn check(attrs: &[Attr], in_std: bool, variant: bool, sink: &mut ErrorSink) 
             format!("`{name}` is not an attribute the compiler knows")
         };
         sink.emit(Diagnostic::error(codes::E0501, attr.span, message));
+    }
+}
+
+/// Report `#[stores_args]` on a trait's method, in the trait or an impl of it:
+/// a call through the trait does not say which type keeps the borrows.
+pub fn check_trait_member(attrs: &[Attr], sink: &mut ErrorSink) {
+    for attr in attrs {
+        if attr.name.name.as_str() == "stores_args" {
+            sink.emit(Diagnostic::error(
+                codes::E0501,
+                attr.span,
+                "`stores_args` is valid on a method of the type itself, not of a trait",
+            ));
+        }
     }
 }

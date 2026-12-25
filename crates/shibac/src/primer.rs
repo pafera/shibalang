@@ -60,7 +60,9 @@ pub const LEAN_MODULES: [&str; 36] = [
 /// [`the_lean_surface_names_only_what_std_has`] fails on a module that is in
 /// neither this list nor [`LEAN_MODULES`].
 #[cfg(test)]
-pub const LEAN_DROP: [(&str, &str); 42] = [
+pub const LEAN_DROP: [(&str, &str); 46] = [
+    ("any", "`Any` and `TypeId`, exactly Rust's"),
+    ("any_tests", "tests"),
     (
         "encoding",
         "the primer names it; `shibac api --search` finds the rest",
@@ -75,6 +77,8 @@ pub const LEAN_DROP: [(&str, &str); 42] = [
     ),
     ("alloc", "allocator plumbing; no program calls it directly"),
     ("array", "array impls; `vec![..]` and `for` show their use"),
+    ("backtrace", "Rust's interface; every one says unsupported"),
+    ("hint", "`black_box` and `spin_loop`, exactly Rust's"),
     (
         "bench_tests",
         "the map benchmarks; `shibac bench` runs them",
@@ -186,6 +190,18 @@ fn names_item(line: &str, prefix: &str) -> bool {
 pub const LEAN_OMIT: &[&str] = &[
     // Called by the compiler only.
     "fn assigned_by_ref",
+    // The bound of `Option::as_deref`.
+    "trait DerefView",
+    // As `Mutex::lock_result`, which stays: Rust's call with the poison error.
+    "fn Mutex<T>::try_lock_result",
+    "fn RwLock<T>::read_result",
+    "fn RwLock<T>::write_result",
+    "fn RwLock<T>::try_read_result",
+    "fn RwLock<T>::try_write_result",
+    "fn Condvar::wait_result",
+    "fn Condvar::wait_while_result",
+    "fn Condvar::wait_timeout_result",
+    "fn Condvar::wait_timeout_while_result",
     // Called by derived impls only.
     "fn unread",
     "fn read_flat",

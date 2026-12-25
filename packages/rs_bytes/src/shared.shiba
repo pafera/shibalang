@@ -1,0 +1,258 @@
+//! `Bytes`.
+use std::cmp::Ordering
+use std::convert::AsRef
+use std::fmt
+use std::fmt::Debug
+use std::hash::Hash
+use std::hash::Hasher
+use std::ops::Bound
+use std::ops::Deref
+use std::ops::RangeBounds
+use std::sync::Arc
+
+use pkg::buf::Buf
+use pkg::unique::BytesMut
+
+/// Bytes that a clone or a cut shares rather than copies.
+#[derive(Clone)]
+pub struct Bytes {
+    owner: Owner
+    start: usize
+    end: usize
+}
+
+#[derive(Clone)]
+enum Owner {
+    Static(&'static [u8])
+    Shared(Arc<Vec<u8>>)
+}
+
+impl Bytes {
+    pub const fn new() -> Bytes {
+        Bytes {
+            owner: Owner::Static(b""),
+            start: 0,
+            end: 0,
+        }
+    }
+    pub fn from_static(bytes: &'static [u8]) -> Bytes {
+        Bytes {
+            owner: Owner::Static(bytes),
+            start: 0,
+            end: bytes.len(),
+        }
+    }
+    pub fn copy_from_slice(bytes: &[u8]) -> Bytes {
+        Bytes::from(bytes.to_vec())
+    }
+    fn view(&self) -> &[u8] {
+        match &self.owner {
+            Owner::Static(bytes) => &bytes[self.start..self.end]
+            Owner::Shared(bytes) => &bytes[self.start..self.end]
+        }
+    }
+    pub fn len(&self) -> usize {
+        self.end - self.start
+    }
+    pub fn is_empty(&self) -> bool {
+        self.start == self.end
+    }
+    /// The part in `range`, sharing the bytes.
+    pub fn slice<R>(&self, range: R) -> Bytes where R: RangeBounds<usize> {
+        let start = match range.start_bound() {
+            Bound::Included(at) => *at
+            Bound::Excluded(at) => *at + 1
+            Bound::Unbounded => 0
+        }
+        let end = match range.end_bound() {
+            Bound::Included(at) => *at + 1
+            Bound::Excluded(at) => *at
+            Bound::Unbounded => self.len()
+        }
+        assert(start <= end, &format("range start must not be greater than end: {start} <= {end}"))
+        assert(end <= self.len(), &format("range end out of bounds: {end} <= {}", self.len()))
+        Bytes {
+            owner: self.owner.clone(),
+            start: self.start + start,
+            end: self.start + end,
+        }
+    }
+    /// Take the first `at` bytes out.
+    pub fn split_to(&mut self, at: usize) -> Bytes {
+        assert(at <= self.len(), &format("split_to out of bounds: {at} <= {}", self.len()))
+        let front = self.slice(..at)
+        self.start += at
+        front
+    }
+    /// Take the bytes from `at` out.
+    pub fn split_off(&mut self, at: usize) -> Bytes {
+        assert(at <= self.len(), &format("split_off out of bounds: {at} <= {}", self.len()))
+        let back = self.slice(at..)
+        self.end = self.start + at
+        back
+    }
+    pub fn truncate(&mut self, len: usize) {
+        if len < self.len() {
+            self.end = self.start + len
+        }
+    }
+    pub fn clear(&mut self) {
+        self.truncate(0)
+    }
+}
+
+impl Deref for Bytes {
+    type Target = [u8]
+    fn deref(&self) -> &[u8] {
+        self.view()
+    }
+}
+
+impl AsRef<[u8]> for Bytes {
+    fn as_ref(&self) -> &[u8] {
+        self.view()
+    }
+}
+
+impl Buf for Bytes {
+    fn remaining(&self) -> usize {
+        self.len()
+    }
+    fn chunk(&self) -> &[u8] {
+        self.view()
+    }
+    fn advance(&mut self, count: usize) {
+        assert(
+            count <= self.len(),
+            &format("cannot advance past `remaining`: {count} <= {}", self.len()),
+        )
+        self.start += count
+    }
+}
+
+impl Default for Bytes {
+    fn default() -> Bytes {
+        Bytes::new()
+    }
+}
+
+impl From<Vec<u8>> for Bytes {
+    fn from(bytes: Vec<u8>) -> Bytes {
+        let end = bytes.len()
+        Bytes {
+            owner: Owner::Shared(Arc::new(bytes)),
+            start: 0,
+            end,
+        }
+    }
+}
+
+impl From<String> for Bytes {
+    fn from(text: String) -> Bytes {
+        Bytes::from(text.into_bytes())
+    }
+}
+
+impl From<&'static [u8]> for Bytes {
+    fn from(bytes: &'static [u8]) -> Bytes {
+        Bytes::from_static(bytes)
+    }
+}
+
+impl From<&'static str> for Bytes {
+    fn from(text: &'static str) -> Bytes {
+        Bytes::from_static(text.as_bytes())
+    }
+}
+
+impl From<BytesMut> for Bytes {
+    fn from(bytes: BytesMut) -> Bytes {
+        bytes.freeze()
+    }
+}
+
+impl From<Bytes> for Vec<u8> {
+    fn from(bytes: Bytes) -> Vec<u8> {
+        bytes.view().to_vec()
+    }
+}
+
+impl PartialEq<Bytes> for Bytes {
+    fn eq(&self, other: &Bytes) -> bool {
+        self.view() == other.view()
+    }
+}
+
+impl Eq for Bytes {}
+
+impl PartialEq<[u8]> for Bytes {
+    fn eq(&self, other: &[u8]) -> bool {
+        self.view() == other
+    }
+}
+
+impl PartialEq<&[u8]> for Bytes {
+    fn eq(&self, other: &&[u8]) -> bool {
+        self.view() == *other
+    }
+}
+
+impl PartialEq<Vec<u8>> for Bytes {
+    fn eq(&self, other: &Vec<u8>) -> bool {
+        self.view() == other.as_slice()
+    }
+}
+
+impl PartialEq<str> for Bytes {
+    fn eq(&self, other: &str) -> bool {
+        self.view() == other.as_bytes()
+    }
+}
+
+impl PartialEq<&str> for Bytes {
+    fn eq(&self, other: &&str) -> bool {
+        self.view() == other.as_bytes()
+    }
+}
+
+impl PartialOrd<Bytes> for Bytes {
+    fn partial_cmp(&self, other: &Bytes) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Bytes {
+    fn cmp(&self, other: &Bytes) -> Ordering {
+        self.view().cmp(other.view())
+    }
+}
+
+impl Hash for Bytes {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        self.view().hash(state)
+    }
+}
+
+impl Debug for Bytes {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        write_literal(self.view(), f)
+    }
+}
+
+/// As a `b".."` literal.
+pub(package) fn write_literal(bytes: &[u8], f: &mut fmt::Formatter) {
+    f.write_str("b\"")
+    for &byte in bytes {
+        match byte {
+            b'\n' => f.write_str("\\n")
+            b'\r' => f.write_str("\\r")
+            b'\t' => f.write_str("\\t")
+            b'\\' => f.write_str("\\\\")
+            b'"' => f.write_str("\\\"")
+            0 => f.write_str("\\0")
+            b' '..=b'~' => f.write_str(&char::from(byte).to_string())
+            _ => f.write_str(&format("\\x{byte:02x}"))
+        }
+    }
+    f.write_str("\"")
+}

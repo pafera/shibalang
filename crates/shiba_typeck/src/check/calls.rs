@@ -2135,6 +2135,10 @@ impl Checker<'_, '_> {
         self.solve_open_bounds();
         self.solve_open_selves();
         self.bind_new_associated();
+        // `I: Iterator<Item = F>` may have said what `F: FnOnce() -> T` is about.
+        if matches!(self.tcx().kind(self.peel_refs(resolved)), TyKind::Infer(_)) {
+            self.match_fn_bounds(false);
+        }
         self.peel_refs(resolved) != peeled
     }
 
@@ -2242,6 +2246,7 @@ fn safe_intrinsic(name: &str) -> bool {
                 | "needs_drop"
                 | "is_copy"
                 | "type_name"
+                | "type_key"
                 | "slice_len"
                 | "slice_ptr"
                 | "slice_ptr_mut"

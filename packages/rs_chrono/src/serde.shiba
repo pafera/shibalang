@@ -1,0 +1,152 @@
+//! Modules for `#[json(with = "..")]` on a `DateTime<Utc>` field.
+/// `DateTime<Utc>` as a number: the nanoseconds since the Unix epoch.
+pub mod ts_nanoseconds {
+    use std::json::{JsonError, Value}
+
+    use pkg::json::read_timestamp
+    use pkg::{DateTime, Utc}
+
+    pub fn to_json(dt: &DateTime<Utc>) -> Value {
+        Value::from(
+            dt.timestamp_nanos_opt().expect(
+                "value out of range for a timestamp with nanosecond precision",
+            ),
+        )
+    }
+
+    pub fn from_json(value: &Value) -> Result<DateTime<Utc>, JsonError> {
+        read_timestamp(value, 1_000_000_000, "a unix timestamp in nanoseconds")
+    }
+}
+
+/// The same for an `Option`, with `None` as `null`.
+pub mod ts_nanoseconds_option {
+    use std::json::{JsonError, Value}
+
+    use pkg::{DateTime, Utc}
+
+    pub fn to_json(opt: &Option<DateTime<Utc>>) -> Value {
+        match opt {
+            Some(dt) => pkg::serde::ts_nanoseconds::to_json(dt)
+            None => Value::Null
+        }
+    }
+
+    pub fn from_json(value: &Value) -> Result<Option<DateTime<Utc>>, JsonError> {
+        if value.is_null() {
+            return Ok(None)
+        }
+        Ok(Some(pkg::serde::ts_nanoseconds::from_json(value)?))
+    }
+}
+
+/// `DateTime<Utc>` as a number: the microseconds since the Unix epoch.
+pub mod ts_microseconds {
+    use std::json::{JsonError, Value}
+
+    use pkg::json::read_timestamp
+    use pkg::{DateTime, Utc}
+
+    pub fn to_json(dt: &DateTime<Utc>) -> Value {
+        Value::from(dt.timestamp_micros())
+    }
+
+    pub fn from_json(value: &Value) -> Result<DateTime<Utc>, JsonError> {
+        read_timestamp(value, 1_000_000, "a unix timestamp in microseconds")
+    }
+}
+
+/// The same for an `Option`, with `None` as `null`.
+pub mod ts_microseconds_option {
+    use std::json::{JsonError, Value}
+
+    use pkg::{DateTime, Utc}
+
+    pub fn to_json(opt: &Option<DateTime<Utc>>) -> Value {
+        match opt {
+            Some(dt) => pkg::serde::ts_microseconds::to_json(dt)
+            None => Value::Null
+        }
+    }
+
+    pub fn from_json(value: &Value) -> Result<Option<DateTime<Utc>>, JsonError> {
+        if value.is_null() {
+            return Ok(None)
+        }
+        Ok(Some(pkg::serde::ts_microseconds::from_json(value)?))
+    }
+}
+
+/// `DateTime<Utc>` as a number: the milliseconds since the Unix epoch.
+pub mod ts_milliseconds {
+    use std::json::{JsonError, Value}
+
+    use pkg::json::read_timestamp
+    use pkg::{DateTime, Utc}
+
+    pub fn to_json(dt: &DateTime<Utc>) -> Value {
+        Value::from(dt.timestamp_millis())
+    }
+
+    pub fn from_json(value: &Value) -> Result<DateTime<Utc>, JsonError> {
+        read_timestamp(value, 1_000, "a unix timestamp in milliseconds")
+    }
+}
+
+/// The same for an `Option`, with `None` as `null`.
+pub mod ts_milliseconds_option {
+    use std::json::{JsonError, Value}
+
+    use pkg::{DateTime, Utc}
+
+    pub fn to_json(opt: &Option<DateTime<Utc>>) -> Value {
+        match opt {
+            Some(dt) => pkg::serde::ts_milliseconds::to_json(dt)
+            None => Value::Null
+        }
+    }
+
+    pub fn from_json(value: &Value) -> Result<Option<DateTime<Utc>>, JsonError> {
+        if value.is_null() {
+            return Ok(None)
+        }
+        Ok(Some(pkg::serde::ts_milliseconds::from_json(value)?))
+    }
+}
+
+/// `DateTime<Utc>` as a number: the seconds since the Unix epoch.
+pub mod ts_seconds {
+    use std::json::{JsonError, Value}
+
+    use pkg::json::read_timestamp
+    use pkg::{DateTime, Utc}
+
+    pub fn to_json(dt: &DateTime<Utc>) -> Value {
+        Value::from(dt.timestamp())
+    }
+
+    pub fn from_json(value: &Value) -> Result<DateTime<Utc>, JsonError> {
+        read_timestamp(value, 1, "a unix timestamp in seconds")
+    }
+}
+
+/// The same for an `Option`, with `None` as `null`.
+pub mod ts_seconds_option {
+    use std::json::{JsonError, Value}
+
+    use pkg::{DateTime, Utc}
+
+    pub fn to_json(opt: &Option<DateTime<Utc>>) -> Value {
+        match opt {
+            Some(dt) => pkg::serde::ts_seconds::to_json(dt)
+            None => Value::Null
+        }
+    }
+
+    pub fn from_json(value: &Value) -> Result<Option<DateTime<Utc>>, JsonError> {
+        if value.is_null() {
+            return Ok(None)
+        }
+        Ok(Some(pkg::serde::ts_seconds::from_json(value)?))
+    }
+}

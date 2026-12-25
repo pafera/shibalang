@@ -184,6 +184,8 @@ fn str::split_inclusive
 fn str::split_terminator
 fn Chars<'a>::as_str
 [string]
+struct FromUtf16Error
+fn String::into_boxed_str
 fn String::extend
 struct FromUtf8Error
 fn FromUtf8Error::into_bytes
@@ -211,6 +213,7 @@ fn String::split_off
 fn String::from_utf16
 fn String::from_utf16_lossy
 [vec]
+fn Vec<T>::into_boxed_slice
 fn Vec<T>::splice
 fn Vec<T>::extend_from_slice
 fn Vec<T>::from
@@ -239,6 +242,13 @@ fn Vec<T>::retain_mut
 fn Vec<T>::dedup_by
 fn Vec<T>::dedup_by_key
 [slice]
+fn [u8]::is_ascii
+fn [u8]::eq_ignore_ascii_case
+fn [u8]::to_ascii_lowercase
+fn [u8]::to_ascii_uppercase
+fn [u8]::trim_ascii
+fn [u8]::trim_ascii_start
+fn [u8]::trim_ascii_end
 fn [T]::split_at_mut
 fn [T]::split_first_mut
 fn [T]::split_last_mut
@@ -300,6 +310,7 @@ fn [T]::strip_prefix
 fn [T]::strip_suffix
 fn from_ref
 [option]
+fn Result<Option<T>, E>::transpose
 fn Option<T>::as_deref
 fn Option<T>::as_deref_mut
 enum Option
@@ -332,6 +343,8 @@ fn Option<&T>::cloned
 fn Option<&T>::copied
 fn Option<Result<T, E>>::transpose
 [result]
+fn Result<T, E>::inspect
+fn Result<T, E>::inspect_err
 fn Result<T, E>::as_deref
 enum Result
 fn Result<T, E>::is_ok
@@ -412,6 +425,8 @@ fn Peekable<I>::next_if
 fn Peekable<I>::next_if_eq
 trait Extend
 [collections]
+fn Map<K, V>::drain
+fn Set<T>::drain
 fn Map<K, V>::new
 fn Map<K, V>::len
 fn Map<K, V>::is_empty
@@ -673,6 +688,7 @@ struct Box
 fn Box<T>::new
 fn Box<T>::leak
 [cell]
+struct OnceCell
 struct Cell
 fn Cell<T>::new
 fn Cell<T>::get
@@ -700,6 +716,11 @@ fn OnceCell<T>::into_inner
 fn Cell<T>::take
 fn RefCell<T>::replace
 fn RefCell<T>::take
+struct UnsafeCell
+fn UnsafeCell<T>::new
+fn UnsafeCell<T>::get
+fn UnsafeCell<T>::get_mut
+fn UnsafeCell<T>::into_inner
 [rc]
 struct Rc
 fn Rc<T>::new
@@ -730,7 +751,13 @@ fn drop
 [thread]
 fn sleep
 fn yield_now
+fn panicking
 [sync]
+struct PoisonError
+fn PoisonError<G>::into_inner
+fn PoisonError<G>::get_ref
+fn PoisonError<G>::get_mut
+enum TryLockError
 struct WaitTimeoutResult
 fn WaitTimeoutResult::timed_out
 fn Condvar::wait_timeout_while
@@ -840,6 +867,7 @@ fn Child::try_wait
 fn Child::kill
 fn Child::wait_with_output
 [fmt]
+enum Alignment
 struct Formatter
 fn Formatter::alternate
 fn Formatter::debug_struct
@@ -879,6 +907,12 @@ type Result
 trait Write
 fn Formatter::align
 [io]
+struct Take
+fn Take<R>::limit
+fn Take<R>::set_limit
+fn Take<R>::into_inner
+fn Take<R>::get_ref
+fn Take<R>::get_mut
 fn Error::kind
 fn BufReader<R>::with_capacity
 fn BufReader<R>::capacity
@@ -988,6 +1022,15 @@ fn DirEntry::metadata
 fn DirEntry::file_name
 struct ReadDir
 [error]
+fn dyn Error::is
+fn dyn Error::downcast_ref
+fn dyn Error::downcast_mut
+fn dyn Error + Send::is
+fn dyn Error + Send::downcast_ref
+fn dyn Error + Send::downcast_mut
+fn dyn Error + Send + Sync::is
+fn dyn Error + Send + Sync::downcast_ref
+fn dyn Error + Send + Sync::downcast_mut
 trait Error
 [net]
 fn UdpSocket::connect
@@ -995,6 +1038,7 @@ fn UdpSocket::send
 fn UdpSocket::recv
 fn UdpSocket::peer_addr
 [json]
+fn Object::clear
 fn Object::entry
 fn Object::iter_mut
 fn Object::shift_remove

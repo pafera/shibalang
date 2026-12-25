@@ -85,7 +85,7 @@ Range ends infer like literals: `let r = 1..3; &v[r]` gives `usize`. Ends that n
 
 `if let P = e { A } else { B }`, `while let P = e { A }` and `let P = e else { D }` are as in Rust. Each means its `match`, so §5.4's rules for exhaustiveness, binding by reference and drop order apply.
 
-- `else if let` chains. A condition may join `let`s and `bool`s with `&&`, as in Rust 2024. A binding is in scope in the later parts and the body, not in the `else`. The chain's scrutinee temporaries drop before the `else`.
+- `else if let` chains. A condition may join `let`s and `bool`s with `&&`, as in Rust 2024. A binding is in scope in the later parts and the body, not in the `else`. Temporaries drop before the `else`, and at the end of each `&&` or `||` operand and `format`.
 - A `let` under `||`, `!` or parentheses is `E0331`.
 - `D` must have type `!` (`return`, `break`, `continue`, `panic`, …); one that completes is `E0710`.
 - `let … else` is canonical for any `match` whose other arm leaves (§5.4).
@@ -155,7 +155,7 @@ Closures use `fn` syntax: `fn(x: i32) -> i32 { x + 1 }`. A parameter is a name o
 
 - **Types** may be left out (`fn(x) { x + 1 }`). A parameter then takes the type the expected signature gives: an `fn` pointer, a `dyn Fn`, or the `Fn*` bound of the parameter the closure is passed as. It is `E0722` when nothing gives one. An annotation that repeats a type the expected signature fixes is `W0008` `closure_annotation`.
 - **Passing.** A value whose type is a parameter bounded by an `Fn*` trait, or an `impl Fn*`, goes wherever a closure does (`it.map(f)`, `v.sort_by(f)`). As in Rust, `Box<dyn Fn*>` meets the bounds its `dyn` does, `&F` every `Fn*` bound when `F: Fn`, and `&mut F` `FnMut`/`FnOnce` when `F: FnMut`.
-- **Kind.** A closure that moves a captured value out is `FnOnce`, one that assigns to one is `FnMut`, and any other is `Fn`.
+- **Kind.** A closure that moves a captured value out is `FnOnce`, one that assigns to one is `FnMut`, and any other is `Fn`. As in Rust, an assigning one is `FnOnce` where only that is asked for.
 - **Captures.** As in Rust 2021, a closure captures the places it uses (`d.0`, `a.b.c`), not whole variables, each by value, `&mut` or `&`, the least its uses need. `move` captures all by value. So `move fn() { d.0 }` takes only `d.0`, and `d` drops at its own scope end. A captured place that is destructured is taken whole; by value, with a left-out part that has a user `Drop`, that is `E0753`.
 - **As a parameter type** a closure is `impl Fn(i32) -> i32` (an unnamed type parameter, the same as `F` with `where F: Fn(i32) -> i32`) or `Box<dyn Fn(i32) -> i32>`.
 - **As a return type.** A function with a body, outside a trait, may return `impl Trait` as its whole return type (`fn adder(n: i32) -> impl Fn(i32) -> i32`, `fn evens(v: &Vec<i32>) -> impl Iterator<Item = &i32>`). The body returns one type (a second is `E0710`), which must meet the bounds (`E0744`), and a caller sees only the bounds. The value may hold any borrow an argument lends. A closure returned this way captures with `move fn`, since a borrow of a local or of a by-value parameter cannot leave the function (`E0805`).

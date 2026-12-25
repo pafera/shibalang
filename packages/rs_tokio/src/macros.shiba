@@ -1,0 +1,657 @@
+//! `join!` and `select!` as calls, one for each number of branches.
+use pkg::race
+use pkg::race::Branch
+
+/// `join!` of 2: run them side by side, each when the others wait, and
+/// return what each gave.
+pub fn join2<FA, FB, TA, TB>(a: FA, b: FB) -> (TA, TB) where FA: FnOnce() -> TA + Send, TA: Send,
+    FB: FnOnce() -> TB + Send, TB: Send {
+    let mut a_out: Option<TA> = None
+    let mut b_out: Option<TB> = None
+    {
+        let a_place = &mut a_out
+        let b_place = &mut b_out
+        let mut branches: Vec<Branch<'_>> = Vec::new()
+        branches.push(
+            Box::new(
+                move fn() {
+                    *a_place = Some(a())
+                    true
+                },
+            ),
+        )
+        branches.push(
+            Box::new(
+                move fn() {
+                    *b_place = Some(b())
+                    true
+                },
+            ),
+        )
+        let _ = race::run(branches, false)
+    }
+    (a_out.unwrap(), b_out.unwrap())
+}
+
+/// Which branch of a [`select2`] won, and what it gave.
+#[derive(Debug)]
+pub enum Select2<TA, TB> {
+    A(TA)
+    B(TB)
+}
+
+/// `select!` of 2: the first branch that gives `Some` stops the others, which
+/// drop what they hold. One that gives `None` is out; when all are, this panics.
+pub fn select2<FA, FB, TA, TB>(a: FA, b: FB) -> Select2<TA, TB> where FA: FnOnce() -> Option<TA> +
+    Send, TA: Send, FB: FnOnce() -> Option<TB> + Send, TB: Send {
+    let mut a_out: Option<TA> = None
+    let mut b_out: Option<TB> = None
+    let winner = {
+        let a_place = &mut a_out
+        let b_place = &mut b_out
+        let mut branches: Vec<Branch<'_>> = Vec::new()
+        branches.push(
+            Box::new(
+                move fn() {
+                    *a_place = a()
+                    a_place.is_some()
+                },
+            ),
+        )
+        branches.push(
+            Box::new(
+                move fn() {
+                    *b_place = b()
+                    b_place.is_some()
+                },
+            ),
+        )
+        race::run(branches, true)
+    }
+    match winner {
+        Some(0) => Select2::A(a_out.unwrap())
+        Some(1) => Select2::B(b_out.unwrap())
+        _ => panic("all branches are disabled and there is no else branch")
+    }
+}
+
+/// `join!` of 3: run them side by side, each when the others wait, and
+/// return what each gave.
+pub fn join3<FA, FB, FC, TA, TB, TC>(a: FA, b: FB, c: FC) -> (TA, TB, TC) where FA: FnOnce() -> TA +
+    Send, TA: Send, FB: FnOnce() -> TB + Send, TB: Send, FC: FnOnce() -> TC + Send, TC: Send {
+    let mut a_out: Option<TA> = None
+    let mut b_out: Option<TB> = None
+    let mut c_out: Option<TC> = None
+    {
+        let a_place = &mut a_out
+        let b_place = &mut b_out
+        let c_place = &mut c_out
+        let mut branches: Vec<Branch<'_>> = Vec::new()
+        branches.push(
+            Box::new(
+                move fn() {
+                    *a_place = Some(a())
+                    true
+                },
+            ),
+        )
+        branches.push(
+            Box::new(
+                move fn() {
+                    *b_place = Some(b())
+                    true
+                },
+            ),
+        )
+        branches.push(
+            Box::new(
+                move fn() {
+                    *c_place = Some(c())
+                    true
+                },
+            ),
+        )
+        let _ = race::run(branches, false)
+    }
+    (a_out.unwrap(), b_out.unwrap(), c_out.unwrap())
+}
+
+/// Which branch of a [`select3`] won, and what it gave.
+#[derive(Debug)]
+pub enum Select3<TA, TB, TC> {
+    A(TA)
+    B(TB)
+    C(TC)
+}
+
+/// `select!` of 3: the first branch that gives `Some` stops the others, which
+/// drop what they hold. One that gives `None` is out; when all are, this panics.
+pub fn select3<FA, FB, FC, TA, TB, TC>(a: FA, b: FB, c: FC) -> Select3<
+    TA,
+    TB,
+    TC,
+> where FA: FnOnce() -> Option<TA> + Send, TA: Send, FB: FnOnce() -> Option<TB> + Send, TB: Send,
+    FC: FnOnce() -> Option<TC> + Send, TC: Send {
+    let mut a_out: Option<TA> = None
+    let mut b_out: Option<TB> = None
+    let mut c_out: Option<TC> = None
+    let winner = {
+        let a_place = &mut a_out
+        let b_place = &mut b_out
+        let c_place = &mut c_out
+        let mut branches: Vec<Branch<'_>> = Vec::new()
+        branches.push(
+            Box::new(
+                move fn() {
+                    *a_place = a()
+                    a_place.is_some()
+                },
+            ),
+        )
+        branches.push(
+            Box::new(
+                move fn() {
+                    *b_place = b()
+                    b_place.is_some()
+                },
+            ),
+        )
+        branches.push(
+            Box::new(
+                move fn() {
+                    *c_place = c()
+                    c_place.is_some()
+                },
+            ),
+        )
+        race::run(branches, true)
+    }
+    match winner {
+        Some(0) => Select3::A(a_out.unwrap())
+        Some(1) => Select3::B(b_out.unwrap())
+        Some(2) => Select3::C(c_out.unwrap())
+        _ => panic("all branches are disabled and there is no else branch")
+    }
+}
+
+/// `join!` of 4: run them side by side, each when the others wait, and
+/// return what each gave.
+pub fn join4<FA, FB, FC, FD, TA, TB, TC, TD>(a: FA, b: FB, c: FC, d: FD) -> (
+    TA,
+    TB,
+    TC,
+    TD,
+) where FA: FnOnce() -> TA + Send, TA: Send, FB: FnOnce() -> TB + Send, TB: Send,
+    FC: FnOnce() -> TC + Send, TC: Send, FD: FnOnce() -> TD + Send, TD: Send {
+    let mut a_out: Option<TA> = None
+    let mut b_out: Option<TB> = None
+    let mut c_out: Option<TC> = None
+    let mut d_out: Option<TD> = None
+    {
+        let a_place = &mut a_out
+        let b_place = &mut b_out
+        let c_place = &mut c_out
+        let d_place = &mut d_out
+        let mut branches: Vec<Branch<'_>> = Vec::new()
+        branches.push(
+            Box::new(
+                move fn() {
+                    *a_place = Some(a())
+                    true
+                },
+            ),
+        )
+        branches.push(
+            Box::new(
+                move fn() {
+                    *b_place = Some(b())
+                    true
+                },
+            ),
+        )
+        branches.push(
+            Box::new(
+                move fn() {
+                    *c_place = Some(c())
+                    true
+                },
+            ),
+        )
+        branches.push(
+            Box::new(
+                move fn() {
+                    *d_place = Some(d())
+                    true
+                },
+            ),
+        )
+        let _ = race::run(branches, false)
+    }
+    (a_out.unwrap(), b_out.unwrap(), c_out.unwrap(), d_out.unwrap())
+}
+
+/// Which branch of a [`select4`] won, and what it gave.
+#[derive(Debug)]
+pub enum Select4<TA, TB, TC, TD> {
+    A(TA)
+    B(TB)
+    C(TC)
+    D(TD)
+}
+
+/// `select!` of 4: the first branch that gives `Some` stops the others, which
+/// drop what they hold. One that gives `None` is out; when all are, this panics.
+pub fn select4<FA, FB, FC, FD, TA, TB, TC, TD>(a: FA, b: FB, c: FC, d: FD) -> Select4<
+    TA,
+    TB,
+    TC,
+    TD,
+> where FA: FnOnce() -> Option<TA> + Send, TA: Send, FB: FnOnce() -> Option<TB> + Send, TB: Send,
+    FC: FnOnce() -> Option<TC> + Send, TC: Send, FD: FnOnce() -> Option<TD> + Send, TD: Send {
+    let mut a_out: Option<TA> = None
+    let mut b_out: Option<TB> = None
+    let mut c_out: Option<TC> = None
+    let mut d_out: Option<TD> = None
+    let winner = {
+        let a_place = &mut a_out
+        let b_place = &mut b_out
+        let c_place = &mut c_out
+        let d_place = &mut d_out
+        let mut branches: Vec<Branch<'_>> = Vec::new()
+        branches.push(
+            Box::new(
+                move fn() {
+                    *a_place = a()
+                    a_place.is_some()
+                },
+            ),
+        )
+        branches.push(
+            Box::new(
+                move fn() {
+                    *b_place = b()
+                    b_place.is_some()
+                },
+            ),
+        )
+        branches.push(
+            Box::new(
+                move fn() {
+                    *c_place = c()
+                    c_place.is_some()
+                },
+            ),
+        )
+        branches.push(
+            Box::new(
+                move fn() {
+                    *d_place = d()
+                    d_place.is_some()
+                },
+            ),
+        )
+        race::run(branches, true)
+    }
+    match winner {
+        Some(0) => Select4::A(a_out.unwrap())
+        Some(1) => Select4::B(b_out.unwrap())
+        Some(2) => Select4::C(c_out.unwrap())
+        Some(3) => Select4::D(d_out.unwrap())
+        _ => panic("all branches are disabled and there is no else branch")
+    }
+}
+
+/// `join!` of 5: run them side by side, each when the others wait, and
+/// return what each gave.
+pub fn join5<FA, FB, FC, FD, FE, TA, TB, TC, TD, TE>(a: FA, b: FB, c: FC, d: FD, e: FE) -> (
+    TA,
+    TB,
+    TC,
+    TD,
+    TE,
+) where FA: FnOnce() -> TA + Send, TA: Send, FB: FnOnce() -> TB + Send, TB: Send,
+    FC: FnOnce() -> TC + Send, TC: Send, FD: FnOnce() -> TD + Send, TD: Send,
+    FE: FnOnce() -> TE + Send, TE: Send {
+    let mut a_out: Option<TA> = None
+    let mut b_out: Option<TB> = None
+    let mut c_out: Option<TC> = None
+    let mut d_out: Option<TD> = None
+    let mut e_out: Option<TE> = None
+    {
+        let a_place = &mut a_out
+        let b_place = &mut b_out
+        let c_place = &mut c_out
+        let d_place = &mut d_out
+        let e_place = &mut e_out
+        let mut branches: Vec<Branch<'_>> = Vec::new()
+        branches.push(
+            Box::new(
+                move fn() {
+                    *a_place = Some(a())
+                    true
+                },
+            ),
+        )
+        branches.push(
+            Box::new(
+                move fn() {
+                    *b_place = Some(b())
+                    true
+                },
+            ),
+        )
+        branches.push(
+            Box::new(
+                move fn() {
+                    *c_place = Some(c())
+                    true
+                },
+            ),
+        )
+        branches.push(
+            Box::new(
+                move fn() {
+                    *d_place = Some(d())
+                    true
+                },
+            ),
+        )
+        branches.push(
+            Box::new(
+                move fn() {
+                    *e_place = Some(e())
+                    true
+                },
+            ),
+        )
+        let _ = race::run(branches, false)
+    }
+    (a_out.unwrap(), b_out.unwrap(), c_out.unwrap(), d_out.unwrap(), e_out.unwrap())
+}
+
+/// Which branch of a [`select5`] won, and what it gave.
+#[derive(Debug)]
+pub enum Select5<TA, TB, TC, TD, TE> {
+    A(TA)
+    B(TB)
+    C(TC)
+    D(TD)
+    E(TE)
+}
+
+/// `select!` of 5: the first branch that gives `Some` stops the others, which
+/// drop what they hold. One that gives `None` is out; when all are, this panics.
+pub fn select5<FA, FB, FC, FD, FE, TA, TB, TC, TD, TE>(
+    a: FA,
+    b: FB,
+    c: FC,
+    d: FD,
+    e: FE,
+) -> Select5<TA, TB, TC, TD, TE> where FA: FnOnce() -> Option<TA> + Send, TA: Send,
+    FB: FnOnce() -> Option<TB> + Send, TB: Send, FC: FnOnce() -> Option<TC> + Send, TC: Send,
+    FD: FnOnce() -> Option<TD> + Send, TD: Send, FE: FnOnce() -> Option<TE> + Send, TE: Send {
+    let mut a_out: Option<TA> = None
+    let mut b_out: Option<TB> = None
+    let mut c_out: Option<TC> = None
+    let mut d_out: Option<TD> = None
+    let mut e_out: Option<TE> = None
+    let winner = {
+        let a_place = &mut a_out
+        let b_place = &mut b_out
+        let c_place = &mut c_out
+        let d_place = &mut d_out
+        let e_place = &mut e_out
+        let mut branches: Vec<Branch<'_>> = Vec::new()
+        branches.push(
+            Box::new(
+                move fn() {
+                    *a_place = a()
+                    a_place.is_some()
+                },
+            ),
+        )
+        branches.push(
+            Box::new(
+                move fn() {
+                    *b_place = b()
+                    b_place.is_some()
+                },
+            ),
+        )
+        branches.push(
+            Box::new(
+                move fn() {
+                    *c_place = c()
+                    c_place.is_some()
+                },
+            ),
+        )
+        branches.push(
+            Box::new(
+                move fn() {
+                    *d_place = d()
+                    d_place.is_some()
+                },
+            ),
+        )
+        branches.push(
+            Box::new(
+                move fn() {
+                    *e_place = e()
+                    e_place.is_some()
+                },
+            ),
+        )
+        race::run(branches, true)
+    }
+    match winner {
+        Some(0) => Select5::A(a_out.unwrap())
+        Some(1) => Select5::B(b_out.unwrap())
+        Some(2) => Select5::C(c_out.unwrap())
+        Some(3) => Select5::D(d_out.unwrap())
+        Some(4) => Select5::E(e_out.unwrap())
+        _ => panic("all branches are disabled and there is no else branch")
+    }
+}
+
+/// `join!` of 6: run them side by side, each when the others wait, and
+/// return what each gave.
+pub fn join6<FA, FB, FC, FD, FE, FF, TA, TB, TC, TD, TE, TF>(
+    a: FA,
+    b: FB,
+    c: FC,
+    d: FD,
+    e: FE,
+    f: FF,
+) -> (TA, TB, TC, TD, TE, TF) where FA: FnOnce() -> TA + Send, TA: Send, FB: FnOnce() -> TB + Send,
+    TB: Send, FC: FnOnce() -> TC + Send, TC: Send, FD: FnOnce() -> TD + Send, TD: Send,
+    FE: FnOnce() -> TE + Send, TE: Send, FF: FnOnce() -> TF + Send, TF: Send {
+    let mut a_out: Option<TA> = None
+    let mut b_out: Option<TB> = None
+    let mut c_out: Option<TC> = None
+    let mut d_out: Option<TD> = None
+    let mut e_out: Option<TE> = None
+    let mut f_out: Option<TF> = None
+    {
+        let a_place = &mut a_out
+        let b_place = &mut b_out
+        let c_place = &mut c_out
+        let d_place = &mut d_out
+        let e_place = &mut e_out
+        let f_place = &mut f_out
+        let mut branches: Vec<Branch<'_>> = Vec::new()
+        branches.push(
+            Box::new(
+                move fn() {
+                    *a_place = Some(a())
+                    true
+                },
+            ),
+        )
+        branches.push(
+            Box::new(
+                move fn() {
+                    *b_place = Some(b())
+                    true
+                },
+            ),
+        )
+        branches.push(
+            Box::new(
+                move fn() {
+                    *c_place = Some(c())
+                    true
+                },
+            ),
+        )
+        branches.push(
+            Box::new(
+                move fn() {
+                    *d_place = Some(d())
+                    true
+                },
+            ),
+        )
+        branches.push(
+            Box::new(
+                move fn() {
+                    *e_place = Some(e())
+                    true
+                },
+            ),
+        )
+        branches.push(
+            Box::new(
+                move fn() {
+                    *f_place = Some(f())
+                    true
+                },
+            ),
+        )
+        let _ = race::run(branches, false)
+    }
+    (a_out.unwrap(), b_out.unwrap(), c_out.unwrap(), d_out.unwrap(), e_out.unwrap(), f_out.unwrap())
+}
+
+/// Which branch of a [`select6`] won, and what it gave.
+#[derive(Debug)]
+pub enum Select6<TA, TB, TC, TD, TE, TF> {
+    A(TA)
+    B(TB)
+    C(TC)
+    D(TD)
+    E(TE)
+    F(TF)
+}
+
+/// `select!` of 6: the first branch that gives `Some` stops the others, which
+/// drop what they hold. One that gives `None` is out; when all are, this panics.
+pub fn select6<FA, FB, FC, FD, FE, FF, TA, TB, TC, TD, TE, TF>(
+    a: FA,
+    b: FB,
+    c: FC,
+    d: FD,
+    e: FE,
+    f: FF,
+) -> Select6<TA, TB, TC, TD, TE, TF> where FA: FnOnce() -> Option<TA> + Send, TA: Send,
+    FB: FnOnce() -> Option<TB> + Send, TB: Send, FC: FnOnce() -> Option<TC> + Send, TC: Send,
+    FD: FnOnce() -> Option<TD> + Send, TD: Send, FE: FnOnce() -> Option<TE> + Send, TE: Send,
+    FF: FnOnce() -> Option<TF> + Send, TF: Send {
+    let mut a_out: Option<TA> = None
+    let mut b_out: Option<TB> = None
+    let mut c_out: Option<TC> = None
+    let mut d_out: Option<TD> = None
+    let mut e_out: Option<TE> = None
+    let mut f_out: Option<TF> = None
+    let winner = {
+        let a_place = &mut a_out
+        let b_place = &mut b_out
+        let c_place = &mut c_out
+        let d_place = &mut d_out
+        let e_place = &mut e_out
+        let f_place = &mut f_out
+        let mut branches: Vec<Branch<'_>> = Vec::new()
+        branches.push(
+            Box::new(
+                move fn() {
+                    *a_place = a()
+                    a_place.is_some()
+                },
+            ),
+        )
+        branches.push(
+            Box::new(
+                move fn() {
+                    *b_place = b()
+                    b_place.is_some()
+                },
+            ),
+        )
+        branches.push(
+            Box::new(
+                move fn() {
+                    *c_place = c()
+                    c_place.is_some()
+                },
+            ),
+        )
+        branches.push(
+            Box::new(
+                move fn() {
+                    *d_place = d()
+                    d_place.is_some()
+                },
+            ),
+        )
+        branches.push(
+            Box::new(
+                move fn() {
+                    *e_place = e()
+                    e_place.is_some()
+                },
+            ),
+        )
+        branches.push(
+            Box::new(
+                move fn() {
+                    *f_place = f()
+                    f_place.is_some()
+                },
+            ),
+        )
+        race::run(branches, true)
+    }
+    match winner {
+        Some(0) => Select6::A(a_out.unwrap())
+        Some(1) => Select6::B(b_out.unwrap())
+        Some(2) => Select6::C(c_out.unwrap())
+        Some(3) => Select6::D(d_out.unwrap())
+        Some(4) => Select6::E(e_out.unwrap())
+        Some(5) => Select6::F(f_out.unwrap())
+        _ => panic("all branches are disabled and there is no else branch")
+    }
+}
+
+/// Run them all side by side, each when the others wait, and return what each gave, in
+/// order: `futures::future::join_all`.
+pub fn join_all<I, F, T>(
+    futures: I,
+) -> Vec<T> where I: IntoIterator<Item = F>, F: FnOnce() -> T + Send, T: Send {
+    let futures: Vec<F> = futures.into_iter().collect()
+    let mut places: Vec<Option<T>> = futures.iter().map(fn(_) { None }).collect()
+    {
+        let mut branches: Vec<Branch<'_>> = Vec::new()
+        for (future, place) in futures.into_iter().zip(places.iter_mut()) {
+            branches.push(
+                Box::new(
+                    move fn() {
+                        *place = Some(future())
+                        true
+                    },
+                ),
+            )
+        }
+        let _ = race::run(branches, false)
+    }
+    places.into_iter().flatten().collect()
+}

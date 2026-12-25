@@ -1,0 +1,90 @@
+//! The zones of `Pacific`; made by tools/generate.py.
+use pkg::Tz
+
+pub const APIA: Tz = Tz::PacificApia
+
+pub const AUCKLAND: Tz = Tz::PacificAuckland
+
+pub const BOUGAINVILLE: Tz = Tz::PacificBougainville
+
+pub const CHATHAM: Tz = Tz::PacificChatham
+
+pub const CHUUK: Tz = Tz::PacificChuuk
+
+pub const EASTER: Tz = Tz::PacificEaster
+
+pub const EFATE: Tz = Tz::PacificEfate
+
+pub const ENDERBURY: Tz = Tz::PacificEnderbury
+
+pub const FAKAOFO: Tz = Tz::PacificFakaofo
+
+pub const FIJI: Tz = Tz::PacificFiji
+
+pub const FUNAFUTI: Tz = Tz::PacificFunafuti
+
+pub const GALAPAGOS: Tz = Tz::PacificGalapagos
+
+pub const GAMBIER: Tz = Tz::PacificGambier
+
+pub const GUADALCANAL: Tz = Tz::PacificGuadalcanal
+
+pub const GUAM: Tz = Tz::PacificGuam
+
+pub const HONOLULU: Tz = Tz::PacificHonolulu
+
+pub const JOHNSTON: Tz = Tz::PacificJohnston
+
+pub const KANTON: Tz = Tz::PacificKanton
+
+pub const KIRITIMATI: Tz = Tz::PacificKiritimati
+
+pub const KOSRAE: Tz = Tz::PacificKosrae
+
+pub const KWAJALEIN: Tz = Tz::PacificKwajalein
+
+pub const MAJURO: Tz = Tz::PacificMajuro
+
+pub const MARQUESAS: Tz = Tz::PacificMarquesas
+
+pub const MIDWAY: Tz = Tz::PacificMidway
+
+pub const NAURU: Tz = Tz::PacificNauru
+
+pub const NIUE: Tz = Tz::PacificNiue
+
+pub const NORFOLK: Tz = Tz::PacificNorfolk
+
+pub const NOUMEA: Tz = Tz::PacificNoumea
+
+pub const PAGO_PAGO: Tz = Tz::PacificPagoPago
+
+pub const PALAU: Tz = Tz::PacificPalau
+
+pub const PITCAIRN: Tz = Tz::PacificPitcairn
+
+pub const POHNPEI: Tz = Tz::PacificPohnpei
+
+pub const PONAPE: Tz = Tz::PacificPonape
+
+pub const PORT_MORESBY: Tz = Tz::PacificPortMoresby
+
+pub const RAROTONGA: Tz = Tz::PacificRarotonga
+
+pub const SAIPAN: Tz = Tz::PacificSaipan
+
+pub const SAMOA: Tz = Tz::PacificSamoa
+
+pub const TAHITI: Tz = Tz::PacificTahiti
+
+pub const TARAWA: Tz = Tz::PacificTarawa
+
+pub const TONGATAPU: Tz = Tz::PacificTongatapu
+
+pub const TRUK: Tz = Tz::PacificTruk
+
+pub const WAKE: Tz = Tz::PacificWake
+
+pub const WALLIS: Tz = Tz::PacificWallis
+
+pub const YAP: Tz = Tz::PacificYap

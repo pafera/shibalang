@@ -630,6 +630,67 @@ pub trait Read {
         }
         Ok(())
     }
+    /// A reader of the next `limit` bytes at most.
+    fn take(self, limit: u64) -> Take<Self> where Self: Sized {
+        Take { inner: self, left: limit }
+    }
+}
+
+/// What [`Read::take`] gives: a reader that ends after so many bytes.
+#[derive(Debug)]
+pub struct Take<R> {
+    inner: R
+    left: u64
+}
+
+impl<R> Take<R> {
+    /// How many bytes it may still read.
+    pub fn limit(&self) -> u64 {
+        self.left
+    }
+    /// Let it read `limit` more bytes, whatever it has read.
+    pub fn set_limit(&mut self, limit: u64) {
+        self.left = limit
+    }
+    /// The reader it reads from.
+    pub fn into_inner(self) -> R {
+        self.inner
+    }
+    pub fn get_ref(&self) -> &R {
+        &self.inner
+    }
+    pub fn get_mut(&mut self) -> &mut R {
+        &mut self.inner
+    }
+}
+
+impl<R> Read for Take<R> where R: Read {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, Error> {
+        // Not even asked: it may block.
+        if self.left == 0 {
+            return Ok(0)
+        }
+        let most = buffer.len().min(usize::saturating_from(self.left))
+        let count = self.inner.read(&mut buffer[..most])?
+        self.left -= count as u64
+        Ok(count)
+    }
+}
+
+impl<R> BufRead for Take<R> where R: BufRead {
+    fn fill_buf(&mut self) -> Result<&[u8], Error> {
+        if self.left == 0 {
+            return Ok(&[])
+        }
+        let chunk = self.inner.fill_buf()?
+        let most = chunk.len().min(usize::saturating_from(self.left))
+        Ok(&chunk[..most])
+    }
+    fn consume(&mut self, n: usize) {
+        let used = (n as u64).min(self.left)
+        self.left -= used
+        self.inner.consume(used as usize)
+    }
 }
 
 /// A sink for bytes.

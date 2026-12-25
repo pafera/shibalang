@@ -1,0 +1,80 @@
+use std::collections::HashSet
+
+use rs_chrono::{DateTime, Duration, LocalResult, NaiveDate, NaiveDateTime, Offset, TimeZone}
+
+use pkg::america::NEW_YORK
+use pkg::america::argentina::BUENOS_AIRES
+use pkg::europe::{BERLIN, LONDON}
+use pkg::{GapInfo, OffsetComponents, OffsetName, TZ_VARIANTS, Tz}
+
+fn clock(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> NaiveDateTime {
+    NaiveDate::from_ymd_opt(year, month, day).unwrap().and_hms_opt(hour, minute, 0).unwrap()
+}
+
+#[test]
+fn every_zone_is_found_by_its_name() {
+    let mut names = HashSet::new()
+    for tz in TZ_VARIANTS.iter() {
+        assert(tz.name().parse::<Tz>() == Ok(*tz))
+        assert(names.insert(tz.name()))
+        // reads the zone's line of the table
+        let now = tz.from_utc_datetime(&clock(2024, 1, 1, 0, 0))
+        assert(now.offset().fix().local_minus_utc().abs() <= 14 * 3600)
+    }
+    assert_eq(names.len(), 597)
+    assert_eq(
+        "Europe/berlin".parse::<Tz>().unwrap_err().to_string().as_str(),
+        "failed to parse timezone",
+    )
+    assert_eq(
+        format("{BUENOS_AIRES} {:?}", pkg::EST5EDT).as_str(),
+        "America/Argentina/Buenos_Aires EST5EDT",
+    )
+}
+
+#[test]
+fn a_local_time_can_be_missing_or_come_twice() {
+    assert(BERLIN.from_local_datetime(&clock(2024, 3, 31, 2, 30)) == LocalResult::None)
+    assert(BERLIN.from_local_datetime(&clock(2024, 3, 31, 3, 0)).single().is_some())
+    let LocalResult::Ambiguous(first, second) = BERLIN.from_local_datetime(
+        &clock(2024, 10, 27, 2, 30),
+    ) else {
+        panic("the clock goes back")
+    }
+    assert_eq(format("{first}").as_str(), "2024-10-27 02:30:00 CEST")
+    assert_eq(format("{second}").as_str(), "2024-10-27 02:30:00 CET")
+    assert_eq(second.signed_duration_since(first), Duration::hours(1))
+}
+
+#[test]
+fn a_gap_has_an_end() {
+    let gap = GapInfo::new(&clock(2024, 3, 10, 2, 15), &NEW_YORK).unwrap()
+    assert_eq(gap.begin.unwrap().0, clock(2024, 3, 10, 2, 0))
+    assert_eq(gap.end.unwrap().to_rfc3339().as_str(), "2024-03-10T03:00:00-04:00")
+    assert(GapInfo::new(&clock(2024, 3, 10, 1, 59), &NEW_YORK).is_none())
+}
+
+#[test]
+fn offsets_know_their_parts() {
+    let summer = LONDON.from_utc_datetime(&clock(2024, 7, 1, 0, 0))
+    assert_eq(summer.offset().base_utc_offset(), Duration::zero())
+    assert_eq(summer.offset().dst_offset(), Duration::hours(1))
+    assert_eq(summer.offset().abbreviation(), Some("BST"))
+    assert_eq(summer.offset().tz_id(), "Europe/London")
+    // before the first change of the table, and after the last
+    let old = BERLIN.from_utc_datetime(&clock(1800, 1, 1, 0, 0))
+    assert_eq(old.to_string().as_str(), "1800-01-01 00:53:28 LMT")
+    let late = BERLIN.from_utc_datetime(&clock(2200, 7, 1, 0, 0))
+    assert_eq(late.to_string().as_str(), "2200-07-01 01:00:00 CET")
+}
+
+#[test]
+fn json_is_the_name() {
+    let text = std::json::to_string(&NEW_YORK)
+    assert_eq(text.as_str(), "\"America/New_York\"")
+    assert_eq(std::json::from_str::<Tz>(&text).unwrap(), NEW_YORK)
+    let error = std::json::from_str::<Tz>("\"Mars\"").unwrap_err()
+    assert(error.to_string().contains("failed to parse timezone: 'Mars'"))
+    let time: DateTime<Tz> = NEW_YORK.with_ymd_and_hms(2024, 7, 4, 9, 0, 0).unwrap()
+    assert_eq(std::json::to_string(&time).as_str(), "\"2024-07-04T09:00:00-04:00\"")
+}

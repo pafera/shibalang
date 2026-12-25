@@ -1,0 +1,1259 @@
+//! ISO 8601 calendar date without timezone.
+use std::borrow::Borrow
+use std::iter::DoubleEndedIterator
+use std::iter::ExactSizeIterator
+use std::ops::{Add, AddAssign, Sub, SubAssign}
+use std::{fmt, str}
+
+use pkg::datetime::UNIX_EPOCH_DAY
+use pkg::format::DelayedFormat
+use pkg::format::formatting::write_hundreds
+use pkg::format::{Item, Numeric, Pad, ParseError, ParseResult, Parsed, StrftimeItems, parse, parse_and_remainder}
+use pkg::month::Months
+use pkg::naive::internals::{Mdf, YearFlags}
+use pkg::naive::{Days, IsoWeek, NaiveDateTime, NaiveTime, NaiveWeek}
+use pkg::{Datelike, TimeDelta, Weekday}
+use pkg::{expect}
+
+/// ISO 8601 calendar date without timezone.
+/// Allows for every [proleptic Gregorian date] from Jan 1, 262145 BCE to Dec 31, 262143 CE.
+/// Also supports the conversion from ISO 8601 ordinal and week date.
+#[derive(PartialEq, Eq, Hash, PartialOrd, Ord, Copy, Clone)]
+pub struct NaiveDate {
+    yof: i32  // (year << 13) | of
+}
+
+pub const MIN_DATE: NaiveDate = NaiveDate::MIN
+
+pub const MAX_DATE: NaiveDate = NaiveDate::MAX
+
+impl NaiveDate {
+    pub(package) fn weeks_from(&self, day: Weekday) -> i32 {
+        (self.ordinal_of() as i32 - self.weekday_of().days_since(day) as i32 + 6) / 7
+    }
+    /// Makes a new `NaiveDate` from year, ordinal and flags.
+    /// Does not check whether the flags are correct for the provided year.
+    const fn from_ordinal_and_flags(
+        year: i32,
+        ordinal: u32,
+        flags: YearFlags,
+    ) -> Option<NaiveDate> {
+        if year < MIN_YEAR || year > MAX_YEAR {
+            return None  // Out-of-range
+        }
+        if ordinal == 0 || ordinal > 366 {
+            return None  // Invalid
+        }
+        let yof = (year << 13) | (ordinal << 4) as i32 | flags.0 as i32
+        match (yof & OL_MASK) <= MAX_OL {
+            true => Some(NaiveDate::from_yof(yof))
+            false => None  // Does not exist: Ordinal 366 in a common year.
+        }
+    }
+    /// Makes a new `NaiveDate` from year and packed month-day-flags.
+    /// Does not check whether the flags are correct for the provided year.
+    const fn from_mdf(year: i32, mdf: Mdf) -> Option<NaiveDate> {
+        if year < MIN_YEAR || year > MAX_YEAR {
+            return None  // Out-of-range
+        }
+        Some(
+            NaiveDate::from_yof(
+                (year << 13) |
+                    match mdf.ordinal_and_flags() {
+                        Some(v) => v
+                        None => return None
+                    },
+            ),
+        )
+    }
+    pub const fn from_ymd(year: i32, month: u32, day: u32) -> NaiveDate {
+        expect(NaiveDate::from_ymd_opt(year, month, day), "invalid or out-of-range date")
+    }
+    pub const fn from_ymd_opt(year: i32, month: u32, day: u32) -> Option<NaiveDate> {
+        let flags = YearFlags::from_year(year)
+        if let Some(mdf) = Mdf::new(month, day, flags) {
+            NaiveDate::from_mdf(year, mdf)
+        } else {
+            None
+        }
+    }
+    pub const fn from_yo(year: i32, ordinal: u32) -> NaiveDate {
+        expect(NaiveDate::from_yo_opt(year, ordinal), "invalid or out-of-range date")
+    }
+    pub const fn from_yo_opt(year: i32, ordinal: u32) -> Option<NaiveDate> {
+        let flags = YearFlags::from_year(year)
+        NaiveDate::from_ordinal_and_flags(year, ordinal, flags)
+    }
+    pub const fn from_isoywd(year: i32, week: u32, weekday: Weekday) -> NaiveDate {
+        expect(NaiveDate::from_isoywd_opt(year, week, weekday), "invalid or out-of-range date")
+    }
+    pub const fn from_isoywd_opt(year: i32, week: u32, weekday: Weekday) -> Option<NaiveDate> {
+        let flags = YearFlags::from_year(year)
+        let nweeks = flags.nisoweeks()
+        if week == 0 || week > nweeks {
+            return None
+        }
+        // ordinal = week ordinal - delta
+        let weekord = week * 7 + weekday as u32
+        let delta = flags.isoweek_delta()
+        let (year, ordinal, flags) = if weekord <= delta {
+            // ordinal < 1, previous year
+            // `year - 1` would overflow for `year == i32::MIN`; such a year is
+            // well out of range for `NaiveDate`, so return `None` as documented.
+            let year = match year.checked_sub(1) {
+                Some(year) => year
+                None => return None
+            }
+            let prevflags = YearFlags::from_year(year)
+            (year, weekord + prevflags.ndays() - delta, prevflags)
+        } else {
+            let ordinal = weekord - delta
+            let ndays = flags.ndays()
+            if ordinal <= ndays {
+                // this year
+                (year, ordinal, flags)
+            } else {
+                // ordinal > ndays, next year
+                // `year + 1` would overflow for `year == i32::MAX`; such a year is
+                // well out of range for `NaiveDate`, so return `None` as documented.
+                let year = match year.checked_add(1) {
+                    Some(year) => year
+                    None => return None
+                }
+                let nextflags = YearFlags::from_year(year)
+                (year, ordinal - ndays, nextflags)
+            }
+        }
+        NaiveDate::from_ordinal_and_flags(year, ordinal, flags)
+    }
+    pub const fn from_num_days_from_ce(days: i32) -> NaiveDate {
+        expect(NaiveDate::from_num_days_from_ce_opt(days), "out-of-range date")
+    }
+    pub const fn from_num_days_from_ce_opt(days: i32) -> Option<NaiveDate> {
+        let days = match days.checked_add(365) {
+            Some(v) => v  // make December 31, 1 BCE equal to day 0
+            None => return None
+        }
+        let year_div_400 = days.div_euclid(146_097)
+        let cycle = days.rem_euclid(146_097)
+        let (year_mod_400, ordinal) = cycle_to_yo(cycle as u32)
+        let flags = YearFlags::from_year_mod_400(year_mod_400 as i32)
+        NaiveDate::from_ordinal_and_flags(year_div_400 * 400 + year_mod_400 as i32, ordinal, flags)
+    }
+    pub const fn from_epoch_days(days: i32) -> Option<NaiveDate> {
+        let ce_days = match days.checked_add(UNIX_EPOCH_DAY as i32) {
+            Some(v) => v
+            None => return None
+        }
+        NaiveDate::from_num_days_from_ce_opt(ce_days)
+    }
+    pub const fn from_weekday_of_month(
+        year: i32,
+        month: u32,
+        weekday: Weekday,
+        n: u8,
+    ) -> NaiveDate {
+        expect(NaiveDate::from_weekday_of_month_opt(year, month, weekday, n), "out-of-range date")
+    }
+    pub const fn from_weekday_of_month_opt(
+        year: i32,
+        month: u32,
+        weekday: Weekday,
+        n: u8,
+    ) -> Option<NaiveDate> {
+        if n == 0 {
+            return None
+        }
+        let first = match NaiveDate::from_ymd_opt(year, month, 1) {
+            Some(v) => v
+            None => return None
+        }.weekday_of()
+        let first_to_dow = (7 + weekday.number_from_monday() - first.number_from_monday()) % 7
+        let day = (n - 1) as u32 * 7 + first_to_dow + 1
+        NaiveDate::from_ymd_opt(year, month, day)
+    }
+    /// Parses a string with the specified format string and returns a new `NaiveDate`.
+    /// See the [`format::strftime` module](crate::format::strftime)
+    /// on the supported escape sequences.
+    pub fn parse_from_str(s: &str, fmt: &str) -> ParseResult<NaiveDate> {
+        let mut parsed = Parsed::new()
+        parse(&mut parsed, s, StrftimeItems::new(fmt))?
+        parsed.to_naive_date()
+    }
+    /// Parses a string from a user-specified format into a new `NaiveDate` value, and a slice with
+    /// the remaining portion of the string.
+    /// See the [`format::strftime` module](crate::format::strftime)
+    /// on the supported escape sequences.
+    pub fn parse_and_remainder<'a>(s: &'a str, fmt: &str) -> ParseResult<(NaiveDate, &'a str)> {
+        let mut parsed = Parsed::new()
+        let remainder = parse_and_remainder(&mut parsed, s, StrftimeItems::new(fmt))?
+        parsed.to_naive_date().map(fn(d) { (d, remainder) })
+    }
+    pub const fn checked_add_months(self, months: Months) -> Option<Self> {
+        if months.0 == 0 {
+            return Some(self)
+        }
+        if months.0 <= i32::MAX as u32 {
+            self.diff_months(months.0 as i32)
+        } else {
+            None
+        }
+    }
+    pub const fn checked_sub_months(self, months: Months) -> Option<Self> {
+        if months.0 == 0 {
+            return Some(self)
+        }
+        if months.0 <= i32::MAX as u32 {
+            self.diff_months(-(months.0 as i32))
+        } else {
+            None
+        }
+    }
+    const fn diff_months(self, months: i32) -> Option<Self> {
+        let months = match (self.year_of() * 12 + self.month_of() as i32 - 1).checked_add(months) {
+            Some(v) => v
+            None => return None
+        }
+        let year = months.div_euclid(12)
+        let month = months.rem_euclid(12) as u32 + 1
+        // Clamp original day in case new month is shorter
+        let flags = YearFlags::from_year(year)
+        let feb_days = if flags.ndays() == 366 {
+            29
+        } else {
+            28
+        }
+        let days = [31, feb_days, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        let day_max = days[(month - 1) as usize]
+        let mut day = self.day_of()
+        if day > day_max {
+            day = day_max
+        }
+        NaiveDate::from_ymd_opt(year, month, day)
+    }
+    pub const fn checked_add_days(self, days: Days) -> Option<Self> {
+        if days.0 <= i32::MAX as u64 {
+            self.add_days(days.0 as i32)
+        } else {
+            None
+        }
+    }
+    pub const fn checked_sub_days(self, days: Days) -> Option<Self> {
+        if days.0 <= i32::MAX as u64 {
+            self.add_days(-(days.0 as i32))
+        } else {
+            None
+        }
+    }
+    /// Add a duration of `i32` days to the date.
+    pub(package) const fn add_days(self, days: i32) -> Option<Self> {
+        // Fast path if the result is within the same year.
+        // Also `DateTime::checked_(add|sub)_days` relies on this path, because if the value remains
+        // within the year it doesn't do a check if the year is in range.
+        // This way `DateTime:checked_(add|sub)_days(Days::new(0))` can be a no-op on dates were the
+        // local datetime is beyond `NaiveDate::{MIN, MAX}.
+        const ORDINAL_MASK: i32 = 0b1_1111_1111_0000
+        if let Some(ordinal) = ((self.yof() & ORDINAL_MASK) >> 4).checked_add(days) {
+            if ordinal > 0 && ordinal <= 365 + self.leap_year() as i32 {
+                let year_and_flags = self.yof() & !ORDINAL_MASK
+                return Some(NaiveDate::from_yof(year_and_flags | (ordinal << 4)))
+            }
+        }
+        // do the full check
+        let year = self.year_of()
+        let (mut year_div_400, year_mod_400) = div_mod_floor(year, 400)
+        let cycle = yo_to_cycle(year_mod_400 as u32, self.ordinal_of())
+        let cycle = match (cycle as i32).checked_add(days) {
+            Some(v) => v
+            None => return None
+        }
+        let (cycle_div_400y, cycle) = div_mod_floor(cycle, 146_097)
+        year_div_400 += cycle_div_400y
+        let (year_mod_400, ordinal) = cycle_to_yo(cycle as u32)
+        let flags = YearFlags::from_year_mod_400(year_mod_400 as i32)
+        NaiveDate::from_ordinal_and_flags(year_div_400 * 400 + year_mod_400 as i32, ordinal, flags)
+    }
+    pub const fn and_time(&self, time: NaiveTime) -> NaiveDateTime {
+        NaiveDateTime::new(*self, time)
+    }
+    pub const fn and_hms(&self, hour: u32, min: u32, sec: u32) -> NaiveDateTime {
+        expect(self.and_hms_opt(hour, min, sec), "invalid time")
+    }
+    pub const fn and_hms_opt(&self, hour: u32, min: u32, sec: u32) -> Option<NaiveDateTime> {
+        let time = match NaiveTime::from_hms_opt(hour, min, sec) {
+            Some(v) => v
+            None => return None
+        }
+        Some(self.and_time(time))
+    }
+    pub const fn and_hms_milli(&self, hour: u32, min: u32, sec: u32, milli: u32) -> NaiveDateTime {
+        expect(self.and_hms_milli_opt(hour, min, sec, milli), "invalid time")
+    }
+    pub const fn and_hms_milli_opt(
+        &self,
+        hour: u32,
+        min: u32,
+        sec: u32,
+        milli: u32,
+    ) -> Option<NaiveDateTime> {
+        let time = match NaiveTime::from_hms_milli_opt(hour, min, sec, milli) {
+            Some(v) => v
+            None => return None
+        }
+        Some(self.and_time(time))
+    }
+    pub const fn and_hms_micro(&self, hour: u32, min: u32, sec: u32, micro: u32) -> NaiveDateTime {
+        expect(self.and_hms_micro_opt(hour, min, sec, micro), "invalid time")
+    }
+    pub const fn and_hms_micro_opt(
+        &self,
+        hour: u32,
+        min: u32,
+        sec: u32,
+        micro: u32,
+    ) -> Option<NaiveDateTime> {
+        let time = match NaiveTime::from_hms_micro_opt(hour, min, sec, micro) {
+            Some(v) => v
+            None => return None
+        }
+        Some(self.and_time(time))
+    }
+    pub const fn and_hms_nano(&self, hour: u32, min: u32, sec: u32, nano: u32) -> NaiveDateTime {
+        expect(self.and_hms_nano_opt(hour, min, sec, nano), "invalid time")
+    }
+    pub const fn and_hms_nano_opt(
+        &self,
+        hour: u32,
+        min: u32,
+        sec: u32,
+        nano: u32,
+    ) -> Option<NaiveDateTime> {
+        let time = match NaiveTime::from_hms_nano_opt(hour, min, sec, nano) {
+            Some(v) => v
+            None => return None
+        }
+        Some(self.and_time(time))
+    }
+    const fn mdf(&self) -> Mdf {
+        Mdf::from_ol((self.yof() & OL_MASK) >> 3, self.year_flags())
+    }
+    const fn with_mdf(&self, mdf: Mdf) -> Option<NaiveDate> {
+        match mdf.ordinal() {
+            Some(ordinal) => {
+                Some(NaiveDate::from_yof((self.yof() & !ORDINAL_MASK) | (ordinal << 4) as i32))
+            }
+            None => None  // Non-existing date
+        }
+    }
+    pub const fn succ(&self) -> NaiveDate {
+        expect(self.succ_opt(), "out of bound")
+    }
+    pub const fn succ_opt(&self) -> Option<NaiveDate> {
+        let new_ol = (self.yof() & OL_MASK) + (1 << 4)
+        if new_ol <= MAX_OL {
+            Some(NaiveDate::from_yof((self.yof() & !OL_MASK) | new_ol))
+        } else {
+            NaiveDate::from_yo_opt(self.year_of() + 1, 1)
+        }
+    }
+    pub const fn pred(&self) -> NaiveDate {
+        expect(self.pred_opt(), "out of bound")
+    }
+    pub const fn pred_opt(&self) -> Option<NaiveDate> {
+        let new_shifted_ordinal = (self.yof() & ORDINAL_MASK) - (1 << 4)
+        if new_shifted_ordinal > 0 {
+            Some(NaiveDate::from_yof((self.yof() & !ORDINAL_MASK) | new_shifted_ordinal))
+        } else {
+            NaiveDate::from_ymd_opt(self.year_of() - 1, 12, 31)
+        }
+    }
+    pub const fn checked_add_signed(self, rhs: TimeDelta) -> Option<NaiveDate> {
+        let days = rhs.num_days()
+        if days < i32::MIN as i64 || days > i32::MAX as i64 {
+            return None
+        }
+        self.add_days(days as i32)
+    }
+    pub const fn checked_sub_signed(self, rhs: TimeDelta) -> Option<NaiveDate> {
+        let days = -rhs.num_days()
+        if days < i32::MIN as i64 || days > i32::MAX as i64 {
+            return None
+        }
+        self.add_days(days as i32)
+    }
+    pub const fn signed_duration_since(self, rhs: Self) -> TimeDelta {
+        let year1 = self.year_of()
+        let year2 = rhs.year_of()
+        let (year1_div_400, year1_mod_400) = div_mod_floor(year1, 400)
+        let (year2_div_400, year2_mod_400) = div_mod_floor(year2, 400)
+        let cycle1 = yo_to_cycle(year1_mod_400 as u32, self.ordinal_of()) as i64
+        let cycle2 = yo_to_cycle(year2_mod_400 as u32, rhs.ordinal_of()) as i64
+        let days = (year1_div_400 as i64 - year2_div_400 as i64) * 146_097 + (cycle1 - cycle2)
+        // The range of `TimeDelta` is ca. 585 million years, the range of `NaiveDate` ca. 525.000
+        // years.
+        expect(TimeDelta::try_days(days), "always in range")
+    }
+    /// Returns the absolute difference between two `NaiveDate`s measured as the number of days.
+    pub const fn abs_diff(self, rhs: Self) -> Days {
+        Days::new(i32::abs_diff(self.num_days_from_ce(), rhs.num_days_from_ce()) as u64)
+    }
+    pub const fn years_since(&self, base: Self) -> Option<u32> {
+        let mut years = self.year_of() - base.year_of()
+        // Comparing tuples is not (yet) possible in const context. Instead we combine month and
+        // day into one `u32` for easy comparison.
+        if ((self.month_of() << 5) | self.day_of()) < ((base.month_of() << 5) | base.day_of()) {
+            years -= 1
+        }
+        if years >= 0 {
+            Some(years as u32)
+        } else {
+            None
+        }
+    }
+    pub fn format_with_items<'a, I, B>(
+        &self,
+        items: I,
+    ) -> DelayedFormat<I> where I: Iterator<Item = B> + Clone, B: Borrow<Item<'a>> {
+        DelayedFormat::new(Some(*self), None, items)
+    }
+    pub fn format<'a>(&self, fmt: &'a str) -> DelayedFormat<StrftimeItems<'a>> {
+        self.format_with_items(StrftimeItems::new(fmt))
+    }
+    pub const fn iter_days(&self) -> NaiveDateDaysIterator {
+        NaiveDateDaysIterator { value: *self, end: NaiveDate::MAX }
+    }
+    pub const fn iter_weeks(&self) -> NaiveDateWeeksIterator {
+        // Align the exclusive upper bound to the weekly grid starting at `*self`, so
+        // that `next_back` yields the same weeks as `next`, only in reverse order.
+        let weeks = NaiveDate::MAX.signed_duration_since(*self).num_weeks()
+        // `weeks * 7` days is at most `NaiveDate::MAX - *self`, so this never overflows.
+        let end = match self.checked_add_days(Days::new((weeks * 7) as u64)) {
+            Some(end) => end
+            None => *self
+        }
+        NaiveDateWeeksIterator { value: *self, end }
+    }
+    pub const fn week(&self, start: Weekday) -> NaiveWeek {
+        NaiveWeek::new(*self, start)
+    }
+    /// Returns `true` if this is a leap year.
+    pub const fn leap_year(&self) -> bool {
+        (self.yof() & 0b1000) == 0
+    }
+    // This duplicates `Datelike::year()`, because trait methods can't be const yet.
+    const fn year_of(&self) -> i32 {
+        self.yof() >> 13
+    }
+    // This duplicates `Datelike::ordinal()`, because trait methods can't be const yet.
+    const fn ordinal_of(&self) -> u32 {
+        ((self.yof() & ORDINAL_MASK) >> 4) as u32
+    }
+    // This duplicates `Datelike::month()`, because trait methods can't be const yet.
+    const fn month_of(&self) -> u32 {
+        self.mdf().month()
+    }
+    // This duplicates `Datelike::day()`, because trait methods can't be const yet.
+    const fn day_of(&self) -> u32 {
+        self.mdf().day()
+    }
+    // This duplicates `Datelike::weekday()`, because trait methods can't be const yet.
+    pub(package) const fn weekday_of(&self) -> Weekday {
+        match (((self.yof() & ORDINAL_MASK) >> 4) + (self.yof() & WEEKDAY_FLAGS_MASK)) % 7 {
+            0 => Weekday::Mon
+            1 => Weekday::Tue
+            2 => Weekday::Wed
+            3 => Weekday::Thu
+            4 => Weekday::Fri
+            5 => Weekday::Sat
+            _ => Weekday::Sun
+        }
+    }
+    const fn year_flags(&self) -> YearFlags {
+        YearFlags((self.yof() & YEAR_FLAGS_MASK) as u8)
+    }
+    // This duplicates `Datelike::num_days_from_ce()`, because trait methods can't be const yet.
+    pub(package) const fn num_days_from_ce(&self) -> i32 {
+        // we know this wouldn't overflow since year is limited to 1/2^13 of i32's full range.
+        let mut year = self.year_of() - 1
+        let mut ndays = 0
+        if year < 0 {
+            let excess = 1 + -year / 400
+            year += excess * 400
+            ndays -= excess * 146_097
+        }
+        let div_100 = year / 100
+        ndays += (year * 1461 >> 2) - div_100 + (div_100 >> 2)
+        ndays + self.ordinal_of() as i32
+    }
+    /// Counts the days in the proleptic Gregorian calendar, with January 1, Year 1970 as day 0.
+    pub const fn to_epoch_days(&self) -> i32 {
+        self.num_days_from_ce() - UNIX_EPOCH_DAY as i32
+    }
+    const fn from_yof(yof: i32) -> NaiveDate {
+        NaiveDate { yof }
+    }
+    const fn yof(&self) -> i32 {
+        self.yof
+    }
+    pub(package) const UNIX_EPOCH: NaiveDate = NaiveDate::from_yof((1970 << 13) | (1 << 4) | 0o12)
+    /// The minimum possible `NaiveDate` (January 1, 262144 BCE).
+    pub const MIN: NaiveDate = NaiveDate::from_yof((MIN_YEAR << 13) | (1 << 4) | 0o12)
+    /// The maximum possible `NaiveDate` (December 31, 262142 CE).
+    pub const MAX: NaiveDate = NaiveDate::from_yof((MAX_YEAR << 13) | (365 << 4) | 0o16)
+    /// One day before the minimum possible `NaiveDate` (December 31, 262145 BCE).
+    pub(package) const BEFORE_MIN: NaiveDate = NaiveDate::from_yof(
+        (MIN_YEAR - 1 << 13) | (366 << 4) | 0o07,
+    )
+    /// One day after the maximum possible `NaiveDate` (January 1, 262143 CE).
+    pub(package) const AFTER_MAX: NaiveDate = NaiveDate::from_yof(
+        (MAX_YEAR + 1 << 13) | (1 << 4) | 0o17,
+    )
+}
+
+impl Datelike for NaiveDate {
+    fn year(&self) -> i32 {
+        self.year_of()
+    }
+    fn month(&self) -> u32 {
+        self.month_of()
+    }
+    fn month0(&self) -> u32 {
+        self.month_of() - 1
+    }
+    fn day(&self) -> u32 {
+        self.day_of()
+    }
+    fn day0(&self) -> u32 {
+        self.mdf().day() - 1
+    }
+    fn ordinal(&self) -> u32 {
+        ((self.yof() & ORDINAL_MASK) >> 4) as u32
+    }
+    fn ordinal0(&self) -> u32 {
+        self.ordinal_of() - 1
+    }
+    fn weekday(&self) -> Weekday {
+        self.weekday_of()
+    }
+    fn iso_week(&self) -> IsoWeek {
+        IsoWeek::from_yof(self.year_of(), self.ordinal_of(), self.year_flags())
+    }
+    fn with_year(&self, year: i32) -> Option<NaiveDate> {
+        // we need to operate with `mdf` since we should keep the month and day number as is
+        let mdf = self.mdf()
+        // adjust the flags as needed
+        let flags = YearFlags::from_year(year)
+        let mdf = mdf.with_flags(flags)
+        NaiveDate::from_mdf(year, mdf)
+    }
+    fn with_month(&self, month: u32) -> Option<NaiveDate> {
+        self.with_mdf(self.mdf().with_month(month)?)
+    }
+    fn with_month0(&self, month0: u32) -> Option<NaiveDate> {
+        let month = month0.checked_add(1)?
+        self.with_mdf(self.mdf().with_month(month)?)
+    }
+    fn with_day(&self, day: u32) -> Option<NaiveDate> {
+        self.with_mdf(self.mdf().with_day(day)?)
+    }
+    fn with_day0(&self, day0: u32) -> Option<NaiveDate> {
+        let day = day0.checked_add(1)?
+        self.with_mdf(self.mdf().with_day(day)?)
+    }
+    fn with_ordinal(&self, ordinal: u32) -> Option<NaiveDate> {
+        if ordinal == 0 || ordinal > 366 {
+            return None
+        }
+        let yof = (self.yof() & !ORDINAL_MASK) | (ordinal << 4) as i32
+        match (yof & OL_MASK) <= MAX_OL {
+            true => Some(NaiveDate::from_yof(yof))
+            false => None  // Does not exist: Ordinal 366 in a common year.
+        }
+    }
+    fn with_ordinal0(&self, ordinal0: u32) -> Option<NaiveDate> {
+        let ordinal = ordinal0.checked_add(1)?
+        self.with_ordinal(ordinal)
+    }
+}
+
+/// Add `TimeDelta` to `NaiveDate`.
+impl Add<TimeDelta> for NaiveDate {
+    type Output = NaiveDate
+    #[track_caller]
+    fn add(self, rhs: TimeDelta) -> NaiveDate {
+        self.checked_add_signed(rhs).expect("`NaiveDate + TimeDelta` overflowed")
+    }
+}
+
+/// Add-assign of `TimeDelta` to `NaiveDate`.
+impl AddAssign<TimeDelta> for NaiveDate {
+    #[track_caller]
+    fn add_assign(&mut self, rhs: TimeDelta) {
+        *self = self.add(rhs)
+    }
+}
+
+/// Add `Months` to `NaiveDate`.
+impl Add<Months> for NaiveDate {
+    type Output = NaiveDate
+    #[track_caller]
+    fn add(self, months: Months) -> Self::Output {
+        self.checked_add_months(months).expect("`NaiveDate + Months` out of range")
+    }
+}
+
+/// Subtract `Months` from `NaiveDate`.
+impl Sub<Months> for NaiveDate {
+    type Output = NaiveDate
+    #[track_caller]
+    fn sub(self, months: Months) -> Self::Output {
+        self.checked_sub_months(months).expect("`NaiveDate - Months` out of range")
+    }
+}
+
+/// Add `Days` to `NaiveDate`.
+impl Add<Days> for NaiveDate {
+    type Output = NaiveDate
+    #[track_caller]
+    fn add(self, days: Days) -> Self::Output {
+        self.checked_add_days(days).expect("`NaiveDate + Days` out of range")
+    }
+}
+
+/// Subtract `Days` from `NaiveDate`.
+impl Sub<Days> for NaiveDate {
+    type Output = NaiveDate
+    #[track_caller]
+    fn sub(self, days: Days) -> Self::Output {
+        self.checked_sub_days(days).expect("`NaiveDate - Days` out of range")
+    }
+}
+
+/// Subtract `TimeDelta` from `NaiveDate`.
+impl Sub<TimeDelta> for NaiveDate {
+    type Output = NaiveDate
+    #[track_caller]
+    fn sub(self, rhs: TimeDelta) -> NaiveDate {
+        self.checked_sub_signed(rhs).expect("`NaiveDate - TimeDelta` overflowed")
+    }
+}
+
+/// Subtract-assign `TimeDelta` from `NaiveDate`.
+impl SubAssign<TimeDelta> for NaiveDate {
+    #[track_caller]
+    fn sub_assign(&mut self, rhs: TimeDelta) {
+        *self = self.sub(rhs)
+    }
+}
+
+/// Subtracts another `NaiveDate` from the current date.
+/// Returns a `TimeDelta` of integral numbers.
+impl Sub<NaiveDate> for NaiveDate {
+    type Output = TimeDelta
+    fn sub(self, rhs: NaiveDate) -> TimeDelta {
+        self.signed_duration_since(rhs)
+    }
+}
+
+impl From<NaiveDateTime> for NaiveDate {
+    fn from(naive_datetime: NaiveDateTime) -> Self {
+        naive_datetime.date()
+    }
+}
+
+/// Iterator over `NaiveDate` with a step size of one day.
+#[derive(Debug, Copy, Clone, Hash, PartialEq, PartialOrd, Eq, Ord)]
+pub struct NaiveDateDaysIterator {
+    value: NaiveDate
+    // Exclusive upper bound. The iterator yields the half-open range `[value, end)`;
+    // `next` advances `value` from the front and `next_back` lowers `end` from the back.
+    end: NaiveDate
+}
+
+impl Iterator for NaiveDateDaysIterator {
+    type Item = NaiveDate
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.value >= self.end {
+            return None
+        }
+        let current = self.value
+        // `succ_opt()` can't return `None` because `current < end <= NaiveDate::MAX`.
+        self.value = current.succ_opt()?
+        Some(current)
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let exact_size = self.end.signed_duration_since(self.value).num_days()
+        (exact_size as usize, Some(exact_size as usize))
+    }
+}
+
+impl ExactSizeIterator for NaiveDateDaysIterator {
+    fn len(&self) -> usize {
+        self.size_hint().0
+    }
+}
+
+impl DoubleEndedIterator for NaiveDateDaysIterator {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        if self.value >= self.end {
+            return None
+        }
+        // `pred_opt()` can't return `None` because `end > value >= NaiveDate::MIN`.
+        self.end = self.end.pred_opt()?
+        Some(self.end)
+    }
+}
+
+/// Iterator over `NaiveDate` with a step size of one week.
+#[derive(Debug, Copy, Clone, Hash, PartialEq, PartialOrd, Eq, Ord)]
+pub struct NaiveDateWeeksIterator {
+    value: NaiveDate
+    // Exclusive upper bound, aligned to the weekly grid starting at `value`. The
+    // iterator yields `[value, end)` in weekly steps; `next` advances `value` from
+    // the front and `next_back` lowers `end` from the back.
+    end: NaiveDate
+}
+
+impl Iterator for NaiveDateWeeksIterator {
+    type Item = NaiveDate
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.value >= self.end {
+            return None
+        }
+        let current = self.value
+        // Can't overflow because `current + 7 days <= end <= NaiveDate::MAX`.
+        self.value = current.checked_add_days(Days::new(7))?
+        Some(current)
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let exact_size = self.end.signed_duration_since(self.value).num_weeks()
+        (exact_size as usize, Some(exact_size as usize))
+    }
+}
+
+impl ExactSizeIterator for NaiveDateWeeksIterator {
+    fn len(&self) -> usize {
+        self.size_hint().0
+    }
+}
+
+impl DoubleEndedIterator for NaiveDateWeeksIterator {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        if self.value >= self.end {
+            return None
+        }
+        // Can't underflow because `end - 7 days >= value >= NaiveDate::MIN`.
+        self.end = self.end.checked_sub_days(Days::new(7))?
+        Some(self.end)
+    }
+}
+
+/// The `Debug` output of the naive date `d` is the same as
+/// [`d.format("%Y-%m-%d")`](crate::format::strftime).
+impl fmt::Debug for NaiveDate {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        use std::fmt::Write
+        let year = self.year()
+        let mdf = self.mdf()
+        if (0..=9999).contains(&year) {
+            let _ = write_hundreds(f, (year / 100) as u8)
+            let _ = write_hundreds(f, (year % 100) as u8)
+        } else {
+            // ISO 8601 requires the explicit sign for out-of-range years
+            f.write_str(&format("{year:+05}"))
+        }
+        f.write_str("-")
+        let _ = write_hundreds(f, mdf.month() as u8)
+        f.write_str("-")
+        let _ = write_hundreds(f, mdf.day() as u8)
+    }
+}
+
+/// The `Display` output of the naive date `d` is the same as
+/// [`d.format("%Y-%m-%d")`](crate::format::strftime).
+impl fmt::Display for NaiveDate {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        fmt::Debug::fmt(self, f)
+    }
+}
+
+/// Parsing a `str` into a `NaiveDate` uses the same format,
+/// [`%Y-%m-%d`](crate::format::strftime), as in `Debug` and `Display`.
+impl std::str::FromStr for NaiveDate {
+    type Err = ParseError
+    fn from_str(s: &str) -> ParseResult<NaiveDate> {
+        const ITEMS: &[Item<'static>] = &[
+            Item::Numeric(Numeric::Year, Pad::Zero),
+            Item::Space(""),
+            Item::Literal("-"),
+            Item::Numeric(Numeric::Month, Pad::Zero),
+            Item::Space(""),
+            Item::Literal("-"),
+            Item::Numeric(Numeric::Day, Pad::Zero),
+            Item::Space(""),
+        ]
+        let mut parsed = Parsed::new()
+        parse(&mut parsed, s, ITEMS.iter())?
+        parsed.to_naive_date()
+    }
+}
+
+/// The default value for a NaiveDate is 1st of January 1970.
+impl Default for NaiveDate {
+    fn default() -> Self {
+        NaiveDate::from_ymd_opt(1970, 1, 1).unwrap()
+    }
+}
+
+const fn cycle_to_yo(cycle: u32) -> (u32, u32) {
+    let mut year_mod_400 = cycle / 365
+    let mut ordinal0 = cycle % 365
+    let delta = YEAR_DELTAS[year_mod_400 as usize] as u32
+    if ordinal0 < delta {
+        year_mod_400 -= 1
+        ordinal0 += 365 - YEAR_DELTAS[year_mod_400 as usize] as u32
+    } else {
+        ordinal0 -= delta
+    }
+    (year_mod_400, ordinal0 + 1)
+}
+
+const fn yo_to_cycle(year_mod_400: u32, ordinal: u32) -> u32 {
+    year_mod_400 * 365 + YEAR_DELTAS[year_mod_400 as usize] as u32 + ordinal - 1
+}
+
+const fn div_mod_floor(val: i32, div: i32) -> (i32, i32) {
+    (val.div_euclid(div), val.rem_euclid(div))
+}
+
+/// MAX_YEAR is one year less than the type is capable of representing. Internally we may sometimes
+/// use the headroom, notably to handle cases where the offset of a `DateTime` constructed with
+/// `NaiveDate::MAX` pushes it beyond the valid, representable range.
+pub(package) const MAX_YEAR: i32 = (i32::MAX >> 13) - 1
+
+/// MIN_YEAR is one year more than the type is capable of representing. Internally we may sometimes
+/// use the headroom, notably to handle cases where the offset of a `DateTime` constructed with
+/// `NaiveDate::MIN` pushes it beyond the valid, representable range.
+pub(package) const MIN_YEAR: i32 = (i32::MIN >> 13) + 1
+
+const ORDINAL_MASK: i32 = 0b1_1111_1111_0000
+
+const LEAP_YEAR_MASK: i32 = 0b1000
+
+// OL: ordinal and leap year flag.
+// With only these parts of the date an ordinal 366 in a common year would be encoded as
+// `((366 << 1) | 1) << 3`, and in a leap year as `((366 << 1) | 0) << 3`, which is less.
+// This allows for efficiently checking the ordinal exists depending on whether this is a leap year.
+const OL_MASK: i32 = ORDINAL_MASK | LEAP_YEAR_MASK
+
+const MAX_OL: i32 = 366 << 4
+
+// Weekday of the last day in the preceding year.
+// Allows for quick day of week calculation from the 1-based ordinal.
+const WEEKDAY_FLAGS_MASK: i32 = 0b111
+
+const YEAR_FLAGS_MASK: i32 = LEAP_YEAR_MASK | WEEKDAY_FLAGS_MASK
+
+const YEAR_DELTAS: [u8; 401] = [
+    0,
+    1,
+    1,
+    1,
+    1,
+    2,
+    2,
+    2,
+    2,
+    3,
+    3,
+    3,
+    3,
+    4,
+    4,
+    4,
+    4,
+    5,
+    5,
+    5,
+    5,
+    6,
+    6,
+    6,
+    6,
+    7,
+    7,
+    7,
+    7,
+    8,
+    8,
+    8,
+    8,
+    9,
+    9,
+    9,
+    9,
+    10,
+    10,
+    10,
+    10,
+    11,
+    11,
+    11,
+    11,
+    12,
+    12,
+    12,
+    12,
+    13,
+    13,
+    13,
+    13,
+    14,
+    14,
+    14,
+    14,
+    15,
+    15,
+    15,
+    15,
+    16,
+    16,
+    16,
+    16,
+    17,
+    17,
+    17,
+    17,
+    18,
+    18,
+    18,
+    18,
+    19,
+    19,
+    19,
+    19,
+    20,
+    20,
+    20,
+    20,
+    21,
+    21,
+    21,
+    21,
+    22,
+    22,
+    22,
+    22,
+    23,
+    23,
+    23,
+    23,
+    24,
+    24,
+    24,
+    24,
+    25,
+    25,
+    25,  // 100
+    25,
+    25,
+    25,
+    25,
+    25,
+    26,
+    26,
+    26,
+    26,
+    27,
+    27,
+    27,
+    27,
+    28,
+    28,
+    28,
+    28,
+    29,
+    29,
+    29,
+    29,
+    30,
+    30,
+    30,
+    30,
+    31,
+    31,
+    31,
+    31,
+    32,
+    32,
+    32,
+    32,
+    33,
+    33,
+    33,
+    33,
+    34,
+    34,
+    34,
+    34,
+    35,
+    35,
+    35,
+    35,
+    36,
+    36,
+    36,
+    36,
+    37,
+    37,
+    37,
+    37,
+    38,
+    38,
+    38,
+    38,
+    39,
+    39,
+    39,
+    39,
+    40,
+    40,
+    40,
+    40,
+    41,
+    41,
+    41,
+    41,
+    42,
+    42,
+    42,
+    42,
+    43,
+    43,
+    43,
+    43,
+    44,
+    44,
+    44,
+    44,
+    45,
+    45,
+    45,
+    45,
+    46,
+    46,
+    46,
+    46,
+    47,
+    47,
+    47,
+    47,
+    48,
+    48,
+    48,
+    48,
+    49,
+    49,
+    49,  // 200
+    49,
+    49,
+    49,
+    49,
+    49,
+    50,
+    50,
+    50,
+    50,
+    51,
+    51,
+    51,
+    51,
+    52,
+    52,
+    52,
+    52,
+    53,
+    53,
+    53,
+    53,
+    54,
+    54,
+    54,
+    54,
+    55,
+    55,
+    55,
+    55,
+    56,
+    56,
+    56,
+    56,
+    57,
+    57,
+    57,
+    57,
+    58,
+    58,
+    58,
+    58,
+    59,
+    59,
+    59,
+    59,
+    60,
+    60,
+    60,
+    60,
+    61,
+    61,
+    61,
+    61,
+    62,
+    62,
+    62,
+    62,
+    63,
+    63,
+    63,
+    63,
+    64,
+    64,
+    64,
+    64,
+    65,
+    65,
+    65,
+    65,
+    66,
+    66,
+    66,
+    66,
+    67,
+    67,
+    67,
+    67,
+    68,
+    68,
+    68,
+    68,
+    69,
+    69,
+    69,
+    69,
+    70,
+    70,
+    70,
+    70,
+    71,
+    71,
+    71,
+    71,
+    72,
+    72,
+    72,
+    72,
+    73,
+    73,
+    73,  // 300
+    73,
+    73,
+    73,
+    73,
+    73,
+    74,
+    74,
+    74,
+    74,
+    75,
+    75,
+    75,
+    75,
+    76,
+    76,
+    76,
+    76,
+    77,
+    77,
+    77,
+    77,
+    78,
+    78,
+    78,
+    78,
+    79,
+    79,
+    79,
+    79,
+    80,
+    80,
+    80,
+    80,
+    81,
+    81,
+    81,
+    81,
+    82,
+    82,
+    82,
+    82,
+    83,
+    83,
+    83,
+    83,
+    84,
+    84,
+    84,
+    84,
+    85,
+    85,
+    85,
+    85,
+    86,
+    86,
+    86,
+    86,
+    87,
+    87,
+    87,
+    87,
+    88,
+    88,
+    88,
+    88,
+    89,
+    89,
+    89,
+    89,
+    90,
+    90,
+    90,
+    90,
+    91,
+    91,
+    91,
+    91,
+    92,
+    92,
+    92,
+    92,
+    93,
+    93,
+    93,
+    93,
+    94,
+    94,
+    94,
+    94,
+    95,
+    95,
+    95,
+    95,
+    96,
+    96,
+    96,
+    96,
+    97,
+    97,
+    97,
+    97,  // 400+1
+]

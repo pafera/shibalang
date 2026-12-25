@@ -4224,7 +4224,7 @@ impl Session {
     }
 
     /// The `cfg` config of `module`'s file. `in_std` for std's, whose
-    /// methods alone may carry `#[stores_args]`; `cfg(test)` only for the
+    /// items alone may carry `#[may_dangle]`; `cfg(test)` only for the
     /// package under test, as rustc sets it for the crate under test alone.
     fn cfg_of(&self, module: &ModulePath) -> shiba_resolve::cfg::Config {
         let mut config = self.options.config.clone();
@@ -5781,8 +5781,8 @@ fn check_one(ctxt: &GlobalCtxt<'_>, def: DefId, mode: Mode) -> Checked {
         if sink.has_errors() {
             closure_faulted = true;
         }
-        // An `Fn`/`FnMut` call passes a copy of the closure the caller still
-        // owns, so the body must not drop it.
+        // An `Fn`/`FnMut` call passes a reference to the closure, which the
+        // caller still owns, so the body must not drop it.
         let kept = (results.closure_kinds.get(&closure) != Some(&ClosureKind::FnOnce))
             .then_some(shiba_sir::Local(1));
         // Nor move out of it, which would drop a capture twice.
