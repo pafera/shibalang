@@ -1,0 +1,133 @@
+//! stdout:
+//! 2 8
+//! 78
+//! [1, 2]
+//! 8 301
+//! 64 8 5
+//! exit: 0
+// `Self::Out` where an impl's bounds choose, or the trait is written after its impls.
+struct Later<T>(T)
+
+impl Super for Later<u8> {
+    type Out = u8
+}
+
+impl Super for Later<i64> {
+    type Out = i64
+}
+
+impl After for Later<i64> {
+    type Two = Self::Out
+    fn d(x: Self::Out) -> Self::Out {
+        x + 1
+    }
+}
+
+trait After: Super {
+    type Two
+    fn d(x: Self::Out) -> Self::Out
+}
+
+trait Super {
+    type Out
+}
+
+trait Mark {}
+
+struct X<T>(T)
+
+impl Super for X<u8> {
+    type Out = u16
+}
+
+// Not for `X<u8>`, but the only impl written for every `X<T>`.
+impl<T> Super for X<T> where T: Mark {
+    type Out = i64
+}
+
+impl Mark for i64 {}
+
+trait Size: Super {
+    fn size(&self) -> usize
+}
+
+impl<T> Size for X<T> where X<T>: Super {
+    fn size(&self) -> usize {
+        std::mem::size_of::<Self::Out>()
+    }
+}
+
+struct Y<T>(T)
+
+impl Super for Y<u8> {
+    type Out = usize
+}
+
+impl<T> Super for Y<T> where T: Mark {
+    type Out = String
+}
+
+trait Takes: Super {
+    fn e(&self, x: Self::Out) -> usize
+}
+
+// The bound says what `Out` is.
+impl<T> Takes for Y<T> where Y<T>: Super<Out = usize> {
+    fn e(&self, x: Self::Out) -> usize {
+        x + 1
+    }
+}
+
+trait Every: IntoIterator {
+    fn every(self) -> Vec<Self::Item>
+}
+
+impl<T> Every for T where T: IntoIterator {
+    fn every(self) -> Vec<Self::Item> {
+        self.into_iter().collect()
+    }
+}
+
+trait Up: Super {
+    fn up() -> i64
+}
+
+impl Up for Later<i64> {
+    fn up() -> i64 {
+        Self::Out::BITS as i64
+    }
+}
+
+impl Up for Later<u8> {
+    fn up() -> i64 {
+        Self::Out::BITS as i64
+    }
+}
+
+impl Super for u8 {
+    type Out = usize
+}
+
+impl Super for char {
+    type Out = String
+}
+
+trait Bare: Super {
+    fn b(x: Self::Out) -> usize
+}
+
+impl<T> Bare for T where T: Super<Out = usize> {
+    fn b(x: Self::Out) -> usize {
+        x + 1
+    }
+}
+
+type Two = <Later<i64> as After>::Two
+
+fn main() {
+    println("{} {}", X(1u8).size(), X(1i64).size())
+    println("{}", Y(1u8).e(77))
+    println("{:?}", vec![1, 2].every())
+    println("{} {}", std::mem::size_of::<Two>(), <Later<i64> as After>::d(300))
+    println("{} {} {}", Later::<i64>::up(), Later::<u8>::up(), <u8 as Bare>::b(4))
+}

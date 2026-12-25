@@ -75,9 +75,13 @@ impl Resolver<'_> {
 
     /// What `ty` starts with, reporting nothing.
     pub(super) fn quiet_head(&self, module: DefId, ty: &ast::Type) -> Option<ImplHead> {
-        let ast::TypeKind::Path(path, _) = &ty.kind else {
-            return None;
-        };
+        match &ty.kind {
+            ast::TypeKind::Path(path, _) => self.quiet_path(module, path),
+            _ => None,
+        }
+    }
+
+    fn quiet_path(&self, module: DefId, path: &ast::Path) -> Option<ImplHead> {
         let names: Vec<Symbol> = path.segments.iter().map(|segment| segment.name).collect();
         let first = *names.first()?;
         if names.len() == 1 {
@@ -140,10 +144,30 @@ impl Resolver<'_> {
                         self.alias_heads.insert(id, head);
                     }
                 }
+                ast::ItemKind::Trait(decl) => {
+                    if let Some(id) = self.next_item(&mut cursor) {
+                        self.file_supertraits(module, id, decl);
+                    }
+                }
                 _ => {
                     self.next_item(&mut cursor);
                 }
             }
+        }
+    }
+
+    /// Record a trait's supertraits, for the impls lowered before it.
+    fn file_supertraits(&mut self, module: DefId, id: DefId, decl: &ast::TraitDecl) {
+        let of_self = (decl.where_.iter()).filter(|bound| bound.self_ty && bound.proj.is_none());
+        let supers: Vec<DefId> = (decl.supertraits.iter())
+            .chain(of_self.flat_map(|bound| &bound.traits))
+            .filter_map(|of| match self.quiet_path(module, &of.path)? {
+                ImplHead::Def(def) => Some(def),
+                ImplHead::Prim(_) => None,
+            })
+            .collect();
+        if !supers.is_empty() {
+            self.supertraits.insert(id, supers);
         }
     }
 

@@ -125,6 +125,13 @@ impl Resolver<'_> {
                 let Some(hir::ItemKind::Impl(decl)) = self.package.item(id) else {
                     return None;
                 };
+                let supers = self.super_assoc_types(id, name);
+                if !supers.is_empty() {
+                    return match supers[..] {
+                        [trait_] => self.super_assoc_type(id, trait_, name),
+                        _ => None,
+                    };
+                }
                 match decl.self_ty.kind {
                     hir::TypeKind::Res(Res::Def(ty), _) => self.impl_item(self.unaliased(ty), name),
                     _ => None,
@@ -478,6 +485,27 @@ impl Resolver<'_> {
         ([first, second].into_iter().chain(refs)).any(|of| !of.args.is_empty())
     }
 
+    /// The traits with an associated type `name` among the impl `imp`'s trait and its
+    /// supertraits: two make `Self::name` ambiguous (rustc E0221).
+    fn super_assoc_types(&self, imp: DefId, name: Symbol) -> Vec<DefId> {
+        let mut found = Vec::new();
+        let mut pending: Vec<DefId> = self.impl_trait(imp).into_iter().collect();
+        self.traits_through_supers(&mut pending, name, DefKind::AssocType, &mut found);
+        found
+    }
+
+    /// `Self::name` in the impl `imp` for the associated type of its supertrait
+    /// `trait_`: that of an impl which is surely the type's, or the trait's, for typeck
+    /// to find the impl.
+    fn super_assoc_type(&self, imp: DefId, trait_: DefId, name: Symbol) -> Option<DefId> {
+        let impls = (self.impl_heads.get(&imp)).and_then(|head| self.impls.get(head));
+        (impls.into_iter().flatten())
+            .filter(|&&id| self.impl_trait(id) == Some(trait_))
+            .filter_map(|&id| self.child(id, name))
+            .find(|&item| self.is_own_assoc(imp, item))
+            .or_else(|| self.child(trait_, name))
+    }
+
     fn impl_decl(&self, imp: DefId) -> Option<&hir::ImplDef> {
         match self.package.item(imp) {
             Some(hir::ItemKind::Impl(decl)) => Some(decl),
@@ -553,16 +581,10 @@ impl Resolver<'_> {
         let Some(other) = self.impl_decl(parent) else {
             return false;
         };
-        let (Some(of), Some(trait_)) = (&other.trait_ref, self.impl_trait(imp)) else {
+        let Some(of) = &other.trait_ref else {
             return false;
         };
-        let mut supers = Vec::new();
-        self.traits_through_supers(
-            &mut vec![trait_],
-            data.name,
-            DefKind::AssocType,
-            &mut supers,
-        );
+        let supers = self.super_assoc_types(imp, data.name);
         // A trait with arguments has several impls for one type.
         supers == [of.trait_]
             && (parent == imp
@@ -663,8 +685,12 @@ impl Resolver<'_> {
                 continue;
             }
             seen.push(trait_);
-            if let Some(hir::ItemKind::Trait(decl)) = self.package.item(trait_) {
-                pending.extend(decl.supertraits.iter().map(|reference| reference.trait_));
+            match self.package.item(trait_) {
+                Some(hir::ItemKind::Trait(decl)) => {
+                    pending.extend(decl.supertraits.iter().map(|reference| reference.trait_));
+                }
+                // Not lowered yet.
+                _ => pending.extend(self.supertraits.get(&trait_).into_iter().flatten()),
             }
             let item = self.child(trait_, name);
             if !traits.contains(&trait_)

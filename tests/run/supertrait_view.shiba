@@ -1,0 +1,20 @@
+//! stdout:
+//! abc 3 4
+// `Self::View<'x>` of a supertrait keeps its lifetime.
+trait Super { type View<'x>
+ fn view(&self) -> Self::View<'_> }
+trait Sub: Super { fn sub<'x>(&'x self) -> Self::View<'x>
+ fn len(&self) -> usize }
+struct W { t: String }
+impl Super for W { type View<'x> = &'x String
+ fn view(&self) -> &String { &self.t } }
+impl Sub for W { fn sub<'x>(&'x self) -> Self::View<'x> { self.view() }
+ fn len(&self) -> usize { let v: Self::View<'_> = self.view()
+  v.len() } }
+struct G<T> { t: T }
+impl<T> Super for G<T> { type View<'x> = &'x T
+ fn view(&self) -> &T { &self.t } }
+impl<T> Sub for G<T> { fn sub<'x>(&'x self) -> Self::View<'x> { &self.t }
+ fn len(&self) -> usize { 1 } }
+fn main() { let w = W { t: "abc".to_string() }
+ println("{} {} {}", w.sub(), Sub::len(&w), G { t: 4 }.sub()) }

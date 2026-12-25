@@ -1,0 +1,17 @@
+// `Self::View<'x>` of a supertrait borrows what the impl of the supertrait says.
+trait Super { type View<'x>
+ fn view(&self) -> Self::View<'_> }
+trait Sub: Super { fn sub<'x>(&'x self) -> Self::View<'x> }
+struct W { t: String }
+impl Super for W { type View<'x> = &'x String
+ fn view(&self) -> &String { &self.t } }
+impl Sub for W { fn sub<'x>(&'x self) -> Self::View<'x> { self.view() } }
+struct G<T> { t: T }
+impl<T> Super for G<T> { type View<'x> = &'x T
+ fn view(&self) -> &T { &self.t } }
+impl<T> Sub for G<T> { fn sub<'x>(&'x self) -> Self::View<'x> { &self.t } }
+fn a() -> &'static String { let w = W { t: "gone gone gone gone".to_string() }
+ w.sub() }
+fn b() -> &'static String { let w = G { t: "gone gone gone gone".to_string() }
+ w.sub() }
+fn main() { println("{} {}", a(), b()) }

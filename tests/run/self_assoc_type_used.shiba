@@ -1,0 +1,137 @@
+//! stdout:
+//! 10 8
+//! Ok(205) Err("no")
+//! ([7], 1) 1 8
+//! ('b', 2)
+//! exit: 0
+// `Self::Out` of a supertrait's impl is that very type: its fields, calls, patterns,
+// operators and loops work, with several impls or one for all.
+trait A {
+    type Out
+    type Call
+    type Res
+    type Num
+}
+
+trait B: A {
+    const N: Self::Num
+    fn field(x: Self::Out) -> usize
+    fn call(f: Self::Call) -> usize
+    fn tried(r: Self::Res) -> Self::Res
+    fn made<Q>(q: Q) -> Self::Out where Q: Into<Self::Out>
+}
+
+struct X<T>(T)
+
+impl<U> A for X<U> {
+    type Out = (Vec<U>, usize)
+    type Call = fn(usize) -> usize
+    type Res = Result<usize, String>
+    type Num = u8
+}
+
+impl<T> B for X<T> where T: Clone {
+    const N: Self::Num = 200
+    fn field(x: Self::Out) -> usize {
+        let (v, n) = &x
+        let mut sum = *n + x.1
+        for _ in &x.0 {
+            sum += 1
+        }
+        sum + v.len()
+    }
+    fn call(f: Self::Call) -> usize {
+        f(4)
+    }
+    fn tried(r: Self::Res) -> Self::Res {
+        let mut n = r?
+        n += Self::N as usize
+        Ok(n)
+    }
+    fn made<Q>(q: Q) -> Self::Out where Q: Into<Self::Out> {
+        q.into()
+    }
+}
+
+trait G<T> {
+    type Of
+}
+
+trait H: G<u8> {
+    fn size() -> usize
+}
+
+struct S
+
+impl G<i64> for S {
+    type Of = i64
+}
+
+// The impl that `H` asks for is the one for all types.
+impl<T> G<u8> for T {
+    type Of = u8
+}
+
+impl H for S {
+    fn size() -> usize {
+        std::mem::size_of::<Self::Of>()
+    }
+}
+
+trait Mark {}
+
+trait L {
+    type Of
+}
+
+trait M: L {
+    fn size() -> usize
+}
+
+struct Y<T>(T)
+
+impl L for Y<u8> {
+    type Of = u8
+}
+
+impl<T> L for T where T: Mark {
+    type Of = i64
+}
+
+impl Mark for Y<i64> {}
+
+impl M for Y<i64> {
+    fn size() -> usize {
+        std::mem::size_of::<Self::Of>()
+    }
+}
+
+struct Stack<T>(Vec<(T, usize)>)
+
+impl<T> std::ops::Index<usize> for Stack<T> {
+    type Output = (T, usize)
+    fn index(&self, i: usize) -> &Self::Output {
+        &self.0[i]
+    }
+}
+
+impl<E> std::ops::IndexMut<usize> for Stack<E> {
+    fn index_mut(&mut self, i: usize) -> &mut Self::Output {
+        let r: &mut Self::Output = &mut self.0[i]
+        r.1 += 1
+        r
+    }
+}
+
+fn twice(n: usize) -> usize {
+    n * 2
+}
+
+fn main() {
+    println("{} {}", X::<u8>::field((vec![1, 2], 3)), X::<char>::call(twice))
+    println("{:?} {:?}", X::<u8>::tried(Ok(5)), X::<u8>::tried(Err("no".to_string())))
+    println("{:?} {} {}", X::<u8>::made((vec![7u8], 1usize)), S::size(), Y::<i64>::size())
+    let mut s = Stack(vec![('a', 1)])
+    s[0].0 = 'b'
+    println("{:?}", s[0])
+}
