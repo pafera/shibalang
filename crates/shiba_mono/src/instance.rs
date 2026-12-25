@@ -2948,18 +2948,18 @@ fn normalize_projection(ctxt: &GlobalCtxt<'_>, ty: Ty) -> Ty {
     if let Some(value) = shiba_typeck::dyn_binding(ctxt, self_ty, trait_, name.as_str()) {
         return value;
     }
+    let (args, own) = ctxt.split_projection(trait_, name, &substs);
     let reference = TraitRef {
         trait_,
         self_ty,
-        substs: Substs::new(substs.0.iter().skip(1).copied().collect()),
+        substs: Substs::new(args.iter().skip(1).copied().collect()),
     };
     let Ok(ImplSource::Impl(impl_id, impl_substs)) = select(ctxt, &reference) else {
         return ty;
     };
-    let Some(value) = ctxt.impl_assoc_ty(impl_id, name) else {
+    let Some(resolved) = ctxt.impl_assoc_value(impl_id, name, &impl_substs, own) else {
         return ty;
     };
-    let resolved = impl_substs.subst(tcx, value);
     if resolved == ty {
         return ty;
     }

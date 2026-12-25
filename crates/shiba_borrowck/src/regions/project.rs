@@ -115,8 +115,14 @@ impl Build<'_, '_> {
                     .bindings
                     .iter()
                     .find(|b| is(b.1) && erase(tcx, b.0) == erased)
-                    .map(|b| b.2);
-                if let Some(found) = found {
+                    .map(|b| (b.0, b.2));
+                if let Some((of, found)) = found {
+                    // `V::View<'static>: Iterator<Item = &'static str>` says nothing
+                    // of another `V::View<'x>`.
+                    if matches!(tcx.kind(self_ty), TyKind::Projection { .. }) {
+                        let of = self.own(of);
+                        self.eq(self_ty, of);
+                    }
                     let found = self.elided_bound(self_ty, found);
                     return Some(self.own(found));
                 }
@@ -125,7 +131,8 @@ impl Build<'_, '_> {
         }
         // The projection's trait lifetimes, when the caller has made them regions.
         let mut named: Vec<Region> = Vec::new();
-        for arg in &substs.0 {
+        let (args_of, items) = self.ctxt.split_projection(trait_, name, substs);
+        for arg in args_of {
             match *arg {
                 GenericArg::Region(Region::Static) => named.push(infer(STATIC)),
                 GenericArg::Region(region @ Region::Infer(_)) => named.push(region),
@@ -155,6 +162,15 @@ impl Build<'_, '_> {
                     }
                     ty = capture(self.ctxt, item, ty, &captured);
                 }
+            }
+            // The lifetimes of `type Item<'x>` come after the impl's.
+            let mut own = own;
+            for arg in items {
+                own.0.push(match arg {
+                    GenericArg::Region(Region::Static) => GenericArg::Region(infer(STATIC)),
+                    GenericArg::Region(Region::Infer(_)) => *arg,
+                    _ => GenericArg::Region(infer(self.fresh())),
+                });
             }
             Some(self.put(ty, &own))
         })();

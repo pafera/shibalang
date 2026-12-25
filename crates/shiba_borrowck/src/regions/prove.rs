@@ -416,11 +416,9 @@ impl Build<'_, '_> {
                 .find(|bound| bound.trait_ == trait_)
                 .map_or(Vec::new(), |bound| bound.substs.tys().collect());
             let own = std::iter::once(have).chain(args).map(GenericArg::Ty);
-            let item = self.normalize(tcx.intern(TyKind::Projection {
-                trait_,
-                substs: Substs(own.collect()),
-                name: data.name,
-            }));
+            let item = (self.ctxt).projection(trait_, own.collect(), data.name);
+            let item = self.put(item, &Substs::empty());
+            let item = self.normalize(item);
             // `Iterator<Item = impl Get<..>>` has one more in the value.
             let mut inner = vec![value];
             let mut nested = false;
@@ -523,11 +521,8 @@ impl Build<'_, '_> {
                     args.push(GenericArg::Ty(ty));
                 }
             }
-            let have = tcx.intern(TyKind::Projection {
-                trait_,
-                substs: Substs(args),
-                name: data.name,
-            });
+            let have = self.ctxt.projection(trait_, args, data.name);
+            let have = self.put(have, &Substs::empty());
             let have = self.normalize(have);
             let value = self.normalize(value);
             self.eq(have, value);

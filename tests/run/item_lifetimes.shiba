@@ -1,0 +1,124 @@
+//! stdout:
+//! ok ok
+//! ("a", "b")
+//! a
+//! [1, 2] [3]
+//! 5 word
+//! x7 x8
+//! gone
+//! 2
+//! exit: 0
+// `Self::View<'x>` keeps its own lifetime: in a generic caller, through a supertrait, and
+// for each use of it.
+use std::fmt::Display
+
+trait HasView { type View<'x> }
+
+// The associated type is the supertrait's.
+trait Shows: HasView {
+    fn view(&self) -> Self::View<'_>
+}
+
+impl HasView for String { type View<'x> = &'x str }
+
+impl Shows for String {
+    fn view(&self) -> &str { self.as_str() }
+}
+
+trait Pairs {
+    type View<'x>
+    fn two<'a, 'b>(&'a self, by: &'b String) -> (Self::View<'a>, Self::View<'b>)
+    fn first<'a>(one: Self::View<'a>, two: Self::View<'_>) -> Self::View<'a>
+}
+
+struct Word { text: String }
+
+impl Pairs for Word {
+    type View<'x> = &'x String
+    fn two<'a, 'b>(&'a self, by: &'b String) -> (&'a String, &'b String) {
+        (&self.text, by)
+    }
+    fn first<'a>(one: &'a String, two: &String) -> &'a String { one }
+}
+
+fn first_of<'a, P>(pairs: &'a P, by: &String) -> P::View<'a> where P: Pairs {
+    P::first(pairs.two(by).0, pairs.two(by).1)
+}
+
+// A lending iterator: each item borrows the iterator until the next.
+trait Lends {
+    type Item<'x>
+    fn next(&mut self) -> Option<Self::Item<'_>>
+}
+
+struct Chunks { items: Vec<i64>, size: usize, at: usize }
+
+impl Lends for Chunks {
+    type Item<'x> = &'x mut [i64]
+    fn next(&mut self) -> Option<&mut [i64]> {
+        let from = self.at
+        let to = self.items.len().min(from + self.size)
+        self.at = to
+        if from == to { None } else { Some(&mut self.items[from..to]) }
+    }
+}
+
+fn each<L>(mut from: L, mut with: impl FnMut(L::Item<'_>)) where L: Lends {
+    while let Some(item) = from.next() { with(item) }
+}
+
+// Its bound holds for any lifetime.
+trait Prints {
+    type Out<'x>: Display
+    fn out<'x>(&'x self) -> Self::Out<'x>
+    fn text(&self) -> String { format("{}", self.out()) }
+}
+
+impl Prints for Word {
+    type Out<'x> = &'x str
+    fn out<'x>(&'x self) -> &'x str { &self.text }
+}
+
+impl Prints for i64 {
+    type Out<'x> = i64
+    fn out<'x>(&'x self) -> i64 { *self }
+}
+
+fn print_two<A, B>(a: &A, b: &B) where A: Prints, B: Prints {
+    let (one, two) = (a.out(), b.out())
+    println("{one} {two}")
+}
+
+fn joined<'a, P>(all: &'a [P]) -> Vec<P::Out<'a>> where P: Prints {
+    all.iter().map(P::out).collect()
+}
+
+// Nothing of it is borrowed once the result owns what it holds.
+fn owned<P>(make: impl Fn() -> P) -> String where P: Prints {
+    let made = make()
+    let text = made.out().to_string()
+    drop(made)
+    text
+}
+
+fn counts<'a, V>(of: &'a V) -> usize where V: Shows, V::View<'a>: AsRef<str> {
+    of.view().as_ref().len()
+}
+
+fn main() {
+    let ok = String::from("ok")
+    println("{} {}", ok.view(), <String as Shows>::view(&ok))
+    let (a, b) = (Word { text: String::from("a") }, String::from("b"))
+    println("{:?}", a.two(&b))
+    println("{}", first_of(&a, &b))
+    let mut seen = Vec::new()
+    each(Chunks { items: Vec::from([1, 2, 3]), size: 2, at: 0 }, fn(item) {
+        seen.push(format("{item:?}"))
+    })
+    println("{}", seen.join(" "))
+    print_two(&5, &Word { text: String::from("word") })
+    let all: Vec<String> = joined(&[7, 8]).into_iter().map(fn(n) { format("x{n}") }).collect()
+    println("{}", all.join(" "))
+    println("{}", owned(fn() { Word { text: String::from("gone") } }))
+    println("{}", counts(&ok))
+}

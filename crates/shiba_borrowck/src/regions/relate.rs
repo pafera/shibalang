@@ -163,7 +163,9 @@ impl Build<'_, '_> {
             }
             (
                 TyKind::Projection {
-                    substs: xs, name, ..
+                    trait_,
+                    substs: xs,
+                    name,
                 },
                 TyKind::Projection { substs: ys, .. },
             ) => {
@@ -178,6 +180,15 @@ impl Build<'_, '_> {
                     }
                     for (&x, &y) in xs.iter().zip(&ys) {
                         self.region(x, y, Var::Inv);
+                    }
+                } else {
+                    // An impl decides how `type Item<'x>` uses its lifetime.
+                    let own = |substs| self.ctxt.split_projection(trait_, name, substs).1;
+                    let pairs: Vec<_> = own(&xs).iter().zip(own(&ys)).collect();
+                    for pair in pairs {
+                        if let (GenericArg::Region(x), GenericArg::Region(y)) = pair {
+                            self.region(*x, *y, Var::Inv);
+                        }
                     }
                 }
             }

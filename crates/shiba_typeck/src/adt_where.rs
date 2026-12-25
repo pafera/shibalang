@@ -238,11 +238,7 @@ fn unmet(
             .unwrap_or_else(|| {
                 let mut args = vec![GenericArg::Ty(obligation.self_ty)];
                 args.extend(obligation.substs.0.iter().copied());
-                tcx.intern(TyKind::Projection {
-                    trait_: obligation.trait_,
-                    substs: Substs::new(args),
-                    name: assoc_name,
-                })
+                ctxt.projection(obligation.trait_, args, assoc_name)
             });
         let actual = Erase.fold_ty(tcx, solver.normalize(actual, param_env));
         let value = Erase.fold_ty(tcx, solver.normalize(value, param_env));

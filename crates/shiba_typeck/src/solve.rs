@@ -11,6 +11,7 @@ use shiba_types::{
 };
 
 use crate::global::{GlobalCtxt, Scope};
+use crate::impls::alike;
 use crate::infer::{ClosureKind, InferCtxt, VarKind};
 use crate::probe;
 
@@ -1349,23 +1350,24 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         };
         let wanted = count(bound.substs.tys().next().as_ref());
         let callable = self.infcx.resolve(bound.self_ty);
-        let taken = match self.callable_sig(callable) {
-            Some(sig) => {
-                if let (Some(wanted), Some(&given)) = (bound.substs.tys().nth(1), sig.get(1)) {
-                    if self.heads_differ(self.infcx.resolve(wanted), given) {
-                        return true;
+        let taken =
+            match self.callable_sig(callable) {
+                Some(sig) => {
+                    if let (Some(wanted), Some(&given)) = (bound.substs.tys().nth(1), sig.get(1)) {
+                        if self.heads_differ(self.infcx.resolve(wanted), given) {
+                            return true;
+                        }
                     }
+                    count(sig.first())
                 }
-                count(sig.first())
-            }
-            // A parameter or an `impl Fn(..)` has a bound instead.
-            None => (self.opaque_env(callable).iter())
-                .chain(
-                    (param_env.iter()).filter(|have| self.infcx.resolve(have.self_ty) == callable),
-                )
-                .find(|have| is_fn(have.trait_))
-                .and_then(|have| count(have.substs.tys().next().as_ref())),
-        };
+                // A parameter or an `impl Fn(..)` has a bound instead.
+                None => (self.opaque_env(callable).iter())
+                    .chain((param_env.iter()).filter(|have| {
+                        alike(self.tcx(), self.infcx.resolve(have.self_ty), callable)
+                    }))
+                    .find(|have| is_fn(have.trait_))
+                    .and_then(|have| count(have.substs.tys().next().as_ref())),
+            };
         matches!((wanted, taken), (Some(wanted), Some(taken)) if wanted != taken)
     }
 
@@ -1660,10 +1662,21 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         name: &str,
         param_env: &[TraitRef],
     ) -> Option<Ty> {
+        self.assoc_type_at(reference, name, &[], param_env)
+    }
+
+    /// [`Self::assoc_type_of`] with the lifetimes `own` for those that
+    /// `type name<'x>` declares.
+    fn assoc_type_at(
+        &self,
+        reference: &TraitRef,
+        name: &str,
+        own: &[GenericArg],
+        param_env: &[TraitRef],
+    ) -> Option<Ty> {
         match self.select(reference, param_env).ok()? {
             ImplSource::Impl(id, substs) => {
-                let ty = self.ctxt.impl_assoc_ty(id, Symbol::intern(name))?;
-                Some(substs.subst(self.tcx(), ty))
+                (self.ctxt).impl_assoc_value(id, Symbol::intern(name), &substs, own)
             }
             // A bound parameter's associated type is what its where-clause
             // binds it to: `D: Deref<Target = String>` gives `String`.
@@ -1691,10 +1704,11 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         &self,
         reference: &TraitRef,
         name: Symbol,
+        own: &[GenericArg],
         param_env: &[TraitRef],
     ) -> Option<Ty> {
         let ImplSource::Impl(id, _) = self.select(reference, param_env).ok()? else {
-            return self.assoc_type_of(reference, name.as_str(), param_env);
+            return self.assoc_type_at(reference, name.as_str(), own, param_env);
         };
         let header = self.ctxt.impl_trait_ref(id)?;
         let generics = self.ctxt.generics_of(id);
@@ -1707,14 +1721,8 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             probe::match_ty(self.ctxt, pattern, actual, &mut types);
         }
         self.infer_from_predicates(id, &mut types, param_env);
-        let ty = self.ctxt.impl_assoc_ty(id, name)?;
-        // What it gives for the lifetimes of `type Item<'x>` is not known here.
-        let mut own = crate::lower::OwnLifetimes {
-            above: self.ctxt.lifetimes_above(Some(id)),
-            regions: Vec::new(),
-        };
-        let ty = own.fold_ty(self.tcx(), ty);
-        Some(self.substs_with(id, &types, &regions).subst(self.tcx(), ty))
+        let substs = self.substs_with(id, &types, &regions);
+        self.ctxt.impl_assoc_value(id, name, &substs, own)
     }
 
     /// `Output` of an operator on an open number literal and its own type:
@@ -1771,11 +1779,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         };
         let mut args = vec![GenericArg::Ty(self_ty)];
         args.extend(reference.substs.0.iter().copied());
-        Some(self.tcx().intern(TyKind::Projection {
-            trait_: reference.trait_,
-            substs: Substs::new(args),
-            name,
-        }))
+        Some(self.ctxt.projection(reference.trait_, args, name))
     }
 
     /// What a where-clause binds the associated type `name` of `trait_` to for
@@ -1792,7 +1796,9 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         }
         let found = self.bindings.iter().find(|&&(bound, assoc, _)| {
             let data = pkg.def(assoc);
-            bound == param && data.name.as_str() == name && data.parent == Some(trait_)
+            data.name.as_str() == name
+                && data.parent == Some(trait_)
+                && alike(self.tcx(), bound, param)
         });
         found.map(|&(_, _, value)| value)
     }
@@ -1866,14 +1872,14 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                         return self.solver.normalize(value, self.param_env);
                     }
                 }
+                let (args, own) = self.solver.ctxt.split_projection(trait_, name, &substs);
                 let reference = TraitRef {
                     trait_,
                     self_ty,
-                    substs: Substs::new(substs.0.iter().skip(1).copied().collect()),
+                    substs: Substs::new(args.iter().skip(1).copied().collect()),
                 };
                 let Some(resolved) =
-                    self.solver
-                        .assoc_type_of(&reference, name.as_str(), self.param_env)
+                    (self.solver).assoc_type_at(&reference, name.as_str(), own, self.param_env)
                 else {
                     return ty;
                 };
@@ -2192,7 +2198,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             TyKind::Param(..) | TyKind::Opaque(..) | TyKind::Projection { .. } => {
                 let opaque = self.opaque_env(probe);
                 for bound in param_env.iter().chain(&opaque) {
-                    if self.infcx.resolve(bound.self_ty) == probe {
+                    if alike(self.tcx(), self.infcx.resolve(bound.self_ty), probe) {
                         out.extend(self.bound_methods(bound, name));
                     }
                 }
@@ -3870,7 +3876,7 @@ fn supertrait_mismatch(
                     continue;
                 }
                 let want = solver.substitute(want, &substs);
-                let found = match solver.assoc_type_in(&want, data.name, env) {
+                let found = match solver.assoc_type_in(&want, data.name, &[], env) {
                     Some(found) => found,
                     // Reported as an unmet supertrait.
                     None if matches!(
@@ -3884,11 +3890,7 @@ fn supertrait_mismatch(
                     None => {
                         let mut args = vec![GenericArg::Ty(want.self_ty)];
                         args.extend(want.substs.0.iter().copied());
-                        tcx.intern(TyKind::Projection {
-                            trait_: want.trait_,
-                            substs: Substs::new(args),
-                            name: data.name,
-                        })
+                        (solver.ctxt).projection(want.trait_, args, data.name)
                     }
                 };
                 let found = solver.normalize(found, env);

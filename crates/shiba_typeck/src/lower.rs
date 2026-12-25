@@ -384,6 +384,7 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
                 self.slots = slots;
                 let mut args = vec![GenericArg::Ty(self_ty)];
                 args.extend(reference.substs.0.iter().copied());
+                args.extend(self.item_regions(owner, *assoc, &[], ty.span));
                 self.ctxt.tcx().intern(TyKind::Projection {
                     trait_: reference.trait_,
                     substs: Substs::new(args),
@@ -566,6 +567,27 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
         }
     }
 
+    /// The lifetimes that `args` give the associated type `item`.
+    fn item_regions(
+        &mut self,
+        owner: DefId,
+        item: DefId,
+        args: &[HirType],
+        span: Span,
+    ) -> Vec<GenericArg> {
+        let count = self.ctxt.generics_of(item).lifetimes.len();
+        let mut names = args.iter().filter_map(|arg| match arg.kind {
+            TypeKind::Lifetime(name) => Some((arg.span, name)),
+            _ => None,
+        });
+        (0..count)
+            .map(|_| {
+                let (span, name) = names.next().map_or((span, None), |(s, n)| (s, Some(n)));
+                GenericArg::Region(self.region(owner, span, name))
+            })
+            .collect()
+    }
+
     /// The type an associated type names in the impl that defines it.
     ///
     /// `Self::Output` inside `impl Add for X` is the `type Output = …` of that
@@ -594,13 +616,8 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
                     self.stack.pop();
                     let mut own = OwnLifetimes {
                         above: self.ctxt.lifetimes_above(data.parent),
-                        regions: Vec::new(),
+                        regions: self.item_regions(owner, id, args, span),
                     };
-                    for arg in args {
-                        if let TypeKind::Lifetime(name) = arg.kind {
-                            own.regions.push(self.region(owner, arg.span, Some(name)));
-                        }
-                    }
                     return own.fold_ty(self.ctxt.tcx(), ty);
                 }
             }
@@ -621,20 +638,23 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
             if let Some(base) =
                 base.filter(|_| generics.params.is_empty() && generics.lifetimes.is_empty())
             {
+                let mut substs = vec![GenericArg::Ty(base)];
+                substs.extend(self.item_regions(owner, id, args, span));
                 return self.ctxt.tcx().intern(TyKind::Projection {
                     trait_,
-                    substs: Substs::new(vec![GenericArg::Ty(base)]),
+                    substs: Substs::new(substs),
                     name,
                 });
             }
             let bound = (self.param_bound(owner, trait_, base))
                 .or_else(|| self.declared_bound(owner, trait_, base?));
             if let Some(bound) = bound {
-                let mut args = vec![GenericArg::Ty(bound.self_ty)];
-                args.extend(bound.substs.0.iter().copied());
+                let mut substs = vec![GenericArg::Ty(bound.self_ty)];
+                substs.extend(bound.substs.0.iter().copied());
+                substs.extend(self.item_regions(owner, id, args, span));
                 return self.ctxt.tcx().intern(TyKind::Projection {
                     trait_,
-                    substs: Substs::new(args),
+                    substs: Substs::new(substs),
                     name,
                 });
             }
@@ -642,11 +662,12 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
             // trait as owner.
             if owner == trait_ {
                 let tcx = self.ctxt.tcx();
-                let mut args = vec![GenericArg::Ty(self.trait_self(trait_))];
-                args.extend(self.ctxt.generics_of(trait_).identity(tcx).0);
+                let mut substs = vec![GenericArg::Ty(self.trait_self(trait_))];
+                substs.extend(self.ctxt.generics_of(trait_).identity(tcx).0);
+                substs.extend(self.item_regions(owner, id, args, span));
                 return tcx.intern(TyKind::Projection {
                     trait_,
-                    substs: Substs::new(args),
+                    substs: Substs::new(substs),
                     name,
                 });
             }
@@ -1270,11 +1291,7 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
         let tcx = self.ctxt.tcx();
         let mut args = vec![GenericArg::Ty(self.trait_self(trait_))];
         args.extend(self.ctxt.generics_of(trait_).identity(tcx).0);
-        let self_ty = tcx.intern(TyKind::Projection {
-            trait_,
-            substs: Substs::new(args),
-            name: pkg.def(id).name,
-        });
+        let self_ty = (self.ctxt).projection(trait_, args, pkg.def(id).name);
         let bounds = refs
             .iter()
             .map(|reference| self.trait_ref(trait_, reference, self_ty))
@@ -1329,15 +1346,17 @@ fn has_supertrait(pkg: &shiba_hir::Package, trait_: DefId, wanted: DefId, depth:
 /// Puts `regions` in place of the lifetimes an impl's `type Item<'x> = ..` declares.
 pub(crate) struct OwnLifetimes {
     pub(crate) above: u32,
-    pub(crate) regions: Vec<Region>,
+    pub(crate) regions: Vec<GenericArg>,
 }
 
 impl Folder for OwnLifetimes {
     fn fold_region(&mut self, _tcx: &TyCtxt, region: Region) -> Region {
         match region {
             Region::Param(index) if index >= self.above => {
-                let own = self.regions.get((index - self.above) as usize);
-                own.copied().unwrap_or(Region::Erased)
+                match self.regions.get((index - self.above) as usize) {
+                    Some(GenericArg::Region(own)) => *own,
+                    _ => Region::Erased,
+                }
             }
             _ => region,
         }

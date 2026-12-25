@@ -1730,11 +1730,8 @@ fn short_bindings(ctxt: &GlobalCtxt<'_>, func: &Operand) -> Vec<usize> {
         let Some(trait_) = data.parent else {
             continue;
         };
-        let projection = tcx.intern(TyKind::Projection {
-            trait_,
-            substs: Substs::new(vec![GenericArg::Ty(substs.subst(tcx, param))]),
-            name: data.name,
-        });
+        let of = vec![GenericArg::Ty(substs.subst(tcx, param))];
+        let projection = ctxt.projection(trait_, of, data.name);
         let infcx = shiba_typeck::InferCtxt::new(tcx);
         let closures = FxHashMap::default();
         let have = shiba_typeck::Solver::new(ctxt, &infcx, &closures).normalize(projection, &[]);

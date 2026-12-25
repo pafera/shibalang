@@ -1257,7 +1257,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
     }
 
     /// The same for a lifetime's name.
-    pub(crate) fn lifetime_index_above(&self, def: DefId, name: Symbol) -> Option<u32> {
+    fn lifetime_index_above(&self, def: DefId, name: Symbol) -> Option<u32> {
         std::iter::successors(Some(def), |&id| self.pkg().def(id).parent).find_map(|id| {
             let above = self.lifetimes_above(self.pkg().def(id).parent);
             self.generics_of(id)
@@ -1644,6 +1644,73 @@ impl<'pkg> GlobalCtxt<'pkg> {
             data.kind == DefKind::AssocFn && data.name == method
         })?;
         Some(self.fn_sig(item)?.output)
+    }
+
+    /// The value the impl `impl_id` gives `type name<'x>` of its trait, with the
+    /// impl's arguments `substs` and the lifetimes `own` for its `'x`.
+    #[must_use]
+    pub fn impl_assoc_value(
+        &self,
+        impl_id: DefId,
+        name: Symbol,
+        substs: &Substs,
+        own: &[GenericArg],
+    ) -> Option<Ty> {
+        let ty = self.impl_assoc_ty(impl_id, name)?;
+        if !self.tcx.flags(ty).intersects(TyFlags::RE_PARAM) {
+            return Some(substs.subst(&self.tcx, ty));
+        }
+        let count = (self.impl_trait_ref(impl_id))
+            .map_or(0, |reference| self.item_lifetimes(reference.trait_, name));
+        let mut substs = substs.clone();
+        // They are numbered after the impl's.
+        (substs.0).extend(own.iter().copied().take(count));
+        let missing = count.saturating_sub(own.len());
+        (substs.0).extend(std::iter::repeat_n(
+            GenericArg::Region(Region::Erased),
+            missing,
+        ));
+        Some(substs.subst(&self.tcx, ty))
+    }
+
+    /// How many lifetimes the trait's `type name<'x>` declares.
+    #[must_use]
+    pub fn item_lifetimes(&self, trait_: DefId, name: Symbol) -> usize {
+        let pkg = self.pkg();
+        let item = (pkg.children(trait_).iter()).find(|&&item| {
+            let data = pkg.def(item);
+            data.kind == DefKind::AssocType && data.name == name
+        });
+        item.map_or(0, |&item| self.generics_of(item).lifetimes.len())
+    }
+
+    /// `<args[0] as trait_<args[1..]>>::name`, with any lifetime for each that
+    /// the associated type declares.
+    #[must_use]
+    pub fn projection(&self, trait_: DefId, mut args: Vec<GenericArg>, name: Symbol) -> Ty {
+        let own = self.item_lifetimes(trait_, name);
+        args.extend(std::iter::repeat_n(GenericArg::Region(Region::Erased), own));
+        self.tcx.intern(TyKind::Projection {
+            trait_,
+            substs: Substs::new(args),
+            name,
+        })
+    }
+
+    /// The arguments of a projection: those of the trait, `Self` first, and the
+    /// lifetimes of the associated type itself, which come last.
+    #[must_use]
+    pub fn split_projection<'s>(
+        &self,
+        trait_: DefId,
+        name: Symbol,
+        substs: &'s Substs,
+    ) -> (&'s [GenericArg], &'s [GenericArg]) {
+        let own = match substs.0.last() {
+            Some(GenericArg::Region(_)) => self.item_lifetimes(trait_, name),
+            _ => 0,
+        };
+        substs.0.split_at(substs.0.len().saturating_sub(own))
     }
 
     /// The associated types `def`'s own bounds bind, without its parents'.

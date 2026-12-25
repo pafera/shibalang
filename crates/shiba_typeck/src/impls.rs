@@ -4,11 +4,10 @@
 
 use shiba_ast::Symbol;
 use shiba_diag::{codes, Diagnostic, ErrorSink};
-use shiba_hir::visit::{walk, Visitor};
-use shiba_hir::{DefId, DefKind, HirType, ItemKind, Res, TypeKind};
+use shiba_hir::{DefId, DefKind, ItemKind};
 use shiba_span::Span;
 use shiba_types::{
-    fold_ty, Folder, GenericArg, Region, RegionVar, Substs, TraitRef, Ty, TyCtxt, TyFlags, TyKind,
+    fold_ty, Folder, GenericArg, Region, Substs, TraitRef, Ty, TyCtxt, TyFlags, TyKind,
 };
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -460,15 +459,7 @@ fn check_method(
                 ))
             })
             .collect(),
-        lifetimes: FxHashMap::default(),
     };
-    let mut item_lifetimes = ItemLifetimes::new(ctxt, wanted);
-    if let Some(sig) = pkg.fn_sig(wanted) {
-        for input in &sig.inputs {
-            item_lifetimes.walk_type(input);
-        }
-    }
-    folder.lifetimes = std::mem::take(&mut item_lifetimes.found);
     let mut erase = Erase;
     let mut pairs: Vec<(String, Ty, Ty)> = Vec::new();
     for (index, (&w, &h)) in want.inputs.iter().zip(&have.inputs).enumerate() {
@@ -503,13 +494,6 @@ fn check_method(
             Some(TyKind::Ref(..))
         );
     for (index, (what, w, h)) in pairs.into_iter().enumerate() {
-        if index == count {
-            if let Some(sig) = pkg.fn_sig(wanted) {
-                item_lifetimes.elided = Some(item_lifetimes.mark(true));
-                item_lifetimes.walk_type(&sig.output);
-            }
-            folder.lifetimes = std::mem::take(&mut item_lifetimes.found);
-        }
         let marked = folder.fold_ty(tcx, mark.fold_ty(tcx, w));
         if (index < count || chosen)
             && broken.is_none()
@@ -518,6 +502,7 @@ fn check_method(
         {
             let have = if tcx.flags(h).intersects(TyFlags::PROJECTION) {
                 let mut named = Named {
+                    ctxt,
                     solver: &solver,
                     env: &param_env,
                 };
@@ -705,93 +690,19 @@ struct ToImpl<'a, 'pkg> {
     want_own: Vec<(u32, Symbol)>,
     /// The impl method's own parameters, in order.
     own: Vec<Ty>,
-    /// The lifetimes that the trait's signature gives to each `Self::Item<'x>`.
-    lifetimes: FxHashMap<Symbol, Vec<Region>>,
-}
-
-/// Finds `ToImpl::lifetimes`: a projection does not keep them.
-struct ItemLifetimes<'a, 'pkg> {
-    ctxt: &'a GlobalCtxt<'pkg>,
-    wanted: DefId,
-    next: u32,
-    /// What an elided one is, when all are the same.
-    elided: Option<Region>,
-    found: FxHashMap<Symbol, Vec<Region>>,
-}
-
-impl<'a, 'pkg> ItemLifetimes<'a, 'pkg> {
-    fn new(ctxt: &'a GlobalCtxt<'pkg>, wanted: DefId) -> Self {
-        ItemLifetimes {
-            ctxt,
-            wanted,
-            // Past what `Mark` gives.
-            next: 1 << 20,
-            elided: None,
-            found: FxHashMap::default(),
-        }
-    }
-
-    /// A lifetime of the trait's method, as `Mark` has it: an elided one, or one that
-    /// nothing is known of.
-    fn mark(&mut self, elided: bool) -> Region {
-        self.next += 1;
-        Region::Infer(RegionVar(2 * self.next + u32::from(elided)))
-    }
-}
-
-impl<'hir> Visitor<'hir> for ItemLifetimes<'_, '_> {
-    fn walk_type(&mut self, ty: &'hir HirType) {
-        walk::ty(self, ty);
-        let (item, args) = match &ty.kind {
-            TypeKind::Res(Res::Def(item), args) => (*item, &args[..]),
-            TypeKind::QPath(_, _, item) => (*item, &[][..]),
-            _ => return,
-        };
-        let data = self.ctxt.pkg().def(item);
-        let count = self.ctxt.generics_of(item).lifetimes.len();
-        if data.kind != DefKind::AssocType || count == 0 {
-            return;
-        }
-        let mut own: Vec<Region> = Vec::new();
-        for arg in args {
-            let TypeKind::Lifetime(name) = arg.kind else {
-                continue;
-            };
-            let index = self.ctxt.lifetime_index_above(self.wanted, name);
-            own.push(match name.as_str().trim_start_matches('\'') {
-                "static" => Region::Static,
-                _ => match (index, self.elided) {
-                    (Some(index), _) => Region::Infer(RegionVar(2 * index)),
-                    (None, Some(elided)) => elided,
-                    (None, None) => self.mark(true),
-                },
-            });
-        }
-        while own.len() < count {
-            let any = match (&ty.kind, self.elided) {
-                (TypeKind::QPath(..), _) => self.mark(false),
-                (_, Some(elided)) => elided,
-                _ => self.mark(true),
-            };
-            own.push(any);
-        }
-        // Two of one name are told apart by nothing.
-        if self.found.get(&data.name).is_some_and(|have| *have != own) {
-            for region in &mut own {
-                *region = self.mark(false);
-            }
-        }
-        self.found.insert(data.name, own);
-    }
 }
 
 impl ToImpl<'_, '_> {
     /// The impl's value for the associated type `name` of the trait or of a
     /// supertrait, which another impl for the same type may define.
-    fn assoc_value(&self, name: Symbol) -> Option<Ty> {
+    fn assoc_value(&self, name: Symbol, own: &[GenericArg]) -> Option<Ty> {
         let pkg = self.ctxt.pkg();
         if let Some(value) = self.ctxt.impl_assoc_ty(self.impl_id, name) {
-            return Some(value);
+            let mut own = OwnLifetimes {
+                above: self.ctxt.lifetimes_above(Some(self.impl_id)),
+                regions: own.to_vec(),
+            };
+            return Some(own.fold_ty(self.ctxt.tcx(), value));
         }
         solved();
         let infcx = InferCtxt::new(self.ctxt.tcx());
@@ -809,7 +720,7 @@ impl ToImpl<'_, '_> {
             if !declares {
                 return None;
             }
-            solver.assoc_type_in(bound, name, self.impl_env)
+            solver.assoc_type_in(bound, name, own, self.impl_env)
         })
     }
 }
@@ -820,19 +731,18 @@ impl Folder for ToImpl<'_, '_> {
             let ty = fold_ty(self, tcx, ty);
             // `<Self as Trait>::Item` is what this impl says it is, once the
             // self type has been put in place.
-            let TyKind::Projection { substs, name, .. } = tcx.kind(ty) else {
+            let TyKind::Projection {
+                trait_,
+                substs,
+                name,
+            } = tcx.kind(ty)
+            else {
                 return ty;
             };
             if substs.ty(0) == Some(self.reference.self_ty) {
-                if let Some(value) = self.assoc_value(name) {
-                    let Some(own) = self.lifetimes.get(&name) else {
-                        return value;
-                    };
-                    let mut own = OwnLifetimes {
-                        above: self.ctxt.lifetimes_above(Some(self.impl_id)),
-                        regions: own.clone(),
-                    };
-                    return own.fold_ty(tcx, value);
+                let own = self.ctxt.split_projection(trait_, name, &substs).1;
+                if let Some(value) = self.assoc_value(name, own) {
+                    return value;
                 }
             }
             // `<I as Iterator>::Item` with `I` one of the impl's parameters is
@@ -855,13 +765,14 @@ impl Folder for ToImpl<'_, '_> {
         }
         // An associated type the opaque-parameter lowering named; anything
         // else is one of the impl's own parameters, which stays as it is.
-        self.assoc_value(name).unwrap_or(ty)
+        self.assoc_value(name, &[]).unwrap_or(ty)
     }
 }
 
 /// Puts in each associated type with the lifetimes of its impl's header, which
 /// `normalize` erases.
 struct Named<'s, 'a, 'pkg> {
+    ctxt: &'a GlobalCtxt<'pkg>,
     solver: &'s Solver<'a, 'pkg>,
     env: &'s [TraitRef],
 }
@@ -877,7 +788,8 @@ impl Folder for Named<'_, '_, '_> {
         else {
             return ty;
         };
-        let Some((GenericArg::Ty(self_ty), rest)) = substs.0.split_first() else {
+        let (args, own) = self.ctxt.split_projection(trait_, name, &substs);
+        let Some((GenericArg::Ty(self_ty), rest)) = args.split_first() else {
             return ty;
         };
         let reference = TraitRef {
@@ -885,8 +797,17 @@ impl Folder for Named<'_, '_, '_> {
             self_ty: *self_ty,
             substs: Substs(rest.to_vec()),
         };
-        (self.solver.assoc_type_in(&reference, name, self.env)).unwrap_or(ty)
+        (self.solver.assoc_type_in(&reference, name, own, self.env)).unwrap_or(ty)
     }
+}
+
+/// Whether two types are one, the lifetimes of an associated type aside:
+/// borrowck compares those.
+pub(crate) fn alike(tcx: &TyCtxt, a: Ty, b: Ty) -> bool {
+    a == b
+        || matches!(tcx.kind_ref(a), TyKind::Projection { .. })
+            && matches!(tcx.kind_ref(b), TyKind::Projection { .. })
+            && Erase.fold_ty(tcx, a) == Erase.fold_ty(tcx, b)
 }
 
 /// Erases every region, which the comparison ignores.

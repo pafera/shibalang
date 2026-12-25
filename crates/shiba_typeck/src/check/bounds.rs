@@ -1453,11 +1453,7 @@ impl Checker<'_, '_> {
                 .unwrap_or_else(|| {
                     let mut args = vec![GenericArg::Ty(obligation.self_ty)];
                     args.extend(obligation.substs.0.iter().copied());
-                    tcx.intern(TyKind::Projection {
-                        trait_: obligation.trait_,
-                        substs: Substs::new(args),
-                        name: data.name,
-                    })
+                    (self.ctxt).projection(obligation.trait_, args, data.name)
                 });
             let actual = self.normalize(self.infcx.resolve(actual));
             let value = self.normalize(self.infcx.resolve(value));

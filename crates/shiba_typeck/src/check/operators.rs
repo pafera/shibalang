@@ -619,7 +619,10 @@ impl Checker<'_, '_> {
         };
         let lhs = self.infcx.resolve(lhs);
         let mut fits: Vec<Ty> = (self.param_env.iter())
-            .filter(|bound| bound.trait_ == obligation.trait_ && bound.self_ty == lhs)
+            .filter(|bound| {
+                bound.trait_ == obligation.trait_
+                    && crate::impls::alike(self.tcx(), bound.self_ty, lhs)
+            })
             .filter_map(|bound| bound.substs.tys().next())
             .filter(|&want| self.could_unify(want, rhs))
             .collect();

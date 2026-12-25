@@ -23,4 +23,14 @@ impl Views for Two {
     }
 }
 
+trait Puts {
+    type View<'x>
+    fn put<'a, 'b>(to: &mut Self::View<'a>, from: Self::View<'b>)
+}
+
+impl Puts for Two {
+    type View<'x> = &'x String
+    fn put<'a>(to: &mut &'a String, from: &'a String) { *to = from } //~ E0805 33:5
+}
+
 fn main() {}
