@@ -1,0 +1,38 @@
+//! stdout:
+//! [1,"a",true,null,2.5,[7]] [1,2,3]
+//! (1, "a", true, None, 2.5, [7])
+//! [1, 2, 3]
+//! expected an array of 2 elements
+//! expected an array of 2 elements
+//! expected an array of 3 elements
+//! {"name":"dog","other":""}
+//! dog true
+//! exit: 0
+use std::borrow::Cow
+use std::json
+use std::json::{Deserialize, Serialize}
+
+#[derive(Serialize, Deserialize)]
+struct Named {
+    name: Cow<'static, str>
+    #[json(default)]
+    other: Cow<'static, str>
+}
+
+type Six = (i32, String, bool, Option<i32>, f64, Vec<i32>)
+
+fn main() {
+    let six: Six = (1, "a".to_string(), true, None, 2.5, vec![7])
+    let three = [1, 2, 3]
+    println("{} {}", six.to_json(), three.to_json())
+    let six: Six = json::from_value(&six.to_json()).unwrap()
+    println("{six:?}")
+    println("{:?}", json::from_str::<[i64; 3]>("[1,2,3]").unwrap())
+    // A tuple and an array take neither more nor fewer items.
+    println("{}", json::from_str::<(i32, i32)>("[1,2,3]").unwrap_err())
+    println("{}", json::from_str::<(i32, i32)>("[1]").unwrap_err())
+    println("{}", json::from_str::<[i32; 3]>("[1,2,3,4]").unwrap_err())
+    let named: Named = json::from_str("{\"name\":\"dog\"}").unwrap()
+    println("{}", named.to_json())
+    println("{} {}", named.name, named.other.is_empty())
+}
