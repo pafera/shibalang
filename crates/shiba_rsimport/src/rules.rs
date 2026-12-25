@@ -1972,6 +1972,10 @@ mod tests {
                 "fn f<T, Impl: Write + ?Sized>(o: &mut Impl, t: T) {}\n",
             ),
             (
+                "fn f(a: impl IntoIterator<Item = impl AsRef<str>>, b: impl Read) {}\n",
+                "fn f<Impl: AsRef<str>>(a: impl IntoIterator<Item = Impl>, b: impl Read) {}\n",
+            ),
+            (
                 "struct S<T> { me: Weak<Self>, t: T }\n",
                 "struct S<T> { me: Weak<S<T>>, t: T }\n",
             ),

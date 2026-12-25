@@ -43,6 +43,44 @@ impl<T> Debug for Range<T> where T: Debug {
     }
 }
 
+impl<T> Debug for RangeInclusive<T> where T: Debug {
+    fn fmt(&self, f: &mut Formatter) {
+        Debug::fmt(&self.start, f)
+        f.write_str("..=")
+        Debug::fmt(&self.end, f)
+        if self.exhausted {
+            f.write_str("exhausted")
+        }
+    }
+}
+
+impl<T> Debug for RangeFrom<T> where T: Debug {
+    fn fmt(&self, f: &mut Formatter) {
+        Debug::fmt(&self.start, f)
+        f.write_str("..")
+    }
+}
+
+impl<T> Debug for RangeTo<T> where T: Debug {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str("..")
+        Debug::fmt(&self.end, f)
+    }
+}
+
+impl<T> Debug for RangeToInclusive<T> where T: Debug {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str("..=")
+        Debug::fmt(&self.end, f)
+    }
+}
+
+impl Debug for RangeFull {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str("..")
+    }
+}
+
 /// The values from `start` on, written `start..`.
 pub struct RangeFrom<T> { pub start: T }
 

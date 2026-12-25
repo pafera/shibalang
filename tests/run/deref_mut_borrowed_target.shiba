@@ -1,0 +1,19 @@
+//! stdout:
+//! 5
+//! exit: 0
+// An associated type keeps the lifetimes of the impl it comes from.
+struct Tx<'a, D> { r: &'a mut D }
+struct Local<'c> { inner: Tx<'c, i32> }
+impl<'c> std::ops::Deref for Local<'c> {
+    type Target = Tx<'c, i32>
+    fn deref(&self) -> &Self::Target { &self.inner }
+}
+impl<'c> std::ops::DerefMut for Local<'c> {
+    fn deref_mut(&mut self) -> &mut Self::Target { &mut self.inner }
+}
+fn main() {
+    let mut n = 1
+    let mut l = Local { inner: Tx { r: &mut n } }
+    *l.r = 5
+    println("{}", l.r)
+}

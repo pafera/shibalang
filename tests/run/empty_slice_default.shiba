@@ -1,0 +1,16 @@
+//! stdout:
+//! [1, 2, 3] []
+//! [1, 2, 3] []
+//! [1, 2] []
+//! exit: 0
+// An array literal is the slice the result is wanted as.
+fn or_empty(o: Option<&Vec<i32>>) -> &[i32] { o.map_or(&[], Vec::as_slice) }
+fn closure(o: Option<&Vec<i32>>) -> &[i32] { o.map_or(&[], fn(v) { v.as_slice() }) }
+fn other(o: Option<i32>) -> &'static [i32] { o.map_or(&[], fn(_) { &[1, 2] }) }
+
+fn main() {
+    let v = vec![1, 2, 3]
+    println("{:?} {:?}", or_empty(Some(&v)), or_empty(None))
+    println("{:?} {:?}", closure(Some(&v)), closure(None))
+    println("{:?} {:?}", other(Some(1)), other(None))
+}

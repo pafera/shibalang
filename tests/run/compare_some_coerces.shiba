@@ -1,0 +1,27 @@
+//! stdout:
+//! true false
+//! true true true false
+//! true true
+//! true
+//! false
+//! exit: 0
+// The argument of `Some` in a comparison coerces to the other side.
+fn owns(a: &Option<String>, u: Option<&String>) -> bool {
+    match u {
+        Some(u) => a.as_deref() == Some(u)
+        None => false
+    }
+}
+
+fn main() {
+    let s = "a".to_string()
+    println("{} {}", owns(&Some("a".to_string()), Some(&s)), owns(&None, Some(&s)))
+    let a = Some(1)
+    let b: Option<u8> = Some(3)
+    let r: Result<i32, String> = Ok(2)
+    let o = Some("x".to_string())
+    println("{} {} {} {}", a == Some(1), b == Some(1 + 2), r == Ok(2), r == Err("a".to_string()))
+    println("{} {}", o == Some("x".to_string()), o.as_deref() == Some("x"))
+    println("{}", [1, 2].iter().max() == Some(&2))
+    println("{}", Some(None) == Some(Some(1)))
+}

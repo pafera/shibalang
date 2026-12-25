@@ -43,6 +43,14 @@ impl<T> Box<T> where T: ?Sized {
             &mut *self.pointer
         }
     }
+    /// The heap value, never freed.
+    pub fn leak(b: Box<T>) -> &'static mut T {
+        let pointer = b.pointer
+        mem::forget(b)
+        unsafe {
+            &mut *pointer
+        }
+    }
 }
 
 impl<T> Box<T> {
@@ -66,16 +74,6 @@ impl<T> Box<T> {
         // A null pointer tells `drop` the value has moved out.
         this.pointer = ptr::null_mut()
         value
-    }
-    /// The heap value, never freed.
-    pub fn leak(b: Box<T>) -> &'static mut T {
-        let mut this = b
-        let pointer = this.pointer
-        // Null keeps `drop` from freeing it.
-        this.pointer = ptr::null_mut()
-        unsafe {
-            &mut *pointer
-        }
     }
     /// Free a box whose value was moved out (`let v = *b`); drop
     /// elaboration calls it in place of `drop`.

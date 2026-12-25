@@ -1,0 +1,13 @@
+// A `&'static` field takes no shorter borrow, read through a reference or not.
+struct R<'a> { source: &'static str, k: &'a str }
+fn a<'a>(v: &'a String) -> R<'a> { R { source: v, k: v } } //~ E0810
+fn b<'a>(v: &'a &'a str) -> R<'a> { R { source: v, k: "" } } //~ E0810
+fn main() {
+    let s = "x".to_string()
+    let r = &s
+    let q = R { source: r, k: "" } //~ E0810
+    let t: &str = &s
+    let u = &t
+    let w = R { source: u, k: "" } //~ E0810
+    println("{}{}", q.source, w.source)
+}

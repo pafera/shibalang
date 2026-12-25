@@ -1,0 +1,31 @@
+//! stdout:
+//! true false 45
+//! 1 2 3 3 3
+//! false true
+//! true 9 l
+//! 5..7
+//! leaked [9, 2]
+//! exit: 0
+// Ranges in constants and statics, and `Box::leak` of unsized values.
+use std::ops::{Range, RangeFrom, RangeInclusive, RangeTo}
+const LOW: i32 = 5
+const R: RangeInclusive<i32> = LOW..=LOW * 2
+const H: Range<usize> = 1..4
+const F: RangeFrom<u8> = 250..
+const T: RangeTo<i64> = ..-3
+static S: RangeInclusive<char> = 'a'..='f'
+struct Lim { r: Range<u16>, name: &'static str }
+const L: Lim = Lim { r: 1..9, name: "l" }
+const E: [Range<i32>; 2] = [0..1, 5..7]
+fn main() {
+    println("{} {} {}", R.contains(&10), R.contains(&11), R.sum::<i32>())
+    for i in H { print("{i} ") }
+    println("{} {}", H.len(), "hello"[H].len())
+    println("{} {}", F.contains(&249), T.contains(&-4))
+    println("{} {} {}", S.contains(&'c'), L.r.end, L.name)
+    println("{:?}", E[1])
+    let b: &'static str = Box::leak("leaked".to_string().into_boxed_str())
+    let s: &'static mut [i32] = Box::leak(vec![1, 2].into_boxed_slice())
+    s[0] = 9
+    println("{b} {:?}", s)
+}

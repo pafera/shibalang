@@ -177,7 +177,8 @@ impl Items<'_> {
     }
 }
 
-/// Each `impl A + ?Sized`, with its parentheses, and its bounds.
+/// Each `impl A + ?Sized`, with its parentheses, and its bounds; and each `impl A` inside
+/// another (`impl Iterator<Item = impl A>`).
 struct Unsized(Vec<(Range<usize>, Range<usize>)>);
 
 impl Unsized {
@@ -201,9 +202,24 @@ impl<'ast> Visit<'ast> for Unsized {
             Type::Paren(paren) => &paren.elem,
             _ => ty,
         };
-        if !self.add(ty, inner) {
-            visit::visit_type(self, ty);
+        if self.add(ty, inner) {
+            return;
         }
+        if let Type::ImplTrait(outer) = inner {
+            let mut nested = Nested(Vec::new());
+            visit::visit_type_impl_trait(&mut nested, outer);
+            self.0.append(&mut nested.0);
+            return;
+        }
+        visit::visit_type(self, ty);
+    }
+}
+
+struct Nested(Vec<(Range<usize>, Range<usize>)>);
+
+impl<'ast> Visit<'ast> for Nested {
+    fn visit_type_impl_trait(&mut self, ty: &'ast syn::TypeImplTrait) {
+        self.0.push((range(ty), range(&ty.bounds)));
     }
 }
 

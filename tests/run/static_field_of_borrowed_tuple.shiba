@@ -1,0 +1,19 @@
+//! stdout:
+//! lex
+//! lex k
+//! lex
+//! exit: 0
+// A `&'static str` read through a borrow is still `'static`.
+struct R<'a> { source: &'static str, k: &'a str }
+struct S { source: &'static str }
+fn main() {
+    let store: Vec<(&'static str, String)> = vec![("lex", "k".to_string())]
+    for (source, k) in &store {
+        let s = S { source }
+        println("{}", s.source)
+        let r = R { source, k }
+        println("{} {}", r.source, r.k)
+    }
+    let r = R { source: store[0].0, k: "" }
+    println("{}", r.source)
+}

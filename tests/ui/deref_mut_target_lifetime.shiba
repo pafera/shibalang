@@ -1,0 +1,9 @@
+// `DerefMut` must give the `Target` of `Deref`, not one that lives longer.
+struct Tx<'a, D> { r: &'a mut D }
+struct Local<'c> { inner: Tx<'c, i32> }
+impl<'c> std::ops::Deref for Local<'c> {
+    type Target = Tx<'c, i32>
+    fn deref(&self) -> &Self::Target { &self.inner }
+}
+impl<'c> std::ops::DerefMut for Local<'c> { fn deref_mut(&mut self) -> &mut Tx<'static, i32> { loop {} } } //~ E0805
+fn main() { }

@@ -1,0 +1,9 @@
+//! stdout:
+//! xy ["1z"] ["1"] ["1q1"]
+//! exit: 0
+// A local named like `format` is not what `format(..)` in a closure captures.
+fn a(w: &str, format: &str) -> String { format("{w}{format}") }
+fn b(w: &[u32], format: &str) -> Vec<String> { w.iter().map(fn(w) { format("{w}{}", format) }).collect() }
+fn c(w: &[u32], format: &str) -> Vec<String> { w.iter().map(fn(w) { format("{w}") }).collect() }
+fn d(w: &[u32], println: &str) -> Vec<String> { w.iter().map(fn(w) { let x = 1; format("{w}{println}{x}") }).collect() }
+fn main() { println("{} {:?} {:?} {:?}", a("x", "y"), b(&[1], "z"), c(&[1], "z"), d(&[1], "q")) }

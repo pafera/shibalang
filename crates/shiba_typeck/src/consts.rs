@@ -819,6 +819,36 @@ impl Eval<'_, '_> {
         let Some(def) = self.ctxt.adt_def(adt) else {
             return Err(unsupported(expr.span));
         };
+        if let ExprKind::Range(start, end, inclusive) = &expr.kind {
+            let name = match (start, end, inclusive) {
+                (Some(_), Some(_), false) => "Range",
+                (Some(_), Some(_), true) => "RangeInclusive",
+                (Some(_), None, _) => "RangeFrom",
+                (None, Some(_), false) => "RangeTo",
+                (None, Some(_), true) => "RangeToInclusive",
+                (None, None, _) => "RangeFull",
+            };
+            if !pkg.is_std_item(adt, "ops", name) {
+                return Err(unsupported(expr.span));
+            }
+            let mut fields = Vec::new();
+            for field in &def.variants[0].fields {
+                let value = match field.name.as_str() {
+                    "start" => start,
+                    "end" => end,
+                    // `RangeInclusive::exhausted`.
+                    _ => {
+                        fields.push(ConstValue::Bool(false));
+                        continue;
+                    }
+                };
+                let Some(value) = value else {
+                    return Err(unsupported(expr.span));
+                };
+                fields.push(self.value(value, self.ctxt.field_ty(field, substs))?);
+            }
+            return Ok(ConstValue::Adt(0, fields));
+        }
         let res = match &expr.kind {
             ExprKind::Res(res, _) | ExprKind::StructLit(res, ..) => res,
             ExprKind::Call(callee, _) => match &callee.kind {
