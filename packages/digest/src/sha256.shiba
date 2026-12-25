@@ -23,6 +23,7 @@ const IV: [u32; 8] = [
 ]
 
 /// A streaming SHA-256.
+#[derive(Clone)]
 pub struct Sha256 {
     state: [u32; 8]
     buffer: [u8; 64]

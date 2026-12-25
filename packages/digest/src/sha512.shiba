@@ -114,6 +114,7 @@ const IV384: [u64; 8] = [
 ]
 
 /// A streaming SHA-512.
+#[derive(Clone)]
 pub struct Sha512 {
     state: [u64; 8]
     buffer: [u8; 128]

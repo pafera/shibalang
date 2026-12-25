@@ -1,0 +1,171 @@
+//! MD5 with the API of the Rust crate `md-5` 0.10.
+use std::convert::AsBytes
+use std::fmt::{Debug, Formatter}
+use std::io::{Error, Write}
+
+pub use rs_sha2::Digest
+
+/// MD5, RFC 1321. Two texts with the same hash are made in seconds: it is for old
+/// formats and checksums only.
+#[derive(Clone)]
+pub struct Md5 {
+    state: [u32; 4]
+    buffer: [u8; 64]
+    held: usize
+    length: u64
+}
+
+const TURNS: [[u32; 4]; 4] = [[7, 12, 17, 22], [5, 9, 14, 20], [4, 11, 16, 23], [6, 10, 15, 21]]
+
+/// The integer part of 2^32 times the sine of 1 to 64.
+const SINES: [u32; 64] = [
+    0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+    0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+    0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+    0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+    0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+    0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+    0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+    0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+]
+
+fn compress(state: &mut [u32; 4], block: &[u8]) {
+    let mut words = [0u32; 16]
+    for (i, word) in words.iter_mut().enumerate() {
+        let at = 4 * i
+        *word = u32::from_le_bytes([block[at], block[at + 1], block[at + 2], block[at + 3]])
+    }
+    let [mut a, mut b, mut c, mut d] = *state
+    for i in 0..64 {
+        let (mixed, word) = match i / 16 {
+            0 => ((b & c) | (!b & d), i)
+            1 => ((d & b) | (!d & c), (5 * i + 1) % 16)
+            2 => (b ^ c ^ d, (3 * i + 5) % 16)
+            _ => (c ^ (b | !d), 7 * i % 16)
+        }
+        let sum = a.wrapping_add(mixed).wrapping_add(SINES[i]).wrapping_add(words[word])
+        a = d
+        d = c
+        c = b
+        b = b.wrapping_add(sum.rotate_left(TURNS[i / 16][i % 4]))
+    }
+    for (held, new) in state.iter_mut().zip([a, b, c, d]) {
+        *held = held.wrapping_add(new)
+    }
+}
+
+impl Digest for Md5 {
+    type Output = [u8; 16]
+    fn new() -> Md5 {
+        Md5 {
+            state: [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476],
+            buffer: [0; 64],
+            held: 0,
+            length: 0,
+        }
+    }
+    fn update<T>(&mut self, data: T) where T: AsBytes {
+        let mut data = data.byte_slice()
+        self.length = self.length.wrapping_add(data.len() as u64)
+        if self.held > 0 {
+            let part = data.len().min(64 - self.held)
+            self.buffer[self.held..self.held + part].copy_from_slice(&data[..part])
+            self.held += part
+            data = &data[part..]
+            if self.held < 64 {
+                return
+            }
+            compress(&mut self.state, &self.buffer)
+            self.held = 0
+        }
+        while data.len() >= 64 {
+            compress(&mut self.state, &data[..64])
+            data = &data[64..]
+        }
+        self.buffer[..data.len()].copy_from_slice(data)
+        self.held = data.len()
+    }
+    fn block_size() -> usize {
+        64
+    }
+    fn output_size() -> usize {
+        16
+    }
+    fn finalize(self) -> [u8; 16] {
+        let mut last = [0u8; 128]
+        last[..self.held].copy_from_slice(&self.buffer[..self.held])
+        last[self.held] = 0x80
+        let size = if self.held < 56 {
+            64
+        } else {
+            128
+        }
+        last[size - 8..size].copy_from_slice(&self.length.wrapping_mul(8).to_le_bytes())
+        let mut state = self.state
+        compress(&mut state, &last[..64])
+        if size == 128 {
+            compress(&mut state, &last[64..])
+        }
+        let mut out = [0u8; 16]
+        for (i, word) in state.iter().enumerate() {
+            out[4 * i..4 * i + 4].copy_from_slice(&word.to_le_bytes())
+        }
+        out
+    }
+}
+
+impl Default for Md5 {
+    fn default() -> Md5 {
+        Md5::new()
+    }
+}
+
+impl Debug for Md5 {
+    fn fmt(&self, f: &mut Formatter<'_>) {
+        f.write_str("Md5 { .. }")
+    }
+}
+
+/// Takes in what is written, so `std::io::copy` hashes a file.
+impl Write for Md5 {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, Error> {
+        self.update(buffer)
+        Ok(buffer.len())
+    }
+}
+
+fn hex(hash: [u8; 16]) -> String {
+    hash.iter().map(fn(b) { format("{b:02x}") }).collect()
+}
+
+/// The test suite of RFC 1321.
+#[test]
+fn standard_vectors() {
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+    for (text, hash) in [
+        ("", "d41d8cd98f00b204e9800998ecf8427e"),
+        ("a", "0cc175b9c0f1b6a831c399e269772661"),
+        ("abc", "900150983cd24fb0d6963f7d28e17f72"),
+        ("message digest", "f96b697d7cb7938d525a2f31aaf161d0"),
+        ("abcdefghijklmnopqrstuvwxyz", "c3fcd3d76192e4007dfb496cca67e13b"),
+        (letters, "d174ab98d277d9f5a5611c2c9f419d9f"),
+        (&"1234567890".repeat(8), "57edf4a22be3c955ac49da2e2107b67a"),
+    ] {
+        assert_eq(hex(Md5::digest(text)), hash)
+    }
+}
+
+#[test]
+fn parts_of_any_length() {
+    let text: Vec<u8> = (0..200).map(fn(i) { i as u8 }).collect()
+    for end in 0..=200 {
+        let whole = Md5::digest(&text[..end])
+        for cut in [0, 1, 55, 56, 63, 64, 65, 128] {
+            let cut = cut.min(end)
+            let mut hasher = Md5::new_with_prefix(&text[..cut])
+            hasher.update(&text[cut..end])
+            assert_eq(hasher.finalize_reset(), whole)
+            assert_eq(hex(hasher.finalize()), "d41d8cd98f00b204e9800998ecf8427e")
+        }
+    }
+}

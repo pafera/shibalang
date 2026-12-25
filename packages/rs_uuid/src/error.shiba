@@ -1,0 +1,227 @@
+//! Reading a UUID, and what was wrong with it.
+use std::fmt::{Display, Formatter}
+
+use pkg::Uuid
+
+/// Why a text or some bytes are not a UUID.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Error(ErrorKind)
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum ErrorKind {
+    ParseChar {
+        character: char
+        index: usize
+    }
+    ParseByteLength { len: usize }
+    ParseGroupCount { count: usize }
+    ParseGroupLength {
+        group: usize
+        len: usize
+        index: usize
+    }
+    ParseLength { len: usize }
+    ParseOther(&'static str)
+    Nil
+}
+
+impl std::error::Error for Error {}
+
+impl Display for Error {
+    fn fmt(&self, f: &mut Formatter<'_>) {
+        f.write_str(
+            &match &self.0 {
+                ErrorKind::ParseChar { character, index } => {
+                    format("invalid character: found `{character}` at {index}")
+                }
+                ErrorKind::ParseByteLength { len } => {
+                    format("invalid length: expected 16 bytes, found {len}")
+                }
+                ErrorKind::ParseGroupCount { count } => {
+                    format("invalid group count: expected 5, found {count}")
+                }
+                ErrorKind::ParseGroupLength { group, len, .. } => {
+                    let expected = [8, 4, 4, 4, 12][*group]
+                    format(
+                        "invalid group length in group {group}: expected {expected}, found {len}",
+                    )
+                }
+                ErrorKind::ParseLength { len } => format("invalid length: found {len}")
+                ErrorKind::ParseOther(text) => text.to_string()
+                ErrorKind::Nil => "the UUID is nil".to_string()
+            },
+        )
+    }
+}
+
+impl Error {
+    pub(package) fn byte_length(len: usize) -> Error {
+        Error(ErrorKind::ParseByteLength { len })
+    }
+    pub(package) fn nil() -> Error {
+        Error(ErrorKind::Nil)
+    }
+    pub(package) fn other() -> Error {
+        Error(ErrorKind::ParseOther("failed to parse a UUID"))
+    }
+}
+
+/// The form that a text was read as.
+#[derive(Clone, Copy, PartialEq)]
+pub(package) enum Form {
+    Any
+    Simple
+    Hyphenated
+    Braced
+    Urn
+}
+
+/// The UUID in `text`; the error is the form it failed as, and the part that was
+/// read so.
+pub(package) fn read(text: &[u8]) -> Result<Uuid, Wrong> {
+    let whole = Wrong { form: Form::Any, start: 0, end: text.len() }
+    match text.len() {
+        32 => simple(text).ok_or(whole)
+        36 => hyphenated(text, 0, 36)
+        38 if text[0] == b'{' && text[37] == b'}' => hyphenated(text, 1, 37)
+        45 if text[..9].eq_ignore_ascii_case(b"urn:uuid:") => hyphenated(text, 9, 45)
+        _ => Err(whole)
+    }
+}
+
+/// Like [`read`], for one form only.
+pub(package) fn read_as(text: &[u8], form: Form) -> Result<Uuid, Wrong> {
+    let end = text.len()
+    let fits = match form {
+        Form::Any => return read(text)
+        Form::Simple => {
+            return simple(text).ok_or(Wrong { form, start: 0, end })
+        }
+        Form::Hyphenated => return hyphenated(text, 0, end)
+        Form::Braced => end == 38 && text[0] == b'{' && text[37] == b'}'
+        Form::Urn => end == 45 && text[..9].eq_ignore_ascii_case(b"urn:uuid:")
+    }
+    if fits {
+        read(text)
+    } else {
+        Err(Wrong { form, start: 0, end })
+    }
+}
+
+/// The part of a text that failed, and the form asked of it.
+#[derive(Clone, Copy)]
+pub(package) struct Wrong {
+    form: Form
+    start: usize
+    end: usize
+}
+
+fn simple(text: &[u8]) -> Option<Uuid> {
+    if text.len() != 32 {
+        return None
+    }
+    let mut bytes = [0u8; 16]
+    for (i, byte) in bytes.iter_mut().enumerate() {
+        *byte = (digit(text[2 * i])? << 4) | digit(text[2 * i + 1])?
+    }
+    Some(Uuid::from_bytes(bytes))
+}
+
+fn digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0')
+        b'a'..=b'f' => Some(byte - b'a' + 10)
+        b'A'..=b'F' => Some(byte - b'A' + 10)
+        _ => None
+    }
+}
+
+fn hyphenated(whole: &[u8], start: usize, end: usize) -> Result<Uuid, Wrong> {
+    let wrong = Wrong { form: Form::Hyphenated, start, end }
+    let text = &whole[start..end]
+    if text.len() != 36 || [8, 13, 18, 23].iter().any(fn(i) { text[*i] != b'-' }) {
+        return Err(wrong)
+    }
+    let mut digits = [0u8; 32]
+    let mut to = 0
+    for (from, length) in [(0, 8), (9, 4), (14, 4), (19, 4), (24, 12)] {
+        digits[to..to + length].copy_from_slice(&text[from..from + length])
+        to += length
+    }
+    simple(&digits).ok_or(wrong)
+}
+
+/// The error for what [`read`] or [`read_as`] refused. Places count from the start of
+/// the part that failed, as in the crate.
+pub(package) fn explain(whole: &str, wrong: Wrong) -> Error {
+    let bytes = &whole.as_bytes()[wrong.start..wrong.end]
+    if bytes.is_empty() || bytes.len() > 45 {
+        return Error(ErrorKind::ParseLength { len: bytes.len() })
+    }
+    // The prefixes end in ASCII, so the cut is between characters.
+    let text = &whole[wrong.start..wrong.end]
+    let braced = bytes.len() >= 2 && bytes[0] == b'{' && bytes[bytes.len() - 1] == b'}'
+    let urn = bytes.len() >= 9 && bytes[..9].eq_ignore_ascii_case(b"urn:uuid:")
+    let mut form = wrong.form
+    let mut inner = (0, bytes.len())
+    match form {
+        Form::Any | Form::Braced if braced => {
+            form = Form::Braced
+            inner = (1, bytes.len() - 1)
+        }
+        Form::Braced => {
+            let (index, character) = if bytes[0] != b'{' {
+                text.char_indices().next().unwrap()
+            } else {
+                text.char_indices().last().unwrap()
+            }
+            return Error(ErrorKind::ParseChar { character, index })
+        }
+        Form::Any | Form::Urn if urn => {
+            form = Form::Urn
+            inner = (9, bytes.len())
+        }
+        Form::Urn => {
+            let character = text.chars().next().unwrap()
+            return Error(ErrorKind::ParseChar { character, index: 0 })
+        }
+        _ => {}
+    }
+    let (start, end) = inner
+    let mut hyphens = 0
+    let mut bounds = [0usize; 4]
+    for (index, character) in text[start..end].char_indices() {
+        if character.is_ascii_hexdigit() {
+            continue
+        }
+        if character != '-' || form == Form::Simple {
+            return Error(ErrorKind::ParseChar { character, index: index + start })
+        }
+        if form == Form::Any {
+            form = Form::Hyphenated
+        }
+        if hyphens < 4 {
+            bounds[hyphens] = index
+        }
+        hyphens += 1
+    }
+    if form == Form::Any || form == Form::Simple {
+        return Error(ErrorKind::ParseLength { len: text.len() })
+    }
+    if hyphens != 4 {
+        return Error(ErrorKind::ParseGroupCount { count: hyphens + 1 })
+    }
+    let starts = [0usize, 9, 14, 19, 24]
+    for group in 0..4 {
+        if bounds[group] != starts[group + 1] - 1 {
+            return Error(
+                ErrorKind::ParseGroupLength {
+                    group,
+                    len: bounds[group] - starts[group],
+                    index: start + starts[group] + 1,
+                },
+            )
+        }
+    }
+    Error(ErrorKind::ParseGroupLength { group: 4, len: end - start - 24, index: start + 25 })
+}

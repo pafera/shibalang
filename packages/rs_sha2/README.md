@@ -14,8 +14,16 @@ fn main() {
 }
 ```
 
-`Digest` has `new`, `update`, `finalize` and `digest`.
+`Digest` has `new`, `new_with_prefix`, `update`, `chain_update`, `finalize`,
+`finalize_reset`, `reset`, `digest` and `output_size`. [`rs_sha1`](../rs_sha1/README.md) and
+[`rs_hmac`](../rs_hmac/README.md) use the same trait.
 
-Differences from Rust: a hash is a plain array, `[u8; 32]` or `[u8; 64]`.
+A hasher is also an `std::io::Write`, so `std::io::copy` hashes a file.
 
-Left out: `chain_update`, `finalize_reset`, SHA-224, SHA-384 and SHA-512/256.
+## Differences from Rust
+
+- A hash is a plain array, `[u8; 32]` or `[u8; 64]`: `{:x}` does not write it, and code for
+  any `D: Digest` reads `D::Output` with `as_ref()`.
+- There is no module `digest` to import `KeyInit`, `InvalidLength` and the like from.
+- `update` takes `&*bytes` for a `Box<[u8]>`.
+- Left out: `finalize_into`, SHA-224, SHA-384 and SHA-512/256.

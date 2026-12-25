@@ -1,0 +1,272 @@
+//! The JSON form, as with uuid's feature `serde`: the text with hyphens. The modules
+//! are for `#[json(with = "rs_uuid::serde::simple")]`.
+use std::json::{Deserialize, JsonError, Serialize, Value}
+use std::str::FromStr
+
+use pkg::fmt::{Braced, Hyphenated, Simple, Urn}
+use pkg::{Error, NonNilUuid, Uuid}
+
+fn wrong(value: &Value, expected: &str) -> JsonError {
+    let found = match value {
+        Value::Null => "null".to_string()
+        Value::Bool(b) => format("boolean `{b}`")
+        Value::Object(_) => "map".to_string()
+        Value::Array(_) => "sequence".to_string()
+        Value::String(text) => format("string {text:?}")
+        Value::Number(n) => {
+            let kind = if n.is_f64() {
+                "floating point"
+            } else {
+                "integer"
+            }
+            format("{kind} `{n}`")
+        }
+    }
+    JsonError::of(&format("invalid type: {found}, expected {expected}"))
+}
+
+fn text<T>(value: &Value, expected: &str) -> Result<T, JsonError> where T: FromStr<Err = Error> {
+    match value {
+        Value::String(text) => {
+            T::from_str(text).map_err(
+                fn(error) { JsonError::of(&format("UUID parsing failed: {error}")) },
+            )
+        }
+        _ => Err(wrong(value, expected))
+    }
+}
+
+impl Serialize for Uuid {
+    fn to_json(&self) -> Value {
+        Value::from(self.to_string())
+    }
+}
+
+impl Deserialize for Uuid {
+    fn from_json(value: &Value) -> Result<Uuid, JsonError> {
+        text(value, "a formatted UUID string")
+    }
+}
+
+impl Serialize for NonNilUuid {
+    fn to_json(&self) -> Value {
+        Value::from(self.to_string())
+    }
+}
+
+impl Deserialize for NonNilUuid {
+    fn from_json(value: &Value) -> Result<NonNilUuid, JsonError> {
+        NonNilUuid::new(Uuid::from_json(value)?).ok_or_else(
+            fn() { JsonError::of("invalid value: nil UUID, expected a non-nil UUID") },
+        )
+    }
+}
+
+impl Serialize for Hyphenated {
+    fn to_json(&self) -> Value {
+        Value::from(self.to_string())
+    }
+}
+
+impl Deserialize for Hyphenated {
+    fn from_json(value: &Value) -> Result<Hyphenated, JsonError> {
+        text(value, "a UUID string in the hyphenated format")
+    }
+}
+
+pub mod hyphenated {
+    use std::json::{Deserialize, JsonError, Serialize, Value}
+
+    use pkg::Uuid
+    use pkg::fmt::Hyphenated
+
+    pub fn to_json(u: &Uuid) -> Value {
+        u.hyphenated().to_json()
+    }
+
+    pub fn from_json(value: &Value) -> Result<Uuid, JsonError> {
+        Ok(Hyphenated::from_json(value)?.into_uuid())
+    }
+
+    pub mod option {
+        use std::json::{Deserialize, JsonError, Serialize, Value}
+
+        use pkg::Uuid
+        use pkg::fmt::Hyphenated
+
+        pub fn to_json(u: &Option<Uuid>) -> Value {
+            u.map(Uuid::hyphenated).to_json()
+        }
+
+        pub fn from_json(value: &Value) -> Result<Option<Uuid>, JsonError> {
+            Ok(<Option<Hyphenated> as Deserialize>::from_json(value)?.map(Hyphenated::into_uuid))
+        }
+    }
+}
+
+impl Serialize for Simple {
+    fn to_json(&self) -> Value {
+        Value::from(self.to_string())
+    }
+}
+
+impl Deserialize for Simple {
+    fn from_json(value: &Value) -> Result<Simple, JsonError> {
+        text(value, "a UUID string in the simple format")
+    }
+}
+
+pub mod simple {
+    use std::json::{Deserialize, JsonError, Serialize, Value}
+
+    use pkg::Uuid
+    use pkg::fmt::Simple
+
+    pub fn to_json(u: &Uuid) -> Value {
+        u.simple().to_json()
+    }
+
+    pub fn from_json(value: &Value) -> Result<Uuid, JsonError> {
+        Ok(Simple::from_json(value)?.into_uuid())
+    }
+
+    pub mod option {
+        use std::json::{Deserialize, JsonError, Serialize, Value}
+
+        use pkg::Uuid
+        use pkg::fmt::Simple
+
+        pub fn to_json(u: &Option<Uuid>) -> Value {
+            u.map(Uuid::simple).to_json()
+        }
+
+        pub fn from_json(value: &Value) -> Result<Option<Uuid>, JsonError> {
+            Ok(<Option<Simple> as Deserialize>::from_json(value)?.map(Simple::into_uuid))
+        }
+    }
+}
+
+impl Serialize for Urn {
+    fn to_json(&self) -> Value {
+        Value::from(self.to_string())
+    }
+}
+
+impl Deserialize for Urn {
+    fn from_json(value: &Value) -> Result<Urn, JsonError> {
+        text(value, "a UUID string in the URN format")
+    }
+}
+
+pub mod urn {
+    use std::json::{Deserialize, JsonError, Serialize, Value}
+
+    use pkg::Uuid
+    use pkg::fmt::Urn
+
+    pub fn to_json(u: &Uuid) -> Value {
+        u.urn().to_json()
+    }
+
+    pub fn from_json(value: &Value) -> Result<Uuid, JsonError> {
+        Ok(Urn::from_json(value)?.into_uuid())
+    }
+
+    pub mod option {
+        use std::json::{Deserialize, JsonError, Serialize, Value}
+
+        use pkg::Uuid
+        use pkg::fmt::Urn
+
+        pub fn to_json(u: &Option<Uuid>) -> Value {
+            u.map(Uuid::urn).to_json()
+        }
+
+        pub fn from_json(value: &Value) -> Result<Option<Uuid>, JsonError> {
+            Ok(<Option<Urn> as Deserialize>::from_json(value)?.map(Urn::into_uuid))
+        }
+    }
+}
+
+impl Serialize for Braced {
+    fn to_json(&self) -> Value {
+        Value::from(self.to_string())
+    }
+}
+
+impl Deserialize for Braced {
+    fn from_json(value: &Value) -> Result<Braced, JsonError> {
+        text(value, "a UUID string in the braced format")
+    }
+}
+
+pub mod braced {
+    use std::json::{Deserialize, JsonError, Serialize, Value}
+
+    use pkg::Uuid
+    use pkg::fmt::Braced
+
+    pub fn to_json(u: &Uuid) -> Value {
+        u.braced().to_json()
+    }
+
+    pub fn from_json(value: &Value) -> Result<Uuid, JsonError> {
+        Ok(Braced::from_json(value)?.into_uuid())
+    }
+
+    pub mod option {
+        use std::json::{Deserialize, JsonError, Serialize, Value}
+
+        use pkg::Uuid
+        use pkg::fmt::Braced
+
+        pub fn to_json(u: &Option<Uuid>) -> Value {
+            u.map(Uuid::braced).to_json()
+        }
+
+        pub fn from_json(value: &Value) -> Result<Option<Uuid>, JsonError> {
+            Ok(<Option<Braced> as Deserialize>::from_json(value)?.map(Braced::into_uuid))
+        }
+    }
+}
+
+/// The 16 bytes as an array of numbers.
+pub mod compact {
+    use std::json::{Deserialize, JsonError, Serialize, Value}
+
+    use pkg::Uuid
+
+    pub fn to_json(u: &Uuid) -> Value {
+        u.as_bytes().to_json()
+    }
+
+    pub fn from_json(value: &Value) -> Result<Uuid, JsonError> {
+        let bytes = <Vec<u8> as Deserialize>::from_json(value)?
+        Uuid::from_slice(&bytes).map_err(
+            fn(_) {
+                let count = bytes.len()
+                JsonError::of(&format("invalid length {count}, expected an array of length 16"))
+            },
+        )
+    }
+
+    pub mod option {
+        use std::json::{JsonError, Value}
+
+        use pkg::Uuid
+
+        pub fn to_json(u: &Option<Uuid>) -> Value {
+            match u {
+                Some(u) => pkg::serde::compact::to_json(u)
+                None => Value::Null
+            }
+        }
+
+        pub fn from_json(value: &Value) -> Result<Option<Uuid>, JsonError> {
+            match value {
+                Value::Null => Ok(None)
+                _ => pkg::serde::compact::from_json(value).map(Some)
+            }
+        }
+    }
+}
