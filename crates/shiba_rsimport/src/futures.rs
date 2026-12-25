@@ -1034,39 +1034,41 @@ impl Futures<'_> {
     /// Whether `made` is a stream by its type, or made by a function of `futures` or
     /// `tokio-stream`, or one of that.
     fn is_stream(&self, made: &Expr) -> bool {
+        self.stream(made).is_some()
+    }
+
+    /// The type of the stream `made`, by the name its crate has here.
+    fn stream(&self, made: &Expr) -> Option<Ty> {
         let mut root = bare(made);
-        while let Expr::MethodCall(call) = root {
-            if self.is_typed_stream(root) {
-                return true;
+        loop {
+            if let Ty::Outside(path) = self.type_of(root) {
+                let from = path.first().and_then(|head| self.crates.package(head));
+                let is = path.last().is_some_and(|last| last == "Stream");
+                if is && from.is_some_and(|from| STREAMS.contains(&from)) {
+                    return Some(Ty::Outside(path));
+                }
             }
+            let Expr::MethodCall(call) = root else {
+                break;
+            };
             root = bare(&call.receiver);
-        }
-        if self.is_typed_stream(root) {
-            return true;
         }
         if let Expr::Call(call) = root {
             if call.func.to_token_stream().to_string() == "Box :: pin" {
-                return call.args.first().is_some_and(|made| self.is_stream(made));
+                return self.stream(call.args.first()?);
             }
         }
-        let Called::Outside(path) = self.called(root) else {
-            return false;
+        let Called::Outside(mut path) = self.called(root) else {
+            return None;
         };
-        let from = path.first().and_then(|head| self.crates.package(head));
-        match from {
-            Some("futures" | "futures-util") => path.iter().any(|part| part == "stream"),
-            Some("tokio-stream") => true,
+        let is = match self.crates.package(path.first()?)? {
+            "futures" | "futures-util" => path.iter().any(|part| part == "stream"),
+            "tokio-stream" => true,
             _ => false,
-        }
-    }
-
-    fn is_typed_stream(&self, value: &Expr) -> bool {
-        let Ty::Outside(path) = self.type_of(value) else {
-            return false;
         };
-        path.last().is_some_and(|last| last == "Stream")
-            && (path.first().and_then(|head| self.crates.package(head)))
-                .is_some_and(|from| STREAMS.contains(&from))
+        path.truncate(1);
+        path.push("Stream".to_string());
+        is.then_some(Ty::Outside(path))
     }
 
     /// Whether a method `name` that is not the project's is one of `axum` or `tower` that waits.
@@ -2101,8 +2103,8 @@ impl<'ast> Visit<'ast> for Futures<'_> {
             let made = bare(&init.expr);
             kind = self.kind(made);
             ty = self.type_of(made);
-            if ty == Ty::Unknown && self.is_stream(made) {
-                ty = Ty::Outside(["futures", "Stream"].map(String::from).to_vec());
+            if ty == Ty::Unknown {
+                ty = self.stream(made).unwrap_or(ty);
             }
             // A `sleep` or `timeout` that is awaited later runs out from now.
             let timed = self.waited.contains(&range(local).start) && self.clock(made).is_some();
