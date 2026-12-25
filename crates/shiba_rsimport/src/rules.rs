@@ -14,7 +14,7 @@ use crate::edits::Edits;
 use crate::names::Crate;
 use crate::scopes::Here;
 use crate::{
-    anyhow, comments, deps, elses, errors, foreign, forms, futures, json, locals, rusqlite,
+    absent, anyhow, comments, deps, elses, errors, foreign, forms, futures, json, locals, rusqlite,
     selects, tauri, threads, tracing, tree,
 };
 
@@ -61,7 +61,8 @@ pub fn rewrite_in(
 ) -> Option<Result<Rewritten, &'static str>> {
     let mut out = Rewritten::default();
     let mut text = text.to_string();
-    let passes: [&Pass<'_>; 20] = [
+    let passes: [&Pass<'_>; 21] = [
+        &|text, file, edits, out| absent::rewrite(text, file, crates, edits, out),
         // What it makes is for the others to see.
         &locals::rewrite,
         &threads::rewrite,
@@ -381,6 +382,12 @@ fn is_idle_attribute(attribute: &syn::Attribute) -> bool {
 }
 
 impl<'ast> Visit<'ast> for Names<'_> {
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        self.ignored_there(item);
+        self.paused(item);
+        visit::visit_item_fn(self, item);
+    }
+
     fn visit_attribute(&mut self, attribute: &'ast syn::Attribute) {
         let place = range(attribute);
         let source = &self.text[place.clone()];
@@ -433,7 +440,7 @@ impl<'ast> Visit<'ast> for Names<'_> {
         } else if !is_idle_attribute(attribute) {
             let last = last_name(path);
             if path.segments.len() == 2 && last == "test" {
-                if starts_paused(attribute) {
+                if starts_paused(attribute) && !self.stands("tokio") {
                     let text = "`start_paused` was dropped: the test waits for real time";
                     self.out.findings.push((line, text.to_string()));
                 }
@@ -538,6 +545,15 @@ impl<'ast> Visit<'ast> for Names<'_> {
             self.edits.after(range(&call.method).end, "_result");
             self.count("R16 locks as a `Result`");
         }
+        self.inner_of_guard(call);
+        // `b".."` is a slice.
+        if call.method == "as_slice"
+            && matches!(&*call.receiver, Expr::Lit(value) if matches!(value.lit, syn::Lit::ByteStr(_)))
+        {
+            let gap = range(&*call.receiver).end..range(call).end;
+            comments::erase(self.text, gap, &self.holders, self.edits);
+            self.count("R18 `std` forms");
+        }
         if self.waits_on_std(call) {
             self.edits.after(range(&call.method).end, "_result");
             self.count("R16 locks as a `Result`");
@@ -623,6 +639,96 @@ impl<'ast> Visit<'ast> for Names<'_> {
 }
 
 impl Names<'_> {
+    fn stands(&self, package: &str) -> bool {
+        self.crates.standing.contains(package)
+    }
+
+    /// The body of a `#[tokio::test(start_paused = true)]` runs with a clock that stands still.
+    fn paused(&mut self, item: &syn::ItemFn) {
+        let found = (item.attrs.iter()).find(|one| {
+            let path = one.path();
+            path.segments.len() == 2 && last_name(path) == "test" && starts_paused(one)
+        });
+        let Some(head) = found.and_then(|one| one.path().segments.first()) else {
+            return;
+        };
+        if self.stands("tokio") {
+            let braces = item.block.brace_token.span;
+            let start = format!(" {}::time::paused(|| {{", head.ident);
+            self.edits.after(range(&braces.open()).end, start);
+            self.edits.before(range(&braces.close()).start, "})\n");
+            self.count("R13 async");
+        }
+    }
+
+    /// `m.lock().unwrap().unwrap()`: the second one is of what is inside, but here a guard has
+    /// an `unwrap` of its own.
+    fn inner_of_guard(&mut self, call: &syn::ExprMethodCall) {
+        let unwraps = |call: &syn::ExprMethodCall| {
+            matches!(call.method.to_string().as_str(), "unwrap" | "expect")
+        };
+        let Expr::MethodCall(first) = &*call.receiver else {
+            return;
+        };
+        let Expr::MethodCall(lock) = &*first.receiver else {
+            return;
+        };
+        let name = lock.method.to_string();
+        if !(unwraps(call) && unwraps(first) && lock.args.is_empty())
+            || !matches!(name.as_str(), "lock" | "read" | "write")
+        {
+            return;
+        }
+        // One of the project's own that gives a `Result<Option<_>, _>`.
+        let own = (self.crates.returns.get(&name).into_iter().flatten())
+            .any(|words| words.contains("Option") || words.contains("Result"));
+        if own {
+            return;
+        }
+        self.edits.before(range(lock).start, "(*");
+        let gap = range(lock).end..range(first).end;
+        comments::erase(self.text, gap, &self.holders, self.edits);
+        self.edits.after(range(lock).end, ")");
+        self.count("R8 poisoned locks");
+    }
+
+    /// `#[cfg_attr(windows, ignore)]` on a test: the test is there where it is not
+    /// ignored, and an empty one that is ignored where it is.
+    fn ignored_there(&mut self, item: &syn::ItemFn) {
+        if !(item.attrs.iter()).any(|one| last_name(one.path()) == "test") {
+            return;
+        }
+        for attribute in &item.attrs {
+            if !attribute.path().is_ident("cfg_attr") {
+                continue;
+            }
+            let metas = attribute
+                .parse_args_with(Punctuated::<syn::Meta, Token![,]>::parse_terminated)
+                .unwrap_or_default();
+            let metas: Vec<&syn::Meta> = metas.iter().collect();
+            let [there, ignore] = metas[..] else {
+                continue;
+            };
+            if !ignore.path().is_ident("ignore") {
+                continue;
+            }
+            let (there, ignore) = (&self.text[range(there)], &self.text[range(ignore)]);
+            let name = &item.sig.ident;
+            let place = range(attribute);
+            self.edits
+                .replace(place.clone(), format!("#[cfg(not({there}))]"));
+            self.edits.before(
+                range(item).start,
+                format!("#[cfg({there})]\n#[test]\n#[{ignore}]\nfn {name}() {{}}\n\n"),
+            );
+            self.count("R3 attributes");
+            self.out.differ.push((
+                attribute.span().start().line,
+                format!("the test `{name}` is empty where it is ignored (`{there}`)"),
+            ));
+        }
+    }
+
     /// `lock` used as a `Result`: in shiba it is the guard. Only on a name whose
     /// every declaration is a lock, since a socket and a file have these too.
     fn guard(&mut self, lock: &Expr) {
@@ -1372,6 +1478,48 @@ mod tests {
         new
     }
 
+    #[test]
+    fn a_test_ignored_on_one_system_is_two() {
+        let text = "#[test]\n#[cfg_attr(windows, ignore = \"no sh\")]\nfn a() {\n    b();\n}\n";
+        let new = rewrite(text).expect("Rust").expect("still Rust");
+        let wanted = "#[cfg(windows)]\n#[test]\n#[ignore = \"no sh\"]\nfn a() {}\n\n\
+                      #[test]\n#[cfg(not(windows))]\nfn a() {\n    b();\n}\n";
+        assert_eq!(new.text, wanted);
+        assert_eq!(new.differ.len(), 1);
+    }
+
+    #[test]
+    fn a_paused_test_has_a_clock_that_stands_still() {
+        let mut crates = crate::names::Crate::default();
+        crates.standing.insert("tokio".into());
+        crates.crates.insert("tokio".into(), "tokio".into());
+        let text = "#[tokio::test(start_paused = true)]\nasync fn a() {\n    b();\n}\n";
+        let new = super::rewrite(text, &crates)
+            .expect("Rust")
+            .expect("still Rust");
+        assert_eq!(
+            new.text,
+            "#[test]\nfn a() { tokio::time::paused(|| {\n    b(); ()\n})\n}\n"
+        );
+        assert!(new.findings.is_empty());
+    }
+
+    #[test]
+    fn a_byte_string_is_a_slice() {
+        check(&[("f(&b\"ab\".as_slice());", "f(&b\"ab\");")]);
+    }
+
+    #[test]
+    fn a_second_unwrap_is_of_what_the_lock_holds() {
+        check(&[
+            ("m.lock().unwrap().unwrap();", "(*m.lock()).unwrap();"),
+            (
+                "m.lock().unwrap().take().unwrap();",
+                "m.lock().unwrap().take().unwrap();",
+            ),
+        ]);
+    }
+
     #[track_caller]
     fn check(cases: &[(&str, &str)]) {
         for (rust, wanted) in cases {
@@ -1671,6 +1819,10 @@ mod tests {
             (
                 "fn f(p: &Path) { if let Ok(r) = p.strip_prefix(\"a\") { g(r) } }\n",
                 "fn f(p: &Path) { if let Ok(r) = p.strip_prefix(\"a\").map(std::path::Path::new).ok_or(()) { g(r) } }\n",
+            ),
+            (
+                "fn f(p: &Path) { g(p.strip_prefix(a).unwrap().display()) }\n",
+                "fn f(p: &Path) { g(p.strip_prefix(a).map(std::path::Path::new).unwrap().display()) }\n",
             ),
         ] {
             assert_eq!(whole(rust), wanted, "from {rust}");

@@ -1187,6 +1187,17 @@ impl Futures<'_> {
             },
         );
         for (at, given) in all.into_iter().enumerate() {
+            // Away from the call, nothing tells what a closure takes.
+            if let (Called::Own(function), Expr::Closure(work)) = (&called, bare(given)) {
+                let types = (at.checked_sub(usize::from(receiver.is_some())))
+                    .and_then(|at| self.here.asked(function, at))
+                    .filter(|types| types.len() == work.inputs.len());
+                for (input, ty) in work.inputs.iter().zip(types.unwrap_or_default()) {
+                    if !matches!(input, syn::Pat::Type(_)) {
+                        self.edits.after(range(input).end, format!(": {ty}"));
+                    }
+                }
+            }
             match bare(given) {
                 // `join_all` takes all from its iterator when it is called.
                 _ if drains => {
@@ -2004,6 +2015,13 @@ mod tests {
 
     fn new(text: &str) -> String {
         run(text, true).text
+    }
+
+    #[test]
+    fn a_closure_kept_away_from_its_call_says_what_it_takes() {
+        let out = new("struct Q { t: u8 }\nstruct G;\nimpl G {\n    async fn ask(&self, n: u8, ask: impl FnOnce(Q)) {}\n}\n\
+                       async fn f() {\n    let g = G::default();\n    tokio::join!(g.ask(m(), |q| h(q.t)), k());\n}\nasync fn k() {}\n");
+        assert!(out.contains("|q: crate::Q| h(q.t)"), "{out}");
     }
 
     #[test]

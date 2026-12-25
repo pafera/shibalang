@@ -282,6 +282,39 @@ impl<'ast> Visit<'ast> for Items<'_> {
     }
 }
 
+/// The `p.strip_prefix(a)` that `value` unwraps.
+fn part(value: &Expr) -> Option<&Expr> {
+    let Expr::MethodCall(unwrap) = value else {
+        return None;
+    };
+    let Expr::MethodCall(call) = &*unwrap.receiver else {
+        return None;
+    };
+    (matches!(unwrap.method.to_string().as_str(), "unwrap" | "expect")
+        && call.method == "strip_prefix"
+        && call.args.len() == 1)
+        .then_some(&*unwrap.receiver)
+}
+
+/// Whether a `Path` has the method and a `str` does not.
+fn of_paths(name: &str) -> bool {
+    matches!(
+        name,
+        "display"
+            | "to_path_buf"
+            | "to_string_lossy"
+            | "to_str"
+            | "components"
+            | "join"
+            | "file_name"
+            | "file_stem"
+            | "extension"
+            | "parent"
+            | "as_os_str"
+            | "with_extension"
+    )
+}
+
 struct Patterns<'a> {
     text: &'a str,
     crates: &'a Crate,
@@ -469,6 +502,12 @@ impl<'ast> Visit<'ast> for Patterns<'_> {
             "ok" | "map_err" | "is_ok" | "is_err"
         ) {
             self.result(&call.receiver);
+        }
+        // `p.strip_prefix(a).unwrap().display()`: here that is text.
+        if let (Some(value), true) = (part(&call.receiver), of_paths(&call.method.to_string())) {
+            let end = range(value).end;
+            self.edits.after(end, ".map(std::path::Path::new)");
+            count(&mut self.out.counts, RULE, 1);
         }
         self.time(call);
         // Of an `Option<PathBuf>`: here a `Path` is a value.

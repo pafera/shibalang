@@ -56,6 +56,8 @@ pub struct Function {
     pub owner: Option<Key>,
     /// Whether a bound of it is `Fn(..) -> F` for a type parameter or a future `F`.
     pub takes_makers: bool,
+    /// For each argument after `self`, what its bound `Fn(..)` gives it.
+    asks: Vec<Vec<Type>>,
     /// How it takes `self`; `None` if it does not, or if two that may be meant differ.
     pub own: Option<Own>,
     /// Its type parameters, and those of its `impl`.
@@ -217,6 +219,55 @@ fn takes_makers(signature: &syn::Signature) -> bool {
     found.1
 }
 
+/// The types in the `Fn(..)` bound of each argument after `self`: none if it has no such bound.
+fn asks(signature: &syn::Signature) -> Vec<Vec<Type>> {
+    let given = |bounds: Vec<&syn::TypeParamBound>| {
+        bounds.into_iter().find_map(|bound| {
+            let syn::TypeParamBound::Trait(bound) = bound else {
+                return None;
+            };
+            match &bound.path.segments.last()?.arguments {
+                syn::PathArguments::Parenthesized(given) => Some(
+                    given
+                        .inputs
+                        .iter()
+                        .map(|arg| arg.ty.clone())
+                        .collect::<Vec<_>>(),
+                ),
+                _ => None,
+            }
+        })
+    };
+    let of_param = |name: &syn::Ident| {
+        let rules = signature.generics.where_clause.iter();
+        let rules = rules
+            .flat_map(|rules| &rules.predicates)
+            .filter_map(|rule| match rule {
+                syn::WherePredicate::Type(rule) => match &rule.bounded_ty {
+                    Type::Path(ty) if ty.path.is_ident(name) => Some(&rule.bounds),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .flatten();
+        let mut params = signature.generics.type_params();
+        let own = params.find(|param| param.ident == *name);
+        own.and_then(|param| given(param.bounds.iter().chain(rules).collect()))
+    };
+    (signature.inputs.iter())
+        .filter_map(|input| match input {
+            syn::FnArg::Typed(input) => Some(&*input.ty),
+            syn::FnArg::Receiver(_) => None,
+        })
+        .map(|ty| match ty {
+            Type::ImplTrait(ty) => given(ty.bounds.iter().collect()),
+            Type::Path(ty) => ty.path.get_ident().and_then(of_param),
+            _ => None,
+        })
+        .map(Option::unwrap_or_default)
+        .collect()
+}
+
 fn function(signature: &syn::Signature, at: &Place, outer: &BTreeSet<String>) -> Function {
     Function {
         waits: Some(signature.asyncness.is_some()),
@@ -228,6 +279,7 @@ fn function(signature: &syn::Signature, at: &Place, outer: &BTreeSet<String>) ->
         at: at.clone(),
         owner: None,
         takes_makers: takes_makers(signature),
+        asks: asks(signature),
         own: own(signature),
         params: &params(&signature.generics) | outer,
     }
@@ -1215,6 +1267,23 @@ impl<'a> Here<'a> {
         })
     }
 
+    /// What the closure given as argument `at` after `self` takes, each type named so that
+    /// any module of this crate can: `None` where that is not known.
+    pub fn asked(&self, function: &Function, at: usize) -> Option<Vec<String>> {
+        let types = function.asks.get(at).filter(|types| !types.is_empty())?;
+        let one = |ty: &Type| match (ty, self.output(function, ty)) {
+            (Type::Path(path), Ty::Own(((root, modules), name)))
+                if root == self.at.0
+                    && (path.path.segments.last()).is_some_and(|last| last.arguments.is_none()) =>
+            {
+                let modules: String = modules.iter().map(|name| format!("{name}::")).collect();
+                Some(format!("crate::{modules}{name}"))
+            }
+            _ => None,
+        };
+        types.iter().map(one).collect()
+    }
+
     pub fn field(&self, key: &Key, name: &str) -> Ty {
         self.calls.steps.set(0);
         (self.calls.field(key, name)).map_or(Ty::Unknown, |(ty, params)| {
@@ -1372,8 +1441,30 @@ impl<'a> Here<'a> {
             Expr::Call(call) if points_to(&call.func) && call.args.len() == 1 => {
                 self.type_of(&call.args[0], locals)
             }
-            _ => (self.result(expr, false, locals))
-                .map_or(Ty::Unknown, |(function, ty)| self.output(&function, &ty)),
+            made => (self.result(expr, false, locals)).map_or_else(
+                || self.default_of(made),
+                |(function, ty)| self.output(&function, &ty),
+            ),
+        }
+    }
+
+    /// The type of `Guard::default()`, which a derive may give.
+    fn default_of(&self, made: &Expr) -> Ty {
+        let Expr::Call(call) = made else {
+            return Ty::Unknown;
+        };
+        match (&*call.func, call.args.is_empty()) {
+            (Expr::Path(path), true) if path.qself.is_none() => {
+                let mut path = path.path.clone();
+                let last = path.segments.pop();
+                path.segments.pop_punct();
+                if last.is_some_and(|last| last.ident == "default") && !path.segments.is_empty() {
+                    self.unit(&path)
+                } else {
+                    Ty::Unknown
+                }
+            }
+            _ => Ty::Unknown,
         }
     }
 

@@ -59,6 +59,13 @@ pub fn rewrite(
             }
         }
     }
+    let mut plugins = Plugins {
+        text,
+        crates,
+        edits,
+        out,
+    };
+    syn::visit::Visit::visit_file(&mut plugins, file);
     let mut commands = Commands {
         text,
         crates,
@@ -68,6 +75,63 @@ pub fn rewrite(
     };
     commands.here.test.clone_from(&here.test);
     commands.items(&file.items);
+}
+
+/// `.plugin(tauri_plugin_x::init())` of a plugin that no bundled package stands in for goes.
+struct Plugins<'a, 'e> {
+    text: &'a str,
+    crates: &'a Crate,
+    edits: &'e mut Edits,
+    out: &'e mut Rewritten,
+}
+
+impl Plugins<'_, '_> {
+    /// The plugin that `value` makes, if nothing stands in for it.
+    fn missing(&self, value: &syn::Expr) -> Option<String> {
+        let mut at = value;
+        let path = loop {
+            at = match at {
+                syn::Expr::MethodCall(call) => &call.receiver,
+                syn::Expr::Call(call) => &call.func,
+                syn::Expr::Paren(inner) => &inner.expr,
+                syn::Expr::Path(path) => break &path.path,
+                _ => return None,
+            };
+        };
+        let first = path.segments.first()?.ident.to_string();
+        let head = match self.crates.imported.get(&first) {
+            Some(from) if path.segments.len() < 3 => from.first()?.first()?.clone(),
+            _ => first,
+        };
+        let package = self.crates.package(&head)?;
+        (package.starts_with("tauri-plugin-") && !self.crates.standing.contains(package))
+            .then(|| package.to_string())
+    }
+}
+
+impl<'ast> syn::visit::Visit<'ast> for Plugins<'_, '_> {
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        syn::visit::visit_expr_method_call(self, call);
+        // `app.handle().plugin(..)` gives a `Result`, `builder.plugin(..)` the builder.
+        let on_handle =
+            matches!(&*call.receiver, syn::Expr::MethodCall(on) if on.method == "handle");
+        if call.method != "plugin" || call.args.len() != 1 || on_handle {
+            return;
+        }
+        let Some(package) = self.missing(&call.args[0]) else {
+            return;
+        };
+        let gap = range(&*call.receiver).end..range(call).end;
+        if self.text[gap.clone()].contains("//") || self.text[gap.clone()].contains("/*") {
+            return;
+        }
+        self.edits.replace(gap, "");
+        count(&mut self.out.counts, RULE, 1);
+        self.out.findings.push((
+            call.method.span().start().line,
+            format!("the plugin `{package}` was dropped: nothing stands in for it, so what the page asks of it fails"),
+        ));
+    }
 }
 
 /// `a::f, b::g::<R>` as `vec![a::f__command(), b::g__command()]`.
@@ -561,6 +625,33 @@ mod tests {
                 "tauri::Command::new_async(\"none\", call)",
             ],
         );
+    }
+
+    #[test]
+    fn a_plugin_without_a_package_goes() {
+        let text = "fn f(b: tauri::Builder<Wry>) {\n    b.plugin(tauri_plugin_x::Builder::new().build())\n        \
+                    .plugin(tauri_plugin_y::init())\n        .run();\n    \
+                    app.handle().plugin(tauri_plugin_x::init())?;\n}\n";
+        let mut crates = Crate::default();
+        for name in ["tauri", "tauri-plugin-x", "tauri-plugin-y"] {
+            crates.crates.insert(name.replace('-', "_"), name.into());
+        }
+        crates
+            .standing
+            .extend(["tauri".to_string(), "tauri-plugin-y".to_string()]);
+        let found = crate::rules::rewrite(text, &crates).unwrap().unwrap();
+        assert!(
+            found
+                .text
+                .contains("    b\n        .plugin(tauri_plugin_y::init())"),
+            "{}",
+            found.text
+        );
+        assert!(found
+            .text
+            .contains("app.handle().plugin(tauri_plugin_x::init())?"));
+        assert_eq!(found.findings.len(), 1);
+        assert!(found.findings[0].0 == 2 && found.findings[0].1.contains("`tauri-plugin-x`"));
     }
 
     #[test]

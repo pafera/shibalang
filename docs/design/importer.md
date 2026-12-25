@@ -105,7 +105,7 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 |---|---|
 | R1 | join expressions that are split over lines before an operator, `..`, `as`, `=` or `else` |
 | R2 | turn block comments into line comments |
-| R3 | drop attributes that shiba refuses and that do not change behaviour |
+| R3 | drop attributes that shiba refuses and that do not change behaviour; write a test with `#[cfg_attr(P, ignore)]` as one for `not(P)` and an empty, ignored one for `P` |
 | R4 | rename constants and statics to `UPPER_CASE` in the whole project |
 | R5 | turn `serde` derives and attributes into `std::json` ones |
 | R6 | write a module with a `cfg` inline in its parent |
@@ -114,7 +114,7 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R9 | replace `env!("CARGO_PKG_NAME")` and `CARGO_PKG_VERSION` by their text, and `CARGO_MANIFEST_DIR` by `.`, which `PORT.md` reports |
 | R10 | comment out `macro_rules!` and list each use |
 | R12 | add `()` to a closure or block whose last statement throws its value away |
-| R13 | remove `async` and `.await`, and turn `#[tokio::test]` into `#[test]`; report `start_paused` |
+| R13 | remove `async` and `.await`, and turn `#[tokio::test]` into `#[test]`; report `start_paused`; with a bundled `rs_tokio`, a test with `start_paused` runs in `tokio::time::paused` |
 | R14 | write `r#import` for a name that only shiba reserves |
 | R15 | add the parentheses Rust implies between mixed operators |
 | R16 | write `lock_result()` for `lock()`, and the same for `read` and `write`, where the code uses a `Result`, if every declaration of the name is a `Mutex` or `RwLock`; write `try_lock_result()` for `try_lock()` of a `std` `Mutex`, and `wait_result(guard)` and the like for the waits of a `std` `Condvar` |
@@ -129,9 +129,10 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R25 | write each static of `thread_local!` as a `static` of type `std::thread::LocalKey` |
 | R26 | with a bundled `rs_tokio`: write a future that is kept as a value as a closure, which does its work when called, and its type as `FnOnce() -> T`; `.await` calls it, or is `.wait_task()` on a task, a receiver and what the names do not tell; write `join!(a, b)` as `join2(a, b)`, and drop `pin_mut!`; a kept `sleep` or `timeout` gets its deadline where it is made, a kept `notified()` listens from there (`listen()`), and a kept `join_all` takes all from its iterator there; what a call borrows from a value made in the same statement, such as a guard, it gets through `tokio::on(&mut m.lock(), ..)`, so that value lives to the end of the statement; an `.await` on a closure that may own something, by its name or where it is made, is `tokio::once(f)()`, which drops that when it is done; `Box::pin(work())` is `Box::new(tokio::once(\|\| work()))`, whose `&mut` cannot be called, as a closure starts its work again where a future goes on |
 | R27 | with a bundled `rs_tokio`: write `select!` as a `match` on `tokio::select2` and its like, and a future pinned outside it as a task of `tokio::task_scope`; one with `biased`, `else`, or a `?` in a branch's future stays |
-| R28 | with a bundled `rs_tauri`: give each `#[tauri::command] fn f` a second function `f__command`, which reads the arguments of a request; write `generate_handler!` and `collect_commands!` as a `vec!` of those, and `generate_context!` as the configuration, the front end's files and the capabilities, each included |
+| R28 | with a bundled `rs_tauri`: give each `#[tauri::command] fn f` a second function `f__command`, which reads the arguments of a request; write `generate_handler!` and `collect_commands!` as a `vec!` of those, and `generate_context!` as the configuration, the front end's files and the capabilities, each included; drop `.plugin(..)` of a plugin that has no bundled package, which `PORT.md` tells |
 | R29 | write `std::thread::Scope<'scope, 'env>` as `Scope<'env>`; a helper whose threads borrow data for `'scope` does not compile until that is `'env` |
 | R30 | put a value in a block of its own: that of an object in a `json!`, where Rust drops what it leaves, such as a lock, at the end of the value; and `e` in `let P: T = e else { D }`, as shiba does not read that type |
+| R31 | make a function that only tests use, and that needs a crate with no form here, panic with the name of that crate, so that the other tests run |
 
 R22, R23, R24, R26, R27 and R28 need the package. Without it that code stays, and `PORT.md` explains the shiba form.
 

@@ -8,7 +8,7 @@ use syn::{Expr, Token};
 use crate::calls;
 use crate::edits::Edits;
 use crate::names::Crate;
-use crate::rules::{count, range, Rewritten};
+use crate::rules::{arguments, count, range, Rewritten};
 
 /// `params![a]` becomes `rusqlite::params(&[rusqlite::param(&a)])`.
 pub fn rewrite(
@@ -72,6 +72,12 @@ pub fn rewrite(
 struct Empty(Vec<std::ops::Range<usize>>);
 
 impl<'ast> Visit<'ast> for Empty {
+    fn visit_macro(&mut self, call: &'ast syn::Macro) {
+        for argument in arguments(call) {
+            Empty::visit_expr(self, &argument);
+        }
+    }
+
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
         let at = match (call.method.to_string().as_str(), call.args.len()) {
             ("execute", 2) | ("query_row" | "query_row_and_then" | "query_one", 3) => 1,
@@ -117,12 +123,14 @@ mod tests {
     fn no_parameters_are_a_unit() {
         let new = after(
             "fn f() {\n    c.execute(S, [])?;\n    c.query_row(S, [], |r| g(r, []))?;\n    \
-             s.query([])?;\n    s.query_map([], g)?;\n    s.push([]);\n    s.query([1])?;\n}\n",
+             s.query([])?;\n    s.query_map([], g)?;\n    s.push([]);\n    s.query([1])?;\n    \
+             assert!(s.exists([])?);\n}\n",
         );
         assert_eq!(
             new,
             "fn f() {\n    c.execute(S, ())?;\n    c.query_row(S, (), |r| g(r, []))?;\n    \
-             s.query(())?;\n    s.query_map((), g)?;\n    s.push([]);\n    s.query([1])?;\n}\n"
+             s.query(())?;\n    s.query_map((), g)?;\n    s.push([]);\n    s.query([1])?;\n    \
+             assert(s.exists(())?);\n}\n"
         );
     }
 

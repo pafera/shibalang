@@ -1,6 +1,7 @@
 //! `shibac import`: a Cargo project read into the files of a shiba one
 //! (docs/design/importer.md). Reads the source tree and never writes; `shibac` writes.
 
+mod absent;
 mod anyhow;
 mod behaviour;
 mod calls;
