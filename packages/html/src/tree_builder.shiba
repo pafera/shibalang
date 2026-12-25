@@ -70,25 +70,20 @@ impl TbTag {
     fn is_end(&self) -> bool {
         self.kind == TagKind::EndTag
     }
-    /// `equiv_modulo_attr_order` (names are unique per tag, so a multiset test).
+    /// `equiv_modulo_attr_order`: names are unique in a tag.
     fn equiv(&self, other: &TbTag) -> bool {
         if self.kind != other.kind || self.name != other.name ||
             self.attrs.len() != other.attrs.len() {
             return false
         }
-        for a in &self.attrs {
-            let mut found = false
-            for b in &other.attrs {
-                if a.name == b.name && a.value == b.value {
-                    found = true
-                    break
-                }
-            }
-            if !found {
-                return false
-            }
+        let sorted = fn(tag: &TbTag) {
+            let mut attrs: Vec<(&str, &str)> = tag.attrs.iter().map(
+                fn(a) { (a.name.local.as_str(), a.value.as_str()) },
+            ).collect()
+            attrs.sort()
+            attrs
         }
-        true
+        self.attrs.is_empty() || sorted(self) == sorted(other)
     }
     /// The value of the first no-namespace attribute called `name`.
     fn get_attribute(&self, name: &str) -> Option<&String> {

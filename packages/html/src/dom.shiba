@@ -1,11 +1,13 @@
 //! The DOM html2text walks (its `markup5ever_rcdom.rs`), as an arena: nodes are
 //! `NodeId`s into one `Vec`, so there are no reference cycles and dropping a
 //! deep tree does not recurse.
+use std::collections::HashSet
+
 use pkg::atoms_table::Atom
 use pkg::tokenizer::atom_of
 
 /// A namespace (`ns!()`, `ns!(html)`, ...).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Ns {
     None
     Html
@@ -17,7 +19,7 @@ pub enum Ns {
 }
 
 /// A qualified name: `prefix` is set only on adjusted foreign attributes (`xlink:href`).
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct QualName {
     pub prefix: Option<String>
     pub ns: Ns
@@ -200,7 +202,10 @@ impl Dom {
     }
     fn index_in_parent(&self, target: NodeId) -> Option<(NodeId, usize)> {
         let parent = self.nodes[target.index()].parent?
-        let i = self.nodes[parent.index()].children.position(&target)?
+        // From the back: the parser works at the end of the open elements.
+        let i = self.nodes[parent.index()].children.iter().rposition(
+            fn(child) { *child == target },
+        )?
         Some((parent, i))
     }
     pub(package) fn append_before_sibling(&mut self, sibling: NodeId, child: NodeOrText) {
@@ -248,14 +253,18 @@ impl Dom {
     }
     pub(package) fn add_attrs_if_missing(&mut self, target: NodeId, attrs: Vec<Attr>) {
         if let NodeData::Element { attrs: existing, .. } = &mut self.nodes[target.index()].data {
-            let n = existing.len()
+            // The new names differ from each other, so a name that is known is an old one.
+            let count = existing.len()
+            // The set costs a walk with clones, so it is only for many new names.
+            let old: Option<HashSet<QualName>> = if attrs.len() < 32 {
+                None
+            } else {
+                Some(existing.iter().map(fn(attr) { attr.name.clone() }).collect())
+            }
             for a in attrs {
-                let mut found = false
-                for e in &existing[..n] {
-                    if e.name == a.name {
-                        found = true
-                        break
-                    }
+                let found = match &old {
+                    Some(old) => old.contains(&a.name)
+                    None => existing[..count].iter().any(fn(e) { e.name == a.name })
                 }
                 if !found {
                     existing.push(a)
