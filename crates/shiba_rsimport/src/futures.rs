@@ -375,15 +375,7 @@ const WAITING: [&str; 21] = [
 ];
 
 /// Modules and types of those crates whose functions give a plain value.
-const VALUE_TYPES: [&str; 7] = [
-    "Body",
-    "Duration",
-    "Instant",
-    "Url",
-    "header",
-    "http",
-    "multipart",
-];
+const VALUE_TYPES: [&str; 6] = ["Body", "Duration", "Instant", "Url", "header", "http"];
 
 /// Crates that name the trait `Stream`.
 const STREAMS: [&str; 4] = ["futures", "futures-core", "futures-util", "tokio-stream"];
@@ -2509,7 +2501,10 @@ impl<'ast> Visit<'ast> for Futures<'_> {
         if let syn::TypeParamBound::Trait(bound) = bound {
             let last = bound.path.segments.last();
             if last.is_some_and(|last| last.ident == "IntoFuture") {
-                self.edits.replace(range(&bound.path), "tokio::WaitTask");
+                // Its `<Output = T>` stays.
+                let end = last.map_or(0, |last| range(&last.ident).end);
+                let place = range(&bound.path).start..end;
+                self.edits.replace(place, "tokio::WaitTask");
                 self.count();
             }
         }
@@ -3175,6 +3170,7 @@ mod tests {
                     let s = TestServer::builder().save_cookies().build(app());\n    \
                     let r = s.post(\"/a\").add_header(1, 2).form(&[1]).await;\n    r.text();\n}\n\
                     async fn gated<R: std::future::IntoFuture>(r: R) -> R::Output {\n    r.await\n}\n\
+                    fn one<R: std::future::IntoFuture<Output = u8>>(r: R) {}\n\
                     async fn case(go: impl AsyncFnOnce(&TestServer, u8)) {}\n\
                     async fn two() -> (u8, TestServer) {\n    todo!()\n}\n\
                     async fn g() {\n    case(async |t, n| {\n        t.get(\"/t\").form(n).await;\n    })\n    \
@@ -3189,6 +3185,10 @@ mod tests {
         assert!(out.contains(".form(&[1]).wait_task();"), "{out}");
         assert!(out.contains("r.text();"), "{out}");
         assert!(out.contains("gated<R: tokio::WaitTask>(r: R)"), "{out}");
+        assert!(
+            out.contains("one<R: tokio::WaitTask<Output = u8>>"),
+            "{out}"
+        );
         assert!(out.contains("    r.wait_task()\n"), "{out}");
         assert!(out.contains(".form(n).wait_task();"), "{out}");
         assert!(out.contains("u.get(\"/u\").form(1).wait_task();"), "{out}");
