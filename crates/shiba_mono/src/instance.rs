@@ -1781,7 +1781,12 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
         let tys: Vec<Ty> = substs.tys().collect();
         let mut known = false;
         if let Some(&self_arg) = tys.get(own) {
-            if !matches!(tcx.kind(self_arg), TyKind::Param(..) | TyKind::Dyn(..)) {
+            let open = match tcx.kind(self_arg) {
+                TyKind::Param(..) => true,
+                TyKind::Dyn(refs, ..) => is_object_trait(ctxt, &refs, trait_),
+                _ => false,
+            };
+            if !open {
                 receiver = self_arg;
                 known = true;
             }
@@ -1797,7 +1802,12 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
                 receiver = hinted;
             }
         }
-        if let TyKind::Dyn(refs, ..) = tcx.kind(receiver) {
+        let object = match tcx.kind(receiver) {
+            TyKind::Dyn(refs, ..) => Some(refs),
+            _ => None,
+        };
+        // `impl Tr for dyn Obj`: that impl's methods, not a slot of `Obj`'s vtable.
+        if let Some(refs) = object.filter(|refs| is_object_trait(ctxt, refs, trait_)) {
             let reference = refs.first()?.clone();
             // Without a slot it is a method of an `impl Other for dyn Trait`.
             if let Some(index) = method_index(ctxt, &reference, def) {
@@ -1819,8 +1829,16 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
         match select(ctxt, &reference) {
             Ok(ImplSource::Impl(impl_id, impl_substs)) => {
                 let Some(method) = impl_method(ctxt, impl_id, name) else {
-                    // The trait's default body, already at concrete arguments.
-                    return Some(Target::Impl(def, substs.clone()));
+                    // The trait's default body, at the receiver's type.
+                    let mut args = substs.clone();
+                    let mut types = args.0.iter_mut().filter_map(|arg| match arg {
+                        GenericArg::Ty(ty) => Some(ty),
+                        GenericArg::Region(_) => None,
+                    });
+                    if let Some(self_arg) = types.nth(own) {
+                        *self_arg = receiver;
+                    }
+                    return Some(Target::Impl(def, args));
                 };
                 // The method's own arguments follow the impl's.
                 let mut args = impl_substs.0;
@@ -2253,6 +2271,16 @@ pub fn is_upcast(tcx: &TyCtxt<'_>, have: Option<Ty>, want: Option<Ty>) -> bool {
         _ => None,
     };
     first(have) != first(want)
+}
+
+/// Whether an object of `refs` has `trait_` in its vtable: its own trait or a
+/// supertrait.
+fn is_object_trait(ctxt: &GlobalCtxt<'_>, refs: &[TraitRef], trait_: DefId) -> bool {
+    matches!(ctxt.lang_name(trait_), Some("Fn" | "FnMut" | "FnOnce"))
+        || refs.iter().any(|one| {
+            one.trait_ == trait_
+                || (object_methods(ctxt, one).iter()).any(|(bound, _)| bound.trait_ == trait_)
+        })
 }
 
 /// The slot of `source`'s vtable that holds the vtable of its supertrait

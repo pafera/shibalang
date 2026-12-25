@@ -1,0 +1,105 @@
+//! stdout:
+//! 33 33 33 33
+//! 66 66 99
+//! 40 50 [dyn 3]
+//! true false 11
+//! 3 blanket 8
+//! 33 66
+// A trait implemented for `dyn Obj` itself: its methods are that impl's, not a slot of
+// the object's vtable, whatever their names.
+trait Obj {
+    fn id(&self) -> i32
+    fn same(&self) -> i32 {
+        3
+    }
+}
+
+trait Ref {
+    fn r(&self) -> i32
+    fn twice(&self) -> i32 {
+        self.r() * 2
+    }
+    fn make(x: i32) -> i32
+    fn none() -> i32
+    fn of<T>(&self, t: T) -> T {
+        t
+    }
+}
+
+// Named as `Obj`'s own.
+trait Other {
+    fn same(&self) -> i32
+}
+
+struct A
+
+impl Obj for A {
+    fn id(&self) -> i32 {
+        3
+    }
+}
+
+impl Ref for dyn Obj {
+    fn r(&self) -> i32 {
+        self.id() + 30
+    }
+    fn make(x: i32) -> i32 {
+        x * 10
+    }
+    fn none() -> i32 {
+        50
+    }
+}
+
+impl Other for dyn Obj {
+    fn same(&self) -> i32 {
+        11
+    }
+}
+
+impl std::fmt::Debug for dyn Obj {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) {
+        f.write_str(&format("[dyn {}]", self.id()))
+    }
+}
+
+impl PartialEq for dyn Obj {
+    fn eq(&self, other: &dyn Obj) -> bool {
+        self.id() == other.id()
+    }
+}
+
+trait Every {
+    fn every(&self) -> &'static str {
+        "blanket"
+    }
+}
+
+impl<T> Every for T where T: ?Sized {}
+
+fn call<T>(t: &T) -> i32 where T: ?Sized + Ref {
+    t.r()
+}
+
+fn both<T>(t: &T) -> i32 where T: ?Sized + Ref {
+    t.r() + t.twice()
+}
+
+fn statics<T>() -> i32 where T: ?Sized + Ref {
+    T::make(4)
+}
+
+fn object<T>(t: &T) -> i32 where T: ?Sized + Obj {
+    t.id()
+}
+
+fn main() {
+    let a: &dyn Obj = &A
+    println("{} {} {} {}", <dyn Obj as Ref>::r(a), a.r(), Ref::r(a), call(a))
+    println("{} {} {}", a.twice(), <dyn Obj as Ref>::twice(a), both(a))
+    println("{} {} {a:?}", statics::<dyn Obj>(), <dyn Obj as Ref>::none())
+    println("{} {} {}", *a == *a, *a != *a, <dyn Obj as Other>::same(a))
+    println("{} {} {}", object(a), Every::every(a), a.of(8))
+    let boxed: Box<dyn Obj> = Box::new(A)
+    println("{} {}", call(&*boxed), boxed.twice())
+}
