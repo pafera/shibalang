@@ -1330,6 +1330,159 @@ true
     assert_eq!(all.get(..wanted.len()), Some(wanted), "{all}");
 }
 
+/// `md-5` is `md5` in the code, `uuid` gets another name, and macros and derives are
+/// written out.
+#[test]
+fn hashes_ids_and_guards_do_what_their_crates_do() {
+    let source = r#"
+use md5::{Digest, Md5};
+use scopeguard::{defer, guard, ScopeGuard};
+use uuid::Uuid;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+
+#[derive(serde::Serialize, serde::Deserialize, Debug)]
+struct Row {
+    id: Uuid,
+    #[serde(with = "hex")]
+    key: Vec<u8>,
+    #[serde(with = "uuid::serde::simple")]
+    short: Uuid,
+}
+
+#[derive(Clone, Debug, Zeroize, ZeroizeOnDrop)]
+struct Secret {
+    key: [u8; 4],
+    text: String,
+    #[zeroize(skip)]
+    name: &'static str,
+}
+
+#[derive(Debug, Zeroize)]
+enum Kind {
+    A(u32, #[zeroize(skip)] u32),
+    B { x: u8 },
+}
+
+fn main() {
+    defer! {
+        println!("last");
+    }
+    defer!(println!("before it"));
+    let kept = guard(5, |_| println!("never"));
+    println!("{}", ScopeGuard::into_inner(kept));
+    println!("{}", hex::encode(Md5::digest(b"abc")));
+    let id = Uuid::new_v5(&Uuid::NAMESPACE_URL, b"a");
+    let text = serde_json::to_string(&Row { id, key: vec![1, 255], short: id }).unwrap();
+    println!("{} {:?}", text, serde_json::from_str::<Row>(&text).unwrap());
+    let mut secret = Secret { key: [1; 4], text: "abc".to_string(), name: "n" };
+    secret.zeroize();
+    println!("{:?}", secret);
+    let mut kinds = [Kind::A(4, 5), Kind::B { x: 3 }];
+    for kind in kinds.iter_mut() {
+        kind.zeroize();
+    }
+    println!("{:?} {:?}", kinds, Zeroizing::new(vec![1u8]));
+}
+"#;
+    let cargo = manifest_with(
+        "hex = { version = \"0.4\", features = [\"serde\"] }\nmd-5 = \"0.10\"\nscopeguard = \"1\"\n\
+         serde = { version = \"1\", features = [\"derive\"] }\nserde_json = \"1\"\n\
+         uuid = { version = \"1\", features = [\"serde\", \"v5\"] }\n\
+         zeroize = { version = \"1\", features = [\"derive\"] }\n",
+    );
+    let dir = tree(&[("rs/Cargo.toml", &cargo), ("rs/src/main.rs", source)]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}\n{}", files["src/main.shiba"]);
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    // What the crates print.
+    let wanted = r#"5
+900150983cd24fb0d6963f7d28e17f72
+{"id":"e1407479-3136-56c0-9908-bb02fb0339e2","key":"01ff","short":"e1407479313656c09908bb02fb0339e2"} Row { id: e1407479-3136-56c0-9908-bb02fb0339e2, key: [1, 255], short: e1407479-3136-56c0-9908-bb02fb0339e2 }
+Secret { key: [0, 0, 0, 0], text: "", name: "n" }
+[A(0, 5), B { x: 0 }] Zeroizing { .. }
+before it
+last
+"#;
+    assert_eq!(all.get(..wanted.len()), Some(wanted), "{all}");
+}
+
+/// `md-5` as an optional dependency, `hex` in an attribute only, a `_guard` of the program's own,
+/// and a field that only wipes itself.
+#[test]
+fn small_crates_in_less_usual_forms() {
+    let source = r##"
+#[macro_use]
+extern crate scopeguard;
+use zeroize::*;
+
+const ID: uuid::Uuid = uuid::Uuid::from_u128(0x67e5504410b1426f9247bb680e5fe0c8);
+
+#[derive(serde::Serialize)]
+struct Row {
+    #[serde(with = "hex::serde")]
+    key: Vec<u8>,
+}
+
+struct Lock(&'static str);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        println!("unlock {}", self.0);
+    }
+}
+
+#[derive(ZeroizeOnDrop)]
+struct Inner {
+    key: Box<[u8]>,
+}
+
+#[derive(ZeroizeOnDrop)]
+struct Outer {
+    inner: Inner,
+    n: u32,
+}
+
+#[cfg(feature = "md-5")]
+fn sum() -> usize {
+    use md5::Digest;
+    md5::Md5::digest(b"abc").len()
+}
+
+#[cfg(not(feature = "md-5"))]
+fn sum() -> usize {
+    0
+}
+
+fn main() {
+    let _guard = Lock("a");
+    defer! {
+        println!("deferred");
+    }
+    drop(_guard);
+    println!("{} {}", sum(), ID);
+    println!("{}", serde_json::to_string(&Row { key: vec![1, 255] }).unwrap());
+    let outer = Outer { inner: Inner { key: vec![1].into() }, n: 1 };
+    println!("{} {}", outer.inner.key.len(), outer.n);
+}
+"##;
+    let cargo = manifest_with(
+        "hex = { version = \"0.4\", features = [\"serde\"] }\n\
+         md-5 = { version = \"0.10\", optional = true }\nscopeguard = \"1\"\n\
+         serde = { version = \"1\", features = [\"derive\"] }\nserde_json = \"1\"\nuuid = \"1\"\n\
+         zeroize = { version = \"1\", features = [\"derive\"] }\n\
+         [features]\ndefault = [\"sums\"]\nsums = [\"md-5\"]\n",
+    );
+    let dir = tree(&[("rs/Cargo.toml", &cargo), ("rs/src/main.rs", source)]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}\n{}", files["src/main.shiba"]);
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    let wanted =
+        "unlock a\n16 67e55044-10b1-426f-9247-bb680e5fe0c8\n{\"key\":\"01ff\"}\n1 1\ndeferred\n";
+    assert_eq!(all.get(..wanted.len()), Some(wanted), "{all}");
+}
+
 /// Zones have other names in shiba, and `with` names a module of the package.
 #[test]
 #[cfg(unix)]

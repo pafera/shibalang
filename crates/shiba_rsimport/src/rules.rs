@@ -13,8 +13,8 @@ use syn::{BinOp, Expr, Stmt, Token};
 use crate::edits::Edits;
 use crate::names::Crate;
 use crate::{
-    anyhow, comments, deps, errors, foreign, forms, futures, json, locals, rusqlite, selects,
-    tracing, tree,
+    anyhow, comments, deps, errors, foreign, forms, futures, guards, json, locals, rusqlite,
+    selects, tracing, tree,
 };
 
 /// How often each rule was used.
@@ -53,7 +53,7 @@ pub fn rewrite_in(
 ) -> Option<Result<Rewritten, &'static str>> {
     let mut out = Rewritten::default();
     let mut text = text.to_string();
-    let passes: [&Pass<'_>; 17] = [
+    let passes: [&Pass<'_>; 18] = [
         // What it makes is for the others to see.
         &locals::rewrite,
         // A second time for one inside another.
@@ -64,6 +64,7 @@ pub fn rewrite_in(
         &|text, file, edits, out| tracing::rewrite(text, file, crates, module, edits, out),
         &|text, file, edits, out| anyhow::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| errors::rewrite(text, file, crates, edits, out),
+        &|text, file, edits, out| guards::rewrite(text, file, crates, edits, out),
         &foreign::rewrite,
         &forms::items,
         &|text, file, edits, out| forms::patterns(text, file, crates, edits, out),

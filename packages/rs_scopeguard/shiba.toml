@@ -1,0 +1,11 @@
+[package]
+name = "rs_scopeguard"
+version = "0.1.0"
+description = "code that runs at the end of a scope, with the API of the Rust crate scopeguard, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"

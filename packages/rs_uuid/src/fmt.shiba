@@ -1,0 +1,332 @@
+//! The text forms of a UUID.
+use std::borrow::Borrow
+use std::convert::AsRef
+use std::fmt::{Display, Formatter}
+use std::str::FromStr
+
+use pkg::error
+use pkg::error::Form
+use pkg::{Error, Uuid}
+
+/// The digits with a hyphen after 8, 12, 16 and 20 of them, or without.
+fn digits(uuid: &Uuid, hyphens: bool, table: &'static [u8], to: &mut [u8]) {
+    let mut at = 0
+    for (i, byte) in uuid.as_bytes().iter().enumerate() {
+        if hyphens && (i == 4 || i == 6 || i == 8 || i == 10) {
+            to[at] = b'-'
+            at += 1
+        }
+        to[at] = table[(*byte >> 4) as usize]
+        to[at + 1] = table[(*byte & 15) as usize]
+        at += 2
+    }
+}
+
+fn encode<'buf>(uuid: &Uuid, form: Form, upper: bool, buffer: &'buf mut [u8]) -> &'buf str {
+    let table: &'static [u8] = if upper {
+        b"0123456789ABCDEF"
+    } else {
+        b"0123456789abcdef"
+    }
+    let length = match form {
+        Form::Simple => {
+            digits(uuid, false, table, &mut buffer[..32])
+            32
+        }
+        Form::Braced => {
+            digits(uuid, true, table, &mut buffer[1..37])
+            buffer[0] = b'{'
+            buffer[37] = b'}'
+            38
+        }
+        Form::Urn => {
+            buffer[..9].copy_from_slice(b"urn:uuid:")
+            digits(uuid, true, table, &mut buffer[9..45])
+            45
+        }
+        _ => {
+            digits(uuid, true, table, &mut buffer[..36])
+            36
+        }
+    }
+    std::str::from_utf8(&buffer[..length]).unwrap()
+}
+
+impl Uuid {
+    pub const fn hyphenated(self) -> Hyphenated {
+        Hyphenated(self)
+    }
+    pub fn as_hyphenated(&self) -> Hyphenated {
+        Hyphenated(*self)
+    }
+    pub const fn simple(self) -> Simple {
+        Simple(self)
+    }
+    pub fn as_simple(&self) -> Simple {
+        Simple(*self)
+    }
+    pub const fn urn(self) -> Urn {
+        Urn(self)
+    }
+    pub fn as_urn(&self) -> Urn {
+        Urn(*self)
+    }
+    pub const fn braced(self) -> Braced {
+        Braced(self)
+    }
+    pub fn as_braced(&self) -> Braced {
+        Braced(*self)
+    }
+}
+
+/// A UUID whose text is `67e55044-10b1-426f-9247-bb680e5fe0c8`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Hyphenated(Uuid)
+
+impl Hyphenated {
+    pub const LENGTH: usize = 36
+    pub const fn from_uuid(uuid: Uuid) -> Hyphenated {
+        Hyphenated(uuid)
+    }
+    /// Writes the text to the start of `buffer`, which must have [`Hyphenated::LENGTH`] bytes.
+    pub fn encode_lower<'buf>(&self, buffer: &'buf mut [u8]) -> &'buf str {
+        encode(&self.0, Form::Hyphenated, false, buffer)
+    }
+    pub fn encode_upper<'buf>(&self, buffer: &'buf mut [u8]) -> &'buf str {
+        encode(&self.0, Form::Hyphenated, true, buffer)
+    }
+    pub const fn as_uuid(&self) -> &Uuid {
+        &self.0
+    }
+    pub const fn into_uuid(self) -> Uuid {
+        self.0
+    }
+}
+
+impl Display for Hyphenated {
+    fn fmt(&self, f: &mut Formatter<'_>) {
+        f.write_str(self.encode_lower(&mut Uuid::encode_buffer()))
+    }
+}
+
+impl FromStr for Hyphenated {
+    type Err = Error
+    fn from_str(s: &str) -> Result<Hyphenated, Error> {
+        error::read_as(s.as_bytes(), Form::Hyphenated).map(Hyphenated).map_err(
+            fn(wrong) { error::explain(s, wrong) },
+        )
+    }
+}
+
+impl From<Uuid> for Hyphenated {
+    fn from(uuid: Uuid) -> Hyphenated {
+        Hyphenated(uuid)
+    }
+}
+
+impl From<Hyphenated> for Uuid {
+    fn from(text: Hyphenated) -> Uuid {
+        text.0
+    }
+}
+
+impl AsRef<Uuid> for Hyphenated {
+    fn as_ref(&self) -> &Uuid {
+        &self.0
+    }
+}
+
+impl Borrow<Uuid> for Hyphenated {
+    fn borrow(&self) -> &Uuid {
+        &self.0
+    }
+}
+
+/// A UUID whose text is 32 digits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Simple(Uuid)
+
+impl Simple {
+    pub const LENGTH: usize = 32
+    pub const fn from_uuid(uuid: Uuid) -> Simple {
+        Simple(uuid)
+    }
+    /// Writes the text to the start of `buffer`, which must have [`Simple::LENGTH`] bytes.
+    pub fn encode_lower<'buf>(&self, buffer: &'buf mut [u8]) -> &'buf str {
+        encode(&self.0, Form::Simple, false, buffer)
+    }
+    pub fn encode_upper<'buf>(&self, buffer: &'buf mut [u8]) -> &'buf str {
+        encode(&self.0, Form::Simple, true, buffer)
+    }
+    pub const fn as_uuid(&self) -> &Uuid {
+        &self.0
+    }
+    pub const fn into_uuid(self) -> Uuid {
+        self.0
+    }
+}
+
+impl Display for Simple {
+    fn fmt(&self, f: &mut Formatter<'_>) {
+        f.write_str(self.encode_lower(&mut Uuid::encode_buffer()))
+    }
+}
+
+impl FromStr for Simple {
+    type Err = Error
+    fn from_str(s: &str) -> Result<Simple, Error> {
+        error::read_as(s.as_bytes(), Form::Simple).map(Simple).map_err(
+            fn(wrong) { error::explain(s, wrong) },
+        )
+    }
+}
+
+impl From<Uuid> for Simple {
+    fn from(uuid: Uuid) -> Simple {
+        Simple(uuid)
+    }
+}
+
+impl From<Simple> for Uuid {
+    fn from(text: Simple) -> Uuid {
+        text.0
+    }
+}
+
+impl AsRef<Uuid> for Simple {
+    fn as_ref(&self) -> &Uuid {
+        &self.0
+    }
+}
+
+impl Borrow<Uuid> for Simple {
+    fn borrow(&self) -> &Uuid {
+        &self.0
+    }
+}
+
+/// A UUID whose text is the form with hyphens after `urn:uuid:`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Urn(Uuid)
+
+impl Urn {
+    pub const LENGTH: usize = 45
+    pub const fn from_uuid(uuid: Uuid) -> Urn {
+        Urn(uuid)
+    }
+    /// Writes the text to the start of `buffer`, which must have [`Urn::LENGTH`] bytes.
+    pub fn encode_lower<'buf>(&self, buffer: &'buf mut [u8]) -> &'buf str {
+        encode(&self.0, Form::Urn, false, buffer)
+    }
+    pub fn encode_upper<'buf>(&self, buffer: &'buf mut [u8]) -> &'buf str {
+        encode(&self.0, Form::Urn, true, buffer)
+    }
+    pub const fn as_uuid(&self) -> &Uuid {
+        &self.0
+    }
+    pub const fn into_uuid(self) -> Uuid {
+        self.0
+    }
+}
+
+impl Display for Urn {
+    fn fmt(&self, f: &mut Formatter<'_>) {
+        f.write_str(self.encode_lower(&mut Uuid::encode_buffer()))
+    }
+}
+
+impl FromStr for Urn {
+    type Err = Error
+    fn from_str(s: &str) -> Result<Urn, Error> {
+        error::read_as(s.as_bytes(), Form::Urn).map(Urn).map_err(
+            fn(wrong) { error::explain(s, wrong) },
+        )
+    }
+}
+
+impl From<Uuid> for Urn {
+    fn from(uuid: Uuid) -> Urn {
+        Urn(uuid)
+    }
+}
+
+impl From<Urn> for Uuid {
+    fn from(text: Urn) -> Uuid {
+        text.0
+    }
+}
+
+impl AsRef<Uuid> for Urn {
+    fn as_ref(&self) -> &Uuid {
+        &self.0
+    }
+}
+
+impl Borrow<Uuid> for Urn {
+    fn borrow(&self) -> &Uuid {
+        &self.0
+    }
+}
+
+/// A UUID whose text is the form with hyphens in `{}`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Braced(Uuid)
+
+impl Braced {
+    pub const LENGTH: usize = 38
+    pub const fn from_uuid(uuid: Uuid) -> Braced {
+        Braced(uuid)
+    }
+    /// Writes the text to the start of `buffer`, which must have [`Braced::LENGTH`] bytes.
+    pub fn encode_lower<'buf>(&self, buffer: &'buf mut [u8]) -> &'buf str {
+        encode(&self.0, Form::Braced, false, buffer)
+    }
+    pub fn encode_upper<'buf>(&self, buffer: &'buf mut [u8]) -> &'buf str {
+        encode(&self.0, Form::Braced, true, buffer)
+    }
+    pub const fn as_uuid(&self) -> &Uuid {
+        &self.0
+    }
+    pub const fn into_uuid(self) -> Uuid {
+        self.0
+    }
+}
+
+impl Display for Braced {
+    fn fmt(&self, f: &mut Formatter<'_>) {
+        f.write_str(self.encode_lower(&mut Uuid::encode_buffer()))
+    }
+}
+
+impl FromStr for Braced {
+    type Err = Error
+    fn from_str(s: &str) -> Result<Braced, Error> {
+        error::read_as(s.as_bytes(), Form::Braced).map(Braced).map_err(
+            fn(wrong) { error::explain(s, wrong) },
+        )
+    }
+}
+
+impl From<Uuid> for Braced {
+    fn from(uuid: Uuid) -> Braced {
+        Braced(uuid)
+    }
+}
+
+impl From<Braced> for Uuid {
+    fn from(text: Braced) -> Uuid {
+        text.0
+    }
+}
+
+impl AsRef<Uuid> for Braced {
+    fn as_ref(&self) -> &Uuid {
+        &self.0
+    }
+}
+
+impl Borrow<Uuid> for Braced {
+    fn borrow(&self) -> &Uuid {
+        &self.0
+    }
+}

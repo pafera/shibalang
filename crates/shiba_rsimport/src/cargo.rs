@@ -593,8 +593,10 @@ impl Reader<'_> {
                 format!("`{key}` has `default-features = false`, which shiba cannot say"),
             ));
         }
+        let library = (crate::deps::table().get(key).filter(|_| package.is_none()))
+            .and_then(|entry| entry.library.clone());
         Ok(Dep {
-            key: key.to_string(),
+            key: library.unwrap_or(key.to_string()),
             package: package.unwrap_or(key).to_string(),
             renamed: package.is_some(),
             dev: false,
@@ -654,12 +656,14 @@ fn features(
         .filter_map(|on| on.strip_prefix("dep:").map(str::to_string))
         .collect();
     for dep in deps.iter().filter(|dep| dep.optional) {
+        // Its key in Cargo.toml, not the name of its library.
+        let key = if dep.renamed { &dep.key } else { &dep.package };
         findings.push(note(
             dir,
-            format!("`{}` is optional in Cargo and always on here", dep.key),
+            format!("`{key}` is optional in Cargo and always on here"),
         ));
-        if !explicit.contains(&dep.key) {
-            features.entry(dep.key.clone()).or_default();
+        if !explicit.contains(key) {
+            features.entry(key.clone()).or_default();
         }
     }
     let known: BTreeSet<String> = features.keys().cloned().collect();

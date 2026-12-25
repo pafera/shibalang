@@ -1,0 +1,58 @@
+use std::cell::{Cell, RefCell}
+use std::panic::catch_unwind
+
+use pkg::*
+
+#[test]
+fn guards_run_last_first() {
+    let said = RefCell::new(Vec::new())
+    {
+        let _a = guard((), fn(_) { said.borrow_mut().push(1) })
+        let _b = guard((), fn(_) { said.borrow_mut().push(2) })
+        said.borrow_mut().push(3)
+    }
+    assert_eq(*said.borrow(), vec![3, 2, 1])
+}
+
+#[test]
+fn the_function_gets_the_value() {
+    let last = Cell::new(0)
+    {
+        let mut list = guard(vec![1], fn(list) { last.set(list.len()) })
+        list.push(2)
+        assert_eq(list.len(), 2)
+        assert_eq(format("{list:?}"), "ScopeGuard { value: [1, 2] }")
+        list.extend([3, 4])
+        assert_eq(last.get(), 0)
+    }
+    assert_eq(last.get(), 4)
+}
+
+#[test]
+fn into_inner_ends_the_guard() {
+    let ran = Cell::new(false)
+    let kept = guard("kept".to_string(), fn(_) { ran.set(true) })
+    assert_eq(ScopeGuard::into_inner(kept), "kept")
+    assert(!ran.get(), "the guard ran")
+}
+
+#[test]
+fn a_panic_picks_the_guards() {
+    let runs = fn(fails: bool) -> (bool, bool, bool) {
+        let (always, success, unwind) = (Cell::new(false), Cell::new(false), Cell::new(false))
+        let result = catch_unwind(
+            fn() {
+                let _a = guard((), fn(_) { always.set(true) })
+                let _b = guard_on_success((), fn(_) { success.set(true) })
+                let _c = guard_on_unwind((), fn(_) { unwind.set(true) })
+                if fails {
+                    panic("on purpose")
+                }
+            },
+        )
+        assert_eq(result.is_err(), fails)
+        (always.get(), success.get(), unwind.get())
+    }
+    assert_eq(runs(false), (true, true, false))
+    assert_eq(runs(true), (true, false, true))
+}

@@ -1,0 +1,90 @@
+use std::cmp::Ordering
+use std::convert::TryFrom
+use std::fmt::{Debug, Display, Formatter}
+
+use pkg::{Error, Uuid}
+
+/// A UUID that is not the nil one.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NonNilUuid(Uuid)
+
+impl NonNilUuid {
+    pub const fn new(uuid: Uuid) -> Option<NonNilUuid> {
+        if uuid.is_nil() {
+            None
+        } else {
+            Some(NonNilUuid(uuid))
+        }
+    }
+    /// `uuid` must not be nil.
+    pub unsafe fn new_unchecked(uuid: Uuid) -> NonNilUuid {
+        NonNilUuid(uuid)
+    }
+    pub const fn get(self) -> Uuid {
+        self.0
+    }
+    pub fn new_v3(namespace: &Uuid, name: &[u8]) -> NonNilUuid {
+        NonNilUuid(Uuid::new_v3(namespace, name))
+    }
+    pub fn new_v4() -> NonNilUuid {
+        NonNilUuid(Uuid::new_v4())
+    }
+    pub fn new_v5(namespace: &Uuid, name: &[u8]) -> NonNilUuid {
+        NonNilUuid(Uuid::new_v5(namespace, name))
+    }
+    pub fn now_v7() -> NonNilUuid {
+        NonNilUuid(Uuid::now_v7())
+    }
+    pub const fn new_v8(bytes: [u8; 16]) -> NonNilUuid {
+        NonNilUuid(Uuid::new_v8(bytes))
+    }
+}
+
+impl Debug for NonNilUuid {
+    fn fmt(&self, f: &mut Formatter<'_>) {
+        Display::fmt(&self.0, f)
+    }
+}
+
+impl Display for NonNilUuid {
+    fn fmt(&self, f: &mut Formatter<'_>) {
+        Display::fmt(&self.0, f)
+    }
+}
+
+impl PartialEq<Uuid> for NonNilUuid {
+    fn eq(&self, other: &Uuid) -> bool {
+        self.0 == *other
+    }
+}
+
+impl PartialEq<NonNilUuid> for Uuid {
+    fn eq(&self, other: &NonNilUuid) -> bool {
+        *self == other.0
+    }
+}
+
+impl PartialOrd<Uuid> for NonNilUuid {
+    fn partial_cmp(&self, other: &Uuid) -> Option<Ordering> {
+        self.0.partial_cmp(other)
+    }
+}
+
+impl PartialOrd<NonNilUuid> for Uuid {
+    fn partial_cmp(&self, other: &NonNilUuid) -> Option<Ordering> {
+        self.partial_cmp(&other.0)
+    }
+}
+
+impl From<NonNilUuid> for Uuid {
+    fn from(non_nil: NonNilUuid) -> Uuid {
+        non_nil.0
+    }
+}
+
+impl TryFrom<Uuid> for NonNilUuid {
+    type Error = Error
+    fn try_from(uuid: Uuid) -> Result<NonNilUuid, Error> {
+        NonNilUuid::new(uuid).ok_or_else(Error::nil)
+    }
+}

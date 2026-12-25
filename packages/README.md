@@ -92,10 +92,12 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_fancy_regex`](rs_fancy_regex/README.md) | regular expressions with look-around, as `fancy-regex` |
 | [`rs_futures`](rs_futures/README.md) | streams, sinks and `join_all` on threads, as `futures` 0.3 |
 | [`rs_getrandom`](rs_getrandom/README.md) | random bytes, as `getrandom` |
+| [`rs_hex`](rs_hex/README.md) | hexadecimal text, as `hex` 0.4 |
 | [`rs_hmac`](rs_hmac/README.md) | HMAC over SHA-1 and SHA-2, as `hmac` |
 | [`rs_http`](rs_http/README.md) | the types of `http` 1 |
 | [`rs_keyring_core`](rs_keyring_core/README.md) | passwords, as `keyring-core` 1 |
 | [`rs_libc`](rs_libc/README.md) | process, user and clock calls of `libc` |
+| [`rs_md_5`](rs_md_5/README.md) | MD5, as `md-5` 0.10 |
 | [`rs_plist`](rs_plist/README.md) | property lists, as `plist` |
 | [`rs_portable_pty`](rs_portable_pty/README.md) | programs in a terminal, as `portable-pty` |
 | [`rs_rand`](rs_rand/README.md) | the common part of `rand` 0.9 |
@@ -103,6 +105,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_ring`](rs_ring/README.md) | ECDSA, ECDH, HKDF and AEAD through OpenSSL, as `ring` 0.17 |
 | [`rs_rusqlite`](rs_rusqlite/README.md) | SQLite, as `rusqlite` |
 | [`rs_rust_decimal`](rs_rust_decimal/README.md) | decimal numbers, as `rust_decimal` 1.43 |
+| [`rs_scopeguard`](rs_scopeguard/README.md) | code at the end of a scope, as `scopeguard` 1 |
 | [`rs_sha1`](rs_sha1/README.md) | SHA-1, as `sha1` |
 | [`rs_sha2`](rs_sha2/README.md) | SHA-256 and SHA-512, as `sha2` |
 | [`rs_sqlparser`](rs_sqlparser/README.md) | SQL to a syntax tree, as `sqlparser` 0.63 |
@@ -115,6 +118,8 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_tracing`](rs_tracing/README.md) | events and levels, as `tracing` 0.1 |
 | [`rs_tracing_subscriber`](rs_tracing_subscriber/README.md) | events as text, as `tracing-subscriber` 0.3 |
 | [`rs_tungstenite`](rs_tungstenite/README.md) | WebSockets, as `tungstenite` 0.27 |
+| [`rs_uuid`](rs_uuid/README.md) | UUIDs, as `uuid` 1 |
+| [`rs_zeroize`](rs_zeroize/README.md) | wiping secrets from memory, as `zeroize` 1 |
 | [`rs_zip`](rs_zip/README.md) | ZIP archives, as `zip` |
 
 ## Working on a package

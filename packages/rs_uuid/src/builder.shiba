@@ -1,0 +1,90 @@
+use pkg::{Bytes, Error, Uuid, Variant, Version}
+
+/// Sets the fields of a UUID.
+#[derive(Clone, Copy, Debug)]
+pub struct Builder(Uuid)
+
+impl Builder {
+    pub const fn from_bytes(b: Bytes) -> Builder {
+        Builder(Uuid::from_bytes(b))
+    }
+    pub const fn from_bytes_le(b: Bytes) -> Builder {
+        Builder(Uuid::from_bytes_le(b))
+    }
+    pub const fn from_md5_bytes(md5_bytes: Bytes) -> Builder {
+        Builder::stamped(md5_bytes, 3)
+    }
+    pub const fn from_random_bytes(random_bytes: Bytes) -> Builder {
+        Builder::stamped(random_bytes, 4)
+    }
+    pub const fn from_sha1_bytes(sha1_bytes: Bytes) -> Builder {
+        Builder::stamped(sha1_bytes, 5)
+    }
+    pub const fn from_custom_bytes(custom_bytes: Bytes) -> Builder {
+        Builder::stamped(custom_bytes, 8)
+    }
+    /// Version 7: 48 bits of `millis`, then the bytes, less the bits of version and
+    /// variant.
+    pub fn from_unix_timestamp_millis(millis: u64, counter_random_bytes: &[u8; 10]) -> Builder {
+        let mut bytes = [0u8; 16]
+        bytes[..6].copy_from_slice(&millis.to_be_bytes()[2..])
+        bytes[6..].copy_from_slice(counter_random_bytes)
+        Builder::stamped(bytes, 7)
+    }
+    const fn stamped(bytes: Bytes, version: u8) -> Builder {
+        let mut bytes = bytes
+        bytes[6] = (bytes[6] & 0x0f) | (version << 4)
+        bytes[8] = (bytes[8] & 0x3f) | 0x80
+        Builder(Uuid::from_bytes(bytes))
+    }
+    pub fn from_slice(b: &[u8]) -> Result<Builder, Error> {
+        Ok(Builder(Uuid::from_slice(b)?))
+    }
+    pub fn from_slice_le(b: &[u8]) -> Result<Builder, Error> {
+        Ok(Builder(Uuid::from_slice_le(b)?))
+    }
+    pub const fn from_fields(d1: u32, d2: u16, d3: u16, d4: &[u8; 8]) -> Builder {
+        Builder(Uuid::from_fields(d1, d2, d3, d4))
+    }
+    pub const fn from_fields_le(d1: u32, d2: u16, d3: u16, d4: &[u8; 8]) -> Builder {
+        Builder(Uuid::from_fields_le(d1, d2, d3, d4))
+    }
+    pub const fn from_u128(v: u128) -> Builder {
+        Builder(Uuid::from_u128(v))
+    }
+    pub const fn from_u128_le(v: u128) -> Builder {
+        Builder(Uuid::from_u128_le(v))
+    }
+    pub const fn nil() -> Builder {
+        Builder(Uuid::nil())
+    }
+    pub fn set_variant(&mut self, v: Variant) -> &mut Builder {
+        *self = self.with_variant(v)
+        self
+    }
+    pub const fn with_variant(self, v: Variant) -> Builder {
+        let mut bytes = self.0.into_bytes()
+        bytes[8] = match v {
+            Variant::NCS => bytes[8] & 0x7f
+            Variant::RFC4122 => (bytes[8] & 0x3f) | 0x80
+            Variant::Microsoft => (bytes[8] & 0x1f) | 0xc0
+            Variant::Future => bytes[8] | 0xe0
+        }
+        Builder(Uuid::from_bytes(bytes))
+    }
+    pub fn set_version(&mut self, v: Version) -> &mut Builder {
+        *self = self.with_version(v)
+        self
+    }
+    pub const fn with_version(self, v: Version) -> Builder {
+        let mut bytes = self.0.into_bytes()
+        bytes[6] = (bytes[6] & 0x0f) | ((v as u8) << 4)
+        Builder(Uuid::from_bytes(bytes))
+    }
+    pub const fn as_uuid(&self) -> &Uuid {
+        &self.0
+    }
+    pub const fn into_uuid(self) -> Uuid {
+        self.0
+    }
+}

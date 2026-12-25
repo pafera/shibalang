@@ -1,0 +1,102 @@
+//! Code that runs at the end of a scope, with the API of the Rust crate
+//! `scopeguard` 1.
+use std::fmt
+use std::marker::PhantomData
+use std::ops::{Deref, DerefMut}
+
+/// Whether a guard's function runs.
+pub trait Strategy {
+    fn should_run() -> bool
+}
+
+#[derive(Debug)]
+pub enum Always {}
+
+/// Only while a panic unwinds.
+#[derive(Debug)]
+pub enum OnUnwind {}
+
+/// Only when no panic unwinds.
+#[derive(Debug)]
+pub enum OnSuccess {}
+
+impl Strategy for Always {
+    fn should_run() -> bool {
+        true
+    }
+}
+
+impl Strategy for OnUnwind {
+    fn should_run() -> bool {
+        std::thread::panicking()
+    }
+}
+
+impl Strategy for OnSuccess {
+    fn should_run() -> bool {
+        !std::thread::panicking()
+    }
+}
+
+/// A value, and a function that gets it when the guard goes out of scope.
+pub struct ScopeGuard<T, F, S = Always> where F: FnOnce(T), S: Strategy {
+    /// `None` once taken, which only the end of the guard does.
+    held: Option<(T, F)>
+    strategy: PhantomData<S>
+}
+
+impl<T, F, S> ScopeGuard<T, F, S> where F: FnOnce(T), S: Strategy {
+    pub fn with_strategy(v: T, dropfn: F) -> ScopeGuard<T, F, S> {
+        ScopeGuard { held: Some((v, dropfn)), strategy: PhantomData }
+    }
+    /// The value; the function does not run.
+    pub fn into_inner(guard: ScopeGuard<T, F, S>) -> T {
+        let mut guard = guard
+        let (value, _) = guard.held.take().unwrap()
+        value
+    }
+}
+
+/// `dropfn` gets `v` at the end of the scope, also in a panic.
+pub fn guard<T, F>(v: T, dropfn: F) -> ScopeGuard<T, F, Always> where F: FnOnce(T) {
+    ScopeGuard::with_strategy(v, dropfn)
+}
+
+/// [`guard`], but not in a panic.
+pub fn guard_on_success<T, F>(v: T, dropfn: F) -> ScopeGuard<T, F, OnSuccess> where F: FnOnce(T) {
+    ScopeGuard::with_strategy(v, dropfn)
+}
+
+/// [`guard`], but only in a panic.
+pub fn guard_on_unwind<T, F>(v: T, dropfn: F) -> ScopeGuard<T, F, OnUnwind> where F: FnOnce(T) {
+    ScopeGuard::with_strategy(v, dropfn)
+}
+
+impl<T, F, S> Deref for ScopeGuard<T, F, S> where F: FnOnce(T), S: Strategy {
+    type Target = T
+    fn deref(&self) -> &T {
+        &self.held.as_ref().unwrap().0
+    }
+}
+
+impl<T, F, S> DerefMut for ScopeGuard<T, F, S> where F: FnOnce(T), S: Strategy {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.held.as_mut().unwrap().0
+    }
+}
+
+impl<T, F, S> Drop for ScopeGuard<T, F, S> where F: FnOnce(T), S: Strategy {
+    fn drop(&mut self) {
+        if let Some((value, dropfn)) = self.held.take() {
+            if S::should_run() {
+                dropfn(value)
+            }
+        }
+    }
+}
+
+impl<T, F, S> fmt::Debug for ScopeGuard<T, F, S> where T: fmt::Debug, F: FnOnce(T), S: Strategy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.debug_struct("ScopeGuard").field("value", &**self).finish()
+    }
+}

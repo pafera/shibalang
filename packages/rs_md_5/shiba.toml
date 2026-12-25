@@ -1,0 +1,8 @@
+[package]
+name = "rs_md_5"
+version = "0.1.0"
+description = "MD5 with the API of the Rust crate md-5, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies]
+rs_sha2 = { path = "../rs_sha2" }

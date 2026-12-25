@@ -1,0 +1,106 @@
+use std::json
+
+use pkg::*
+
+#[test]
+fn values() {
+    let mut key = [7u8; 32]
+    key.zeroize()
+    assert_eq(key, [0; 32])
+    let mut mixed = (5u32, true, 'x', 1.5, [3i64; 2])
+    mixed.zeroize()
+    assert_eq(mixed, (0, false, '\0', 0.0, [0; 2]))
+    let mut some = Some(vec![1u16])
+    some.zeroize()
+    assert_eq(some, None)
+    let mut boxed = Box::new(9u64)
+    boxed.zeroize()
+    assert_eq(*boxed, 0)
+    let mut part = [1u8, 2, 3]
+    part[1..].zeroize()
+    assert_eq(part, [1, 0, 0])
+}
+
+/// The bytes of memory that belongs to the value still.
+fn memory(place: *const u8, size: usize) -> Vec<u8> {
+    (0..size).map(
+        fn(i) {
+            unsafe {
+                *place.add(i)
+            }
+        },
+    ).collect()
+}
+
+#[test]
+fn the_memory_of_a_vector_and_a_string() {
+    let mut list: Vec<u8> = Vec::with_capacity(64)
+    list.extend([9u8; 40])
+    list.truncate(10)
+    list.zeroize()
+    assert(list.is_empty() && list.capacity() >= 64, &format("{} bytes", list.capacity()))
+    assert_eq(memory(list.as_ptr(), 40), vec![0u8; 40])
+    let mut text = String::with_capacity(64)
+    text.push_str("a secret in memory")
+    let place = text.as_ptr()
+    text.zeroize()
+    assert_eq(text, "")
+    assert_eq(text.as_ptr(), place)
+    assert_eq(memory(place, 18), vec![0u8; 18])
+}
+
+struct Watched<'a> {
+    secret: u8
+    wiped: &'a std::cell::Cell<u32>
+}
+
+impl Zeroize for Watched<'_> {
+    fn zeroize(&mut self) {
+        self.secret.zeroize()
+        self.wiped.set(self.wiped.get() + 1)
+    }
+}
+
+#[test]
+fn boxes() {
+    let mut bytes: Box<[u8]> = vec![1u8, 2].into_boxed_slice()
+    bytes.zeroize()
+    assert_eq(&*bytes, &[0u8, 0])
+    let mut text: Box<str> = "ab".into()
+    text.zeroize()
+    assert_eq(&*text, "\0\0")
+}
+
+struct Own(u8)
+
+impl ZeroizeOnDrop for Own {}
+
+/// As `drop` is written for `#[derive(ZeroizeOnDrop)]`.
+#[test]
+fn a_field_is_wiped_or_left() {
+    use pkg::derive::{Leave, Wipe}
+    let mut own = Own(1)
+    let mut plain = 1u8
+    (&mut own).wipe_or_leave()
+    (&mut plain).wipe_or_leave()
+    assert_eq((own.0, plain), (1, 0))
+}
+
+#[test]
+fn zeroizing_wipes_when_dropped() {
+    let wiped = std::cell::Cell::new(0)
+    {
+        let mut held = Zeroizing::new(Watched { secret: 1, wiped: &wiped })
+        held.secret = 2
+        assert_eq(held.secret, 2)
+        assert_eq(wiped.get(), 0)
+        assert_eq(format("{held:?}"), "Zeroizing { .. }")
+    }
+    assert_eq(wiped.get(), 1)
+    let secret = Zeroizing::from("key".to_string())
+    assert_eq(secret.len(), 3)
+    assert(secret.clone() == secret, "a copy")
+    let text = json::to_string(&secret)
+    assert_eq(text, "\"key\"")
+    assert(json::from_str::<Zeroizing<String>>(&text).unwrap() == secret, "from JSON")
+}
