@@ -45,8 +45,8 @@ choose the parent.
 
 Differences from Rust:
 
-- `shibac import` writes each span macro as `Span::none()`, so an imported program makes
-  no spans until they are written as above.
+- `shibac import` writes each span macro as above. The values of its fields are computed
+  even when nothing receives the span.
 - An event's name is `event`, not `event src/main.rs:12`, and its `file`, `line` and
   `module_path` are `None`.
 - An event's bare field that is a `&dyn Error` is its `Debug` text, and `record_error` is not

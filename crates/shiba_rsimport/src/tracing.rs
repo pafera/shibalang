@@ -1,4 +1,4 @@
-//! R23: the event macros of `tracing`, as calls of its stand-in; a span is none.
+//! R23: the macros of `tracing`, as calls of its stand-in.
 
 use proc_macro2::{Group, TokenStream};
 use syn::ext::IdentExt;
@@ -26,54 +26,117 @@ pub fn rewrite(
     }
     let mut done = 0;
     for found in calls::of(text, file, crates, "tracing") {
-        let level = match found.name.as_str() {
-            "error" | "warn" | "info" | "debug" | "trace" => found.name.to_uppercase(),
-            "span" | "error_span" | "warn_span" | "info_span" | "debug_span" | "trace_span" => {
-                if let Some(group) = found.given.filter(|_| found.start >= done) {
-                    done = end(&group);
-                    let new = format!("{}::Span::none()", found.head);
-                    edits.replace(found.start..done, new);
-                    count(&mut out.counts, RULE, 1);
-                }
-                continue;
+        let name = found.name.as_str();
+        let level = match name.strip_suffix("_span").unwrap_or(name) {
+            "error" | "warn" | "info" | "debug" | "trace" => {
+                let level = name.strip_suffix("_span").unwrap_or(name).to_uppercase();
+                Some(format!("{}::Level::{level}", found.head))
             }
+            "span" | "enabled" => None,
             _ => continue,
         };
         // One in another's arguments stays, and so is an error.
         let Some(group) = found.given.filter(|_| found.start >= done) else {
             continue;
         };
-        let Ok(event) = (|input: ParseStream| event(input, text)).parse2(group.stream()) else {
-            continue;
-        };
         let head = &found.head;
-        let target = event.target.unwrap_or_else(|| {
+        let here = || {
             let path = std::iter::once(module).chain(found.within.iter().map(String::as_str));
             format!("{:?}", path.collect::<Vec<_>>().join("::"))
-        });
-        let fields: Vec<String> = (event.fields.iter())
-            .map(|field| {
-                let value = match field.shown {
-                    Shown::Display => format!("format!(\"{{}}\", {})", field.value),
-                    Shown::Debug => format!("format!(\"{{:?}}\", {})", field.value),
-                    Shown::Value => format!("{head}::value(&{})", field.value),
-                };
-                format!("({:?}, {value})", field.name)
-            })
-            .collect();
-        let message = match event.message {
-            Some(message) => format!("&format!({message})"),
-            None => "\"\"".to_string(),
         };
-        let new = format!(
-            "if {head}::enabled({head}::Level::{level}, {target}) {{ \
-             {head}::event({head}::Level::{level}, {target}, {message}, &[{}]) }}",
-            fields.join(", ")
-        );
+        let new = if name == "span" || name == "enabled" || name.ends_with("_span") {
+            let parse = |input: ParseStream| span(input, text, level.clone(), name != "enabled");
+            let Ok(span) = parse.parse2(group.stream()) else {
+                continue;
+            };
+            let target = span.target.unwrap_or_else(here);
+            let level = span.level;
+            match (span.name, span.parent) {
+                (None, _) => format!("{head}::enabled({level}, {target})"),
+                (Some(name), None) => {
+                    let values = values(&span.fields, head);
+                    format!("{head}::span({level}, {target}, {name}, &[{values}])")
+                }
+                (Some(name), Some(parent)) => {
+                    let values = values(&span.fields, head);
+                    let start = match parent.as_str() {
+                        "None" => "new_root(".to_string(),
+                        _ => format!("child_of({parent}, "),
+                    };
+                    format!(
+                        "{head}::Span::{start}\
+                         {head}::Metadata::new({name}, {target}, {level}, None, None, None), \
+                         &[{values}])"
+                    )
+                }
+            }
+        } else {
+            let Ok(event) = (|input: ParseStream| event(input, text)).parse2(group.stream()) else {
+                continue;
+            };
+            let level = level.unwrap_or_default();
+            let target = event.target.clone().unwrap_or_else(here);
+            sent(&event, head, &level, &target)
+        };
         done = end(&group);
         edits.replace(found.start..done, new);
         count(&mut out.counts, RULE, 1);
     }
+}
+
+/// The call that sends `event`.
+fn sent(event: &Event, head: &str, level: &str, target: &str) -> String {
+    let fields: Vec<String> = (event.fields.iter())
+        .map(|field| {
+            let value = match field.shown {
+                Shown::Display => format!("format!(\"{{}}\", {})", field.value),
+                Shown::Debug => format!("format!(\"{{:?}}\", {})", field.value),
+                Shown::Value => format!("{head}::value(&{})", field.value),
+            };
+            format!("({:?}, {value})", field.name)
+        })
+        .collect();
+    let message = match &event.message {
+        Some(message) => format!("&format!({message})"),
+        None => "\"\"".to_string(),
+    };
+    format!(
+        "if {head}::enabled({level}, {target}) {{ \
+         {head}::event({level}, {target}, {message}, &[{}]) }}",
+        fields.join(", ")
+    )
+}
+
+/// `value`, so that a `&` before it is of all of it.
+fn whole(value: &str) -> String {
+    match syn::parse_str::<Expr>(value) {
+        Ok(
+            Expr::Path(_)
+            | Expr::Field(_)
+            | Expr::Lit(_)
+            | Expr::Call(_)
+            | Expr::MethodCall(_)
+            | Expr::Macro(_)
+            | Expr::Index(_)
+            | Expr::Paren(_),
+        ) => value.to_string(),
+        _ => format!("({value})"),
+    }
+}
+
+/// The fields of a span, which keep their types.
+fn values(fields: &[Field], head: &str) -> String {
+    let fields: Vec<String> = (fields.iter())
+        .map(|field| {
+            let value = match field.shown {
+                Shown::Display => format!("{head}::field::display(&{})", whole(&field.value)),
+                Shown::Debug => format!("{head}::field::debug(&{})", whole(&field.value)),
+                Shown::Value => format!("&{}", field.value),
+            };
+            format!("({:?}, {head}::field::of({value}))", field.name)
+        })
+        .collect();
+    fields.join(", ")
 }
 
 fn end(group: &Group) -> usize {
@@ -103,6 +166,60 @@ enum Shown {
 
 mod word {
     syn::custom_keyword!(target);
+    syn::custom_keyword!(parent);
+}
+
+struct Span {
+    target: Option<String>,
+    parent: Option<String>,
+    level: String,
+    /// None for `enabled!`.
+    name: Option<String>,
+    fields: Vec<Field>,
+}
+
+/// `level` is the macro's own, or comes first.
+fn span(input: ParseStream, text: &str, level: Option<String>, named: bool) -> syn::Result<Span> {
+    let (mut target, mut parent) = (None, None);
+    while (input.peek(word::target) || input.peek(word::parent)) && input.peek2(Token![:]) {
+        let to = if input.peek(word::target) {
+            &mut target
+        } else {
+            &mut parent
+        };
+        syn::Ident::parse_any(input)?;
+        input.parse::<Token![:]>()?;
+        *to = Some(text[range(&input.parse::<Expr>()?)].to_string());
+        input.parse::<Token![,]>()?;
+    }
+    let level = match level {
+        Some(level) => level,
+        None => {
+            let level = text[range(&input.parse::<Expr>()?)].to_string();
+            if !input.is_empty() {
+                input.parse::<Token![,]>()?;
+            }
+            level
+        }
+    };
+    let mut name = None;
+    if named {
+        name = Some(text[range(&input.parse::<Expr>()?)].to_string());
+        if !input.is_empty() {
+            input.parse::<Token![,]>()?;
+        }
+    }
+    let rest = event(input, text)?;
+    if rest.message.is_some() || rest.target.is_some() || !named && !rest.fields.is_empty() {
+        return Err(input.error("another form"));
+    }
+    Ok(Span {
+        target,
+        parent,
+        level,
+        name,
+        fields: rest.fields,
+    })
 }
 
 fn event(input: ParseStream, text: &str) -> syn::Result<Event> {
@@ -230,11 +347,35 @@ mod tests {
     }
 
     #[test]
-    fn a_span_is_none() {
-        assert_eq!(
-            after("use tracing::{info_span, Span};\nfn f() -> Span { info_span!(\"m\", a = tracing::field::Empty) }\n"),
-            "use tracing::Span;\nfn f() -> Span { tracing::Span::none() }\n"
-        );
+    fn a_span_is_a_call() {
+        for (rust, wanted) in [
+            (
+                "info_span!(\"m\", a.b = %x.y(), n = 1, z, e = tracing::field::Empty,)",
+                "tracing::span(tracing::Level::INFO, \"app::a\", \"m\", \
+                 &[(\"a.b\", tracing::field::of(tracing::field::display(&x.y()))), \
+                 (\"n\", tracing::field::of(&1)), (\"z\", tracing::field::of(&z)), \
+                 (\"e\", tracing::field::of(&tracing::field::Empty))])",
+            ),
+            (
+                "span!(target: \"t\", Level::WARN, \"m\", q = ?a + b)",
+                "tracing::span(Level::WARN, \"t\", \"m\", \
+                 &[(\"q\", tracing::field::of(tracing::field::debug(&(a + b))))])",
+            ),
+            (
+                "span!(parent: &p, Level::WARN, \"m\")",
+                "tracing::Span::child_of(&p, tracing::Metadata::new(\"m\", \"app::a\", \
+                 Level::WARN, None, None, None), &[])",
+            ),
+            (
+                "tracing::enabled!(Level::WARN)",
+                "tracing::enabled(Level::WARN, \"app::a\")",
+            ),
+        ] {
+            let text =
+                |body: &str, uses: &str| format!("use tracing::{uses};\nfn f() {{ g({body}) }}\n");
+            let new = after(&text(rust, "{info_span, span, Level}"));
+            assert_eq!(new, text(wanted, "Level"));
+        }
     }
 
     #[test]
@@ -243,6 +384,7 @@ mod tests {
             "fn f() { tracing::info!({ a = 1 }, \"m\"); }\n",
             "fn f() { tracing::info!(\"quoted\" = 1, \"m\"); }\n",
             "fn f() { tracing::info!(parent: &s, \"m\"); }\n",
+            "fn f() { tracing::info_span!(\"m\", \"quoted\" = 1); }\n",
             "use log::warn;\nfn f() { warn!(\"m\"); }\n",
         ] {
             assert_eq!(after(text), text);

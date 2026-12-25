@@ -154,7 +154,7 @@ differs = "`sqlx`: PostgreSQL only, over TCP; a hook of a pool is a plain closur
 differs = "`apple-native-keyring-store`: reads all open keychains, not the login keychain alone; a cancelled dialog is `NoStorageAccess`, not `PlatformFailure`; `keychain` may be `User` only"
 
 [tracing]
-differs = "`tracing`: a filter directive names targets only, so `[span]` is an error; no span is recorded, so an event does not name the spans around it"
+differs = "`tracing`: a filter directive names targets only, so `[span]` is an error; the values of a span's fields are computed even when nothing receives the span"
 drop = ["error", "warn", "info", "debug", "trace", "span", "error_span", "warn_span", "info_span", "debug_span", "trace_span"]
 package = "log"
 

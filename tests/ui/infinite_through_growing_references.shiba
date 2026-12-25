@@ -1,0 +1,15 @@
+struct W<T> { //~ E0727 1:1
+    a: Option<W<&'static T>>
+    b: Option<W<*const T>>
+    c: Option<W<(T, T)>>
+    t: T
+}
+
+struct H {
+    w: W<i32>
+}
+
+fn main() {
+    let h: Option<H> = None
+    println("{}", h.is_none())
+}

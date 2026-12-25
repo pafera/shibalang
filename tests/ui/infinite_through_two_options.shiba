@@ -1,9 +1,9 @@
 struct N { //~ E0727 1:1
-    o: Option<S>,
+    o: Option<S>
 }
 
 struct S {
-    a: Option<N>,
+    a: Option<N>
 }
 
 fn main() {

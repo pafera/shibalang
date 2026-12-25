@@ -188,7 +188,7 @@ fn needs_drop_in(
                 return false;
             }
             // Glue for nothing is empty; a drop left out is a leak.
-            if shiba_typeck::grows(stack, def, size) {
+            if shiba_typeck::grows(stack, def, size, done.len()) {
                 return true;
             }
             let Some(adt) = ctxt.adt_def(def) else {
