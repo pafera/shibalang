@@ -316,6 +316,7 @@ fn names(text: &str, file: &syn::File, crates: &Crate, edits: &mut Edits, out: &
         sorts: Locals::default(),
         scope: Scope::of(file),
         poison: BTreeSet::new(),
+        errs: false,
         of: None,
         crates,
         holders: comments::holders(file),
@@ -338,6 +339,8 @@ struct Names<'a> {
     scope: Scope,
     /// Where the closures start that are given an error.
     poison: BTreeSet<usize>,
+    /// Whether an `Err(..)` pattern here is of what a lock gave.
+    errs: bool,
     /// The type whose `impl` this is.
     of: Option<String>,
     crates: &'a Crate,
@@ -620,8 +623,12 @@ impl<'ast> Visit<'ast> for Names<'_> {
         for (at, part) in pattern.elems.iter().enumerate() {
             if let syn::Pat::Ident(name) = part {
                 let sort = match on.as_str() {
-                    // The error of a lock.
-                    "Err" | "Poisoned" => Sort::Other,
+                    "Poisoned" => Sort::Other,
+                    "Err" if self.errs => Sort::Other,
+                    "Err" => Sort::Unknown,
+                    _ if pattern.path.segments.len() > 1 || self.crates.variants.contains(&on) => {
+                        Sort::Unknown
+                    }
                     _ => self.crates.sort_of_field(&format!("{on}.{at}")),
                 };
                 self.sorts.put(&name.ident, sort, None);
@@ -724,10 +731,10 @@ impl<'ast> Visit<'ast> for Names<'_> {
             ));
             return;
         }
-        if ["unwrap_or_else", "map_err", "or_else", "map_or_else"]
+        let handles = ["unwrap_or_else", "map_err", "or_else", "map_or_else"]
             .iter()
-            .any(|name| call.method == name)
-        {
+            .any(|name| call.method == name);
+        if handles && locks::fails(&call.receiver) {
             self.poison
                 .extend(call.args.first().map(|given| range(given).start));
         }
@@ -808,10 +815,22 @@ impl<'ast> Visit<'ast> for Names<'_> {
     }
 
     fn visit_expr_let(&mut self, test: &'ast syn::ExprLet) {
-        visit::visit_expr_let(self, test);
+        // The value is read before the names are new.
+        self.visit_expr(&test.expr);
+        let outer = std::mem::replace(&mut self.errs, locks::fails(&test.expr));
+        self.visit_pat(&test.pat);
+        self.errs = outer;
         if is_ok_of(&test.pat) {
             self.guard(&test.expr);
         }
+    }
+
+    fn visit_expr_if(&mut self, choice: &'ast syn::ExprIf) {
+        self.scoped(|names| visit::visit_expr_if(names, choice));
+    }
+
+    fn visit_expr_while(&mut self, again: &'ast syn::ExprWhile) {
+        self.scoped(|names| visit::visit_expr_while(names, again));
     }
 
     fn visit_local(&mut self, local: &'ast syn::Local) {
@@ -863,7 +882,13 @@ impl<'ast> Visit<'ast> for Names<'_> {
     }
 
     fn visit_expr_match(&mut self, choice: &'ast syn::ExprMatch) {
-        visit::visit_expr_match(self, choice);
+        self.visit_expr(&choice.expr);
+        let outer = self.errs;
+        for arm in &choice.arms {
+            self.errs = locks::fails(&choice.expr);
+            self.visit_arm(arm);
+        }
+        self.errs = outer;
         if choice.arms.iter().any(|arm| is_ok_of(&arm.pat)) {
             self.guard(&choice.expr);
         }

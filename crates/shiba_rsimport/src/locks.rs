@@ -45,6 +45,18 @@ const OTHERS: [&str; 24] = [
     "Response",
 ];
 
+/// The crates with locks whose `into_inner` gives what they held.
+const FOREIGN: [&str; 8] = [
+    "tokio",
+    "tokio_util",
+    "parking_lot",
+    "async_std",
+    "async_lock",
+    "futures",
+    "futures_util",
+    "spin",
+];
+
 /// What makes a value of the type before it.
 const MAKERS: [&str; 4] = ["new", "default", "from", "const_new"];
 
@@ -76,12 +88,18 @@ impl Scope {
     }
 
     /// `path` from its root, as far as this file tells; empty if it is not clear.
-    pub fn full(&self, path: Vec<String>) -> Vec<String> {
-        match path.first().and_then(|first| self.names.get(first)) {
-            Some(Some(from)) if *from != path => from.iter().chain(&path[1..]).cloned().collect(),
-            Some(None) => Vec::new(),
-            _ => path,
+    pub fn full(&self, mut path: Vec<String>) -> Vec<String> {
+        // One `use` may start with the name of another.
+        for _ in 0..8 {
+            match path.first().and_then(|first| self.names.get(first)) {
+                Some(Some(from)) if from.first() != path.first() => {
+                    path = from.iter().chain(&path[1..]).cloned().collect();
+                }
+                Some(None) => return Vec::new(),
+                _ => break,
+            }
         }
+        path
     }
 }
 
@@ -142,11 +160,15 @@ impl Crate {
         if last == "Mutex" || last == "RwLock" {
             return match first.as_str() {
                 "std" => Sort::Lock,
-                "crate" | "self" | "super" => Sort::Unknown,
-                _ if self.defined.contains(last) => Sort::Unknown,
-                _ if path.len() == 1 && scope.starred => Sort::Unknown,
-                _ if path.len() == 1 => Sort::Lock,
-                _ => Sort::Other,
+                first if FOREIGN.contains(&first) => Sort::Other,
+                _ if path.len() > 1 || self.defined.contains(last) || scope.starred => {
+                    Sort::Unknown
+                }
+                // It may come through a `use super::*`.
+                _ => match self.imported.get(last) {
+                    Some(all) if all.iter().any(|path| path[0] != "std") => Sort::Unknown,
+                    _ => Sort::Lock,
+                },
             };
         }
         if let Some(words) = self.aliases.get(last) {
@@ -174,7 +196,12 @@ impl Crate {
 
     /// What a call of `path`, in full, gives.
     fn sort_of_call(&self, path: &[String], scope: &Scope) -> Sort {
+        let known = |name: &str| self.gives.contains_key(name);
         match split(path) {
+            // A function of the project's own.
+            ([.., of], Some(function)) if known(&format!("{of}::{function}")) => {
+                self.sort_of_function(&format!("{of}::{function}"))
+            }
             (ty @ [_, ..], Some(function)) if MAKERS.contains(&function) => {
                 self.sort_of_type(ty, scope)
             }
@@ -212,7 +239,11 @@ impl Locals {
             Expr::Reference(inner) => return self.made_with(&inner.expr),
             _ => return None,
         };
-        split(&path).0.last().cloned()
+        // Of `P::pair()` only the function tells.
+        let (ty, function) = split(&path);
+        ty.last()
+            .filter(|_| function.is_none_or(|name| MAKERS.contains(&name)))
+            .cloned()
     }
 
     /// What `value` is, in a method of the type `of`.
@@ -239,6 +270,7 @@ impl Locals {
                 };
                 match self.0.get(&name) {
                     Some((sort, _)) => *sort,
+                    None if crates.defined.contains(&name) => crates.sort_of_type(&[name], scope),
                     None if name.chars().all(|c| !c.is_lowercase()) => crates.sort_of_field(&name),
                     None if name == "self" => of.map_or(Sort::Unknown, |of| {
                         crates.sort_of_type(&[of.to_string()], scope)
@@ -267,7 +299,11 @@ impl Locals {
             Expr::MethodCall(call) => match call.method.to_string().as_str() {
                 "clone" => sort(&call.receiver),
                 "unwrap" | "expect" => taken(&call.receiver).map_or(Sort::Unknown, sort),
-                method => crates.sort_of_function(method),
+                // One of `std` may have that name too.
+                method => match crates.sort_of_function(method) {
+                    Sort::Other => Sort::Unknown,
+                    sort => sort,
+                },
             },
             Expr::Call(call) => {
                 let Expr::Path(path) = &*call.func else {
@@ -290,6 +326,22 @@ impl Locals {
             }
             _ => Sort::Unknown,
         }
+    }
+}
+
+/// Whether the error of `value` is one of a lock.
+pub fn fails(value: &Expr) -> bool {
+    match value {
+        Expr::MethodCall(call) => {
+            let name = call.method.to_string();
+            let name = name.strip_prefix("try_").unwrap_or(&name);
+            matches!(name, "lock" | "read" | "write" | "into_inner" | "get_mut")
+                && call.args.is_empty()
+                || name.starts_with("wait")
+        }
+        Expr::Paren(inner) => fails(&inner.expr),
+        Expr::Reference(inner) => fails(&inner.expr),
+        _ => false,
     }
 }
 

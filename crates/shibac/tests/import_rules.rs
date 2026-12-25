@@ -2628,3 +2628,58 @@ fn main() {
     );
     has(&found, "src/main.rs:8 if this is of a lock");
 }
+
+/// A lock through a module of the project, or an `Err` that is not of a lock, is not known; one
+/// through `use super::*` is what the project imports.
+#[test]
+fn a_lock_through_a_module_is_known_or_reported() {
+    let run = |main: &str, module: &str| {
+        let manifest = format!("{}[dependencies]\ntokio = \"1\"\n", MANIFEST.1);
+        let dir = tree(&[
+            (MANIFEST.0, &manifest),
+            ("rs/src/main.rs", main),
+            ("rs/src/other.rs", module),
+        ]);
+        let (data, _) = import(&dir);
+        let (_, _, all) = shibac(&dir.path().join("out"), &["run"]);
+        (findings(&data), all)
+    };
+    let unknown = "if this is of a lock";
+    let (found, _) = run(
+        "mod other;
+use other::Mutex;
+fn main() {
+    println!(\"{:?}\", Mutex::new(Some(1)).into_inner().unwrap());
+    println!(\"{:?}\", Err::<i32, _>(Mutex::new(Some(2))).map_err(|m| m.into_inner().unwrap()));
+}
+",
+        "pub use std::sync::Mutex;\n",
+    );
+    has(&found, &format!("src/main.rs:4 {unknown}"));
+    has(&found, &format!("src/main.rs:5 {unknown}"));
+    for from in ["std", "tokio"] {
+        let unwrap = if from == "std" { ".unwrap()" } else { "" };
+        let (found, all) = run(
+            &format!(
+                "use std::sync;
+use {from}::sync::Mutex;
+mod other;
+struct S;
+impl S {{ fn new() -> sync::Mutex<Option<i32>> {{ sync::Mutex::new(Some(1)) }} fn into_inner(self) -> i32 {{ 9 }} }}
+fn check() -> Result<(), String> {{ Err(\"no\".into()) }}
+fn main() {{
+    let _ = S.into_inner();
+    let m = S::new();
+    if let Err(m) = check() {{ println!(\"{{m}}\"); }}
+    println!(\"{{:?}} {{}}\", m.into_inner().unwrap(), other::six());
+}}
+"
+            ),
+            &format!(
+                "use super::*;\npub fn six() -> i32 {{ let m = Mutex::new(6); m.into_inner(){unwrap} }}\n"
+            ),
+        );
+        assert!(all.starts_with("no\nSome(1) 6\n"), "{from}: {all}");
+        assert_eq!(found.len(), usize::from(from == "tokio"), "{found:#?}");
+    }
+}

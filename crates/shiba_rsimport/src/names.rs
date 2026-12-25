@@ -416,6 +416,14 @@ impl<'ast> Visit<'ast> for Sorts<'_> {
         }
     }
 
+    fn visit_variant(&mut self, variant: &'ast syn::Variant) {
+        for field in &variant.fields {
+            if let Some(name) = &field.ident {
+                self.field(format!(".{name}"), &field.ty);
+            }
+        }
+    }
+
     fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
         self.field(item.ident.to_string(), &item.ty);
         visit::visit_item_static(self, item);
@@ -433,7 +441,12 @@ impl<'ast> Visit<'ast> for Sorts<'_> {
             syn::ReturnType::Type(_, ty) => self.held(ty),
             syn::ReturnType::Default => Held(Vec::new(), Scope::default()),
         };
-        let all = self.crates.gives.entry(signature.ident.to_string());
+        let gives = &mut self.crates.gives;
+        if let Some(of) = &self.of {
+            let name = format!("{of}::{}", signature.ident);
+            gives.entry(name).or_default().push(held.clone());
+        }
+        let all = gives.entry(signature.ident.to_string());
         all.or_default().push(held);
     }
 }
