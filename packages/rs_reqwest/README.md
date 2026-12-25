@@ -46,7 +46,12 @@ Differences from Rust:
   system, whatever TLS feature the program names. The texts of TLS errors differ.
 - A header that a redirect to another host drops (`authorization`, `cookie`,
   `proxy-authorization`) stays dropped. In the crate it comes back at the next redirect that
-  stays on that other host.
+  stays on that other host. They are also dropped from https to http on the same port, where
+  the crate keeps them.
+- A connection with bytes nobody asked for is closed, not used again.
+- In the names and file names of a form, `"`, CR and LF are `%22`, `%0D` and `%0A`. The crate
+  puts a backslash before them in a file name, and leaves them in a name with
+  `percent_encode_noop`.
 - While a body is being sent, only an answer with a status from 300 ends the sending. Another
   answer is returned when the body is out.
 - `connect_timeout` covers the TLS handshake and all addresses of the host, as in the crate,

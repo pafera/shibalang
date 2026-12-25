@@ -123,10 +123,12 @@ impl fmt::Display for TooManyRedirects {
 
 impl std::error::Error for TooManyRedirects {}
 
-/// Takes out what is only for the host of `previous`, if `next` is another.
+/// Takes out what is only for the host of `previous`, if `next` is another, or is not https
+/// any more.
 pub(package) fn remove_sensitive_headers(headers: &mut HeaderMap, next: &Url, previous: &Url) {
     if next.host_str() != previous.host_str() ||
-        next.port_or_known_default() != previous.port_or_known_default() {
+        next.port_or_known_default() != previous.port_or_known_default() ||
+        (previous.scheme() == "https" && next.scheme() != "https") {
         let _ = headers.remove(header::AUTHORIZATION)
         let _ = headers.remove(header::COOKIE)
         let _ = headers.remove("cookie2")

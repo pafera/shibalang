@@ -31,6 +31,8 @@ use pkg::proxy::Server
 struct Early {
     bytes: Vec<u8>
     end: bool
+    /// Whether a read only takes what is here.
+    no_wait: bool
 }
 
 /// A socket. While a write waits it also takes in what comes, so that both sides cannot
@@ -52,6 +54,9 @@ impl io::Read for Socket {
             }
             if early.end {
                 return Ok(0)
+            }
+            if early.no_wait {
+                return self.stream.try_read(buffer)
             }
         }
         raw::until(
@@ -345,7 +350,7 @@ impl Conn {
     fn over(stream: TcpStream) -> Conn {
         let remote = stream.peer_addr().ok()
         let stream = Arc::new(stream)
-        let early = Arc::new(Mutex::new(Early { bytes: Vec::new(), end: false }))
+        let early = Arc::new(Mutex::new(Early { bytes: Vec::new(), end: false, no_wait: false }))
         Conn {
             io: Io::Plain(Socket { stream: stream.clone(), early: early.clone() }),
             stream,
@@ -359,8 +364,14 @@ impl Conn {
     }
     /// TLS over it, with the certificate checked for `host`.
     fn with_tls(self, host: &str) -> Result<Conn, BoxError> {
+        self.with_session(fn(io) { TlsOverStream::connect_verified(io, host) })
+    }
+    fn with_session<F>(self, open: F) -> Result<
+        Conn,
+        BoxError,
+    > where F: FnOnce(Io) -> Result<TlsOverStream<Io>, String> {
         let Conn { io, stream, early, remote, .. } = self
-        let mut session = TlsOverStream::connect_verified(io, host)?
+        let mut session = open(io)?
         // Bodies have a length or an end of their own; one that has none may be cut short,
         // which hyper reports only for a session that ends without saying so.
         session.allow_unclean_eof(false)
@@ -445,17 +456,18 @@ impl Conn {
         }
         raw::unless_gone(self.stream.fd(), look, fn() { send(self) })
     }
-    /// Whether an idle connection can have another request.
-    fn is_alive(&self) -> bool {
-        if !self.ready().is_empty() || self.early.lock().end {
+    /// Whether it can have another request: it is open, and there is nothing in it, which
+    /// would be taken for the next answer.
+    pub(package) fn is_alive(&mut self) -> bool {
+        if !self.ready().is_empty() {
             return false
         }
+        self.early.lock().no_wait = true
         let mut one = [0u8; 1]
-        match self.stream.try_read(&mut one) {
-            Err(e) => e.kind() == io::ErrorKind::WouldBlock
-            // Nothing is to come now, so what comes is the end.
-            Ok(_) => false
-        }
+        // Through TLS, so that what the session holds counts, and its own messages do not.
+        let read = io::Read::read(&mut self.io, &mut one)
+        self.early.lock().no_wait = false
+        read.is_err_and(fn(e) { e.kind() == io::ErrorKind::WouldBlock })
     }
 }
 
@@ -479,16 +491,16 @@ impl Pool {
     /// A live connection to `to`.
     pub(package) fn take(&self, to: &Target) -> Option<Conn> {
         loop {
-            let (conn, since) = self.idle.lock().get_mut(to)?.pop()?
+            let (mut conn, since) = self.idle.lock().get_mut(to)?.pop()?
             if self.is_fresh(since) && conn.is_alive() {
-                let mut conn = conn
                 conn.reused = true
                 return Some(conn)
             }
         }
     }
     pub(package) fn give(&self, to: &Target, conn: Conn) {
-        if self.max_idle == 0 {
+        let mut conn = conn
+        if self.max_idle == 0 || !conn.is_alive() {
             return
         }
         let mut idle = self.idle.lock()
@@ -504,4 +516,35 @@ impl Pool {
     fn is_fresh(&self, since: Instant) -> bool {
         self.timeout.is_none_or(fn(limit) { since.elapsed() < limit })
     }
+}
+
+/// Two answers in one, of which only the first was asked for.
+#[test]
+fn what_a_tls_session_holds_makes_it_unusable() {
+    let (cert, key) = tls::generate(&["localhost"]).unwrap()
+    let context = tls::TlsContext::new(&cert, &key).unwrap()
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap()
+    let address = listener.local_addr().unwrap()
+    let (sender, receiver) = std::sync::mpsc::channel::<&'static str>()
+    let server = std::thread::spawn(
+        move fn() {
+            let (stream, _) = listener.accept().unwrap()
+            let mut stream = context.accept(stream).unwrap()
+            while let Ok(text) = receiver.recv() {
+                io::Write::write_all(&mut stream, text.as_bytes()).unwrap()
+            }
+        },
+    )
+    let mut conn = Conn::over(TcpStream::connect(address).unwrap()).with_session(
+        fn(io) { TlsOverStream::connect_unverified(io, "localhost") },
+    ).unwrap()
+    // The tickets a session gets are no answer.
+    std::thread::sleep(Duration::from_millis(50))
+    assert(conn.is_alive())
+    sender.send("onetwo").unwrap()
+    let mut part = [0u8; 3]
+    assert_eq(io::Read::read(&mut conn.io, &mut part).unwrap(), 3)
+    assert(!conn.is_alive())
+    drop(sender)
+    server.join().unwrap()
 }

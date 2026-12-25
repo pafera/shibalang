@@ -240,16 +240,17 @@ fn check_mime(text: &str) -> Result<(), String> {
 fn part_head(name: &str, part: &Part, how: Escape) -> Vec<u8> {
     let mut out = b"Content-Disposition: form-data; ".to_vec()
     let escaped = escape(name, how)
-    if escaped == name {
-        out.extend_from_slice(format("name=\"{name}\"").as_bytes())
+    if escaped == name ||
+        match how {
+            Escape::Nothing => true
+            _ => false
+        } {
+        out.extend_from_slice(format("name=\"{escaped}\"").as_bytes())
     } else {
         out.extend_from_slice(format("name*=utf-8''{escaped}").as_bytes())
     }
     if let Some(file_name) = &part.file_name {
-        let legal = file_name.replace("\\", "\\\\").replace("\"", "\\\"").replace(
-            "\r",
-            "\\\r",
-        ).replace("\n", "\\\n")
+        let legal = quoted(&file_name.replace("\\", "\\\\"))
         out.extend_from_slice(format("; filename=\"{legal}\"").as_bytes())
     }
     if let Some(mime) = &part.mime {
@@ -262,11 +263,16 @@ fn part_head(name: &str, part: &Part, how: Escape) -> Vec<u8> {
     out
 }
 
+/// `text` for between quotes: it cannot end them, or the line.
+fn quoted(text: &str) -> String {
+    text.replace("\"", "%22").replace("\r", "%0D").replace("\n", "%0A")
+}
+
 fn escape(text: &str, how: Escape) -> String {
     let mut out = String::new()
     for b in text.bytes() {
         let plain = match how {
-            Escape::Nothing => return text.to_string()
+            Escape::Nothing => return quoted(text)
             Escape::PathSegment => {
                 b >= b' ' && b <= b'~' && !b" \"<>`#?{}/%".contains(&b)
             }

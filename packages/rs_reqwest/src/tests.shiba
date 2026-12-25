@@ -435,12 +435,148 @@ fn a_form_has_parts() {
     let edge = form.boundary().to_string()
     let got = client().post(&base).multipart(form).send().unwrap().text().unwrap()
     let body = format(
-        "--{edge}\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nvalue\r\n--{edge}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a \\\"b\\\".txt\"\r\nContent-Type: text/plain\r\n\r\ndata\r\n--{edge}--\r\n",
+        "--{edge}\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nvalue\r\n--{edge}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a %22b%22.txt\"\r\nContent-Type: text/plain\r\n\r\ndata\r\n--{edge}--\r\n",
     )
     assert(got.contains(&format("content-type: multipart/form-data; boundary={edge}\r\n")))
     assert(got.contains(&format("content-length: {}\r\n", body.len())))
     assert(got.ends_with(&body))
     assert(Part::text("x").mime_str("text").unwrap_err().is_builder())
+}
+
+#[cfg(feature = "multipart")]
+#[test]
+fn a_name_in_a_form_adds_no_header() {
+    use pkg::multipart::Form
+    use pkg::multipart::Part
+    let base = echo()
+    let bad = "a\"\r\nX-Evil: 1\r\n\r\nb"
+    for form in [
+        Form::new(),
+        Form::new().percent_encode_attr_chars(),
+        Form::new().percent_encode_noop(),
+    ] {
+        let edge = form.boundary().to_string()
+        let form = form.part(bad, Part::text("v").file_name(bad))
+        let got = client().post(&base).multipart(form).send().unwrap().text().unwrap()
+        let body = got.split_once("\r\n\r\n").unwrap().1
+        let lines: Vec<&str> = body.split("\r\n").collect()
+        assert_eq(lines.len(), 6)
+        assert(lines[1].starts_with("Content-Disposition: form-data; name"))
+        assert(lines[1].ends_with("; filename=\"a%22%0D%0AX-Evil: 1%0D%0A%0D%0Ab\""))
+        assert_eq(lines[2..].to_vec(), vec!["", "v", &format("--{edge}--"), ""])
+    }
+    let kind = Part::text("x").mime_str("text/plain\r\nX-Evil: 1")
+    assert(kind.unwrap_err().is_builder())
+}
+
+#[test]
+fn bytes_after_an_answer_are_not_the_next_one() {
+    for (extra_wait, chunked) in [(false, false), (true, false), (false, true), (true, true)] {
+        let base = format(
+            "http://{}",
+            serve(
+                move fn(_, number) {
+                    let mut out = if chunked {
+                        format(
+                            "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n1\r\n{number}\r\n0\r\n\r\n",
+                        ).into_bytes()
+                    } else {
+                        ok(&number.to_string())
+                    }
+                    if !extra_wait {
+                        out.extend_from_slice(&ok("evil"))
+                    }
+                    out
+                },
+            ),
+        )
+        let client = client()
+        assert_eq(client.get(&base).send().unwrap().text().unwrap(), "1")
+        assert_eq(
+            client.get(&base).send().unwrap().text().unwrap(),
+            if extra_wait {
+                "1"
+            } else {
+                "2"
+            },
+        )
+    }
+}
+
+#[test]
+fn bytes_that_come_later_are_not_the_next_answer() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let base = format("http://{}", listener.local_addr().unwrap())
+    let server = thread::spawn(
+        move fn() {
+            let (mut first, _) = listener.accept().unwrap()
+            let _ = read_request(&mut first)
+            first.write_all(&ok("one")).unwrap()
+            thread::sleep(Duration::from_millis(30))
+            first.write_all(&ok("evil")).unwrap()
+            let (mut second, _) = listener.accept().unwrap()
+            let _ = read_request(&mut second)
+            second.write_all(&ok("two")).unwrap()
+        },
+    )
+    let client = client()
+    assert_eq(client.get(&base).send().unwrap().text().unwrap(), "one")
+    thread::sleep(Duration::from_millis(100))
+    assert_eq(client.get(&base).send().unwrap().text().unwrap(), "two")
+    server.join().unwrap()
+}
+
+/// Bytes that came in while the body went out are not lost sight of.
+#[test]
+fn bytes_that_come_early_are_not_the_next_answer() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let base = format("http://{}", listener.local_addr().unwrap())
+    let size = 5000000usize
+    let server = thread::spawn(
+        move fn() {
+            let (mut first, _) = listener.accept().unwrap()
+            let mut part = vec![0u8; 65536]
+            let _ = first.read(&mut part).unwrap()
+            first.write_all(&ok("one")).unwrap()
+            first.write_all(&ok("evil")).unwrap()
+            let mut left = size - 65536
+            while left > 0 {
+                let count = first.read(&mut part).unwrap_or(0)
+                if count == 0 {
+                    break
+                }
+                left = left.saturating_sub(count)
+            }
+            let (mut second, _) = listener.accept().unwrap()
+            let _ = read_request(&mut second)
+            second.write_all(&ok("two")).unwrap()
+        },
+    )
+    let client = client()
+    let got = client.post(&base).body("x".repeat(size)).send().unwrap().text().unwrap()
+    assert_eq(got, "one")
+    assert_eq(client.get(&base).send().unwrap().text().unwrap(), "two")
+    server.join().unwrap()
+}
+
+#[test]
+fn a_redirect_from_https_to_http_drops_what_is_secret() {
+    let names = ["authorization", "cookie", "cookie2", "proxy-authorization", "www-authenticate"]
+    let left = fn(from: &str, to: &str) {
+        let mut headers = header::HeaderMap::new()
+        for name in names {
+            headers.insert(name, "x".parse().unwrap())
+        }
+        let (from, to) = (Url::parse(from).unwrap(), Url::parse(to).unwrap())
+        pkg::redirect::remove_sensitive_headers(&mut headers, &to, &from)
+        headers.len()
+    }
+    assert_eq(left("https://h:8080/", "http://h:8080/"), 0)
+    assert_eq(left("https://h/", "http://h/"), 0)
+    assert_eq(left("http://h/", "http://i/"), 0)
+    assert_eq(left("http://h:1/", "http://h:2/"), 0)
+    assert_eq(left("https://h/a", "https://h/b"), 5)
+    assert_eq(left("http://h:8080/", "https://h:8080/"), 5)
 }
 
 #[test]
