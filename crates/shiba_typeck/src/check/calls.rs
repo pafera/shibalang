@@ -2144,7 +2144,7 @@ impl Checker<'_, '_> {
         {
             return false;
         }
-        self.settle_waiting_calls(false);
+        self.settle_ready_result(peeled);
         self.match_fn_bounds(false);
         self.solve_open_bounds();
         self.solve_open_selves();

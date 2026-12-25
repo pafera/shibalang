@@ -829,17 +829,62 @@ impl Checker<'_, '_> {
     /// Settle the calls that waited for the type of an argument; `all` once literals have
     /// their defaults, else those that wait no more. Whether there was one.
     pub(super) fn settle_waiting_calls(&mut self, all: bool) -> bool {
-        let calls = std::mem::take(&mut self.waiting_calls);
-        let count = calls.len();
-        for call in calls {
+        let count = self.waiting_calls.len();
+        loop {
+            // One call's result may be another's argument, in any order.
+            let mut found = false;
+            for call in std::mem::take(&mut self.waiting_calls) {
+                let known = self.normalize(call.1);
+                if self.awaits_argument(call.0.span, known) {
+                    self.waiting_calls.push(call);
+                } else {
+                    self.settle_waiting_call(call);
+                    found = true;
+                }
+            }
+            if found {
+                continue;
+            }
+            // Nothing decides these: the first takes the first impl.
+            if !all || self.waiting_calls.is_empty() {
+                return self.waiting_calls.len() < count;
+            }
+            let call = self.waiting_calls.remove(0);
+            self.settle_waiting_call(call);
+        }
+    }
+
+    /// Settle the calls whose result is in `ty` and that wait no more.
+    pub(super) fn settle_ready_result(&mut self, ty: Ty) {
+        for var in self.open_vars(ty) {
+            let Some(call) = self.take_waiting(var) else {
+                continue;
+            };
+            for arg in self.waiting_args(&call) {
+                self.settle_ready_result(arg);
+            }
             let known = self.normalize(call.1);
-            if !all && self.awaits_argument(call.0.span, known) {
+            if self.awaits_argument(call.0.span, known) {
                 self.waiting_calls.push(call);
             } else {
                 self.settle_waiting_call(call);
             }
         }
-        self.waiting_calls.len() < count
+    }
+
+    /// The waiting call that gives the variable `var`, out of the list: one that takes
+    /// its own result is then not found again.
+    fn take_waiting(&mut self, var: Ty) -> Option<(HirExpr, Ty, Ty)> {
+        let gives = |call: &(HirExpr, Ty, Ty)| self.open_vars(call.2).contains(&var);
+        let index = self.waiting_calls.iter().position(gives)?;
+        Some(self.waiting_calls.remove(index))
+    }
+
+    /// The trait arguments of a waiting call.
+    fn waiting_args(&self, call: &(HirExpr, Ty, Ty)) -> Vec<Ty> {
+        let mut calls = self.overlap_calls.iter().rev();
+        let reference = calls.find(|other| other.1 == call.0.span);
+        reference.map_or_else(Vec::new, |found| found.0.substs.tys().collect())
     }
 
     fn settle_waiting_call(&mut self, (callee, output, open): (HirExpr, Ty, Ty)) {
@@ -853,19 +898,11 @@ impl Checker<'_, '_> {
     /// Settle the call that gave the open `ty`, which is needed now: a literal without
     /// a type takes its default.
     pub(super) fn settle_waiting_result(&mut self, ty: Ty) {
-        self.settle_waiting_calls(false);
         for var in self.open_vars(ty) {
-            let gives = |call: &(HirExpr, Ty, Ty)| self.open_vars(call.2).contains(&var);
-            let Some(index) = self.waiting_calls.iter().position(gives) else {
+            let Some(call) = self.take_waiting(var) else {
                 continue;
             };
-            // Out of the list, so that a call that takes its own result ends here.
-            let call = self.waiting_calls.remove(index);
-            let mut calls = self.overlap_calls.iter().rev();
-            let reference = calls.find(|other| other.1 == call.0.span);
-            let args: Vec<Ty> =
-                reference.map_or_else(Vec::new, |found| found.0.substs.tys().collect());
-            for arg in args {
+            for arg in self.waiting_args(&call) {
                 // Another call's result, or a literal.
                 self.settle_waiting_result(arg);
                 for var in self.open_vars(arg) {

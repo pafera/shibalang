@@ -935,11 +935,11 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
         self.open_ref_casts();
         self.solve_literal_bounds();
         self.solve_literal_copies();
-        self.settle_waiting_calls(false);
+        let settled = self.settle_waiting_calls(false);
         // A literal's default may decide what was waiting on it
         // (`let v: Vec<_> = (0..4).map(|i| i * 2).collect()`).
         let defaulted = self.infcx.default_literals();
-        if self.settle_waiting_calls(true) || defaulted {
+        if self.settle_waiting_calls(true) || defaulted || settled {
             self.solve_open_bounds();
             self.solve_open_selves();
             self.bind_associated_obligations();

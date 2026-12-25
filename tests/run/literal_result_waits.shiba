@@ -4,6 +4,8 @@
 //! 100 1.4142135623730951 1.5
 //! u8 [2, 4]
 //! 5 5 2 Some(5)
+//! 20
+//! ["u8", "u8"] 1
 //! exit: 0
 // The result of a call whose impl waits for a literal is used as what it turns out to be.
 trait P<T> {
@@ -90,4 +92,11 @@ fn main() {
         print("{v} ")
     }
     println("{} {:?}", i64::o(6).len(), tried())
+    // One waiting call's result is another's argument, whichever is written first.
+    let g = fn(x) { i32::o(x) }
+    println("{}", g(i32::o(5)))
+    let n = 1
+    let r: Vec<_> = vec![n, 2].into_iter().map(fn(x) { i32::o(x) }).collect()
+    let k: u8 = n
+    println("{r:?} {k}")
 }
