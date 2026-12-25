@@ -316,6 +316,7 @@ impl Build<'_, '_> {
                 return;
             };
             let self_ty = self.put(bound.self_ty, substs);
+            let self_ty = self.normalize(self_ty);
             let lifetimes: Vec<u32> = (0..)
                 .map_while(|index| substs.region(index).map(var))
                 .collect();

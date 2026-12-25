@@ -6,7 +6,7 @@ use shiba_hir::DefId;
 use shiba_sir::{Body, Local};
 use shiba_span::Span;
 use shiba_typeck::GlobalCtxt;
-use shiba_types::{Ty, TyKind};
+use shiba_types::{GenericArg, Substs, TraitRef, Ty, TyKind};
 
 use super::closure::{closure_build, local_ty};
 use super::ty::{capture, map, vars_of, Site, Summaries};
@@ -327,6 +327,140 @@ pub fn check_valued(
     // A span the checker could not relate is an error, not a pass. This
     // build and `loans::check`'s are not the same one, so each reports what it
     // found; the driver drops a report both of them make.
+    for diag in crate::regions::gap_diagnostics(std::mem::take(&mut build.gaps)) {
+        sink.emit(diag);
+    }
+}
+
+/// Whether the type of the impl `id` has its trait's supertraits, and its
+/// associated types their bounds, at the lifetimes the impl gives them. A body
+/// with a `T: Sub` or a `&dyn Sub` takes them as given.
+pub fn check_impl(ctxt: &GlobalCtxt<'_>, id: DefId, sink: &mut shiba_diag::ErrorSink) {
+    let tcx = ctxt.tcx();
+    let Some(header) = ctxt.impl_trait_ref(id) else {
+        return;
+    };
+    let asks = |def: DefId| !ctxt.predicates_of(def).is_empty();
+    let items = ctxt.pkg().children(header.trait_);
+    if header.self_ty.has_error(tcx) || !(asks(header.trait_) || items.iter().any(|&id| asks(id))) {
+        return;
+    }
+    let span = match ctxt.pkg().item(id) {
+        Some(shiba_hir::ItemKind::Impl(def)) => def.self_ty.span,
+        _ => ctxt.pkg().def(id).span,
+    };
+    let body = Body {
+        locals: Vec::new(),
+        blocks: Vec::new(),
+        arg_count: 0,
+        span,
+        guard_views: Vec::new(),
+        fake_borrows: Vec::new(),
+        annotated: Vec::new(),
+        unwind: Vec::new(),
+        promoted: Vec::new(),
+        user_fns: Box::default(),
+    };
+    let summaries = Summaries::default();
+    let mut build = Build::new(ctxt, &body, &summaries, Some(id));
+    // The header with this check's regions: an elided one is any lifetime,
+    // the same in the type and in the supertraits.
+    let own = TraitRef {
+        trait_: header.trait_,
+        self_ty: build.own(header.self_ty),
+        substs: Substs(
+            (header.substs.0.iter())
+                .map(|arg| match *arg {
+                    GenericArg::Ty(ty) => GenericArg::Ty(build.own(ty)),
+                    GenericArg::Region(region) => GenericArg::Region(build.own_region(region)),
+                })
+                .collect(),
+        ),
+    };
+    build.universals = build.next;
+    build.implied(own.self_ty);
+    for ty in own.substs.tys() {
+        build.implied(ty);
+    }
+    for (long, short) in
+        (ctxt.declared_outlives(id).into_iter()).chain(ctxt.declared_self_outlives(id))
+    {
+        build.known.insert((1 + long, 1 + short));
+    }
+    for long in ctxt.declared_static(id) {
+        build.known.insert((1 + long, STATIC));
+    }
+    for v in 1..build.universals {
+        build.known.insert((STATIC, v));
+    }
+    // `type Item: Get<&'static str>` asks it of the impl's `type Item`.
+    let substs = shiba_typeck::bound_substs(ctxt, &own);
+    for &item in ctxt.pkg().children(own.trait_) {
+        let assoc = ctxt.pkg().def(item).kind == shiba_hir::DefKind::AssocType;
+        let generics = ctxt.generics_of(item);
+        if !assoc || !generics.params.is_empty() || !generics.lifetimes.is_empty() {
+            continue;
+        }
+        for wanted in ctxt.predicates_of(item) {
+            build.prove(wanted, &substs, 0);
+        }
+        build.bound_items(item, &substs);
+    }
+    for bound in shiba_typeck::elaborate(ctxt, vec![own]) {
+        // `Fn` has its own supertraits.
+        if super::ty::is_fn_trait(ctxt, bound.trait_) {
+            continue;
+        }
+        let substs = shiba_typeck::bound_substs(ctxt, &bound);
+        for wanted in ctxt.predicates_of(bound.trait_) {
+            // Typeck reports a missing `'static` (E0748).
+            if ctxt.lang_name(wanted.trait_) != Some("Static") {
+                build.prove(wanted, &substs, 0);
+            }
+        }
+        build.bound_items(bound.trait_, &substs);
+    }
+    build.close();
+    let mut graph = build.solve();
+    let name = tcx.def_name(header.trait_);
+    let mut fault = |message: String| {
+        sink.emit(
+            shiba_diag::Diagnostic::error(shiba_diag::codes::E0805, span, message).with_extra(
+                "note",
+                format!(
+                    "`{name}` names these lifetimes in a supertrait or in a bound of an \
+                     associated type"
+                ),
+            ),
+        );
+    };
+    for from in 1..build.universals {
+        for (to, _) in graph.reach(from, &|_| false) {
+            if to != from && to < build.universals && !build.known.contains(&(from, to)) {
+                fault(format!(
+                    "lifetime may not live long enough: {} must outlive {}",
+                    build.describe(from),
+                    build.describe(to)
+                ));
+                return;
+            }
+        }
+    }
+    let mut placeholders: Vec<u32> = build.placeholders.iter().copied().collect();
+    placeholders.sort_unstable();
+    for p in placeholders {
+        for (to, _) in graph.reach(p, &|_| false) {
+            let any = to < build.universals || build.placeholders.contains(&to);
+            if to != p && any && !build.known.contains(&(p, to)) {
+                fault(
+                    "an elided `&` in a bound is any lifetime, and this type \
+                     implements it only for some"
+                        .to_string(),
+                );
+                return;
+            }
+        }
+    }
     for diag in crate::regions::gap_diagnostics(std::mem::take(&mut build.gaps)) {
         sink.emit(diag);
     }

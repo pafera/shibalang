@@ -15,8 +15,8 @@ pub(crate) use assign::{
     function_of, hides_any, hides_fn, opaque_regions, same_head, split, unsizes,
 };
 pub(crate) use closure::summaries;
-pub use solve::check_valued;
 pub(crate) use solve::solve;
+pub use solve::{check_impl, check_valued};
 
 pub(crate) use ty::Summaries;
 

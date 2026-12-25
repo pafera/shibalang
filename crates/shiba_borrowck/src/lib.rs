@@ -23,7 +23,7 @@ pub use movecheck::{
     check_body, check_body_full, check_body_of, static_dyn_error, MoveData, MoveOut,
 };
 pub use places::{MovePath, MovePathIndex, MovePaths};
-pub use regions::check_valued;
+pub use regions::{check_impl, check_valued};
 
 #[cfg(test)]
 thread_local! {

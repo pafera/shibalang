@@ -477,7 +477,7 @@ pub(crate) fn chain_identity(ctxt: &GlobalCtxt<'_>, def: DefId) -> Vec<Ty> {
 }
 
 /// `trait_substs` with the lifetime arguments of `bound` too.
-fn bound_substs(ctxt: &GlobalCtxt<'_>, bound: &TraitRef) -> Substs {
+pub fn bound_substs(ctxt: &GlobalCtxt<'_>, bound: &TraitRef) -> Substs {
     let mut substs = trait_substs(ctxt, bound);
     let regions = (bound.substs.0.iter()).filter(|arg| matches!(arg, GenericArg::Region(_)));
     substs.0.splice(0..0, regions.copied());

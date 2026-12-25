@@ -1,0 +1,62 @@
+// The methods of an `impl Tr<'a>`, and of an associated type bound by
+// `Tr<'static>`, take and give what lives as long as the bound says.
+use std::cell::Cell
+
+trait Keep<'a> {
+    fn put(&self, item: &'a str)
+    fn get(&self) -> &'a str
+}
+
+struct Kept<'a> {
+    item: Cell<&'a str>
+}
+
+impl<'a> Keep<'a> for Kept<'a> {
+    fn put(&self, item: &'a str) {
+        self.item.set(item)
+    }
+
+    fn get(&self) -> &'a str {
+        self.item.get()
+    }
+}
+
+fn keep<'a>(item: &'a str) -> impl Keep<'a> {
+    Kept { item: Cell::new(item) }
+}
+
+trait Has {
+    type Item: Keep<'static>
+
+    fn item(&self) -> &Self::Item
+}
+
+fn put_short() {
+    let kept = keep("kept")
+    {
+        let text = "freed".to_string()
+        kept.put(text.as_str())
+    }
+    println("{}", kept.get())
+}
+
+fn get_long<'x>(item: &'x str) -> &'static str {
+    keep(item).get()
+}
+
+fn put_item<T>(has: &T, item: &str) where T: Has {
+    has.item().put(item)
+}
+
+fn get_same<'x>(item: &'x str) -> &'x str {
+    keep(item).get()
+}
+
+fn get_item<T>(has: &T) -> &'static str where T: Has {
+    has.item().get()
+}
+
+fn main() {}
+//~ E0805 38:18
+//~ E0805 44:5
+//~ E0805 48:5
