@@ -4,13 +4,13 @@
 name = "digest"
 version = "0.1.0"
 source = "path+../digest"
-checksum = "sha256:f1be04718e2e1a342bd7a6c170e0fef81989a101a257d46f1725a161ab2b3a6e"
+checksum = "sha256:0dfa1ddf7a5b0d1e53e4d8391d15c335853ac8728482f446e48787e50c90fb97"
 
 [[package]]
 name = "rs_bytes"
 version = "0.1.0"
 source = "path+../rs_bytes"
-checksum = "sha256:f1fdc465ac30515a1bdde08999672869a6fabbbc7b08a8ae00884ca9952aa212"
+checksum = "sha256:408d5599ce18b25d374c12f56b494a28e75c33a19b4d1e9eafca7f047bce3fce"
 
 [[package]]
 name = "rs_futures"
@@ -23,7 +23,7 @@ dependencies = ["rs_tokio"]
 name = "rs_http"
 version = "0.1.0"
 source = "path+../rs_http"
-checksum = "sha256:1031a1406eae73773aefdd3b6dc658b83ed2656b3331e6896b3d752d2c99d39c"
+checksum = "sha256:83f7a7b83bff32e7d990b4c6ecfb8b06e84d155955121155aac9aa94d0181e6e"
 
 [[package]]
 name = "rs_maud"
@@ -35,7 +35,7 @@ checksum = "sha256:14af489259429b411d3512ffcf978a5827799c51ca4651ccc8200ab659648
 name = "rs_tokio"
 version = "0.1.0"
 source = "path+../rs_tokio"
-checksum = "sha256:2740a9b600f7991a67b6478ea76d0800b2ffac9ecb9b129f5b2bbc1acaef3b0e"
+checksum = "sha256:50f2ee3b34214cef61d54e26568b569f52eb8e5740198576f29a54ee6aa28cb0"
 dependencies = ["rs_bytes"]
 
 [[package]]

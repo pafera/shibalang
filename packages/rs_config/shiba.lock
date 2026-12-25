@@ -4,14 +4,14 @@
 name = "rs_toml"
 version = "0.1.0"
 source = "path+../rs_toml"
-checksum = "sha256:b4a3d9b0941dac552fef8f6304e82252e61188d74120e9509530881bd630af5c"
+checksum = "sha256:8221a827b67719393b42fd08aec5414d28f8ae6d295bed511dd84a23c372d357"
 dependencies = ["toml"]
 
 [[package]]
 name = "toml"
 version = "0.2.0"
 source = "path+../toml"
-checksum = "sha256:ec3698bd5340019e558016b3512627fcce3cefe2507655629b1276653c28f93d"
+checksum = "sha256:275b888cfb971865df5c94eb140167edc5a5e1b50534bd29d426e8d12fb9e336"
 
 [[package]]
 name = "yaml"

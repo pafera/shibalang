@@ -4,4 +4,4 @@
 name = "aead"
 version = "0.1.0"
 source = "path+../aead"
-checksum = "sha256:989e71cc38a0197ff528ab171c2e0d746f83377ae5a31afd528217ab2317cf1b"
+checksum = "sha256:648d432c1751397a0380398ff395e756574cc1cb63bc431d4a2df3e2321544cb"

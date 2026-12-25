@@ -56,7 +56,7 @@ checksum = "sha256:471582f997f83e17a91709b84739eb0cded263f1eae1f98e06e6c3a7da1f2
 name = "rs_tokio"
 version = "0.1.0"
 source = "path+../rs_tokio"
-checksum = "sha256:b1ddc44eaf33fb5b28e9a3e1d77799cb59f8689a9d575fb9590257fde2ec2bb3"
+checksum = "sha256:50f2ee3b34214cef61d54e26568b569f52eb8e5740198576f29a54ee6aa28cb0"
 dependencies = ["rs_bytes"]
 
 [[package]]

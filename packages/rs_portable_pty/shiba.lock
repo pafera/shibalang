@@ -4,4 +4,4 @@
 name = "rs_anyhow"
 version = "0.1.0"
 source = "path+../rs_anyhow"
-checksum = "sha256:9815520a481c860a61b60d228e9808ee8f1427d84406eaad4af32d1e2afcd5f5"
+checksum = "sha256:7883028073c29ace8e2890cf2f9a8317cfb7c05987fcbb25ba3004b519bdb833"

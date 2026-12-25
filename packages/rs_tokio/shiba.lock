@@ -4,4 +4,4 @@
 name = "rs_bytes"
 version = "0.1.0"
 source = "path+../rs_bytes"
-checksum = "sha256:f1fdc465ac30515a1bdde08999672869a6fabbbc7b08a8ae00884ca9952aa212"
+checksum = "sha256:408d5599ce18b25d374c12f56b494a28e75c33a19b4d1e9eafca7f047bce3fce"

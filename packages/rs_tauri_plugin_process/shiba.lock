@@ -4,7 +4,7 @@
 name = "rs_bytes"
 version = "0.1.0"
 source = "path+../rs_bytes"
-checksum = "sha256:f1fdc465ac30515a1bdde08999672869a6fabbbc7b08a8ae00884ca9952aa212"
+checksum = "sha256:408d5599ce18b25d374c12f56b494a28e75c33a19b4d1e9eafca7f047bce3fce"
 
 [[package]]
 name = "rs_tauri"
@@ -17,7 +17,7 @@ dependencies = ["rs_tokio", "webview"]
 name = "rs_tokio"
 version = "0.1.0"
 source = "path+../rs_tokio"
-checksum = "sha256:2740a9b600f7991a67b6478ea76d0800b2ffac9ecb9b129f5b2bbc1acaef3b0e"
+checksum = "sha256:50f2ee3b34214cef61d54e26568b569f52eb8e5740198576f29a54ee6aa28cb0"
 dependencies = ["rs_bytes"]
 
 [[package]]

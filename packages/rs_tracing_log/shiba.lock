@@ -10,5 +10,5 @@ checksum = "sha256:3bd2f1a7a65e1ca0669cc1435f9c88c247bd75ed5992a3d87c16b1b714866
 name = "rs_tracing_subscriber"
 version = "0.1.0"
 source = "path+../rs_tracing_subscriber"
-checksum = "sha256:740bf3cf9540dd9dfff9a9278025e7ee2169c4bcaddae040924ce61bda64a14e"
+checksum = "sha256:b042bebe1a9e73554d8bc2e5dd260582ec2fac3a642883b7f771fdde2031e8dd"
 dependencies = ["rs_tracing"]

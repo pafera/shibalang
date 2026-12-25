@@ -4,4 +4,4 @@
 name = "rs_tracing"
 version = "0.1.0"
 source = "path+../rs_tracing"
-checksum = "sha256:da958481e991ac6278b9d2e41a3daddadbc6e407a508edce9c95ee8cb28066f9"
+checksum = "sha256:3bd2f1a7a65e1ca0669cc1435f9c88c247bd75ed5992a3d87c16b1b714866da4"
