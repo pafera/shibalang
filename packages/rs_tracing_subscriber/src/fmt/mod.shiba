@@ -85,13 +85,16 @@ impl Layer {
     }
     /// Append the fields of a span to those it had.
     fn put_values(&self, out: &mut String, values: &[(&'static str, FieldValue)]) {
+        // An empty message is followed by a space too.
+        let mut first = out.is_empty()
         for (name, value) in values {
             if *value == FieldValue::Empty || name.starts_with("log.") {
                 continue
             }
-            if !out.is_empty() {
+            if !first {
                 out.push(' ')
             }
+            first = false
             if *name == "message" {
                 match value {
                     FieldValue::Str(text) => out.push_str(text)

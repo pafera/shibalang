@@ -1,0 +1,117 @@
+//! Which spans are recorded.
+use rs_opentelemetry::Context
+use rs_opentelemetry::KeyValue
+use rs_opentelemetry::trace::Link
+use rs_opentelemetry::trace::SamplingDecision
+use rs_opentelemetry::trace::SamplingResult
+use rs_opentelemetry::trace::SpanKind
+use rs_opentelemetry::trace::TraceContextExt
+use rs_opentelemetry::trace::TraceId
+use rs_opentelemetry::trace::TraceState
+
+/// Decides whether a new span is recorded.
+pub trait ShouldSample: CloneShouldSample + Send + Sync + Debug {
+    fn should_sample(
+        &self,
+        parent_context: Option<&Context>,
+        trace_id: TraceId,
+        name: &str,
+        span_kind: &SpanKind,
+        attributes: &[KeyValue],
+        links: &[Link],
+    ) -> SamplingResult
+}
+
+/// A clone in a box, for samplers that are `Clone`.
+pub trait CloneShouldSample {
+    fn box_clone(&self) -> Box<dyn ShouldSample>
+}
+
+impl<T> CloneShouldSample for T where T: ShouldSample + Clone + 'static {
+    fn box_clone(&self) -> Box<dyn ShouldSample> {
+        Box::new(self.clone())
+    }
+}
+
+#[derive(Debug)]
+pub enum Sampler {
+    AlwaysOn
+    AlwaysOff
+    /// As the parent; the inner one is for spans without a parent.
+    ParentBased(Box<dyn ShouldSample>)
+    /// This part of the traces, by their ids.
+    TraceIdRatioBased(f64)
+}
+
+impl Clone for Sampler {
+    fn clone(&self) -> Sampler {
+        match self {
+            Sampler::AlwaysOn => Sampler::AlwaysOn
+            Sampler::AlwaysOff => Sampler::AlwaysOff
+            Sampler::ParentBased(root) => Sampler::ParentBased((**root).box_clone())
+            Sampler::TraceIdRatioBased(ratio) => Sampler::TraceIdRatioBased(*ratio)
+        }
+    }
+}
+
+fn sample(on: bool) -> SamplingDecision {
+    if on {
+        SamplingDecision::RecordAndSample
+    } else {
+        SamplingDecision::Drop
+    }
+}
+
+impl ShouldSample for Sampler {
+    fn should_sample(
+        &self,
+        parent_context: Option<&Context>,
+        trace_id: TraceId,
+        name: &str,
+        span_kind: &SpanKind,
+        attributes: &[KeyValue],
+        links: &[Link],
+    ) -> SamplingResult {
+        let decision = match self {
+            Sampler::AlwaysOn => sample(true)
+            Sampler::AlwaysOff => sample(false)
+            Sampler::ParentBased(root) => {
+                match parent_context.filter(fn(cx) { cx.has_active_span() }) {
+                    Some(cx) => sample(cx.span().span_context().is_sampled())
+                    None => {
+                        root.should_sample(
+                            parent_context,
+                            trace_id,
+                            name,
+                            span_kind,
+                            attributes,
+                            links,
+                        ).decision
+                    }
+                }
+            }
+            Sampler::TraceIdRatioBased(ratio) => sample(in_part(*ratio, trace_id))
+        }
+        SamplingResult {
+            decision,
+            attributes: Vec::new(),
+            trace_state: match parent_context {
+                Some(cx) => cx.span().span_context().trace_state().clone()
+                None => TraceState::default()
+            },
+        }
+    }
+}
+
+/// Whether the trace is in the part `ratio`, by the lower half of its id.
+pub(package) fn in_part(ratio: f64, trace_id: TraceId) -> bool {
+    if ratio >= 1.0 {
+        return true
+    }
+    let bound = (ratio.max(0.0) * 9223372036854775808.0) as u64
+    let mut low: u64 = 0
+    for byte in &trace_id.to_bytes()[8..] {
+        low = (low << 8) | *byte as u64
+    }
+    (low >> 1) < bound
+}

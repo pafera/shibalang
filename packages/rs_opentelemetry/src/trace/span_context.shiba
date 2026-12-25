@@ -1,0 +1,224 @@
+//! What of a span goes to other programs.
+use std::collections::VecDeque
+use std::fmt::Formatter
+use std::str::FromStr
+
+use pkg::SpanId
+use pkg::TraceFlags
+use pkg::TraceId
+
+/// The `tracestate` of W3C: what each tracing system keeps with a trace.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Hash)]
+pub struct TraceState(Option<VecDeque<(String, String)>>)
+
+fn plain(byte: u8) -> bool {
+    byte.is_ascii_lowercase() || byte.is_ascii_digit()
+}
+
+fn valid_key(key: &str) -> bool {
+    if key.len() > 256 {
+        return false
+    }
+    let mut vendor: Option<usize> = None
+    for (index, byte) in key.as_bytes().iter().copied().enumerate() {
+        if !plain(byte) &&
+            !match byte {
+                b'_' | b'-' | b'*' | b'/' | b'@' => {
+                    true
+                }
+                _ => {
+                    false
+                }
+            } {
+            return false
+        }
+        if index == 0 && !plain(byte) {
+            return false
+        }
+        if byte == b'@' {
+            if vendor.is_some() || index + 14 < key.len() {
+                return false
+            }
+            vendor = Some(index)
+        } else if vendor.is_some_and(fn(start) { index == start + 1 }) && !plain(byte) {
+            return false
+        }
+    }
+    true
+}
+
+fn valid_value(value: &str) -> bool {
+    value.len() <= 256 && !value.contains(',') && !value.contains('=')
+}
+
+fn checked(key: String, value: String) -> Result<(String, String), TraceStateError> {
+    if !valid_key(&key) {
+        return Err(TraceStateError::Key(key))
+    }
+    if !valid_value(&value) {
+        return Err(TraceStateError::Value(value))
+    }
+    Ok((key, value))
+}
+
+impl TraceState {
+    pub const NONE: TraceState = TraceState(None)
+    pub fn from_key_value<T, K, V>(trace_state: T) -> Result<
+        TraceState,
+        TraceStateError,
+    > where T: IntoIterator<Item = (K, V)>, K: Display, V: Display {
+        let mut entries: VecDeque<(String, String)> = VecDeque::new()
+        for (key, value) in trace_state {
+            entries.push_back(checked(key.to_string(), value.to_string())?)
+        }
+        Ok(TraceState((!entries.is_empty()).then_some(entries)))
+    }
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.0.as_ref()?.iter().find(fn(entry) { entry.0 == key }).map(
+            fn(entry) { entry.1.as_str() },
+        )
+    }
+    /// With `key` in front; an old value of it is gone.
+    pub fn insert<K, V>(&self, key: K, value: V) -> Result<
+        TraceState,
+        TraceStateError,
+    > where K: Into<String>, V: Into<String> {
+        let (key, value) = checked(key.into(), value.into())?
+        let mut entries = self.without(&key).0.unwrap_or_default()
+        entries.push_front((key, value))
+        Ok(TraceState(Some(entries)))
+    }
+    pub fn delete<K>(&self, key: K) -> Result<TraceState, TraceStateError> where K: Into<String> {
+        let key = key.into()
+        if !valid_key(&key) {
+            return Err(TraceStateError::Key(key))
+        }
+        Ok(self.without(&key))
+    }
+    fn without(&self, key: &str) -> TraceState {
+        let mut left = self.clone()
+        if let Some(entries) = &mut left.0 {
+            if let Some(index) = entries.iter().position(fn(entry) { entry.0 == key }) {
+                entries.remove(index)
+            }
+        }
+        left
+    }
+    /// The text of the header.
+    pub fn header(&self) -> String {
+        self.header_delimited("=", ",")
+    }
+    pub fn header_delimited(&self, entry_delimiter: &str, list_delimiter: &str) -> String {
+        let Some(entries) = &self.0 else {
+            return String::new()
+        }
+        let texts: Vec<String> = entries.iter().map(
+            fn(entry) { format("{}{entry_delimiter}{}", entry.0, entry.1) },
+        ).collect()
+        texts.join(list_delimiter)
+    }
+}
+
+impl FromStr for TraceState {
+    type Err = TraceStateError
+    fn from_str(text: &str) -> Result<TraceState, TraceStateError> {
+        let mut pairs: Vec<(&str, &str)> = Vec::new()
+        for member in text.strip_suffix(",").unwrap_or(text).split(',') {
+            if text.is_empty() {
+                break
+            }
+            let Some(at) = member.find('=') else {
+                return Err(TraceStateError::List(String::from(member)))
+            }
+            pairs.push((&member[..at], member[at..].trim_start_matches('=')))
+        }
+        TraceState::from_key_value(pairs)
+    }
+}
+
+/// A text or an entry is no trace state.
+#[derive(Debug)]
+pub enum TraceStateError {
+    Key(String)
+    Value(String)
+    List(String)
+}
+
+impl Display for TraceStateError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let (text, what, part) = match self {
+            TraceStateError::Key(text) => (text, "key", "key")
+            TraceStateError::Value(text) => (text, "value", "value")
+            TraceStateError::List(text) => (text, "list member", "list")
+        }
+        formatter.write_str(
+            &format(
+                "{text} is not a valid {what} in TraceState, see https://www.w3.org/TR/trace-context/#{part} for more details",
+            ),
+        )
+    }
+}
+
+impl std::error::Error for TraceStateError {}
+
+/// Which span, and what goes with it to other programs.
+#[derive(Clone, Debug, PartialEq, Hash, Eq)]
+pub struct SpanContext {
+    trace_id: TraceId
+    span_id: SpanId
+    trace_flags: TraceFlags
+    is_remote: bool
+    trace_state: TraceState
+}
+
+impl SpanContext {
+    /// No span.
+    pub const NONE: SpanContext = SpanContext {
+        trace_id: TraceId::INVALID,
+        span_id: SpanId::INVALID,
+        trace_flags: TraceFlags::NOT_SAMPLED,
+        is_remote: false,
+        trace_state: TraceState::NONE,
+    }
+    pub fn empty_context() -> SpanContext {
+        SpanContext::NONE
+    }
+    pub fn new(
+        trace_id: TraceId,
+        span_id: SpanId,
+        trace_flags: TraceFlags,
+        is_remote: bool,
+        trace_state: TraceState,
+    ) -> SpanContext {
+        SpanContext {
+            trace_id,
+            span_id,
+            trace_flags,
+            is_remote,
+            trace_state,
+        }
+    }
+    pub fn trace_id(&self) -> TraceId {
+        self.trace_id
+    }
+    pub fn span_id(&self) -> SpanId {
+        self.span_id
+    }
+    pub fn trace_flags(&self) -> TraceFlags {
+        self.trace_flags
+    }
+    /// Whether neither id is 0.
+    pub fn is_valid(&self) -> bool {
+        self.trace_id != TraceId::INVALID && self.span_id != SpanId::INVALID
+    }
+    /// Whether another program sent it.
+    pub fn is_remote(&self) -> bool {
+        self.is_remote
+    }
+    pub fn is_sampled(&self) -> bool {
+        self.trace_flags.is_sampled()
+    }
+    pub fn trace_state(&self) -> &TraceState {
+        &self.trace_state
+    }
+}

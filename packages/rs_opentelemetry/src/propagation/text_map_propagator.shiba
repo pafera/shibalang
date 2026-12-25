@@ -1,0 +1,39 @@
+//! What carries a context as text.
+use pkg::Context
+use pkg::propagation::Extractor
+use pkg::propagation::Injector
+
+/// Writes a context as names and values, and reads it.
+pub trait TextMapPropagator: Debug {
+    /// Write the thread's context.
+    fn inject(&self, injector: &mut dyn Injector) {
+        self.inject_context(&Context::current(), injector)
+    }
+    fn inject_context(&self, cx: &Context, injector: &mut dyn Injector)
+    /// The thread's context with what `extractor` has.
+    fn extract(&self, extractor: &dyn Extractor) -> Context {
+        self.extract_with_context(&Context::current(), extractor)
+    }
+    fn extract_with_context(&self, cx: &Context, extractor: &dyn Extractor) -> Context
+    /// The names it writes.
+    fn fields(&self) -> FieldIter<'_>
+}
+
+/// The names that a propagator writes.
+#[derive(Debug)]
+pub struct FieldIter<'a>(&'a [String])
+
+impl<'a> FieldIter<'a> {
+    pub fn new(fields: &'a [String]) -> FieldIter<'a> {
+        FieldIter(fields)
+    }
+}
+
+impl<'a> Iterator for FieldIter<'a> {
+    type Item = &'a str
+    fn next(&mut self) -> Option<&'a str> {
+        let (first, rest) = self.0.split_first()?
+        self.0 = rest
+        Some(first.as_str())
+    }
+}

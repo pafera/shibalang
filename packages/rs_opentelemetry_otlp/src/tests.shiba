@@ -1,0 +1,232 @@
+use std::borrow::Cow
+use std::io::Read
+use std::io::Write
+use std::net::TcpListener
+use std::thread::JoinHandle
+use std::time::Duration
+use std::time::SystemTime
+
+use rs_opentelemetry::Array
+use rs_opentelemetry::InstrumentationScope
+use rs_opentelemetry::KeyValue
+use rs_opentelemetry::Value
+use rs_opentelemetry::trace::Event
+use rs_opentelemetry::trace::Link
+use rs_opentelemetry::trace::SpanContext
+use rs_opentelemetry::trace::SpanId
+use rs_opentelemetry::trace::SpanKind
+use rs_opentelemetry::trace::Status
+use rs_opentelemetry::trace::TraceFlags
+use rs_opentelemetry::trace::TraceId
+use rs_opentelemetry::trace::TraceState
+use rs_opentelemetry::trace::Tracer
+use rs_opentelemetry::trace::TracerProvider
+use rs_opentelemetry_sdk::Resource
+use rs_opentelemetry_sdk::trace::SdkTracerProvider
+use rs_opentelemetry_sdk::trace::SpanData
+use rs_opentelemetry_sdk::trace::SpanEvents
+use rs_opentelemetry_sdk::trace::SpanExporter
+use rs_opentelemetry_sdk::trace::SpanLinks
+
+use pkg::Compression
+use pkg::ExporterBuildError
+use pkg::SpanExporter as Exporter
+use pkg::WithExportConfig
+use pkg::WithHttpConfig
+
+/// What the Rust crate sends for `spans()`.
+const RUST: [&'static str; 22] = [
+    "0abd070a150a130a0c736572766963652e6e616d6512030a017312e8040a060a016112013112ad020a100102",
+    "030405060708090a0b0c0d0e0f10120800000000000000141a0876656e646f723d7822080000000000000013",
+    "2a056ec3a46d6530033900002a36fe9c97174100cac471fe9c97174a120a03696e74120b18ffffffffffffff",
+    "ffff014a110a03626967120a18ffffffffffffffff7f4a120a05666c6f6174120921000000000000f43f4a13",
+    "0a05626f6f6c73120a2a080a0210010a0210004a220a06666c6f61747312182a160a09210000000000000000",
+    "0a092100000000000004404a0b0a05656d70747912020a0050ac025a1c09012f68590000000012056576656e",
+    "741a080a016512030a0176200260036a2c0a1000000000000000000000000000000001120800000000000000",
+    "0222070a016c120210002804350101000070057a0612026e6f180285010103000012ad020a10010203040506",
+    "0708090a0b0c0d0e0f10120800000000000000281a0876656e646f723d78220800000000000000272a056ec3",
+    "a46d6530033900002a36fe9c97174100cac471fe9c97174a120a03696e74120b18ffffffffffffffffff014a",
+    "110a03626967120a18ffffffffffffffff7f4a120a05666c6f6174120921000000000000f43f4a130a05626f",
+    "6f6c73120a2a080a0210010a0210004a220a06666c6f61747312182a160a092100000000000000000a092100",
+    "000000000004404a0b0a05656d70747912020a0050ac025a1c09012f68590000000012056576656e741a080a",
+    "016512030a0176200260036a2c0a10000000000000000000000000000000011208000000000000000222070a",
+    "016c120210002804350101000070057a0612026e6f180285010103000012b8020a060a016212013112ad020a",
+    "100102030405060708090a0b0c0d0e0f101208000000000000001e1a0876656e646f723d7822080000000000",
+    "00001d2a056ec3a46d6530033900002a36fe9c97174100cac471fe9c97174a120a03696e74120b18ffffffff",
+    "ffffffffff014a110a03626967120a18ffffffffffffffff7f4a120a05666c6f6174120921000000000000f4",
+    "3f4a130a05626f6f6c73120a2a080a0210010a0210004a220a06666c6f61747312182a160a09210000000000",
+    "0000000a092100000000000004404a0b0a05656d70747912020a0050ac025a1c09012f685900000000120565",
+    "76656e741a080a016512030a0176200260036a2c0a1000000000000000000000000000000001120800000000",
+    "0000000222070a016c120210002804350101000070057a0612026e6f1802850101030000",
+]
+
+fn at(nanos: u64) -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_nanos(nanos)
+}
+
+fn span(id: u64, scope: &'static str) -> SpanData {
+    let mut events = SpanEvents::default()
+    events.events.push(Event::new("event", at(1_500_000_001), vec![KeyValue::new("e", "v")], 2))
+    events.dropped_count = 3
+    let mut links = SpanLinks::default()
+    let to = SpanContext::new(
+        TraceId::from(1u128),
+        SpanId::from(2u64),
+        TraceFlags::SAMPLED,
+        false,
+        TraceState::NONE,
+    )
+    links.links.push(Link::new(to, vec![KeyValue::new("l", false)], 4))
+    links.dropped_count = 5
+    SpanData {
+        span_context: SpanContext::new(
+            TraceId::from(0x0102030405060708090a0b0c0d0e0f10u128),
+            SpanId::from(id),
+            TraceFlags::SAMPLED,
+            false,
+            TraceState::from_key_value([("vendor", "x")]).unwrap(),
+        ),
+        parent_span_id: SpanId::from(id - 1),
+        parent_span_is_remote: true,
+        span_kind: SpanKind::Client,
+        name: Cow::Borrowed("n\u{e4}me"),
+        start_time: at(1_700_000_000_000_000_000),
+        end_time: at(1_700_000_001_000_000_000),
+        attributes: vec![
+            KeyValue::new("int", -1),
+            KeyValue::new("big", i64::MAX),
+            KeyValue::new("float", 1.25),
+            KeyValue::new("bools", Value::Array(Array::Bool(vec![true, false]))),
+            KeyValue::new("floats", Value::Array(Array::F64(vec![0.0, 2.5]))),
+            KeyValue::new("empty", ""),
+        ],
+        dropped_attributes_count: 300,
+        events,
+        links,
+        status: Status::error("no"),
+        instrumentation_scope: InstrumentationScope::builder(scope).with_version("1").build(),
+    }
+}
+
+fn spans() -> Vec<SpanData> {
+    vec![span(20, "a"), span(30, "b"), span(40, "a")]
+}
+
+fn resource() -> Resource {
+    Resource::builder_empty().with_attribute(KeyValue::new("service.name", "s")).build()
+}
+
+/// Answers one request with `status`; its URL, and the head and the body of the request.
+fn listen(status: &'static str) -> (String, JoinHandle<(String, Vec<u8>)>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let url = format("http://{}/v1/traces", listener.local_addr().unwrap())
+    let one = move fn() -> (String, Vec<u8>) {
+        let (mut stream, _) = listener.accept().unwrap()
+        let mut data: Vec<u8> = Vec::new()
+        let mut part = [0u8; 4096]
+        loop {
+            let count = stream.read(&mut part).unwrap()
+            assert(count > 0)
+            data.extend_from_slice(&part[..count])
+            let Some(at) = data.windows(4).position(fn(four) { four == b"\r\n\r\n" }) else {
+                continue
+            }
+            let head = String::from_utf8_lossy(&data[..at]).to_ascii_lowercase()
+            let length: usize = head.lines().find_map(
+                fn(line) { line.strip_prefix("content-length: ") },
+            ).unwrap().parse().unwrap()
+            if data.len() == at + 4 + length {
+                stream.write_all(
+                    format(
+                        "HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                    ).as_bytes(),
+                ).unwrap()
+                return (head, data[at + 4..].to_vec())
+            }
+        }
+    }
+    (url, std::thread::spawn(one))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(fn(byte) { format("{byte:02x}") }).collect::<Vec<String>>().concat()
+}
+
+#[test]
+fn a_request_has_rusts_bytes() {
+    let (url, request) = listen("200 OK")
+    let mut exporter = Exporter::builder().with_http().with_endpoint(url).with_headers(
+        [(String::from("x-own"), String::from("one two"))].into_iter().collect(),
+    ).build().unwrap()
+    exporter.set_resource(&resource())
+    exporter.export(spans()).unwrap()
+    let (head, body) = request.join().unwrap()
+    assert_eq(hex(&body), RUST.concat())
+    assert(head.starts_with("post /v1/traces http/1.1"))
+    for line in [
+        "content-type: application/x-protobuf",
+        "user-agent: otel-otlp-exporter-rust/0.31.1",
+        "x-own: one two",
+    ] {
+        assert(head.lines().any(fn(own) { own == line }), &format("{line} in {head}"))
+    }
+}
+
+#[test]
+fn compression_needs_its_feature() {
+    let result = Exporter::builder().with_http().with_compression(Compression::Gzip).build()
+    assert_eq(result.is_ok(), cfg(feature = "gzip-http"))
+}
+
+#[cfg(feature = "gzip-http")]
+#[test]
+fn a_compressed_request_is_smaller() {
+    let (url, request) = listen("200 OK")
+    let mut exporter = Exporter::builder().with_http().with_endpoint(url).with_compression(
+        Compression::Gzip,
+    ).build().unwrap()
+    exporter.set_resource(&resource())
+    exporter.export(spans()).unwrap()
+    let (head, body) = request.join().unwrap()
+    assert(head.contains("content-encoding: gzip"))
+    assert_eq(&body[..2], [0x1f, 0x8b])
+    assert(body.len() * 2 < RUST.concat().len() / 2)
+}
+
+#[test]
+fn the_status_of_the_answer_is_an_error() {
+    let (url, request) = listen("503 Service Unavailable")
+    let exporter = Exporter::builder().with_http().with_endpoint(url.clone()).build().unwrap()
+    let error = exporter.export(spans()).unwrap_err()
+    request.join().unwrap()
+    assert_eq(
+        error.to_string(),
+        format("Operation failed: reqwest::Error {{ kind: Status(503, None), url: {url:?} }}"),
+    )
+}
+
+#[test]
+fn a_provider_sends_its_batch_on_shutdown() {
+    let (url, request) = listen("200 OK")
+    let exporter = Exporter::builder().with_http().with_endpoint(url).build().unwrap()
+    let provider = SdkTracerProvider::builder().with_batch_exporter(exporter).with_resource(
+        resource(),
+    ).build()
+    provider.tracer("app").start("only one").end()
+    provider.shutdown().unwrap()
+    let (_, body) = request.join().unwrap()
+    assert(String::from_utf8_lossy(&body).contains("only one"))
+}
+
+#[test]
+fn no_endpoint_in_the_text() {
+    let result = Exporter::builder().with_http().with_endpoint("not a url").build()
+    assert(matches(&result))
+}
+
+fn matches(result: &Result<Exporter, ExporterBuildError>) -> bool {
+    match result {
+        Err(ExporterBuildError::InvalidUri(text, _)) => text == "not a url"
+        _ => false
+    }
+}

@@ -1,0 +1,175 @@
+//! What goes along with the work of a thread: a span, baggage and other values.
+use std::any::Any
+use std::any::TypeId
+use std::cell::RefCell
+use std::fmt::Formatter
+use std::marker::PhantomData
+use std::sync::Arc
+use std::thread::LocalKey
+
+use rs_tracing::Level
+
+use pkg::internal
+use pkg::trace::context::SynchronizedSpan
+
+type Entry = (TypeId, Arc<dyn Any + Send + Sync>)
+
+/// A span and other values, one of each type. It never changes: `with_value` gives another.
+#[derive(Clone, Default)]
+pub struct Context {
+    span: Option<Arc<SynchronizedSpan>>
+    entries: Vec<Entry>
+    suppress_telemetry: bool
+}
+
+impl Context {
+    pub fn new() -> Context {
+        Context::default()
+    }
+    /// The thread's.
+    pub fn current() -> Context {
+        STACK.with(fn(stack) { stack.borrow().current.clone() })
+    }
+    /// `f` of the thread's.
+    pub fn map_current<T>(f: impl FnOnce(&Context) -> T) -> T {
+        f(&Context::current())
+    }
+    pub fn current_with_value<T>(value: T) -> Context where T: Send + Sync + 'static {
+        Context::current().with_value(value)
+    }
+    pub fn get<T>(&self) -> Option<&T> where T: 'static {
+        let of = TypeId::of::<T>()
+        let entry = self.entries.iter().find(fn(entry) { entry.0 == of })?
+        (*entry.1).downcast_ref::<T>()
+    }
+    pub fn with_value<T>(&self, value: T) -> Context where T: Send + Sync + 'static {
+        let of = TypeId::of::<T>()
+        let mut entries: Vec<Entry> = self.entries.iter().filter(
+            fn(entry) { entry.0 != of },
+        ).cloned().collect()
+        entries.push((of, Arc::new(value)))
+        Context { entries, ..self.clone() }
+    }
+    /// Make it the thread's until the guard is dropped.
+    pub fn attach(self) -> ContextGuard {
+        ContextGuard { position: push(self), stays: PhantomData }
+    }
+    pub fn is_telemetry_suppressed(&self) -> bool {
+        self.suppress_telemetry
+    }
+    /// One in which tracers make no spans.
+    pub fn with_telemetry_suppressed(&self) -> Context {
+        Context { suppress_telemetry: true, ..self.clone() }
+    }
+    pub fn enter_telemetry_suppressed_scope() -> ContextGuard {
+        Context::current().with_telemetry_suppressed().attach()
+    }
+    pub fn is_current_telemetry_suppressed() -> bool {
+        STACK.with(fn(stack) { stack.borrow().current.suppress_telemetry })
+    }
+    pub(package) fn kept(&self) -> Option<&SynchronizedSpan> {
+        self.span.as_ref().map(fn(span) { &**span })
+    }
+    pub(package) fn with_kept(&self, span: SynchronizedSpan) -> Context {
+        Context { span: Some(Arc::new(span)), ..self.clone() }
+    }
+}
+
+impl Debug for Context {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let mut entries = self.entries.len()
+        let mut out = formatter.debug_struct("Context")
+        match &self.span {
+            Some(span) => {
+                out.field("span", span.context())
+                entries += 1
+            }
+            None => {
+                out.field("span", &"None")
+            }
+        }
+        out.field("entries count", &entries)
+        out.field("suppress_telemetry", &self.suppress_telemetry)
+        out.finish()
+    }
+}
+
+/// Makes the thread's context the one before when it is dropped.
+#[derive(Debug)]
+pub struct ContextGuard {
+    position: usize
+    stays: PhantomData<*const u8>
+}
+
+/// A guard at this place was not attached.
+const LAST: usize = 65535
+
+struct Stack {
+    current: Context
+    /// Those before; `None` where a guard was dropped too early.
+    before: Vec<Option<Context>>
+}
+
+fn empty() -> RefCell<Stack> {
+    RefCell::new(Stack { current: Context::default(), before: Vec::new() })
+}
+
+static STACK: LocalKey<RefCell<Stack>> = LocalKey::new(empty)
+
+/// The place of `cx`, from 1.
+fn push(cx: Context) -> usize {
+    let position = STACK.with(
+        fn(stack) {
+            let mut stack = stack.borrow_mut()
+            let position = stack.before.len() + 1
+            if position < LAST {
+                let before = std::mem::replace(&mut stack.current, cx)
+                stack.before.push(Some(before))
+            }
+            position
+        },
+    )
+    if position >= LAST {
+        internal::tell(
+            Level::WARN,
+            "Context.AttachFailed",
+            &format(
+                "Too many contexts. Max limit is {LAST}. Context::current() remains unchanged as this attach failed. Dropping the returned ContextGuard will have no impact on Context::current().",
+            ),
+        )
+        return LAST
+    }
+    position
+}
+
+impl Drop for ContextGuard {
+    fn drop(&mut self) {
+        if self.position == LAST {
+            return
+        }
+        // A span may end when its context is dropped, so that is done after the borrow.
+        let old = STACK.with(
+            fn(stack) {
+                let mut stack = stack.borrow_mut()
+                if self.position < stack.before.len() {
+                    return stack.before[self.position].take()
+                }
+                while match stack.before.last() {
+                    Some(None) => {
+                        true
+                    }
+                    _ => {
+                        false
+                    }
+                } {
+                    stack.before.pop()
+                }
+                match stack.before.pop() {
+                    Some(Some(before)) => Some(std::mem::replace(&mut stack.current, before))
+                    _ => None
+                }
+            },
+        )
+        drop(old)
+    }
+}

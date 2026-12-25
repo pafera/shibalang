@@ -1,0 +1,70 @@
+//! What gets spans when they start and end.
+use std::fmt::Formatter
+use std::sync::Mutex
+use std::time::Duration
+
+use rs_opentelemetry::Context
+use rs_tracing::Level
+
+use pkg::Resource
+use pkg::error::OTelSdkResult
+use pkg::trace::Span
+use pkg::trace::SpanData
+use pkg::trace::SpanExporter
+
+/// Gets each span that is recorded, on its thread.
+pub trait SpanProcessor: Send + Sync + Debug {
+    fn on_start(&self, span: &mut Span, cx: &Context)
+    fn on_end(&self, span: SpanData)
+    fn force_flush(&self) -> OTelSdkResult
+    fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult
+    fn shutdown(&self) -> OTelSdkResult {
+        self.shutdown_with_timeout(Duration::from_secs(5))
+    }
+    fn set_resource(&mut self, resource: &Resource) {}
+}
+
+/// Exports each span when it ends, and waits for that.
+pub struct SimpleSpanProcessor<T> { exporter: Mutex<T> }
+
+impl<T> SimpleSpanProcessor<T> where T: SpanExporter {
+    pub fn new(exporter: T) -> SimpleSpanProcessor<T> {
+        SimpleSpanProcessor { exporter: Mutex::new(exporter) }
+    }
+}
+
+impl<T> Debug for SimpleSpanProcessor<T> where T: SpanExporter {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.debug_struct("SimpleSpanProcessor").field(
+            "exporter",
+            &*self.exporter.lock(),
+        ).finish()
+    }
+}
+
+impl<T> SpanProcessor for SimpleSpanProcessor<T> where T: SpanExporter {
+    fn on_start(&self, span: &mut Span, cx: &Context) {}
+    fn on_end(&self, span: SpanData) {
+        if !span.span_context.is_sampled() {
+            return
+        }
+        let result = self.exporter.lock().export(vec![span])
+        if let Err(error) = result {
+            pkg::tell(
+                Level::DEBUG,
+                "SimpleProcessor.OnEnd.Error",
+                "",
+                &[("reason", rs_tracing::field::of(&format("{error:?}")))],
+            )
+        }
+    }
+    fn force_flush(&self) -> OTelSdkResult {
+        Ok(())
+    }
+    fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
+        self.exporter.lock().shutdown_with_timeout(timeout)
+    }
+    fn set_resource(&mut self, resource: &Resource) {
+        self.exporter.lock().set_resource(resource)
+    }
+}

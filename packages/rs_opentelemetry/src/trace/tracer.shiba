@@ -1,0 +1,140 @@
+//! What makes spans.
+use std::borrow::Cow
+use std::time::SystemTime
+
+use pkg::Context
+use pkg::InstrumentationScope
+use pkg::KeyValue
+use pkg::SpanId
+use pkg::TraceId
+use pkg::trace::Event
+use pkg::trace::Link
+use pkg::trace::Span
+use pkg::trace::SpanKind
+use pkg::trace::Status
+use pkg::trace::TraceContextExt
+use pkg::trace::TraceState
+
+/// Makes tracers, each for one library or program.
+pub trait TracerProvider {
+    type Tracer: Tracer + Send + Sync + 'static
+    fn tracer(&self, name: impl Into<Cow<'static, str>>) -> Self::Tracer {
+        self.tracer_with_scope(InstrumentationScope::builder(name).build())
+    }
+    fn tracer_with_scope(&self, scope: InstrumentationScope) -> Self::Tracer
+}
+
+/// Makes spans.
+pub trait Tracer {
+    type Span: Span + Send + Sync + 'static
+    /// Start a span in the thread's current one.
+    fn start<T>(&self, name: T) -> Self::Span where T: Into<Cow<'static, str>> {
+        self.start_with_context(name, &Context::current())
+    }
+    /// Start a span in the one of `parent_cx`.
+    fn start_with_context<T>(
+        &self,
+        name: T,
+        parent_cx: &Context,
+    ) -> Self::Span where T: Into<Cow<'static, str>> {
+        self.build_with_context(SpanBuilder::from_name(name), parent_cx)
+    }
+    fn span_builder<T>(&self, name: T) -> SpanBuilder where T: Into<Cow<'static, str>> {
+        SpanBuilder::from_name(name)
+    }
+    fn build(&self, builder: SpanBuilder) -> Self::Span {
+        self.build_with_context(builder, &Context::current())
+    }
+    fn build_with_context(&self, builder: SpanBuilder, parent_cx: &Context) -> Self::Span
+    /// Runs `f` in a new span, which ends with it.
+    fn in_span<T, F, N>(
+        &self,
+        name: N,
+        f: F,
+    ) -> T where F: FnOnce(Context) -> T, N: Into<Cow<'static, str>> {
+        let cx = Context::current_with_span(self.start(name))
+        let _guard = cx.clone().attach()
+        f(cx)
+    }
+}
+
+/// What a new span is to be.
+#[derive(Clone, Debug, Default)]
+pub struct SpanBuilder {
+    pub trace_id: Option<TraceId>
+    pub span_id: Option<SpanId>
+    pub span_kind: Option<SpanKind>
+    pub name: Cow<'static, str>
+    pub start_time: Option<SystemTime>
+    pub end_time: Option<SystemTime>
+    pub attributes: Option<Vec<KeyValue>>
+    pub events: Option<Vec<Event>>
+    pub links: Option<Vec<Link>>
+    pub status: Status
+    pub sampling_result: Option<SamplingResult>
+}
+
+impl SpanBuilder {
+    pub fn from_name<T>(name: T) -> SpanBuilder where T: Into<Cow<'static, str>> {
+        SpanBuilder { name: name.into(), ..Default::default() }
+    }
+    pub fn with_trace_id(self, trace_id: TraceId) -> SpanBuilder {
+        SpanBuilder { trace_id: Some(trace_id), ..self }
+    }
+    pub fn with_span_id(self, span_id: SpanId) -> SpanBuilder {
+        SpanBuilder { span_id: Some(span_id), ..self }
+    }
+    pub fn with_kind(self, span_kind: SpanKind) -> SpanBuilder {
+        SpanBuilder { span_kind: Some(span_kind), ..self }
+    }
+    pub fn with_start_time<T>(self, start_time: T) -> SpanBuilder where T: Into<SystemTime> {
+        SpanBuilder { start_time: Some(start_time.into()), ..self }
+    }
+    pub fn with_end_time<T>(self, end_time: T) -> SpanBuilder where T: Into<SystemTime> {
+        SpanBuilder { end_time: Some(end_time.into()), ..self }
+    }
+    pub fn with_attributes<I>(
+        self,
+        attributes: I,
+    ) -> SpanBuilder where I: IntoIterator<Item = KeyValue> {
+        SpanBuilder { attributes: Some(attributes.into_iter().collect()), ..self }
+    }
+    pub fn with_events(self, events: Vec<Event>) -> SpanBuilder {
+        SpanBuilder { events: Some(events), ..self }
+    }
+    /// Those without a valid context are left out.
+    pub fn with_links(self, mut links: Vec<Link>) -> SpanBuilder {
+        links.retain(fn(link) { link.span_context.is_valid() })
+        SpanBuilder { links: Some(links), ..self }
+    }
+    pub fn with_status(self, status: Status) -> SpanBuilder {
+        SpanBuilder { status, ..self }
+    }
+    pub fn with_sampling_result(self, sampling_result: SamplingResult) -> SpanBuilder {
+        SpanBuilder { sampling_result: Some(sampling_result), ..self }
+    }
+    /// Start the span in the thread's current one.
+    pub fn start<T>(self, tracer: &T) -> T::Span where T: Tracer {
+        tracer.build_with_context(self, &Context::current())
+    }
+    pub fn start_with_context<T>(self, tracer: &T, parent_cx: &Context) -> T::Span where T: Tracer {
+        tracer.build_with_context(self, parent_cx)
+    }
+}
+
+/// What a sampler says of a new span.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SamplingResult {
+    pub decision: SamplingDecision
+    pub attributes: Vec<KeyValue>
+    pub trace_state: TraceState
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SamplingDecision {
+    /// Nothing is recorded.
+    Drop
+    /// Recorded, and not exported.
+    RecordOnly
+    RecordAndSample
+}

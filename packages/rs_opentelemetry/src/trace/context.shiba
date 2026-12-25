@@ -1,0 +1,139 @@
+//! The span of a context.
+use std::borrow::Cow
+use std::error::Error
+use std::fmt::Formatter
+use std::sync::Mutex
+use std::time::SystemTime
+
+use pkg::Context
+use pkg::ContextGuard
+use pkg::KeyValue
+use pkg::global::BoxedSpan
+use pkg::trace::Span
+use pkg::trace::SpanContext
+use pkg::trace::Status
+
+pub(package) struct SynchronizedSpan {
+    span_context: SpanContext
+    /// `None` for a span of another program.
+    inner: Option<Mutex<BoxedSpan>>
+}
+
+static NOOP_SPAN: SynchronizedSpan = SynchronizedSpan {
+    span_context: SpanContext::NONE,
+    inner: None,
+}
+
+impl SynchronizedSpan {
+    fn new<T>(span: T) -> SynchronizedSpan where T: Span + Send + Sync + 'static {
+        SynchronizedSpan {
+            span_context: span.span_context().clone(),
+            inner: Some(Mutex::new(BoxedSpan::new(span))),
+        }
+    }
+    pub(package) fn context(&self) -> &SpanContext {
+        &self.span_context
+    }
+}
+
+/// The span of a context, to change it.
+pub struct SpanRef<'a>(&'a SynchronizedSpan)
+
+impl<'a> Debug for SpanRef<'a> {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.debug_struct("SpanRef").field("span_context", &self.0.span_context).finish()
+    }
+}
+
+impl<'a> SpanRef<'a> {
+    fn change(&self, f: impl FnOnce(&mut BoxedSpan)) {
+        if let Some(inner) = &self.0.inner {
+            f(&mut *inner.lock())
+        }
+    }
+    pub fn add_event<T>(
+        &self,
+        name: T,
+        attributes: Vec<KeyValue>,
+    ) where T: Into<Cow<'static, str>> {
+        self.change(fn(span) { span.add_event(name, attributes) })
+    }
+    pub fn record_error(&self, err: &dyn Error) {
+        self.change(fn(span) { span.record_error(err) })
+    }
+    pub fn add_event_with_timestamp<T>(
+        &self,
+        name: T,
+        timestamp: SystemTime,
+        attributes: Vec<KeyValue>,
+    ) where T: Into<Cow<'static, str>> {
+        self.change(fn(span) { span.add_event_with_timestamp(name, timestamp, attributes) })
+    }
+    pub fn span_context(&self) -> &SpanContext {
+        &self.0.span_context
+    }
+    pub fn is_recording(&self) -> bool {
+        self.0.inner.as_ref().is_some_and(fn(inner) { inner.lock().is_recording() })
+    }
+    pub fn set_attribute(&self, attribute: KeyValue) {
+        self.change(fn(span) { span.set_attribute(attribute) })
+    }
+    pub fn set_attributes(&self, attributes: impl IntoIterator<Item = KeyValue>) {
+        self.change(fn(span) { span.set_attributes(attributes) })
+    }
+    pub fn set_status(&self, status: Status) {
+        self.change(fn(span) { span.set_status(status) })
+    }
+    pub fn update_name<T>(&self, new_name: T) where T: Into<Cow<'static, str>> {
+        self.change(fn(span) { span.update_name(new_name) })
+    }
+    pub fn add_link(&self, span_context: SpanContext, attributes: Vec<KeyValue>) {
+        self.change(fn(span) { span.add_link(span_context, attributes) })
+    }
+    pub fn end(&self) {
+        self.end_with_timestamp(SystemTime::now())
+    }
+    pub fn end_with_timestamp(&self, timestamp: SystemTime) {
+        self.change(fn(span) { span.end_with_timestamp(timestamp) })
+    }
+}
+
+/// The span of a `Context`.
+pub trait TraceContextExt {
+    /// The thread's context with `span` in it.
+    fn current_with_span<T>(span: T) -> Self where T: Span + Send + Sync + 'static
+    fn with_span<T>(&self, span: T) -> Self where T: Span + Send + Sync + 'static
+    /// The span, or one that does nothing.
+    fn span(&self) -> SpanRef<'_>
+    fn has_active_span(&self) -> bool
+    /// With the span of another program.
+    fn with_remote_span_context(&self, span_context: SpanContext) -> Self
+}
+
+impl TraceContextExt for Context {
+    fn current_with_span<T>(span: T) -> Context where T: Span + Send + Sync + 'static {
+        Context::current().with_kept(SynchronizedSpan::new(span))
+    }
+    fn with_span<T>(&self, span: T) -> Context where T: Span + Send + Sync + 'static {
+        self.with_kept(SynchronizedSpan::new(span))
+    }
+    fn span(&self) -> SpanRef<'_> {
+        SpanRef(self.kept().unwrap_or(&NOOP_SPAN))
+    }
+    fn has_active_span(&self) -> bool {
+        self.kept().is_some()
+    }
+    fn with_remote_span_context(&self, span_context: SpanContext) -> Context {
+        self.with_kept(SynchronizedSpan { span_context, inner: None })
+    }
+}
+
+/// This thread is in `span` until the guard is dropped.
+pub fn mark_span_as_active<T>(span: T) -> ContextGuard where T: Span + Send + Sync + 'static {
+    Context::current_with_span(span).attach()
+}
+
+/// `f` of the span this thread is in.
+pub fn get_active_span<F, T>(f: F) -> T where F: FnOnce(SpanRef<'_>) -> T {
+    f(Context::current().span())
+}

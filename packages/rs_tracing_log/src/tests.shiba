@@ -1,0 +1,106 @@
+use std::sync::Arc
+use std::sync::Mutex
+
+use rs_tracing::Subscriber
+use rs_tracing::field::Field
+use rs_tracing::field::Visit
+use rs_tracing_subscriber::Layer
+use rs_tracing_subscriber::layer::Context
+use rs_tracing_subscriber::layer::SubscriberExt
+
+use pkg::*
+
+/// Keeps a line for each event.
+struct Lines(Arc<Mutex<Vec<String>>>)
+
+struct Fields(String)
+
+impl Visit for Fields {
+    fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
+        self.0.push_str(&format(" {field}={value:?}"))
+    }
+}
+
+impl<S> Layer<S> for Lines where S: Subscriber {
+    fn on_event(&self, event: &Event, _ctx: Context<S>) {
+        let metadata = event.metadata()
+        let mut fields = Fields(String::new())
+        event.record(&mut fields)
+        self.0.lock().push(
+            format(
+                "{} {} {:?} {:?} {}{}",
+                metadata.level(),
+                metadata.target(),
+                metadata.file(),
+                metadata.line(),
+                event.is_log(),
+                fields.0,
+            ),
+        )
+    }
+}
+
+#[test]
+fn records_become_events() {
+    let lines = Arc::new(Mutex::new(Vec::new()))
+    let subscriber = rs_tracing_subscriber::registry().with(Lines(lines.clone())).with(
+        LevelFilter::DEBUG,
+    )
+    assert_eq(log::max_level(), log::LevelFilter::Off)
+    LogTracer::builder().ignore_crate("noisy").with_max_level(
+        log::LevelFilter::Debug,
+    ).init().unwrap()
+    assert_eq(
+        LogTracer::init().unwrap_err().to_string(),
+        "attempted to set a logger after the logging system was already initialized",
+    )
+    rs_tracing::subscriber::with_default(
+        subscriber,
+        fn() {
+            log::log(log::Level::Info, "app::db", "slow 3")
+            log::log(log::Level::Info, "noisy::x", "left out")
+            log::log(log::Level::Trace, "app::db", "too fine")
+            assert(log::log_enabled(log::Level::Warn, "app"))
+            assert(!log::log_enabled(log::Level::Warn, "noisy"))
+            format_trace(
+                &log::Record::builder().args(format("at {}", 1)).level(log::Level::Error).target(
+                    "app",
+                ).file(Some("src/a.rs")).line(Some(7)).build(),
+            ).unwrap()
+            rs_tracing::event(Level::INFO, "app", "plain", &[])
+        },
+    )
+    assert_eq(
+        lines.lock().join("\n"),
+        r#"INFO app::db None None true message=slow 3 log.target="app::db" log.module_path="app::db"
+ERROR app Some("src/a.rs") Some(7) true message=at 1 log.target="app" log.file="src/a.rs" log.line=7
+INFO app None None false message=plain"#,
+    )
+}
+
+#[test]
+fn levels_go_both_ways() {
+    for level in log::Level::iter() {
+        assert_eq(level.as_trace().as_log(), level)
+        assert_eq(level.to_level_filter().as_trace().as_log(), level.to_level_filter())
+        assert_eq(level.as_trace().to_string(), level.to_string())
+        assert_eq(level.as_str().to_lowercase().parse::<log::Level>().unwrap(), level)
+    }
+    assert_eq(log::LevelFilter::Off.as_trace(), LevelFilter::OFF)
+    assert_eq(LevelFilter::OFF.as_log(), log::LevelFilter::Off)
+    assert(log::Level::Error < log::LevelFilter::Warn)
+    assert(log::LevelFilter::Off < log::Level::Error)
+    assert_eq(
+        "loud".parse::<log::Level>().unwrap_err().to_string(),
+        "attempted to convert a string that doesn't match an existing log level",
+    )
+}
+
+#[test]
+fn metadata_goes_both_ways() {
+    let metadata = log::Metadata::builder().level(log::Level::Warn).target("a::b").build()
+    let same = metadata.as_trace()
+    assert_eq((same.name(), same.target(), *same.level()), ("log record", "a::b", Level::WARN))
+    assert(same.is_event())
+    assert_eq(same.as_log(), metadata)
+}

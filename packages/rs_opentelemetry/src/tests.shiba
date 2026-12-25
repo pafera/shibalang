@@ -1,0 +1,182 @@
+use std::sync::Arc
+use std::sync::Mutex
+
+use pkg::*
+use pkg::baggage::BaggageExt
+use pkg::trace::Span
+use pkg::trace::SpanBuilder
+use pkg::trace::SpanContext
+use pkg::trace::SpanKind
+use pkg::trace::Status
+use pkg::trace::TraceContextExt
+use pkg::trace::TraceState
+use pkg::trace::Tracer
+use pkg::trace::TracerProvider
+use pkg::trace::noop::NoopTracerProvider
+
+fn remote(trace: u128) -> SpanContext {
+    SpanContext::new(
+        TraceId::from(trace),
+        SpanId::from(9u64),
+        TraceFlags::SAMPLED,
+        true,
+        TraceState::NONE,
+    )
+}
+
+#[test]
+fn values_as_text() {
+    assert_eq(KeyValue::new("a", 1).value.to_string(), "1")
+    assert_eq(Value::from(2.5).to_string(), "2.5")
+    assert_eq(Value::Array(Array::I64(vec![1, 2])).to_string(), "[1,2]")
+    let texts = Value::Array(Array::String(vec!["p".into(), "q".into()]))
+    assert_eq(texts.to_string(), r#"["p","q"]"#)
+    assert_eq(Key::new("k").as_str(), "k")
+    assert_eq(KeyValue::new("k", "v"), KeyValue::new("k", String::from("v")))
+}
+
+#[test]
+fn ids_as_text() {
+    let trace = TraceId::from_hex("0af7651916cd43dd8448eb211c80319c").unwrap()
+    assert_eq(trace.to_string(), "0af7651916cd43dd8448eb211c80319c")
+    assert_eq(TraceId::from_bytes(trace.to_bytes()), trace)
+    assert_eq(SpanId::from(255u64).to_string(), "00000000000000ff")
+    assert(SpanId::from_hex("x").is_err())
+    assert_eq(TraceId::INVALID, TraceId::from(0u128))
+    assert(TraceFlags::NOT_SAMPLED.with_sampled(true).is_sampled())
+}
+
+#[test]
+fn the_state_of_a_trace() {
+    let state = "foo=1,bar=2".parse::<TraceState>().unwrap()
+    assert_eq(state.get("bar"), Some("2"))
+    let state = state.insert("bar", "3").unwrap()
+    assert_eq(state.header(), "bar=3,foo=1")
+    assert_eq(state.delete("bar").unwrap().header(), "foo=1")
+    assert(state.insert("BAD", "x").is_err())
+    assert("nothing".parse::<TraceState>().is_err())
+}
+
+#[test]
+fn a_context_is_the_threads_until_its_guard_is_dropped() {
+    #[derive(Debug, PartialEq)]
+    struct Name(&'static str)
+    let named = fn() { Context::current().get::<Name>().map(fn(name) { name.0 }) }
+    assert_eq(named(), None)
+    let outer = Context::current_with_value(Name("outer")).attach()
+    let inner = Context::current_with_value(Name("inner")).attach()
+    assert_eq(named(), Some("inner"))
+    assert_eq(std::thread::spawn(named).join().unwrap(), None)
+    // Dropped out of order: the later one stays.
+    drop(outer)
+    assert_eq(named(), Some("inner"))
+    drop(inner)
+    assert_eq(named(), None)
+}
+
+#[test]
+fn telemetry_is_suppressed_in_a_scope() {
+    assert(!Context::is_current_telemetry_suppressed())
+    {
+        let _scope = Context::enter_telemetry_suppressed_scope()
+        assert(Context::is_current_telemetry_suppressed())
+    }
+    assert(!Context::is_current_telemetry_suppressed())
+}
+
+/// Says when it ends, once.
+struct Ends {
+    ends: Arc<Mutex<Vec<&'static str>>>
+    cx: SpanContext
+}
+
+impl Span for Ends {
+    fn add_event_with_timestamp<T>(
+        &mut self,
+        _name: T,
+        _at: std::time::SystemTime,
+        _attributes: Vec<KeyValue>,
+    ) where T: Into<std::borrow::Cow<'static, str>> {}
+    fn span_context(&self) -> &SpanContext {
+        &self.cx
+    }
+    fn is_recording(&self) -> bool {
+        true
+    }
+    fn set_attribute(&mut self, _attribute: KeyValue) {}
+    fn set_status(&mut self, _status: Status) {}
+    fn update_name<T>(&mut self, _name: T) where T: Into<std::borrow::Cow<'static, str>> {}
+    fn add_link(&mut self, _cx: SpanContext, _attributes: Vec<KeyValue>) {}
+    fn end_with_timestamp(&mut self, _at: std::time::SystemTime) {
+        self.ends.lock().push("end")
+    }
+}
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        self.ends.lock().push("drop")
+    }
+}
+
+#[test]
+fn a_span_is_dropped_with_its_last_context() {
+    let ends = Arc::new(Mutex::new(Vec::new()))
+    let cx = Context::new().with_span(Ends { ends: ends.clone(), cx: remote(1) })
+    assert(cx.has_active_span() && cx.span().is_recording())
+    {
+        let _guard = cx.clone().attach()
+        drop(cx)
+        trace::get_active_span(fn(span) { span.end() })
+        assert_eq(*ends.lock(), ["end"])
+    }
+    assert_eq(*ends.lock(), ["end", "drop"])
+}
+
+#[test]
+fn a_noop_tracer_gives_the_parents_context() {
+    let tracer = NoopTracerProvider::new().tracer("t")
+    let parent = Context::new().with_remote_span_context(remote(5))
+    let mut span = tracer.build_with_context(SpanBuilder::from_name("x"), &parent)
+    span.set_attribute(KeyValue::new("a", 1))
+    span.end()
+    assert(!span.is_recording())
+    assert_eq(span.span_context(), &remote(5))
+    assert(!tracer.start("y").span_context().is_valid())
+}
+
+#[test]
+fn the_global_provider_does_nothing_until_it_is_set() {
+    let mut span = global::tracer("t").start("x")
+    assert(!span.is_recording())
+    span.end()
+    assert_eq(tracer_result(), 3)
+}
+
+fn tracer_result() -> i64 {
+    global::tracer("t").in_span(
+        "x",
+        fn(cx) {
+            if cx.has_active_span() {
+                3
+            } else {
+                4
+            }
+        },
+    )
+}
+
+#[test]
+fn baggage_in_a_context() {
+    let cx = Context::new().with_baggage([KeyValue::new("user", "al"), KeyValue::new("n", "1")])
+    assert_eq(cx.baggage().len(), 2)
+    assert_eq(cx.baggage().get("user").map(fn(value) { value.to_string() }), Some("al".into()))
+    assert_eq(cx.with_cleared_baggage().baggage().len(), 0)
+}
+
+#[test]
+fn kinds_and_statuses() {
+    assert_eq(format("{:?}", SpanKind::Server), "Server")
+    assert_eq(Status::error("x"), Status::Error { description: "x".into() })
+    assert(Status::Ok > Status::error("x"))
+    assert(Status::error("x") > Status::Unset)
+}

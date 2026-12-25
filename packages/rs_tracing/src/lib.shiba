@@ -85,6 +85,11 @@ impl<'a> Event<'a> {
         let names = values.iter().map(fn(value) { value.0 }).collect()
         Event { metadata: Metadata::of_event(level, target, FieldSet::of(names)), values }
     }
+    /// With all that is known of it; the fields of `metadata` become those of `values`.
+    pub fn __of(metadata: Metadata<'a>, values: Vec<(&'static str, FieldValue)>) -> Event<'a> {
+        let names = values.iter().map(fn(value) { value.0 }).collect()
+        Event { metadata: metadata.__event(FieldSet::of(names)), values }
+    }
     /// Its name is `event`: the place in the source is not known.
     pub fn metadata(&self) -> &Metadata<'a> {
         &self.metadata

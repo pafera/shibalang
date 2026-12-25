@@ -1,0 +1,86 @@
+//! The logger that sends the records on.
+use rs_tracing::level_filters::LevelFilter
+
+use pkg::AsTrace
+use pkg::log
+pub use pkg::log::SetLoggerError
+
+/// Sends each record to the subscriber of the thread it comes from.
+#[derive(Debug, Default)]
+pub struct LogTracer { ignore_crates: Vec<String> }
+
+/// What a `LogTracer` leaves out.
+#[derive(Debug)]
+pub struct Builder {
+    ignore_crates: Vec<String>
+    filter: log::LevelFilter
+}
+
+impl LogTracer {
+    pub fn builder() -> Builder {
+        Builder::default()
+    }
+    pub fn new() -> LogTracer {
+        LogTracer::default()
+    }
+    /// Make it the logger of the program, for records up to `level`.
+    pub fn init_with_filter(level: log::LevelFilter) -> Result<(), SetLoggerError> {
+        LogTracer::builder().with_max_level(level).init()
+    }
+    /// Make it the logger of the program.
+    pub fn init() -> Result<(), SetLoggerError> {
+        LogTracer::builder().init()
+    }
+}
+
+impl log::Log for LogTracer {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        if metadata.level().as_trace() > LevelFilter::current() {
+            return false
+        }
+        if self.ignore_crates.iter().any(
+            fn(name) { metadata.target().starts_with(name.as_str()) },
+        ) {
+            return false
+        }
+        rs_tracing::dispatcher::get_default(fn(to) { to.enabled(&metadata.as_trace()) })
+    }
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            pkg::dispatch_record(record)
+        }
+    }
+    fn flush(&self) {}
+}
+
+impl Default for Builder {
+    fn default() -> Builder {
+        Builder { ignore_crates: Vec::new(), filter: log::LevelFilter::max() }
+    }
+}
+
+impl Builder {
+    pub fn new() -> Builder {
+        Builder::default()
+    }
+    pub fn with_max_level(mut self, filter: impl Into<log::LevelFilter>) -> Builder {
+        self.filter = filter.into()
+        self
+    }
+    /// Drop records whose target starts with `name`.
+    pub fn ignore_crate(mut self, name: impl Into<String>) -> Builder {
+        self.ignore_crates.push(name.into())
+        self
+    }
+    pub fn ignore_all<I>(
+        self,
+        crates: impl IntoIterator<Item = I>,
+    ) -> Builder where I: Into<String> {
+        crates.into_iter().fold(self, fn(own, name) { own.ignore_crate(name) })
+    }
+    pub fn init(self) -> Result<(), SetLoggerError> {
+        log::set_boxed_logger(Box::new(LogTracer { ignore_crates: self.ignore_crates }))?
+        log::set_max_level(self.filter)
+        Ok(())
+    }
+}

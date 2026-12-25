@@ -1,0 +1,465 @@
+//! Names and values of attributes, and what a tracer is for.
+use std::borrow::Borrow
+use std::borrow::Cow
+use std::cmp::Ordering
+use std::convert::AsRef
+use std::fmt::Formatter
+use std::hash::Hash
+use std::hash::Hasher
+use std::sync::Arc
+
+/// Text of any owner. Two are equal when their texts are.
+#[derive(Clone, Debug)]
+enum OtelString {
+    Owned(String)
+    Static(&'static str)
+    RefCounted(Arc<str>)
+}
+
+impl OtelString {
+    fn text(&self) -> &str {
+        match self {
+            OtelString::Owned(text) => text.as_str()
+            OtelString::Static(text) => *text
+            OtelString::RefCounted(text) => &**text
+        }
+    }
+    fn of(text: Cow<'static, str>) -> OtelString {
+        match text {
+            Cow::Borrowed(text) => OtelString::Static(text)
+            Cow::Owned(text) => OtelString::Owned(text)
+        }
+    }
+}
+
+impl PartialEq for OtelString {
+    fn eq(&self, other: &OtelString) -> bool {
+        self.text() == other.text()
+    }
+}
+
+impl Eq for OtelString {}
+
+impl PartialOrd for OtelString {
+    fn partial_cmp(&self, other: &OtelString) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for OtelString {
+    fn cmp(&self, other: &OtelString) -> Ordering {
+        self.text().cmp(other.text())
+    }
+}
+
+impl Hash for OtelString {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        self.text().hash(state)
+    }
+}
+
+/// The name of an attribute.
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Key(OtelString)
+
+impl Key {
+    pub fn new(value: impl Into<Key>) -> Key {
+        value.into()
+    }
+    pub const fn from_static_str(value: &'static str) -> Key {
+        Key(OtelString::Static(value))
+    }
+    pub fn as_str(&self) -> &str {
+        self.0.text()
+    }
+}
+
+impl From<&'static str> for Key {
+    fn from(text: &'static str) -> Key {
+        Key(OtelString::Static(text))
+    }
+}
+
+impl From<String> for Key {
+    fn from(text: String) -> Key {
+        Key(OtelString::Owned(text))
+    }
+}
+
+impl From<Arc<str>> for Key {
+    fn from(text: Arc<str>) -> Key {
+        Key(OtelString::RefCounted(text))
+    }
+}
+
+impl From<Cow<'static, str>> for Key {
+    fn from(text: Cow<'static, str>) -> Key {
+        Key(OtelString::of(text))
+    }
+}
+
+impl From<Key> for String {
+    fn from(key: Key) -> String {
+        String::from(key.as_str())
+    }
+}
+
+impl Debug for Key {
+    fn fmt(&self, formatter: &mut Formatter) {
+        self.0.fmt(formatter)
+    }
+}
+
+impl Display for Key {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.pad(self.as_str())
+    }
+}
+
+impl Borrow<str> for Key {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl AsRef<str> for Key {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+/// Text as a value.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct StringValue(OtelString)
+
+impl StringValue {
+    pub fn as_str(&self) -> &str {
+        self.0.text()
+    }
+}
+
+impl Debug for StringValue {
+    fn fmt(&self, formatter: &mut Formatter) {
+        self.0.fmt(formatter)
+    }
+}
+
+impl Display for StringValue {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.pad(self.as_str())
+    }
+}
+
+impl AsRef<str> for StringValue {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl From<StringValue> for String {
+    fn from(value: StringValue) -> String {
+        String::from(value.as_str())
+    }
+}
+
+impl From<&'static str> for StringValue {
+    fn from(text: &'static str) -> StringValue {
+        StringValue(OtelString::Static(text))
+    }
+}
+
+impl From<String> for StringValue {
+    fn from(text: String) -> StringValue {
+        StringValue(OtelString::Owned(text))
+    }
+}
+
+impl From<Arc<str>> for StringValue {
+    fn from(text: Arc<str>) -> StringValue {
+        StringValue(OtelString::RefCounted(text))
+    }
+}
+
+impl From<Cow<'static, str>> for StringValue {
+    fn from(text: Cow<'static, str>) -> StringValue {
+        StringValue(OtelString::of(text))
+    }
+}
+
+impl From<Value> for StringValue {
+    fn from(value: Value) -> StringValue {
+        match value {
+            Value::String(text) => text
+            other => StringValue::from(other.to_string())
+        }
+    }
+}
+
+/// Values of one type.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Array {
+    Bool(Vec<bool>)
+    I64(Vec<i64>)
+    F64(Vec<f64>)
+    String(Vec<StringValue>)
+}
+
+fn list<T>(values: &[T]) -> String where T: Display {
+    let texts: Vec<String> = values.iter().map(fn(value) { value.to_string() }).collect()
+    format("[{}]", texts.join(","))
+}
+
+impl Display for Array {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let text = match self {
+            Array::Bool(values) => list(values)
+            Array::I64(values) => list(values)
+            Array::F64(values) => list(values)
+            Array::String(values) => {
+                let quoted: Vec<String> = values.iter().map(
+                    fn(value) { format("\"{value}\"") },
+                ).collect()
+                list(&quoted)
+            }
+        }
+        formatter.write_str(&text)
+    }
+}
+
+impl From<Vec<bool>> for Array {
+    fn from(values: Vec<bool>) -> Array {
+        Array::Bool(values)
+    }
+}
+
+impl From<Vec<i64>> for Array {
+    fn from(values: Vec<i64>) -> Array {
+        Array::I64(values)
+    }
+}
+
+impl From<Vec<f64>> for Array {
+    fn from(values: Vec<f64>) -> Array {
+        Array::F64(values)
+    }
+}
+
+impl From<Vec<StringValue>> for Array {
+    fn from(values: Vec<StringValue>) -> Array {
+        Array::String(values)
+    }
+}
+
+/// The value of an attribute.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Bool(bool)
+    I64(i64)
+    F64(f64)
+    String(StringValue)
+    Array(Array)
+}
+
+impl Value {
+    pub fn as_str(&self) -> Cow<'_, str> {
+        match self {
+            Value::String(text) => Cow::Borrowed(text.as_str())
+            other => Cow::Owned(other.to_string())
+        }
+    }
+}
+
+impl Display for Value {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            Value::Bool(value) => value.fmt(formatter)
+            Value::I64(value) => value.fmt(formatter)
+            Value::F64(value) => value.fmt(formatter)
+            Value::String(value) => formatter.write_str(value.as_str())
+            Value::Array(value) => value.fmt(formatter)
+        }
+    }
+}
+
+impl From<bool> for Value {
+    fn from(value: bool) -> Value {
+        Value::Bool(value)
+    }
+}
+
+impl From<i64> for Value {
+    fn from(value: i64) -> Value {
+        Value::I64(value)
+    }
+}
+
+impl From<f64> for Value {
+    fn from(value: f64) -> Value {
+        Value::F64(value)
+    }
+}
+
+impl From<StringValue> for Value {
+    fn from(value: StringValue) -> Value {
+        Value::String(value)
+    }
+}
+
+impl From<&'static str> for Value {
+    fn from(text: &'static str) -> Value {
+        Value::String(text.into())
+    }
+}
+
+impl From<String> for Value {
+    fn from(text: String) -> Value {
+        Value::String(text.into())
+    }
+}
+
+impl From<Arc<str>> for Value {
+    fn from(text: Arc<str>) -> Value {
+        Value::String(text.into())
+    }
+}
+
+impl From<Cow<'static, str>> for Value {
+    fn from(text: Cow<'static, str>) -> Value {
+        Value::String(text.into())
+    }
+}
+
+/// One attribute.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeyValue {
+    pub key: Key
+    pub value: Value
+}
+
+impl KeyValue {
+    pub fn new<K, V>(key: K, value: V) -> KeyValue where K: Into<Key>, V: Into<Value> {
+        KeyValue { key: key.into(), value: value.into() }
+    }
+}
+
+impl Eq for KeyValue {}
+
+impl Hash for KeyValue {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        self.key.hash(state)
+        match &self.value {
+            Value::Bool(value) => value.hash(state)
+            Value::I64(value) => value.hash(state)
+            Value::F64(value) => value.to_bits().hash(state)
+            Value::String(value) => value.hash(state)
+            Value::Array(Array::Bool(values)) => values.hash(state)
+            Value::Array(Array::I64(values)) => values.hash(state)
+            Value::Array(Array::F64(values)) => {
+                for value in values {
+                    value.to_bits().hash(state)
+                }
+            }
+            Value::Array(Array::String(values)) => values.hash(state)
+        }
+    }
+}
+
+/// The library or program that a tracer is for.
+#[derive(Debug, Default, Clone)]
+pub struct InstrumentationScope {
+    name: Cow<'static, str>
+    version: Option<Cow<'static, str>>
+    schema_url: Option<Cow<'static, str>>
+    attributes: Vec<KeyValue>
+}
+
+impl InstrumentationScope {
+    pub fn builder<T>(name: T) -> InstrumentationScopeBuilder where T: Into<Cow<'static, str>> {
+        InstrumentationScopeBuilder {
+            name: name.into(),
+            version: None,
+            schema_url: None,
+            attributes: None,
+        }
+    }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn version(&self) -> Option<&str> {
+        self.version.as_deref()
+    }
+    pub fn schema_url(&self) -> Option<&str> {
+        self.schema_url.as_deref()
+    }
+    pub fn attributes(&self) -> std::slice::Iter<'_, KeyValue> {
+        self.attributes.iter()
+    }
+    fn sorted(&self) -> Vec<&KeyValue> {
+        let mut sorted: Vec<&KeyValue> = self.attributes.iter().collect()
+        sorted.sort_by(fn(a, b) { a.key.cmp(&b.key) })
+        sorted
+    }
+}
+
+/// The order of the attributes does not matter.
+impl PartialEq for InstrumentationScope {
+    fn eq(&self, other: &InstrumentationScope) -> bool {
+        self.name == other.name && self.version == other.version &&
+            self.schema_url == other.schema_url &&
+            self.sorted() == other.sorted()
+    }
+}
+
+impl Eq for InstrumentationScope {}
+
+impl Hash for InstrumentationScope {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        self.name.hash(state)
+        self.version().hash(state)
+        self.schema_url().hash(state)
+        for attribute in self.sorted() {
+            attribute.hash(state)
+        }
+    }
+}
+
+/// See `InstrumentationScope::builder`.
+#[derive(Debug)]
+pub struct InstrumentationScopeBuilder {
+    name: Cow<'static, str>
+    version: Option<Cow<'static, str>>
+    schema_url: Option<Cow<'static, str>>
+    attributes: Option<Vec<KeyValue>>
+}
+
+impl InstrumentationScopeBuilder {
+    pub fn with_version(
+        mut self,
+        version: impl Into<Cow<'static, str>>,
+    ) -> InstrumentationScopeBuilder {
+        self.version = Some(version.into())
+        self
+    }
+    pub fn with_schema_url(
+        mut self,
+        schema_url: impl Into<Cow<'static, str>>,
+    ) -> InstrumentationScopeBuilder {
+        self.schema_url = Some(schema_url.into())
+        self
+    }
+    pub fn with_attributes<I>(
+        mut self,
+        attributes: I,
+    ) -> InstrumentationScopeBuilder where I: IntoIterator<Item = KeyValue> {
+        self.attributes = Some(attributes.into_iter().collect())
+        self
+    }
+    pub fn build(self) -> InstrumentationScope {
+        InstrumentationScope {
+            name: self.name,
+            version: self.version,
+            schema_url: self.schema_url,
+            attributes: self.attributes.unwrap_or_default(),
+        }
+    }
+}

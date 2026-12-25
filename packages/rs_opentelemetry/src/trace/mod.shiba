@@ -1,0 +1,73 @@
+//! Spans, tracers and their providers.
+use std::borrow::Cow
+use std::time::SystemTime
+
+pub use context::SpanRef
+pub use context::TraceContextExt
+pub use context::get_active_span
+pub use context::mark_span_as_active
+pub use span::Span
+pub use span::SpanKind
+pub use span::Status
+pub use span_context::SpanContext
+pub use span_context::TraceState
+pub use tracer::SamplingDecision
+pub use tracer::SamplingResult
+pub use tracer::SpanBuilder
+pub use tracer::Tracer
+pub use tracer::TracerProvider
+
+use pkg::KeyValue
+pub use pkg::SpanId
+pub use pkg::TraceFlags
+pub use pkg::TraceId
+
+/// Something that happened in a span.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Event {
+    pub name: Cow<'static, str>
+    pub timestamp: SystemTime
+    pub attributes: Vec<KeyValue>
+    pub dropped_attributes_count: u32
+}
+
+impl Event {
+    pub fn new<T>(
+        name: T,
+        timestamp: SystemTime,
+        attributes: Vec<KeyValue>,
+        dropped_attributes_count: u32,
+    ) -> Event where T: Into<Cow<'static, str>> {
+        Event {
+            name: name.into(),
+            timestamp,
+            attributes,
+            dropped_attributes_count,
+        }
+    }
+    /// One that happens now.
+    pub fn with_name<T>(name: T) -> Event where T: Into<Cow<'static, str>> {
+        Event::new(name, SystemTime::now(), Vec::new(), 0)
+    }
+}
+
+/// Another span that has to do with this one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Link {
+    pub span_context: SpanContext
+    pub attributes: Vec<KeyValue>
+    pub dropped_attributes_count: u32
+}
+
+impl Link {
+    pub fn new(
+        span_context: SpanContext,
+        attributes: Vec<KeyValue>,
+        dropped_attributes_count: u32,
+    ) -> Link {
+        Link { span_context, attributes, dropped_attributes_count }
+    }
+    pub fn with_context(span_context: SpanContext) -> Link {
+        Link::new(span_context, Vec::new(), 0)
+    }
+}

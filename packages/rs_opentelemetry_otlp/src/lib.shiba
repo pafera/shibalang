@@ -1,0 +1,46 @@
+//! Sends spans to a collector, as the Rust crate `opentelemetry-otlp` 0.31 does with
+//! HTTP and protobuf.
+//!
+//! `shibac import` points a program's `opentelemetry_otlp::` paths here.
+pub use client::HttpClient
+pub use client::HttpError
+pub use exporter::Compression
+pub use exporter::ExportConfig
+pub use exporter::ExporterBuildError
+pub use exporter::HasExportConfig
+pub use exporter::OTEL_EXPORTER_OTLP_COMPRESSION
+pub use exporter::OTEL_EXPORTER_OTLP_ENDPOINT
+pub use exporter::OTEL_EXPORTER_OTLP_ENDPOINT_DEFAULT
+pub use exporter::OTEL_EXPORTER_OTLP_HEADERS
+pub use exporter::OTEL_EXPORTER_OTLP_PROTOCOL
+pub use exporter::OTEL_EXPORTER_OTLP_PROTOCOL_DEFAULT
+pub use exporter::OTEL_EXPORTER_OTLP_TIMEOUT
+pub use exporter::OTEL_EXPORTER_OTLP_TIMEOUT_DEFAULT
+pub use exporter::Protocol
+pub use exporter::WithExportConfig
+pub use http_exporter::HasHttpConfig
+pub use http_exporter::HttpConfig
+pub use http_exporter::HttpExporterBuilder
+pub use http_exporter::WithHttpConfig
+use rs_tracing::Level
+use rs_tracing::field::FieldValue
+pub use span::HttpExporterBuilderSet
+pub use span::NoExporterBuilderSet
+pub use span::OTEL_EXPORTER_OTLP_TRACES_COMPRESSION
+pub use span::OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
+pub use span::OTEL_EXPORTER_OTLP_TRACES_HEADERS
+pub use span::OTEL_EXPORTER_OTLP_TRACES_TIMEOUT
+pub use span::SpanExporter
+pub use span::SpanExporterBuilder
+
+/// What the package itself has to say, as an event of `rs_tracing`.
+fn tell(target: &str, name: &'static str, fields: &[(&'static str, FieldValue)]) {
+    rs_opentelemetry::internal::__tell(
+        cfg(feature = "internal-logs"),
+        Level::DEBUG,
+        target,
+        name,
+        "",
+        fields,
+    )
+}

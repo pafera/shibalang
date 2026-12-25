@@ -198,11 +198,11 @@ impl Span {
     }
     /// One in `parent`, or without a parent for `None`.
     pub fn child_of(
-        parent: Option<Id>,
+        parent: impl Into<Option<Id>>,
         metadata: Metadata,
         values: &[(&'static str, FieldValue)],
     ) -> Span {
-        Span::make(metadata, values, parent.map_or(Parent::Root, Parent::Of))
+        Span::make(metadata, values, parent.into().map_or(Parent::Root, Parent::Of))
     }
     fn make(metadata: Metadata, values: &[(&'static str, FieldValue)], parent: Parent) -> Span {
         let names = values.iter().map(fn(value) { value.0 }).collect()

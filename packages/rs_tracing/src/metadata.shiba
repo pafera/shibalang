@@ -202,6 +202,12 @@ impl<'a> Metadata<'a> {
             event: true,
         }
     }
+    /// The same, of an event with these fields.
+    pub fn __event(mut self, fields: FieldSet) -> Metadata<'a> {
+        self.fields = fields
+        self.event = true
+        self
+    }
     /// For good, with these fields. Spans of one place in the source share it.
     pub(package) fn kept(self, fields: FieldSet) -> &'static Metadata<'static> {
         let mut hasher = DefaultHasher::new()

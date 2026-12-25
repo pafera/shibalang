@@ -1,0 +1,33 @@
+//! What goes wrong when spans are exported.
+use std::fmt::Formatter
+use std::time::Duration
+
+/// An error of an exporter, which has a name.
+pub trait ExportError: std::error::Error + Send + Sync + 'static {
+    fn exporter_name(&self) -> &'static str
+}
+
+#[derive(Debug)]
+pub enum OTelSdkError {
+    AlreadyShutdown
+    Timeout(Duration)
+    InternalFailure(String)
+}
+
+impl Display for OTelSdkError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            OTelSdkError::AlreadyShutdown => formatter.write_str("Shutdown already invoked")
+            OTelSdkError::Timeout(after) => {
+                formatter.write_str(&format("Operation timed out after {after:?}"))
+            }
+            OTelSdkError::InternalFailure(reason) => {
+                formatter.write_str(&format("Operation failed: {reason}"))
+            }
+        }
+    }
+}
+
+impl std::error::Error for OTelSdkError {}
+
+pub type OTelSdkResult = Result<(), OTelSdkError>

@@ -1,0 +1,135 @@
+//! A span that is recorded.
+use std::borrow::Cow
+use std::time::SystemTime
+
+use rs_opentelemetry::KeyValue
+use rs_opentelemetry::trace::Event
+use rs_opentelemetry::trace::Link
+use rs_opentelemetry::trace::SpanContext
+use rs_opentelemetry::trace::Status
+
+use pkg::trace::SdkTracer
+use pkg::trace::SpanData
+use pkg::trace::SpanLimits
+
+/// A span of `SdkTracer`. It goes to the processors when it ends.
+#[derive(Debug)]
+pub struct Span {
+    span_context: SpanContext
+    /// `None` when it is not recorded, or ended.
+    data: Option<SpanData>
+    tracer: SdkTracer
+    span_limits: SpanLimits
+}
+
+/// Cuts `attributes`, and says how many went.
+pub(package) fn cut<T>(values: &mut Vec<T>, most: u32) -> u32 {
+    let dropped = values.len().saturating_sub(most as usize)
+    values.truncate(most as usize)
+    dropped as u32
+}
+
+impl Span {
+    pub(package) fn new(
+        span_context: SpanContext,
+        data: Option<SpanData>,
+        tracer: SdkTracer,
+        span_limits: SpanLimits,
+    ) -> Span {
+        Span { span_context, data, tracer, span_limits }
+    }
+    /// What exporters would get now; `None` if it is not recorded or has ended.
+    pub fn exported_data(&self) -> Option<SpanData> {
+        self.data.clone()
+    }
+    fn finish(&mut self, timestamp: Option<SystemTime>) {
+        let Some(mut data) = self.data.take() else {
+            return
+        }
+        let provider = self.tracer.provider()
+        if provider.is_shutdown() {
+            return
+        }
+        if let Some(timestamp) = timestamp {
+            data.end_time = timestamp
+        } else if data.end_time == data.start_time {
+            data.end_time = SystemTime::now()
+        }
+        let Some((last, others)) = provider.processors().split_last() else {
+            return
+        }
+        for processor in others {
+            processor.on_end(data.clone())
+        }
+        last.on_end(data)
+    }
+}
+
+impl rs_opentelemetry::trace::Span for Span {
+    fn add_event_with_timestamp<T>(
+        &mut self,
+        name: T,
+        timestamp: SystemTime,
+        mut attributes: Vec<KeyValue>,
+    ) where T: Into<Cow<'static, str>> {
+        let limits = self.span_limits
+        if let Some(data) = &mut self.data {
+            if data.events.events.len() < limits.max_events_per_span as usize {
+                let dropped = cut(&mut attributes, limits.max_attributes_per_event)
+                data.events.events.push(Event::new(name, timestamp, attributes, dropped))
+            } else {
+                data.events.dropped_count += 1
+            }
+        }
+    }
+    fn span_context(&self) -> &SpanContext {
+        &self.span_context
+    }
+    fn is_recording(&self) -> bool {
+        self.data.is_some()
+    }
+    /// As in Rust, a name that is there already is added again.
+    fn set_attribute(&mut self, attribute: KeyValue) {
+        let most = self.span_limits.max_attributes_per_span as usize
+        if let Some(data) = &mut self.data {
+            if data.attributes.len() < most {
+                data.attributes.push(attribute)
+            } else {
+                data.dropped_attributes_count += 1
+            }
+        }
+    }
+    /// `Ok` stays, and an error stays unless its text is less.
+    fn set_status(&mut self, status: Status) {
+        if let Some(data) = &mut self.data {
+            if status > data.status {
+                data.status = status
+            }
+        }
+    }
+    fn update_name<T>(&mut self, new_name: T) where T: Into<Cow<'static, str>> {
+        if let Some(data) = &mut self.data {
+            data.name = new_name.into()
+        }
+    }
+    fn add_link(&mut self, span_context: SpanContext, mut attributes: Vec<KeyValue>) {
+        let limits = self.span_limits
+        if let Some(data) = &mut self.data {
+            if data.links.links.len() < limits.max_links_per_span as usize {
+                let dropped = cut(&mut attributes, limits.max_attributes_per_link)
+                data.links.links.push(Link::new(span_context, attributes, dropped))
+            } else {
+                data.links.dropped_count += 1
+            }
+        }
+    }
+    fn end_with_timestamp(&mut self, timestamp: SystemTime) {
+        self.finish(Some(timestamp))
+    }
+}
+
+impl Drop for Span {
+    fn drop(&mut self) {
+        self.finish(None)
+    }
+}
