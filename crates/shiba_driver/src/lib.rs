@@ -31,7 +31,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 
-pub use incremental::{content_key, Key};
+pub use incremental::{content_key, know_compiler, Key};
 pub use index::IndexEntry;
 pub use parses::ParseCache;
 pub use resident::{Held, Resident, ResidentStats};

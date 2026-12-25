@@ -969,6 +969,11 @@ fn private_dir(create: bool) -> Result<PathBuf, String> {
 /// rebuild at the same path starts its own instead of queuing on the old one.
 pub(crate) fn socket_path(create: bool) -> Result<PathBuf, String> {
     let identity = identity().ok_or("this binary's identity")?;
+    socket_of(&identity, create)
+}
+
+/// [`socket_path`] of the binary with this `identity`.
+fn socket_of(identity: &str, create: bool) -> Result<PathBuf, String> {
     let hash = Sha256::digest(identity.as_bytes());
     let key = shiba_span::hex(&hash[..8]);
     Ok(private_dir(create)?.join(format!("daemon-{key}.sock")))
@@ -1198,13 +1203,20 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[allow(clippy::result_large_err)]
 fn serve() -> Result<(), Report> {
-    let socket = socket_path(true).map_err(Report::internal)?;
+    let own = identity().ok_or_else(|| Report::internal("this binary's identity"))?;
+    let socket = socket_of(&own, true).map_err(Report::internal)?;
     // One daemon per user: the lock is held until the process exits.
     let lock = socket.with_extension("lock");
     let _lock =
         lock_file(&lock).map_err(|why| Report::usage(format!("a daemon already runs ({why})")))?;
     if let Some(dir) = socket.parent() {
         sweep_locks(dir, &lock);
+    }
+    // Before anything is served: off Linux, an upgrade later leaves only the new
+    // binary to find. One that came just now may have been opened instead.
+    shiba_driver::know_compiler();
+    if identity().as_ref() != Some(&own) {
+        return Err(Report::internal("this binary was replaced"));
     }
     match fs::symlink_metadata(&socket) {
         Ok(meta) if meta.file_type().is_socket() && meta.uid() == uid() => {
@@ -1237,7 +1249,7 @@ fn serve() -> Result<(), Report> {
     let server = Arc::new(Server {
         socket,
         inode,
-        identity: identity().ok_or_else(|| Report::internal("this binary's identity"))?,
+        identity: own,
         env: env_subset(),
         started: Instant::now(),
         idle,

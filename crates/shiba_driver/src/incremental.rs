@@ -146,24 +146,31 @@ pub struct GlobalKey<'a> {
     pub files: Vec<&'a Path>,
 }
 
+/// Open this process's binary now, so that its keys stay its own. A process that
+/// outlives an upgrade calls this first, or they could be the new binary's.
+pub fn know_compiler() {
+    crate::store::hold_binary();
+    compiler(&mut KeyHash::new());
+}
+
 /// The cache format and the compiler itself: a rebuilt `shibac` misses
 /// every entry.
 pub(crate) fn compiler(hasher: &mut KeyHash) {
     field(hasher, &CACHE_FORMAT.to_le_bytes());
-    // Canonical: a symlink to the same binary is the same compiler.
-    let exe = std::env::current_exe()
-        .ok()
-        .map(|exe| exe.canonicalize().unwrap_or(exe));
-    field(hasher, format!("{exe:?}").as_bytes());
     // The first answer is kept: a binary put in this one's place is not it.
-    static STAMP: OnceLock<(u64, u128)> = OnceLock::new();
-    let (len, time) = STAMP.get_or_init(|| {
-        let meta = crate::store::binary().and_then(|file| file.metadata().ok());
+    static STAMP: OnceLock<(String, u64, u128)> = OnceLock::new();
+    let (path, len, time) = STAMP.get_or_init(|| {
+        // Canonical: a symlink to the same binary is the same compiler.
+        let exe = std::env::current_exe()
+            .ok()
+            .map(|exe| exe.canonicalize().unwrap_or(exe));
+        let meta = crate::store::binary_meta();
         let stamp = meta.and_then(|meta| Some((meta.len(), meta.modified().ok()?)));
-        // An unknown compiler is no other one.
+        // A compiler that cannot be identified matches no earlier build.
         let (len, time) = stamp.unwrap_or_else(|| (0, SystemTime::now()));
-        (len, mtime_nanos(time))
+        (format!("{exe:?}"), len, mtime_nanos(time))
     });
+    field(hasher, path.as_bytes());
     field(hasher, &len.to_le_bytes());
     field(hasher, &time.to_le_bytes());
 }

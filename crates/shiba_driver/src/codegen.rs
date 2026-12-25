@@ -300,7 +300,7 @@ impl Session {
         // its inputs is keyed (no sparse list, no `SHIBA_MONO_VERIFY`). The
         // instance keys run the unwind analysis, so they are made once and the
         // LLVM path below reuses them.
-        let dir = store::dir(self.options.shared_store);
+        let dir = (self.keys.as_ref()).and_then(|_| store::dir(self.options.shared_store));
         let keyed = match (&dir, sparse.is_none() && !self.verify_mono) {
             (Some(_), true) => self.instance_keys(ctxt, package, instances, &options.package),
             _ => None,

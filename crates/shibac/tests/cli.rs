@@ -5448,6 +5448,49 @@ fn a_replaced_compiler_keeps_its_key_in_the_shared_store() {
     assert_eq!(build(&replaced), stored);
 }
 
+/// A compiler that may be run but not read shares nothing, and still reuses its
+/// own work in a target directory.
+#[cfg(unix)]
+#[test]
+fn a_compiler_that_cannot_be_read_reuses_its_own_units() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let store = tempfile::tempdir().expect("store");
+    let bin = tempfile::tempdir().expect("bin");
+    let copy = bin.path().join("shibac");
+    crate::copy_executable(env!("CARGO_BIN_EXE_shibac"), &copy);
+    fs::set_permissions(&copy, fs::Permissions::from_mode(0o111)).expect("chmod");
+    if fs::File::open(&copy).is_ok() {
+        // Root reads everything.
+        return;
+    }
+    let dir =
+        package("fn one() -> i32 {\n    1\n}\n\nfn main() {\n    println(\"{}\", one())\n}\n");
+    let build = || {
+        let output = Command::new(&copy)
+            .current_dir(dir.path())
+            .args(["build", "--std-path"])
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std"))
+            .env("SHIBA_DAEMON", "0")
+            .env("SHIBA_TIMINGS", "1")
+            .env("SHIBA_SHARED_CACHE", store.path())
+            .output()
+            .expect("run shibac");
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    build();
+    let main = dir.path().join("src/main.shiba");
+    let text = fs::read_to_string(&main).expect("read");
+    fs::write(&main, text.replace("    1\n", "    22\n")).expect("edit");
+    let second = build();
+    assert!(
+        second.contains(" reused ") && !second.contains(" reused 0 "),
+        "{second}"
+    );
+    assert_eq!(fs::read_dir(store.path()).expect("store").count(), 0);
+}
+
 /// With `[profile.dev] opt = 2` the whole package is one object, so a
 /// second checkout at another path takes it from `SHIBA_SHARED_CACHE` and
 /// links the same binary.
