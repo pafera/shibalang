@@ -1,0 +1,154 @@
+//! `tokio::io::duplex`: a connection in memory.
+use std::collections::VecDeque
+use std::fmt
+use std::fmt::Debug
+use std::io
+use std::sync::Arc
+use std::sync::Mutex
+
+use pkg::io::AsyncRead
+use pkg::io::AsyncWrite
+use pkg::io::Shared
+use pkg::wait
+use pkg::wait::Interest
+use pkg::wait::Waiters
+
+/// One direction.
+struct Pipe {
+    most: usize
+    state: Mutex<State>
+}
+
+struct State {
+    bytes: VecDeque<u8>
+    /// Whether nothing more is written, or read.
+    ended: bool
+    unread: bool
+    readers: Waiters
+    writers: Waiters
+}
+
+impl Pipe {
+    fn new(most: usize) -> Arc<Pipe> {
+        let state = State {
+            bytes: VecDeque::new(),
+            ended: false,
+            unread: false,
+            readers: Waiters::new(),
+            writers: Waiters::new(),
+        }
+        Arc::new(Pipe { most, state: Mutex::new(state) })
+    }
+    fn read(&self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        if buffer.is_empty() {
+            return Ok(0)
+        }
+        wait::until(
+            Interest::Wake,
+            fn(me) {
+                let mut state = self.state.lock()
+                if !state.bytes.is_empty() {
+                    let count = buffer.len().min(state.bytes.len())
+                    for (to, byte) in buffer.iter_mut().zip(state.bytes.drain(..count)) {
+                        *to = byte
+                    }
+                    state.writers.wake()
+                    return Some(Ok(count))
+                }
+                if state.ended {
+                    return Some(Ok(0))
+                }
+                state.readers.add(me)
+                None
+            },
+        )
+    }
+    fn write(&self, buffer: &[u8]) -> Result<usize, io::Error> {
+        wait::until(
+            Interest::Wake,
+            fn(me) {
+                let mut state = self.state.lock()
+                if state.ended || state.unread {
+                    return Some(Err(io::Error::from(io::ErrorKind::BrokenPipe)))
+                }
+                if buffer.is_empty() {
+                    return Some(Ok(0))
+                }
+                let room = self.most - state.bytes.len()
+                if room == 0 {
+                    state.writers.add(me)
+                    return None
+                }
+                let count = buffer.len().min(room)
+                state.bytes.extend(buffer[..count].iter().copied())
+                state.readers.wake()
+                Some(Ok(count))
+            },
+        )
+    }
+    fn end(&self) {
+        let mut state = self.state.lock()
+        state.ended = true
+        state.readers.wake()
+        state.writers.wake()
+    }
+    fn leave(&self) {
+        let mut state = self.state.lock()
+        state.unread = true
+        state.writers.wake()
+    }
+}
+
+/// One end of a [`duplex`].
+pub struct DuplexStream {
+    read: Arc<Pipe>
+    write: Arc<Pipe>
+}
+
+/// Two ends of a connection that holds up to `most` bytes for each.
+pub fn duplex(most: usize) -> (DuplexStream, DuplexStream) {
+    let one = Pipe::new(most)
+    let two = Pipe::new(most)
+    (DuplexStream { read: one.clone(), write: two.clone() }, DuplexStream { read: two, write: one })
+}
+
+impl Shared for DuplexStream {
+    fn read_shared(&self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        self.read.read(buffer)
+    }
+    fn write_shared(&self, buffer: &[u8]) -> Result<usize, io::Error> {
+        self.write.write(buffer)
+    }
+    fn shutdown_shared(&self) -> Result<(), io::Error> {
+        self.write.end()
+        Ok(())
+    }
+}
+
+impl AsyncRead for DuplexStream {
+    fn wait_read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        self.read_shared(buffer)
+    }
+}
+
+impl AsyncWrite for DuplexStream {
+    fn wait_write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        self.write_shared(buffer)
+    }
+    fn wait_shutdown(&mut self) -> Result<(), io::Error> {
+        self.shutdown_shared()
+    }
+}
+
+impl Drop for DuplexStream {
+    fn drop(&mut self) {
+        self.write.end()
+        self.read.leave()
+    }
+}
+
+impl Debug for DuplexStream {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("DuplexStream { .. }")
+    }
+}

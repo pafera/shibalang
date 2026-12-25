@@ -285,6 +285,39 @@ struct Context {
     inside: bool
     /// How often it had to wait.
     rests: u64
+    /// What the `scope`s of `task_local!` keys around the running code hold, the innermost
+    /// last.
+    locals: Vec<Local>
+}
+
+/// The value of a `task_local!` key.
+#[derive(Clone)]
+pub(package) struct Local {
+    /// The address of the key, which is a static.
+    pub(package) key: usize
+    pub(package) value: Arc<dyn Held>
+}
+
+/// A value of any type. Whoever reads it knows which from the key.
+pub(package) trait Held: Send + Sync {
+    /// Its address.
+    fn place(&self) -> usize
+}
+
+pub(package) fn locals() -> Vec<Local> {
+    CONTEXT.with_borrow(fn(c) { c.locals.clone() })
+}
+
+/// Give this thread other values, and get those it had.
+pub(package) fn set_locals(locals: Vec<Local>) -> Vec<Local> {
+    CONTEXT.with_borrow_mut(fn(c) { std::mem::replace(&mut c.locals, locals) })
+}
+
+/// The value of `key` here.
+pub(package) fn local(key: usize) -> Option<Arc<dyn Held>> {
+    CONTEXT.with_borrow(
+        fn(c) { c.locals.iter().rev().find(fn(l) { l.key == key }).map(fn(l) { l.value.clone() }) },
+    )
 }
 
 fn fresh_context() -> RefCell<Context> {
@@ -298,6 +331,7 @@ fn fresh_context() -> RefCell<Context> {
             watch: None,
             inside: thread::current().id() == 1,
             rests: 0,
+            locals: Vec::new(),
         },
     )
 }
@@ -772,6 +806,26 @@ pub fn outside<F, T>(f: F) -> T where F: FnOnce() -> T {
         Ok(value) => value
         Err(why) => panic::resume_unwind(why)
     }
+}
+
+/// Run `f`, file work that nothing can stop halfway, as tokio's blocking pool does: a stop
+/// from before keeps it from starting, and one that came meanwhile, or a `timeout`, drops
+/// its result.
+pub(package) fn blocking<F, T>(f: F) -> T where F: FnOnce() -> T {
+    let mut place = None
+    blocking_into(&mut place, f)
+}
+
+/// [`blocking`] for a result that must not be lost: it stays in `place`, for the next call,
+/// if this one is stopped.
+pub(package) fn blocking_into<F, T>(place: &mut Option<T>, f: F) -> T where F: FnOnce() -> T {
+    leave_if_stopped()
+    if place.is_none() {
+        *place = Some(outside(f))
+        leave_if_stopped()
+        leave_if_expired()
+    }
+    place.take().unwrap()
 }
 
 /// How long to really wait for `until`; `None` is until this is woken.

@@ -1,0 +1,435 @@
+//! `tokio::io`: streams whose waits a `timeout`, a `select` or an `abort` can end.
+use std::io
+pub use std::io::Error
+pub use std::io::ErrorKind
+pub use std::io::SeekFrom
+
+pub use buffered::AsyncBufRead
+pub use buffered::AsyncBufReadExt
+pub use buffered::BufReader
+pub use buffered::BufStream
+pub use buffered::BufWriter
+pub use buffered::Lines
+pub use buffered::Split
+pub use duplex::DuplexStream
+pub use duplex::duplex
+pub use split::ReadHalf
+pub use split::Shared
+pub use split::WriteHalf
+pub use split::split
+pub use standard::Stderr
+pub use standard::Stdin
+pub use standard::Stdout
+pub use standard::stderr
+pub use standard::stdin
+pub use standard::stdout
+pub use util::Chain
+pub use util::Empty
+pub use util::Repeat
+pub use util::Sink
+pub use util::Take
+pub use util::copy
+pub use util::copy_buf
+pub use util::empty
+pub use util::repeat
+pub use util::sink
+
+/// A stream of bytes to read.
+pub trait AsyncRead {
+    /// Read into `buffer` what is there, waiting for the first byte; 0 at the
+    /// end.
+    fn wait_read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error>
+}
+
+/// A stream to write bytes to.
+pub trait AsyncWrite {
+    /// Write some of `buffer`, waiting until there is room.
+    fn wait_write(&mut self, buffer: &[u8]) -> Result<usize, io::Error>
+    /// Push out what is buffered.
+    fn wait_flush(&mut self) -> Result<(), io::Error> {
+        Ok(())
+    }
+    /// Flush, then tell the other side that no more comes.
+    fn wait_shutdown(&mut self) -> Result<(), io::Error> {
+        self.wait_flush()
+    }
+}
+
+/// A stream with a position.
+pub trait AsyncSeek {
+    /// Go to `position`; where that is from the start.
+    fn wait_seek(&mut self, position: io::SeekFrom) -> Result<u64, io::Error>
+}
+
+impl<S> AsyncSeek for &mut S where S: ?Sized + AsyncSeek {
+    fn wait_seek(&mut self, position: io::SeekFrom) -> Result<u64, io::Error> {
+        (**self).wait_seek(position)
+    }
+}
+
+impl<S> AsyncSeek for Box<S> where S: ?Sized + AsyncSeek {
+    fn wait_seek(&mut self, position: io::SeekFrom) -> Result<u64, io::Error> {
+        (**self).wait_seek(position)
+    }
+}
+
+impl<R> AsyncRead for Box<R> where R: ?Sized + AsyncRead {
+    fn wait_read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        (**self).wait_read(buffer)
+    }
+}
+
+impl<W> AsyncWrite for Box<W> where W: ?Sized + AsyncWrite {
+    fn wait_write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        (**self).wait_write(buffer)
+    }
+    fn wait_flush(&mut self) -> Result<(), io::Error> {
+        (**self).wait_flush()
+    }
+    fn wait_shutdown(&mut self) -> Result<(), io::Error> {
+        (**self).wait_shutdown()
+    }
+}
+
+impl<R> AsyncRead for &mut R where R: ?Sized + AsyncRead {
+    fn wait_read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        (**self).wait_read(buffer)
+    }
+}
+
+impl<W> AsyncWrite for &mut W where W: ?Sized + AsyncWrite {
+    fn wait_write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        (**self).wait_write(buffer)
+    }
+    fn wait_flush(&mut self) -> Result<(), io::Error> {
+        (**self).wait_flush()
+    }
+    fn wait_shutdown(&mut self) -> Result<(), io::Error> {
+        (**self).wait_shutdown()
+    }
+}
+
+/// What a reader can do.
+pub trait AsyncReadExt: AsyncRead {
+    /// Read into `buffer` what is there, waiting for the first byte; 0 at the
+    /// end.
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        self.wait_read(buffer)
+    }
+    /// Fill `buffer`, or fail with `UnexpectedEof`; its length.
+    fn read_exact(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        let mut done = 0
+        while done < buffer.len() {
+            let count = self.wait_read(&mut buffer[done..])?
+            if count == 0 {
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "early eof"))
+            }
+            done += count
+        }
+        Ok(done)
+    }
+    /// Read to the end into `out`; how many bytes came.
+    fn read_to_end(&mut self, out: &mut Vec<u8>) -> Result<usize, io::Error> {
+        let mut buffer = [0u8; 16384]
+        let mut total = 0usize
+        loop {
+            let count = self.wait_read(&mut buffer)?
+            if count == 0 {
+                return Ok(total)
+            }
+            out.extend_from_slice(&buffer[..count])
+            total += count
+        }
+    }
+    /// Read to the end into `out`, which has to be UTF-8; how many bytes came.
+    fn read_to_string(&mut self, out: &mut String) -> Result<usize, io::Error> {
+        let mut bytes = Vec::new()
+        let count = self.read_to_end(&mut bytes)?
+        match String::from_utf8(bytes) {
+            Ok(text) => {
+                out.push_str(&text)
+                Ok(count)
+            }
+            Err(e) => Err(io::Error::new(io::ErrorKind::InvalidData, &e.to_string()))
+        }
+    }
+    /// At most the first `limit` bytes.
+    fn take(self, limit: u64) -> Take<Self> where Self: Sized {
+        Take::new(self, limit)
+    }
+    /// This to its end, then `next`.
+    fn chain<R>(self, next: R) -> Chain<Self, R> where Self: Sized, R: AsyncRead {
+        Chain::new(self, next)
+    }
+    /// Read a `u8`.
+    fn read_u8(&mut self) -> Result<u8, io::Error> {
+        let mut bytes = [0u8; 1]
+        self.read_exact(&mut bytes)?
+        Ok(u8::from_be_bytes(bytes))
+    }
+    /// Read a `i8`.
+    fn read_i8(&mut self) -> Result<i8, io::Error> {
+        let mut bytes = [0u8; 1]
+        self.read_exact(&mut bytes)?
+        Ok(i8::from_be_bytes(bytes))
+    }
+    /// Read a `u16`, big-endian.
+    fn read_u16(&mut self) -> Result<u16, io::Error> {
+        let mut bytes = [0u8; 2]
+        self.read_exact(&mut bytes)?
+        Ok(u16::from_be_bytes(bytes))
+    }
+    /// Read a `u16`, little-endian.
+    fn read_u16_le(&mut self) -> Result<u16, io::Error> {
+        let mut bytes = [0u8; 2]
+        self.read_exact(&mut bytes)?
+        Ok(u16::from_le_bytes(bytes))
+    }
+    /// Read a `i16`, big-endian.
+    fn read_i16(&mut self) -> Result<i16, io::Error> {
+        let mut bytes = [0u8; 2]
+        self.read_exact(&mut bytes)?
+        Ok(i16::from_be_bytes(bytes))
+    }
+    /// Read a `i16`, little-endian.
+    fn read_i16_le(&mut self) -> Result<i16, io::Error> {
+        let mut bytes = [0u8; 2]
+        self.read_exact(&mut bytes)?
+        Ok(i16::from_le_bytes(bytes))
+    }
+    /// Read a `u32`, big-endian.
+    fn read_u32(&mut self) -> Result<u32, io::Error> {
+        let mut bytes = [0u8; 4]
+        self.read_exact(&mut bytes)?
+        Ok(u32::from_be_bytes(bytes))
+    }
+    /// Read a `u32`, little-endian.
+    fn read_u32_le(&mut self) -> Result<u32, io::Error> {
+        let mut bytes = [0u8; 4]
+        self.read_exact(&mut bytes)?
+        Ok(u32::from_le_bytes(bytes))
+    }
+    /// Read a `i32`, big-endian.
+    fn read_i32(&mut self) -> Result<i32, io::Error> {
+        let mut bytes = [0u8; 4]
+        self.read_exact(&mut bytes)?
+        Ok(i32::from_be_bytes(bytes))
+    }
+    /// Read a `i32`, little-endian.
+    fn read_i32_le(&mut self) -> Result<i32, io::Error> {
+        let mut bytes = [0u8; 4]
+        self.read_exact(&mut bytes)?
+        Ok(i32::from_le_bytes(bytes))
+    }
+    /// Read a `u64`, big-endian.
+    fn read_u64(&mut self) -> Result<u64, io::Error> {
+        let mut bytes = [0u8; 8]
+        self.read_exact(&mut bytes)?
+        Ok(u64::from_be_bytes(bytes))
+    }
+    /// Read a `u64`, little-endian.
+    fn read_u64_le(&mut self) -> Result<u64, io::Error> {
+        let mut bytes = [0u8; 8]
+        self.read_exact(&mut bytes)?
+        Ok(u64::from_le_bytes(bytes))
+    }
+    /// Read a `i64`, big-endian.
+    fn read_i64(&mut self) -> Result<i64, io::Error> {
+        let mut bytes = [0u8; 8]
+        self.read_exact(&mut bytes)?
+        Ok(i64::from_be_bytes(bytes))
+    }
+    /// Read a `i64`, little-endian.
+    fn read_i64_le(&mut self) -> Result<i64, io::Error> {
+        let mut bytes = [0u8; 8]
+        self.read_exact(&mut bytes)?
+        Ok(i64::from_le_bytes(bytes))
+    }
+    /// Read a `u128`, big-endian.
+    fn read_u128(&mut self) -> Result<u128, io::Error> {
+        let mut bytes = [0u8; 16]
+        self.read_exact(&mut bytes)?
+        Ok(u128::from_be_bytes(bytes))
+    }
+    /// Read a `u128`, little-endian.
+    fn read_u128_le(&mut self) -> Result<u128, io::Error> {
+        let mut bytes = [0u8; 16]
+        self.read_exact(&mut bytes)?
+        Ok(u128::from_le_bytes(bytes))
+    }
+    /// Read a `i128`, big-endian.
+    fn read_i128(&mut self) -> Result<i128, io::Error> {
+        let mut bytes = [0u8; 16]
+        self.read_exact(&mut bytes)?
+        Ok(i128::from_be_bytes(bytes))
+    }
+    /// Read a `i128`, little-endian.
+    fn read_i128_le(&mut self) -> Result<i128, io::Error> {
+        let mut bytes = [0u8; 16]
+        self.read_exact(&mut bytes)?
+        Ok(i128::from_le_bytes(bytes))
+    }
+    /// Read a `f32`, big-endian.
+    fn read_f32(&mut self) -> Result<f32, io::Error> {
+        let mut bytes = [0u8; 4]
+        self.read_exact(&mut bytes)?
+        Ok(f32::from_be_bytes(bytes))
+    }
+    /// Read a `f32`, little-endian.
+    fn read_f32_le(&mut self) -> Result<f32, io::Error> {
+        let mut bytes = [0u8; 4]
+        self.read_exact(&mut bytes)?
+        Ok(f32::from_le_bytes(bytes))
+    }
+    /// Read a `f64`, big-endian.
+    fn read_f64(&mut self) -> Result<f64, io::Error> {
+        let mut bytes = [0u8; 8]
+        self.read_exact(&mut bytes)?
+        Ok(f64::from_be_bytes(bytes))
+    }
+    /// Read a `f64`, little-endian.
+    fn read_f64_le(&mut self) -> Result<f64, io::Error> {
+        let mut bytes = [0u8; 8]
+        self.read_exact(&mut bytes)?
+        Ok(f64::from_le_bytes(bytes))
+    }
+}
+
+impl<R> AsyncReadExt for R where R: ?Sized + AsyncRead {}
+
+/// What a writer can do.
+pub trait AsyncWriteExt: AsyncWrite {
+    /// Write some of `buffer`; how much.
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        self.wait_write(buffer)
+    }
+    /// Write all of `buffer`.
+    fn write_all(&mut self, buffer: &[u8]) -> Result<(), io::Error> {
+        let mut done = 0
+        while done < buffer.len() {
+            let count = self.wait_write(&buffer[done..])?
+            if count == 0 {
+                return Err(io::Error::from(io::ErrorKind::WriteZero))
+            }
+            done += count
+        }
+        Ok(())
+    }
+    /// Push out what is buffered.
+    fn flush(&mut self) -> Result<(), io::Error> {
+        self.wait_flush()
+    }
+    /// Flush, then tell the other side that no more comes.
+    fn shutdown(&mut self) -> Result<(), io::Error> {
+        self.wait_shutdown()
+    }
+    /// Write a `u8`.
+    fn write_u8(&mut self, value: u8) -> Result<(), io::Error> {
+        self.write_all(&value.to_be_bytes())
+    }
+    /// Write a `i8`.
+    fn write_i8(&mut self, value: i8) -> Result<(), io::Error> {
+        self.write_all(&value.to_be_bytes())
+    }
+    /// Write a `u16`, big-endian.
+    fn write_u16(&mut self, value: u16) -> Result<(), io::Error> {
+        self.write_all(&value.to_be_bytes())
+    }
+    /// Write a `u16`, little-endian.
+    fn write_u16_le(&mut self, value: u16) -> Result<(), io::Error> {
+        self.write_all(&value.to_le_bytes())
+    }
+    /// Write a `i16`, big-endian.
+    fn write_i16(&mut self, value: i16) -> Result<(), io::Error> {
+        self.write_all(&value.to_be_bytes())
+    }
+    /// Write a `i16`, little-endian.
+    fn write_i16_le(&mut self, value: i16) -> Result<(), io::Error> {
+        self.write_all(&value.to_le_bytes())
+    }
+    /// Write a `u32`, big-endian.
+    fn write_u32(&mut self, value: u32) -> Result<(), io::Error> {
+        self.write_all(&value.to_be_bytes())
+    }
+    /// Write a `u32`, little-endian.
+    fn write_u32_le(&mut self, value: u32) -> Result<(), io::Error> {
+        self.write_all(&value.to_le_bytes())
+    }
+    /// Write a `i32`, big-endian.
+    fn write_i32(&mut self, value: i32) -> Result<(), io::Error> {
+        self.write_all(&value.to_be_bytes())
+    }
+    /// Write a `i32`, little-endian.
+    fn write_i32_le(&mut self, value: i32) -> Result<(), io::Error> {
+        self.write_all(&value.to_le_bytes())
+    }
+    /// Write a `u64`, big-endian.
+    fn write_u64(&mut self, value: u64) -> Result<(), io::Error> {
+        self.write_all(&value.to_be_bytes())
+    }
+    /// Write a `u64`, little-endian.
+    fn write_u64_le(&mut self, value: u64) -> Result<(), io::Error> {
+        self.write_all(&value.to_le_bytes())
+    }
+    /// Write a `i64`, big-endian.
+    fn write_i64(&mut self, value: i64) -> Result<(), io::Error> {
+        self.write_all(&value.to_be_bytes())
+    }
+    /// Write a `i64`, little-endian.
+    fn write_i64_le(&mut self, value: i64) -> Result<(), io::Error> {
+        self.write_all(&value.to_le_bytes())
+    }
+    /// Write a `u128`, big-endian.
+    fn write_u128(&mut self, value: u128) -> Result<(), io::Error> {
+        self.write_all(&value.to_be_bytes())
+    }
+    /// Write a `u128`, little-endian.
+    fn write_u128_le(&mut self, value: u128) -> Result<(), io::Error> {
+        self.write_all(&value.to_le_bytes())
+    }
+    /// Write a `i128`, big-endian.
+    fn write_i128(&mut self, value: i128) -> Result<(), io::Error> {
+        self.write_all(&value.to_be_bytes())
+    }
+    /// Write a `i128`, little-endian.
+    fn write_i128_le(&mut self, value: i128) -> Result<(), io::Error> {
+        self.write_all(&value.to_le_bytes())
+    }
+    /// Write a `f32`, big-endian.
+    fn write_f32(&mut self, value: f32) -> Result<(), io::Error> {
+        self.write_all(&value.to_be_bytes())
+    }
+    /// Write a `f32`, little-endian.
+    fn write_f32_le(&mut self, value: f32) -> Result<(), io::Error> {
+        self.write_all(&value.to_le_bytes())
+    }
+    /// Write a `f64`, big-endian.
+    fn write_f64(&mut self, value: f64) -> Result<(), io::Error> {
+        self.write_all(&value.to_be_bytes())
+    }
+    /// Write a `f64`, little-endian.
+    fn write_f64_le(&mut self, value: f64) -> Result<(), io::Error> {
+        self.write_all(&value.to_le_bytes())
+    }
+}
+
+impl<W> AsyncWriteExt for W where W: ?Sized + AsyncWrite {}
+
+/// What a stream with a position can do.
+pub trait AsyncSeekExt: AsyncSeek {
+    /// Go to `position`; where that is from the start.
+    fn seek(&mut self, position: io::SeekFrom) -> Result<u64, io::Error> {
+        self.wait_seek(position)
+    }
+    /// Go to the start.
+    fn rewind(&mut self) -> Result<(), io::Error> {
+        self.wait_seek(io::SeekFrom::Start(0))?
+        Ok(())
+    }
+    /// Where it is from the start.
+    fn stream_position(&mut self) -> Result<u64, io::Error> {
+        self.wait_seek(io::SeekFrom::Current(0))
+    }
+}
+
+impl<S> AsyncSeekExt for S where S: ?Sized + AsyncSeek {}

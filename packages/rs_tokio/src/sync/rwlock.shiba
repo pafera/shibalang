@@ -1,0 +1,296 @@
+//! `tokio::sync::RwLock`: taken in turn, so that a writer that waits goes before the readers
+//! that came later. A panic does not poison it.
+use std::cell::UnsafeCell
+use std::fmt
+use std::fmt::Debug
+use std::fmt::Display
+use std::ops::Deref
+use std::ops::DerefMut
+use std::sync::Arc
+
+use pkg::sync::Semaphore
+use pkg::sync::TryLockError
+
+/// How many readers there can be, as in tokio.
+const MOST: usize = 536870911
+
+/// A value many tasks may read, or one may change.
+pub struct RwLock<T> {
+    /// A reader takes one, a writer all.
+    turns: Semaphore
+    most: usize
+    value: UnsafeCell<T>
+}
+
+unsafe impl<T> Send for RwLock<T> where T: Send {}
+
+unsafe impl<T> Sync for RwLock<T> where T: Send + Sync {}
+
+impl<T> RwLock<T> {
+    pub const fn new(value: T) -> RwLock<T> {
+        RwLock { turns: Semaphore::new(MOST), most: MOST, value: UnsafeCell::new(value) }
+    }
+    pub const fn const_new(value: T) -> RwLock<T> {
+        RwLock::new(value)
+    }
+    /// One for at most `readers` at a time.
+    pub fn with_max_readers(value: T, readers: u32) -> RwLock<T> {
+        let most = readers as usize
+        assert(most != 0, "a RwLock may not be created with 0 readers")
+        assert(most <= MOST, "a RwLock may not be created with more than 536870911 readers")
+        RwLock { turns: Semaphore::new(most), most, value: UnsafeCell::new(value) }
+    }
+    /// Wait to read.
+    pub fn read(&self) -> RwLockReadGuard<T> {
+        let _ = self.turns.take(1)
+        RwLockReadGuard { lock: self }
+    }
+    /// Wait to write.
+    pub fn write(&self) -> RwLockWriteGuard<T> {
+        let _ = self.turns.take(self.most)
+        RwLockWriteGuard { turns: self.most, lock: self }
+    }
+    pub fn blocking_read(&self) -> RwLockReadGuard<T> {
+        self.read()
+    }
+    pub fn blocking_write(&self) -> RwLockWriteGuard<T> {
+        self.write()
+    }
+    pub fn try_read(&self) -> Result<RwLockReadGuard<T>, TryLockError> {
+        self.try_turns(1)?
+        Ok(RwLockReadGuard { lock: self })
+    }
+    pub fn try_write(&self) -> Result<RwLockWriteGuard<T>, TryLockError> {
+        self.try_turns(self.most)?
+        Ok(RwLockWriteGuard { turns: self.most, lock: self })
+    }
+    fn try_turns(&self, count: usize) -> Result<(), TryLockError> {
+        self.turns.try_take(count).map_err(fn(_) { TryLockError(()) })
+    }
+    /// [`read`](RwLock::read), with a guard that keeps the lock.
+    pub fn read_owned(self: Arc<RwLock<T>>) -> OwnedRwLockReadGuard<T> {
+        let _ = self.turns.take(1)
+        OwnedRwLockReadGuard { lock: self }
+    }
+    pub fn write_owned(self: Arc<RwLock<T>>) -> OwnedRwLockWriteGuard<T> {
+        let _ = self.turns.take(self.most)
+        OwnedRwLockWriteGuard { turns: self.most, lock: self }
+    }
+    pub fn try_read_owned(self: Arc<RwLock<T>>) -> Result<OwnedRwLockReadGuard<T>, TryLockError> {
+        self.try_turns(1)?
+        Ok(OwnedRwLockReadGuard { lock: self })
+    }
+    pub fn try_write_owned(self: Arc<RwLock<T>>) -> Result<OwnedRwLockWriteGuard<T>, TryLockError> {
+        self.try_turns(self.most)?
+        Ok(OwnedRwLockWriteGuard { turns: self.most, lock: self })
+    }
+    pub fn get_mut(&mut self) -> &mut T {
+        self.value.get_mut()
+    }
+    pub fn into_inner(self) -> T {
+        self.value.into_inner()
+    }
+}
+
+impl<T> Default for RwLock<T> where T: Default {
+    fn default() -> RwLock<T> {
+        RwLock::new(T::default())
+    }
+}
+
+impl<T> From<T> for RwLock<T> {
+    fn from(value: T) -> RwLock<T> {
+        RwLock::new(value)
+    }
+}
+
+impl<T> Debug for RwLock<T> where T: Debug {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self.try_read() {
+            Ok(guard) => f.write_str(&format("RwLock {{ data: {:?} }}", *guard))
+            Err(_) => f.write_str("RwLock { data: <locked> }")
+        }
+    }
+}
+
+/// The lock for reading, held until dropped.
+pub struct RwLockReadGuard<'a, T> { lock: &'a RwLock<T> }
+
+unsafe impl<T> Send for RwLockReadGuard<'_, T> where T: Send + Sync {}
+
+unsafe impl<T> Sync for RwLockReadGuard<'_, T> where T: Send + Sync {}
+
+impl<T> Deref for RwLockReadGuard<'_, T> {
+    type Target = T
+    fn deref(&self) -> &T {
+        unsafe {
+            &*self.lock.value.get()
+        }
+    }
+}
+
+impl<T> Drop for RwLockReadGuard<'_, T> {
+    fn drop(&mut self) {
+        self.lock.turns.add_permits(1)
+    }
+}
+
+impl<T> Debug for RwLockReadGuard<'_, T> where T: Debug {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        Debug::fmt(&**self, f)
+    }
+}
+
+impl<T> Display for RwLockReadGuard<'_, T> where T: Display {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        Display::fmt(&**self, f)
+    }
+}
+
+/// The lock for writing, held until dropped.
+pub struct RwLockWriteGuard<'a, T> {
+    lock: &'a RwLock<T>
+    /// How many it gives back.
+    turns: usize
+}
+
+unsafe impl<T> Send for RwLockWriteGuard<'_, T> where T: Send + Sync {}
+
+unsafe impl<T> Sync for RwLockWriteGuard<'_, T> where T: Send + Sync {}
+
+impl<'a, T> RwLockWriteGuard<'a, T> {
+    /// Go on with it for reading, without letting another writer in between.
+    pub fn downgrade(self) -> RwLockReadGuard<'a, T> {
+        let mut guard = self
+        let lock = guard.lock
+        guard.turns = lock.most - 1
+        drop(guard)
+        RwLockReadGuard { lock }
+    }
+}
+
+impl<T> Deref for RwLockWriteGuard<'_, T> {
+    type Target = T
+    fn deref(&self) -> &T {
+        unsafe {
+            &*self.lock.value.get()
+        }
+    }
+}
+
+impl<T> DerefMut for RwLockWriteGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        unsafe {
+            &mut *self.lock.value.get()
+        }
+    }
+}
+
+impl<T> Drop for RwLockWriteGuard<'_, T> {
+    fn drop(&mut self) {
+        self.lock.turns.add_permits(self.turns)
+    }
+}
+
+impl<T> Debug for RwLockWriteGuard<'_, T> where T: Debug {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        Debug::fmt(&**self, f)
+    }
+}
+
+impl<T> Display for RwLockWriteGuard<'_, T> where T: Display {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        Display::fmt(&**self, f)
+    }
+}
+
+/// The lock for reading, of a shared `RwLock`, held until dropped.
+pub struct OwnedRwLockReadGuard<T> { lock: Arc<RwLock<T>> }
+
+unsafe impl<T> Send for OwnedRwLockReadGuard<T> where T: Send + Sync {}
+
+unsafe impl<T> Sync for OwnedRwLockReadGuard<T> where T: Send + Sync {}
+
+impl<T> Deref for OwnedRwLockReadGuard<T> {
+    type Target = T
+    fn deref(&self) -> &T {
+        unsafe {
+            &*self.lock.value.get()
+        }
+    }
+}
+
+impl<T> Drop for OwnedRwLockReadGuard<T> {
+    fn drop(&mut self) {
+        self.lock.turns.add_permits(1)
+    }
+}
+
+impl<T> Debug for OwnedRwLockReadGuard<T> where T: Debug {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        Debug::fmt(&**self, f)
+    }
+}
+
+impl<T> Display for OwnedRwLockReadGuard<T> where T: Display {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        Display::fmt(&**self, f)
+    }
+}
+
+/// The lock for writing, of a shared `RwLock`, held until dropped.
+pub struct OwnedRwLockWriteGuard<T> {
+    lock: Arc<RwLock<T>>
+    /// How many it gives back.
+    turns: usize
+}
+
+unsafe impl<T> Send for OwnedRwLockWriteGuard<T> where T: Send + Sync {}
+
+unsafe impl<T> Sync for OwnedRwLockWriteGuard<T> where T: Send + Sync {}
+
+impl<T> OwnedRwLockWriteGuard<T> {
+    /// Go on with it for reading, without letting another writer in between.
+    pub fn downgrade(self) -> OwnedRwLockReadGuard<T> {
+        let mut guard = self
+        let lock = guard.lock.clone()
+        guard.turns = lock.most - 1
+        drop(guard)
+        OwnedRwLockReadGuard { lock }
+    }
+}
+
+impl<T> Deref for OwnedRwLockWriteGuard<T> {
+    type Target = T
+    fn deref(&self) -> &T {
+        unsafe {
+            &*self.lock.value.get()
+        }
+    }
+}
+
+impl<T> DerefMut for OwnedRwLockWriteGuard<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        unsafe {
+            &mut *self.lock.value.get()
+        }
+    }
+}
+
+impl<T> Drop for OwnedRwLockWriteGuard<T> {
+    fn drop(&mut self) {
+        self.lock.turns.add_permits(self.turns)
+    }
+}
+
+impl<T> Debug for OwnedRwLockWriteGuard<T> where T: Debug {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        Debug::fmt(&**self, f)
+    }
+}
+
+impl<T> Display for OwnedRwLockWriteGuard<T> where T: Display {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        Display::fmt(&**self, f)
+    }
+}

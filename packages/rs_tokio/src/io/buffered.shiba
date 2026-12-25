@@ -1,0 +1,379 @@
+//! Readers and writers with a buffer. A wait that is stopped leaves the buffer as it is.
+use std::io
+
+use pkg::io::AsyncRead
+use pkg::io::AsyncSeek
+use pkg::io::AsyncWrite
+
+const SIZE: usize = 8 * 1024
+
+/// A reader that has read more than was asked for.
+pub trait AsyncBufRead: AsyncRead {
+    /// What is there and not consumed, waiting if that is nothing; empty at the end.
+    fn wait_fill(&mut self) -> Result<&[u8], io::Error>
+    /// Do not give the first `count` bytes again.
+    fn consume(&mut self, count: usize)
+}
+
+impl<R> AsyncBufRead for &mut R where R: ?Sized + AsyncBufRead {
+    fn wait_fill(&mut self) -> Result<&[u8], io::Error> {
+        (**self).wait_fill()
+    }
+    fn consume(&mut self, count: usize) {
+        (**self).consume(count)
+    }
+}
+
+impl<R> AsyncBufRead for Box<R> where R: ?Sized + AsyncBufRead {
+    fn wait_fill(&mut self) -> Result<&[u8], io::Error> {
+        (**self).wait_fill()
+    }
+    fn consume(&mut self, count: usize) {
+        (**self).consume(count)
+    }
+}
+
+pub trait AsyncBufReadExt: AsyncBufRead {
+    /// Read into `out` up to and with the next `end`; how many bytes, 0 at the end.
+    fn read_until(&mut self, end: u8, out: &mut Vec<u8>) -> Result<usize, io::Error> {
+        let mut total = 0usize
+        loop {
+            let found = self.wait_fill()?
+            let at = found.iter().position(fn(byte) { *byte == end })
+            let count = at.map_or(found.len(), fn(at) { at + 1 })
+            out.extend_from_slice(&found[..count])
+            self.consume(count)
+            total += count
+            if at.is_some() || count == 0 {
+                return Ok(total)
+            }
+        }
+    }
+    /// Read a line into `out`, with its end; how many bytes, 0 at the end.
+    fn read_line(&mut self, out: &mut String) -> Result<usize, io::Error> {
+        let mut bytes = Vec::new()
+        let count = self.read_until(b'\n', &mut bytes)?
+        out.push_str(&text(bytes)?)
+        Ok(count)
+    }
+    /// Its lines, without their ends.
+    fn lines(self) -> Lines<Self> where Self: Sized {
+        Lines { reader: self, line: Vec::new() }
+    }
+    /// The parts between each `end`.
+    fn split(self, end: u8) -> Split<Self> where Self: Sized {
+        Split { reader: self, end, part: Vec::new() }
+    }
+    fn fill_buf(&mut self) -> Result<&[u8], io::Error> {
+        self.wait_fill()
+    }
+}
+
+impl<R> AsyncBufReadExt for R where R: ?Sized + AsyncBufRead {}
+
+fn text(bytes: Vec<u8>) -> Result<String, io::Error> {
+    String::from_utf8(bytes).map_err(
+        fn(e) { io::Error::new(io::ErrorKind::InvalidData, &e.to_string()) },
+    )
+}
+
+/// What [`AsyncBufReadExt::lines`] gives.
+#[derive(Debug)]
+pub struct Lines<R> {
+    reader: R
+    /// The start of a line whose wait was stopped.
+    line: Vec<u8>
+}
+
+impl<R> Lines<R> where R: AsyncBufRead {
+    /// The next line; `Ok(None)` at the end.
+    pub fn next_line(&mut self) -> Result<Option<String>, io::Error> {
+        let count = self.reader.read_until(b'\n', &mut self.line)?
+        if count == 0 && self.line.is_empty() {
+            return Ok(None)
+        }
+        let mut line = std::mem::take(&mut self.line)
+        if line.last() == Some(&b'\n') {
+            line.pop()
+            if line.last() == Some(&b'\r') {
+                line.pop()
+            }
+        }
+        Ok(Some(text(line)?))
+    }
+}
+
+impl<R> Lines<R> {
+    pub fn get_ref(&self) -> &R {
+        &self.reader
+    }
+    pub fn get_mut(&mut self) -> &mut R {
+        &mut self.reader
+    }
+    pub fn into_inner(self) -> R {
+        self.reader
+    }
+}
+
+/// What [`AsyncBufReadExt::split`] gives.
+#[derive(Debug)]
+pub struct Split<R> {
+    reader: R
+    end: u8
+    part: Vec<u8>
+}
+
+impl<R> Split<R> where R: AsyncBufRead {
+    /// The next part; `Ok(None)` at the end.
+    pub fn next_segment(&mut self) -> Result<Option<Vec<u8>>, io::Error> {
+        let count = self.reader.read_until(self.end, &mut self.part)?
+        if count == 0 && self.part.is_empty() {
+            return Ok(None)
+        }
+        let mut part = std::mem::take(&mut self.part)
+        if part.last() == Some(&self.end) {
+            part.pop()
+        }
+        Ok(Some(part))
+    }
+}
+
+/// Reads from `R` in large pieces.
+#[derive(Debug)]
+pub struct BufReader<R> {
+    inner: R
+    buffer: Vec<u8>
+    /// What was read and not consumed is from `at` to `end`.
+    at: usize
+    end: usize
+}
+
+impl<R> BufReader<R> where R: AsyncRead {
+    pub fn new(inner: R) -> BufReader<R> {
+        BufReader::with_capacity(SIZE, inner)
+    }
+    pub fn with_capacity(capacity: usize, inner: R) -> BufReader<R> {
+        BufReader { inner, buffer: vec![0u8; capacity], at: 0, end: 0 }
+    }
+    pub fn get_ref(&self) -> &R {
+        &self.inner
+    }
+    pub fn get_mut(&mut self) -> &mut R {
+        &mut self.inner
+    }
+    /// The reader; what is in the buffer is lost.
+    pub fn into_inner(self) -> R {
+        self.inner
+    }
+    /// What was read and not consumed.
+    pub fn buffer(&self) -> &[u8] {
+        &self.buffer[self.at..self.end]
+    }
+}
+
+impl<R> AsyncBufRead for BufReader<R> where R: AsyncRead {
+    fn wait_fill(&mut self) -> Result<&[u8], io::Error> {
+        if self.at == self.end {
+            self.at = 0
+            self.end = 0
+            self.end = self.inner.wait_read(&mut self.buffer)?
+        }
+        Ok(&self.buffer[self.at..self.end])
+    }
+    fn consume(&mut self, count: usize) {
+        self.at = (self.at + count).min(self.end)
+    }
+}
+
+impl<R> AsyncRead for BufReader<R> where R: AsyncRead {
+    fn wait_read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        // As much as the buffer holds goes past it.
+        if self.at == self.end && buffer.len() >= self.buffer.len() {
+            return self.inner.wait_read(buffer)
+        }
+        let found = self.wait_fill()?
+        let count = found.len().min(buffer.len())
+        buffer[..count].copy_from_slice(&found[..count])
+        self.consume(count)
+        Ok(count)
+    }
+}
+
+impl<R> AsyncWrite for BufReader<R> where R: AsyncRead + AsyncWrite {
+    fn wait_write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        self.inner.wait_write(buffer)
+    }
+    fn wait_flush(&mut self) -> Result<(), io::Error> {
+        self.inner.wait_flush()
+    }
+    fn wait_shutdown(&mut self) -> Result<(), io::Error> {
+        self.inner.wait_shutdown()
+    }
+}
+
+impl<R> AsyncSeek for BufReader<R> where R: AsyncRead + AsyncSeek {
+    fn wait_seek(&mut self, position: io::SeekFrom) -> Result<u64, io::Error> {
+        // The reader is ahead by what is in the buffer.
+        let position = match position {
+            io::SeekFrom::Current(by) => {
+                io::SeekFrom::Current(by - i64::saturating_from(self.end - self.at))
+            }
+            other => other
+        }
+        let found = self.inner.wait_seek(position)?
+        self.at = 0
+        self.end = 0
+        Ok(found)
+    }
+}
+
+/// Writes to `W` in large pieces. As in tokio, what is in the buffer is lost if this is
+/// dropped without a `flush`.
+#[derive(Debug)]
+pub struct BufWriter<W> {
+    inner: W
+    buffer: Vec<u8>
+    capacity: usize
+}
+
+impl<W> BufWriter<W> where W: AsyncWrite {
+    pub fn new(inner: W) -> BufWriter<W> {
+        BufWriter::with_capacity(SIZE, inner)
+    }
+    pub fn with_capacity(capacity: usize, inner: W) -> BufWriter<W> {
+        BufWriter { inner, buffer: Vec::with_capacity(capacity), capacity }
+    }
+    pub fn get_ref(&self) -> &W {
+        &self.inner
+    }
+    pub fn get_mut(&mut self) -> &mut W {
+        &mut self.inner
+    }
+    /// The writer; what is in the buffer is lost.
+    pub fn into_inner(self) -> W {
+        self.inner
+    }
+    /// What was not written yet.
+    pub fn buffer(&self) -> &[u8] {
+        &self.buffer
+    }
+    fn empty(&mut self) -> Result<(), io::Error> {
+        let mut done = Written { buffer: &mut self.buffer, count: 0 }
+        while done.count < done.buffer.len() {
+            let count = self.inner.wait_write(&done.buffer[done.count..])?
+            if count == 0 {
+                return Err(
+                    io::Error::new(io::ErrorKind::WriteZero, "failed to write the buffered data"),
+                )
+            }
+            done.count += count
+        }
+        Ok(())
+    }
+}
+
+/// Takes out what was written, also when a wait is stopped.
+struct Written<'a> {
+    buffer: &'a mut Vec<u8>
+    count: usize
+}
+
+impl Drop for Written<'_> {
+    fn drop(&mut self) {
+        let _ = self.buffer.drain(..self.count)
+    }
+}
+
+impl<W> AsyncWrite for BufWriter<W> where W: AsyncWrite {
+    fn wait_write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        if self.buffer.len() + buffer.len() > self.capacity {
+            self.empty()?
+        }
+        if buffer.len() >= self.capacity {
+            return self.inner.wait_write(buffer)
+        }
+        self.buffer.extend_from_slice(buffer)
+        Ok(buffer.len())
+    }
+    fn wait_flush(&mut self) -> Result<(), io::Error> {
+        self.empty()?
+        self.inner.wait_flush()
+    }
+    fn wait_shutdown(&mut self) -> Result<(), io::Error> {
+        self.empty()?
+        self.inner.wait_shutdown()
+    }
+}
+
+impl<W> AsyncRead for BufWriter<W> where W: AsyncRead + AsyncWrite {
+    fn wait_read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        self.inner.wait_read(buffer)
+    }
+}
+
+impl<W> AsyncBufRead for BufWriter<W> where W: AsyncBufRead + AsyncWrite {
+    fn wait_fill(&mut self) -> Result<&[u8], io::Error> {
+        self.inner.wait_fill()
+    }
+    fn consume(&mut self, count: usize) {
+        self.inner.consume(count)
+    }
+}
+
+impl<W> AsyncSeek for BufWriter<W> where W: AsyncWrite + AsyncSeek {
+    fn wait_seek(&mut self, position: io::SeekFrom) -> Result<u64, io::Error> {
+        self.empty()?
+        self.inner.wait_seek(position)
+    }
+}
+
+/// A buffer for each direction of `S`.
+#[derive(Debug)]
+pub struct BufStream<S> { inner: BufReader<BufWriter<S>> }
+
+impl<S> BufStream<S> where S: AsyncRead + AsyncWrite {
+    pub fn new(stream: S) -> BufStream<S> {
+        BufStream { inner: BufReader::new(BufWriter::new(stream)) }
+    }
+    pub fn with_capacity(reading: usize, writing: usize, stream: S) -> BufStream<S> {
+        let writer = BufWriter::with_capacity(writing, stream)
+        BufStream { inner: BufReader::with_capacity(reading, writer) }
+    }
+    pub fn get_ref(&self) -> &S {
+        self.inner.get_ref().get_ref()
+    }
+    pub fn get_mut(&mut self) -> &mut S {
+        self.inner.get_mut().get_mut()
+    }
+    /// The stream; what is in the buffers is lost.
+    pub fn into_inner(self) -> S {
+        self.inner.into_inner().into_inner()
+    }
+}
+
+impl<S> AsyncRead for BufStream<S> where S: AsyncRead + AsyncWrite {
+    fn wait_read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        self.inner.wait_read(buffer)
+    }
+}
+
+impl<S> AsyncBufRead for BufStream<S> where S: AsyncRead + AsyncWrite {
+    fn wait_fill(&mut self) -> Result<&[u8], io::Error> {
+        self.inner.wait_fill()
+    }
+    fn consume(&mut self, count: usize) {
+        self.inner.consume(count)
+    }
+}
+
+impl<S> AsyncWrite for BufStream<S> where S: AsyncRead + AsyncWrite {
+    fn wait_write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        self.inner.wait_write(buffer)
+    }
+    fn wait_flush(&mut self) -> Result<(), io::Error> {
+        self.inner.wait_flush()
+    }
+    fn wait_shutdown(&mut self) -> Result<(), io::Error> {
+        self.inner.wait_shutdown()
+    }
+}

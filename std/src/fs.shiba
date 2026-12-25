@@ -1062,6 +1062,7 @@ fn exists_bytes(path: &[u8]) -> bool {
 
 // ---- directories and metadata -----------------------------------------------
 /// What kind of thing a path names.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FileType { kind: u8 }
 
 impl Debug for FileType {

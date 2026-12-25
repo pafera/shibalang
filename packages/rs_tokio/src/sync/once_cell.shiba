@@ -1,0 +1,183 @@
+//! `tokio::sync::OnceCell`: a value that is made once, by work that waits.
+use std::cell::UnsafeCell
+use std::error::Error
+use std::fmt
+use std::fmt::Debug
+use std::fmt::Display
+use std::sync::atomic::AtomicBool
+
+use pkg::sync::Semaphore
+use pkg::sync::SemaphorePermit
+use pkg::sync::TryAcquireError
+
+/// A place for one value.
+pub struct OnceCell<T> {
+    is_set: AtomicBool
+    value: UnsafeCell<Option<T>>
+    /// Whoever holds its permit makes the value; closed once there is one.
+    turn: Semaphore
+}
+
+// The value is written once, by who has the permit, before `is_set`.
+unsafe impl<T> Send for OnceCell<T> where T: Send {}
+
+unsafe impl<T> Sync for OnceCell<T> where T: Send + Sync {}
+
+impl<T> OnceCell<T> {
+    pub const fn new() -> OnceCell<T> {
+        OnceCell {
+            is_set: AtomicBool::new(false),
+            value: UnsafeCell::new(None),
+            turn: Semaphore::new(1),
+        }
+    }
+    pub const fn const_new() -> OnceCell<T> {
+        OnceCell::new()
+    }
+    pub const fn const_new_with(value: T) -> OnceCell<T> {
+        OnceCell {
+            is_set: AtomicBool::new(true),
+            value: UnsafeCell::new(Some(value)),
+            turn: Semaphore::closed(),
+        }
+    }
+    pub fn new_with(value: Option<T>) -> OnceCell<T> {
+        match value {
+            Some(value) => OnceCell::const_new_with(value)
+            None => OnceCell::new()
+        }
+    }
+    /// Whether it has its value.
+    pub fn initialized(&self) -> bool {
+        self.is_set.load()
+    }
+    pub fn get(&self) -> Option<&T> {
+        if !self.initialized() {
+            return None
+        }
+        unsafe {
+            (*self.value.get()).as_ref()
+        }
+    }
+    pub fn get_mut(&mut self) -> Option<&mut T> {
+        self.value.get_mut().as_mut()
+    }
+    pub fn into_inner(self) -> Option<T> {
+        self.value.into_inner()
+    }
+    /// Take the value out; the cell is as new.
+    pub fn take(&mut self) -> Option<T> {
+        std::mem::replace(self, OnceCell::new()).into_inner()
+    }
+    fn put(&self, value: T, permit: SemaphorePermit<'_>) -> &T {
+        unsafe {
+            *self.value.get() = Some(value)
+        }
+        self.is_set.store(true)
+        self.turn.close()
+        permit.forget()
+        self.get().unwrap()
+    }
+    /// Give it its value, unless it has one or another task is making it.
+    pub fn set(&self, value: T) -> Result<(), SetError<T>> {
+        match self.turn.try_acquire() {
+            Ok(permit) => {
+                let _ = self.put(value, permit)
+                Ok(())
+            }
+            Err(TryAcquireError::NoPermits) => Err(SetError::InitializingError(value))
+            Err(TryAcquireError::Closed) => Err(SetError::AlreadyInitializedError(value))
+        }
+    }
+    /// The value, made by `f` if there is none. Of several tasks one makes it, and the
+    /// others wait; if that one is stopped, the next goes on with its own `f`.
+    pub fn get_or_init<F>(&self, f: F) -> &T where F: FnOnce() -> T {
+        if let Some(value) = self.get() {
+            return value
+        }
+        match self.turn.acquire() {
+            Ok(permit) => {
+                let value = f()
+                self.put(value, permit)
+            }
+            Err(_) => self.get().unwrap()
+        }
+    }
+    /// [`get_or_init`](OnceCell::get_or_init) with an `f` that may fail: the cell stays empty
+    /// then.
+    pub fn get_or_try_init<E, F>(&self, f: F) -> Result<&T, E> where F: FnOnce() -> Result<T, E> {
+        if let Some(value) = self.get() {
+            return Ok(value)
+        }
+        match self.turn.acquire() {
+            Ok(permit) => {
+                let value = f()?
+                Ok(self.put(value, permit))
+            }
+            Err(_) => Ok(self.get().unwrap())
+        }
+    }
+}
+
+impl<T> Default for OnceCell<T> {
+    fn default() -> OnceCell<T> {
+        OnceCell::new()
+    }
+}
+
+impl<T> From<T> for OnceCell<T> {
+    fn from(value: T) -> OnceCell<T> {
+        OnceCell::const_new_with(value)
+    }
+}
+
+impl<T> Clone for OnceCell<T> where T: Clone {
+    fn clone(&self) -> OnceCell<T> {
+        OnceCell::new_with(self.get().cloned())
+    }
+}
+
+impl<T> PartialEq for OnceCell<T> where T: PartialEq {
+    fn eq(&self, other: &OnceCell<T>) -> bool {
+        self.get() == other.get()
+    }
+}
+
+impl<T> Debug for OnceCell<T> where T: Debug {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("OnceCell {{ value: {:?} }}", self.get()))
+    }
+}
+
+/// Why `set` did nothing; the value comes back.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SetError<T> {
+    AlreadyInitializedError(T)
+    InitializingError(T)
+}
+
+impl<T> SetError<T> {
+    pub fn is_already_init_err(&self) -> bool {
+        match self {
+            SetError::AlreadyInitializedError(_) => true
+            SetError::InitializingError(_) => false
+        }
+    }
+    pub fn is_initializing_err(&self) -> bool {
+        !self.is_already_init_err()
+    }
+}
+
+impl<T> Display for SetError<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(
+            if self.is_already_init_err() {
+                "AlreadyInitializedError"
+            } else {
+                "InitializingError"
+            },
+        )
+    }
+}
+
+impl<T> Error for SetError<T> where T: Debug {}

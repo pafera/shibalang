@@ -1,0 +1,162 @@
+//! The program's own streams, and readers that block a thread of their own.
+use std::io
+use std::io::Read
+use std::io::Write
+use std::sync::Arc
+use std::sync::Condvar
+use std::sync::LazyLock
+use std::sync::Mutex
+use std::thread
+
+use pkg::io::AsyncRead
+use pkg::io::AsyncWrite
+use pkg::wait
+use pkg::wait::Interest
+use pkg::wait::Waiters
+
+/// A reader whose reads nothing can stop, read by a thread of its own when someone waits:
+/// what comes after that wait was stopped is there for the next.
+pub(package) struct Pump { shared: Arc<Pumped> }
+
+struct Pumped {
+    state: Mutex<State>
+    /// Something is wanted, or nobody is left to want it.
+    asked: Condvar
+}
+
+struct State {
+    wanted: bool
+    left: bool
+    /// What was read, from `at`.
+    bytes: Vec<u8>
+    at: usize
+    /// How the last read ended if it gave no bytes.
+    end: Option<Result<usize, io::Error>>
+    waiters: Waiters
+}
+
+impl Pump {
+    pub(package) fn new<R>(reader: R) -> Pump where R: Read + Send + 'static {
+        let state = State {
+            wanted: false,
+            left: false,
+            bytes: Vec::new(),
+            at: 0,
+            end: None,
+            waiters: Waiters::new(),
+        }
+        let shared = Arc::new(Pumped { state: Mutex::new(state), asked: Condvar::new() })
+        let mine = shared.clone()
+        let _ = thread::spawn(move fn() { mine.run(reader) })
+        Pump { shared }
+    }
+    pub(package) fn read(&self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        if buffer.is_empty() {
+            return Ok(0)
+        }
+        wait::until(
+            Interest::Wake,
+            fn(me) {
+                let mut state = self.shared.state.lock()
+                let count = buffer.len().min(state.bytes.len() - state.at)
+                if count > 0 {
+                    let at = state.at
+                    buffer[..count].copy_from_slice(&state.bytes[at..at + count])
+                    state.at += count
+                    return Some(Ok(count))
+                }
+                if let Some(end) = state.end.take() {
+                    return Some(end)
+                }
+                state.waiters.add(me)
+                state.wanted = true
+                self.shared.asked.notify_all()
+                None
+            },
+        )
+    }
+}
+
+impl Drop for Pump {
+    fn drop(&mut self) {
+        self.shared.state.lock().left = true
+        self.shared.asked.notify_all()
+    }
+}
+
+impl Pumped {
+    fn run<R>(&self, reader: R) where R: Read {
+        let mut reader = reader
+        let mut buffer = vec![0u8; 8192]
+        loop {
+            {
+                let mut state = self.state.lock()
+                while !state.wanted && !state.left {
+                    self.asked.wait(&mut state)
+                }
+                if state.left {
+                    return
+                }
+            }
+            let found = reader.read(&mut buffer)
+            let mut state = self.state.lock()
+            state.wanted = false
+            state.at = 0
+            state.bytes.clear()
+            match found {
+                Ok(count) if count > 0 => state.bytes.extend_from_slice(&buffer[..count])
+                end => state.end = Some(end)
+            }
+            state.waiters.wake()
+        }
+    }
+}
+
+static INPUT: LazyLock<Pump> = LazyLock::new(fn() { Pump::new(io::stdin()) })
+
+/// The standard input. A thread reads it, so that a wait for it can be stopped.
+#[derive(Debug)]
+pub struct Stdin(())
+
+pub fn stdin() -> Stdin {
+    Stdin(())
+}
+
+impl AsyncRead for Stdin {
+    fn wait_read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        INPUT.read(buffer)
+    }
+}
+
+/// The standard output. What is written goes out at once.
+#[derive(Debug)]
+pub struct Stdout(())
+
+pub fn stdout() -> Stdout {
+    Stdout(())
+}
+
+impl AsyncWrite for Stdout {
+    fn wait_write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        wait::leave_if_stopped()
+        wait::outside(fn() { io::stdout().write(buffer) })
+    }
+    fn wait_flush(&mut self) -> Result<(), io::Error> {
+        wait::outside(fn() { io::stdout().flush() })
+    }
+}
+
+/// The standard error.
+#[derive(Debug)]
+pub struct Stderr(())
+
+pub fn stderr() -> Stderr {
+    Stderr(())
+}
+
+impl AsyncWrite for Stderr {
+    fn wait_write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        wait::leave_if_stopped()
+        wait::outside(fn() { io::stderr().write(buffer) })
+    }
+}

@@ -1,0 +1,357 @@
+//! `tokio::process`: programs whose waits, reads and writes can be stopped.
+use std::ffi::AsOsStr
+use std::fmt
+use std::fmt::Debug
+use std::io
+use std::path::AsPath
+use std::process
+pub use std::process::ExitStatus
+pub use std::process::Output
+pub use std::process::Stdio
+use std::sync::Mutex
+use std::thread
+use std::time::Duration
+
+use pkg::io::AsyncRead
+use pkg::io::AsyncReadExt
+use pkg::io::AsyncWrite
+use pkg::io::pipe::Source
+use pkg::io::pipe::Target
+use pkg::join2
+use pkg::signal
+use pkg::wait
+use pkg::wait::Interest
+use pkg::wait::Waiters
+
+/// Who waits for a child, and those nobody holds any more.
+struct Children {
+    waiters: Waiters
+    left: Vec<process::Child>
+    /// Whether a thread looks after them where no signal does.
+    ticking: bool
+}
+
+static CHILDREN: Mutex<Children> = Mutex::new(
+    Children { waiters: Waiters::new(), left: Vec::new(), ticking: false },
+)
+
+/// A child of the program ended: whoever waits for one looks again.
+pub(package) fn child_changed() {
+    let mut children = CHILDREN.lock()
+    children.waiters.wake()
+    children.left.retain_mut(fn(child) { is_running(child) })
+}
+
+fn is_running(child: &mut process::Child) -> bool {
+    match child.try_wait() {
+        Ok(None) => true
+        _ => false
+    }
+}
+
+/// See that `child_changed` is called when a child ends.
+fn watch() {
+    if signal::watch_children() {
+        return
+    }
+    if std::mem::replace(&mut CHILDREN.lock().ticking, true) {
+        return
+    }
+    let _ = thread::spawn(
+        fn() {
+            loop {
+                thread::sleep(Duration::from_millis(5))
+                child_changed()
+            }
+        },
+    )
+}
+
+/// A program to run.
+pub struct Command {
+    inner: process::Command
+    kill_on_drop: bool
+}
+
+impl Command {
+    pub fn new<S>(program: S) -> Command where S: AsOsStr {
+        Command::from(process::Command::new(program))
+    }
+    pub fn as_std(&self) -> &process::Command {
+        &self.inner
+    }
+    pub fn as_std_mut(&mut self) -> &mut process::Command {
+        &mut self.inner
+    }
+    pub fn into_std(self) -> process::Command {
+        self.inner
+    }
+    pub fn arg<S>(&mut self, argument: S) -> &mut Command where S: AsOsStr {
+        self.inner.arg(argument)
+        self
+    }
+    pub fn args<I>(&mut self, all: I) -> &mut Command where I: IntoIterator, I::Item: AsOsStr {
+        self.inner.args(all)
+        self
+    }
+    pub fn env<K, V>(&mut self, name: K, value: V) -> &mut Command where K: AsOsStr, V: AsOsStr {
+        self.inner.env(name, value)
+        self
+    }
+    pub fn envs<I, K, V>(
+        &mut self,
+        all: I,
+    ) -> &mut Command where I: IntoIterator<Item = (K, V)>, K: AsOsStr, V: AsOsStr {
+        self.inner.envs(all)
+        self
+    }
+    pub fn env_remove<K>(&mut self, name: K) -> &mut Command where K: AsOsStr {
+        self.inner.env_remove(name)
+        self
+    }
+    pub fn env_clear(&mut self) -> &mut Command {
+        self.inner.env_clear()
+        self
+    }
+    pub fn current_dir<P>(&mut self, dir: P) -> &mut Command where P: AsPath {
+        self.inner.current_dir(dir)
+        self
+    }
+    pub fn stdin(&mut self, stdio: impl Into<Stdio>) -> &mut Command {
+        self.inner.stdin(stdio.into())
+        self
+    }
+    pub fn stdout(&mut self, stdio: impl Into<Stdio>) -> &mut Command {
+        self.inner.stdout(stdio.into())
+        self
+    }
+    pub fn stderr(&mut self, stdio: impl Into<Stdio>) -> &mut Command {
+        self.inner.stderr(stdio.into())
+        self
+    }
+    pub fn process_group(&mut self, group: i32) -> &mut Command {
+        self.inner.process_group(group)
+        self
+    }
+    /// For Windows.
+    pub fn creation_flags(&mut self, flags: u32) -> &mut Command {
+        self.inner.creation_flags(flags)
+        self
+    }
+    /// Whether dropping the `Child` kills the program, if it still runs.
+    pub fn kill_on_drop(&mut self, on: bool) -> &mut Command {
+        self.kill_on_drop = on
+        self
+    }
+    pub fn get_kill_on_drop(&self) -> bool {
+        self.kill_on_drop
+    }
+    /// Start it.
+    pub fn spawn(&mut self) -> Result<Child, io::Error> {
+        // Before it starts: its end is heard then.
+        watch()
+        let mut child = self.inner.spawn()?
+        Ok(
+            Child {
+                stdin: child.stdin.take().map(ChildStdin::of),
+                stdout: child.stdout.take().map(ChildStdout::of),
+                stderr: child.stderr.take().map(ChildStderr::of),
+                state: State::Running(child),
+                kill_on_drop: self.kill_on_drop,
+            },
+        )
+    }
+    /// Run it, and wait for its end.
+    pub fn status(&mut self) -> Result<ExitStatus, io::Error> {
+        let mut child = self.spawn()?
+        child.stdout = None
+        child.stderr = None
+        child.wait()
+    }
+    /// Run it, and wait for its end and what it writes.
+    pub fn output(&mut self) -> Result<Output, io::Error> {
+        self.inner.stdout(Stdio::piped())
+        self.inner.stderr(Stdio::piped())
+        self.spawn()?.wait_with_output()
+    }
+}
+
+impl From<process::Command> for Command {
+    fn from(inner: process::Command) -> Command {
+        Command { inner, kill_on_drop: false }
+    }
+}
+
+enum State {
+    Running(process::Child)
+    Done(ExitStatus)
+    /// It was given to `CHILDREN`.
+    Left
+}
+
+/// A program that was started.
+pub struct Child {
+    pub stdin: Option<ChildStdin>
+    pub stdout: Option<ChildStdout>
+    pub stderr: Option<ChildStderr>
+    state: State
+    kill_on_drop: bool
+}
+
+impl Child {
+    /// Its process id, until its end was waited for.
+    pub fn id(&self) -> Option<u32> {
+        match &self.state {
+            State::Running(child) => Some(child.id())
+            _ => None
+        }
+    }
+    /// Kill it, without waiting for its end.
+    pub fn start_kill(&mut self) -> Result<(), io::Error> {
+        match &mut self.state {
+            State::Running(child) => child.kill()
+            _ => Ok(())
+        }
+    }
+    /// Kill it, and wait for its end.
+    pub fn kill(&mut self) -> Result<(), io::Error> {
+        self.start_kill()?
+        self.wait()?
+        Ok(())
+    }
+    /// How it ended, if it did.
+    pub fn try_wait(&mut self) -> Result<Option<ExitStatus>, io::Error> {
+        let found = match &mut self.state {
+            State::Running(child) => child.try_wait()?
+            State::Done(status) => Some(*status)
+            State::Left => None
+        }
+        if let Some(status) = found {
+            self.state = State::Done(status)
+        }
+        Ok(found)
+    }
+    /// End its input, and wait for its end.
+    pub fn wait(&mut self) -> Result<ExitStatus, io::Error> {
+        self.stdin = None
+        wait::until(
+            Interest::Wake,
+            fn(me) {
+                // First: it may end while this looks.
+                CHILDREN.lock().waiters.add(me)
+                self.try_wait().transpose()
+            },
+        )
+    }
+    /// End its input, and wait for its end and what it writes to the pipes this holds.
+    pub fn wait_with_output(self) -> Result<Output, io::Error> {
+        let mut child = self
+        child.stdin = None
+        let (stdout, stderr) = match (child.stdout.take(), child.stderr.take()) {
+            (Some(out), Some(err)) => {
+                let (out, err) = join2(fn() { all_of(out) }, fn() { all_of(err) })
+                (out?, err?)
+            }
+            (Some(out), None) => (all_of(out)?, Vec::new())
+            (None, Some(err)) => (Vec::new(), all_of(err)?)
+            (None, None) => (Vec::new(), Vec::new())
+        }
+        Ok(Output { status: child.wait()?, stdout, stderr })
+    }
+}
+
+fn all_of<R>(reader: R) -> Result<Vec<u8>, io::Error> where R: AsyncRead {
+    let mut reader = reader
+    let mut all = Vec::new()
+    reader.read_to_end(&mut all)?
+    Ok(all)
+}
+
+impl Drop for Child {
+    fn drop(&mut self) {
+        let State::Running(child) = std::mem::replace(&mut self.state, State::Left) else {
+            return
+        }
+        let mut child = child
+        if self.kill_on_drop {
+            let _ = child.kill()
+        }
+        // Someone has to ask for its end, or the system keeps it.
+        let mut children = CHILDREN.lock()
+        if is_running(&mut child) {
+            children.left.push(child)
+        }
+    }
+}
+
+impl Debug for Child {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("Child {{ id: {:?} }}", self.id()))
+    }
+}
+
+/// The input of a [`Child`]. Dropping it ends that.
+pub struct ChildStdin { pipe: Target }
+
+impl ChildStdin {
+    fn of(pipe: process::ChildStdin) -> ChildStdin {
+        let fd = pipe.fd()
+        ChildStdin { pipe: Target::new(pipe, fd) }
+    }
+}
+
+impl AsyncWrite for ChildStdin {
+    fn wait_write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        self.pipe.write(buffer)
+    }
+}
+
+impl Debug for ChildStdin {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("ChildStdin { .. }")
+    }
+}
+
+/// The output of a [`Child`].
+pub struct ChildStdout { pipe: Source }
+
+impl ChildStdout {
+    fn of(pipe: process::ChildStdout) -> ChildStdout {
+        let fd = pipe.fd()
+        ChildStdout { pipe: Source::new(pipe, fd) }
+    }
+}
+
+impl AsyncRead for ChildStdout {
+    fn wait_read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        self.pipe.read(buffer)
+    }
+}
+
+impl Debug for ChildStdout {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("ChildStdout { .. }")
+    }
+}
+
+/// The errors of a [`Child`].
+pub struct ChildStderr { pipe: Source }
+
+impl ChildStderr {
+    fn of(pipe: process::ChildStderr) -> ChildStderr {
+        let fd = pipe.fd()
+        ChildStderr { pipe: Source::new(pipe, fd) }
+    }
+}
+
+impl AsyncRead for ChildStderr {
+    fn wait_read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        self.pipe.read(buffer)
+    }
+}
+
+impl Debug for ChildStderr {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("ChildStderr { .. }")
+    }
+}
