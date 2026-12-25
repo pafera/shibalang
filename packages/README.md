@@ -113,6 +113,12 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_sha2`](rs_sha2/README.md) | SHA-256 and SHA-512, as `sha2` |
 | [`rs_sqlparser`](rs_sqlparser/README.md) | SQL to a syntax tree, as `sqlparser` 0.63 |
 | [`rs_sqlx`](rs_sqlx/README.md) | PostgreSQL client and pool, as `sqlx` 0.9 |
+| [`rs_stripe`](rs_stripe/README.md) | Stripe's API, as `async-stripe` 1.0.0-rc.8 |
+| [`rs_stripe_checkout`](rs_stripe_checkout/README.md) | Checkout Sessions, as `async-stripe-checkout` |
+| [`rs_stripe_client_core`](rs_stripe_client_core/README.md) | requests, retries and pages, as `async-stripe-client-core` |
+| [`rs_stripe_shared`](rs_stripe_shared/README.md) | Stripe's objects, as `async-stripe-shared` |
+| [`rs_stripe_types`](rs_stripe_types/README.md) | currencies, lists and ids, as `async-stripe-types` |
+| [`rs_stripe_webhook`](rs_stripe_webhook/README.md) | signed webhook events, as `async-stripe-webhook` |
 | [`rs_sysinfo`](rs_sysinfo/README.md) | processes and the system, as `sysinfo` |
 | [`rs_tauri`](rs_tauri/README.md) | desktop programs with a web page, as `tauri` 2 |
 | [`rs_tauri_plugin_dialog`](rs_tauri_plugin_dialog/README.md) | file dialogs and messages, as `tauri-plugin-dialog` 2 |
