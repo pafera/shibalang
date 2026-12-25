@@ -1,0 +1,34 @@
+use crate::ConfigError
+use crate::Map
+use crate::Value
+use crate::ValueKind
+use crate::path::Expression
+
+/// Where a part of a configuration comes from.
+pub trait Source: Debug {
+    fn clone_into_box(&self) -> Box<dyn Source + Send + Sync>
+    /// The values, by their paths.
+    fn collect(&self) -> Result<Map<String, Value>, ConfigError>
+    /// Put the values into `cache`, over what is there.
+    fn collect_to(&self, cache: &mut Value) -> Result<(), ConfigError> {
+        for (key, value) in self.collect()? {
+            let path = key.parse::<Expression>().unwrap_or_else(fn(_) { Expression::key(&key) })
+            path.set(cache, value)
+        }
+        Ok(())
+    }
+}
+
+/// One source after another, each over those before it.
+impl<T> Source for Vec<T> where T: Source + Clone + Send + Sync + 'static {
+    fn clone_into_box(&self) -> Box<dyn Source + Send + Sync> {
+        Box::new(self.clone())
+    }
+    fn collect(&self) -> Result<Map<String, Value>, ConfigError> {
+        let mut cache = Value::from(ValueKind::Table(Map::new()))
+        for source in self {
+            source.collect_to(&mut cache)?
+        }
+        cache.into_table()
+    }
+}

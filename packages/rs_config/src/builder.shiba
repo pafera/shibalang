@@ -1,0 +1,92 @@
+use crate::Config
+use crate::ConfigError
+use crate::Map
+use crate::Source
+use crate::Value
+use crate::ValueKind
+use crate::path::Expression
+
+/// The state of a [`ConfigBuilder`]; here there is one, [`DefaultState`].
+pub trait BuilderState {}
+
+/// A builder whose sources are read one after another.
+#[derive(Debug, Default)]
+pub struct DefaultState { sources: Vec<Box<dyn Source + Send + Sync>> }
+
+impl BuilderState for DefaultState {}
+
+impl Clone for DefaultState {
+    fn clone(&self) -> DefaultState {
+        DefaultState { sources: self.sources.iter().map(
+            fn(source) { source.clone_into_box() },
+        ).collect() }
+    }
+}
+
+/// Makes a [`Config`] of defaults, then sources in their order, then overrides.
+#[derive(Debug, Clone, Default)]
+pub struct ConfigBuilder<St> {
+    defaults: Map<Expression, Value>
+    overrides: Map<Expression, Value>
+    state: St
+}
+
+impl<St> ConfigBuilder<St> where St: BuilderState {
+    /// What `key` is when no source has it.
+    pub fn set_default<S, T>(self, key: S, value: T) -> Result<
+        ConfigBuilder<St>,
+        ConfigError,
+    > where S: AsRef<str>, T: Into<Value> {
+        let mut builder = self
+        builder.defaults.insert(key.as_ref().parse::<Expression>()?, value.into())
+        Ok(builder)
+    }
+    /// What `key` is, whatever a source has.
+    pub fn set_override<S, T>(self, key: S, value: T) -> Result<
+        ConfigBuilder<St>,
+        ConfigError,
+    > where S: AsRef<str>, T: Into<Value> {
+        self.set_override_option(key, Some(value))
+    }
+    /// [`ConfigBuilder::set_override`], when there is a value.
+    pub fn set_override_option<S, T>(self, key: S, value: Option<T>) -> Result<
+        ConfigBuilder<St>,
+        ConfigError,
+    > where S: AsRef<str>, T: Into<Value> {
+        let mut builder = self
+        if let Some(value) = value {
+            builder.overrides.insert(key.as_ref().parse::<Expression>()?, value.into())
+        }
+        Ok(builder)
+    }
+}
+
+impl ConfigBuilder<DefaultState> {
+    /// Add a source, over those before it.
+    pub fn add_source<T>(
+        self,
+        source: T,
+    ) -> ConfigBuilder<DefaultState> where T: Source + Send + Sync + 'static {
+        let mut builder = self
+        builder.state.sources.push(Box::new(source))
+        builder
+    }
+    /// Read the sources.
+    pub fn build(self) -> Result<Config, ConfigError> {
+        self.build_cloned()
+    }
+    /// [`ConfigBuilder::build`] for a builder that is used again.
+    pub fn build_cloned(&self) -> Result<Config, ConfigError> {
+        let mut cache = Value::from(ValueKind::Table(Map::new()))
+        for (path, value) in &self.defaults {
+            path.set(&mut cache, value.clone())
+        }
+        for source in &self.state.sources {
+            source.collect_to(&mut cache)?
+        }
+        for (path, value) in &self.overrides {
+            path.set(&mut cache, value.clone())
+        }
+        Ok(Config { cache })
+    }
+}

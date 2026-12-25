@@ -1,0 +1,343 @@
+use std::env
+use std::error::Error
+use std::fs
+use std::io
+use std::json
+use std::path::Path
+use std::path::PathBuf
+
+use crate::ConfigError
+use crate::Map
+use crate::Source
+use crate::Unexpected
+use crate::Value
+use crate::ValueKind
+use crate::ini
+
+/// Reads the text of a file.
+pub trait Format {
+    fn parse(&self, uri: Option<&String>, text: &str) -> Result<
+        Map<String, Value>,
+        Box<dyn Error + Send + Sync>,
+    >
+}
+
+/// A format of files with their own extensions.
+pub trait FileStoredFormat: Format {
+    fn file_extensions(&self) -> &'static [&'static str]
+}
+
+/// The formats here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FileFormat {
+    Toml
+    Json
+    Yaml
+    Ini
+}
+
+const FORMATS: [FileFormat; 4] = [
+    FileFormat::Toml,
+    FileFormat::Json,
+    FileFormat::Yaml,
+    FileFormat::Ini,
+]
+
+impl FileStoredFormat for FileFormat {
+    fn file_extensions(&self) -> &'static [&'static str] {
+        match self {
+            FileFormat::Toml => &["toml"]
+            FileFormat::Json => &["json"]
+            FileFormat::Yaml => &["yaml", "yml"]
+            FileFormat::Ini => &["ini"]
+        }
+    }
+}
+
+impl Format for FileFormat {
+    fn parse(&self, uri: Option<&String>, text: &str) -> Result<
+        Map<String, Value>,
+        Box<dyn Error + Send + Sync>,
+    > {
+        let root = match self {
+            FileFormat::Toml => {
+                Value { origin: uri.cloned(), kind: from_toml(uri, &rs_toml::from_str(text)?) }
+            }
+            FileFormat::Json => Value::from_value(uri, &json::parse(text)?)
+            FileFormat::Yaml => {
+                let value = yaml::parse(text).map_err(fn(text) { io::Error::other(&text) })?
+                match from_yaml(uri, &value) {
+                    // A file without a document.
+                    Value { kind: ValueKind::Nil, .. } if text.lines().all(
+                        fn(line) { line.trim().is_empty() || line.trim().starts_with('#') },
+                    ) => return Ok(Map::new())
+                    value => value
+                }
+            }
+            FileFormat::Ini => return Ok(ini::parse(uri, text)?)
+        }
+        let unexpected = root.unexpected()
+        match root.kind {
+            ValueKind::Table(table) => Ok(table)
+            _ => {
+                Err(
+                    Box::new(
+                        ConfigError::Type {
+                            origin: uri.cloned(),
+                            unexpected,
+                            expected: "a map",
+                            key: None,
+                        },
+                    ),
+                )
+            }
+        }
+    }
+}
+
+fn from_toml(uri: Option<&String>, value: &rs_toml::Value) -> ValueKind {
+    match value {
+        rs_toml::Value::String(text) => text.clone().into()
+        rs_toml::Value::Float(number) => ValueKind::Float(*number)
+        rs_toml::Value::Integer(number) => ValueKind::I64(*number)
+        rs_toml::Value::Boolean(flag) => ValueKind::Boolean(*flag)
+        rs_toml::Value::Datetime(time) => time.to_string().into()
+        rs_toml::Value::Table(table) => {
+            let mut members = Map::new()
+            for (name, value) in table {
+                members.insert(
+                    name.clone(),
+                    Value { origin: uri.cloned(), kind: from_toml(uri, value) },
+                )
+            }
+            ValueKind::Table(members)
+        }
+        rs_toml::Value::Array(items) => {
+            ValueKind::Array(
+                items.iter().map(
+                    fn(item) { Value { origin: uri.cloned(), kind: from_toml(uri, item) } },
+                ).collect(),
+            )
+        }
+    }
+}
+
+fn from_yaml(uri: Option<&String>, value: &yaml::Value) -> Value {
+    let kind = match value {
+        yaml::Value::Null => ValueKind::Nil
+        yaml::Value::Bool(flag) => ValueKind::Boolean(*flag)
+        yaml::Value::Int(number) => ValueKind::I64(*number)
+        yaml::Value::Float(number) => ValueKind::Float(*number)
+        yaml::Value::Str(text) => ValueKind::String(text.clone())
+        yaml::Value::Seq(items) => {
+            ValueKind::Array(items.iter().map(fn(item) { from_yaml(uri, item) }).collect())
+        }
+        yaml::Value::Map(members) => {
+            let mut table = Map::new()
+            for (name, value) in members {
+                table.insert(name.clone(), from_yaml(uri, value))
+            }
+            ValueKind::Table(table)
+        }
+    }
+    Value { origin: uri.cloned(), kind }
+}
+
+/// Where the text of a [`File`] is.
+pub trait FileSource<T>: Debug + Clone {
+    fn resolve(&self, format_hint: Option<T>) -> Result<
+        FileSourceResult,
+        Box<dyn Error + Send + Sync>,
+    >
+}
+
+/// A text and its format.
+pub struct FileSourceResult {
+    pub(package) uri: Option<String>
+    pub(package) content: String
+    pub(package) format: Box<dyn Format>
+}
+
+/// A file by its name.
+#[derive(Debug, Clone)]
+pub struct FileSourceFile { name: PathBuf }
+
+/// A text in memory.
+#[derive(Debug, Clone)]
+pub struct FileSourceString(String)
+
+/// A file, or a text, as a source.
+#[derive(Debug, Clone)]
+pub struct File<T, F> {
+    source: T
+    format: Option<F>
+    required: bool
+}
+
+impl<F> File<FileSourceString, F> where F: FileStoredFormat + 'static {
+    pub fn from_str(text: &str, format: F) -> File<FileSourceString, F> {
+        File { source: FileSourceString(text.to_string()), format: Some(format), required: true }
+    }
+}
+
+impl<F> File<FileSourceFile, F> where F: FileStoredFormat + 'static {
+    pub fn new(name: &str, format: F) -> File<FileSourceFile, F> {
+        File {
+            source: FileSourceFile { name: PathBuf::from(name) },
+            format: Some(format),
+            required: true,
+        }
+    }
+}
+
+impl File<FileSourceFile, FileFormat> {
+    /// The file `name`, or `name` with the extension of a format: `config` is `config.toml`.
+    pub fn with_name(name: &str) -> File<FileSourceFile, FileFormat> {
+        File::from(PathBuf::from(name))
+    }
+}
+
+impl From<&Path> for File<FileSourceFile, FileFormat> {
+    fn from(path: &Path) -> File<FileSourceFile, FileFormat> {
+        File::from(path.to_path_buf())
+    }
+}
+
+impl From<PathBuf> for File<FileSourceFile, FileFormat> {
+    fn from(name: PathBuf) -> File<FileSourceFile, FileFormat> {
+        File { source: FileSourceFile { name }, format: None, required: true }
+    }
+}
+
+impl<T, F> File<T, F> where F: FileStoredFormat + 'static, T: FileSource<F> {
+    pub fn format(self, format: F) -> File<T, F> {
+        File { format: Some(format), ..self }
+    }
+    /// Whether it is an error when there is no such file.
+    pub fn required(self, required: bool) -> File<T, F> {
+        File { required, ..self }
+    }
+}
+
+impl<T, F> Source for File<T, F> where T: FileSource<F> + Send + Sync + 'static,
+    F: FileStoredFormat + Debug + Clone + Send + Sync + 'static {
+    fn clone_into_box(&self) -> Box<dyn Source + Send + Sync> {
+        Box::new(self.clone())
+    }
+    fn collect(&self) -> Result<Map<String, Value>, ConfigError> {
+        let found = match self.source.resolve(self.format.clone()) {
+            Ok(found) => found
+            Err(_) if !self.required => return Ok(Map::new())
+            Err(error) => return Err(ConfigError::Foreign(error))
+        }
+        found.format.parse(found.uri.as_ref(), &found.content).map_err(
+            fn(cause) { ConfigError::FileParse { uri: found.uri.clone(), cause } },
+        )
+    }
+}
+
+impl<F> FileSource<F> for FileSourceString where F: FileStoredFormat + 'static {
+    fn resolve(&self, format_hint: Option<F>) -> Result<
+        FileSourceResult,
+        Box<dyn Error + Send + Sync>,
+    > {
+        Ok(
+            FileSourceResult {
+                uri: None,
+                content: self.0.clone(),
+                format: Box::new(format_hint.expect("from_str requires a set file format")),
+            },
+        )
+    }
+}
+
+impl<F> FileSource<F> for FileSourceFile where F: FileStoredFormat + 'static {
+    fn resolve(&self, format_hint: Option<F>) -> Result<
+        FileSourceResult,
+        Box<dyn Error + Send + Sync>,
+    > {
+        let (path, format) = self.find(format_hint)?
+        let uri = env::current_dir().ok().and_then(fn(base) { relative(&path, &base) }).unwrap_or(
+            path.clone(),
+        )
+        Ok(
+            FileSourceResult {
+                uri: Some(uri.to_string_lossy().to_string()),
+                content: fs::read_to_string(&path)?,
+                format,
+            },
+        )
+    }
+}
+
+impl FileSourceFile {
+    fn find<F>(&self, format_hint: Option<F>) -> Result<
+        (PathBuf, Box<dyn Format>),
+        Box<dyn Error + Send + Sync>,
+    > where F: FileStoredFormat + 'static {
+        let name = self.name.to_string_lossy().to_string()
+        let path = env::current_dir()?.join(&self.name)
+        let missing = fn(text: String) { io::Error::new(io::ErrorKind::NotFound, &text) }
+        if path.is_file() {
+            if let Some(format) = format_hint {
+                return Ok((path, Box::new(format)))
+            }
+            let extension = path.extension().map(
+                fn(one) { one.to_string_lossy().to_string() },
+            ).unwrap_or_default()
+            for format in FORMATS {
+                if format.file_extensions().contains(&extension.as_str()) {
+                    return Ok((path, Box::new(format)))
+                }
+            }
+            let path = path.to_string_lossy()
+            return Err(
+                missing(
+                    format("configuration file \"{path}\" is not of a registered file format"),
+                ).into(),
+            )
+        }
+        let with = fn(extension: &str) {
+            PathBuf::from(format("{}.{extension}", path.to_string_lossy()))
+        }
+        if let Some(format) = format_hint {
+            for extension in format.file_extensions() {
+                if with(extension).is_file() {
+                    return Ok((with(extension), Box::new(format)))
+                }
+            }
+        } else {
+            for format in FORMATS {
+                for extension in format.file_extensions() {
+                    if with(extension).is_file() {
+                        return Ok((with(extension), Box::new(format)))
+                    }
+                }
+            }
+        }
+        Err(missing(format("configuration file \"{name}\" not found")).into())
+    }
+}
+
+/// The way to `path` from `base`, two whole paths; `None` on another drive.
+fn relative(path: &Path, base: &Path) -> Option<PathBuf> {
+    let path: Vec<_> = path.components().collect()
+    let base: Vec<_> = base.components().collect()
+    let same = path.iter().zip(base.iter()).take_while(
+        fn(item) {
+            let (one, other) = item
+            one == other
+        },
+    ).count()
+    if same == 0 {
+        return None
+    }
+    let mut way = PathBuf::new()
+    for _ in same..base.len() {
+        way.push("..")
+    }
+    for part in &path[same..] {
+        way.push(part.as_os_str())
+    }
+    Some(way)
+}

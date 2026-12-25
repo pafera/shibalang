@@ -1,0 +1,124 @@
+//! Reads a type from a tree, where a text may stand for a number and so on.
+use std::cell::RefCell
+use std::json
+use std::json::JsonError
+use std::json::Serialize
+use std::json::Wanted
+use std::thread::LocalKey
+
+use crate::ConfigError
+use crate::Unexpected
+use crate::Value
+use crate::ValueKind
+
+/// Why the last value did not fit.
+static MISFIT: LocalKey<RefCell<Option<ConfigError>>> = LocalKey::new(no_misfit)
+
+fn no_misfit() -> RefCell<Option<ConfigError>> {
+    RefCell::new(None)
+}
+
+/// `value` as a `T`.
+pub(package) fn read<T>(value: &Value) -> Result<T, ConfigError> where T: json::Deserialize {
+    MISFIT.with(fn(misfit) { misfit.take() })
+    json::from_value_fitted::<T>(&value.to_json(), fit).map_err(
+        fn(error) { explain(value, &error) },
+    )
+}
+
+/// What `value` is as what is wanted, by the rules of `Value::into_int` and the others.
+fn fit(value: &json::Value, wanted: &Wanted) -> Option<json::Value> {
+    if let Wanted::Variant(names) = wanted {
+        let is_like = fn(name: &str) {
+            names.iter().find(fn(one) { one.to_lowercase() == name.to_lowercase() })
+        }
+        return match value {
+            json::Value::String(name) => Some(json::Value::text(is_like(name)?))
+            json::Value::Object(members) if members.len() == 1 => {
+                let (name, member) = members.iter().next()?
+                let mut renamed = json::Object::new()
+                renamed.insert(is_like(name)?.to_string(), member.clone())
+                Some(json::Value::Object(renamed))
+            }
+            _ => None
+        }
+    }
+    let value = match (value.as_i64(), value.as_u64()) {
+        (None, Some(number)) => Value::from(number)
+        _ => Value::from_value(None, value)
+    }
+    let fitted = match wanted {
+        Wanted::Bool => value.into_bool().map(json::Value::Bool)
+        Wanted::Signed => value.into_int().map(json::Value::int)
+        Wanted::Unsigned => value.into_uint().map(json::Value::uint)
+        Wanted::Float => value.into_float().map(json::Value::float)
+        _ => value.into_string().map(fn(text) { json::Value::text(&text) })
+    }
+    match fitted {
+        Ok(value) => Some(value)
+        Err(error) => {
+            MISFIT.with(fn(misfit) { misfit.replace(Some(error)) })
+            None
+        }
+    }
+}
+
+/// The error as `config` has it, with the key and the file of the value it is about.
+fn explain(root: &Value, error: &JsonError) -> ConfigError {
+    let text = error.message()
+    let (path, text) = match text.strip_prefix("field `").and_then(
+        fn(rest) { rest.split_once("`: ") },
+    ) {
+        Some((path, text)) => (path, text)
+        None => ("", text)
+    }
+    let mut origin = root.origin()
+    let mut value = Some(root)
+    for name in path.split('.').filter(fn(name) { !name.is_empty() }) {
+        value = value.and_then(
+            fn(value) {
+                match &value.kind {
+                    ValueKind::Table(table) => table.get(name)
+                    _ => None
+                }
+            },
+        )
+        origin = value.and_then(fn(value) { value.origin() }).or(origin)
+    }
+    let origin = origin.map(fn(origin) { origin.to_string() })
+    let key = if path.is_empty() {
+        None
+    } else {
+        Some(path.to_string())
+    }
+    if text.starts_with("invalid type: ") {
+        if let Some(ConfigError::Type { unexpected, expected, .. }) = MISFIT.with(
+            fn(misfit) { misfit.take() },
+        ) {
+            return ConfigError::Type { origin, unexpected, expected, key }
+        }
+    }
+    if let (Some(name), Some(value)) = (text.strip_prefix("integer out of range for "), value) {
+        let number = if name.starts_with("u") {
+            value.clone().into_uint().map(Unexpected::U64)
+        } else {
+            value.clone().into_int().map(Unexpected::I64)
+        }
+        let expected = match name {
+            "i8" => "an signed 8 bit integer"
+            "i16" => "an signed 16 bit integer"
+            "i32" => "an signed 32 bit integer"
+            "u8" => "an unsigned 8 bit integer"
+            "u16" => "an unsigned 16 bit integer"
+            _ => "an unsigned 32 bit integer"
+        }
+        return match number {
+            Ok(unexpected) => ConfigError::Type { origin: None, unexpected, expected, key }
+            Err(ConfigError::Type { origin, unexpected, expected, .. }) => {
+                ConfigError::Type { origin, unexpected, expected, key }
+            }
+            Err(error) => error
+        }
+    }
+    ConfigError::Message(text.replace(", expected an array", ", expected a sequence"))
+}
