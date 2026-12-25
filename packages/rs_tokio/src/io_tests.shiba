@@ -248,3 +248,20 @@ fn a_pump_keeps_what_comes_after_a_stopped_wait() {
     drop(writer)
     assert_eq(pump.read(&mut buffer).unwrap(), 0)
 }
+
+#[test]
+fn buffers_of_the_crate_bytes() {
+    let (mut near, mut far) = io::duplex(16)
+    let mut from = rs_bytes::Bytes::from("0123456789")
+    assert_eq(near.write_buf(&mut from).unwrap(), 10)
+    assert_eq((from.len(), near.write_buf(&mut from).unwrap()), (0, 0))
+    let mut out = rs_bytes::BytesMut::with_capacity(8)
+    assert_eq(far.read_buf(&mut out).unwrap(), 8)
+    assert_eq(far.read_buf(&mut out).unwrap(), 2)
+    assert_eq(&out[..], b"0123456789")
+    near.write_all_buf(&mut &b"end"[..]).unwrap()
+    drop(near)
+    let mut out = Vec::new()
+    assert_eq((far.read_buf(&mut out).unwrap(), far.read_buf(&mut out).unwrap()), (3, 0))
+    assert_eq(out, b"end")
+}

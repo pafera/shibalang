@@ -124,8 +124,9 @@ fn a_token_in_a_select() {
     let task = spawn(
         move fn() {
             let mut sum = 0
+            let mut cancelled = worker.listen()
             loop {
-                match select2(fn() { Some(worker.cancelled()) }, fn() { rx.recv() }) {
+                match select2(fn() { Some((&mut cancelled).wait_task()) }, fn() { rx.recv() }) {
                     Select2::A(()) => return sum
                     Select2::B(n) => sum += n
                 }

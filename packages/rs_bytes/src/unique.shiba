@@ -149,6 +149,9 @@ impl BufMut for BytesMut {
     fn put_slice(&mut self, bytes: &[u8]) {
         self.extend_from_slice(bytes)
     }
+    fn room(&self) -> usize {
+        self.bytes.room()
+    }
 }
 
 impl Default for BytesMut {

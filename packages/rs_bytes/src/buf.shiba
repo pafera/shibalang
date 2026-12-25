@@ -97,6 +97,10 @@ impl Buf for &[u8] {
 /// A buffer to append to.
 pub trait BufMut {
     fn put_slice(&mut self, bytes: &[u8])
+    /// How much a read should ask for: the room there is, or some more.
+    fn room(&self) -> usize {
+        64
+    }
     /// `value` in `size` bytes, the highest first.
     fn put_uint(&mut self, value: u64, size: usize) {
         self.put_slice(&value.to_be_bytes()[8 - size..])
@@ -140,5 +144,11 @@ pub trait BufMut {
 impl BufMut for Vec<u8> {
     fn put_slice(&mut self, bytes: &[u8]) {
         self.extend_from_slice(bytes)
+    }
+    fn room(&self) -> usize {
+        match self.capacity() - self.len() {
+            0 => 64
+            room => room
+        }
     }
 }

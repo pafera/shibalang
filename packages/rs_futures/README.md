@@ -20,6 +20,12 @@ fn main() {
 - `Sink` and `SinkExt` with `send`, `feed`, `flush` and `close`.
 - `future::join_all`, `future::BoxFuture` and `future::LocalBoxFuture`.
 
+In Rust a stream made by `then`, `filter`, `filter_map`, `take_while` or `unfold` keeps the
+future of its closure when a `select!` or `timeout` stops the wait, and goes on with it at the
+next `next`. Here that work is over: the item is lost, and an `unfold` has ended.
+`shibac import` reports such a closure. Let the closure not wait, or give the stream a task of
+its own and a channel.
+
 Left out: `poll_` methods, the combinators that make one future or sink of another or
 run several futures of a stream at once, channels, executors and `select!`. A `Framed` of
 [`rs_tokio_util`](../rs_tokio_util/README.md) has a `split` of its own.

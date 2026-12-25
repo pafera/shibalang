@@ -93,6 +93,10 @@ impl CancellationToken {
             },
         )
     }
+    /// The future that `cancelled()` is in Rust: `wait_task` waits, again and again.
+    pub fn listen(&self) -> Cancelled<'_> {
+        Cancelled { of: self }
+    }
     /// [`CancellationToken::cancelled`] of a token given away.
     pub fn cancelled_owned(self) {
         self.cancelled()
@@ -127,6 +131,16 @@ impl CancellationToken {
         f: F,
     ) -> Option<T> where F: FnOnce() -> T + Send, T: Send {
         self.run_until_cancelled(f)
+    }
+}
+
+/// What [`CancellationToken::listen`] gives.
+#[derive(Debug)]
+pub struct Cancelled<'a> { of: &'a CancellationToken }
+
+impl Cancelled<'_> {
+    pub fn wait_task(&mut self) {
+        self.of.cancelled()
     }
 }
 

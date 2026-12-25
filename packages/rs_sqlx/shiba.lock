@@ -10,7 +10,7 @@ checksum = "sha256:f1be04718e2e1a342bd7a6c170e0fef81989a101a257d46f1725a161ab2b3
 name = "rs_bytes"
 version = "0.1.0"
 source = "path+../rs_bytes"
-checksum = "sha256:ac60e959dbbf724b2ef2c2bac6839a7a88b105e97612d231e967b10ee3c5714f"
+checksum = "sha256:f1fdc465ac30515a1bdde08999672869a6fabbbc7b08a8ae00884ca9952aa212"
 
 [[package]]
 name = "rs_chrono"
@@ -22,7 +22,7 @@ checksum = "sha256:0a776cc91960f5e885ddc2c543ff78254582e2cbdf99e923ec9bd0d9ae166
 name = "rs_futures"
 version = "0.1.0"
 source = "path+../rs_futures"
-checksum = "sha256:251cc7508765e095681338cadb633bc625b9cd8c7bd8300056767e2a8b11dba8"
+checksum = "sha256:a92a71691a54453301fbf84b28b4f1bde79af41c0140a8946350b0b521a85ae3"
 dependencies = ["rs_tokio"]
 
 [[package]]
@@ -41,7 +41,8 @@ checksum = "sha256:b930fd57c12b7a709e0b1a8ab56846e8dabd51dde8d920d1e3be0154a3fdb
 name = "rs_tokio"
 version = "0.1.0"
 source = "path+../rs_tokio"
-checksum = "sha256:5f9f99d153a79022015c9f913aa3e8ca37205db9afe0b2207df505dfb9a5900a"
+checksum = "sha256:2740a9b600f7991a67b6478ea76d0800b2ffac9ecb9b129f5b2bbc1acaef3b0e"
+dependencies = ["rs_bytes"]
 
 [[package]]
 name = "rs_tokio_postgres"
@@ -54,7 +55,7 @@ dependencies = ["digest", "rs_bytes", "rs_futures", "rs_getrandom", "rs_tokio"]
 name = "rs_tracing"
 version = "0.1.0"
 source = "path+../rs_tracing"
-checksum = "sha256:cba73ab4a8654c270081c80b32659e87c8001c505d277cc77591ccbbd5c7572c"
+checksum = "sha256:da958481e991ac6278b9d2e41a3daddadbc6e407a508edce9c95ee8cb28066f9"
 
 [[package]]
 name = "tls"

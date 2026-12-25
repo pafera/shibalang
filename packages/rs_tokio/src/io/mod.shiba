@@ -13,6 +13,8 @@ pub use buffered::Lines
 pub use buffered::Split
 pub use duplex::DuplexStream
 pub use duplex::duplex
+use rs_bytes::Buf
+use rs_bytes::BufMut
 pub use split::ReadHalf
 pub use split::Shared
 pub use split::WriteHalf
@@ -115,6 +117,13 @@ pub trait AsyncReadExt: AsyncRead {
     /// end.
     fn read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
         self.wait_read(buffer)
+    }
+    /// Read into the room `out` has, waiting for the first byte; 0 at the end.
+    fn read_buf<B>(&mut self, out: &mut B) -> Result<usize, io::Error> where B: ?Sized + BufMut {
+        let mut buffer = vec![0u8; out.room()]
+        let count = self.wait_read(&mut buffer)?
+        out.put_slice(&buffer[..count])
+        Ok(count)
     }
     /// Fill `buffer`, or fail with `UnexpectedEof`; its length.
     fn read_exact(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
@@ -312,6 +321,24 @@ pub trait AsyncWriteExt: AsyncWrite {
                 return Err(io::Error::from(io::ErrorKind::WriteZero))
             }
             done += count
+        }
+        Ok(())
+    }
+    /// Write some of `from`, and take it from there; how much.
+    fn write_buf<B>(&mut self, from: &mut B) -> Result<usize, io::Error> where B: ?Sized + Buf {
+        if !from.has_remaining() {
+            return Ok(0)
+        }
+        let count = self.wait_write(from.chunk())?
+        from.advance(count)
+        Ok(count)
+    }
+    /// Write all of `from`, and take it from there.
+    fn write_all_buf<B>(&mut self, from: &mut B) -> Result<(), io::Error> where B: ?Sized + Buf {
+        while from.has_remaining() {
+            if self.write_buf(from)? == 0 {
+                return Err(io::Error::from(io::ErrorKind::WriteZero))
+            }
         }
         Ok(())
     }

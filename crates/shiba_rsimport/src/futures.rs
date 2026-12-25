@@ -9,7 +9,7 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt, Type};
 
-use crate::behaviour::{bare, EARLY, MAYBE, RESUMED, TWICE};
+use crate::behaviour::{bare, EARLY, LOST, MAYBE, RESUMED, TWICE};
 use crate::edits::Edits;
 use crate::names::{self, Crate};
 use crate::rules::{arguments, count, range, whole_line, Rewritten};
@@ -341,21 +341,64 @@ const FLAT_METHODS: [&str; 16] = [
 ];
 
 /// Those of the streams of `futures`.
-const FLAT_STREAMS: [&str; 5] = [
+const FLAT_STREAMS: [&str; 7] = [
+    "filter",
     "filter_map",
+    "fold",
     "for_each",
     "take_while",
     "then",
     "try_for_each",
 ];
 
+/// Functions and methods whose stream keeps the future of its closure in Rust.
+const KEEPS: [&str; 6] = [
+    "filter",
+    "filter_map",
+    "take_while",
+    "then",
+    "try_unfold",
+    "unfold",
+];
+
+/// Those of the cells of `tokio`.
+const FLAT_CELLS: [&str; 2] = ["get_or_init", "get_or_try_init"];
+
 /// Methods that types of `tokio` have themselves. Only a trait's method of the name can come
 /// before one.
-const INHERENT: [(&str, &[&str]); 15] = [
-    ("tokio::process::Child", &["kill", "wait"]),
-    ("tokio::sync::Mutex", &["lock"]),
+const INHERENT: [(&str, &[&str]); 29] = [
+    ("tokio::fs::DirBuilder", &["create"]),
+    ("tokio::fs::DirEntry", &["file_type", "metadata"]),
+    (
+        "tokio::fs::File",
+        &[
+            "metadata",
+            "set_len",
+            "set_permissions",
+            "sync_all",
+            "sync_data",
+            "try_clone",
+        ],
+    ),
+    ("tokio::fs::OpenOptions", &["open"]),
+    ("tokio::fs::ReadDir", &["next_entry"]),
+    ("tokio::io::Lines", &["next_line"]),
+    ("tokio::io::Split", &["next_segment"]),
+    ("tokio::net::TcpListener", &["accept"]),
+    (
+        "tokio::process::Child",
+        &["kill", "wait", "wait_with_output"],
+    ),
+    ("tokio::process::Command", &["output", "status"]),
+    ("tokio::signal::unix::Signal", &["recv"]),
+    ("tokio::sync::Barrier", &["wait"]),
+    ("tokio::sync::Mutex", &["lock", "lock_owned"]),
     ("tokio::sync::Notify", &["notified"]),
-    ("tokio::sync::RwLock", &["read", "write"]),
+    ("tokio::sync::OnceCell", &["get_or_init", "get_or_try_init"]),
+    (
+        "tokio::sync::RwLock",
+        &["read", "read_owned", "write", "write_owned"],
+    ),
     ("tokio::sync::Semaphore", &["acquire", "acquire_many"]),
     ("tokio::sync::broadcast::Receiver", &["recv"]),
     ("tokio::sync::mpsc::Receiver", &["recv", "recv_many"]),
@@ -368,8 +411,18 @@ const INHERENT: [(&str, &[&str]); 15] = [
     ("tokio::sync::watch::Receiver", &["changed", "wait_for"]),
     ("tokio::sync::watch::Sender", &["closed"]),
     ("tokio::task::JoinSet", &["join_next"]),
+    ("tokio::task::LocalKey", &["scope"]),
     ("tokio::time::Interval", &["tick"]),
-    ("tokio_util::sync::CancellationToken", &["cancelled"]),
+    (
+        "tokio_util::sync::CancellationToken",
+        &[
+            "cancelled",
+            "cancelled_owned",
+            "run_until_cancelled",
+            "run_until_cancelled_owned",
+        ],
+    ),
+    ("tokio_util::task::TaskTracker", &["wait"]),
 ];
 
 /// Those of `WAITS` that take `self` by value.
@@ -386,12 +439,14 @@ fn is_inherent(path: &[String]) -> bool {
 
 /// Methods of those crates that wait, by name: no method of `std` with the name gives
 /// what was stored.
-const WAITS: [&str; 67] = [
+const WAITS: [&str; 108] = [
     "accept",
     "acquire",
     "acquire_many",
     "acquire_many_owned",
     "acquire_owned",
+    "all",
+    "any",
     "batch_execute",
     "begin",
     "begin_with",
@@ -403,27 +458,41 @@ const WAITS: [&str; 67] = [
     "chunk",
     "close",
     "closed",
+    "collect",
     "commit",
     "connect",
     "copy_out",
+    "count",
+    "create",
     "execute",
     "fetch_all",
     "fetch_one",
     "fetch_optional",
+    "file_type",
     "fill_buf",
     "flush",
+    "for_each",
     "get_or_init",
     "get_or_try_init",
+    "into_std",
+    "join_all",
     "join_next",
+    "join_next_with_id",
     "json",
     "kill",
     "lock",
     "lock_owned",
+    "metadata",
     "next",
+    "next_entry",
     "next_line",
+    "next_segment",
     "notified",
+    "notified_owned",
+    "open",
     "output",
     "peek",
+    "peek_from",
     "ping",
     "prepare",
     "query",
@@ -434,6 +503,7 @@ const WAITS: [&str; 67] = [
     "read_buf",
     "read_exact",
     "read_line",
+    "read_owned",
     "read_to_end",
     "read_to_string",
     "read_until",
@@ -443,18 +513,55 @@ const WAITS: [&str; 67] = [
     "recv_from",
     "recv_many",
     "reserve",
+    "reserve_many",
+    "reserve_owned",
+    "rewind",
     "rollback",
+    "run_until_cancelled",
+    "run_until_cancelled_owned",
+    "scope",
+    "seek",
     "send",
     "send_all",
     "send_to",
+    "set_len",
+    "set_permissions",
     "shutdown",
     "simple_query",
     "status",
+    "stream_position",
+    "sync_all",
+    "sync_data",
     "text",
     "tick",
+    "try_clone",
+    "try_collect",
+    "try_for_each",
     "try_next",
     "wait",
+    "wait_for",
+    "wait_with_output",
+    "writable",
+    "write",
+    "write_all",
+    "write_all_buf",
+    "write_buf",
+    "write_owned",
+    "write_vectored",
 ];
+
+/// Whether `name` is `read_u8` or its like of `tokio::io`.
+fn is_number(name: &str) -> bool {
+    let of = (name.strip_prefix("read_")).or_else(|| name.strip_prefix("write_"));
+    of.is_some_and(|of| {
+        let of = of.strip_suffix("_le").unwrap_or(of);
+        let bits = of.strip_prefix(['u', 'i', 'f']);
+        bits.is_some_and(|bits| ["8", "16", "32", "64", "128"].contains(&bits))
+    })
+}
+
+/// Methods of `tokio` and `tokio-util` that wait for the future they are given last.
+const RUNS: [&str; 3] = ["run_until_cancelled", "run_until_cancelled_owned", "scope"];
 
 /// Whether the future `call` makes counts or listens from then on.
 fn starts_early(call: &Expr) -> bool {
@@ -489,6 +596,8 @@ pub fn is_flat(called: &Called, call: &Expr, crates: &Crate) -> bool {
             let is_one = |names: &[&str]| names.iter().any(|name| call.method == name);
             standing("axum") && is_one(&FLAT_METHODS)
                 || (standing("futures") || standing("futures-util")) && is_one(&FLAT_STREAMS)
+                || standing("tokio-stream") && is_one(&["then"])
+                || standing("tokio") && is_one(&FLAT_CELLS)
         }
         _ => false,
     }
@@ -537,6 +646,14 @@ pub fn is_made(value: &Expr) -> bool {
         value,
         Expr::Path(_) | Expr::Lit(_) | Expr::Reference(_) | Expr::Closure(_) | Expr::Async(_)
     )
+}
+
+/// The last name of the path `func`.
+fn ident_of(func: &Expr) -> Option<&syn::Ident> {
+    match bare(func) {
+        Expr::Path(path) => path.path.segments.last().map(|last| &last.ident),
+        _ => None,
+    }
 }
 
 /// Whether `call` runs a future to its end.
@@ -826,7 +943,7 @@ impl Futures<'_> {
         if self.gives(call) {
             return Way::Gives;
         }
-        if self.is_work(call) {
+        if self.is_work(call) || self.folds_stream(call) {
             return Way::Runs;
         }
         let own = &self.crates.asyncs;
@@ -871,7 +988,10 @@ impl Futures<'_> {
                 !SPAWNS.contains(&name.as_str())
                     && !TAKES.contains(&name.as_str())
                     && !self.may_give(&name)
-                    && (own.waits(&name) || WAITS.contains(&name.as_str()) || self.serves(&name))
+                    && (own.waits(&name)
+                        || WAITS.contains(&name.as_str())
+                        || is_number(&name)
+                        || self.serves(&name))
             }
             _ => false,
         };
@@ -879,6 +999,30 @@ impl Futures<'_> {
             Way::Runs
         } else {
             Way::Task
+        }
+    }
+
+    /// Whether `call` is the `fold` of a stream that is made in the same expression: that of an
+    /// iterator gives what its closure gives.
+    fn folds_stream(&self, call: &Expr) -> bool {
+        matches!(call, Expr::MethodCall(call) if call.method == "fold" && self.is_stream(&call.receiver))
+    }
+
+    /// Whether `made` is a stream made by a function of `futures` or `tokio-stream`, or one of
+    /// that.
+    fn is_stream(&self, made: &Expr) -> bool {
+        let mut root = bare(made);
+        while let Expr::MethodCall(call) = root {
+            root = bare(&call.receiver);
+        }
+        let Called::Outside(path) = self.called(root) else {
+            return false;
+        };
+        let from = path.first().and_then(|head| self.crates.package(head));
+        match from {
+            Some("futures" | "futures-util") => path.iter().any(|part| part == "stream"),
+            Some("tokio-stream") => true,
+            _ => false,
         }
     }
 
@@ -896,11 +1040,35 @@ impl Futures<'_> {
         else {
             return;
         };
+        let keeps = match call {
+            Expr::Call(call) => ident_of(&call.func),
+            Expr::MethodCall(call) => Some(&call.method),
+            _ => None,
+        }
+        .is_some_and(|name| KEEPS.iter().any(|keeps| name == keeps));
         for given in args {
             if let Expr::Closure(closure) = bare(given) {
-                self.flat.insert(key(tail(&closure.body)));
+                let body = tail(&closure.body);
+                if keeps && self.awaits(body) {
+                    let line = body.span().start().line;
+                    self.out.differ.push((line, LOST.to_string()));
+                }
+                self.flat.insert(key(body));
             }
         }
+    }
+
+    /// Whether the future `body` makes waits, as far as is seen.
+    fn awaits(&self, body: &Expr) -> bool {
+        struct Waits(bool);
+        impl<'ast> Visit<'ast> for Waits {
+            fn visit_expr_await(&mut self, _: &'ast syn::ExprAwait) {
+                self.0 = true;
+            }
+        }
+        let mut found = Waits(false);
+        found.visit_expr(body);
+        found.0 || self.is_work(body)
     }
 
     /// Say where a call may be an `async` one whose task is then waited for too. `early`: it
@@ -1184,6 +1352,7 @@ impl Futures<'_> {
             _ => return,
         };
         self.count();
+        let receiver = receiver.filter(|value| !self.is_static(bare(value)));
         let all: Vec<&Expr> = receiver.into_iter().chain(given).collect();
         let whole = range(call);
         let free = match place {
@@ -1249,8 +1418,12 @@ impl Futures<'_> {
             Expr::Call(call) => clock.unwrap_or(&self.text[range(&*call.func)]).to_string(),
             Expr::MethodCall(call) => {
                 let open = range(&call.paren_token.span.open()).start;
-                let name = &self.text[range(&call.method).start..open];
-                format!("a0.{name}")
+                if receiver.is_none() {
+                    self.text[range(&*call.receiver).start..open].to_string()
+                } else {
+                    let name = &self.text[range(&call.method).start..open];
+                    format!("a0.{name}")
+                }
             }
             _ => return,
         };
@@ -1371,6 +1544,19 @@ impl Futures<'_> {
                 _ => self.visit_expr(given),
             }
         }
+    }
+
+    /// Whether `value` names a `static` or a `const`, which stays where it is.
+    fn is_static(&self, value: &Expr) -> bool {
+        let Expr::Path(path) = value else {
+            return false;
+        };
+        let last = path.path.segments.last().map(|last| last.ident.to_string());
+        last.is_some_and(|name| {
+            name.starts_with(char::is_uppercase)
+                && !name.contains(char::is_lowercase)
+                && self.find(&name).is_none()
+        })
     }
 
     /// How the closure for `call` borrows what the method is called on. `known`: the method is
@@ -1764,7 +1950,14 @@ impl<'ast> Visit<'ast> for Futures<'_> {
 
     fn visit_type_path(&mut self, path: &'ast syn::TypePath) {
         if let Some(last) = path.path.segments.last().filter(|last| last.ident == "Pin") {
-            if let Some(boxed) = inner(last).filter(|ty| self.generics.is_future(ty)) {
+            let stream = |ty: &Type| {
+                let words = ty.to_token_stream().to_string();
+                let is_box = matches!(ty, Type::Path(ty)
+                    if ty.path.segments.last().is_some_and(|last| last.ident == "Box"));
+                is_box && words.split(' ').any(|word| word == "Stream")
+            };
+            let held = inner(last).filter(|ty| self.generics.is_future(ty) || stream(ty));
+            if let Some(boxed) = held {
                 let (whole, boxed) = (range(path), range(boxed));
                 self.edits.replace(whole.start..boxed.start, "");
                 self.edits.replace(boxed.end..whole.end, "");
@@ -1834,9 +2027,28 @@ impl<'ast> Visit<'ast> for Futures<'_> {
                 self.visit_local_init(init);
             }
         }
-        // `.wait_task()` fits a task and a boxed closure, whichever `cfg` picks.
+        // `.wait_task()` fits a task and a boxed closure, whichever `cfg` picks; it does not fit
+        // two closures.
         if picked {
-            (kind, ty) = (Kind::Other, Ty::Unknown);
+            let both = match (&local.pat, self.scopes.last_mut()) {
+                (Pat::Ident(name), Some(scope)) => {
+                    let mark = Name {
+                        kind,
+                        ty: Ty::Unknown,
+                        fixed: None,
+                        refers: false,
+                        typed: false,
+                        owns: false,
+                    };
+                    let before = scope.insert(format!("#[cfg] {}", name.ident), mark);
+                    before.is_some_and(|before| before.kind == Kind::Future) && kind == Kind::Future
+                }
+                _ => false,
+            };
+            if !both {
+                kind = Kind::Other;
+            }
+            ty = Ty::Unknown;
         }
         match &local.pat {
             Pat::Ident(name) => {
@@ -2021,6 +2233,8 @@ impl<'ast> Visit<'ast> for Futures<'_> {
                             let close = range(&call.paren_token.span.close());
                             self.edits.replace(close, "))");
                         }
+                    } else if self.is_stream(made) {
+                        self.edits.replace(range(path), "Box::new");
                     }
                 }
             }
@@ -2034,7 +2248,7 @@ impl<'ast> Visit<'ast> for Futures<'_> {
                     self.detached.insert(key(bare(work)));
                     return self.future(work, Place::Away);
                 }
-                (Some(("tokio", "timeout")), Some(limit), Some(work)) => {
+                (Some(("tokio", "timeout" | "timeout_at")), Some(limit), Some(work)) => {
                     self.visit_expr(limit);
                     return self.future(work, Place::Here);
                 }
@@ -2052,7 +2266,28 @@ impl<'ast> Visit<'ast> for Futures<'_> {
             return self.future(work, Place::Away);
         }
         let made = Expr::MethodCall(call.clone());
-        if !self.settled.contains(&key(&made)) && self.listens(&made) {
+        let own = matches!(self.called(&made), Called::Own(_));
+        if let (false, Some(work)) = (own, call.args.last()) {
+            let runs = RUNS.iter().any(|name| call.method == name);
+            let spawns = SPAWNS.iter().any(|name| call.method == name);
+            let waits = matches!(bare(work), Expr::Call(_) | Expr::MethodCall(_))
+                && self.way(bare(work)) == Way::Runs;
+            if (runs || spawns) && waits {
+                self.visit_expr(&call.receiver);
+                for given in call.args.iter().take(call.args.len() - 1) {
+                    self.visit_expr(given);
+                }
+                let place = if runs { Place::Here } else { Place::Away };
+                return self.future(work, place);
+            }
+        }
+        let token = call.method == "cancelled"
+            && call.args.is_empty()
+            && !own
+            && self.crates.standing.contains("tokio-util")
+            && self.way(&made) == Way::Runs;
+        // A token's is lent to a `select!` again and again.
+        if !self.settled.contains(&key(&made)) && (token || self.listens(&made)) {
             self.edits.replace(range(&call.method), "listen");
         }
         visit::visit_expr_method_call(self, call);
@@ -2150,8 +2385,8 @@ mod tests {
 
     fn run(text: &str, standing: bool) -> Rewritten {
         let mut crates = Crate::default();
-        for name in ["tokio", "futures", "tauri"] {
-            crates.crates.insert(name.into(), name.into());
+        for name in ["tokio", "tokio-util", "futures", "tauri"] {
+            crates.crates.insert(name.replace('-', "_"), name.into());
             if standing {
                 crates.standing.insert(name.into());
             }
@@ -2639,6 +2874,103 @@ mod tests {
         ] {
             assert_eq!(body(old), wanted, "{old}");
         }
+    }
+
+    #[test]
+    fn what_tokio_gives_waits_by_itself() {
+        // Project functions of the same names tell nothing about tokio's.
+        let own = "use tokio::fs;\nuse tokio_util::sync::CancellationToken;\nfn open(p: u8) -> JoinHandle<()> {\n    x(p)\n}\n\
+                   struct S;\nimpl S {\n    fn next_entry(&self) -> JoinHandle<()> {\n        x(1)\n    }\n    fn metadata(&self) -> JoinHandle<()> {\n        x(1)\n    }\n    fn open(&self) -> JoinHandle<()> {\n        x(1)\n    }\n}\n\
+                   async fn f(p: P, token: CancellationToken) -> R {\n    AT\n}\n";
+        for (old, wanted) in [
+            (
+                "let mut all = fs::read_dir(p).await?;\n    while let Some(e) = all.next_entry().await? {}",
+                "let mut all = fs::read_dir(p)?;\n    while let Some(e) = all.next_entry()? {}",
+            ),
+            (
+                "let file = fs::OpenOptions::new().append(true).open(&p).await?;\n    file.metadata().await?;",
+                "let file = fs::OpenOptions::new().append(true).open(&p)?;\n    file.metadata()?;",
+            ),
+            ("s.metadata().await;", "s.metadata().wait_task();"),
+            (
+                "token.child_token().run_until_cancelled(rx.recv()).await;",
+                "token.child_token().run_until_cancelled(|| rx.recv());",
+            ),
+        ] {
+            let out = new(&own.replace("AT", old));
+            assert!(out.contains(wanted), "{old}\n{out}");
+        }
+        for (old, wanted) in [
+            (
+                "while let Ok(Some(e)) = all.next_entry().await {}",
+                "while let Ok(Some(e)) = all.next_entry() {}",
+            ),
+            ("out.write_u32_le(1).await?;", "out.write_u32_le(1)?;"),
+            (
+                "CELL.get_or_init(|| async { 1 }).await;",
+                "CELL.get_or_init(|| { 1 });",
+            ),
+            (
+                "let stop = token.cancelled();\n    tokio::pin!(stop);\n    loop { tokio::select! { _ = &mut stop => break, _ = rx.recv() => {} } }",
+                "let mut stop = token.listen();\n    loop { match tokio::select2(|| { Some((&mut stop).wait_task()) }, || { Some(rx.recv()) }) { tokio::Select2::A(_) => break, tokio::Select2::B(_) => {} } }",
+            ),
+            (
+                "tokio::time::timeout_at(at, out.read(&mut buf)).await;",
+                "tokio::time::timeout_at(at, || out.read(&mut buf));",
+            ),
+            (
+                "#[cfg(unix)]\n    let a = async { 1 };\n    #[cfg(not(unix))]\n    let a = std::future::pending::<u8>();\n    a.await;",
+                "#[cfg(unix)]\n    let a = || { 1 };\n    #[cfg(not(unix))]\n    let a = || tokio::pending::<u8>();\n    a();",
+            ),
+            (
+                "tracker.spawn(token.cancelled_owned());",
+                "tracker.spawn(move || token.cancelled_owned());",
+            ),
+            (
+                "ID.scope(id(), async { 1 }).await;",
+                "ID.scope(id(), || { 1 });",
+            ),
+            (
+                "tokio::spawn(ID.scope(id(), async { 1 }));",
+                "tokio::spawn({ let (a0, a1) = (id(), || { 1 }); move || ID.scope(a0, a1) });",
+            ),
+            (
+                "futures::stream::iter(v).fold(0, |a, _| async move { a }).await;",
+                "futures::stream::iter(v).fold(0, move |a, _| { a });",
+            ),
+        ] {
+            assert_eq!(body(old), wanted, "{old}");
+        }
+    }
+
+    #[test]
+    fn a_pinned_stream_is_a_box() {
+        let old = "use std::pin::Pin;\ntype Body = Pin<Box<dyn Stream<Item = u8> + Send>>;\nfn body() -> Body {\n    Box::pin(futures::stream::iter([1]).map(f))\n}\n";
+        let out = new(old);
+        assert!(
+            out.contains("type Body = Box<dyn Stream<Item = u8> + Send>;"),
+            "{out}"
+        );
+        assert!(
+            out.contains("Box::new(futures::stream::iter([1]).map(f))"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_stream_that_would_keep_its_future_is_told() {
+        let told = |text: &str| {
+            let out = run(&format!("fn f() {{\n    {text}\n}}\n"), true);
+            out.differ
+                .iter()
+                .any(|(_, why)| why == crate::behaviour::LOST)
+        };
+        assert!(told("s.then(|n| async move { wait(n).await });"));
+        assert!(told(
+            "futures::stream::unfold(rx, |mut rx| async move { rx.recv().await });"
+        ));
+        assert!(!told("s.then(|n| async move { n });"));
+        assert!(!told("s.for_each(|n| async move { wait(n).await });"));
     }
 
     #[test]

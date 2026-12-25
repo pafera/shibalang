@@ -143,11 +143,17 @@ impl Semaphore {
     }
     /// [`acquire`](Semaphore::acquire), with a permit that keeps the semaphore.
     pub fn acquire_owned(self: Arc<Semaphore>) -> Result<OwnedSemaphorePermit, AcquireError> {
-        self.take(1)?
+        self.acquire_many_owned(1)
+    }
+    pub fn acquire_many_owned(self: Arc<Semaphore>, count: u32) -> Result<
+        OwnedSemaphorePermit,
+        AcquireError,
+    > {
+        self.take(count as usize)?
         Ok(
             OwnedSemaphorePermit {
                 of: self,
-                count: 1,
+                count: count as usize,
             },
         )
     }
@@ -155,11 +161,17 @@ impl Semaphore {
         OwnedSemaphorePermit,
         TryAcquireError,
     > {
-        self.try_take(1)?
+        self.try_acquire_many_owned(1)
+    }
+    pub fn try_acquire_many_owned(self: Arc<Semaphore>, count: u32) -> Result<
+        OwnedSemaphorePermit,
+        TryAcquireError,
+    > {
+        self.try_take(count as usize)?
         Ok(
             OwnedSemaphorePermit {
                 of: self,
-                count: 1,
+                count: count as usize,
             },
         )
     }

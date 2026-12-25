@@ -163,6 +163,7 @@ every_package!(
     rs_tempfile,
     rs_tokio,
     rs_tokio_postgres,
+    rs_tokio_stream,
     rs_tokio_util,
     rs_toml,
     rs_tower,

@@ -16,6 +16,7 @@ use syn::{Expr, Type};
 use crate::behaviour::bare;
 use crate::consts::{plain, Place};
 use crate::names::{self, Leaf};
+use crate::tokios;
 
 /// A type or trait: its module and its name there.
 pub type Key = (Place, String);
@@ -1442,9 +1443,49 @@ impl<'a> Here<'a> {
                 self.type_of(&call.args[0], locals)
             }
             made => (self.result(expr, false, locals)).map_or_else(
-                || self.default_of(made),
+                || match self.crates_own(expr, locals) {
+                    Some((path, false)) => Ty::Outside(path),
+                    _ => self.default_of(made),
+                },
                 |(function, ty)| self.output(&function, &ty),
             ),
+        }
+    }
+
+    /// The type of `tokio` or `tokio-util` that `expr` makes, and whether it is still in a
+    /// `Result`.
+    fn crates_own(&self, expr: &Expr, locals: Locals<'_>) -> Option<(Vec<String>, bool)> {
+        match bare(expr) {
+            Expr::Try(inner) => Some((self.crates_own(&inner.expr, locals)?.0, false)),
+            Expr::Await(wait) => self.crates_own(&wait.base, locals),
+            Expr::MethodCall(call) if is_method(call, "unwrap") || is_method(call, "expect") => {
+                Some((self.crates_own(&call.receiver, locals)?.0, false))
+            }
+            Expr::MethodCall(call) if is_method(call, "ok") => {
+                self.crates_own(&call.receiver, locals)
+            }
+            Expr::MethodCall(call) => match self.crates_own(&call.receiver, locals)? {
+                (of, false) => tokios::method(of, &plain(&call.method)),
+                _ => None,
+            },
+            Expr::Call(call) => {
+                let Expr::Path(path) = bare(&call.func) else {
+                    return None;
+                };
+                let local = path.path.get_ident().filter(|_| path.qself.is_none());
+                if local.is_some_and(|name| locals(&name.to_string()).is_some()) {
+                    return None;
+                }
+                match self.called(path.qself.as_ref(), &path.path) {
+                    Called::Outside(path) => tokios::function(path),
+                    _ => None,
+                }
+            }
+            place @ (Expr::Path(_) | Expr::Field(_)) => match self.type_of(place, locals) {
+                Ty::Outside(path) if tokios::is(&path) => Some((path, false)),
+                _ => None,
+            },
+            _ => None,
         }
     }
 

@@ -67,7 +67,7 @@ pub fn rewrite_in(
         &|text, file, edits, out| serdes::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| absent::rewrite(text, file, crates, edits, out),
         // What it makes is for the others to see.
-        &locals::rewrite,
+        &|text, file, edits, out| locals::rewrite(text, file, crates, edits, out),
         &threads::rewrite,
         // A second time for one inside another.
         &|text, file, edits, out| selects::rewrite(text, file, crates, edits, out),

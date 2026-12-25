@@ -8,6 +8,7 @@ use pkg::spawn
 use pkg::sync::Barrier
 use pkg::sync::OnceCell
 use pkg::sync::RwLock
+use pkg::sync::Semaphore
 use pkg::sync::SetError
 use pkg::time
 
@@ -200,4 +201,15 @@ fn a_barrier_has_one_leader_each_round() {
     assert_eq(leaders.load(), 50)
     assert(Barrier::new(0).wait().is_leader())
     assert(time::timeout(ms(5), fn() { barrier.wait() }).is_err())
+}
+
+#[test]
+fn many_owned_permits() {
+    let gate = Arc::new(Semaphore::new(5))
+    let three = gate.clone().acquire_many_owned(3).unwrap()
+    assert(gate.clone().try_acquire_many_owned(3).is_err())
+    let two = gate.clone().try_acquire_many_owned(2).unwrap()
+    assert_eq(gate.available_permits(), 0)
+    drop((two, three))
+    assert_eq(gate.available_permits(), 5)
 }
