@@ -1,0 +1,141 @@
+//! stdout:
+//! 9223372036854775807 9223372036854775807 255 255
+//! 9223372036854775807 8 8 8 8
+//! true true '\u{10ffff}' 1
+//! 3 64 5
+//! 4
+//! 1 2 1 2
+//! 3 3
+//! 9223372036854775807 3 5 2.5
+//! 0 15
+//! 2 -9223372036854775808
+//! exit: 0
+// An alias of a primitive reaches the type's own items, and each trait's by name.
+trait Mk {
+    const N: i64
+    fn mk() -> i64
+}
+
+trait Mk2 {
+    const N: i64
+    fn mk() -> i64
+}
+
+impl Mk for i64 {
+    const N: i64 = 1
+    fn mk() -> i64 {
+        1
+    }
+}
+
+impl Mk2 for i64 {
+    const N: i64 = 2
+    fn mk() -> i64 {
+        2
+    }
+}
+
+impl Mk for str {
+    const N: i64 = 3
+    fn mk() -> i64 {
+        3
+    }
+}
+
+type C = i64
+
+type T = str
+
+type F = f64
+
+mod other {
+    pub type E = i64
+}
+
+// The primitive's own const wins over a trait's.
+trait Lim {
+    const MAX: i64
+    const BITS: u32
+}
+
+trait Lim2 {
+    const MAX: Self
+}
+
+impl<T> Lim for T {
+    const MAX: i64 = 1
+    const BITS: u32 = 3
+}
+
+impl Lim2 for C {
+    const MAX: C = C::MAX - 1
+}
+
+type B = u8
+
+type H = char
+
+type Word = u64
+
+// An alias of an alias.
+type Block = Word
+
+trait Unmet {}
+
+trait Four {
+    const FOUR: usize
+}
+
+trait Five {
+    const FOUR: usize
+}
+
+impl Four for u64 {
+    const FOUR: usize = 4
+}
+
+// `u64` does not meet its bound.
+impl<T> Five for T where T: Unmet {
+    const FOUR: usize = 5
+}
+
+fn four(x: [u8; Block::FOUR]) -> usize {
+    x.len()
+}
+
+struct Held([u8; Block::BITS as usize])
+
+fn sum(x: [Block; Block::MIN as usize + 2]) -> Block {
+    x[0] + x[1]
+}
+
+trait Real {
+    const EPSILON: i64
+}
+
+impl Real for f64 {
+    const EPSILON: i64 = 5
+}
+
+const TOP: i64 = C::MAX
+
+static BITS: u32 = B::BITS
+
+fn own() {
+    let a = [0; B::BITS as usize]
+    println("{} {} {} {}", C::MAX, i64::MAX, B::MAX, u8::MAX)
+    println("{TOP} {BITS} {} {} {}", a.len(), B::BITS, u8::BITS)
+    println("{} {} {:?} {}", F::EPSILON < 1.0, f64::EPSILON < 1.0, H::MAX, <C as Lim>::MAX)
+    let held = Held([1; Block::BITS as usize])
+    println("{} {} {}", <B as Lim>::BITS, held.0.len(), sum([2, 3]))
+    println("{}", four([0; 4]))
+}
+
+fn main() {
+    own()
+    println("{} {} {} {}", <C as Mk>::mk(), <C as Mk2>::mk(), <C as Mk>::N, <C as Mk2>::N)
+    println("{} {}", T::mk(), T::N)
+    println("{} {} {:?} {}", C::MAX, C::from(3u8), C::try_from(5u64).unwrap(), F::from(2.5f32))
+    println("{} {}", C::default(), "7".parse::<C>().unwrap() + C::pow(2, 3))
+    println("{} {}", <other::E as Mk2>::mk(), other::E::MIN)
+}

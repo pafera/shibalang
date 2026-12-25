@@ -1326,15 +1326,27 @@ fn written_type<'t>(
         // The alias's target with the alias's arguments substituted: the
         // `Candidates` alias is the written alias type (`GI`), and a
         // qualifier-headed path arrives the same way.
-        if let TypeKind::Res(Res::Def(def), aargs) = &alias.kind {
-            if let Some(ItemKind::TypeAlias(target)) = ctxt.pkg().item(*def) {
-                if let Some(ty) = &target.ty {
-                    let _ = aargs;
-                    return Some(std::borrow::Cow::Borrowed(ty));
-                }
-            }
+        let mut written: &HirType = alias;
+        let mut first = None;
+        // An alias may name another; one that names itself is E0701 elsewhere.
+        for _ in 0..32 {
+            let TypeKind::Res(Res::Def(def), _) = &written.kind else {
+                break;
+            };
+            let Some(ItemKind::TypeAlias(target)) = ctxt.pkg().item(*def) else {
+                break;
+            };
+            let Some(ty) = &target.ty else {
+                break;
+            };
+            written = ty;
+            first.get_or_insert(written);
         }
-        return Some(std::borrow::Cow::Borrowed(alias));
+        // Past the first alias only a primitive: a struct's arguments are lost on the way.
+        if !matches!(written.kind, TypeKind::Res(Res::Prim(_), _)) {
+            written = first.unwrap_or(alias);
+        }
+        return Some(std::borrow::Cow::Borrowed(written));
     }
     if matches!(
         args.last().map(|arg| &arg.kind),
