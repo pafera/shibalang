@@ -172,6 +172,8 @@ struct Name {
     owns: bool,
     /// The stream it gives, if it is a closure that gives one.
     stream: Option<Ty>,
+    /// What its `Some` or `Ok` holds, and whether that is a reference.
+    inside: Option<(Ty, bool)>,
 }
 
 /// The type parameters of a function that are futures, that give one, and that wait.
@@ -1239,10 +1241,12 @@ impl Futures<'_> {
     fn bind_as(&mut self, name: &syn::PatIdent, kind: Kind, ty: &Type) {
         let found = self.here.held(ty);
         self.bind(name, kind, found);
+        let inside = scopes::inside(ty).map(|(ty, refers)| (self.here.held(ty), refers));
         let bound = self.scopes.last_mut();
         if let Some(bound) = bound.and_then(|scope| scope.get_mut(&name.ident.to_string())) {
             bound.refers = matches!(ty, Type::Reference(_));
             bound.typed = true;
+            bound.inside = inside;
         }
     }
 
@@ -1262,8 +1266,34 @@ impl Futures<'_> {
                     typed: false,
                     owns: false,
                     stream: None,
+                    inside: None,
                 },
             );
+        }
+    }
+
+    /// `pattern`, for the value `of`.
+    fn pattern_of(&mut self, pattern: &Pat, of: &Expr) {
+        let held = match pattern {
+            Pat::TupleStruct(all) => match (all.path.segments.last(), all.elems.first()) {
+                (Some(last), Some(Pat::Ident(name)))
+                    if name.subpat.is_none() && (last.ident == "Some" || last.ident == "Ok") =>
+                {
+                    let insides = |name: &str| self.find(name)?.inside.clone();
+                    let locals = |name: &str| self.find(name).map(|found| found.ty.clone());
+                    (self.here.inside_of(of, &insides, &locals)).map(|held| (name, held))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        self.pattern(pattern);
+        if let Some((name, (ty, refers))) = held {
+            self.bind(name, Kind::Other, ty);
+            let bound = self.scopes.last_mut();
+            if let Some(bound) = bound.and_then(|scope| scope.get_mut(&name.ident.to_string())) {
+                bound.refers = refers;
+            }
         }
     }
 
@@ -2718,6 +2748,7 @@ impl<'ast> Visit<'ast> for Futures<'_> {
                         typed: false,
                         owns: false,
                         stream: None,
+                        inside: None,
                     };
                     let before = scope.insert(format!("#[cfg] {}", name.ident), mark);
                     before.is_some_and(|before| before.kind == Kind::Future) && kind == Kind::Future
@@ -2749,7 +2780,10 @@ impl<'ast> Visit<'ast> for Futures<'_> {
                     }
                     _ => Vec::new(),
                 };
-                self.pattern(other);
+                match &local.init {
+                    Some(init) if !picked => self.pattern_of(other, &init.expr),
+                    _ => self.pattern(other),
+                }
                 for (name, ty, refers) in parts {
                     self.bind(name, Kind::Other, ty);
                     let bound = (self.scopes.last_mut())
@@ -2774,16 +2808,19 @@ impl<'ast> Visit<'ast> for Futures<'_> {
         self.visit_pat(&local.pat);
     }
 
-    fn visit_arm(&mut self, arm: &'ast syn::Arm) {
-        self.scoped(|futures| {
-            futures.pattern(&arm.pat);
-            visit::visit_arm(futures, arm);
-        });
+    fn visit_expr_match(&mut self, each: &'ast syn::ExprMatch) {
+        self.visit_expr(&each.expr);
+        for arm in &each.arms {
+            self.scoped(|futures| {
+                futures.pattern_of(&arm.pat, &each.expr);
+                visit::visit_arm(futures, arm);
+            });
+        }
     }
 
     fn visit_expr_let(&mut self, head: &'ast syn::ExprLet) {
         visit::visit_expr_let(self, head);
-        self.pattern(&head.pat);
+        self.pattern_of(&head.pat, &head.expr);
     }
 
     fn visit_expr_if(&mut self, branch: &'ast syn::ExprIf) {
@@ -3271,6 +3308,30 @@ mod tests {
         ] {
             assert!(out.contains(wanted), "{out}");
         }
+    }
+
+    #[test]
+    fn what_a_some_holds_has_its_type() {
+        let text = "struct S {\n    pool: Option<deadpool_redis::Pool>,\n}\n\
+                    fn pool() -> Result<deadpool_redis::Pool, u8> {\n    x()\n}\nimpl S {\n    \
+                    async fn f(&self, r: Option<&deadpool_redis::Pool>, o: Option<T>) {\n        \
+                    match r {\n            Some(p) => p.get().await,\n            None => {}\n        }\n        \
+                    if let Some(p) = &self.pool {\n            p.get().await;\n        }\n        \
+                    let Some(p) = self.pool.as_ref() else { return };\n        p.get().await;\n        \
+                    while let Ok(p) = pool() {\n            p.get().await;\n        }\n        \
+                    if let Some(p) = o {\n            p.get().await;\n        }\n    }\n}\n";
+        let mut crates = Crate::default();
+        for name in ["deadpool-redis", "tokio"] {
+            crates.standing.insert(name.into());
+            crates.crates.insert(name.replace('-', "_"), name.into());
+        }
+        let file = syn::parse_file(text).expect("Rust");
+        crates.add(&file, text.parse().expect("tokens"));
+        crates.asyncs.add(&file);
+        let out = rewrite(text, &crates).expect("Rust").expect("rewritten");
+        let out = out.text;
+        assert_eq!(out.matches("p.get()").count(), 5, "{out}");
+        assert_eq!(out.matches("p.get().wait_task()").count(), 1, "{out}");
     }
 
     #[test]

@@ -1064,6 +1064,20 @@ fn first_type(part: &syn::PathSegment) -> Option<&Type> {
     })
 }
 
+/// `T` of an `Option<T>` or a `Result<T, _>`, and whether it is behind a reference.
+pub fn inside(ty: &Type) -> Option<(&Type, bool)> {
+    match ty {
+        Type::Reference(of) => Some((inside(&of.elem)?.0, true)),
+        Type::Path(of) => {
+            let last = of.path.segments.last()?;
+            let of =
+                first_type(last).filter(|_| last.ident == "Option" || last.ident == "Result")?;
+            Some((of, matches!(of, Type::Reference(_))))
+        }
+        _ => None,
+    }
+}
+
 /// The place in the code from which names are looked up.
 pub struct Here<'a> {
     pub calls: &'a Calls,
@@ -1292,15 +1306,67 @@ impl<'a> Here<'a> {
     }
 
     pub fn field(&self, key: &Key, name: &str) -> Ty {
+        (self.calls.field(key, name))
+            .map_or(Ty::Unknown, |(ty, params)| self.of_field(key, ty, params))
+    }
+
+    /// What `ty`, written in the type `key` with these parameters, is.
+    fn of_field(&self, key: &Key, ty: &Type, params: &BTreeSet<String>) -> Ty {
         self.calls.steps.set(0);
-        (self.calls.field(key, name)).map_or(Ty::Unknown, |(ty, params)| {
-            self.calls.ty(ty, Some(key), 0, &|path| {
-                if is_param(path, params) {
-                    return Full::Unknown;
-                }
-                self.calls.full(&key.0, path, Want::Type, 0)
-            })
+        self.calls.ty(ty, Some(key), 0, &|path| {
+            if is_param(path, params) {
+                return Full::Unknown;
+            }
+            self.calls.full(&key.0, path, Want::Type, 0)
         })
+    }
+
+    /// The type of what the `Some` or `Ok` that `expr` gives holds, and whether that is a
+    /// reference. `insides` says it of a local.
+    pub fn inside_of(
+        &self,
+        expr: &Expr,
+        insides: &dyn Fn(&str) -> Option<(Ty, bool)>,
+        locals: Locals<'_>,
+    ) -> Option<(Ty, bool)> {
+        let (mut expr, mut refers) = (bare(expr), false);
+        loop {
+            expr = match expr {
+                Expr::Reference(of) => {
+                    refers = true;
+                    bare(&of.expr)
+                }
+                Expr::MethodCall(call)
+                    if is_method(call, "as_ref") || is_method(call, "as_mut") =>
+                {
+                    refers = true;
+                    bare(&call.receiver)
+                }
+                Expr::MethodCall(call) if is_method(call, "clone") || is_method(call, "take") => {
+                    bare(&call.receiver)
+                }
+                _ => break,
+            };
+        }
+        let (ty, behind) = match expr {
+            Expr::Path(path) => insides(&path.path.get_ident()?.to_string())?,
+            Expr::Field(field) => {
+                let (Ty::Own(key), syn::Member::Named(name)) =
+                    (self.type_of(&field.base, locals), &field.member)
+                else {
+                    return None;
+                };
+                let (ty, params) = self.calls.field(&key, &plain(name))?;
+                let (ty, behind) = inside(ty)?;
+                (self.of_field(&key, ty, params), behind)
+            }
+            _ => {
+                let (function, whole) = self.result(expr, false, locals)?;
+                let (ty, behind) = inside(&whole)?;
+                (self.output(&function, ty), behind)
+            }
+        };
+        Some((ty, refers || behind))
     }
 
     pub fn method(&self, of: &Ty, name: &str) -> Called {
