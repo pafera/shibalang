@@ -1,0 +1,260 @@
+use std::fmt
+use std::ops
+
+/// The parser's extensions, off unless named: a set of flags.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Options(u32)
+
+const ALL: u32 = 0x1FFE
+
+const NAMES: [(&str, Options); 12] = [
+    ("ENABLE_TABLES", Options::ENABLE_TABLES),
+    ("ENABLE_FOOTNOTES", Options::ENABLE_FOOTNOTES),
+    ("ENABLE_STRIKETHROUGH", Options::ENABLE_STRIKETHROUGH),
+    ("ENABLE_TASKLISTS", Options::ENABLE_TASKLISTS),
+    ("ENABLE_SMART_PUNCTUATION", Options::ENABLE_SMART_PUNCTUATION),
+    ("ENABLE_HEADING_ATTRIBUTES", Options::ENABLE_HEADING_ATTRIBUTES),
+    ("ENABLE_YAML_STYLE_METADATA_BLOCKS", Options::ENABLE_YAML_STYLE_METADATA_BLOCKS),
+    ("ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS", Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS),
+    ("ENABLE_OLD_FOOTNOTES", Options::ENABLE_OLD_FOOTNOTES),
+    ("ENABLE_MATH", Options::ENABLE_MATH),
+    ("ENABLE_GFM", Options::ENABLE_GFM),
+    ("ENABLE_DEFINITION_LIST", Options::ENABLE_DEFINITION_LIST),
+]
+
+impl Options {
+    pub const ENABLE_TABLES: Options = Options(1 << 1)
+    /// GitHub-compatible footnote syntax.
+    ///
+    /// Footnotes are referenced with the syntax `[^IDENT]`,
+    /// and defined with an identifier followed by a colon at top level.
+    ///
+    /// ---
+    ///
+    /// ```markdown
+    /// Footnote referenced [^1].
+    ///
+    /// [^1]: footnote defined
+    /// ```
+    ///
+    /// Footnote referenced [^1].
+    ///
+    /// [^1]: footnote defined
+    pub const ENABLE_FOOTNOTES: Options = Options(1 << 2)
+    pub const ENABLE_STRIKETHROUGH: Options = Options(1 << 3)
+    pub const ENABLE_TASKLISTS: Options = Options(1 << 4)
+    pub const ENABLE_SMART_PUNCTUATION: Options = Options(1 << 5)
+    /// Extension to allow headings to have ID and classes.
+    ///
+    /// `# text { #id .class1 .class2 myattr other_attr=myvalue }`
+    /// is interpreted as a level 1 heading
+    /// with the content `text`, ID `id`, classes `class1` and `class2` and
+    /// custom attributes `myattr` (without value) and
+    /// `other_attr` with value `myvalue`.
+    /// Note that ID, classes, and custom attributes should be space-separated.
+    pub const ENABLE_HEADING_ATTRIBUTES: Options = Options(1 << 6)
+    /// Metadata blocks in YAML style, i.e.:
+    /// - starting with a `---` line
+    /// - ending with a `---` or `...` line
+    pub const ENABLE_YAML_STYLE_METADATA_BLOCKS: Options = Options(1 << 7)
+    /// Metadata blocks delimited by:
+    /// - `+++` line at start
+    /// - `+++` line at end
+    pub const ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS: Options = Options(1 << 8)
+    /// Older footnote syntax. This flag implies `ENABLE_FOOTNOTES`, changing it to use an
+    /// older syntax instead of the new, default, GitHub-compatible syntax.
+    ///
+    /// New syntax is different from the old syntax regarding
+    /// indentation, nesting, and footnote references with no definition:
+    ///
+    /// ```markdown
+    /// [^1]: In new syntax, this is two footnote definitions.
+    /// [^2]: In old syntax, this is a single footnote definition with two lines.
+    ///
+    /// [^3]:
+    ///
+    ///     In new syntax, this is a footnote with two paragraphs.
+    ///
+    ///     In old syntax, this is a footnote followed by a code block.
+    ///
+    /// In new syntax, this undefined footnote definition renders as
+    /// literal text [^4]. In old syntax, it creates a dangling link.
+    /// ```
+    pub const ENABLE_OLD_FOOTNOTES: Options = Options((1 << 9) | (1 << 2))
+    /// With this feature enabled, two events `Event::InlineMath` and `Event::DisplayMath`
+    /// are emitted that conventionally contain TeX formulas.
+    pub const ENABLE_MATH: Options = Options(1 << 10)
+    /// Misc GitHub Flavored Markdown features not supported in CommonMark.
+    /// The following features are currently behind this tag:
+    /// - Blockquote tags ([!NOTE], [!TIP], [!IMPORTANT], [!WARNING], [!CAUTION]).
+    pub const ENABLE_GFM: Options = Options(1 << 11)
+    /// Commonmark-HS-Extensions compatible definition lists.
+    ///
+    /// ```markdown
+    /// title 1
+    ///   : definition 1
+    /// title 2
+    ///   : definition 2
+    /// ```
+    pub const ENABLE_DEFINITION_LIST: Options = Options(1 << 12)
+    pub(package) fn has_gfm_footnotes(&self) -> bool {
+        self.contains(Options::ENABLE_FOOTNOTES) && !self.contains(Options::ENABLE_OLD_FOOTNOTES)
+    }
+    /// No flag.
+    pub const fn empty() -> Options {
+        Options(0)
+    }
+    /// Every flag.
+    pub const fn all() -> Options {
+        Options(ALL)
+    }
+    pub const fn bits(&self) -> u32 {
+        self.0
+    }
+    /// The flags of `bits`, or `None` if it has a bit that is none.
+    pub const fn from_bits(bits: u32) -> Option<Options> {
+        if (bits & !ALL) == 0 {
+            Some(Options(bits))
+        } else {
+            None
+        }
+    }
+    pub const fn from_bits_truncate(bits: u32) -> Options {
+        Options(bits & ALL)
+    }
+    pub const fn from_bits_retain(bits: u32) -> Options {
+        Options(bits)
+    }
+    /// The flag of this name.
+    pub fn from_name(name: &str) -> Option<Options> {
+        for (flag_name, flag) in NAMES {
+            if flag_name == name {
+                return Some(flag)
+            }
+        }
+        None
+    }
+    pub const fn is_empty(&self) -> bool {
+        self.0 == 0
+    }
+    pub const fn is_all(&self) -> bool {
+        (self.0 & ALL) == ALL
+    }
+    pub const fn contains(&self, other: Options) -> bool {
+        (self.0 & other.0) == other.0
+    }
+    pub const fn intersects(&self, other: Options) -> bool {
+        (self.0 & other.0) != 0
+    }
+    pub fn insert(&mut self, other: Options) {
+        self.0 |= other.0
+    }
+    pub fn remove(&mut self, other: Options) {
+        self.0 &= !other.0
+    }
+    pub fn toggle(&mut self, other: Options) {
+        self.0 ^= other.0
+    }
+    pub fn set(&mut self, other: Options, on: bool) {
+        if on {
+            self.insert(other)
+        } else {
+            self.remove(other)
+        }
+    }
+    pub const fn union(self, other: Options) -> Options {
+        Options(self.0 | other.0)
+    }
+    pub const fn intersection(self, other: Options) -> Options {
+        Options(self.0 & other.0)
+    }
+    pub const fn difference(self, other: Options) -> Options {
+        Options(self.0 & !other.0)
+    }
+    pub const fn symmetric_difference(self, other: Options) -> Options {
+        Options(self.0 ^ other.0)
+    }
+    pub const fn complement(self) -> Options {
+        Options(!self.0 & ALL)
+    }
+}
+
+impl ops::BitOr for Options {
+    type Output = Options
+    fn bitor(self, other: Options) -> Options {
+        self.union(other)
+    }
+}
+
+impl ops::BitOrAssign for Options {
+    fn bitor_assign(&mut self, other: Options) {
+        self.insert(other)
+    }
+}
+
+impl ops::BitAnd for Options {
+    type Output = Options
+    fn bitand(self, other: Options) -> Options {
+        self.intersection(other)
+    }
+}
+
+impl ops::BitAndAssign for Options {
+    fn bitand_assign(&mut self, other: Options) {
+        self.0 &= other.0
+    }
+}
+
+impl ops::BitXor for Options {
+    type Output = Options
+    fn bitxor(self, other: Options) -> Options {
+        self.symmetric_difference(other)
+    }
+}
+
+impl ops::BitXorAssign for Options {
+    fn bitxor_assign(&mut self, other: Options) {
+        self.toggle(other)
+    }
+}
+
+impl ops::Sub for Options {
+    type Output = Options
+    fn sub(self, other: Options) -> Options {
+        self.difference(other)
+    }
+}
+
+impl ops::SubAssign for Options {
+    fn sub_assign(&mut self, other: Options) {
+        self.remove(other)
+    }
+}
+
+impl ops::Not for Options {
+    type Output = Options
+    fn not(self) -> Options {
+        self.complement()
+    }
+}
+
+impl fmt::Debug for Options {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        // As bitflags has it: each flag with a bit not yet named, then the rest in hex.
+        let mut names: Vec<String> = Vec::new()
+        let mut left = self.0
+        for (name, flag) in NAMES {
+            if self.contains(flag) && (left & flag.0) != 0 {
+                names.push(name.to_string())
+                left &= !flag.0
+            }
+        }
+        if left != 0 {
+            names.push(format("{left:#x}"))
+        }
+        if names.is_empty() {
+            names.push("0x0".to_string())
+        }
+        f.write_str(&format("Options({})", names.join(" | ")))
+    }
+}
