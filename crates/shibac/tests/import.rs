@@ -367,6 +367,8 @@ fn import_copies_what_a_string_names() {
         ("rs/web/x/y.css", "y"),
         ("rs/web/x/.key", "no"),
         ("rs/web/x/m.rs", ""),
+        ("rs/web/x/tls.PEM", "k"),
+        ("rs/web/x/shiba.toml", "no"),
         ("rs/big/a", &"a".repeat((32 << 20) + 1)),
         ("secret.txt", "no"),
     ]);
@@ -375,28 +377,40 @@ fn import_copies_what_a_string_names() {
         assert!(files.contains_key(name), "{name}: {:?}", files.keys());
     }
     let extra = |name: &&String| {
-        [".env", ".key", "m.rs", "secret.txt", "big/a", "hosts"]
-            .iter()
-            .any(|end| name.ends_with(end))
+        [
+            ".env",
+            ".key",
+            "m.rs",
+            "secret.txt",
+            "big/a",
+            "hosts",
+            "x/shiba.toml",
+        ]
+        .iter()
+        .any(|end| name.ends_with(end))
     };
     assert_eq!(files.keys().find(extra), None);
-    has(&findings(&data), "`../big/` is too much to copy");
+    let found = findings(&data);
+    has(&found, "`../big/` is too much to copy");
+    has(&found, "`web/x/tls.PEM` may hold a private key");
     let tested = shibac(&dir.path().join("out/app"), &["test"]);
     assert_eq!(tested.0, 0, "{tested:?}");
 }
 
 #[cfg(unix)]
 #[test]
-fn import_follows_no_link_out_of_the_project() {
+fn import_follows_no_link_out_of_the_project_or_into_a_hidden_directory() {
     let dir = tree(&[
         APP,
         (
             "rs/src/main.rs",
-            "mod away;\nconst K: &str = include_str!(\"key.txt\");\nfn main() {}\n",
+            "mod away;\nconst K: &str = include_str!(\"key.txt\");\nconst S: &str = \"lnk/a.txt\";\nfn main() {}\n",
         ),
+        ("rs/.secrets/a.txt", "KEY"),
         ("away.rs", "fn x() {}\n"),
         ("key.txt", "KEY"),
     ]);
+    std::os::unix::fs::symlink(".secrets", dir.path().join("rs/lnk")).expect("link");
     for name in ["away.rs", "key.txt"] {
         let link = dir.path().join("rs/src").join(name);
         std::os::unix::fs::symlink(dir.path().join(name), link).expect("link");

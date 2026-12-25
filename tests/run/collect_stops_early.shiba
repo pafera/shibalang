@@ -10,6 +10,11 @@
 //! ["a", "b\r"] ["", "\r"]
 //! true false
 //! "ας' βσ'γ σ ας"
+//! Ok(None) Some(Err("x"))
+//! [0, 1, 2] Some(0) 1
+//! drop 3
+//! drop 1
+//! Err(2)
 //! exit: 0
 // `collect` stops at the first `Err` or `None`; what Rust's std says of a last `\r`, of the
 // last sigma of a word and of a range that is used up.
@@ -25,6 +30,64 @@ impl FromIterator<i32> for Bag {
         }
         bag
     }
+}
+
+struct Few(Vec<i32>)
+
+impl FromIterator<i32> for Few {
+    fn from_iter<I>(iter: I) -> Few where I: IntoIterator<Item = i32> {
+        let mut few = Few(Vec::new())
+        for n in iter {
+            if n > 2 {
+                break
+            }
+            few.0.push(n)
+        }
+        few
+    }
+}
+
+struct First(Option<i32>)
+
+impl FromIterator<i32> for First {
+    fn from_iter<I>(iter: I) -> First where I: IntoIterator<Item = i32> {
+        First(iter.into_iter().next())
+    }
+}
+
+struct Noisy(i32)
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println("drop {}", self.0)
+    }
+}
+
+/// The inner collection takes no more than it needs.
+fn nested() {
+    let a: Result<Option<Vec<i32>>, String> = vec![
+        Ok(Some(1)),
+        Ok(None),
+        Err("late".to_string()),
+    ].into_iter().collect()
+    let b: Option<Result<Vec<i32>, String>> = vec![
+        Some(Ok(1)),
+        Some(Err("x".to_string())),
+        None,
+    ].into_iter().collect()
+    println("{a:?} {b:?}")
+    let few: Few = (0..).collect()
+    let mut read = 0
+    let first: Result<First, String> = (0..5).map(
+        fn(n) {
+            read += 1
+            Ok(n)
+        },
+    ).collect()
+    println("{:?} {:?} {read}", few.0, first.unwrap().0)
+    // What was not read is dropped before what was.
+    let r: Result<Vec<Noisy>, i32> = [Ok(Noisy(1)), Err(2), Ok(Noisy(3))].into_iter().collect()
+    println("{:?}", r.map(fn(v) { v.len() }))
 }
 
 fn main() {
@@ -62,4 +125,5 @@ fn main() {
     for _ in range.by_ref() {}
     println("{before} {}", range.contains(&2))
     println("{:?}", "ΑΣ' ΒΣ'Γ Σ ΑΣ".to_lowercase())
+    nested()
 }

@@ -202,7 +202,7 @@ fn check_impl(ctxt: &GlobalCtxt<'_>, id: DefId, reference: &TraitRef, sink: &mut
             check_assoc_bounds(ctxt, id, reference, wanted, value, &what, span, sink);
         }
     }
-    let missing: Vec<String> = declared
+    let mut missing: Vec<String> = declared
         .iter()
         .filter(|&&wanted| {
             let data = pkg.def(wanted);
@@ -214,6 +214,14 @@ fn check_impl(ctxt: &GlobalCtxt<'_>, id: DefId, reference: &TraitRef, sink: &mut
         })
         .map(|&wanted| format!("`{}`", pkg.def(wanted).name))
         .collect();
+    // Each of the two has a default that calls the other.
+    if trait_name.as_str() == "FromIterator"
+        && crate::solve::in_std(ctxt, reference.trait_)
+        && !(defined.iter())
+            .any(|&item| matches!(pkg.def(item).name.as_str(), "from_iter" | "from_items"))
+    {
+        missing.push("`from_iter`".to_string());
+    }
     if !missing.is_empty() {
         let message = format!(
             "this impl of `{trait_name}` is missing {}",

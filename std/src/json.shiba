@@ -32,6 +32,7 @@ use std::iter::IntoIterator
 use std::iter::Iterator
 use std::iter_ext::Extend
 use std::iter_ext::FromIterator
+use std::iter_ext::IterExt
 use std::marker::PhantomData
 use std::mem
 use std::num::parse_float
@@ -696,6 +697,9 @@ impl<K> FromIterator<(K, Value)> for Object where K: Into<String> {
             out.insert(key.into(), value)
         }
         out
+    }
+    fn from_source<S>(source: S) -> Self where S: IterExt<(K, Value)> {
+        Self::from_items(source.into_items())
     }
 }
 

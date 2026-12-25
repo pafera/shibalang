@@ -1497,6 +1497,9 @@ impl<K, V> FromIterator<(K, V)> for Map<K, V> where K: Hash + PartialEq<K> {
         }
         map
     }
+    fn from_source<S>(source: S) -> Self where S: IterExt<(K, V)> {
+        Self::from_items(source.into_items())
+    }
 }
 
 impl<K, V> IntoVec<(K, V)> for Map<K, V> {
@@ -1855,6 +1858,9 @@ impl<T> FromIterator<T> for Set<T> where T: Hash + PartialEq<T> {
             set.insert(item)
         }
         set
+    }
+    fn from_source<S>(source: S) -> Self where S: IterExt<T> {
+        Self::from_items(source.into_items())
     }
 }
 
@@ -2699,6 +2705,9 @@ impl<T> FromIterator<T> for VecDeque<T> {
             queue.push_back(item)
         }
         queue
+    }
+    fn from_source<S>(source: S) -> Self where S: IterExt<T> {
+        Self::from_items(source.into_items())
     }
 }
 
@@ -3893,6 +3902,9 @@ impl<K, V> FromIterator<(K, V)> for BTreeMap<K, V> where K: Ord {
         }
         map
     }
+    fn from_source<S>(source: S) -> Self where S: IterExt<(K, V)> {
+        Self::from_items(source.into_items())
+    }
 }
 
 /// A set ordered by value.
@@ -4333,6 +4345,9 @@ impl<T> FromIterator<T> for BTreeSet<T> where T: Ord {
             set.insert(item)
         }
         set
+    }
+    fn from_source<S>(source: S) -> Self where S: IterExt<T> {
+        Self::from_items(source.into_items())
     }
 }
 
@@ -4779,6 +4794,9 @@ impl<T> FromIterator<T> for BinaryHeap<T> where T: Ord {
     }
     fn from_items(items: Vec<T>) -> BinaryHeap<T> {
         BinaryHeap::from_vec(items)
+    }
+    fn from_source<S>(source: S) -> Self where S: IterExt<T> {
+        Self::from_items(source.into_items())
     }
 }
 

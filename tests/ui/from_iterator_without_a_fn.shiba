@@ -1,0 +1,11 @@
+// `from_items` and `from_iter` each have a default that calls the other.
+struct Nx
+
+impl FromIterator<i64> for Nx {}
+//~ E0740 4:1
+//~ W0006 4:6
+//~ fix: use std::iter_ext::FromIterator
+
+fn main() {
+    let _n: Nx = (0..3).collect()
+}

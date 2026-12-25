@@ -15,6 +15,7 @@ use std::hash::Hash
 use std::hash::Hasher
 use std::intrinsics
 use std::iter_ext::FromIterator
+use std::iter_ext::IterExt
 use std::marker::Send
 use std::marker::Static
 use std::marker::Sync
@@ -1346,6 +1347,9 @@ impl<T> From<Box<[T]>> for Arc<[T]> {
 impl<T> FromIterator<T> for Arc<[T]> {
     fn from_items(items: Vec<T>) -> Arc<[T]> {
         Arc::from(items)
+    }
+    fn from_source<S>(source: S) -> Self where S: IterExt<T> {
+        Self::from_items(source.into_items())
     }
 }
 

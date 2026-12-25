@@ -825,6 +825,14 @@ fn features(
 const MOST_BYTES: u64 = 32 << 20;
 const MOST_FILES: usize = 4000;
 
+/// Whether a file's name is one that private keys have.
+fn is_key(file: &Path) -> bool {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let name = name.to_lowercase();
+    let ends = [".key", ".pem", ".p12", ".pfx", ".jks", ".ppk"];
+    ends.iter().any(|end| name.ends_with(end)) || (name.starts_with("id_") && !name.contains('.'))
+}
+
 const TABLES: [&str; 4] = ["c", "go", "zig", "rust"];
 
 /// What `module_path!()` gives in Rust.
@@ -1551,7 +1559,14 @@ impl<'a> Files<'a> {
         };
         let find = |dir: &Path| {
             paths::normalize(&dir.join(below)).filter(|path| {
-                !package.dir.starts_with(path) && !hidden(path) && paths::inside(self.source, path)
+                // Where a link on the way leads.
+                let real = self.source.join(path).canonicalize().ok();
+                let real = real
+                    .as_deref()
+                    .and_then(|real| real.strip_prefix(self.source).ok());
+                !package.dir.starts_with(path)
+                    && !hidden(path)
+                    && real.is_some_and(|real| !hidden(real))
             })
         };
         let Some(path) = find(&package.dir).or_else(|| find(Path::new(""))) else {
@@ -1584,6 +1599,8 @@ impl<'a> Files<'a> {
                 && !name.starts_with('.')
                 && !name.ends_with(".rs")
                 && !name.starts_with("Cargo.")
+                && name != "shiba.toml"
+                && name != "shiba.lock"
             {
                 size += kind.len();
                 files.push(at);
@@ -1612,6 +1629,14 @@ impl<'a> Files<'a> {
                 continue;
             }
             if let Ok(contents) = std::fs::read(self.source.join(&file)) {
+                if is_key(&file) {
+                    let text = format!(
+                        "`{}` may hold a private key: it was copied because `{value}` names it",
+                        file.display()
+                    );
+                    let found = Finding::new(Kind::Check, rust, line, text);
+                    self.findings.push(found);
+                }
                 self.assets.entry(file).or_insert_with(|| place.clone());
                 self.add(place, contents);
             }
