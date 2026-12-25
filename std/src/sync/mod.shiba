@@ -3027,3 +3027,21 @@ impl<'a, T> RwLockWriteGuard<'a, T> {
         self
     }
 }
+
+impl<T> Debug for OnceLock<T> where T: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self.get() {
+            Some(value) => formatter.debug_tuple("OnceLock").field(value).finish()
+            None => formatter.write_str("OnceLock(<uninit>)")
+        }
+    }
+}
+
+impl<T, F> Debug for LazyLock<T, F> where T: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self.cell.get() {
+            Some(value) => formatter.debug_tuple("LazyLock").field(value).finish()
+            None => formatter.write_str("LazyLock(<uninit>)")
+        }
+    }
+}

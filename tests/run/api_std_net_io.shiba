@@ -1,0 +1,123 @@
+//! stdout:
+//! [32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 255, 18, 52, 0, 1]
+//! 42540766411282592856903986047175884801 2001:db8::ff:1234:1
+//! :: ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+//! 2001:db8::ff:1234:1 909:909:909:909:909:909:909:909
+//! 1.2.3.4 16909060
+//! 8
+//! 0 true 2 [8, 9]
+//! -2 true 2 [8, 9]
+//! 1 true 2 [11, 12]
+//! -1 true 2 [12, 13]
+//! 3 true 2 [17, 18]
+//! 10 true 2 [29, 30]
+//! -12 true 2 [19, 20]
+//! 100 true 0 [0, 0]
+//! -3 true 0 [0, 0]
+//! true
+//! 0 true 0 [0, 0]
+//! 8
+//! 0 true 2 [8, 9]
+//! -2 true 2 [8, 9]
+//! 1 true 2 [11, 12]
+//! -1 true 2 [12, 13]
+//! 3 true 2 [17, 18]
+//! 10 true 2 [29, 30]
+//! -12 true 2 [19, 20]
+//! 100 true 0 [0, 0]
+//! -3 true 0 [0, 0]
+//! true
+//! 0 true 0 [0, 0]
+//! 8
+//! 0 true 2 [8, 9]
+//! -2 true 2 [8, 9]
+//! 1 true 1 [11, 0]
+//! -1 true 1 [11, 0]
+//! 3 true 2 [15, 16]
+//! 10 true 2 [27, 28]
+//! -12 true 2 [17, 18]
+//! 100 true 0 [0, 0]
+//! -3 true 0 [0, 0]
+//! true
+//! 0 true 0 [0, 0]
+//! 8
+//! 0 true 2 [8, 9]
+//! -2 true 2 [8, 9]
+//! 1 true 2 [11, 12]
+//! -1 true 2 [12, 13]
+//! 3 true 2 [17, 18]
+//! 10 true 2 [29, 30]
+//! -12 true 2 [19, 20]
+//! 100 true 0 [0, 0]
+//! -3 true 0 [0, 0]
+//! true
+//! 0 true 0 [0, 0]
+//! plain true
+//! owned
+//! invalid digit found in string
+//! plain
+//! boxed
+//! m
+//! OnceLock(<uninit>)
+//! OnceLock("v\n")
+//! LazyLock(<uninit>)
+//! 7
+//! LazyLock(7)
+//! exit: 0
+use std::io::BufReader
+use std::io::Cursor
+use std::io::ErrorKind
+use std::io::Read
+// Address conversions, `seek_relative`, `io::Error::other`, lock `Debug`.
+use std::net::Ipv4Addr
+use std::net::Ipv6Addr
+use std::sync::LazyLock
+use std::sync::OnceLock
+
+static L: LazyLock<i32> = LazyLock::new(fn() { 7 })
+
+fn show(r: &mut BufReader<Cursor<Vec<u8>>>, by: i64) {
+    let ok = r.seek_relative(by).is_ok()
+    let mut two = [0u8; 2]
+    let n = r.read(&mut two).unwrap()
+    println("{by} {ok} {n} {two:?}")
+}
+
+fn main() {
+    let a = Ipv6Addr::from([0x2001u16, 0xdb8, 0, 0, 0, 0xff, 0x1234, 1])
+    println("{:?}", a.octets())
+    let n = u128::from(a)
+    println("{n} {}", Ipv6Addr::from(n))
+    println("{} {}", Ipv6Addr::from(0u128), Ipv6Addr::from(u128::MAX))
+    println("{} {}", Ipv6Addr::from(a.octets()), Ipv6Addr::from([9u8; 16]))
+    let v4: Ipv4Addr = 0x01020304u32.into()
+    println("{v4} {}", u32::from(v4))
+    for capacity in [0usize, 1, 4, 64] {
+        let data: Vec<u8> = (0u8..40).collect()
+        let mut r = BufReader::with_capacity(capacity, Cursor::new(data))
+        let mut big = [0u8; 8]
+        println("{}", r.read(&mut big).unwrap())
+        for by in [0i64, -2, 1, -1, 3, 10, -12, 100, -3] {
+            show(&mut r, by)
+        }
+        println("{}", r.seek_relative(-1000).is_err())
+        show(&mut r, 0)
+    }
+    let e = std::io::Error::other("plain")
+    println("{e} {}", e.kind() == ErrorKind::Other)
+    println("{}", std::io::Error::other(String::from("owned")))
+    let inner: Result<i32, std::num::ParseIntError> = "x".parse()
+    println("{}", std::io::Error::other(inner.unwrap_err()))
+    println("{}", std::io::Error::other(e))
+    let boxed: Box<dyn std::error::Error + Send + Sync> = From::from("boxed")
+    println("{}", std::io::Error::other(boxed))
+    let mapped: Result<(), std::io::Error> = Err("m").map_err(std::io::Error::other)
+    println("{}", mapped.unwrap_err())
+    let o: OnceLock<String> = OnceLock::new()
+    println("{o:?}")
+    o.set("v\n".to_string()).unwrap()
+    println("{o:?}")
+    println("{L:?}")
+    println("{}", *L)
+    println("{L:?}")
+}
