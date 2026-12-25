@@ -632,7 +632,7 @@ fn header_faults<'pkg>(
         span,
         guard_views: Box::default(),
         fake_borrows: Box::default(),
-        deaths: Default::default(),
+        deaths: Box::default(),
         annotated: Vec::new(),
         unwind: Vec::new(),
         promoted: Vec::new(),

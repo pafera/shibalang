@@ -8,6 +8,7 @@ use quote::ToTokens;
 use syn::visit::{self, Visit};
 
 use crate::behaviour::Asyncs;
+use crate::consts::Place;
 use crate::locks::{self, Scope};
 use crate::rules::range;
 
@@ -289,7 +290,7 @@ pub struct Crate {
     /// What each function gives.
     pub gives: BTreeMap<String, Vec<Held>>,
     /// What each module holds, by its crate root and path.
-    pub levels: BTreeMap<(usize, Vec<String>), Level>,
+    pub levels: BTreeMap<Place, Level>,
     /// Whether it names a lock.
     pub locks: bool,
     /// Whether a `use ..::*` is of a crate with locks of its own.
@@ -362,7 +363,7 @@ impl Crate {
         self.level(&(walk, path.to_vec()), &file.items);
     }
 
-    fn level(&mut self, place: &(usize, Vec<String>), items: &[syn::Item]) {
+    fn level(&mut self, place: &Place, items: &[syn::Item]) {
         let mut level = Level::default();
         for item in items {
             if let Some((name, vis)) = defined(item) {
@@ -403,7 +404,7 @@ impl Crate {
     /// may bring it in. `from` is the module that asks.
     fn holds(
         &self,
-        at: &(usize, Vec<String>),
+        at: &Place,
         from: &[String],
         name: &str,
         seen: &mut Vec<Vec<String>>,
@@ -433,7 +434,7 @@ impl Crate {
     /// Whether `use path::*` in the module `at` brings in `name`.
     fn glob(
         &self,
-        at: &(usize, Vec<String>),
+        at: &Place,
         path: &[String],
         name: &str,
         seen: &mut Vec<Vec<String>>,
@@ -491,7 +492,7 @@ impl Crate {
         let mut own = self.clone();
         let mut unsure = Vec::new();
         for head in hidden {
-            let holds = |at: &(usize, Vec<String>)| self.holds(at, &at.1, head, &mut Vec::new());
+            let holds = |at: &Place| self.holds(at, &at.1, head, &mut Vec::new());
             let whole = holds(&(walk, path.to_vec()));
             if whole == Some(true) {
                 continue;
@@ -758,11 +759,11 @@ pub struct Level {
 #[derive(Default)]
 struct Parts {
     /// The module that the walk is in.
-    place: (usize, Vec<String>),
+    place: Place,
     names: BTreeSet<String>,
-    modules: Vec<(usize, Vec<String>)>,
+    modules: Vec<Place>,
     /// The path of each `use ..::*` in a block, and its module.
-    globs: Vec<((usize, Vec<String>), Vec<String>)>,
+    globs: Vec<(Place, Vec<String>)>,
     blocks: usize,
 }
 
