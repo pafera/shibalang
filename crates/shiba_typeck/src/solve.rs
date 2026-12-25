@@ -745,10 +745,16 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 !self.is_unsized(self_ty, param_env),
                 BuiltinImpl::Sized,
             )),
-            "Copy" => Some(builtin_if(self.is_copy(self_ty), BuiltinImpl::Copy)),
+            "Copy" => Some(builtin_if(
+                self.is_copy(self_ty, param_env),
+                BuiltinImpl::Copy,
+            )),
             // Every built-in `Copy` type is a built-in `Clone` type, and no
             // other type is: an ADT needs an impl either way.
-            "Clone" => Some(builtin_if(self.is_copy(self_ty), BuiltinImpl::Clone)),
+            "Clone" => Some(builtin_if(
+                self.is_copy(self_ty, param_env),
+                BuiltinImpl::Clone,
+            )),
             "Send" | "Sync" | "Static" => {
                 let kind = match name {
                     "Send" => BuiltinImpl::Send,
@@ -857,8 +863,8 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
     }
 
     /// Whether a value of `ty` may be copied bit for bit.
-    fn is_copy(&self, ty: Ty) -> bool {
-        is_copy(self.ctxt, ty)
+    fn is_copy(&self, ty: Ty, param_env: &[TraitRef]) -> bool {
+        is_copy_in(self.ctxt, ty, &copy_env_tys(self.ctxt, param_env))
     }
 
     /// Whether the auto trait `name` holds for `ty` by its structure, or
@@ -2325,12 +2331,12 @@ pub fn is_copy_in(ctxt: &GlobalCtxt<'_>, ty: Ty, copies: &[Ty]) -> bool {
 
 /// What a `Copy` question is asked under: the types the caller's bounds
 /// make `Copy`, those bounds whole (an impl's `where T: Tr` is answered from
-/// them), and whether a type is an integer or float literal variable.
+/// them), and the type rustc gives a literal variable (`i32`, `f64`).
 #[derive(Clone, Copy)]
 pub struct CopyCx<'x> {
     pub copies: &'x [Ty],
     pub env: &'x [TraitRef],
-    pub lit: Option<&'x dyn Fn(Ty) -> bool>,
+    pub lit: Option<&'x dyn Fn(Ty) -> Option<Ty>>,
     /// Where a matched impl's `(literal variable, the type it must be)` pairs
     /// go, for the caller to unify once the answer is `true`.
     pub pending: Option<&'x std::cell::RefCell<Vec<(Ty, Ty)>>>,
@@ -2341,8 +2347,8 @@ pub struct CopyCx<'x> {
 struct Deferred<'x> {
     proj: Vec<(Ty, Ty)>,
     lits: Vec<(Ty, Ty)>,
-    /// Whether a type is a literal variable of the caller's.
-    lit: Option<&'x dyn Fn(Ty) -> bool>,
+    /// The type of a literal variable of the caller's.
+    lit: Option<&'x dyn Fn(Ty) -> Option<Ty>>,
 }
 
 /// The types `env` makes `Copy`.
@@ -2391,7 +2397,7 @@ pub fn is_copy_cx(ctxt: &GlobalCtxt<'_>, ty: Ty, cx: &CopyCx<'_>) -> bool {
         // environment's own types settle later than the closure's type does.
         TyKind::Closure(_, substs) => substs.ty(0).is_none_or(|env| is_copy_cx(ctxt, env, cx)),
         TyKind::Adt(def, _) => memo(&|| has_copy_impl(ctxt, *def, ty, cx)),
-        TyKind::Infer(_) => cx.lit.is_some_and(|lit| lit(ty)),
+        TyKind::Infer(_) => cx.lit.is_some_and(|lit| lit(ty).is_some()),
         _ => false,
     }
 }
@@ -2405,6 +2411,25 @@ fn has_copy_impl(ctxt: &GlobalCtxt<'_>, adt: DefId, ty: Ty, cx: &CopyCx<'_>) -> 
     ctxt.impls_of_trait_for(copy_trait, adt)
         .iter()
         .any(|&impl_| match_impl(ctxt, impl_, ty, cx, &mut Vec::new()).is_some())
+}
+
+/// Puts for each literal variable the type rustc gives it, noted in `lits`.
+struct FillLits<'x> {
+    lit: Option<&'x dyn Fn(Ty) -> Option<Ty>>,
+    lits: &'x mut Vec<(Ty, Ty)>,
+}
+
+impl shiba_types::Folder for FillLits<'_> {
+    fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+        match (tcx.kind_ref(ty), self.lit) {
+            (TyKind::Infer(_), Some(lit)) => {
+                let Some(given) = lit(ty) else { return ty };
+                self.lits.push((ty, given));
+                given
+            }
+            _ => shiba_types::fold_ty(self, tcx, ty),
+        }
+    }
 }
 
 /// The one matcher. Binds an impl's parameters to `ty`'s arguments
@@ -2453,7 +2478,7 @@ fn match_impl(
             return None;
         }
     }
-    let lits = std::mem::take(&mut defer.lits);
+    let mut lits = std::mem::take(&mut defer.lits);
     let static_ = probe::named(ctxt, "Static", DefKind::Trait);
     let copy_trait = probe::named(ctxt, "Copy", DefKind::Trait);
     for original in ctxt.predicates_of(impl_) {
@@ -2482,8 +2507,17 @@ fn match_impl(
             continue;
         }
         // The predicate's own type arguments count: `T: Tr<i32>` is not `T: Tr`.
+        // `solver` knows no variable of the caller's: a literal is its type,
+        // and any other leaves the bound open.
+        let mut fill = FillLits {
+            lit: cx.lit,
+            lits: &mut lits,
+        };
         let predicate = solver.substitute(original, &substs);
-        if solver.select(&predicate, cx.env).is_err() {
+        let predicate = shiba_types::Folder::fold_trait_ref(&mut fill, tcx, predicate);
+        let open =
+            predicate.self_ty.has_infer(tcx) || predicate.substs.tys().any(|ty| ty.has_infer(tcx));
+        if open || solver.select(&predicate, cx.env).is_err() {
             return None;
         }
     }
@@ -2501,7 +2535,12 @@ fn match_impl(
             continue;
         }
         if let Some(arg) = bound.get(&key) {
-            if !solver.holds(sized, arg[0], cx.env) {
+            // Whatever a variable stands for, the type around it is as sized.
+            let is_sized = match tcx.kind(arg[0]) {
+                TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(..) => false,
+                _ => arg[0].has_infer(tcx) || solver.holds(sized, arg[0], cx.env),
+            };
+            if !is_sized {
                 return None;
             }
         }
@@ -2917,7 +2956,7 @@ fn bind_pattern(
         // An unannotated literal is rustc's `i32` (`f64`) when the copy is
         // checked, not shibac's own default: a `u8` impl does not apply.
         (TyKind::Int(IntTy::I32) | TyKind::Float(FloatTy::F64), TyKind::Infer(_))
-            if defer.lit.is_some_and(|lit| lit(ty)) =>
+            if defer.lit.and_then(|lit| lit(ty)) == Some(pattern) =>
         {
             defer.lits.push((ty, pattern));
             true
