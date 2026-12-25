@@ -1144,12 +1144,11 @@ impl<'a, 'pkg> Eval<'a, 'pkg> {
                     let key = shiba_hir::HirId::new(owner, expr.id);
                     crate::interp::named_fn(self.ctxt, results, key, *def, &Substs::empty())
                 };
-                match results {
-                    Some(results) => named(results),
-                    None => {
-                        let results = crate::interp::results_of(self.ctxt, owner)?;
-                        named(&results)
-                    }
+                if let Some(results) = results {
+                    named(results)
+                } else {
+                    let results = crate::interp::results_of(self.ctxt, owner)?;
+                    named(&results)
                 }
             }
             _ => *def,
