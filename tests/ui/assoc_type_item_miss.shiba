@@ -1,0 +1,125 @@
+// Only the bounds of the parameter's own associated type give it items.
+trait A {
+    fn f() -> i64
+}
+
+trait B {
+    fn f() -> i64
+}
+
+trait Has {
+    type Out: A + B
+}
+
+trait Free {
+    type Out
+}
+
+fn two<T>() -> i64 where T: Has {
+    T::Out::f()
+//~ E0724 19:5
+    // ~ E0724 19:5
+}
+
+fn none<T>() -> i64 where T: Has {
+    T::Out::g()
+//~ E0409 25:13
+    // ~ E0409 24:13
+}
+
+fn unbounded<T>() -> T::Out where T: Free {
+    T::Out::default()
+//~ E0409 31:13
+    // ~ E0409 29:13
+}
+
+fn other<T, U>() -> T::Out where U::Out: Default, T: Free, U: Free {
+    T::Out::default()
+//~ E0409 37:13
+    // ~ E0409 34:13
+}
+
+fn main() {}
+
+struct G<T>(T)
+
+impl<T> Free for G<T> where T: A {
+    type Out = T
+}
+
+impl<T> Has2 for G<T> where T: Default {
+    type Out = T
+    fn get() -> T {
+        Self::Out::missing()
+//~ E0409 53:20
+        // ~ E0409 49:20
+    }
+}
+
+trait Has2 {
+    type Out
+    fn get() -> Self::Out
+}
+
+struct S
+
+struct Both
+
+impl A for Both {
+    fn f() -> i64 {
+        1
+    }
+}
+
+impl B for Both {
+    fn f() -> i64 {
+        2
+    }
+}
+
+// Two traits give `Both` an `f`.
+impl Has2 for S {
+    type Out = Both
+    fn get() -> Both {
+        Self::Out::f()
+//~ E0409 84:20
+        Both
+    }
+}
+
+trait Up: Has2 {
+    fn up() -> i64
+}
+
+struct N<T>(T)
+
+impl Has2 for N<u8> {
+    type Out = u8
+    fn get() -> u8 {
+        0
+    }
+}
+
+impl Has2 for N<i64> {
+    type Out = i64
+    fn get() -> i64 {
+        0
+    }
+}
+
+// `Out` may be the one of `N<u8>`.
+impl Up for N<i64> {
+    fn up() -> i64 {
+        Self::Out::BITS as i64
+//~ E0409 113:20
+    }
+}
+
+trait Also {
+    type Out: A
+}
+
+fn either<T>() -> i64 where T: Has + Also {
+    T::Out::f()
+//~ E0409 123:13
+}

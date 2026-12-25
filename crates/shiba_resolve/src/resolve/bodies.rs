@@ -1132,6 +1132,34 @@ impl<'r, 'a> Lowering<'r, 'a> {
                 });
                 return Some(args);
             }
+            // `T::Out::f` with `type Out: A + B`, the same.
+            Res::Def(assoc) if self.r.package.def(assoc).kind == DefKind::AssocType => {
+                let base = ast::Path::new(path.segments[..n - 1].to_vec(), span);
+                let head = match self.quiet_type_res(&base) {
+                    Res::Def(head) => Some(head),
+                    Res::SelfTy => self.ctx.self_ty,
+                    _ => None,
+                };
+                let traits = head.map_or_else(Vec::new, |head| {
+                    self.r.assoc_type_traits(&self.ctx, head, assoc, name)
+                });
+                if traits.len() < 2 {
+                    return args;
+                }
+                let at = ast::Type {
+                    id: expr.id,
+                    span: prefix.span,
+                    kind: ast::TypeKind::Path(prefix, Vec::new()),
+                };
+                let written = self.r.ty(&self.ctx, &at);
+                let mut args = args.unwrap_or_default();
+                args.push(HirType {
+                    id: expr.id,
+                    span: path.span,
+                    kind: hir::TypeKind::Candidates(Some(Box::new(written)), traits),
+                });
+                return Some(args);
+            }
             Res::Def(ty) => {
                 if self.r.package.def(ty).kind == DefKind::TypeAlias {
                     alias = Some(ty);

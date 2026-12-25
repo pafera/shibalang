@@ -1,0 +1,255 @@
+//! stdout:
+//! (7, 3, 4) (9, 1, 4) 7 7 7
+//! "" [] 0 hi
+//! [9, 9] 7 9
+//! 4 [3] 0 0 Some('a')
+//! 1 1 11 true
+//! 11 5 8 64
+//! exit: 0
+// `T::Out::make()` calls what the bounds of an associated type give it.
+use std::fmt::Debug
+
+trait Make {
+    fn make() -> Self
+    const N: usize
+    fn of<A>(a: A) -> i64 where A: Into<i64> {
+        a.into()
+    }
+}
+
+impl Make for i64 {
+    fn make() -> i64 {
+        7
+    }
+    const N: usize = 3
+}
+
+impl Make for u8 {
+    fn make() -> u8 {
+        9
+    }
+    const N: usize = 1
+}
+
+trait Has {
+    type Out: Make + Debug
+    type Two
+    fn own() -> Self::Out {
+        Self::Out::make()
+    }
+}
+
+struct S
+
+struct R
+
+impl Has for S {
+    type Out = i64
+    type Two = String
+}
+
+impl Has for R {
+    type Out = u8
+    type Two = Vec<i64>
+}
+
+impl S {
+    fn conc() -> i64 {
+        7
+    }
+}
+
+trait Sub: Has {
+    fn sub() -> Self::Out {
+        Self::Out::make()
+    }
+}
+
+impl Sub for S {}
+
+fn go<T>() -> (T::Out, usize, i64) where T: Has {
+    (T::Out::make(), T::Out::N, T::Out::of::<i32>(4))
+}
+
+fn wh<T>() -> T::Two where T::Two: Default, T: Has {
+    T::Two::default()
+}
+
+fn it<I>(_: I) -> I::Item where I::Item: Default, I: Iterator {
+    I::Item::default()
+}
+
+fn frm<T>() -> T::Two where T::Two: From<&'static str>, T: Has {
+    T::Two::from("hi")
+}
+
+fn f<T>(v: &[u8]) -> Vec<T::Out> where T: Has {
+    v.iter().map(fn(_) { T::Out::make() }).collect()
+}
+
+fn val<T>() -> T::Out where T: Has {
+    let g = T::Out::make
+    g()
+}
+
+struct W<T>(T::Out) where T: Has
+
+impl<T> W<T> where T: Has {
+    fn new() -> Self {
+        W(T::Out::make())
+    }
+}
+
+trait Tr {
+    type E
+    type V
+    fn m(&self) -> Self::E
+    fn v(&self) -> Self::V
+    fn n() -> usize
+}
+
+struct P { x: i64 }
+
+impl P {
+    fn new(x: i64) -> P {
+        P { x }
+    }
+}
+
+impl Tr for S {
+    type E = P
+    type V = Vec<i64>
+    fn m(&self) -> P {
+        Self::E::new(4)
+    }
+    fn v(&self) -> Vec<i64> {
+        let mut v = Self::V::new()
+        v.push(3)
+        v
+    }
+    fn n() -> usize {
+        Self::V::with_capacity(9).len() + Self::V::default().len()
+    }
+}
+
+struct Gen<T>(T)
+
+impl<T> Tr for Gen<T> where T: Default + Clone {
+    type E = T
+    type V = Option<T>
+    fn m(&self) -> T {
+        Self::E::default()
+    }
+    fn v(&self) -> Option<T> {
+        Self::V::Some(self.0.clone())
+    }
+    fn n() -> usize {
+        1
+    }
+}
+
+struct X(i64)
+
+impl From<u8> for X {
+    fn from(v: u8) -> X {
+        X(v as i64)
+    }
+}
+
+impl From<bool> for X {
+    fn from(_v: bool) -> X {
+        X(100)
+    }
+}
+
+trait Two {
+    type Out: From<u8> + From<bool>
+}
+
+impl Two for S {
+    type Out = X
+}
+
+fn both<T>() -> (T::Out, T::Out) where T: Two {
+    (T::Out::from(1u8), T::Out::from(true))
+}
+
+trait Up {
+    fn up() -> i64
+}
+
+trait Low: Up {}
+
+impl Up for i64 {
+    fn up() -> i64 {
+        11
+    }
+}
+
+impl Low for i64 {}
+
+trait Over {
+    type O: Low
+}
+
+impl Over for S {
+    type O = i64
+}
+
+fn up<T>() -> i64 where T: Over {
+    T::O::up()
+}
+
+trait Two2 {
+    fn up() -> i64
+}
+
+impl Two2 for i64 {
+    fn up() -> i64 {
+        22
+    }
+}
+
+struct Sib<T>(T)
+
+// The bound of `b` is none of `a`'s.
+impl<T> Sib<T> where T: Over {
+    fn a() -> i64 {
+        T::O::up()
+    }
+    fn b() -> i64 where T::O: Two2 {
+        5
+    }
+}
+
+struct Each<T>(T)
+
+trait Size {
+    type Of
+    fn bits() -> i64
+}
+
+// Each impl's own `Of`, though the type has two.
+impl Size for Each<u8> {
+    type Of = u8
+    fn bits() -> i64 {
+        Self::Of::BITS as i64
+    }
+}
+
+impl Size for Each<i64> {
+    type Of = i64
+    fn bits() -> i64 {
+        Self::Of::BITS as i64
+    }
+}
+
+fn main() {
+    println("{:?} {:?} {} {} {}", go::<S>(), go::<R>(), S::own(), S::conc(), S::sub())
+    println("{:?} {:?} {} {}", wh::<S>(), wh::<R>(), it(vec![1, 2].into_iter()), frm::<S>())
+    println("{:?} {} {}", f::<R>(&[1, 2]), val::<S>(), W::<R>::new().0)
+    println("{} {:?} {} {:?} {:?}", S.m().x, S.v(), S::n(), Gen(1).m(), Gen('a').v())
+    let (one, all): (X, X) = both::<S>()
+    println("{} {} {} {}", one.0, one.0, up::<S>(), all.0 == 100)
+    println("{} {} {} {}", Sib::<S>::a(), Sib::<S>::b(), Each::<u8>::bits(), Each::<i64>::bits())
+}

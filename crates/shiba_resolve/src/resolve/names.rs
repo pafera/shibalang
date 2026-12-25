@@ -346,6 +346,184 @@ impl Resolver<'_> {
         traits
     }
 
+    /// The item `name` of `Self::Out` in the impl `imp`, where `Out` is the
+    /// `assoc` of an impl: `type Out = S` gives those of `S`. `None` where two
+    /// traits have one, or where `Out` may be another impl's; a variant alone in the
+    /// type namespace.
+    pub(super) fn assoc_type_item(
+        &self,
+        module: DefId,
+        imp: DefId,
+        assoc: DefId,
+        name: Symbol,
+        type_ns: bool,
+    ) -> Option<DefId> {
+        if !self.is_own_assoc(imp, assoc) {
+            return None;
+        }
+        let Some(hir::ItemKind::TypeAlias(decl)) = self.package.item(assoc) else {
+            return None;
+        };
+        let set = decl.ty.as_ref()?;
+        let head = if matches!(set.kind, hir::TypeKind::Res(Res::SelfTy, _)) {
+            self.impl_heads.get(&imp).copied()
+        } else {
+            self.alias_head(assoc)
+        };
+        if let Some(ImplHead::Def(id)) = head {
+            let variant = (self.child(id, name))
+                .filter(|&item| self.package.def(item).kind == DefKind::Variant);
+            if variant.is_some() {
+                return variant;
+            }
+        }
+        if type_ns {
+            return None;
+        }
+        // `&str` or a tuple.
+        let Some(head) = head else {
+            return self.scoped_trait_item(module, name, set);
+        };
+        let impls = self.impls.get(&head)?;
+        let of = |trait_: Option<DefId>| {
+            let mut found = Vec::new();
+            for &id in impls {
+                if self.impl_trait(id) == trait_ {
+                    found.extend(self.child(id, name));
+                }
+            }
+            found
+        };
+        let mut found = of(None);
+        if found.is_empty() {
+            let mut traits = self.assoc_traits(module, head, name, DefKind::AssocFn);
+            traits.extend(self.assoc_traits(module, head, name, DefKind::AssocConst));
+            let [trait_] = traits[..] else {
+                return None;
+            };
+            found = of(Some(trait_));
+            let implements = impls.iter().any(|&id| self.impl_trait(id) == Some(trait_));
+            if found.is_empty() && implements {
+                found.extend(self.child(trait_, name));
+            }
+        }
+        // Of several impls' consts the path does not say which.
+        let first = *found.first()?;
+        let is_const = self.package.def(first).kind == DefKind::AssocConst;
+        (found.len() == 1 || !is_const).then_some(first)
+    }
+
+    fn impl_trait(&self, imp: DefId) -> Option<DefId> {
+        match self.package.item(imp) {
+            Some(hir::ItemKind::Impl(decl)) => decl.trait_ref.as_ref().map(|of| of.trait_),
+            _ => None,
+        }
+    }
+
+    /// Whether `Self::Out` in the impl `imp` is `assoc`: its own, or the only one of
+    /// its trait's supertraits for the type.
+    fn is_own_assoc(&self, imp: DefId, assoc: DefId) -> bool {
+        let data = self.package.def(assoc);
+        if data.kind != DefKind::AssocType || self.package.def(imp).kind != DefKind::Impl {
+            return false;
+        }
+        if data.parent == Some(imp) {
+            return true;
+        }
+        let (Some(trait_), Some(head)) = (self.impl_trait(imp), self.impl_heads.get(&imp)) else {
+            return false;
+        };
+        let mut supers = Vec::new();
+        self.traits_through_supers(
+            &mut vec![trait_],
+            data.name,
+            DefKind::AssocType,
+            &mut supers,
+        );
+        let mut owners = (self.impls.get(head).into_iter().flatten())
+            .filter(|&&id| self.impl_trait(id).is_some_and(|of| supers.contains(&of)));
+        owners.next().copied() == data.parent && owners.next().is_none()
+    }
+
+    /// The traits with a fn or const `name` that bound `assoc`, an
+    /// associated type read through `head` (a parameter, or `Self`'s trait or impl):
+    /// those of its declaration and those of each `where T::Out: Tr` in scope.
+    pub(super) fn assoc_type_traits(
+        &self,
+        ctx: &Ctx,
+        head: DefId,
+        assoc: DefId,
+        name: Symbol,
+    ) -> Vec<DefId> {
+        let data = self.package.def(assoc);
+        if data.kind != DefKind::AssocType {
+            return Vec::new();
+        }
+        let is_param = self.package.def(head).kind == DefKind::TypeParam;
+        // The item being lowered and those around it: another's `where` says
+        // nothing here.
+        let around = std::iter::successors(Some(ctx.owner), |&id| self.package.def(id).parent);
+        let declared = around.filter_map(|id| match self.package.item(id)? {
+            hir::ItemKind::Impl(decl) => Some(&decl.where_),
+            hir::ItemKind::Trait(decl) => Some(&decl.where_),
+            hir::ItemKind::Fn(sig) => Some(&sig.where_),
+            _ => None,
+        });
+        let bounds: Vec<&hir::WhereBound> =
+            declared.flatten().chain(&self.pending_bounds).collect();
+        // `T: A + B` where both have an `Out`: `T::Out` is neither.
+        let mut roots = vec![head];
+        if is_param {
+            let of_head = (bounds.iter()).filter(|b| b.param == head && b.proj.is_none());
+            let traits = of_head.flat_map(|bound| &bound.traits);
+            roots = traits.map(|reference| reference.trait_).collect();
+        }
+        let mut owners = Vec::new();
+        self.traits_through_supers(&mut roots, data.name, DefKind::AssocType, &mut owners);
+        if owners.len() > 1 {
+            return Vec::new();
+        }
+        let is_head = |ty: &hir::HirType| match &ty.kind {
+            hir::TypeKind::Res(Res::Def(id), _) => *id == head,
+            hir::TypeKind::Res(Res::SelfTy, _) => !is_param,
+            _ => false,
+        };
+        let bounds_it = |bound: &hir::WhereBound| match bound.proj.as_ref().map(|ty| &ty.kind) {
+            Some(hir::TypeKind::Res(Res::Def(id), args)) => {
+                *id == assoc
+                    && match args.first().map(|arg| &arg.kind) {
+                        Some(hir::TypeKind::Qualifier(through)) => is_head(through),
+                        // `Self::Out` is kept without its `Self`.
+                        _ => !is_param,
+                    }
+            }
+            Some(hir::TypeKind::QPath(through, _, id)) => *id == assoc && is_head(through),
+            _ => false,
+        };
+        let mut pending = Vec::new();
+        if let Some(hir::ItemKind::TypeAlias(decl)) = self.package.item(assoc) {
+            // An impl's `type Out = T` has what bounds `T`.
+            if let Some(hir::TypeKind::Res(Res::Def(id), _)) = decl.ty.as_ref().map(|ty| &ty.kind) {
+                if self.package.def(*id).kind == DefKind::TypeParam && data.parent == Some(head) {
+                    let mut traits = self.bound_traits(*id, name, DefKind::AssocFn);
+                    traits.extend(self.bound_traits(*id, name, DefKind::AssocConst));
+                    return traits;
+                }
+            }
+            pending.extend(decl.bounds.iter().map(|reference| reference.trait_));
+        }
+        for bound in bounds {
+            if bounds_it(bound) {
+                pending.extend(bound.traits.iter().map(|reference| reference.trait_));
+            }
+        }
+        let mut traits = Vec::new();
+        for kind in [DefKind::AssocFn, DefKind::AssocConst] {
+            self.traits_through_supers(&mut pending.clone(), name, kind, &mut traits);
+        }
+        traits
+    }
+
     /// The traits among `pending` and their supertraits with a `kind` item
     /// `name`, added to `traits`.
     pub(super) fn traits_through_supers(
@@ -692,6 +870,7 @@ impl Resolver<'_> {
         };
         let mut reported = false;
         let last = path.segments.len() - 1;
+        let mut before = current;
         for (index, segment) in path.segments.iter().enumerate().skip(skip) {
             // A value's last segment takes the value namespace: `pkg::parse(..)`
             // with `mod parse` and `pub use pkg::parse::parse`.
@@ -701,6 +880,22 @@ impl Resolver<'_> {
             let found = value
                 .or_else(|| self.child(current, segment.name))
                 .or_else(|| self.assoc(current, segment.name))
+                .or_else(|| {
+                    // `T::Out::make`: a method of a trait `T::Out` has.
+                    if index != last {
+                        return None;
+                    }
+                    let name = segment.name;
+                    if !type_ns {
+                        let traits = self.assoc_type_traits(ctx, before, current, name);
+                        if let Some(&first) = traits.first() {
+                            return self.child(first, name);
+                        }
+                    }
+                    let item = self.assoc_type_item(ctx.module, before, current, name, type_ns)?;
+                    self.via_alias = Some(current);
+                    Some(item)
+                })
                 .or_else(|| {
                     let adt = self.impl_adt(current).filter(|_| index == last)?;
                     let found = self
@@ -737,7 +932,7 @@ impl Resolver<'_> {
                 reported = true;
                 self.require_visible(ctx.module, id, segment.span);
             }
-            current = id;
+            before = std::mem::replace(&mut current, id);
         }
         self.qualified_variant(ctx, path, current);
         Res::Def(current)
@@ -932,7 +1127,11 @@ impl Resolver<'_> {
         // A module's miss is the ordinary one: there is no receiver type.
         if !matches!(
             data.kind,
-            DefKind::Struct | DefKind::Enum | DefKind::TypeAlias | DefKind::TypeParam
+            DefKind::Struct
+                | DefKind::Enum
+                | DefKind::TypeAlias
+                | DefKind::TypeParam
+                | DefKind::AssocType
         ) {
             return self.unknown_at(ctx, ident, type_ns, Vec::new(), false, extra);
         }
