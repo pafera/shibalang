@@ -1285,6 +1285,12 @@ impl<'a> Here<'a> {
         types.iter().map(one).collect()
     }
 
+    /// The type of each thing that the closure given as argument `at` after `self` takes.
+    pub fn takes(&self, function: &Function, at: usize) -> Vec<Ty> {
+        let types = function.asks.get(at).into_iter().flatten();
+        types.map(|ty| self.output(function, ty)).collect()
+    }
+
     pub fn field(&self, key: &Key, name: &str) -> Ty {
         self.calls.steps.set(0);
         (self.calls.field(key, name)).map_or(Ty::Unknown, |(ty, params)| {
@@ -1414,6 +1420,62 @@ impl<'a> Here<'a> {
         }
     }
 
+    /// The names that `pattern` gives to parts of the tuple `expr`, with the type of each and
+    /// whether that is a reference.
+    pub fn parts_of<'p>(
+        &self,
+        pattern: &'p syn::PatTuple,
+        expr: &Expr,
+        locals: Locals<'_>,
+    ) -> Vec<(&'p syn::PatIdent, Ty, bool)> {
+        fn pairs<'p, T>(
+            pattern: &'p syn::PatTuple,
+            parts: impl ExactSizeIterator<Item = T>,
+        ) -> Vec<(&'p syn::Pat, T)> {
+            if pattern.elems.len() == parts.len()
+                && !(pattern.elems.iter()).any(|part| matches!(part, syn::Pat::Rest(_)))
+            {
+                pattern.elems.iter().zip(parts).collect()
+            } else {
+                Vec::new()
+            }
+        }
+        let mut found = Vec::new();
+        if let Expr::Tuple(made) = bare(expr) {
+            for (part, made) in pairs(pattern, made.elems.iter()) {
+                match part {
+                    syn::Pat::Ident(name) => {
+                        let refers = matches!(made, Expr::Reference(_));
+                        found.push((name, self.type_of(made, locals), refers));
+                    }
+                    syn::Pat::Tuple(inner) => found.extend(self.parts_of(inner, made, locals)),
+                    _ => {}
+                }
+            }
+            return found;
+        }
+        let Some((function, whole)) = self.result(expr, false, locals) else {
+            return found;
+        };
+        let mut pending = vec![(pattern, whole)];
+        while let Some((pattern, ty)) = pending.pop() {
+            let Type::Tuple(ty) = ty else {
+                continue;
+            };
+            for (part, ty) in pairs(pattern, ty.elems.into_iter()) {
+                match part {
+                    syn::Pat::Ident(name) => {
+                        let refers = matches!(ty, Type::Reference(_));
+                        found.push((name, self.output(&function, &ty), refers));
+                    }
+                    syn::Pat::Tuple(inner) => pending.push((inner, ty)),
+                    _ => {}
+                }
+            }
+        }
+        found
+    }
+
     pub fn type_of(&self, expr: &Expr, locals: Locals<'_>) -> Ty {
         match bare(expr) {
             Expr::Path(path) if path.path.is_ident("self") => {
@@ -1430,6 +1492,15 @@ impl<'a> Here<'a> {
             Expr::Reference(inner) => self.type_of(&inner.expr, locals),
             Expr::Field(field) => match (self.type_of(&field.base, locals), &field.member) {
                 (Ty::Own(key), syn::Member::Named(name)) => self.field(&key, &plain(name)),
+                // `made().1`
+                (Ty::Unknown, syn::Member::Unnamed(at)) => {
+                    match self.result(&field.base, false, locals) {
+                        Some((function, Type::Tuple(of))) => (of.elems.iter())
+                            .nth(at.index as usize)
+                            .map_or(Ty::Unknown, |ty| self.output(&function, ty)),
+                        _ => Ty::Unknown,
+                    }
+                }
                 _ => Ty::Unknown,
             },
             Expr::MethodCall(call) if is_method(call, "clone") => {
@@ -1457,7 +1528,10 @@ impl<'a> Here<'a> {
     fn crates_own(&self, expr: &Expr, locals: Locals<'_>) -> Option<(Vec<String>, bool)> {
         match bare(expr) {
             Expr::Try(inner) => Some((self.crates_own(&inner.expr, locals)?.0, false)),
-            Expr::Await(wait) => self.crates_own(&wait.base, locals),
+            Expr::Await(wait) => {
+                let (of, tried) = self.crates_own(&wait.base, locals)?;
+                Some((tokios::awaited(of), tried))
+            }
             Expr::MethodCall(call) if is_method(call, "unwrap") || is_method(call, "expect") => {
                 Some((self.crates_own(&call.receiver, locals)?.0, false))
             }

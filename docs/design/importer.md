@@ -149,7 +149,7 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R39 | with a bundled `rs_axum`: write the impls of `#[derive(FromRef)]`, and drop `#[debug_handler]`; a closure given to a route, a middleware or `on_upgrade` does its work when called; what a panic handler looks for in its payload is a `String`, never a `&str` |
 | R40 | `{:x}` and `{:X}` of a hash (`..::digest(..)`, `.finalize()`, or a variable that holds one) print `std::encoding::hex` of it: a bundled hash crate gives a plain array |
 | R41 | with a bundled `rs_scopeguard`: write `defer!` and its like as a guard in a `let`; with a bundled `rs_zeroize`: write the impls that `#[derive(Zeroize, ZeroizeOnDrop)]` stand for; a type with a type or const parameter, a `bound` or a field with a `cfg` keeps the derive |
-| R42 | with a bundled `rs_axum_test`: a request is a value that waits, so its `.await` is `.wait_task()`, and so is one after `json`, `text` or `bytes` with an argument; the methods of a web socket wait when called |
+| R42 | with a bundled `rs_axum_test`: a request is a value that waits, so its `.await` is `.wait_task()`, and so is one after `json`, `text` or `bytes` with an argument; a server is known by its type, also in a tuple, a field of one or an argument of a closure, since `get` is also a command of `redis`; the methods of a web socket wait when called |
 | R43 | with a bundled `rs_maxminddb`: write `path![..]` as the array it makes, and `decode::<&str>()` and `decode_path::<&str>(..)`, or a `let` of that type, as `decode_str` and `decode_path_str` |
 
 R22, R23, R24, R26, R27, R28, R37, R38, R39, R41, R42 and R43 need the package. Without it that code stays, and `PORT.md` explains the shiba form.

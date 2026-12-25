@@ -61,6 +61,7 @@ pub fn rewrite(
         generics: Generics::default(),
         waited: BTreeSet::new(),
         handed: BTreeSet::new(),
+        takes: HashMap::new(),
         settled: BTreeSet::new(),
         flat: BTreeSet::new(),
         detached: BTreeSet::new(),
@@ -214,6 +215,8 @@ struct Futures<'a> {
     /// Where the closures start that a function of the project is given: one that takes what
     /// gives a future gets just that.
     handed: BTreeSet<usize>,
+    /// What each such closure takes, by where it starts, if its function says so.
+    takes: HashMap<usize, Vec<Ty>>,
     /// The calls that need nothing more.
     settled: BTreeSet<(usize, usize)>,
     /// What a closure given to one of `FLAT` ends with.
@@ -369,6 +372,17 @@ const WAITING: [&str; 21] = [
     "sqlx",
     "redis",
     "deadpool-redis",
+];
+
+/// Modules and types of those crates whose functions give a plain value.
+const VALUE_TYPES: [&str; 7] = [
+    "Body",
+    "Duration",
+    "Instant",
+    "Url",
+    "header",
+    "http",
+    "multipart",
 ];
 
 /// Crates that name the trait `Stream`.
@@ -1668,7 +1682,8 @@ impl Futures<'_> {
             return false;
         };
         (call.args.iter()).all(|given| is_pure(given) || is_duration(given))
-            && matches!(self.called(bare(body)), Called::Outside(_))
+            && matches!(self.called(bare(body)), Called::Outside(path)
+                if !path.iter().any(|part| VALUE_TYPES.contains(&part.as_str())))
             && self.way(bare(body)) == Way::Runs
     }
 
@@ -2491,6 +2506,13 @@ impl<'ast> Visit<'ast> for Futures<'_> {
             self.edits.replace(ty.end..path.end, "");
             self.count();
         }
+        if let syn::TypeParamBound::Trait(bound) = bound {
+            let last = bound.path.segments.last();
+            if last.is_some_and(|last| last.ident == "IntoFuture") {
+                self.edits.replace(range(&bound.path), "tokio::WaitTask");
+                self.count();
+            }
+        }
         if let Some(name) = waits(bound) {
             let start = range(name).start;
             self.edits.replace(start..start + "Async".len(), "");
@@ -2639,7 +2661,22 @@ impl<'ast> Visit<'ast> for Futures<'_> {
                 }
             }
             other => {
+                let parts = match (other, &local.init) {
+                    (Pat::Tuple(names), Some(init)) if !picked => {
+                        let locals = |name: &str| self.find(name).map(|found| found.ty.clone());
+                        self.here.parts_of(names, &init.expr, &locals)
+                    }
+                    _ => Vec::new(),
+                };
                 self.pattern(other);
+                for (name, ty, refers) in parts {
+                    self.bind(name, Kind::Other, ty);
+                    let bound = (self.scopes.last_mut())
+                        .and_then(|scope| scope.get_mut(&name.ident.to_string()));
+                    if let Some(bound) = bound {
+                        bound.refers = refers;
+                    }
+                }
                 // `let name: _ = ..`
                 if let (Pat::Type(typed), true) = (other, kind != Kind::Other) {
                     if let Pat::Ident(name) = &*typed.pat {
@@ -2692,8 +2729,19 @@ impl<'ast> Visit<'ast> for Futures<'_> {
 
     fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {
         self.scoped(|futures| {
+            let takes = (futures.takes.remove(&range(closure).start))
+                .filter(|takes| takes.len() == closure.inputs.len())
+                .unwrap_or_default();
+            let mut takes = takes.into_iter();
             for given in &closure.inputs {
                 futures.pattern(given);
+                if let (Pat::Ident(name), Some(ty)) = (given, takes.next()) {
+                    let name = name.ident.to_string();
+                    let scope = futures.scopes.last_mut();
+                    if let Some(bound) = scope.and_then(|scope| scope.get_mut(&name)) {
+                        bound.ty = ty;
+                    }
+                }
             }
             if futures.is_late(&closure.body) && !futures.handed.contains(&range(closure).start) {
                 futures.settled.insert(key(bare(&closure.body)));
@@ -2891,6 +2939,13 @@ impl<'ast> Visit<'ast> for Futures<'_> {
 
     fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
         let names: Vec<_> = path.path.segments.iter().map(|part| &part.ident).collect();
+        if let [.., of, name] = names.as_slice() {
+            if *of == "IntoFuture" && *name == "into_future" {
+                self.edits
+                    .replace(range(&path.path), "|given| given.into_future()");
+                return self.count();
+            }
+        }
         if let [std, future, pending] = names.as_slice() {
             if *std == "std" && *future == "future" && *pending == "pending" {
                 let place = range(*std).start..range(*pending).end;
@@ -2910,6 +2965,15 @@ impl<'ast> Visit<'ast> for Futures<'_> {
                 Expr::MethodCall(call) => &call.args,
                 _ => unreachable!("a call"),
             };
+            // `T::go(t, |a| ..)` also gives the `self`.
+            if matches!(expr, Expr::MethodCall(_)) || function.owner.is_none() {
+                for (at, one) in given.iter().enumerate() {
+                    if let Expr::Closure(closure) = one {
+                        let takes = self.here.takes(&function, at);
+                        self.takes.insert(range(closure).start, takes);
+                    }
+                }
+            }
             let closures = given.iter().filter(|one| matches!(one, Expr::Closure(_)));
             if function.takes_makers {
                 self.handed.extend(closures.map(|one| range(one).start));
@@ -3077,6 +3141,72 @@ mod tests {
         assert_eq!(out.matches("wait_task").count(), 1, "{out}");
         assert!(out.contains(".json(&1).wait_task()"), "{out}");
         assert!(!out.contains(".await"), "{out}");
+    }
+
+    #[test]
+    fn a_part_of_a_tuple_has_its_type() {
+        let text = "use axum_test::TestServer;\nuse redis::AsyncCommands;\n\
+                    async fn app() -> (u8, (Pool, TestServer)) {\n    todo!()\n}\n\
+                    async fn f(c: Pool) {\n    let (n, (pool, server)) = app().await;\n    \
+                    let a = server.get(\"/a\").await;\n    let b = c.get(\"b\").await;\n    \
+                    let (s, t) = (&server, c);\n    let d = s.get(\"/d\").await;\n    \
+                    let e = t.get(\"e\").await;\n}\n";
+        let mut crates = Crate::default();
+        for name in ["axum-test", "tokio", "redis"] {
+            crates.standing.insert(name.into());
+        }
+        crates.imported.entry("AsyncCommands".into()).or_default();
+        let out = rewrite(text, &crates).expect("Rust");
+        let out = out.expect("rewritten").text;
+        for wanted in [
+            "server.get(\"/a\").wait_task();",
+            "c.get(\"b\");",
+            "s.get(\"/d\").wait_task();",
+            "t.get(\"e\");",
+        ] {
+            assert!(out.contains(wanted), "{out}");
+        }
+    }
+
+    #[test]
+    fn a_request_is_known_through_its_calls() {
+        let text = "use axum_test::TestServer;\nasync fn form() {}\n\
+                    async fn f() {\n    \
+                    let s = TestServer::builder().save_cookies().build(app());\n    \
+                    let r = s.post(\"/a\").add_header(1, 2).form(&[1]).await;\n    r.text();\n}\n\
+                    async fn gated<R: std::future::IntoFuture>(r: R) -> R::Output {\n    r.await\n}\n\
+                    async fn case(go: impl AsyncFnOnce(&TestServer, u8)) {}\n\
+                    async fn two() -> (u8, TestServer) {\n    todo!()\n}\n\
+                    async fn g() {\n    case(async |t, n| {\n        t.get(\"/t\").form(n).await;\n    })\n    \
+                    .await;\n    let u = two().await.1;\n    u.get(\"/u\").form(1).await;\n}\n\
+                    fn all(v: V) {\n    v.map(std::future::IntoFuture::into_future);\n}\n";
+        let mut crates = Crate::default();
+        for name in ["axum-test", "tokio"] {
+            crates.standing.insert(name.into());
+        }
+        let out = rewrite(text, &crates).expect("Rust");
+        let out = out.expect("rewritten").text;
+        assert!(out.contains(".form(&[1]).wait_task();"), "{out}");
+        assert!(out.contains("r.text();"), "{out}");
+        assert!(out.contains("gated<R: tokio::WaitTask>(r: R)"), "{out}");
+        assert!(out.contains("    r.wait_task()\n"), "{out}");
+        assert!(out.contains(".form(n).wait_task();"), "{out}");
+        assert!(out.contains("u.get(\"/u\").form(1).wait_task();"), "{out}");
+        assert!(out.contains("v.map(|given| given.into_future());"), "{out}");
+    }
+
+    #[test]
+    fn a_closure_that_makes_a_header_is_no_work() {
+        let text = "use axum::http::header;\nfn f() {\n    \
+                    let h = |s: &'static str| header::HeaderValue::from_static(s);\n    \
+                    go(Some(&h(\"a\")));\n}\nasync fn g() {}\n";
+        let mut crates = Crate::default();
+        for name in ["axum", "tokio"] {
+            crates.standing.insert(name.into());
+        }
+        let out = rewrite(text, &crates).expect("Rust");
+        let out = out.expect("rewritten").text;
+        assert!(out.contains("go(Some(&h(\"a\")));"), "{out}");
     }
 
     #[test]

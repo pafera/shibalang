@@ -133,12 +133,18 @@ impl<'ast> Visit<'ast> for Blocks<'_> {
             }
         }
         let unit = matches!(&*item.ty, syn::Type::Tuple(tuple) if tuple.elems.is_empty());
-        if item.ident != "_" || !unit {
+        if item.ident != "_" {
             return;
         }
+        // One of another type is a `let _` of it.
+        let kept = if unit {
+            String::new()
+        } else {
+            format!("let _: {} = ", &self.text[range(&*item.ty)])
+        };
         let head = range(&item.const_token).start..range(&*item.expr).start;
         if self.depth > 0 {
-            self.edits.replace(head, "");
+            self.edits.replace(head, kept);
         } else {
             let line = item.const_token.span.start().line;
             let mut name = format!("const_check_{line}");
@@ -146,7 +152,7 @@ impl<'ast> Visit<'ast> for Blocks<'_> {
                 name.push('b');
             }
             self.edits
-                .replace(head, format!("#[test]\nfn {name}() {{ "));
+                .replace(head, format!("#[test]\nfn {name}() {{ {kept}"));
             self.edits.replace(range(&item.semi_token), "; }");
         }
         self.rust += 1;
@@ -313,6 +319,10 @@ mod tests {
             (
                 "fn f() { const _: () = assert!(A < 4); }\n",
                 "fn f() { assert(A < 4); }\n",
+            ),
+            (
+                "#[allow(dead_code)]\nconst _: &str = A;\n",
+                "#[allow(dead_code)]\n#[test]\nfn const_check_2() { let _: &str = A; }\n",
             ),
             (
                 "fn f() { const { assert!(A < 4) }; }\n",
