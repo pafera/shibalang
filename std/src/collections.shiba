@@ -4832,9 +4832,26 @@ impl<T> Hash for VecDeque<T> where T: Hash {
     }
 }
 
-impl<T> PartialOrd<VecDeque<T>> for VecDeque<T> where T: Ord {
+impl<T> PartialOrd<VecDeque<T>> for VecDeque<T> where T: PartialOrd<T> {
     fn partial_cmp(&self, other: &VecDeque<T>) -> Option<Ordering> {
-        Some(self.cmp(other))
+        let mut theirs = other.iter()
+        for value in self.iter() {
+            match theirs.next() {
+                Some(their) => {
+                    let order = value.partial_cmp(their)
+                    match order {
+                        Some(Ordering::Equal) => {}
+                        _ => {
+                            return order
+                        }
+                    }
+                }
+                None => {
+                    return Some(Ordering::Greater)
+                }
+            }
+        }
+        Some(self.len().cmp(&other.len()))
     }
 }
 
@@ -4892,9 +4909,33 @@ impl<K, V> Hash for BTreeMap<K, V> where K: Hash, V: Hash {
     }
 }
 
-impl<K, V> PartialOrd<BTreeMap<K, V>> for BTreeMap<K, V> where K: Ord, V: Ord {
+impl<K, V> PartialOrd<BTreeMap<K, V>> for BTreeMap<K, V> where K: PartialOrd<K>, V: PartialOrd<V> {
     fn partial_cmp(&self, other: &BTreeMap<K, V>) -> Option<Ordering> {
-        Some(self.cmp(other))
+        let mut theirs = other.iter()
+        for (key, value) in self.iter() {
+            match theirs.next() {
+                Some((their_key, their_value)) => {
+                    let order = key.partial_cmp(their_key)
+                    match order {
+                        Some(Ordering::Equal) => {}
+                        _ => {
+                            return order
+                        }
+                    }
+                    let order = value.partial_cmp(their_value)
+                    match order {
+                        Some(Ordering::Equal) => {}
+                        _ => {
+                            return order
+                        }
+                    }
+                }
+                None => {
+                    return Some(Ordering::Greater)
+                }
+            }
+        }
+        Some(self.len.cmp(&other.len))
     }
 }
 
@@ -4955,9 +4996,26 @@ impl<T> Hash for BTreeSet<T> where T: Hash {
     }
 }
 
-impl<T> PartialOrd<BTreeSet<T>> for BTreeSet<T> where T: Ord {
+impl<T> PartialOrd<BTreeSet<T>> for BTreeSet<T> where T: PartialOrd<T> {
     fn partial_cmp(&self, other: &BTreeSet<T>) -> Option<Ordering> {
-        Some(self.cmp(other))
+        let mut theirs = other.iter()
+        for member in self.iter() {
+            match theirs.next() {
+                Some(their) => {
+                    let order = member.partial_cmp(their)
+                    match order {
+                        Some(Ordering::Equal) => {}
+                        _ => {
+                            return order
+                        }
+                    }
+                }
+                None => {
+                    return Some(Ordering::Greater)
+                }
+            }
+        }
+        Some(self.len().cmp(&other.len()))
     }
 }
 

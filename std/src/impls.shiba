@@ -326,6 +326,8 @@ impl<T, U, const N: usize> PartialEq<[U; N]> for &mut [T] where T: PartialEq<U> 
     }
 }
 
+/// By the first elements that are not equal, else by length; `None` when those do not
+/// compare.
 impl<T> PartialOrd<[T]> for [T] where T: PartialOrd<T> {
     fn partial_cmp(&self, other: &[T]) -> Option<Ordering> {
         let common = if self.len() < other.len() {
@@ -336,8 +338,11 @@ impl<T> PartialOrd<[T]> for [T] where T: PartialOrd<T> {
         let mut index = 0
         while index < common {
             let order = self[index].partial_cmp(&other[index])
-            if order != Some(Ordering::Equal) {
-                return order
+            match order {
+                Some(Ordering::Equal) => {}
+                _ => {
+                    return order
+                }
             }
             index += 1
         }
