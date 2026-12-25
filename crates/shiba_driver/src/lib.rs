@@ -669,7 +669,7 @@ fn c_inputs_older(object: &Path, deps: &Path) -> bool {
     !read.is_empty()
         && read.iter().all(|input| {
             fs::metadata(input)
-                .and_then(|meta| meta.modified())
+                .and_then(|meta| resident::last_change(&meta))
                 .is_ok_and(|changed| changed < made)
         })
 }
@@ -2435,7 +2435,8 @@ impl Session {
                 || options.has_build_script();
             let tree = match &result {
                 Ok(_) if self.diagnostics().is_empty() && !foreign => {
-                    incremental::tree_stamp(&self.options, self.options.emit, &files)
+                    let started = self.build_started;
+                    incremental::tree_stamp(&self.options, self.options.emit, &files, started)
                 }
                 _ => None,
             };

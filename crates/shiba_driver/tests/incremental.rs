@@ -44,7 +44,7 @@ fn build(dir: &Path, text: &str) -> (Outcome, IncrementalStats) {
 }
 
 /// Make `path` `secs` seconds old: past the stamp's two-second racy window,
-/// and apart from any other age, without sleeping.
+/// and apart from any other age.
 fn set_age(path: &Path, secs: u64) {
     let when = std::time::SystemTime::now() - std::time::Duration::from_secs(secs);
     // Linux refuses to open a program that still runs for writing.
@@ -56,14 +56,20 @@ fn set_age(path: &Path, secs: u64) {
         .expect("set the mtime");
 }
 
-/// `set_age` for every file under `dir`, but `target`.
+/// `set_age` for every file under `dir`, but `target`, and a wait until the
+/// change times, which that moves to now, are past the racy window too.
 fn age_tree(dir: &Path, secs: u64) {
+    age_files(dir, secs);
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+}
+
+fn age_files(dir: &Path, secs: u64) {
     for entry in fs::read_dir(dir).expect("read dir").flatten() {
         let path = entry.path();
         if !path.is_dir() {
             set_age(&path, secs);
         } else if entry.file_name() != "target" {
-            age_tree(&path, secs);
+            age_files(&path, secs);
         }
     }
 }
@@ -1882,7 +1888,8 @@ fn an_unchanged_tree_takes_the_fast_path() {
     age_tree(dir.path(), 10);
     let _ = build_at(dir.path(), true, &std, false, Profile::Debug);
     let (second, stats) = build_at(dir.path(), true, &std, false, Profile::Debug);
-    assert!(stats.fast_path, "{stats:?}");
+    // Off Unix no stamp is trusted.
+    assert_eq!(stats.fast_path, cfg!(unix), "{stats:?}");
     assert_eq!(second, first, "the fast path must report what a build does");
     assert!(second.run.is_some());
 
@@ -2014,7 +2021,8 @@ fn a_release_rebuild_takes_the_fast_path() {
     age_tree(dir.path(), 10);
     let _ = build_at(dir.path(), true, &std, false, Profile::Release);
     let (again, stats) = build_at(dir.path(), true, &std, false, Profile::Release);
-    assert!(stats.fast_path, "{stats:?}");
+    // Off Unix no stamp is trusted.
+    assert_eq!(stats.fast_path, cfg!(unix), "{stats:?}");
     assert_eq!(again, first, "the fast path must report what a build does");
 }
 

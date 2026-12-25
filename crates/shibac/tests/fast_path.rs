@@ -13,11 +13,8 @@ fn run(dir: &Path) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-/// Set every file under `dir` to 10 s old, without sleeping.
-///
-/// This is safe with a stamp: setting the mtime moves the change time to now,
-/// and `Stamp::settled` only refuses a change time *newer than the build's
-/// start*, which this is not.
+/// Set every file under `dir` to 10 s old, and wait until its change time, which
+/// that moves to now, is old enough for `Stamp::settled`.
 fn age_tree(dir: &Path) {
     age_files(dir);
     age_change_times();
@@ -69,6 +66,43 @@ fn a_c_source_edit_is_not_fast_pathed() {
     assert_eq!(run(dir).trim(), "1");
     fs::write(dir.join("c/v.c"), "long cval(void) { return 2; }\n").expect("edit");
     assert_eq!(run(dir).trim(), "2");
+    #[cfg(unix)]
+    {
+        edit_unseen(&dir.join("c/v.c"), "return 2", "return 3");
+        assert_eq!(run(dir).trim(), "3");
+    }
+}
+
+/// Replace `from` by `to`, of the same length, in `path` and put its mtime back.
+fn edit_unseen(path: &Path, from: &str, to: &str) {
+    assert_eq!(from.len(), to.len());
+    let when = (fs::metadata(path).and_then(|meta| meta.modified())).expect("mtime");
+    let text = fs::read_to_string(path).expect("read");
+    assert!(text.contains(from));
+    fs::write(path, text.replace(from, to)).expect("edit");
+    (fs::File::options().write(true).open(path))
+        .and_then(|file| file.set_modified(when))
+        .expect("put the mtime back");
+}
+
+/// An edit that keeps the length and the mtime still moves the change time.
+#[test]
+fn an_edit_that_puts_the_mtime_back_rebuilds() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = tmp.path();
+    let main = dir.join("src/main.shiba");
+    fs::create_dir_all(dir.join("src")).expect("src");
+    fs::write(
+        dir.join("shiba.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("manifest");
+    fs::write(&main, "fn main() {\n    println(\"AAAA\")\n}\n").expect("main");
+    age_tree(dir);
+    assert_eq!(run(dir).trim(), "AAAA");
+    assert_eq!(run(dir).trim(), "AAAA");
+    edit_unseen(&main, "AAAA", "BBBB");
+    assert_eq!(run(dir).trim(), "BBBB");
 }
 
 /// A library `app` using the library `dep`; `body` is `app`'s `src/lib.shiba`.
@@ -127,8 +161,10 @@ fn build_lib(dir: &Path) -> (i32, &'static str) {
 /// warning, the replay), and an edit to a dependency or the manifest misses it.
 #[test]
 fn a_no_change_lib_build_skips_the_front_end_until_an_input_changes() {
+    // Off Unix no stamp is trusted, so the contents are compared.
+    let quiet = if cfg!(unix) { "fast-path" } else { "replay" };
     for (body, expect) in [
-        ("pub fn f() -> i32 {\n    dep::one() + 1\n}\n", "fast-path"),
+        ("pub fn f() -> i32 {\n    dep::one() + 1\n}\n", quiet),
         // A truncating cast warns, which rules the fast path out but not the replay.
         (
             "pub fn f(n: i64) -> i32 {\n    n as i32 + dep::one()\n}\n",

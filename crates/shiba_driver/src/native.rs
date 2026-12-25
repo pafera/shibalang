@@ -400,7 +400,7 @@ impl Session {
         // The script itself always counts: editing it re-runs it.
         let stale = std::iter::once(BUILD_SCRIPT).chain(named).any(|path| {
             fs::metadata(package_root.join(path))
-                .and_then(|meta| meta.modified())
+                .and_then(|meta| crate::resident::last_change(&meta))
                 .map_or(true, |time| time > stamp_time)
         });
         (!stale).then_some(directives)

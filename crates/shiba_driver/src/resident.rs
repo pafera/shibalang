@@ -86,6 +86,22 @@ impl Stamp {
     }
 }
 
+/// When a file last changed: its mtime or, on Unix, a later change time, which a
+/// writer that puts the mtime back moves.
+pub(crate) fn last_change(meta: &fs::Metadata) -> std::io::Result<SystemTime> {
+    let mtime = meta.modified()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let since = u64::try_from(meta.ctime()).unwrap_or(0);
+        let nanos = u32::try_from(meta.ctime_nsec()).unwrap_or(0);
+        let ctime = UNIX_EPOCH.checked_add(Duration::new(since, nanos));
+        Ok(ctime.map_or(mtime, |ctime| mtime.max(ctime)))
+    }
+    #[cfg(not(unix))]
+    Ok(mtime)
+}
+
 /// `time` as nanoseconds since the epoch, `0` before it.
 fn nanos(time: SystemTime) -> u128 {
     time.duration_since(UNIX_EPOCH)
@@ -718,12 +734,13 @@ impl Resident {
     }
 
     /// Remember the files `path`'s includes read, and what each held. The
-    /// stamps are taken after the reads, so a write since shows as unsettled.
+    /// stamps are taken after the reads, so a write since the build began shows
+    /// as unsettled.
     pub(crate) fn set_includes(&mut self, path: &Path, includes: Vec<(PathBuf, [u8; 32])>) {
+        let started = self.started();
         if let Some(entry) = self.files.get_mut(path) {
-            let now = SystemTime::now();
             entry.include_stamps = (includes.iter())
-                .map(|(path, _)| Stamp::of(path).and_then(|stamp| stamp.settled(now)))
+                .map(|(path, _)| Stamp::of(path).and_then(|stamp| stamp.settled(started)))
                 .collect();
             entry.includes = includes;
         }

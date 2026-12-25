@@ -43,7 +43,9 @@ impl Session {
         let mut files: Vec<&Path> = pkg.files.iter().map(|item| item.path.as_path()).collect();
         // The last build's tree stamp covered the files its includes read.
         files.extend(manifest.included.iter().map(PathBuf::as_path));
-        if manifest.tree != incremental::tree_stamp(&self.options, self.options.emit, &files) {
+        let started = self.build_started;
+        let tree = incremental::tree_stamp(&self.options, self.options.emit, &files, started);
+        if tree.is_none() || manifest.tree != tree {
             return None;
         }
         let artifacts = match self.options.emit {

@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use std::hash::Hasher;
 
@@ -20,6 +20,7 @@ use shiba_hir::{DefId, DefKind, Package};
 use shiba_span::{FileId, SourceMap, Span};
 use siphasher::sip128::{Hasher128, SipHasher13};
 
+use crate::resident::Stamp;
 use crate::Options;
 
 /// Bumped whenever a key's inputs or the manifest's shape change.
@@ -2841,11 +2842,15 @@ pub struct Keys {
 /// record one.
 ///
 /// It covers the global key (the options, the compiler's identity and the
-/// file paths), the emit mode and each file's length and mtime. A file
-/// modified within two seconds of now is "racy" — a later edit in the same
-/// second would keep its mtime — so no stamp is recorded then.
-#[must_use]
-pub fn tree_stamp(options: &Options, emit: crate::Emit, files: &[&Path]) -> Option<Key> {
+/// file paths), the emit mode and each file's stamp. One that is not
+/// [`Stamp::settled`] at `started`, when the build began, may have changed
+/// since the build read it, so there is no stamp then. Off Unix there never is.
+pub(crate) fn tree_stamp(
+    options: &Options,
+    emit: crate::Emit,
+    files: &[&Path],
+    started: SystemTime,
+) -> Option<Key> {
     let mut hasher = KeyHash::new();
     field(&mut hasher, &CACHE_FORMAT.to_le_bytes());
     let global = GlobalKey {
@@ -2856,18 +2861,12 @@ pub fn tree_stamp(options: &Options, emit: crate::Emit, files: &[&Path]) -> Opti
     .key();
     field(&mut hasher, global.0.as_slice());
     field(&mut hasher, format!("{emit:?}").as_bytes());
-    let now = SystemTime::now();
-    let mut racy = false;
     for path in files {
-        let meta = fs::metadata(path).ok()?;
-        let mtime = meta.modified().ok()?;
-        let age = now.duration_since(mtime).unwrap_or_default();
-        racy |= age < Duration::from_secs(2);
+        let stamp = Stamp::of(path)?.settled(started)?;
         field(&mut hasher, path.to_string_lossy().as_bytes());
-        field(&mut hasher, &meta.len().to_le_bytes());
-        field(&mut hasher, &mtime_nanos(mtime).to_le_bytes());
+        field(&mut hasher, format!("{stamp:?}").as_bytes());
     }
-    (!racy).then(|| finish(hasher))
+    Some(finish(hasher))
 }
 
 fn mtime_nanos(time: SystemTime) -> u128 {

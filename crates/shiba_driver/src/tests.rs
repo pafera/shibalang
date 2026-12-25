@@ -3260,3 +3260,20 @@ fn the_link_directives_in_use_are_accepted() {
     assert!(super::is_link_search("my libs -x"));
     assert!(!super::is_link_search(" -Wl,-x"));
 }
+
+/// A file saved while a build runs is not stamped with what the build made of
+/// its old text, however long the build runs on.
+#[cfg(unix)]
+#[test]
+fn a_file_saved_during_a_build_leaves_no_tree_stamp() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("main.shiba");
+    let started = std::time::SystemTime::now();
+    std::fs::write(&path, "fn main() {}\n").expect("save");
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    let stamp = |started| {
+        crate::incremental::tree_stamp(&Options::default(), Emit::Check, &[path.as_path()], started)
+    };
+    assert!(stamp(started).is_none());
+    assert!(stamp(std::time::SystemTime::now()).is_some());
+}
