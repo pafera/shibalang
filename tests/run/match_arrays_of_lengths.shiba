@@ -1,0 +1,14 @@
+//! stdout:
+//! Some(9) Some(2) Some(3) Some(0)
+//! exit: 0
+// An arm that returns leaves the expected type to the arms after it.
+fn f(c: &str) -> Option<usize> {
+    let allowed: &[&str] = match c {
+        "E" => return Some(9)
+        "A" => &["a", "b"]
+        "B" => &["a", "b", "c"]
+        _ => &[]
+    }
+    Some(allowed.len())
+}
+fn main() { println("{:?} {:?} {:?} {:?}", f("E"), f("A"), f("B"), f("")) }

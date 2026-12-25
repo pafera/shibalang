@@ -262,7 +262,7 @@ pub struct Crate {
     /// Where each name brought in by `use` comes from.
     pub imported: BTreeMap<String, BTreeSet<Vec<String>>>,
     /// The words of the type or first value of each static, function, parameter
-    /// and local, and of each field by `.name`: one set for each declaration.
+    /// and local, and of each field by `.name` (`Type.0`): one set for each declaration.
     pub typed: BTreeMap<String, Vec<BTreeSet<String>>>,
     /// The words of what each function returns.
     pub returns: BTreeMap<String, Vec<BTreeSet<String>>>,
@@ -368,6 +368,15 @@ impl<'ast> Visit<'ast> for Typed<'_> {
         if let Some(name) = &field.ident {
             self.add(&format!(".{name}"), &field.ty);
         }
+    }
+
+    fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
+        if let syn::Fields::Unnamed(fields) = &item.fields {
+            for (at, field) in fields.unnamed.iter().enumerate() {
+                self.add(&format!("{}.{at}", item.ident), &field.ty);
+            }
+        }
+        visit::visit_item_struct(self, item);
     }
 
     fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {

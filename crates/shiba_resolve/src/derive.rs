@@ -6,8 +6,8 @@
 //! generated code points at `#[derive(Name)]` in the real file.
 
 use shiba_ast::{
-    Attr, AttrArg, Bound, File, GenericParam, Ident, Item, ItemKind, Lit, StructKind, Type,
-    TypeKind, VariantKind,
+    Attr, AttrArg, Bound, File, GenericParam, Ident, Item, ItemKind, Lit, Mutability, StructKind,
+    Type, TypeKind, VariantKind,
 };
 use shiba_diag::{codes, Diagnostic, ErrorSink};
 use shiba_lexer::{source_name, tokenize};
@@ -1286,6 +1286,10 @@ fn generate(target: &Target, trait_: &str) -> String {
                     .map(|(index, field)| {
                         let place = side.place(field, index);
                         match field.class {
+                            // `.clone()` on it would find the `Clone` of what it refers to.
+                            _ if matches!(field.ty.kind, TypeKind::Ref(_, Mutability::Not, _)) => {
+                                place
+                            }
                             Class::Other => format!("{place}.clone()"),
                             _ => place,
                         }

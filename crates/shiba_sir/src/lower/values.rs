@@ -427,19 +427,22 @@ impl Lowerer<'_, '_> {
             Some(data) => data.fields.iter().map(|field| field.name).collect(),
             None => Vec::new(),
         };
+        // The values in the order written, then the base, as Rust does.
+        let mut given: Vec<Option<Operand>> = vec![None; names.len()];
+        for (field, value) in fields {
+            let value = self.pinned(value);
+            if let Some(index) = names.iter().position(|name| *name == field.name) {
+                given[index].get_or_insert(value);
+            }
+        }
         let base_place = base.map(|base| self.base_place(base));
         let mut operands = Vec::with_capacity(names.len());
-        for (index, name) in names.iter().enumerate() {
-            match fields.iter().find(|(field, _)| field.name == *name) {
-                Some((_, value)) => operands.push(self.pinned(value)),
-                None => match &base_place {
-                    Some(place) => {
-                        let value = self.read(place.field(index as u32));
-                        operands.push(value);
-                    }
-                    None => operands.push(self.unit()),
-                },
-            }
+        for (index, value) in given.into_iter().enumerate() {
+            operands.push(match (value, &base_place) {
+                (Some(value), _) => value,
+                (None, Some(place)) => self.read(place.field(index as u32)),
+                (None, None) => self.unit(),
+            });
         }
         let aggregate = AggKind::Adt(adt, variant, substs);
         self.assign(dest, Rvalue::Aggregate(aggregate, operands));

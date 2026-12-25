@@ -1,0 +1,47 @@
+//! stdout:
+//! 9
+//! st lit st st [[1, 2, 3], [2, 3], [1, 2, 3]] ["st", "boxed", "st"] ["boxed", "st", "lit"]
+//! 2
+//! st lit st st [[1, 2, 3], [2, 3], [1, 2, 3]] ["st", "boxed", "st"] ["boxed", "st", "lit"]
+//! 2
+//! st lit st st [[1, 2, 3], [2, 3], [1, 2, 3]] ["st", "boxed", "st"] ["boxed", "st", "lit"]
+//! 2
+//! st lit st st [[1, 2, 3], [2, 3], [1, 2, 3]] ["st", "boxed", "st"] ["boxed", "st", "lit"]
+//! 2
+//! st lit lit st [[1, 2, 3], [2, 3], [1, 2, 3]] ["st", "boxed", "st"] ["boxed", "st", "lit"]
+//! 2
+//! st lit lit st [[1, 2, 3], [2, 3], [1, 2, 3]] ["st", "boxed", "st"] ["boxed", "st", "lit"]
+//! 2
+//! ["st", "x", "y"]
+//! st
+//! true
+//! exit: 0
+// Elements and branches of `&String` and `&str` join as `&str`, as in Rust.
+fn pick(n: i32, s: &String, t: &str) -> usize {
+    let a = if n > 0 { s } else { t }
+    let b = if n > 0 { t } else { s }
+    let c = match n { 0 => return 9, 1 => s, 2 => &s.clone(), 3 => { let q = s; q }, 4 => if n > 9 { s } else { s }, _ => t }
+    let e = match n { 0 => t, _ => s }
+    let v = vec![1, 2, 3]
+    let w = [&v, &v[1..], v.as_slice()]
+    let bx = Box::new("boxed".to_string())
+    let z = [s, &bx, s]
+    let y = [&bx, s, "lit"]
+    println("{a} {b} {c} {e} {:?} {:?} {:?}", w, z, y)
+    a.len()
+}
+fn gen(c: bool, s: &String) -> Vec<String> {
+    let mut out = Vec::new()
+    for v in [s, "x", if c { s } else { "y" }] { out.push(v.to_string()) }
+    out
+}
+fn main() {
+    let s = "st".to_string()
+    for n in 0..7 { println("{}", pick(n, &s, "lit")) }
+    println("{:?}", gen(false, &s))
+    let o = Some(&s)
+    let r = match o { Some(x) => x, None => "none" }
+    println("{r}")
+    let same = [&s, &s]
+    println("{}", same[0].capacity() >= 2)
+}

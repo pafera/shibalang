@@ -1,0 +1,23 @@
+//! stdout:
+//! 3
+//! 3
+//! 0
+//! exit: 0
+// A derived `Clone` copies a reference, though what it refers to is `Clone` too.
+#[derive(Clone)]
+struct Place { pub n: i32 }
+#[derive(Clone, Copy)]
+struct Ask<'a> { pub place: &'a Place }
+#[derive(Clone)]
+enum En<'a> { A(&'a Place), B { m: &'a Free } }
+#[derive(Clone)]
+struct Free {}
+fn main() {
+    let p = Place { n: 3 }
+    let a = Ask { place: &p }
+    println("{}", a.clone().place.n)
+    let f = Free {}
+    for e in [En::A(&p), En::B { m: &f }] {
+        println("{}", match e.clone() { En::A(p) => p.n, En::B { m: _ } => 0 })
+    }
+}

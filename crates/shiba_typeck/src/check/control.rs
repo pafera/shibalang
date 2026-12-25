@@ -2,8 +2,8 @@
 
 use super::{
     codes, exhaust, fn_item_tail, probe, Checker, CondPart, DefId, DefKind, Diagnostic, ExprKind,
-    Fix, GenericArg, HirBlock, HirExpr, HirPat, HirType, InferCtxt, IntTy, Label, Package, Res,
-    Span, Substs, Symbol, TraitRef, Ty, TyKind, VarKind, MAX_GUARDED_ALTERNATIVES,
+    Fix, GenericArg, HirBlock, HirExpr, HirPat, HirType, InferCtxt, IntTy, Label, Mutability,
+    Package, Res, Span, Substs, Symbol, TraitRef, Ty, TyKind, VarKind, MAX_GUARDED_ALTERNATIVES,
 };
 
 impl Checker<'_, '_> {
@@ -66,6 +66,19 @@ impl Checker<'_, '_> {
                     elem = pointer;
                 } else {
                     self.unify_expect(elem, ty, item.span);
+                }
+                continue;
+            }
+            if expected_elem.is_none() && self.joins_by_deref(elem) {
+                let ty = self.check_expr(item, None);
+                match self.join_deref(elem, ty) {
+                    Some(target) => {
+                        for item in &items[..at] {
+                            self.deref_tail(item, target);
+                        }
+                        elem = target;
+                    }
+                    None => self.join_behind(elem, ty, item),
                 }
                 continue;
             }
@@ -310,11 +323,20 @@ impl Checker<'_, '_> {
             };
         }
         // Two function items join as a `fn` pointer.
+        let by_deref = expected.is_none() && self.joins_by_deref(then_ty);
         let wanted = match expected {
-            None if self.joins_as_pointer(then_ty) => None,
+            None if by_deref || self.joins_as_pointer(then_ty) => None,
             _ => expected.or(Some(then_ty)),
         };
         let else_ty = self.check_expr(otherwise, wanted);
+        if by_deref {
+            if let Some(target) = self.join_deref(then_ty, else_ty) {
+                self.deref_block(then, target);
+                return target;
+            }
+            self.join_behind(then_ty, else_ty, otherwise);
+            return then_ty;
+        }
         if let Some(pointer) = self.join_fn_items(then_ty, else_ty) {
             // A join is still a LUB, so an item's `for<'x>` pointer and
             // an instance have none.
@@ -411,11 +433,29 @@ impl Checker<'_, '_> {
                 all_never = all_never && self.is_never(ty);
                 continue;
             }
-            let wanted = match result {
+            // A diverging arm says nothing about the type.
+            let known = result.filter(|&ty| !self.is_never(self.infcx.resolve(ty)));
+            let by_deref = match known {
+                Some(ty) if expected.is_none() && self.joins_by_deref(ty) => Some(ty),
+                _ => None,
+            };
+            let wanted = match known {
                 Some(ty) if expected.is_none() && self.joins_as_pointer(ty) => None,
-                _ => result.or(expected),
+                _ if by_deref.is_some() => None,
+                _ => known.or(expected),
             };
             let arm_ty = self.check_block(&arm.body, wanted, false, false);
+            if let Some(previous) = by_deref {
+                if let Some(target) = self.join_deref(previous, arm_ty) {
+                    for arm in &arms[..at] {
+                        self.deref_block(&arm.body, target);
+                    }
+                    result = Some(target);
+                } else if !self.join_behind_block(previous, arm_ty, &arm.body) {
+                    self.unify_expect(previous, arm_ty, arm.span);
+                }
+                continue;
+            }
             let joined = result.and_then(|previous| self.join_fn_items(previous, arm_ty));
             if let Some(pointer) = joined {
                 // As in `if`, the join owes the LUB check.
@@ -573,6 +613,93 @@ impl Checker<'_, '_> {
         let output = substs.subst(tcx, sig.output);
         let pointer = tcx.intern(TyKind::FnPtr(inputs, output));
         Some(self.normalize(pointer))
+    }
+
+    /// Whether `ty` is a `&` of a type with a `Deref`: the next branch may be a `&` of
+    /// its target, which both join as (`[&string, "a"]`).
+    pub(super) fn joins_by_deref(&mut self, ty: Ty) -> bool {
+        match self.tcx().kind(self.infcx.resolve(ty)) {
+            TyKind::Ref(_, Mutability::Not, inner) => {
+                let inner = self.infcx.resolve(inner);
+                matches!(self.tcx().kind(inner), TyKind::Adt(..))
+                    && (probe::deref_once(self.ctxt, inner).is_some()
+                        || self.overloaded_deref(inner).is_some())
+            }
+            _ => false,
+        }
+    }
+
+    /// The type of `next` when `previous` coerces to it by `Deref`.
+    pub(super) fn join_deref(&mut self, previous: Ty, next: Ty) -> Option<Ty> {
+        let next = self.infcx.resolve(next);
+        let TyKind::Ref(_, _, from) = self.tcx().kind(self.infcx.resolve(previous)) else {
+            return None;
+        };
+        let TyKind::Ref(region, _, to) = self.tcx().kind(next) else {
+            return None;
+        };
+        let to = self.infcx.resolve(to);
+        if matches!(self.tcx().kind(to), TyKind::Infer(_)) || self.could_unify(from, to) {
+            return None;
+        }
+        let found = self.deref_chain(from, to, Mutability::Not);
+        found.then(|| self.tcx().intern(TyKind::Ref(region, Mutability::Not, to)))
+    }
+
+    /// Relate a branch checked with no expectation to the type before it.
+    fn join_behind(&mut self, previous: Ty, ty: Ty, expr: &HirExpr) {
+        if self.join_deref(ty, previous).is_some() {
+            self.deref_tail(expr, previous);
+        } else {
+            self.unify_expect(previous, ty, expr.span);
+        }
+    }
+
+    fn join_behind_block(&mut self, previous: Ty, ty: Ty, block: &HirBlock) -> bool {
+        let joins = self.join_deref(ty, previous).is_some();
+        if joins {
+            self.deref_block(block, previous);
+        }
+        joins
+    }
+
+    /// Coerce the reference `block` ends in to `target`.
+    fn deref_block(&mut self, block: &HirBlock, target: Ty) {
+        if let Some(tail) = &block.tail {
+            if self.deref_tail(tail, target) {
+                self.record(block.id, target);
+            }
+        }
+    }
+
+    fn deref_tail(&mut self, expr: &HirExpr, target: Ty) -> bool {
+        let key = self.hir(expr.id);
+        let Some(&natural) = self.results.expr_ty.get(&key) else {
+            return false;
+        };
+        if self.is_never(self.infcx.resolve(natural)) {
+            return false;
+        }
+        match &expr.kind {
+            ExprKind::Block(block) | ExprKind::Unsafe(block) => self.deref_block(block, target),
+            ExprKind::If(_, then, otherwise) | ExprKind::IfChain(_, then, otherwise) => {
+                self.deref_block(then, target);
+                if let Some(otherwise) = otherwise {
+                    self.deref_tail(otherwise, target);
+                }
+            }
+            ExprKind::Match(_, arms) => {
+                for arm in arms {
+                    self.deref_block(&arm.body, target);
+                }
+            }
+            ExprKind::Ref(..) => {}
+            _ => {
+                self.results.ref_coerced_from.entry(key).or_insert(natural);
+            }
+        }
+        self.record(expr.id, target);
+        true
     }
 
     /// Make the function item `block` ends in the `fn` pointer `pointer`.

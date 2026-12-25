@@ -1,10 +1,11 @@
 //! The rewrites the syntax alone proves right (docs/design/importer.md §5.4). Each pass
 //! parses the last one's text, so no rule sees another's half-made edits.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use quote::ToTokens;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
@@ -306,6 +307,8 @@ fn names(text: &str, file: &syn::File, crates: &Crate, edits: &mut Edits, out: &
     Names {
         text,
         given: BTreeMap::new(),
+        near: BTreeMap::new(),
+        of: None,
         crates,
         holders: comments::holders(file),
         edits,
@@ -318,6 +321,10 @@ struct Names<'a> {
     text: &'a str,
     /// Locals by the function that gives them.
     given: BTreeMap<String, String>,
+    /// The words of the types of this function's parameters.
+    near: BTreeMap<String, BTreeSet<String>>,
+    /// The type whose `impl` this is.
+    of: Option<String>,
     crates: &'a Crate,
     holders: Vec<Range<usize>>,
     edits: &'a mut Edits,
@@ -509,6 +516,38 @@ impl<'ast> Visit<'ast> for Names<'_> {
             self.keyword(range(word));
         }
         visit::visit_signature(self, signature);
+        self.near.clear();
+        for input in &signature.inputs {
+            if let syn::FnArg::Typed(input) = input {
+                if let Some(name) = single(&input.pat) {
+                    let mut found = BTreeSet::new();
+                    crate::names::words(input.ty.to_token_stream(), &mut found);
+                    self.near.insert(name.to_string(), found);
+                }
+            }
+        }
+    }
+
+    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+        let of = match &*item.self_ty {
+            syn::Type::Path(ty) => Some(last_name(&ty.path)),
+            _ => None,
+        };
+        let outer = std::mem::replace(&mut self.of, of);
+        visit::visit_item_impl(self, item);
+        self.of = outer;
+    }
+
+    /// `fn lock(&self) -> LockResult<..> { self.0.lock() }`
+    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+        visit::visit_impl_item_fn(self, item);
+        let mut found = BTreeSet::new();
+        crate::names::words(item.sig.output.to_token_stream(), &mut found);
+        if self.crates.in_words(&found, "LockResult") {
+            if let Some(syn::Stmt::Expr(last, None)) = item.block.stmts.last() {
+                self.guard(last);
+            }
+        }
     }
 
     fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {
@@ -612,6 +651,7 @@ impl<'ast> Visit<'ast> for Names<'_> {
             && lock.args.is_empty()
             && call.args.len() == 1
             && call.args.first().is_some_and(is_into_inner)
+            && !self.is_own_lock(lock)
         {
             self.edits.replace(range(&lock.method), new);
             let gap = range(lock).end..range(call).end;
@@ -646,6 +686,7 @@ impl<'ast> Visit<'ast> for Names<'_> {
 
     fn visit_pat_ident(&mut self, name: &'ast syn::PatIdent) {
         self.given.remove(&name.ident.to_string());
+        self.near.remove(&name.ident.to_string());
         visit::visit_pat_ident(self, name);
     }
 
@@ -772,12 +813,72 @@ impl Names<'_> {
             "read" | "write" => "RwLock",
             _ => return,
         };
-        let known = owner(&call.receiver).is_some_and(|name| self.crates.all_have(&name, kind));
-        if !call.args.is_empty() || !known {
+        if !call.args.is_empty() || !self.holds(&call.receiver, kind) {
             return;
         }
         self.edits.after(range(&call.method).end, "_result");
         self.count("R16 locks as a `Result`");
+    }
+
+    /// Whether `value` is known to be a `kind`, by its declaration or by what a local is made of.
+    fn holds(&self, value: &Expr, kind: &str) -> bool {
+        if let Expr::Field(field) = value {
+            if let syn::Member::Unnamed(at) = &field.member {
+                let has =
+                    |name: &String| self.crates.all_have(&format!("{name}.{}", at.index), kind);
+                return match &*field.base {
+                    Expr::Path(path) if path.path.is_ident("self") => {
+                        self.of.as_ref().is_some_and(has)
+                    }
+                    base => owner(base).is_some_and(|name| match self.near.get(&name) {
+                        Some(words) => words.iter().any(has),
+                        None => (self.crates.typed.get(&name))
+                            .is_some_and(|all| all.iter().all(|words| words.iter().any(has))),
+                    }),
+                };
+            }
+        }
+        let Some(name) = owner(value) else {
+            return false;
+        };
+        if self.crates.all_have(&name, kind) {
+            return true;
+        }
+        if !matches!(value, Expr::Path(_)) {
+            return false;
+        }
+        if let Some(words) = self.near.get(&name) {
+            return self.crates.in_words(words, kind);
+        }
+        if let Some(from) = self.given.get(&name) {
+            if self.crates.all_return(from, kind) {
+                return true;
+            }
+        }
+        // `let a = Arc::clone(&state.a);`
+        let made = |words: &BTreeSet<String>| {
+            self.crates.in_words(words, kind)
+                || words
+                    .iter()
+                    .any(|word| self.crates.all_have(&format!(".{word}"), kind))
+        };
+        (self.crates.typed.get(&name)).is_some_and(|all| all.iter().all(made))
+    }
+
+    /// Whether `lock` is on a type of the project's own that has a method of that name.
+    fn is_own_lock(&self, lock: &syn::ExprMethodCall) -> bool {
+        let name = lock.method.to_string();
+        let own = |words: &BTreeSet<String>| {
+            !["Mutex", "RwLock"]
+                .iter()
+                .any(|kind| self.crates.in_words(words, kind))
+                && words.iter().any(|word| self.crates.defined.contains(word))
+        };
+        self.crates.methods.contains(&name)
+            && owner(&lock.receiver).is_some_and(|on| match self.near.get(&on) {
+                Some(words) => own(words),
+                None => (self.crates.typed.get(&on)).is_some_and(|all| all.iter().all(own)),
+            })
     }
 
     /// Whether `call` waits on a `Condvar` of `std`. A receiver of unknown type counts if
@@ -1767,7 +1868,7 @@ mod tests {
     fn r16_wraps_only_what_is_a_lock() {
         let types = "type Shared = Arc<Mutex<i32>>;\nstatic S: RwLock<i32> = RwLock::new(1);\n\
                      struct A { m: Mutex<i32>, s: Shared, ws: Socket, two: Mutex<i32> }\n\
-                     struct B { two: File }\nfn reg() -> &'static Mutex<i32> { &R }\n";
+                     struct B { two: File }\nstruct Cell(Arc<Mutex<i32>>);\nfn reg() -> &'static Mutex<i32> { &R }\n";
         let new = |body: &str| {
             let text = format!("{types}fn f(a: &A) {{\n{body}\n}}\n");
             let file = tree::parse(&text, syn::parse_file).expect("Rust");
@@ -1801,6 +1902,14 @@ mod tests {
                 "let Ok(g) = S.read_result() else { return; };",
             ),
             (
+                "let s = Arc::clone(&a.m); let g = s.lock().map_err(|_| 1)?;",
+                "let s = Arc::clone(&a.m); let g = s.lock_result().map_err(|_| 1)?;",
+            ),
+            (
+                "let c = Cell::new(); c.0.lock().ok();",
+                "let c = Cell::new(); c.0.lock_result().ok();",
+            ),
+            (
                 "let m = Mutex::new(1); m.lock()?;",
                 "let m = Mutex::new(1); m.lock_result()?;",
             ),
@@ -1823,6 +1932,28 @@ mod tests {
             new("a.m.lock().await.ok();"),
             ("a.m.lock().ok();".to_string(), 0)
         );
+    }
+
+    #[test]
+    fn r16_keeps_a_lock_of_the_projects_own() {
+        let text = "type Held<'a> = LockResult<MutexGuard<'a, i32>>;\nstruct Own(Mutex<i32>);\n\
+                    impl Own {\n    fn lock(&self) -> Held<'_> {\n        self.0.lock()\n    }\n}\n\
+                    static O: Own = Own::new();\n\
+                    fn f(m: &Mutex<i32>) {\n    O.lock().unwrap_or_else(|e| e.into_inner());\n    \
+                    m.lock().unwrap_or_else(|e| e.into_inner());\n    m.lock().ok();\n}\n";
+        let file = tree::parse(text, syn::parse_file).expect("Rust");
+        let mut crates = crate::names::Crate::default();
+        crates.add(&file, text.parse().expect("tokens"));
+        let out = super::rewrite(text, &crates)
+            .expect("Rust")
+            .expect("still Rust");
+        let wanted = (text.replace("self.0.lock()", "self.0.lock_result()"))
+            .replace(
+                "m.lock().unwrap_or_else(|e| e.into_inner())",
+                "m.lock_ignore_poison()",
+            )
+            .replace("m.lock().ok()", "m.lock_result().ok()");
+        assert_eq!(out.text, wanted);
     }
 
     #[test]

@@ -1,0 +1,42 @@
+//! stdout:
+//! 1
+//! 2
+//! 3
+//! 2 3 1
+//! 4
+//! base
+//! 7 4 9
+//! a b 2
+//! 4
+//! Some("stopped at 5")
+//! exit: 0
+// The fields of a struct literal are evaluated as written, then its base.
+struct T { a: i32, b: i32, c: i32 }
+struct U { list: Vec<String>, joined: String }
+
+fn say(n: i32) -> i32 {
+    println("{n}")
+    n
+}
+
+fn base() -> T {
+    println("base")
+    T { a: 7, b: 8, c: 9 }
+}
+
+fn stop(n: i32) -> Result<i32, String> { Err(format("stopped at {n}")) }
+
+fn part() -> Result<T, String> {
+    Ok(T { c: say(4), a: stop(5)?, b: say(6) })
+}
+
+fn main() {
+    let t = T { c: say(1), a: say(2), b: say(3) }
+    println("{} {} {}", t.a, t.b, t.c)
+    let t = T { b: say(4), ..base() }
+    println("{} {} {}", t.a, t.b, t.c)
+    let list = vec!["a".to_string(), "b".to_string()]
+    let u = U { joined: list.join(" "), list }
+    println("{} {}", u.joined, u.list.len())
+    println("{:?}", part().err())
+}
