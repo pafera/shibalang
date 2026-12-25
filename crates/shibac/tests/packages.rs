@@ -142,6 +142,7 @@ every_package!(
     rs_rusqlite,
     rs_sha2,
     rs_sqlparser,
+    rs_sqlx,
     rs_sysinfo,
     rs_tauri,
     rs_tauri_plugin_dialog,

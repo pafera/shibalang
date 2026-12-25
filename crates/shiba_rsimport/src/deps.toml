@@ -117,6 +117,9 @@ drop = ["params"]
 differs = "`rusqlite`: `FromSql::column_result` takes a `Value`, and `ToSql` has `to_sql_value`; `Error` has the common variants only, and `FromSqlConversionFailure` holds text"
 package = "sqlite"
 
+[sqlx]
+differs = "`sqlx`: PostgreSQL only, over TCP; a hook of a pool is a plain closure; `Decimal` and the types of `chrono` are no columns yet; the text of some errors differs"
+
 [apple-native-keyring-store]
 differs = "`apple-native-keyring-store`: reads all open keychains, not the login keychain alone; a cancelled dialog is `NoStorageAccess`, not `PlatformFailure`; `keychain` may be `User` only"
 

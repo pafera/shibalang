@@ -133,6 +133,7 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R29 | write `std::thread::Scope<'scope, 'env>` as `Scope<'env>`; a helper whose threads borrow data for `'scope` does not compile until that is `'env` |
 | R30 | put a value in a block of its own: that of an object in a `json!`, where Rust drops what it leaves, such as a lock, at the end of the value; and `e` in `let P: T = e else { D }`, as shiba does not read that type |
 | R31 | make a function that only tests use, and that needs a crate with no form here, panic with the name of that crate, so that the other tests run |
+| R32 | with a bundled `rs_sqlx`: write `#[derive(FromRow)]`, `sqlx::Type`, `Encode` and `Decode` as the impls they stand for, with what `#[sqlx(..)]` says; a type with type parameters, a `#[cfg]` on a field, an attribute this does not know, or a row type of several fields keeps its derive, which does not compile; give a whole number without a type in `.bind(..)` and `.push_bind(..)` the suffix `i32`; write `Box::pin(async move { .. })` in a pool's hook as its block |
 
 R22, R23, R24, R26, R27 and R28 need the package. Without it that code stays, and `PORT.md` explains the shiba form.
 

@@ -27,6 +27,7 @@ mod rules;
 mod rusqlite;
 mod scopes;
 mod selects;
+mod sqlx;
 mod tauri;
 mod threads;
 mod tracing;
