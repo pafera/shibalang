@@ -192,6 +192,7 @@ every_package!(
     rs_plist,
     rs_portable_pty,
     rs_pulldown_cmark,
+    rs_qrcode,
     rs_rand,
     rs_redis,
     rs_regex,

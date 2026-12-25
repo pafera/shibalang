@@ -111,6 +111,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_plist`](rs_plist/README.md) | property lists, as `plist` |
 | [`rs_portable_pty`](rs_portable_pty/README.md) | programs in a terminal, as `portable-pty` |
 | [`rs_pulldown_cmark`](rs_pulldown_cmark/README.md) | Markdown to events and HTML, as `pulldown-cmark` 0.12 |
+| [`rs_qrcode`](rs_qrcode/README.md) | QR codes as SVG or text, as `qrcode` 0.14 |
 | [`rs_rand`](rs_rand/README.md) | the common part of `rand` 0.9 |
 | [`rs_redis`](rs_redis/README.md) | Redis client, as `redis` 0.27 |
 | [`rs_regex`](rs_regex/README.md) | regular expressions, as `regex` |

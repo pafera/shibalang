@@ -27,6 +27,6 @@ fn main() {
     let b = Jobs { list: std::cell::RefCell::new(Vec::new()) }
     b.keep(fn() { s.len() })
     let d: Box<dyn Show> = Box::new(b)
-    drop(s) //~ E0804 29:5
+    drop(s) //~ E0804 30:5
     println!("{}", d.show())
 }
