@@ -130,6 +130,7 @@ What is different on Windows:
 | Unix permission bits, users, `umask`, resource limits | not supported; Windows files only have the read-only flag |
 | Symbolic links | need Developer Mode or an elevated shell, as in Rust |
 | `TcpStream::shutdown(Shutdown::Read)` | does not wake a thread that is waiting in a read; `Shutdown::Both` does |
+| Writing to a TCP connection that the other side closed | can discard what was received and not yet read; read first |
 | `--sanitize` | not available |
 | `shibac daemon` | not available; every command compiles by itself |
 | Other targets | cross-building from Windows to another Windows target, or to Windows from another system, is `E1017` |
