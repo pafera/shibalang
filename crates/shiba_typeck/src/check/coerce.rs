@@ -376,13 +376,12 @@ impl Checker<'_, '_> {
     /// `actual` as a raw pointer of `mutability`, when it already is one.
     ///
     /// A mutable raw pointer relaxes to a constant one, and a reference
-    /// becomes a raw pointer of its own mutability or a constant one.
+    /// becomes a raw pointer, a mutable one only if it is `&mut`.
     pub(super) fn pointer(&self, mutability: Mutability, actual: Ty) -> Option<Ty> {
         let tcx = self.tcx();
         let inner = match tcx.kind(actual) {
-            TyKind::Ptr(Mutability::Mut, inner) => inner,
-            TyKind::Ref(_, Mutability::Not, inner) => inner,
-            TyKind::Ref(_, Mutability::Mut, inner) if mutability == Mutability::Mut => inner,
+            TyKind::Ptr(Mutability::Mut, inner) | TyKind::Ref(_, Mutability::Mut, inner) => inner,
+            TyKind::Ref(_, Mutability::Not, inner) if !mutability.is_mut() => inner,
             _ => return None,
         };
         Some(tcx.intern(TyKind::Ptr(mutability, inner)))

@@ -1,0 +1,12 @@
+// The pointer holds no borrow (tests/run/ref_to_const_pointer.shiba); the `&'static` beside it does.
+struct Both {
+    from: *const i32
+    name: &'static i32
+}
+
+fn main() {
+    let x = 1
+    let shared = &x
+    let both = Both { from: shared, name: shared } //~ E0810 10:16
+    println("{}", both.name)
+}
