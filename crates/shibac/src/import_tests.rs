@@ -96,7 +96,7 @@ pub fn run(
     // A signal ends what runs first, then this.
     outlive_signals();
     let mut notes = Vec::new();
-    let made = tempfile::Builder::new().prefix("shibac-tests-").tempdir();
+    let made = private("shibac-tests-", &std::env::temp_dir());
     let compared = made.map_err(|why| why.to_string()).and_then(|made| {
         let run = made
             .path()
@@ -140,6 +140,18 @@ pub fn run(
             }
         }
     }
+}
+
+/// A new directory in `dir` that only the user can enter, whatever the umask is.
+fn private(prefix: &str, dir: &Path) -> std::io::Result<tempfile::TempDir> {
+    let mut made = tempfile::Builder::new();
+    made.prefix(prefix);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        made.permissions(fs::Permissions::from_mode(0o700));
+    }
+    made.tempdir_in(dir)
 }
 
 impl Results {
@@ -560,8 +572,20 @@ impl Run<'_> {
             .unwrap_or_else(|| format!("{}@{}", text("name"), text("version"))))
     }
 
+    /// Let git in what `command` starts find no repository of the user.
+    fn no_git(&self, command: &mut Command) {
+        for name in GIT {
+            command.env_remove(name);
+        }
+        let above = [&self.at, self.dest.parent().unwrap_or(self.dest)];
+        if let Ok(above) = std::env::join_paths(above) {
+            command.env(CEILING, above);
+        }
+    }
+
     /// What `cargo` prints.
     fn cargo(&self, mut cargo: Command) -> Result<String, String> {
+        self.no_git(&mut cargo);
         cargo
             .env("CARGO_TARGET_DIR", self.at.join("target"))
             .env("CARGO_TERM_COLOR", "never");
@@ -604,7 +628,7 @@ impl Run<'_> {
         let host = String::from_utf8_lossy(&host.0.stdout).into_owned();
         let host = host.lines().find_map(|line| line.strip_prefix("host: "));
         let host = host.ok_or("`rustc` does not say its host")?;
-        let ways = tempfile::tempdir_in(&self.at).map_err(|why| why.to_string())?;
+        let ways = private("ways-", &self.at).map_err(|why| why.to_string())?;
         let own = std::env::current_exe().map_err(|why| why.to_string())?;
         let runner = [&own, Path::new(RUNNER), ways.path()];
         let runner = runner.map(|part| part.to_string_lossy().into_owned());
@@ -650,7 +674,10 @@ impl Run<'_> {
                     {
                         return Err(format!("`{}` leads out of the copy", file.display()));
                     }
-                    fs::write(&file, table.to_string()).map_err(|why| why.to_string())?;
+                    // The original may be read-only, and so its copy.
+                    fs::remove_file(&file)
+                        .and_then(|()| fs::write(&file, table.to_string()))
+                        .map_err(|why| format!("`{}`: {why}", file.display()))?;
                 }
             }
         }
@@ -791,6 +818,7 @@ impl Run<'_> {
         let own = std::env::current_exe().map_err(|why| why.to_string())?;
         let dir = self.dest.join(&self.imported.packages[at].dir);
         let mut command = Command::new(own);
+        self.no_git(&mut command);
         command
             .args(["test", "--json", "--offline", "--no-daemon", "--target-dir"])
             .arg(self.at.join("shiba").join(at.to_string()))
@@ -1124,7 +1152,7 @@ fn passed_on(name: &str, value: &str) -> bool {
         "DYLD_",
         "LD_",
     ];
-    !["PATH", "PWD", "OLDPWD"].contains(&name)
+    !["PATH", "PWD", "OLDPWD", CEILING].contains(&name)
         && !not.iter().any(|start| name.starts_with(start))
         && std::env::var(name).as_deref() != Ok(value)
 }
@@ -1259,6 +1287,20 @@ fn cargo_home() -> Option<PathBuf> {
     home.or_else(|| Some(std::env::home_dir()?.join(".cargo")))
 }
 
+/// Where git looks for no repository, nor above.
+const CEILING: &str = "GIT_CEILING_DIRECTORIES";
+/// What names git's repository, or a part of it.
+const GIT: [&str; 8] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+];
+
 const TOOLCHAIN: [&str; 2] = ["rust-toolchain", "rust-toolchain.toml"];
 const CONFIG: [&str; 2] = [".cargo/config.toml", ".cargo/config"];
 
@@ -1272,6 +1314,10 @@ fn copied(
     to: &Path,
 ) -> Result<PathBuf, String> {
     let show = |path: &Path, why: std::io::Error| format!("`{}`: {why}", path.display());
+    // One in another is read with that.
+    let mut with = with.to_vec();
+    with.sort_unstable();
+    with.dedup_by(|dir, before| dir.starts_with(before));
     // Cargo and rustup also look above the project. Cargo reads its own directory anyway.
     let home = cargo_home();
     let above: Vec<PathBuf> = (source.ancestors().skip(1))
@@ -1309,7 +1355,12 @@ fn copied(
     };
     whole.retain(|(dir, _)| !within(dir));
     let mut linked = whole.clone();
-    let mut room = Room::default();
+    let mut room = Room {
+        own: parent(to),
+        link: None,
+        files: 0,
+        bytes: 0,
+    };
     for (from, to) in &whole {
         fs::create_dir_all(to).map_err(|why| show(to, why))?;
         duplicate(from, to, &mut linked, &mut room)?;
@@ -1326,7 +1377,8 @@ fn copied(
             .unwrap_or(text);
         fs::write(&new, text).map_err(|why| show(&new, why))?;
     }
-    let mut links = with.to_vec();
+    let back = links_back(&with, &whole, &room.own)?;
+    let mut links = with;
     while let Some(dir) = links.pop() {
         let new = at(&dir);
         // Cargo's own directory may be there, and a configuration in the copy is written to.
@@ -1334,8 +1386,19 @@ fn copied(
         if whole.iter().any(|(own, _)| dir.starts_with(own)) || new.is_symlink() || config {
             continue;
         }
+        if dir == room.own || dir.ends_with(".git") {
+            continue;
+        }
+        if let Some(real) = back.get(&dir) {
+            let real = in_copy(&linked, real).unwrap_or_else(|| at(real));
+            fs::create_dir_all(parent(&new)).map_err(|why| show(&new, why))?;
+            link(&real, &new).map_err(|why| show(&dir, why))?;
+            continue;
+        }
         let holds = |inner: &Path| inner.starts_with(&dir);
-        if whole.iter().any(|(own, _)| holds(own)) || above.iter().any(|file| holds(file)) {
+        if whole.iter().any(|(own, _)| holds(own))
+            || above.iter().chain(back.keys()).any(|file| holds(file))
+        {
             // A file of `above` is written already.
             if dir.is_dir() {
                 let entries = fs::read_dir(&dir).map_err(|why| show(&dir, why))?;
@@ -1351,6 +1414,56 @@ fn copied(
         }
     }
     Ok(at(source))
+}
+
+/// The links in `with` that lead to what is copied, or to a directory with it or with such
+/// a link, and where to. Nothing in `own` counts.
+fn links_back(
+    with: &[PathBuf],
+    whole: &[(PathBuf, PathBuf)],
+    own: &Path,
+) -> Result<BTreeMap<PathBuf, PathBuf>, String> {
+    let mut all = Vec::new();
+    let mut queue = with.to_vec();
+    while let Some(dir) = queue.pop() {
+        if interrupted() {
+            return Err("it was stopped".to_string());
+        }
+        if dir == own || whole.iter().any(|(from, _)| dir.starts_with(from)) {
+            continue;
+        }
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                queue.push(entry.path());
+            } else if kind.is_symlink() {
+                all.extend(entry.path().canonicalize().map(|real| (entry.path(), real)));
+            }
+        }
+    }
+    let mut back = BTreeMap::new();
+    loop {
+        let before = back.len();
+        for (path, real) in &all {
+            let found = (whole.iter())
+                .any(|(from, _)| real.starts_with(from) || from.starts_with(real))
+                || back.keys().any(|link: &PathBuf| link.starts_with(real));
+            if found && !back.contains_key(path) {
+                back.insert(path.clone(), real.clone());
+            }
+        }
+        if back.len() == before {
+            return Ok(back);
+        }
+    }
+}
+
+/// Where the copy of `real` is, if it is in one of the directories that are copied.
+fn in_copy(whole: &[(PathBuf, PathBuf)], real: &Path) -> Option<PathBuf> {
+    let copy = |(from, to): &(PathBuf, PathBuf)| Some(to.join(real.strip_prefix(from).ok()?));
+    whole.iter().find_map(copy)
 }
 
 /// A cargo configuration whose relative paths start at `dir`, to be read elsewhere.
@@ -1391,10 +1504,11 @@ fn rooted(text: &str, dir: &Path) -> Option<String> {
 const MOST: (usize, u64) = (100_000, 1 << 30);
 
 /// What was copied from there.
-#[derive(Default)]
 struct Room {
-    /// Whether a link was followed to here.
-    followed: bool,
+    /// The temporary directory, which is not copied.
+    own: PathBuf,
+    /// The link that was followed to here.
+    link: Option<PathBuf>,
     files: usize,
     bytes: u64,
 }
@@ -1404,9 +1518,10 @@ impl Room {
         self.files += 1;
         self.bytes += fs::metadata(file).map_or(0, |about| about.len());
         if self.files > MOST.0 || self.bytes > MOST.1 {
+            let link = self.link.as_deref().unwrap_or(file);
             return Err(format!(
-                "the links out of the project lead to too much to copy, as far as `{}`",
-                file.display()
+                "the link `{}` leads to too much to copy",
+                link.display()
             ));
         }
         Ok(())
@@ -1430,10 +1545,13 @@ fn duplicate(
         let (path, name) = (entry.path(), entry.file_name());
         let kind = entry.file_type().map_err(|why| show(&path, why))?;
         let new = to.join(&name);
+        // A file in a work tree or a submodule: git would find the repository by it.
+        if name == ".git" || path == room.own {
+            continue;
+        }
         let made = || {
             name == "target" && from.join("Cargo.toml").is_file()
                 || name == "node_modules"
-                || name == ".git"
                 || path.join("CACHEDIR.TAG").is_file()
         };
         if kind.is_dir() {
@@ -1442,25 +1560,29 @@ fn duplicate(
                 duplicate(&path, &new, whole, room)?;
             }
         } else if kind.is_file() {
-            if room.followed {
+            if room.link.is_some() {
                 room.take(&path)?;
             }
             fs::copy(&path, &new).map_err(|why| show(&path, why))?;
         } else if let Some(real) = path.canonicalize().ok().filter(|_| kind.is_symlink()) {
-            let copy =
-                |(from, to): &(PathBuf, PathBuf)| Some(to.join(real.strip_prefix(from).ok()?));
-            if let Some(copy) = whole.iter().find_map(copy) {
+            if real.starts_with(&room.own) {
+                continue;
+            }
+            if let Some(copy) = in_copy(whole, &real) {
                 link(&copy, &new).map_err(|why| show(&path, why))?;
             } else if real.is_file() {
-                room.take(&real)?;
+                room.take(&path)?;
                 fs::copy(&real, &new).map_err(|why| show(&path, why))?;
             } else if real.is_dir() && !made() {
                 fs::create_dir_all(&new).map_err(|why| show(&new, why))?;
                 // First, so a link back to it ends here.
                 whole.push((real.clone(), new.clone()));
-                let before = std::mem::replace(&mut room.followed, true);
+                let first = room.link.is_none();
+                room.link.get_or_insert(path);
                 duplicate(&real, &new, whole, room)?;
-                room.followed = before;
+                if first {
+                    room.link = None;
+                }
             }
         }
     }
