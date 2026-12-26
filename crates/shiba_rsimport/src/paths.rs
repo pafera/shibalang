@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 /// A directory outside the project that may be read.
 #[derive(Debug, Clone)]
 pub struct Outside {
-    /// Canonical.
+    /// Physical.
     pub real: PathBuf,
     /// The same from the project: `../lib`.
     pub from: PathBuf,
@@ -57,7 +57,7 @@ pub fn root(path: &Path) -> PathBuf {
     outside(path).map(|one| one.from).unwrap_or_default()
 }
 
-/// The canonical directory for `root(path)`.
+/// The physical directory for `root(path)`.
 pub fn real_root(source: &Path, path: &Path) -> PathBuf {
     outside(path).map_or_else(|| source.to_path_buf(), |one| one.real)
 }
@@ -189,11 +189,14 @@ pub fn relative(from: &Path, to: &Path) -> String {
     parts.join("/")
 }
 
+/// `path` as the findings write it, on Windows too.
+pub fn slashed(path: &Path) -> String {
+    path.display().to_string().replace('\\', "/")
+}
+
 /// Whether `path` exists and, links followed, stays inside its own root.
 pub fn inside(source: &Path, path: &Path) -> bool {
-    source
-        .join(path)
-        .canonicalize()
+    shiba_pkg::physical(&source.join(path))
         .is_ok_and(|real| real.starts_with(real_root(source, path)))
 }
 

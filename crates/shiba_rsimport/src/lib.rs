@@ -3,6 +3,7 @@
 
 mod absent;
 mod anyhow;
+mod aspaths;
 mod axum;
 mod behaviour;
 mod blocks;
@@ -71,9 +72,9 @@ pub struct Options {
     pub shibac: String,
     /// Directories of bundled packages, the first to look in first.
     pub bundled: Vec<PathBuf>,
-    /// Directories outside the project that may be read, canonical.
+    /// Directories outside the project that may be read, physical.
     pub with: Vec<PathBuf>,
-    /// Where the new project goes, canonical.
+    /// Where the new project goes, physical.
     pub dest: PathBuf,
     /// Runs the project's own derive macros; `None` leaves them.
     pub macros: Option<Runner>,
@@ -235,7 +236,7 @@ pub enum Error {
     Internal(String),
 }
 
-/// Read the Cargo project at `source`, a canonical directory.
+/// Read the Cargo project at `source`, a physical directory.
 pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     let mut findings = Vec::new();
     let _open = paths::Open::new(source, outside(source, &options.with));

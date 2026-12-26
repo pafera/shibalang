@@ -1286,7 +1286,7 @@ fn import_runs_no_script_of_a_package_it_uses() {
     ]);
     let import = |out: &str, more: &[&str]| {
         let args = [&["import", "rs", out, "--with", "far", "--json"], more].concat();
-        let (code, json, all) = shibac(dir.path(), &args);
+        let (code, json, all) = shibac(dir.path(), &[&args, crate::build_script_flag()].concat());
         assert_eq!(code, 0, "{all}");
         assert!(json["ok"].as_bool().is_some(), "{all}");
         fs::read_to_string(dir.path().join(out).join("PORT.md")).expect("read")
@@ -1301,7 +1301,10 @@ fn import_runs_no_script_of_a_package_it_uses() {
     }
     let port = import("c", &["--run-macros"]);
     assert!(port.contains("it ran"), "{port}");
-    let (code, _, all) = shibac(&dir.path().join("a"), &["check"]);
+    let (code, _, all) = shibac(
+        &dir.path().join("a"),
+        &[&["check"], crate::build_script_flag()].concat(),
+    );
     assert!(code != 0 && all.contains("it ran"), "{all}");
 }
 

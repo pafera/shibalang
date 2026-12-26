@@ -33,3 +33,18 @@ pub use semver::{Version, VersionReq};
 
 #[cfg(test)]
 mod tests;
+
+/// `path` made physical, as a process's working directory is: symlinks
+/// resolved, and on Windows without the `\\?\` prefix `canonicalize` adds
+/// to a drive path (a diagnostic names `C:\x`, not `\\?\C:\x`).
+pub fn physical(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    let path = path.canonicalize()?;
+    #[cfg(windows)]
+    if let Some(plain) = path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        let drive = plain.as_bytes();
+        if drive.len() >= 3 && drive[0].is_ascii_alphabetic() && &drive[1..3] == b":\\" {
+            return Ok(std::path::PathBuf::from(plain));
+        }
+    }
+    Ok(path)
+}

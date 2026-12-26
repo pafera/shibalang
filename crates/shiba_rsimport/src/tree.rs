@@ -140,7 +140,9 @@ impl Walk<'_> {
         match parse(&text, syn::parse_file) {
             Ok(file) => {
                 let mut macros = Vec::new();
-                children_of(&file.items, &[], false, &mut children, &mut macros);
+                // Its `#![cfg(..)]` is for them too.
+                let cfg = is_cfg(&file.attrs);
+                children_of(&file.items, &[], cfg, &mut children, &mut macros);
                 let mut local = LocalModules(Vec::new());
                 local.visit_file(&file);
                 for (name, line) in local.0 {

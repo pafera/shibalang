@@ -215,10 +215,10 @@ fn above(source: &Path, dir: &Path) -> Result<Option<(PathBuf, Table)>, String> 
             .filter(|at| paths::inside(source, &at.join(CARGO)))
             .ok_or_else(|| {
                 let at = source.join(dir).join(named);
-                let at = at.canonicalize().unwrap_or(at);
+                let at = shiba_pkg::physical(&at).unwrap_or(at);
                 format!(
                     "`{}` is of the workspace at `{named}`: name that too, with `--with {}`",
-                    dir.join(CARGO).display(),
+                    paths::slashed(&dir.join(CARGO)),
                     paths::argument(&at)
                 )
             })?;
@@ -253,13 +253,13 @@ fn wanted(real: &Path) -> PathBuf {
 /// Why the crate at `text` from `base` is left out, and the directory that `--with` needs.
 fn refused(source: &Path, base: &Path, text: &str) -> (String, Option<PathBuf>) {
     let dir = source.join(base).join(text);
-    let Ok(real) = dir.canonicalize() else {
+    let Ok(real) = shiba_pkg::physical(&dir) else {
         // A crate may have gone when the one above it became shiba.
         let above = (Path::new(text).ancestors().skip(1))
             .take_while(|at| at.file_name().is_some())
             .find(|at| source.join(base).join(at).join(MANIFEST).is_file());
         let why = above.map_or_else(String::new, |at| {
-            format!(", and `{}` is a shiba package now", at.display())
+            format!(", and `{}` is a shiba package now", paths::slashed(at))
         });
         return (format!("which is missing{why}; not imported"), None);
     };
@@ -290,7 +290,7 @@ fn refused(source: &Path, base: &Path, text: &str) -> (String, Option<PathBuf>) 
 /// The shiba package in the directory `text` from `base`, if there is one that may be
 /// read. The code calls it by its Cargo library's name, or else by `key`.
 fn shiba(source: &Path, base: &Path, text: &str, key: &str) -> Option<Result<Shiba, String>> {
-    let dir = paths::place(&source.join(base).join(text).canonicalize().ok()?)?;
+    let dir = paths::place(&shiba_pkg::physical(&source.join(base).join(text)).ok()?)?;
     let file = dir.join(MANIFEST);
     // The project itself is what is imported.
     if dir == Path::new("") || !readable(source, &file) {
@@ -339,7 +339,7 @@ fn needs(
         let shiba_pkg::DepSpec::Path { path, .. } = &dep.spec else {
             continue;
         };
-        let real = source.join(dir).join(path).canonicalize().ok();
+        let real = shiba_pkg::physical(&source.join(dir).join(path)).ok();
         let Some(dir) = real.and_then(|real| paths::place(&real)) else {
             continue;
         };
@@ -358,7 +358,7 @@ fn needs(
 fn reach(source: &Path, base: &Path, text: &str) -> Option<PathBuf> {
     let holds = |dir: &PathBuf| paths::inside(source, &dir.join(CARGO));
     // One directory may have several names, and must be one package.
-    let real = || paths::place(&source.join(base).join(text).canonicalize().ok()?);
+    let real = || paths::place(&shiba_pkg::physical(&source.join(base).join(text)).ok()?);
     paths::normalize(&base.join(text))
         .filter(holds)
         .or_else(|| real().filter(holds))
@@ -460,7 +460,10 @@ fn members(
             left.extend(with);
             findings.push(note(
                 Path::new(""),
-                format!("the member `{pattern}` is at `{text}`, {why}"),
+                format!(
+                    "the member `{pattern}` is at `{}`, {why}",
+                    paths::slashed(&dir)
+                ),
             ));
         }
     }
@@ -543,7 +546,7 @@ struct Reader<'a> {
 impl Reader<'_> {
     fn package(&self, dir: &Path, findings: &mut Vec<Finding>) -> Result<CargoPackage, String> {
         let table = manifest(self.source, dir)?;
-        let place = dir.join(CARGO).display().to_string();
+        let place = paths::slashed(&dir.join(CARGO));
         let package = table
             .get("package")
             .and_then(Value::as_table)
