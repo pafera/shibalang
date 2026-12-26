@@ -37,7 +37,7 @@ impl Checker<'_, '_> {
     /// A pointer's own `get`, which Rust's `Box` lacks and `Arc`/`Rc`
     /// lack too, yields to a trait's method for the pointer, then to a method of
     /// the pointee's, that takes `count` arguments (`s.get("v")` on an
-    /// `Arc<Settings>`). So does `Box::get_mut`. Rust has no inherent
+    /// `Arc<Settings>`). A trait that the file does not name comes last. So does `Box::get_mut`. Rust has no inherent
     /// `Arc::get` taking a key, so its method resolution reaches the pointee's
     /// through the deref; shiba's `Arc::get(&self) -> &T` matches the outer
     /// type first and would otherwise shadow it.
@@ -81,9 +81,20 @@ impl Checker<'_, '_> {
                 .fn_sig(candidate.def)
                 .is_some_and(|sig| sig.inputs.len() == count + 1)
         };
+        let pkg = self.ctxt.pkg();
+        let named = |candidate: &probe::Candidate| {
+            (candidate.trait_).is_none_or(|trait_| {
+                self.scope.contains(&trait_)
+                    || probe::module_of(pkg, trait_) == probe::module_of(pkg, self.owner)
+            })
+        };
+        let (near, far): (Vec<_>, Vec<_>) = (solver.methods_of_traits(ty, name, &self.param_env))
+            .into_iter()
+            .partition(named);
         [
-            solver.methods_of_traits(ty, name, &self.param_env),
+            near,
             solver.method_candidates(inner, name, &self.param_env),
+            far,
         ]
         .into_iter()
         .find(|found| !found.is_empty() && found.iter().all(fits))

@@ -1,4 +1,6 @@
 //! stdout:
+//! 5 80
+//! Some(1) 90
 //! 70 70 3
 //! 71 72 1
 //! Some(5) own
@@ -45,7 +47,47 @@ impl Ext for Plain {
     }
 }
 
+mod far {
+    pub trait Get {
+        fn get(&self) -> i32
+    }
+
+    impl Get for std::sync::Arc<super::Own> {
+        fn get(&self) -> i32 {
+            80
+        }
+    }
+}
+
+pub struct Own
+
+impl Own {
+    fn get(&self) -> i32 {
+        5
+    }
+}
+
+fn with_use(own: &Arc<Own>) -> i32 {
+    use far::Get
+    own.get()
+}
+
+trait At {
+    fn get(&self, at: usize) -> i32
+}
+
+impl At for Arc<Vec<String>> {
+    fn get(&self, at: usize) -> i32 {
+        90
+    }
+}
+
 fn main() {
+    let own = Arc::new(Own)
+    println("{} {}", own.get(), with_use(&own))
+    let numbers = Arc::new(vec![1, 2])
+    let texts = Arc::new(vec!["a".to_string()])
+    println("{:?} {}", numbers.get(0), texts.get(0))
     let a = Arc::new(Db)
     let by_ref = &a
     println("{} {} {}", a.get(), by_ref.get(), Arc::new(Plain).get())

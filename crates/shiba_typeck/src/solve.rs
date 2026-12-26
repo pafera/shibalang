@@ -2161,6 +2161,26 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         }
     }
 
+    /// As `literal_fits`, for the literals inside `receiver`, whose shape is
+    /// `self_ty`'s: `Vec<{integer}>` is no `Vec<String>`.
+    fn literals_fit(&self, self_ty: Ty, receiver: Ty) -> bool {
+        let tcx = self.tcx();
+        let receiver = self.infcx.shallow(receiver);
+        match (tcx.kind(self_ty), tcx.kind(receiver)) {
+            (TyKind::Adt(_, xs), TyKind::Adt(_, ys)) => {
+                xs.tys().zip(ys.tys()).all(|(x, y)| self.literals_fit(x, y))
+            }
+            (TyKind::Tuple(xs), TyKind::Tuple(ys)) => {
+                (xs.iter().zip(&ys)).all(|(&x, &y)| self.literals_fit(x, y))
+            }
+            (TyKind::Array(x, _), TyKind::Array(y, _))
+            | (TyKind::Slice(x), TyKind::Slice(y))
+            | (TyKind::Ref(_, _, x), TyKind::Ref(_, _, y))
+            | (TyKind::Ptr(_, x), TyKind::Ptr(_, y)) => self.literals_fit(x, y),
+            _ => self.literal_fits(self_ty, receiver),
+        }
+    }
+
     /// The methods named `name` of `bound`'s trait and of its supertraits.
     ///
     /// `K: Eq` implies `K: PartialEq<K>`, so `eq` is found through the
@@ -2295,7 +2315,9 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 continue;
             }
             let mut bindings = vec![None; self.ctxt.generics_of(id).params.len()];
-            if !probe::match_ty(self.ctxt, reference.self_ty, probe, &mut bindings) {
+            if !probe::match_ty(self.ctxt, reference.self_ty, probe, &mut bindings)
+                || !self.literals_fit(reference.self_ty, probe)
+            {
                 continue;
             }
             let mut regions = vec![None; self.ctxt.generics_of(id).lifetimes.len()];
