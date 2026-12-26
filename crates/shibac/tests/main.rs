@@ -45,6 +45,7 @@ mod import_maud;
 mod import_port;
 mod import_rules;
 mod import_serde;
+mod import_sources;
 mod import_tauri;
 #[cfg(unix)] // it runs `sh`
 mod import_tokio;

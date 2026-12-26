@@ -79,6 +79,7 @@ A path dependency whose directory has a `shiba.toml` is a shiba package already,
 | `deps.rs`, `deps.toml` | the crate table of §6 |
 | `behaviour.rs` | finds the changes of §7 |
 | `oracle.rs` | checks that Rust and shiba read the same statements |
+| `sources.rs` | renames the source files the code itself reads (R46) |
 | `edits.rs` | applies edits by byte offset |
 
 In `shibac`, `import.rs` runs the import, `import_macros.rs` runs derive macros, `import_tests.rs` compares the tests, `settle.rs` settles guesses with the check and `port.rs` writes `PORT.md`.
@@ -160,6 +161,7 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R43 | with a bundled `rs_maxminddb`: write `path![..]` as the array it makes, and `decode::<&str>()` and `decode_path::<&str>(..)`, or a `let` of that type, as `decode_str` and `decode_path_str` |
 | R44 | write `std` items as shiba spells them: `cfg(target_endian = ..)`, `target_has_atomic`, `target_vendor`, `target_feature`, `miri` and `docsrs` become what they are on every target, `all()` or `any()`; `HashMap<K, V, S>` loses its hasher, which `PORT.md` tells unless it is `RandomState`; `NonZero::<u32>` is `NonZeroU32` and `NonZero::new(x)` is `std::num::nonzero(x)`; `alloc(layout)` and its like are `alloc_layout`; `SocketAddr::V4(a)` as a value is `SocketAddr::from_v4(a)`; `std::io::Result<T>` is written in full; `<[u8; 4]>::try_from` names its trait, and `<[T]>::len` as a value is a closure; `#[derive(Eq)]` with a hand-written `PartialEq`, and `Copy` with such a `Clone`, becomes an impl; `fn main() -> ExitCode` is called by a `main` that ends with the code; `fmt::Arguments` is `String` and `format_args!` is `format!`, or a `std::fmt::from_fn` where `{:?}` may print it |
 | R45 | a `#[global_allocator]` of a type of the file that hands each call to `System` and keeps the live bytes, and maybe their peak, in atomics or in a thread's `Cell`s, becomes calls of `std::alloc::heap`, with a line in `PORT.md` as containers take other sizes; an `AtomicBool` the peak waits for becomes `heap::watch_peak` if the peak is set right before it is turned on, and read only after that in the same block; any other allocator, and one with a `cfg`, stays, with a finding |
+| R46 | a string that names a converted file, followed from the package's directory to a call that reads it, gets the file's new name, and `Cargo.toml` becomes `shiba.toml`; a path that starts nowhere in particular counts only in test code, of a file that does not change the current directory, itself or by a function of another file, and one from `CARGO_MANIFEST_DIR` anywhere; in test code, a test for the extension `rs` accepts `shiba` too where every directory that its function walks, itself or through the file's functions, is the project's. Any other such test is left, as is every other string, and `PORT.md` lists them: in test code each string with a word that ends in `.rs`, elsewhere those that name a converted file. It also lists a walked directory that does not have the same files now, and code that then looks for Rust syntax in the text |
 | R47 | a `static` `Mutex<()>` or `RwLock<()>` of `std` or `tokio` in test code becomes a `ProcessLock` on a file, `std::process_lock`'s or `rs_tokio`'s, as `shibac test` runs each test in a process of its own; the types of its guards and of `&'static` ones follow. Another `static` of a test with a lock, an atomic or a semaphore stays, with a line in `PORT.md`, and so does `current_exe` |
 
 R22, R23, R24, R26, R27, R28, R37, R38, R39, R41, R42 and R43 need the package. Without it that code stays, and `PORT.md` explains the shiba form.
@@ -185,7 +187,8 @@ This file is the starting point for a person or a model, so its size is capped. 
 7. what the importer changed
 8. what shiba itself lacks
 9. what was not converted
-10. the last step: tests
+10. code that looks for Rust in a file that is shiba now
+11. the last step: tests
 
 ### 5.7 Compare the tests
 
@@ -232,5 +235,6 @@ It sees inside a macro only if the arguments are expressions, as in `join!` or `
 | `crates/shibac/tests/import_serde.rs` | hand-written `serde` code must print what it printed in Rust, kept in `import_fixtures/serde` |
 | `crates/shibac/tests/import_maud.rs` | templates must print what they printed with `maud`, kept in `import_fixtures/maud` |
 | `crates/shibac/tests/import_behaviour.rs` | each row of §7 |
+| `crates/shibac/tests/import_sources.rs` | tests that read the project's own files must pass after import, and strings that are only data must stay |
 | `crates/shibac/tests/import_port.rs` | the content of `PORT.md` |
 | `crates/shibac/tests/import.rs` | the command line, layout and refusals |
