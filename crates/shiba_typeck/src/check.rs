@@ -2298,6 +2298,10 @@ struct LateBound(Vec<u32>);
 
 impl LateBound {
     fn of(ctxt: &GlobalCtxt<'_>, id: DefId, inputs: &[Ty]) -> LateBound {
+        // The lifetimes of a struct's constructor are the struct's, as those of a variant.
+        if ctxt.pkg().def(id).kind == DefKind::Struct {
+            return LateBound(Vec::new());
+        }
         struct Named(Vec<u32>);
         impl Folder for Named {
             fn fold_region(&mut self, _: &TyCtxt, region: Region) -> Region {

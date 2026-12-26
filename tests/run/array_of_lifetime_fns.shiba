@@ -2,6 +2,7 @@
 //! abc abc abc
 //! abc abc 3
 //! abc abc abc abc
+//! abc abc abc
 //! exit: 0
 // Functions with a named lifetime join as a `fn` pointer that takes any lifetime.
 fn a<'y>(s: &'y str) -> &'y str {
@@ -61,6 +62,35 @@ fn branches<'p>(p: &'p str, n: usize) -> &'p str {
     g(p)
 }
 
+struct W<'w>(&'w str)
+
+impl<'w> W<'w> {
+    fn new(a: &'w str) -> W<'w> {
+        W(a)
+    }
+}
+
+fn wrap(a: &str) -> W<'_> {
+    W(a)
+}
+
+// The lifetime of a struct's constructor is the struct's.
+fn constructor<'p>(p: &'p str, n: usize) -> &'p str {
+    let one = if p.len() == n {
+        W
+    } else {
+        W::new
+    }
+    let two = [W, W::new]
+    let three = [W, wrap, W::new]
+    let w = match n {
+        0 => (two[1])(p)
+        1 => (three[1])(p)
+        _ => one(p)
+    }
+    w.0
+}
+
 fn main() {
     let s = "abc".to_string()
     let all = [a, b, c]
@@ -77,4 +107,5 @@ fn main() {
     }
     println("{}", pick(1))
     println("{} {} {} {}", closure(&s, b), method(&s), branches(&s, 3), branches(&s, 1))
+    println("{} {} {}", constructor(&s, 0), constructor(&s, 1), constructor(&s, 3))
 }

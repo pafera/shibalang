@@ -19,4 +19,18 @@ fn closure<'p>(p: &'p str, v: fn(&'p str) -> &'p str) -> &'static str {
 //~ E0805 18:5
 }
 
+struct W<'w>(&'w str)
+
+impl<'w> W<'w> {
+    fn new(a: &'w str) -> W<'w> {
+        W(a)
+    }
+}
+
+fn constructor<'p>(p: &'p str) -> W<'static> {
+    let g = [W, W::new]
+    (g[0])(p)
+//~ E0805 32:5
+}
+
 fn main() {}

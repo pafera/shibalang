@@ -607,11 +607,16 @@ impl Checker<'_, '_> {
             && self.infcx.unify(ret, output)
     }
 
-    /// Whether `ty` is a function item with a lifetime in one place of its inputs.
+    /// Whether `ty` is a function with a lifetime in one place of its inputs; that of a
+    /// constructor is its type's.
     fn binds_one(&self, ty: Ty) -> bool {
         let TyKind::FnDef(id, _) = self.tcx().kind(ty) else {
             return false;
         };
+        let kind = self.ctxt.pkg().def(id).kind;
+        if matches!(kind, DefKind::Struct | DefKind::Variant) {
+            return false;
+        }
         (self.ctxt.fn_sig(id)).is_some_and(|sig| regions_in(self.tcx(), &sig.inputs) == 1)
     }
 
