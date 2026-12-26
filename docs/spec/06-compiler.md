@@ -240,7 +240,7 @@ The bindings of each `import c` are kept beside the cache, in `cimport/`, with t
 
 Two caches are shared by all of a user's packages, under `$SHIBA_HOME/cache` (else `~/.shiba/cache`). §11.6.1 applies to them unchanged.
 
-- `units/` holds codegen unit objects. `SHIBA_SHARED_CACHE` names another directory, and an empty value turns it off. `SHIBA_SHARED_CACHE_MB` is its size limit (default 4096).
+- `units/` holds codegen unit objects. `SHIBA_SHARED_CACHE` names another directory, and an empty value turns it off. `SHIBA_SHARED_CACHE_MB` is its size limit (default 4096). Each of its 256 directories may hold 1/256 of that. A build that adds much to one deletes the least recently used objects there, and one build in eight looks at a few others. So the cache may be a little over the limit, or more if single objects are larger than a directory's part, as the last one used stays, and a lower limit takes effect over many builds.
 - `c/` holds objects compiled from C sources, up to 2 GiB. `SHIBA_C_CACHE=0` turns it off, and `shibac clean --cache` empties it.
 
 ### 11.7 Timings
