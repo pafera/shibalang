@@ -98,7 +98,8 @@ shibac build --release     # writes target\shiba\release\hello.exe
 What is different on Windows:
 
 - **File names.** A program is `<name>.exe`, a static library `<name>.lib` and a
-  `cdylib` `<name>.dll`.
+  `cdylib` `<name>.dll`. A program that links with the DLL names its import library,
+  `<name>.dll.lib`.
 - **Text.** Strings, arguments, variables and paths are UTF-8 in the program. The
   runtime converts them to and from UTF-16. Console output is UTF-8, and `\n` is
   written as it is.

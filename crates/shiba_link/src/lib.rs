@@ -1093,6 +1093,11 @@ pub fn link_args(
             // to choose an entry point; without a console it wants `WinMain`.
             args.push("-Wl,/ENTRY:mainCRTStartup".to_string());
         }
+        // The import library, by default `<name>.lib`, which is the static library's name. A
+        // program has one too when its C code exports something.
+        // `-Xlinker`, not `-Wl,`: the path may hold a comma.
+        args.push("-Xlinker".to_string());
+        args.push(format!("/IMPLIB:{}.lib", out.display()));
     } else {
         args.push("-lm".to_string());
         if !wasm {
