@@ -1,0 +1,65 @@
+//! stdout:
+//! [2, 1, 0] [0, 1, 2]
+//! b a
+//! Some(4) Some(1) [6, 4]
+//! Some(3) Some(1) 1
+//! 9 9
+//! exit: 0
+// A box of an iterator, or a `&mut` one, has the back end and the length of what it holds.
+use std::iter::{DoubleEndedIterator, ExactSizeIterator}
+
+struct Fixed { count: usize }
+
+impl Iterator for Fixed {
+    type Item = i64
+    fn next(&mut self) -> Option<i64> {
+        None
+    }
+}
+
+impl ExactSizeIterator for Fixed {
+    fn len(&self) -> usize {
+        self.count
+    }
+}
+
+fn numbers(up: bool) -> Box<dyn DoubleEndedIterator<Item = i64> + Send> {
+    if up {
+        Box::new(0..3)
+    } else {
+        Box::new((0..3).rev())
+    }
+}
+
+fn names<'a>(v: &'a [String]) -> Box<dyn DoubleEndedIterator<Item = &'a String> + 'a> {
+    Box::new(v.iter())
+}
+
+fn last<I>(mut i: I) -> Option<i64> where I: DoubleEndedIterator + Iterator<Item = i64> {
+    i.next_back()
+}
+
+fn count<I>(i: I) -> usize where I: ExactSizeIterator {
+    i.len()
+}
+
+fn main() {
+    let down: Vec<i64> = numbers(true).rev().collect()
+    let up: Vec<i64> = numbers(false).rev().collect()
+    println("{down:?} {up:?}")
+    let v = vec!["a".to_string(), "b".to_string()]
+    let back: Vec<String> = names(&v).rev().map(fn(s) { s.clone() }).collect()
+    println("{}", back.join(" "))
+    let mut b: Box<dyn DoubleEndedIterator<Item = i64>> = Box::new(vec![1, 2, 3, 4].into_iter())
+    println(
+        "{:?} {:?} {:?}",
+        b.next_back(),
+        b.next(),
+        b.rev().map(fn(x) { x * 2 }).collect::<Vec<i64>>(),
+    )
+    let mut w = vec![1, 2, 3].into_iter()
+    println("{:?} {:?} {}", last(&mut w), w.next(), count(&mut w))
+    // The `len` of the iterator itself, not the one from `size_hint`.
+    let f: Box<dyn ExactSizeIterator<Item = i64>> = Box::new(Fixed { count: 9 })
+    println("{} {}", f.len(), count(f))
+}

@@ -170,6 +170,19 @@ impl<I, T> Iterator for &mut I where I: ?Sized + Iterator<Item = T> {
     }
 }
 
+impl<I, T> DoubleEndedIterator for &mut I where I: ?Sized + DoubleEndedIterator +
+    Iterator<Item = T> {
+    fn next_back(&mut self) -> Option<T> {
+        (**self).next_back()
+    }
+}
+
+impl<I> ExactSizeIterator for &mut I where I: ?Sized + ExactSizeIterator {
+    fn len(&self) -> usize {
+        (**self).len()
+    }
+}
+
 /// An iterator that can also produce values from its back end.
 pub trait DoubleEndedIterator: Iterator {
     /// The last value not yet produced from either end.
