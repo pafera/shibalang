@@ -449,11 +449,7 @@ pub fn rewrite(text: &str, file: &syn::File, edits: &mut Edits, out: &mut Rewrit
     };
     let line = global.static_token.span.start().line;
     match rewritten(text, file, global, made) {
-        Some(Changed {
-            all,
-            peak,
-            unsigned,
-        }) => {
+        Some(Changed { all, peak, threads }) => {
             for (place, new) in all {
                 edits.replace(place, new);
             }
@@ -463,9 +459,9 @@ pub fn rewrite(text: &str, file: &syn::File, edits: &mut Edits, out: &mut Rewrit
             } else {
                 ""
             };
-            let below = if unsigned {
-                "; a thread that frees more than it allocated has a count below 0, which here \
-                 wraps around, whatever the allocator made of it"
+            let below = if threads {
+                "; a thread that frees more than it allocated has a count below 0, whatever the \
+                 allocator made of that, and an unsigned one wraps around"
             } else {
                 ""
             };
@@ -475,7 +471,8 @@ pub fn rewrite(text: &str, file: &syn::File, edits: &mut Edits, out: &mut Rewrit
                     "the bytes come from `std::alloc::heap` in place of the `#[global_allocator]`: \
                      a container takes other sizes than in Rust, up to twice what was asked{grown}; \
                      a local variable too large for the stack counts, and some code of `std` that \
-                     allocates nothing in Rust, such as `filter`, allocates a little{below}"
+                     allocates nothing in Rust, such as `filter`, allocates a little; what Rust's \
+                     `std` holds for itself, as from the start or for `stdout`, is not there{below}"
                 ),
             ));
         }
@@ -494,8 +491,8 @@ struct Changed {
     all: Changes,
     /// Whether there is a peak.
     peak: bool,
-    /// Whether a thread's count has no sign.
-    unsigned: bool,
+    /// Whether they are a thread's.
+    threads: bool,
 }
 
 /// Whether a `cfg` is anywhere in `tokens`.
@@ -624,11 +621,10 @@ fn rewritten(
         gone.into_iter()
             .map(|place| (whole_line(text, place), String::new())),
     );
-    let unsigned = |name: &String| (counters.cells.get(name)).is_some_and(|of| of.starts_with('u'));
     Some(Changed {
         all: changes,
         peak: roles.peak.is_some(),
-        unsigned: unsigned(&roles.live),
+        threads: counters.cells.contains_key(&roles.live),
     })
 }
 
@@ -763,7 +759,10 @@ impl Reads<'_> {
 impl<'ast> Visit<'ast> for Reads<'_> {
     fn visit_item(&mut self, item: &'ast Item) {
         if !self.gone.contains(&range(item)) {
+            // Its functions may run at another time than the block it is in.
+            let around = std::mem::replace(&mut self.measured, false);
             visit::visit_item(self, item);
+            self.measured = around;
         }
     }
 
@@ -789,13 +788,6 @@ impl<'ast> Visit<'ast> for Reads<'_> {
             }
             self.visit_stmt(stmt);
         }
-        self.measured = around;
-    }
-
-    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
-        // It may run at another time than the block it is in.
-        let around = std::mem::replace(&mut self.measured, false);
-        visit::visit_item_fn(self, item);
         self.measured = around;
     }
 
@@ -1095,6 +1087,9 @@ fn show(work: fn()) {
             (FLAG, "    ON.store(true", "    #[cfg(windows)]\n    ON.store(true"),
             (FLAG, "    work();\n", "    work();\n    PEAK.store(0, Ordering::Relaxed);\n"),
             (FLAG, "AtomicBool::new(false)", "AtomicBool::new(true)"),
+            // It can be called before the measurement.
+            (FLAG, "    let peak = PEAK.load(Ordering::Relaxed);\n", "    struct S;\n    impl S {\n        fn peek(&self) -> usize { PEAK.load(Ordering::Relaxed) }\n    }\n    let peak = S.peek();\n"),
+            (FLAG, "    let peak = PEAK.load(Ordering::Relaxed);\n", "    trait T {\n        fn peek(&self) -> usize { PEAK.load(Ordering::Relaxed) }\n    }\n    impl T for u8 {}\n    let peak = 1u8.peek();\n"),
             // On some targets only.
             (SIGNED, "#[global_allocator]", "#[cfg(windows)]\n#[global_allocator]"),
             (SIGNED, "static LIVE", "#[cfg(windows)]\nstatic LIVE"),
