@@ -427,6 +427,31 @@ fn import_follows_no_link_out_of_the_project_or_into_a_hidden_directory() {
     has(&found, "`key.txt`, outside the project");
 }
 
+/// Only a program's main file keeps `windows_subsystem`, whatever else has a `main`.
+#[test]
+fn import_keeps_windows_subsystem_in_a_program_only() {
+    let gui = "#![windows_subsystem = \"windows\"]\n";
+    let rust = format!("{gui}pub fn main() {{}}\n");
+    let toml = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\
+                [[test]]\nname = \"it\"\nharness = false\n";
+    let dir = tree(&[
+        ("rs/Cargo.toml", toml),
+        ("rs/src/lib.rs", &rust),
+        ("rs/src/bin/tool.rs", &rust),
+        ("rs/tests/it.rs", &rust),
+    ]);
+    let (data, files) = import(&dir);
+    let kept: Vec<&str> = (files.iter())
+        .filter(|(name, text)| name.as_str() != "PORT.md" && text.contains("windows_subsystem"))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert!(
+        matches!(kept[..], [one] if one.ends_with("src/bin/tool.shiba")),
+        "{kept:?}"
+    );
+    has(&findings(&data), "`windows_subsystem` was dropped");
+}
+
 /// An integration test is a crate in Rust and a module of the library here.
 #[test]
 fn import_moves_integration_tests_into_the_library() {

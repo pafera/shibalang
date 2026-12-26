@@ -1140,12 +1140,15 @@ pub struct Here<'a> {
     /// In an integration test, its module's name and the library's crate root: its text says
     /// `crate::name` for itself and `crate` for the library.
     pub test: Option<(String, usize)>,
+    /// Whether the file is a crate root that is neither a library's nor a test's.
+    pub program: bool,
 }
 
 impl<'a> Here<'a> {
     pub fn new(calls: &'a Calls, at: Place) -> Self {
         Self {
             calls,
+            program: at.1.is_empty(),
             at,
             blocks: Vec::new(),
             owner: None,

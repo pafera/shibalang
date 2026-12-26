@@ -1460,6 +1460,7 @@ impl<'a> Files<'a> {
         }
         let text = edits.apply(&text).unwrap_or(text);
         let mut here = known.here(&place);
+        here.program &= placed.test.is_none() && !placed.module.out.ends_with("src/lib.shiba");
         here.test = placed.test.clone().zip(known.library);
         match rules::rewrite_in(&text, crates, &here, &module_path(plan, placed, package)) {
             None => Some(text),

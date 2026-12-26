@@ -121,8 +121,12 @@ fn cfgs(tokens: &[TokenTree], at: usize) -> Option<(Range<usize>, &'static str)>
         }
         _ => None,
     };
-    let is =
-        |wanted: &str| value.is_some_and(|value| value.to_string().trim_matches('"') == wanted);
+    let is = |wanted: &str| {
+        value.is_some_and(|value| {
+            let text = value.to_string();
+            text.trim_start_matches('r').trim_matches(['#', '"']) == wanted
+        })
+    };
     let on = match name.to_string().as_str() {
         // Every target of shiba is little-endian and has 64-bit atomics.
         "target_endian" => is("little"),
@@ -130,6 +134,11 @@ fn cfgs(tokens: &[TokenTree], at: usize) -> Option<(Range<usize>, &'static str)>
         "target_vendor" if is("apple") => {
             let place = range(name).start..range(value?).end;
             return Some((place, "target_os = \"macos\""));
+        }
+        // No other Windows target; which Linux it is stays open.
+        "target_env" if is("msvc") => {
+            let place = range(name).start..range(value?).end;
+            return Some((place, "target_os = \"windows\""));
         }
         "target_vendor" | "target_feature" | "miri" | "docsrs" => false,
         _ => return None,
