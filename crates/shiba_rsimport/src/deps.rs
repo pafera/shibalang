@@ -513,7 +513,14 @@ impl Rule<'_> {
             return;
         };
         let whole: Vec<String> = path.parts.iter().map(|(name, _)| name.clone()).collect();
-        let here = whole.len() > 1 && target(self.crates, &whole).is_none();
+        // `libc::stat(..)` is the function, not the type that is `Stat` here.
+        let target = |parts: &[String]| {
+            let upper = |name: &str| name.starts_with(char::is_uppercase);
+            target(self.crates, parts).filter(|new| {
+                !path.applied || upper(&parts[parts.len() - 1]) || !upper(last(&new.path))
+            })
+        };
+        let here = whole.len() > 1 && target(&whole).is_none();
         if let Some(new) = self.renamed(first).filter(|_| here) {
             self.edits.replace(place.clone(), new);
             self.count("R7 paths");
@@ -528,7 +535,7 @@ impl Rule<'_> {
             parts[0].clone_from(head);
         }
         if parts.len() > 1 {
-            if let Some(target) = target(self.crates, &parts) {
+            if let Some(target) = target(&parts) {
                 if target.macro_ != path.call && target.taken == parts.len() {
                     return;
                 }

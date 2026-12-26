@@ -118,6 +118,8 @@ pub struct Written {
     pub global: bool,
     /// Followed by `!`.
     pub call: bool,
+    /// Followed by `(..)`.
+    pub applied: bool,
     /// `<..>` or `::<..>` after it.
     pub generics: Option<Range<usize>>,
     pub line: usize,
@@ -189,6 +191,8 @@ fn scan(tokens: TokenStream, skip: &[Range<usize>], attribute: bool, found: &mut
                     global,
                     // `a != b` is not a macro.
                     call: is_punct(tokens.get(at), '!') && !is_punct(tokens.get(at + 1), '='),
+                    applied: matches!(tokens.get(at), Some(TokenTree::Group(group))
+                        if group.delimiter() == Delimiter::Parenthesis),
                     generics: generics(&tokens, open)
                         .map(|end| tokens[at].span().byte_range().start..end),
                     line,
