@@ -1,0 +1,73 @@
+//! stdout:
+//! ["local", "local"]
+//! abc abc abc
+//! 7 xyz
+//! [1] here
+//! true other
+//! exit: 0
+// Consts of a generic impl whose types name both its lifetime and its type parameter.
+fn keep<'b>(s: &'b str, v: &mut Vec<&'b str>) {
+    v.push(s)
+}
+
+fn same<'b>(s: &'b str) -> &'b str {
+    s
+}
+
+struct G<'b, T>(&'b str, T)
+
+impl<'b, T> G<'b, T> {
+    const F: (Option<T>, fn(&'b str, &mut Vec<&'b str>)) = (None, keep)
+    const O: (Option<T>, fn(&'b str) -> &'b str) = (None, same)
+    fn call(&self) -> &'b str {
+        Self::O.1(self.0)
+    }
+}
+
+struct H<'b, T> { v: &'b T }
+
+// `T: 'b` holds here, as the type of the impl implies it.
+impl<'b, T> H<'b, T> {
+    const F: (Option<T>, fn(&'b str) -> &'b str) = (None, same)
+    const N: (u8, fn(&'b str) -> &'b str) = (1, same)
+    fn open(s: &'b str) -> &'b str {
+        Self::F.1(s)
+    }
+    fn plain(s: &'b str) -> &'b str {
+        let f = fn(s: &'b str) -> &'b str { Self::N.1(s) }
+        f(s)
+    }
+}
+
+// Another impl reads them in the same way.
+impl<'b, T> H<'b, T> {
+    const NONE: Option<T> = None
+}
+
+impl<'b, T> H<'b, T> {
+    fn none() -> Option<T> {
+        Self::NONE
+    }
+    fn other(s: &'b str) -> &'b str {
+        Self::N.1(H::<'b, T>::F.1(s))
+    }
+}
+
+fn read<'x, T>(x: &'x str, _t: &T) -> &'x str {
+    G::<'x, T>::O.1(x)
+}
+
+fn main() {
+    let own = "local".to_string()
+    let mut v = Vec::new()
+    G::<u8>::F.1(&own, &mut v)
+    G::<String>::F.1(&own, &mut v)
+    println("{v:?}")
+    let abc = "abc".to_string()
+    println("{} {} {}", G::<i32>::O.1(&abc), G(&abc, 1.5).call(), read(&abc, &own))
+    let xyz = "xyz".to_string()
+    println("{} {}", G::<[u64; 3]>::O.0.map_or(7, fn(a) { a[0] }), G::<[u64; 3]>::O.1(&xyz))
+    let here = "here".to_string()
+    println("{:?} {}", [H::<u8>::N.0], H::<String>::open(H::<u8>::plain(&here)))
+    println("{} {}", H::<String>::none().is_none(), H::<u8>::other("other"))
+}

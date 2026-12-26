@@ -442,21 +442,23 @@ impl Lowerer<'_, '_> {
     /// A `const` array is reached through the address of its read-only copy.
     pub(super) fn const_data_place(&mut self, def: DefId, expr: &HirExpr) -> Place {
         let ty = self.ty_of(expr);
+        let read = (self.results.trait_consts).get(&HirId::new(self.hir_owner, expr.id));
+        let read = read.filter(|read| read.0 == def).cloned();
         // Its layout differs by the type it is read at, so it has a copy for each.
         let declared = self.ctxt.type_of(def);
         if declared.is_some_and(|ty| shiba_typeck::is_open(self.tcx(), ty)) {
-            let key = HirId::new(self.hir_owner, expr.id);
-            let read = self.results.trait_consts.get(&key);
-            let value = read.map(|(def, at)| shiba_typeck::eval_const_at(self.ctxt, *def, at));
+            let value =
+                (read.as_ref()).map(|(def, at)| shiba_typeck::eval_const_at(self.ctxt, *def, at));
             if let Some(Ok(value)) = value {
-                return self.promoted_place(ty, value);
+                return self.promoted_place(ty, value, read);
             }
         }
         let ptr = self.tcx().intern(TyKind::Ptr(Mutability::Not, ty));
         let local = self.temp(ptr);
+        let substs = read.map_or_else(Substs::empty, |read| read.1);
         let addr = Operand::Const(Const {
             ty: ptr,
-            kind: ConstKind::ConstData(def),
+            kind: ConstKind::ConstData(def, substs),
             written: None,
         });
         self.assign(Place::new(local), Rvalue::Use(addr));

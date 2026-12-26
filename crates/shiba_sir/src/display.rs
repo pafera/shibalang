@@ -152,7 +152,7 @@ impl DisplayBody<'_, '_> {
                 Some(ctxt) => format!("const Self::{}", ctxt.pkg().def(*id).name),
                 None => format!("const {id:?}"),
             },
-            ConstKind::ConstData(id) => match self.ctxt {
+            ConstKind::ConstData(id, _) => match self.ctxt {
                 Some(ctxt) => format!("&raw const {}", ctxt.pkg().def(*id).name),
                 None => format!("&raw const {id:?}"),
             },

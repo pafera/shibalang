@@ -141,7 +141,7 @@ impl Build<'_, '_> {
 
     /// The bounds `T: 'a` that `def` declares hold at `substs`: `F: 'a` lets a
     /// callee, or a method of an impl, put its `F` in a `Box<dyn Tr + 'a>`.
-    fn params_outlive(&mut self, def: DefId, substs: &Substs) {
+    pub(super) fn params_outlive(&mut self, def: DefId, substs: &Substs) {
         let (tcx, ctxt) = (self.tcx(), self.ctxt);
         let params = (ctxt.declared_param_outlives(def).into_iter())
             .filter_map(|(param, short)| Some((substs.ty(param as usize)?, short)));
@@ -243,7 +243,7 @@ impl Build<'_, '_> {
 
     /// Adds what a well-formed `ty` and its fields give: `View<'x, T>` holds a
     /// `&'x T`, so `T: 'x`.
-    fn assume_formed(&mut self, ty: Ty) {
+    pub(super) fn assume_formed(&mut self, ty: Ty) {
         /// A type can hold ever larger ones of itself.
         const MOST: usize = 64;
         let tcx = self.tcx();

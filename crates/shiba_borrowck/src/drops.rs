@@ -11,7 +11,6 @@ use shiba_span::Span;
 use shiba_typeck::{type_size, AdtKind, GlobalCtxt};
 use shiba_types::{GenericArg, Region, Ty, TyCtxt, TyKind, UintTy};
 
-use crate::bitset::BitSet;
 use crate::dataflow::Location;
 use crate::loans::may_borrow;
 use crate::movecheck::MoveData;
@@ -139,7 +138,6 @@ pub fn elaborate_keeping(
         .plan_parts()
         .plan_payload()
         .plan_updates()
-        .drop_idle_clears()
         .plan_payload_locals();
     let unwind = planner.unwind_table();
     let mut wholes = Vec::new();
@@ -244,6 +242,13 @@ fn needs_drop_in(
 fn no_drop(ctxt: &GlobalCtxt<'_>, adt: shiba_hir::DefId) -> bool {
     let attrs = &ctxt.pkg().def(adt).attrs;
     (attrs.iter()).any(|attr| attr.name.name.as_str() == "no_drop")
+}
+
+fn is_enum(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
+    let TyKind::Adt(def, _) = ctxt.tcx().kind(ty) else {
+        return false;
+    };
+    (ctxt.adt_def(def)).is_some_and(|adt| matches!(adt.kind, AdtKind::Enum))
 }
 
 /// Whether `adt` has a `Drop` impl.
@@ -933,10 +938,7 @@ impl Planner<'_, '_> {
                 local: place.local,
                 proj: place.proj[..len].to_vec(),
             };
-            let TyKind::Adt(def, _) = self.ctxt.tcx().kind(above.ty(self.body, self.ctxt)) else {
-                return false;
-            };
-            (self.ctxt.adt_def(def)).is_some_and(|adt| matches!(adt.kind, AdtKind::Enum))
+            is_enum(self.ctxt, above.ty(self.body, self.ctxt))
         })
     }
 
@@ -1334,71 +1336,6 @@ impl Planner<'_, '_> {
         self
     }
 
-    /// Leave out the payload flags a `StorageDead` clears that no path to it has set: a
-    /// `match` that returns from each arm would clear all of them in each. The drop of what
-    /// is left of an enum sets flags too, and clears them as it goes.
-    fn drop_idle_clears(mut self) -> Self {
-        if self.payload.is_empty() {
-            return self;
-        }
-        let update = |state: &mut BitSet, actions: &[FlagAction]| {
-            for action in actions {
-                match action {
-                    FlagAction::Payload { flags, .. } => {
-                        for &slot in flags {
-                            state.insert(slot as u32);
-                        }
-                    }
-                    FlagAction::PayloadFlag(slot) => {
-                        state.remove(*slot as u32);
-                    }
-                    FlagAction::Set(..) => {}
-                }
-            }
-        };
-        let mut entry: Vec<Option<BitSet>> = vec![None; self.body.blocks.len()];
-        entry[0] = Some(BitSet::new(self.payload.len()));
-        let mut stack = vec![BlockId(0)];
-        while let Some(block) = stack.pop() {
-            let index = block.index();
-            let mut state = entry[index]
-                .clone()
-                .expect("a block on the stack has a state");
-            for actions in self.sets[index].iter().chain([&self.after[index]]) {
-                update(&mut state, actions);
-            }
-            for next in self.body.successors(block) {
-                let grew = match &mut entry[next.index()] {
-                    Some(known) => known.union(&state),
-                    empty => {
-                        *empty = Some(state.clone());
-                        true
-                    }
-                };
-                if grew {
-                    stack.push(next);
-                }
-            }
-        }
-        for (index, block) in self.body.blocks.iter().enumerate() {
-            let Some(mut state) = entry[index].take() else {
-                continue;
-            };
-            for (position, actions) in self.sets[index].iter_mut().enumerate() {
-                let dead = (position.checked_sub(1))
-                    .is_some_and(|at| matches!(block.stmts.get(at), Some(Stmt::StorageDead(_))));
-                if dead {
-                    actions.retain(|action| match action {
-                        FlagAction::PayloadFlag(slot) => state.contains(*slot as u32),
-                        _ => true,
-                    });
-                }
-                update(&mut state, actions);
-            }
-        }
-        self
-    }
-
     /// A move out of `place` leaves every path above it no longer intact.
     fn break_into(&self, place: &Place, out: &mut Vec<FlagAction>) {
         let place = self.paths.canon(place);
@@ -1734,12 +1671,35 @@ impl Rewriter<'_, '_> {
         let on = Const::bool(tcx.bool(), true);
         let set = Stmt::Assign(Place::new(flag), Rvalue::Use(Operand::Const(on)));
         self.blocks[self.cur].push(set, span);
+        // The table drops what is left under `flag` alone, so a part that may be partly
+        // moved is all there or in parts, never both: from here on in parts. An enum's
+        // actions see to its own flag, and an array has no parts in the table.
+        let path = self.dest_paths.get(&(index, position)).cloned();
+        if let Some(path) = &path {
+            let mut inner: Vec<usize> = (self.intact.iter())
+                .filter(|&(&slot, _)| {
+                    let place = &self.flag_places[slot];
+                    place.local == path.local
+                        && place.proj.len() > path.proj.len()
+                        && place.proj.starts_with(&path.proj)
+                        && {
+                            let ty = place.ty(self.body, self.ctxt);
+                            let array = matches!(self.ctxt.tcx().kind(ty), TyKind::Array(..));
+                            !array && !is_enum(self.ctxt, ty)
+                        }
+                })
+                .map(|(_, &whole)| whole)
+                .collect();
+            inner.sort_unstable();
+            for whole in inner {
+                self.clear(self.flags[whole].1, span);
+            }
+        }
         for action in actions {
             self.drop_action(action, span);
         }
         self.clear(flag, span);
         self.blocks[self.cur].push(stmt, span);
-        let path = self.dest_paths.get(&(index, position)).cloned();
         self.fills.push((flag, place, Fill { from, sets }, path));
     }
 

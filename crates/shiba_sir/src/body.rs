@@ -74,6 +74,9 @@ pub struct Body {
 pub struct Promoted {
     pub ty: Ty,
     pub value: shiba_typeck::ConstValue,
+    /// The constant of an impl this is a copy of, and what it is read at: the region check
+    /// ties the lifetimes in `ty` by it.
+    pub read: Option<(DefId, Substs)>,
 }
 
 /// One place a panic drops: when `flag` is set and `unless` is not.
@@ -577,7 +580,9 @@ pub enum ConstKind {
     /// The address of a `static`, typed `*mut T`.
     Static(DefId),
     /// The address of a `const` array's one read-only copy, typed `*const T`.
-    ConstData(DefId),
+    /// With what the impl or trait it is in is read at, if typeck recorded that: the region
+    /// check relates its lifetimes, and nothing after it asks.
+    ConstData(DefId, Substs),
     /// The address of a promoted temporary's read-only object, by its index in
     /// [`Body::promoted`], typed `*const T`.
     Promoted(u32),

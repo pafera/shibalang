@@ -1,0 +1,699 @@
+//! panic: unwind
+//! wasm: skip no catch point on wasm32-wasip1 (a panic ends the process)
+//! stdout:
+//! -- tuple
+//! drop 1
+//! drop 2
+//! drop 3
+//! not here 4
+//! drop 4
+//! drop 5
+//! drop 6
+//! false
+//! -- structs
+//! drop 1
+//! drop 2
+//! drop 3
+//! drop 4
+//! now 5
+//! drop 5
+//! drop 6
+//! drop 7
+//! drop 8
+//! false
+//! -- boxed
+//! drop 1
+//! drop 2
+//! drop 3
+//! now 4
+//! drop 4
+//! drop 5
+//! drop 6
+//! false
+//! -- enums
+//! drop 1
+//! drop 2
+//! drop 3
+//! drop 4
+//! now 5
+//! drop 5
+//! drop 6
+//! drop 7
+//! drop 8
+//! false
+//! -- a field
+//! drop 2
+//! drop 3
+//! drop 4
+//! turn 0
+//! drop 5
+//! drop 6
+//! drop 7
+//! turn 1
+//! drop 1
+//! drop 5
+//! drop 6
+//! drop 7
+//! false
+//! -- arrays
+//! now false
+//! false 6 1
+//! -- boxed array
+//! now false
+//! false 6 1
+//! -- arrays of tuples
+//! now false
+//! now false
+//! false 14 1
+//! -- tuple
+//! drop 1
+//! drop 2
+//! drop 3
+//! drop 4
+//! drop 5
+//! drop 6
+//! true
+//! -- structs
+//! drop 1
+//! drop 2
+//! drop 3
+//! drop 4
+//! drop 5
+//! drop 6
+//! drop 7
+//! drop 8
+//! true
+//! -- boxed
+//! drop 1
+//! drop 2
+//! drop 3
+//! drop 4
+//! drop 5
+//! drop 6
+//! true
+//! -- enums
+//! drop 1
+//! drop 2
+//! drop 3
+//! drop 4
+//! drop 5
+//! drop 6
+//! drop 7
+//! drop 8
+//! true
+//! -- a field
+//! drop 2
+//! drop 3
+//! drop 4
+//! turn 0
+//! drop 5
+//! drop 6
+//! drop 7
+//! turn 1
+//! drop 1
+//! drop 5
+//! drop 6
+//! drop 7
+//! true
+//! -- arrays
+//! true 6 1
+//! -- boxed array
+//! true 6 1
+//! -- arrays of tuples
+//! now true
+//! true 14 1
+//! -- tuple
+//! drop 1
+//! drop 2
+//! drop 3
+//! drop 4
+//! drop 5
+//! drop 6
+//! true
+//! -- structs
+//! drop 1
+//! drop 2
+//! drop 3
+//! drop 4
+//! drop 5
+//! drop 6
+//! drop 7
+//! drop 8
+//! true
+//! -- boxed
+//! drop 1
+//! drop 2
+//! drop 3
+//! drop 4
+//! drop 5
+//! drop 6
+//! true
+//! -- enums
+//! drop 1
+//! drop 2
+//! drop 3
+//! drop 4
+//! drop 5
+//! drop 6
+//! drop 7
+//! drop 8
+//! true
+//! -- a field
+//! drop 2
+//! drop 3
+//! drop 4
+//! drop 1
+//! drop 5
+//! drop 6
+//! drop 7
+//! true
+//! -- arrays
+//! true 6 1
+//! -- boxed array
+//! true 6 1
+//! -- tuple
+//! drop 1
+//! drop 2
+//! drop 3
+//! drop 4
+//! drop 5
+//! drop 6
+//! true
+//! -- structs
+//! drop 1
+//! drop 2
+//! drop 3
+//! drop 4
+//! drop 5
+//! drop 6
+//! drop 7
+//! drop 8
+//! true
+//! -- boxed
+//! drop 1
+//! drop 2
+//! drop 3
+//! drop 4
+//! drop 5
+//! drop 6
+//! true
+//! -- enums
+//! drop 1
+//! drop 2
+//! drop 3
+//! drop 4
+//! drop 5
+//! drop 6
+//! drop 7
+//! drop 8
+//! true
+//! -- a field
+//! drop 2
+//! drop 3
+//! drop 4
+//! drop 1
+//! drop 5
+//! drop 6
+//! drop 7
+//! true
+//! -- tuple
+//! drop 1
+//! drop 2
+//! drop 3
+//! not here 4
+//! drop 4
+//! drop 5
+//! drop 6
+//! false
+//! -- structs
+//! drop 1
+//! drop 2
+//! drop 3
+//! drop 4
+//! drop 5
+//! drop 6
+//! drop 7
+//! drop 8
+//! true
+//! -- boxed
+//! drop 1
+//! drop 2
+//! drop 3
+//! now 4
+//! drop 4
+//! drop 5
+//! drop 6
+//! false
+//! -- enums
+//! drop 1
+//! drop 2
+//! drop 3
+//! drop 4
+//! drop 5
+//! drop 6
+//! drop 7
+//! drop 8
+//! true
+//! -- a field
+//! drop 2
+//! drop 3
+//! drop 4
+//! drop 1
+//! drop 5
+//! drop 6
+//! drop 7
+//! true
+//! -- tuple
+//! got 2
+//! drop 2
+//! drop 1
+//! drop 3
+//! not here 4
+//! drop 4
+//! drop 5
+//! drop 6
+//! false
+//! -- structs
+//! got 3
+//! drop 3
+//! drop 1
+//! drop 2
+//! drop 4
+//! now 5
+//! drop 5
+//! drop 6
+//! drop 7
+//! drop 8
+//! false
+//! -- boxed
+//! got 2
+//! drop 2
+//! drop 1
+//! drop 3
+//! now 4
+//! drop 4
+//! drop 5
+//! drop 6
+//! false
+//! -- enums
+//! got 3
+//! drop 3
+//! drop 1
+//! drop 2
+//! drop 4
+//! now 5
+//! drop 5
+//! drop 6
+//! drop 7
+//! drop 8
+//! false
+//! -- a field
+//! got 3
+//! drop 3
+//! drop 2
+//! drop 4
+//! turn 0
+//! got 6
+//! drop 6
+//! drop 5
+//! drop 7
+//! turn 1
+//! drop 1
+//! drop 5
+//! drop 6
+//! drop 7
+//! false
+//! -- arrays
+//! got false
+//! now false
+//! false 6 1
+//! -- boxed array
+//! got false
+//! now false
+//! false 6 1
+//! -- arrays of tuples
+//! got false
+//! now false
+//! now false
+//! false 14 1
+//! -- tuple
+//! got 2
+//! drop 2
+//! drop 1
+//! drop 3
+//! drop 4
+//! drop 5
+//! drop 6
+//! true
+//! -- structs
+//! got 3
+//! drop 3
+//! drop 1
+//! drop 2
+//! drop 4
+//! drop 5
+//! drop 6
+//! drop 7
+//! drop 8
+//! true
+//! -- boxed
+//! got 2
+//! drop 2
+//! drop 1
+//! drop 3
+//! drop 4
+//! drop 5
+//! drop 6
+//! true
+//! -- enums
+//! got 3
+//! drop 3
+//! drop 1
+//! drop 2
+//! drop 4
+//! drop 5
+//! drop 6
+//! drop 7
+//! drop 8
+//! true
+//! -- a field
+//! got 3
+//! drop 3
+//! drop 2
+//! drop 4
+//! turn 0
+//! got 6
+//! drop 6
+//! drop 5
+//! drop 7
+//! turn 1
+//! drop 1
+//! drop 5
+//! drop 6
+//! drop 7
+//! true
+//! -- arrays of tuples
+//! got false
+//! now true
+//! true 14 1
+//! -- tuple
+//! got 2
+//! drop 2
+//! drop 1
+//! drop 3
+//! true
+//! -- structs
+//! got 3
+//! drop 3
+//! drop 1
+//! drop 2
+//! drop 4
+//! drop 5
+//! drop 6
+//! drop 7
+//! drop 8
+//! true
+//! -- boxed
+//! got 2
+//! drop 2
+//! drop 1
+//! drop 3
+//! true
+//! -- enums
+//! got 3
+//! drop 3
+//! drop 1
+//! drop 2
+//! drop 4
+//! drop 5
+//! drop 6
+//! drop 7
+//! drop 8
+//! true
+//! -- a field
+//! got 3
+//! drop 3
+//! drop 2
+//! drop 4
+//! drop 1
+//! drop 5
+//! drop 6
+//! drop 7
+//! true
+//! -- tuple
+//! got 2
+//! drop 2
+//! drop 1
+//! drop 3
+//! drop 4
+//! drop 5
+//! drop 6
+//! true
+//! -- structs
+//! got 3
+//! drop 3
+//! drop 1
+//! drop 2
+//! drop 4
+//! true
+//! -- boxed
+//! got 2
+//! drop 2
+//! drop 1
+//! drop 3
+//! drop 4
+//! drop 5
+//! drop 6
+//! true
+//! -- enums
+//! got 3
+//! drop 3
+//! drop 1
+//! drop 2
+//! drop 4
+//! true
+//! -- a field
+//! got 3
+//! drop 3
+//! drop 1
+//! drop 2
+//! drop 4
+//! true
+//! -- tuple
+//! got 2
+//! drop 2
+//! drop 1
+//! drop 3
+//! not here 4
+//! drop 4
+//! drop 5
+//! drop 6
+//! false
+//! -- structs
+//! got 3
+//! drop 3
+//! drop 1
+//! drop 2
+//! drop 4
+//! drop 5
+//! drop 6
+//! drop 7
+//! drop 8
+//! true
+//! -- boxed
+//! got 2
+//! drop 2
+//! drop 1
+//! drop 3
+//! now 4
+//! drop 4
+//! drop 5
+//! drop 6
+//! false
+//! -- enums
+//! got 3
+//! drop 3
+//! drop 1
+//! drop 2
+//! drop 4
+//! drop 5
+//! drop 6
+//! drop 7
+//! drop 8
+//! true
+//! -- a field
+//! got 3
+//! drop 3
+//! drop 2
+//! drop 4
+//! drop 1
+//! drop 5
+//! drop 6
+//! drop 7
+//! true
+//! exit: 0
+// An assignment drops the old value's parts once, also when one of their destructors panics
+// and a part inside a part may have been moved out.
+use std::cell::Cell
+use std::panic
+use std::rc::Rc
+
+// Counts its drops.
+struct C(Rc<Cell<i32>>, bool)
+
+impl Drop for C {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() + 1)
+        if self.1 {
+            panic("in drop")
+        }
+    }
+}
+
+struct D(Box<i32>, bool)
+
+impl Drop for D {
+    fn drop(&mut self) {
+        println("drop {}", self.0)
+        if self.1 {
+            panic("in drop")
+        }
+    }
+}
+
+struct Two<T> {
+    a: T
+    b: T
+}
+
+// `at` says whose destructor panics, `take` whether a part was moved out before.
+fn d(n: i32, at: i32) -> D {
+    D(Box::new(n), n == at)
+}
+
+fn tuple(take: bool, at: i32) {
+    let mut v = (d(1, at), (d(2, at), d(3, at)))
+    if take {
+        let (_, (a, _)) = v
+        println("got {}", a.0)
+    }
+    v = (d(4, 0), (d(5, 0), d(6, 0)))
+    println("not here {}", v.0.0)
+}
+
+fn structs(take: bool, at: i32) {
+    let mut v = Two { a: Two { a: d(1, at), b: d(2, at) }, b: Two { a: d(3, at), b: d(4, at) } }
+    if take {
+        let b = v.b.a
+        println("got {}", b.0)
+    }
+    v = Two { a: Two { a: d(5, 0), b: d(6, 0) }, b: Two { a: d(7, 0), b: d(8, 0) } }
+    println("now {}", v.a.a.0)
+}
+
+fn boxed(take: bool, at: i32) {
+    let mut v = (d(1, at), Box::new((d(2, at), d(3, at))))
+    if take {
+        let b = v.1.0
+        println("got {}", b.0)
+    }
+    v = (d(4, 0), Box::new((d(5, 0), d(6, 0))))
+    println("now {}", v.0.0)
+}
+
+fn enums(take: bool, at: i32) {
+    let mut v = (d(1, at), Some((d(2, at), (d(3, at), d(4, at)))))
+    if take {
+        if let Some((_, (b, _))) = v.1 {
+            println("got {}", b.0)
+        }
+    }
+    v = (d(5, 0), Some((d(6, 0), (d(7, 0), d(8, 0)))))
+    println("now {}", v.0.0)
+}
+
+fn a_field(take: bool, at: i32) {
+    let mut v = (d(1, at), (d(2, at), (d(3, at), d(4, at))))
+    for turn in 0..2 {
+        if take {
+            let (_, (b, _)) = v.1
+            println("got {}", b.0)
+        }
+        v.1 = (d(5, 0), (d(6, 0), d(7, 0)))
+        println("turn {turn}")
+    }
+}
+
+// Rust drops the elements of an array in another order when something panics: counted.
+fn c(count: &Rc<Cell<i32>>, bad: bool) -> C {
+    C(count.clone(), bad)
+}
+
+fn arrays(take: bool, at: i32, n: &Rc<Cell<i32>>) {
+    let mut v = (c(n, at == 1), [c(n, at == 2), c(n, false)])
+    if take {
+        let (_, [a, _]) = v
+        println("got {}", a.1)
+    }
+    v = (c(n, false), [c(n, false), c(n, false)])
+    println("now {}", v.0.1)
+}
+
+fn arrays_of_tuples(take: bool, at: i32, n: &Rc<Cell<i32>>) {
+    let mut v = (
+        c(n, at == 1),
+        Two { a: [(c(n, at == 2), c(n, false))], b: [(c(n, false), c(n, false))] },
+    )
+    if take {
+        let (_, Two { a: [(a, _)], b: _ }) = v
+        println("got {}", a.1)
+    }
+    v.1 = Two { a: [(c(n, false), c(n, false))], b: [(c(n, false), c(n, false))] }
+    println("now {}", v.0.1)
+    v = (c(n, false), Two { a: [(c(n, false), c(n, false))], b: [(c(n, false), c(n, false))] })
+    println("now {}", v.0.1)
+}
+
+fn boxed_array(take: bool, at: i32, n: &Rc<Cell<i32>>) {
+    let mut v = (c(n, at == 1), Box::new([c(n, at == 2), c(n, false)]))
+    if take {
+        let [a, _] = *v.1
+        println("got {}", a.1)
+    }
+    v = (c(n, false), Box::new([c(n, false), c(n, false)]))
+    println("now {}", v.0.1)
+}
+
+fn counted<F>(name: &str, f: F) where F: FnOnce(&Rc<Cell<i32>>) {
+    let count = Rc::new(Cell::new(0))
+    println("-- {name}")
+    let failed = panic::catch(fn() { f(&count) }).is_err()
+    println("{failed} {} {}", count.get(), Rc::strong_count(&count))
+}
+
+fn run<F>(name: &str, f: F) where F: FnOnce() {
+    println("-- {name}")
+    println("{}", panic::catch(f).is_err())
+}
+
+fn main() {
+    for take in [false, true] {
+        for at in 0..5 {
+            run("tuple", fn() { tuple(take, at) })
+            run("structs", fn() { structs(take, at) })
+            run("boxed", fn() { boxed(take, at) })
+            run("enums", fn() { enums(take, at) })
+            run("a field", fn() { a_field(take, at) })
+            if at < 3 {
+                // The rest of an array that is dropped by its elements still leaks.
+                if !take || at == 0 {
+                    counted("arrays", fn(n) { arrays(take, at, n) })
+                    counted("boxed array", fn(n) { boxed_array(take, at, n) })
+                }
+                if at < 2 {
+                    counted("arrays of tuples", fn(n) { arrays_of_tuples(take, at, n) })
+                }
+            }
+        }
+    }
+}

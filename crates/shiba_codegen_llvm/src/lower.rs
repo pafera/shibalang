@@ -1352,7 +1352,7 @@ impl<'a, 'ctx, 'pkg> BodyLower<'a, 'ctx, 'pkg> {
                 return None;
             }
             ConstKind::Static(def) => Val::One(self.static_addr(*def)?.into()),
-            ConstKind::ConstData(def) => Val::One(self.const_data_addr(*def)?.into()),
+            ConstKind::ConstData(def, _) => Val::One(self.const_data_addr(*def)?.into()),
             // A temporary promoted to `'static`.
             ConstKind::Promoted(index) => {
                 let Some(promoted) = self.body.promoted.get(*index as usize) else {

@@ -1,6 +1,8 @@
-// The `fn` in the const gives back what it is given, for as long as that is borrowed
+// The `fn` in a const gives back what it is given, for as long as that is borrowed
 // (tests/run/const_fn_pointer_lifetime.shiba).
 struct H<'b>(&'b str)
+
+struct Of<T>(T)
 
 fn same<'c>(x: &'c str) -> &'c str {
     x
@@ -9,22 +11,134 @@ fn same<'c>(x: &'c str) -> &'c str {
 impl<'b> H<'b> {
     const F: fn(&'b str) -> &'b str = same
     const G: (&'b str, fn(&'b str) -> &'b str) = ("g", same)
+    const O: Option<fn(&'b str) -> &'b str> = Some(same)
+    const A: [fn(&'b str) -> &'b str; 1] = [same]
+    const W: Of<fn(&'b str) -> &'b str> = Of(same)
 
     fn method(&self) {
         fn nested<'x>(x: &'x str) -> &'static str {
             let f = H::F
-            f(x) //~ E0805 16:13
+            f(x) //~ E0805 21:13
+        }
+        fn in_an_option<'x>(x: &'x str) -> &'static str {
+            (H::O.unwrap())(x) //~ E0805 24:13
         }
     }
 }
 
 fn outside<'x>(x: &'x str) -> &'static str {
     let f = H::F
-    f(x) //~ E0805 23:5
+    f(x) //~ E0805 31:5
 }
 
 fn in_a_tuple<'x>(x: &'x str) -> &'static str {
-    (H::G.1)(x) //~ E0805 27:5
+    (H::G.1)(x) //~ E0805 35:5
+}
+
+fn in_an_option<'x>(x: &'x str) -> &'static str {
+    match H::O { //~ E0805 39:5
+        Some(f) => f(x)
+        None => ""
+    }
+}
+
+fn in_an_array<'x>(x: &'x str) -> &'static str {
+    H::A[0](x) //~ E0805 46:5
+}
+
+fn in_a_generic_type<'x>(x: &'x str) -> &'static str {
+    (H::W.0)(x) //~ E0805 50:5
+}
+
+struct G<'b, T>(&'b str, T)
+
+impl<'b, T> G<'b, T> {
+    const O: Option<fn(&'b str) -> &'b str> = Some(same)
+}
+
+fn of_a_generic_type<'x>(x: &'x str) -> &'static str {
+    (G::<i32>::O.unwrap())(x) //~ E0805 60:5
+}
+
+fn dies() {
+    let kept
+    {
+        let own = "abc".to_string()
+        kept = (H::O.unwrap())(&own) //~ E0805 67:32
+    }
+    println("{kept}")
+}
+
+// The lifetimes go by their places in the type of the impl, not by their order.
+struct Pair<'b, T>(&'b str, T)
+
+impl<'a> Pair<'static, &'a str> {
+    const O: Option<fn(&'a str) -> &'a str> = Some(same)
+}
+
+fn by_place<'x>(x: &'x str) -> &'static str {
+    (Pair::<'static, &'x str>::O.unwrap())(x) //~ E0805 80:5
+}
+
+// Two impls with a const of the same name.
+impl<'b> G<'b, i8> {
+    const P: Option<fn(&'b str) -> &'b str> = Some(same)
+}
+
+impl<'b> G<'b, u8> {
+    const P: Option<fn(&'b str) -> &'b str> = Some(same)
+}
+
+fn of_the_second_impl<'x>(x: &'x str) -> &'static str {
+    (G::<u8>::P.unwrap())(x) //~ E0805 93:5
+}
+
+// A `dyn` in the type of the const.
+trait Say {
+    fn say(&self) -> i32
+}
+
+struct Said<'b>(&'b str)
+
+impl<'b> Said<'b> {
+    const D: Result<fn(&'b str) -> &'b str, &'b dyn Say> = Ok(same)
+}
+
+fn beside_a_dyn<'x>(x: &'x str) -> &'static str {
+    match Said::D { //~ E0805 108:5
+        Ok(f) => f(x)
+        Err(_) => ""
+    }
+}
+
+// What the impl asks of its lifetimes, in a bound or by its type.
+struct Static<'b>(&'b str)
+
+impl<'b> Static<'b> where 'b: 'static {
+    const O: Option<fn(&'b str) -> &'static str> = Some(same)
+}
+
+fn by_a_bound<'x>(x: &'x str) -> &'static str {
+    (Static::O.unwrap())(x) //~ E0805 122:5
+}
+
+impl<'a, 'b> Of<(&'a str, &'b str)> where 'a: 'b {
+    const O: Option<fn(&'a str) -> &'b str> = Some(same)
+}
+
+fn longer<'x, 'y>(x: &'x str, _y: &'y str) -> &'y str {
+    (Of::<(&'x str, &'y str)>::O.unwrap())(x) //~ E0805 130:5
+}
+
+// The bounds on the types of the impl are asked too.
+struct Held<'b, T>(&'b str, T)
+
+impl<'b, T> Held<'b, T> where T: 'b {
+    const O: Option<fn(&'b str) -> &'b str> = Some(same)
+}
+
+fn held<T>(_t: &T) -> Option<fn(&'static str) -> &'static str> {
+    Held::<'static, T>::O //~ E0805 141:5
 }
 
 fn main() {}
