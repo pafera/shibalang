@@ -431,6 +431,82 @@ int isatty(int fd) {
 
 // ---- open / fcntl -------------------------------------------------------------
 
+#define SHARE_ANY (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+
+/// What `handle`, opened without following, is: 1 a link, -1 another reparse
+/// point (a cloud file, say), 0 neither.
+static int link_kind(HANDLE handle) {
+  if (GetFileType(handle) != FILE_TYPE_DISK) {
+    return 0;
+  }
+  FILE_ATTRIBUTE_TAG_INFO tag;
+  if (GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &tag, sizeof tag)) {
+    if ((tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
+      return 0;
+    }
+    return IsReparseTagNameSurrogate(tag.ReparseTag) ? 1 : -1;
+  }
+  // FAT, which has no links, does not answer that.
+  BY_HANDLE_FILE_INFORMATION info;
+  return !GetFileInformationByHandle(handle, &info) ||
+         (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+}
+
+/// `CreateFileW`, but a link as the last part of `wide` is
+/// `ERROR_CANT_RESOLVE_FILENAME`. Sets `follow` when the caller must open the
+/// file the usual way. It truncates only after the check.
+static HANDLE open_no_link(const wchar_t *wide, DWORD access, DWORD disposition, DWORD attributes,
+                           int *follow) {
+  int truncate = disposition == CREATE_ALWAYS || disposition == TRUNCATE_EXISTING;
+  if (truncate) {
+    disposition = disposition == CREATE_ALWAYS ? OPEN_ALWAYS : OPEN_EXISTING;
+  }
+  HANDLE handle = CreateFileW(wide, access, SHARE_ANY, NULL, disposition,
+                              attributes | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+  DWORD error = GetLastError();
+  if (handle == INVALID_HANDLE_VALUE) {
+    // A junction does not open for writing: say that it is a link.
+    if (error == ERROR_ACCESS_DENIED) {
+      HANDLE probe = CreateFileW(wide, FILE_READ_ATTRIBUTES, SHARE_ANY, NULL, OPEN_EXISTING,
+                                 FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+      if (probe != INVALID_HANDLE_VALUE) {
+        if (link_kind(probe) == 1) {
+          error = disposition == CREATE_NEW ? ERROR_FILE_EXISTS : ERROR_CANT_RESOLVE_FILENAME;
+        }
+        CloseHandle(probe);
+      }
+    }
+    SetLastError(error);
+    return handle;
+  }
+  int created = disposition == OPEN_ALWAYS && error != ERROR_ALREADY_EXISTS;
+  int kind = link_kind(handle);
+  error = ERROR_SUCCESS;
+  if (kind != 0) {
+    *follow = kind < 0;
+    error = ERROR_CANT_RESOLVE_FILENAME;
+  } else if (truncate && !created && GetFileType(handle) == FILE_TYPE_DISK &&
+             !SetEndOfFile(handle)) {
+    error = GetLastError();
+    // A handle that only reads or appends may not truncate: another one to the
+    // same file does.
+    if (error == ERROR_ACCESS_DENIED) {
+      HANDLE writer = ReOpenFile(handle, GENERIC_WRITE, SHARE_ANY, FILE_FLAG_OPEN_REPARSE_POINT);
+      error = writer != INVALID_HANDLE_VALUE && SetEndOfFile(writer) ? ERROR_SUCCESS
+                                                                     : GetLastError();
+      if (writer != INVALID_HANDLE_VALUE) {
+        CloseHandle(writer);
+      }
+    }
+  }
+  if (error != ERROR_SUCCESS) {
+    CloseHandle(handle);
+    SetLastError(error);
+    return INVALID_HANDLE_VALUE;
+  }
+  return handle;
+}
+
 int open(const char *path, int flags, ...) {
   int mode = 0;
   if ((flags & _O_CREAT) != 0) {
@@ -470,8 +546,19 @@ int open(const char *path, int flags, ...) {
   }
   // Backup semantics let a directory open for reading, as on Unix.
   DWORD extra = access_mode == _O_RDONLY ? FILE_FLAG_BACKUP_SEMANTICS : 0;
-  HANDLE handle = CreateFileW(wide, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                              NULL, disposition, attributes | extra, NULL);
+  HANDLE handle = INVALID_HANDLE_VALUE;
+  if ((flags & SHIBA_O_NOFOLLOW) != 0) {
+    int follow = 0;
+    handle = open_no_link(wide, access, disposition, attributes | extra, &follow);
+    if (handle == INVALID_HANDLE_VALUE && !follow) {
+      int code = shiba_win_fail();
+      free(wide);
+      return code;
+    }
+  }
+  if (handle == INVALID_HANDLE_VALUE) {
+    handle = CreateFileW(wide, access, SHARE_ANY, NULL, disposition, attributes | extra, NULL);
+  }
   free(wide);
   if (handle == INVALID_HANDLE_VALUE) {
     return shiba_win_fail();

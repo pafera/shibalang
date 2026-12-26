@@ -21,6 +21,9 @@
 #define O_CLOEXEC _O_NOINHERIT
 // Accepted and ignored: pipes and files here are always blocking.
 #define O_NONBLOCK 0x40000000
+// `open` refuses a link with `ELOOP`. Not `O_NOFOLLOW`: that would turn on the
+// `openat` code.
+#define SHIBA_O_NOFOLLOW 0x20000000
 // No `O_DIRECTORY`, `O_NOFOLLOW`, `AT_REMOVEDIR`: the runtime tests for them
 // and reports "unsupported".
 

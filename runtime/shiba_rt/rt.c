@@ -469,11 +469,13 @@ int shiba_rt_open(const char *path, size_t len, int flags, int mode, int extra) 
     // `O_EXCL` only means anything together with `O_CREAT`.
     how |= O_CREAT | O_EXCL;
   }
-#ifdef O_NOFOLLOW
   if ((flags & 64) != 0) {
+#if defined(O_NOFOLLOW)
     how |= O_NOFOLLOW;
-  }
+#elif defined(SHIBA_O_NOFOLLOW)
+    how |= SHIBA_O_NOFOLLOW;
 #endif
+  }
   if ((flags & 128) != 0) {
     how |= O_NONBLOCK;
   }
