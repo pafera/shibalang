@@ -779,6 +779,9 @@ struct DirectLd {
     tail: Vec<String>,
 }
 
+/// The `libs` entry that makes a Windows program one without a console.
+pub const NO_CONSOLE: &str = "-Wl,/SUBSYSTEM:WINDOWS";
+
 /// A `libs` entry starting so is one `-L` argument, never split. The
 /// NUL keeps any manifest or `pkg-config` string from spelling it.
 pub const SEARCH_DIR: &str = "-L\0";
@@ -1083,9 +1086,11 @@ pub fn link_args(
         // spawned thread gets), not Windows' 1 MiB default.
         if kind == OutputKind::Exe {
             args.push("-Wl,/STACK:8388608".to_string());
+            if !libs.iter().any(|lib| lib == NO_CONSOLE) {
+                args.push("-Wl,/SUBSYSTEM:CONSOLE".to_string());
+            }
             // `main` is in the archive, where `link.exe` does not look for it
-            // to choose an entry point.
-            args.push("-Wl,/SUBSYSTEM:CONSOLE".to_string());
+            // to choose an entry point; without a console it wants `WinMain`.
             args.push("-Wl,/ENTRY:mainCRTStartup".to_string());
         }
     } else {

@@ -2230,6 +2230,100 @@ fn build_lib_type_names_the_output() {
     assert_eq!(refused.code, 2, "{}{}", refused.stdout, refused.stderr);
 }
 
+/// The subsystem field of a PE file's optional header: 2 without a console, 3 with one.
+#[cfg(windows)]
+fn subsystem(program: &Path) -> u16 {
+    let bytes = fs::read(program).expect("the program");
+    let at = u32::from_le_bytes(bytes[0x3c..0x40].try_into().expect("four bytes")) as usize;
+    u16::from_le_bytes([bytes[at + 92], bytes[at + 93]])
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_subsystem_follows_the_profile_and_an_edit() {
+    let gui = "windows_subsystem = \"windows\"";
+    let release_only = format!("#![cfg_attr(not(debug_assertions), {gui})]\n");
+    let always = format!("#![{gui}]\n");
+    let dir = package("");
+    for (head, debug, release) in [
+        (&release_only, 3, 2),
+        (&always, 2, 2),
+        (&String::new(), 3, 3),
+    ] {
+        fs::write(
+            dir.path().join("src/main.shiba"),
+            format!("{head}fn main() {{\n    println(\"hi\")\n}}\n"),
+        )
+        .expect("write");
+        for (args, profile, wanted) in [
+            (&["build"][..], "debug", debug),
+            (&["build", "--release"], "release", release),
+        ] {
+            let built = shibac(dir.path(), args);
+            assert_eq!(built.code, 0, "{}{}", built.stdout, built.stderr);
+            let program = dir.path().join(format!("target/shiba/{profile}/app.exe"));
+            assert_eq!(subsystem(&program), wanted, "{head:?} {profile}");
+            // Its output still goes to a pipe.
+            let ran = Command::new(&program).output().expect("run");
+            let said = String::from_utf8_lossy(&ran.stdout).replace('\r', "");
+            assert!(ran.status.success() && said == "hi\n", "{head:?}: {said}");
+        }
+    }
+}
+
+#[test]
+fn windows_subsystem_is_checked_on_every_system_and_kept_by_fmt() {
+    let gui = "#![cfg_attr(not(debug_assertions), windows_subsystem = \"windows\")]\n";
+    let dir = package("");
+    let main = dir.path().join("src/main.shiba");
+    let text = format!("// Top.\n{gui}\n// The start.\nfn main() {{\n    return\n}}\n");
+    fs::write(&main, &text).expect("write");
+    for args in [&["fmt"][..], &["check"]] {
+        let run = shibac(dir.path(), args);
+        assert_eq!(run.code, 0, "{args:?}: {}{}", run.stdout, run.stderr);
+    }
+    assert_eq!(fs::read_to_string(&main).expect("read"), text);
+    for bad in [
+        "#![windows_subsystem = \"gui\"]",
+        "#![windows_subsystem]",
+        "#![cfg_attr(test, windows_subsystem = \"gui\")]",
+        "#![cfg_attr(test, inline)]",
+        "#![cfg_attr(test)]",
+    ] {
+        fs::write(&main, format!("{bad}\nfn main() {{}}\n")).expect("write");
+        let run = shibac(dir.path(), &["check"]);
+        assert_eq!(run.code, 1, "{bad}: {}{}", run.stdout, run.stderr);
+        assert!(run.stdout.contains("E0501"), "{bad}: {}", run.stdout);
+    }
+    // `check` also looks at the test program, which has no `main` here.
+    let tested = "#[cfg(not(test))]\nfn main() {}\n\n#[test]\nfn one() {}\n";
+    fs::write(
+        &main,
+        format!("#![windows_subsystem = r\"windows\"]\n{tested}"),
+    )
+    .expect("write");
+    for args in [&["check"][..], &["test"]] {
+        let run = shibac(dir.path(), args);
+        assert_eq!(run.code, 0, "{args:?}: {}{}", run.stdout, run.stderr);
+    }
+    fs::write(&main, "fn main() {}\n").expect("write");
+    for name in ["other", "lib"] {
+        let file = dir.path().join(format!("src/{name}.shiba"));
+        fs::write(&file, format!("{gui}\npub fn a() {{}}\n")).expect("write");
+        let run = shibac(dir.path(), &["check"]);
+        let said = "for a program's main file";
+        assert!(
+            run.code == 1 && run.stdout.contains(said),
+            "{name}: {}",
+            run.stdout
+        );
+        // The library is a package of its own: it has one root.
+        for old in [&file, &main] {
+            let _ = fs::remove_file(old);
+        }
+    }
+}
+
 /// A linker takes what a C program names from a static library, and what that names: also the
 /// object that says how a panic unwinds. A panic in it drops, on the main thread too, and does
 /// not leave an `extern "c"` function.

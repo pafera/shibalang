@@ -39,6 +39,9 @@ impl NodeIdGen {
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct File {
+    /// The `#![..]` that set `windows_subsystem`, as written.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attrs: Vec<Attr>,
     pub items: Vec<Item>,
     pub comments: Vec<Comment>,
     /// The values written `json!(..)`, which `fmt` prints so.

@@ -322,6 +322,8 @@ fn names(text: &str, file: &syn::File, crates: &Crate, edits: &mut Edits, out: &
         scope: Scope::of(file),
         poison: BTreeSet::new(),
         errs: false,
+        program: (file.items.iter())
+            .any(|item| matches!(item, syn::Item::Fn(item) if item.sig.ident == "main")),
         of: None,
         crates,
         holders: comments::holders(file),
@@ -346,6 +348,8 @@ struct Names<'a> {
     poison: BTreeSet<usize>,
     /// Whether an `Err(..)` pattern here is of what a lock gave.
     errs: bool,
+    /// Whether the file has a `main`.
+    program: bool,
     /// The type whose `impl` this is.
     of: Option<String>,
     crates: &'a Crate,
@@ -437,6 +441,27 @@ fn is_idle_condition(attribute: &syn::Attribute) -> bool {
             .all(|path| is_idle(path) || is_lint(path) || is_hint(path))
 }
 
+/// What to write for a `windows_subsystem`, or for a `cfg_attr` that sets it: only that and the
+/// lints, which are all that shiba takes there.
+fn subsystem(attribute: &syn::Attribute, text: &str) -> Option<String> {
+    let sets = |meta: &syn::Meta| meta.path().is_ident("windows_subsystem");
+    if sets(&attribute.meta) {
+        return Some(text[range(attribute)].to_string());
+    }
+    if !attribute.path().is_ident("cfg_attr") {
+        return None;
+    }
+    let metas = attribute
+        .parse_args_with(Punctuated::<syn::Meta, Token![,]>::parse_terminated)
+        .ok()?;
+    let mut metas = metas.iter();
+    let mut parts = vec![metas.next()?];
+    parts.extend(metas.filter(|meta| sets(meta) || is_lint(meta.path())));
+    let found = parts[1..].iter().any(|meta| sets(meta));
+    let parts: Vec<&str> = parts.into_iter().map(|meta| &text[range(meta)]).collect();
+    found.then(|| format!("#![cfg_attr({})]", parts.join(", ")))
+}
+
 /// Whether it is `#[tokio::test(start_paused = true)]`.
 fn starts_paused(attribute: &syn::Attribute) -> bool {
     let metas = attribute
@@ -500,6 +525,19 @@ impl<'ast> Visit<'ast> for Names<'_> {
                     .findings
                     .push((line, "a `doc` attribute was dropped".to_string()));
             }
+        }
+        let kept = subsystem(attribute, self.text).filter(|_| inner);
+        if let Some(kept) = kept {
+            if !self.program {
+                let text = "`windows_subsystem` was dropped: the file has no `main`";
+                self.out.findings.push((line, text.to_string()));
+                self.drop(place);
+                self.count("R3 attributes");
+            } else if source != kept {
+                self.edits.replace(place, kept);
+                self.count("R3 attributes");
+            }
+            return;
         }
         if path.is_ident("windows_subsystem") || source.contains("windows_subsystem") {
             self.out.findings.push((
@@ -1990,6 +2028,37 @@ mod tests {
             "#[test]\nfn a() { tokio::time::paused(|| {\n    b(); ()\n})\n}\n"
         );
         assert!(new.findings.is_empty());
+    }
+
+    #[test]
+    fn a_program_keeps_its_windows_subsystem() {
+        let when = "not(debug_assertions)";
+        let kept = format!("#![cfg_attr({when}, windows_subsystem = \"windows\")]");
+        let mixed = format!("#![cfg_attr({when}, windows_subsystem = \"windows\", no_std)]");
+        let plain = "#![windows_subsystem = \"windows\"]";
+        for (rust, wanted) in [
+            (
+                format!("{plain}\nfn main() {{}}\n"),
+                format!("{plain}\nfn main() {{}}\n"),
+            ),
+            (
+                format!("{kept}\nfn main() {{}}\n"),
+                format!("{kept}\nfn main() {{}}\n"),
+            ),
+            (
+                format!("{mixed}\nfn main() {{}}\n"),
+                format!("{kept}\nfn main() {{}}\n"),
+            ),
+            (format!("{plain}\nfn a() {{}}\n"), "fn a() {}\n".to_string()),
+        ] {
+            let new = rewrite(&rust).expect("Rust").expect("still Rust");
+            assert_eq!(new.text, wanted, "from {rust}");
+            assert_eq!(
+                new.findings.is_empty(),
+                rust.contains("main"),
+                "from {rust}"
+            );
+        }
     }
 
     #[test]

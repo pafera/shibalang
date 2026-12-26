@@ -86,6 +86,7 @@ fn sample_file() -> File {
         span: span(0, 40),
     };
     File {
+        attrs: Vec::new(),
         items: vec![Item {
             id: gen.next_id(),
             span: span(0, 40),
