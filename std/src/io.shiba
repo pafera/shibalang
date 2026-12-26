@@ -1365,10 +1365,22 @@ impl Read for StdinLock {
     }
 }
 
-/// `fd`'s bytes into `buffer`.
+/// `-EBADF`: a standard stream that is closed, or that a Windows program
+/// without a console never had. As in Rust, it reads as empty and takes every
+/// byte.
+const NO_STREAM: isize = if cfg(target_os = "wasi") {
+    -8
+} else {
+    -9
+}
+
+/// The bytes of the standard stream `fd` into `buffer`.
 fn read_from(fd: i32, buffer: &mut [u8]) -> Result<usize, Error> {
     let count = unsafe {
         shiba_rt_read(fd, buffer.as_mut_ptr(), buffer.len())
+    }
+    if count == NO_STREAM {
+        return Ok(0)
     }
     if count < 0 {
         return Err(Error::from_code(count as i32))
@@ -1451,10 +1463,13 @@ impl Write for StderrLock {
     }
 }
 
-/// `buffer`'s bytes into `fd`, the count written.
+/// `buffer`'s bytes into the standard stream `fd`, the count written.
 fn write_to(fd: i32, buffer: &[u8]) -> Result<usize, Error> {
     let count = unsafe {
         shiba_rt_write(fd, buffer.as_ptr(), buffer.len())
+    }
+    if count == NO_STREAM {
+        return Ok(buffer.len())
     }
     if count < 0 {
         return Err(Error::from_code(count as i32))
@@ -1485,7 +1500,8 @@ pub fn stderr_fd() -> i32 {
 /// Write `text` to `fd`, ignoring failure: a closed pipe (`EPIPE`), a full
 /// disk or a short write is invisible here, which is what `print`/`println`
 /// do (SPEC: `SIGPIPE` is ignored, so they carry on). To see the failure use
-/// `try_write`, or `stdout()`/`stderr()` with `Write::write_all`.
+/// `try_write`, or `stdout()`/`stderr()` with `Write::write_all`, which passes
+/// over only a stream that is not there.
 pub fn write(fd: i32, text: &str) {
     let bytes = text.as_bytes()
     unsafe {

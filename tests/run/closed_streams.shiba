@@ -1,0 +1,53 @@
+//! stdout:
+//! open
+//! exit: 7
+// A standard stream that is closed reads as empty and takes every byte, as in
+// Rust; another closed descriptor stays an error.
+use std::fs::File
+use std::io
+use std::io::{BufRead, Read, Write}
+use std::time::SystemTime
+
+extern "c" {
+    fn close(fd: i32) -> i32
+}
+
+fn main() {
+    let name = format("shiba_closed_streams_{}", SystemTime::now().duration_since_epoch().as_nanos_u64())
+    let path = std::env::temp_dir().join(&name)
+    std::fs::write(&path, "x").unwrap()
+    let mut file = File::open(&path).unwrap()
+    println("open")
+    for fd in 0..3 {
+        let _ = unsafe {
+            close(fd)
+        }
+    }
+    let mut good = 0
+    let mut line = String::new()
+    if io::stdin().read_line(&mut line).unwrap() == 0 {
+        good += 1
+    }
+    if io::stdin().read_to_string(&mut line).unwrap() == 0 && line.is_empty() {
+        good += 1
+    }
+    if io::stdin().lock().fill_buf().unwrap().is_empty() && io::stdin().lines().count() == 0 {
+        good += 1
+    }
+    if io::stdout().write(b"lost").unwrap() == 4 {
+        good += 1
+    }
+    io::stdout().lock().write_all(b"lost").unwrap()
+    io::stdout().flush().unwrap()
+    good += 1
+    io::stderr().write_all(b"lost").unwrap()
+    println("lost")
+    eprintln("lost")
+    good += 1
+    // Not a stream: a file opened for reading takes nothing.
+    if file.write(b"x").is_err() {
+        good += 1
+    }
+    let _ = std::fs::remove_file(&path)
+    std::process::exit(good)
+}

@@ -2515,6 +2515,66 @@ fn a_program_that_exports_leaves_the_static_library() {
     assert!(now == archive, "the program's build changed `app.lib`");
 }
 
+/// A program that starts without standard streams, as one without a console does on Windows,
+/// reads nothing and loses what it writes, but goes on.
+#[test]
+fn a_program_without_standard_streams_goes_on() {
+    let dir = package(concat!(
+        "#![windows_subsystem = \"windows\"]\n\n",
+        "use std::io::{self, Write}\n\n",
+        "fn main() {\n",
+        "    io::stdout().write_all(b\"lost\").unwrap()\n",
+        "    io::stderr().write_all(b\"lost\").unwrap()\n",
+        "    println(\"lost\")\n",
+        "    let mut line = String::new()\n",
+        "    let read = io::stdin().read_line(&mut line).unwrap()\n",
+        "    std::fs::write(\"read.txt\", format!(\"read {read}\")).unwrap()\n",
+        "}\n",
+    ));
+    let built = shibac(dir.path(), &["build"]);
+    assert_eq!(built.code, 0, "{}{}", built.stdout, built.stderr);
+    let mut command = if cfg!(windows) {
+        // `start` hands no streams on, as Explorer does not.
+        let mut command = Command::new("cmd");
+        command.args(["/c", "start", "/wait", "app.exe"]);
+        command
+    } else {
+        let mut command = Command::new("sh");
+        command.args(["-c", "exec ./app <&- >&- 2>&-"]);
+        command
+    };
+    let out = dir.path().join("target/shiba/debug");
+    command.current_dir(&out).status().expect("start it");
+    let said = fs::read_to_string(out.join("read.txt")).expect("it got to its end");
+    assert_eq!(said, "read 0");
+}
+
+/// Only a missing stream is passed over: Windows refuses one that is open the other way, and
+/// Rust says so too.
+#[cfg(windows)]
+#[test]
+fn a_standard_stream_open_the_other_way_is_an_error() {
+    let dir = package(concat!(
+        "use std::io::{self, Write}\n\n",
+        "fn main() {\n",
+        "    let wrote = io::stdout().write(b\"lost\").is_err()\n",
+        "    let mut line = String::new()\n",
+        "    let read = io::stdin().read_line(&mut line).is_err()\n",
+        "    std::process::exit(if wrote && read { 7 } else { 1 })\n",
+        "}\n",
+    ));
+    let built = shibac(dir.path(), &["build"]);
+    assert_eq!(built.code, 0, "{}{}", built.stdout, built.stderr);
+    let input = dir.path().join("input.txt");
+    fs::write(&input, "text").expect("write");
+    let ran = Command::new(dir.path().join("target/shiba/debug/app.exe"))
+        .stdin(fs::File::create(dir.path().join("output.txt")).expect("create"))
+        .stdout(fs::File::open(&input).expect("open"))
+        .status()
+        .expect("start it");
+    assert_eq!(ran.code(), Some(7));
+}
+
 /// A linker takes what a C program names from a static library, and what that names: also the
 /// object that says how a panic unwinds. A panic in it drops, on the main thread too, and does
 /// not leave an `extern "c"` function.
