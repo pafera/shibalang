@@ -1,0 +1,45 @@
+//! stdout:
+//! abc st
+//! exit: 0
+// The lifetime in what a supertrait binds is the one that the impl gives its trait.
+trait De {
+    type Out
+    fn go(&self) -> Self::Out
+}
+
+trait Sub<'e>: De<Out = &'e str> {}
+
+trait Two<'p, 'e>: Sub<'e> {}
+
+struct Q<'q>(&'q str)
+
+impl<'q> De for Q<'q> {
+    type Out = &'q str
+    fn go(&self) -> &'q str {
+        self.0
+    }
+}
+
+impl<'q> Sub<'q> for Q<'q> {}
+
+impl<'p, 'q> Two<'p, 'q> for Q<'q> {}
+
+struct Fixed
+
+impl De for Fixed {
+    type Out = &'static str
+    fn go(&self) -> &'static str {
+        "st"
+    }
+}
+
+impl Sub<'static> for Fixed {}
+
+fn read<'a, 'b, T>(t: &T) -> &'a str where T: Two<'b, 'a> {
+    t.go()
+}
+
+fn main() {
+    let s = "abc".to_string()
+    println("{} {}", read(&Q(&s)), Fixed.go())
+}
