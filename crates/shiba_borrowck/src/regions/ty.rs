@@ -291,6 +291,9 @@ pub(super) enum Site {
     Plain,
     /// Behind a reference of this region.
     Behind(Region),
+    /// In a type that a body writes: behind `&dyn Tr` it is inferred, behind
+    /// `&'a dyn Tr` it is `'a`.
+    Body,
     /// In a type that inference made: no `dyn` in it has a default, for
     /// `&mut *owner` holds the owner's `dyn Tr + 'static` for less long.
     Inferred,
@@ -432,7 +435,7 @@ pub(super) fn map(
 ) -> Ty {
     let tcx = ctxt.tcx();
     let within = match site {
-        Site::Inferred => site,
+        Site::Inferred | Site::Body => site,
         _ => Site::Plain,
     };
     let map_args = |substs: &Substs, bound: bool, f: &mut dyn FnMut(Region) -> Region| {
@@ -450,13 +453,11 @@ pub(super) fn map(
     };
     let kind = match tcx.kind(ty) {
         TyKind::Ref(region, m, inner) => {
-            let region = if bound && region == Region::Erased {
-                region
-            } else {
-                f(region)
-            };
+            let elided = region == Region::Erased;
+            let region = if bound && elided { region } else { f(region) };
             let behind = match site {
                 Site::Inferred => site,
+                Site::Body if elided && !bound => site,
                 _ => Site::Behind(region),
             };
             TyKind::Ref(region, m, map(ctxt, inner, behind, bound, f))

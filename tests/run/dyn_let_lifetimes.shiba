@@ -1,0 +1,49 @@
+//! stdout:
+//! 3 3 3
+//! 4
+//! exit: 0
+// In a body the lifetime of the object in a written `&dyn Say` is inferred: `d` need not
+// live as long as the object could.
+trait Say {
+    fn say(&self) -> u8
+    fn add(&mut self)
+}
+
+struct Dog(u8)
+
+impl Say for Dog {
+    fn say(&self) -> u8 {
+        self.0
+    }
+    fn add(&mut self) {
+        self.0 += 1
+    }
+}
+
+fn shared(s: &dyn Say + 'static) -> u8 {
+    s.say()
+}
+
+fn raw(s: *const dyn Say) -> u8 {
+    unsafe {
+        (*s).say()
+    }
+}
+
+fn change(s: &mut dyn Say + 'static) {
+    s.add()
+}
+
+fn main() {
+    let mut d = Dog(3)
+    {
+        let k: &dyn Say = &d
+        let all: Vec<&dyn Say> = vec![&d]
+        println("{} {} {}", shared(k), raw(k as *const dyn Say), shared(all[0]))
+    }
+    {
+        let k: &mut dyn Say = &mut d
+        change(k)
+    }
+    println("{}", d.say())
+}

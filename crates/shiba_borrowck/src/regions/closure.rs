@@ -141,7 +141,7 @@ pub(super) fn closure_build<'a, 'pkg>(
 pub(super) fn local_ty(build: &mut Build<'_, '_>, local: Local) -> Ty {
     let ty = build.body.local(local).ty;
     if build.body.annotated.contains(&local) {
-        build.own(ty)
+        build.own_in_body(ty)
     } else {
         build.renumber(ty)
     }
