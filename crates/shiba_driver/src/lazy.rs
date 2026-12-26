@@ -1829,8 +1829,29 @@ mod tests {
     /// fixture with all of std loaded and require each std module mono
     /// reaches to be one `select` loads: a miss is either an error or a
     /// silently different resolution under lazy selection.
-    #[test]
-    fn lazy_select_loads_every_std_module_mono_reaches() {
+    mod lazy_select_loads_every_std_module_mono_reaches {
+        #[test]
+        fn shard_0() {
+            super::select_loads_what_mono_reaches(0);
+        }
+        #[test]
+        fn shard_1() {
+            super::select_loads_what_mono_reaches(1);
+        }
+        #[test]
+        fn shard_2() {
+            super::select_loads_what_mono_reaches(2);
+        }
+        #[test]
+        fn shard_3() {
+            super::select_loads_what_mono_reaches(3);
+        }
+    }
+
+    /// The tests that share the fixtures: shard `n` takes every fourth from `n`.
+    const SHARDS: usize = 4;
+
+    fn select_loads_what_mono_reaches(shard: usize) {
         let mut fixtures = Vec::new();
         files(&root().join("tests/run"), &mut fixtures);
         assert!(fixtures.len() > 500, "{}", fixtures.len());
@@ -1846,16 +1867,21 @@ mod tests {
                 })
             });
         }
+        let fixtures: Vec<PathBuf> = (fixtures.into_iter().skip(shard).step_by(SHARDS)).collect();
         use std::sync::atomic::{AtomicUsize, Ordering};
         let found = std::sync::Mutex::new(Vec::new());
         let (checked, whole) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        // The shards run side by side.
+        let cores = std::thread::available_parallelism().map_or(8, std::num::NonZero::get);
+        let workers = (cores / SHARDS).clamp(2, 8);
         std::thread::scope(|scope| {
-            for chunk in fixtures.chunks(fixtures.len().div_ceil(8).max(1)) {
+            for worker in 0..workers {
+                let own = fixtures.iter().skip(worker).step_by(workers);
                 let (found, checked, whole) = (&found, &checked, &whole);
                 std::thread::Builder::new()
                     .stack_size(256 << 20)
                     .spawn_scoped(scope, move || {
-                        for fixture in chunk {
+                        for fixture in own {
                             let counter = match reach_miss(fixture) {
                                 Reach::Whole => whole,
                                 Reach::Within => checked,
@@ -1881,7 +1907,7 @@ mod tests {
         );
         if std::env::var_os("SHIBA_FIXTURE").is_none() {
             assert!(
-                checked > 400,
+                checked > 400 / SHARDS,
                 "{checked} checked, {whole} loading all of std"
             );
         }
