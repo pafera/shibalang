@@ -465,6 +465,8 @@ impl<'hir> Visitor<'hir> for Temps<'hir> {
 struct Acts<'hir> {
     pkg: &'hir Package,
     found: bool,
+    /// The values it makes or names, which may drop in it.
+    values: Vec<NodeId>,
 }
 
 impl<'hir> Visitor<'hir> for Acts<'hir> {
@@ -474,16 +476,27 @@ impl<'hir> Visitor<'hir> for Acts<'hir> {
 
     fn walk_expr(&mut self, expr: &'hir HirExpr) {
         self.found |= match &expr.kind {
-            ExprKind::Call(callee, _) => !matches!(
-                callee.kind,
-                ExprKind::Res(Res::Def(id), _)
-                    if matches!(self.pkg.def(id).kind, DefKind::Struct | DefKind::Variant)
-            ),
+            ExprKind::Call(callee, args)
+                if matches!(
+                    callee.kind,
+                    ExprKind::Res(Res::Def(id), _)
+                        if matches!(self.pkg.def(id).kind, DefKind::Struct | DefKind::Variant)
+                ) =>
+            {
+                self.values.push(expr.id);
+                for arg in args {
+                    self.walk_expr(arg);
+                }
+                return;
+            }
+            ExprKind::Res(..) => {
+                self.values.push(expr.id);
+                false
+            }
             ExprKind::Return(_)
             | ExprKind::Break(..)
             | ExprKind::Continue(_)
             | ExprKind::Lit(_)
-            | ExprKind::Res(..)
             | ExprKind::Ref(..)
             | ExprKind::Field(..)
             | ExprKind::TupleField(..)
@@ -1503,6 +1516,14 @@ impl Checker<'_, '_> {
         if !other {
             return None;
         }
+        // `if` drops the temporaries of its condition before the body, and `match` after it.
+        let first_drops = !(self.idiom_acts(first) || self.idiom_acts(second))
+            || self.idiom_temps(scrutinee).iter().all(|&id| {
+                (self.idiom_ty(id)).is_some_and(|ty| self.idiom_inert(ty, &mut Vec::new()))
+            });
+        if !first_drops {
+            return None;
+        }
         let negated = plain_place(scrutinee)
             || matches!(
                 scrutinee.kind,
@@ -2141,24 +2162,40 @@ impl Checker<'_, '_> {
         alike
     }
 
-    /// Whether the scrutinee's temporaries may drop before the arm that leaves runs, as
-    /// `let … else` drops them, and not after it, as `match` does.
-    fn idiom_drops_first(&self, scrutinee: &HirExpr, pat: &HirPat, other: &HirArm) -> bool {
+    /// Whether running an arm may show: it calls or writes something, or drops a value of its
+    /// own.
+    fn idiom_acts(&self, arm: &HirArm) -> bool {
         let mut acts = Acts {
             pkg: self.ctxt.pkg(),
             found: false,
+            values: Vec::new(),
         };
-        acts.walk_block(&other.body);
-        if !acts.found {
-            return true;
-        }
+        acts.walk_block(&arm.body);
+        acts.found
+            || acts.values.iter().any(|&id| {
+                (self.idiom_ty(id)).is_none_or(|ty| !self.idiom_inert(ty, &mut Vec::new()))
+            })
+    }
+
+    /// The values that `expr` makes on the way, itself included.
+    fn idiom_temps(&self, expr: &HirExpr) -> Vec<NodeId> {
         let mut temps = Temps {
             pkg: self.ctxt.pkg(),
             ids: Vec::new(),
             plain: Vec::new(),
         };
-        temps.walk_expr(scrutinee);
-        temps.ids.iter().chain(&temps.plain).all(|&id| {
+        temps.walk_expr(expr);
+        temps.ids.append(&mut temps.plain);
+        temps.ids
+    }
+
+    /// Whether the scrutinee's temporaries may drop before the arm that leaves runs, as
+    /// `let … else` drops them, and not after it, as `match` does.
+    fn idiom_drops_first(&self, scrutinee: &HirExpr, pat: &HirPat, other: &HirArm) -> bool {
+        if !self.idiom_acts(other) {
+            return true;
+        }
+        self.idiom_temps(scrutinee).into_iter().all(|id| {
             let Some(ty) = self.idiom_ty(id) else {
                 return false;
             };

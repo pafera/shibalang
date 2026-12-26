@@ -8,6 +8,29 @@ use super::{
     TyKind, UnOp, Uses, Visitor, Writes,
 };
 
+/// The types of std, `Vec` apart, whose `len` changes only through a `&mut`.
+const LISTS: [&str; 7] = [
+    "String",
+    "VecDeque",
+    "Map",
+    "Set",
+    "BTreeMap",
+    "BTreeSet",
+    "BinaryHeap",
+];
+
+/// Those of std that stand for the value they hold.
+const HOLDERS: [&str; 8] = [
+    "Box",
+    "Rc",
+    "Arc",
+    "Ref",
+    "RefMut",
+    "MutexGuard",
+    "RwLockReadGuard",
+    "RwLockWriteGuard",
+];
+
 impl Checker<'_, '_> {
     /// `let mut i = s` then `while i < n { …; i = i + 1 }`, with `i` unused
     /// afterwards and `n` unchanged by the body. The step may come earlier
@@ -133,18 +156,27 @@ impl Checker<'_, '_> {
             let Some(mut ty) = self.idiom_ty(base.id) else {
                 return false;
             };
-            while let TyKind::Ref(_, _, pointee) = self.tcx().kind(ty) {
-                ty = self.infcx.resolve(pointee);
-            }
-            match self.tcx().kind(ty) {
-                TyKind::Slice(_) | TyKind::Array(..) => true,
-                TyKind::Str => text,
-                TyKind::Adt(id, _) => match self.ctxt.lang_name(id) {
-                    Some("Vec") => true,
-                    Some("String") => text,
-                    _ => false,
-                },
-                _ => false,
+            loop {
+                match self.tcx().kind(ty) {
+                    TyKind::Ref(_, _, pointee) => ty = self.infcx.resolve(pointee),
+                    TyKind::Slice(_) | TyKind::Array(..) => return true,
+                    TyKind::Str => return text,
+                    TyKind::Adt(id, _) if self.ctxt.lang_name(id) == Some("Vec") => return true,
+                    TyKind::Adt(id, substs) if text && self.idiom_std_def(id) => {
+                        let name = self.ctxt.pkg().def(id).name;
+                        if LISTS.contains(&name.as_str()) {
+                            return true;
+                        }
+                        // What it leads to has the `len`.
+                        match substs.tys().next() {
+                            Some(inner) if HOLDERS.contains(&name.as_str()) => {
+                                ty = self.infcx.resolve(inner);
+                            }
+                            _ => return false,
+                        }
+                    }
+                    _ => return false,
+                }
             }
         };
         // The bound: constants, a local the body leaves alone, or a field or the length
