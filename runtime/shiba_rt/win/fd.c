@@ -452,24 +452,36 @@ static int link_kind(HANDLE handle) {
          (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
 }
 
+/// Whether the `len` bytes of a file ID all have the value `byte`.
+static int id_is(const void *id, size_t len, int byte) {
+  const unsigned char *at = id;
+  while (len > 0 && at[len - 1] == byte) {
+    len--;
+  }
+  return len == 0;
+}
+
 /// Whether two handles are open on the same file: not when the file system
-/// gives no file ID, which is zero.
+/// gives no file ID, which is all zeros or all ones. So a cloud file there does
+/// not open with `nofollow`.
 static int same_file(HANDLE a, HANDLE b) {
-  static const FILE_ID_128 none;
   FILE_ID_INFO x;
   FILE_ID_INFO y;
   if (GetFileInformationByHandleEx(a, FileIdInfo, &x, sizeof x) &&
       GetFileInformationByHandleEx(b, FileIdInfo, &y, sizeof y)) {
     return x.VolumeSerialNumber == y.VolumeSerialNumber &&
-           memcmp(&x.FileId, &none, sizeof none) != 0 &&
+           !id_is(&x.FileId, sizeof x.FileId, 0) && !id_is(&x.FileId, sizeof x.FileId, 0xff) &&
            memcmp(&x.FileId, &y.FileId, sizeof x.FileId) == 0;
   }
   BY_HANDLE_FILE_INFORMATION m;
   BY_HANDLE_FILE_INFORMATION n;
-  return GetFileInformationByHandle(a, &m) && GetFileInformationByHandle(b, &n) &&
-         m.dwVolumeSerialNumber == n.dwVolumeSerialNumber &&
-         (m.nFileIndexHigh | m.nFileIndexLow) != 0 &&
-         m.nFileIndexHigh == n.nFileIndexHigh && m.nFileIndexLow == n.nFileIndexLow;
+  if (!GetFileInformationByHandle(a, &m) || !GetFileInformationByHandle(b, &n)) {
+    return 0;
+  }
+  DWORD high = m.nFileIndexHigh;
+  DWORD low = m.nFileIndexLow;
+  return m.dwVolumeSerialNumber == n.dwVolumeSerialNumber && (high | low) != 0 &&
+         (high & low) != 0xffffffff && high == n.nFileIndexHigh && low == n.nFileIndexLow;
 }
 
 /// `CreateFileW`, but a link as the last part of `wide` is
@@ -521,10 +533,11 @@ static HANDLE open_no_link(const wchar_t *wide, DWORD access, DWORD disposition,
     if (error == ERROR_ACCESS_DENIED) {
       HANDLE writer = ReOpenFile(handle, GENERIC_WRITE, SHARE_ANY,
                                  kind == 0 ? FILE_FLAG_OPEN_REPARSE_POINT : 0);
-      error = writer == INVALID_HANDLE_VALUE ? GetLastError()
-              : !same_file(handle, writer)   ? ERROR_CANT_RESOLVE_FILENAME
-              : SetEndOfFile(writer)         ? ERROR_SUCCESS
-                                             : GetLastError();
+      // For a plain file it cannot be another: the flag follows no link.
+      error = writer == INVALID_HANDLE_VALUE            ? GetLastError()
+              : kind != 0 && !same_file(handle, writer) ? ERROR_CANT_RESOLVE_FILENAME
+              : SetEndOfFile(writer)                    ? ERROR_SUCCESS
+                                                        : GetLastError();
       if (writer != INVALID_HANDLE_VALUE) {
         CloseHandle(writer);
       }
