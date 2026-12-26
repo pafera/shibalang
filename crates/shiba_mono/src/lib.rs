@@ -18,7 +18,9 @@ pub use layout::{
     pointer_size, size_of, static_writable, too_big, unwrapped, Abi, ConstData, Layout, Reloc,
     ScalarTy, VariantLayout, Variants,
 };
-pub use mangle::{cannot_unwind, generated, path, raw_name, symbol, symbol_hashed, type_key};
+pub use mangle::{
+    cannot_unwind, generated, path, raw_name, symbol, symbol_hashed, type_key, PANIC_FLAGS,
+};
 pub use unwind::{c_may_unwind, may_unwind, Unwinds};
 
 #[cfg(test)]

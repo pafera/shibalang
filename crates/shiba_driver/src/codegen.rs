@@ -164,22 +164,22 @@ impl Session {
     /// [`Session::panic_unit`]'s symbols and values.
     pub(super) fn panic_flags(&self) -> Vec<(String, u32)> {
         let wasm = self.options.target.architecture == Architecture::Wasm32;
-        let mut flags = Vec::new();
-        if self.unwinds() {
-            flags.push(("shiba_rt_panic_unwinds".to_string(), 1));
-        }
-        if self.uses_llvm() && !wasm {
-            flags.push(("shiba_rt_dwarf_frames".to_string(), 1));
-        }
-        flags
+        let flags = [self.unwinds(), self.uses_llvm() && !wasm];
+        // A static library's units refer to both, and may be linked without the runtime.
+        let all = self.options.static_library();
+        (shiba_mono::PANIC_FLAGS.into_iter().zip(flags))
+            .filter(|(_, set)| all || *set)
+            .map(|(name, set)| (name.to_string(), u32::from(set)))
+            .collect()
     }
 
     /// The object telling the runtime how a panic unwinds: it defines
     /// `shiba_rt_panic_unwinds` under `panic = "unwind"` (the main thread
     /// drops before aborting) and `shiba_rt_dwarf_frames` when LLVM emitted
     /// native code (frames drop through landing pads); the runtime's weak
-    /// defaults are 0. `None` when both are 0. Rewritten only on a change,
-    /// so a link stamp stays valid.
+    /// defaults are 0. A static library's defines both. `None` when there is
+    /// nothing to define. Rewritten only on a change, so a link stamp stays
+    /// valid.
     pub(super) fn panic_unit(
         &mut self,
         options: &CodegenOptions,

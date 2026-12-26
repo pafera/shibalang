@@ -1074,16 +1074,21 @@ static __attribute__((noinline)) uintptr_t win_first_frame(uintptr_t out[2]) {
 
 static __attribute__((noinline)) void walk_frames(void) {
   pthread_once(&unw_once, unw_build);
-  if (unw_count == 0) {
-    return;
-  }
 #ifdef _WIN32
   uintptr_t first[2];
-  uintptr_t fp = win_first_frame(first);
+  uintptr_t fp = unw_count == 0 ? 0 : win_first_frame(first);
   if (fp == 0) {
+    // `std` has records in each Cranelift program with a catch point. So the frame that has no
+    // unwind tables is a foreign one, below frames of LLVM code that would not drop.
+    if (unwind != NULL) {
+      shiba_rt_panic_cannot_unwind();
+    }
     return;
   }
 #else
+  if (unw_count == 0) {
+    return;
+  }
   uintptr_t fp = (uintptr_t)__builtin_frame_address(0);
 #endif
   for (;;) {
@@ -1115,11 +1120,9 @@ static __attribute__((noinline)) void walk_frames(void) {
     }
     const shiba_unw_record *record = unw_find(pc);
     if (record != NULL) {
-      if (record->count & SHIBA_UNW_BARRIER) {
-        shiba_rt_panic_cannot_unwind();
-      }
       const shiba_unw_entry *entries = (const shiba_unw_entry *)(record + 1);
-      for (uint32_t i = 0; i < record->count; i++) {
+      uint32_t count = record->count & ~SHIBA_UNW_BARRIER;
+      for (uint32_t i = 0; i < count; i++) {
         const shiba_unw_entry *entry = &entries[i];
         uint32_t links = (entry->kind >> 8) & 0xff;
         uint32_t sets = (entry->kind >> 16) & 0xff;
@@ -1169,6 +1172,10 @@ static __attribute__((noinline)) void walk_frames(void) {
           continue;
         }
         entry->drop(place);
+      }
+      // After its own values, as in LLVM code and in Rust.
+      if (record->count & SHIBA_UNW_BARRIER) {
+        shiba_rt_panic_cannot_unwind();
       }
     }
     fp = caller;

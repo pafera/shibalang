@@ -788,7 +788,7 @@ fn emit_package(
                     module.print_to_string().to_string()
                 );
             }
-            let bytes = write_object(&module, &machine)?;
+            let bytes = write_object(&module, &machine, options)?;
             if let (Some(cache), Some(name)) = (&options.cache, &file) {
                 keep(cache, name, &bytes, 0);
             }
@@ -4673,7 +4673,7 @@ fn write_partition(
         run(module, OPTIMIZE)?;
     }
     mark("o3");
-    let bytes = write_object(module, &machine)?;
+    let bytes = write_object(module, &machine, options)?;
     mark("write");
     let file = shared.names[index].clone();
     if let (Some(cache), Some(name)) = (&options.cache, &file) {
@@ -4851,7 +4851,7 @@ fn write_piece(
         inline_leaves(&module, &machine)?;
         run(&module, OPTIMIZE)?;
     }
-    let bytes = write_object(&module, &machine)?;
+    let bytes = write_object(&module, &machine, options)?;
     if let (Some(cache), Some(name)) = (&options.cache, &file) {
         keep(cache, name, &bytes, index * EDIT_PIECES + piece);
     }
@@ -4863,7 +4863,14 @@ fn write_piece(
 }
 
 /// The object bytes of `module`.
-fn write_object(module: &Module<'_>, machine: &TargetMachine) -> Result<Vec<u8>, String> {
+fn write_object(
+    module: &Module<'_>,
+    machine: &TargetMachine,
+    options: &Options,
+) -> Result<Vec<u8>, String> {
+    if options.static_library {
+        name_panic_flags(module);
+    }
     match machine.write_to_memory_buffer(module, FileType::Object) {
         Ok(buffer) => Ok(buffer.as_slice().to_vec()),
         Err(error) => Err(format!(
@@ -4871,6 +4878,42 @@ fn write_object(module: &Module<'_>, machine: &TargetMachine) -> Result<Vec<u8>,
             error.to_string()
         )),
     }
+}
+
+/// Refer to the runtime's panic flags in an object that defines a plain-named function, which
+/// foreign code may call. In a static library the flags are an archive member of their own
+/// (`panic_unit` in `shiba_driver`), which a linker takes only for a symbol it still misses.
+/// `llvm.compiler.used`: the symbols stay in the object, and a linker may drop the data.
+fn name_panic_flags(module: &Module<'_>) {
+    let exports = module.get_functions().any(|function| {
+        function.count_basic_blocks() > 0
+            && function.get_linkage() == Linkage::External
+            && !function.get_name().to_bytes().starts_with(b"_S")
+    });
+    if !exports {
+        return;
+    }
+    let context = module.get_context();
+    let word = context.i64_type();
+    let pointer = context.ptr_type(inkwell::AddressSpace::default());
+    let flags = shiba_mono::PANIC_FLAGS.map(|name| {
+        let flag = module.get_global(name).unwrap_or_else(|| {
+            let flag = module.add_global(word, None, name);
+            flag.set_constant(true);
+            flag
+        });
+        flag.as_pointer_value()
+    });
+    let names = pointer.const_array(&flags);
+    let data = module.add_global(names.get_type(), None, "panic_flags");
+    data.set_initializer(&names);
+    data.set_constant(true);
+    data.set_linkage(Linkage::Private);
+    let used = pointer.const_array(&[data.as_pointer_value()]);
+    let kept = module.add_global(used.get_type(), None, "llvm.compiler.used");
+    kept.set_initializer(&used);
+    kept.set_linkage(Linkage::Appending);
+    kept.set_section(Some("llvm.metadata"));
 }
 
 /// Give every mangled symbol this module defines internal linkage. The entry
@@ -5161,7 +5204,7 @@ pub(crate) fn line_object(options: &Options, bases: &[(String, u32)]) -> Result<
         global.set_constant(true);
         global.set_visibility(GlobalVisibility::Hidden);
     }
-    write_object(&module, &machine)
+    write_object(&module, &machine, options)
 }
 
 /// The target machine for `triple`.
@@ -5595,6 +5638,7 @@ attributes #0 = { nounwind }
             package: String::from("t"),
             target: target_lexicon::Triple::host(),
             is_program: true,
+            static_library: false,
             optimize: true,
             lto: true,
             sources: shiba_span::SourceMap::default(),
@@ -5641,6 +5685,7 @@ attributes #0 = { nounwind }
                 package: String::from("app"),
                 target: target_lexicon::Triple::host(),
                 is_program: true,
+                static_library: false,
                 optimize: false,
                 lto: false,
                 sources: shiba_span::SourceMap::default(),
@@ -5854,6 +5899,7 @@ define i64 @g(i64 %x) {\n  %y = call i64 @f1(i64 %x)\n  ret i64 %y\n}\n";
             package: String::from("t"),
             target: target_lexicon::Triple::host(),
             is_program: true,
+            static_library: false,
             optimize: true,
             lto: true,
             sources: shiba_span::SourceMap::default(),

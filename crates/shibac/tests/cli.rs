@@ -2124,24 +2124,69 @@ fn build_lib_type_names_the_output() {
     assert_eq!(refused.code, 2, "{}{}", refused.stdout, refused.stderr);
 }
 
-/// A C program linked with a static library has no object that says which backend made the
-/// library. A panic in it still drops, and does not leave an `extern "c"` function.
-#[cfg(all(windows, feature = "llvm"))]
+/// A linker takes what a C program names from a static library, and what that names: also the
+/// object that says how a panic unwinds. A panic in it drops, on the main thread too, and does
+/// not leave an `extern "c"` function.
+#[cfg(feature = "llvm")]
 #[test]
 fn a_panic_in_a_static_library_of_a_c_program_drops() {
-    let source = concat!(
-        "use std::panic\n\n",
-        "struct Loud\n\nimpl Drop for Loud {\n    fn drop(&mut self) {\n",
-        "        println(\"dropped\")\n    }\n}\n\n",
-        "fn fails() {\n    let _loud = Loud\n    if true {\n        panic(\"stop\")\n    }\n}\n\n",
-        "#[unsafe_no_mangle]\npub extern \"c\" fn app_caught() -> i32 {\n",
-        "    panic::catch_unwind(fn() { fails() }).is_err() as i32\n}\n\n",
-        "#[unsafe_no_mangle]\npub extern \"c\" fn app_leaves() -> i32 {\n",
-        "    fails()\n    0\n}\n\n",
-        "#[unsafe_no_mangle]\npub extern \"c\" fn app_nested() -> i32 {\n",
-        "    panic::catch_unwind(fn() { app_leaves() }).is_err() as i32\n}\n",
-    );
-    let c = "#include <stdio.h>\nint app_caught(void);\nint app_nested(void);\nint main(int n, char **v) {\n  int r = n > 1 ? app_nested() : app_caught();\n  printf(\"back %d\\n\", r);\n  return 0;\n}\n";
+    let source = r#"use std::panic
+
+struct Loud(&'static str)
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println("dropped {}", self.0)
+    }
+}
+
+fn fails() {
+    let _loud = Loud("one")
+    if true {
+        panic("stop")
+    }
+}
+
+#[unsafe_no_mangle]
+pub extern "c" fn app_caught() -> i32 {
+    panic::catch_unwind(fn() { fails() }).is_err() as i32
+}
+
+#[unsafe_no_mangle]
+pub extern "c" fn app_leaves() -> i32 {
+    let _own = Loud("two")
+    fails()
+    0
+}
+
+#[unsafe_no_mangle]
+pub extern "c" fn app_nested() -> i32 {
+    panic::catch_unwind(fn() { app_leaves() }).is_err() as i32
+}
+"#;
+    let c = r#"#include <stdio.h>
+int app_caught(void);
+int app_leaves(void);
+int app_nested(void);
+int main(int n, char **v) {
+  int r = n == 1 ? app_caught() : n == 2 ? app_nested() : app_leaves();
+  printf("back %d\n", r);
+  return 0;
+}
+"#;
+    let (cc, library, system): (_, _, &[&str]) = if cfg!(windows) {
+        let system = &[
+            "-lntdll",
+            "-lws2_32",
+            "-lbcrypt",
+            "-ladvapi32",
+            "-luserenv",
+            "-lshell32",
+        ];
+        ("clang", "app.lib", system)
+    } else {
+        ("cc", "libapp.a", &["-lpthread", "-lm"])
+    };
     let runtime = shiba_link::runtime_archive().expect("the runtime archive");
     for (extra, args) in BACKENDS {
         let dir = package("");
@@ -2154,43 +2199,88 @@ fn a_panic_in_a_static_library_of_a_c_program_drops() {
         let text = fs::read_to_string(&manifest).expect("manifest")
             + &format!("\n[profile.{profile}]\npanic = \"unwind\"\n{extra}");
         fs::write(&manifest, text).expect("manifest");
-        let mut build = vec!["build", "--lib-type", "staticlib"];
-        build.extend(release.then_some("--release"));
-        let built = shibac(dir.path(), &build);
-        assert_eq!(built.code, 0, "{}{}", built.stdout, built.stderr);
-        let library = format!("target/shiba/{profile}/app.lib");
-        let linked = std::process::Command::new("clang")
+        // After another build, whose objects do not serve a static library.
+        for kind in ["cdylib", "staticlib"] {
+            let mut build = vec!["build", "--lib-type", kind];
+            build.extend(release.then_some("--release"));
+            let built = shibac(dir.path(), &build);
+            assert_eq!(built.code, 0, "{}{}", built.stdout, built.stderr);
+        }
+        let linked = Command::new(cc)
             .current_dir(dir.path())
-            .args(["main.c", &library])
+            .args(["main.c", &format!("target/shiba/{profile}/{library}")])
             .arg(&runtime)
             .args(["-o", "main.exe"])
-            .args([
-                "-ladvapi32",
-                "-lbcrypt",
-                "-lkernel32",
-                "-lntdll",
-                "-lshell32",
-                "-luser32",
-                "-luserenv",
-                "-lws2_32",
-            ])
+            .args(system)
             .output()
-            .expect("clang");
+            .expect("a C compiler");
         let said = String::from_utf8_lossy(&linked.stderr);
         assert!(linked.status.success(), "{said}");
         let run = |args: &[&str]| {
-            let mut command = std::process::Command::new(dir.path().join("main.exe"));
+            let mut command = Command::new(dir.path().join("main.exe"));
             let ran = command.args(args).output().expect("run");
             let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace('\r', "");
             (ran.status.success(), text(&ran.stdout), text(&ran.stderr))
         };
         let what = format!("{profile} {extra}");
         let (good, text, said) = run(&[]);
-        assert!(good && text == "dropped\nback 1\n", "{what}: {text}{said}");
-        let (good, text, said) = run(&["x"]);
-        assert!(!good && !text.contains("back"), "{what}: {text}{said}");
-        let why = "cannot unwind into its foreign caller";
-        assert!(said.contains(why), "{what}: {said}");
+        assert!(
+            good && text == "dropped one\nback 1\n",
+            "{what}: {text}{said}"
+        );
+        // A panic that leaves the function, inside a catch and with none.
+        for args in [&["x"][..], &["x", "y"]] {
+            let (good, text, said) = run(args);
+            assert!(
+                !good && text == "dropped one\ndropped two\n",
+                "{what} {args:?}: {text}{said}"
+            );
+            let why = "cannot unwind into its foreign caller";
+            assert!(said.contains(why), "{what} {args:?}: {said}");
+        }
+    }
+}
+
+/// Code that needs nothing of the runtime links without it.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_static_library_links_without_the_runtime() {
+    let source =
+        "#[unsafe_no_mangle]\npub extern \"c\" fn app_low(n: u32) -> u32 {\n    n & 6\n}\n";
+    let c = "unsigned app_low(unsigned);\nint main(void) { return app_low(15) != 6; }\n";
+    let (cc, library) = if cfg!(windows) {
+        ("clang", "app.lib")
+    } else {
+        ("cc", "libapp.a")
+    };
+    for (extra, args) in BACKENDS {
+        for panic in ["abort", "unwind"] {
+            let dir = package("");
+            fs::remove_file(dir.path().join("src/main.shiba")).expect("no main");
+            fs::write(dir.path().join("src/lib.shiba"), source).expect("lib");
+            fs::write(dir.path().join("main.c"), c).expect("c");
+            let release = args.contains(&"--release");
+            let profile = if release { "release" } else { "debug" };
+            let manifest = dir.path().join("shiba.toml");
+            let text = fs::read_to_string(&manifest).expect("manifest")
+                + &format!("\n[profile.{profile}]\npanic = \"{panic}\"\n{extra}");
+            fs::write(&manifest, text).expect("manifest");
+            let mut build = vec!["build", "--lib-type", "staticlib"];
+            build.extend(release.then_some("--release"));
+            let built = shibac(dir.path(), &build);
+            assert_eq!(built.code, 0, "{}{}", built.stdout, built.stderr);
+            let linked = Command::new(cc)
+                .current_dir(dir.path())
+                .args(["main.c", &format!("target/shiba/{profile}/{library}")])
+                .args(["-o", "main.exe"])
+                .output()
+                .expect("a C compiler");
+            let what = format!("{profile} {panic} {extra}");
+            let said = String::from_utf8_lossy(&linked.stderr);
+            assert!(linked.status.success(), "{what}: {said}");
+            let ran = Command::new(dir.path().join("main.exe")).status();
+            assert!(ran.expect("run").success(), "{what}");
+        }
     }
 }
 

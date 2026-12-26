@@ -94,6 +94,9 @@ pub fn raw_name(ctxt: &GlobalCtxt<'_>, def: DefId) -> Option<String> {
     None
 }
 
+/// What the runtime reads to know how a panic unwinds (`thread.c`); its own are weak zeros.
+pub const PANIC_FLAGS: [&str; 2] = ["shiba_rt_panic_unwinds", "shiba_rt_dwarf_frames"];
+
 /// Whether a panic must not unwind out of `def`: a user `extern "c"`
 /// function, which foreign code may call (`std`'s are called by the runtime's
 /// catch points, which a panic may reach).
