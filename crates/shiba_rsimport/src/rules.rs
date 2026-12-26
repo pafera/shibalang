@@ -1712,31 +1712,10 @@ impl<'ast> Visit<'ast> for Breaks<'_> {
 // ---- R12 --------------------------------------------------------------------
 
 fn values(_: &str, file: &syn::File, edits: &mut Edits, out: &mut Rewritten) {
-    let mut never = Never(Vec::new());
-    never.visit_file(file);
-    Values {
-        never: never.0,
-        edits,
-        out,
-    }
-    .visit_file(file);
-}
-
-/// The functions of this file that never return.
-struct Never(Vec<String>);
-
-impl<'ast> Visit<'ast> for Never {
-    fn visit_signature(&mut self, signature: &'ast syn::Signature) {
-        if matches!(&signature.output, syn::ReturnType::Type(_, ty) if matches!(**ty, syn::Type::Never(_)))
-        {
-            self.0.push(signature.ident.to_string());
-        }
-        visit::visit_signature(self, signature);
-    }
+    Values { edits, out }.visit_file(file);
 }
 
 struct Values<'a> {
-    never: Vec<String>,
     edits: &'a mut Edits,
     out: &'a mut Rewritten,
 }
@@ -1768,7 +1747,7 @@ impl Values<'_> {
     fn block(&mut self, block: &syn::Block) {
         let end = match block.stmts.last() {
             Some(Stmt::Expr(value, None)) => return self.used(value),
-            Some(Stmt::Expr(value, Some(end))) if !self.is_quiet(value) => range(end).end,
+            Some(Stmt::Expr(value, Some(end))) if !is_quiet(value) => range(end).end,
             Some(Stmt::Macro(call)) => match &call.semi_token {
                 Some(end) if !is_quiet_macro(&call.mac) => range(end).end,
                 _ => return,
@@ -1791,29 +1770,29 @@ impl Values<'_> {
             self.block(block);
         }
     }
+}
 
-    /// Whether `value;` is `()` anyway, or never ends.
-    fn is_quiet(&self, value: &Expr) -> bool {
-        match value {
-            Expr::Assign(_)
-            | Expr::Return(_)
-            | Expr::Break(_)
-            | Expr::Continue(_)
-            | Expr::While(_)
-            | Expr::ForLoop(_)
-            | Expr::Loop(_) => true,
-            Expr::Binary(binary) => class(&binary.op) == Class::Assign,
-            Expr::If(choice) => choice.else_branch.is_none(),
-            Expr::Macro(call) => is_quiet_macro(&call.mac),
-            Expr::Call(call) => match &*call.func {
-                Expr::Path(path) => {
-                    let name = last_name(&path.path);
-                    name == "exit" || name == "abort" || self.never.contains(&name)
-                }
-                _ => false,
-            },
+/// Whether `value;` is `()` anyway, or never ends.
+fn is_quiet(value: &Expr) -> bool {
+    match value {
+        Expr::Assign(_)
+        | Expr::Return(_)
+        | Expr::Break(_)
+        | Expr::Continue(_)
+        | Expr::While(_)
+        | Expr::ForLoop(_)
+        | Expr::Loop(_) => true,
+        Expr::Binary(binary) => class(&binary.op) == Class::Assign,
+        Expr::If(choice) => choice.else_branch.is_none(),
+        Expr::Macro(call) => is_quiet_macro(&call.mac),
+        Expr::Call(call) => match &*call.func {
+            Expr::Path(path) => {
+                let name = last_name(&path.path);
+                name == "exit" || name == "abort"
+            }
             _ => false,
-        }
+        },
+        _ => false,
     }
 }
 

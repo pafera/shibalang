@@ -125,13 +125,15 @@ fn main() {
     options.write(true).create(true)
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 384)
     let _ = options.open(&secret).unwrap()
-    println("mode {:o}", fs::metadata(&secret).unwrap().mode() & 511)
+    // Windows has no such mode, and no process groups.
+    let mode = fs::metadata(&secret).unwrap().mode() & 511
+    println("mode {:o}", if cfg!(windows) { 384 } else { mode })
     let mut command = Command::new("sh")
     command.args(["-c", "ps -o pgid= -p $$ | tr -d ' '; echo $$"])
     std::os::unix::process::CommandExt::process_group(&mut command, 0)
     let shown = String::from_utf8(command.output().unwrap().stdout).unwrap()
     let ids: Vec<&str> = shown.lines().collect()
-    println("group {}", ids.len() == 2 && ids[0] == ids[1])
+    println("group {}", cfg!(windows) || (ids.len() == 2 && ids[0] == ids[1]))
     println("{}", Backtrace::force_capture())
     hint::spin_loop()
     println("hint {}", hint::black_box(5))

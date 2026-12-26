@@ -3623,34 +3623,9 @@ impl<'a> Parser<'a> {
             | ExprKind::Break(..)
             | ExprKind::Continue(..) => false,
             ExprKind::Tuple(items) => !items.is_empty(),
-            _ => {
-                let text = self.slice(expr.span);
-                let name = text
-                    .split(|c: char| !c.is_alphanumeric() && c != '_')
-                    .next();
-                let rest = text[name.map_or(0, str::len)..].trim_start_matches('!');
-                !(rest.starts_with(['(', '[', '{'])
-                    && matches!(
-                        name,
-                        Some(
-                            "print"
-                                | "println"
-                                | "eprint"
-                                | "eprintln"
-                                | "panic"
-                                | "todo"
-                                | "unreachable"
-                                | "unimplemented"
-                                | "assert"
-                                | "assert_eq"
-                                | "assert_ne"
-                                | "debug_assert"
-                                | "debug_assert_eq"
-                                | "debug_assert_ne"
-                                | "drop"
-                        )
-                    ))
-            }
+            ExprKind::If(_, _, other) => other.is_some(),
+            ExprKind::IfChain(_, _, other) => other.is_some(),
+            _ => !is_quiet_call(self.slice(expr.span)),
         }
     }
 
@@ -3693,6 +3668,32 @@ struct Semi {
     span: Span,
     message: &'static str,
     fix: Fix,
+}
+
+/// Whether `text` calls what always gives `()` or never ends.
+fn is_quiet_call(text: &str) -> bool {
+    let name = text.find(['(', '[', '{', '!']).map_or("", |at| &text[..at]);
+    matches!(
+        name.rsplit("::").next(),
+        Some(
+            "print"
+                | "println"
+                | "eprint"
+                | "eprintln"
+                | "assert"
+                | "assert_eq"
+                | "assert_ne"
+                | "debug_assert"
+                | "debug_assert_eq"
+                | "debug_assert_ne"
+                | "panic"
+                | "unreachable"
+                | "todo"
+                | "unimplemented"
+                | "exit"
+                | "abort"
+        )
+    )
 }
 
 /// Whether `value` is the `match` of a `let P = e else { .. }`.
