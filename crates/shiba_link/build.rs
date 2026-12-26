@@ -10,14 +10,15 @@ fn main() {
     let thread = manifest.join("../../runtime/shiba_rt/thread.c");
     let net = manifest.join("../../runtime/shiba_rt/net.c");
     let watch = manifest.join("../../runtime/shiba_rt/watch.c");
+    let heap = manifest.join("../../runtime/shiba_rt/heap.c");
     println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
     // Package-relative, so a seeded `target/` reruns for this tree's sources.
-    for name in ["rt.c", "entry.c", "thread.c", "net.c", "watch.c"] {
+    for name in ["rt.c", "entry.c", "thread.c", "net.c", "watch.c", "heap.c"] {
         println!("cargo:rerun-if-changed=../../runtime/shiba_rt/{name}");
     }
     let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        windows(&out, [&source, &entry, &thread, &net, &watch]);
+        windows(&out, [&source, &entry, &thread, &net, &watch, &heap]);
         return;
     }
     cc::Build::new()
@@ -26,6 +27,7 @@ fn main() {
         .file(&thread)
         .file(&net)
         .file(&watch)
+        .file(&heap)
         .opt_level(2)
         // A panic walks the frame-pointer chain through these frames.
         .flag("-fno-omit-frame-pointer")
@@ -38,6 +40,7 @@ fn main() {
         .file(&thread)
         .file(&net)
         .file(&watch)
+        .file(&heap)
         .opt_level(1)
         .debug(true)
         .flag("-fsanitize=address,undefined")
@@ -66,7 +69,7 @@ fn main() {
 /// docs/windows.md: the runtime for `x86_64-pc-windows-msvc`, compiled
 /// by clang (GNU C extensions, MSVC ABI) against the dynamic UCRT. There is
 /// no sanitizer variant yet, so both archive variables name the one archive.
-fn windows(out: &std::path::Path, sources: [&PathBuf; 5]) {
+fn windows(out: &std::path::Path, sources: [&PathBuf; 6]) {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let win = manifest.join("../../runtime/shiba_rt/win");
     println!("cargo:rerun-if-changed=../../runtime/shiba_rt/win");

@@ -23,6 +23,7 @@ mod forms;
 mod futures;
 mod guards;
 mod hashes;
+mod heaps;
 mod json;
 mod kinds;
 mod layout;

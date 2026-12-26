@@ -1,0 +1,72 @@
+//! stdout:
+//! (0, 1024)
+//! (0, 6291456)
+//! (40, 40)
+//! 0 true
+//! exit: 0
+// `std::alloc::heap` counts the bytes asked for, whatever type frees them, and
+// ends where it began.
+use std::alloc::heap
+use std::collections::BTreeMap
+use std::collections::HashMap
+use std::rc::Rc
+use std::sync::Arc
+
+trait Shape {
+    fn area(&self) -> i64
+}
+
+struct Square { side: i64, name: String }
+
+impl Shape for Square {
+    fn area(&self) -> i64 {
+        self.side * self.side + self.name.len() as i64
+    }
+}
+
+/// What `work` leaves allocated, and the most it had.
+fn measure<F>(work: F) -> (usize, usize) where F: FnOnce() {
+    let base = heap::thread_live()
+    heap::set_thread_peak(base)
+    work()
+    (heap::thread_live() - base, heap::thread_peak() - base)
+}
+
+fn mixed() {
+    let mut map: HashMap<i64, String> = HashMap::new()
+    let mut tree: BTreeMap<i64, Vec<i64>> = BTreeMap::new()
+    for i in 0..500 {
+        map.insert(i, "value {i}")
+        tree.insert(i, vec![i; 20])
+        if i % 3 == 0 {
+            map.remove(&(i / 2))
+            tree.remove(&(i / 2))
+        }
+    }
+    let shape: Box<dyn Shape> = Box::new(Square { side: 3, name: "box".to_string() })
+    let shared: Rc<dyn Shape> = Rc::new(Square { side: 4, name: "rc".to_string() })
+    let weak = Rc::downgrade(&shared)
+    let sent: Arc<dyn Shape> = Arc::new(Square { side: 5, name: "arc".to_string() })
+    assert_eq!(shape.area() + shared.area() + sent.area(), 58)
+    drop(shared)
+    assert!(weak.upgrade().is_none())
+}
+
+fn main() {
+    println("{:?}", measure(fn() {
+        let bytes: Vec<u8> = Vec::with_capacity(1000)
+        drop(bytes)
+        let more: Vec<u8> = Vec::with_capacity(300)
+        drop(more)
+    }))
+    println("{:?}", measure(fn() {
+        let one: Vec<u8> = Vec::with_capacity(3_000_000)
+        let two: Vec<u8> = vec![0; 2_000_000]
+        assert_eq!(one.len() + two.len(), 2_000_000)
+    }))
+    println("{:?}", measure(fn() {
+        std::mem::forget(Box::new([1u64; 5]))
+    }))
+    let (left, most) = measure(mixed)
+    println("{left} {}", most > 80_000 && most < 1_000_000)
+}

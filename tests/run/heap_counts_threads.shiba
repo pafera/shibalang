@@ -1,0 +1,50 @@
+//! stdout:
+//! true true
+//! true
+//! 6
+//! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+// `std::alloc::heap` counts every thread for the process, and each one's own.
+use std::alloc::heap
+use std::thread
+
+/// What `work` leaves allocated on this thread.
+fn left<F>(work: F) -> usize where F: FnOnce() {
+    let base = heap::thread_live()
+    work()
+    heap::thread_live() - base
+}
+
+fn mixed() {
+    let mut all: Vec<Box<String>> = Vec::new()
+    for i in 0..5000 {
+        all.push(Box::new("value {i}"))
+        if i % 3 == 0 {
+            all.swap_remove(i / 2)
+        }
+    }
+}
+
+fn main() {
+    let base = heap::live()
+    heap::set_peak(base)
+    let kept = thread::spawn(fn() -> Vec<u8> {
+        let mut out = vec![1u8; 100_000]
+        out.resize(400_000, 2)
+        out
+    }).join().unwrap()
+    let peak = heap::peak() - base
+    println("{} {}", heap::live() - base >= 400_000, peak >= 400_000 && peak < 700_000)
+    // Another thread allocated it.
+    drop(kept)
+    println("{}", heap::live() - base < 10_000)
+
+    let mut workers = Vec::new()
+    for i in 0..4 {
+        workers.push(thread::spawn(move fn() -> usize {
+            left(mixed) + i
+        }))
+    }
+    let total: usize = workers.into_iter().map(|worker| worker.join().unwrap()).sum()
+    println("{total}")
+}

@@ -982,6 +982,34 @@ _Noreturn void shiba_rt_exit(int code) {
   exit(code);
 }
 
+// Set by `heap.c`, in a program that uses `std::alloc::heap`: what to tell of
+// each block. Both are NULL otherwise. While they are set every block is
+// malloc's, so only the calls to malloc look at them.
+void (*shiba_rt_heap_added)(void *ptr, size_t size) = NULL;
+size_t (*shiba_rt_heap_removed)(void *ptr) = NULL;
+
+/// `ptr`, a new block of `size` bytes or NULL, once it is counted.
+__attribute__((noinline, cold)) static void *counted(void *ptr, size_t size) {
+  if (ptr != NULL) {
+    shiba_rt_heap_added(ptr, size);
+  }
+  return ptr;
+}
+
+/// `malloc`, as a tail call when nothing counts.
+static inline void *system_alloc(size_t size) {
+  if (__builtin_expect(shiba_rt_heap_added != NULL, 0)) {
+    return counted(malloc(size), size);
+  }
+  return malloc(size);
+}
+
+/// `free` of a block that is malloc's.
+__attribute__((noinline, cold)) static void uncounted_free(void *ptr) {
+  shiba_rt_heap_removed(ptr);
+  free(ptr);
+}
+
 // Small-block cache: blocks of up to SMALL_MAX bytes come from one reserved
 // region, a slice per 16-byte class. `shiba_rt_free` knows them by address
 // and keeps them on a per-thread list; they never go back to malloc. Off
@@ -1048,6 +1076,9 @@ static void no_dump(void *region, size_t span) {
 }
 
 static void small_init(void) {
+  if (shiba_rt_heap_added != NULL) {
+    return;
+  }
   size_t span = (size_t)SMALL_CLASSES << SMALL_SLICE_SHIFT;
   void *region = mmap(NULL, span, PROT_READ | PROT_WRITE,
                       MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
@@ -1095,7 +1126,7 @@ __attribute__((noinline)) static void *small_refill(size_t c, size_t size) {
   }
   pthread_once(&small_once, small_init);
   if (small_span == 0) {
-    return malloc(size);
+    return system_alloc(size);
   }
   size_t at = __atomic_fetch_add(&small_next[c], SMALL_CHUNK, __ATOMIC_RELAXED);
   if (at + SMALL_CHUNK > ((size_t)1 << SMALL_SLICE_SHIFT)) {
@@ -1214,7 +1245,7 @@ static __thread slot_cache kept;
 
 static void slot_init(void) {
   const char *mode = getenv("SHIBA_MALLOC");
-  if (mode != NULL && strcmp(mode, "system") == 0) {
+  if (shiba_rt_heap_added != NULL || (mode != NULL && strcmp(mode, "system") == 0)) {
     return;
   }
   size_t span = SLOT_COUNT << SLOT_SHIFT;
@@ -1569,13 +1600,13 @@ void *shiba_rt_alloc(size_t size, size_t align) {
       }
     }
 #endif
-    return malloc(size);
+    return system_alloc(size);
   }
   void *ptr = NULL;
   if (posix_memalign(&ptr, align, size) != 0) {
     return NULL;
   }
-  return ptr;
+  return shiba_rt_heap_added != NULL ? counted(ptr, size) : ptr;
 }
 
 /// Resize `ptr` to `size` bytes, or NULL when the allocator cannot (the old
@@ -1586,6 +1617,13 @@ void *shiba_rt_realloc(void *ptr, size_t old_size, size_t size, size_t align) {
   if (align <= 16 && (align & (align - 1)) == 0) {
     if (ptr == NULL) {
       return shiba_rt_alloc(size, align);
+    }
+    if (shiba_rt_heap_removed != NULL) {
+      // Before the call: another thread may get the old address at once.
+      size_t had = shiba_rt_heap_removed(ptr);
+      void *fresh = realloc(ptr, size == 0 ? 1 : size);
+      counted(fresh != NULL ? fresh : ptr, fresh != NULL ? size : had);
+      return fresh;
     }
 #ifndef SHIBA_NO_SMALL
     size_t c = small_class(ptr);
@@ -1682,6 +1720,9 @@ void *shiba_rt_alloc_zeroed(size_t size, size_t align) {
       }
     }
 #endif
+    if (__builtin_expect(shiba_rt_heap_added != NULL, 0)) {
+      return counted(calloc(size == 0 ? 1 : size, 1), size);
+    }
     return calloc(size == 0 ? 1 : size, 1);
   }
   void *ptr = shiba_rt_alloc(size, align);
@@ -1721,6 +1762,10 @@ void shiba_rt_free(void *ptr) {
     return;
   }
 #endif
+  if (__builtin_expect(shiba_rt_heap_removed != NULL, 0)) {
+    uncounted_free(ptr);
+    return;
+  }
   free(ptr);
 }
 

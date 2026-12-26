@@ -24,6 +24,18 @@ pub struct Local {
     ended: bool,
 }
 
+impl Local {
+    /// Whether it is a `Cell` of 0 at first.
+    pub fn starts_at_zero(&self) -> bool {
+        let init = self.init.to_token_stream().to_string().replace(' ', "");
+        let init = init
+            .strip_prefix("const{")
+            .and_then(|init| init.strip_suffix('}'))
+            .unwrap_or(&init);
+        matches!(init, "Cell::new(0)" | "std::cell::Cell::new(0)")
+    }
+}
+
 struct All(Vec<Local>);
 
 impl Parse for All {

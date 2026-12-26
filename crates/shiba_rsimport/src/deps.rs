@@ -124,7 +124,11 @@ fn target(crates: &Crate, path: &[String]) -> Option<Target> {
 }
 
 /// Names of `std` that only an idiom R8 rewrites needs.
-const DROPPED: &[&str] = &["std::sync::PoisonError", "std::alloc::System"];
+const DROPPED: &[&str] = &[
+    "std::sync::PoisonError",
+    "std::alloc::System",
+    "std::alloc::GlobalAlloc",
+];
 
 /// Crates whose type is an allocator with no settings.
 const ALLOCATORS: &[&str] = &[

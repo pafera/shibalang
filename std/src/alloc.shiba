@@ -235,3 +235,59 @@ pub unsafe fn dealloc_layout(pointer: *mut u8, layout: Layout) {
         shiba_rt_free(pointer)
     }
 }
+
+/// How much heap the program uses, for tests that limit it. A program that
+/// names one of these counts every block from its start, exactly but slowly;
+/// any other pays nothing. A thread's count has what it allocated less what it
+/// freed, whichever thread allocated that. A local variable too large for the
+/// stack is on the heap and counts.
+pub mod heap {
+    extern "c" {
+        fn shiba_rt_heap_bytes(peak: i32) -> usize
+        fn shiba_rt_heap_set_peak(bytes: usize)
+        fn shiba_rt_heap_thread_bytes(peak: i32) -> usize
+        fn shiba_rt_heap_set_thread_peak(bytes: usize)
+    }
+
+    /// The bytes allocated now.
+    pub fn live() -> usize {
+        unsafe {
+            shiba_rt_heap_bytes(0)
+        }
+    }
+
+    /// The most bytes there were at once since the start or `set_peak`.
+    pub fn peak() -> usize {
+        unsafe {
+            shiba_rt_heap_bytes(1)
+        }
+    }
+
+    /// Start `peak` again from `bytes`: `set_peak(live())`.
+    pub fn set_peak(bytes: usize) {
+        unsafe {
+            shiba_rt_heap_set_peak(bytes)
+        }
+    }
+
+    /// `live` of this thread.
+    pub fn thread_live() -> usize {
+        unsafe {
+            shiba_rt_heap_thread_bytes(0)
+        }
+    }
+
+    /// `peak` of this thread.
+    pub fn thread_peak() -> usize {
+        unsafe {
+            shiba_rt_heap_thread_bytes(1)
+        }
+    }
+
+    /// `set_peak` of this thread.
+    pub fn set_thread_peak(bytes: usize) {
+        unsafe {
+            shiba_rt_heap_set_thread_peak(bytes)
+        }
+    }
+}

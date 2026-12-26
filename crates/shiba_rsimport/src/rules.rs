@@ -17,8 +17,8 @@ use crate::names::Crate;
 use crate::scopes::Here;
 use crate::{
     absent, anyhow, axum, blocks, bounds, comments, deps, elses, errors, foreign, forms, futures,
-    guards, hashes, json, locals, maxmind, rusqlite, selects, serdes, sqlx, stds, tauri, threads,
-    tracing, tree,
+    guards, hashes, heaps, json, locals, maxmind, rusqlite, selects, serdes, sqlx, stds, tauri,
+    threads, tracing, tree,
 };
 
 /// How often each rule was used.
@@ -64,11 +64,13 @@ pub fn rewrite_in(
 ) -> Option<Result<Rewritten, &'static str>> {
     let mut out = Rewritten::default();
     let mut text = text.to_string();
-    let passes: [&Pass<'_>; 30] = [
+    let passes: [&Pass<'_>; 31] = [
         &blocks::rewrite,
         &|text, file, edits, out| bounds::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| serdes::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| absent::rewrite(text, file, crates, edits, out),
+        // Before `thread_local!` changes.
+        &heaps::rewrite,
         // What it makes is for the others to see.
         &|text, file, edits, out| locals::rewrite(text, file, crates, edits, out),
         &threads::rewrite,
