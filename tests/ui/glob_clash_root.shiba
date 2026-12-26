@@ -1,0 +1,56 @@
+// A child module that finds a name in the top module meets its globs' clash too.
+mod a {
+    pub struct T
+
+    pub fn f() -> i32 {
+        1
+    }
+
+    pub mod m {
+        pub fn g() {}
+    }
+}
+
+mod b {
+    pub struct T
+
+    pub fn f() -> i32 {
+        2
+    }
+
+    pub mod m {
+        pub fn g() {}
+    }
+}
+
+use pkg::a::*
+use pkg::b::*
+
+mod uses {
+    pub fn one() -> i32 {
+        f()
+//~ E0404 31:9
+    }
+
+    pub fn two() {
+        let t = T
+//~ E0404 36:17
+        m::g()
+//~ E0404 38:9
+        {
+            fn inner() -> i32 {
+                f()
+//~ E0404 42:17
+            }
+
+            inner()
+        }
+    }
+
+    pub fn three(t: &T) {}
+//~ E0404 50:22
+}
+
+fn main() {
+    uses::two()
+}

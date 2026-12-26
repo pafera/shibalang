@@ -786,10 +786,14 @@ impl Resolver<'_> {
         let name = ident.name;
         let mut at = module;
         while self.own_item(at, name, type_ns).is_none() {
-            let Some(outer) = self.around_block(at) else {
-                return;
+            let root = self.root();
+            // As the lookups: the blocks around, the prelude, then the top modules.
+            at = match self.around_block(at) {
+                Some(outer) => outer,
+                None if at == root || self.item_in_scope(at, name, type_ns).is_some() => return,
+                None if at == self.pkg_root(module) => root,
+                None => self.pkg_root(module),
             };
-            at = outer;
         }
         // As `own_item`: a value may be a struct's constructor.
         let ns = type_ns || self.imported(at, name, false).is_none();
