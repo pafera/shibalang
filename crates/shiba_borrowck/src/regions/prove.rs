@@ -800,7 +800,7 @@ impl Build<'_, '_> {
 
     /// The arguments of the trait `bound` that the `dyn` `self_ty` implements, for what
     /// the trait declares. What a supertrait clause elides is any lifetime.
-    fn object_substs(&mut self, self_ty: Ty, bound: &TraitRef) -> Substs {
+    pub(super) fn object_substs(&mut self, self_ty: Ty, bound: &TraitRef) -> Substs {
         let mut args = Vec::new();
         for region in regions_in(&bound.substs) {
             args.push(GenericArg::Region(match region {

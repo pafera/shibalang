@@ -6,7 +6,7 @@ use shiba_hir::DefId;
 use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyKind};
 
 use super::project::rigid;
-use super::ty::{is_fn_trait, map, variances, vars_of, Site, Var};
+use super::ty::{erase, is_fn_trait, map, variances, vars_of, Site, Var};
 use super::{hides_fn, infer, split, var, Build, STATIC};
 
 impl Build<'_, '_> {
@@ -134,7 +134,11 @@ impl Build<'_, '_> {
             // `a`, then the two signatures are equal.
             (TyKind::Dyn(xs, xb, x), TyKind::Dyn(ys, yb, y)) => {
                 self.region(x, y, at);
-                for (x, y) in xs.iter().zip(&ys) {
+                for y in &ys {
+                    let Some(x) = xs.iter().find(|x| x.trait_ == y.trait_) else {
+                        self.upcast(a, &xs, y);
+                        continue;
+                    };
                     if is_fn_trait(self.ctxt, x.trait_) {
                         let (Some(want), Some(have)) = (split(tcx, y), split(tcx, x)) else {
                             self.gap();
@@ -162,8 +166,10 @@ impl Build<'_, '_> {
                         self.region(x, y, Var::Inv);
                     }
                 }
-                for (x, y) in xb.iter().zip(&yb) {
-                    self.relate(x.1, y.1, Var::Inv);
+                for x in &xb {
+                    if let Some(y) = yb.iter().find(|y| y.0 == x.0) {
+                        self.relate(x.1, y.1, Var::Inv);
+                    }
                 }
             }
             (
@@ -226,6 +232,40 @@ impl Build<'_, '_> {
             _ => {
                 self.gap();
             }
+        }
+    }
+
+    /// The `dyn` `have` of `refs` becomes one of its supertrait `want`, whose arguments
+    /// are those that the traits of `have` give it: `dyn Sub<'x, 'y>` with
+    /// `Sub<'x, 'y>: Table<'y>` becomes `dyn Table<'y>`.
+    fn upcast(&mut self, have: Ty, refs: &[TraitRef], want: &TraitRef) {
+        let tcx = self.tcx();
+        let own = refs.iter().map(|own| TraitRef {
+            self_ty: have,
+            ..own.clone()
+        });
+        let mut found = false;
+        for bound in shiba_typeck::elaborate(self.ctxt, own.collect()) {
+            if bound.trait_ != want.trait_ {
+                continue;
+            }
+            let args = self.object_substs(have, &bound);
+            let pairs: Vec<(Ty, Ty)> = (args.tys().zip(want.substs.tys()))
+                .map(|(x, y)| (self.normalize(x), self.normalize(y)))
+                .collect();
+            if pairs.iter().any(|&(x, y)| erase(tcx, x) != erase(tcx, y)) {
+                continue;
+            }
+            found = true;
+            for (x, y) in pairs {
+                self.relate(x, y, Var::Inv);
+            }
+            for (&x, &y) in regions_in(&args).iter().zip(&regions_in(&want.substs)) {
+                self.region(x, y, Var::Inv);
+            }
+        }
+        if !found && self.regions(have) {
+            self.gap();
         }
     }
 
