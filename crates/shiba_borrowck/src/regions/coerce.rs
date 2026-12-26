@@ -1,7 +1,7 @@
 //! Coercing one type to another, and the type of a place or an operand.
 
 use shiba_hir::{DefId, DefKind};
-use shiba_sir::{ConstKind, Operand, Place, Proj};
+use shiba_sir::{ConstKind, Local, Operand, Place, Proj};
 use shiba_types::{GenericArg, Region, RegionVar, Substs, TraitRef, Ty, TyKind};
 
 use super::ty::{is_fn_trait, map, variances, vars_of, Site, Var};
@@ -421,9 +421,9 @@ impl Build<'_, '_> {
                 ConstKind::Promoted(index) => {
                     let promoted = &self.body.promoted[*index as usize];
                     if let (Some(like), TyKind::Ptr(m, _)) =
-                        (promoted.like, self.tcx().kind(constant.ty))
+                        (promoted.like.clone().next(), self.tcx().kind(constant.ty))
                     {
-                        let ty = self.place_ty(&Place::new(like));
+                        let ty = self.place_ty(&Place::new(Local(like)));
                         return self.tcx().intern(TyKind::Ptr(m, ty));
                     }
                     match promoted.read.clone() {

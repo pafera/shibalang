@@ -4248,6 +4248,44 @@ fn a_where_clause_gaining_static_is_seen_by_the_caller() {
     );
 }
 
+/// The impl's where-clause gains `'b: 'static`, so a call from another file with a shorter
+/// lifetime must be reported as a clean build does.
+#[test]
+fn an_impls_where_clause_gaining_static_is_seen_by_another_file() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let of = |bound: &str, value: &str| {
+        format!("pub struct Of<'b> {{ pub v: &'b u8 }}\n\nimpl<'b> Of<'b>{bound} {{\n    pub fn o(s: &'b str) -> &'static str {{\n        {value}\n    }}\n}}\n")
+    };
+    let user =
+        "use crate::h::Of\n\npub fn go<'a>(s: &'a str) -> usize {\n    Of::<'a>::o(s).len()\n}\n";
+    let main = "mod h\nmod u\n\nfn main() {\n    println(\"{}\", u::go(\"x\"))\n}\n";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let build = |h: &str| build_with(dir.path(), &[("main", main), ("h", h), ("u", user)], true).0;
+    let first = build(&of("", "\"st\""));
+    assert!(first.run.is_some(), "{first:?}");
+    let second = build(&of(" where 'b: 'static", "s"));
+    assert!(second.diagnostics.contains("E0805"), "{second:?}");
+}
+
+/// A function that calls an impl's constant, a closure, with a wrong lifetime is refused
+/// each time, also when it alone is checked again.
+#[test]
+fn a_wrong_lifetime_through_a_constant_closure_is_reported_again() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let text = |body: &str| {
+        format!("struct Of<T>(T)\n\nimpl<'a, 'b> Of<&'a &'b str> {{\n    const O: fn(&'b str) -> &'a str = fn(x) {{ x }}\n}}\n\nfn f<'x>(x: &'x str) -> &'static str {{\n    {body}(Of::<&'static &'x str>::O)(x)\n}}\n\nfn main() {{\n    println(\"{{}}\", f(\"x\"))\n}}\n")
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    for body in ["", "", "let _y = 1\n    ", "let _y = 2\n    "] {
+        let (outcome, _) = build_with(dir.path(), &[("main", &text(body))], true);
+        assert!(outcome.diagnostics.contains("E0805"), "{outcome:?}");
+    }
+}
+
 /// `a::opaque()` returns `impl Fn() -> &'a str + '_`, and the body
 /// changes which lifetime the closure returns, which `b` relies on.
 #[test]

@@ -605,7 +605,8 @@ impl Checker<'_, '_> {
             }
             _ => return false,
         };
-        if binders_differ(tcx, merged, pointer) {
+        let joined = |ty| !binders_differ(tcx, merged, ty);
+        if !joined(pointer) && !self.item_pointer(natural).is_some_and(joined) {
             let message = format!(
                 "mismatched types: one type is more general than the other: `{}` and `{}`",
                 self.show(pointer),

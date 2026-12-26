@@ -1,9 +1,10 @@
 //! Arrays, struct literals, branches, loops and ranges.
 
 use super::{
-    codes, exhaust, fn_item_tail, probe, Checker, CondPart, DefId, DefKind, Diagnostic, ExprKind,
-    Fix, GenericArg, HirBlock, HirExpr, HirPat, HirType, InferCtxt, IntTy, Label, Mutability,
-    Package, Res, Span, Substs, Symbol, TraitRef, Ty, TyKind, VarKind, MAX_GUARDED_ALTERNATIVES,
+    codes, exhaust, fn_item_tail, probe, regions_in, Checker, CondPart, DefId, DefKind, Diagnostic,
+    ExprKind, Fix, GenericArg, HirBlock, HirExpr, HirPat, HirType, InferCtxt, IntTy, Label,
+    Mutability, Package, Res, Span, Substs, Symbol, TraitRef, Ty, TyKind, VarKind,
+    MAX_GUARDED_ALTERNATIVES,
 };
 use crate::binding::Binding;
 
@@ -615,7 +616,15 @@ impl Checker<'_, '_> {
             return None;
         }
         let sig = (self.ctxt.fn_sig(id)).filter(|sig| !sig.is_unsafe)?.clone();
-        let pointer = self.reified(id, &substs, &sig);
+        // `fn(&str) -> &str` binds one lifetime; which of several is which needs their names.
+        let tcx = self.tcx();
+        let pointer = if regions_in(tcx, &sig.inputs) > 1 {
+            let inputs = sig.inputs.iter().map(|&ty| substs.subst(tcx, ty)).collect();
+            let output = substs.subst(tcx, sig.output);
+            tcx.intern(TyKind::FnPtr(inputs, output))
+        } else {
+            self.reified(id, &substs, &sig)
+        };
         Some(self.normalize(pointer))
     }
 

@@ -1,3 +1,4 @@
+//! wasm: skip networking (std::net is a P0007 stub on wasm32-wasip1)
 //! stdout:
 //! 127.0.0.1:80 [::1]:80
 //! 2 3 6 4

@@ -1597,6 +1597,7 @@ impl Rewriter<'_, '_> {
                 span: self.body.span,
             });
         }
+        self.leave_out_checks(&mut locals);
         Body {
             locals,
             blocks: self.blocks,
@@ -1611,6 +1612,42 @@ impl Rewriter<'_, '_> {
             user_fns: Box::default(),
             deaths: Box::default(),
         }
+    }
+
+    /// Empties the blocks that were only for the region check, and takes the type off their
+    /// locals, so that they need no room in the frame.
+    fn leave_out_checks(&mut self, locals: &mut [LocalDecl]) {
+        let checked =
+            |local: u32| (self.body.promoted.iter()).any(|promoted| promoted.like.contains(&local));
+        if (self.body.promoted.iter()).all(|promoted| promoted.like.is_empty()) {
+            return;
+        }
+        for block in &mut self.blocks {
+            if let Terminator::SwitchInt(Operand::Const(value), _, next) = &block.term {
+                if matches!(value.kind, ConstKind::Bool(false)) {
+                    block.term = Terminator::Goto(*next);
+                }
+            }
+        }
+        let mut runs = vec![false; self.blocks.len()];
+        let mut stack = vec![BlockId(0)];
+        while let Some(block) = stack.pop() {
+            if !std::mem::replace(&mut runs[block.index()], true) {
+                stack.extend(self.blocks[block.index()].term.successors());
+            }
+        }
+        for (block, runs) in self.blocks.iter_mut().zip(runs) {
+            if !runs {
+                *block = BasicBlock::new();
+                block.term = Terminator::Unreachable;
+            }
+        }
+        for (index, local) in locals.iter_mut().enumerate() {
+            if checked(index as u32) {
+                local.ty = self.ctxt.tcx().unit();
+            }
+        }
+        (self.unwind).retain(|drop| !checked(drop.place.local.0));
     }
 
     /// `dest = rvalue` dropping the old value (`actions`): `rvalue`

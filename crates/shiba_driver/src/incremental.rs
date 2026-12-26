@@ -1196,6 +1196,10 @@ pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> F
                 for bound in &decl.where_ {
                     end = end.max(bound.span.hi as usize);
                 }
+                // `where 'b: 'static` is kept with the generics.
+                for (_, short) in &decl.generics.outlives {
+                    end = end.max(short.span.hi as usize);
+                }
                 let end = end.clamp(range.0, range.1);
                 let header = builder.push("impl", (range.0, end), &[(range.0, end)], Vec::new());
                 for member in &decl.members {

@@ -429,10 +429,11 @@ impl Lowerer<'_, '_> {
                     shiba_typeck::eval_expr(self.ctxt, (self.hir_owner, self.results), inner, ty)
                         .ok()?;
                 // The value says how its lifetimes relate: `&[Of::<&'y str>::O]`.
-                let like = self.ties_regions(ty).then(|| self.temp(ty));
-                if let Some(like) = like {
-                    self.expr_into(inner, Place::new(like));
-                }
+                let like = if self.ties_regions(ty) {
+                    self.checked_only(inner, ty)
+                } else {
+                    0..0
+                };
                 let place = self.promoted_place(ty, value, None);
                 if let Some(promoted) = self.body.promoted.last_mut() {
                     promoted.like = like;
@@ -440,6 +441,24 @@ impl Lowerer<'_, '_> {
                 Some(place)
             }
         }
+    }
+
+    /// `expr` in a block that never runs, for the region check: the locals it uses, its value
+    /// first.
+    fn checked_only(&mut self, expr: &HirExpr, ty: Ty) -> std::ops::Range<u32> {
+        let (check, after) = (self.new_block(), self.new_block());
+        let never = Operand::Const(Const::bool(self.tcx().bool(), false));
+        self.terminate(Terminator::SwitchInt(never, vec![(1, check)], after));
+        self.start(check);
+        let first = self.body.locals.len() as u32;
+        // No scope of the running code ends these.
+        let scopes = std::mem::take(&mut self.scopes);
+        let like = self.temp(ty);
+        self.expr_into(expr, Place::new(like));
+        self.scopes = scopes;
+        self.terminate(Terminator::Unreachable);
+        self.start(after);
+        first..self.body.locals.len() as u32
     }
 
     /// Whether a value of type `ty` can hold a `fn` whose lifetimes depend on each other. The
@@ -494,7 +513,7 @@ impl Lowerer<'_, '_> {
             ty,
             value,
             read,
-            like: None,
+            like: 0..0,
         });
         let ptr = self.tcx().intern(TyKind::Ptr(Mutability::Not, ty));
         let local = self.temp(ptr);

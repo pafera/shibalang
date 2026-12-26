@@ -2339,6 +2339,22 @@ impl Folder for LateBound {
     }
 }
 
+/// How many places in `tys` have a lifetime.
+fn regions_in(tcx: &TyCtxt, tys: &[Ty]) -> usize {
+    struct Count(usize);
+    impl Folder for Count {
+        fn fold_region(&mut self, _: &TyCtxt, region: Region) -> Region {
+            self.0 += 1;
+            region
+        }
+    }
+    let mut count = Count(0);
+    for &ty in tys {
+        count.fold_ty(tcx, ty);
+    }
+    count.0
+}
+
 /// Whether two `fn` pointers of one shape bind (an erased lifetime) and
 /// name a lifetime at the same place.
 fn binders_differ(tcx: &TyCtxt, a: Ty, b: Ty) -> bool {
