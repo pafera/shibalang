@@ -521,11 +521,15 @@ impl Resolver<'_> {
             {
                 let mut seen: FxHashSet<DefId> = FxHashSet::default();
                 let mut queue: Vec<DefId> = vec![target];
+                // The glob each module comes through, and the module of each name.
+                let mut through: FxHashMap<DefId, DefId> = FxHashMap::default();
+                let mut homes: Vec<DefId> = Vec::new();
+                let mut clashes: Vec<Symbol> = Vec::new();
                 while let Some(at) = queue.pop() {
                     if !seen.insert(at) {
                         continue;
                     }
-                    let add = |name: Symbol, def: DefId, found: &mut Vec<(Symbol, DefId)>| {
+                    let mut add = |name: Symbol, def: DefId, found: &mut Vec<(Symbol, DefId)>| {
                         // One name in two namespaces is two bindings,
                         // not a duplicate.
                         let clash = |other: DefId| {
@@ -533,13 +537,26 @@ impl Resolver<'_> {
                             (a.in_type_ns() && b.in_type_ns())
                                 || (a.in_value_ns() && b.in_value_ns())
                         };
-                        if !name.as_str().is_empty()
-                            && self.visible_to(*module, def, false)
-                            && !found
-                                .iter()
-                                .any(|(have, have_def)| *have == name && clash(*have_def))
-                        {
+                        if name.as_str().is_empty() || !self.visible_to(*module, def, false) {
+                            return;
+                        }
+                        let first = (found.iter())
+                            .position(|(have, have_def)| *have == name && clash(*have_def));
+                        let Some(first) = first else {
                             found.push((name, def));
+                            homes.push(at);
+                            return;
+                        };
+                        // Two files of one name, neither of a module that globs the other's.
+                        let mut above = Some(at);
+                        while above.is_some_and(|above| above != homes[first]) {
+                            above = above.and_then(|above| through.get(&above).copied());
+                        }
+                        if found[first].1 != def
+                            && above.is_none()
+                            && self.package.def(def).kind == DefKind::Mod
+                        {
+                            clashes.push(name);
                         }
                     };
                     for &child in self.package.children(at) {
@@ -566,9 +583,15 @@ impl Resolver<'_> {
                             {
                                 continue;
                             }
+                            if next != target {
+                                through.entry(next).or_insert(at);
+                            }
                             queue.push(next);
                         }
                     }
+                }
+                for name in clashes {
+                    (self.ambiguous.to_mut()).insert((*module, name, true));
                 }
             }
             let mut conflicts: Vec<Symbol> = Vec::new();
@@ -606,9 +629,17 @@ impl Resolver<'_> {
                                         }
                                 });
                             // What a private glob brings in twice is an error where it
-                            // is used; one that is exported is one here.
-                            if !named && import.vis == Vis::Private {
+                            // is used, and so is a module's file, which nothing
+                            // marks as private; one that is exported is one here.
+                            if !named && (import.vis == Vis::Private || kind == DefKind::Mod) {
                                 (self.ambiguous.to_mut()).insert((*module, name, type_ns));
+                                // No path from elsewhere may pick one of the two.
+                                let given = self.reexports.get(module);
+                                if given.is_some_and(|names| names.contains_key(&name)) {
+                                    if let Some(names) = self.reexports.to_mut().get_mut(module) {
+                                        names.remove(&name);
+                                    }
+                                }
                             } else if !named {
                                 conflicted = true;
                             }

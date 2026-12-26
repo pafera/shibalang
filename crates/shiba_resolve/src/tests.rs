@@ -440,6 +440,27 @@ fn a_name_of_two_globs_is_e0404_where_it_is_used() {
 }
 
 #[test]
+fn a_file_of_two_globs_is_an_error_where_it_is_used() {
+    for (user, wrong) in [
+        ("fn main() {\n    c::f()\n}\n", false),
+        ("fn main() {\n    c::ed::x()\n}\n", true),
+        ("use c::ed\n\nfn main() {\n    ed::x()\n}\n", true),
+        ("use c::*\n\nfn main() {\n    f()\n}\n", false),
+        ("use c::*\n\nfn main() {\n    ed::x()\n}\n", true),
+    ] {
+        let (_, sink) = resolve_sources(&[
+            (&[], user),
+            (&["c"], "pub use pkg::a::*\npub use pkg::b::*\n"),
+            (&["a"], "pub fn f() {\n    ed::x()\n}\n"),
+            (&["a", "ed"], "pub fn x() {}\n"),
+            (&["b"], "pub fn g() {\n    ed::x()\n}\n"),
+            (&["b", "ed"], "pub fn x() {}\n"),
+        ]);
+        assert_eq!(sink.has_errors(), wrong, "{user}{:#?}", sink.diagnostics());
+    }
+}
+
+#[test]
 fn unresolved_import_is_e0405() {
     let (_, sink) = resolve_sources(&[(&[], "use pkg::a::Missing\n")]);
     assert!(has_code(&sink, "E0405"));
