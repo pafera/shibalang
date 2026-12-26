@@ -38,17 +38,18 @@ The importer does not run procedural macros, port front ends (TypeScript, HTML),
 ## 3. The command
 
 ```
-shibac import <SRC> <DST> [--member <name>]... [--with <dir>]... [--no-fix | --no-check] [--run-macros] [--json]
+shibac import <SRC> <DST> [--member <name>]... [--with <dir>]... [--no-fix | --no-check] [--run-macros] [--run-tests] [--json]
 ```
 
-- `SRC` holds a `Cargo.toml`. The importer only reads it. Without `--run-macros` it never runs `cargo`, `build.rs` or a procedural macro, and never uses the network.
+- `SRC` holds a `Cargo.toml`. The importer only reads it. Without `--run-macros` or `--run-tests` it never runs `cargo`, `build.rs` or a procedural macro, and never uses the network.
 - `DST` must be missing or empty. Neither directory may be inside the other.
 - `--member` imports one workspace member and the path dependencies it needs.
 - `--with` names a directory outside `SRC` that may be read too. A path dependency in it is converted, and so are its own. Without the flag nothing outside `SRC` is read. The importer then only looks whether a crate that was left out exists and whether a directory above it has a `Cargo.toml`, and `PORT.md` and the command's output give the `--with` to use.
 - Each package is then rewritten in shiba's idioms, in one pass of `shibac fix`. It applies only the idioms that keep behaviour (docs/spec/06-compiler.md §11.3), so a cast that may lose a value stays, and takes back a rewrite that changes what its function does. `--no-fix` skips this, which takes most of the time of an import.
 - `--no-check` skips that and the check, so `PORT.md` lists no errors.
 - `--run-macros` runs the project's own derive macros (R34). This runs code of the project and of what its macro crate depends on, and cargo may download that. Use it only on a project you would also build. It also lets the check run the `build.shiba` of a shiba package that was there before (see below).
-- Exit codes: 0 when the import finished, even if errors remain in the new code; 2 for wrong usage; 3 for an internal error.
+- `--run-tests` runs the project's tests in Rust and in shiba and compares them (§5.7). This runs code of the project, and cargo may download what that depends on. Use it only on a project you would also build. It does not go with `--no-check`.
+- Exit codes: 0 when the import finished, even if errors remain in the new code or tests differ; 2 for wrong usage; 3 for an internal error.
 - A Rust file that `syn` cannot parse is copied unchanged and listed in `PORT.md`.
 - Output is written beside `DST` and renamed at the end, so an interrupted run leaves nothing half done.
 
@@ -80,7 +81,7 @@ A path dependency whose directory has a `shiba.toml` is a shiba package already,
 | `oracle.rs` | checks that Rust and shiba read the same statements |
 | `edits.rs` | applies edits by byte offset |
 
-In `shibac`, `import.rs` runs the import, `import_macros.rs` runs derive macros, `settle.rs` settles guesses with the check and `port.rs` writes `PORT.md`.
+In `shibac`, `import.rs` runs the import, `import_macros.rs` runs derive macros, `import_tests.rs` compares the tests, `settle.rs` settles guesses with the check and `port.rs` writes `PORT.md`.
 
 The importer parses Rust with `syn` and edits byte ranges of the original text, so comments and layout survive. `syn` sees macro arguments as plain tokens. For well-known macros the importer parses the arguments as expressions; other arguments are left alone.
 
@@ -176,14 +177,29 @@ Each file that parses is formatted. If formatting would change the syntax tree, 
 This file is the starting point for a person or a model, so its size is capped. Lines that do not fit go to `PORT-rest.md`. Its order:
 
 1. the state of each package
-2. places that may behave differently (§7)
-3. crates with no replacement
-4. modules in the order to work through them
-5. errors grouped by cause
-6. what the importer changed
-7. what shiba itself lacks
-8. what was not converted
-9. the last step: tests
+2. with `--run-tests`, how the tests compare (§5.7)
+3. places that may behave differently (§7)
+4. crates with no replacement
+5. modules in the order to work through them
+6. errors grouped by cause
+7. what the importer changed
+8. what shiba itself lacks
+9. what was not converted
+10. the last step: tests
+
+### 5.7 Compare the tests
+
+`--run-tests` does this after the check:
+
+1. Cargo builds the tests of each package of the project that became a shiba package without errors. It works on a copy in a temporary directory, without `.git`, `node_modules` and build output, so `SRC` stays as it is even if a test writes files. It uses `--locked` if there is a `Cargo.lock`, and the default features that the conversion kept. A crate of `--with` that the project uses is copied too, and its tests are not run. The rest of a directory of `--with` is a link in the copy, and an absolute path in a manifest leads to the original, so a build script that writes there changes the user's files. Cargo configurations and toolchain files above `SRC` hold for the copy.
+2. Cargo starts each test program through `shibac`, which notes its directory and variables and does not run it. Each Rust test then runs with those in a process of its own, as in `shibac test`, so tests that share a `static` may do something else than under `cargo test`. Doc tests are not run. A test program with `harness = false` is not run either, which `PORT.md` says.
+3. `shibac test` runs in each of those shiba packages, where a user would run it. It also runs the `build.shiba` of the packages that these use. What a test writes in its package's directory stays there. These tests get the variables that cargo sets, such as `CARGO_PKG_VERSION`, `OUT_DIR` and those of `[env]`; `CARGO_MANIFEST_DIR` is the shiba package's directory, and `CARGO_BIN_EXE_*` is not set, as it names a Rust program.
+4. A test is found by its module path. One of `tests/api.rs` is in the module `api_tests`. Tests that end up with one name are listed as not compared.
+5. A test that failed runs once more, alone, on the side where it failed. If it then passes, that counts, and one that now passes on both sides is listed as passing alone. A pass is never taken back, as a second run finds what the first left. After 10 minutes no more are run again, which `PORT.md` says.
+
+A test may take 120 seconds, or what `SHIBA_TEST_TIMEOUT_SECS` says; then it is stopped with the processes it started (on Windows, only the test itself). What a test leaves running is ended 2 seconds after it. Of what a test prints, the first and the last megabyte are kept. A build may take an hour. On SIGINT, SIGTERM or SIGHUP the import first ends what runs and removes the temporary directory. If there is no cargo, or it cannot build a package, a line says so and the import goes on.
+
+`PORT.md` has the counts and the tests that differ: those that pass in Rust and in shiba fail, crash, time out, are missing or are ignored, with their place and the first line of the failure, and those that fail only in Rust. Tests that fail on both sides and ignored ones are only counted. `--json` has the same in `data.tests`, which is null without the flag.
 
 ## 6. Crate table
 

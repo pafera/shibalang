@@ -152,6 +152,7 @@ pub fn turn_off(packages: &mut [CargoPackage], bundled: &[PathBuf], findings: &m
             let file = package.dir.join("Cargo.toml");
             findings.push(Finding::new(Kind::NotConverted, &file, 0, text));
         }
+        packages[at].defaults = Some(kept.clone());
         packages[at].features.insert("default".to_string(), kept);
     }
 }

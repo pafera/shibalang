@@ -15,6 +15,7 @@ use shiba_span::FileId;
 
 use crate::cli::Globals;
 use crate::context::Context;
+use crate::import_tests::Results;
 use crate::report::Report;
 use crate::settle::{self, Calls};
 use crate::{commands, tools};
@@ -658,7 +659,7 @@ pub fn dir_name(package: &Package) -> String {
 }
 
 /// `text` on one line of at most `most` characters, safe inside backquotes.
-fn code(text: &str, most: usize) -> String {
+pub fn code(text: &str, most: usize) -> String {
     let line = text
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -734,8 +735,12 @@ pub fn write(
     imported: &Imported,
     checked: Option<&[Checked]>,
     std: Option<&Path>,
+    ran: Option<&Results>,
 ) -> Written {
     let mut sections = vec![state(imported, checked)];
+    if let Some(ran) = ran {
+        sections.push(compared(ran));
+    }
     let mut first = Vec::new();
     let mut not = Vec::new();
     for finding in &imported.findings {
@@ -778,7 +783,7 @@ pub fn write(
         limit: 2048,
         ..Section::default()
     });
-    sections.push(tests(imported));
+    sections.push(tests(imported, ran.is_some()));
     render(sections)
 }
 
@@ -1494,7 +1499,23 @@ fn gaps(checked: &[Checked]) -> Section {
     }
 }
 
-fn tests(imported: &Imported) -> Section {
+/// How to compare the tests, where that was not asked for.
+pub const RUN_TESTS: &str = "`shibac import --run-tests` also runs the tests in Rust and in shiba \
+     and lists the differences; it runs code of the project";
+
+fn compared(ran: &Results) -> Section {
+    Section {
+        title: "Tests in Rust and in shiba",
+        intro: "What the Rust tests do is right. A test that failed was run again alone \
+                there."
+            .to_string(),
+        lines: ran.lines.clone(),
+        limit: 3072,
+        ..Section::default()
+    }
+}
+
+fn tests(imported: &Imported, ran: bool) -> Section {
     let with: Vec<String> = (imported.packages.iter())
         .filter(|package| package.tests > 0)
         .map(|package| format!("`{}` {}", dir_name(package), package.tests))
@@ -1504,7 +1525,8 @@ fn tests(imported: &Imported) -> Section {
         let title = if at == 0 { "Tests: " } else { "" };
         format!("- {title}{}", some.join(", "))
     });
-    let lines = std::iter::once(first).chain(counts).collect();
+    let how = (!ran && !with.is_empty()).then(|| format!("- {RUN_TESTS}."));
+    let lines = (std::iter::once(first).chain(counts).chain(how)).collect();
     Section {
         title: "Last step: tests",
         intro: String::new(),

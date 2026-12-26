@@ -1322,6 +1322,73 @@ fn a_path_package_stands_in_for_the_registrys() {
     assert_eq!(codes(&sink), ["E1007"]);
 }
 
+/// What a replaced registry package asks for does not count, wherever it is named.
+#[test]
+fn a_replaced_package_asks_for_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let index = dir.path().join("registry");
+    std::fs::create_dir_all(&index).expect("registry");
+    let registry = crate::registry::Registry {
+        name: String::from("local"),
+        index: format!("file://{}", index.display()),
+    };
+    publish(&index, "right", "1.0.0");
+    publish(&index, "right", "1.2.0");
+    publish(&index, "left", "2.0.0");
+    let _env = env_for(&dir.path().join("home"), Some(&index));
+    let deps = |name: &str, version: &str, deps: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\n\n[dependencies]\n{deps}\n")
+    };
+    for (name, text) in [
+        ("left", deps("left", "1.0.0", "right = \"=1.0.0\"")),
+        ("amid", deps("amid", "1.0.0", "left = \"1\"")),
+        ("mid", deps("mid", "1.0.0", "left = \"1\"")),
+    ] {
+        let one = tree(&[("shiba.toml", &text), ("src/lib.shiba", LEFT_LIB)]);
+        crate::registry::publish(one.path(), &registry).expect(name);
+    }
+    for more in [
+        "amid = \"1\"",
+        "mid = \"1\"",
+        "newer = { package = \"left\", version = \">=1\" }",
+    ] {
+        let left = "right = \"1\"\nnewer = { package = \"left\", version = \">=1\" }";
+        let app = tree(&[
+            (
+                "shiba.toml",
+                &deps(
+                    "app",
+                    "0.1.0",
+                    &format!("{more}\nleft = {{ path = \"left\" }}"),
+                ),
+            ),
+            ("src/main.shiba", "fn main() {\n    return\n}\n"),
+            ("left/shiba.toml", &deps("left", "1.0.5", left)),
+        ]);
+        let mut sink = ErrorSink::new();
+        let packages = resolve(app.path(), &mut sink).expect(more);
+        let version = |name: &str| -> Vec<String> {
+            (packages.iter())
+                .filter(|one| one.manifest.package.name == name)
+                .map(|one| one.manifest.package.version.to_string())
+                .collect()
+        };
+        assert_eq!(version("right"), ["1.2.0"], "{more}");
+        let mut lefts = version("left");
+        lefts.sort();
+        assert_eq!(lefts, ["1.0.5", "2.0.0"], "{more}");
+        if more.starts_with("newer") {
+            let app = packages.last().expect("the root");
+            let at = (app.manifest.dependencies.iter()).position(|dep| dep.name == "newer");
+            let newer = &packages[app.deps[at.expect("newer")]]
+                .manifest
+                .package
+                .version;
+            assert_eq!(newer.to_string(), "2.0.0");
+        }
+    }
+}
+
 #[test]
 fn the_lock_pins_the_version() {
     let dir = tempfile::tempdir().expect("tempdir");

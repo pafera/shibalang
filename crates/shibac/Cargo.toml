@@ -34,6 +34,7 @@ shiba_ast.workspace = true
 shiba_diag.workspace = true
 shiba_driver.workspace = true
 shiba_fmt.workspace = true
+shiba_hir.workspace = true
 shiba_lexer.workspace = true
 shiba_link.workspace = true
 shiba_parser.workspace = true

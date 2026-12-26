@@ -1,6 +1,6 @@
 //! Walking a manifest's dependencies: a directory, a repository or a registry.
 
-use std::collections::hash_map::{Entry, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use rustc_hash::FxHashMap;
@@ -193,14 +193,17 @@ pub fn resolve_in(
         let seen = std::mem::take(&mut resolver.seen);
         let packages = std::mem::take(&mut resolver.packages);
         let found_local = std::mem::take(&mut resolver.found_local);
-        let mut grew = false;
+        let known = local.len();
         for (key, found) in found_local {
             // The first place stays, so that the walks come to an end.
-            if let Entry::Vacant(slot) = local.entry(key) {
-                slot.insert(found);
-                grew = true;
-            }
+            local.entry(key).or_insert(found);
         }
+        if local.len() > known {
+            // What a package that is replaced now asked for does not count.
+            wanted.clear();
+            continue;
+        }
+        let mut grew = false;
         for (key, reqs) in seen {
             let held = wanted.entry(key).or_default();
             for req in reqs {
@@ -210,7 +213,7 @@ pub fn resolve_in(
                 }
             }
         }
-        if grew && round < 16 {
+        if grew && round < 16 + local.len() {
             continue;
         }
         *sources = scratch_sources;
@@ -580,16 +583,22 @@ impl Resolver<'_> {
             DepSpec::Registry {
                 version, registry, ..
             } => {
-                let mut near: Vec<_> = (self.local.iter())
-                    .filter(|((name, _), (_, own))| {
-                        name == dependency.package_name() && version.matches(own)
+                // One that names its registry, or several majors, asks for the registry's.
+                let next = |major| Version {
+                    major: major + 1,
+                    minor: 0,
+                    patch: 0,
+                    pre: Vec::new(),
+                };
+                let near = (version.major())
+                    .filter(|major| registry.is_none() && !version.matches(&next(*major)))
+                    .and_then(|major| {
+                        let name = dependency.package_name().to_string();
+                        self.local.get(&(name, major))
                     })
-                    .map(|(_, (root, own))| (own, root))
-                    .collect();
-                // Two majors may satisfy an open range.
-                near.sort();
-                if let Some((_, root)) = near.pop() {
-                    return Some((root.clone(), Source::Path));
+                    .filter(|(near, own)| near != root && version.matches(own));
+                if let Some((near, _)) = near {
+                    return Some((near.clone(), Source::Path));
                 }
                 let found = match registry::find(registry.as_deref()) {
                     Ok(found) => found,
