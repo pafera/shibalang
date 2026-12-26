@@ -555,6 +555,15 @@ impl<'ast> Visit<'ast> for Names<'_> {
                     self.count("R3 attributes");
                 }
             }
+        } else {
+            // shiba has no `mod name;`: its doc comment would go to the next item.
+            for attribute in &module.attrs {
+                let place = range(attribute);
+                if self.text[place.clone()].starts_with("///") {
+                    self.edits.replace(place.start..place.start + 3, "//");
+                    self.count("R3 attributes");
+                }
+            }
         }
         visit::visit_item_mod(self, module);
     }

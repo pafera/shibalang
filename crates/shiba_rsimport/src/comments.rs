@@ -28,10 +28,20 @@ pub fn rewrite(text: &str, file: &syn::File, edits: &mut Edits) -> usize {
     count
 }
 
-/// Where the attributes of the fields without names start: shiba has no doc comments there.
+/// Where the attributes of fields without names and of `mod name;` start: shiba has no doc
+/// comments there.
 struct Bare(Vec<usize>);
 
 impl<'ast> Visit<'ast> for Bare {
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        if module.content.is_none() {
+            let attributes = module.attrs.iter();
+            self.0
+                .extend(attributes.map(|attribute| range(attribute).start));
+        }
+        visit::visit_item_mod(self, module);
+    }
+
     fn visit_fields_unnamed(&mut self, fields: &'ast syn::FieldsUnnamed) {
         let attributes = fields.unnamed.iter().flat_map(|field| &field.attrs);
         self.0

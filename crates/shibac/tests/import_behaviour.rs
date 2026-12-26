@@ -364,6 +364,42 @@ impl Store {
     assert!(!port.contains("(Rust 21)"), "{port}");
 }
 
+/// The doc comment of a `mod name;`, which shiba has not, goes to nothing else.
+#[test]
+fn a_comment_on_a_module_stays_a_comment() {
+    let app = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let lib = "pub mod a;
+/// The second.
+pub mod b;
+/** The third. */
+pub mod c;
+
+pub fn f() -> i64 {
+    1
+}
+";
+    let one = "pub fn one() -> i64 {\n    1\n}\n";
+    let dir = tree(&[
+        ("rs/Cargo.toml", app),
+        ("rs/src/lib.rs", lib),
+        ("rs/src/a.rs", one),
+        ("rs/src/b.rs", one),
+        ("rs/src/c.rs", one),
+    ]);
+    let (code, json, all) = shibac(dir.path(), &["import", "rs", "out", "--json"]);
+    assert_eq!(code, 0, "{all}");
+    assert_eq!(json["data"]["errors"], 0, "{json:#}");
+    let read = |name: &str| std::fs::read_to_string(dir.path().join("out").join(name));
+    let new = read("src/lib.shiba").expect("read");
+    assert!(
+        new.contains("// The second.") && new.contains("The third."),
+        "{new}"
+    );
+    assert!(!new.contains("///") && !new.contains("mod "), "{new}");
+    let port = read("PORT.md").expect("read");
+    assert!(!port.contains("not formatted"), "{port}");
+}
+
 /// A name that a closure or another `let` has too is not taken for the path.
 #[test]
 fn a_prefix_of_text_stays_text() {
