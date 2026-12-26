@@ -775,7 +775,7 @@ impl<'a> Runner<'a> {
 #[cfg(unix)]
 mod groups {
     use std::process::{Child, Command};
-    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::SeqCst};
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering::SeqCst};
     use std::sync::Once;
 
     static SLOTS: [AtomicI32; 256] = [const { AtomicI32::new(0) }; 256];
@@ -786,10 +786,19 @@ mod groups {
     static DYING: AtomicI32 = AtomicI32::new(0);
     /// Whether the process ends itself after a first signal.
     static HELD: AtomicBool = AtomicBool::new(false);
+    /// When the first signal came, in seconds.
+    static FIRST: AtomicI64 = AtomicI64::new(0);
+    /// For how long after it another one changes nothing.
+    const PATIENCE: i64 = 5;
 
     extern "C" fn on_signal(sig: libc::c_int) {
-        let again = DYING.swap(sig, SeqCst) != 0;
-        if HELD.load(SeqCst) && !again {
+        DYING.store(sig, SeqCst);
+        // SAFETY: time is async-signal-safe.
+        let now = unsafe { libc::time(std::ptr::null_mut()) };
+        let first = FIRST
+            .compare_exchange(0, now, SeqCst, SeqCst)
+            .unwrap_or_else(|at| at);
+        if HELD.load(SeqCst) && (first == 0 || now - first < PATIENCE) {
             return;
         }
         // Else the last spawn to end does it.

@@ -1705,7 +1705,30 @@ fn import_gives_the_tests_what_cargo_gives_them() {
     ];
     let (code, json, all) = shibac(dir.path(), &args);
     assert_eq!(code, 0, "{all}");
-    assert_eq!(counts(&json["data"]["tests"]), [3, 3, 0, 0, 0], "{all}");
+    let tests = &json["data"]["tests"];
+    // `shibac test` alone does not set them.
+    assert_eq!(counts(tests), [3, 0, 3, 0, 0], "{all}");
+    let mut needs: Vec<String> = (tests["differences"].as_array().expect("differences").iter())
+        .map(|one| {
+            assert_eq!(one["kind"], "needs variables", "{all}");
+            format!("{}: {}", one["rust"], one["variables"])
+        })
+        .collect();
+    needs.sort();
+    assert_eq!(
+        needs,
+        [
+            r#""built": ["OUT_DIR"]"#,
+            r#""configured": ["FILE_ABOVE","FROM_ABOVE"]"#,
+            r#""version": ["CARGO_PKG_NAME","CARGO_PKG_VERSION"]"#,
+        ]
+    );
+    let port = fs::read_to_string(dir.path().join("out/PORT.md")).expect("read");
+    assert!(port.contains("`built` fails in `shibac test`"), "{port}");
+    assert!(
+        port.contains("it needs `OUT_DIR`, which cargo sets"),
+        "{port}"
+    );
     assert_eq!(before, contents(&dir.path().join("up")), "the source moved");
 }
 
@@ -1806,6 +1829,10 @@ fn import_ends_its_tests_on_a_signal() {
         }
         // SAFETY: signals the process this test started.
         unsafe { libc::kill(import.id() as i32, libc::SIGTERM) };
+        // Another one does not stop the clean-up.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        // SAFETY: as above; it was not waited for.
+        unsafe { libc::kill(import.id() as i32, libc::SIGTERM) };
         let status = import.wait().expect("wait");
         let signal = std::os::unix::process::ExitStatusExt::signal(&status);
         assert_eq!(signal, Some(libc::SIGTERM), "{side}");
@@ -1820,4 +1847,279 @@ fn import_ends_its_tests_on_a_signal() {
         assert_eq!(kept(&tmp), Vec::<String>::new(), "{side}");
         assert!(dir.path().join("out/PORT.md").is_file(), "{side}");
     }
+}
+
+/// The target that `rustc` builds for.
+#[cfg(unix)]
+fn host() -> String {
+    let said = std::process::Command::new("rustc").arg("-vV").output();
+    let said = String::from_utf8(said.expect("run rustc").stdout).expect("UTF-8");
+    let host = said.lines().find_map(|line| line.strip_prefix("host: "));
+    host.expect("host").to_string()
+}
+
+/// A runner of the project written as a string, and variables whose names start with `RUST`.
+#[cfg(unix)]
+#[test]
+fn import_keeps_the_projects_runner_and_variables() {
+    let host = host();
+    let text = "#[test]\nfn both() {\n    \
+         assert_eq!(std::env::var(\"FROM_RUNNER\").unwrap(), \"1\");\n    \
+         assert_eq!(std::env::var(\"RUST_LOG_OF_APP\").unwrap(), \"debug\");\n}\n";
+    let (line, list) = ("\"env FROM_RUNNER=1\"", "[\"env\", \"FROM_RUNNER=1\"]");
+    // The last two are in cargo's own directory.
+    for (runner, file) in [
+        (line, "rs/.cargo/config.toml"),
+        (list, "rs/.cargo/config.toml"),
+        (line, "home/config.toml"),
+        (list, "home/config.toml"),
+    ] {
+        let config =
+            format!("[env]\nRUST_LOG_OF_APP = \"debug\"\n[target.{host}]\nrunner = {runner}\n");
+        let dir = library(text, &[(file, &config), ("home/x", "")]);
+        let home = dir.path().join("home");
+        let env = [("CARGO_HOME", home.to_str().expect("UTF-8"))];
+        let (tests, port, all) = compare(&dir, &[], &env);
+        assert_eq!(counts(&tests), [1, 0, 1, 0, 0], "{all}");
+        let differs = &tests["differences"][0];
+        assert_eq!(differs["kind"], "needs variables", "{all}");
+        let names = "it needs `FROM_RUNNER`, `RUST_LOG_OF_APP`, which cargo sets";
+        assert!(port.contains(names), "{port}");
+    }
+}
+
+/// Rust leaves out a test whose `required-features` are off; shiba runs it.
+#[test]
+fn import_names_the_failing_tests_that_only_shiba_runs() {
+    let dir = library(
+        "#[test]\nfn plain() {}\n",
+        &[
+            (
+                "rs/Cargo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+                 [features]\nextra = []\n\
+                 [[test]]\nname = \"gated\"\nrequired-features = [\"extra\"]\n",
+            ),
+            (
+                "rs/tests/gated.rs",
+                "#[test]\nfn wrong() {\n    panic!(\"gated\");\n}\n\n#[test]\nfn right() {}\n",
+            ),
+        ],
+    );
+    let (tests, port, all) = compare(&dir, &[], &[]);
+    assert_eq!(counts(&tests), [1, 1, 0, 0, 0], "{all}");
+    assert_eq!(tests["only_shiba"], 2, "{all}");
+    let failed = tests["only_shiba_failed"].as_array().expect("failed");
+    assert_eq!(failed.len(), 1, "{all}");
+    assert_eq!(failed[0]["shiba"], "app::gated_tests::wrong", "{all}");
+    let line = "`app::gated_tests::wrong` fails, and Rust did not run it: `gated at ";
+    assert!(port.contains(line), "{port}");
+}
+
+/// What a link out of the project leads to is copied, so nothing is written there.
+#[cfg(unix)]
+#[test]
+fn import_writes_through_no_link() {
+    use std::os::unix::fs::symlink;
+    let config = format!("[target.{}]\nrunner = \"env A=1\"\n", host());
+    let text = "#[test]\nfn writes() {\n    \
+         assert_eq!(std::fs::read_to_string(\"data/file.txt\").unwrap(), \"data\");\n    \
+         std::fs::write(\"data/file.txt\", \"new\").unwrap();\n    \
+         std::fs::write(\"data/more.txt\", \"new\").unwrap();\n}\n";
+    for whole in [false, true] {
+        let dir = library(
+            text,
+            &[
+                ("shared/config.toml", &config),
+                ("data/file.txt", "data"),
+                ("rs/x", ""),
+            ],
+        );
+        let at = dir.path();
+        if whole {
+            symlink("../shared", at.join("rs/.cargo")).expect("link");
+        } else {
+            fs::create_dir(at.join("rs/.cargo")).expect("mkdir");
+            symlink("../../shared/config.toml", at.join("rs/.cargo/config.toml")).expect("link");
+        }
+        symlink("../data", at.join("rs/data")).expect("link");
+        // Leads back to where it is.
+        symlink("..", at.join("data/up")).expect("link");
+        let outside = || {
+            ["shared/config.toml", "data/file.txt"]
+                .map(|name| fs::read(at.join(name)).expect("read"))
+        };
+        let before = outside();
+        let args = ["import", "rs", "out", "--no-fix", "--run-tests", "--json"];
+        let (code, json, all) = shibac(at, &args);
+        assert_eq!(code, 0, "{all}");
+        let tests = &json["data"]["tests"];
+        assert_eq!(tests["compared"], 1, "{all}");
+        // Not `both_fail`: in the copy it finds the file.
+        assert_eq!(tests["both_fail"], 0, "{all}");
+        assert_eq!(before, outside(), "{whole}: {all}");
+        assert!(!at.join("data/more.txt").exists(), "{whole}: {all}");
+    }
+}
+
+/// Variables that the code does not read by a plain call, and the directory.
+#[cfg(unix)]
+#[test]
+fn import_finds_each_use_of_cargos_variables() {
+    let dir = library(
+        "#[test]\nfn by_shell() {\n    \
+         let done = std::process::Command::new(\"sh\").arg(\"-c\")\
+         .arg(\"test \\\"$CARGO_PKG_VERSION\\\" = 0.1.0\").status().unwrap();\n    \
+         assert!(done.success());\n}\n\n\
+         #[test]\nfn by_name() {\n    \
+         let mut all = [\"CARGO_PKG_VERSION\"].into_iter().map(std::env::var);\n    \
+         assert_eq!(all.next().unwrap().unwrap(), \"0.1.0\");\n}\n\n\
+         #[test]\nfn directory() {\n    let said = std::env::var(\"PWD\").unwrap();\n    \
+         let said = std::path::Path::new(&said).canonicalize().unwrap();\n    \
+         assert_eq!(said, std::env::current_dir().unwrap().canonicalize().unwrap());\n}\n",
+        &[],
+    );
+    let (tests, port, all) = compare(&dir, &[], &[]);
+    assert_eq!(counts(&tests), [3, 1, 2, 0, 0], "{all}");
+    let mut found = differences(&tests);
+    found.sort_unstable();
+    let needs = "needs variables";
+    assert_eq!(found, [("by_name", needs), ("by_shell", needs)], "{all}");
+    let names = "it needs `CARGO_PKG_VERSION`, which cargo sets";
+    assert_eq!(port.matches(names).count(), 2, "{port}");
+}
+
+/// The directory that the tests run in is open to no other user, whatever the umask is.
+#[cfg(unix)]
+#[test]
+fn import_runs_its_tests_in_a_private_directory() {
+    let text = "#[test]\nfn mode() {\n    \
+         let done = std::process::Command::new(\"sh\").arg(\"-c\")\
+         .arg(\"ls -ld ../.. >> \\\"$MODES\\\"\").status().unwrap();\n    \
+         assert!(done.success());\n}\n";
+    let dir = library(text, &[]);
+    let modes = dir.path().join("modes");
+    let own = crate::shibac_cmd();
+    let output = std::process::Command::new("sh")
+        .args(["-c", "umask 0; exec \"$0\" \"$@\""])
+        .arg(own.get_program())
+        .args(["import", "rs", "out", "--no-fix", "--run-tests", "--json"])
+        .envs(
+            own.get_envs()
+                .filter_map(|(name, value)| Some((name, value?))),
+        )
+        .env("MODES", &modes)
+        .current_dir(dir.path())
+        .output()
+        .expect("run sh");
+    let all = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{all}");
+    // Rust's test is the first.
+    let modes = fs::read_to_string(&modes).expect("read");
+    assert!(modes.starts_with("drwx------"), "{modes}{all}");
+}
+
+/// Tests that call git find no repository, by a `.git` file, a variable or a directory above.
+#[cfg(unix)]
+#[test]
+fn import_hides_the_projects_repository_from_its_tests() {
+    use std::os::unix::fs::symlink;
+    let text = "#[test]\nfn no_repository() {\n    \
+         let done = std::process::Command::new(\"sh\").arg(\"-c\")\
+         .arg(\"for d in . linked $(test -e ../out || echo ../x); do (cd $d && git config --local hit.it yes); done; \
+         ! git rev-parse --git-dir\").status().unwrap();\n    \
+         assert!(done.success());\n}\n";
+    let dir = library(
+        text,
+        &[
+            ("rs/.git", "gitdir: ../.git\n"),
+            ("work/.git", "gitdir: ../.git\n"),
+            ("work/a.txt", ""),
+            ("x/.git", "gitdir: ../.git\n"),
+            ("x/far/Cargo.toml", FAR),
+            ("x/far/src/lib.rs", ""),
+            ("t/a.txt", ""),
+        ],
+    );
+    let at = dir.path();
+    let manifest = format!("{}[dependencies]\nfar = {{ path = \"../x/far\" }}\n", APP.1);
+    fs::write(at.join("rs/Cargo.toml"), manifest).expect("write");
+    let made = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(at)
+        .status();
+    assert!(made.expect("run git").success());
+    symlink("../work", at.join("rs/linked")).expect("link");
+    let before = fs::read(at.join(".git/config")).expect("read");
+    let text = |name: &str| at.join(name).to_str().expect("UTF-8").to_string();
+    let (repository, tree, temporary) = (text(".git"), text("rs"), text("t"));
+    let env = [
+        ("GIT_DIR", repository.as_str()),
+        ("GIT_WORK_TREE", &tree),
+        ("TMPDIR", &temporary),
+    ];
+    let (tests, _, all) = compare(&dir, &["--with", "x"], &env);
+    assert_eq!(counts(&tests), [1, 1, 0, 0, 0], "{all}");
+    let after = fs::read(at.join(".git/config")).expect("read");
+    assert_eq!(before, after, "{all}");
+}
+
+#[cfg(unix)]
+const FAR: &str = "[package]\nname = \"far\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+
+/// Links in directories of `--with` that lead to the project, one of them by another link,
+/// and one such directory in another.
+#[cfg(unix)]
+#[test]
+fn import_leads_links_back_to_the_copy() {
+    use std::os::unix::fs::symlink;
+    // From the new package `../x` is the original.
+    let text = "#[test]\nfn writes() {\n    \
+         if std::path::Path::new(\"../out\").exists() {\n        return;\n    }\n    \
+         assert_eq!(std::fs::read_to_string(\"../x/plain/a.txt\").unwrap(), \"a\");\n    \
+         for way in [\"../x/deep/back\", \"../x/up/rs\", \"../x/over/back\"] {\n        \
+         std::fs::write(format!(\"{way}/file.txt\"), \"new\").unwrap();\n    }\n    \
+         assert_eq!(std::fs::read_to_string(\"file.txt\").unwrap(), \"new\");\n}\n";
+    let dir = library(
+        text,
+        &[
+            ("rs/file.txt", "old"),
+            ("x/deep/b.txt", "b"),
+            ("x/plain/a.txt", "a"),
+        ],
+    );
+    let at = dir.path();
+    symlink("../../rs", at.join("x/deep/back")).expect("link");
+    symlink("..", at.join("x/up")).expect("link");
+    symlink("deep", at.join("x/over")).expect("link");
+    // The project is as before: `compare` looks.
+    let more = ["--with", "x/deep", "--with", "x", "--with", "x"];
+    let (tests, _, all) = compare(&dir, &more, &[]);
+    assert_eq!(counts(&tests), [1, 1, 0, 0, 0], "{all}");
+}
+
+/// A configuration that cannot be written, and the temporary directory in a linked one.
+#[cfg(unix)]
+#[test]
+fn import_takes_a_read_only_configuration() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let config = format!("[target.{}]\nrunner = \"env FROM_RUNNER=1\"\n", host());
+    let text = "#[test]\nfn both() {\n    \
+         assert_eq!(std::env::var(\"FROM_RUNNER\").unwrap(), \"1\");\n    \
+         assert_eq!(std::fs::read_to_string(\"data/a.txt\").unwrap(), \"a\");\n}\n";
+    let more = [
+        ("rs/.cargo/config.toml", config.as_str()),
+        ("data/a.txt", "a"),
+        ("data/t/b.txt", "b"),
+    ];
+    let dir = library(text, &more);
+    let at = dir.path();
+    let file = at.join("rs/.cargo/config.toml");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).expect("mode");
+    symlink("../data", at.join("rs/data")).expect("link");
+    let temporary = at.join("data/t");
+    let env = [("TMPDIR", temporary.to_str().expect("UTF-8"))];
+    let (tests, _, all) = compare(&dir, &[], &env);
+    assert_eq!(tests["compared"], 1, "{all}");
+    assert_eq!(tests["both_fail"], 0, "{all}");
 }
