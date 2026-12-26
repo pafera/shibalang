@@ -150,7 +150,7 @@ package = "csv"
 
 [rusqlite]
 drop = ["params"]
-differs = "`rusqlite`: `FromSql::column_result` takes a `Value`, and `ToSql` has `to_sql_value`; `Error` has the common variants only; a `u64` or `usize` above `i64::MAX` as a parameter panics instead of giving an error"
+differs = "`rusqlite`: `FromSql::column_result` takes a `Value`, and `ToSql` has `to_sql_value`; `Error` has the common variants only; a `u64` or `usize` above `i64::MAX` as a parameter panics instead of giving an error; `ffi::Error` has the texts of `libsqlite3-sys` 0.30 (`rusqlite` 0.32); newer ones, such as 0.38.2 (`rusqlite` 0.40), give those of `sqlite3_errstr`, such as `constraint failed`"
 package = "sqlite"
 
 [sqlx]

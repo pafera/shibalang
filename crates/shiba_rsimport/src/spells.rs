@@ -101,7 +101,13 @@ fn raws(tokens: TokenStream, found: &mut Vec<std::ops::Range<usize>>) -> bool {
 
 /// The places of `async` in the `{async}` of format strings.
 fn texts(tokens: TokenStream, found: &mut Vec<std::ops::Range<usize>>) {
-    const AT: [(&str, usize); 8] = [
+    const AT: [(&str, usize); 14] = [
+        ("assert", 1),
+        ("assert_eq", 2),
+        ("assert_ne", 2),
+        ("debug_assert", 1),
+        ("debug_assert_eq", 2),
+        ("debug_assert_ne", 2),
         ("format", 0),
         ("print", 0),
         ("println", 0),
@@ -124,6 +130,14 @@ fn texts(tokens: TokenStream, found: &mut Vec<std::ops::Range<usize>>) {
             continue;
         };
         let given: Vec<TokenTree> = group.stream().into_iter().collect();
+        // `{async}` is this argument then.
+        let named = given.windows(3).any(|three| {
+            matches!(three, [TokenTree::Punct(comma), TokenTree::Ident(name), TokenTree::Punct(is)]
+                if comma.as_char() == ',' && name == "async" && is.as_char() == '=')
+        });
+        if named {
+            continue;
+        }
         let mut parts =
             given.split(|token| matches!(token, TokenTree::Punct(mark) if mark.as_char() == ','));
         if let (true, Some([TokenTree::Literal(text), ..])) =
@@ -806,6 +820,10 @@ mod tests {
         assert_eq!(
             new("const A: &[u8; 2] = b\"ab\"; #[test] fn a_camelName() {}"),
             "const A: &[u8] = b\"ab\"; #[test] fn a_camel_name() {}"
+        );
+        assert_eq!(
+            new("fn f() { let r#async = 1; println!(\"{async}\", async = 5); assert_eq!(1, 1, \"{async}\"); }"),
+            "fn f() { let async_ = 1; println!(\"{async}\", async = 5); assert_eq!(1, 1, \"{async_}\"); }"
         );
         let field = "struct A { r#async: i32 }";
         assert_eq!(new(field), field);

@@ -106,6 +106,36 @@ fn a_sleep_that_hides_that_of_tokio_is_itself() {
     }
 }
 
+/// R27: a `use` of tokio's in a macro's arguments is tokio's too.
+#[test]
+fn a_use_inside_a_macro_leaves_select_alone() {
+    let source = r#"use std::time::Duration;
+async fn first() -> i32 {
+    tokio::select! {
+        n = async { 7 } => { use tokio::time::Instant; let _ = Instant::now(); n }
+        _ = tokio::time::sleep(Duration::from_secs(9)) => 0,
+    }
+}
+#[tokio::main]
+async fn main() {
+    let d = Duration::from_millis(1);
+    let both = tokio::join!(async { use tokio::time::sleep; sleep(d).await; 1 }, async { 2 });
+    println!("{} {both:?}", first().await);
+}
+"#;
+    let dir = tree(&[("rs/Cargo.toml", MANIFEST), ("rs/src/main.rs", source)]);
+    let (data, files) = import(&dir);
+    let text = &files["src/main.shiba"];
+    let found = findings(&data);
+    assert!(
+        !found.iter().any(|one| one.contains("more than one")),
+        "{found:#?}"
+    );
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}\n{text}");
+    assert!(all.starts_with("7 (1, 2)\n"), "{all}\n{text}");
+}
+
 /// A closure that gives a `sleep` sleeps when called, and its `.await` goes.
 #[test]
 fn a_closure_that_gives_a_sleep() {

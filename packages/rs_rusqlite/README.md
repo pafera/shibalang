@@ -38,6 +38,9 @@ fn main() {
 - `Error` has the variants a program is likely to match.
 - `ToSql` covers `u64` and `usize`, as `rusqlite` does with `fallible_uint`, but a
   number above `i64::MAX` panics.
+- `ffi::Error` has the texts of `libsqlite3-sys` 0.30, which `rusqlite` 0.32 uses. Newer
+  ones, such as 0.38.2 with `rusqlite` 0.40, give those of `sqlite3_errstr`: for code 2067 `constraint failed`, not `A UNIQUE constraint failed`, and for code 1
+  `SQL logic error`, not `SQL error or missing database`.
 
 Left out: named parameters, the statement cache, savepoints, hooks, functions
 written in the program, backup and blobs read in parts.

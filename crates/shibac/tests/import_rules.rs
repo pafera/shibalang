@@ -2360,6 +2360,8 @@ fn main() {
     println!("{} {}", async_, r#async);
     println!("{async_}");
     println!("{async} {{async}} {async:>3} {}", "{async}");
+    assert!(r#async == 2, "{async}");
+    assert_eq!(r#async, 2, "{async}");
 }
 "#,
     );

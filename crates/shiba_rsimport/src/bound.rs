@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use proc_macro2::{TokenStream, TokenTree};
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::visit::{self, Visit};
 
 use crate::names::{flatten, Crate, Leaf};
@@ -112,12 +112,32 @@ impl<'a> Bound<'a> {
             Some(TokenTree::Punct(mark)) => wanted.contains(mark.as_char()),
             _ => false,
         };
-        let mut used = false;
+        let word = |at: usize, word: &str| matches!(tokens.get(at), Some(TokenTree::Ident(it)) if it == word);
+        // Up to where a `use` was read, and whether one that does not parse goes on.
+        let (mut read, mut used) = (0, false);
         for (at, token) in tokens.iter().enumerate() {
+            if at < read {
+                continue;
+            }
             used &= !mark(at, ";");
+            if !used && word(at, "use") {
+                let end = (at..tokens.len()).find(|at| mark(*at, ";"));
+                let item = end.map(|end| tokens[at..=end].iter().cloned().collect());
+                if let Some(Ok(item)) = item.map(syn::parse2::<syn::ItemUse>) {
+                    self.visit_item_use(&item);
+                    read = end.map_or(0, |end| end + 1);
+                    continue;
+                }
+            }
             let name = match token {
                 TokenTree::Group(group) if used => {
                     self.used(group.stream());
+                    continue;
+                }
+                TokenTree::Group(group) if group.delimiter() == Delimiter::Brace => {
+                    let place = group.span().byte_range();
+                    let module = at > 1 && word(at - 2, "mod");
+                    self.within(place, module, |bound| bound.tokens(group.stream()));
                     continue;
                 }
                 TokenTree::Group(group) => {
@@ -133,7 +153,7 @@ impl<'a> Bound<'a> {
                 _ => String::new(),
             };
             let called = matches!(tokens.get(at + 1), Some(TokenTree::Group(group))
-                if group.delimiter() == proc_macro2::Delimiter::Parenthesis)
+                if group.delimiter() == Delimiter::Parenthesis)
                 || mark(at + 1, "!")
                 || mark(at + 1, ":") && mark(at + 2, ":");
             let field = at > 0 && mark(at - 1, ".") && !(at > 1 && mark(at - 2, "."));

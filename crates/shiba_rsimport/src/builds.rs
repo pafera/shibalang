@@ -158,7 +158,7 @@ pub fn run(
                                         Kind::NotConverted,
                                         format!(
                                             "`{script_name}` writes in `{name}` the path of a directory that \
- was there for the import only, as `OUT_DIR` is"
+                                             was there for the import only, as `OUT_DIR` is"
                                         ),
                                     );
                                     continue;
@@ -171,7 +171,9 @@ pub fn run(
                                             "this is what `{script_name}` wrote during the import, \
                                              in a copy of the project without {git}`target`, \
                                              `node_modules` and what is outside the project: if it \
-                                             reads those, or its input changes, write this anew"
+                                             reads those, or its input changes, write this anew; \
+                                             a value computed from its path, such as a length or a \
+                                             hash, is that of the copy"
                                         ),
                                     );
                                     // No path of the project starts so.
