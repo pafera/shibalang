@@ -1488,14 +1488,12 @@ fn panic_message(stderr: &str) -> String {
 
 /// The panic's message and its ` at file:line:col`, if the runtime said.
 fn panic_parts(stderr: &str) -> (String, String) {
-    let line = stderr
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("the test aborted");
-    // The runtime's record is JSON: report its message, not the record as text.
-    let record: Option<Value> = serde_json::from_str(line).ok();
+    // The runtime's record is JSON: report its message, not the record as text. A drop may
+    // print after it.
+    let record = (stderr.lines().rev())
+        .filter(|line| line.trim_start().starts_with('{'))
+        .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+        .find(|value| value.get("panic").is_some());
     if let Some(panic) = record.as_ref().and_then(|value| value.get("panic")) {
         let text = |key: &str| panic.get(key).and_then(Value::as_str).unwrap_or("");
         let mut place = String::new();
@@ -1512,10 +1510,11 @@ fn panic_parts(stderr: &str) -> (String, String) {
     // What a test returned may take several lines.
     let lines: Vec<&str> = stderr.trim_end().lines().collect();
     let from = (lines.iter()).rposition(|line| line.starts_with("Error: "));
-    match from.filter(|from| lines.len() - from <= 50) {
-        Some(from) => (lines[from..].join("\n"), String::new()),
-        None => (line.to_string(), String::new()),
+    if let Some(from) = from.filter(|from| lines.len() - from <= 50) {
+        return (lines[from..].join("\n"), String::new());
     }
+    let last = lines.last().map_or("the test aborted", |line| line.trim());
+    (last.to_string(), String::new())
 }
 
 /// A report carrying the parse errors of the package.

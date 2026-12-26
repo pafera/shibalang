@@ -5927,7 +5927,8 @@ fn a_test_program_without_the_test_fails() {
 #[test]
 fn a_test_that_returns_an_error_fails() {
     let dir = package(
-        r#"use std::process::ExitCode
+        r#"use std::io::Write
+use std::process::ExitCode
 
 type Outcome = Result<(), String>
 
@@ -5972,6 +5973,29 @@ impl std::fmt::Debug for Two {
 fn two_lines() -> Result<(), Two> {
     Err(Two)
 }
+
+struct Bye
+
+impl Drop for Bye {
+    fn drop(&mut self) {
+        std::io::stderr().write_all("bye\n".as_bytes()).unwrap()
+    }
+}
+
+#[test]
+#[should_panic(expected = "boom")]
+fn other_panic() {
+    let _bye = Bye
+    std::io::stderr().write_all("Error: boom\n".as_bytes()).unwrap()
+    panic("other")
+}
+
+#[test]
+#[should_panic(expected = "boom")]
+fn right_panic() {
+    let _bye = Bye
+    panic("boom")
+}
 "#,
     );
     let run = shibac(dir.path(), &["test"]);
@@ -5984,7 +6008,9 @@ fn two_lines() -> Result<(), Two> {
         "Error: outer",
         "    inner",
         "app::no_panic: the test is marked `should_panic` but returned normally",
-        "2 passed; 4 failed",
+        "test app::right_panic ... ok",
+        "panic message: \"other\"",
+        "3 passed; 5 failed",
     ] {
         assert!(
             run.stdout.contains(line),

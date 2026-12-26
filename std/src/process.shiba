@@ -129,17 +129,17 @@ impl From<u8> for ExitCode {
 /// What a test may return.
 trait Termination {
     /// Named so that no other call of this name loads this file.
-    fn end_test(self)
+    fn __end_test(self)
 }
 
 impl Termination for () {
-    fn end_test(self) {}
+    fn __end_test(self) {}
 }
 
 impl<T, E> Termination for Result<T, E> where T: Termination, E: Debug {
-    fn end_test(self) {
+    fn __end_test(self) {
         match self {
-            Ok(value) => value.end_test()
+            Ok(value) => value.__end_test()
             Err(error) => {
                 eprintln("Error: {error:?}")
                 exit(1)
@@ -149,7 +149,7 @@ impl<T, E> Termination for Result<T, E> where T: Termination, E: Debug {
 }
 
 impl Termination for ExitCode {
-    fn end_test(self) {
+    fn __end_test(self) {
         if self != ExitCode::SUCCESS {
             eprintln("Error: {:?}", self)
             self.exit_process()
@@ -159,7 +159,7 @@ impl Termination for ExitCode {
 
 /// The generated test `main` gives this what a test returned: an `Err` fails it.
 pub fn test_returned<T>(result: T) where T: Termination {
-    result.end_test()
+    result.__end_test()
 }
 
 /// The generated test `main` calls this for a number that no test has.
