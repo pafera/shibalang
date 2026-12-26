@@ -1697,7 +1697,7 @@ impl LoanChecker<'_, '_> {
                     ))
                     .with_extra(
                         "note",
-                        "an elided `&` in a bound is higher-ranked (`F: Fn(&str) -> T` is `for<'x> F: Fn(&'x str) -> T`): the result cannot borrow the argument",
+                        "an elided `&` in a bound is higher-ranked (`F: Fn(&str) -> T` is `for<'x> F: Fn(&'x str) -> T`): the result cannot borrow the argument; a closure whose value nobody needs ends in `()`",
                     )
             } else {
                 self.region_error(

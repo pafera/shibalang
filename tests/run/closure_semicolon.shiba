@@ -1,0 +1,60 @@
+//! stdout:
+//! drop 1
+//! back
+//! back
+//! drop 2
+//! drop 3
+//! back
+//! drop 4
+//! back
+//! back
+//! 3 () [1, 7] 1
+//! exit: 0
+//! wasm: skip threads
+// A `;` after a closure's last expression drops the value, as in Rust: the
+// closure gives `()`, and its result borrows nothing. One that never ends
+// still gives any type.
+use std::thread
+
+struct D(i32)
+
+impl Drop for D {
+    fn drop(&mut self) {
+        println("drop {}", self.0)
+    }
+}
+
+fn call<R>(f: impl FnOnce() -> R) -> R {
+    let r = f()
+    println("back")
+    r
+}
+
+fn with<R>(v: &mut Vec<i32>, f: impl FnOnce(&mut Vec<i32>) -> R) -> R {
+    f(v)
+}
+
+fn main() {
+    let v = Some(3).unwrap_or_else(|| { std::process::exit(1); })
+    call(|| { D(1); })
+    call(|| { D(2) })
+    let d = D(3)
+    call(move || { d; })
+    let () = call(|| {
+        match v {
+            3 => D(4)
+            _ => D(5)
+        };
+    })
+    let u = call(fn() { v + 1; })
+    let mut list = vec![1, 2]
+    with(&mut list, fn(v) { v.last_mut().unwrap(); })
+    with(&mut list, fn(v) { *v.last_mut().unwrap() = 7; })
+    let mut n = 0
+    thread::scope(|s| {
+        s.spawn(|| {
+            n += 1;
+        });
+    })
+    println("{v} {u:?} {list:?} {n}")
+}

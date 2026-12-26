@@ -3074,6 +3074,7 @@ impl Parser<'_> {
         } else {
             None
         };
+        self.closure_body = ret.is_none();
         let mut body = self.parse_block()?;
         self.trailing_returns(&body);
         if !patterns.is_empty() {
@@ -3311,6 +3312,7 @@ impl Parser<'_> {
             None
         };
         let mut body = if self.at_punct(Punct::LBrace) {
+            self.closure_body = ret.is_none();
             self.parse_block()?
         } else {
             let tail = self.parse_expr()?;

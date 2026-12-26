@@ -115,7 +115,7 @@ fn stored(case: &Value) -> Result<String, String> {
 #[test]
 fn results_are_those_of_the_rust_crate() {
     let mut count = 0
-    for line in include_str("../fixtures/cases.jsonl").lines() {
+    for line in include_str("../tests/cases.jsonl").lines() {
         let case = json::parse(line).unwrap()
         let result = match case["op"].as_str().unwrap() {
             "reg" => register(&case)
@@ -131,7 +131,7 @@ fn results_are_those_of_the_rust_crate() {
 }
 
 fn case(expect: &str) -> Value {
-    let cases = include_str("../fixtures/cases.jsonl").lines().map(
+    let cases = include_str("../tests/cases.jsonl").lines().map(
         fn(line) { json::parse(line).unwrap() },
     )
     let mut cases = cases.filter(fn(case) { case["op"].as_str() == Some("auth") })

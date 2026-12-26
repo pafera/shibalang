@@ -70,6 +70,8 @@ printf 'fn main() {\n    let failed = std::thread::spawn(fn() { panic("boom") })
 SHIBA_HOME=$tmp/home "$home/shibac" new all
 cd all
 printf 'fn main() {}\n' > src/main.shiba
+# rs_tokio stops a task by unwinding it.
+printf '\n[profile.dev]\npanic = "unwind"\n' >> shiba.toml
 SHIBA_HOME=$tmp/home "$home/shibac" add http >/dev/null
 for index in "$home"/registry/index/*.json; do
   name=$(basename "$index" .json)

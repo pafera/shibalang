@@ -128,6 +128,14 @@ impl Checker<'_, '_> {
             self.check_lone_prefix(tail, !block.stmts.is_empty());
         }
         let ty = match &block.tail {
+            // Nothing reaches a `()` after what never ends.
+            Some(tail)
+                if matches!(&tail.kind, ExprKind::Tuple(items) if items.is_empty())
+                    && last.is_some_and(|ty| self.is_never(self.infcx.resolve(ty))) =>
+            {
+                self.check_expr(tail, None);
+                last.unwrap_or_else(|| self.unit())
+            }
             Some(tail)
                 if discards
                     && matches!(tail.kind, ExprKind::Call(..) | ExprKind::MethodCall(..)) =>

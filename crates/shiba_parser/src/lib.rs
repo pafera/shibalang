@@ -92,6 +92,8 @@ pub struct Parser<'a> {
     pending_use: Vec<UseDecl>,
     /// Inside `debug_assert!`, whose inner `assert!` has no spelling.
     quiet_spelling: bool,
+    /// The next block is the body of a closure with no written result type.
+    closure_body: bool,
     /// The Rust spellings met so far, reported or not.
     spellings: usize,
     /// The `json!` values parsed, for `File::json`.
@@ -186,6 +188,7 @@ impl<'a> Parser<'a> {
             where_outlives: Vec::new(),
             pending_use: Vec::new(),
             quiet_spelling: false,
+            closure_body: false,
             spellings: 0,
             json: Vec::new(),
             cfg_bang: Vec::new(),
@@ -3369,6 +3372,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_block_stmts(&mut self) -> Option<Block> {
+        let closure = std::mem::take(&mut self.closure_body);
         let lo = self.lo();
         self.expect(LBRACE)?;
         let mut stmts = Vec::new();
@@ -3504,6 +3508,20 @@ impl<'a> Parser<'a> {
                 self.recover_failed_stmt(start);
                 continue;
             };
+            if closure && stmt_attrs.is_empty() && self.drops_last(&expr) {
+                if let Some(semi) = after {
+                    self.semi_spelling(semi, None);
+                }
+                tail = Some(Box::new(self.unit_after(&expr)));
+                stmts.push(Stmt {
+                    id: self.ids.next_id(),
+                    span: self.span_from(stmt_lo),
+                    attrs: stmt_attrs,
+                    kind: StmtKind::Expr(expr),
+                });
+                self.skip_newlines();
+                break;
+            }
             let continuable = self.continuable(&expr);
             let separated = self.end_statement(&mut held, continuable);
             let newline =
@@ -3581,6 +3599,76 @@ impl<'a> Parser<'a> {
             self.semi_spelling(semi, None);
         }
         separated
+    }
+
+    /// Whether `expr`, a closure's last, may have a value that the `;` after it drops.
+    fn drops_last(&self, expr: &Expr) -> bool {
+        let mut ahead = 0;
+        while matches!(
+            self.peek_n(ahead),
+            TokenKind::Newline | TokenKind::Punct(Punct::Semi)
+        ) {
+            ahead += 1;
+        }
+        if !self.at_punct(Punct::Semi) || self.peek_n(ahead) != TokenKind::Punct(Punct::RBrace) {
+            return false;
+        }
+        match &expr.kind {
+            ExprKind::Assign(..)
+            | ExprKind::While(..)
+            | ExprKind::WhileChain(..)
+            | ExprKind::For(..)
+            | ExprKind::Loop(..)
+            | ExprKind::Return(..)
+            | ExprKind::Break(..)
+            | ExprKind::Continue(..) => false,
+            ExprKind::Tuple(items) => !items.is_empty(),
+            _ => {
+                let text = self.slice(expr.span);
+                let name = text
+                    .split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .next();
+                let rest = text[name.map_or(0, str::len)..].trim_start_matches('!');
+                !(rest.starts_with(['(', '[', '{'])
+                    && matches!(
+                        name,
+                        Some(
+                            "print"
+                                | "println"
+                                | "eprint"
+                                | "eprintln"
+                                | "panic"
+                                | "todo"
+                                | "unreachable"
+                                | "unimplemented"
+                                | "assert"
+                                | "assert_eq"
+                                | "assert_ne"
+                                | "debug_assert"
+                                | "debug_assert_eq"
+                                | "debug_assert_ne"
+                                | "drop"
+                        )
+                    ))
+            }
+        }
+    }
+
+    /// The `()` that the `;` after `expr` stands for.
+    fn unit_after(&mut self, expr: &Expr) -> Expr {
+        let lo = self.lo();
+        self.eat_semi();
+        let span = self.span_from(lo);
+        let indent = self.indent_at(expr.span.lo);
+        self.semi_spelling(
+            Semi {
+                span,
+                message: "a closure that drops its last value ends in `()`",
+                fix: Fix::replace(span, format!("\n{indent}()")),
+            },
+            None,
+        );
+        self.expr(lo, ExprKind::Tuple(Vec::new()))
     }
 
     /// The next token that is no newline.
