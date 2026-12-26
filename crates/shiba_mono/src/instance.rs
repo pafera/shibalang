@@ -2753,6 +2753,10 @@ fn subst_body_owned(ctxt: &GlobalCtxt<'_>, def: DefId, mut out: Body, substs: &S
     for local in &mut out.locals {
         local.ty = substituter.fold_ty(tcx, local.ty);
     }
+    for promoted in &mut out.promoted {
+        promoted.ty = substituter.fold_ty(tcx, promoted.ty);
+        subst_value(tcx, &mut substituter, &mut promoted.value);
+    }
     for block in &mut out.blocks {
         for stmt in &mut block.stmts {
             if let Stmt::Assign(_, rvalue) = stmt {
@@ -3139,6 +3143,28 @@ fn assoc_const(ctxt: &GlobalCtxt<'_>, def: DefId, substs: &Substs) -> Option<Con
         ConstValue::Bytes(text) => ConstKind::Bytes(text),
         _ => return None,
     })
+}
+
+fn subst_value(
+    tcx: &TyCtxt<'_>,
+    substituter: &mut Substituter<'_, '_>,
+    value: &mut shiba_typeck::ConstValue,
+) {
+    use shiba_typeck::ConstValue;
+    match value {
+        ConstValue::Dyn(inner, source, object) => {
+            *source = substituter.fold_ty(tcx, *source);
+            *object = substituter.fold_ty(tcx, *object);
+            subst_value(tcx, substituter, inner);
+        }
+        ConstValue::Repeat(item, _) => subst_value(tcx, substituter, item),
+        ConstValue::Array(items) | ConstValue::Slice(items) | ConstValue::Adt(_, items) => {
+            for item in items {
+                subst_value(tcx, substituter, item);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn subst_operand(tcx: &TyCtxt<'_>, substituter: &mut Substituter<'_, '_>, operand: &mut Operand) {

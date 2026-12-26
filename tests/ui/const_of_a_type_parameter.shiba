@@ -1,0 +1,27 @@
+// A const whose type names a type parameter of its impl is read at known types, and keeps
+// the lifetimes of the impl.
+struct H<T> { v: T }
+
+impl<T> H<T> {
+    const O: (Option<T>, i32) = (None, 6)
+}
+
+struct K<'b, T> { v: &'b T }
+
+impl<'b, T> K<'b, T> {
+    const Q: Option<&'b T> = None
+
+    fn longer<'x>(&self, t: &'x T) -> &'b T {
+        let mut q = Self::Q
+        q = Some(t)
+        q.unwrap()
+//~ E0805 17:9
+    }
+}
+
+fn main() {
+    println("{}", H::O.1)
+//~ E0722 23:19
+    let wrong: Option<u8> = H::<i32>::O.0
+//~ E0710 25:29
+}
