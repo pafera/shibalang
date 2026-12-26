@@ -5923,6 +5923,63 @@ fn a_test_program_without_the_test_fails() {
     }
 }
 
+/// A test that returns an `Err` fails, whatever the root module names its own functions.
+#[test]
+fn a_test_that_returns_an_error_fails() {
+    let dir = package(
+        r#"use std::process::ExitCode
+
+type Outcome = Result<(), String>
+
+fn main() {}
+
+fn eprintln(text: &str) {}
+
+#[test]
+fn good() -> Result<(), String> {
+    Ok(())
+}
+
+#[test]
+fn bad() -> Outcome {
+    Err("no luck")?
+    Ok(())
+}
+
+#[test]
+fn inner() -> Result<ExitCode, String> {
+    Ok(ExitCode::FAILURE)
+}
+
+#[test]
+#[should_panic]
+fn no_panic() -> Result<(), String> {
+    Err("returned".to_string())
+}
+
+#[test]
+fn unit() -> () {}
+"#,
+    );
+    let run = shibac(dir.path(), &["test"]);
+    assert_ne!(run.code, 0);
+    for line in [
+        "test app::good ... ok",
+        "test app::unit ... ok",
+        "app::bad: Error: \"no luck\"",
+        "test app::inner ... FAILED",
+        "app::no_panic: the test is marked `should_panic` but returned normally",
+        "2 passed; 3 failed",
+    ] {
+        assert!(
+            run.stdout.contains(line),
+            "{line}: {}{}",
+            run.stdout,
+            run.stderr
+        );
+    }
+}
+
 /// `shibac test` through the test binary's fork server prints and
 /// exits as one spawn per test does, and each child draws its own hash seed.
 #[cfg(unix)] // the fork server is Unix only (docs/windows.md): Windows spawns a process per test

@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{Map, Value};
-use shiba_ast::{File, Item, ItemKind, Vis};
+use shiba_ast::{File, Item, ItemKind, TypeKind, Vis};
 use shiba_diag::ErrorSink;
 use shiba_driver::{Emit, PackageFile, PackageSource};
 use shiba_lexer::tokenize;
@@ -39,6 +39,8 @@ struct Test {
     should_panic: bool,
     /// `#[should_panic(expected = "…")]`: text the panic message must contain.
     expected: Option<String>,
+    /// Whether it returns a value, which may be an `Err`.
+    returns: bool,
     /// The test binary of its program, and its index there.
     binary: PathBuf,
     index: usize,
@@ -412,6 +414,7 @@ fn discover(
                 reason: ignore_reason(item),
                 should_panic: has_attr(item, "should_panic"),
                 expected: panic_expected(item),
+                returns: returns(item),
                 binary: PathBuf::new(),
                 index: 0,
             });
@@ -1418,7 +1421,13 @@ fn with_entry(mut text: String, tests: &[Test], mode: Mode, shadowed: &[&str]) -
             ));
             match mode {
                 Mode::Test => {
-                    text.push_str(&format!("        {}()\n", call_of(test)));
+                    let call = call_of(test);
+                    // A `should_panic` test that returns at all fails.
+                    if test.returns && !test.should_panic {
+                        text.push_str(&format!("        std::test::finish({call}())\n"));
+                    } else {
+                        text.push_str(&format!("        {call}()\n"));
+                    }
                     text.push_str(&format!("        println(\"-{index}\")\n"));
                 }
                 Mode::Bench => {
@@ -1461,8 +1470,7 @@ fn with_entry(mut text: String, tests: &[Test], mode: Mode, shadowed: &[&str]) -
     }
     // A filter may match nothing, as in Rust. A number names one test.
     text.push_str("    if !__ran && __index.len() != 0 && __filter.len() == 0 {\n");
-    text.push_str("        eprintln(\"this program has no test {__index}\")\n");
-    text.push_str("        std::process::exit(2)\n    }\n");
+    text.push_str("        std::test::missing(&__index)\n    }\n");
     text.push_str("}\n");
     text
 }
@@ -1533,6 +1541,18 @@ fn marked_fns<'a>(
             }
             _ => {}
         }
+    }
+}
+
+/// Whether the function `item` has a result to look at.
+fn returns(item: &Item) -> bool {
+    let ItemKind::Fn(decl) = &item.kind else {
+        return false;
+    };
+    match decl.ret.as_ref().map(|ty| &ty.kind) {
+        None | Some(TypeKind::Never) => false,
+        Some(TypeKind::Tuple(parts)) => !parts.is_empty(),
+        Some(_) => true,
     }
 }
 
@@ -1608,6 +1628,7 @@ fn collect_doc_tests(
                 reason: None,
                 should_panic: fence.should_panic,
                 expected: None,
+                returns: false,
                 binary: PathBuf::new(),
                 index: 0,
             });
@@ -1767,6 +1788,7 @@ mod tests {
                 reason: None,
                 should_panic: false,
                 expected: None,
+                returns: false,
                 binary: PathBuf::new(),
                 index,
             })
