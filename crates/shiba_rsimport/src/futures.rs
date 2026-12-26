@@ -4213,6 +4213,10 @@ mod tests {
                 false,
             ),
             (
+                "type Result<T> = std::result::Result<std::sync::Arc<T>, String>;",
+                false,
+            ),
+            (
                 "type Other<T> = std::result::Result<T, String>;\ntype Result<T> = Other<T>;",
                 false,
             ),

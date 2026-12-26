@@ -933,9 +933,17 @@ impl Calls {
             }
             self.full(&key.0, path, Want::Type, depth + 1)
         };
-        match self.inside(ty, depth + 1, &find) {
-            Some((Type::Path(of), false)) => of.path.is_ident(first),
-            _ => false,
+        let Some((Type::Path(of), false)) = self.inside(ty, depth + 1, &find) else {
+            return false;
+        };
+        // `ty` looks through a pointer too.
+        let pointed = (of.path.segments.last())
+            .filter(|last| is_pointer(last))
+            .and_then(first_type);
+        match pointed {
+            Some(Type::Path(of)) => of.path.is_ident(first),
+            Some(_) => false,
+            None => of.path.is_ident(first),
         }
     }
 
