@@ -108,6 +108,19 @@ pub fn run(
                     (!dir.starts_with(source)).then_some(dir)
                 };
                 let outside: Vec<PathBuf> = imported.packages.iter().filter_map(near).collect();
+                let (copy, git) = copied(source, with, &outside, &at.join("src"))?;
+                let (mut above, mut bad) = (Vec::new(), Vec::new());
+                for dir in [&at, dest.parent().unwrap_or(dest)] {
+                    let fits = std::env::join_paths([dir]).is_ok();
+                    if fits { &mut above } else { &mut bad }.push(dir);
+                }
+                notes.extend(bad.iter().map(|dir| {
+                    format!(
+                        "A test that calls git may find a repository above `{}`: \
+                         `{CEILING}` takes no such path",
+                        code(&plain(&slashed(dir)), 300)
+                    )
+                }));
                 let run = Run {
                     source,
                     dest,
@@ -116,7 +129,9 @@ pub fn run(
                     limit: crate::watchdog::hard_limit()
                         .filter(|_| std::env::var_os("SHIBA_TEST_TIMEOUT_SECS").is_some())
                         .unwrap_or(TEST),
-                    copy: copied(source, with, &outside, &at.join("src"))?,
+                    copy,
+                    git,
+                    above: std::env::join_paths(above).map_err(|why| why.to_string())?,
                     at,
                 };
                 Ok(run.compare(checked, &mut notes))
@@ -219,6 +234,10 @@ struct Run<'a> {
     at: PathBuf,
     /// The copy of the project in it.
     copy: PathBuf,
+    /// Whether the original is in a git repository, or has one in it.
+    git: bool,
+    /// For `CEILING`.
+    above: std::ffi::OsString,
 }
 
 impl Run<'_> {
@@ -401,6 +420,14 @@ impl Run<'_> {
                 }
             ));
         }
+        let failed = |case: &Case<'_>| matches!(case.ran, Outcome::Failed(_));
+        if self.git && cases.iter().any(failed) {
+            notes.push(
+                "The copy that the Rust tests ran in has no `.git`, so those that need the \
+                 repository fail for that reason"
+                    .to_string(),
+            );
+        }
         self.results(&cases, extra, &failing, notes)
     }
 
@@ -577,10 +604,7 @@ impl Run<'_> {
         for name in GIT {
             command.env_remove(name);
         }
-        let above = [&self.at, self.dest.parent().unwrap_or(self.dest)];
-        if let Ok(above) = std::env::join_paths(above) {
-            command.env(CEILING, above);
-        }
+        command.env(CEILING, &self.above);
     }
 
     /// What `cargo` prints.
@@ -879,6 +903,7 @@ impl Run<'_> {
         let mut lines = Vec::new();
         let mut differ = Vec::new();
         let mut alone = Vec::new();
+        let mut both_failed = Vec::new();
         for case in cases {
             let package = &packages[case.package];
             let rust = code(&plain(&case.rust), 200);
@@ -908,6 +933,26 @@ impl Run<'_> {
                 }
                 (Outcome::Failed(_), _) => {
                     both += 1;
+                    let (file, line) = self.place(case);
+                    let (how, text) = match &case.new {
+                        Some(Outcome::Failed(why)) => ("fails in both", first_line(why)),
+                        Some(_) => ("fails in Rust and is ignored in shiba", String::new()),
+                        None => ("fails in Rust and is missing in shiba", String::new()),
+                    };
+                    let mut out = format!("- {shown} {how}");
+                    if !text.is_empty() {
+                        out.push_str(&format!(", in shiba with `{}`", code(&text, 200)));
+                    }
+                    lines.push(out);
+                    both_failed.push(json!({
+                        "package": package.name,
+                        "path": dir_name(package),
+                        "rust": plain(&case.rust),
+                        "shiba": case.new.as_ref().map(|_| plain(&case.shiba)),
+                        "file": file,
+                        "line": line,
+                        "text": text,
+                    }));
                     continue;
                 }
                 (Outcome::Passed, None) => "is missing",
@@ -1008,6 +1053,7 @@ impl Run<'_> {
                 "differ": wrong,
                 "only_rust_fails": fixed,
                 "both_fail": both,
+                "both_failed": both_failed,
                 "ignored": ignored,
                 "only_shiba": extra,
                 "only_shiba_failed": only,
@@ -1306,13 +1352,13 @@ const CONFIG: [&str; 2] = [".cargo/config.toml", ".cargo/config"];
 
 /// Copy the project below `to`, and the crates `outside` it that it uses, beside links to
 /// the rest of what `with` names, so that relative paths still lead there. Returns the
-/// project's copy.
+/// project's copy, and whether git would find a repository from the original.
 fn copied(
     source: &Path,
     with: &[PathBuf],
     outside: &[PathBuf],
     to: &Path,
-) -> Result<PathBuf, String> {
+) -> Result<(PathBuf, bool), String> {
     let show = |path: &Path, why: std::io::Error| format!("`{}`: {why}", path.display());
     // One in another is read with that.
     let mut with = with.to_vec();
@@ -1358,6 +1404,7 @@ fn copied(
     let mut room = Room {
         own: parent(to),
         link: None,
+        git: source.ancestors().any(|dir| dir.join(".git").exists()),
         files: 0,
         bytes: 0,
     };
@@ -1387,6 +1434,7 @@ fn copied(
             continue;
         }
         if dir == room.own || dir.ends_with(".git") {
+            room.git |= dir != room.own;
             continue;
         }
         if let Some(real) = back.get(&dir) {
@@ -1408,12 +1456,13 @@ fn copied(
         }
         fs::create_dir_all(parent(&new)).map_err(|why| show(&new, why))?;
         if dir.is_file() {
+            room.take(&dir)?;
             fs::copy(&dir, &new).map_err(|why| show(&dir, why))?;
         } else if dir.is_dir() {
             link(&dir, &new).map_err(|why| show(&dir, why))?;
         }
     }
-    Ok(at(source))
+    Ok((at(source), room.git))
 }
 
 /// The links in `with` that lead to what is copied, or to a directory with it or with such
@@ -1500,7 +1549,7 @@ fn rooted(text: &str, dir: &Path) -> Option<String> {
     Some(table.to_string())
 }
 
-/// The most that is copied from where links lead to: files and bytes.
+/// The most that is copied from outside the project by links, and beside them: files and bytes.
 const MOST: (usize, u64) = (100_000, 1 << 30);
 
 /// What was copied from there.
@@ -1509,6 +1558,8 @@ struct Room {
     own: PathBuf,
     /// The link that was followed to here.
     link: Option<PathBuf>,
+    /// Whether a `.git` was left out.
+    git: bool,
     files: usize,
     bytes: u64,
 }
@@ -1520,7 +1571,7 @@ impl Room {
         if self.files > MOST.0 || self.bytes > MOST.1 {
             let link = self.link.as_deref().unwrap_or(file);
             return Err(format!(
-                "the link `{}` leads to too much to copy",
+                "there is too much to copy outside the project, at `{}`",
                 link.display()
             ));
         }
@@ -1547,6 +1598,7 @@ fn duplicate(
         let new = to.join(&name);
         // A file in a work tree or a submodule: git would find the repository by it.
         if name == ".git" || path == room.own {
+            room.git |= name == ".git";
             continue;
         }
         let made = || {

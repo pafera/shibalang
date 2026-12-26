@@ -293,9 +293,9 @@ pub enum Command {
         run_macros: bool,
         /// Run the project's tests with cargo and the new ones with `shibac test`,
         /// and list the differences in `PORT.md`. This runs code of the project,
-        /// and may download what that depends on. The tests run in a copy, but
-        /// directories of `--with` that the project does not use are links in it,
-        /// so a test may write there.
+        /// and may download what that depends on. The Rust tests run in a copy,
+        /// but directories of `--with` that the project does not use are links in
+        /// it, so a test may write there. The shiba tests run in `DEST` itself.
         #[arg(long = "run-tests", conflicts_with = "no_check")]
         run_tests: bool,
     },
