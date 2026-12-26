@@ -1,10 +1,11 @@
 //! Fields, indexing, dereferences, `?` and casts.
 
 use super::{
-    codes, probe, range_name, upcast_refs, AdtDef, Checker, DefId, DefKind, Diagnostic, ExprKind,
-    Fix, GenericArg, GlobalCtxt, HirExpr, HirType, MethodKind, MethodResolution, Res, Span, Substs,
-    Symbol, TraitRef, Ty, TyKind, UintTy, VarKind,
+    codes, elaborate, probe, range_name, upcast_refs, AdtDef, Checker, DefId, DefKind, Diagnostic,
+    ExprKind, Fix, GenericArg, GlobalCtxt, HirExpr, HirType, MethodKind, MethodResolution, Res,
+    Span, Substs, Symbol, TraitRef, Ty, TyKind, UintTy, VarKind,
 };
+use shiba_types::Folder as _;
 
 impl Checker<'_, '_> {
     // ---- places -----------------------------------------------------------
@@ -953,10 +954,9 @@ impl Checker<'_, '_> {
         self.castable(from, to)
     }
 
-    /// `dyn A` casts to `dyn B` only when `B`'s principal trait is `A`'s,
-    /// with the same signature and no auto trait added. Not a supertrait
-    /// of it — the fat pointer would keep `A`'s vtable, whose slots are `A`'s
-    /// methods, and the call through `B` would run the wrong one.
+    /// `dyn A` casts to `dyn B` when `B`'s principal trait is `A`'s with the same
+    /// signature, or a supertrait of it whose vtable `A`'s points at. No auto trait is
+    /// added.
     pub(super) fn dyn_upcast(
         &self,
         from: &[TraitRef],
@@ -964,6 +964,14 @@ impl Checker<'_, '_> {
         to: &[TraitRef],
         to_bindings: &[(DefId, Ty)],
     ) -> bool {
+        let tcx = self.tcx();
+        // `normalize`, not `resolve`: a projection on one side (`Item = <Vec<u8> as
+        // IntoIterator>::Item`) is the same type as `u8` only once the solver has
+        // normalized it. The region check compares the lifetimes.
+        let same = |a: Ty, b: Ty| {
+            let known = |ty: Ty| crate::impls::Erase.fold_ty(tcx, self.normalize(ty));
+            known(a) == known(b)
+        };
         let principal = |bounds: &[TraitRef]| {
             bounds
                 .iter()
@@ -981,19 +989,33 @@ impl Checker<'_, '_> {
             return principal(to).is_none();
         };
         if from.trait_ != to.trait_ {
-            // A supertrait, through the vtable slot that points at its
-            // vtable; bindings would need their own slots, so none.
-            return from_bindings.is_empty()
-                && to_bindings.is_empty()
-                && upcast_refs(self.ctxt, &from).iter().any(|up| {
-                    up.trait_ == to.trait_
-                        && up.substs.tys().count() == to.substs.tys().count()
-                        && up
-                            .substs
-                            .tys()
-                            .zip(to.substs.tys())
-                            .all(|(a, b)| self.infcx.resolve(a) == self.infcx.resolve(b))
-                });
+            // A supertrait, through the vtable slot that points at its vtable. What it
+            // binds must be what `from` says of it, bound or declared.
+            let object = tcx.intern(TyKind::Dyn(
+                vec![from.clone()],
+                from_bindings.to_vec(),
+                shiba_types::Region::Erased,
+            ));
+            let of_object = TraitRef {
+                self_ty: object,
+                ..to.clone()
+            };
+            let named = elaborate(self.ctxt, vec![of_object]);
+            let bound = |&(assoc, want): &(DefId, Ty)| {
+                let data = self.ctxt.pkg().def(assoc);
+                // `to` or a supertrait of it declares the type.
+                let of = named.iter().find(|of| data.parent == Some(of.trait_));
+                of.is_some_and(|of| {
+                    let args = std::iter::once(object).chain(of.substs.tys());
+                    let args = args.map(GenericArg::Ty).collect();
+                    same(self.ctxt.projection(of.trait_, args, data.name), want)
+                })
+            };
+            return upcast_refs(self.ctxt, &from).iter().any(|up| {
+                up.trait_ == to.trait_
+                    && up.substs.tys().count() == to.substs.tys().count()
+                    && (up.substs.tys().zip(to.substs.tys())).all(|(a, b)| same(a, b))
+            }) && to_bindings.iter().all(bound);
         }
         // The same trait with a different associated type is a different
         // method set: `dyn Iterator<Item = u8>` is not `dyn Iterator<Item = u64>`.
@@ -1004,20 +1026,13 @@ impl Checker<'_, '_> {
             let Some((_, b)) = to_bindings.iter().find(|(other, _)| other == def) else {
                 return false;
             };
-            // `normalize`, not `resolve`: a projection on one
-            // side (`Item = <Vec<u8> as IntoIterator>::Item`) is the same type
-            // as `u8` only once the solver has normalized it.
-            if self.normalize(*a) != self.normalize(*b) {
+            if !same(*a, *b) {
                 return false;
             }
         }
         // The same trait: a different `Fn(A) -> B` is a different vtable.
         from.substs.tys().count() == to.substs.tys().count()
-            && from
-                .substs
-                .tys()
-                .zip(to.substs.tys())
-                .all(|(a, b)| self.infcx.resolve(a) == self.infcx.resolve(b))
+            && (from.substs.tys().zip(to.substs.tys())).all(|(a, b)| same(a, b))
     }
 
     pub(super) fn castable(&self, from: Ty, to: Ty) -> bool {

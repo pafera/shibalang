@@ -555,11 +555,18 @@ pub fn upcast_refs(ctxt: &GlobalCtxt<'_>, reference: &TraitRef) -> Vec<TraitRef>
     if skip(reference.trait_) {
         return Vec::new();
     }
+    let pkg = ctxt.pkg();
+    let all = elaborate(ctxt, vec![reference.clone()]);
+    // A `dyn` of a supertrait binds its associated types, which change no slot.
+    let bindable: Vec<DefId> = (all.iter().flat_map(|bound| pkg.children(bound.trait_)))
+        .copied()
+        .filter(|&child| pkg.def(child).kind == DefKind::AssocType)
+        .collect();
     let mut out: Vec<TraitRef> = Vec::new();
-    for bound in elaborate(ctxt, vec![reference.clone()]).into_iter().skip(1) {
+    for bound in all.into_iter().skip(1) {
         if skip(bound.trait_)
             || (out.iter()).any(|seen| crate::solve::same_trait(ctxt, seen, &bound))
-            || object_violation(ctxt, bound.trait_, &[]).is_some()
+            || object_violation(ctxt, bound.trait_, &bindable).is_some()
         {
             continue;
         }

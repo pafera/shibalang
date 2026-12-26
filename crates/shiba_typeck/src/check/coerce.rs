@@ -670,20 +670,23 @@ impl Checker<'_, '_> {
             )
         };
         let principal = |bounds: &[TraitRef]| bounds.iter().find(|b| !marker(b)).cloned();
+        // The region check compares the lifetimes.
+        let known = |ty: Ty| crate::impls::Erase.fold_ty(tcx, self.infcx.resolve(ty));
         let same = |a: &TraitRef, b: &TraitRef| {
             a.trait_ == b.trait_
                 && a.substs.tys().count() == b.substs.tys().count()
-                && a.substs
-                    .tys()
-                    .zip(b.substs.tys())
-                    .all(|(a, b)| self.infcx.resolve(a) == self.infcx.resolve(b))
+                && (a.substs.tys().zip(b.substs.tys())).all(|(a, b)| known(a) == known(b))
         };
+        let bindings = have_bindings.len() == want_bindings.len()
+            && (have_bindings.iter().zip(&want_bindings))
+                .all(|(a, b)| a.0 == b.0 && known(a.1) == known(b.1));
         let (Some(have_principal), Some(want_principal)) = (principal(&have), principal(&want))
         else {
             return false;
         };
-        have != want
-            && have_bindings == want_bindings
+        // Other markers, or the same in another order; not other lifetimes only.
+        (have.iter().map(|b| b.trait_)).ne(want.iter().map(|b| b.trait_))
+            && bindings
             && same(&have_principal, &want_principal)
             && have
                 .first()

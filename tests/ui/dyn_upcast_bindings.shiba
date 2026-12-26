@@ -1,0 +1,43 @@
+use std::iter::DoubleEndedIterator
+
+fn other_type(k: Box<dyn DoubleEndedIterator<Item = i64>>) -> Box<dyn Iterator<Item = u8>> {
+    k
+//~ E0710 4:5
+}
+
+fn longer<'a>(
+    k: Box<dyn DoubleEndedIterator<Item = &'a String> + 'a>,
+) -> Box<dyn Iterator<Item = &'static String> + 'a> {
+    k
+//~ E0805 11:5
+}
+
+fn marker<'a>(
+    k: Box<dyn Iterator<Item = &'a String> + Send + 'a>,
+) -> Box<dyn Iterator<Item = &'static String> + 'a> {
+    k
+//~ E0805 18:5
+}
+
+fn added(k: Box<dyn DoubleEndedIterator<Item = i64>>) -> Box<dyn Iterator<Item = i64> + Send> {
+    k
+//~ E0710 23:5
+}
+
+trait Ends: DoubleEndedIterator {}
+
+fn deeper<'a>(
+    k: Box<dyn Ends<Item = &'a String> + 'a>,
+) -> Box<dyn DoubleEndedIterator<Item = &'static String> + 'a> {
+    k
+//~ E0805 32:5
+}
+
+fn order<'k, 'a>(
+    k: &'k dyn Iterator<Item = &'a u8> + Send + Sync,
+) -> &'k dyn Iterator<Item = &'static u8> + Sync + Send {
+    k
+//~ E0805 39:5
+}
+
+fn main() {}

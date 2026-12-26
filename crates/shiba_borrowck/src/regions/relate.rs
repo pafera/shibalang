@@ -137,6 +137,12 @@ impl Build<'_, '_> {
                 for y in &ys {
                     let Some(x) = xs.iter().find(|x| x.trait_ == y.trait_) else {
                         self.upcast(a, &xs, y);
+                        // What a supertrait clause binds: `Sub: Table<Key = &'static str>`.
+                        for &(assoc, value) in &yb {
+                            if !xb.iter().any(|x| x.0 == assoc) {
+                                self.upcast_binding(a, y, assoc, value);
+                            }
+                        }
                         continue;
                     };
                     if is_fn_trait(self.ctxt, x.trait_) {
@@ -265,6 +271,30 @@ impl Build<'_, '_> {
             }
         }
         if !found && self.regions(have) {
+            self.gap();
+        }
+    }
+
+    /// The associated type `assoc` that `want` binds to `value` is that of the `dyn`
+    /// `have`.
+    fn upcast_binding(&mut self, have: Ty, want: &TraitRef, assoc: DefId, value: Ty) {
+        let data = self.ctxt.pkg().def(assoc);
+        let own = TraitRef {
+            self_ty: have,
+            ..want.clone()
+        };
+        // `want` or a supertrait of it declares the type.
+        let named = shiba_typeck::elaborate(self.ctxt, vec![own]);
+        let of = named.iter().find(|of| data.parent == Some(of.trait_));
+        let found = of.and_then(|of| {
+            let mut args = vec![GenericArg::Ty(have)];
+            args.extend(of.substs.0.iter().copied());
+            self.project(of.trait_, &Substs(args), data.name)
+        });
+        if let Some(found) = found {
+            let (found, value) = (self.normalize(found), self.normalize(value));
+            self.eq(found, value);
+        } else if self.regions(value) {
             self.gap();
         }
     }
