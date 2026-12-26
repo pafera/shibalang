@@ -452,11 +452,30 @@ static int link_kind(HANDLE handle) {
          (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
 }
 
+/// Whether two handles are open on the same file: not when the file system
+/// gives no file ID, which is zero.
+static int same_file(HANDLE a, HANDLE b) {
+  static const FILE_ID_128 none;
+  FILE_ID_INFO x;
+  FILE_ID_INFO y;
+  if (GetFileInformationByHandleEx(a, FileIdInfo, &x, sizeof x) &&
+      GetFileInformationByHandleEx(b, FileIdInfo, &y, sizeof y)) {
+    return x.VolumeSerialNumber == y.VolumeSerialNumber &&
+           memcmp(&x.FileId, &none, sizeof none) != 0 &&
+           memcmp(&x.FileId, &y.FileId, sizeof x.FileId) == 0;
+  }
+  BY_HANDLE_FILE_INFORMATION m;
+  BY_HANDLE_FILE_INFORMATION n;
+  return GetFileInformationByHandle(a, &m) && GetFileInformationByHandle(b, &n) &&
+         m.dwVolumeSerialNumber == n.dwVolumeSerialNumber &&
+         (m.nFileIndexHigh | m.nFileIndexLow) != 0 &&
+         m.nFileIndexHigh == n.nFileIndexHigh && m.nFileIndexLow == n.nFileIndexLow;
+}
+
 /// `CreateFileW`, but a link as the last part of `wide` is
-/// `ERROR_CANT_RESOLVE_FILENAME`. Sets `follow` when the caller must open the
-/// file the usual way. It truncates only after the check.
-static HANDLE open_no_link(const wchar_t *wide, DWORD access, DWORD disposition, DWORD attributes,
-                           int *follow) {
+/// `ERROR_CANT_RESOLVE_FILENAME`. It truncates only after the check.
+static HANDLE open_no_link(const wchar_t *wide, DWORD access, DWORD disposition,
+                           DWORD attributes) {
   int truncate = disposition == CREATE_ALWAYS || disposition == TRUNCATE_EXISTING;
   if (truncate) {
     disposition = disposition == CREATE_ALWAYS ? OPEN_ALWAYS : OPEN_EXISTING;
@@ -482,25 +501,39 @@ static HANDLE open_no_link(const wchar_t *wide, DWORD access, DWORD disposition,
   int created = disposition == OPEN_ALWAYS && error != ERROR_ALREADY_EXISTS;
   int kind = link_kind(handle);
   error = ERROR_SUCCESS;
-  if (kind != 0) {
-    *follow = kind < 0;
+  if (kind > 0) {
     error = ERROR_CANT_RESOLVE_FILENAME;
-  } else if (truncate && !created && GetFileType(handle) == FILE_TYPE_DISK &&
-             !SetEndOfFile(handle)) {
+  } else if (kind < 0) {
+    // Its data comes through the usual open, which would follow a link put
+    // there since.
+    HANDLE first = handle;
+    handle = CreateFileW(wide, access, SHARE_ANY, NULL, OPEN_EXISTING, attributes, NULL);
+    error = handle == INVALID_HANDLE_VALUE ? GetLastError()
+            : same_file(first, handle)     ? ERROR_SUCCESS
+                                           : ERROR_CANT_RESOLVE_FILENAME;
+    CloseHandle(first);
+  }
+  if (error == ERROR_SUCCESS && truncate && !created && GetFileType(handle) == FILE_TYPE_DISK &&
+      !SetEndOfFile(handle)) {
     error = GetLastError();
     // A handle that only reads or appends may not truncate: another one to the
     // same file does.
     if (error == ERROR_ACCESS_DENIED) {
-      HANDLE writer = ReOpenFile(handle, GENERIC_WRITE, SHARE_ANY, FILE_FLAG_OPEN_REPARSE_POINT);
-      error = writer != INVALID_HANDLE_VALUE && SetEndOfFile(writer) ? ERROR_SUCCESS
-                                                                     : GetLastError();
+      HANDLE writer = ReOpenFile(handle, GENERIC_WRITE, SHARE_ANY,
+                                 kind == 0 ? FILE_FLAG_OPEN_REPARSE_POINT : 0);
+      error = writer == INVALID_HANDLE_VALUE ? GetLastError()
+              : !same_file(handle, writer)   ? ERROR_CANT_RESOLVE_FILENAME
+              : SetEndOfFile(writer)         ? ERROR_SUCCESS
+                                             : GetLastError();
       if (writer != INVALID_HANDLE_VALUE) {
         CloseHandle(writer);
       }
     }
   }
   if (error != ERROR_SUCCESS) {
-    CloseHandle(handle);
+    if (handle != INVALID_HANDLE_VALUE) {
+      CloseHandle(handle);
+    }
     SetLastError(error);
     return INVALID_HANDLE_VALUE;
   }
@@ -546,19 +579,10 @@ int open(const char *path, int flags, ...) {
   }
   // Backup semantics let a directory open for reading, as on Unix.
   DWORD extra = access_mode == _O_RDONLY ? FILE_FLAG_BACKUP_SEMANTICS : 0;
-  HANDLE handle = INVALID_HANDLE_VALUE;
-  if ((flags & SHIBA_O_NOFOLLOW) != 0) {
-    int follow = 0;
-    handle = open_no_link(wide, access, disposition, attributes | extra, &follow);
-    if (handle == INVALID_HANDLE_VALUE && !follow) {
-      int code = shiba_win_fail();
-      free(wide);
-      return code;
-    }
-  }
-  if (handle == INVALID_HANDLE_VALUE) {
-    handle = CreateFileW(wide, access, SHARE_ANY, NULL, disposition, attributes | extra, NULL);
-  }
+  HANDLE handle =
+      (flags & SHIBA_O_NOFOLLOW) != 0
+          ? open_no_link(wide, access, disposition, attributes | extra)
+          : CreateFileW(wide, access, SHARE_ANY, NULL, disposition, attributes | extra, NULL);
   free(wide);
   if (handle == INVALID_HANDLE_VALUE) {
     return shiba_win_fail();

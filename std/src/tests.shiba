@@ -5891,6 +5891,28 @@ fn fifo_cannot_hang_an_open_and_read_limited_limits() {
     assert(custom.open(fifo.as_str()).is_ok(), "custom flags open returns")
 }
 
+// `nofollow` refuses a junction, which needs no rights to make. The bit that carries it to the
+// runtime is `FILE_FLAG_NO_BUFFERING` in Rust code, so as a custom flag it refuses nothing.
+#[cfg(target_os = "windows")]
+#[test]
+fn nofollow_refuses_a_junction_and_custom_flags_do_not() {
+    let dir = std::fs::TempDir::new().unwrap()
+    let target = dir.path().join("target")
+    let link = dir.path().join("link")
+    std::fs::create_dir(&target).unwrap()
+    let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(
+        &target,
+    ).output().unwrap()
+    assert(made.status.success())
+    let mut options = std::fs::OpenOptions::new()
+    options.read(true).custom_flags(0x20000000)
+    assert(options.open(&link).is_ok(), "custom flags")
+    options.nofollow(true)
+    // `ELOOP` of the Windows C library.
+    assert_eq(options.open(&link).unwrap_err().raw_os_error(), Some(114))
+    assert(options.open(&target).is_ok(), "a plain directory")
+}
+
 // `read_limited` reads up to the limit and refuses a longer file.
 #[test]
 fn read_limited_reads_up_to_its_limit() {
