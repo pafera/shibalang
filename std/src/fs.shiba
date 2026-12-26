@@ -259,6 +259,8 @@ impl OpenOptions {
         self
     }
     /// Whether a symbolic link at `path` is refused instead of followed.
+    /// On Windows, a link put there during the open may have its target opened
+    /// for a moment before the refusal; the target is not read or changed.
     pub fn nofollow(&mut self, on: bool) -> &mut OpenOptions {
         self.nofollow = on
         self
