@@ -1507,31 +1507,26 @@ impl<'pkg> GlobalCtxt<'pkg> {
             return OpaqueBounds::default();
         };
         let tcx = &self.tcx;
+        // The lifetimes stay the function's: `substs` numbers its own in another way.
+        let at = |bound: &TraitRef| {
+            let args = bound.substs.0.iter().map(|arg| match *arg {
+                GenericArg::Ty(ty) => GenericArg::Ty(substs.subst(tcx, ty)),
+                region @ GenericArg::Region(_) => region,
+            });
+            TraitRef {
+                trait_: bound.trait_,
+                self_ty: substs.subst(tcx, bound.self_ty),
+                substs: Substs::new(args.collect()),
+            }
+        };
+        let bindings = bounds.bindings.iter().map(|binding| Binding {
+            bound: at(&binding.bound),
+            assoc: binding.assoc,
+            value: substs.subst(tcx, binding.value),
+        });
         OpaqueBounds {
-            traits: bounds
-                .traits
-                .iter()
-                .map(|bound| TraitRef {
-                    trait_: bound.trait_,
-                    self_ty: substs.subst(tcx, bound.self_ty),
-                    substs: Substs::new(
-                        bound
-                            .substs
-                            .0
-                            .iter()
-                            .map(|arg| match arg {
-                                GenericArg::Ty(ty) => GenericArg::Ty(substs.subst(tcx, *ty)),
-                                GenericArg::Region(region) => GenericArg::Region(*region),
-                            })
-                            .collect(),
-                    ),
-                })
-                .collect(),
-            bindings: bounds
-                .bindings
-                .iter()
-                .map(|binding| binding.subst(tcx, substs))
-                .collect(),
+            traits: bounds.traits.iter().map(at).collect(),
+            bindings: bindings.collect(),
         }
     }
 

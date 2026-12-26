@@ -405,7 +405,7 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
         };
         let types = Substs(substs.tys().map(GenericArg::Ty).collect());
         let mut bounds = ctxt.opaque_bounds(def, index, &Substs::empty());
-        for bound in &mut bounds.traits {
+        let of = |bound: &mut TraitRef| {
             let call = is_fn_trait(ctxt, bound.trait_);
             for arg in &mut bound.substs.0 {
                 *arg = match *arg {
@@ -413,13 +413,12 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
                     GenericArg::Region(r) => GenericArg::Region(region(r)),
                 };
             }
-        }
+        };
+        bounds.traits.iter_mut().for_each(of);
         for binding in &mut bounds.bindings {
-            let value = types.subst(tcx, put(binding.value, false));
-            *binding = shiba_typeck::Binding {
-                value,
-                ..binding.subst(tcx, &types)
-            };
+            of(&mut binding.bound);
+            binding.bound.self_ty = types.subst(tcx, binding.bound.self_ty);
+            binding.value = types.subst(tcx, put(binding.value, false));
         }
         bounds
     }

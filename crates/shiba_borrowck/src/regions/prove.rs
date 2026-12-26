@@ -427,14 +427,7 @@ impl Build<'_, '_> {
             let Some(of) = binding.reference(self.ctxt) else {
                 continue;
             };
-            // The bound itself has its regions.
-            let same = |bound: &&TraitRef| {
-                bound.trait_ == of.trait_
-                    && (bound.substs.tys().map(|ty| erase(tcx, ty)))
-                        .eq(of.substs.tys().map(|ty| erase(tcx, ty)))
-            };
-            let args = bounds.traits.iter().find(same).unwrap_or(&of).substs.tys();
-            let own = std::iter::once(have).chain(args).map(GenericArg::Ty);
+            let own = std::iter::once(GenericArg::Ty(have)).chain(of.substs.0);
             let item = (self.ctxt).projection(of.trait_, own.collect(), data.name);
             let item = self.put(item, &Substs::empty());
             let item = self.normalize(item);

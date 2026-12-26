@@ -1,0 +1,47 @@
+//! stdout:
+//! a b c d
+//! exit: 0
+// A binding of `impl De<'m, Out = ..>` belongs to the bound with that lifetime.
+trait De<'de> {
+    type Out
+    fn go(&self) -> Self::Out
+}
+
+trait Sub<'x>: De<'x> {}
+
+struct Q<'q>(&'q str)
+
+impl<'q> De<'q> for Q<'q> {
+    type Out = &'q str
+    fn go(&self) -> &'q str {
+        self.0
+    }
+}
+
+impl<'q> Sub<'q> for Q<'q> {}
+
+fn own<'m>(s: &'m str) -> impl De<'m, Out = &'m str> {
+    Q(s)
+}
+
+fn second<'m>(n: &u8, s: &'m str) -> impl De<'m, Out = &'m str> {
+    Q(s)
+}
+
+fn through<'m>(s: &'m str) -> impl Sub<'m, Out = &'m str> {
+    Q(s)
+}
+
+impl<'q> Q<'q> {
+    fn method(&self) -> impl De<'q, Out = &'q str> {
+        Q(self.0)
+    }
+}
+
+fn long<'m>(s: &'m str) -> &'m str {
+    second(&1, s).go()
+}
+
+fn main() {
+    println("{} {} {} {}", own("a").go(), long("b"), through("c").go(), Q("d").method().go())
+}
