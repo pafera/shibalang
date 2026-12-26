@@ -1,0 +1,29 @@
+trait Say {
+    fn say(&self) -> u8
+}
+
+struct Dog<'a>(&'a u8)
+
+impl<'a> Say for Dog<'a> {
+    fn say(&self) -> u8 {
+        *self.0
+    }
+}
+
+fn shared(s: &dyn Say + 'static) -> u8 {
+    s.say()
+}
+
+fn written<'a>(d: &'a Dog<'static>) -> u8 {
+    let k: &'a dyn Say = d
+    shared(k)
+//~ E0805 19:5
+}
+
+fn main() {
+    let n = 3u8
+    let d = Dog(&n)
+//~ E0805 25:17
+    let k: &dyn Say = &d
+    println("{}", shared(k))
+}

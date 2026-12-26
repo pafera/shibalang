@@ -429,24 +429,29 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
 
     /// Named and `'static` regions are the body's, others fresh.
     pub(super) fn own(&mut self, ty: Ty) -> Ty {
+        self.own_at(ty, Site::Plain)
+    }
+
+    /// `own`, of a type that the body writes.
+    pub(super) fn own_in_body(&mut self, ty: Ty) -> Ty {
+        let out = self.own_at(ty, Site::Body);
+        self.objects_outlive(out);
+        out
+    }
+
+    fn own_at(&mut self, ty: Ty, site: Site) -> Ty {
         let mut next = self.next;
         let named = self.named;
         let ty = with_captures(self.ctxt, ty);
-        let out = map(
-            self.ctxt,
-            ty,
-            Site::Plain,
-            false,
-            &mut |region| match region {
-                Region::Static => infer(STATIC),
-                Region::Param(index) if index < named => infer(1 + index),
-                Region::Infer(_) if region != Region::UNNAMED => region,
-                _ => {
-                    next += 1;
-                    infer(next - 1)
-                }
-            },
-        );
+        let out = map(self.ctxt, ty, site, false, &mut |region| match region {
+            Region::Static => infer(STATIC),
+            Region::Param(index) if index < named => infer(1 + index),
+            Region::Infer(_) if region != Region::UNNAMED => region,
+            _ => {
+                next += 1;
+                infer(next - 1)
+            }
+        });
         self.next = next;
         out
     }
