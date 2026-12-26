@@ -1936,10 +1936,13 @@ impl<'a> Files<'a> {
         for include in names.includes {
             let what = format!("`{}!`", include.name);
             if include.name == "include" {
+                let hint = (include.literal)
+                    .and_then(|(value, _)| self.outside(rust, &value))
+                    .unwrap_or_default();
                 self.finding(
                     rust,
                     include.line,
-                    format!("{what} pastes code, which shiba cannot"),
+                    format!("{what} pastes code, which shiba cannot{hint}"),
                 );
                 continue;
             }
@@ -2006,6 +2009,9 @@ impl<'a> Files<'a> {
         here.program &= placed.test.is_none() && !placed.module.out.ends_with("src/lib.shiba");
         here.test = placed.test.clone().zip(known.library);
         here.apart = placed.test.is_some();
+        here.file = placed.module.out.display().to_string();
+        here.lines = expand::overlaid(&self.source.join(rust))
+            .map_or_else(Vec::new, |file| file.lines.clone());
         here.trial = here.apart || turns::trial(placed.walk, &placed.module.path, crates);
         match rules::rewrite_in(&text, crates, &here, &module_path(plan, placed, package)) {
             None => Some(text),
@@ -2036,6 +2042,17 @@ impl<'a> Files<'a> {
                 Some(new.text)
             }
         }
+    }
+
+    /// What to name for a file outside the project that `rust` includes.
+    fn outside(&self, rust: &Path, value: &str) -> Option<String> {
+        let file = rust.parent()?.join(value);
+        let real = self.source.join(&file).canonicalize().ok()?;
+        let known = paths::known(&file).is_some_and(|file| paths::inside(self.source, &file));
+        (!known).then(|| {
+            let dir = real.parent().unwrap_or(&real).display();
+            format!("; it is outside the project: `--with {dir}` lets it be read")
+        })
     }
 
     /// Where the file `value` names from `rust` is in the output, copied there

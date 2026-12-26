@@ -1,0 +1,22 @@
+A A { a: 9, on: true, n: 5, q: 7 } {"a":9}
+B error
+C C { a: 1, on: true, n: 5 } {"a":1}
+D D { a: 4, n: 6 } {"a":4}
+A A { a: 2, on: true, n: 5, q: 7 } {"a":2}
+B B { a: 2, on: false, n: 0, q: 7 } {"a":2,"on":false,"n":0}
+C C { a: 2, on: true, n: 5 } {"a":2}
+D D { a: 2, n: 6 } {"a":2}
+A A { a: 2, on: false, n: 5, q: 7 } {"a":2}
+B B { a: 2, on: false, n: 0, q: 7 } {"a":2,"on":false,"n":0}
+C C { a: 2, on: false, n: 5 } {"a":2}
+D error
+A error
+B B { a: 2, on: false, n: 0, q: 7 } {"a":2,"on":false,"n":0}
+C error
+D error
+A A { a: 2, on: true, n: 5, q: 7 } {"a":2}
+B B { a: 2, on: false, n: 0, q: 7 } {"a":2,"on":false,"n":0}
+C C { a: 2, on: true, n: 5 } {"a":2}
+D error
+E V { a: 2, n: 0, q: 7 } {"V":{"a":2}}
+E V { a: 2, n: 0, q: 7 } {"V":{"a":2}}

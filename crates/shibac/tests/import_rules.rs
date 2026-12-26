@@ -20,7 +20,13 @@ fn same(source: &str) {
 /// The same, with these findings.
 #[track_caller]
 fn same_but(source: &str, said: &[&str]) {
-    let dir = tree(&[MANIFEST, ("rs/src/main.rs", source)]);
+    same_files(&[("rs/src/main.rs", source)], said);
+}
+
+/// The same, of a program in these files.
+#[track_caller]
+fn same_files(files: &[(&str, &str)], said: &[&str]) {
+    let dir = tree(&[&[MANIFEST], files].concat());
     let exe = dir.path().join(crate::exe_name("rust"));
     let built = Command::new("rustc")
         .args(["--edition=2021", "-Awarnings", "-o"])
@@ -2102,6 +2108,472 @@ pub fn named(input: TokenStream) -> TokenStream {
     assert_eq!(code, 0, "{all}");
     let rust = "Row { id: 1, title: \"a\" } 1 Row 2 Tag 0\nw\n0\n";
     assert_eq!(all.get(..rust.len()), Some(rust), "{all}");
+}
+
+/// R48: `include!` of the project's own code, and of what its build script writes.
+#[test]
+fn included_code_is_pasted() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"1.2.3\"\nedition = \"2021\"\n\
+             [features]\ndefault = [\"extra-one\"]\nextra-one = []\n",
+        ),
+        ("rs/words.txt", "one\ntwo\n"),
+        (
+            "rs/build.rs",
+            r#"use std::{env, fs, path::Path};
+fn main() {
+    let out = env::var("OUT_DIR").unwrap();
+    let words = fs::read_to_string("words.txt").unwrap();
+    let mut text = String::from("/// Made.\npub static WORDS: &[&str] = &[\n");
+    for word in words.lines() { text.push_str(&format!("    {word:?},\n")); }
+    text.push_str("];\n");
+    fs::write(Path::new(&out).join("words.rs"), text).unwrap();
+    let on = env::var("CARGO_FEATURE_EXTRA_ONE").is_ok();
+    let version = env::var("CARGO_PKG_VERSION_MINOR").unwrap();
+    fs::write(Path::new(&out).join("value.rs"), format!("({on}, {version}) // end")).unwrap();
+    fs::write(Path::new(&out).join("note.txt"), "a \"note\"\n").unwrap();
+    fs::write("stray.txt", "").unwrap();
+    fs::write(Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("src/stray.txt"), "").unwrap();
+    println!("cargo:rerun-if-changed=words.txt");
+}
+"#,
+        ),
+        ("rs/src/more.in", "pub fn twice(n: i32) -> i32 { n * 2 }\n"),
+        (
+            "rs/src/main.rs",
+            r#"mod made { include!(concat!(env!("OUT_DIR"), "/words.rs")); }
+include!("more.in");
+const NOTE: &str = include_str!(concat!(env!("OUT_DIR"), "/note.txt"));
+fn main() {
+    let value: (bool, i32) = include!(concat!(env!("OUT_DIR"), "/value.rs"));
+    println!("{:?} {value:?} {} {NOTE:?}", made::WORDS, twice(4));
+}
+"#,
+        ),
+    ]);
+    let port = |args: &[&str], out: &str| {
+        let args = [&["import"], args, &["rs", out]].concat();
+        let (code, _, all) = shibac(dir.path(), &args);
+        assert_eq!(code, 0, "{all}");
+        std::fs::read_to_string(dir.path().join(out).join("PORT.md")).expect("read PORT.md")
+    };
+    let text = port(&["--no-check"], "plain");
+    assert!(
+        text.contains("`words.rs` is written by `build.rs`"),
+        "{text}"
+    );
+    let text = port(&["--run-macros"], "out");
+    assert!(text.contains("this is what `build.rs` wrote"), "{text}");
+    for stray in ["rs/stray.txt", "rs/src/stray.txt"] {
+        assert!(!dir.path().join(stray).exists(), "{stray}");
+    }
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}\n{text}");
+    let rust = "[\"one\", \"two\"] (true, 2) 8 \"a \\\"note\\\"\\n\"\n";
+    assert_eq!(all.get(..rust.len()), Some(rust), "{all}");
+}
+
+/// R48: the attributes of an `include!`, the paths in what it includes, and lines after it.
+#[test]
+fn included_code_means_the_same_here() {
+    let main = r#"struct Plain;
+#[cfg(target_os = "none")]
+include!("other.in");
+include!("gen/more.in");
+fn main() {
+    println!("{}", line!());
+    drop(Plain);
+    println!("{TEXT} {} {} {} {}", deep::name(), low::name(), side(), here());
+    println!("{}", include!("gen/value.in"));
+}
+"#;
+    same_files(
+        &[
+            ("rs/src/main.rs", main),
+            (
+                "rs/src/other.in",
+                "fn extra() {}\nimpl Drop for Plain {\n    fn drop(&mut self) { println!(\"gone\"); }\n}\n",
+            ),
+            (
+                "rs/src/gen/more.in",
+                "const TEXT: &str = include_str!(\"x.txt\");\nmod deep;\n#[path = \"far/low.rs\"]\nmod low;\ninclude!(\"far/again.in\");\n\nfn here() -> u32 { line!() }\n",
+            ),
+            ("rs/src/gen/value.in", "include_str!(\"x.txt\").len()"),
+            ("rs/src/gen/x.txt", "right"),
+            ("rs/src/x.txt", "wrong!"),
+            ("rs/src/gen/deep.rs", "pub fn name() -> &'static str { \"deep\" }\n"),
+            ("rs/src/gen/far/low.rs", "pub fn name() -> &'static str { \"low\" }\n"),
+            (
+                "rs/src/gen/far/again.in",
+                "fn side() -> &'static str { include_str!(\"../x.txt\") }\n",
+            ),
+        ],
+        &["main.rs:6 `line!()` is the number that it was in Rust"],
+    );
+}
+
+/// R48: a file's modules are beside it in Rust, and not where a `#[path]` would look.
+#[test]
+fn an_included_module_with_modules_of_its_own_is_left() {
+    let dir = tree(&[
+        MANIFEST,
+        (
+            "rs/src/main.rs",
+            "include!(\"gen/more.in\");\nfn main() { x::y::f(); }\n",
+        ),
+        ("rs/src/gen/more.in", "mod x;\n"),
+        ("rs/src/gen/x.rs", "pub mod y;\n"),
+        ("rs/src/gen/x/y.rs", "pub fn f() { println!(\"right\"); }\n"),
+        ("rs/src/gen/y.rs", "pub fn f() { println!(\"wrong\"); }\n"),
+    ]);
+    let (data, files) = import(&dir);
+    has(
+        &findings(&data),
+        "main.rs:1 what this includes has a module whose own modules",
+    );
+    assert!(!files["src/main.shiba"].contains("mod x"));
+}
+
+/// R48: files that include themselves, or each other very often, end.
+#[test]
+fn includes_without_end_are_left() {
+    let mut wide = vec![
+        MANIFEST,
+        (
+            "rs/src/main.rs",
+            "include!(\"0.in\");\ninclude!(\"wide0.in\");\nfn main() {}\n",
+        ),
+        (
+            "rs/src/0.in",
+            "include!(\"0.in\");\ninclude!(\"0.in\");\nfn zero() {}\n",
+        ),
+    ];
+    let names: Vec<(String, String)> = (0..14)
+        .map(|n| {
+            let next = format!("include!(\"wide{}.in\");\n", n + 1);
+            (format!("rs/src/wide{n}.in"), next.repeat(2))
+        })
+        .collect();
+    wide.extend(
+        names
+            .iter()
+            .map(|(name, text)| (name.as_str(), text.as_str())),
+    );
+    wide.push(("rs/src/wide14.in", "struct Many;\n"));
+    let dir = tree(&wide);
+    let (code, _, all) = shibac(dir.path(), &["import", "--no-check", "rs", "out"]);
+    assert_eq!(code, 0, "{all}");
+    let read = |name: &str| std::fs::read_to_string(dir.path().join("out").join(name)).expect(name);
+    let (text, port) = (read("src/main.shiba"), read("PORT.md"));
+    assert_eq!(text.matches("fn zero").count(), 1);
+    assert!(text.lines().count() < 3000, "{}", text.lines().count());
+    assert!(port.contains("is a file that this is in"), "{port}");
+    assert!(port.contains("too much code is included here"), "{port}");
+}
+
+/// R48: a build script runs in a copy; what it writes names the project itself, or is left.
+#[test]
+fn a_build_script_in_a_copy_names_the_project() {
+    let script = r#"use std::{env, fs, path::Path};
+fn main() {
+    let out = env::var("OUT_DIR").unwrap();
+    let own = env::var("CARGO_MANIFEST_DIR").unwrap();
+    let real = fs::canonicalize(&own).unwrap();
+    let text = format!("pub const A: &str = {:?};\npub const B: &str = {:?};\n", own + "/assets", real);
+    fs::write(Path::new(&out).join("paths.rs"), text).unwrap();
+    fs::write(Path::new(&out).join("gone.rs"), format!("pub const C: &str = {out:?};\n")).unwrap();
+}
+"#;
+    let dir = tree(&[
+        MANIFEST,
+        ("rs/.git/HEAD", "ref: refs/heads/main\n"),
+        ("rs/build.rs", script),
+        (
+            "rs/src/main.rs",
+            "include!(concat!(env!(\"OUT_DIR\"), \"/paths.rs\"));\n\
+             include!(concat!(env!(\"OUT_DIR\"), \"/gone.rs\"));\nfn main() { println!(\"{A} {B}\"); }\n",
+        ),
+    ]);
+    let port = |out: &str| {
+        let (code, _, all) = shibac(
+            dir.path(),
+            &["import", "--no-check", "--run-macros", "rs", out],
+        );
+        assert_eq!(code, 0, "{all}");
+        let read =
+            |name: &str| std::fs::read_to_string(dir.path().join(out).join(name)).expect(name);
+        (read("src/main.shiba"), read("PORT.md"))
+    };
+    let (text, said) = port("out");
+    let real = dir.path().join("rs").canonicalize().expect("rs");
+    let real = real.to_string_lossy().replace(r"\\?\", "");
+    assert!(
+        text.contains(&format!("{:?}", format!("{real}/assets"))),
+        "{text}"
+    );
+    assert!(text.contains(&format!("{real:?}")), "{text}");
+    assert!(!text.contains("shibac-build-"), "{text}");
+    assert!(
+        said.contains("writes in `gone.rs` the path of a directory"),
+        "{said}"
+    );
+    assert!(said.contains("without `.git`, `target`"), "{said}");
+
+    // Too big to copy; the file takes no room.
+    let big = std::fs::File::create(dir.path().join("rs/big.bin")).expect("big.bin");
+    big.set_len((4 << 30) + 1).expect("set_len");
+    let (_, said) = port("big");
+    assert!(said.contains("the project is too big to copy"), "{said}");
+}
+
+/// R48: code outside the project is not pasted, and the report says what would.
+#[test]
+fn an_include_outside_the_project_is_named() {
+    let dir = tree(&[
+        MANIFEST,
+        (
+            "rs/src/main.rs",
+            "include!(\"../../far/a.in\");\nfn main() {}\n",
+        ),
+        ("far/a.in", "fn a() {}\n"),
+    ]);
+    let found = findings(&import(&dir).0);
+    let far = dir.path().join("far").canonicalize().expect("far");
+    let far = far.display().to_string();
+    has(&found, &format!("`--with {far}` lets it be read"));
+    let args = ["import", "--no-check", "--with", &far, "rs", "with"];
+    let (code, _, all) = shibac(dir.path(), &args);
+    assert_eq!(code, 0, "{all}");
+    let text = std::fs::read_to_string(dir.path().join("with/src/main.shiba")).expect("read");
+    assert!(text.contains("fn a()"), "{text}");
+}
+
+/// R49: the new name of `r#async` is a free one.
+#[test]
+fn a_variable_called_async_gets_a_free_name() {
+    same(
+        r#"
+fn main() {
+    let async_ = 1;
+    let r#async = 2;
+    println!("{} {}", async_, r#async);
+    println!("{async_}");
+    println!("{async} {{async}} {async:>3} {}", "{async}");
+    assert!(r#async == 2, "{async}");
+    assert_eq!(r#async, 2, "{async}");
+}
+"#,
+    );
+}
+
+/// R49.
+#[test]
+fn lists_with_a_cfg_and_guards_with_a_let_mean_the_same() {
+    same(
+        r#"
+const NAMES: &[(&str, i32)] = &[
+    ("a", 1),
+    #[cfg(target_os = "none")]
+    ("b", 2),
+    ("c", 3),
+];
+struct Loud(i32);
+impl Drop for Loud { fn drop(&mut self) { print!("drop {} ", self.0); } }
+fn look(n: i32) -> Option<String> { if n > 2 { Some(format!("<{n}>")) } else { None } }
+fn loud(n: i32) -> Result<Loud, Loud> { if n % 2 == 0 { Ok(Loud(n)) } else { Err(Loud(-n)) } }
+fn name(n: i32) -> String {
+    match n {
+        1 => "one".to_string(),
+        m if let Some(text) = look(m) => text,
+        2 => "two".to_string(),
+        _ => "none".to_string(),
+    }
+}
+fn main() {
+    let list = vec![1, #[cfg(not(target_os = "none"))] 2, 3];
+    let r#async = NAMES.len();
+    println!("{list:?} {:?} {}", NAMES, r#async);
+    for n in
+        0..4
+    {
+        println!("{}", name(n));
+        match
+            n {
+            1 => {}
+            m if let Ok(it) = loud(m) => println!("ok {}", it.0),
+            _ => println!("other"),
+        }
+    }
+    let at = std::env::temp_dir().join("at");
+    println!("{}", at.ends_with("at"));
+}
+"#,
+    );
+}
+
+/// R50.
+#[test]
+fn views_of_paths_and_names_mean_the_same() {
+    same(
+        r#"
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+fn root_of(p: &Path) -> Option<PathBuf> { p.parent().map(Path::to_path_buf) }
+fn known(map: &BTreeMap<PathBuf, i32>, set: &BTreeSet<PathBuf>, p: &Path) -> (Option<i32>, bool) {
+    (map.get(p).copied(), set.contains(p))
+}
+fn same_root(a: &Path, b: &Path) -> bool {
+    let Some(home) = root_of(a) else { return false };
+    root_of(b).as_deref() == Some(&*home)
+}
+fn joined(home: &Option<OsString>) -> Option<PathBuf> {
+    match home {
+        Some(h) if !h.is_empty() => Some(Path::new(h).join("x")),
+        _ => None,
+    }
+}
+fn name_of(program: &OsStr) -> bool {
+    let p = Path::new(program);
+    p.is_absolute() && p.starts_with("/usr")
+}
+fn below(p: &Path, a: &Path, b: &Path) -> String {
+    let rest = p.strip_prefix(a).or_else(|_| p.strip_prefix(b));
+    rest.map(|r| r.display().to_string()).unwrap_or_else(|_| "none".to_string())
+}
+fn lens(all: &[&OsStr]) -> usize { all.iter().map(|one| one.len()).sum() }
+fn bump(mut n: Option<&mut Vec<i32>>) -> usize {
+    if let Some(all) = n.as_deref_mut() { all.push(1); }
+    n.map(|all| all.len()).unwrap_or(0)
+}
+fn main() {
+    let mut map = BTreeMap::new();
+    map.insert(PathBuf::from("/a/b"), 7);
+    let set: BTreeSet<PathBuf> = map.keys().cloned().collect();
+    println!("{:?} {:?}", known(&map, &set, Path::new("/a/b")), known(&map, &set, Path::new("c")));
+    println!("{}", same_root(Path::new("/a/b"), Path::new("/a/c")));
+    println!("{:?} {:?}", joined(&Some(OsString::from("h"))), joined(&None));
+    println!("{}", name_of(OsStr::new("/usr/bin/env")));
+    println!("{}", below(Path::new("/a/b/c"), Path::new("/z"), Path::new("/a")));
+    println!("{}", below(Path::new("/a/b/c"), Path::new("/z"), Path::new("/y")));
+    let p = PathBuf::from("dir/file");
+    println!("{}", lens(&["-v".as_ref(), "error".as_ref(), p.as_os_str()]));
+    let texts = vec!["a".to_string(), "bc".to_string()];
+    let paths: Vec<&Path> = texts.iter().map(Path::new).collect();
+    let names: Vec<&OsStr> = ["x", "yz"].iter().map(OsStr::new).collect();
+    println!("{} {}", paths.len(), lens(&names));
+    let canon = Path::new("/").canonicalize();
+    println!("{}", canon.as_deref().unwrap_or(Path::new("no")).display());
+    let mut list = vec![0];
+    println!("{} {list:?}", bump(Some(&mut list)));
+}
+"#,
+    );
+}
+
+/// R49 and R50: values thrown away at the end of a block, names inference needs, lengths, a
+/// panic's payload, and names of files as text.
+#[test]
+fn what_inference_needs_told_means_the_same() {
+    same_but(
+        r#"
+use std::any::Any;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
+use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
+#[derive(Debug, Clone, Copy)]
+enum Pass { Keys, Commas, Quotes }
+impl Pass { const ALL: [Pass; 3] = [Pass::Keys, Pass::Commas, Pass::Quotes]; }
+struct Counts { all: [u32; Pass::ALL.len()] }
+fn total(all: [u32; Pass::ALL.len()]) -> u32 { all.iter().sum() }
+const LETTERS: &[u8; 4] = b"abcd";
+fn drop_two(v: &mut Vec<i32>) {
+    let mut cut = |all: &mut Vec<i32>| {
+        if let Some(at) = all.iter().rposition(|n| *n == 2) {
+            all.remove(at);
+        }
+    };
+    cut(v);
+}
+fn trim(log: &Mutex<Vec<i32>>) {
+    {
+        let mut log = log.lock().unwrap();
+        log.push(9);
+        let over = log.len().saturating_sub(2);
+        log.drain(..over);
+    }
+}
+fn lines(text: &str, crlf: bool) -> Cow<'_, str> {
+    let new = if crlf { Cow::Owned(text.replace("\n", "\r\n")) } else { Cow::Borrowed(text) };
+    new
+}
+fn note(on: bool) -> Option<Cow<'static, str>> { on.then(|| Cow::Owned(format!("on {}", 1))) }
+fn shout(why: Option<&str>, end: &str) -> Option<String> {
+    let louder = |text: &str| format!("{text}{end}");
+    let made = why.map(louder);
+    made.as_deref().map(str::to_uppercase)
+}
+fn text_of(payload: &Box<dyn Any + Send>) -> String {
+    if let Some(text) = payload.downcast_ref::<&'static str>() { return text.to_string(); }
+    if let Some(text) = payload.downcast_ref::<String>() { return text.clone(); }
+    "?".to_string()
+}
+fn in_deps(p: &Path) -> bool { p.parent().map(|d| d.file_name() == Some(OsStr::new("deps"))).unwrap_or(false) }
+fn parts(p: &Path) -> Vec<OsString> {
+    let mut all: Vec<&OsStr> = Vec::new();
+    for part in p.components() {
+        match part {
+            Component::Normal(name) => all.push(name),
+            _ => {}
+        }
+    }
+    all.iter().map(|name| name.to_os_string()).collect()
+}
+fn wide(name: impl AsRef<OsStr>) -> usize { name.as_ref().len() }
+fn seen(last: &Mutex<Option<(u8, BTreeSet<PathBuf>)>>, p: &Path) -> bool {
+    let last = last.lock().unwrap();
+    matches!(&*last, Some((n, all)) if *n == 1 && all.contains(p))
+}
+fn below(home: Option<PathBuf>, p: &Path, a: &Path) -> PathBuf {
+    match (p.strip_prefix(a), home) {
+        (Ok(rest), Some(home)) => home.join(rest),
+        _ => p.to_path_buf(),
+    }
+}
+fn cached(all: &BTreeMap<PathBuf, i32>, p: &Path) -> Option<i32> {
+    let start = if p.ends_with("x") { p.parent()? } else { p };
+    all.get(start).copied()
+}
+fn main() {
+    let mut v = vec![1, 2, 3];
+    drop_two(&mut v);
+    let log = Mutex::new(v);
+    trim(&log);
+    println!("{:?}", log.lock().unwrap());
+    let counts = Counts { all: [1; Pass::ALL.len()] };
+    println!("{} {}", total(counts.all), LETTERS.len());
+    println!("{:?} {:?} {:?}", lines("a\nb", true), lines("a\nb", false), note(true));
+    println!("{:?}", shout(Some("a"), "!"));
+    let caught = std::panic::catch_unwind(|| { let v: Vec<i32> = Vec::new(); if v.is_empty() { panic!("no {}", 1) } });
+    if let Err(payload) = caught { println!("{}", text_of(&payload)); }
+    println!("{} {}", in_deps(Path::new("/a/deps/b")), in_deps(Path::new("/a/b")));
+    println!("{:?} {} {}", parts(Path::new("/a/b")), wide("abc"), wide(OsString::from("ab")));
+    let last = Mutex::new(Some((1, BTreeSet::from([PathBuf::from("/a")]))));
+    println!("{} {}", seen(&last, Path::new("/a")), seen(&last, Path::new("/b")));
+    println!("{}", below(Some("/h".into()), Path::new("/a/b"), Path::new("/a")).display());
+    let all = BTreeMap::from([(PathBuf::from("/a"), 5)]);
+    println!("{:?} {:?}", cached(&all, Path::new("/a/x")), cached(&all, Path::new("/c")));
+    std::env::set_var("SOME_DIR_OF_MINE", "/tmp/of");
+    let mine = std::env::var_os("SOME_DIR_OF_MINE").map(|dir| Path::new(&dir).join("x"));
+    println!("{mine:?}");
+}
+"#,
+        &["`catch_unwind` catches only with"],
+    );
 }
 
 /// R33: labelled blocks and what else has another spelling.

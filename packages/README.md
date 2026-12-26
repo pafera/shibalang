@@ -163,6 +163,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_tracing_opentelemetry`](rs_tracing_opentelemetry/README.md) | spans for OpenTelemetry, as `tracing-opentelemetry` 0.32 |
 | [`rs_tracing_subscriber`](rs_tracing_subscriber/README.md) | events as text, as `tracing-subscriber` 0.3 |
 | [`rs_tungstenite`](rs_tungstenite/README.md) | WebSockets, as `tungstenite` 0.27 |
+| [`rs_unicode_width`](rs_unicode_width/README.md) | width of text in terminal columns, as `unicode-width` |
 | [`rs_url`](rs_url/README.md) | URLs, as `url` 2 |
 | [`rs_uuid`](rs_uuid/README.md) | UUIDs, as `uuid` 1 |
 | [`rs_webauthn_rs`](rs_webauthn_rs/README.md) | passkeys for a server, as `webauthn-rs` 0.5 |

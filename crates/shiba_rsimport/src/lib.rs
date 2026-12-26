@@ -6,7 +6,9 @@ mod anyhow;
 mod axum;
 mod behaviour;
 mod blocks;
+mod bound;
 mod bounds;
+mod builds;
 mod calls;
 mod cargo;
 mod comments;
@@ -35,6 +37,7 @@ mod maxmind;
 mod names;
 mod oracle;
 mod paths;
+mod pins;
 mod reach;
 mod rules;
 mod rusqlite;
@@ -42,6 +45,7 @@ mod scopes;
 mod selects;
 mod serdes;
 mod sources;
+mod spells;
 mod sqlx;
 mod stds;
 mod tauri;
@@ -50,12 +54,14 @@ mod tokios;
 mod tracing;
 mod tree;
 mod turns;
+mod views;
 mod zones;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 pub use behaviour::{EARLY as CERTAIN, MAYBE as UNSURE};
+pub use builds::{BuildScript, Builder, Built};
 pub use cargo::Unmapped;
 pub use comments::code_only;
 pub use deps::{table, Changed, Entry};
@@ -78,6 +84,8 @@ pub struct Options {
     pub dest: PathBuf,
     /// Runs the project's own derive macros; `None` leaves them.
     pub macros: Option<Runner>,
+    /// Runs the build scripts whose files the code includes; `None` leaves them.
+    pub builds: Option<Builder>,
 }
 
 /// Everything an import produces. Paths are relative to the destination.
@@ -249,6 +257,14 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     let linked = deps.any(|dep| dep.shiba.is_some());
     features::turn_off(&mut project.packages, &options.bundled, &mut findings);
     let mut expanded = expand::expand(source, &project.packages, &mut findings);
+    let mut built = Vec::new();
+    builds::run(
+        source,
+        &project.packages,
+        options.builds,
+        &mut expanded,
+        &mut built,
+    );
     derives::run(
         source,
         &mut project,
@@ -264,6 +280,14 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
         &mut findings,
     );
     let _overlay = expand::Overlay::new(expanded);
+    // Each has its old line, which is looked up below.
+    for mut finding in built {
+        if let Some(expanded) = expand::overlaid(&source.join(&finding.file)) {
+            let at = expanded.lines.iter().position(|line| *line == finding.line);
+            finding.line = at.map_or(finding.line, |at| at + 1);
+        }
+        findings.push(finding);
+    }
     let mut imported = layout::build(source, &project, options, findings)?;
     imported.asyncs = asyncs(source, &imported.packages);
     imported.outside = left;

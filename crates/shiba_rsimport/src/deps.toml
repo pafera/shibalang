@@ -36,6 +36,7 @@ preserve_order = "JSON objects keep insertion order; serde_json sorted their key
 "Number" = "Number"
 "Error" = "JsonError"
 "error::Error" = "JsonError"
+"error::Category" = "Category"
 "from_str" = "from_str"
 "from_slice" = "from_slice"
 "json" = "json!"
@@ -149,7 +150,7 @@ package = "csv"
 
 [rusqlite]
 drop = ["params"]
-differs = "`rusqlite`: `FromSql::column_result` takes a `Value`, and `ToSql` has `to_sql_value`; `Error` has the common variants only, and `FromSqlConversionFailure` holds text"
+differs = "`rusqlite`: `FromSql::column_result` takes a `Value`, and `ToSql` has `to_sql_value`; `Error` has the common variants only; a `u64` or `usize` above `i64::MAX` as a parameter panics instead of giving an error; `ffi::Error` has the texts of `libsqlite3-sys` 0.30 (`rusqlite` 0.32); newer ones, such as 0.38.2 (`rusqlite` 0.40), give those of `sqlite3_errstr`, such as `constraint failed`"
 package = "sqlite"
 
 [sqlx]
@@ -190,6 +191,24 @@ gid_t = "GidT"
 clockid_t = "ClockidT"
 time_t = "TimeT"
 timespec = "Timespec"
+c_char = "CChar"
+c_double = "CDouble"
+c_int = "CInt"
+c_long = "CLong"
+c_uint = "CUint"
+c_ulong = "CUlong"
+c_void = "CVoid"
+dev_t = "DevT"
+ino_t = "InoT"
+mode_t = "ModeT"
+off_t = "OffT"
+rlim_t = "RlimT"
+__rlimit_resource_t = "RlimitResourceT"
+rlimit = "Rlimit"
+size_t = "SizeT"
+ssize_t = "SsizeT"
+# A call of `stat` keeps its name.
+stat = "Stat"
 
 [anyhow]
 differs = "`anyhow`: `chain()` gives the text of each error; `{:?}` does not indent a cause of several lines; there is no backtrace"
@@ -238,6 +257,9 @@ differs = "`chacha20poly1305`: a cipher does not wipe its key from memory when i
 
 [getrandom]
 differs = "`getrandom`: the program panics if the system's random source fails, where Rust gives an `Err`"
+
+[unicode-width]
+differs = "`unicode-width`: the widths are those of version 0.2: a control character in a text takes 1"
 
 [aho-corasick]
 differs = "`aho-corasick`: no overlapping or anchored searches, and no streams"

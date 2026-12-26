@@ -1,13 +1,14 @@
 //! `shibac import --run-macros`: builds a proc-macro crate of the project with
-//! cargo, in a temporary directory, and keeps what its derives write.
+//! cargo, in a temporary directory, and keeps what its derives write. It does
+//! the same for a build script whose files the code includes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::fs;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
-use shiba_rsimport::{Asked, MacroCrate, Written};
+use shiba_rsimport::{Asked, BuildScript, Built, MacroCrate, Written};
 use toml::{Table, Value};
 
 /// Starts the file of a derive that panicked.
@@ -27,9 +28,11 @@ pub fn run(given: &MacroCrate<'_>, asked: &[Asked]) -> Result<Vec<Written>, Stri
     let users: BTreeSet<usize> = asked.iter().map(|asked| asked.user).collect();
     copy(&own, &at.join("macros"))?;
     own_sources(given.source)?;
+    let members = users.iter().map(|place| format!("probe{place}").into());
+    let members = [Value::from("macros")].into_iter().chain(members).collect();
     put(
         &at.join("Cargo.toml"),
-        &workspace(given.source, given.workspace, &users)?,
+        &workspace(given.source, given.workspace, members)?,
     )?;
     let manifest = at.join("macros/Cargo.toml");
     let text = fs::read_to_string(&manifest).map_err(|why| show(&manifest, why))?;
@@ -40,15 +43,7 @@ pub fn run(given: &MacroCrate<'_>, asked: &[Asked]) -> Result<Vec<Written>, Stri
     }
     absolute(&mut table, &own);
     put(&manifest, &table.to_string())?;
-    let lock = given.source.join("Cargo.lock");
-    let lock = match fs::read_to_string(&lock) {
-        Ok(text) => {
-            put(&at.join("Cargo.lock"), &text)?;
-            Some(text)
-        }
-        Err(why) if why.kind() == std::io::ErrorKind::NotFound => None,
-        Err(why) => return Err(show(&lock, why)),
-    };
+    let lock = lock_of(given.source, at)?;
 
     // A crate can call its own macros as functions, and only there.
     // Only the copy may be written to.
@@ -119,40 +114,8 @@ pub fn run(given: &MacroCrate<'_>, asked: &[Asked]) -> Result<Vec<Written>, Stri
 
     let out = at.join("out");
     fs::create_dir(&out).map_err(|why| show(&out, why))?;
-    let cargo = |args: &[&str]| {
-        let done = Command::new("cargo")
-            .current_dir(at)
-            .args(args)
-            .arg("--quiet")
-            .env("CARGO_TARGET_DIR", at.join("target"))
-            .env("SHIBAC_MACROS_OUT", &out)
-            .env("RUSTFLAGS", "--cap-lints allow")
-            .env_remove("CARGO_ENCODED_RUSTFLAGS")
-            .output()
-            .map_err(|why| format!("`cargo`: {why}"))?;
-        if done.status.success() {
-            return Ok(());
-        }
-        let text = String::from_utf8_lossy(&done.stderr);
-        let line = text.lines().find(|line| line.starts_with("error"));
-        Err(line.unwrap_or("cargo failed").to_string())
-    };
-    // This resolves and downloads, and runs nothing yet.
-    cargo(&["tree", "--offline"]).or_else(|_| cargo(&["tree"]))?;
-    let made = at.join("Cargo.lock");
-    let made = fs::read_to_string(&made).map_err(|why| show(&made, why))?;
-    let known = lock.as_deref().map_or(Ok(BTreeSet::new()), locked)?;
-    if let Some((name, ..)) = locked(&made)?.difference(&known).next() {
-        return Err(match lock {
-            Some(_) => {
-                format!("`{name}` would not be the one that the project's `Cargo.lock` names")
-            }
-            None => format!(
-                "it needs `{name}`, and `{}` has no `Cargo.lock` to say which",
-                given.source.display()
-            ),
-        });
-    }
+    let cargo = |args: &[&str]| cargo(at, args, Some(&out));
+    resolved(given.source, at, lock.as_deref())?;
     cargo(&["check", "--workspace", "--offline", "--locked"])?;
     let read = |number: usize| {
         let text = fs::read_to_string(out.join(number.to_string()))
@@ -166,9 +129,257 @@ pub fn run(given: &MacroCrate<'_>, asked: &[Asked]) -> Result<Vec<Written>, Stri
     Ok((0..asked.len()).map(read).collect())
 }
 
+/// Copies the project's lock file to `at`.
+fn lock_of(source: &Path, at: &Path) -> Result<Option<String>, String> {
+    let show = |path: &Path, why: std::io::Error| format!("`{}`: {why}", path.display());
+    let lock = source.join("Cargo.lock");
+    match fs::read_to_string(&lock) {
+        Ok(text) => {
+            let copy = at.join("Cargo.lock");
+            fs::write(&copy, &text).map_err(|why| show(&copy, why))?;
+            Ok(Some(text))
+        }
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(why) => Err(show(&lock, why)),
+    }
+}
+
+/// Runs cargo in `at`, which has its build output too.
+fn cargo(at: &Path, args: &[&str], out: Option<&Path>) -> Result<(), String> {
+    let mut cargo = Command::new("cargo");
+    if let Some(out) = out {
+        cargo.env("SHIBAC_MACROS_OUT", out);
+    }
+    let done = cargo
+        .current_dir(at)
+        .args(args)
+        .arg("--quiet")
+        .env("CARGO_TARGET_DIR", at.join("target"))
+        .env("RUSTFLAGS", "--cap-lints allow")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .output()
+        .map_err(|why| format!("`cargo`: {why}"))?;
+    if done.status.success() {
+        return Ok(());
+    }
+    let text = String::from_utf8_lossy(&done.stderr);
+    let line = text.lines().find(|line| line.starts_with("error"));
+    Err(line.unwrap_or("cargo failed").to_string())
+}
+
+/// Resolves and downloads what the workspace in `at` needs, and runs nothing yet.
+/// `lock` is the project's lock file, which must name all of it.
+fn resolved(source: &Path, at: &Path, lock: Option<&str>) -> Result<(), String> {
+    cargo(at, &["tree", "--offline"], None).or_else(|_| cargo(at, &["tree"], None))?;
+    let made = at.join("Cargo.lock");
+    let made = fs::read_to_string(&made).map_err(|why| format!("`{}`: {why}", made.display()))?;
+    let known = lock.map_or(Ok(BTreeSet::new()), locked)?;
+    if let Some((name, ..)) = locked(&made)?.difference(&known).next() {
+        return Err(match lock {
+            Some(_) => {
+                format!("`{name}` would not be the one that the project's `Cargo.lock` names")
+            }
+            None => format!(
+                "it needs `{name}`, and `{}` has no `Cargo.lock` to say which",
+                source.display()
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// What the package's build script writes: it is built elsewhere, and runs in a copy of
+/// the package's directory, since it may write there.
+pub fn build(given: &BuildScript<'_>) -> Result<Built, String> {
+    let show = |path: &Path, why: std::io::Error| format!("`{}`: {why}", path.display());
+    let whole = |path: &Path| {
+        let path = given.source.join(path);
+        fs::canonicalize(&path).map_err(|why| show(&path, why))
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("shibac-build-")
+        .tempdir()
+        .map_err(|why| why.to_string())?;
+    let at = dir.path();
+    let put = |path: &Path, text: &str| fs::write(path, text).map_err(|why| show(path, why));
+    let own = whole(given.dir)?;
+    let script = whole(given.script)?;
+    let text = fs::read_to_string(&script).map_err(|why| show(&script, why))?;
+    if ["env!(\"CARGO_", "env!(\"OUT_DIR", "env!(\"TARGET"]
+        .iter()
+        .any(|key| text.contains(key))
+    {
+        return Err(
+            "it reads cargo's variables with `env!`; `std::env::var` can be run".to_string(),
+        );
+    }
+    own_sources(given.source)?;
+    let members = vec![Value::from("script")];
+    put(
+        &at.join("Cargo.toml"),
+        &workspace(given.source, given.workspace, members)?,
+    )?;
+
+    let manifest = own.join("Cargo.toml");
+    let text = fs::read_to_string(&manifest).map_err(|why| show(&manifest, why))?;
+    let mut table: Table = text.parse().map_err(|why| format!("{why}"))?;
+    absolute(&mut table, &own);
+    let mut made = Table::new();
+    let mut package = Table::new();
+    package.insert("name".into(), "shibac_build_script".into());
+    package.insert("version".into(), "0.0.0".into());
+    package.insert("edition".into(), given.edition.to_string().into());
+    made.insert("package".into(), Value::Table(package));
+    let mut bin = Table::new();
+    bin.insert("name".into(), "shibac_build_script".into());
+    bin.insert("path".into(), script.to_string_lossy().into_owned().into());
+    made.insert("bin".into(), Value::Array(vec![Value::Table(bin)]));
+    if let Some(needs) = table.remove("build-dependencies") {
+        made.insert("dependencies".into(), needs);
+    }
+    let mut targets = Table::new();
+    if let Some(Value::Table(all)) = table.remove("target") {
+        for (name, target) in all {
+            let Value::Table(mut target) = target else {
+                continue;
+            };
+            absolute(&mut target, &own);
+            if let Some(needs) = target.remove("build-dependencies") {
+                let mut one = Table::new();
+                one.insert("dependencies".into(), needs);
+                targets.insert(name, Value::Table(one));
+            }
+        }
+    }
+    made.insert("target".into(), Value::Table(targets));
+    fs::create_dir(at.join("script")).map_err(|why| show(at, why))?;
+    put(&at.join("script/Cargo.toml"), &made.to_string())?;
+
+    let lock = lock_of(given.source, at)?;
+    resolved(given.source, at, lock.as_deref())?;
+    cargo(at, &["build", "--offline", "--locked"], None)?;
+
+    let out = at.join("out");
+    fs::create_dir(&out).map_err(|why| show(&out, why))?;
+    let name = format!("shibac_build_script{}", std::env::consts::EXE_SUFFIX);
+    let mut command = Command::new(at.join("target/debug").join(name));
+    let (root, git) = crate::import_tests::copied(given.source, true, &[], &[], &at.join("copy"))?;
+    // Without a `/` at its end.
+    let copy: PathBuf = root.join(given.dir).components().collect();
+    command.current_dir(&copy).env("OUT_DIR", &out);
+    variables(&mut command, given, &copy)?;
+    let done = command.output().map_err(|why| why.to_string())?;
+    if !done.status.success() {
+        let text = String::from_utf8_lossy(&done.stderr);
+        let why = text.lines().map(str::trim).find(|line| !line.is_empty());
+        return Err(format!("it failed: {}", why.unwrap_or("it says no more")));
+    }
+    let mut files = BTreeMap::new();
+    texts(&out, "", &mut files)?;
+    let real = whole(Path::new(""))?;
+    let canonical = |path: &Path| fs::canonicalize(path).map_err(|why| show(path, why));
+    // The whole one first, as it may end in the other.
+    let (roots, gone) = (
+        [canonical(&root)?, root],
+        [canonical(at)?, at.to_path_buf()],
+    );
+    let mut built = Built {
+        git,
+        ..Built::default()
+    };
+    for (name, mut text) in files {
+        for root in &roots {
+            for (copy, real) in spelled(root).into_iter().zip(spelled(&real)) {
+                text = text.replace(&copy, &real);
+            }
+        }
+        if (gone.iter().flat_map(|at| spelled(at))).any(|at| text.contains(&at)) {
+            built.gone.insert(name.clone());
+        }
+        built.files.insert(name, text);
+    }
+    Ok(built)
+}
+
+/// `path` as it is, and as in a string of Rust, which is longer or the same.
+fn spelled(path: &Path) -> [String; 3] {
+    let path = path.to_string_lossy();
+    // What `canonicalize` gives on Windows.
+    let path = path.strip_prefix(r"\\?\").unwrap_or(&path);
+    let debug = format!("{path:?}");
+    [
+        path.escape_default().to_string(),
+        debug[1..debug.len() - 1].to_string(),
+        path.to_string(),
+    ]
+}
+
+/// What cargo tells a build script.
+fn variables(command: &mut Command, given: &BuildScript<'_>, own: &Path) -> Result<(), String> {
+    let rustc = |args: &[&str]| {
+        let done = Command::new("rustc").args(args).output();
+        let done = done.map_err(|why| format!("`rustc`: {why}"))?;
+        Ok::<_, String>(String::from_utf8_lossy(&done.stdout).into_owned())
+    };
+    let about = rustc(&["-vV"])?;
+    let host = about.lines().find_map(|line| line.strip_prefix("host: "));
+    let host = host.ok_or("`rustc -vV` names no host")?;
+    let mut cfgs: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for line in rustc(&["--print", "cfg"])?.lines() {
+        let (key, value) = line.split_once('=').unwrap_or((line, ""));
+        let list = cfgs.entry(key.to_uppercase()).or_default();
+        list.push(value.trim_matches('"').to_string());
+    }
+    for (key, values) in cfgs {
+        command.env(format!("CARGO_CFG_{key}"), values.join(","));
+    }
+    for name in &given.features {
+        let name = name.to_uppercase().replace('-', "_");
+        command.env(format!("CARGO_FEATURE_{name}"), "1");
+    }
+    let (short, pre) = given.version.split_once('-').unwrap_or((given.version, ""));
+    let mut parts = short.split('+').next().unwrap_or("").split('.');
+    for key in ["MAJOR", "MINOR", "PATCH"] {
+        command.env(
+            format!("CARGO_PKG_VERSION_{key}"),
+            parts.next().unwrap_or("0"),
+        );
+    }
+    command
+        .env("CARGO_PKG_VERSION_PRE", pre.split('+').next().unwrap_or(""))
+        .env("CARGO_PKG_VERSION", given.version)
+        .env("CARGO_PKG_NAME", given.name)
+        .env("CARGO_MANIFEST_DIR", own)
+        .env("CARGO_MANIFEST_PATH", own.join("Cargo.toml"))
+        .env("CARGO", "cargo")
+        .env("RUSTC", "rustc")
+        .env("HOST", host)
+        .env("TARGET", host)
+        .env("PROFILE", "debug")
+        .env("DEBUG", "true")
+        .env("OPT_LEVEL", "0")
+        .env("NUM_JOBS", "1");
+    Ok(())
+}
+
+/// The text files below `dir`, by path.
+fn texts(dir: &Path, below: &str, files: &mut BTreeMap<String, String>) -> Result<(), String> {
+    let show = |why: std::io::Error| format!("`{}`: {why}", dir.display());
+    for entry in fs::read_dir(dir).map_err(show)? {
+        let entry = entry.map_err(show)?;
+        let name = format!("{below}{}", entry.file_name().to_string_lossy());
+        if entry.file_type().map_err(show)?.is_dir() {
+            texts(&entry.path(), &format!("{name}/"), files)?;
+        } else if let Ok(text) = fs::read_to_string(entry.path()) {
+            files.insert(name, text);
+        }
+    }
+    Ok(())
+}
+
 /// The root manifest's shared tables, for a workspace of the crates.
-/// `own` is that of the macro crate, whose patches are still those of the project.
-fn workspace(source: &Path, own: &Path, users: &BTreeSet<usize>) -> Result<String, String> {
+/// `own` is that of the project's crate among them, whose patches are still those of the project.
+fn workspace(source: &Path, own: &Path, members: Vec<Value>) -> Result<String, String> {
     let read = |path: &Path| -> Result<Table, String> {
         let text =
             fs::read_to_string(path).map_err(|why| format!("`{}`: {why}", path.display()))?;
@@ -185,8 +396,6 @@ fn workspace(source: &Path, own: &Path, users: &BTreeSet<usize>) -> Result<Strin
         }
     }
     absolute(&mut table, &base);
-    let probes = users.iter().map(|place| format!("probe{place}").into());
-    let members = [Value::from("macros")].into_iter().chain(probes).collect();
     table.insert("members".into(), Value::Array(members));
     let mut whole = Table::new();
     whole.insert("workspace".into(), Value::Table(table));

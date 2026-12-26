@@ -245,6 +245,7 @@ every_package!(
     rs_tracing_opentelemetry,
     rs_tracing_subscriber,
     rs_tungstenite,
+    rs_unicode_width,
     rs_url,
     rs_uuid,
     rs_webauthn_rs,

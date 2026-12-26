@@ -148,6 +148,18 @@ enum E {
 }
 
 #[test]
+fn a_c_struct_keeps_its_order_in_either_spelling() {
+    for name in ["c", "C"] {
+        let source = format!("#[repr({name})]\nstruct S {{\n    a: i32\n    b: u64\n}}\n");
+        with_ctxt(&source, |ctxt, package| {
+            let ty = ctxt.type_of(find(package, "S")).expect("a type");
+            let layout = layout_of(ctxt, ty);
+            assert_eq!(layout.fields, [0, 8], "{name}: {layout:#?}");
+        });
+    }
+}
+
+#[test]
 fn a_plain_enum_tags_with_the_smallest_int() {
     let source = "\
 enum E {

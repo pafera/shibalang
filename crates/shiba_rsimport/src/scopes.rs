@@ -59,6 +59,8 @@ pub struct Function {
     pub takes_makers: bool,
     /// For each argument after `self`, what its bound `Fn(..)` gives it.
     asks: Vec<Vec<Type>>,
+    /// Which arguments after `self` are futures, and whether those are `'static`.
+    pub futures: Vec<Option<bool>>,
     /// How it takes `self`; `None` if it does not, or if two that may be meant differ.
     pub own: Option<Own>,
     /// Its type parameters, and those of its `impl`.
@@ -204,22 +206,52 @@ fn takes_makers(signature: &syn::Signature) -> bool {
             }
         }
     }
-    let params = (signature.generics.type_params())
-        .filter(|param| {
-            let rules = signature.generics.where_clause.iter();
-            let rules = rules.flat_map(|rules| &rules.predicates);
-            param.bounds.iter().any(is_future)
-                || rules.into_iter().any(|rule| {
-                    matches!(rule, syn::WherePredicate::Type(rule)
-                        if matches!(&rule.bounded_ty, Type::Path(ty) if ty.path.is_ident(&param.ident))
-                            && rule.bounds.iter().any(is_future))
-                })
-        })
-        .map(|param| plain(&param.ident))
-        .collect();
+    let params = waiting(&signature.generics).into_keys().collect();
     let mut found = Makers(&params, false);
     found.visit_signature(signature);
     found.1
+}
+
+/// The type parameters that are futures, and whether each is `'static`.
+fn waiting(generics: &syn::Generics) -> BTreeMap<String, bool> {
+    (generics.type_params())
+        .filter_map(|param| {
+            let rules = generics.where_clause.iter();
+            let rules = rules
+                .flat_map(|rules| &rules.predicates)
+                .filter_map(|rule| match rule {
+                    syn::WherePredicate::Type(rule) => match &rule.bounded_ty {
+                        Type::Path(ty) if ty.path.is_ident(&param.ident) => Some(&rule.bounds),
+                        _ => None,
+                    },
+                    _ => None,
+                });
+            let bounds: Vec<_> = param.bounds.iter().chain(rules.flatten()).collect();
+            (bounds.iter().any(|bound| is_future(bound)))
+                .then(|| (plain(&param.ident), bounds.into_iter().any(is_static)))
+        })
+        .collect()
+}
+
+fn is_static(bound: &syn::TypeParamBound) -> bool {
+    matches!(bound, syn::TypeParamBound::Lifetime(of) if of.ident == "static")
+}
+
+fn futures(signature: &syn::Signature) -> Vec<Option<bool>> {
+    let params = waiting(&signature.generics);
+    (signature.inputs.iter())
+        .filter_map(|input| match input {
+            syn::FnArg::Typed(input) => Some(&*input.ty),
+            syn::FnArg::Receiver(_) => None,
+        })
+        .map(|ty| match ty {
+            Type::ImplTrait(ty) => {
+                (ty.bounds.iter().any(is_future)).then(|| ty.bounds.iter().any(is_static))
+            }
+            Type::Path(ty) => params.get(&plain(ty.path.get_ident()?)).copied(),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The types in the `Fn(..)` bound of each argument after `self`: none if it has no such bound.
@@ -283,6 +315,7 @@ fn function(signature: &syn::Signature, at: &Place, outer: &BTreeSet<String>) ->
         owner: None,
         takes_makers: takes_makers(signature),
         asks: asks(signature),
+        futures: futures(signature),
         own: own(signature),
         params: &params(&signature.generics) | outer,
     }
@@ -474,10 +507,9 @@ pub fn gather<'a>(items: impl Iterator<Item = &'a syn::Item>, at: &Place, block:
             }
             syn::Item::Struct(item) => {
                 kept.params = params(&item.generics);
-                for field in &item.fields {
-                    if let Some(name) = &field.ident {
-                        put_field(&mut kept.fields, plain(name), field.ty.clone());
-                    }
+                for (at, field) in item.fields.iter().enumerate() {
+                    let name = (field.ident.as_ref()).map_or_else(|| at.to_string(), plain);
+                    put_field(&mut kept.fields, name, field.ty.clone());
                 }
                 &item.ident
             }
@@ -1146,6 +1178,10 @@ pub struct Here<'a> {
     pub trial: bool,
     /// Whether it is of an integration test.
     pub apart: bool,
+    /// The new file's path.
+    pub file: String,
+    /// The Rust file's line of each line of the text; none if they are the same.
+    pub lines: Vec<usize>,
 }
 
 impl<'a> Here<'a> {
@@ -1154,6 +1190,8 @@ impl<'a> Here<'a> {
             calls,
             program: at.1.is_empty(),
             trial: false,
+            file: "src/lib.shiba".to_string(),
+            lines: Vec::new(),
             apart: false,
             at,
             blocks: Vec::new(),
@@ -1334,6 +1372,23 @@ impl<'a> Here<'a> {
         let find = |path: &[String]| self.full(path, Want::Type);
         let (ty, refers) = self.calls.inside(ty, 0, &find)?;
         Some((self.held(ty), refers))
+    }
+
+    /// What a loop over `ty`, written here, takes from it.
+    pub fn each(&self, ty: &Type) -> Option<Ty> {
+        match ty {
+            Type::Reference(ty) => self.each(&ty.elem),
+            Type::Paren(ty) => self.each(&ty.elem),
+            Type::Slice(list) => Some(self.held(&list.elem)),
+            Type::Array(list) => Some(self.held(&list.elem)),
+            Type::Path(path) => {
+                let last = path.path.segments.last()?;
+                let vec =
+                    last.ident == "Vec" && self.ty(ty, None) == Ty::Outside(vec!["Vec".into()]);
+                vec.then(|| first_type(last).map(|ty| self.held(ty)))?
+            }
+            _ => None,
+        }
     }
 
     /// As `inside`, for a type that `function` gives.
@@ -1544,6 +1599,22 @@ impl<'a> Here<'a> {
             Expr::MethodCall(call) if is_method(call, "unwrap") || is_method(call, "expect") => {
                 &call.receiver
             }
+            // What the `Some` or `Ok` holds stays what it is.
+            Expr::MethodCall(call)
+                if [
+                    "ok",
+                    "ok_or",
+                    "ok_or_else",
+                    "map_err",
+                    "with_context",
+                    "context",
+                ]
+                .iter()
+                .any(|name| is_method(call, name))
+                    && !matches!(self.call(bare(expr), locals), Called::Own(_)) =>
+            {
+                return self.result(&call.receiver, waited, locals);
+            }
             Expr::Await(wait) => return self.result(&wait.base, true, locals),
             call => {
                 let Called::Own(function) = self.call(call, locals) else {
@@ -1633,6 +1704,7 @@ impl<'a> Here<'a> {
             Expr::Reference(inner) => self.type_of(&inner.expr, locals),
             Expr::Field(field) => match (self.type_of(&field.base, locals), &field.member) {
                 (Ty::Own(key), syn::Member::Named(name)) => self.field(&key, &plain(name)),
+                (Ty::Own(key), syn::Member::Unnamed(at)) => self.field(&key, &at.index.to_string()),
                 // `made().1`
                 (Ty::Unknown, syn::Member::Unnamed(at)) => {
                     match self.result(&field.base, false, locals) {

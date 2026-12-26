@@ -1,0 +1,16 @@
+Ok(8)
+Ok(1)
+Err("c stopped")
+dropped 2
+Some(())
+Some(16)
+Ok(2) Err(4)
+("t", 10)
+Ok(7) Err("10 is too big")
+Ok(9) Ok(10)
+12 [0, 1, 2, 9]
+(6, "quiet")
+Some("ran")
+None
+1
+Ok(7) 1

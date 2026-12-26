@@ -228,6 +228,8 @@ pub const LEAN_OMIT: &[&str] = &[
     // For a package that reads settings; `shibac api std::json` lists them.
     "enum Wanted",
     "fn from_value_fitted",
+    // Named by an attribute that the importer writes.
+    "fn always",
     // `Deserializer::into_iter` steps by it.
     "fn Deserializer<'a>::next_value",
     // The types of a lock's `_result` calls.

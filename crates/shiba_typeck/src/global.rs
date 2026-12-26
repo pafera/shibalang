@@ -104,7 +104,7 @@ impl Repr {
             }
             for arg in &attr.args {
                 match arg.name.name.as_str() {
-                    "c" => repr.c = true,
+                    "c" | "C" => repr.c = true,
                     "transparent" => repr.transparent = true,
                     "packed" => repr.packed = true,
                     name => repr.int = tag_ty(tcx, name),

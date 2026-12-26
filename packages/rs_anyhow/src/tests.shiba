@@ -79,3 +79,13 @@ fn an_error_under_contexts_is_found() {
     assert_eq(error.root_cause().to_string(), found.to_string())
     assert(Error::msg("alone").source().is_none())
 }
+
+#[test]
+fn an_error_is_taken_out_or_given_back() {
+    let why = Error::new(std::io::Error::other("cut")).context("reading").context("starting")
+    let why = why.downcast::<std::fmt::Error>().unwrap_err()
+    assert_eq(why.to_string(), "starting")
+    assert_eq(why.downcast::<std::io::Error>().unwrap().to_string(), "cut")
+    let boxed: Box<dyn std::error::Error + Send + Sync> = Error::msg("no").context("so").into()
+    assert_eq(format("{boxed} {}", boxed.source().unwrap()), "so no")
+}

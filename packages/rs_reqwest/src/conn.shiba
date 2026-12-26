@@ -1,6 +1,7 @@
 //! Connections: sockets, TLS over them, and the pool of idle ones.
 use std::collections::HashMap
 use std::io
+use std::io::AsFd
 use std::net::SocketAddr
 use std::net::ToSocketAddrs
 use std::sync::Arc
@@ -17,6 +18,8 @@ use rs_tokio::sync::oneshot
 use rs_tokio::time
 use tls::TlsOverStream
 
+use pkg::dns::Name
+use pkg::dns::Resolve
 use pkg::error::BoxError
 use pkg::error::ClientError
 use pkg::error::ClientKind
@@ -123,6 +126,54 @@ impl io::Write for Io {
     }
 }
 
+#[cfg(unix)]
+extern "c" {
+    fn setsockopt(fd: i32, level: i32, name: i32, value: *const i32, len: u32) -> i32
+}
+
+/// Has the system ask after `idle` whether the other side is still there.
+#[cfg(unix)]
+fn keep_alive(stream: &TcpStream, idle: Duration) {
+    let fd = stream.raw_fd()
+    let mac = cfg(target_os = "macos")
+    let on = 1_i32
+    let idle = i32::saturating_from(idle.as_secs())
+    unsafe {
+        // SOL_SOCKET, SO_KEEPALIVE
+        if setsockopt(
+            fd,
+            if mac {
+                0xffff
+            } else {
+                1
+            },
+            if mac {
+                8
+            } else {
+                9
+            },
+            &on,
+            4,
+        ) == 0 {
+            // IPPROTO_TCP, TCP_KEEPALIVE or TCP_KEEPIDLE
+            setsockopt(
+                fd,
+                6,
+                if mac {
+                    16
+                } else {
+                    4
+                },
+                &idle,
+                4,
+            )
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn keep_alive(_: &TcpStream, _: Duration) {}
+
 /// Where a request goes.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(package) struct Target {
@@ -138,6 +189,9 @@ pub(package) struct Connector {
     pub(package) nodelay: bool
     /// Addresses of hosts, instead of what DNS says.
     pub(package) known: HashMap<String, Vec<SocketAddr>>
+    pub(package) keepalive: Option<Duration>
+    /// Asked for the addresses of other hosts.
+    pub(package) resolver: Option<Arc<dyn Resolve>>
     pub(package) user_agent: Option<HeaderValue>
 }
 
@@ -176,13 +230,13 @@ impl Connector {
     }
     fn open(&self, to: &Target, through: Option<&Server>) -> Result<Conn, BoxError> {
         let Some(proxy) = through else {
-            let mut conn = self.tcp(&to.host, to.port)?
+            let mut conn = self.tcp(&to.host, to.port, to.secure)?
             if to.secure {
                 conn = conn.with_tls(&to.host)?
             }
             return Ok(conn)
         }
-        let mut conn = self.tcp(&proxy.host, proxy.port)?
+        let mut conn = self.tcp(&proxy.host, proxy.port, proxy.secure)?
         if proxy.secure {
             conn = conn.with_tls(&proxy.host)?
         }
@@ -194,8 +248,8 @@ impl Connector {
         }
         Ok(conn)
     }
-    fn tcp(&self, host: &str, port: u16) -> Result<Conn, BoxError> {
-        let addresses = self.look_up(host, port)?
+    fn tcp(&self, host: &str, port: u16, secure: bool) -> Result<Conn, BoxError> {
+        let addresses = self.look_up(host, port, secure)?
         // The time to connect is divided between the addresses, so that each has a turn.
         let limit = self.timeout.map(
             fn(limit) { limit / u32::saturating_from(addresses.len().max(1)) },
@@ -234,6 +288,9 @@ impl Connector {
                 match made {
                     Ok(stream) => {
                         let _ = stream.set_nodelay(self.nodelay)
+                        if let Some(idle) = self.keepalive {
+                            keep_alive(&stream, idle)
+                        }
                         return Ok(Conn::over(stream))
                     }
                     Err(e) => last = Some(ConnectError::tcp(*address, e))
@@ -251,7 +308,7 @@ impl Connector {
             }
         }
     }
-    fn look_up(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, BoxError> {
+    fn look_up(&self, host: &str, port: u16, secure: bool) -> Result<Vec<SocketAddr>, BoxError> {
         if let Some(known) = self.known.get(host) {
             return Ok(
                 known.iter().map(
@@ -265,7 +322,34 @@ impl Connector {
                 ).collect(),
             )
         }
-        let found = if std::net::IpAddr::parse(host).is_some() || host == "localhost" {
+        let is_address = std::net::IpAddr::parse(host).is_some()
+        if let Some(resolver) = self.resolver.as_ref().filter(fn(_) { !is_address }) {
+            let found = resolver.resolve(Name { text: host.to_string() })
+            let found = match found() {
+                Ok(found) => found
+                Err(e) => return Err(Box::new(ConnectError::dns(e)))
+            }
+            // A port in the URL is taken before that of an address.
+            let given = port != if secure {
+                443
+            } else {
+                80
+            }
+            let list: Vec<SocketAddr> = found.map(
+                fn(a) {
+                    if given || a.port() == 0 {
+                        SocketAddr::new(a.ip(), port)
+                    } else {
+                        a
+                    }
+                },
+            ).collect()
+            if list.is_empty() {
+                return Err(Box::new(ConnectError::dns(io::Error::other("the host has no address"))))
+            }
+            return Ok(list)
+        }
+        let found = if is_address || host == "localhost" {
             (host, port).to_socket_addrs()
         } else {
             // On a thread of its own: a timeout cannot end a lookup, only the wait for it.

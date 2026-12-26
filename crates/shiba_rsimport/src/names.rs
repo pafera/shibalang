@@ -118,6 +118,8 @@ pub struct Written {
     pub global: bool,
     /// Followed by `!`.
     pub call: bool,
+    /// Followed by `(..)`.
+    pub applied: bool,
     /// `<..>` or `::<..>` after it.
     pub generics: Option<Range<usize>>,
     pub line: usize,
@@ -189,6 +191,8 @@ fn scan(tokens: TokenStream, skip: &[Range<usize>], attribute: bool, found: &mut
                     global,
                     // `a != b` is not a macro.
                     call: is_punct(tokens.get(at), '!') && !is_punct(tokens.get(at + 1), '='),
+                    applied: matches!(tokens.get(at), Some(TokenTree::Group(group))
+                        if group.delimiter() == Delimiter::Parenthesis),
                     generics: generics(&tokens, open)
                         .map(|end| tokens[at].span().byte_range().start..end),
                     line,
@@ -289,6 +293,8 @@ pub struct Crate {
     pub heads: BTreeSet<String>,
     /// The types, traits, modules and aliases it defines.
     pub defined: BTreeSet<String>,
+    /// The length of each constant array of a type, as `Type::NAME`; `None` if two differ.
+    pub lengths: BTreeMap<String, Option<usize>>,
     /// The variants of its enums.
     pub variants: BTreeSet<String>,
     /// Where each name brought in by `use` comes from.
@@ -320,6 +326,41 @@ pub struct Crate {
     pub froms: BTreeSet<(String, String)>,
 }
 
+struct Lengths<'a>(&'a mut BTreeMap<String, Option<usize>>);
+
+impl<'ast> Visit<'ast> for Lengths<'_> {
+    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+        let syn::Type::Path(of) = &*item.self_ty else {
+            return;
+        };
+        for inner in &item.items {
+            let syn::ImplItem::Const(inner) = inner else {
+                continue;
+            };
+            let length = match (&inner.ty, &inner.expr) {
+                (syn::Type::Array(ty), _) => match &ty.len {
+                    syn::Expr::Lit(syn::ExprLit {
+                        lit: syn::Lit::Int(length),
+                        ..
+                    }) => length.base10_parse().ok(),
+                    _ => None,
+                },
+                (syn::Type::Reference(_), syn::Expr::Reference(list)) => match &*list.expr {
+                    syn::Expr::Array(list) => (!list.to_token_stream().to_string().contains("cfg"))
+                        .then_some(list.elems.len()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(last) = of.path.segments.last() {
+                (self.0.entry(format!("{}::{}", last.ident, inner.ident)))
+                    .and_modify(|known| *known = known.filter(|known| length == Some(*known)))
+                    .or_insert(length);
+            }
+        }
+    }
+}
+
 impl Crate {
     /// Add one file of the crate.
     pub fn add(&mut self, file: &syn::File, tokens: TokenStream) {
@@ -346,6 +387,7 @@ impl Crate {
         }
         .visit_file(file);
         Variants(&mut self.variants).visit_file(file);
+        Lengths(&mut self.lengths).visit_file(file);
         Typed(self).visit_file(file);
         let mut sorts = Sorts {
             scope: Scope::of(file),

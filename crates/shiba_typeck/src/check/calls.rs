@@ -1275,12 +1275,12 @@ impl Checker<'_, '_> {
                         };
                         format!("`fn {nearest}({}){output}`; ", inputs.join(", "))
                     });
+                    let hint =
+                        os_text_method(self.tcx(), name.name.as_str(), self.peel_refs(resolved))
+                            .map_or_else(|| self.api_hint(resolved), str::to_string);
                     diag = diag
                         .with_fix(Fix::replace(name.span, nearest).likely())
-                        .with_extra(
-                            "note",
-                            format!("{}{}", sig.unwrap_or_default(), self.api_hint(resolved)),
-                        );
+                        .with_extra("note", format!("{}{hint}", sig.unwrap_or_default()));
                 } else if let Some(note) =
                     os_text_method(self.tcx(), name.name.as_str(), self.peel_refs(resolved))
                 {

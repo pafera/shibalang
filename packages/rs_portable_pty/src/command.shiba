@@ -18,9 +18,9 @@ pub struct CommandBuilder {
 
 impl CommandBuilder {
     /// `program`, with this program's environment.
-    pub fn new<S>(program: S) -> CommandBuilder where S: Into<OsString> {
+    pub fn new<S>(program: S) -> CommandBuilder where S: AsOsStr {
         let mut builder = CommandBuilder::new_default_prog()
-        builder.args.push(program.into())
+        builder.args.push(OsString::from(program))
         builder
     }
     /// A program and its arguments.
@@ -42,13 +42,13 @@ impl CommandBuilder {
         self.args.is_empty()
     }
     /// Panics for the user's shell, which takes no arguments.
-    pub fn arg<S>(&mut self, arg: S) where S: Into<OsString> {
+    pub fn arg<S>(&mut self, arg: S) where S: AsOsStr {
         if self.is_default_prog() {
             panic("attempted to add args to a default_prog builder")
         }
-        self.args.push(arg.into())
+        self.args.push(OsString::from(arg))
     }
-    pub fn args<I, S>(&mut self, args: I) where I: IntoIterator<Item = S>, S: Into<OsString> {
+    pub fn args<I, S>(&mut self, args: I) where I: IntoIterator<Item = S>, S: AsOsStr {
         for arg in args {
             self.arg(arg)
         }
@@ -59,21 +59,21 @@ impl CommandBuilder {
     pub fn get_argv_mut(&mut self) -> &mut Vec<OsString> {
         &mut self.args
     }
-    pub fn env<K, V>(&mut self, key: K, value: V) where K: Into<OsString>, V: Into<OsString> {
-        self.envs.insert(key.into(), value.into())
+    pub fn env<K, V>(&mut self, key: K, value: V) where K: AsOsStr, V: AsOsStr {
+        self.envs.insert(OsString::from(key), OsString::from(value))
     }
-    pub fn env_remove<K>(&mut self, key: K) where K: Into<OsString> {
-        self.envs.remove(&key.into())
+    pub fn env_remove<K>(&mut self, key: K) where K: AsOsStr {
+        self.envs.remove(&OsString::from(key))
     }
     pub fn env_clear(&mut self) {
         self.envs.clear()
     }
-    pub fn get_env<K>(&self, key: K) -> Option<&OsString> where K: Into<OsString> {
-        self.envs.get(&key.into())
+    pub fn get_env<K>(&self, key: K) -> Option<&OsString> where K: AsOsStr {
+        self.envs.get(&OsString::from(key))
     }
     /// The folder to start in; the user's own unless set.
-    pub fn cwd<D>(&mut self, dir: D) where D: Into<OsString> {
-        self.cwd = Some(dir.into())
+    pub fn cwd<D>(&mut self, dir: D) where D: AsOsStr {
+        self.cwd = Some(OsString::from(dir))
     }
     pub fn clear_cwd(&mut self) {
         self.cwd = None

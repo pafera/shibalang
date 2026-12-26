@@ -1234,6 +1234,7 @@ fn Formatter::pad_integral
 struct FromFn
 fn from_fn
 [io]
+trait IsTerminal
 struct Take
 fn Take<R>::limit
 fn Take<R>::set_limit
@@ -1371,6 +1372,10 @@ fn Metadata::is_symlink
 fn Metadata::file_type
 fn Metadata::ctime
 fn Metadata::mtime
+fn Metadata::atime
+fn Metadata::atime_nsec
+fn Metadata::ctime_nsec
+fn Metadata::mtime_nsec
 struct DirEntry
 fn DirEntry::path
 fn DirEntry::file_type
@@ -1397,6 +1402,13 @@ fn UdpSocket::send
 fn UdpSocket::recv
 fn UdpSocket::peer_addr
 [json]
+fn Object::with_capacity
+enum Category
+fn JsonError::classify
+fn JsonError::is_io
+fn JsonError::is_syntax
+fn JsonError::is_data
+fn JsonError::is_eof
 fn Object::clear
 fn Object::entry
 fn Object::iter_mut

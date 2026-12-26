@@ -23,7 +23,8 @@ so does dropping a response that is not read to its end.
 
 - `Client` and `ClientBuilder`: `timeout`, `connect_timeout`, `read_timeout`, `redirect`,
   `gzip`, `deflate`, `user_agent`, `default_headers`, `proxy`, `no_proxy`, `referer`,
-  `https_only`, `resolve`, the size and the timeout of the pool; `get` and the other methods,
+  `https_only`, `resolve`, `dns_resolver` with `dns::Resolve`, `tcp_keepalive` (not on
+  Windows), the size and the timeout of the pool; `get` and the other methods,
   `request`, `execute`.
 - `RequestBuilder` and `Request`: `header`, `headers`, `basic_auth`, `bearer_auth`, `query`,
   `form`, `json`, `multipart`, `body`, `timeout`, `version`, `build`, `try_clone`.
@@ -43,7 +44,8 @@ Differences from Rust:
 
 - HTTP/1.1 only, also with a server that knows HTTP/2.
 - Certificates are checked by the package [`tls`](../tls/README.md), with the roots of the
-  system, whatever TLS feature the program names. The texts of TLS errors differ.
+  system, whatever TLS feature the program names, and always: `danger_accept_invalid_certs(true)`
+  makes `build` fail. The texts of TLS errors differ.
 - A header that a redirect to another host drops (`authorization`, `cookie`,
   `proxy-authorization`) stays dropped. In the crate it comes back at the next redirect that
   stays on that other host. They are also dropped from https to http on the same port, where
