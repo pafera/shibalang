@@ -1,0 +1,26 @@
+trait Base<K> {
+    type Out
+}
+
+trait Mid<K>: Base<K> + Base<u8> {}
+
+struct Q
+
+impl Base<u8> for Q {
+    type Out = u64
+}
+
+impl Base<u16> for Q {
+    type Out = u64
+}
+
+impl Mid<u16> for Q {}
+
+fn opaque() -> impl Mid<u16, Out = u64> {
+//~ E0409 19:1
+    Q
+}
+
+fn main() {
+    let q = opaque()
+}

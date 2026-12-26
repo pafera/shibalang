@@ -54,7 +54,8 @@ impl Binding {
         }
         let mut all = crate::check::elaborate(ctxt, vec![self.bound.clone()])
             .into_iter()
-            .filter(|bound| bound.trait_ == trait_);
+            // Not one on `Self::Item`, which a trait can ask for as well.
+            .filter(|bound| bound.trait_ == trait_ && bound.self_ty == self.bound.self_ty);
         let found = all.next()?;
         all.next().is_none().then_some(found)
     }

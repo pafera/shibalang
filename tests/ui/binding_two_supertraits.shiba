@@ -1,0 +1,51 @@
+trait Base<K> {
+    type Out
+    fn b(&self) -> Self::Out
+}
+
+trait Mid<K>: Base<K> + Base<u8> {}
+
+fn generic<K, T>(t: &T) where T: Mid<K, Out = u64> {}
+//~ E0409 8:41
+
+fn known<T>(t: &T) where T: Mid<u16, Out = u64> {}
+//~ E0409 11:38
+
+fn arg(t: &impl Mid<u16, Out = u64>) {}
+//~ E0409 14:26
+
+trait Top: Mid<u16, Out = u64> {}
+//~ E0409 17:21
+
+struct Q
+
+impl Base<u8> for Q {
+    type Out = u64
+    fn b(&self) -> u64 {
+        77
+    }
+}
+
+impl Mid<u8> for Q {}
+
+trait Tab<K> {
+    type In: Mid<K, Out = fn() -> u64>
+//~ E0409 32:21
+    fn t(&self) -> Self::In
+}
+
+impl Tab<u8> for Q {
+    type In = Q
+    fn t(&self) -> Q {
+        Q
+    }
+}
+
+fn call<T>(t: &T) -> fn() -> u64 where T: ?Sized + Tab<u8> {
+    t.t().b()
+}
+
+fn main() {
+    let d: Box<dyn Tab<u8, In = Q>> = Box::new(Q)
+    println("{}", call(&*d)())
+}

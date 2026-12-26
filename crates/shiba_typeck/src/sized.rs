@@ -2,7 +2,8 @@
 
 use rustc_hash::FxHashSet;
 use shiba_diag::{codes, Diagnostic, ErrorSink};
-use shiba_hir::{DefId, DefKind};
+use shiba_hir::{DefId, DefKind, HirTraitRef, ItemKind, Package, WhereBound};
+use shiba_span::Span;
 use shiba_types::{Ty, TyKind};
 
 use crate::binding::Binding;
@@ -137,8 +138,14 @@ pub(crate) fn sized_args(ctxt: &GlobalCtxt<'_>, scope: Scope<'_>, sink: &mut Err
                 check_ty(ctxt, arg, data.span, sink);
             }
         }
-        for &Binding { value, .. } in ctxt.own_bindings(id) {
-            check_ty(ctxt, value, data.span, sink);
+        for binding in ctxt.own_bindings(id) {
+            check_ty(ctxt, binding.value, data.span, sink);
+            let mut written = trait_refs(ctxt.pkg(), id)
+                .filter(|of| of.trait_ == binding.bound.trait_)
+                .flat_map(|of| &of.bindings);
+            let written = written.find(|written| written.assoc == binding.assoc);
+            let span = written.map_or(data.span, |written| written.span);
+            check_binding(ctxt, binding, span, sink);
         }
         // A `const`, `static` or associated const names a type too.
         if matches!(
@@ -159,6 +166,38 @@ pub(crate) fn sized_args(ctxt: &GlobalCtxt<'_>, scope: Scope<'_>, sink: &mut Err
             }
         }
     }
+}
+
+/// The bounds written in the where-clauses of `id`, and a trait's or associated type's own.
+fn trait_refs(pkg: &Package, id: DefId) -> impl Iterator<Item = &HirTraitRef> {
+    let (where_, own): (&[WhereBound], &[HirTraitRef]) = match pkg.item(id) {
+        Some(ItemKind::Fn(sig) | ItemKind::ExternFn(sig)) => (&sig.where_, &[]),
+        Some(ItemKind::Impl(def)) => (&def.where_, &[]),
+        Some(ItemKind::Struct(def)) => (&def.where_, &[]),
+        Some(ItemKind::Enum(def)) => (&def.where_, &[]),
+        Some(ItemKind::Trait(def)) => (&def.where_, &def.supertraits),
+        Some(ItemKind::TypeAlias(alias)) => (&[], &alias.bounds),
+        _ => (&[], &[]),
+    };
+    where_.iter().flat_map(|bound| &bound.traits).chain(own)
+}
+
+/// A binding names one associated type. In `T: Mid<K, Out = u8>`, where `Mid<K>` has the
+/// supertraits `Base<K>` and `Base<u8>`, it does not say whose `Out` is meant.
+fn check_binding(ctxt: &GlobalCtxt<'_>, binding: &Binding, span: Span, sink: &mut ErrorSink) {
+    if binding.reference(ctxt).is_some() {
+        return;
+    }
+    let pkg = ctxt.pkg();
+    let name = |id: DefId| pkg.def(id).name;
+    let (assoc, trait_) = (name(binding.assoc), name(binding.bound.trait_));
+    let Some(base) = pkg.def(binding.assoc).parent.map(name) else {
+        return;
+    };
+    let message = format!(
+        "associated type `{assoc}` is ambiguous in `{trait_}`: it has the supertrait `{base}` with different arguments; bind it in a bound of its own, `{base}<.., {assoc} = ..>`"
+    );
+    sink.emit(Diagnostic::error(codes::E0409, span, message));
 }
 
 /// [`sized_args`] for one type: every `Adt` in it whose head does not take
@@ -218,8 +257,9 @@ fn check_ty(ctxt: &GlobalCtxt<'_>, ty: Ty, span: shiba_span::Span, sink: &mut Er
                     check_ty(ctxt, arg, span, sink);
                 }
             }
-            for Binding { value, .. } in bounds.bindings {
-                check_ty(ctxt, value, span, sink);
+            for binding in bounds.bindings {
+                check_ty(ctxt, binding.value, span, sink);
+                check_binding(ctxt, &binding, span, sink);
             }
         }
         // `dyn Iterator<Item = Vec<str>>`: the bounds' type arguments and the

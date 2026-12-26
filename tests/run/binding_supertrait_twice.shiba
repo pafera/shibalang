@@ -1,0 +1,81 @@
+//! stdout:
+//! 77 77
+//! 77 b
+//! b 7
+//! exit: 0
+// A supertrait at two arguments has two `Out`s, and a binding has to say which one it means.
+// These do, or bind nothing.
+trait Base<K> {
+    type Out
+    fn b(&self, k: K) -> Self::Out
+}
+
+trait Left<K>: Base<K> {}
+
+trait Right: Base<u8> {}
+
+trait Mid<K>: Left<K> + Right + Base<u8> {}
+
+trait Two<K>: Base<K> + Base<u8> {}
+
+trait Item: Base<u8> {
+    type In: Base<bool, Out = i64>
+}
+
+struct Q
+
+impl Base<u8> for Q {
+    type Out = u64
+    fn b(&self, k: u8) -> u64 {
+        77
+    }
+}
+
+impl Base<bool> for Q {
+    type Out = String
+    fn b(&self, k: bool) -> String {
+        "b".to_string()
+    }
+}
+
+impl Base<bool> for i64 {
+    type Out = i64
+    fn b(&self, k: bool) -> i64 {
+        *self
+    }
+}
+
+impl Left<u8> for Q {}
+
+impl Right for Q {}
+
+impl Mid<u8> for Q {}
+
+impl Two<bool> for Q {}
+
+impl Item for Q {
+    type In = i64
+}
+
+fn same<T>(t: &T) -> u64 where T: Mid<u8, Out = u64> {
+    t.b(1)
+}
+
+fn unbound<T>(t: &T) -> (<T as Base<u8>>::Out, <T as Base<bool>>::Out) where T: Two<bool> {
+    (t.b(1u8), t.b(true))
+}
+
+fn named<T>(t: &T) -> String where T: Two<bool> + Base<bool, Out = String> {
+    t.b(true)
+}
+
+fn item<T>(t: &T, item: T::In) -> i64 where T: Item<Out = u64> {
+    item.b(true)
+}
+
+fn main() {
+    let (n, s) = unbound(&Q)
+    println("{} {}", same(&Q), same::<Q>(&Q))
+    println("{n} {s}")
+    println("{} {}", named(&Q), item(&Q, 7))
+}
