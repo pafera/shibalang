@@ -1279,6 +1279,50 @@ fn requirements_no_version_meets_are_a_conflict() {
 }
 
 #[test]
+fn a_path_package_stands_in_for_the_registrys() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let index = dir.path().join("registry");
+    std::fs::create_dir_all(&index).expect("registry");
+    publish(&index, "left", "1.0.0");
+    let _env = env_for(&dir.path().join("home"), Some(&index));
+    let app = |own: &str| {
+        tree(&[
+            // `a` comes first, so its requirement is seen before the directory.
+            (
+                "shiba.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\na = { path = \"a\" }\nb = { path = \"b\" }\n",
+            ),
+            ("src/main.shiba", "fn main() {\n    return\n}\n"),
+            (
+                "a/shiba.toml",
+                "[package]\nname = \"a\"\nversion = \"0.1.0\"\n\n[dependencies]\nleft = \"1\"\n",
+            ),
+            (
+                "b/shiba.toml",
+                "[package]\nname = \"b\"\nversion = \"0.1.0\"\n\n[dependencies]\nleft = { path = \"../left\" }\n",
+            ),
+            (
+                "left/shiba.toml",
+                &format!("[package]\nname = \"left\"\nversion = \"{own}\"\n"),
+            ),
+        ])
+    };
+    let one = app("1.0.5");
+    let mut sink = ErrorSink::new();
+    let packages = resolve(one.path(), &mut sink).expect("a graph");
+    assert_eq!(left_version(&packages), "1.0.5");
+    assert_eq!(packages.len(), 4);
+    assert!((packages.iter()).all(|one| !matches!(one.source, crate::Source::Registry { .. })));
+    // Out of the range asked for: both are there, or the same range clashes.
+    let two = app("2.0.0");
+    let packages = resolve(two.path(), &mut sink).expect("a graph");
+    assert_eq!(packages.len(), 5);
+    let old = app("1.0.0-rc.1");
+    assert!(resolve(old.path(), &mut sink).is_none());
+    assert_eq!(codes(&sink), ["E1007"]);
+}
+
+#[test]
 fn the_lock_pins_the_version() {
     let dir = tempfile::tempdir().expect("tempdir");
     let index = dir.path().join("registry");

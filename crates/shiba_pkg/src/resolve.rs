@@ -1,6 +1,6 @@
 //! Walking a manifest's dependencies: a directory, a repository or a registry.
 
-use std::collections::HashMap;
+use std::collections::hash_map::{Entry, HashMap};
 use std::path::{Path, PathBuf};
 
 use rustc_hash::FxHashMap;
@@ -170,6 +170,7 @@ pub fn resolve_in(
     // with every requirement seen so far until it finds no new one.
     let mut indexes = registry::IndexCache::new();
     let mut wanted = Wanted::default();
+    let mut local = Local::default();
     for round in 0.. {
         let mut scratch = ErrorSink::new();
         let mut scratch_sources = sources.clone();
@@ -178,6 +179,7 @@ pub fn resolve_in(
             sources: &mut scratch_sources,
             options,
             wanted: &wanted,
+            local: &local,
             seen: Wanted::default(),
             indexes: &mut indexes,
             packages: Vec::new(),
@@ -185,11 +187,20 @@ pub fn resolve_in(
             stack: Vec::new(),
             names: FxHashMap::default(),
             ids: FxHashMap::default(),
+            found_local: Local::default(),
         };
         let found = resolver.visit(root, Source::Root);
         let seen = std::mem::take(&mut resolver.seen);
         let packages = std::mem::take(&mut resolver.packages);
+        let found_local = std::mem::take(&mut resolver.found_local);
         let mut grew = false;
+        for (key, found) in found_local {
+            // The first place stays, so that the walks come to an end.
+            if let Entry::Vacant(slot) = local.entry(key) {
+                slot.insert(found);
+                grew = true;
+            }
+        }
         for (key, reqs) in seen {
             let held = wanted.entry(key).or_default();
             for req in reqs {
@@ -291,12 +302,19 @@ pub fn enable_features(
 /// Every registry requirement on a package, by registry URL and name.
 type Wanted = FxHashMap<(String, String), Vec<VersionReq>>;
 
+/// The directory and version of each `path` package, by name and major.
+type Local = FxHashMap<(String, u64), (PathBuf, Version)>;
+
 struct Resolver<'a> {
     sink: &'a mut ErrorSink,
     sources: &'a mut SourceMap,
     options: &'a ResolveOptions,
     /// The requirements the previous walk found.
     wanted: &'a Wanted,
+    /// The `path` packages the previous walks found: they stand in for the registry's.
+    local: &'a Local,
+    /// The ones this walk finds.
+    found_local: Local,
     /// The requirements this walk finds.
     seen: Wanted,
     indexes: &'a mut registry::IndexCache,
@@ -359,6 +377,12 @@ impl Resolver<'_> {
         manifest
             .bins
             .retain(|bin| !(bin.inferred && bin.path == Path::new("src/main.shiba")));
+        if source == Source::Path {
+            let package = &manifest.package;
+            (self.found_local)
+                .entry((package.name.clone(), package.version.major))
+                .or_insert_with(|| (root.clone(), package.version.clone()));
+        }
         let major = manifest.package.version.major;
         match self.names.get(&(name.clone(), major)) {
             Some(first) if *first != root => {
@@ -556,6 +580,17 @@ impl Resolver<'_> {
             DepSpec::Registry {
                 version, registry, ..
             } => {
+                let mut near: Vec<_> = (self.local.iter())
+                    .filter(|((name, _), (_, own))| {
+                        name == dependency.package_name() && version.matches(own)
+                    })
+                    .map(|(_, (root, own))| (own, root))
+                    .collect();
+                // Two majors may satisfy an open range.
+                near.sort();
+                if let Some((_, root)) = near.pop() {
+                    return Some((root.clone(), Source::Path));
+                }
                 let found = match registry::find(registry.as_deref()) {
                     Ok(found) => found,
                     Err(why) => {
