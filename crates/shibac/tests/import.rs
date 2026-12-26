@@ -1129,3 +1129,269 @@ fn import_runs_no_script_of_a_package_it_uses() {
     let (code, _, all) = shibac(&dir.path().join("a"), &["check"]);
     assert!(code != 0 && all.contains("it ran"), "{all}");
 }
+
+/// Import with `--run-tests`: the data, `PORT.md`, and all that was printed. The source
+/// must not change.
+fn compare(dir: &TempDir, more: &[&str], env: &[(&str, &str)]) -> (Value, String, String) {
+    let before = contents(&dir.path().join("rs"));
+    let args = [
+        &["import", "rs", "out", "--no-fix", "--run-tests", "--json"],
+        more,
+    ]
+    .concat();
+    let output = crate::shibac_cmd()
+        .current_dir(dir.path())
+        .args(args)
+        .envs(env.iter().copied())
+        .output()
+        .expect("run shibac");
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let all = format!("{text}{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.status.code(), Some(0), "{all}");
+    assert_eq!(before, contents(&dir.path().join("rs")), "the source moved");
+    let json: Value = serde_json::from_str(text.trim()).expect("JSON");
+    let port = fs::read_to_string(dir.path().join("out/PORT.md")).expect("read");
+    (json["data"]["tests"].clone(), port, all)
+}
+
+/// The numbers of `compared`, `same`, `differ`, `both_fail` and `ignored`.
+fn counts(tests: &Value) -> [u64; 5] {
+    ["compared", "same", "differ", "both_fail", "ignored"]
+        .map(|key| tests[key].as_u64().unwrap_or(u64::MAX))
+}
+
+#[test]
+fn import_runs_the_tests_of_a_workspace_on_both_sides() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[workspace]\nmembers = [\"one\", \"two\"]\nresolver = \"2\"\n",
+        ),
+        (
+            "rs/one/Cargo.toml",
+            "[package]\nname = \"one\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+             [features]\ndefault = [\"more\"]\nmore = []\nrest = []\n",
+        ),
+        (
+            "rs/one/src/lib.rs",
+            "mod deep;\n\npub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\n#[cfg(test)]\n\
+             mod tests {\n    use super::*;\n\n    #[test]\n    fn adds() {\n        \
+             assert_eq!(add(1, 2), 3);\n    }\n\n    #[cfg(feature = \"more\")]\n    #[test]\n    \
+             fn more() {}\n\n    #[cfg(feature = \"rest\")]\n    #[test]\n    fn rest() {}\n}\n",
+        ),
+        (
+            "rs/one/src/deep.rs",
+            "#[test]\nfn here() {\n    std::fs::write(\"left.txt\", \"x\").unwrap();\n}\n",
+        ),
+        (
+            "rs/one/tests/api.rs",
+            "mod common;\n\n#[test]\nfn adds() {\n    assert_eq!(one::add(2, 2), \
+             common::four());\n}\n",
+        ),
+        (
+            "rs/one/tests/common/mod.rs",
+            "pub fn four() -> i32 {\n    4\n}\n",
+        ),
+        (
+            "rs/two/Cargo.toml",
+            "[package]\nname = \"two\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+             [dependencies]\none = { path = \"../one\" }\n",
+        ),
+        (
+            "rs/two/src/main.rs",
+            "fn main() {\n    println!(\"{}\", one::add(1, 1));\n}\n\n#[test]\nfn runs() {\n    \
+             assert_eq!(one::add(1, 1), 2);\n}\n",
+        ),
+    ]);
+    let (tests, port, all) = compare(&dir, &[], &[]);
+    assert_eq!(counts(&tests), [5, 5, 0, 0, 0], "{all}");
+    assert_eq!(tests["only_shiba"], 0, "{all}");
+    assert!(
+        port.contains("5 tests compared: 5 pass in both, 0 only in Rust"),
+        "{port}"
+    );
+    assert!(!port.contains("--run-tests"), "{port}");
+}
+
+#[test]
+fn import_lists_the_tests_that_differ() {
+    // An integer that nothing gives a type is `i64` in shiba, so `big` is positive there.
+    let source = r#"
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn same() {}
+
+    #[test]
+    fn differs() {
+        let big = 1 << 31;
+        assert!(big < 0, "a `b`\u{1b}[31m | c\nsecond");
+    }
+
+    #[test]
+    #[ignore]
+    fn later() {
+        panic!("not run");
+    }
+
+    #[test]
+    fn wrong() {
+        assert_eq!(1 + 1, 3);
+    }
+
+    #[test]
+    fn hangs() {
+        let big = 1 << 31;
+        if big > 0 {
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    }
+
+    #[test]
+    fn hangs_in_both() {
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+}
+"#;
+    let dir = tree(&[APP, ("rs/src/lib.rs", source)]);
+    let (tests, port, all) = compare(&dir, &[], &[("SHIBA_TEST_TIMEOUT_SECS", "5")]);
+    assert_eq!(counts(&tests), [6, 1, 2, 2, 1], "{all}");
+    let kinds: Vec<_> = (tests["differences"].as_array().expect("differences").iter())
+        .map(|one| (one["rust"].as_str(), one["kind"].as_str()))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (Some("tests::differs"), Some("fails")),
+            (Some("tests::hangs"), Some("times out"))
+        ],
+        "{all}"
+    );
+    let line = port.lines().find(|line| line.contains("tests::differs"));
+    let line = line.unwrap_or_else(|| panic!("{port}"));
+    assert!(line.contains("fails, `src/lib.shiba:"), "{line}");
+    assert!(
+        line.contains("a 'b'[31m | c") && !line.contains("second"),
+        "{line}"
+    );
+    assert!(
+        !port.contains('\u{1b}') && !port.contains("tests::wrong"),
+        "{port}"
+    );
+}
+
+/// Each run of the test finds what the one before left.
+#[test]
+fn import_runs_a_failed_test_again_alone() {
+    let source = r#"
+#[test]
+fn second_time() {
+    let big = 1 << 31;
+    let side = if big < 0 { "rs" } else { "shiba" };
+    let mark = format!("{}/{side}", std::env::var("MARK_DIR").unwrap());
+    let before = std::path::Path::new(&mark).exists();
+    std::fs::write(&mark, "x").unwrap();
+    assert!(before);
+}
+"#;
+    let dir = tree(&[APP, ("rs/src/lib.rs", source), ("marks/x", "")]);
+    let marks = dir.path().join("marks");
+    let marks = marks.to_str().expect("UTF-8");
+    let (tests, port, all) = compare(&dir, &[], &[("MARK_DIR", marks)]);
+    assert_eq!(counts(&tests), [1, 1, 0, 0, 0], "{all}");
+    assert!(port.contains("`app`: `second_time` passes alone"), "{port}");
+}
+
+/// What cannot be compared is a line, and the import still succeeds.
+#[test]
+fn import_says_why_the_tests_were_not_run() {
+    let test = "#[test]\nfn one() {}\n";
+    let broken = "#[cfg(not(any()))]\nconst _: () = assert!(!cfg!(test));\n#[test]\nfn one() {}\n";
+    let errors = "pub fn f() -> u8 {\n    nowhere::f()\n}\n#[test]\nfn one() {}\n";
+    for (source, path, why) in [
+        (test, Some(""), "`cargo` is not installed"),
+        (
+            broken,
+            None,
+            "The Rust tests of `app` were not run: cargo says `error",
+        ),
+        (errors, None, "`app` has errors: its tests were not run (1)"),
+    ] {
+        let dir = tree(&[APP, ("rs/src/lib.rs", source)]);
+        let env: Vec<_> = path.map(|path| ("PATH", path)).into_iter().collect();
+        let (tests, port, all) = compare(&dir, &[], &env);
+        assert_eq!(tests["compared"], 0, "{all}");
+        assert!(port.contains(why), "{why}: {port}");
+    }
+    let dir = tree(&[APP, ("rs/src/lib.rs", test)]);
+    let (code, json, all) = shibac(dir.path(), &["import", "rs", "out", "--json"]);
+    assert!(code == 0 && json["data"]["tests"].is_null(), "{all}");
+    let port = fs::read_to_string(dir.path().join("out/PORT.md")).expect("read");
+    assert!(port.contains("--run-tests"), "{port}");
+}
+
+/// A library with programs, a crate outside the project, and a test whose
+/// child process hangs.
+#[test]
+fn import_finds_each_test_where_it_went() {
+    // Of this run: another may be beside it.
+    let nap = format!("86.{}", std::process::id());
+    let inner =
+        "#[test]\nfn deep() {\n    let big = 1 << 31;\n    assert!(big < 0);\n}\n\n#[test]\n\
+             fn child() {\n    std::process::Command::new(\"sleep\").arg(\"NAP\").status()\
+             .unwrap();\n}\n"
+            .replace("NAP", &nap);
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+             [dependencies]\nfar = { path = \"../x/far\" }\n",
+        ),
+        (
+            "rs/src/lib.rs",
+            "#[cfg(not(windows))]\nmod inner;\n\npub fn seven() -> i32 {\n    far::seven()\n}\n",
+        ),
+        ("rs/src/inner.rs", &inner),
+        (
+            "rs/src/main.rs",
+            "mod part;\n\nfn main() {}\n\n#[test]\nfn in_main() {}\n",
+        ),
+        ("rs/src/part.rs", "#[test]\nfn in_part() {}\n"),
+        (
+            "rs/src/bin/my-tool.rs",
+            "fn main() {}\n\n#[test]\nfn in_tool() {}\n",
+        ),
+        (
+            "rs/tests/api.rs",
+            "#[test]\nfn seven() {\n    assert_eq!(app::seven(), 7);\n}\n",
+        ),
+        (
+            "x/far/Cargo.toml",
+            "[package]\nname = \"far\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        (
+            "x/far/src/lib.rs",
+            "pub fn seven() -> i32 {\n    7\n}\n\n#[test]\nfn one() {}\n",
+        ),
+    ]);
+    let env = [("SHIBA_TEST_TIMEOUT_SECS", "5")];
+    let (tests, port, all) = compare(&dir, &["--with", "x"], &env);
+    if cfg!(windows) {
+        assert_eq!(counts(&tests), [4, 4, 0, 0, 0], "{all}");
+        return;
+    }
+    assert_eq!(counts(&tests), [6, 4, 1, 1, 0], "{all}");
+    let differs = &tests["differences"][0];
+    assert_eq!(differs["shiba"], "app::inner::deep", "{all}");
+    assert_eq!(differs["file"], "app/src/lib.shiba", "{all}");
+    assert!(port.contains("`far` is not of the project"), "{port}");
+    let left = std::process::Command::new("pgrep")
+        .args(["-f", &format!("sleep {nap}")])
+        .output()
+        .expect("run pgrep");
+    assert!(left.stdout.is_empty(), "a child still runs");
+}

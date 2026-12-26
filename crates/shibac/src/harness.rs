@@ -868,7 +868,7 @@ const KILL_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// `Command::output` with a time limit: past it the test's process group is
 /// killed, and what it printed is returned with `true`.
-fn spawn_output(
+pub fn spawn_output(
     mut command: Command,
     limit: Option<std::time::Duration>,
 ) -> std::io::Result<(Output, bool)> {

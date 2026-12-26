@@ -110,6 +110,8 @@ pub fn build(
             name: plan.name.clone(),
             dir: plan.dir.clone(),
             cargo: package.name.clone(),
+            rust: package.dir.clone(),
+            defaults: package.defaults.clone(),
             edition: package.edition,
             files: plan.modules.len(),
             lines: 0,
@@ -1667,6 +1669,13 @@ impl<'a> Files<'a> {
             rust: rust.clone(),
             out: own,
             inlined: placed.module.inline.is_some(),
+            root: plan.modules[placed.walk].module.rust.clone(),
+            path: placed
+                .test
+                .iter()
+                .chain(&placed.module.path)
+                .cloned()
+                .collect(),
             names,
             uses,
         });

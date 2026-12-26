@@ -290,6 +290,11 @@ pub enum Command {
         /// runs code of the project, and may download what that depends on.
         #[arg(long = "run-macros")]
         run_macros: bool,
+        /// Run the project's tests with cargo and the new ones with `shibac test`,
+        /// and list the differences in `PORT.md`. This runs code of the project,
+        /// and may download what that depends on.
+        #[arg(long = "run-tests", conflicts_with = "no_check")]
+        run_tests: bool,
     },
     /// Compile the package.
     Build {
@@ -684,6 +689,7 @@ pub fn run(cli: Cli) -> u8 {
             no_fix,
             no_check,
             run_macros,
+            run_tests,
         } => (
             "import",
             import::import(
@@ -695,6 +701,7 @@ pub fn run(cli: Cli) -> u8 {
                 !*no_fix,
                 !*no_check,
                 *run_macros,
+                *run_tests,
             ),
         ),
         Command::Build {
