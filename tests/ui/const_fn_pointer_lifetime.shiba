@@ -1,0 +1,30 @@
+// The `fn` in the const gives back what it is given, for as long as that is borrowed
+// (tests/run/const_fn_pointer_lifetime.shiba).
+struct H<'b>(&'b str)
+
+fn same<'c>(x: &'c str) -> &'c str {
+    x
+}
+
+impl<'b> H<'b> {
+    const F: fn(&'b str) -> &'b str = same
+    const G: (&'b str, fn(&'b str) -> &'b str) = ("g", same)
+
+    fn method(&self) {
+        fn nested<'x>(x: &'x str) -> &'static str {
+            let f = H::F
+            f(x) //~ E0805 16:13
+        }
+    }
+}
+
+fn outside<'x>(x: &'x str) -> &'static str {
+    let f = H::F
+    f(x) //~ E0805 23:5
+}
+
+fn in_a_tuple<'x>(x: &'x str) -> &'static str {
+    (H::G.1)(x) //~ E0805 27:5
+}
+
+fn main() {}

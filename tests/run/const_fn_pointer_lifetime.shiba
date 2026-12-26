@@ -1,0 +1,32 @@
+//! stdout:
+//! 4 s
+//! 4
+//! exit: 0
+// An item in a method reads an inherent const whose type has the lifetime of the impl in a
+// `fn` pointer. The refused neighbours are in tests/ui/const_fn_pointer_lifetime.shiba.
+struct H<'b>(&'b str, fn(&'b str) -> &'b str)
+
+fn same<'c>(x: &'c str) -> &'c str {
+    x
+}
+
+impl<'b> H<'b> {
+    const S: H<'b> = H("s", same)
+
+    fn inner(&self) -> usize {
+        fn with<'x>(t: &'x str) -> usize {
+            let h = H::S
+            (h.1)(t).len()
+        }
+        fn elided() -> usize {
+            (H::S.1)("four").len()
+        }
+        println("{} {}", with("four"), H::S.0)
+        elided()
+    }
+}
+
+fn main() {
+    let own = "abc".to_string()
+    println("{}", H(&own, same).inner())
+}

@@ -111,7 +111,7 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
         wanted: DefId,
         method: DefId,
     ) -> Regions<'a, 'pkg> {
-        let own_from = ctxt.lifetimes_above(ctxt.pkg().def(method).parent);
+        let own_from = ctxt.lifetimes_above(ctxt.pkg().scope_parent(method));
         let mut given = FxHashSet::default();
         for (long, short) in ctxt.declared_outlives(wanted) {
             given.insert((Node::Trait(2 * long), Node::Trait(2 * short)));
@@ -666,7 +666,7 @@ pub fn chosen_result(ctxt: &GlobalCtxt<'_>, method: DefId) -> bool {
     let Some(sig) = ctxt.fn_sig(method) else {
         return false;
     };
-    let above = ctxt.lifetimes_above(ctxt.pkg().def(method).parent);
+    let above = ctxt.lifetimes_above(ctxt.pkg().scope_parent(method));
     let is_traits = |region| match region {
         Region::Param(index) => index < above,
         other => other == Region::Static,

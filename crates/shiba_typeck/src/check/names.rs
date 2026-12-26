@@ -707,10 +707,11 @@ impl Checker<'_, '_> {
         }
         // Unwritten lifetimes: inside the impl they are its own parameters, so
         // `Self::S` keeps the relation the const was declared with; anywhere
-        // else they are unnamed and inferred, as the trait path leaves them.
+        // else they are unnamed and inferred, as the trait path leaves them. An item in a
+        // method's body counts as inside: erased, a `fn(&'b str)` would be a `fn(&str)`.
         let inside = std::iter::successors(Some(self.owner), |&id| self.ctxt.pkg().def(id).parent)
             .any(|id| id == imp);
-        let base = self.ctxt.lifetimes_above(self.ctxt.pkg().def(imp).parent);
+        let base = self.ctxt.lifetimes_above(self.ctxt.pkg().scope_parent(imp));
         while regions.len() < generics.lifetimes.len() {
             let index = regions.len() as u32;
             regions.push(GenericArg::Region(if inside {

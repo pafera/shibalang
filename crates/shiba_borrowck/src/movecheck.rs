@@ -750,7 +750,8 @@ impl Checker<'_, '_> {
                 return Some(site);
             }
             if first.is_none() {
-                first = self.sites.get(&path).copied();
+                // Not the use itself: `v = v` for a `v` that has no value yet.
+                first = self.sites.get(&path).copied().filter(|&site| site != loc);
             }
         }
         first

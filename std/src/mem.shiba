@@ -11,6 +11,8 @@ use std::intrinsics
 use std::libc
 use std::marker::Copy
 use std::marker::PhantomData
+use std::ops::Deref
+use std::ops::DerefMut
 use std::panic::panic
 use std::ptr
 use std::result::Result
@@ -446,5 +448,62 @@ impl<T> Copy for MaybeUninit<T> where T: Copy {}
 impl<T> Debug for MaybeUninit<T> {
     fn fmt(&self, formatter: &mut Formatter) {
         formatter.write_str(&format("MaybeUninit<{}>", intrinsics::type_name::<T>()))
+    }
+}
+
+/// A value that is not dropped with its holder: only `ManuallyDrop::drop` runs its `Drop`.
+#[no_drop]
+#[derive(Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ManuallyDrop<T> {
+    // A long name: a private field hides one of the same name in `T`.
+    manually_dropped: T
+}
+
+impl<T> ManuallyDrop<T> {
+    pub const fn new(value: T) -> ManuallyDrop<T> {
+        ManuallyDrop { manually_dropped: value }
+    }
+    /// The value, which is dropped as usual from here on.
+    pub const fn into_inner(slot: ManuallyDrop<T>) -> T {
+        slot.manually_dropped
+    }
+    /// The value, moved out of `slot`.
+    ///
+    /// # Safety
+    ///
+    /// `slot` must not be used again.
+    pub unsafe fn take(slot: &mut ManuallyDrop<T>) -> T {
+        unsafe {
+            ptr::read(&slot.manually_dropped)
+        }
+    }
+    /// Drop the value in `slot`.
+    ///
+    /// # Safety
+    ///
+    /// `slot` must not be used again.
+    pub unsafe fn drop(slot: &mut ManuallyDrop<T>) {
+        unsafe {
+            ptr::drop_in_place(&mut slot.manually_dropped)
+        }
+    }
+}
+
+impl<T> Debug for ManuallyDrop<T> where T: Debug {
+    fn fmt(&self, f: &mut Formatter) {
+        f.debug_struct("ManuallyDrop").field("value", &self.manually_dropped).finish()
+    }
+}
+
+impl<T> Deref for ManuallyDrop<T> {
+    type Target = T
+    fn deref(&self) -> &T {
+        &self.manually_dropped
+    }
+}
+
+impl<T> DerefMut for ManuallyDrop<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.manually_dropped
     }
 }

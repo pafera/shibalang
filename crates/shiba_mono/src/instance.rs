@@ -124,7 +124,7 @@ pub fn public_roots(ctxt: &GlobalCtxt<'_>, keep: impl Fn(DefId) -> bool) -> Vec<
                 })
         };
         let concrete = || {
-            std::iter::successors(Some(def), |&id| pkg.def(id).parent).all(|id| {
+            std::iter::successors(Some(def), |&id| pkg.scope_parent(id)).all(|id| {
                 pkg.def(id).kind != DefKind::Trait && ctxt.generics_of(id).params.is_empty()
             })
         };
@@ -1789,7 +1789,9 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
         if let Some(&self_arg) = tys.get(own) {
             let open = match tcx.kind(self_arg) {
                 TyKind::Param(..) => true,
-                TyKind::Dyn(refs, ..) => is_object_trait(ctxt, &refs, trait_),
+                TyKind::Dyn(refs, ..) => {
+                    is_object_trait(ctxt, self_arg, &refs, (trait_, &tys[..own]))
+                }
                 _ => false,
             };
             if !open {
@@ -1813,10 +1815,14 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
             _ => None,
         };
         // `impl Tr for dyn Obj`: that impl's methods, not a slot of `Obj`'s vtable.
-        if let Some(refs) = object.filter(|refs| is_object_trait(ctxt, refs, trait_)) {
-            let reference = refs.first()?.clone();
+        let at = (trait_, tys.get(..own).unwrap_or(&tys));
+        if let Some(refs) = object.filter(|refs| is_object_trait(ctxt, receiver, refs, at)) {
+            let reference = TraitRef {
+                self_ty: receiver,
+                ..refs.first()?.clone()
+            };
             // Without a slot it is a method of an `impl Other for dyn Trait`.
-            if let Some(index) = method_index(ctxt, &reference, def) {
+            if let Some(index) = method_index(ctxt, &reference, def, at.1) {
                 let inputs = sig.inputs.iter().map(|&ty| substs.subst(tcx, ty));
                 let fn_ty = tcx.intern(TyKind::FnPtr(
                     inputs.collect(),
@@ -2279,14 +2285,35 @@ pub fn is_upcast(tcx: &TyCtxt<'_>, have: Option<Ty>, want: Option<Ty>) -> bool {
     first(have) != first(want)
 }
 
-/// Whether an object of `refs` has `trait_` in its vtable: its own trait or a
-/// supertrait.
-fn is_object_trait(ctxt: &GlobalCtxt<'_>, refs: &[TraitRef], trait_: DefId) -> bool {
+/// Whether `object`, a `dyn` of `refs`, has `trait_` at `args` in its vtable: its own
+/// trait or a supertrait.
+fn is_object_trait(
+    ctxt: &GlobalCtxt<'_>,
+    object: Ty,
+    refs: &[TraitRef],
+    (trait_, args): (DefId, &[Ty]),
+) -> bool {
     matches!(ctxt.lang_name(trait_), Some("Fn" | "FnMut" | "FnOnce"))
         || refs.iter().any(|one| {
-            one.trait_ == trait_
-                || (object_methods(ctxt, one).iter()).any(|(bound, _)| bound.trait_ == trait_)
+            let one = TraitRef {
+                self_ty: object,
+                ..one.clone()
+            };
+            let is = |bound: &TraitRef| bound.trait_ == trait_ && is_at(ctxt, bound, args);
+            is(&one) || (object_methods(ctxt, &one).iter()).any(|(bound, _)| is(bound))
         })
+}
+
+/// Whether the trait arguments of `bound` are `args`: `dyn Two` of a
+/// `trait Two: Put<i32> + Put<String>` has the methods of both.
+fn is_at(ctxt: &GlobalCtxt<'_>, bound: &TraitRef, args: &[Ty]) -> bool {
+    let known = |ty| GenericArg::Ty(normalize(ctxt, ty));
+    let at = |args: Vec<GenericArg>| TraitRef {
+        substs: Substs::new(args),
+        ..bound.clone()
+    };
+    let want = at(args.iter().copied().map(known).collect());
+    shiba_typeck::same_trait(ctxt, &at(bound.substs.tys().map(known).collect()), &want)
 }
 
 /// The slot of `source`'s vtable that holds the vtable of its supertrait
@@ -2294,7 +2321,10 @@ fn is_object_trait(ctxt: &GlobalCtxt<'_>, refs: &[TraitRef], trait_: DefId) -> b
 pub fn upcast_slot(ctxt: &GlobalCtxt<'_>, source: &TraitRef, want: &TraitRef) -> Option<u32> {
     let index = shiba_typeck::upcast_refs(ctxt, source)
         .iter()
-        .position(|up| up.trait_ == want.trait_)?;
+        .position(|up| {
+            let args: Vec<Ty> = want.substs.tys().collect();
+            up.trait_ == want.trait_ && is_at(ctxt, up, &args)
+        })?;
     let methods = shiba_typeck::object_methods(ctxt, source).len();
     Some(VTABLE_FIRST_METHOD + methods as u32 + index as u32)
 }
@@ -2446,12 +2476,17 @@ pub fn vtable_methods(ctxt: &GlobalCtxt<'_>, ty: Ty, reference: &TraitRef) -> Ve
 
 /// The vtable position of the method called `name` of `reference`'s trait
 /// or a supertrait, in [`object_methods`] order.
-/// The slot of the trait method `def`; two supertraits may both have a
-/// method of its name (`Debug::fmt`, `Display::fmt`).
-fn method_index(ctxt: &GlobalCtxt<'_>, reference: &TraitRef, def: DefId) -> Option<u32> {
+/// The slot of the trait method `def` at the trait arguments `args`; two supertraits
+/// may both have a method of its name (`Debug::fmt`, `Display::fmt`).
+fn method_index(
+    ctxt: &GlobalCtxt<'_>,
+    reference: &TraitRef,
+    def: DefId,
+    args: &[Ty],
+) -> Option<u32> {
     object_methods(ctxt, reference)
         .iter()
-        .position(|(_, child)| *child == def)
+        .position(|(bound, child)| *child == def && is_at(ctxt, bound, args))
         .map(|index| index as u32)
 }
 
@@ -2679,7 +2714,7 @@ fn const_fns(value: &shiba_typeck::ConstValue, found: &mut Vec<(DefId, Substs)>)
 /// arguments too (`mk(fn(x) { x + 7 })` in `tests/run/fn_ptr_cast.shiba`).
 fn no_generics(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
     matches!(ctxt.pkg().def(def).kind, DefKind::Fn | DefKind::AssocFn)
-        && std::iter::successors(Some(def), |&id| ctxt.pkg().def(id).parent).all(|id| {
+        && std::iter::successors(Some(def), |&id| ctxt.pkg().scope_parent(id)).all(|id| {
             let generics = ctxt.generics_of(id);
             generics.params.is_empty()
                 && generics.lifetimes.is_empty()
@@ -2974,15 +3009,20 @@ fn normalize_projection(ctxt: &GlobalCtxt<'_>, ty: Ty) -> Ty {
     let Some(self_ty) = substs.ty(0) else {
         return ty;
     };
-    if let Some(value) = shiba_typeck::dyn_binding(ctxt, self_ty, trait_, name.as_str()) {
-        return value;
-    }
     let (args, own) = ctxt.split_projection(trait_, name, &substs);
     let reference = TraitRef {
         trait_,
         self_ty,
         substs: Substs::new(args.iter().skip(1).copied().collect()),
     };
+    if matches!(tcx.kind(self_ty), TyKind::Dyn(..)) {
+        let infcx = InferCtxt::new(tcx);
+        let closures = FxHashMap::default();
+        let solver = Solver::new(ctxt, &infcx, &closures);
+        if let Some(found) = solver.object_item(&reference, name.as_str(), &[]) {
+            return found.unwrap_or(ty);
+        }
+    }
     let Ok(ImplSource::Impl(impl_id, impl_substs)) = select(ctxt, &reference) else {
         return ty;
     };

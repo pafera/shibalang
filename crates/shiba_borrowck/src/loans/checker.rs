@@ -43,8 +43,8 @@ impl LoanChecker<'_, '_> {
         // An impl method declares no lifetime bound its trait method
         // lacks: callers through the trait would not honour it. An impl's own
         // bounds count as extra too (conservative).
-        let own_base = ctxt.lifetimes_above(pkg.def(def).parent);
-        let trait_base = ctxt.lifetimes_above(pkg.def(method).parent);
+        let own_base = ctxt.lifetimes_above(pkg.scope_parent(def));
+        let trait_base = ctxt.lifetimes_above(pkg.scope_parent(method));
         let theirs = ctxt.declared_outlives(method);
         let to_trait = |index: u32| index.checked_sub(own_base).map(|i| i + trait_base);
         let stricter = ctxt
@@ -180,13 +180,29 @@ impl LoanChecker<'_, '_> {
                         self.operand(operand, loc);
                     }
                     Rvalue::Aggregate(kind, operands) => {
-                        if let AggKind::Adt(def, variant, _) = kind {
+                        if let AggKind::Adt(def, variant, substs) = kind {
                             if self.loans.plain.contains(dest) {
                                 // A type declaring a lifetime holds
                                 // the signature's regions (typeck left its
                                 // arguments out).
                                 let declared = !self.ctxt.generics_of(*def).lifetimes.is_empty();
-                                self.unheld(dest, operands, loc, declared);
+                                // A raw pointer holds no borrow, whatever it was made of.
+                                let adt = self.ctxt.adt_def(*def);
+                                let fields =
+                                    adt.and_then(|adt| adt.variants.get(*variant as usize));
+                                let raw = |at: usize| {
+                                    let field = fields.and_then(|variant| variant.fields.get(at));
+                                    field.is_some_and(|field| {
+                                        let tcx = self.ctxt.tcx();
+                                        let ty = substs.subst(tcx, field.ty);
+                                        matches!(tcx.kind(ty), TyKind::Ptr(..))
+                                    })
+                                };
+                                let held: Vec<&Operand> = (operands.iter().enumerate())
+                                    .filter(|&(at, _)| !raw(at))
+                                    .map(|(_, operand)| operand)
+                                    .collect();
+                                self.unheld(dest, &held, loc, declared);
                             } else {
                                 self.static_fields(dest, *def, *variant, operands, loc);
                             }
@@ -226,7 +242,7 @@ impl LoanChecker<'_, '_> {
     pub(super) fn unheld(
         &mut self,
         dest: &Place,
-        operands: &[Operand],
+        operands: &[&Operand],
         loc: Location,
         declared: bool,
     ) {

@@ -104,9 +104,19 @@ impl Build<'_, '_> {
                 // Else an impl for all types says it, as that of `IntoIterator` for
                 // each `Iterator`.
             }
-            TyKind::Dyn(_, bindings, ..) => {
-                if let Some(found) = bindings.iter().find(|b| is(b.0)) {
-                    return Some(found.1);
+            TyKind::Dyn(refs, bindings, ..) => {
+                let found = bindings.iter().find(|b| is(b.0)).map(|b| b.1);
+                if found.is_some() && args.is_empty() {
+                    return found;
+                }
+                // An impl says it for the trait at other arguments.
+                match self.object_at(self_ty, &refs, trait_, &args) {
+                    Some(true) => {
+                        return found
+                            .or_else(|| self.object_item(self_ty, refs, (trait_, &args), name));
+                    }
+                    None => return None,
+                    Some(false) => {}
                 }
             }
             TyKind::Param(..) | TyKind::Projection { .. } => {

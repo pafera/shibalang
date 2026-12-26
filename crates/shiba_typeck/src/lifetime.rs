@@ -269,7 +269,7 @@ fn check_outlives(ctxt: &GlobalCtxt<'_>, id: DefId, sink: &mut ErrorSink) {
     for (long, short) in &generics.outlives {
         for lifetime in [long, short] {
             let declared = lifetime.name.as_str() == "static"
-                || std::iter::successors(Some(id), |&at| ctxt.pkg().def(at).parent)
+                || std::iter::successors(Some(id), |&at| ctxt.pkg().scope_parent(at))
                     .any(|at| ctxt.generics_of(at).lifetime_index(lifetime.name).is_some());
             if !declared {
                 sink.emit(Diagnostic::error(

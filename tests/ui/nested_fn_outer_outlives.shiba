@@ -1,0 +1,18 @@
+// What a function says of its lifetimes does not hold in a function in its body, whose
+// lifetimes may have the same names.
+fn longer<'a, 'b: 'a>(one: &'a str, other: &'b str) -> &'a str {
+    fn pick<'a, 'b>(one: &'a str, other: &'b str) -> &'a str {
+        other
+    }
+    pick(one, other)
+}
+
+fn says_so<'a, 'b>(one: &'a str, other: &'b str) -> usize {
+    fn pick<'a, 'b: 'a>(one: &'a str, other: &'b str) -> &'a str {
+        other
+    }
+    pick("one", "other").len()
+}
+
+fn main() {}
+//~ E0805 5:9

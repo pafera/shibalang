@@ -1,0 +1,60 @@
+//! stdout:
+//! true true true
+//! 3 3
+//! 4 4
+//! [1, 2] 2
+//! 7 8 x
+//! 7 7
+//! exit: 0
+// A `&mut T` is a `*const T` where one is asked for, as a `&T` and a `*mut T` are.
+fn read<T>(from: *const T) -> T where T: Copy {
+    unsafe {
+        *from
+    }
+}
+
+fn same<T>(one: *const T, other: *const T) -> bool {
+    one == other
+}
+
+struct Raw<T> { at: *const T }
+
+// It holds no borrow, so `x` may change while it lives.
+struct Both {
+    from: *const i32
+    to: *mut i32
+    name: &'static str
+}
+
+fn as_raw<T>(value: &mut T) -> *const T {
+    value
+}
+
+fn main() {
+    let mut x = 3
+    println("{} {} {}", same(&mut x, &x), same::<i32>(&mut x, &mut x), same(as_raw(&mut x), &x))
+    let at: *const i32 = &mut x
+    println("{} {}", read(at), read(&mut x))
+    let whole = &mut x
+    *whole = 4
+    let raw = Raw { at: whole }
+    println("{} {}", read(raw.at), read(raw.at))
+    let mut list = vec![1, 2]
+    let of: *const Vec<i32> = &mut list
+    unsafe {
+        println("{:?} {}", *of, (*of).len())
+    }
+    let mut y = 5
+    let mut z = 6
+    let (shared, own) = (&y, &mut z)
+    let both = Both { from: shared, to: own, name: "x" }
+    y = 7
+    unsafe {
+        *both.to = 8
+    }
+    println("{} {z} {}", read(both.from), both.name)
+    let shared = &y
+    let some = Some::<*const i32>(shared)
+    let raw: Raw<i32> = Raw { at: shared }
+    println("{} {}", read(some.unwrap()), read(raw.at))
+}

@@ -1,0 +1,9 @@
+// `v` has no value to move, so it is not "moved" (E0801).
+fn main() {
+    let mut v: Vec<i32>
+    v = v //~ E0807 4:5
+    let mut w: Vec<i32>
+    w = vec![1]
+    w = w
+    println("{}", w.len())
+}

@@ -1,0 +1,158 @@
+//! stdout:
+//! (4, 4) 4
+//! (7, 7)
+//! 3 three
+//! 5
+//! 6
+//! kept
+//! 10 10
+//! (10, 3)
+//! exit: 0
+// The accepted neighbours of tests/ui/dyn_bound_items.shiba: a `dyn` whose bound
+// types are what its trait says of them, at the arguments the `dyn` names.
+trait Table {
+    type Key: Copy
+    fn key(&self) -> Self::Key
+}
+
+struct Fixed(i32)
+
+impl Table for Fixed {
+    type Key = i32
+    fn key(&self) -> i32 {
+        self.0
+    }
+}
+
+struct Small
+
+impl Table for Small {
+    type Key = u8
+    fn key(&self) -> u8 {
+        7
+    }
+}
+
+fn twice<T>(table: &T) -> (T::Key, T::Key) where T: ?Sized + Table {
+    let key = table.key()
+    (key, key)
+}
+
+fn last<K>(table: &dyn Table<Key = K>) -> K where K: Copy {
+    twice(table).1
+}
+
+struct Held<K>(Box<dyn Table<Key = K>>)
+
+impl<K> Held<K> where K: Copy {
+    fn both(&self) -> (K, K) {
+        twice(&*self.0)
+    }
+}
+
+// One trait twice, and the argument inferred from the `dyn`.
+trait Put<A> {
+    fn put(&self) -> A
+}
+
+trait Two: Put<i32> + Put<String> {}
+
+impl Put<i32> for Fixed {
+    fn put(&self) -> i32 {
+        3
+    }
+}
+
+impl Put<String> for Fixed {
+    fn put(&self) -> String {
+        "three".to_string()
+    }
+}
+
+impl Two for Fixed {}
+
+fn get<A, T>(from: &T) -> A where T: ?Sized + Put<A> {
+    from.put()
+}
+
+// What the `dyn` binds is what the supertrait says.
+trait Whole: Table<Key = i32> {}
+
+impl Whole for Fixed {}
+
+// A type with the bound through its own impl.
+trait Outer {
+    type Inner: Table
+    fn inner(&self) -> Self::Inner
+}
+
+impl Outer for Fixed {
+    type Inner = Fixed
+    fn inner(&self) -> Fixed {
+        Fixed(self.0 + 5)
+    }
+}
+
+fn inner<T>(outer: &T) -> <T::Inner as Table>::Key where T: ?Sized + Outer {
+    outer.inner().key()
+}
+
+trait Lasting {
+    type Text: 'static
+    fn text(&self) -> Self::Text
+}
+
+impl Lasting for Fixed {
+    type Text = &'static str
+    fn text(&self) -> &'static str {
+        "kept"
+    }
+}
+
+fn text<T>(of: &T) -> T::Text where T: ?Sized + Lasting {
+    of.text()
+}
+
+// No method names `Unit`, so the `dyn` need not bind it, nor what a supertrait binds.
+trait Measured {
+    type Unit: Copy
+    fn size(&self) -> i32
+}
+
+trait InBytes: Measured<Unit = u8> {}
+
+impl Measured for Small {
+    type Unit = u8
+    fn size(&self) -> i32 {
+        10
+    }
+}
+
+impl InBytes for Small {}
+
+fn size<T>(of: &T) -> i32 where T: ?Sized + Measured {
+    of.size()
+}
+
+fn bytes<T>(of: &T, unit: T::Unit) -> (i32, u8) where T: ?Sized + InBytes {
+    (of.size(), unit)
+}
+
+fn main() {
+    let table: &dyn Table<Key = i32> = &Fixed(4)
+    println("{:?} {}", twice(table), last(table))
+    println("{:?}", Held(Box::new(Small)).both())
+    let two: &dyn Two = &Fixed(0)
+    let (number, word): (i32, String) = (get(two), get(two))
+    println("{number} {word}")
+    let whole: &dyn Whole<Key = i32> = &Fixed(3)
+    println("{}", twice(whole).0 + 2)
+    let outer: &dyn Outer<Inner = Fixed> = &Fixed(1)
+    println("{}", inner(outer))
+    let lasting: &dyn Lasting<Text = &'static str> = &Fixed(0)
+    println("{}", text(lasting))
+    let measured: &dyn Measured = &Small
+    println("{} {}", measured.size(), size(measured))
+    let small: &dyn InBytes = &Small
+    println("{:?}", bytes(small, 3))
+}

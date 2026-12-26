@@ -557,7 +557,7 @@ pub fn upcast_refs(ctxt: &GlobalCtxt<'_>, reference: &TraitRef) -> Vec<TraitRef>
     let mut out: Vec<TraitRef> = Vec::new();
     for bound in elaborate(ctxt, vec![reference.clone()]).into_iter().skip(1) {
         if skip(bound.trait_)
-            || out.iter().any(|seen| seen.trait_ == bound.trait_)
+            || (out.iter()).any(|seen| crate::solve::same_trait(ctxt, seen, &bound))
             || object_violation(ctxt, bound.trait_, &[]).is_some()
         {
             continue;
@@ -577,11 +577,51 @@ pub(crate) fn trait_substs(ctxt: &GlobalCtxt<'_>, bound: &TraitRef) -> Substs {
     Substs::new(args)
 }
 
+/// Why one name would stand for two types in a `dyn trait_`, if it would: a binding names
+/// an associated type, not at which arguments of its trait.
+fn two_types(ctxt: &GlobalCtxt<'_>, trait_: DefId) -> Option<String> {
+    let (pkg, tcx) = (ctxt.pkg(), ctxt.tcx());
+    let generics = ctxt.generics_of(trait_);
+    let regions = 0..u32::try_from(generics.lifetimes.len()).unwrap_or(u32::MAX);
+    let mut args: Vec<GenericArg> = (regions.map(Region::Param))
+        .map(GenericArg::Region)
+        .collect();
+    for (param, index) in generics.params.iter().zip(0..) {
+        args.push(GenericArg::Ty(tcx.intern(TyKind::Param(index, param.name))));
+    }
+    let own = TraitRef {
+        trait_,
+        self_ty: trait_self(ctxt, trait_),
+        substs: Substs(args),
+    };
+    let all = elaborate(ctxt, vec![own]);
+    for (index, one) in all.iter().enumerate() {
+        for other in &all[..index] {
+            if other.trait_ != one.trait_ || other.substs == one.substs {
+                continue;
+            }
+            let mut items = pkg.children(one.trait_).iter();
+            let twice = items.find(|&&child| pkg.def(child).kind == DefKind::AssocType);
+            if let Some(&item) = twice {
+                return Some(format!(
+                    "it has the supertrait `{}` at two arguments, and a binding of `{}` would not say which it is for",
+                    pkg.def(one.trait_).name,
+                    pkg.def(item).name
+                ));
+            }
+        }
+    }
+    None
+}
+
 /// Why `trait_` cannot be a trait object (SPEC §3), if it
 /// cannot: every method, its supertraits' included, must take `&self` or
 /// `&mut self`, have no generic parameters and not mention `Self` elsewhere.
 fn object_violation(ctxt: &GlobalCtxt<'_>, trait_: DefId, bound: &[DefId]) -> Option<String> {
     let pkg = ctxt.pkg();
+    if let Some(reason) = two_types(ctxt, trait_) {
+        return Some(reason);
+    }
     let mut pending = vec![trait_];
     let mut seen = Vec::new();
     while let Some(current) = pending.pop() {
@@ -613,7 +653,20 @@ fn object_violation(ctxt: &GlobalCtxt<'_>, trait_: DefId, bound: &[DefId]) -> Op
                 }
             }
         }
-        pending.extend(ctxt.predicates_of(current).iter().map(|bound| bound.trait_));
+        let self_ty = trait_self(ctxt, current);
+        for bound in ctxt.predicates_of(current) {
+            // `dyn T` of a `trait T: Put<Self> + Put<i32>` would have a method that an
+            // `i32`'s vtable has once.
+            if bound.self_ty == self_ty
+                && (bound.substs.tys()).any(|ty| mentions_self(ctxt.tcx(), ty, self_ty))
+            {
+                return Some(format!(
+                    "its supertrait `{}` has `Self` as an argument",
+                    pkg.def(bound.trait_).name
+                ));
+            }
+            pending.push(bound.trait_);
+        }
     }
     None
 }
@@ -1576,7 +1629,7 @@ fn user_fn(
             None if regions.is_empty() => {
                 let imp = ctxt.pkg().def(def).parent?;
                 let generics = ctxt.generics_of(imp);
-                let base = ctxt.lifetimes_above(ctxt.pkg().def(imp).parent);
+                let base = ctxt.lifetimes_above(ctxt.pkg().scope_parent(imp));
                 let mut found = vec![Region::Erased; generics.lifetimes.len()];
                 let declared = ctxt.type_of(imp)?;
                 match_written(tcx, declared, written, base, &mut found, &mut tys);
@@ -2226,7 +2279,7 @@ impl LateBound {
         for (_, _, ty) in ctxt.bindings_of(id) {
             early.fold_ty(ctxt.tcx(), ty);
         }
-        let own = ctxt.lifetimes_above(ctxt.pkg().def(id).parent)..ctxt.lifetimes_above(Some(id));
+        let own = ctxt.lifetimes_above(ctxt.pkg().scope_parent(id))..ctxt.lifetimes_above(Some(id));
         let outlives = ctxt.declared_outlives(id);
         early.0.extend(ctxt.declared_static(id));
         named.0.retain(|index| {

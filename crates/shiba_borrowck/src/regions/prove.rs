@@ -122,7 +122,7 @@ impl Build<'_, '_> {
         }
         self.params_outlive(def, &substs);
         self.stores(def, &ins);
-        for id in std::iter::successors(Some(def), |&id| ctxt.pkg().def(id).parent) {
+        for id in std::iter::successors(Some(def), |&id| ctxt.pkg().scope_parent(id)) {
             for bound in ctxt.predicates_of(id) {
                 self.prove(bound, &substs, 0);
             }
@@ -538,7 +538,9 @@ impl Build<'_, '_> {
             let have = self.put(have, &Substs::empty());
             let have = self.normalize(have);
             let value = self.normalize(value);
-            self.eq(have, value);
+            if !unbound(tcx, have) {
+                self.eq(have, value);
+            }
         }
     }
 
@@ -774,6 +776,128 @@ impl Build<'_, '_> {
         })
     }
 
+    /// The arguments of the trait `bound` that the `dyn` `self_ty` implements, for what
+    /// the trait declares. What a supertrait clause elides is any lifetime.
+    fn object_substs(&mut self, self_ty: Ty, bound: &TraitRef) -> Substs {
+        let mut args = Vec::new();
+        for region in regions_in(&bound.substs) {
+            args.push(GenericArg::Region(match region {
+                Region::Erased => infer(self.fresh()),
+                region => region,
+            }));
+        }
+        for ty in bound.substs.tys() {
+            args.push(GenericArg::Ty(self.put(ty, &Substs::empty())));
+        }
+        args.push(GenericArg::Ty(self_ty));
+        Substs(args)
+    }
+
+    /// Whether the `dyn` `self_ty` of `refs` has `trait_` at `args`, up to lifetimes;
+    /// `None` when that depends on a parameter.
+    pub(super) fn object_at(
+        &mut self,
+        self_ty: Ty,
+        refs: &[TraitRef],
+        trait_: DefId,
+        args: &[Ty],
+    ) -> Option<bool> {
+        let (ctxt, tcx) = (self.ctxt, self.tcx());
+        let refs = refs.iter().map(|own| TraitRef {
+            self_ty,
+            ..own.clone()
+        });
+        let mut maybe = false;
+        for bound in shiba_typeck::elaborate(ctxt, refs.collect()) {
+            if bound.trait_ != trait_ {
+                continue;
+            }
+            let (mut same, mut may) = (true, true);
+            for (have, &want) in bound.substs.tys().zip(args) {
+                let have = self.put(have, &Substs::empty());
+                let have = self.normalize(have);
+                same &= erase(tcx, have) == erase(tcx, want);
+                may &= shiba_typeck::may_equal(tcx, have, want);
+            }
+            if same {
+                return Some(true);
+            }
+            maybe |= may;
+        }
+        (!maybe).then_some(false)
+    }
+
+    /// What a trait of the `dyn` `self_ty` binds the associated type `name` of its
+    /// supertrait `trait_` at `args` to: `trait Sub: Table<Key = i32>`.
+    pub(super) fn object_item(
+        &mut self,
+        self_ty: Ty,
+        refs: Vec<TraitRef>,
+        (trait_, args): (DefId, &[Ty]),
+        name: shiba_ast::Symbol,
+    ) -> Option<Ty> {
+        let (ctxt, tcx) = (self.ctxt, self.tcx());
+        let refs = refs.into_iter().map(|own| TraitRef { self_ty, ..own });
+        for bound in shiba_typeck::elaborate(ctxt, refs.collect()) {
+            for &(ty, assoc, value) in ctxt.own_bindings(bound.trait_) {
+                let data = ctxt.pkg().def(assoc);
+                if data.name != name || data.parent != Some(trait_) {
+                    continue;
+                }
+                let substs = self.object_substs(self_ty, &bound);
+                let same = |want: &TraitRef| {
+                    (want.trait_, want.self_ty) == (trait_, ty)
+                        && (want.substs.tys().zip(args)).all(|(have, &want)| {
+                            erase(tcx, substs.subst(tcx, have)) == erase(tcx, want)
+                        })
+                };
+                if ctxt.predicates_of(bound.trait_).iter().any(same) {
+                    return Some(self.put(value, &substs));
+                }
+            }
+        }
+        None
+    }
+
+    /// The bounds that the trait `own` of the `dyn` `self_ty`, and its supertraits,
+    /// declare on their associated types, at what it binds them to: `type Key: 'static`
+    /// is asked of `dyn Table<Key = &'a str>`, for no impl has been.
+    fn object_items(&mut self, self_ty: Ty, own: &TraitRef, depth: u32) {
+        let own = TraitRef {
+            self_ty,
+            ..own.clone()
+        };
+        let (ctxt, tcx) = (self.ctxt, self.tcx());
+        let pkg = ctxt.pkg();
+        for bound in shiba_typeck::elaborate(ctxt, vec![own]) {
+            let mut substs: Option<Substs> = None;
+            if !ctxt.own_bindings(bound.trait_).is_empty() {
+                let substs = substs.insert(self.object_substs(self_ty, &bound));
+                self.bound_items(bound.trait_, substs);
+            }
+            for &child in pkg.children(bound.trait_) {
+                if pkg.def(child).kind != DefKind::AssocType {
+                    continue;
+                }
+                if ctxt.predicates_of(child).is_empty() {
+                    continue;
+                }
+                let substs = match &mut substs {
+                    Some(substs) => substs,
+                    none => none.insert(self.object_substs(self_ty, &bound)),
+                };
+                for want in ctxt.predicates_of(child) {
+                    let ty = self.put(want.self_ty, substs);
+                    let ty = self.normalize(ty);
+                    if !unbound(tcx, ty) {
+                        self.prove(want, substs, depth + 1);
+                    }
+                }
+                self.bound_items(child, substs);
+            }
+        }
+    }
+
     pub(super) fn select(&mut self, trait_: DefId, self_ty: Ty, args: &[Ty]) -> Option<ImplSource> {
         let tcx = self.tcx();
         let self_ty = erase(tcx, self_ty);
@@ -975,6 +1099,7 @@ impl Build<'_, '_> {
                         for (have, &want) in own.substs.tys().zip(args) {
                             self.eq(have, want);
                         }
+                        self.object_items(self_ty, &own, depth);
                         // The object's own region arguments, invariant.
                         for (index, &want) in regions.iter().enumerate() {
                             let Some(have) = own.substs.region(index) else {
@@ -1000,6 +1125,21 @@ impl Build<'_, '_> {
             _ => None,
         }
     }
+}
+
+/// Whether `ty`, normalized, is an associated type that a `dyn` does not bind: nobody
+/// knows it.
+fn unbound(tcx: &TyCtxt<'_>, mut ty: Ty) -> bool {
+    while let TyKind::Projection { substs, .. } = tcx.kind(ty) {
+        let Some(inner) = substs.ty(0) else {
+            return false;
+        };
+        ty = inner;
+        if matches!(tcx.kind(ty), TyKind::Dyn(..)) {
+            return true;
+        }
+    }
+    false
 }
 
 fn lifetime_of(lifetime: shiba_ast::Symbol, item: shiba_ast::Symbol) -> String {
