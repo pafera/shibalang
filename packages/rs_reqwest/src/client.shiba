@@ -93,6 +93,7 @@ pub struct ClientBuilder {
     pool_timeout: Option<Duration>
     pool_max: usize
     error: Option<Error>
+    unchecked: bool
 }
 
 impl Default for ClientBuilder {
@@ -128,6 +129,7 @@ impl ClientBuilder {
             pool_timeout: Some(Duration::from_secs(90)),
             pool_max: usize::MAX,
             error: None,
+            unchecked: false,
         }
     }
     pub(package) fn for_blocking() -> ClientBuilder {
@@ -142,6 +144,9 @@ impl ClientBuilder {
     pub fn build(self) -> Result<Client, Error> {
         if let Some(e) = self.error {
             return Err(e)
+        }
+        if self.unchecked {
+            return Err(error::builder("certificates are always checked here"))
         }
         let mut proxies = self.proxies
         if self.system_proxy {
@@ -289,10 +294,7 @@ impl ClientBuilder {
     }
     /// Certificates are always checked: with `true`, `build` gives an error.
     pub fn danger_accept_invalid_certs(mut self, accept: bool) -> ClientBuilder {
-        if accept && self.error.is_none() {
-            let why = "certificates are always checked here"
-            self.error = Some(error::builder(why))
-        }
+        self.unchecked = accept
         self
     }
     /// Ask `resolver` for the addresses of a host, but not of an IP address.

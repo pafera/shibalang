@@ -777,5 +777,8 @@ fn a_resolver_of_the_program_is_asked() {
     let why = client.get("http://other.test/").send().unwrap_err()
     assert(why.is_connect())
     assert(format("{why:?}").contains("no address for other.test"))
-    assert(Client::builder().danger_accept_invalid_certs(true).build().is_err())
+    let any = fn() { Client::builder().danger_accept_invalid_certs(true) }
+    assert(any().build().is_err())
+    // The last call counts.
+    assert(any().danger_accept_invalid_certs(false).build().is_ok())
 }

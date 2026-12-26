@@ -5,6 +5,7 @@ use pkg::OpenFlags
 use pkg::OptionalExtension
 use pkg::Row
 use pkg::ToSql
+use pkg::ffi
 use pkg::param
 use pkg::params
 use pkg::params_from_iter
@@ -159,4 +160,17 @@ fn an_unsigned_number_is_a_parameter() {
     let db = Connection::open_in_memory().unwrap()
     let sum: u64 = db.query_row("SELECT ?1 + ?2", (40_u64, 2_usize), fn(r) { r.get(0) }).unwrap()
     assert_eq(sum, 42)
+}
+
+#[test]
+fn an_error_has_its_source() {
+    let kind = Type::Text
+    let error = Error::FromSqlConversionFailure(0, kind, "inner".into())
+    assert_eq(std::error::Error::source(&error).unwrap().to_string(), "inner")
+    let error = Error::SqliteFailure(ffi::Error::new(1), Some("no such table: t".to_string()))
+    assert_eq(
+        std::error::Error::source(&error).unwrap().to_string(),
+        ffi::Error::new(1).to_string(),
+    )
+    assert(std::error::Error::source(&Error::QueryReturnedNoRows).is_none())
 }

@@ -14,5 +14,5 @@ fn main() {
 ```
 
 It has `width` and `width_cjk` of a `char` and of a `str`, whose results are those of
-version 0.2.0 with Unicode 16. Versions before 0.2 give 0 for a control character in a
+version 0.2.0 with Unicode 15.1.0. Versions before 0.2 give 0 for a control character in a
 `str`, and this gives 1.

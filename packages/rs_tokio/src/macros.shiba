@@ -676,7 +676,8 @@ pub fn try_join_all<I, F, T, E>(futures: I) -> Result<Vec<T>, E> where I: IntoIt
                 ),
             )
         }
-        race::run(branches, true)
+        // The first in order wins, as in Rust.
+        race::biased(fn() { race::run(branches, true) })
     }
     if let Some(at) = failed {
         if let Some(Err(e)) = places.swap_remove(at) {

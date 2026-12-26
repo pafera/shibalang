@@ -91,7 +91,15 @@ impl PartialEq for Error {
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&dyn std::error::Error + 'static> {
+        match self {
+            Error::SqliteFailure(error, _) => Some(error)
+            Error::FromSqlConversionFailure(_, _, error) => Some(&**error)
+            _ => None
+        }
+    }
+}
 
 /// `optional` on a query's result.
 pub trait OptionalExtension<T> {

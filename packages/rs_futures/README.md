@@ -17,7 +17,8 @@ fn main() {
   `for_each`, `count`, `boxed` and `split`; a type can be `split` if it is `stream::Halves`.
 - `buffered` and `buffer_unordered` on what `stream::iter` gives, also after `map` or
   `enumerate`. They run rounds of that many futures: the next round starts when all of one
-  are done, not when one is.
+  are done, not when one is. When a `select!` or `timeout` stops the wait, the round that
+  runs is lost: Rust goes on with it at the next `next`. `shibac import` reports both.
 - `TryStreamExt` with `try_next`, `try_collect`, `try_for_each`, `map_ok` and `map_err`.
 - `stream::iter`, `once`, `empty`, `pending`, `unfold` and `try_unfold`.
 - `Sink` and `SinkExt` with `send`, `feed`, `flush` and `close`.
