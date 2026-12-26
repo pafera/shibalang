@@ -2147,7 +2147,7 @@ mod tests {
             "let r = r#\"a\n    - b\"#;",
             "// a\n// - b\ng();",
             "assert_eq!(a\n    - b, 1);",
-            "assert! { a.b() }",
+            "other! { a.b() }",
             "assert!(a ~ b);",
             "a;\n-b",
         ] {

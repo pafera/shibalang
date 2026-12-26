@@ -628,6 +628,40 @@ fn main() {
     assert_eq!(all.get(..wanted.len()), Some(wanted), "{all}\n{text}");
 }
 
+/// Statements that share a line, a macro in braces and a check in a block.
+#[test]
+fn statements_that_only_rust_ends_run_as_they_did() {
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let main = r#"const fn three() -> usize { 3 }
+fn array() -> [Option<u8>; 2] { [const { None }; { const { 1 + 1 } }] }
+fn comment(a: bool) -> i32 {
+    if a { println!("a"); } /* two
+    lines */ 6
+}
+fn check() -> i32 { const { assert!(three() == 3) } let k = const { if three() == 3 { 5 } else { 6 } }; k }
+fn value() -> usize { const { three() } }
+fn braces(a: i32) {
+    println! { "x {a}" } println! { "y {}", a } print! { "z\n" };
+    let s = format! { "s{a}" }; println!["{s}"];
+    let v = vec! { 1, 2 }; assert_eq! { v.len(), 2 } if a > 1 { println! { "in {}", vec!(1, 2).len() } }
+}
+fn main() {
+    println!("{:?} {} {} {}", array(), comment(true), check(), value());
+    braces(2);
+}
+"#;
+    let dir = tree(&[("rs/Cargo.toml", manifest), ("rs/src/main.rs", main)]);
+    let (data, files) = import(&dir);
+    let text = &files["src/main.shiba"];
+    let found = findings(&data);
+    let wrong = |one: &String| one.contains("not formatted") || one.contains("not rewritten");
+    assert!(!found.iter().any(wrong), "{found:#?}");
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}\n{text}");
+    let wanted = "a\n[None, None] 6 5 3\nx 2\ny 2\nz\ns2\nin 2\n";
+    assert_eq!(all.get(..wanted.len()), Some(wanted), "{all}\n{text}");
+}
+
 /// R7 beside names it must not touch, and R9.
 #[test]
 fn paths_of_core_and_of_mapped_crates_move() {
