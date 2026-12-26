@@ -5,7 +5,7 @@ use rustc_hash::FxHashMap;
 use shiba_ast::Mutability;
 use shiba_sir::{AggKind, Body, ConstKind, Local, Operand, Place, Proj, Rvalue, Stmt, Terminator};
 use shiba_typeck::GlobalCtxt;
-use shiba_types::{Folder, Region, Ty, TyCtxt, TyKind};
+use shiba_types::{erase_regions, Ty, TyKind};
 
 use crate::dataflow::Location;
 use crate::loans::{names_static, Loan};
@@ -346,14 +346,8 @@ fn is_std(ctxt: &GlobalCtxt<'_>, ty: Ty, names: &[&str]) -> bool {
 
 /// Whether all `ty` borrows is in parts of type `elem`.
 fn made_of(ctxt: &GlobalCtxt<'_>, ty: Ty, elem: Ty) -> bool {
-    struct Erase;
-    impl Folder for Erase {
-        fn fold_region(&mut self, _tcx: &TyCtxt, _region: Region) -> Region {
-            Region::Erased
-        }
-    }
     let tcx = ctxt.tcx();
-    if Erase.fold_ty(tcx, ty) == Erase.fold_ty(tcx, elem) {
+    if erase_regions(tcx, ty) == erase_regions(tcx, elem) {
         return true;
     }
     match tcx.kind(ty) {

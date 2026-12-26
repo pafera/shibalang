@@ -1,0 +1,38 @@
+//! stdout:
+//! 245 true
+//! exit: 0
+// A type nested 40 deep, each level of which asks the next for its associated type.
+
+trait Give {
+    type Out
+    fn give(&self) -> Self::Out
+}
+
+struct Leaf<'a>(&'a str)
+
+impl<'a> Give for Leaf<'a> {
+    type Out = &'a str
+    fn give(&self) -> &'a str {
+        self.0
+    }
+}
+
+struct Next<G>(G)
+
+impl<G> Give for Next<G> where G: Give {
+    type Out = Option<G::Out>
+    fn give(&self) -> Option<G::Out> {
+        Some(self.0.give())
+    }
+}
+
+fn give<G>(g: G) -> G::Out where G: Give {
+    g.give()
+}
+
+fn main() {
+    let text = "abc".to_string()
+    let made = give(Next(Next(Next(Next(Next(Next(Next(Next(Next(Next(Next(Next(Next(Next(Next(Next(Next(Next(Next(Next(Next(Next(Next(Next(Next(Next(Next(Next(Next(Next(Next(Next(Next(Next(Next(Next(Next(Next(Next(Next(Leaf(&text))))))))))))))))))))))))))))))))))))))))))
+    let shown = format("{made:?}")
+    println("{} {}", shown.len(), shown.contains("abc"))
+}

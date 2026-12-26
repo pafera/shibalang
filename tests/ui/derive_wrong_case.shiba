@@ -1,0 +1,20 @@
+// A derive on names with the wrong case: each is reported once, where it is declared.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+enum Kind {
+    #[default]
+    Aa_Bb
+//~ E0001 5:5
+    Other(i32)
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Serialize, Deserialize)]
+struct Pair {
+    leftSide: i32
+//~ E0001 12:5
+    right: Kind2
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Serialize, Deserialize)]
+struct Kind2(i32)
+
+fn main() {}

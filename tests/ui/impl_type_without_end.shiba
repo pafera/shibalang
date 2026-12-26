@@ -1,0 +1,63 @@
+// Each impl gives its type as that of a larger one, so there is no last one.
+trait Give {
+    type Out
+    fn give(&self) -> Self::Out
+}
+
+struct Wrap<T>(T)
+
+impl<T> Give for Wrap<T> {
+    type Out = <Wrap<Vec<T>> as Give>::Out
+//~ E0723 10:5
+    fn give(&self) -> Self::Out {
+        loop {}
+    }
+}
+
+struct Two<T>(T)
+
+impl<T> Give for Two<T> {
+    type Out = (<Two<Vec<T>> as Give>::Out, <Two<Option<T>> as Give>::Out)
+//~ E0723 20:5
+    fn give(&self) -> Self::Out {
+        loop {}
+    }
+}
+
+struct Unit
+
+trait By<K> {
+    type Out
+    fn by(&self) -> Self::Out
+}
+
+impl<K> By<K> for Unit {
+    type Out = <Unit as By<(K, K)>>::Out
+//~ E0723 35:5
+    fn by(&self) -> Self::Out {
+        loop {}
+    }
+}
+
+// A `dyn` has a lifetime of its own at each step.
+struct Call<T>(Box<T>) where T: ?Sized
+
+impl<T> Give for Call<T> where T: ?Sized {
+    type Out = <Call<dyn Fn(&T) -> Call<T>> as Give>::Out
+//~ E0723 46:5
+    fn give(&self) -> Self::Out {
+        loop {}
+    }
+}
+
+fn main() {}
+
+trait Name {
+    type Id
+}
+
+// The error names the type that has no end.
+impl Name for Unit {
+    type Id = Option<<Wrap<u8> as Give>::Out>
+//~ E0723 61:5
+}

@@ -3098,6 +3098,9 @@ pub fn normalize(ctxt: &GlobalCtxt<'_>, ty: Ty) -> Ty {
     }
     impl Folder for Normalizer<'_, '_> {
         fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+            if !tcx.flags(ty).intersects(TyFlags::PROJECTION) {
+                return ty;
+            }
             let ty = shiba_types::fold_ty(self, tcx, ty);
             let resolved = normalize_projection(self.ctxt, ty);
             if resolved == ty {

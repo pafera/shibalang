@@ -644,13 +644,14 @@ fn comment(a: bool) -> i32 {
 }
 fn check() -> i32 { const { assert!(three() == 3) } let k = const { if three() == 3 { 5 } else { 6 } }; k }
 fn value() -> usize { const { three() } }
+fn arm(a: usize) -> usize { match a { 1 => const { three() } 2 => const { 1 + 1 } _ => 0 } }
 fn braces(a: i32) {
     println! { "x {a}" } println! { "y {}", a } print! { "z\n" };
     let s = format! { "s{a}" }; println!["{s}"];
     let v = vec! { 1, 2 }; assert_eq! { v.len(), 2 } if a > 1 { println! { "in {}", vec!(1, 2).len() } }
 }
 fn main() {
-    println!("{:?} {} {} {}", array(), comment(true), check(), value());
+    println!("{:?} {} {} {} {}", array(), comment(true), check(), value(), arm(1) + arm(2));
     braces(2);
 }
 "#;
@@ -662,7 +663,7 @@ fn main() {
     assert!(!found.iter().any(wrong), "{found:#?}");
     let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
     assert_eq!(code, 0, "{all}\n{text}");
-    let wanted = "a\n[None, None] 6 5 3\nx 2\ny 2\nz\ns2\nin 2\n";
+    let wanted = "a\n[None, None] 6 5 3 5\nx 2\ny 2\nz\ns2\nin 2\n";
     assert_eq!(all.get(..wanted.len()), Some(wanted), "{all}\n{text}");
 }
 

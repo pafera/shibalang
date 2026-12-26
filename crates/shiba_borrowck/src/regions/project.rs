@@ -3,12 +3,12 @@
 
 use shiba_ast::Mutability;
 use shiba_hir::{DefId, DefKind};
-use shiba_typeck::Binding;
+use shiba_typeck::{parts, Binding, DEPTH_LIMIT};
 use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyFlags, TyKind};
 
 use super::relate::regions_in;
 use super::ty::{capture, captures, erase, is_fn_trait, opaque_method};
-use super::{infer, split, Build, Gap, STATIC};
+use super::{infer, split, Build, Gap, NoEnd, STATIC};
 
 /// How many types one call of `normalize` may look at, for an associated type whose
 /// arguments grow at each step. The fixtures and packages stay below 100, but a deep nest
@@ -29,6 +29,10 @@ impl Build<'_, '_> {
         let out = self.normalize_part(ty);
         if outermost {
             self.steps = None;
+            // The way there is long, and says nothing.
+            if self.endless {
+                return ty;
+            }
         }
         out
     }
@@ -36,11 +40,37 @@ impl Build<'_, '_> {
     /// Reports that `normalize` stopped early: an associated type has no end, or the type is
     /// too deep.
     fn cut_short(&mut self) {
-        let again = (self.expanding.iter().enumerate())
-            .rfind(|&(at, ty)| self.endless || self.expanding[..at].contains(ty));
-        let item = again.and_then(|(_, &ty)| match self.tcx().kind(ty) {
+        // One that is only deep, or has many parts, is not said to have no end: what an impl
+        // gives must take as many steps as typeck allows. What a bound says is the same for
+        // every type, so one that grew does so for ever.
+        let tcx = self.tcx();
+        let far = self.expanding.len() >= DEPTH_LIMIT as usize;
+        let by_bound = |ty: Ty| match tcx.kind(ty) {
+            TyKind::Projection { substs, .. } => (substs.ty(0))
+                .is_some_and(|of| rigid(tcx, of) || matches!(tcx.kind(of), TyKind::Opaque(..))),
+            _ => false,
+        };
+        let item = |ty: Ty| match tcx.kind(ty) {
             TyKind::Projection { trait_, name, .. } => Some((trait_, name)),
             _ => None,
+        };
+        let again = (self.expanding.iter().enumerate()).rfind(|&(at, &ty)| {
+            let mut before = self.expanding[..at].iter();
+            before.any(|&other| {
+                other == ty
+                    || (self.endless
+                        && (far || by_bound(ty))
+                        && item(ty) == item(other)
+                        && parts(tcx, ty) > parts(tcx, other))
+            })
+        });
+        let item = again.and_then(|(_, &ty)| {
+            let (trait_, name) = item(ty)?;
+            Some(NoEnd {
+                trait_,
+                name,
+                bound: by_bound(ty),
+            })
         });
         // Everything stops after the first, which is the one to name.
         if self.endless {
@@ -61,7 +91,9 @@ impl Build<'_, '_> {
             *steps += 1;
             self.endless |= *steps > STEP_LIMIT;
         }
-        if self.depth > 24 || self.endless {
+        // What is beside it may be as deep, and beside that again.
+        self.endless |= self.depth > DEPTH_LIMIT;
+        if self.endless {
             self.cut_short();
             return ty;
         }
@@ -96,7 +128,10 @@ impl Build<'_, '_> {
                     Some(out) if out != ty => {
                         let erased = erase(tcx, ty);
                         let met = self.expanding.iter().filter(|&&one| one == erased).count();
-                        self.endless |= met >= REPEAT_LIMIT;
+                        // Each may be of a larger type than the last: typeck stops here too.
+                        let far = self.expanding.len() >= DEPTH_LIMIT as usize;
+                        self.endless |= (met >= REPEAT_LIMIT || far)
+                            && tcx.flags(out).intersects(TyFlags::PROJECTION);
                         self.expanding.push(erased);
                         let out = self.normalize(out);
                         self.expanding.pop();

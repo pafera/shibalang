@@ -1233,7 +1233,7 @@ impl Resolver<'_> {
                     return Res::Err;
                 }
                 // `Hasher::new()` is the keyed hasher's constructor.
-                if self.package.base().is_std_item(current, "hash", "Hasher")
+                if self.package.is_std_item(current, "hash", "Hasher")
                     && segment.name.as_str() == "new"
                 {
                     return self.hasher_new(ctx, first.span, segment.span);
