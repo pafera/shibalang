@@ -726,6 +726,19 @@ fn tokens(attributes: &[syn::Attribute]) -> String {
     all.collect::<TokenStream>().to_string()
 }
 
+/// Whether a struct has serde's `default`, or may have it with a `cfg`.
+fn has_default(attributes: &[syn::Attribute]) -> bool {
+    attributes.iter().any(|attribute| {
+        let path = attribute.path();
+        (path.is_ident("serde") || path.is_ident("cfg_attr"))
+            && attribute
+                .meta
+                .to_token_stream()
+                .to_string()
+                .contains("default")
+    })
+}
+
 /// What holds the attribute at hand.
 #[derive(Default)]
 struct Held {
@@ -734,6 +747,8 @@ struct Held {
     newtype: bool,
     /// Whether the struct takes a name that it does not read.
     lax: bool,
+    /// Whether the struct has a `default` for its fields.
+    defaults: bool,
     /// A field of such a struct with no function of its own.
     plain: bool,
 }
@@ -799,9 +814,11 @@ impl<'ast> Visit<'ast> for Externs<'_, '_> {
         }
         self.1.newtype = false;
         self.1.lax = !tokens(&item.attrs).contains("deny_unknown_fields");
+        self.1.defaults = has_default(&item.attrs);
         self.visit_generics(&item.generics);
         self.visit_fields(&item.fields);
         self.1.lax = false;
+        self.1.defaults = false;
     }
 
     fn visit_field(&mut self, field: &'ast syn::Field) {
@@ -978,7 +995,9 @@ impl Externs<'_, '_> {
             if transparent && option.path().is_ident("transparent") {
                 continue;
             }
-            if self.1.plain && option.path().is_ident("skip_deserializing") {
+            // With a struct's `default`, serde takes the field from that; `write_only` cannot.
+            let own = self.1.plain && !self.1.defaults;
+            if own && option.path().is_ident("skip_deserializing") {
                 if !has("default") {
                     new.push("default".to_string());
                 }

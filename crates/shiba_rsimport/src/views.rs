@@ -428,7 +428,7 @@ impl<'ast> Visit<'ast> for Views<'_> {
         let name = |value: &Expr| {
             matches!(value, Expr::MethodCall(call) if call.method == "as_os_str")
                 || matches!(value, Expr::Call(call)
-                    if range(&*call.func).len() > 0
+                    if !range(&*call.func).is_empty()
                         && self.text[range(&*call.func)].ends_with("OsStr::new"))
         };
         if list.elems.iter().any(name) {

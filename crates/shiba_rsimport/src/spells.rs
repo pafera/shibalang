@@ -177,7 +177,7 @@ impl Spells<'_> {
             let Expr::Let(guard) = &*guarded.guard else {
                 continue;
             };
-            let name = (1..)
+            let name = (1..=u16::MAX)
                 .map(|n| {
                     if n == 1 {
                         "kept".to_string()
@@ -403,13 +403,12 @@ impl Spells<'_> {
         if !self.readers.contains(&reader) || last.is_none_or(|last| last.ident != "deserialize") {
             return;
         }
-        let ty = match &path.qself {
-            Some(of) => self.text[range(&*of.ty)].to_string(),
-            None => {
-                let end = range(&last.expect("a last part").ident).start;
-                let whole = self.text[range(path).start..end].trim_end();
-                whole.trim_end_matches("::").to_string()
-            }
+        let ty = if let Some(of) = &path.qself {
+            self.text[range(&*of.ty)].to_string()
+        } else {
+            let end = range(&last.expect("a last part").ident).start;
+            let whole = self.text[range(path).start..end].trim_end();
+            whole.trim_end_matches("::").to_string()
         };
         let head = (self.crates.crates.iter())
             .find(|(_, package)| *package == "serde_json")

@@ -346,8 +346,8 @@ impl<'ast> Visit<'ast> for Lengths<'_> {
                     _ => None,
                 },
                 (syn::Type::Reference(_), syn::Expr::Reference(list)) => match &*list.expr {
-                    syn::Expr::Array(list) => Some(list.elems.len())
-                        .filter(|_| !list.to_token_stream().to_string().contains("cfg")),
+                    syn::Expr::Array(list) => (!list.to_token_stream().to_string().contains("cfg"))
+                        .then_some(list.elems.len()),
                     _ => None,
                 },
                 _ => None,

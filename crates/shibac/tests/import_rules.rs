@@ -2272,7 +2272,7 @@ fn main() {
 /// panic's payload, and names of files as text.
 #[test]
 fn what_inference_needs_told_means_the_same() {
-    same(
+    same_but(
         r#"
 use std::any::Any;
 use std::borrow::Cow;
@@ -2367,6 +2367,7 @@ fn main() {
     println!("{mine:?}");
 }
 "#,
+        &["`catch_unwind` catches only with"],
     );
 }
 

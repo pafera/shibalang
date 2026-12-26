@@ -2,7 +2,7 @@
 //! Rust. The `.txt` files are the output of the Rust programs with `serde` 1
 //! and `serde_json` 1.
 
-use crate::import::{import, shibac, tree};
+use crate::import::{findings, import, shibac, tree};
 
 const MANIFEST: &str = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
                         [dependencies]\nserde = { version = \"1\", features = [\"derive\"] }\n\
@@ -69,4 +69,54 @@ fn derives_alone_need_no_package() {
     let (data, files) = import(&dir);
     assert_eq!(data["errors"], 0, "{data:#}");
     assert!(!files["shiba.toml"].contains("rs_serde"));
+}
+
+/// `main.txt` is what the Rust program printed.
+#[test]
+fn skipped_fields_keep_their_defaults() {
+    let dir = tree(&[
+        ("rs/Cargo.toml", SKIPS),
+        (
+            "rs/src/main.rs",
+            include_str!("import_fixtures/skips/main.rs"),
+        ),
+    ]);
+    let _ = import(&dir);
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    let wanted = include_str!("import_fixtures/skips/main.txt");
+    assert!(all.starts_with(wanted), "{all}");
+}
+
+const SKIPS: &str = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+    [dependencies]\nserde = { version = \"1\", features = [\"derive\"] }\nserde_json = \"1\"\n";
+
+/// `skip_deserializing` stays and is reported where `write_only` would give another value.
+#[test]
+fn a_skipped_field_with_a_default_of_its_own_is_left() {
+    let item = |on: &str, field: &str| {
+        format!(
+            "{on}struct S {{\n    a: bool,\n    #[serde({field})]\n    on: bool,\n}}\nfn yes() -> bool {{ true }}\nfn main() {{}}\n"
+        )
+    };
+    let start = "use serde::Deserialize;\n#[derive(Deserialize)]\n";
+    for (source, left) in [
+        (item(&format!("{start}#[serde(default)]\n"), "skip_deserializing"), true),
+        (item(&format!("{start}#[serde(default = \"made\")]\n"), "skip_deserializing"), true),
+        (item(&format!("{start}#[cfg_attr(unix, serde(default))]\n"), "skip_deserializing"), true),
+        (item(&format!("{start}#[serde(deny_unknown_fields)]\n"), "skip_deserializing"), true),
+        (item(start, "skip_deserializing, default = \"yes\""), true),
+        (
+            format!("{start}enum E {{\n    V {{\n        #[serde(skip_deserializing)]\n        on: bool,\n    }},\n}}\nfn main() {{}}\n"),
+            true,
+        ),
+        (item(start, "skip_deserializing"), false),
+    ] {
+        let dir = tree(&[("rs/Cargo.toml", SKIPS), ("rs/src/main.rs", &source)]);
+        let (data, files) = import(&dir);
+        let text = &files["src/main.shiba"];
+        assert_eq!(text.contains("write_only"), !left, "{text}");
+        let told = (findings(&data).iter()).any(|found| found.contains("skip_deserializing"));
+        assert_eq!(told, left, "{text}");
+    }
 }

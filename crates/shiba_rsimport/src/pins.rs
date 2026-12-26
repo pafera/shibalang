@@ -208,7 +208,9 @@ impl Pins<'_, '_> {
             again: false,
             inside: false,
         };
-        rest.iter().for_each(|stmt| uses.visit_stmt(stmt));
+        for stmt in rest {
+            uses.visit_stmt(stmt);
+        }
         let all: usize = (rest.iter())
             .map(|stmt| times(stmt.to_token_stream(), name))
             .sum();

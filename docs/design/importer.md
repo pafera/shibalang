@@ -124,7 +124,7 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R3 | drop attributes that shiba refuses and that do not change behaviour; write a test with `#[cfg_attr(P, ignore)]` as one for `not(P)` and an empty, ignored one for `P`; drop a lint on a field of a tuple struct, and make its doc comment a plain one |
 | R4 | rename constants and statics to `UPPER_CASE` in the whole project |
 | R5 | turn `serde` derives and attributes into `std::json` ones, `tag` with `content` too |
-| R5 | turn the derives and attributes of `serde` and `miniserde` into `std::json` ones; `transparent` goes from a newtype, `skip_serializing` is `skip_if = "std::json::always"`, `skip_deserializing` is `default, with = "std::json::write_only"` |
+| R5 | turn the derives and attributes of `serde` and `miniserde` into `std::json` ones; `transparent` goes from a newtype, `skip_serializing` is `skip_if = "std::json::always"`, `skip_deserializing` is `default, with = "std::json::write_only"`, unless the struct has `default` or `deny_unknown_fields` or the field a `default` of its own: that is reported |
 | R6 | write a module with a `cfg` inline in its parent |
 | R7 | replace crate paths by the table of §6; drop a `#[global_allocator]` of mimalloc, jemalloc, snmalloc or `System`, with a finding |
 | R8 | turn `lock().unwrap_or_else(\|e\| e.into_inner())` into `lock_ignore_poison()`, and the same for `read` and `write` |
