@@ -385,6 +385,14 @@ fn below(p: &Path) -> String {
     r.display().to_string()
 }
 
+fn above(p: &Path) -> String {
+    let r = p.strip_prefix(\"/a\").unwrap_or(p);
+    if let Some(r) = r.parent() {
+        return r.display().to_string();
+    }
+    String::new()
+}
+
 struct Two(
     /** The first. */ i64,
     #[doc = \"The second.\"] i64,
@@ -394,6 +402,7 @@ fn main() {
     let two = Two(1, 2);
     println!(\"{} {}\", shown(\"/a/b\"), count(\"/a/b\", &[Path::new(\"x\")]));
     println!(\"{} {}\", below(Path::new(\"/a/b\")), two.0 + two.1);
+    println!(\"{}\", above(Path::new(\"/a/b/c\")));
 }
 ";
     let app = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
@@ -403,7 +412,7 @@ fn main() {
     assert_eq!(json["data"]["errors"], 0, "{json:#}");
     let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
     assert_eq!(code, 0, "{all}");
-    assert!(all.starts_with("/b 3\nb 3\n"), "{all}");
+    assert!(all.starts_with("/b 3\nb 3\nb\n"), "{all}");
 }
 
 /// An error that only test code has is found, and said to be there.

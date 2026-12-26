@@ -895,22 +895,27 @@ fn import_sees_the_names_a_used_package_needs() {
     let dir = tree(&[
         (
             "rs/Cargo.toml",
-            "[workspace]\nmembers = [\"app\", \"util\"]\n",
+            "[workspace]\nmembers = [\"app\", \"util\", \"other\"]\n",
         ),
         (
             "rs/app/Cargo.toml",
             "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\
-             util = { path = \"../util\" }\nfar = { path = \"../../x/far\" }\n",
+             util = { path = \"../util\" }\nutil_lib = { path = \"../other\" }\nfar = { path = \"../../x/far\" }\n",
         ),
         (
             "rs/app/src/main.rs",
-            "fn main() {\n    println!(\"{} {}\", util::one(), far::two());\n}\n",
+            "use util::one;\nfn main() {\n    println!(\"{} {} {} {}\", one(), util::one(), util_lib::five(), far::two());\n}\n",
         ),
         (
             "rs/util/Cargo.toml",
             "[package]\nname = \"util\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
         ),
         ("rs/util/src/lib.rs", "pub fn one() -> i64 { 1 }\n"),
+        (
+            "rs/other/Cargo.toml",
+            "[package]\nname = \"util_lib\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        ("rs/other/src/lib.rs", "pub fn five() -> i64 { 5 }\n"),
         (
             "x/far/shiba.toml",
             "[package]\nname = \"far\"\nversion = \"0.1.0\"\nedition = \"2026\"\n[dependencies]\n\
@@ -932,7 +937,63 @@ fn import_sees_the_names_a_used_package_needs() {
     assert_eq!(json["data"]["errors"], 0, "{all}");
     let (code, _, all) = shibac(&dir.path().join("out/app"), &["run"]);
     assert_eq!(code, 0, "{all}");
-    assert!(all.starts_with("1 2\n"), "{all}");
+    assert!(all.starts_with("1 1 5 2\n"), "{all}");
+    // A module that may be meant instead: nothing is renamed.
+    let main = "mod a {\n    pub mod util {\n        pub fn one() -> i64 { 77 }\n    }\n    \
+                pub fn h() -> i64 { util::one() }\n}\nfn main() {\n    println!(\"{} {}\", a::h(), util::one());\n}\n";
+    fs::write(dir.path().join("rs/app/src/main.rs"), main).expect("write");
+    let args = ["import", "rs", "two", "--with", "x", "--json"];
+    let (code, _, all) = shibac(dir.path(), &args);
+    assert_eq!(code, 0, "{all}");
+    let new = fs::read_to_string(dir.path().join("two/app/src/main.shiba")).expect("read");
+    assert!(!new.contains("util_lib"), "{new}");
+    let port = fs::read_to_string(dir.path().join("two/PORT.md")).expect("read");
+    assert!(port.contains("would both be mounted"), "{port}");
+}
+
+/// What a used package needs is not read outside the directories that were named.
+#[test]
+fn import_follows_a_used_package_only_where_it_may() {
+    let package = |name: &str, dep: &str| {
+        let dep = match dep {
+            "" => String::new(),
+            dep => format!("[dependencies]\n{dep} = {{ path = \"../{dep}\" }}\n"),
+        };
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2026\"\n{dep}")
+    };
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[workspace]\nmembers = [\"app\", \"deep\"]\n",
+        ),
+        (
+            "rs/app/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\
+             deep = { path = \"../deep\" }\nfar = { path = \"../../x/far\" }\n",
+        ),
+        ("rs/app/src/main.rs", "fn main() {}\n"),
+        (
+            "rs/deep/Cargo.toml",
+            "[package]\nname = \"deep\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        ("rs/deep/src/lib.rs", "pub fn one() -> i64 { 1 }\n"),
+        ("x/far/shiba.toml", &package("far", "util")),
+        ("x/far/src/lib.shiba", "pub fn two() -> i64 {\n    2\n}\n"),
+        ("x/util/shiba.toml", &package("util", "deep")),
+        ("x/util/src/lib.shiba", "pub fn two() -> i64 {\n    2\n}\n"),
+        ("x/deep/shiba.toml", &package("deep", "")),
+        ("x/deep/src/lib.shiba", "pub fn two() -> i64 {\n    2\n}\n"),
+    ]);
+    let key = |with: &str| {
+        let out = format!("out-{}", with.replace('/', "-"));
+        let args = ["import", "rs", &out, "--with", with, "--no-check", "--json"];
+        let (code, _, all) = shibac(dir.path(), &args);
+        assert_eq!(code, 0, "{all}");
+        let text = fs::read_to_string(dir.path().join(out).join("app/shiba.toml")).expect("read");
+        text.contains("deep_lib = ")
+    };
+    assert!(key("x"));
+    assert!(!key("x/far"));
 }
 
 /// The script of a package that was there before is not run unasked.

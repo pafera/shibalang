@@ -291,7 +291,7 @@ fn shiba(source: &Path, base: &Path, text: &str, key: &str) -> Option<Result<Shi
     let dir = paths::place(&source.join(base).join(text).canonicalize().ok()?)?;
     let file = dir.join(MANIFEST);
     // The project itself is what is imported.
-    if dir == Path::new("") || !paths::inside(source, &file) {
+    if dir == Path::new("") || !readable(source, &file) {
         return None;
     }
     let text = std::fs::read_to_string(source.join(&file)).unwrap_or_default();
@@ -308,7 +308,7 @@ fn shiba(source: &Path, base: &Path, text: &str, key: &str) -> Option<Result<Shi
         .and_then(|old| old.get("lib")?.get("name")?.as_str())
         .unwrap_or(key);
     let mut uses = BTreeSet::new();
-    needs(&source.join(&dir), &parsed, &mut BTreeSet::new(), &mut uses);
+    needs(source, &dir, &parsed, &mut BTreeSet::new(), &mut uses);
     Some(Ok(Shiba {
         dir,
         uses,
@@ -318,8 +318,15 @@ fn shiba(source: &Path, base: &Path, text: &str, key: &str) -> Option<Result<Shi
     }))
 }
 
-/// Add the names of the packages that the one in `dir` needs.
+/// Whether `file` is one that may be read: not a pipe, say.
+fn readable(source: &Path, file: &Path) -> bool {
+    paths::inside(source, file) && source.join(file).is_file()
+}
+
+/// Add the names of the packages that the one in `dir` needs, and of what those that may
+/// be read need.
 fn needs(
+    source: &Path,
     dir: &Path,
     package: &shiba_pkg::Manifest,
     seen: &mut BTreeSet<PathBuf>,
@@ -330,14 +337,16 @@ fn needs(
         let shiba_pkg::DepSpec::Path { path, .. } = &dep.spec else {
             continue;
         };
-        let Ok(dir) = dir.join(path).canonicalize() else {
+        let real = source.join(dir).join(path).canonicalize().ok();
+        let Some(dir) = real.and_then(|real| paths::place(&real)) else {
             continue;
         };
-        if seen.insert(dir.clone()) {
-            let text = std::fs::read_to_string(dir.join(MANIFEST)).unwrap_or_default();
+        let file = dir.join(MANIFEST);
+        if readable(source, &file) && seen.insert(dir.clone()) {
+            let text = std::fs::read_to_string(source.join(&file)).unwrap_or_default();
             let id = shiba_span::SourceMap::new().add_file(MANIFEST, text.clone());
             if let (Some(package), _) = shiba_pkg::Manifest::parse(&text, id) {
-                needs(&dir, &package, seen, names);
+                needs(source, &dir, &package, seen, names);
             }
         }
     }

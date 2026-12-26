@@ -426,6 +426,19 @@ impl PathOf<'_> {
         }
     }
 
+    /// Visit the parts of a condition before the name is hidden.
+    fn tested(&mut self, test: &Expr) {
+        match test {
+            Expr::Let(test) => self.visit_expr(&test.expr),
+            Expr::Binary(both) if self.hidden_in(&both.left) => self.tested(&both.left),
+            Expr::Binary(both) => {
+                self.visit_expr(&both.left);
+                self.tested(&both.right);
+            }
+            _ => self.visit_expr(test),
+        }
+    }
+
     fn statements(&mut self, stmts: &[syn::Stmt]) {
         for stmt in stmts {
             self.visit_stmt(stmt);
@@ -459,13 +472,16 @@ impl<'ast> Visit<'ast> for PathOf<'_> {
         if !self.hidden_in(&choice.cond) {
             return visit::visit_expr_if(self, choice);
         }
+        self.tested(&choice.cond);
         if let Some((_, other)) = &choice.else_branch {
             self.visit_expr(other);
         }
     }
 
     fn visit_expr_while(&mut self, each: &'ast syn::ExprWhile) {
-        if !self.hidden_in(&each.cond) {
+        if self.hidden_in(&each.cond) {
+            self.tested(&each.cond);
+        } else {
             visit::visit_expr_while(self, each);
         }
     }

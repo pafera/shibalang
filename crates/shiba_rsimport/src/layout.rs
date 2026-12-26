@@ -127,8 +127,7 @@ pub fn build(
         if seen.insert(plan.cargo) {
             summary.unmapped = unmapped(&package.deps);
         }
-        let mut crates = files.names(plan, package, &options.bundled);
-        crates.given = given(package, &project.packages);
+        let mut crates = files.names(plan, package, &project.packages, &options.bundled);
         crates.asyncs.clone_from(&items.asyncs);
         crates.wires.clone_from(&items.wires);
         summary.externs = (crates.crates.iter())
@@ -145,6 +144,12 @@ pub fn build(
         };
         files.modules(plan, package, &names, &mut summary);
         let mut deps = plan.deps.clone();
+        for (name, new) in &names.crates.given {
+            for dep in deps.iter_mut().filter(|dep| dep.key == mount(name)) {
+                let old = std::mem::replace(&mut dep.key, new.clone());
+                dep.package = Some(dep.package.take().unwrap_or(old)).filter(|name| name != new);
+            }
+        }
         for (name, stand_in, dep) in stand_ins(package, &summary, &names.crates, &options.bundled) {
             summary.provided.insert(name, stand_in);
             deps.push(dep);
@@ -410,22 +415,34 @@ fn uses(packages: &[CargoPackage]) -> BTreeSet<&str> {
         .collect()
 }
 
-/// Another name for the crate `name` if one of `uses` has that: a build mounts both.
-fn free(name: &str, uses: &BTreeSet<&str>) -> Option<String> {
-    let key = mount(name);
-    (uses.contains(key.as_str())).then(|| format!("{key}_lib"))
-}
-
-/// The project's crates that `package` calls by another name here.
-fn given(package: &CargoPackage, packages: &[CargoPackage]) -> BTreeMap<String, String> {
-    let uses = uses(packages);
-    let own = package.deps.iter().filter_map(|dep| {
-        let path = dep.path.as_ref()?;
-        let target = packages.iter().find(|package| package.dir == *path)?;
-        let name = called(dep, target);
-        Some((name.clone(), free(&name, &uses)?))
-    });
-    own.collect()
+/// Whether `file` gives `name` to something of its own: `name::` may then not be the crate.
+fn binds(file: &syn::File, name: &str) -> bool {
+    struct Items<'a>(&'a str, bool);
+    impl<'ast> Visit<'ast> for Items<'_> {
+        fn visit_item(&mut self, item: &'ast syn::Item) {
+            let ident = match item {
+                syn::Item::Mod(item) => Some(&item.ident),
+                syn::Item::Enum(item) => Some(&item.ident),
+                syn::Item::Struct(item) => Some(&item.ident),
+                syn::Item::Trait(item) => Some(&item.ident),
+                syn::Item::Type(item) => Some(&item.ident),
+                syn::Item::Union(item) => Some(&item.ident),
+                _ => None,
+            };
+            self.1 |= ident.is_some_and(|ident| ident == self.0);
+            visit::visit_item(self, item);
+        }
+    }
+    let mut items = Items(name, false);
+    items.visit_file(file);
+    let mut leaves = crate::names::uses(file)
+        .into_iter()
+        .flat_map(|item| item.leaves);
+    items.1
+        || leaves.any(|leaf| !leaf.glob && leaf.local() == name && leaf.path != [name])
+        || deps::extern_crates(file)
+            .iter()
+            .any(|(of, alias, _)| of != name && alias.as_deref() == Some(name))
 }
 
 /// A shiba package name: lower case, `_` for anything else.
@@ -790,7 +807,6 @@ impl Layout<'_> {
                 self.plans[at].deps.push(dep);
             }
         }
-        let uses = uses(packages);
         for (at, to, dep) in found {
             let package = &packages[self.plans[at].cargo];
             let target = &packages[self.plans[to].cargo];
@@ -813,7 +829,6 @@ impl Layout<'_> {
             }
             let name = called(dep, target);
             self.reserved(&place, &name);
-            let name = free(&name, &uses).unwrap_or(name);
             let (known, lost): (Vec<String>, Vec<String>) = dep
                 .features
                 .iter()
@@ -1246,7 +1261,13 @@ impl<'a> Files<'a> {
     }
 
     /// What the names of the crate `plan` holds stand for.
-    fn names(&self, plan: &Plan, package: &CargoPackage, bundled: &[PathBuf]) -> Crate {
+    fn names(
+        &self,
+        plan: &Plan,
+        package: &CargoPackage,
+        packages: &[CargoPackage],
+        bundled: &[PathBuf],
+    ) -> Crate {
         let mut crates = Crate {
             name: package.name.clone(),
             version: package.version.clone(),
@@ -1272,6 +1293,40 @@ impl<'a> Files<'a> {
                 _ => None,
             })
             .collect();
+        // The name the code uses for each of the project's crates.
+        let own: Vec<String> = (package.deps.iter())
+            .filter_map(|dep| {
+                let path = dep.path.as_ref()?;
+                let target = packages.iter().find(|package| package.dir == *path)?;
+                Some(called(dep, target))
+            })
+            .collect();
+        let uses = uses(packages);
+        let free = |new: &String| {
+            let taken = |new: &String| {
+                (package.deps.iter()).any(|dep| self::head(dep) == *new)
+                    || own.contains(new)
+                    || uses.contains(new.as_str())
+                    || (plan.modules.iter()).any(|placed| placed.module.path.contains(new))
+                    || words.contains(new.as_str())
+            };
+            let (mut free, mut count) = (new.clone(), 1);
+            while taken(&free) {
+                count += 1;
+                free = format!("{new}{count}");
+            }
+            free
+        };
+        // A build mounts what a used package needs too. Where the name may mean something
+        // else in the code, the check reports the clash.
+        for name in own.iter().filter(|name| uses.contains(&*mount(name))) {
+            let bound = (plan.modules.iter()).any(|placed| placed.module.path.contains(name))
+                || (files.iter()).any(|(.., file)| file.as_ref().is_none_or(|f| binds(f, name)));
+            if !bound {
+                let new = free(&format!("{}_lib", mount(name)));
+                crates.given.insert(name.clone(), new);
+            }
+        }
         for dep in package.deps.iter().filter(|dep| dep.is_crate()) {
             let head = head(dep);
             let stands = stand_in(&dep.package, bundled).is_some();
@@ -1282,23 +1337,14 @@ impl<'a> Files<'a> {
                 crates.beside.insert(dep.package.clone());
             }
             // shiba's own package of that name may come in by way of another.
-            let own =
-                (bundled.iter()).any(|dir| dir.join(&head).join(shiba_pkg::MANIFEST).is_file());
+            let own = uses.contains(head.as_str())
+                || (bundled.iter()).any(|dir| dir.join(&head).join(shiba_pkg::MANIFEST).is_file());
             // As may a module of the project at its root.
             let module = held.contains(&head)
                 || (plan.modules.iter()).any(|placed| *placed.module.path == [head.clone()]);
             if stands && (own || module || !mounts(&head)) {
                 let new = format!("{}_crate", head.to_lowercase());
-                let taken = |new: &String| {
-                    (package.deps.iter()).any(|dep| self::head(dep) == *new)
-                        || (plan.modules.iter()).any(|placed| placed.module.path.contains(new))
-                        || words.contains(new.as_str())
-                };
-                let (mut free, mut count) = (new.clone(), 1);
-                while taken(&free) {
-                    count += 1;
-                    free = format!("{new}{count}");
-                }
+                let free = free(&new);
                 if mounts(&free) {
                     crates.renamed.insert(head.clone(), free);
                 }
