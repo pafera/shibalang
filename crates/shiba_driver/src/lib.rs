@@ -206,6 +206,8 @@ pub struct Options {
     /// `root`; a script here need not exist. With each, the features its
     /// package has on, which are the script's too.
     pub build_scripts: Vec<(PathBuf, Vec<String>)>,
+    /// Whether the root package's own `build.shiba` runs.
+    pub root_script: bool,
     /// The `[profile.<name>]` table for the profile in use, whose `backend`
     /// and `lto` say which code generator to run and how to optimize it.
     pub profile_spec: Option<shiba_pkg::ProfileSpec>,
@@ -251,6 +253,7 @@ impl Default for Options {
             rust_deps: Vec::new(),
             allow_unsandboxed_build: false,
             build_scripts: Vec::new(),
+            root_script: true,
             profile_spec: None,
             incremental: false,
             replay: false,
@@ -281,7 +284,7 @@ impl Options {
     /// record and the reach keys as an edit to the root's own script.
     #[must_use]
     pub fn has_build_script(&self) -> bool {
-        self.root.join(BUILD_SCRIPT).is_file()
+        self.root_script && self.root.join(BUILD_SCRIPT).is_file()
             || self
                 .build_scripts
                 .iter()

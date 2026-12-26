@@ -946,6 +946,43 @@ fn import_copies_no_build_script() {
     assert!(all.starts_with("34\ntrue\n"), "{all}");
 }
 
+/// A Mac takes both spellings of each directory for one.
+#[test]
+fn import_runs_no_build_script_under_another_spelling() {
+    for (made, named) in [("stra\u{df}e", "STRASSE"), ("caf\u{e9}", "cafe\u{301}")] {
+        let app = format!(
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nb = {{ path = \"{made}\" }}\n"
+        );
+        let main = format!(
+            "fn main() {{\n    println!(\"{{}}\", b::one());\n    println!(\"{{}}\", std::fs::read_to_string(\"{named}/build.shiba\").is_ok());\n}}\n"
+        );
+        let dir = tree(&[
+            ("rs/Cargo.toml", &app),
+            ("rs/src/main.rs", &main),
+            (
+                &format!("rs/{made}/Cargo.toml"),
+                "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            (
+                &format!("rs/{made}/src/lib.rs"),
+                "pub fn one() -> i64 { 1 }\n",
+            ),
+            (
+                &format!("rs/{made}/build.shiba"),
+                "fn main() {\n    panic(\"it ran\")\n}\n",
+            ),
+        ]);
+        let (code, json, all) = shibac(dir.path(), &["import", "rs", "out", "--json"]);
+        assert_eq!(code, 0, "{all}");
+        assert_eq!(json["data"]["errors"], 0, "{all}");
+        let port = fs::read_to_string(dir.path().join("out/PORT.md")).expect("read");
+        assert!(!port.contains("it ran"), "{port}");
+        let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+        assert_eq!(code, 0, "{all}");
+        assert!(all.starts_with("1\n"), "{all}");
+    }
+}
+
 #[test]
 fn import_sees_the_names_a_used_package_needs() {
     let dir = tree(&[

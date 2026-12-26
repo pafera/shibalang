@@ -1,13 +1,15 @@
 //! `shibac import`: writes what `shiba_rsimport` read (docs/design/importer.md §3).
 
+use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::fs;
+use std::io::{ErrorKind, Write as _};
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{json, Value};
 use shiba_diag::ErrorSink;
 use shiba_pkg::{resolve_in, Locked, ResolveOptions};
-use shiba_rsimport::{Imported, Kind, Options, Package};
+use shiba_rsimport::{Finding, Imported, Kind, Options, Package};
 use shiba_span::SourceMap;
 
 use crate::cli::Globals;
@@ -68,7 +70,7 @@ pub fn import(
     let mut staging = dest.clone().into_os_string();
     staging.push(format!(".import-{}", std::process::id()));
     let staging = PathBuf::from(staging);
-    let written = write(&staging, &imported, std)
+    let written = write(&staging, &mut imported, std)
         .and_then(|()| match resolve(&staging, &imported.packages) {
             // What such a package needs may be missing here: the check says so.
             Err(_) if imported.linked => Ok(()),
@@ -184,12 +186,19 @@ fn failure(path: &Path, why: impl std::fmt::Display) -> Failure {
     }
 }
 
-fn write(staging: &Path, imported: &Imported, std: Option<&Path>) -> Result<(), Failure> {
+fn write(staging: &Path, imported: &mut Imported, std: Option<&Path>) -> Result<(), Failure> {
     fs::create_dir(staging).map_err(|why| Failure {
         foreign: true,
         ..failure(staging, why)
     })?;
-    for file in &imported.files {
+    // The manifests first: a copied file may have a name that the file system takes for theirs.
+    let manifests: BTreeSet<PathBuf> = (imported.packages.iter())
+        .map(|package| package.dir.join(shiba_pkg::MANIFEST))
+        .collect();
+    let (first, rest): (Vec<_>, Vec<_>) =
+        (imported.files.iter()).partition(|file| manifests.contains(&file.path));
+    let mut same = Vec::new();
+    for file in first.into_iter().chain(rest) {
         let plain = file
             .path
             .components()
@@ -201,7 +210,33 @@ fn write(staging: &Path, imported: &Imported, std: Option<&Path>) -> Result<(), 
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|why| failure(parent, why))?;
         }
-        fs::write(&path, &file.contents).map_err(|why| failure(&path, why))?;
+        let made = fs::File::create_new(&path).and_then(|mut new| new.write_all(&file.contents));
+        match made {
+            Err(why) if why.kind() == ErrorKind::AlreadyExists => same.push(file.path.clone()),
+            made => made.map_err(|why| failure(&path, why))?,
+        }
+    }
+    // The importer makes none, so it is a file of the project under some name for it.
+    for package in &imported.packages {
+        let script = package.dir.join(shiba_driver::BUILD_SCRIPT);
+        let path = staging.join(&script);
+        if fs::symlink_metadata(&path).is_ok() {
+            fs::remove_file(&path).map_err(|why| failure(&path, why))?;
+            same.push(script);
+        }
+    }
+    for path in same {
+        let text = format!(
+            "`{}` was not copied: a file of the new project has that name, or a build would run it",
+            path.display()
+        );
+        imported.findings.push(Finding {
+            kind: Kind::NotConverted,
+            file: path,
+            line: 0,
+            text,
+            within: None,
+        });
     }
     write_port(staging, imported, None, std, None)
 }

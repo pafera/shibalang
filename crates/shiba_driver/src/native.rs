@@ -222,7 +222,10 @@ impl Session {
         self.build_scripts.clear();
         self.scripts_run.clear();
         let own = self.options.config.features.clone();
-        let mut roots = vec![(self.options.root.clone(), own)];
+        let mut roots = Vec::new();
+        if self.options.root_script {
+            roots.push((self.options.root.clone(), own));
+        }
         roots.extend(self.options.build_scripts.iter().cloned());
         for (root, features) in roots {
             self.run_build_script(&root, &features);
@@ -233,7 +236,8 @@ impl Session {
     /// once, as `run_build_script` dedups), with the `SHIBA_TARGET` and
     /// `SHIBA_PROFILE` each is given.
     pub(super) fn build_script_specs(&self) -> Vec<(PathBuf, String, String)> {
-        let roots = std::iter::once(self.options.root.clone()).chain(
+        let own = self.options.root_script.then(|| self.options.root.clone());
+        let roots = own.into_iter().chain(
             self.options
                 .build_scripts
                 .iter()

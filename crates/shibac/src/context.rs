@@ -646,8 +646,7 @@ impl Context {
 
     /// The packages whose `build.shiba` does not run for that reason.
     pub fn scripts_left_out(&self) -> Vec<String> {
-        self.packages[..self.packages.len() - 1]
-            .iter()
+        (self.packages.iter())
             .filter(|package| package.root.join(shiba_driver::BUILD_SCRIPT).is_file())
             .filter(|package| !self.runs_script_in(&package.root))
             .map(|package| package.manifest.package.name.clone())
@@ -768,6 +767,7 @@ impl Context {
                 error_limit,
                 c_deps: self.c_deps(),
                 build_scripts: self.build_scripts(),
+                root_script: self.runs_script_in(&self.root_package().root),
                 go_deps: self.root_package().manifest.go_deps.clone(),
                 zig_deps: self.root_package().manifest.zig_deps.clone(),
                 rust_deps: self.root_package().manifest.rust_deps.clone(),
