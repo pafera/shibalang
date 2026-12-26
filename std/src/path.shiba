@@ -699,8 +699,8 @@ impl<'a> Clone for Path<'a> {
 
 impl<'a> Path<'a> {
     /// The path `text` names.
-    pub fn new(text: &'a str) -> Path<'a> {
-        Path { text }
+    pub fn new<S>(text: &'a S) -> Path<'a> where S: ?Sized + AsRef<str> {
+        Path { text: text.as_ref() }
     }
     /// An owned copy, Rust's `Path::to_owned`.
     pub fn to_owned(&self) -> PathBuf {
@@ -1242,6 +1242,18 @@ impl<'a> PartialOrd<Path<'a>> for Path<'a> {
     }
 }
 
+impl<'a> PartialOrd<Path<'a>> for PathBuf {
+    fn partial_cmp(&self, other: &Path<'a>) -> Option<Ordering> {
+        Some(compare_paths(&self.text, other.text))
+    }
+}
+
+impl<'a> PartialOrd<PathBuf> for Path<'a> {
+    fn partial_cmp(&self, other: &PathBuf) -> Option<Ordering> {
+        Some(compare_paths(self.text, &other.text))
+    }
+}
+
 impl<'a> Ord for Path<'a> {
     fn cmp(&self, other: &Path<'a>) -> Ordering {
         compare_paths(self.text, other.text)
@@ -1538,6 +1550,30 @@ impl From<&String> for PathBuf {
 impl From<Path<'_>> for PathBuf {
     fn from(path: Path<'_>) -> PathBuf {
         path.to_path_buf()
+    }
+}
+
+impl From<&OsString> for PathBuf {
+    fn from(name: &OsString) -> PathBuf {
+        PathBuf::from_os(name.clone())
+    }
+}
+
+impl From<&&OsString> for PathBuf {
+    fn from(name: &&OsString) -> PathBuf {
+        PathBuf::from_os((**name).clone())
+    }
+}
+
+impl From<OsStr<'_>> for PathBuf {
+    fn from(name: OsStr<'_>) -> PathBuf {
+        PathBuf::from_os(name.to_os_string())
+    }
+}
+
+impl From<&OsStr<'_>> for PathBuf {
+    fn from(name: &OsStr<'_>) -> PathBuf {
+        PathBuf::from_os(name.to_os_string())
     }
 }
 

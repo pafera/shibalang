@@ -234,8 +234,8 @@ impl<'a> OsStr<'a> {
         OsStr { bytes }
     }
     /// The name spelled by `text`.
-    pub fn new(text: &'a str) -> OsStr<'a> {
-        OsStr { bytes: text.as_bytes() }
+    pub fn new<S>(text: &'a S) -> OsStr<'a> where S: ?Sized + AsRef<str> {
+        OsStr { bytes: text.as_ref().as_bytes() }
     }
     pub fn display(&self) -> OsDisplay<'a> {
         OsDisplay { bytes: self.bytes }

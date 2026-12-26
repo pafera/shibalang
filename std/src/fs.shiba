@@ -1178,6 +1178,7 @@ impl FileType {
 }
 
 /// The permission bits of a path.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Permissions { mode: u32 }
 
 impl Debug for Permissions {

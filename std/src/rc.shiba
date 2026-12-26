@@ -198,7 +198,7 @@ impl<T> Rc<T> where T: Clone {
     /// `None`), as Rust's `Rc::make_mut`.
     pub fn make_mut(this: &mut Rc<T>) -> &mut T {
         if get(this.pointer, 0) != 1 {
-            let fresh = Rc::new(this.deref().clone())
+            let fresh = Rc::new((**this).clone())
             *this = fresh
         } else if get(this.pointer, 1) != 1 {
             let old = this.pointer
