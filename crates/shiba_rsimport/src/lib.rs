@@ -164,6 +164,8 @@ pub struct CrateUse {
 pub struct OutFile {
     pub path: PathBuf,
     pub contents: Vec<u8>,
+    /// A file of the project, unchanged.
+    pub copied: bool,
 }
 
 /// Where a finding belongs in `PORT.md`.

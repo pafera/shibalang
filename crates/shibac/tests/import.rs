@@ -983,6 +983,61 @@ fn import_runs_no_build_script_under_another_spelling() {
     }
 }
 
+/// The app's copied files are in another spelling of the package's directory.
+#[test]
+fn import_keeps_the_converted_file_under_another_spelling() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nb = { path = \"stra\u{df}e\" }\n",
+        ),
+        (
+            "rs/src/main.rs",
+            "fn main() {\n    println!(\"{}{}\", b::one(), include_str!(\"../STRASSE/data.txt\"));\n    println!(\"{}\", include_str!(\"../STRASSE/src/lib.shiba\").len());\n}\n",
+        ),
+        (
+            "rs/stra\u{df}e/Cargo.toml",
+            "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        (
+            "rs/stra\u{df}e/src/lib.rs",
+            "pub fn one() -> String { format!(\"1{}\", include_str!(\"../data.txt\")) }\n",
+        ),
+        ("rs/stra\u{df}e/src/lib.shiba", "pub fn one() -> i64 { 99 }\n"),
+        ("rs/stra\u{df}e/data.txt", "x"),
+        // Elsewhere the file system has two directories.
+        ("rs/STRASSE/src/lib.shiba", "pub fn one() -> i64 { 99 }\n"),
+        ("rs/STRASSE/data.txt", "x"),
+    ]);
+    let (code, _, all) = shibac(dir.path(), &["import", "rs", "out"]);
+    assert_eq!(code, 0, "{all}");
+    let port = fs::read_to_string(dir.path().join("out/PORT.md")).expect("read");
+    assert!(!port.contains("data.txt` was not copied"), "{port}");
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    assert!(all.starts_with("1xx\n"), "{all}");
+}
+
+#[test]
+fn import_copies_a_directory_with_the_name_of_a_build_script() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        (
+            "rs/src/main.rs",
+            "fn main() {\n    println!(\"{}\", include_str!(\"../build.shiba/data.txt\"));\n}\n",
+        ),
+        ("rs/build.shiba/data.txt", "hi"),
+    ]);
+    let (code, _, all) = shibac(dir.path(), &["import", "rs", "out"]);
+    assert_eq!(code, 0, "{all}");
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    assert!(all.starts_with("hi\n"), "{all}");
+}
+
 #[test]
 fn import_sees_the_names_a_used_package_needs() {
     let dir = tree(&[

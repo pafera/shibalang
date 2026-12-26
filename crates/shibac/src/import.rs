@@ -1,6 +1,5 @@
 //! `shibac import`: writes what `shiba_rsimport` read (docs/design/importer.md §3).
 
-use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::fs;
 use std::io::{ErrorKind, Write as _};
@@ -191,12 +190,8 @@ fn write(staging: &Path, imported: &mut Imported, std: Option<&Path>) -> Result<
         foreign: true,
         ..failure(staging, why)
     })?;
-    // The manifests first: a copied file may have a name that the file system takes for theirs.
-    let manifests: BTreeSet<PathBuf> = (imported.packages.iter())
-        .map(|package| package.dir.join(shiba_pkg::MANIFEST))
-        .collect();
-    let (first, rest): (Vec<_>, Vec<_>) =
-        (imported.files.iter()).partition(|file| manifests.contains(&file.path));
+    // Copied files last: one may have a name that the file system takes for a new file's.
+    let (rest, first): (Vec<_>, Vec<_>) = (imported.files.iter()).partition(|file| file.copied);
     let mut same = Vec::new();
     for file in first.into_iter().chain(rest) {
         let plain = file
@@ -212,7 +207,11 @@ fn write(staging: &Path, imported: &mut Imported, std: Option<&Path>) -> Result<
         }
         let made = fs::File::create_new(&path).and_then(|mut new| new.write_all(&file.contents));
         match made {
-            Err(why) if why.kind() == ErrorKind::AlreadyExists => same.push(file.path.clone()),
+            Err(why) if why.kind() == ErrorKind::AlreadyExists => {
+                if !fs::read(&path).is_ok_and(|there| there == file.contents) {
+                    same.push(file.path.clone());
+                }
+            }
             made => made.map_err(|why| failure(&path, why))?,
         }
     }
@@ -220,7 +219,7 @@ fn write(staging: &Path, imported: &mut Imported, std: Option<&Path>) -> Result<
     for package in &imported.packages {
         let script = package.dir.join(shiba_driver::BUILD_SCRIPT);
         let path = staging.join(&script);
-        if fs::symlink_metadata(&path).is_ok() {
+        if path.is_file() {
             fs::remove_file(&path).map_err(|why| failure(&path, why))?;
             same.push(script);
         }

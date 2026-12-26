@@ -204,7 +204,11 @@ pub fn build(
     out.files = files
         .out
         .into_iter()
-        .map(|(path, contents)| OutFile { path, contents })
+        .map(|(path, contents)| OutFile {
+            copied: files.copied.contains(&path),
+            path,
+            contents,
+        })
         .collect();
     let (types, mut said): (Vec<_>, Vec<_>) = (extensions.into_iter())
         .map(|other| ((other.ty, other.method), other.finding))
@@ -1319,6 +1323,8 @@ struct Files<'a> {
     converted: HashMap<PathBuf, Vec<(PathBuf, PathBuf)>>,
     /// Source directories whose contents move, longest first.
     moved: Vec<(PathBuf, PathBuf)>,
+    /// The places of files that are the project's own, unchanged.
+    copied: BTreeSet<PathBuf>,
     /// Where each asset went.
     assets: HashMap<PathBuf, PathBuf>,
     /// What strings name, by the package they are in: it is copied.
@@ -1380,6 +1386,7 @@ impl<'a> Files<'a> {
             derived: BTreeSet::new(),
             converted,
             moved,
+            copied: BTreeSet::new(),
             assets: HashMap::new(),
             named: BTreeSet::new(),
             taken,
@@ -1389,6 +1396,11 @@ impl<'a> Files<'a> {
 
     fn add(&mut self, path: PathBuf, contents: Vec<u8>) {
         self.out.insert(path, contents);
+    }
+
+    fn copy(&mut self, path: PathBuf, contents: Vec<u8>) {
+        self.copied.insert(path.clone());
+        self.add(path, contents);
     }
 
     /// What a crate's stand-in does otherwise, once for each package.
@@ -1942,7 +1954,7 @@ impl<'a> Files<'a> {
             ));
         }
         self.assets.insert(file, place.clone());
-        self.add(place.clone(), contents);
+        self.copy(place.clone(), contents);
         Some(place)
     }
 
@@ -2053,7 +2065,7 @@ impl<'a> Files<'a> {
                     self.findings.push(found);
                 }
                 self.assets.entry(file).or_insert_with(|| place.clone());
-                self.add(place, contents);
+                self.copy(place, contents);
             }
         }
     }
