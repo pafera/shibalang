@@ -1757,14 +1757,20 @@ fn import_ends_its_tests_on_a_signal() {
     }
 }
 
+/// The target that `rustc` builds for.
+#[cfg(unix)]
+fn host() -> String {
+    let said = std::process::Command::new("rustc").arg("-vV").output();
+    let said = String::from_utf8(said.expect("run rustc").stdout).expect("UTF-8");
+    let host = said.lines().find_map(|line| line.strip_prefix("host: "));
+    host.expect("host").to_string()
+}
+
 /// A runner of the project written as a string, and variables whose names start with `RUST`.
 #[cfg(unix)]
 #[test]
 fn import_keeps_the_projects_runner_and_variables() {
-    let said = std::process::Command::new("rustc").arg("-vV").output();
-    let said = String::from_utf8(said.expect("run rustc").stdout).expect("UTF-8");
-    let host = said.lines().find_map(|line| line.strip_prefix("host: "));
-    let host = host.expect("host");
+    let host = host();
     let text = "#[test]\nfn both() {\n    \
          assert_eq!(std::env::var(\"FROM_RUNNER\").unwrap(), \"1\");\n    \
          assert_eq!(std::env::var(\"RUST_LOG_OF_APP\").unwrap(), \"debug\");\n}\n";
@@ -1816,4 +1822,77 @@ fn import_names_the_failing_tests_that_only_shiba_runs() {
     assert_eq!(failed[0]["shiba"], "app::gated_tests::wrong", "{all}");
     let line = "`app::gated_tests::wrong` fails, and Rust did not run it: `gated at ";
     assert!(port.contains(line), "{port}");
+}
+
+/// What a link out of the project leads to is copied, so nothing is written there.
+#[cfg(unix)]
+#[test]
+fn import_writes_through_no_link() {
+    use std::os::unix::fs::symlink;
+    let config = format!("[target.{}]\nrunner = \"env A=1\"\n", host());
+    let text = "#[test]\nfn writes() {\n    \
+         assert_eq!(std::fs::read_to_string(\"data/file.txt\").unwrap(), \"data\");\n    \
+         std::fs::write(\"data/file.txt\", \"new\").unwrap();\n    \
+         std::fs::write(\"data/more.txt\", \"new\").unwrap();\n}\n";
+    for whole in [false, true] {
+        let dir = library(
+            text,
+            &[
+                ("shared/config.toml", &config),
+                ("data/file.txt", "data"),
+                ("rs/x", ""),
+            ],
+        );
+        let at = dir.path();
+        if whole {
+            symlink("../shared", at.join("rs/.cargo")).expect("link");
+        } else {
+            fs::create_dir(at.join("rs/.cargo")).expect("mkdir");
+            symlink("../../shared/config.toml", at.join("rs/.cargo/config.toml")).expect("link");
+        }
+        symlink("../data", at.join("rs/data")).expect("link");
+        // Leads back to where it is.
+        symlink("..", at.join("data/up")).expect("link");
+        let outside = || {
+            ["shared/config.toml", "data/file.txt"]
+                .map(|name| fs::read(at.join(name)).expect("read"))
+        };
+        let before = outside();
+        let args = ["import", "rs", "out", "--no-fix", "--run-tests", "--json"];
+        let (code, json, all) = shibac(at, &args);
+        assert_eq!(code, 0, "{all}");
+        let tests = &json["data"]["tests"];
+        assert_eq!(tests["compared"], 1, "{all}");
+        // Not `both_fail`: in the copy it finds the file.
+        assert_eq!(tests["both_fail"], 0, "{all}");
+        assert_eq!(before, outside(), "{whole}: {all}");
+        assert!(!at.join("data/more.txt").exists(), "{whole}: {all}");
+    }
+}
+
+/// Variables that the code does not read by a plain call, and the directory.
+#[cfg(unix)]
+#[test]
+fn import_finds_each_use_of_cargos_variables() {
+    let dir = library(
+        "#[test]\nfn by_shell() {\n    \
+         let done = std::process::Command::new(\"sh\").arg(\"-c\")\
+         .arg(\"test \\\"$CARGO_PKG_VERSION\\\" = 0.1.0\").status().unwrap();\n    \
+         assert!(done.success());\n}\n\n\
+         #[test]\nfn by_name() {\n    \
+         let mut all = [\"CARGO_PKG_VERSION\"].into_iter().map(std::env::var);\n    \
+         assert_eq!(all.next().unwrap().unwrap(), \"0.1.0\");\n}\n\n\
+         #[test]\nfn directory() {\n    let said = std::env::var(\"PWD\").unwrap();\n    \
+         let said = std::path::Path::new(&said).canonicalize().unwrap();\n    \
+         assert_eq!(said, std::env::current_dir().unwrap().canonicalize().unwrap());\n}\n",
+        &[],
+    );
+    let (tests, port, all) = compare(&dir, &[], &[]);
+    assert_eq!(counts(&tests), [3, 1, 2, 0, 0], "{all}");
+    let mut found = differences(&tests);
+    found.sort_unstable();
+    let needs = "needs variables";
+    assert_eq!(found, [("by_name", needs), ("by_shell", needs)], "{all}");
+    let names = "it needs `CARGO_PKG_VERSION`, which cargo sets";
+    assert_eq!(port.matches(names).count(), 2, "{port}");
 }

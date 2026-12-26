@@ -186,7 +186,7 @@ fn remove(dir: &Path) -> std::io::Result<()> {
                 queue.push(entry.path());
             }
             #[cfg(windows)]
-            if let Ok(about) = entry.metadata() {
+            if let Some(about) = entry.metadata().ok().filter(|about| !about.is_symlink()) {
                 let mut mode = about.permissions();
                 #[allow(clippy::permissions_set_readonly_false)]
                 mode.set_readonly(false);
@@ -455,17 +455,21 @@ impl Run<'_> {
             .filter_map(|source| fs::read_to_string(self.dest.join(&source.out)).ok())
             .collect();
         let has = |word: &str| texts.iter().any(|text| text.contains(word));
-        // One of `[env]` may be for a crate, such as `RUST_LOG`.
-        let own = |name: &String| name.starts_with("CARGO") || name == "OUT_DIR";
-        let reads = ["var(", "vars(", "var_os(", "vars_os("]
-            .iter()
-            .any(|word| has(word));
-        if variables.is_empty() || !reads && variables.keys().all(own) {
+        if variables.is_empty() {
             return;
         }
         let none = Variables::new();
-        let Ok(found) = self.shiba(at, &none, None) else {
-            return;
+        let found = match self.shiba(at, &none, None) {
+            Ok(found) => found,
+            Err(why) => {
+                notes.push(format!(
+                    "`shibac test` did not run in `{}` without the variables that cargo sets, so \
+                     tests that need them are not known: {}",
+                    self.imported.packages[at].name,
+                    plain(&why)
+                ));
+                return;
+            }
         };
         let started = Instant::now();
         let mut unknown = Vec::new();
@@ -639,6 +643,13 @@ impl Run<'_> {
                     changed = true;
                 }
                 if changed {
+                    // Never through a link out of the copy.
+                    if !file
+                        .canonicalize()
+                        .is_ok_and(|real| real.starts_with(&self.at))
+                    {
+                        return Err(format!("`{}` leads out of the copy", file.display()));
+                    }
                     fs::write(&file, table.to_string()).map_err(|why| why.to_string())?;
                 }
             }
@@ -733,7 +744,8 @@ impl Run<'_> {
         command
             .current_dir(&program.dir)
             .env_clear()
-            .envs(&program.env);
+            .envs(&program.env)
+            .env("PWD", &program.dir);
         command
     }
 
@@ -784,6 +796,7 @@ impl Run<'_> {
             .arg(self.at.join("shiba").join(at.to_string()))
             .current_dir(&dir)
             .envs(variables)
+            .env("PWD", &dir)
             .env("SHIBA_TEST_TIMEOUT_SECS", self.limit.as_secs().to_string());
         if let Some(std) = self.std {
             command.arg("--std-path").arg(std);
@@ -958,7 +971,7 @@ impl Run<'_> {
         all.extend(notes.iter().map(|note| format!("- {note}.")));
         all.extend(lines);
         if !notes.is_empty() {
-            summary.push_str("; not all were run");
+            summary.push_str("; not all could be compared in full");
         }
         Results {
             data: json!({
@@ -1111,7 +1124,7 @@ fn passed_on(name: &str, value: &str) -> bool {
         "DYLD_",
         "LD_",
     ];
-    name != "PATH"
+    !["PATH", "PWD", "OLDPWD"].contains(&name)
         && !not.iter().any(|start| name.starts_with(start))
         && std::env::var(name).as_deref() != Ok(value)
 }
@@ -1295,9 +1308,11 @@ fn copied(
             .any(|(own, _)| dir != own && dir.starts_with(own))
     };
     whole.retain(|(dir, _)| !within(dir));
+    let mut linked = whole.clone();
+    let mut room = Room::default();
     for (from, to) in &whole {
         fs::create_dir_all(to).map_err(|why| show(to, why))?;
-        duplicate(from, to, &whole)?;
+        duplicate(from, to, &mut linked, &mut room)?;
     }
     for file in &above {
         let new = at(file);
@@ -1314,7 +1329,9 @@ fn copied(
     let mut links = with.to_vec();
     while let Some(dir) = links.pop() {
         let new = at(&dir);
-        if whole.iter().any(|(own, _)| dir.starts_with(own)) || new.is_symlink() {
+        // Cargo's own directory may be there, and a configuration in the copy is written to.
+        let config = dir.ends_with(".cargo") && !above.iter().any(|file| file.starts_with(&dir));
+        if whole.iter().any(|(own, _)| dir.starts_with(own)) || new.is_symlink() || config {
             continue;
         }
         let holds = |inner: &Path| inner.starts_with(&dir);
@@ -1327,7 +1344,11 @@ fn copied(
             continue;
         }
         fs::create_dir_all(parent(&new)).map_err(|why| show(&new, why))?;
-        link(&dir, &new).map_err(|why| show(&dir, why))?;
+        if dir.is_file() {
+            fs::copy(&dir, &new).map_err(|why| show(&dir, why))?;
+        } else if dir.is_dir() {
+            link(&dir, &new).map_err(|why| show(&dir, why))?;
+        }
     }
     Ok(at(source))
 }
@@ -1366,9 +1387,40 @@ fn rooted(text: &str, dir: &Path) -> Option<String> {
     Some(table.to_string())
 }
 
-/// Copy what is in `from` to `to`, but no build output. `whole` is each directory that is
-/// copied, with its copy.
-fn duplicate(from: &Path, to: &Path, whole: &[(PathBuf, PathBuf)]) -> Result<(), String> {
+/// The most that is copied from where links lead to: files and bytes.
+const MOST: (usize, u64) = (100_000, 1 << 30);
+
+/// What was copied from there.
+#[derive(Default)]
+struct Room {
+    /// Whether a link was followed to here.
+    followed: bool,
+    files: usize,
+    bytes: u64,
+}
+
+impl Room {
+    fn take(&mut self, file: &Path) -> Result<(), String> {
+        self.files += 1;
+        self.bytes += fs::metadata(file).map_or(0, |about| about.len());
+        if self.files > MOST.0 || self.bytes > MOST.1 {
+            return Err(format!(
+                "the links out of the project lead to too much to copy, as far as `{}`",
+                file.display()
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Copy what is in `from` to `to`, but no build output. What a link leads to is copied too:
+/// a test, or this, may write there. `whole` is each directory that is copied, with its copy.
+fn duplicate(
+    from: &Path,
+    to: &Path,
+    whole: &mut Vec<(PathBuf, PathBuf)>,
+    room: &mut Room,
+) -> Result<(), String> {
     let show = |path: &Path, why: std::io::Error| format!("`{}`: {why}", path.display());
     if interrupted() {
         return Err("it was stopped".to_string());
@@ -1378,24 +1430,37 @@ fn duplicate(from: &Path, to: &Path, whole: &[(PathBuf, PathBuf)]) -> Result<(),
         let (path, name) = (entry.path(), entry.file_name());
         let kind = entry.file_type().map_err(|why| show(&path, why))?;
         let new = to.join(&name);
-        if kind.is_dir() {
-            let made = name == "target" && from.join("Cargo.toml").is_file()
+        let made = || {
+            name == "target" && from.join("Cargo.toml").is_file()
                 || name == "node_modules"
                 || name == ".git"
-                || path.join("CACHEDIR.TAG").is_file();
-            if !made {
+                || path.join("CACHEDIR.TAG").is_file()
+        };
+        if kind.is_dir() {
+            if !made() {
                 fs::create_dir_all(&new).map_err(|why| show(&new, why))?;
-                duplicate(&path, &new, whole)?;
+                duplicate(&path, &new, whole, room)?;
             }
         } else if kind.is_file() {
+            if room.followed {
+                room.take(&path)?;
+            }
             fs::copy(&path, &new).map_err(|why| show(&path, why))?;
-        } else if let Ok(real) = path.canonicalize() {
-            // A link into what is copied leads into the copy: a test may write there.
+        } else if let Some(real) = path.canonicalize().ok().filter(|_| kind.is_symlink()) {
             let copy =
                 |(from, to): &(PathBuf, PathBuf)| Some(to.join(real.strip_prefix(from).ok()?));
-            if kind.is_symlink() {
-                let real = whole.iter().find_map(copy).unwrap_or(real);
-                link(&real, &new).map_err(|why| show(&path, why))?;
+            if let Some(copy) = whole.iter().find_map(copy) {
+                link(&copy, &new).map_err(|why| show(&path, why))?;
+            } else if real.is_file() {
+                room.take(&real)?;
+                fs::copy(&real, &new).map_err(|why| show(&path, why))?;
+            } else if real.is_dir() && !made() {
+                fs::create_dir_all(&new).map_err(|why| show(&new, why))?;
+                // First, so a link back to it ends here.
+                whole.push((real.clone(), new.clone()));
+                let before = std::mem::replace(&mut room.followed, true);
+                duplicate(&real, &new, whole, room)?;
+                room.followed = before;
             }
         }
     }
