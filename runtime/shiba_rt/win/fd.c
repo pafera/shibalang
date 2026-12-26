@@ -235,12 +235,13 @@ ssize_t read(int fd, void *buffer, size_t len) {
       return 0;
     }
     // A directory opens for reading (backup semantics) but cannot be read: as
-    // on Unix, EISDIR; and a handle opened without read access is EBADF.
+    // on Unix, EISDIR; and a handle opened without read access is EBADF, but
+    // for a standard stream, where std takes that for a missing one.
     BY_HANDLE_FILE_INFORMATION info;
     if (GetFileInformationByHandle(handle, &info) &&
         (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
       errno = EISDIR;
-    } else if (error == ERROR_ACCESS_DENIED) {
+    } else if (error == ERROR_ACCESS_DENIED && fd > 2) {
       errno = EBADF;
     } else {
       errno = shiba_win_errno(error);
@@ -273,8 +274,8 @@ ssize_t write(int fd, const void *buffer, size_t len) {
   DWORD put = 0;
   if (!WriteFile(handle, buffer, (DWORD)len, &put, NULL)) {
     DWORD error = GetLastError();
-    // A handle opened without write access is EBADF, as on Unix.
-    errno = error == ERROR_ACCESS_DENIED ? EBADF : shiba_win_errno(error);
+    // A handle opened without write access is EBADF, as on Unix; see `read`.
+    errno = error == ERROR_ACCESS_DENIED && fd > 2 ? EBADF : shiba_win_errno(error);
     return -1;
   }
   return (ssize_t)put;
