@@ -345,7 +345,9 @@ pub(crate) fn emit(m: &mut ModuleCtx<'_, '_>) {
 /// Refer to the runtime's panic flags in an object that defines a plain-named function, which
 /// foreign code may call. In a static library the flags are an archive member of their own
 /// (`panic_unit` in `shiba_driver`), which a linker takes only for a symbol it still misses.
-pub(crate) fn name_panic_flags(m: &mut ModuleCtx<'_, '_>) {
+/// Apple's may load the runtime, whose own are weak zeros, first: there the object defines them,
+/// also weak, and the first definition counts.
+pub(crate) fn name_panic_flags(m: &mut ModuleCtx<'_, '_>, unwinds: bool) {
     let exports = m
         .module
         .declarations()
@@ -355,6 +357,18 @@ pub(crate) fn name_panic_flags(m: &mut ModuleCtx<'_, '_>) {
             function.linkage == Linkage::Export && !name.starts_with("_S")
         });
     if !exports {
+        return;
+    }
+    if m.module.isa().triple().binary_format == target_lexicon::BinaryFormat::Macho {
+        for (flag, value) in shiba_mono::PANIC_FLAGS.into_iter().zip([unwinds, false]) {
+            let mut desc = DataDescription::new();
+            desc.define(u64::from(value).to_le_bytes().into());
+            desc.set_align(8);
+            let id = (m.module).declare_data(flag, Linkage::Preemptible, false, false);
+            if !id.is_ok_and(|id| m.module.define_data(id, &desc).is_ok()) {
+                m.fail(format!("cannot define `{flag}`"));
+            }
+        }
         return;
     }
     let word = m.module.isa().pointer_bytes() as usize;

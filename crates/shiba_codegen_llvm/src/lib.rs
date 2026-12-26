@@ -141,9 +141,9 @@ pub struct Options {
     pub target: target_lexicon::Triple,
     /// Whether this package is the program, whose `main` is the entry point.
     pub is_program: bool,
-    /// Whether the objects make a static library. Those that export refer to the runtime's
-    /// panic flags, which its archive defines.
-    pub static_library: bool,
+    /// Set if the objects make a static library: whether a panic of the main thread unwinds.
+    /// Those that export name the runtime's panic flags, which its archive defines.
+    pub static_library: Option<bool>,
     /// Whether to optimize (the release profile).
     pub optimize: bool,
     /// Whether to run the LTO pass over the module (`lto = "thin"`/`"fat"`).

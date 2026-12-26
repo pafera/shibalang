@@ -4868,8 +4868,8 @@ fn write_object(
     machine: &TargetMachine,
     options: &Options,
 ) -> Result<Vec<u8>, String> {
-    if options.static_library {
-        name_panic_flags(module);
+    if let Some(unwinds) = options.static_library {
+        name_panic_flags(module, options, unwinds);
     }
     match machine.write_to_memory_buffer(module, FileType::Object) {
         Ok(buffer) => Ok(buffer.as_slice().to_vec()),
@@ -4884,7 +4884,9 @@ fn write_object(
 /// foreign code may call. In a static library the flags are an archive member of their own
 /// (`panic_unit` in `shiba_driver`), which a linker takes only for a symbol it still misses.
 /// `llvm.compiler.used`: the symbols stay in the object, and a linker may drop the data.
-fn name_panic_flags(module: &Module<'_>) {
+/// Apple's may load the runtime, whose own are weak zeros, first: there the object defines them,
+/// also weak, and the first definition counts.
+fn name_panic_flags(module: &Module<'_>, options: &Options, unwinds: bool) {
     let exports = module.get_functions().any(|function| {
         function.count_basic_blocks() > 0
             && function.get_linkage() == Linkage::External
@@ -4895,6 +4897,16 @@ fn name_panic_flags(module: &Module<'_>) {
     }
     let context = module.get_context();
     let word = context.i64_type();
+    if options.target.binary_format == target_lexicon::BinaryFormat::Macho {
+        for (name, value) in shiba_mono::PANIC_FLAGS.into_iter().zip([unwinds, true]) {
+            let flag =
+                (module.get_global(name)).unwrap_or_else(|| module.add_global(word, None, name));
+            flag.set_initializer(&word.const_int(u64::from(value), false));
+            flag.set_constant(true);
+            flag.set_linkage(Linkage::WeakAny);
+        }
+        return;
+    }
     let pointer = context.ptr_type(inkwell::AddressSpace::default());
     let flags = shiba_mono::PANIC_FLAGS.map(|name| {
         let flag = module.get_global(name).unwrap_or_else(|| {
@@ -5638,7 +5650,7 @@ attributes #0 = { nounwind }
             package: String::from("t"),
             target: target_lexicon::Triple::host(),
             is_program: true,
-            static_library: false,
+            static_library: None,
             optimize: true,
             lto: true,
             sources: shiba_span::SourceMap::default(),
@@ -5685,7 +5697,7 @@ attributes #0 = { nounwind }
                 package: String::from("app"),
                 target: target_lexicon::Triple::host(),
                 is_program: true,
-                static_library: false,
+                static_library: None,
                 optimize: false,
                 lto: false,
                 sources: shiba_span::SourceMap::default(),
@@ -5899,7 +5911,7 @@ define i64 @g(i64 %x) {\n  %y = call i64 @f1(i64 %x)\n  ret i64 %y\n}\n";
             package: String::from("t"),
             target: target_lexicon::Triple::host(),
             is_program: true,
-            static_library: false,
+            static_library: None,
             optimize: true,
             lto: true,
             sources: shiba_span::SourceMap::default(),

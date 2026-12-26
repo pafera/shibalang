@@ -1872,7 +1872,7 @@ impl Session {
             package: package.to_string(),
             target: self.options.target.clone(),
             is_program,
-            static_library: self.options.static_library(),
+            static_library: (self.options.static_library()).then(|| self.unwinds()),
             optimize,
             lto: self.uses_lto(optimize),
             sources: if sources {
@@ -3289,7 +3289,7 @@ impl Session {
             package: pkg.name.clone(),
             target: self.options.target.clone(),
             is_program,
-            static_library: self.options.static_library(),
+            static_library: (self.options.static_library()).then(|| self.unwinds()),
             // A dev `opt >= 2` takes release's inlining, one object.
             optimize: self.options.profile == Profile::Release || self.dev_opt() >= 2,
             speed: self.dev_opt() >= 1,
