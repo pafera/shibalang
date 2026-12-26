@@ -87,7 +87,7 @@ impl Turns<'_> {
             && self.crates.standing.contains("tokio");
         match sync.as_str() {
             "sync" if tokio => Some((format!("{head}::sync"), name.clone())),
-            "sync" if head == "std" => Some(("std::test".to_string(), name.clone())),
+            "sync" if head == "std" => Some(("std::process_lock".to_string(), name.clone())),
             _ => None,
         }
     }
@@ -212,7 +212,7 @@ impl<'ast> Visit<'ast> for Types<'_> {
                 _ => "",
             };
             if !kind.is_empty() && of_unit(&ty.path) && self.found.contains(&home) {
-                let new = if home == "std::test" {
+                let new = if home == "std::process_lock" {
                     format!("{home}::ProcessGuard")
                 } else {
                     format!("{home}::Process{kind}Guard<'static>")
@@ -247,8 +247,8 @@ mod tests {
             (
                 "#[cfg(test)]\nmod t {\n    use std::sync::{Mutex, MutexGuard};\n    pub static T: Mutex<()> = Mutex::new(());\n    \
                  fn turn() -> MutexGuard<'static, ()> {\n        T.lock().unwrap()\n    }\n}\n",
-                "#[cfg(test)]\nmod t {\n    use std::sync::{Mutex, MutexGuard};\n    pub static T: std::test::ProcessLock = std::test::ProcessLock::new(\"app::t::T\");\n    \
-                 fn turn() -> std::test::ProcessGuard {\n        T.lock().unwrap()\n    }\n}\n",
+                "#[cfg(test)]\nmod t {\n    use std::sync::{Mutex, MutexGuard};\n    pub static T: std::process_lock::ProcessLock = std::process_lock::ProcessLock::new(\"app::t::T\");\n    \
+                 fn turn() -> std::process_lock::ProcessGuard {\n        T.lock().unwrap()\n    }\n}\n",
             ),
             (
                 "#[cfg(test)]\nfn all() -> &'static tokio::sync::RwLock<()> {\n    static T: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());\n    &T\n}\n",

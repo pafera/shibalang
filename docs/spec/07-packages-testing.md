@@ -195,7 +195,7 @@ fn fails_on_empty() {
 
 A file whose module name ends in `_tests` (`src/foo_tests.shiba`, or `src/foo_tests/mod.shiba`) is a `#[cfg(test)]` module, like Rust's `#[cfg(test)] mod tests;`. `build` and `check --no-tests` leave it out of the program; `check` and `test` compile it. So a test file may name a `#[cfg(test)]` item of another module.
 
-Each test runs in a process of its own, beside the others. A `static` is not shared between them, so two tests that use the same port, file or database take turns with a `std::test::ProcessLock`, a lock on a file: `static DB: ProcessLock = ProcessLock::new("app::DB")` and `let _turn = DB.lock()` in each.
+Each test runs in a process of its own, beside the others. A `static` is not shared between them, so two tests that use the same port, file or database take turns with a `std::process_lock::ProcessLock`, a lock on a file: `static DB: ProcessLock = ProcessLock::new("app::DB")` and `let _turn = DB.lock()` in each.
 
 `shibac test --json` emits two records per test, one when it starts (`"status": "running"`) and one with the result:
 

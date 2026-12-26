@@ -100,7 +100,7 @@ std::encoding  hex, base64, base32, percent, Engine, DecodeError
 std::hash      Hash, Hasher, DefaultHasher, fnv1a
 std::normalize nfc, nfd, is_nfc, fold_name (NFC then lowercase), UnicodeNormalization (`s.nfc()`, `s.nfd()`; UAX #15 NFC/NFD, tables from the UCD; NFKC/NFKD are not provided)
 std::include   include_bytes, include_str
-std::test      assert, assert_eq, assert_ne, assert_err, bench, ProcessLock
+std::test      assert, assert_eq, assert_ne, assert_err, bench
 std::ffi       CStr, CString, CInt, CChar, OsStr
 std::python    Interpreter, PyObject, Gil (feature "python")
 ```

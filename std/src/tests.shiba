@@ -8684,7 +8684,7 @@ fn arrays_and_slices_convert_to_slices() {
 
 #[test]
 fn a_process_lock_is_read_by_many_and_held_by_one() {
-    static LOCK: std::test::ProcessLock = std::test::ProcessLock::new("std::tests::LOCK")
+    static LOCK: std::process_lock::ProcessLock = std::process_lock::ProcessLock::new("std::tests::LOCK")
     let inside = std::sync::atomic::AtomicUsize::new(0)
     std::thread::scope(
         fn(s) {

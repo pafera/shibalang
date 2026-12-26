@@ -1,0 +1,103 @@
+//! A lock between processes, for tests that take turns.
+//!
+//! A module of its own, as every program loads `std::test` and this one needs `std::fs`.
+use std::env
+use std::fs::File
+use std::fs::OpenOptions
+use std::io
+use std::sync::LockResult
+
+/// A lock that all processes of a user share by its name, on files in `env::temp_dir()`.
+///
+/// `shibac test` runs each test in a process of its own, so a `Mutex` in a `static` does
+/// not keep two tests apart. This does: `static PORT: ProcessLock = ProcessLock::new("app::PORT")`,
+/// and `let _turn = PORT.lock()` in each. It ends with its process, so it is never poisoned.
+/// A thread that locks it twice waits for ever.
+pub struct ProcessLock { name: &'static str }
+
+/// A [`ProcessLock`], held until dropped.
+pub struct ProcessGuard { file: File }
+
+impl ProcessGuard {
+    /// The guard, as for `Mutex`: `lock().unwrap()`.
+    pub fn unwrap(self) -> ProcessGuard {
+        self
+    }
+    pub fn expect(self, _message: &str) -> ProcessGuard {
+        self
+    }
+}
+
+impl ProcessLock {
+    pub const fn new(name: &'static str) -> ProcessLock {
+        ProcessLock { name }
+    }
+    /// Wait until nobody else holds it. Panics if its file cannot be opened.
+    #[track_caller]
+    pub fn lock(&self) -> ProcessGuard {
+        self.take(false)
+    }
+    /// Wait until nobody holds it by `lock`; others may `read` too.
+    #[track_caller]
+    pub fn read(&self) -> ProcessGuard {
+        self.take(true)
+    }
+    /// [`lock`](ProcessLock::lock), by the name an `RwLock` has for it.
+    #[track_caller]
+    pub fn write(&self) -> ProcessGuard {
+        self.take(false)
+    }
+    // The names that `Mutex` and `RwLock` have, so that one can stand in for them.
+    #[track_caller]
+    pub fn lock_ignore_poison(&self) -> ProcessGuard {
+        self.take(false)
+    }
+    #[track_caller]
+    pub fn read_ignore_poison(&self) -> ProcessGuard {
+        self.take(true)
+    }
+    #[track_caller]
+    pub fn write_ignore_poison(&self) -> ProcessGuard {
+        self.take(false)
+    }
+    /// Never an error.
+    #[track_caller]
+    pub fn lock_result(&self) -> LockResult<ProcessGuard> {
+        Ok(self.take(false))
+    }
+    /// Never an error.
+    #[track_caller]
+    pub fn read_result(&self) -> LockResult<ProcessGuard> {
+        Ok(self.take(true))
+    }
+    /// Never an error.
+    #[track_caller]
+    pub fn write_result(&self) -> LockResult<ProcessGuard> {
+        Ok(self.take(false))
+    }
+    #[track_caller]
+    fn take(&self, shared: bool) -> ProcessGuard {
+        // Readers pass through the gate too, so they cannot keep a writer out for ever.
+        let locked = fn() -> Result<ProcessGuard, io::Error> {
+            let gate = self.open("gate")?
+            gate.lock()?
+            let file = self.open("lock")?
+            if shared {
+                file.lock_shared()?
+            } else {
+                file.lock()?
+            }
+            Ok(ProcessGuard { file })
+        }
+        match locked() {
+            Ok(guard) => guard
+            Err(why) => panic(&format("the process lock {}: {why}", self.name))
+        }
+    }
+    fn open(&self, kind: &str) -> Result<File, io::Error> {
+        // Users may share the directory.
+        let user = env::var("USER").or_else(fn(_) { env::var("USERNAME") }).unwrap_or_default()
+        let name = format("shiba-{user}-{}.{kind}", self.name).replace(['/', '\\', ':'], ".")
+        OpenOptions::new().write(true).create(true).open(env::temp_dir().join(&name))
+    }
+}

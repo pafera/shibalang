@@ -1,28 +1,28 @@
 //! Not in tokio: what `shibac import` writes for a lock that tests take turns with, as each
 //! test has a process of its own.
-use std::test
+use std::process_lock
 
 use pkg::sync::RwLock
 use pkg::sync::RwLockReadGuard
 use pkg::sync::RwLockWriteGuard
 
-/// A `std::test::ProcessLock` whose wait inside one process is one of this package. So a
+/// A `std::process_lock::ProcessLock` whose wait inside one process is one of this package. So a
 /// branch of a `join` that wants what another branch holds lets that one go on.
 pub struct ProcessLock {
     turn: RwLock<()>
-    file: test::ProcessLock
+    file: process_lock::ProcessLock
 }
 
 /// The lock for reading, held until dropped.
 pub struct ProcessReadGuard<'a> {
     // The file first: whose turn is next here must find it free.
-    _file: test::ProcessGuard
+    _file: process_lock::ProcessGuard
     _turn: RwLockReadGuard<'a, ()>
 }
 
 /// The lock, held until dropped.
 pub struct ProcessWriteGuard<'a> {
-    _file: test::ProcessGuard
+    _file: process_lock::ProcessGuard
     _turn: RwLockWriteGuard<'a, ()>
 }
 
@@ -30,7 +30,7 @@ impl ProcessLock {
     pub const fn new(name: &'static str) -> ProcessLock {
         ProcessLock {
             turn: RwLock::new(()),
-            file: test::ProcessLock::new(name),
+            file: process_lock::ProcessLock::new(name),
         }
     }
     pub fn lock(&self) -> ProcessWriteGuard {
