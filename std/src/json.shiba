@@ -2355,6 +2355,14 @@ pub trait Serialize {
 pub trait Deserialize {
     /// This value from JSON, or why the document does not hold one.
     fn from_json(value: &Value) -> Result<Self, JsonError>
+    /// This value from the text at `input`: what `from_str` calls. Unless it is written out,
+    /// as derived code does, `from_json` of the whole value.
+    fn __json_read(input: &mut Reader) -> Result<Self, JsonError> where Self: Sized {
+        let value = input.value()?
+        let read = Self::from_json(&value)
+        input.own = read.is_err()
+        read
+    }
     /// What a field of this type is when its member is missing; `None` is an error.
     fn __json_missing() -> Option<Self> {
         None
@@ -2658,6 +2666,9 @@ impl Serialize for Value {
 }
 
 impl Deserialize for Value {
+    fn __json_read(input: &mut Reader) -> Result<Value, JsonError> {
+        input.value()
+    }
     fn from_json(value: &Value) -> Result<Value, JsonError> {
         Ok(value.clone())
     }
@@ -2670,6 +2681,9 @@ impl Serialize for Number {
 }
 
 impl Deserialize for Number {
+    fn __json_read(input: &mut Reader) -> Result<Number, JsonError> {
+        read_leaf(input)
+    }
     fn from_json(value: &Value) -> Result<Number, JsonError> {
         match value {
             Value::Number(number) => {
@@ -2711,6 +2725,9 @@ impl Serialize for bool {
 }
 
 impl Deserialize for bool {
+    fn __json_read(input: &mut Reader) -> Result<bool, JsonError> {
+        read_leaf(input)
+    }
     fn from_json(value: &Value) -> Result<bool, JsonError> {
         let fitted = fit(value, value.is_bool(), &Wanted::Bool)
         let value = fitted.as_ref().unwrap_or(value)
@@ -2737,6 +2754,9 @@ impl Serialize for char {
 }
 
 impl Deserialize for char {
+    fn __json_read(input: &mut Reader) -> Result<char, JsonError> {
+        read_leaf(input)
+    }
     fn from_json(value: &Value) -> Result<char, JsonError> {
         if let Some(text) = value.as_str() {
             let mut chars = text.chars()
@@ -2763,6 +2783,9 @@ impl Serialize for () {
 }
 
 impl Deserialize for () {
+    fn __json_read(input: &mut Reader) -> Result<(), JsonError> {
+        read_leaf(input)
+    }
     fn from_json(value: &Value) -> Result<(), JsonError> {
         if value.is_null() {
             return Ok(())
@@ -2793,6 +2816,12 @@ impl<'a, T> Serialize for &'a T where T: ?Sized + Serialize {
 }
 
 impl Deserialize for String {
+    fn __json_read(input: &mut Reader) -> Result<String, JsonError> {
+        match input.small()? {
+            Value::String(text) => Ok(text)
+            other => input.told(String::from_json(&other))
+        }
+    }
     fn from_json(value: &Value) -> Result<String, JsonError> {
         let fitted = fit(value, value.is_string(), &Wanted::Text)
         let value = fitted.as_ref().unwrap_or(value)
@@ -2814,6 +2843,9 @@ impl Serialize for f64 {
 }
 
 impl Deserialize for f64 {
+    fn __json_read(input: &mut Reader) -> Result<f64, JsonError> {
+        read_leaf(input)
+    }
     fn from_json(value: &Value) -> Result<f64, JsonError> {
         let fitted = fit(value, value.is_number(), &Wanted::Float)
         let value = fitted.as_ref().unwrap_or(value)
@@ -2835,6 +2867,9 @@ impl Serialize for f32 {
 }
 
 impl Deserialize for f32 {
+    fn __json_read(input: &mut Reader) -> Result<f32, JsonError> {
+        read_leaf(input)
+    }
     fn from_json(value: &Value) -> Result<f32, JsonError> {
         let fitted = fit(value, value.is_number(), &Wanted::Float)
         let value = fitted.as_ref().unwrap_or(value)
@@ -2856,6 +2891,9 @@ impl Serialize for i8 {
 }
 
 impl Deserialize for i8 {
+    fn __json_read(input: &mut Reader) -> Result<i8, JsonError> {
+        read_leaf(input)
+    }
     fn from_json(value: &Value) -> Result<i8, JsonError> {
         Ok(integer(value, i8::MIN as i64, i8::MAX as i64, "i8")? as i8)
     }
@@ -2868,6 +2906,9 @@ impl Serialize for i16 {
 }
 
 impl Deserialize for i16 {
+    fn __json_read(input: &mut Reader) -> Result<i16, JsonError> {
+        read_leaf(input)
+    }
     fn from_json(value: &Value) -> Result<i16, JsonError> {
         Ok(integer(value, i16::MIN as i64, i16::MAX as i64, "i16")? as i16)
     }
@@ -2880,6 +2921,9 @@ impl Serialize for i32 {
 }
 
 impl Deserialize for i32 {
+    fn __json_read(input: &mut Reader) -> Result<i32, JsonError> {
+        read_leaf(input)
+    }
     fn from_json(value: &Value) -> Result<i32, JsonError> {
         Ok(integer(value, i32::MIN as i64, i32::MAX as i64, "i32")? as i32)
     }
@@ -2892,6 +2936,9 @@ impl Serialize for i64 {
 }
 
 impl Deserialize for i64 {
+    fn __json_read(input: &mut Reader) -> Result<i64, JsonError> {
+        read_leaf(input)
+    }
     fn from_json(value: &Value) -> Result<i64, JsonError> {
         integer(value, i64::MIN, i64::MAX, "i64")
     }
@@ -2904,6 +2951,9 @@ impl Serialize for isize {
 }
 
 impl Deserialize for isize {
+    fn __json_read(input: &mut Reader) -> Result<isize, JsonError> {
+        read_leaf(input)
+    }
     fn from_json(value: &Value) -> Result<isize, JsonError> {
         Ok(integer(value, isize::MIN as i64, isize::MAX as i64, "isize")? as isize)
     }
@@ -2916,6 +2966,9 @@ impl Serialize for u8 {
 }
 
 impl Deserialize for u8 {
+    fn __json_read(input: &mut Reader) -> Result<u8, JsonError> {
+        read_leaf(input)
+    }
     fn from_json(value: &Value) -> Result<u8, JsonError> {
         Ok(unsigned(value, u8::MAX as u64, "u8")? as u8)
     }
@@ -2928,6 +2981,9 @@ impl Serialize for u16 {
 }
 
 impl Deserialize for u16 {
+    fn __json_read(input: &mut Reader) -> Result<u16, JsonError> {
+        read_leaf(input)
+    }
     fn from_json(value: &Value) -> Result<u16, JsonError> {
         Ok(unsigned(value, u16::MAX as u64, "u16")? as u16)
     }
@@ -2940,6 +2996,9 @@ impl Serialize for u32 {
 }
 
 impl Deserialize for u32 {
+    fn __json_read(input: &mut Reader) -> Result<u32, JsonError> {
+        read_leaf(input)
+    }
     fn from_json(value: &Value) -> Result<u32, JsonError> {
         Ok(unsigned(value, u32::MAX as u64, "u32")? as u32)
     }
@@ -2952,6 +3011,9 @@ impl Serialize for u64 {
 }
 
 impl Deserialize for u64 {
+    fn __json_read(input: &mut Reader) -> Result<u64, JsonError> {
+        read_leaf(input)
+    }
     fn from_json(value: &Value) -> Result<u64, JsonError> {
         unsigned(value, u64::MAX, "u64")
     }
@@ -2964,6 +3026,9 @@ impl Serialize for usize {
 }
 
 impl Deserialize for usize {
+    fn __json_read(input: &mut Reader) -> Result<usize, JsonError> {
+        read_leaf(input)
+    }
     fn from_json(value: &Value) -> Result<usize, JsonError> {
         Ok(unsigned(value, usize::MAX as u64, "usize")? as usize)
     }
@@ -2993,6 +3058,13 @@ impl<T> Serialize for [T] where T: Serialize {
 }
 
 impl<T> Deserialize for Vec<T> where T: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<Vec<T>, JsonError> {
+        let mut out: Vec<T> = Vec::new()
+        if !read_items(input, fn(value: T) { out.push(value) })? {
+            return read_leaf(input)
+        }
+        Ok(out)
+    }
     fn from_json(value: &Value) -> Result<Vec<T>, JsonError> {
         let items = value.as_array().ok_or_else(fn() { mismatch(value, "a sequence") })?
         let mut out: Vec<T> = Vec::new()
@@ -3014,6 +3086,13 @@ impl<T> Serialize for Set<T> where T: Serialize {
 }
 
 impl<T> Deserialize for Set<T> where T: Deserialize + Hash + Eq {
+    fn __json_read(input: &mut Reader) -> Result<Set<T>, JsonError> {
+        let mut out: Set<T> = Set::new()
+        if !read_items(input, fn(value: T) { out.insert(value) })? {
+            return read_leaf(input)
+        }
+        Ok(out)
+    }
     fn from_json(value: &Value) -> Result<Set<T>, JsonError> {
         let items = value.as_array().ok_or_else(fn() { mismatch(value, "a sequence") })?
         let mut out: Set<T> = Set::new()
@@ -3035,6 +3114,13 @@ impl<T> Serialize for BTreeSet<T> where T: Serialize {
 }
 
 impl<T> Deserialize for BTreeSet<T> where T: Deserialize + Ord {
+    fn __json_read(input: &mut Reader) -> Result<BTreeSet<T>, JsonError> {
+        let mut out: BTreeSet<T> = BTreeSet::new()
+        if !read_items(input, fn(value: T) { out.insert(value) })? {
+            return read_leaf(input)
+        }
+        Ok(out)
+    }
     fn from_json(value: &Value) -> Result<BTreeSet<T>, JsonError> {
         let items = value.as_array().ok_or_else(fn() { mismatch(value, "a sequence") })?
         let mut out: BTreeSet<T> = BTreeSet::new()
@@ -3089,6 +3175,13 @@ impl<T> Serialize for Option<T> where T: Serialize {
 }
 
 impl<T> Deserialize for Option<T> where T: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<Option<T>, JsonError> {
+        if input.starts() == 110 {
+            input.pass_over()?
+            return Ok(None)
+        }
+        Ok(Some(input.read()?))
+    }
     fn from_json(value: &Value) -> Result<Option<T>, JsonError> {
         if value.is_null() {
             return Ok(None)
@@ -3143,6 +3236,13 @@ impl<V> Serialize for Map<String, V> where V: Serialize {
 }
 
 impl<V> Deserialize for Map<String, V> where V: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<Map<String, V>, JsonError> {
+        let mut out: Map<String, V> = Map::new()
+        if !read_members(input, fn(key: String, value: V) { out.insert(key, value) })? {
+            return read_leaf(input)
+        }
+        Ok(out)
+    }
     fn from_json(value: &Value) -> Result<Map<String, V>, JsonError> {
         let members = match value.as_object() {
             Some(members) => {
@@ -3171,6 +3271,13 @@ impl<V> Serialize for BTreeMap<String, V> where V: Serialize {
 }
 
 impl<V> Deserialize for BTreeMap<String, V> where V: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<BTreeMap<String, V>, JsonError> {
+        let mut out: BTreeMap<String, V> = BTreeMap::new()
+        if !read_members(input, fn(key: String, value: V) { out.insert(key, value) })? {
+            return read_leaf(input)
+        }
+        Ok(out)
+    }
     fn from_json(value: &Value) -> Result<BTreeMap<String, V>, JsonError> {
         let members = match value.as_object() {
             Some(members) => {
@@ -3252,6 +3359,13 @@ impl<V> Serialize for Map<i8, V> where V: Serialize {
 }
 
 impl<V> Deserialize for Map<i8, V> where V: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<Map<i8, V>, JsonError> {
+        let mut out: Map<i8, V> = Map::new()
+        if !read_numbered(input, true, fn(key: i8, value: V) { out.insert(key, value) })? {
+            return read_leaf(input)
+        }
+        Ok(out)
+    }
     fn from_json(value: &Value) -> Result<Map<i8, V>, JsonError> {
         let members = match value.as_object() {
             Some(members) => {
@@ -3292,6 +3406,13 @@ impl<V> Serialize for Map<i16, V> where V: Serialize {
 }
 
 impl<V> Deserialize for Map<i16, V> where V: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<Map<i16, V>, JsonError> {
+        let mut out: Map<i16, V> = Map::new()
+        if !read_numbered(input, true, fn(key: i16, value: V) { out.insert(key, value) })? {
+            return read_leaf(input)
+        }
+        Ok(out)
+    }
     fn from_json(value: &Value) -> Result<Map<i16, V>, JsonError> {
         let members = match value.as_object() {
             Some(members) => {
@@ -3332,6 +3453,13 @@ impl<V> Serialize for Map<i32, V> where V: Serialize {
 }
 
 impl<V> Deserialize for Map<i32, V> where V: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<Map<i32, V>, JsonError> {
+        let mut out: Map<i32, V> = Map::new()
+        if !read_numbered(input, true, fn(key: i32, value: V) { out.insert(key, value) })? {
+            return read_leaf(input)
+        }
+        Ok(out)
+    }
     fn from_json(value: &Value) -> Result<Map<i32, V>, JsonError> {
         let members = match value.as_object() {
             Some(members) => {
@@ -3372,6 +3500,13 @@ impl<V> Serialize for Map<i64, V> where V: Serialize {
 }
 
 impl<V> Deserialize for Map<i64, V> where V: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<Map<i64, V>, JsonError> {
+        let mut out: Map<i64, V> = Map::new()
+        if !read_numbered(input, true, fn(key: i64, value: V) { out.insert(key, value) })? {
+            return read_leaf(input)
+        }
+        Ok(out)
+    }
     fn from_json(value: &Value) -> Result<Map<i64, V>, JsonError> {
         let members = match value.as_object() {
             Some(members) => {
@@ -3412,6 +3547,13 @@ impl<V> Serialize for Map<isize, V> where V: Serialize {
 }
 
 impl<V> Deserialize for Map<isize, V> where V: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<Map<isize, V>, JsonError> {
+        let mut out: Map<isize, V> = Map::new()
+        if !read_numbered(input, true, fn(key: isize, value: V) { out.insert(key, value) })? {
+            return read_leaf(input)
+        }
+        Ok(out)
+    }
     fn from_json(value: &Value) -> Result<Map<isize, V>, JsonError> {
         let members = match value.as_object() {
             Some(members) => {
@@ -3452,6 +3594,13 @@ impl<V> Serialize for Map<u8, V> where V: Serialize {
 }
 
 impl<V> Deserialize for Map<u8, V> where V: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<Map<u8, V>, JsonError> {
+        let mut out: Map<u8, V> = Map::new()
+        if !read_numbered(input, false, fn(key: u8, value: V) { out.insert(key, value) })? {
+            return read_leaf(input)
+        }
+        Ok(out)
+    }
     fn from_json(value: &Value) -> Result<Map<u8, V>, JsonError> {
         let members = match value.as_object() {
             Some(members) => {
@@ -3492,6 +3641,13 @@ impl<V> Serialize for Map<u16, V> where V: Serialize {
 }
 
 impl<V> Deserialize for Map<u16, V> where V: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<Map<u16, V>, JsonError> {
+        let mut out: Map<u16, V> = Map::new()
+        if !read_numbered(input, false, fn(key: u16, value: V) { out.insert(key, value) })? {
+            return read_leaf(input)
+        }
+        Ok(out)
+    }
     fn from_json(value: &Value) -> Result<Map<u16, V>, JsonError> {
         let members = match value.as_object() {
             Some(members) => {
@@ -3532,6 +3688,13 @@ impl<V> Serialize for Map<u32, V> where V: Serialize {
 }
 
 impl<V> Deserialize for Map<u32, V> where V: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<Map<u32, V>, JsonError> {
+        let mut out: Map<u32, V> = Map::new()
+        if !read_numbered(input, false, fn(key: u32, value: V) { out.insert(key, value) })? {
+            return read_leaf(input)
+        }
+        Ok(out)
+    }
     fn from_json(value: &Value) -> Result<Map<u32, V>, JsonError> {
         let members = match value.as_object() {
             Some(members) => {
@@ -3572,6 +3735,13 @@ impl<V> Serialize for Map<u64, V> where V: Serialize {
 }
 
 impl<V> Deserialize for Map<u64, V> where V: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<Map<u64, V>, JsonError> {
+        let mut out: Map<u64, V> = Map::new()
+        if !read_numbered(input, false, fn(key: u64, value: V) { out.insert(key, value) })? {
+            return read_leaf(input)
+        }
+        Ok(out)
+    }
     fn from_json(value: &Value) -> Result<Map<u64, V>, JsonError> {
         let members = match value.as_object() {
             Some(members) => {
@@ -3612,6 +3782,13 @@ impl<V> Serialize for Map<usize, V> where V: Serialize {
 }
 
 impl<V> Deserialize for Map<usize, V> where V: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<Map<usize, V>, JsonError> {
+        let mut out: Map<usize, V> = Map::new()
+        if !read_numbered(input, false, fn(key: usize, value: V) { out.insert(key, value) })? {
+            return read_leaf(input)
+        }
+        Ok(out)
+    }
     fn from_json(value: &Value) -> Result<Map<usize, V>, JsonError> {
         let members = match value.as_object() {
             Some(members) => {
@@ -3652,6 +3829,13 @@ impl<V> Serialize for BTreeMap<i8, V> where V: Serialize {
 }
 
 impl<V> Deserialize for BTreeMap<i8, V> where V: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<BTreeMap<i8, V>, JsonError> {
+        let mut out: BTreeMap<i8, V> = BTreeMap::new()
+        if !read_numbered(input, true, fn(key: i8, value: V) { out.insert(key, value) })? {
+            return read_leaf(input)
+        }
+        Ok(out)
+    }
     fn from_json(value: &Value) -> Result<BTreeMap<i8, V>, JsonError> {
         let members = match value.as_object() {
             Some(members) => {
@@ -3692,6 +3876,13 @@ impl<V> Serialize for BTreeMap<i16, V> where V: Serialize {
 }
 
 impl<V> Deserialize for BTreeMap<i16, V> where V: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<BTreeMap<i16, V>, JsonError> {
+        let mut out: BTreeMap<i16, V> = BTreeMap::new()
+        if !read_numbered(input, true, fn(key: i16, value: V) { out.insert(key, value) })? {
+            return read_leaf(input)
+        }
+        Ok(out)
+    }
     fn from_json(value: &Value) -> Result<BTreeMap<i16, V>, JsonError> {
         let members = match value.as_object() {
             Some(members) => {
@@ -3732,6 +3923,13 @@ impl<V> Serialize for BTreeMap<i32, V> where V: Serialize {
 }
 
 impl<V> Deserialize for BTreeMap<i32, V> where V: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<BTreeMap<i32, V>, JsonError> {
+        let mut out: BTreeMap<i32, V> = BTreeMap::new()
+        if !read_numbered(input, true, fn(key: i32, value: V) { out.insert(key, value) })? {
+            return read_leaf(input)
+        }
+        Ok(out)
+    }
     fn from_json(value: &Value) -> Result<BTreeMap<i32, V>, JsonError> {
         let members = match value.as_object() {
             Some(members) => {
@@ -3772,6 +3970,13 @@ impl<V> Serialize for BTreeMap<i64, V> where V: Serialize {
 }
 
 impl<V> Deserialize for BTreeMap<i64, V> where V: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<BTreeMap<i64, V>, JsonError> {
+        let mut out: BTreeMap<i64, V> = BTreeMap::new()
+        if !read_numbered(input, true, fn(key: i64, value: V) { out.insert(key, value) })? {
+            return read_leaf(input)
+        }
+        Ok(out)
+    }
     fn from_json(value: &Value) -> Result<BTreeMap<i64, V>, JsonError> {
         let members = match value.as_object() {
             Some(members) => {
@@ -3812,6 +4017,13 @@ impl<V> Serialize for BTreeMap<isize, V> where V: Serialize {
 }
 
 impl<V> Deserialize for BTreeMap<isize, V> where V: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<BTreeMap<isize, V>, JsonError> {
+        let mut out: BTreeMap<isize, V> = BTreeMap::new()
+        if !read_numbered(input, true, fn(key: isize, value: V) { out.insert(key, value) })? {
+            return read_leaf(input)
+        }
+        Ok(out)
+    }
     fn from_json(value: &Value) -> Result<BTreeMap<isize, V>, JsonError> {
         let members = match value.as_object() {
             Some(members) => {
@@ -3852,6 +4064,13 @@ impl<V> Serialize for BTreeMap<u8, V> where V: Serialize {
 }
 
 impl<V> Deserialize for BTreeMap<u8, V> where V: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<BTreeMap<u8, V>, JsonError> {
+        let mut out: BTreeMap<u8, V> = BTreeMap::new()
+        if !read_numbered(input, false, fn(key: u8, value: V) { out.insert(key, value) })? {
+            return read_leaf(input)
+        }
+        Ok(out)
+    }
     fn from_json(value: &Value) -> Result<BTreeMap<u8, V>, JsonError> {
         let members = match value.as_object() {
             Some(members) => {
@@ -3892,6 +4111,13 @@ impl<V> Serialize for BTreeMap<u16, V> where V: Serialize {
 }
 
 impl<V> Deserialize for BTreeMap<u16, V> where V: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<BTreeMap<u16, V>, JsonError> {
+        let mut out: BTreeMap<u16, V> = BTreeMap::new()
+        if !read_numbered(input, false, fn(key: u16, value: V) { out.insert(key, value) })? {
+            return read_leaf(input)
+        }
+        Ok(out)
+    }
     fn from_json(value: &Value) -> Result<BTreeMap<u16, V>, JsonError> {
         let members = match value.as_object() {
             Some(members) => {
@@ -3932,6 +4158,13 @@ impl<V> Serialize for BTreeMap<u32, V> where V: Serialize {
 }
 
 impl<V> Deserialize for BTreeMap<u32, V> where V: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<BTreeMap<u32, V>, JsonError> {
+        let mut out: BTreeMap<u32, V> = BTreeMap::new()
+        if !read_numbered(input, false, fn(key: u32, value: V) { out.insert(key, value) })? {
+            return read_leaf(input)
+        }
+        Ok(out)
+    }
     fn from_json(value: &Value) -> Result<BTreeMap<u32, V>, JsonError> {
         let members = match value.as_object() {
             Some(members) => {
@@ -3972,6 +4205,13 @@ impl<V> Serialize for BTreeMap<u64, V> where V: Serialize {
 }
 
 impl<V> Deserialize for BTreeMap<u64, V> where V: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<BTreeMap<u64, V>, JsonError> {
+        let mut out: BTreeMap<u64, V> = BTreeMap::new()
+        if !read_numbered(input, false, fn(key: u64, value: V) { out.insert(key, value) })? {
+            return read_leaf(input)
+        }
+        Ok(out)
+    }
     fn from_json(value: &Value) -> Result<BTreeMap<u64, V>, JsonError> {
         let members = match value.as_object() {
             Some(members) => {
@@ -4012,6 +4252,13 @@ impl<V> Serialize for BTreeMap<usize, V> where V: Serialize {
 }
 
 impl<V> Deserialize for BTreeMap<usize, V> where V: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<BTreeMap<usize, V>, JsonError> {
+        let mut out: BTreeMap<usize, V> = BTreeMap::new()
+        if !read_numbered(input, false, fn(key: usize, value: V) { out.insert(key, value) })? {
+            return read_leaf(input)
+        }
+        Ok(out)
+    }
     fn from_json(value: &Value) -> Result<BTreeMap<usize, V>, JsonError> {
         let members = match value.as_object() {
             Some(members) => {
@@ -4052,6 +4299,13 @@ impl<V> Serialize for Map<i128, V> where V: Serialize {
 }
 
 impl<V> Deserialize for Map<i128, V> where V: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<Map<i128, V>, JsonError> {
+        let mut out: Map<i128, V> = Map::new()
+        if !read_numbered(input, true, fn(key: i128, value: V) { out.insert(key, value) })? {
+            return read_leaf(input)
+        }
+        Ok(out)
+    }
     fn from_json(value: &Value) -> Result<Map<i128, V>, JsonError> {
         let members = match value.as_object() {
             Some(members) => {
@@ -4092,6 +4346,13 @@ impl<V> Serialize for Map<u128, V> where V: Serialize {
 }
 
 impl<V> Deserialize for Map<u128, V> where V: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<Map<u128, V>, JsonError> {
+        let mut out: Map<u128, V> = Map::new()
+        if !read_numbered(input, false, fn(key: u128, value: V) { out.insert(key, value) })? {
+            return read_leaf(input)
+        }
+        Ok(out)
+    }
     fn from_json(value: &Value) -> Result<Map<u128, V>, JsonError> {
         let members = match value.as_object() {
             Some(members) => {
@@ -4132,6 +4393,13 @@ impl<V> Serialize for BTreeMap<i128, V> where V: Serialize {
 }
 
 impl<V> Deserialize for BTreeMap<i128, V> where V: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<BTreeMap<i128, V>, JsonError> {
+        let mut out: BTreeMap<i128, V> = BTreeMap::new()
+        if !read_numbered(input, true, fn(key: i128, value: V) { out.insert(key, value) })? {
+            return read_leaf(input)
+        }
+        Ok(out)
+    }
     fn from_json(value: &Value) -> Result<BTreeMap<i128, V>, JsonError> {
         let members = match value.as_object() {
             Some(members) => {
@@ -4172,6 +4440,13 @@ impl<V> Serialize for BTreeMap<u128, V> where V: Serialize {
 }
 
 impl<V> Deserialize for BTreeMap<u128, V> where V: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<BTreeMap<u128, V>, JsonError> {
+        let mut out: BTreeMap<u128, V> = BTreeMap::new()
+        if !read_numbered(input, false, fn(key: u128, value: V) { out.insert(key, value) })? {
+            return read_leaf(input)
+        }
+        Ok(out)
+    }
     fn from_json(value: &Value) -> Result<BTreeMap<u128, V>, JsonError> {
         let members = match value.as_object() {
             Some(members) => {
@@ -4208,6 +4483,9 @@ impl Serialize for PathBuf {
 }
 
 impl Deserialize for PathBuf {
+    fn __json_read(input: &mut Reader) -> Result<PathBuf, JsonError> {
+        Ok(PathBuf::from(input.read::<String>()?))
+    }
     fn from_json(value: &Value) -> Result<PathBuf, JsonError> {
         Ok(PathBuf::from(String::from_json(value)?))
     }
@@ -4226,6 +4504,9 @@ impl<T> Serialize for Box<T> where T: ?Sized + Serialize {
 }
 
 impl<T> Deserialize for Box<T> where T: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<Box<T>, JsonError> {
+        Ok(Box::new(input.read()?))
+    }
     fn __json_missing() -> Option<Box<T>> {
         T::__json_missing().map(fn(value) { Box::new(value) })
     }
@@ -4249,14 +4530,17 @@ fn under<K, T>(key: &K, member: &Value) -> Result<T, JsonError> where K: Display
 
 /// The `size` elements `value` has to have.
 fn tuple(value: &Value, size: usize) -> Result<&[Value], JsonError> {
-    let expected = fn() { format("a tuple of size {size}") }
-    let items = value.as_array().ok_or_else(fn() { mismatch(value, &expected()) })?
+    let items = value.as_array().ok_or_else(
+        fn() { mismatch(value, &format("a tuple of size {size}")) },
+    )?
     if items.len() != size {
-        return Err(
-            JsonError::of(&format("invalid length {}, expected {}", items.len(), expected())),
-        )
+        return Err(tuple_length(items.len(), size))
     }
     Ok(items)
+}
+
+fn tuple_length(found: usize, size: usize) -> JsonError {
+    JsonError::of(&format("invalid length {found}, expected a tuple of size {size}"))
 }
 
 impl<A, B> Serialize for (A, B) where A: Serialize, B: Serialize {
@@ -4269,6 +4553,15 @@ impl<A, B> Serialize for (A, B) where A: Serialize, B: Serialize {
 }
 
 impl<A, B> Deserialize for (A, B) where A: Deserialize, B: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<(A, B), JsonError> {
+        if !input.open_array()? {
+            return read_leaf(input)
+        }
+        let first: A = input.tuple_item(0, 2)?
+        let second: B = input.tuple_item(1, 2)?
+        input.close_tuple(2)?
+        Ok((first, second))
+    }
     fn from_json(value: &Value) -> Result<(A, B), JsonError> {
         let items = tuple(value, 2)?
         let first: A = item(items, 0)?
@@ -4300,6 +4593,16 @@ impl<A, B, C, D> Serialize for (A, B, C, D) where A: Serialize, B: Serialize, C:
 }
 
 impl<A, B, C> Deserialize for (A, B, C) where A: Deserialize, B: Deserialize, C: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<(A, B, C), JsonError> {
+        if !input.open_array()? {
+            return read_leaf(input)
+        }
+        let first: A = input.tuple_item(0, 3)?
+        let second: B = input.tuple_item(1, 3)?
+        let third: C = input.tuple_item(2, 3)?
+        input.close_tuple(3)?
+        Ok((first, second, third))
+    }
     fn from_json(value: &Value) -> Result<(A, B, C), JsonError> {
         let items = tuple(value, 3)?
         let first: A = item(items, 0)?
@@ -4311,6 +4614,17 @@ impl<A, B, C> Deserialize for (A, B, C) where A: Deserialize, B: Deserialize, C:
 
 impl<A, B, C, D> Deserialize for (A, B, C, D) where A: Deserialize, B: Deserialize, C: Deserialize,
     D: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<(A, B, C, D), JsonError> {
+        if !input.open_array()? {
+            return read_leaf(input)
+        }
+        let first: A = input.tuple_item(0, 4)?
+        let second: B = input.tuple_item(1, 4)?
+        let third: C = input.tuple_item(2, 4)?
+        let fourth: D = input.tuple_item(3, 4)?
+        input.close_tuple(4)?
+        Ok((first, second, third, fourth))
+    }
     fn from_json(value: &Value) -> Result<(A, B, C, D), JsonError> {
         let items = tuple(value, 4)?
         let first: A = item(items, 0)?
@@ -4336,6 +4650,18 @@ impl<A, B, C, D, E> Serialize for (A, B, C, D, E) where A: Serialize, B: Seriali
 
 impl<A, B, C, D, E> Deserialize for (A, B, C, D, E) where A: Deserialize, B: Deserialize,
     C: Deserialize, D: Deserialize, E: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<(A, B, C, D, E), JsonError> {
+        if !input.open_array()? {
+            return read_leaf(input)
+        }
+        let first: A = input.tuple_item(0, 5)?
+        let second: B = input.tuple_item(1, 5)?
+        let third: C = input.tuple_item(2, 5)?
+        let fourth: D = input.tuple_item(3, 5)?
+        let fifth: E = input.tuple_item(4, 5)?
+        input.close_tuple(5)?
+        Ok((first, second, third, fourth, fifth))
+    }
     fn from_json(value: &Value) -> Result<(A, B, C, D, E), JsonError> {
         let items = tuple(value, 5)?
         let first: A = item(items, 0)?
@@ -4363,6 +4689,19 @@ impl<A, B, C, D, E, F> Serialize for (A, B, C, D, E, F) where A: Serialize, B: S
 
 impl<A, B, C, D, E, F> Deserialize for (A, B, C, D, E, F) where A: Deserialize, B: Deserialize,
     C: Deserialize, D: Deserialize, E: Deserialize, F: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<(A, B, C, D, E, F), JsonError> {
+        if !input.open_array()? {
+            return read_leaf(input)
+        }
+        let first: A = input.tuple_item(0, 6)?
+        let second: B = input.tuple_item(1, 6)?
+        let third: C = input.tuple_item(2, 6)?
+        let fourth: D = input.tuple_item(3, 6)?
+        let fifth: E = input.tuple_item(4, 6)?
+        let sixth: F = input.tuple_item(5, 6)?
+        input.close_tuple(6)?
+        Ok((first, second, third, fourth, fifth, sixth))
+    }
     fn from_json(value: &Value) -> Result<(A, B, C, D, E, F), JsonError> {
         let items = tuple(value, 6)?
         let first: A = item(items, 0)?
@@ -4382,6 +4721,21 @@ impl<T, const N: usize> Serialize for [T; N] where T: Serialize {
 }
 
 impl<T, const N: usize> Deserialize for [T; N] where T: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<[T; N], JsonError> {
+        if !input.open_array()? {
+            return read_leaf(input)
+        }
+        let mut items: Vec<T> = Vec::with_capacity(N)
+        while items.len() < N && input.next_item()? {
+            items.push(input.item(items.len())?)
+        }
+        // Short of `N` the array is closed.
+        if items.len() < N || input.count_rest(N)? != N {
+            return Err(JsonError::of(&format("expected an array of {N} elements")))
+        }
+        let mut items = items.into_iter()
+        Ok(std::array::from_fn(fn(_: usize) { items.next().unwrap() }))
+    }
     fn from_json(value: &Value) -> Result<[T; N], JsonError> {
         let items: Vec<T> = Deserialize::from_json(value)?
         if items.len() != N {
@@ -4400,15 +4754,18 @@ impl<'a, B> Serialize for Cow<'a, B> where B: ?Sized + ToOwned + Serialize {
 
 /// Always owned, as a parsed document does not outlive the read.
 impl<'a, B> Deserialize for Cow<'a, B> where B: ?Sized + ToOwned, B::Owned: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<Cow<'a, B>, JsonError> {
+        Ok(Cow::Owned(input.read()?))
+    }
     fn from_json(value: &Value) -> Result<Cow<'a, B>, JsonError> {
         Ok(Cow::Owned(Deserialize::from_json(value)?))
     }
 }
 
-/// Read `text` as a JSON document and then as a `T`.
+/// Read `text`, a JSON document, as a `T`. It stops at the first error, of the text or of the
+/// type, and does not keep what `T` does not read.
 pub fn from_str<T>(text: &str) -> Result<T, JsonError> where T: Deserialize {
-    let value = parse(text)?
-    Deserialize::from_json(&value)
+    read_document(text.as_bytes(), false)
 }
 
 /// Read a parsed document as a `T`.
@@ -4703,20 +5060,15 @@ pub fn check_length(value: &Value, expected: &str, count: usize) -> Result<(), J
     let Some(items) = value.as_array() else {
         return Err(mismatch(value, expected))
     }
-    let found = items.len()
-    if found < count {
-        return Err(
-            JsonError::of(
-                &format("invalid length {found}, expected {expected} with {count} elements"),
-            ),
-        )
-    }
-    if found > count {
-        return Err(
-            JsonError::of(&format("invalid length {found}, expected {count} elements in sequence")),
-        )
+    if items.len() != count {
+        return Err(wrong_length(items.len(), expected, count))
     }
     Ok(())
+}
+
+/// The error of a derived read for a member that no field reads.
+pub fn unknown_field(name: &str) -> JsonError {
+    JsonError::of(&format("unknown field `{name}`"))
 }
 
 /// Fail when `value` holds a member that no name in `known` names.
@@ -4740,7 +5092,7 @@ pub fn check_unknown(value: &Value, known: &[&str]) -> Result<(), JsonError> {
             at += 1
         }
         if !found {
-            return Err(JsonError::of(&format("unknown field `{name}`")))
+            return Err(unknown_field(name))
         }
     }
     Ok(())
@@ -5161,96 +5513,109 @@ impl<'a> Parser<'a> {
             run = at
         }
     }
-    fn array(&mut self, depth: usize) -> Result<Value, JsonError> {
+    /// Go to the next element of an array, or past its end, which is `false`.
+    fn next_item(&mut self, first: bool) -> Result<bool, JsonError> {
+        self.skip_space()
+        if self.at_end() {
+            return Err(self.fail_peek("EOF while parsing a list"))
+        }
+        let byte = self.peek()
+        if byte == 93 {
+            self.pos += 1
+            return Ok(false)
+        }
+        if first {
+            return Ok(true)
+        }
+        if byte != 44 {
+            return Err(self.fail_peek("expected `,` or `]`"))
+        }
+        self.pos += 1
+        self.skip_space()
+        if self.at_end() {
+            return Err(self.fail_peek("EOF while parsing a value"))
+        }
+        if self.peek() == 93 {
+            return Err(self.fail_peek("trailing comma"))
+        }
+        Ok(true)
+    }
+    /// The next key of an object, its colon read too; `None` past its end.
+    fn next_key(&mut self, first: bool) -> Result<Option<String>, JsonError> {
+        self.skip_space()
+        if self.at_end() {
+            return Err(self.fail_peek("EOF while parsing an object"))
+        }
+        let byte = self.peek()
+        if byte == 125 {
+            self.pos += 1
+            return Ok(None)
+        }
+        if first {
+            if byte != 34 {
+                return Err(self.fail_peek("key must be a string"))
+            }
+        } else if byte == 44 {
+            self.pos += 1
+            self.skip_space()
+            if self.at_end() {
+                return Err(self.fail_peek("EOF while parsing a value"))
+            }
+            let next = self.peek()
+            if next == 125 {
+                return Err(self.fail_peek("trailing comma"))
+            }
+            if next != 34 {
+                return Err(self.fail_peek("key must be a string"))
+            }
+        } else {
+            return Err(self.fail_peek("expected `,` or `}`"))
+        }
+        self.pos += 1
+        let key = self.string()?
+        self.skip_space()
+        if self.at_end() {
+            return Err(self.fail_peek("EOF while parsing an object"))
+        }
+        if self.peek() != 58 {
+            return Err(self.fail_peek("expected `:`"))
+        }
+        self.pos += 1
+        Ok(Some(key))
+    }
+    /// Go past the bracket that opens a container inside `depth` others.
+    fn open(&mut self, depth: usize) -> Result<(), JsonError> {
         if depth + 1 >= MAX_DEPTH {
             return Err(self.fail_peek("recursion limit exceeded"))
         }
         self.pos += 1
+        Ok(())
+    }
+    fn array(&mut self, depth: usize) -> Result<Value, JsonError> {
+        self.open(depth)?
         let mut items: Vec<Value> = Vec::new()
         let mut first = true
-        loop {
-            self.skip_space()
-            if self.at_end() {
-                return Err(self.fail_peek("EOF while parsing a list"))
-            }
-            let byte = self.peek()
-            if byte == 93 {
-                self.pos += 1
-                return Ok(Value::Array(items))
-            }
-            if first {
-                first = false
-            } else if byte == 44 {
-                self.pos += 1
-                self.skip_space()
-                if self.at_end() {
-                    return Err(self.fail_peek("EOF while parsing a value"))
-                }
-                if self.peek() == 93 {
-                    return Err(self.fail_peek("trailing comma"))
-                }
-            } else {
-                return Err(self.fail_peek("expected `,` or `]`"))
-            }
+        while self.next_item(first)? {
+            first = false
             let item = self.value(depth + 1)?
             if !self.skip {
                 items.push(item)
             }
         }
+        Ok(Value::Array(items))
     }
     fn object(&mut self, depth: usize) -> Result<Value, JsonError> {
-        if depth + 1 >= MAX_DEPTH {
-            return Err(self.fail_peek("recursion limit exceeded"))
-        }
-        self.pos += 1
+        self.open(depth)?
         let mut members = Object::new()
         let mut first = true
-        loop {
-            self.skip_space()
-            if self.at_end() {
-                return Err(self.fail_peek("EOF while parsing an object"))
-            }
-            let byte = self.peek()
-            if byte == 125 {
-                self.pos += 1
-                return Ok(Value::Object(members))
-            }
-            if first {
-                first = false
-                if byte != 34 {
-                    return Err(self.fail_peek("key must be a string"))
-                }
-            } else if byte == 44 {
-                self.pos += 1
-                self.skip_space()
-                if self.at_end() {
-                    return Err(self.fail_peek("EOF while parsing a value"))
-                }
-                let next = self.peek()
-                if next == 125 {
-                    return Err(self.fail_peek("trailing comma"))
-                }
-                if next != 34 {
-                    return Err(self.fail_peek("key must be a string"))
-                }
-            } else {
-                return Err(self.fail_peek("expected `,` or `}`"))
-            }
-            self.pos += 1
-            let key = self.string()?
-            self.skip_space()
-            if self.at_end() {
-                return Err(self.fail_peek("EOF while parsing an object"))
-            }
-            if self.peek() != 58 {
-                return Err(self.fail_peek("expected `:`"))
-            }
-            self.pos += 1
+        while let Some(key) = self.next_key(first)? {
+            first = false
             let member = self.value(depth + 1)?
             if !self.skip {
                 members.insert(key, member)
             }
         }
+        Ok(Value::Object(members))
     }
     /// The value at the cursor, built.
     pub fn parse_value(&mut self) -> Result<Value, JsonError> {
@@ -5331,6 +5696,265 @@ impl<'a> Parser<'a> {
             None => Err(self.fail("invalid unicode code point"))
         }
     }
+}
+
+/// A document that is read straight into a type, with no `Value` of the whole: a member
+/// that nothing reads and a value of the wrong kind cost no memory. For derived code.
+pub struct Reader<'a> {
+    parser: Parser<'a>
+    /// How many containers are open.
+    depth: usize
+    /// Whether the innermost one was just opened.
+    first: bool
+    /// Whether the error on its way out is a type's own, not one of the text.
+    own: bool
+}
+
+impl<'a> Reader<'a> {
+    fn new(bytes: &'a [u8], check: bool) -> Reader<'a> {
+        Reader {
+            parser: Parser {
+                bytes,
+                pos: 0,
+                check,
+                skip: false,
+            },
+            depth: 0,
+            first: false,
+            own: false,
+        }
+    }
+    /// The byte the next value starts with, or 0.
+    fn starts(&mut self) -> u8 {
+        self.parser.skip_space()
+        if self.parser.at_end() {
+            return 0
+        }
+        self.parser.peek()
+    }
+    /// The next value as a tree.
+    pub fn value(&mut self) -> Result<Value, JsonError> {
+        self.parser.value(self.depth)
+    }
+    /// The next value, but an array or an object empty: for a type that is neither.
+    pub fn small(&mut self) -> Result<Value, JsonError> {
+        match self.starts() {
+            91 => {
+                self.pass_over()?
+                Ok(Value::Array(Vec::new()))
+            }
+            123 => {
+                self.pass_over()?
+                Ok(Value::Object(Object::new()))
+            }
+            _ => self.value()
+        }
+    }
+    /// Check the next value and drop it.
+    pub fn pass_over(&mut self) -> Result<(), JsonError> {
+        self.parser.skip = true
+        let read = self.parser.value(self.depth)
+        self.parser.skip = false
+        read.map(fn(_) { () })
+    }
+    /// The next value as a `T`.
+    pub fn read<T>(&mut self) -> Result<T, JsonError> where T: Deserialize {
+        T::__json_read(self)
+    }
+    /// Whether an error from here on is a type's own, not one of the text.
+    pub fn set_own(&mut self, on: bool) {
+        self.own = on
+    }
+    /// `read`, whose error is not one of the text.
+    pub fn told<T>(&mut self, read: Result<T, JsonError>) -> Result<T, JsonError> {
+        self.own = read.is_err()
+        read
+    }
+    fn open(&mut self, bracket: u8) -> Result<bool, JsonError> {
+        if self.starts() != bracket {
+            return Ok(false)
+        }
+        self.parser.open(self.depth)?
+        self.depth += 1
+        self.first = true
+        Ok(true)
+    }
+    /// Go into the next value if it is an object.
+    pub fn open_object(&mut self) -> Result<bool, JsonError> {
+        self.open(123)
+    }
+    /// Go into the next value if it is an array.
+    pub fn open_array(&mut self) -> Result<bool, JsonError> {
+        self.open(91)
+    }
+    /// The next key of the open object; `None` closes it.
+    pub fn next_key(&mut self) -> Result<Option<String>, JsonError> {
+        self.own = false
+        let key = self.parser.next_key(self.first)?
+        self.first = false
+        if key.is_none() {
+            self.depth -= 1
+        }
+        Ok(key)
+    }
+    /// Whether the open array has another element; `false` closes it.
+    pub fn next_item(&mut self) -> Result<bool, JsonError> {
+        self.own = false
+        let more = self.parser.next_item(self.first)?
+        self.first = false
+        if !more {
+            self.depth -= 1
+        }
+        Ok(more)
+    }
+    /// `error`, told to be at `place` unless it is one of the text.
+    fn located(&self, place: &str, error: JsonError) -> JsonError {
+        if self.own || error.line == 0 {
+            return JsonError::at(place, error)
+        }
+        error
+    }
+    /// The value of the member `name`.
+    pub fn field<T>(&mut self, name: &str) -> Result<T, JsonError> where T: Deserialize {
+        match T::__json_read(self) {
+            Ok(read) => Ok(read)
+            Err(error) => Err(self.located(name, error))
+        }
+    }
+    /// The value of element `index`.
+    fn item<T>(&mut self, index: usize) -> Result<T, JsonError> where T: Deserialize {
+        match T::__json_read(self) {
+            Ok(read) => Ok(read)
+            Err(error) => Err(self.located(&format("[{index}]"), error))
+        }
+    }
+    /// How many elements the open array has after the `found` that were read.
+    fn count_rest(&mut self, found: usize) -> Result<usize, JsonError> {
+        let mut found = found
+        while self.next_item()? {
+            self.pass_over()?
+            found += 1
+        }
+        Ok(found)
+    }
+    /// Element `index` of the `count` that `expected` has.
+    pub fn element<T>(&mut self, index: usize, count: usize, expected: &str) -> Result<
+        T,
+        JsonError,
+    > where T: Deserialize {
+        if !self.next_item()? {
+            return Err(wrong_length(index, expected, count))
+        }
+        self.item(index)
+    }
+    /// Close an array of which `count` elements were read, which are all `expected` has.
+    pub fn close_elements(&mut self, count: usize, expected: &str) -> Result<(), JsonError> {
+        let found = self.count_rest(count)?
+        if found > count {
+            return Err(wrong_length(found, expected, count))
+        }
+        Ok(())
+    }
+    fn tuple_item<T>(&mut self, index: usize, size: usize) -> Result<
+        T,
+        JsonError,
+    > where T: Deserialize {
+        if !self.next_item()? {
+            return Err(tuple_length(index, size))
+        }
+        self.item(index)
+    }
+    fn close_tuple(&mut self, size: usize) -> Result<(), JsonError> {
+        let found = self.count_rest(size)?
+        if found != size {
+            return Err(tuple_length(found, size))
+        }
+        Ok(())
+    }
+    /// Close the object that names a variant: that was its only member.
+    pub fn close_variant(&mut self) -> Result<(), JsonError> {
+        if self.next_key()?.is_some() {
+            return Err(JsonError::of("expected an object with one variant"))
+        }
+        Ok(())
+    }
+}
+
+/// The error of `found` elements where `expected` has `count`.
+fn wrong_length(found: usize, expected: &str, count: usize) -> JsonError {
+    if found < count {
+        return JsonError::of(
+            &format("invalid length {found}, expected {expected} with {count} elements"),
+        )
+    }
+    JsonError::of(&format("invalid length {found}, expected {count} elements in sequence"))
+}
+
+/// The document `bytes` as a `T`.
+fn read_document<T>(bytes: &[u8], check: bool) -> Result<T, JsonError> where T: Deserialize {
+    let mut input = Reader::new(bytes, check)
+    let read = T::__json_read(&mut input)?
+    if input.starts() != 0 || !input.parser.at_end() {
+        return Err(input.parser.fail_peek("trailing characters"))
+    }
+    Ok(read)
+}
+
+/// Read a value that is neither an array nor an object.
+fn read_leaf<T>(input: &mut Reader) -> Result<T, JsonError> where T: Deserialize {
+    let value = input.small()?
+    input.told(T::from_json(&value))
+}
+
+/// Give `put` each element of an array; `false` if the next value is none.
+fn read_items<T, F>(input: &mut Reader, mut put: F) -> Result<bool, JsonError> where T: Deserialize,
+    F: std::ops::FnMut(T) {
+    if !input.open_array()? {
+        return Ok(false)
+    }
+    let mut at = 0
+    while input.next_item()? {
+        put(input.item(at)?)
+        at += 1
+    }
+    Ok(true)
+}
+
+/// Give `put` each member of an object; `false` if the next value is none.
+fn read_members<V, F>(input: &mut Reader, mut put: F) -> Result<
+    bool,
+    JsonError,
+> where V: Deserialize, F: std::ops::FnMut(String, V) {
+    if !input.open_object()? {
+        return Ok(false)
+    }
+    while let Some(key) = input.next_key()? {
+        let value: V = input.field(&key)?
+        put(key, value)
+    }
+    Ok(true)
+}
+
+/// [`read_members`] of a map whose keys are numbers.
+fn read_numbered<K, V, F>(input: &mut Reader, signed: bool, mut put: F) -> Result<
+    bool,
+    JsonError,
+> where K: FromStr, V: Deserialize, F: std::ops::FnMut(K, V) {
+    if !input.open_object()? {
+        return Ok(false)
+    }
+    while let Some(key) = input.next_key()? {
+        let number: Option<K> = if valid_int_key(&key, signed) {
+            key.parse().ok()
+        } else {
+            None
+        }
+        let Some(number) = number else {
+            return Err(mismatch(&Value::Object(Object::new()), "an integer key"))
+        }
+        put(number, input.field(&key)?)
+    }
+    Ok(true)
 }
 
 /// A structural token of a JSON document.
@@ -5418,8 +6042,7 @@ pub fn parse_slice(bytes: &[u8]) -> Result<Value, JsonError> {
 
 /// `T` read from the JSON document in `bytes`.
 pub fn from_slice<T>(bytes: &[u8]) -> Result<T, JsonError> where T: Deserialize {
-    let value = parse_slice(bytes)?
-    T::from_json(&value)
+    read_document(bytes, true)
 }
 
 /// Values read from the front of a text, one after the other.

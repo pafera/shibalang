@@ -253,14 +253,10 @@ pub(package) fn place(bytes: &[u8], at: usize) -> (usize, usize) {
     (line, at - from)
 }
 
-/// The first of the names `known` that the object in `bytes`, which has `len` members of
-/// different names, has twice, and where the second one ends.
-pub(package) fn twice(bytes: &[u8], len: usize, known: &[String]) -> Option<(
-    String,
-    (usize, usize),
-)> {
-    let mut seen: Vec<&[u8]> = Vec::new()
-    let mut ends = Vec::new()
+/// The first of the names `known` that the object in `bytes` has twice, and where the second
+/// one ends.
+pub(package) fn twice(bytes: &[u8], known: &[String]) -> Option<(String, (usize, usize))> {
+    let mut seen = vec![false; known.len()]
     let mut at = skip_space(bytes, 0)
     if bytes[at] != b'{' {
         return None
@@ -268,22 +264,20 @@ pub(package) fn twice(bytes: &[u8], len: usize, known: &[String]) -> Option<(
     at = skip_space(bytes, at + 1)
     while bytes[at] == b'"' {
         let end = string_end(bytes, at)?
-        seen.push(&bytes[at..end])
-        ends.push(end)
+        let name = text_of(&bytes[at..end])
+        if let Some(index) = known.iter().position(fn(key) { *key == name }) {
+            if seen[index] {
+                return Some((name, place(bytes, end)))
+            }
+            seen[index] = true
+        }
         at = skip_space(bytes, value_end(bytes, skip_space(bytes, skip_space(bytes, end) + 1)))
         if bytes[at] != b',' {
             break
         }
         at = skip_space(bytes, at + 1)
     }
-    if seen.len() == len {
-        return None
-    }
-    let names: Vec<String> = seen.into_iter().map(text_of).collect()
-    let again = (1..names.len()).find(
-        fn(at) { known.contains(&names[*at]) && names[..*at].contains(&names[*at]) },
-    )?
-    Some((names[again].clone(), place(bytes, ends[again])))
+    None
 }
 
 /// The line and column of the error `message` about the value called `path`: after what was

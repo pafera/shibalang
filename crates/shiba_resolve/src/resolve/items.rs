@@ -846,6 +846,7 @@ impl Resolver<'_> {
         receiver: bool,
     ) {
         self.owns(id);
+        let reported = self.sink.len();
         let (params, value, locals) = {
             let mut lowering = Lowering::seeded(self, ctx.clone(), id, receiver);
             let mut params = Vec::new();
@@ -873,6 +874,10 @@ impl Resolver<'_> {
                 (std::mem::take(&mut lowering.locals), scoped),
             )
         };
+        // A derived `__json_read` repeats what is wrong with `from_json`.
+        if decl.name.name.as_str() == "__json_read" {
+            self.sink.drop_repeats(reported);
+        }
         let (locals, scoped) = locals;
         self.package.set_body(
             id,

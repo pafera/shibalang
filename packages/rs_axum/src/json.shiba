@@ -1,7 +1,9 @@
 //! `Json`: JSON bodies.
 use std::json::Deserialize
 use std::json::JsonError
+use std::json::Reader
 use std::json::Serialize
+use std::json::Value
 
 use rs_bytes::Bytes
 use rs_http::HeaderMap
@@ -36,20 +38,36 @@ fn is_json(headers: &HeaderMap) -> bool {
 
 impl<T> Json<T> where T: Deserialize {
     pub fn from_bytes(bytes: &[u8]) -> Result<Json<T>, JsonRejection> {
-        let value = match std::json::parse_slice(bytes) {
-            Ok(value) => value
-            Err(e) => return Err(JsonSyntaxError::from_err(syntax_error(bytes, &e)).into())
+        let read = std::json::from_slice::<T>(bytes)
+        if read.is_err() {
+            // A syntax error anywhere comes before one about `T`.
+            if let Err(e) = std::json::from_slice::<Skipped>(bytes) {
+                return Err(JsonSyntaxError::from_err(syntax_error(bytes, &e)).into())
+            }
         }
-        if let (Some(members), Some((known, false))) = (value.as_object(), T::__json_keys()) {
-            if let Some((name, (line, column))) = json_place::twice(bytes, members.len(), &known) {
+        if let Some((known, false)) = T::__json_keys() {
+            if let Some((name, (line, column))) = json_place::twice(bytes, &known) {
                 let why = format("duplicate field `{name}` at line {line} column {column}")
                 return Err(JsonDataError::from_err(why).into())
             }
         }
-        match T::from_json(&value) {
+        match read {
             Ok(value) => Ok(Json(value))
             Err(e) => Err(JsonDataError::from_err(data_error(bytes, &e)).into())
         }
+    }
+}
+
+/// Any JSON value, checked and not kept.
+struct Skipped
+
+impl Deserialize for Skipped {
+    fn from_json(_: &Value) -> Result<Skipped, JsonError> {
+        Ok(Skipped)
+    }
+    fn __json_read(input: &mut Reader) -> Result<Skipped, JsonError> {
+        input.pass_over()?
+        Ok(Skipped)
     }
 }
 

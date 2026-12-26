@@ -1476,6 +1476,7 @@ fn generate(target: &Target, trait_: &str) -> String {
     out.line("}");
     if trait_ == "Deserialize" {
         keys_method(&mut out, target);
+        read_method(&mut out, target, self_ty);
     }
     out.line("}");
     if trait_ == "Deserialize" && target.is_enum && target.json.untagged {
@@ -1904,7 +1905,12 @@ fn own_default(field: &FieldRef) -> Option<String> {
 /// Read one named field of `source` into `f<index>`, then run its `check`.
 fn field_read(out: &mut Out, target: &Target, variant: &VariantRef, index: usize, source: &str) {
     read_value(out, target, variant, index, source);
-    if let Some(path) = &variant.fields[index].json.check {
+    field_check(out, &variant.fields[index], index);
+}
+
+/// Run the `check` of the field read into `f<index>`.
+fn field_check(out: &mut Out, field: &FieldRef, index: usize) {
+    if let Some(path) = &field.json.check {
         out.line(&format!(
             "if let std::result::Result::Err(text) = {path}(&f{index}) {{"
         ));
@@ -2144,6 +2150,243 @@ fn keys_method(out: &mut Out, target: &Target) {
     out.line("}");
 }
 
+/// The `__json_read` override: from the text, with no `Value` of the whole. What needs
+/// one (`flatten`, a tagged or untagged enum, `lenient`) keeps the trait's.
+fn read_method(out: &mut Out, target: &Target, self_ty: &str) {
+    let flattens = |variant: &VariantRef| variant.fields.iter().any(|field| field.json.flatten);
+    let first = &target.variants.first();
+    let kept = if target.is_enum {
+        target.json.tag.is_some() || target.json.untagged
+    } else {
+        first.is_some_and(|first| {
+            flattens(first) || (first.shape == Shape::Tuple && first.fields[0].json.lenient)
+        })
+    };
+    if kept || target.variants.is_empty() {
+        return;
+    }
+    out.line(&format!(
+        "fn __json_read(__json_input: &mut std::json::Reader) -> std::result::Result<{self_ty}, std::json::JsonError> {{"
+    ));
+    if target.is_enum {
+        read_external(out, target);
+    } else {
+        let variant = &target.variants[0];
+        match variant.shape {
+            Shape::Unit => small_only(out),
+            Shape::Tuple => {
+                let made = construct(target, variant, &["__json_input.read()?".to_string()]);
+                out.line(&format!("return std::result::Result::Ok({made})"));
+            }
+            Shape::Named => {
+                out.line("if !__json_input.open_object()? {");
+                small_only(out);
+                out.line("}");
+                let values = read_members(out, target, variant, target.json.deny_unknown_fields);
+                let made = construct(target, variant, &values);
+                out.line(&format!("return std::result::Result::Ok({made})"));
+            }
+        }
+    }
+    out.line("}");
+}
+
+/// Read a value that is no container, or refuse one that is.
+fn small_only(out: &mut Out) {
+    out.line("let __json_value = __json_input.small()?");
+    out.line(
+        "return __json_input.told(<Self as std::json::Deserialize>::from_json(&__json_value))",
+    );
+}
+
+/// An externally tagged enum: the name says what to read the payload as.
+fn read_external(out: &mut Out, target: &Target) {
+    out.line("if !__json_input.open_object()? {");
+    small_only(out);
+    out.line("}");
+    out.line("let mut __json_members = std::json::Object::new()");
+    out.line(&format!(
+        "if let {SOME}(__json_name) = __json_input.next_key()? {{"
+    ));
+    let mut whole = Vec::new();
+    for variant in &target.variants {
+        let name = target.variant_name(variant);
+        let open = match variant.shape {
+            Shape::Unit => continue,
+            Shape::Named if variant.fields.iter().any(|field| field.json.flatten) => {
+                whole.push(name);
+                continue;
+            }
+            Shape::Named => "__json_input.open_object()?",
+            Shape::Tuple if variant.fields.len() == 1 => "true",
+            Shape::Tuple => "__json_input.open_array()?",
+        };
+        out.line(&format!(
+            "if __json_name.as_str() == \"{name}\" && {open} {{"
+        ));
+        let values = match variant.shape {
+            Shape::Named => read_members(out, target, variant, false),
+            _ if variant.fields.len() == 1 => {
+                out.line("let f0 = __json_input.read()?");
+                vec!["f0".to_string()]
+            }
+            _ => {
+                let count = variant.fields.len();
+                let expected = format!("\"tuple variant {}::{}\"", target.name, variant.name);
+                for index in 0..count {
+                    out.line(&format!(
+                        "let f{index} = __json_input.element({index}, {count}, {expected})?"
+                    ));
+                }
+                out.line(&format!(
+                    "__json_input.close_elements({count}, {expected})?"
+                ));
+                (0..count).map(|index| format!("f{index}")).collect()
+            }
+        };
+        out.line("__json_input.close_variant()?");
+        out.line(&format!(
+            "return std::result::Result::Ok({})",
+            construct(target, variant, &values)
+        ));
+        out.line("}");
+    }
+    let small = "__json_input.small()?";
+    let payload = if whole.is_empty() {
+        small.to_string()
+    } else {
+        let tests: Vec<String> = (whole.iter())
+            .map(|name| format!("__json_name.as_str() == \"{name}\""))
+            .collect();
+        out.line(&format!("let __json_whole = {}", tests.join(" || ")));
+        format!("if __json_whole {{ __json_input.value()? }} else {{ {small} }}")
+    };
+    // A unit variant, or no payload of its variant: `from_json` has the errors.
+    out.line(&format!("let __json_payload = {payload}"));
+    out.line("__json_input.close_variant()?");
+    out.line("__json_members.insert(__json_name, __json_payload)");
+    out.line("}");
+    out.line("return __json_input.told(<Self as std::json::Deserialize>::from_json(&std::json::Value::Object(__json_members)))");
+}
+
+/// Read the members of the open object into the fields of `variant`. A field with
+/// aliases or an attribute on how it is read goes through a `Value`, as in `from_json`.
+fn read_members(out: &mut Out, target: &Target, variant: &VariantRef, strict: bool) -> Vec<String> {
+    let direct = |field: &FieldRef| {
+        let json = &field.json;
+        !(json.skip || json.lenient)
+            && json.error.is_none()
+            && json.with.is_none()
+            && json.aliases.is_empty()
+    };
+    let mut kept: Vec<String> = Vec::new();
+    for (index, field) in variant.fields.iter().enumerate() {
+        if direct(field) {
+            out.line(&format!(
+                "let mut __json_r{index} = std::option::Option::None"
+            ));
+        } else if !field.json.skip {
+            kept.push(target.field_name(field));
+            kept.extend(field.json.aliases.iter().cloned());
+        }
+    }
+    if !kept.is_empty() {
+        out.line("let mut __json_kept = std::json::Object::new()");
+    }
+    out.line(&format!(
+        "while let {SOME}(__json_key) = __json_input.next_key()? {{"
+    ));
+    for (index, field) in variant.fields.iter().enumerate() {
+        if direct(field) {
+            let name = target.field_name(field);
+            out.line(&format!("if __json_key.as_str() == \"{name}\" {{"));
+            out.line(&format!("let f{index} = __json_input.field(\"{name}\")?"));
+            field_check(out, field, index);
+            out.line(&format!("__json_r{index} = {SOME}(f{index})"));
+            out.line("continue");
+            out.line("}");
+        }
+    }
+    if !kept.is_empty() {
+        let tests: Vec<String> = (kept.iter())
+            .map(|name| format!("__json_key.as_str() == \"{name}\""))
+            .collect();
+        out.line(&format!("if {} {{", tests.join(" || ")));
+        out.line("let __json_member = __json_input.value()?");
+        out.line("__json_kept.insert(__json_key, __json_member)");
+        out.line("continue");
+        out.line("}");
+    }
+    if strict {
+        for name in &target.json.allow {
+            out.line(&format!("if __json_key.as_str() == \"{name}\" {{"));
+            out.line("__json_input.pass_over()?");
+            out.line("continue");
+            out.line("}");
+        }
+        let nothing = target.json.allow.is_empty() && members_read(target, variant).is_empty();
+        let error = if nothing {
+            "std::json::JsonError::of(\"unknown field\")"
+        } else {
+            "std::json::unknown_field(&__json_key)"
+        };
+        out.line(&format!("return std::result::Result::Err({error})"));
+    } else {
+        out.line("__json_input.pass_over()?");
+    }
+    out.line("}");
+    if !target.is_enum {
+        default_binding(out, target);
+    }
+    if !kept.is_empty() {
+        out.line("let __json_kept = std::json::Value::Object(__json_kept)");
+        // The text is read: an error from here on is the type's own.
+        out.line("__json_input.set_own(true)");
+    }
+    let mut values = Vec::new();
+    for (index, field) in variant.fields.iter().enumerate() {
+        values.push(format!("f{index}"));
+        if !direct(field) {
+            field_read(out, target, variant, index, "&__json_kept");
+            continue;
+        }
+        let missing = match own_default(field) {
+            Some(value) => value,
+            None if missing_is_default(field) => "std::default::Default::default()".to_string(),
+            None => format!(
+                "std::json::missing_content(\"{}\")?",
+                target.field_name(field)
+            ),
+        };
+        out.line(&format!("let f{index} = match __json_r{index} {{"));
+        out.line(&format!("{SOME}(__json_found) => {{"));
+        out.line("__json_found");
+        out.line("}");
+        out.line("std::option::Option::None => {");
+        if field.json.check.is_some() {
+            out.line(&format!("let f{index} = {missing}"));
+            field_check(out, field, index);
+            out.line(&format!("f{index}"));
+        } else {
+            out.line(&missing);
+        }
+        out.line("}");
+        out.line("}");
+    }
+    if !kept.is_empty() {
+        out.line("__json_input.set_own(false)");
+    }
+    values
+}
+
+/// `let __json_default`, for a struct with a `default` of its own.
+fn default_binding(out: &mut Out, target: &Target) {
+    if let Some(path) = &target.json.default {
+        let path = path.as_deref().unwrap_or("std::default::Default::default");
+        out.line(&format!("let __json_default: Self = {path}()"));
+    }
+}
+
 /// The `check_unknown` call `deny_unknown_fields` asks for.
 fn unknown_check(out: &mut Out, target: &Target, variant: &VariantRef) {
     if !target.json.deny_unknown_fields {
@@ -2193,10 +2436,7 @@ fn deserialize_struct(out: &mut Out, target: &Target) {
             &format!("std::json::wrong_type(value, \"struct {}\")", target.name),
         );
         unknown_check(out, target, variant);
-        if let Some(path) = &target.json.default {
-            let path = path.as_deref().unwrap_or("std::default::Default::default");
-            out.line(&format!("let __json_default: Self = {path}()"));
-        }
+        default_binding(out, target);
         field_values(out, target, variant, "value")
     };
     out.line(&format!(

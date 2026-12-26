@@ -1,0 +1,148 @@
+//! stdout:
+//! P { x: 1, tags: ["a", "b"], next: Some(P { x: 2, tags: [], next: None }) }
+//! unknown field `junk`
+//! small true
+//! field `tags`: invalid type: map, expected a sequence
+//! field `tags[1]`: invalid type: integer `7`, expected a string
+//! field `next.x`: invalid type: sequence, expected i64
+//! missing field `x`
+//! expected `,` or `}` at line 1 column 9
+//! trailing characters at line 1 column 20
+//! EOF while parsing a list at line 1 column 9
+//! recursion limit exceeded at line 1 column 136
+//! small true
+//! [Go(3), Two(1, "b"), Named { a: 4 }, Stop, Stop]
+//! expected an object with one variant
+//! invalid length 3, expected 2 elements in sequence
+//! invalid length 1, expected tuple variant Step::Two with 2 elements
+//! expected a known variant
+//! ({1: "a", 2: "b"}, [1, 2, 3], (1, 2.5))
+//! expected an array of 3 elements
+//! invalid type: map, expected an integer key
+//! last wins 2
+//! own names Unit(4)
+//! field `x.w`: expected value at line 1 column 1
+//! Clash { b: 7, c: 7, d: 1 }
+//! exit: 0
+// `from_str` reads a type from the text, with no `Value` of the whole: what no field
+// reads costs no memory, and it stops at the first error.
+use std::alloc::heap
+use std::collections::BTreeMap
+use std::json
+use std::json::{Deserialize, JsonError}
+
+#[derive(Debug, Deserialize)]
+struct P {
+    x: i64
+    #[json(default)]
+    tags: Vec<String>
+    next: Option<Box<P>>
+}
+
+#[derive(Debug, Deserialize)]
+#[json(deny_unknown_fields)]
+struct Strict { a: i64 }
+
+#[derive(Debug, Deserialize)]
+enum Step {
+    Go(i64)
+    Two(i64, String)
+    Named { a: i64 }
+    Stop
+}
+
+fn show<T>(text: &str) where T: Deserialize + std::fmt::Debug {
+    let read: Result<T, JsonError> = json::from_str(text)
+    match read {
+        Ok(value) => println("{value:?}")
+        Err(error) => println("{error}")
+    }
+}
+
+/// Whether reading `text` takes less than 64 KiB.
+fn is_small<T>(text: &str) -> bool where T: Deserialize {
+    let base = heap::live()
+    heap::set_peak(base)
+    let read: Result<T, JsonError> = json::from_str(text)
+    drop(read)
+    heap::peak() - base < 65536
+}
+
+fn main() {
+    show::<P>("{\"x\": 1, \"tags\": [\"a\", \"b\"], \"junk\": {\"k\": [1]}, \"next\": {\"x\": 2, \"next\": null}}")
+    let zeros = "0,".repeat(500_000)
+    let big = "{\"junk\": [".to_string() + &zeros + "0], \"a\": 1}"
+    show::<Strict>(&big)
+    println("small {}", is_small::<Strict>(&big))
+    show::<P>("{\"x\": 1, \"tags\": {\"a\": 1}}")
+    show::<P>("{\"x\": 1, \"tags\": [\"a\", 7]}")
+    show::<P>("{\"x\": 1, \"next\": {\"x\": [1]}}")
+    show::<P>("{\"tags\": []}")
+    show::<P>("{\"x\": 1 \"tags\": []}")
+    show::<Vec<i64>>("[1, 2, 3, 4, 5, 6] x")
+    show::<Vec<i64>>("[1, 2, 3 ")
+    show::<P>(&"{\"junk\": ".to_string().add_deep())
+    println("small {}", is_small::<i64>(&("[".to_string() + &zeros + "0]")))
+    show::<Vec<Step>>("[{\"Go\": 3}, {\"Two\": [1, \"b\"]}, {\"Named\": {\"a\": 4, \"b\": 5}}, \"Stop\", {\"Stop\": null}]")
+    show::<Step>("{\"Go\": 3, \"Stop\": null}")
+    show::<Step>("{\"Two\": [1, \"b\", 3]}")
+    show::<Step>("{\"Two\": [1]}")
+    show::<Step>("{\"Nope\": 1}")
+    show::<(BTreeMap<u8, String>, [i64; 3], (i64, f64))>("[{\"1\": \"a\", \"2\": \"b\"}, [1, 2, 3], [1, 2.5]]")
+    show::<[i64; 3]>("[1, 2, 3, 4]")
+    show::<BTreeMap<u8, i64>>("{\"x\": 1}")
+    let twice: Strict = json::from_str("{\"a\": 1, \"a\": 2}").unwrap()
+    println("last wins {}", twice.a)
+    println("own names {:?}", json::from_str::<Unit>("4").unwrap())
+    show::<Outside>("{\"x\": {\"w\": \"q\"}}")
+    show::<Clash>("{\"d\": 1}")
+}
+
+/// Its own `from_json` is not the trait's.
+#[derive(Debug, Deserialize)]
+struct Unit(i64)
+
+impl Unit {
+    fn from_json(_: &json::Value) -> Option<Self> {
+        None
+    }
+}
+
+/// The names of what the derive writes are free.
+fn input() -> i64 {
+    7
+}
+
+fn r0() -> i64 {
+    7
+}
+
+fn key(_: &i64) -> Result<(), String> {
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+struct Clash { #[json(default = "input")] b: i64, #[json(default = "r0")] c: i64, #[json(check = "key")] d: i64 }
+
+/// JSON in a string: its errors have a line, but not one of the outer text.
+mod inner {
+    pub fn from_json(value: &std::json::Value) -> Result<i64, std::json::JsonError> {
+        std::json::from_str(value.as_str().unwrap_or(""))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct Inside { #[json(with = "inner")] w: i64 }
+
+#[derive(Debug, Deserialize)]
+struct Outside { x: Inside }
+
+trait Deep {
+    fn add_deep(self) -> String
+}
+
+impl Deep for String {
+    fn add_deep(self) -> String {
+        self + &"[".repeat(200)
+    }
+}

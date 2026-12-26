@@ -4964,7 +4964,14 @@ impl Session {
                     self.warned.insert(def, Arc::new(stored));
                 }
             }
+            // A derived `__json_read` repeats what is wrong with `from_json`.
+            let repeats = package.def(def).name.as_str() == "__json_read";
             for (sink, outside) in checked.sinks {
+                let sink = if repeats {
+                    self.without_repeats(sink)
+                } else {
+                    sink
+                };
                 if outside {
                     let sink = if poisoned.contains(&def) {
                         self.without_repeats(sink)

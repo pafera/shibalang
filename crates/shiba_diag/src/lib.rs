@@ -1051,6 +1051,23 @@ impl ErrorSink {
         }
     }
 
+    /// Drop each error from `from` on that an earlier one says of the same place.
+    pub fn drop_repeats(&mut self, from: usize) {
+        for diag in self.diags.split_off(from) {
+            let error = diag.severity == Severity::Error;
+            self.error_count -= usize::from(error);
+            let repeat = error
+                && self.diags.iter().any(|old| {
+                    old.code == diag.code
+                        && old.message == diag.message
+                        && old.primary_span() == diag.primary_span()
+                });
+            if !repeat {
+                self.emit(diag);
+            }
+        }
+    }
+
     /// Remove and return every diagnostic, resetting the error count.
     pub fn take(&mut self) -> Vec<Diagnostic> {
         self.error_count = 0;
