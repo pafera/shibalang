@@ -1765,11 +1765,24 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
     }
 
     /// [`Self::literal_clash`] with an impl's parameters known, for the associated types of
-    /// them in its header: `impl<T: H> M for W<T, <T as H>::O>`.
+    /// them in its header: `impl<T: H> M for W<T, <T as H>::O>`. One that is still not known,
+    /// `<{integer} as H>::O`, is no literal's type.
     fn literal_clash_at(&self, pattern: Ty, substs: &Substs, actual: Ty, env: &[TraitRef]) -> bool {
+        // A literal is no `()`.
+        struct Unknown;
+        impl Folder for Unknown {
+            fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+                match tcx.kind(ty) {
+                    TyKind::Projection { .. } => tcx.unit(),
+                    _ => shiba_types::fold_ty(self, tcx, ty),
+                }
+            }
+        }
         let tcx = self.tcx();
-        tcx.flags(pattern).intersects(TyFlags::PROJECTION)
-            && self.literal_clash(self.normalize(substs.subst(tcx, pattern), env), actual)
+        tcx.flags(pattern).intersects(TyFlags::PROJECTION) && {
+            let known = self.normalize(substs.subst(tcx, pattern), env);
+            self.literal_clash(Unknown.fold_ty(tcx, known), actual)
+        }
     }
 
     /// rustc's implicit `T: Sized` on every type parameter, checked
