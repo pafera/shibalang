@@ -1,7 +1,7 @@
 //! `shibac test`/`shibac bench`: collect `#[test]` or `#[bench]` functions,
 //! generate an entry point, and run each in its own process.
 //!
-//! The generated `main` runs only the test whose index is its argument and
+//! The generated entry point runs only the test whose index is its argument and
 //! prints `-i` after it passes; the driver runs each test in its own process,
 //! so a panic (which aborts) fails that test alone.
 
@@ -16,6 +16,7 @@ use serde_json::{Map, Value};
 use shiba_ast::{File, Item, ItemKind, TypeKind, Vis};
 use shiba_diag::ErrorSink;
 use shiba_driver::{Emit, PackageFile, PackageSource};
+use shiba_hir::TEST_MAIN;
 use shiba_lexer::tokenize;
 use shiba_parser::parse_file;
 use shiba_resolve::ModulePath;
@@ -51,8 +52,6 @@ struct Test {
 struct Root {
     path: PathBuf,
     text: String,
-    /// The span of the package's own `main`, which the entry point replaces.
-    main: Option<Span>,
 }
 
 /// What a `shibac test` or `shibac bench` run collects.
@@ -432,10 +431,6 @@ fn discover(
             String::new()
         };
         if !self_named && file.module.is_root() && found.root.is_none() {
-            let main = parsed.items.iter().find_map(|item| match &item.kind {
-                ItemKind::Fn(decl) if decl.name.name.as_str() == "main" => Some(item.span),
-                _ => None,
-            });
             let mut text = sources.text(id).to_string();
             if !appended.is_empty() {
                 text.push('\n');
@@ -444,7 +439,6 @@ fn discover(
             found.root = Some(Root {
                 path: file.path.clone(),
                 text,
-                main,
             });
         } else if !appended.is_empty() {
             found.added.push((
@@ -573,7 +567,6 @@ fn build(
         Root {
             path: PathBuf::new(),
             text: String::new(),
-            main: None,
         }
     } else {
         let Some(root) = root else {
@@ -596,7 +589,7 @@ fn build(
         } else {
             root.path.clone()
         },
-        text: Some(generate(&root, &tests, mode, &shadowed)),
+        text: Some(with_entry(root.text, &tests, mode, &shadowed)),
     };
     let mut files = vec![entry];
     for file in source
@@ -1357,27 +1350,8 @@ impl Records {
     }
 }
 
-/// The root file with the package's `main` blanked (offsets stay put) and the entry point appended.
-fn generate(root: &Root, tests: &[Test], mode: Mode, shadowed: &[&str]) -> String {
-    let mut text = root.text.clone();
-    if let Some(span) = root.main {
-        let len = text.len();
-        let lo = (span.lo as usize).min(len);
-        let hi = (span.hi as usize).min(len);
-        let blank: String = text[lo..hi]
-            .chars()
-            .flat_map(|c| {
-                let fill = if c == '\n' { '\n' } else { ' ' };
-                std::iter::repeat_n(fill, c.len_utf8())
-            })
-            .collect();
-        text.replace_range(lo..hi, &blank);
-    }
-    with_entry(text, tests, mode, shadowed)
-}
-
-/// `text` followed by the generated `main`, which runs the test whose index
-/// is its first argument.
+/// `text` followed by the generated entry point, which runs the test whose
+/// index is its first argument. The package keeps its own `main`.
 ///
 /// The tests are dispatched from a handful of group functions rather than one
 /// chain of `if`s: a chain made the entry point a single body holding every
@@ -1447,7 +1421,7 @@ fn with_entry(mut text: String, tests: &[Test], mode: Mode, shadowed: &[&str]) -
         }
         text.push_str("    __ran\n}\n");
     }
-    text.push_str("\nfn main() {\n");
+    text.push_str(&format!("\nfn {TEST_MAIN}() {{\n"));
     // Only a test binary is a fork server.
     text.push_str("    std::test::fork_server()\n");
     text.push_str("    let __args = std::env::args()\n");
@@ -1625,9 +1599,9 @@ fn collect_doc_tests(
         for fence in fences(&doc) {
             let index = tests.len();
             let function = format!("__doc{index}");
-            let (hoisted, body) = wrap(&fence.code);
+            let (hoisted, ret, body) = wrap(&fence.code);
             appended.push_str(&hoisted);
-            appended.push_str(&format!("pub fn {function}() {{\n{body}\n}}\n"));
+            appended.push_str(&format!("pub fn {function}(){ret} {{\n{body}\n}}\n"));
             let line = sources.lookup(span).line + fence.offset;
             tests.push(Test {
                 name: format!("doc {display}::{name} (line {line})"),
@@ -1636,7 +1610,7 @@ fn collect_doc_tests(
                 reason: None,
                 should_panic: fence.should_panic,
                 expected: None,
-                returns: false,
+                returns: !ret.is_empty(),
                 binary: PathBuf::new(),
                 index: 0,
             });
@@ -1748,26 +1722,32 @@ fn fences(doc: &str) -> Vec<Fence> {
     out
 }
 
-/// The items a fence declares at file scope, and the body of its test.
+/// The items a fence declares at file scope, and the return type (` -> T`, or
+/// nothing) and body of its test.
 ///
 /// A block that writes `fn main` runs that function's body, so a doc test can
 /// be a whole program; anything else is used as written, since an item is a
 /// statement in this language.
-fn wrap(code: &str) -> (String, String) {
+fn wrap(code: &str) -> (String, String, String) {
     let mut sources = SourceMap::new();
     let mut sink = ErrorSink::new();
     let id = sources.add_file("<doc test>", code);
     let tokens = tokenize(id, code, &mut sink);
     let parsed = parse_file(id, code, &tokens, &mut sink);
     if sink.has_errors() {
-        return (String::new(), code.to_string());
+        return (String::new(), String::new(), code.to_string());
     }
     let mut hoisted = String::new();
+    let mut ret = String::new();
     let mut body = None;
     for item in &parsed.items {
         let (lo, hi) = (item.span.lo as usize, item.span.hi as usize);
         match &item.kind {
             ItemKind::Fn(decl) if decl.name.name.as_str() == "main" => {
+                if let Some(ty) = decl.ret.as_ref().filter(|_| returns(item)) {
+                    let (lo, hi) = (ty.span.lo as usize, ty.span.hi as usize);
+                    ret = format!(" -> {}", code.get(lo..hi).unwrap_or_default());
+                }
                 body = decl.body.as_ref().map(|block| {
                     let (lo, hi) = (block.span.lo as usize, block.span.hi as usize);
                     code.get(lo..hi).unwrap_or_default().to_string()
@@ -1779,7 +1759,7 @@ fn wrap(code: &str) -> (String, String) {
             }
         }
     }
-    (hoisted, body.unwrap_or_else(|| code.to_string()))
+    (hoisted, ret, body.unwrap_or_else(|| code.to_string()))
 }
 
 #[cfg(test)]
@@ -1827,11 +1807,11 @@ mod tests {
             .max()
             .unwrap_or_default();
         assert!(biggest <= GROUP, "a body holds {biggest} branches");
-        assert!(text.contains("fn main() {") && !text.contains("static __fns"));
+        assert!(text.contains("fn __shiba_test_main() {") && !text.contains("static __fns"));
     }
 
     /// A test marked `#[ignore]` is never dispatched, and a package whose
-    /// tests are all ignored still generates a `main` that compiles.
+    /// tests are all ignored still generates an entry point that compiles.
     #[test]
     fn ignored_tests_are_left_out_of_every_group() {
         let mut list = tests(2);
@@ -1843,7 +1823,7 @@ mod tests {
         );
         assert!(text.contains("        t1()\n"));
         let all_ignored = with_entry(String::new(), &list[..1], Mode::Test, &[]);
-        assert!(all_ignored.contains("fn main() {"));
+        assert!(all_ignored.contains("fn __shiba_test_main() {"));
         assert_eq!(all_ignored.matches("\nfn __run").count(), 0);
     }
 }
