@@ -577,7 +577,9 @@ pub enum ConstKind {
     /// The address of a `static`, typed `*mut T`.
     Static(DefId),
     /// The address of a `const` array's one read-only copy, typed `*const T`.
-    ConstData(DefId),
+    /// With what the impl or trait it is in is read at, if typeck recorded that: the region
+    /// check relates its lifetimes, and nothing after it asks.
+    ConstData(DefId, Substs),
     /// The address of a promoted temporary's read-only object, by its index in
     /// [`Body::promoted`], typed `*const T`.
     Promoted(u32),

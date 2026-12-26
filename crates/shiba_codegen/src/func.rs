@@ -1488,7 +1488,7 @@ impl<'a, 'b, 'pkg> Func<'a, 'b, 'pkg> {
                 let id = m.static_id(*def);
                 Val::One(self.data_addr(m, id))
             }
-            ConstKind::ConstData(def) => {
+            ConstKind::ConstData(def, _) => {
                 let id = m.const_data_id(*def);
                 Val::One(self.data_addr(m, id))
             }

@@ -384,9 +384,7 @@ impl Lowerer<'_, '_> {
                 _ => false,
             };
             // A `dyn` type's `Self` is a parameter, and its constants concrete.
-            aggregate
-                && !ty.has_error(self.tcx())
-                && (!ty.has_params(self.tcx()) || self.holds_dyn(def))
+            aggregate && !ty.has_error(self.tcx()) && !shiba_typeck::is_open(self.tcx(), ty)
         })
     }
 
@@ -410,9 +408,12 @@ impl Lowerer<'_, '_> {
         let ty = self.ty_of(expr);
         let ptr = self.tcx().intern(TyKind::Ptr(Mutability::Not, ty));
         let local = self.temp(ptr);
+        let read = (self.results.trait_consts).get(&HirId::new(self.hir_owner, expr.id));
+        let substs = read.filter(|read| read.0 == def).map(|read| read.1.clone());
+        let substs = substs.unwrap_or_else(Substs::empty);
         let addr = Operand::Const(Const {
             ty: ptr,
-            kind: ConstKind::ConstData(def),
+            kind: ConstKind::ConstData(def, substs),
             written: None,
         });
         self.assign(Place::new(local), Rvalue::Use(addr));

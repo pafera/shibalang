@@ -6,7 +6,7 @@ use super::{
     SelectionError, Span, StructKind, Substs, Symbol, TraitRef, Ty, TyCtxt, TyKind, UintTy,
     VarKind, VariantKind, Visitor,
 };
-use shiba_types::fold_ty;
+use shiba_types::{fold_ty, TyFlags};
 
 impl Checker<'_, '_> {
     // ---- literals and names -----------------------------------------------
@@ -495,6 +495,9 @@ impl Checker<'_, '_> {
         if self.generic_const_impl(item).is_some() {
             return self.generic_const_ty(expr, item, &Some(args.to_vec()));
         }
+        if self.inherent_const_impl(item).is_some() {
+            return self.inherent_const_ty(expr, item, &Some(args.to_vec()), false);
+        }
         let span = expr.span;
         let imp = self.ctxt.pkg().def(item).parent.expect("an impl's const");
         let generics = self.ctxt.generics_of(imp).clone();
@@ -539,57 +542,24 @@ impl Checker<'_, '_> {
                 .is_some_and(|parent| pkg.def(parent).kind == DefKind::Trait)
     }
 
-    /// The impl an inherent const belongs to, when it declares lifetimes AND the
-    /// const's declared type names one of them.
-    /// `impl<'b> H<'b> { const S: &'b str }` relates the impl's lifetime
-    /// to the path's, as the trait-const path does for a trait's. A const whose
-    /// type names no impl lifetime (`const N: usize`) has nothing to relate and
-    /// keeps the plain path.
+    /// The impl an inherent const belongs to, when the const's type names one of the
+    /// lifetimes of the impl. `impl<'b> H<'b> { const S: &'b str }` relates the impl's
+    /// lifetime to the path's, as the trait-const path does for a trait's. A const whose
+    /// type names none (`const N: usize`) has nothing to relate and keeps the plain path.
     pub(super) fn inherent_const_impl(&self, id: DefId) -> Option<DefId> {
-        let pkg = self.ctxt.pkg();
+        let (tcx, pkg) = (self.tcx(), self.ctxt.pkg());
         let data = pkg.def(id);
         let imp = data.parent.filter(|_| data.kind == DefKind::AssocConst)?;
         if pkg.def(imp).kind != DefKind::Impl {
             return None;
         }
-        let generics = self.ctxt.generics_of(imp);
-        if generics.lifetimes.is_empty() || !generics.params.is_empty() {
-            return None;
-        }
-        // The declared type must mention one of the impl's lifetimes; walked
-        // over HIR, where a region is still a name -- `&'b str` keeps it on the
-        // `Ref`, `H<'b>` in its arguments.
-        let named = |ty: &HirType| {
-            let mut stack = vec![ty];
-            while let Some(ty) = stack.pop() {
-                match &ty.kind {
-                    shiba_hir::TypeKind::Lifetime(name) => {
-                        if generics.lifetime_index(*name).is_some() {
-                            return true;
-                        }
-                    }
-                    shiba_hir::TypeKind::Ref(lifetime, _, inner) => {
-                        if lifetime.is_some_and(|name| generics.lifetime_index(name).is_some()) {
-                            return true;
-                        }
-                        stack.push(inner);
-                    }
-                    shiba_hir::TypeKind::Res(_, args) | shiba_hir::TypeKind::Tuple(args) => {
-                        stack.extend(args);
-                    }
-                    shiba_hir::TypeKind::Ptr(_, inner)
-                    | shiba_hir::TypeKind::Slice(inner)
-                    | shiba_hir::TypeKind::Array(inner, _) => stack.push(inner),
-                    _ => {}
-                }
-            }
-            false
-        };
-        let declared = match pkg.item(id) {
-            Some(ItemKind::Const(data)) => &data.ty,
-            _ => return None,
-        };
-        named(declared).then_some(imp)
+        let declared = self.ctxt.type_of(id)?;
+        // With type parameters: a scalar is `generic_const_impl`'s, and a type that names
+        // one is not read through them.
+        let generic =
+            crate::consts::is_scalar(tcx, declared) || crate::consts::is_open(tcx, declared);
+        let names_one = tcx.flags(declared).intersects(TyFlags::RE_PARAM);
+        (names_one && (self.ctxt.generics_of(imp).params.is_empty() || !generic)).then_some(imp)
     }
 
     /// The impl with type parameters the const `id` belongs to: they may
@@ -660,9 +630,16 @@ impl Checker<'_, '_> {
             }
             let open: Vec<Ty> = substs.tys().collect();
             self.results.trait_consts.remove(&key);
-            if !named {
-                let read = (def, Substs::empty());
-                self.results.trait_consts.insert(key, read);
+            // The lifetimes stay, as the type may name them, and the types with them if they
+            // are known: the region check proves what the impl asks of both.
+            let mut kept = Substs::empty();
+            if self.inherent_const_impl(def).is_some() {
+                let known = !(open.iter()).any(|&ty| self.infcx.resolve(ty).has_infer(tcx));
+                let stays = |arg: &GenericArg| known || matches!(arg, GenericArg::Region(_));
+                kept.0.extend(substs.0.iter().copied().filter(stays));
+            }
+            if !named || !kept.is_empty() {
+                self.results.trait_consts.insert(key, (def, kept));
             }
             let mut stack = open;
             while let Some(ty) = stack.pop() {
@@ -683,48 +660,29 @@ impl Checker<'_, '_> {
         expr: &HirExpr,
         id: DefId,
         args: &Option<Vec<HirType>>,
+        named: bool,
     ) -> Ty {
-        let span = expr.span;
         let imp = self.inherent_const_impl(id).expect("checked by the caller");
         let generics = self.ctxt.generics_of(imp).clone();
         let declared = self.ctxt.type_of(id).unwrap_or_else(|| self.error_ty());
-        let mut regions = Vec::new();
+        let params: Vec<GenericArg> = (generics.params.iter())
+            .map(|_| GenericArg::Ty(self.infcx.var_at(VarKind::General, expr.span)))
+            .collect();
+        // Not `Erased`, which makes a `fn(&'b str)` in the type a `fn(&str)`.
+        let mut regions = vec![Region::UNNAMED; generics.lifetimes.len()];
         if let (Some(through), _) = Self::split_turbofish(args) {
-            self.unify_qualifier(id, &Substs::empty(), through);
-            // `H::<'b>::S` and `<H<'b>>::S` both write the self type, whose
-            // lifetimes are the impl's -- but only when the head IS the impl's
-            // type: `AS2::<'p>::S` through an alias writes the alias's own
-            // lifetime, which says nothing about the impl's.
+            self.unify_qualifier(id, &Substs::new(params.clone()), through);
             let written = match &through.kind {
                 shiba_hir::TypeKind::QSelf(inner, _) => &**inner,
                 _ => through,
             };
-            if let shiba_hir::TypeKind::Res(Res::Def(adt), _) = &written.kind {
-                if self.impl_self_is(imp, *adt) {
-                    regions = self.written_regions(written);
-                }
-            }
+            self.written_regions(imp, written, &mut regions);
         }
-        // Unwritten lifetimes: inside the impl they are its own parameters, so
-        // `Self::S` keeps the relation the const was declared with; anywhere
-        // else they are unnamed and inferred, as the trait path leaves them. An item in a
-        // method's body counts as inside: erased, a `fn(&'b str)` would be a `fn(&str)`.
-        let inside = std::iter::successors(Some(self.owner), |&id| self.ctxt.pkg().def(id).parent)
-            .any(|id| id == imp);
-        let base = self.ctxt.lifetimes_above(self.ctxt.pkg().scope_parent(imp));
-        while regions.len() < generics.lifetimes.len() {
-            let index = regions.len() as u32;
-            regions.push(GenericArg::Region(if inside {
-                Region::Param(base + index)
-            } else {
-                Region::Erased
-            }));
+        if !params.is_empty() {
+            self.generic_consts.push((expr.id, named));
         }
-        regions.extend(
-            (0..generics.params.len())
-                .map(|_| GenericArg::Ty(self.infcx.var_at(VarKind::General, span))),
-        );
-        let substs = Substs::new(regions);
+        let regions = regions.into_iter().map(GenericArg::Region);
+        let substs = Substs::new(regions.chain(params).collect());
         let ty = substs.subst(self.tcx(), declared);
         self.results
             .trait_consts
@@ -732,24 +690,83 @@ impl Checker<'_, '_> {
         ty
     }
 
-    /// Whether `adt` is what `imp` implements: `impl<'b> H<'b>` gives `H`.
-    pub(super) fn impl_self_is(&self, imp: DefId, adt: DefId) -> bool {
-        let self_ty = self.ctxt.type_of(imp).unwrap_or_else(|| self.error_ty());
-        matches!(self.tcx().kind(self_ty), TyKind::Adt(head, _) if head == adt)
-    }
-
-    /// The regions `written` names, in order: `H<'b>` gives `'b`.
-    pub(super) fn written_regions(&mut self, written: &HirType) -> Vec<GenericArg> {
-        let shiba_hir::TypeKind::Res(_, args) = &written.kind else {
-            return Vec::new();
+    /// Puts the lifetimes `written` names in the places of those of `imp`, by where the
+    /// type of the impl has them: `G::<'static, &'x str>` says that the `'a` of
+    /// `impl<'a> G<'static, &'a str>` is `'x`. Those not written, and those of a type
+    /// written another way, such as through an alias, stay as they are.
+    fn written_regions(&mut self, imp: DefId, written: &HirType, out: &mut [Region]) {
+        use shiba_hir::TypeKind;
+        let pkg = self.ctxt.pkg();
+        let self_ty = |imp: DefId| match pkg.item(imp) {
+            Some(ItemKind::Impl(def)) => Some(&def.self_ty),
+            _ => None,
         };
-        let mut out = Vec::new();
-        for arg in args {
-            if let Some(region) = self.ctxt.lower_body_region(self.owner, arg, self.sink) {
-                out.push(GenericArg::Region(region));
+        // `Self` is the type of the impl it is in, with that impl's lifetimes.
+        let written = match written.kind {
+            TypeKind::Res(Res::SelfTy, _) => {
+                std::iter::successors(Some(self.owner), |&id| pkg.scope_parent(id))
+                    .find_map(self_ty)
+            }
+            _ => Some(written),
+        };
+        let (Some(pattern), Some(written)) = (self_ty(imp), written) else {
+            return;
+        };
+        let generics = self.ctxt.generics_of(imp);
+        let mut found = Vec::new();
+        let mut stack = vec![(pattern, written)];
+        while let Some((pattern, written)) = stack.pop() {
+            match (&pattern.kind, &written.kind) {
+                (TypeKind::Lifetime(name), TypeKind::Lifetime(as_)) => {
+                    found.push((*name, *as_, written));
+                }
+                (TypeKind::Ref(name, _, pattern), TypeKind::Ref(as_, _, inner)) => {
+                    if let (Some(name), Some(as_)) = (name, as_) {
+                        found.push((*name, *as_, written));
+                    }
+                    stack.push((pattern, inner));
+                }
+                (TypeKind::Res(head, patterns), TypeKind::Res(other, args)) if head == other => {
+                    let is_lifetime = |ty: &&HirType| matches!(ty.kind, TypeKind::Lifetime(_));
+                    let (lifetimes, types): (Vec<_>, Vec<_>) =
+                        patterns.iter().partition(is_lifetime);
+                    let (as_, others): (Vec<_>, Vec<_>) = args.iter().partition(is_lifetime);
+                    // Left out, all of them, or as many as there are.
+                    if lifetimes.len() == as_.len() {
+                        stack.extend(lifetimes.into_iter().zip(as_));
+                    }
+                    stack.extend(types.into_iter().zip(others));
+                }
+                (TypeKind::Tuple(patterns), TypeKind::Tuple(args)) => {
+                    stack.extend(patterns.iter().zip(args));
+                }
+                (TypeKind::Ptr(_, pattern), TypeKind::Ptr(_, inner))
+                | (TypeKind::Slice(pattern), TypeKind::Slice(inner))
+                | (TypeKind::Array(pattern, _), TypeKind::Array(inner, _)) => {
+                    stack.push((pattern, inner));
+                }
+                (TypeKind::FnPtr(patterns, output), TypeKind::FnPtr(args, result)) => {
+                    stack.extend(patterns.iter().zip(args));
+                    stack.extend(output.as_deref().zip(result.as_deref()));
+                }
+                _ => {}
             }
         }
-        out
+        for (name, as_, written) in found {
+            let Some(index) = generics.lifetime_index(name) else {
+                continue;
+            };
+            let at = HirType {
+                id: written.id,
+                span: written.span,
+                kind: TypeKind::Lifetime(as_),
+            };
+            // `'_` is as if unwritten.
+            let region = self.ctxt.lower_body_region(self.owner, &at, self.sink);
+            if let Some(region) = region.filter(|&region| region != Region::Erased) {
+                out[index as usize] = region;
+            }
+        }
     }
 
     /// `T::N`: the trait's const at the type it is read through; mono reads

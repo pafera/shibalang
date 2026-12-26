@@ -412,37 +412,91 @@ impl Build<'_, '_> {
                     };
                     map(self.ctxt, ty, Site::Plain, false, &mut |_| infer(STATIC))
                 }
-                ConstKind::AssocConst(def, substs)
-                    if substs.0.iter().any(|a| matches!(a, GenericArg::Region(_))) =>
-                {
-                    // `<T as Tr<'a>>::N` carries the trait's lifetimes.
-                    let Some(declared) = self.ctxt.type_of(*def) else {
-                        return self.renumber(constant.ty);
-                    };
-                    let mut out = Vec::new();
-                    for arg in &substs.0 {
-                        let shown = match *arg {
-                            GenericArg::Region(r) => GenericArg::Region(self.own_region(r)),
-                            // The written `Self` keeps its own regions.
-                            GenericArg::Ty(ty) => GenericArg::Ty(self.own(ty)),
-                        };
-                        out.push(shown);
+                ConstKind::AssocConst(def, substs) if names_regions(substs) => self
+                    .const_ty(*def, substs)
+                    .unwrap_or_else(|| self.renumber(constant.ty)),
+                ConstKind::ConstData(def, substs) if names_regions(substs) => {
+                    match (self.const_ty(*def, substs), self.tcx().kind(constant.ty)) {
+                        (Some(ty), TyKind::Ptr(m, _)) => self.tcx().intern(TyKind::Ptr(m, ty)),
+                        _ => self.renumber(constant.ty),
                     }
-                    let substs = Substs(out);
-                    // The trait obligation with those lifetimes, as the fn path proves it.
-                    if let Some(trait_) = self.ctxt.pkg().def(*def).parent {
-                        let tcx = self.tcx();
-                        let bound = TraitRef {
-                            trait_,
-                            self_ty: shiba_typeck::trait_self(self.ctxt, trait_),
-                            substs: self.ctxt.generics_of(trait_).identity(tcx),
-                        };
-                        self.prove(&bound, &substs, 0);
-                    }
-                    substs.subst(self.tcx(), declared)
                 }
                 _ => self.renumber(constant.ty),
             },
         }
     }
+
+    /// The type of the const `def` of an impl or a trait, read at `substs`: one region for
+    /// each lifetime, so that every place that names it stays tied to the others.
+    fn const_ty(&mut self, def: DefId, substs: &Substs) -> Option<Ty> {
+        let declared = self.ctxt.type_of(def)?;
+        let mut out = Vec::new();
+        for arg in &substs.0 {
+            out.push(match *arg {
+                // `<T as Tr<'a>>::N` carries the trait's lifetimes.
+                GenericArg::Region(r) => GenericArg::Region(self.own_region(r)),
+                // The written `Self` keeps its own regions.
+                GenericArg::Ty(ty) => GenericArg::Ty(self.own(ty)),
+            });
+        }
+        let substs = Substs(out);
+        let ctxt = self.ctxt;
+        match ctxt.pkg().def(def).parent {
+            // The trait obligation with those lifetimes, as the fn path proves it.
+            Some(trait_) if ctxt.pkg().def(trait_).kind == DefKind::Trait => {
+                let bound = TraitRef {
+                    trait_,
+                    self_ty: shiba_typeck::trait_self(ctxt, trait_),
+                    substs: ctxt.generics_of(trait_).identity(self.tcx()),
+                };
+                self.prove(&bound, &substs, 0);
+            }
+            Some(imp) => self.const_impl_applies(imp, &substs),
+            None => {}
+        }
+        Some(substs.subst(self.tcx(), declared))
+    }
+
+    /// What the impl `imp` of a const asks of the lifetimes it is read at: its bounds, and
+    /// those its type implies (`impl<'a, 'b> H<&'a &'b str>` has `'b: 'a`).
+    fn const_impl_applies(&mut self, imp: DefId, substs: &Substs) {
+        let (tcx, ctxt) = (self.tcx(), self.ctxt);
+        for (long, short) in ctxt.declared_outlives(imp) {
+            if let (Some(long), Some(short)) =
+                (substs.region(long as usize), substs.region(short as usize))
+            {
+                self.outlives(var(long), var(short));
+            }
+        }
+        for long in ctxt.declared_static(imp) {
+            if let Some(long) = substs.region(long as usize) {
+                self.outlives(var(long), STATIC);
+            }
+        }
+        let Some(self_ty) = ctxt.type_of(imp) else {
+            return;
+        };
+        // `G::S` may leave types open that decide neither the type nor the value of `S`.
+        // What does not name them is asked all the same.
+        let params = ctxt.generics_of(imp).params.len();
+        if substs.tys().count() < params || substs.tys().any(|ty| ty.has_error(tcx)) {
+            for ty in self_ty.walk(tcx) {
+                if !shiba_typeck::is_open(tcx, ty) {
+                    let ty = self.normalize(substs.subst(tcx, ty));
+                    self.well_formed(ty, false);
+                }
+            }
+            return;
+        }
+        self.params_outlive(imp, substs);
+        for bound in ctxt.predicates_of(imp) {
+            self.prove(bound, substs, 0);
+        }
+        let self_ty = self.normalize(substs.subst(tcx, self_ty));
+        self.well_formed(self_ty, false);
+    }
+}
+
+fn names_regions(substs: &Substs) -> bool {
+    (substs.0.iter()).any(|arg| matches!(arg, GenericArg::Region(_)))
 }

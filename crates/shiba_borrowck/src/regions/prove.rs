@@ -141,7 +141,7 @@ impl Build<'_, '_> {
 
     /// The bounds `T: 'a` that `def` declares hold at `substs`: `F: 'a` lets a
     /// callee, or a method of an impl, put its `F` in a `Box<dyn Tr + 'a>`.
-    fn params_outlive(&mut self, def: DefId, substs: &Substs) {
+    pub(super) fn params_outlive(&mut self, def: DefId, substs: &Substs) {
         let (tcx, ctxt) = (self.tcx(), self.ctxt);
         let params = (ctxt.declared_param_outlives(def).into_iter())
             .filter_map(|(param, short)| Some((substs.ty(param as usize)?, short)));

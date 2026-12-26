@@ -1034,7 +1034,7 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
                 .filter(|error| !error.message.is_empty())
                 .map(|error| (error.code, error.message)),
             Operand::Const(constant) => match (&constant.kind, ctxt.tcx().kind(constant.ty)) {
-                (ConstKind::ConstData(_) | ConstKind::Promoted(_), TyKind::Ptr(_, inner)) => {
+                (ConstKind::ConstData(..) | ConstKind::Promoted(_), TyKind::Ptr(_, inner)) => {
                     sized_part(ctxt, inner).map(big)
                 }
                 _ => None,
@@ -1965,7 +1965,8 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
         if let Operand::Const(constant) = operand {
             self.named_glue(constant.ty);
             // A constant `&dyn Trait` points at its type's vtable.
-            if let ConstKind::Static(def) | ConstKind::ConstData(def) = constant.kind {
+            if let ConstKind::Static(def) | ConstKind::ConstData(def, _) = &constant.kind {
+                let def = *def;
                 let ctxt = self.ctxt;
                 let dyns = self.const_dyns.entry(def).or_insert_with(|| {
                     let mut found = Vec::new();
@@ -2577,7 +2578,7 @@ fn fn_values(ctxt: &GlobalCtxt<'_>, body: &Body) -> Vec<(DefId, Substs)> {
             ..
         }) => found.push((*def, substs.clone())),
         Operand::Const(Const {
-            kind: ConstKind::Static(def) | ConstKind::ConstData(def),
+            kind: ConstKind::Static(def) | ConstKind::ConstData(def, _),
             ..
         }) => {
             if let Ok(value) = shiba_typeck::eval_const(ctxt, *def) {

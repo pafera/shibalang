@@ -491,7 +491,8 @@ impl Checker<'_, '_> {
                 };
                 match rvalue {
                     Rvalue::Use(Operand::Const(constant)) => {
-                        if let shiba_sir::ConstKind::ConstData(def) = constant.kind {
+                        if let shiba_sir::ConstKind::ConstData(def, _) = &constant.kind {
+                            let def = *def;
                             consts.insert(dest.local, def);
                         }
                     }
