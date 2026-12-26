@@ -1725,45 +1725,36 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         folder.2.then_some(defaulted)
     }
 
-    /// Whether an integer or float literal variable in `actual` sits where
-    /// `pattern` has a reference, tuple or ADT (`&T` for `{integer}`), or a number of the
-    /// other kind.
+    /// Whether an integer or float literal variable in `actual` sits where `pattern` has a type
+    /// that it cannot be: `&T`, `()`, or a number of the other kind.
     fn literal_clash(&self, pattern: Ty, actual: Ty) -> bool {
         let tcx = self.tcx();
         let actual = self.infcx.shallow(actual);
+        let clash = |x: Ty, y: Ty| self.literal_clash(x, y);
         match (tcx.kind(pattern), tcx.kind(actual)) {
+            // What these are is not known yet.
             (
-                TyKind::Ref(..)
-                | TyKind::Tuple(_)
-                | TyKind::Adt(..)
-                | TyKind::Slice(_)
-                | TyKind::Array(..)
-                | TyKind::Str
-                | TyKind::Char
-                | TyKind::Bool
-                | TyKind::Ptr(..)
-                | TyKind::FnPtr(..)
-                | TyKind::Dyn(..),
-                TyKind::Infer(_),
-            ) => matches!(
-                self.infcx.var_kind_of(actual),
-                Some(VarKind::Int | VarKind::Float)
-            ),
-            (TyKind::Float(_), TyKind::Infer(_)) => {
-                self.infcx.var_kind_of(actual) == Some(VarKind::Int)
-            }
-            (TyKind::Int(_) | TyKind::Uint(_), TyKind::Infer(_)) => {
-                self.infcx.var_kind_of(actual) == Some(VarKind::Float)
-            }
+                TyKind::Param(..) | TyKind::Infer(_) | TyKind::Projection { .. } | TyKind::Error,
+                _,
+            ) => false,
+            (pattern, TyKind::Infer(_)) => match self.infcx.var_kind_of(actual) {
+                Some(VarKind::Int) => !matches!(pattern, TyKind::Int(_) | TyKind::Uint(_)),
+                Some(VarKind::Float) => !matches!(pattern, TyKind::Float(_)),
+                _ => false,
+            },
             (TyKind::Ref(_, _, x), TyKind::Ref(_, _, y))
+            | (TyKind::Ptr(_, x), TyKind::Ptr(_, y))
             | (TyKind::Slice(x), TyKind::Slice(y))
-            | (TyKind::Array(x, _), TyKind::Array(y, _)) => self.literal_clash(x, y),
-            (TyKind::Adt(a, xs), TyKind::Adt(b, ys)) if a == b => xs
-                .tys()
-                .zip(ys.tys())
-                .any(|(x, y)| self.literal_clash(x, y)),
+            | (TyKind::Array(x, _), TyKind::Array(y, _)) => clash(x, y),
+            (TyKind::Adt(a, xs), TyKind::Adt(b, ys)) if a == b => {
+                xs.tys().zip(ys.tys()).any(|(x, y)| clash(x, y))
+            }
             (TyKind::Tuple(xs), TyKind::Tuple(ys)) => {
-                xs.len() == ys.len() && xs.iter().zip(&ys).any(|(&x, &y)| self.literal_clash(x, y))
+                xs.len() == ys.len() && xs.iter().zip(&ys).any(|(&x, &y)| clash(x, y))
+            }
+            (TyKind::FnPtr(xs, x), TyKind::FnPtr(ys, y)) => {
+                xs.len() == ys.len()
+                    && (xs.iter().zip(&ys).any(|(&x, &y)| clash(x, y)) || clash(x, y))
             }
             _ => false,
         }

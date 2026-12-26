@@ -1,0 +1,67 @@
+//! stdout:
+//! 6
+//! 2
+//! 8
+//! 3
+//! exit: 0
+// The literal in `S<{integer}>` is no `()`, and the one behind a pointer no `String`.
+use std::ptr
+
+struct S<T>(T)
+
+trait M {
+    fn m(&self) -> i64
+}
+
+impl M for S<()> {
+    fn m(&self) -> i64 {
+        1
+    }
+}
+
+impl M for S<u8> {
+    fn m(&self) -> i64 {
+        6
+    }
+}
+
+impl M for *const String {
+    fn m(&self) -> i64 {
+        1
+    }
+}
+
+impl M for *const u8 {
+    fn m(&self) -> i64 {
+        2
+    }
+}
+
+impl M for Option<fn(String) -> i64> {
+    fn m(&self) -> i64 {
+        1
+    }
+}
+
+impl M for Option<f64> {
+    fn m(&self) -> i64 {
+        8
+    }
+}
+
+trait Three {
+    fn three(&self) -> i64 {
+        3
+    }
+}
+
+impl Three for Vec<()> {}
+
+impl Three for Vec<i32> {}
+
+fn main() {
+    println("{}", S(1).m())
+    println("{}", ptr::from_ref(&5).m())
+    println("{}", Some(1.5).m())
+    println("{}", vec![1].three())
+}
