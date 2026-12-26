@@ -941,16 +941,30 @@ fn import_sees_the_names_a_used_package_needs() {
     assert_eq!(code, 0, "{all}");
     assert!(all.starts_with("1 1 5 2\n"), "{all}");
     // A module that may be meant instead: nothing is renamed.
-    let main = "mod a {\n    pub mod util {\n        pub fn one() -> i64 { 77 }\n    }\n    \
-                pub fn h() -> i64 { util::one() }\n}\nfn main() {\n    println!(\"{} {}\", a::h(), util::one());\n}\n";
-    fs::write(dir.path().join("rs/app/src/main.rs"), main).expect("write");
-    let args = ["import", "rs", "two", "--with", "x", "--json"];
-    let (code, _, all) = shibac(dir.path(), &args);
-    assert_eq!(code, 0, "{all}");
-    let new = fs::read_to_string(dir.path().join("two/app/src/main.shiba")).expect("read");
-    assert!(!new.contains("util_lib"), "{new}");
-    let port = fs::read_to_string(dir.path().join("two/PORT.md")).expect("read");
-    assert!(port.contains("would both be mounted"), "{port}");
+    fs::write(
+        dir.path().join("rs/other/src/lib.rs"),
+        "pub mod util {\n    pub fn one() -> i64 { 77 }\n}\n",
+    )
+    .expect("write");
+    let call = "    pub fn h() -> i64 { util::one() }\n}\nfn main() {\n    println!(\"{} {}\", a::h(), util::one());\n}\n";
+    for (out, module) in [
+        (
+            "two",
+            "    pub mod util {\n        pub fn one() -> i64 { 77 }\n    }\n",
+        ),
+        ("three", "    use util_lib::*;\n"),
+    ] {
+        let main = format!("mod a {{\n{module}{call}");
+        fs::write(dir.path().join("rs/app/src/main.rs"), main).expect("write");
+        let args = ["import", "rs", out, "--with", "x", "--json"];
+        let (code, _, all) = shibac(dir.path(), &args);
+        assert_eq!(code, 0, "{all}");
+        let new = dir.path().join(out);
+        let text = fs::read_to_string(new.join("app/src/main.shiba")).expect("read");
+        assert!(text.contains(", util::one()"), "{text}");
+        let port = fs::read_to_string(new.join("PORT.md")).expect("read");
+        assert!(port.contains("would both be mounted"), "{port}");
+    }
 }
 
 /// What a used package needs is not read outside the directories that were named.

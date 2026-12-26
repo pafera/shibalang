@@ -600,6 +600,9 @@ impl<'ast> Visit<'ast> for Names<'_> {
                 if self.text[place.clone()].starts_with("///") {
                     self.edits.replace(place.start..place.start + 3, "//");
                     self.count("R3 attributes");
+                } else if self.text[place.clone()].starts_with("#[doc") {
+                    self.drop(place);
+                    self.count("R3 attributes");
                 }
             }
         }

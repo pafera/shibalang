@@ -729,6 +729,105 @@ fn tests_that_take_turns_still_do() {
     assert!(run.status.success(), "{all}\n{text}");
 }
 
+/// Tests of two files that share a module, and locks of two methods in one test.
+#[test]
+fn tests_of_two_files_take_turns() {
+    let common = "use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock};\n\
+        pub static TURN: Mutex<()> = Mutex::new(());\n\
+        static LAZY: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));\n\
+        fn once() -> &'static Mutex<()> {\n    static ONCE: OnceLock<Mutex<()>> = OnceLock::new();\n    ONCE.get_or_init(|| Mutex::new(()))\n}\n\
+        pub struct Db;\nimpl Db {\n    pub fn turn() -> MutexGuard<'static, ()> {\n        static L: Mutex<()> = Mutex::new(());\n        L.lock().unwrap()\n    }\n}\n\
+        pub struct Port;\nimpl Port {\n    pub fn turn() -> MutexGuard<'static, ()> {\n        static L: Mutex<()> = Mutex::new(());\n        L.lock().unwrap()\n    }\n}\n\
+        fn alone(name: &str) {\n    let dir = std::env::temp_dir().join(name);\n    std::fs::create_dir(&dir).unwrap();\n    \
+        std::thread::sleep(std::time::Duration::from_millis(40));\n    std::fs::remove_dir(&dir).unwrap();\n}\n\
+        pub fn all() {\n    {\n        let _turn = TURN.lock().unwrap();\n        alone(\"turn\");\n    }\n    \
+        {\n        let _turn = LAZY.lock().unwrap();\n        alone(\"lazy\");\n    }\n    \
+        let _turn = once().lock().unwrap();\n    alone(\"once\");\n}\n";
+    let test = "mod common;\nuse std::sync::MutexGuard;\nfn db() -> MutexGuard<'static, ()> { common::Db::turn() }\n\
+        #[test]\nfn one() {\n    let _db = db();\n    let _port = common::Port::turn();\n    common::all();\n}\n\
+        #[test]\nfn two() {\n    common::all();\n}\n#[test]\nfn three() {\n    common::all();\n}\n";
+    let dir = tree(&[
+        MANIFEST,
+        ("rs/src/lib.rs", "pub fn one() -> i32 { 1 }\n"),
+        ("rs/tests/common/mod.rs", common),
+        ("rs/tests/a.rs", test),
+        ("rs/tests/b.rs", test),
+    ]);
+    let (data, files) = import(&dir);
+    let found = findings(&data);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    has(&found, "was copied into each");
+    let temp = dir.path().join("temp");
+    std::fs::create_dir(&temp).expect("temp");
+    let run = crate::shibac_cmd()
+        .current_dir(dir.path().join("out"))
+        .arg("test")
+        .env("TMPDIR", &temp)
+        .env("TMP", &temp)
+        .output()
+        .expect("run shibac");
+    let all = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{all}\n{files:#?}");
+}
+
+/// What `shibac fix` changes by default prints the same.
+#[test]
+fn a_fixed_import_prints_the_same() {
+    let source = r#"
+use std::cell::RefCell;
+use std::rc::Rc;
+struct Queue { jobs: RefCell<Vec<u32>> }
+impl Queue {
+    fn len(&self) -> usize { self.jobs.borrow().len() }
+    fn job(&self, i: usize) -> u32 { self.jobs.borrow()[i] }
+    fn push(&self, n: u32) { self.jobs.borrow_mut().push(n); }
+}
+struct Unlink(&'static str);
+impl Unlink { fn read(&self, some: bool) -> Option<i32> { if some { Some(1) } else { None } } }
+impl Drop for Unlink { fn drop(&mut self) { println!("removed {}", self.0); } }
+fn value(some: bool) -> i32 {
+    let v = match Unlink("tmp").read(some) {
+        Some(v) => v,
+        None => { println!("reading failed"); return 1; }
+    };
+    v + 1
+}
+struct Loud;
+impl Drop for Loud { fn drop(&mut self) { println!("loud"); } }
+fn result(ok: bool) -> Result<i32, Loud> { if ok { Ok(5) } else { Err(Loud) } }
+fn both(ok: bool) -> i32 {
+    let v = match result(ok) { Ok(v) => v, Err(_) => { println!("failed"); return 2; } };
+    v
+}
+fn quiet(o: Option<i32>) -> i32 {
+    let v = match o { Some(v) => v, None => return 3 };
+    v
+}
+fn main() {
+    let q = Rc::new(Queue { jobs: RefCell::new(vec![2]) });
+    let same = Rc::clone(&q);
+    let mut i = 0;
+    while i < q.len() {
+        let n = same.job(i);
+        println!("job {n}");
+        if n > 0 { same.push(n - 1); }
+        i += 1;
+    }
+    println!("{} {} {} {} {} {}", value(true), value(false), both(true), both(false), quiet(None), quiet(Some(1)));
+}
+"#;
+    let dir = tree(&[MANIFEST, ("rs/src/main.rs", source)]);
+    let (code, json, all) = shibac(dir.path(), &["import", "rs", "out", "--json"]);
+    assert_eq!(code, 0, "{all}");
+    assert_eq!(json["data"]["errors"], 0, "{all}");
+    let text = std::fs::read_to_string(dir.path().join("out/src/main.shiba")).expect("read");
+    assert!(text.contains("let Some(v) = o else {"), "{text}");
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    let wanted = "job 2\njob 1\njob 0\nremoved tmp\nreading failed\nremoved tmp\nfailed\nloud\n2 1 5 2 3 1\n";
+    assert!(all.starts_with(wanted), "{all}\n{text}");
+}
+
 /// An allocator that is only faster goes; one of the project's own stays.
 #[test]
 fn a_faster_allocator_is_dropped() {

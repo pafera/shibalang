@@ -17,8 +17,8 @@ use crate::oracle::{self, Unformatted};
 use crate::scopes::Here;
 use crate::tree::{self, Module, Root};
 use crate::{
-    behaviour, deps, errors, expand, paths, rules, tauri, Error, Extension, Finding, Imported,
-    Kind, Options, OutFile, Package, Source, Within,
+    behaviour, deps, errors, expand, paths, rules, tauri, turns, Error, Extension, Finding,
+    Imported, Kind, Options, OutFile, Package, Source, Within,
 };
 
 /// One shiba package being laid out.
@@ -415,8 +415,9 @@ fn uses(packages: &[CargoPackage]) -> BTreeSet<&str> {
         .collect()
 }
 
-/// Whether `file` gives `name` to something of its own: `name::` may then not be the crate.
-fn binds(file: &syn::File, name: &str) -> bool {
+/// Whether `file` gives `name` to something of its own, or takes all of one of `crates`, which
+/// may have it: `name::` may then not be the crate.
+fn binds(file: &syn::File, name: &str, crates: &[String]) -> bool {
     struct Items<'a>(&'a str, bool);
     impl<'ast> Visit<'ast> for Items<'_> {
         fn visit_item(&mut self, item: &'ast syn::Item) {
@@ -439,7 +440,13 @@ fn binds(file: &syn::File, name: &str) -> bool {
         .into_iter()
         .flat_map(|item| item.leaves);
     items.1
-        || leaves.any(|leaf| !leaf.glob && leaf.local() == name && leaf.path != [name])
+        || leaves.any(|leaf| {
+            if leaf.glob {
+                leaf.path.first().is_some_and(|head| crates.contains(head)) || leaf.path == ["std"]
+            } else {
+                leaf.local() == name && leaf.path != [name]
+            }
+        })
         || deps::extern_crates(file)
             .iter()
             .any(|(of, alias, _)| of != name && alias.as_deref() == Some(name))
@@ -1317,11 +1324,15 @@ impl<'a> Files<'a> {
             }
             free
         };
+        let heads: Vec<String> = (package.deps.iter().map(self::head))
+            .chain(own.iter().cloned())
+            .collect();
         // A build mounts what a used package needs too. Where the name may mean something
         // else in the code, the check reports the clash.
         for name in own.iter().filter(|name| uses.contains(&*mount(name))) {
             let bound = (plan.modules.iter()).any(|placed| placed.module.path.contains(name))
-                || (files.iter()).any(|(.., file)| file.as_ref().is_none_or(|f| binds(f, name)));
+                || (files.iter())
+                    .any(|(.., file)| file.as_ref().is_none_or(|f| binds(f, name, &heads)));
             if !bound {
                 let new = free(&format!("{}_lib", mount(name)));
                 crates.given.insert(name.clone(), new);
@@ -1362,6 +1373,13 @@ impl<'a> Files<'a> {
                     }
                 }
                 crates.add(file, text.parse().unwrap_or_default());
+            }
+        }
+        for (placed, _, file) in &files {
+            if let Some(file) = file {
+                let path = &placed.module.path;
+                let found = turns::homes(file, &crates, path, placed.test.is_some());
+                crates.turns.extend(found);
             }
         }
         crates
