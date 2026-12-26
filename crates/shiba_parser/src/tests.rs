@@ -260,6 +260,15 @@ fn inline_bound_is_w0006_with_a_move_fix() {
 }
 
 #[test]
+fn an_inline_bound_follows_a_last_comma() {
+    let (_, sink) = parse("fn f<T: Ord, U>(x: T, y: U) where U: Copy, {}\n");
+    let diagnostic = (sink.diagnostics().iter())
+        .find(|diagnostic| diagnostic.code == codes::W0006)
+        .expect("W0006");
+    assert_eq!(diagnostic.fixes[1].text, " T: Ord");
+}
+
+#[test]
 fn an_inline_bound_ending_in_two_closers_moves_whole() {
     let source = "fn f<T: Add<Output = T>>(x: T) {}\n";
     let (_, sink) = parse(source);

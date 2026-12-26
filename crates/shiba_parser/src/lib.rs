@@ -2592,7 +2592,9 @@ impl<'a> Parser<'a> {
             return;
         }
         let (insert_at, prefix) = if had_where {
-            (self.prev_hi(), ", ")
+            let hi = self.prev_hi();
+            let comma = self.source.as_bytes().get(hi as usize - 1) == Some(&b',');
+            (hi, if comma { " " } else { ", " })
         } else {
             (sig_end, " where ")
         };

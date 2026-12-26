@@ -129,14 +129,33 @@ impl Checker<'_, '_> {
         if !is_local(counter, index) {
             return None;
         }
-        // The bound: constants, a local the body leaves alone, or a length
-        // or field read from a local, `self` or a constant.
+        let element = |base: &HirExpr, text: bool| {
+            let Some(mut ty) = self.idiom_ty(base.id) else {
+                return false;
+            };
+            while let TyKind::Ref(_, _, pointee) = self.tcx().kind(ty) {
+                ty = self.infcx.resolve(pointee);
+            }
+            match self.tcx().kind(ty) {
+                TyKind::Slice(_) | TyKind::Array(..) => true,
+                TyKind::Str => text,
+                TyKind::Adt(id, _) => match self.ctxt.lang_name(id) {
+                    Some("Vec") => true,
+                    Some("String") => text,
+                    _ => false,
+                },
+                _ => false,
+            }
+        };
+        // The bound: constants, a local the body leaves alone, or a field or the length
+        // of a list or text (another type's `len` may change behind a `&`), read from a
+        // local, `self` or a constant.
         let mut literal = false;
         let root = match &bound.kind {
             ExprKind::Res(Res::Local(local), None) if !body.local(*local).mutable => None,
             ExprKind::Res(res @ Res::Local(_), None) => Some(*res),
             ExprKind::MethodCall(receiver, name, None, args)
-                if name.name.as_str() == "len" && args.is_empty() =>
+                if name.name.as_str() == "len" && args.is_empty() && element(receiver, true) =>
             {
                 self.idiom_bound_root(receiver)?
             }
@@ -213,20 +232,7 @@ impl Checker<'_, '_> {
         // After the step, a `continue` is the `for`'s.
         scan.free = true;
         scan.stmts(after, tail);
-        let element = |base: &HirExpr| {
-            let Some(mut ty) = self.idiom_ty(base.id) else {
-                return false;
-            };
-            while let TyKind::Ref(_, _, pointee) = self.tcx().kind(ty) {
-                ty = self.infcx.resolve(pointee);
-            }
-            match self.tcx().kind(ty) {
-                TyKind::Slice(_) | TyKind::Array(..) => true,
-                TyKind::Adt(id, _) => self.ctxt.lang_name(id) == Some("Vec"),
-                _ => false,
-            }
-        };
-        if !scan.ok || !scan.elements.iter().all(|base| element(base)) {
+        if !scan.ok || !scan.elements.iter().all(|base| element(base, false)) {
             return None;
         }
         let mut deleted = scan.skips;

@@ -461,6 +461,40 @@ impl<'hir> Visitor<'hir> for Temps<'hir> {
     }
 }
 
+/// Whether an expression may do something that shows: it calls a function or writes.
+struct Acts<'hir> {
+    pkg: &'hir Package,
+    found: bool,
+}
+
+impl<'hir> Visitor<'hir> for Acts<'hir> {
+    fn package(&self) -> Option<&'hir Package> {
+        Some(self.pkg)
+    }
+
+    fn walk_expr(&mut self, expr: &'hir HirExpr) {
+        self.found |= match &expr.kind {
+            ExprKind::Call(callee, _) => !matches!(
+                callee.kind,
+                ExprKind::Res(Res::Def(id), _)
+                    if matches!(self.pkg.def(id).kind, DefKind::Struct | DefKind::Variant)
+            ),
+            ExprKind::Return(_)
+            | ExprKind::Break(..)
+            | ExprKind::Continue(_)
+            | ExprKind::Lit(_)
+            | ExprKind::Res(..)
+            | ExprKind::Ref(..)
+            | ExprKind::Field(..)
+            | ExprKind::TupleField(..)
+            | ExprKind::Tuple(_)
+            | ExprKind::Block(..) => false,
+            _ => true,
+        };
+        walk::expr(self, expr);
+    }
+}
+
 /// Whether `expr` is a unit struct, a constant or a range: a value of its own, whose
 /// type says whether its drop shows.
 fn is_plain(pkg: &Package, expr: &HirExpr) -> bool {
@@ -1594,7 +1628,10 @@ impl Checker<'_, '_> {
         }
         let leaves = |this: &Self, arm: &HirArm| this.idiom_leaves(arm);
         let (work, other) = self.idiom_split(scrutinee, arms, &leaves)?;
-        if !Self::idiom_shaped(&work.pat) || self.idiom_todo(work) {
+        if !Self::idiom_shaped(&work.pat)
+            || self.idiom_todo(work)
+            || !self.idiom_drops_first(scrutinee, &work.pat, other)
+        {
             return None;
         }
         if work.guard.is_some() {
@@ -1813,7 +1850,10 @@ impl Checker<'_, '_> {
         }
         let leaves = |this: &Self, arm: &HirArm| this.idiom_leaves(arm);
         let (work, other) = self.idiom_split(scrutinee, arms, &leaves)?;
-        if !Self::idiom_shaped(&work.pat) || self.idiom_todo(work) {
+        if !Self::idiom_shaped(&work.pat)
+            || self.idiom_todo(work)
+            || !self.idiom_drops_first(scrutinee, &work.pat, other)
+        {
             return None;
         }
         let arm = &work.body;
@@ -1893,7 +1933,10 @@ impl Checker<'_, '_> {
         }
         let leaves = |this: &Self, arm: &HirArm| this.idiom_leaves(arm);
         let (work, other) = self.idiom_split(scrutinee, arms, &leaves)?;
-        if !Self::idiom_shaped(&work.pat) || self.idiom_todo(work) {
+        if !Self::idiom_shaped(&work.pat)
+            || self.idiom_todo(work)
+            || !self.idiom_drops_first(scrutinee, &work.pat, other)
+        {
             return None;
         }
         let value = sole(&work.body)?;
@@ -1981,7 +2024,10 @@ impl Checker<'_, '_> {
         }
         let leaves = |this: &Self, arm: &HirArm| this.idiom_leaves(arm);
         let (work, other) = self.idiom_split(scrutinee, arms, &leaves)?;
-        if !Self::idiom_shaped(&work.pat) || self.idiom_todo(work) {
+        if !Self::idiom_shaped(&work.pat)
+            || self.idiom_todo(work)
+            || !self.idiom_drops_first(scrutinee, &work.pat, other)
+        {
             return None;
         }
         let inner = sole(&work.body)?;
@@ -2093,6 +2139,52 @@ impl Checker<'_, '_> {
             });
         });
         alike
+    }
+
+    /// Whether the scrutinee's temporaries may drop before the arm that leaves runs, as
+    /// `let … else` drops them, and not after it, as `match` does.
+    fn idiom_drops_first(&self, scrutinee: &HirExpr, pat: &HirPat, other: &HirArm) -> bool {
+        let mut acts = Acts {
+            pkg: self.ctxt.pkg(),
+            found: false,
+        };
+        acts.walk_block(&other.body);
+        if !acts.found {
+            return true;
+        }
+        let mut temps = Temps {
+            pkg: self.ctxt.pkg(),
+            ids: Vec::new(),
+            plain: Vec::new(),
+        };
+        temps.walk_expr(scrutinee);
+        temps.ids.iter().chain(&temps.plain).all(|&id| {
+            let Some(ty) = self.idiom_ty(id) else {
+                return false;
+            };
+            if self.idiom_inert(ty, &mut Vec::new()) {
+                return true;
+            }
+            // The arm that leaves sees another variant than `pat`.
+            let (TyKind::Adt(def, substs), Some(taken)) =
+                (self.tcx().kind(ty), self.idiom_top_variant(pat))
+            else {
+                return false;
+            };
+            id == scrutinee.id
+                && self.ctxt.drop_impl(def).is_none()
+                && self.ctxt.adt_def(def).is_some_and(|adt| {
+                    (adt.variants
+                        .iter()
+                        .filter(|variant| variant.def_id != taken))
+                    .all(|variant| {
+                        variant.fields.iter().all(|field| {
+                            let ty = self.ctxt.field_ty(field, &substs);
+                            self.idiom_inert(ty, &mut Vec::new())
+                        })
+                    })
+                })
+        })
     }
 
     /// Whether the scrutinee makes no temporary whose drop could show, so that
