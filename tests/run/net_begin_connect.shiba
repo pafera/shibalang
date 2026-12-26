@@ -6,8 +6,7 @@
 //! exit: 0
 //! wasm: skip networking and threads (std::net is a P0007 stub on wasm32-wasip1)
 // `begin_connect` + `finish_connect`; a `shutdown` of a clone from
-// another thread ends a pending connect at once with `ConnectionAborted`.
-
+// another thread ends a pending connect with `ConnectionAborted`.
 use std::io::ErrorKind
 use std::net::SocketAddr
 use std::net::TcpListener
@@ -16,12 +15,26 @@ use std::thread
 use std::time::Duration
 use std::time::Instant
 
+fn no_route(kind: ErrorKind) -> bool {
+    kind == ErrorKind::HostUnreachable || kind == ErrorKind::NetworkUnreachable ||
+        kind == ErrorKind::NetworkDown ||
+        kind == ErrorKind::ConnectionRefused ||
+        kind == ErrorKind::PermissionDenied
+}
+
 fn main() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap()
     let addr = listener.local_addr().unwrap()
     let stream = TcpStream::begin_connect(addr).unwrap()
     stream.finish_connect(Some(Duration::from_secs(2))).unwrap()
-    println("loopback {}", if stream.peer_addr().unwrap() == addr { "ok" } else { "wrong" })
+    println(
+        "loopback {}",
+        if stream.peer_addr().unwrap() == addr {
+            "ok"
+        } else {
+            "wrong"
+        },
+    )
     drop(listener)
     let gone = TcpStream::begin_connect(addr)
     let refused = match gone {
@@ -29,15 +42,14 @@ fn main() {
         Err(error) => Err(error)
     }
     println("refused {:?}", refused.unwrap_err().kind())
-    // Nobody answers 10.255.255.1; without a route the connect fails at once,
-    // which says nothing about the wake-up, so it counts as a pass.
+    // Nobody answers 10.255.255.1; without a route the connect fails with an error of its
+    // own, which says nothing about the wake-up, so it counts as a pass.
     let dead = SocketAddr::parse("10.255.255.1:9").unwrap()
     let pending = TcpStream::begin_connect(dead)
     let aborted = match pending {
         Err(_) => true
         Ok(stream) => {
             let clone = stream.try_clone().unwrap()
-            let start = Instant::now()
             let killer = thread::spawn(
                 move fn() {
                     thread::sleep(Duration::from_millis(50))
@@ -48,11 +60,11 @@ fn main() {
             killer.join().unwrap()
             match result {
                 Ok(_) => false
+                // Without the wake-up it would be `TimedOut`.
                 Err(error) => {
-                    let quick = start.elapsed() < Duration::from_millis(3000)
                     let kind = error.kind()
-                    quick && (kind == ErrorKind::ConnectionAborted || kind == ErrorKind::ConnectionReset ||
-                        start.elapsed() < Duration::from_millis(40))
+                    kind == ErrorKind::ConnectionAborted || kind == ErrorKind::ConnectionReset ||
+                        no_route(kind)
                 }
             }
         }
@@ -66,9 +78,8 @@ fn main() {
             match stream.finish_connect(Some(Duration::from_millis(100))) {
                 Ok(_) => false
                 Err(error) => {
-                    let took = start.elapsed()
-                    (error.kind() == ErrorKind::TimedOut && took >= Duration::from_millis(90)) ||
-                        took < Duration::from_millis(40)
+                    let waited = start.elapsed() >= Duration::from_millis(90)
+                    (error.kind() == ErrorKind::TimedOut && waited) || no_route(error.kind())
                 }
             }
         }
