@@ -373,6 +373,7 @@ fn report(dest: &Path, imported: &Imported, checked: &[Checked], ran: Option<&Re
                     Kind::Check => "check",
                     Kind::NotConverted => "not_converted",
                     Kind::Manifest => "manifest",
+                    Kind::Search => "search",
                 },
                 "file": slashed(&found.file),
                 "line": found.line,

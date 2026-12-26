@@ -743,11 +743,12 @@ pub fn write(
     }
     let mut first = Vec::new();
     let mut not = Vec::new();
+    let mut searches = Vec::new();
     for finding in &imported.findings {
-        if finding.kind == Kind::Check {
-            first.push(finding);
-        } else {
-            not.push(finding);
+        match finding.kind {
+            Kind::Check => first.push(finding),
+            Kind::Search => searches.push(finding),
+            Kind::NotConverted | Kind::Manifest => not.push(finding),
         }
     }
     let places = Places::new(dest, imported);
@@ -781,6 +782,16 @@ pub fn write(
         lines: places.lines(&not, PLACES),
         whole: places.cut(&not),
         limit: 2048,
+        ..Section::default()
+    });
+    sections.push(Section {
+        title: "Searches for Rust in source files",
+        intro: "The files these read are shiba now, so the text they look for may not be there. \
+                Each needs a person: change the text, or drop the test."
+            .to_string(),
+        lines: places.lines(&searches, PLACES),
+        whole: places.cut(&searches),
+        limit: 1024,
         ..Section::default()
     });
     sections.push(tests(imported, ran.is_some()));
@@ -961,6 +972,8 @@ pub struct Places<'a> {
     files: HashMap<&'a Path, &'a Source>,
     /// By shiba file, its lines and whether it holds other modules.
     texts: HashMap<&'a Path, (Vec<String>, bool)>,
+    /// By shiba file and name, the lines its functions start in, from 0.
+    starts: HashMap<&'a Path, HashMap<String, Vec<usize>>>,
 }
 
 impl<'a> Places<'a> {
@@ -988,7 +1001,24 @@ impl<'a> Places<'a> {
                 *holds = true;
             }
         }
-        Places { files, texts }
+        let mut starts: HashMap<&Path, HashMap<String, Vec<usize>>> = HashMap::new();
+        for (out, (lines, _)) in &texts {
+            let names = starts.entry(*out).or_default();
+            for (at, line) in lines.iter().enumerate() {
+                let Some((before, name)) = line.split_once("fn ") else {
+                    continue;
+                };
+                let name = name.strip_prefix("r#").unwrap_or(name);
+                if let Some(end) = name.find(['(', '<']).filter(|_| !before.contains("//")) {
+                    names.entry(name[..end].to_string()).or_default().push(at);
+                }
+            }
+        }
+        Places {
+            files,
+            texts,
+            starts,
+        }
     }
 
     /// The shiba file of `found`, and the line when it is known: in the
@@ -1002,16 +1032,8 @@ impl<'a> Places<'a> {
     fn range(&self, source: &Source, found: &Finding) -> Option<std::ops::Range<usize>> {
         let within = found.within.as_ref()?;
         let (lines, holds) = self.texts.get(source.out.as_path())?;
-        let starts = lines.iter().enumerate().filter(|(_, line)| {
-            line.split_once("fn ").is_some_and(|(before, name)| {
-                let name = name.strip_prefix("r#").unwrap_or(name);
-                !before.contains("//")
-                    && name
-                        .strip_prefix(within.name.trim_start_matches("r#"))
-                        .is_some_and(|rest| rest.starts_with(['(', '<']))
-            })
-        });
-        let mut starts: Vec<usize> = starts.map(|(at, _)| at).collect();
+        let names = self.starts.get(source.out.as_path())?;
+        let mut starts = names.get(within.name.trim_start_matches("r#"))?.clone();
         if *holds {
             // Functions of other files are among them, so only a name that is
             // there once is sure.

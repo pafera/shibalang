@@ -1,0 +1,564 @@
+//! Code that reads its project's own files (docs/design/importer.md, R46).
+
+use crate::import::{findings, has, import, shibac, tree};
+
+const PROJECT: [(&str, &str); 7] = [
+    (
+        "rs/Cargo.toml",
+        r#"[workspace]
+members = ["app", "tool"]
+resolver = "2"
+"#,
+    ),
+    (
+        "rs/app/Cargo.toml",
+        r#"[package]
+name = "app"
+version = "0.3.1"
+edition = "2021"
+"#,
+    ),
+    (
+        "rs/tool/Cargo.toml",
+        r#"[package]
+name = "tool"
+version = "0.1.0"
+edition = "2021"
+"#,
+    ),
+    (
+        "rs/app/src/lib.rs",
+        r"pub mod net;
+
+pub fn one() -> i32 {
+    1
+}
+",
+    ),
+    (
+        "rs/app/src/net/mod.rs",
+        r"pub fn port() -> u16 { 80 }
+",
+    ),
+    (
+        "rs/app/src/main.rs",
+        r#"fn main() {
+    println!("{}", app::one());
+}
+"#,
+    ),
+    (
+        "rs/tool/src/lib.rs",
+        r"pub fn two() -> i32 {
+    2
+}
+",
+    ),
+];
+
+/// All of these pass under Cargo.
+const TESTS: &str = r#"use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const TABLE: [&str; 2] = ["src/lib.rs", "src/net/mod.rs"];
+
+fn read(name: &str) -> String {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    fs::read_to_string(root.join(name)).unwrap()
+}
+
+fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            walk(&path, found);
+        } else if path.extension() == Some(OsStr::new("rs")) {
+            found.push(path);
+        }
+    }
+}
+
+#[test]
+fn literal_path() {
+    assert!(fs::read_to_string("src/lib.rs").unwrap().contains("one"));
+}
+
+#[test]
+fn literal_of_another_member() {
+    assert!(fs::read_to_string("../tool/src/lib.rs").unwrap().contains("two"));
+}
+
+#[test]
+fn literal_behind_a_helper() {
+    assert!(read("tool/src/lib.rs").contains("two"));
+}
+
+#[test]
+fn table_of_literals() {
+    for name in TABLE {
+        assert!(Path::new(name).exists(), "{name}");
+    }
+}
+
+#[test]
+fn manifest_dir_joined() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("main.rs");
+    assert!(path.is_file());
+}
+
+#[test]
+fn walk_by_extension() {
+    let mut found = Vec::new();
+    walk(Path::new("src"), &mut found);
+    assert!(found.len() >= 2, "{found:?}");
+}
+
+#[test]
+fn walk_by_suffix() {
+    let names = fs::read_dir("src").unwrap();
+    let count = names
+        .filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().ends_with(".rs"))
+        .count();
+    assert!(count >= 1);
+}
+
+#[test]
+fn extension_as_text() {
+    let any = fs::read_dir("src").unwrap().any(|entry| {
+        entry.unwrap().path().extension().and_then(|end| end.to_str()) == Some("rs")
+    });
+    assert!(any);
+}
+
+#[test]
+fn manifest_is_read() {
+    assert!(fs::read_to_string("Cargo.toml").unwrap().contains("version = \"0.3.1\""));
+}
+
+#[test]
+fn rust_syntax_is_searched() {
+    assert!(fs::read_to_string("src/lib.rs").unwrap().contains("pub mod net;"));
+}
+
+#[test]
+fn only_data() {
+    let message = format!("error in {} at line 3", "src/lib.rs");
+    assert_eq!(message, "error in src/lib.rs at line 3");
+    assert_eq!("https://example.com/src/lib.rs".len(), 30);
+    assert_eq!("src/lib.rs".len(), 10);
+}
+
+#[test]
+fn a_project_of_its_own_is_left() {
+    let dir = std::env::temp_dir().join(format!("own-sources-{}", std::process::id()));
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(dir.join("src/lib.rs"), "x").unwrap();
+    assert!(dir.join("src/lib.rs").exists());
+    assert_eq!(fs::read_dir(dir.join("src")).unwrap().count(), 1);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_name_given_to_a_format() {
+    let path = format!("{}/src/net/mod.rs", env!("CARGO_MANIFEST_DIR"));
+    assert!(Path::new(&path).exists());
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs");
+    assert!(Path::new(path).exists());
+}
+"#;
+
+fn count(found: &[String], wanted: &str) -> usize {
+    found.iter().filter(|one| one.contains(wanted)).count()
+}
+
+#[test]
+fn tests_that_read_source_files_pass_after_import() {
+    let mut files = PROJECT.to_vec();
+    files.push(("rs/app/tests/sources.rs", TESTS));
+    let dir = tree(&files);
+    let (data, out) = import(&dir);
+    let text = &out["app/src/sources_tests.shiba"];
+    let found = findings(&data);
+    let (_, _, all) = shibac(&dir.path().join("out/app"), &["test"]);
+    // The one that looks for `pub mod net;`, which shiba does not write.
+    assert!(
+        all.contains("rust_syntax_is_searched ... FAILED"),
+        "{all}\n{text}"
+    );
+    assert!(all.contains("12 passed; 1 failed"), "{all}\n{text}");
+    for kept in [
+        "\"error in src/lib.rs at line 3\"",
+        "\"https://example.com/src/lib.rs\"",
+        "dir.join(\"src/lib.rs\")",
+    ] {
+        assert!(text.contains(kept), "{kept}: {text}");
+    }
+    has(&found, "searches a source file for Rust syntax");
+    has(&found, "reads `shiba.toml` now");
+    // `src/main.rs` is the program's package now.
+    let split = "walks a directory that does not have the same files now";
+    assert_eq!(count(&found, split), 3, "{found:#?}");
+    // The message too: a test may compare it with what the program says of a file.
+    assert_eq!(count(&found, "a string names a Rust file"), 5, "{found:#?}");
+    let port = &out["PORT.md"];
+    assert!(
+        port.contains("## Searches for Rust in source files"),
+        "{port}"
+    );
+}
+
+/// A program that looks through any directory for Rust files still does only that.
+#[test]
+fn a_walk_that_may_leave_the_project_is_left() {
+    let main =
+        "use std::path::Path;\nfn main() {\n    let dir = std::env::args().nth(1).unwrap();\n    \
+                for entry in std::fs::read_dir(Path::new(&dir)).unwrap() {\n        \
+                let path = entry.unwrap().path();\n        \
+                if path.extension().is_some_and(|end| end == \"rs\") {\n            \
+                println!(\"{}\", path.display());\n        }\n    }\n}\n";
+    let dir = tree(&[("rs/Cargo.toml", MANIFEST), ("rs/src/main.rs", main)]);
+    let (data, out) = import(&dir);
+    assert!(
+        !out["src/main.shiba"].contains("\"shiba\""),
+        "{}",
+        out["src/main.shiba"]
+    );
+    has(
+        &findings(&data),
+        "src/main.rs:6 looks for files that end in `rs`",
+    );
+}
+
+/// Each test for `rs` goes by the directories that its own function walks, whoever gives them.
+#[test]
+fn a_test_for_an_extension_goes_by_its_own_walk() {
+    let walk = |name: &str| {
+        format!("fn {name}(dir: &Path) -> usize {{\n    let mut count = 0;\n    for entry in fs::read_dir(dir).unwrap() {{\n        let path = entry.unwrap().path();\n        if path.extension() == Some(OsStr::new(\"rs\")) {{\n            count += 1;\n        }}\n    }}\n    count\n}}\n\n")
+    };
+    let mut text = String::from("use std::ffi::OsStr;\nuse std::fs;\nuse std::path::Path;\n\n");
+    for name in ["own", "mixed", "pub shared"] {
+        text += &walk(name).replace("fn pub ", "pub fn ");
+    }
+    text += "fn through(dir: &str) -> usize {\n    own(Path::new(dir))\n}\n\n#[test]\nfn of_the_project() {\n    assert_eq!(through(\"src\"), 2);\n}\n\n#[test]\nfn of_another() {\n    let dir = std::env::temp_dir().join(format!(\"own-walk-{}\", std::process::id()));\n    fs::create_dir_all(&dir).unwrap();\n    fs::write(dir.join(\"a.rs\"), \"\").unwrap();\n    fs::write(dir.join(\"b.shiba\"), \"\").unwrap();\n    assert_eq!(mixed(&dir), 1);\n    assert!(mixed(Path::new(\"src\")) < 9);\n    assert_eq!(shared(&dir), 1);\n    fs::remove_dir_all(&dir).unwrap();\n}\n";
+    let mut files = PROJECT.to_vec();
+    files.push(("rs/app/tests/walks.rs", &text));
+    let dir = tree(&files);
+    let (data, out) = import(&dir);
+    let text = &out["app/src/walks_tests.shiba"];
+    let (_, _, all) = shibac(&dir.path().join("out/app"), &["test"]);
+    assert!(all.contains("2 passed"), "{all}\n{text}");
+    assert_eq!(text.matches("end == \"shiba\"").count(), 1, "{text}");
+    let found = findings(&data);
+    let left = "looks for files that end in `rs`";
+    assert_eq!(count(&found, left), 2, "{found:#?}");
+}
+
+const MANIFEST: &str = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+
+/// A program does with other people's files what it did, also where its tests read its own.
+#[test]
+fn a_program_that_looks_for_rust_files_stays() {
+    let main = r#"use std::path::{Path, PathBuf};
+mod cli;
+
+fn language(name: &str) -> &'static str {
+    match Path::new(name).extension().and_then(|end| end.to_str()) {
+        Some("rs") => "Rust",
+        _ => "other",
+    }
+}
+
+fn walk(dir: &Path) -> usize {
+    let all = std::fs::read_dir(dir).unwrap();
+    all.filter(|one| one.as_ref().unwrap().path().extension().is_some_and(|end| end == "rs")).count()
+}
+
+fn value(dir: PathBuf) -> usize {
+    let all = std::fs::read_dir(dir).unwrap();
+    all.filter(|one| one.as_ref().unwrap().path().extension().is_some_and(|end| end == "rs")).count()
+}
+
+trait Count {
+    fn count(&self, dir: &Path) -> usize;
+}
+
+struct Files;
+
+impl Count for Files {
+    fn count(&self, dir: &Path) -> usize {
+        let all = std::fs::read_dir(dir).unwrap();
+        all.filter(|one| one.as_ref().unwrap().path().extension().is_some_and(|end| end == "rs")).count()
+    }
+}
+
+fn main() {
+    let sum: usize = std::env::args().skip(1).map(PathBuf::from).map(value).sum();
+    println!("{} {} {}", sum, language("a.rs"), Path::new("Cargo.toml").exists());
+    cli::run();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn own() {
+        assert!(walk(Path::new("src")) + value(PathBuf::from("src")) < 9);
+        assert!(Files.count(Path::new("src")) < 9);
+    }
+}
+"#;
+    let cli = "use std::path::Path;\npub fn run() {\n    let dir = std::env::args().nth(1).unwrap();\n    println!(\"{}\", super::walk(Path::new(&dir)));\n}\n";
+    let dir = tree(&[
+        ("rs/Cargo.toml", MANIFEST),
+        ("rs/src/main.rs", main),
+        ("rs/src/cli.rs", cli),
+    ]);
+    let (data, out) = import(&dir);
+    let text = &out["src/main.shiba"];
+    assert!(
+        !text.contains("\"shiba\"") && text.contains("\"Cargo.toml\""),
+        "{text}"
+    );
+    let found = findings(&data);
+    assert_eq!(
+        count(&found, "looks for files that end in `rs`"),
+        4,
+        "{found:#?}"
+    );
+}
+
+/// Strings that are data stay, however close they are to a read; what is left is listed.
+#[test]
+fn data_beside_a_read_stays() {
+    let test = r#"use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[test]
+fn read_constant() {
+    const FILE: &str = "src/lib.rs";
+    assert!(fs::read_to_string(FILE).is_ok());
+}
+
+#[test]
+fn shown_constant() {
+    const FILE: &str = "src/net.rs";
+    assert_eq!(format!("error in {FILE}").len(), 19);
+}
+
+#[test]
+fn key_of_a_map() {
+    let mut ages: HashMap<String, i32> = HashMap::new();
+    ages.insert(String::from("src/") + "lib.rs", 3);
+    assert_eq!(ages.get("src/lib.rs"), Some(&3));
+}
+
+fn late(mut name: &str) -> usize {
+    let size = name.len();
+    name = "src";
+    assert!(Path::new(name).exists());
+    size
+}
+
+#[test]
+fn changed_later() {
+    assert_eq!(late("src/lib.rs"), 10);
+}
+
+#[test]
+fn each_part_is_edited() {
+    let all: Vec<PathBuf> = fs::read_dir("src").unwrap().map(|one| one.unwrap().path()).collect();
+    let first = all.iter().find(|one| one.display().to_string().ends_with(".rs"));
+    assert!(first.and_then(|one| one.extension()) == Some(std::ffi::OsStr::new("rs")));
+    assert_eq!(app::name().extension() == Some("rs".as_ref()), true);
+}
+
+#[test]
+fn built_name() {
+    let mut path = PathBuf::from("src");
+    path.push("net.rs");
+    let _ = (path, format!("src/{}.rs", "net"));
+}
+"#;
+    let moved = "use std::fs;\n\n#[test]\nfn elsewhere() {\n    let dir = std::env::temp_dir().join(format!(\"own-moved-{}\", std::process::id()));\n    fs::create_dir_all(dir.join(\"src\")).unwrap();\n    std::env::set_current_dir(&dir).unwrap();\n    fs::write(\"src/lib.rs\", \"x\").unwrap();\n    assert_eq!(fs::read_to_string(\"src/lib.rs\").unwrap(), \"x\");\n}\n";
+    let library = "pub mod net;\npub struct Repo;\nimpl Repo {\n    pub fn get(&self, name: &str) -> Option<String> {\n        std::fs::read_to_string(name).ok()\n    }\n}\npub fn name() -> &'static std::path::Path {\n    std::path::Path::new(\"a.rs\")\n}\n";
+    let dir = tree(&[
+        ("rs/Cargo.toml", MANIFEST),
+        ("rs/src/lib.rs", library),
+        ("rs/src/net.rs", "pub fn port() -> u16 {\n    80\n}\n"),
+        ("rs/tests/data.rs", test),
+        ("rs/tests/moved.rs", moved),
+    ]);
+    let (data, out) = import(&dir);
+    let (_, _, all) = shibac(&dir.path().join("out"), &["test"]);
+    let text = &out["src/data_tests.shiba"];
+    assert!(all.contains("7 passed; 0 failed"), "{all}\n{text}");
+    let found = findings(&data);
+    for (file, line) in [
+        ("data", 13),
+        ("data", 21),
+        ("data", 33),
+        ("data", 47),
+        ("data", 48),
+        ("moved", 9),
+    ] {
+        has(
+            &found,
+            &format!("tests/{file}.rs:{line} a string names a Rust file"),
+        );
+    }
+}
+
+/// Functions of equal name, callers and changes of directory in other files.
+#[test]
+fn other_files_are_looked_at() {
+    let common = r#"use std::path::{Path, PathBuf};
+pub mod dirs;
+pub struct Tree;
+impl Tree {
+    pub fn rust_files(&self, dir: &Path) -> usize {
+        let all = std::fs::read_dir(dir).unwrap();
+        all.filter(|one| one.as_ref().unwrap().path().extension().is_some_and(|end| end == "rs")).count()
+    }
+    pub fn own(&self) -> bool {
+        self.rust_files(Path::new("src")) < 9
+    }
+}
+pub fn sandbox() -> PathBuf {
+    dirs::enter()
+}
+"#;
+    let dirs = "pub fn enter() -> std::path::PathBuf {\n    let dir = std::env::temp_dir().join(format!(\"own-far-{}\", std::process::id()));\n    std::fs::create_dir_all(dir.join(\"src\")).unwrap();\n    std::env::set_current_dir(&dir).unwrap();\n    dir\n}\n";
+    let a = r#"mod common;
+use std::fs;
+
+#[test]
+fn other_directory() {
+    let dir = common::sandbox();
+    fs::write("src/lib.rs", "x").unwrap();
+    fs::write("src/lib.shiba", "x").unwrap();
+    assert_eq!(fs::read_to_string("src/lib.rs").unwrap(), "x");
+    assert_eq!(common::Tree.rust_files(&dir.join("src")), 1);
+    fs::remove_dir_all(&dir).unwrap();
+}
+"#;
+    let b = r#"use std::fs;
+use std::path::PathBuf;
+
+fn size(name: &str) -> usize {
+    fs::read_to_string(name).unwrap().len()
+}
+
+fn all() -> Vec<PathBuf> {
+    let all = fs::read_dir("src").unwrap().map(|one| one.unwrap().path());
+    all.filter(|one| one.is_file()).collect()
+}
+
+#[test]
+fn own_function() {
+    assert!(size("src/lib.rs") > 9);
+}
+
+#[test]
+fn function_of_the_library() {
+    assert_eq!(app::size("src/lib.rs"), 10);
+}
+
+#[test]
+fn an_end_that_is_used_again() {
+    for one in all() {
+        let end = one.extension().map(|end| end.to_string_lossy().to_string());
+        if end == Some("rs".to_string()) {
+            assert!(end.unwrap().len() > 1);
+        } else {
+            panic!("{end:?}");
+        }
+        assert!(matches!(Some("rs"), Some(_)));
+    }
+}
+
+#[test]
+fn left() {
+    let _ = "src/*.rs";
+    let _ = "lib.rs\nnet.rs\n";
+    let _ = b"a.rs";
+    let _ = "src/gone.rs";
+    let _ = "a.rsx https://docs.rs/app docs.rs/app";
+}
+"#;
+    let library =
+        "pub fn size(name: &str) -> usize {\n    name.len()\n}\n#[cfg(test)]\nmod checks;\n";
+    let checks = "#[test]\nfn built() {\n    let name = \"net\";\n    assert_eq!(format!(\"{name}.rs\").len(), 6);\n    assert!(std::path::Path::new(\"src/lib.rs\").exists());\n}\n";
+    let dir = tree(&[
+        ("rs/Cargo.toml", MANIFEST),
+        ("rs/src/lib.rs", library),
+        ("rs/src/checks.rs", checks),
+        ("rs/src/gone.rs", "pub fn gone() {}\n"),
+        ("rs/tests/common/mod.rs", common),
+        ("rs/tests/common/dirs.rs", dirs),
+        ("rs/tests/a.rs", a),
+        ("rs/tests/b.rs", b),
+    ]);
+    let (data, _) = import(&dir);
+    let (_, _, all) = shibac(&dir.path().join("out"), &["test"]);
+    assert!(all.contains("6 passed; 0 failed"), "{all}");
+    let found = findings(&data);
+    let string = "a string names a Rust file";
+    for at in [
+        "src/checks.rs:4",
+        "tests/a.rs:7",
+        "tests/a.rs:9",
+        "tests/b.rs:20",
+        "tests/b.rs:38",
+        "tests/b.rs:39",
+        "tests/b.rs:40",
+        "tests/b.rs:41",
+    ] {
+        has(&found, &format!("{at} {string}"));
+    }
+    has(
+        &found,
+        "tests/common/mod.rs:7 looks for files that end in `rs`",
+    );
+    assert_eq!(count(&found, string), 8, "{found:#?}");
+}
+
+/// A program that looks at its own files may look at its user's with the same words.
+#[test]
+fn what_a_program_asks_of_its_arguments_stays() {
+    let main = r#"use std::path::{Path, PathBuf};
+
+fn own() -> Vec<PathBuf> {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
+    std::fs::read_dir(dir).unwrap().map(|one| one.unwrap().path()).collect()
+}
+
+fn kind(name: &str) -> &'static str {
+    match Path::new(name).extension().and_then(|end| end.to_str()) {
+        Some("rs") => "Rust",
+        _ => "other",
+    }
+}
+
+fn main() {
+    println!("{}", own().len());
+    for name in std::env::args().skip(1) {
+        println!("{} {}", name.ends_with(".rs"), kind(&name));
+    }
+}
+"#;
+    let dir = tree(&[("rs/Cargo.toml", MANIFEST), ("rs/src/main.rs", main)]);
+    let (data, out) = import(&dir);
+    let text = &out["src/main.shiba"];
+    assert!(
+        !text.contains("\"shiba\"") && !text.contains(".shiba\""),
+        "{text}"
+    );
+    let found = findings(&data);
+    assert_eq!(
+        count(&found, "looks for files that end in `rs`"),
+        2,
+        "{found:#?}"
+    );
+}

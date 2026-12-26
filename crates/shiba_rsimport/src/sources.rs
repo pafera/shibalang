@@ -1,0 +1,2026 @@
+//! R46: code that reads the project's own files, whose names the import changes.
+//!
+//! A string is changed only where it is followed from a directory of the project to a call that
+//! reads it. Any other that names a converted file may be data, so it is left and reported.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::OsStr;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+
+use proc_macro2::{TokenStream, TokenTree};
+use syn::spanned::Spanned;
+use syn::visit::{self, Visit};
+use syn::{Expr, ExprMethodCall, Lit, Member, Pat, Stmt};
+
+use crate::edits::{Edits, Taken};
+use crate::paths;
+use crate::rules::arguments;
+
+pub const RULE: &str = "R46 names of source files";
+pub const ENDS: &str = "R46 tests for `rs` files";
+
+const READS: &str =
+    "reads a converted file by its new name now: compare what the code then does with the name";
+const LEFT: &str = "a string names a Rust file, and was left: source files are `.shiba` files \
+                    now, but it may be data, or below a directory the importer does not know";
+const MANIFEST: &str = "reads `shiba.toml` now, where `Cargo.toml` was: its keys differ, and `-` \
+                        in the package's name is `_`";
+const NO_MANIFEST: &str = "reads the workspace's `Cargo.toml`, which has no counterpart";
+const LEFT_END: &str = "looks for files that end in `rs`, and was left: if they are the project's \
+                        own, they end in `shiba` now";
+const GONE: &str = "names a directory with Rust files that are elsewhere now";
+const SPLIT: &str = "walks a directory that does not have the same files now, so their number may \
+                     differ: some went to another package, or tests came to it";
+const SEARCH: &str = "searches a source file for Rust syntax: it is shiba now, so compare the text";
+
+/// What a path of the source is in the output.
+pub enum Target {
+    /// A converted file.
+    File(PathBuf),
+    /// A package's manifest.
+    Manifest(PathBuf),
+    /// A manifest with no counterpart.
+    NoManifest,
+    /// A directory with converted files in it.
+    Directory,
+}
+
+/// Where the code that is read belongs.
+pub struct Home<'a> {
+    /// Its package's directory, where the tests run.
+    pub dir: Dir,
+    pub find: &'a dyn Fn(&Path) -> Option<Target>,
+    /// How many converted files are still below a directory in the output, and whether some went
+    /// or others came.
+    pub kept: &'a dyn Fn(&Dir) -> (usize, bool),
+    /// Its file in the source.
+    pub rust: &'a Path,
+    /// The whole file is test code.
+    pub test: bool,
+}
+
+/// A directory in the source and in the output, relative to each.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dir {
+    pub old: PathBuf,
+    pub new: PathBuf,
+}
+
+impl Dir {
+    fn join(&self, text: &str) -> Option<Dir> {
+        let text = text.trim_start_matches('/');
+        Some(Dir {
+            old: paths::normalize(&self.old.join(text))?,
+            new: paths::normalize(&self.new.join(text))?,
+        })
+    }
+
+    fn parent(&self) -> Option<Dir> {
+        Some(Dir {
+            old: self.old.parent()?.to_path_buf(),
+            new: self.new.parent()?.to_path_buf(),
+        })
+    }
+}
+
+/// What a parameter of a function is read as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Read {
+    index: usize,
+    /// The directory it is joined to, if any.
+    from: Option<Dir>,
+    walks: bool,
+}
+
+/// The functions of the project that read what they are given, by [`Function::key`].
+#[derive(Debug, Default)]
+pub struct Readers {
+    reads: HashMap<String, Vec<Read>>,
+    /// The files that define a function of that key.
+    defined: HashMap<String, BTreeSet<PathBuf>>,
+    /// The files that have a word in them, for those that are a function's name.
+    words: HashMap<String, BTreeSet<PathBuf>>,
+    /// By a function's name, the words in the functions of that name.
+    uses: HashMap<String, BTreeSet<String>>,
+    /// The functions that go to another directory, where a relative path may start.
+    moving: BTreeSet<String>,
+    /// The files that a file has as modules, and whether that is for tests only.
+    modules: Vec<(PathBuf, PathBuf, bool)>,
+    /// The files that are test code because of the module they are.
+    testing: BTreeSet<PathBuf>,
+}
+
+impl Readers {
+    /// Note the functions of a file. Twice over all files follows one call between two.
+    pub fn add(&mut self, text: &str, file: &syn::File, home: &Home<'_>) {
+        let mut code = Code::of(text, file, home, self);
+        for word in code.words.keys() {
+            let files = self.words.entry(word.clone()).or_default();
+            files.insert(home.rust.to_path_buf());
+        }
+        for one in &code.functions {
+            let files = self.defined.entry(one.key.clone()).or_default();
+            files.insert(home.rust.to_path_buf());
+        }
+        for (function, words) in &code.uses {
+            let all = self.uses.entry(function.clone()).or_default();
+            all.extend(words.iter().cloned());
+        }
+        self.modules.append(&mut code.apart);
+        code.stays = !self.moves(&code);
+        let own = code.readers(home, self);
+        for one in &code.functions {
+            self.reads.remove(&one.key);
+        }
+        self.reads.extend(own);
+    }
+
+    /// Once all files are there: find what goes on from one to another.
+    pub fn settle(&mut self) {
+        let mut users: HashMap<&str, Vec<&String>> = HashMap::new();
+        for (function, words) in &self.uses {
+            for word in words {
+                users.entry(word).or_default().push(function);
+            }
+        }
+        let mut next = vec!["set_current_dir"];
+        while let Some(name) = next.pop() {
+            for &user in users.get(name).into_iter().flatten() {
+                if self.moving.insert(user.clone()) {
+                    next.push(user);
+                }
+            }
+        }
+        // A file is one more only for tests if nothing else has it.
+        let mut by: BTreeMap<&PathBuf, Vec<(&PathBuf, bool)>> = BTreeMap::new();
+        for (parent, file, test) in &self.modules {
+            by.entry(file).or_default().push((parent, *test));
+        }
+        loop {
+            let before = self.testing.len();
+            for (file, parents) in &by {
+                let mut parents = parents.iter();
+                if parents.all(|(parent, test)| *test || self.testing.contains(*parent)) {
+                    self.testing.insert((*file).clone());
+                }
+            }
+            if self.testing.len() == before {
+                break;
+            }
+        }
+        self.modules.clear();
+        self.uses.clear();
+    }
+
+    /// Whether the code may go to another directory, itself or by a function of the project.
+    fn moves(&self, code: &Code<'_>) -> bool {
+        code.words.contains_key("set_current_dir")
+            || self.moving.iter().any(|name| code.words.contains_key(name))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.reads.is_empty()
+    }
+
+    /// What the function of a call reads that is in another file.
+    fn of(&self, call: &Call) -> &[Read] {
+        // Which of two it is, is not known here.
+        let Some(files) = self.defined.get(&call.key).filter(|files| files.len() == 1) else {
+            return &[];
+        };
+        // `common::read` is in `common.rs` or `common/mod.rs`.
+        let known = call.module.as_ref().is_none_or(|module| {
+            matches!(&**module, "crate" | "super" | "self")
+                || files.first().is_some_and(|file| {
+                    let stem = file.file_stem().filter(|stem| *stem != "mod");
+                    let stem = stem.or_else(|| file.parent().and_then(Path::file_name));
+                    stem == Some(OsStr::new(module))
+                })
+        });
+        let reads = self.reads.get(&call.key).filter(|_| known);
+        reads.map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether another file may call `function`: it has the name, and can see it.
+    fn elsewhere(&self, function: &Function, code: &Code<'_>) -> bool {
+        (function.seen || code.parent)
+            && (self.words.get(&function.name)).is_some_and(|files| files.len() > 1)
+    }
+}
+
+/// What was done and what is left, by line.
+#[derive(Debug, Default)]
+pub struct Found {
+    pub names: usize,
+    pub ends: usize,
+    pub check: Vec<(usize, &'static str)>,
+    pub searches: Vec<(usize, &'static str)>,
+}
+
+/// Rename in `text` what it reads of the project. `reads` if it includes a converted file.
+pub fn rewrite(
+    text: &str,
+    file: &syn::File,
+    home: &Home<'_>,
+    readers: &Readers,
+    reads: bool,
+    edits: &mut Edits,
+) -> Found {
+    let mut code = Code::of(text, file, home, readers);
+    code.stays = !readers.moves(&code);
+    let mut found = Found::default();
+    // The functions that read a converted file by its new name.
+    let mut reading = BTreeSet::new();
+    let own = code.readers(home, readers);
+    // By the literal's place. `None` where two reads want it to be different.
+    let mut new: BTreeMap<usize, (Literal, Option<String>)> = BTreeMap::new();
+    for sink in code.sinks(&own, readers) {
+        for value in code.values(&sink.expr, sink.at, home, 0) {
+            let place = code.based(value, sink.from.as_ref(), home);
+            let Some(Place {
+                at,
+                last: Some((literal, from)),
+            }) = place
+            else {
+                continue;
+            };
+            let line = literal.line;
+            let to = match (home.find)(&at.old) {
+                Some(Target::File(to)) => to,
+                Some(Target::Manifest(to)) => {
+                    found.check.push((line, MANIFEST));
+                    to
+                }
+                Some(Target::NoManifest) => {
+                    found.check.push((line, NO_MANIFEST));
+                    continue;
+                }
+                Some(Target::Directory) if (home.kept)(&at).0 == 0 => {
+                    found.check.push((line, GONE));
+                    continue;
+                }
+                Some(Target::Directory) | None => continue,
+            };
+            let path = paths::relative(&from.new, &to);
+            // The way up leads through a directory that may not be there.
+            let up = path.starts_with("..")
+                && !home.dir.new.starts_with(&from.new)
+                && (home.kept)(&from).0 == 0;
+            let lead = if literal.value.starts_with('/') {
+                "/"
+            } else {
+                ""
+            };
+            let path = (!up).then(|| format!("{}{lead}{path}", literal.lead));
+            new.entry(literal.range.start)
+                .and_modify(|(_, old)| {
+                    if *old != path {
+                        *old = None;
+                    }
+                })
+                .or_insert((literal, path));
+            reading.extend(code.around(sink.at));
+        }
+    }
+    let mut taken = edits.taken();
+    let mut done = Taken::default();
+    for (literal, path) in new.into_values() {
+        let Some(path) = path.filter(|_| taken.is_free(&literal.range)) else {
+            continue;
+        };
+        done.add(&literal.range);
+        taken.add(&literal.range);
+        edits.replace(literal.range, format!("{path:?}"));
+        found.names += 1;
+        if !path.ends_with(shiba_pkg::MANIFEST) {
+            found.check.push((literal.line, READS));
+        }
+    }
+    let known = code.known();
+    let mut walks = code.walks(&own, readers, home);
+    walks.above = known.above(walks.by.keys().copied());
+    for walk in &walks.all {
+        if walk.split {
+            let line = text[..walk.at].matches('\n').count() + 1;
+            found.check.push((line, SPLIT));
+        }
+    }
+    let mut judged = HashMap::new();
+    for end in &code.ends {
+        let by = code.around(end.span.start);
+        // A program may ask it of what its user gives, too.
+        let sure = code.is_test(end.span.start)
+            && by.is_some_and(|by| code.sure(by, &walks, &known, readers, &mut judged));
+        if let Some(change) = end.change.as_ref().filter(|_| sure) {
+            if change.fits(&taken) {
+                change.make(edits);
+                let replaced = change.replace.as_ref().map(|(range, _)| range);
+                let span = replaced.unwrap_or(&end.span);
+                done.add(span);
+                taken.add(span);
+                found.ends += 1;
+                reading.extend(by);
+                continue;
+            }
+        }
+        if let Some((range, new)) = &end.plain {
+            if taken.is_free(range) {
+                taken.add(range);
+                edits.replace(range.clone(), new.clone());
+            }
+        }
+        found.check.push((end.line, LEFT_END));
+    }
+    let named = |value: &str| {
+        let value = value.trim_start_matches('/');
+        Path::new(value).extension() == Some(OsStr::new("rs"))
+            && [home.dir.old.as_path(), Path::new("")]
+                .into_iter()
+                .filter_map(|dir| paths::normalize(&dir.join(value)))
+                .any(|path| matches!((home.find)(&path), Some(Target::File(_))))
+    };
+    let mut literals = Vec::new();
+    strings(text.parse().unwrap_or_default(), &mut literals);
+    for (value, range, line) in literals {
+        if !done.is_free(&range) {
+            continue;
+        }
+        // Any program may have these for its own work, but a test is about its project.
+        let test = code.is_test(range.start);
+        let last = value.rsplit(['/', '\\']).next().unwrap_or("");
+        if value.contains("://") {
+            continue;
+        }
+        if test && matches!(value.as_str(), "rs" | ".rs" | "*.rs") {
+            found.check.push((line, LEFT_END));
+        } else if named(&value) || test && (last == "Cargo.toml" || names_rust(&value)) {
+            found.check.push((line, LEFT));
+        }
+    }
+    let reading = known.above(reading.into_iter());
+    for &(at, line) in &code.searches {
+        if reads && code.is_test(at) || code.sees(at, &known, &reading) {
+            found.searches.push((line, SEARCH));
+        }
+    }
+    // R9 lists these lines.
+    let listed: BTreeSet<usize> = (text.lines().zip(1..))
+        .filter(|(line, _)| line.contains("env!(\"CARGO_MANIFEST_DIR\")"))
+        .map(|(_, line)| line)
+        .collect();
+    (found.check).retain(|(line, what)| !listed.contains(line) || !matches!(*what, READS | LEFT));
+    found.check.sort_unstable();
+    found.check.dedup();
+    found.searches.sort_unstable();
+    found.searches.dedup();
+    found
+}
+
+/// Every string of `tokens` but those of attributes and `include_str!`.
+fn strings(tokens: TokenStream, found: &mut Vec<(String, Range<usize>, usize)>) {
+    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+    for (at, token) in tokens.iter().enumerate() {
+        match token {
+            TokenTree::Group(group) => {
+                let before = |back: usize| at.checked_sub(back).map(|at| &tokens[at]);
+                let mark = |back: usize, wanted: char| matches!(before(back), Some(TokenTree::Punct(mark)) if mark.as_char() == wanted);
+                let attribute = mark(1, '#') || mark(1, '!') && mark(2, '#');
+                let include = mark(1, '!')
+                    && matches!(before(2), Some(TokenTree::Ident(word))
+                        if word.to_string().starts_with("include"));
+                if !attribute && !include {
+                    strings(group.stream(), found);
+                }
+            }
+            TokenTree::Literal(literal) => {
+                let text = match syn::parse_str::<Lit>(&literal.to_string()) {
+                    Ok(Lit::Str(text)) => text.value(),
+                    Ok(Lit::ByteStr(text)) => String::from_utf8_lossy(&text.value()).into_owned(),
+                    _ => continue,
+                };
+                let span = literal.span();
+                found.push((text, span.byte_range(), span.start().line));
+            }
+            TokenTree::Ident(_) | TokenTree::Punct(_) => {}
+        }
+    }
+}
+
+/// Whether a word of `text` ends in `.rs`.
+fn names_rust(text: &str) -> bool {
+    text.match_indices(".rs").any(|(at, end)| {
+        let rest = text[at + end.len()..].chars().next();
+        !rest.is_some_and(|ch| ch.is_alphanumeric() || ch == '_') && !text[..at].ends_with("docs")
+    })
+}
+
+/// How often each identifier is in `tokens`.
+fn words(tokens: TokenStream, found: &mut HashMap<String, usize>) {
+    for token in tokens {
+        match token {
+            TokenTree::Ident(word) => *found.entry(word.to_string()).or_default() += 1,
+            TokenTree::Group(group) => words(group.stream(), found),
+            TokenTree::Literal(_) | TokenTree::Punct(_) => {}
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Literal {
+    /// The path in it.
+    value: String,
+    /// What is before that: `{}/`.
+    lead: String,
+    range: Range<usize>,
+    line: usize,
+}
+
+/// A path of the project, and the string that ends it with the directory that is joined to.
+#[derive(Debug, Clone)]
+struct Place {
+    at: Dir,
+    last: Option<(Literal, Dir)>,
+}
+
+/// What an expression may be.
+#[derive(Debug, Clone)]
+enum Value {
+    Place(Place),
+    /// A string on its own.
+    Text(Literal),
+    /// A parameter of the function by that number, joined to the directory.
+    Param(usize, usize, Option<Dir>),
+    Unknown,
+}
+
+/// How a name gets its value.
+#[derive(Clone)]
+enum Source {
+    Is(Expr),
+    /// One of its elements, and which part of that.
+    Each(Expr, Option<usize>),
+    Param(usize, usize),
+    Unknown,
+}
+
+struct Name {
+    scope: Range<usize>,
+    source: Source,
+}
+
+struct Function {
+    name: String,
+    /// `name`, `Type::name` or, with a receiver, `Type.name`.
+    key: String,
+    /// Code that is not here may call it by another way than its name.
+    public: bool,
+    /// It is `pub` to some degree.
+    seen: bool,
+    /// The innermost one around it.
+    outer: Option<usize>,
+    body: Range<usize>,
+    /// What it gives, if it takes nothing.
+    gives: Option<Expr>,
+}
+
+/// A call of what may be a function of the project.
+struct Call {
+    key: String,
+    /// The module of another file it is in, as far as the path says: the last name before.
+    module: Option<String>,
+    given: Vec<Expr>,
+    at: usize,
+}
+
+/// Which functions of the file call which.
+struct Known {
+    calls: HashMap<usize, BTreeSet<usize>>,
+    callers: HashMap<usize, BTreeSet<Option<usize>>>,
+    /// Those whose name is used for more than to call them.
+    values: BTreeSet<usize>,
+}
+
+impl Known {
+    /// `to` and all that lead there by calls.
+    fn above(&self, to: impl Iterator<Item = usize>) -> BTreeSet<usize> {
+        let mut next: Vec<usize> = to.collect();
+        let mut all: BTreeSet<usize> = next.iter().copied().collect();
+        while let Some(one) = next.pop() {
+            let callers = self.callers.get(&one).into_iter().flatten().flatten();
+            next.extend(callers.filter(|&&one| all.insert(one)));
+        }
+        all
+    }
+
+    /// `from` and all that it calls.
+    fn below(&self, from: usize) -> BTreeSet<usize> {
+        let mut all = BTreeSet::from([from]);
+        let mut next = vec![from];
+        while let Some(one) = next.pop() {
+            let called = self.calls.get(&one).into_iter().flatten();
+            next.extend(called.filter(|&&one| all.insert(one)));
+        }
+        all
+    }
+}
+
+/// An argument that is read as a path.
+#[derive(Clone)]
+struct Sink {
+    expr: Expr,
+    at: usize,
+    from: Option<Dir>,
+    walks: bool,
+    /// The function of the file it is given to, where that reads it.
+    through: Option<String>,
+}
+
+/// A directory that is walked.
+struct Walk {
+    /// The function that does it, and the one it gives the directory to.
+    by: Option<usize>,
+    through: Option<String>,
+    from: Vec<Origin>,
+    at: usize,
+    /// Some of its files are in another package now.
+    split: bool,
+}
+
+/// Those of a file, by the function that does it and by the one it is given to.
+#[derive(Default)]
+struct Walks {
+    all: Vec<Walk>,
+    by: HashMap<usize, Vec<usize>>,
+    through: HashMap<String, Vec<usize>>,
+    /// The functions that walk, and those that lead to one by calls.
+    above: BTreeSet<usize>,
+}
+
+/// Where a walk's directory comes from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    Project,
+    /// The caller of the function by that number.
+    Caller(usize),
+    Elsewhere,
+}
+
+/// A test for what a file's name ends in. No edits if the rule has none for it.
+struct End {
+    span: Range<usize>,
+    line: usize,
+    change: Option<Change>,
+    /// How shiba writes it where it is left.
+    plain: Option<(Range<usize>, String)>,
+}
+
+/// An edit that leaves the operands as they are for others to change.
+#[derive(Default)]
+struct Change {
+    before: Option<(usize, String)>,
+    after: Option<(usize, String)>,
+    replace: Option<(Range<usize>, String)>,
+    /// What `after` has a copy of.
+    copied: Option<Range<usize>>,
+}
+
+impl Change {
+    fn fits(&self, taken: &Taken) -> bool {
+        let replaced = self.replace.iter().map(|(range, _)| range);
+        (replaced.chain(&self.copied)).all(|range| taken.is_free(range))
+    }
+
+    fn make(&self, edits: &mut Edits) {
+        if let Some((at, text)) = &self.before {
+            edits.before(*at, text.clone());
+        }
+        if let Some((range, text)) = &self.replace {
+            edits.replace(range.clone(), text.clone());
+        }
+        if let Some((at, text)) = &self.after {
+            edits.after(*at, text.clone());
+        }
+    }
+}
+
+/// What one file does with paths.
+#[derive(Default)]
+struct Code<'a> {
+    text: &'a str,
+    names: HashMap<String, Vec<Name>>,
+    functions: Vec<Function>,
+    reads: Vec<Sink>,
+    /// The project's functions it may call, with the arguments.
+    calls: Vec<Call>,
+    ends: Vec<End>,
+    /// The lines that look for Rust syntax.
+    searches: Vec<(usize, usize)>,
+    /// The innermost block.
+    scope: Range<usize>,
+    /// The type of the `impl` around, and whether that is of a trait.
+    owner: Option<(String, bool)>,
+    /// The type of the `impl` whose function is around.
+    inside: Option<(String, bool)>,
+    /// Test code.
+    tests: Vec<Range<usize>>,
+    /// A relative path starts in the package's directory in tests.
+    stays: bool,
+    /// Another file sees what is private here: it is a module of this one, or included.
+    parent: bool,
+    /// The modules with a body here, and the innermost of them.
+    modules: BTreeSet<String>,
+    depth: usize,
+    /// As [`Readers::modules`] and [`Readers::uses`].
+    apart: Vec<(PathBuf, PathBuf, bool)>,
+    uses: Vec<(String, BTreeSet<String>)>,
+    rust: PathBuf,
+    /// How often each identifier is there.
+    words: HashMap<String, usize>,
+}
+
+/// How far a value is followed.
+const DEEP: usize = 12;
+/// How many values one expression may have.
+const MANY: usize = 512;
+
+/// Methods that give the path or the list they are called on.
+const SAME: [&str; 24] = [
+    "as_os_str",
+    "as_path",
+    "as_ref",
+    "as_str",
+    "borrow",
+    "canonicalize",
+    "clone",
+    "cloned",
+    "copied",
+    "display",
+    "expect",
+    "into",
+    "into_iter",
+    "into_owned",
+    "iter",
+    "to_owned",
+    "to_path_buf",
+    "to_str",
+    "to_string",
+    "to_string_lossy",
+    "to_vec",
+    "unwrap",
+    "unwrap_or_default",
+    "as_slice",
+];
+/// Methods that read the file or directory a path names.
+const READING: [&str; 7] = [
+    "exists",
+    "is_dir",
+    "is_file",
+    "metadata",
+    "read_dir",
+    "symlink_metadata",
+    "try_exists",
+];
+/// Methods that give each element to a closure.
+const EACH: [&str; 9] = [
+    "all",
+    "any",
+    "filter",
+    "filter_map",
+    "find",
+    "flat_map",
+    "for_each",
+    "map",
+    "position",
+];
+
+impl<'a> Code<'a> {
+    fn of(text: &'a str, file: &syn::File, home: &Home<'_>, others: &Readers) -> Code<'a> {
+        let mut code = Code {
+            text,
+            scope: 0..text.len(),
+            rust: home.rust.to_path_buf(),
+            ..Code::default()
+        };
+        if home.test || others.testing.contains(home.rust) {
+            code.tests.push(0..text.len());
+        }
+        words(text.parse().unwrap_or_default(), &mut code.words);
+        code.parent = code.words.contains_key("include");
+        code.visit_file(file);
+        // A module with a body here is no other file's.
+        for call in &mut code.calls {
+            let here = |module: &String| module == "self" || code.modules.contains(module);
+            call.module = call.module.take().filter(|module| !here(module));
+        }
+        code
+    }
+
+    fn is_test(&self, at: usize) -> bool {
+        self.tests.iter().any(|test| test.contains(&at))
+    }
+
+    /// The name `name` at `at`: the innermost, and the last before it.
+    fn meant(&self, name: &str, at: usize) -> Option<&Name> {
+        (self.names.get(name)?.iter())
+            .filter(|one| one.scope.contains(&at))
+            .max_by_key(|one| one.scope.start)
+    }
+
+    /// What the file's own functions read of what they are given.
+    fn readers(&self, home: &Home<'_>, others: &Readers) -> HashMap<String, Vec<Read>> {
+        let mut own: HashMap<String, Vec<Read>> = HashMap::new();
+        // A name of two functions is not one to go by.
+        let mut twice = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        for function in &self.functions {
+            if !seen.insert(&function.key) {
+                twice.insert(&function.key);
+            }
+        }
+        // Each round follows one more call.
+        for _ in 0..4 {
+            let mut more = false;
+            for sink in self.sinks(&own, others) {
+                for value in self.values(&sink.expr, sink.at, home, 0) {
+                    let Value::Param(function, index, dir) = value else {
+                        continue;
+                    };
+                    let name = &self.functions[function].key;
+                    let from = match (&sink.from, dir) {
+                        (Some(_), Some(_)) => continue,
+                        (from, dir) => dir.or_else(|| from.clone()),
+                    };
+                    let read = Read {
+                        index,
+                        from,
+                        walks: sink.walks,
+                    };
+                    let known = own.entry(name.clone()).or_default();
+                    if !twice.contains(name) && !known.contains(&read) {
+                        known.push(read);
+                        more = true;
+                    }
+                }
+            }
+            if !more {
+                break;
+            }
+        }
+        own
+    }
+
+    /// Every argument that is read, by std or by a function that reads what it is given.
+    fn sinks(&self, own: &HashMap<String, Vec<Read>>, others: &Readers) -> Vec<Sink> {
+        let mut all = self.reads.clone();
+        let keys: HashMap<&str, Vec<&Function>> =
+            (self.functions.iter()).fold(HashMap::new(), |mut keys, one| {
+                keys.entry(&*one.key).or_default().push(one);
+                keys
+            });
+        for call in &self.calls {
+            let Call {
+                key: name,
+                given,
+                at,
+                ..
+            } = call;
+            let same = keys.get(&**name).filter(|_| call.module.is_none());
+            let here = same.is_some();
+            let reads = if here {
+                own.get(name).map_or(&[][..], Vec::as_slice)
+            } else {
+                others.of(call)
+            };
+            // A function that calls itself goes on from what it was first given.
+            let within = same.is_some_and(|all| all.iter().any(|one| one.body.contains(at)));
+            for read in reads.iter().filter(|_| !within) {
+                if let Some(expr) = given.get(read.index) {
+                    all.push(Sink {
+                        expr: expr.clone(),
+                        at: *at,
+                        from: read.from.clone(),
+                        walks: read.walks,
+                        through: here.then(|| name.clone()),
+                    });
+                }
+            }
+        }
+        all
+    }
+
+    /// The innermost function around `at`.
+    fn around(&self, at: usize) -> Option<usize> {
+        // They are in the order they start in, and one is in another or beside it.
+        let after = self.functions.partition_point(|one| one.body.start <= at);
+        let mut around = after.checked_sub(1);
+        while let Some(one) = around.filter(|&one| !self.functions[one].body.contains(&at)) {
+            around = self.functions[one].outer;
+        }
+        around
+    }
+
+    fn walks(&self, own: &HashMap<String, Vec<Read>>, others: &Readers, home: &Home<'_>) -> Walks {
+        let sinks = (self.sinks(own, others).into_iter()).filter(|sink| sink.walks);
+        let walk = |sink: Sink| {
+            let mut split = false;
+            let values = self.values(&sink.expr, sink.at, home, 0).into_iter();
+            let from = values.map(|value| match value {
+                Value::Param(function, ..) => Origin::Caller(function),
+                value => match self.based(value, sink.from.as_ref(), home) {
+                    Some(place) => {
+                        let (kept, other) = (home.kept)(&place.at);
+                        split |= other;
+                        if kept > 0 {
+                            Origin::Project
+                        } else {
+                            Origin::Elsewhere
+                        }
+                    }
+                    None => Origin::Elsewhere,
+                },
+            });
+            Walk {
+                from: from.collect(),
+                by: self.around(sink.at),
+                through: sink.through,
+                at: sink.at,
+                split,
+            }
+        };
+        let mut walks = Walks::default();
+        for (number, one) in sinks.map(walk).enumerate() {
+            if let Some(by) = one.by {
+                walks.by.entry(by).or_default().push(number);
+            }
+            if let Some(through) = &one.through {
+                (walks.through.entry(through.clone()).or_default()).push(number);
+            }
+            walks.all.push(one);
+        }
+        walks
+    }
+
+    fn known(&self) -> Known {
+        let mut keys: HashMap<&str, Vec<usize>> = HashMap::new();
+        let mut used: HashMap<&str, usize> = HashMap::new();
+        for (number, one) in self.functions.iter().enumerate() {
+            keys.entry(&one.key).or_default().push(number);
+            *used.entry(&one.name).or_default() += 1;
+        }
+        let mut known = Known {
+            calls: HashMap::new(),
+            callers: HashMap::new(),
+            values: BTreeSet::new(),
+        };
+        for call in &self.calls {
+            // One that is maybe here counts as a use of the name, for more than to call it.
+            let Some(all) = keys.get(&*call.key).filter(|_| call.module.is_none()) else {
+                continue;
+            };
+            let by = self.around(call.at);
+            for &one in all {
+                known.callers.entry(one).or_default().insert(by);
+                if let Some(by) = by {
+                    known.calls.entry(by).or_default().insert(one);
+                }
+            }
+            if let Some(used) = used.get_mut(&*self.functions[all[0]].name) {
+                *used += 1;
+            }
+        }
+        for (number, one) in self.functions.iter().enumerate() {
+            if self.words.get(&one.name) > used.get(&*one.name) {
+                known.values.insert(number);
+            }
+        }
+        known
+    }
+
+    /// Whether each directory walked for a test in the function `by` is the project's: those
+    /// that the function and those it calls walk, also where a caller gives the directory. If
+    /// there is none, that must hold for each of its callers.
+    fn sure(
+        &self,
+        by: usize,
+        walks: &Walks,
+        known: &Known,
+        others: &Readers,
+        judged: &mut HashMap<usize, bool>,
+    ) -> bool {
+        if let Some(sure) = judged.get(&by) {
+            return *sure;
+        }
+        // For one that calls itself.
+        judged.insert(by, false);
+        let all_known = |function: usize| {
+            let one = &self.functions[function];
+            !(one.public || known.values.contains(&function) || others.elsewhere(one, self))
+        };
+        let inside = if walks.above.contains(&by) {
+            known.below(by)
+        } else {
+            BTreeSet::new()
+        };
+        let mut chosen: BTreeSet<usize> = (inside.iter())
+            .flat_map(|by| walks.by.get(by).into_iter().flatten().copied())
+            .collect();
+        let sure = if chosen.is_empty() {
+            let callers = known.callers.get(&by);
+            all_known(by)
+                && callers.is_some_and(|callers| {
+                    (callers.iter()).all(|caller| {
+                        caller.is_some_and(|one| {
+                            one == by || self.sure(one, walks, known, others, judged)
+                        })
+                    })
+                })
+        } else {
+            let mut next: Vec<usize> = chosen.iter().copied().collect();
+            let mut sure = true;
+            while let Some(one) = next.pop() {
+                for from in &walks.all[one].from {
+                    let function = match from {
+                        Origin::Project => continue,
+                        Origin::Elsewhere => {
+                            sure = false;
+                            continue;
+                        }
+                        Origin::Caller(function) => *function,
+                    };
+                    let key = &self.functions[function].key;
+                    let callers = walks.through.get(key).map_or(&[][..], Vec::as_slice);
+                    sure &= all_known(function) && !callers.is_empty();
+                    next.extend(callers.iter().filter(|&&one| chosen.insert(one)));
+                }
+            }
+            sure
+        };
+        judged.insert(by, sure);
+        sure
+    }
+
+    /// Whether the code at `at` may have the text that is read: its function or a caller is in
+    /// `reading`, those that lead to a read.
+    fn sees(&self, at: usize, known: &Known, reading: &BTreeSet<usize>) -> bool {
+        let Some(by) = self.around(at) else {
+            return false;
+        };
+        let callers = known.callers.get(&by).into_iter().flatten().flatten();
+        (std::iter::once(&by).chain(callers)).any(|one| reading.contains(one))
+    }
+
+    /// The path `value` is where the program reads it, `from` a directory or its own.
+    fn based(&self, value: Value, from: Option<&Dir>, home: &Home<'_>) -> Option<Place> {
+        match value {
+            Value::Place(place) => from.is_none().then_some(place),
+            Value::Text(literal) => {
+                let top = Dir {
+                    old: PathBuf::new(),
+                    new: PathBuf::new(),
+                };
+                let dirs = match from {
+                    Some(from) => vec![from.clone()],
+                    None if literal.value.starts_with('/') => return None,
+                    // Tests run in the package's directory, a program anywhere.
+                    None if !self.stays || !self.is_test(literal.range.start) => return None,
+                    None => vec![home.dir.clone(), top],
+                };
+                dirs.into_iter().find_map(|from| {
+                    let at = from.join(&literal.value)?;
+                    (home.find)(&at.old)?;
+                    let last = Some((literal.clone(), from));
+                    Some(Place { at, last })
+                })
+            }
+            Value::Param(..) | Value::Unknown => None,
+        }
+    }
+
+    fn join(&self, left: Value, right: Value, home: &Home<'_>) -> Value {
+        let left = match left {
+            text @ Value::Text(_) => match self.based(text, None, home) {
+                Some(place) => place,
+                None => return Value::Unknown,
+            },
+            Value::Place(place) => place,
+            Value::Param(..) | Value::Unknown => return Value::Unknown,
+        };
+        match right {
+            Value::Text(literal) => match left.at.join(&literal.value) {
+                Some(at) => Value::Place(Place {
+                    at,
+                    last: Some((literal, left.at)),
+                }),
+                None => Value::Unknown,
+            },
+            Value::Param(function, index, None) => Value::Param(function, index, Some(left.at)),
+            _ => Value::Unknown,
+        }
+    }
+
+    fn joined(&self, left: Vec<Value>, right: &[Value], home: &Home<'_>) -> Vec<Value> {
+        let mut all = Vec::new();
+        for left in left {
+            for right in right {
+                if all.len() < MANY {
+                    all.push(self.join(left.clone(), right.clone(), home));
+                }
+            }
+        }
+        all
+    }
+
+    fn values(&self, expr: &Expr, at: usize, home: &Home<'_>, deep: usize) -> Vec<Value> {
+        let unknown = vec![Value::Unknown];
+        if deep > DEEP {
+            return unknown;
+        }
+        let inner = |expr: &Expr| self.values(expr, at, home, deep + 1);
+        match expr {
+            Expr::Lit(lit) => match &lit.lit {
+                Lit::Str(text) => vec![Value::Text(literal(text))],
+                _ => unknown,
+            },
+            Expr::Reference(one) => inner(&one.expr),
+            Expr::Paren(one) => inner(&one.expr),
+            Expr::Group(one) => inner(&one.expr),
+            Expr::Try(one) => inner(&one.expr),
+            Expr::Unary(one) if matches!(one.op, syn::UnOp::Deref(_)) => inner(&one.expr),
+            Expr::Array(list) => {
+                let mut all: Vec<Value> = list.elems.iter().flat_map(inner).collect();
+                all.truncate(MANY);
+                all
+            }
+            Expr::Path(path) => match path.path.get_ident() {
+                Some(name) => self.named(&name.to_string(), at, home, deep),
+                // `Self::ROOT` and `crate::ROOT` are not followed.
+                None => unknown,
+            },
+            Expr::Call(call) => {
+                let name = called(&call.func);
+                let name: Vec<&str> = name.iter().map(String::as_str).collect();
+                match (&name[..], call.args.first()) {
+                    (
+                        [.., "Path", "new"]
+                        | [.., "PathBuf" | "String" | "OsStr" | "OsString", "from" | "new"]
+                        | ["Some" | "Ok"]
+                        | [.., "canonicalize"],
+                        Some(given),
+                    ) => inner(given),
+                    ([name], None) => {
+                        let mut same = self.functions.iter().filter(|one| one.key == *name);
+                        match (same.next(), same.next()) {
+                            (
+                                Some(Function {
+                                    gives: Some(gives),
+                                    body,
+                                    ..
+                                }),
+                                None,
+                            ) => self.values(gives, body.end.saturating_sub(1), home, deep + 1),
+                            _ => unknown,
+                        }
+                    }
+                    _ => unknown,
+                }
+            }
+            Expr::MethodCall(call) => {
+                let name = call.method.to_string();
+                match name.as_str() {
+                    "join" if call.args.len() == 1 => {
+                        self.joined(inner(&call.receiver), &inner(&call.args[0]), home)
+                    }
+                    "parent" => (inner(&call.receiver).into_iter())
+                        .map(|value| match self.based(value, None, home) {
+                            Some(place) => place.at.parent().map_or(Value::Unknown, |at| {
+                                Value::Place(Place { at, last: None })
+                            }),
+                            None => Value::Unknown,
+                        })
+                        .collect(),
+                    name if SAME.contains(&name) => inner(&call.receiver),
+                    _ => unknown,
+                }
+            }
+            Expr::Macro(call) => self.pasted(&call.mac, at, home, deep),
+            _ => unknown,
+        }
+    }
+
+    /// `env!("CARGO_MANIFEST_DIR")`, and it with a path after it in `concat!` or `format!`.
+    fn pasted(&self, call: &syn::Macro, at: usize, home: &Home<'_>, deep: usize) -> Vec<Value> {
+        let unknown = vec![Value::Unknown];
+        let Some(name) = call.path.segments.last().map(|last| last.ident.to_string()) else {
+            return unknown;
+        };
+        let given = if name == "concat" || name == "vec" {
+            use syn::punctuated::Punctuated;
+            let list = Punctuated::<Expr, syn::Token![,]>::parse_terminated;
+            let list = call.parse_body_with(list);
+            list.map(|list| list.into_iter().collect())
+                .unwrap_or_default()
+        } else {
+            arguments(call)
+        };
+        let inner = |expr: &Expr| self.values(expr, at, home, deep + 1);
+        match (name.as_str(), &given[..]) {
+            ("vec", _) => given.iter().flat_map(inner).take(MANY).collect(),
+            ("env", [name, ..]) => match string(name) {
+                Some(name) if name.value() == "CARGO_MANIFEST_DIR" => {
+                    vec![Value::Place(Place {
+                        at: home.dir.clone(),
+                        last: None,
+                    })]
+                }
+                _ => unknown,
+            },
+            ("concat", [first, rest]) => match string(rest) {
+                Some(text) if text.value().starts_with('/') => {
+                    self.joined(inner(first), &[Value::Text(literal(text))], home)
+                }
+                _ => unknown,
+            },
+            ("format", [form, rest @ ..]) => {
+                let Some(text) = string(form) else {
+                    return unknown;
+                };
+                let whole = text.value();
+                let Some((hole, after)) =
+                    (whole.strip_prefix('{')).and_then(|text| text.split_once("}/"))
+                else {
+                    return unknown;
+                };
+                let mut rest = rest.iter();
+                let mut held = |hole: &str| -> Vec<Value> {
+                    if hole.is_empty() {
+                        rest.next().map_or_else(|| unknown.clone(), inner)
+                    } else {
+                        self.named(hole, at, home, deep)
+                    }
+                };
+                let head = held(hole);
+                if let Some(hole) = after
+                    .strip_prefix('{')
+                    .and_then(|text| text.strip_suffix('}'))
+                {
+                    let tail = held(hole);
+                    return self.joined(head, &tail, home);
+                }
+                if after.contains(['{', '}']) {
+                    return unknown;
+                }
+                let mut text = literal(text);
+                text.lead = whole[..whole.len() - after.len()].to_string();
+                text.value = after.to_string();
+                self.joined(head, &[Value::Text(text)], home)
+            }
+            _ => unknown,
+        }
+    }
+
+    /// What the name is at `at`: the last one that came before and is still known.
+    fn named(&self, name: &str, at: usize, home: &Home<'_>, deep: usize) -> Vec<Value> {
+        let Some(Name { source, scope }) = self.meant(name, at) else {
+            return vec![Value::Unknown];
+        };
+        match source {
+            Source::Is(expr) => self.values(expr, scope.start.saturating_sub(1), home, deep + 1),
+            Source::Each(list, None) => {
+                self.values(list, scope.start.saturating_sub(1), home, deep + 1)
+            }
+            Source::Each(list, Some(part)) => {
+                let Some(list) = self.elements(list, scope.start.saturating_sub(1), 0) else {
+                    return vec![Value::Unknown];
+                };
+                let parts = list.iter().map(|one| match bare(one) {
+                    Expr::Tuple(tuple) => tuple.elems.iter().nth(*part),
+                    _ => None,
+                });
+                parts
+                    .flat_map(|part| match part {
+                        Some(part) => {
+                            self.values(part, scope.start.saturating_sub(1), home, deep + 1)
+                        }
+                        None => vec![Value::Unknown],
+                    })
+                    .take(MANY)
+                    .collect()
+            }
+            Source::Param(function, index) => vec![Value::Param(*function, *index, None)],
+            Source::Unknown => vec![Value::Unknown],
+        }
+    }
+
+    /// The elements of a list that is written out.
+    fn elements(&self, list: &Expr, at: usize, deep: usize) -> Option<Vec<Expr>> {
+        if deep > DEEP {
+            return None;
+        }
+        match bare(list) {
+            Expr::Array(list) => Some(list.elems.iter().cloned().collect()),
+            Expr::MethodCall(call) if SAME.contains(&call.method.to_string().as_str()) => {
+                self.elements(&call.receiver, at, deep + 1)
+            }
+            Expr::Macro(call) if call.mac.path.is_ident("vec") => Some(arguments(&call.mac)),
+            Expr::Path(path) => {
+                let name = path.path.get_ident()?.to_string();
+                let known = self.meant(&name, at)?;
+                match &known.source {
+                    Source::Is(expr) => {
+                        self.elements(expr, known.scope.start.saturating_sub(1), deep + 1)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn name(&mut self, name: String, start: usize, source: Source) {
+        let scope = start..self.scope.end.max(start);
+        (self.names.entry(name).or_default()).push(Name { scope, source });
+    }
+
+    /// The names of `pattern`, known from `start` on.
+    fn pattern(&mut self, pattern: &Pat, start: usize, source: &Source) {
+        match pattern {
+            Pat::Ident(one) => {
+                // One that changes later is not what it was first given.
+                let source = if one.subpat.is_some() || one.mutability.is_some() {
+                    Source::Unknown
+                } else {
+                    source.clone()
+                };
+                self.name(one.ident.to_string(), start, source);
+            }
+            Pat::Type(one) => self.pattern(&one.pat, start, source),
+            Pat::Reference(one) => self.pattern(&one.pat, start, source),
+            Pat::Paren(one) => self.pattern(&one.pat, start, source),
+            Pat::Tuple(tuple) => {
+                for (part, one) in tuple.elems.iter().enumerate() {
+                    let source = match source {
+                        Source::Each(list, None) => Source::Each(list.clone(), Some(part)),
+                        _ => Source::Unknown,
+                    };
+                    self.pattern(one, start, &source);
+                }
+            }
+            other => {
+                struct Idents(Vec<String>);
+                impl<'ast> Visit<'ast> for Idents {
+                    fn visit_pat_ident(&mut self, one: &'ast syn::PatIdent) {
+                        self.0.push(one.ident.to_string());
+                        visit::visit_pat_ident(self, one);
+                    }
+                }
+                let mut idents = Idents(Vec::new());
+                idents.visit_pat(other);
+                for name in idents.0 {
+                    self.name(name, start, Source::Unknown);
+                }
+            }
+        }
+    }
+
+    fn within(&mut self, scope: Range<usize>, visit: impl FnOnce(&mut Self)) {
+        let old = std::mem::replace(&mut self.scope, scope);
+        visit(self);
+        self.scope = old;
+    }
+
+    fn function(&mut self, public: bool, signature: &syn::Signature, block: &syn::Block) {
+        let body = block.span().byte_range();
+        let number = self.functions.len();
+        let given = (signature.inputs.iter()).filter_map(|one| match one {
+            syn::FnArg::Typed(one) => Some(&*one.pat),
+            syn::FnArg::Receiver(_) => None,
+        });
+        let given: Vec<&Pat> = given.collect();
+        let mut inside = HashMap::new();
+        words(quote::ToTokens::to_token_stream(block), &mut inside);
+        let gives = match block.stmts.last() {
+            // It may give another before its end.
+            _ if inside.contains_key("return") => None,
+            Some(Stmt::Expr(expr, None)) if signature.inputs.is_empty() => Some(expr.clone()),
+            _ => None,
+        };
+        let name = signature.ident.to_string();
+        let owner = self.owner.take();
+        let outer = owner.clone().map(|owner| self.inside.replace(owner));
+        let key = match (&owner, signature.receiver()) {
+            (Some((owner, _)), Some(_)) => format!("{owner}.{name}"),
+            (Some((owner, _)), None) => format!("{owner}::{name}"),
+            (None, _) => name.clone(),
+        };
+        self.uses.push((name.clone(), inside.into_keys().collect()));
+        let of_trait = owner.as_ref().is_some_and(|(_, of_trait)| *of_trait);
+        let seen = public;
+        let public = public && !self.is_test(body.start) || of_trait;
+        let above = self.around(body.start);
+        self.functions.push(Function {
+            outer: above,
+            name,
+            key,
+            public,
+            seen,
+            body: body.clone(),
+            gives,
+        });
+        self.within(body.clone(), |code| {
+            for (index, one) in given.into_iter().enumerate() {
+                code.pattern(one, body.start, &Source::Param(number, index));
+            }
+            code.visit_block(block);
+        });
+        self.owner = owner;
+        if let Some(outer) = outer {
+            self.inside = outer;
+        }
+    }
+
+    fn read(&mut self, expr: &Expr, walks: bool) {
+        self.reads.push(Sink {
+            at: expr.span().byte_range().start,
+            expr: expr.clone(),
+            from: None,
+            walks,
+            through: None,
+        });
+    }
+
+    fn slice(&self, expr: &Expr) -> &'a str {
+        self.text.get(expr.span().byte_range()).unwrap_or("")
+    }
+
+    /// `x == "rs"` and `path.extension() == Some("rs")`.
+    fn compared(&mut self, one: &syn::ExprBinary) {
+        let equal = match one.op {
+            syn::BinOp::Eq(_) => true,
+            syn::BinOp::Ne(_) => false,
+            _ => return,
+        };
+        let (other, end, some) = match (extension(&one.left), extension(&one.right)) {
+            (None, Some(some)) => (&*one.left, &*one.right, some),
+            (Some(some), None) => (&*one.right, &*one.left, some),
+            _ => return,
+        };
+        let text = self.slice(other);
+        let span = one.span().byte_range();
+        let place = other.span().byte_range();
+        let first = place.start == span.start;
+        let not = if equal { "" } else { "!" };
+        let (by, and) = if equal { ("==", "||") } else { ("!=", "&&") };
+        let test = ".is_some_and(|end| end == \"rs\" || end == \"shiba\")";
+        let change = match some {
+            // What is in a variable is maybe needed later.
+            1 if matches!(other, Expr::Path(_)) && !self.borrowed(other) => {
+                let end = self.slice(end);
+                let shiba = end.replace("\"rs\"", "\"shiba\"");
+                (!end.contains("OsStr")).then(|| Change {
+                    before: Some((span.start, "(".to_string())),
+                    after: Some((span.end, format!(" {and} {text} {by} {shiba})"))),
+                    copied: Some(place),
+                    ..Change::default()
+                })
+            }
+            1 if matches!(other, Expr::MethodCall(_) | Expr::Path(_)) => Some(if first {
+                Change {
+                    before: (!equal).then(|| (span.start, not.to_string())),
+                    replace: Some((place.end..span.end, test.to_string())),
+                    ..Change::default()
+                }
+            } else {
+                Change {
+                    replace: Some((span.start..place.start, not.to_string())),
+                    after: Some((span.end, test.to_string())),
+                    ..Change::default()
+                }
+            }),
+            0 if quiet(other) => Some(Change {
+                before: Some((span.start, "(".to_string())),
+                after: Some((span.end, format!(" {and} {text} {by} \"shiba\")"))),
+                copied: Some(place),
+                ..Change::default()
+            }),
+            _ => None,
+        };
+        // Any other text `rs` is no file's end, unless the name says so.
+        let tells =
+            some > 0 || text.contains("ext") || text.contains("suffix") || self.ended(other);
+        if tells {
+            // `Some(OsStr::new("rs"))`: an extension is text in shiba.
+            let wrapped = some == 1
+                && self.slice(end) != "Some(\"rs\")"
+                && text.trim_end_matches(')').ends_with(".extension(");
+            self.ends.push(End {
+                span,
+                line: one.span().start().line,
+                change,
+                plain: wrapped.then(|| (end.span().byte_range(), "Some(\"rs\")".to_string())),
+            });
+        }
+    }
+
+    /// Whether `expr` is a variable with what `extension()` gave, which can be used again.
+    fn borrowed(&self, expr: &Expr) -> bool {
+        let Expr::Path(path) = expr else { return false };
+        let name = path.path.get_ident().map(ToString::to_string);
+        let known = name.and_then(|name| self.meant(&name, expr.span().byte_range().start));
+        let Some(Source::Is(value)) = known.map(|one| &one.source) else {
+            return false;
+        };
+        let value = self.slice(value);
+        let owned = [
+            "string", "owned", "into", "lossy", "case", "format", "String",
+        ];
+        value.contains(".extension()") && !owned.iter().any(|one| value.contains(one))
+    }
+
+    /// Whether `expr` is the name a closure gives to a path's extension.
+    fn ended(&self, expr: &Expr) -> bool {
+        let Expr::Path(path) = bare(expr) else {
+            return false;
+        };
+        let Some(name) = path.path.get_ident() else {
+            return false;
+        };
+        let at = path.span().byte_range().start;
+        let known = self.meant(&name.to_string(), at);
+        matches!(known.map(|one| &one.source), Some(Source::Is(expr) | Source::Each(expr, _))
+            if self.slice(expr).contains(".extension()"))
+    }
+
+    fn method(&mut self, call: &ExprMethodCall) {
+        let name = call.method.to_string();
+        if READING.contains(&name.as_str()) && call.args.is_empty() {
+            self.read(&call.receiver, name == "read_dir");
+        }
+        let first = call.args.first().and_then(string).map(syn::LitStr::value);
+        if first.as_deref() == Some(".rs") {
+            let text = self.slice(&call.receiver);
+            let span = call.span().byte_range();
+            if name == "ends_with" || name.starts_with("strip_") || name.starts_with("trim_") {
+                let change = (name == "ends_with" && quiet(&call.receiver)).then(|| Change {
+                    before: Some((span.start, "(".to_string())),
+                    after: Some((span.end, format!(" || {text}.ends_with(\".shiba\"))"))),
+                    copied: Some(call.receiver.span().byte_range()),
+                    ..Change::default()
+                });
+                self.ends.push(End {
+                    span,
+                    line: call.method.span().start().line,
+                    change,
+                    plain: None,
+                });
+            }
+        } else if SEARCHES.contains(&name.as_str())
+            && (first.is_some_and(|text| is_rust(&text))
+                || call.args.first().is_some_and(is_semicolon))
+        {
+            let method = call.method.span();
+            (self.searches).push((method.byte_range().start, method.start().line));
+        }
+        // Only `self`'s type is known here.
+        let own = matches!(&*call.receiver, Expr::Path(path) if path.path.is_ident("self"));
+        if let Some((owner, _)) = self.inside.as_ref().filter(|_| own) {
+            self.calls.push(Call {
+                key: format!("{owner}.{name}"),
+                module: None,
+                given: call.args.iter().cloned().collect(),
+                at: call.span().byte_range().start,
+            });
+        }
+    }
+
+    /// A pattern `"rs"` at `range`.
+    fn end_pattern(&mut self, range: Range<usize>, line: usize) {
+        self.ends.push(End {
+            span: range.clone(),
+            line,
+            change: Some(Change {
+                replace: Some((range, "\"rs\" | \"shiba\"".to_string())),
+                ..Change::default()
+            }),
+            plain: None,
+        });
+    }
+
+    /// `Some("rs")` as a pattern, in tokens too: `matches!(end, Some("rs"))`.
+    fn alternative(&mut self, tokens: TokenStream) {
+        // The patterns are after the value.
+        let comma =
+            |token: &TokenTree| matches!(token, TokenTree::Punct(mark) if mark.as_char() == ',');
+        let tokens: Vec<TokenTree> = tokens.into_iter().skip_while(|one| !comma(one)).collect();
+        for pair in tokens.windows(2) {
+            if let [TokenTree::Ident(word), TokenTree::Group(group)] = pair {
+                if word == "Some" {
+                    if let Some((text, range)) = crate::tree::one_literal(&group.stream()) {
+                        if text == "rs" {
+                            self.end_pattern(range, word.span().start().line);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Methods that look for text.
+const SEARCHES: [&str; 16] = [
+    "contains",
+    "ends_with",
+    "find",
+    "match_indices",
+    "matches",
+    "replace",
+    "rfind",
+    "rsplit",
+    "rsplit_once",
+    "split",
+    "split_once",
+    "splitn",
+    "starts_with",
+    "strip_prefix",
+    "strip_suffix",
+    "trim_start_matches",
+];
+
+/// Whether `text` looks like a piece of Rust.
+fn is_rust(text: &str) -> bool {
+    const SIGNS: [&str; 10] = [
+        "::", ";", "|", "!(", "#[", "=>", "->", ".await", "&mut", "r#",
+    ];
+    const WORDS: [&str; 16] = [
+        "async",
+        "const",
+        "enum",
+        "extern",
+        "fn",
+        "impl",
+        "let",
+        "loop",
+        "macro_rules",
+        "match",
+        "mod",
+        "pub",
+        "static",
+        "struct",
+        "unsafe",
+        "use",
+    ];
+    let mut words = text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'));
+    // `println!`
+    let call = (text.split('!').rev().skip(1)).any(|before| {
+        before.ends_with(|ch: char| ch.is_ascii_lowercase()) && !before.contains(' ')
+    });
+    call || SIGNS.iter().any(|sign| text.contains(sign))
+        || text.contains(' ') && words.any(|word| WORDS.contains(&word))
+}
+
+fn is_semicolon(expr: &Expr) -> bool {
+    matches!(bare(expr), Expr::Lit(syn::ExprLit { lit: Lit::Char(one), .. }) if one.value() == ';')
+}
+
+fn literal(text: &syn::LitStr) -> Literal {
+    Literal {
+        value: text.value(),
+        lead: String::new(),
+        range: text.span().byte_range(),
+        line: text.span().start().line,
+    }
+}
+
+fn string(expr: &Expr) -> Option<&syn::LitStr> {
+    match bare(expr) {
+        Expr::Lit(syn::ExprLit {
+            lit: Lit::Str(text),
+            ..
+        }) => Some(text),
+        _ => None,
+    }
+}
+
+/// `expr` without `&` and brackets.
+fn bare(expr: &Expr) -> &Expr {
+    match expr {
+        Expr::Reference(one) => bare(&one.expr),
+        Expr::Paren(one) => bare(&one.expr),
+        Expr::Group(one) => bare(&one.expr),
+        _ => expr,
+    }
+}
+
+/// In how many `Some`s `expr` has the text `rs`, if it is that.
+fn extension(expr: &Expr) -> Option<usize> {
+    if let Some(text) = string(expr) {
+        return (text.value() == "rs").then_some(0);
+    }
+    if let Expr::MethodCall(call) = bare(expr) {
+        let same = ["as_ref", "into", "to_owned", "to_string"];
+        let same = call.args.is_empty() && same.iter().any(|one| call.method == one);
+        return extension(&call.receiver).filter(|_| same);
+    }
+    let Expr::Call(call) = bare(expr) else {
+        return None;
+    };
+    let name = called(&call.func);
+    let name = name.last()?.as_str();
+    let inner = call.args.first().filter(|_| call.args.len() == 1)?;
+    match name {
+        "Some" => extension(inner).map(|some| some + 1),
+        // `OsStr::new("rs")`
+        "new" | "from" => extension(inner),
+        _ => None,
+    }
+}
+
+/// The names of the path a call is of.
+fn called(function: &Expr) -> Vec<String> {
+    match function {
+        Expr::Path(path) => (path.path.segments.iter())
+            .map(|part| part.ident.to_string())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Whether `expr` may be written twice: it changes and moves nothing.
+fn quiet(expr: &Expr) -> bool {
+    const QUIET: [&str; 9] = [
+        "as_ref",
+        "as_str",
+        "display",
+        "file_name",
+        "path",
+        "to_lowercase",
+        "to_str",
+        "to_string",
+        "to_string_lossy",
+    ];
+    match expr {
+        Expr::Path(_) => true,
+        Expr::Field(one) => matches!(one.member, Member::Named(_)) && quiet(&one.base),
+        Expr::Unary(one) => matches!(one.op, syn::UnOp::Deref(_)) && quiet(&one.expr),
+        Expr::Paren(one) => quiet(&one.expr),
+        Expr::MethodCall(call) if call.args.is_empty() => {
+            let name = call.method.to_string();
+            // What `as_ref` or `to_str` gives is borrowed.
+            let borrowed = matches!(&*call.receiver, Expr::MethodCall(inner)
+                if inner.method == "as_ref" || inner.method == "to_str");
+            (QUIET.contains(&name.as_str()) || name == "unwrap" && borrowed)
+                && quiet(&call.receiver)
+        }
+        _ => false,
+    }
+}
+
+/// Whether an attribute makes what it is on test code.
+fn tests(attribute: &syn::Attribute) -> bool {
+    let name = attribute.path().segments.last();
+    let name = name.map_or(String::new(), |last| last.ident.to_string());
+    if name != "cfg" {
+        return name.contains("test");
+    }
+    let mut found = HashMap::new();
+    words(
+        quote::ToTokens::to_token_stream(&attribute.meta),
+        &mut found,
+    );
+    found.contains_key("test") && !found.contains_key("not") && !found.contains_key("any")
+}
+
+impl<'ast> Visit<'ast> for Code<'_> {
+    fn visit_attribute(&mut self, _: &'ast syn::Attribute) {}
+
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        let public = !matches!(item.vis, syn::Visibility::Inherited);
+        if item.attrs.iter().any(tests) {
+            self.tests.push(item.span().byte_range());
+        }
+        self.function(public, &item.sig, &item.block);
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+        let public = !matches!(item.vis, syn::Visibility::Inherited);
+        if item.attrs.iter().any(tests) {
+            self.tests.push(item.span().byte_range());
+        }
+        self.function(public, &item.sig, &item.block);
+    }
+
+    fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
+        let start = self.scope.start;
+        self.name(
+            item.ident.to_string(),
+            start,
+            Source::Is((*item.expr).clone()),
+        );
+        visit::visit_item_const(self, item);
+    }
+
+    fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
+        let start = self.scope.start;
+        self.name(
+            item.ident.to_string(),
+            start,
+            Source::Is((*item.expr).clone()),
+        );
+        visit::visit_item_static(self, item);
+    }
+
+    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+        let whole = item.span().byte_range();
+        if item.attrs.iter().any(tests) {
+            self.tests.push(whole.clone());
+        }
+        if item.content.is_none() {
+            self.parent = true;
+            let dir = self.rust.parent().unwrap_or(Path::new(""));
+            let stem = self.rust.file_stem().unwrap_or_default();
+            let flat = stem == "mod" || stem == "lib" || stem == "main" || dir.ends_with("tests");
+            let below = if flat {
+                dir.to_path_buf()
+            } else {
+                dir.join(stem)
+            };
+            let path = item.attrs.iter().find(|one| one.path().is_ident("path"));
+            let name = item.ident.to_string();
+            let files = match path.and_then(|path| path.meta.require_name_value().ok()) {
+                Some(path) => vec![string(&path.value).map(|text| dir.join(text.value()))],
+                None => vec![
+                    Some(below.join(format!("{name}.rs"))),
+                    Some(below.join(&name).join("mod.rs")),
+                ],
+            };
+            let test = self.is_test(whole.start);
+            for file in files
+                .into_iter()
+                .flatten()
+                .filter_map(|file| paths::normalize(&file))
+            {
+                self.apart.push((self.rust.clone(), file, test));
+            }
+            return;
+        }
+        self.modules.insert(item.ident.to_string());
+        self.depth += 1;
+        self.within(whole, |code| visit::visit_item_mod(code, item));
+        self.depth -= 1;
+    }
+
+    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+        let owner = match &*item.self_ty {
+            syn::Type::Path(path) => path.path.segments.last().map(|last| last.ident.to_string()),
+            _ => None,
+        };
+        let owner = (
+            owner.unwrap_or_else(|| "_".to_string()),
+            item.trait_.is_some(),
+        );
+        let outer = self.owner.replace(owner);
+        visit::visit_item_impl(self, item);
+        self.owner = outer;
+    }
+
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        self.within(block.span().byte_range(), |code| {
+            visit::visit_block(code, block);
+        });
+    }
+
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        let end = local.span().byte_range().end;
+        let init = local.init.as_ref().map(|init| &*init.expr);
+        if let (Some(Expr::Closure(closure)), Pat::Ident(name)) = (init, &local.pat) {
+            let number = self.functions.len();
+            let body = closure.body.span().byte_range();
+            let outer = self.around(body.start);
+            self.functions.push(Function {
+                outer,
+                name: name.ident.to_string(),
+                key: name.ident.to_string(),
+                public: false,
+                seen: false,
+                body: body.clone(),
+                gives: None,
+            });
+            self.within(body.clone(), |code| {
+                for (index, one) in closure.inputs.iter().enumerate() {
+                    code.pattern(one, body.start, &Source::Param(number, index));
+                }
+                code.visit_expr(&closure.body);
+            });
+            return;
+        }
+        visit::visit_local(self, local);
+        // One that changes later is not what it was first given.
+        let changes = matches!(&local.pat, Pat::Ident(one) if one.mutability.is_some())
+            || matches!(&local.pat, Pat::Type(one)
+                if matches!(&*one.pat, Pat::Ident(one) if one.mutability.is_some()));
+        let source = match init.filter(|_| !changes) {
+            Some(init) => Source::Is(init.clone()),
+            None => Source::Unknown,
+        };
+        self.pattern(&local.pat, end, &source);
+    }
+
+    fn visit_expr_for_loop(&mut self, one: &'ast syn::ExprForLoop) {
+        self.visit_expr(&one.expr);
+        let body = one.body.span().byte_range();
+        self.within(body.clone(), |code| {
+            let source = Source::Each((*one.expr).clone(), None);
+            code.pattern(&one.pat, body.start, &source);
+            code.visit_block(&one.body);
+        });
+    }
+
+    fn visit_expr_closure(&mut self, one: &'ast syn::ExprClosure) {
+        let body = one.body.span().byte_range();
+        self.within(body.clone(), |code| {
+            for given in &one.inputs {
+                code.pattern(given, body.start, &Source::Unknown);
+            }
+            code.visit_expr(&one.body);
+        });
+    }
+
+    fn visit_expr_if(&mut self, one: &'ast syn::ExprIf) {
+        self.within(
+            one.cond.span().byte_range().start..one.then_branch.span().byte_range().end,
+            |code| {
+                code.visit_expr(&one.cond);
+                code.visit_block(&one.then_branch);
+            },
+        );
+        if let Some((_, other)) = &one.else_branch {
+            self.visit_expr(other);
+        }
+    }
+
+    fn visit_expr_while(&mut self, one: &'ast syn::ExprWhile) {
+        self.within(
+            one.cond.span().byte_range().start..one.body.span().byte_range().end,
+            |code| {
+                code.visit_expr(&one.cond);
+                code.visit_block(&one.body);
+            },
+        );
+    }
+
+    fn visit_expr_let(&mut self, one: &'ast syn::ExprLet) {
+        visit::visit_expr_let(self, one);
+        let start = one.span().byte_range().end;
+        match &*one.pat {
+            // `if let Some(end) = path.extension()`
+            Pat::TupleStruct(some)
+                if some.path.is_ident("Some")
+                    && some.elems.len() == 1
+                    && self.slice(&one.expr).contains(".extension()") =>
+            {
+                let source = Source::Each((*one.expr).clone(), None);
+                self.pattern(&some.elems[0], start, &source);
+            }
+            pattern => self.pattern(pattern, start, &Source::Unknown),
+        }
+    }
+
+    fn visit_expr_match(&mut self, one: &'ast syn::ExprMatch) {
+        if self.slice(&one.expr).contains(".extension()") || self.ended(&one.expr) {
+            for arm in &one.arms {
+                let cases: Vec<&Pat> = match &arm.pat {
+                    Pat::Or(all) => all.cases.iter().collect(),
+                    one => vec![one],
+                };
+                for case in cases {
+                    if let Pat::Lit(syn::ExprLit {
+                        lit: Lit::Str(text),
+                        ..
+                    }) = case
+                    {
+                        if text.value() == "rs" {
+                            self.end_pattern(text.span().byte_range(), text.span().start().line);
+                        }
+                    }
+                }
+            }
+        }
+        visit::visit_expr_match(self, one);
+    }
+
+    fn visit_arm(&mut self, arm: &'ast syn::Arm) {
+        let whole = arm.span().byte_range();
+        self.within(whole.clone(), |code| {
+            code.pattern(&arm.pat, whole.start, &Source::Unknown);
+            visit::visit_arm(code, arm);
+        });
+    }
+
+    fn visit_pat_tuple_struct(&mut self, one: &'ast syn::PatTupleStruct) {
+        if let (true, Some(Pat::Lit(lit)), 1) = (
+            one.path.is_ident("Some"),
+            one.elems.first(),
+            one.elems.len(),
+        ) {
+            if let Lit::Str(text) = &lit.lit {
+                if text.value() == "rs" {
+                    self.end_pattern(text.span().byte_range(), text.span().start().line);
+                }
+            }
+        }
+        visit::visit_pat_tuple_struct(self, one);
+    }
+
+    fn visit_expr_binary(&mut self, one: &'ast syn::ExprBinary) {
+        self.compared(one);
+        visit::visit_expr_binary(self, one);
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
+        self.method(call);
+        let name = call.method.to_string();
+        self.visit_expr(&call.receiver);
+        // `path.extension().is_some_and(|end| end == "rs")`
+        let each = EACH.contains(&name.as_str()) || name.starts_with("is_some") || name == "map_or";
+        for one in &call.args {
+            let Expr::Closure(closure) = one else {
+                self.visit_expr(one);
+                continue;
+            };
+            let body = closure.body.span().byte_range();
+            self.within(body.clone(), |code| {
+                let source = if each {
+                    Source::Each((*call.receiver).clone(), None)
+                } else {
+                    Source::Unknown
+                };
+                for given in &closure.inputs {
+                    code.pattern(given, body.start, &source);
+                }
+                code.visit_expr(&closure.body);
+            });
+        }
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        let name = called(&call.func);
+        let parts: Vec<&str> = name.iter().map(String::as_str).collect();
+        if let Some(first) = call.args.first() {
+            match parts[..] {
+                [.., "read_dir"] | [.., "WalkDir", "new"] => self.read(first, true),
+                [.., "fs", "read" | "read_to_string" | "metadata" | "symlink_metadata" | "exists" | "copy"
+                | "canonicalize"]
+                | ["read_to_string"]
+                | [.., "File", "open"] => self.read(first, false),
+                _ => {}
+            }
+        }
+        let typed = |name: &str| name.starts_with(|ch: char| ch.is_ascii_uppercase());
+        let (key, before) = match &parts[..] {
+            [before @ .., "Self", name] => (
+                (self.inside.as_ref()).map(|(owner, _)| format!("{owner}::{name}")),
+                before,
+            ),
+            [before @ .., owner, name] if typed(owner) => {
+                (Some(format!("{owner}::{name}")), before)
+            }
+            [before @ .., name] => (Some((*name).to_string()), before),
+            [] => (None, &[][..]),
+        };
+        let above = before.iter().all(|one| *one == "super") && before.len() <= self.depth;
+        let root = before == ["crate"]
+            && (self.rust.file_name()).is_some_and(|name| name == "lib.rs" || name == "main.rs");
+        if let Some(key) = key {
+            self.calls.push(Call {
+                key,
+                module: before
+                    .last()
+                    .filter(|_| !above && !root)
+                    .map(|one| (*one).to_string()),
+                given: call.args.iter().cloned().collect(),
+                at: call.span().byte_range().start,
+            });
+        }
+        visit::visit_expr_call(self, call);
+    }
+
+    fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
+        if let Some(name) = &item.ident {
+            let mut inside = HashMap::new();
+            words(item.mac.tokens.clone(), &mut inside);
+            (self.uses).push((name.to_string(), inside.into_keys().collect()));
+        }
+        visit::visit_item_macro(self, item);
+    }
+
+    fn visit_macro(&mut self, call: &'ast syn::Macro) {
+        for one in arguments(call) {
+            // What is parsed here lives as long as this call only.
+            Code::visit_expr(self, &one);
+        }
+        let last = call.path.segments.last();
+        if last.is_some_and(|last| last.ident == "matches" || last.ident == "assert_matches") {
+            self.alternative(call.tokens.clone());
+        }
+    }
+}

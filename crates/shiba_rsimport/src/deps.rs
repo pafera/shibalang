@@ -671,7 +671,7 @@ impl Rule<'_> {
                 _ => None,
             };
             if name == "CARGO_MANIFEST_DIR" && word == "env" {
-                let text = format!("`CARGO_MANIFEST_DIR` is `{here}` now: right only for a program started in the package's directory, not for the directories above the project, and the `.rs` files there are `.shiba` files");
+                let text = format!("`CARGO_MANIFEST_DIR` is `{here}` now: right only for a program started in the package's directory, not for the directories above the project, and the `.rs` files there are `.shiba` files: where a string names one, compare it");
                 self.out.differ.push((word.span().start().line, text));
             }
             match value {

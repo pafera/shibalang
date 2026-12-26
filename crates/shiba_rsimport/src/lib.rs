@@ -41,6 +41,7 @@ mod rusqlite;
 mod scopes;
 mod selects;
 mod serdes;
+mod sources;
 mod sqlx;
 mod stds;
 mod tauri;
@@ -177,6 +178,8 @@ pub enum Kind {
     NotConverted,
     /// A manifest setting with no counterpart.
     Manifest,
+    /// It looks for Rust in a file that is shiba now.
+    Search,
 }
 
 /// One thing the port must know.
