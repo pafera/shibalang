@@ -689,6 +689,20 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
         }
     }
 
+    /// `E0722`: `body` of `def` calls `callee` with a type parameter that nothing decided.
+    /// Any layout for it is a guess, and reads memory as what it is not.
+    fn report_undecided(&mut self, def: DefId, body: &Body, callee: DefId) {
+        let call = body.blocks.iter().find(|block| {
+            matches!(&block.term, Terminator::Call { func: Operand::Const(constant), .. }
+                if matches!(&constant.kind, ConstKind::FnItem(def, _) if *def == callee))
+        });
+        let span = call.map_or(self.ctxt.pkg().def(def).span, |block| block.term_span);
+        let name = self.ctxt.pkg().def(callee).name;
+        let message =
+            format!("a type parameter of the impl or function of `{name}` is not decided here");
+        self.report_run(def, codes::E0722, message, span);
+    }
+
     /// An instance nothing runs with a type too big for the target is
     /// still emitted, for the glue that names it: it only panics.
     fn empty_unrun(&mut self) {
@@ -907,6 +921,10 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
             }
             self.scan(&body);
             for (callee, callee_substs) in callees {
+                if undecided(self.tcx(), &callee_substs) && !undecided(self.tcx(), substs) {
+                    self.report_undecided(owner, &body, callee);
+                    continue;
+                }
                 self.enqueue(callee, callee_substs);
             }
             self.report_too_deep(&body);
@@ -2139,6 +2157,10 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
             self.drop_glue(field);
         }
     }
+}
+
+fn undecided(tcx: &TyCtxt<'_>, substs: &Substs) -> bool {
+    substs.tys().any(|ty| ty.has_error(tcx))
 }
 
 /// `E1021`'s message when `ty`, or a slice's element, is too big for the target.

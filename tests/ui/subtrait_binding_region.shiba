@@ -1,0 +1,78 @@
+// What a bound binds for `'static` is not that of a shorter lifetime.
+mod by_type {
+    trait Tab<A> {
+        type Key
+        fn key(&self, a: A) -> Self::Key
+    }
+
+    trait P<'a>: Tab<&'a u8, Key = &'a u8> {}
+
+    struct F
+
+    impl<'x> Tab<&'x u8> for F {
+        type Key = &'x u8
+        fn key(&self, a: &'x u8) -> &'x u8 {
+            a
+        }
+    }
+
+    impl<'a> P<'a> for F {}
+
+    fn f<'a, T>(
+        t: &T,
+        x: &'a u8,
+    ) -> &'static u8 where T: P<'a> + Tab<&'static u8, Key = &'static u8> {
+        <T as Tab<&'a u8>>::key(t, x)
+//~ E0805 25:9
+    }
+
+    pub fn main() {}
+}
+
+mod by_lifetime {
+    trait Tab<'x> {
+        type Key
+        fn key(&self, a: &'x u8) -> Self::Key
+    }
+
+    trait P<'a>: Tab<'a, Key = &'a u8> {}
+
+    fn f<'a, T>(t: &T, x: &'a u8) -> &'static u8 where T: P<'a> + Tab<'static, Key = &'static u8> {
+        <T as Tab<'a>>::key(t, x)
+//~ E0805 41:9
+    }
+
+    pub fn main() {}
+}
+
+mod of_item {
+    trait Tab<A> {
+        type Key
+        fn key(&self, a: A) -> Self::Key
+    }
+
+    trait H<'a> {
+        type In: Tab<u8, Key = &'a u8>
+        fn get(&self) -> Self::In
+    }
+
+    // The `'a` of `H` is `'b` here, not the first lifetime of `f`.
+    fn f<'x, 'b, T>(t: T, _x: &'x u8, _b: &'b u8) -> &'x u8 where T: H<'b> {
+        t.get().key(1)
+//~ E0805 61:9
+    }
+}
+
+mod of_generic_item {
+    trait H<'t> {
+        type In<'x>: Iterator<Item = &'t String>
+        fn get<'x>(&self, x: &'x u8) -> Self::In<'x>
+    }
+
+    fn f<'p, 'q, T>(t: T, _p: &'p String, _q: &'q String) -> &'p String where T: H<'q> {
+        t.get(&3).next().unwrap()
+//~ E0805 73:9
+    }
+}
+
+fn main() {}

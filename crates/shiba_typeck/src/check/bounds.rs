@@ -5,6 +5,7 @@ use super::{
     DefKind, Diagnostic, ExprKind, Fix, GenericArg, HirExpr, HirType, ItemKind, Mutability, Region,
     SelectionError, Span, Substs, Symbol, TraitRef, Ty, TyFlags, TyKind, VarKind,
 };
+use crate::binding::Binding;
 
 impl Checker<'_, '_> {
     pub(super) fn instantiate(
@@ -124,7 +125,11 @@ impl Checker<'_, '_> {
     pub(super) fn register_adt_predicates(&mut self, adt: DefId, substs: &Substs, span: Span) {
         for (reference, bindings) in crate::adt_where::instantiate(self.ctxt, adt, substs) {
             let bindings = (bindings.into_iter())
-                .map(|(assoc, value)| (reference.self_ty, assoc, value))
+                .map(|(assoc, value)| Binding {
+                    bound: reference.clone(),
+                    assoc,
+                    value,
+                })
                 .collect();
             self.obligations.push((reference, span, bindings, None));
         }
@@ -165,13 +170,11 @@ impl Checker<'_, '_> {
         // arguments: `I: Iterator<Item = T>` decides `T` once `I` is known.
         // They travel with the obligation because the binding lives on the
         // callee while the obligation is checked in the caller's body.
-        let bindings: Vec<(Ty, DefId, Ty)> = self
+        let bindings: Vec<Binding> = self
             .ctxt
             .bindings_of(def)
             .into_iter()
-            .map(|(param, assoc, value)| {
-                (substs.subst(tcx, param), assoc, substs.subst(tcx, value))
-            })
+            .map(|binding| binding.subst(tcx, substs))
             .collect();
         // The bounds this def's own `where Self: …` clause states, so a
         // failure says which method needed what.
@@ -217,7 +220,7 @@ impl Checker<'_, '_> {
             {
                 if bindings
                     .iter()
-                    .any(|&(_, assoc, _)| pkg.def(assoc).parent == Some(sup.trait_))
+                    .any(|binding| pkg.def(binding.assoc).parent == Some(sup.trait_))
                 {
                     self.obligations.push((sup, span, bindings.clone(), None));
                 }
@@ -1413,7 +1416,7 @@ impl Checker<'_, '_> {
                 .bind_associated(&obligation, &bindings, &self.param_env);
             bindings
                 .iter()
-                .any(|&(_, _, value)| self.infcx.resolve(value).has_infer(tcx))
+                .any(|binding| self.infcx.resolve(binding.value).has_infer(tcx))
         });
         self.open_bindings = open;
     }
@@ -1435,17 +1438,15 @@ impl Checker<'_, '_> {
     pub(super) fn binding_mismatch(
         &self,
         obligation: &TraitRef,
-        bindings: &[(Ty, DefId, Ty)],
+        bindings: &[Binding],
     ) -> Option<String> {
         let tcx = self.tcx();
         let pkg = self.ctxt.pkg();
-        for &(param, assoc, value) in bindings {
-            let data = pkg.def(assoc);
-            if data.parent != Some(obligation.trait_)
-                || self.infcx.resolve(param) != obligation.self_ty
-            {
+        for binding in bindings {
+            if !(self.solver()).binds(binding, obligation, &self.param_env) {
                 continue;
             }
+            let (data, value) = (pkg.def(binding.assoc), binding.value);
             // When the caller's bounds do not decide the
             // associated type, the actual side is the projection itself
             // (`<T as Tr>::It`); a concrete required type (`It = i32`) does
@@ -1502,6 +1503,21 @@ impl Checker<'_, '_> {
                 self_ty,
                 substs: Substs::new(substs),
             };
+            // Read in the same way, so that a binding finds its own bound.
+            let bindings: Vec<Binding> = (bindings.iter())
+                .map(|binding| {
+                    let mut binding = binding.clone();
+                    binding.bound = binding.reference(self.ctxt).unwrap_or(binding.bound);
+                    let read = |ty: Ty| self.normalize(self.infcx.resolve(ty));
+                    binding.bound.self_ty = read(binding.bound.self_ty);
+                    let args = (binding.bound.substs.0.iter()).map(|arg| match *arg {
+                        GenericArg::Ty(ty) => GenericArg::Ty(read(ty)),
+                        region @ GenericArg::Region(_) => region,
+                    });
+                    binding.bound.substs = Substs::new(args.collect());
+                    binding
+                })
+                .collect();
             // `I: Iterator<Item = T>` decides `T` once `I` is known; without
             // this a binding could only check a type that was already known.
             self.solver()

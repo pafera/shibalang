@@ -13,6 +13,7 @@ use shiba_types::{
     TyKind, UintTy as TyUint,
 };
 
+use crate::binding::Binding;
 use crate::global::{AdtDef, AdtKind, FieldDef, FnSig, GlobalCtxt, OpaqueBounds, Repr, VariantDef};
 use crate::probe;
 
@@ -1406,11 +1407,9 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
     fn opaque_bounds(&mut self, id: DefId, refs: &[HirTraitRef], opaque: Ty) -> OpaqueBounds {
         let mut out = OpaqueBounds::default();
         for reference in refs {
-            out.traits.push(self.trait_ref(id, reference, opaque));
-            for binding in &reference.bindings {
-                let value = self.ty(id, &binding.ty);
-                out.bindings.push((opaque, binding.assoc, value));
-            }
+            let bound = self.trait_ref(id, reference, opaque);
+            self.bindings(id, reference, &bound, &mut out.bindings);
+            out.traits.push(bound);
         }
         out
     }
@@ -1503,26 +1502,44 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
         Some(self.ctxt.tcx().intern(TyKind::Param(index, name)))
     }
 
-    /// The `Name = Type` bindings of a definition's where-clauses, each with
-    /// the parameter it bounds: `D: Deref<Target = String>` gives
-    /// `(D, Target, String)`.
+    /// Adds what `reference`, lowered to `bound`, binds.
+    fn bindings(
+        &mut self,
+        owner: DefId,
+        reference: &HirTraitRef,
+        bound: &TraitRef,
+        out: &mut Vec<Binding>,
+    ) {
+        for binding in &reference.bindings {
+            out.push(Binding {
+                bound: bound.clone(),
+                assoc: binding.assoc,
+                value: self.ty(owner, &binding.ty),
+            });
+        }
+    }
+
+    /// The `Name = Type` bindings of a definition's where-clauses:
+    /// `D: Deref<Target = String>` gives `Target` as `String`.
     pub(crate) fn where_bindings(
         &mut self,
         owner: DefId,
         bounds: &[WhereBound],
         proj: bool,
-    ) -> Vec<(Ty, DefId, Ty)> {
+    ) -> Vec<Binding> {
         let mut out = Vec::new();
         for bound in bounds.iter().filter(|b| b.proj.is_some() == proj) {
             let self_ty = match self.bound_self_ty(owner, bound) {
                 Some(ty) => ty,
                 None => continue,
             };
-            for reference in &bound.traits {
-                for binding in &reference.bindings {
-                    let value = self.ty(owner, &binding.ty);
-                    out.push((self_ty, binding.assoc, value));
-                }
+            for reference in bound.traits.iter().filter(|of| !of.bindings.is_empty()) {
+                // `where_clauses` reports its errors.
+                let mut sink = ErrorSink::new();
+                let mut quiet = Lowerer::new(self.ctxt, &mut sink);
+                quiet.stack.clone_from(&self.stack);
+                let of = quiet.trait_ref(owner, reference, self_ty);
+                self.bindings(owner, reference, &of, &mut out);
             }
         }
         out
@@ -1534,7 +1551,7 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
         &mut self,
         id: DefId,
         refs: &[HirTraitRef],
-    ) -> (Vec<TraitRef>, Vec<(Ty, DefId, Ty)>) {
+    ) -> (Vec<TraitRef>, Vec<Binding>) {
         let pkg = self.ctxt.pkg();
         let Some(trait_) = pkg
             .def(id)
@@ -1547,16 +1564,13 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
         let mut args = vec![GenericArg::Ty(self.trait_self(trait_))];
         args.extend(self.ctxt.generics_of(trait_).identity(tcx).0);
         let self_ty = (self.ctxt).projection(trait_, args, pkg.def(id).name);
-        let bounds = refs
+        let bounds: Vec<TraitRef> = refs
             .iter()
             .map(|reference| self.trait_ref(trait_, reference, self_ty))
             .collect();
         let mut bindings = Vec::new();
-        for reference in refs {
-            for binding in &reference.bindings {
-                let value = self.ty(trait_, &binding.ty);
-                bindings.push((self_ty, binding.assoc, value));
-            }
+        for (reference, bound) in refs.iter().zip(&bounds) {
+            self.bindings(trait_, reference, bound, &mut bindings);
         }
         (bounds, bindings)
     }
@@ -1567,15 +1581,14 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
         &mut self,
         owner: DefId,
         refs: &[HirTraitRef],
-    ) -> (Vec<TraitRef>, Vec<(Ty, DefId, Ty)>) {
+    ) -> (Vec<TraitRef>, Vec<Binding>) {
         let self_ty = self.trait_self(owner);
         let mut out = Vec::with_capacity(refs.len());
         let mut bindings = Vec::new();
         for reference in refs {
-            out.push(self.trait_ref(owner, reference, self_ty));
-            for binding in &reference.bindings {
-                bindings.push((self_ty, binding.assoc, self.ty(owner, &binding.ty)));
-            }
+            let bound = self.trait_ref(owner, reference, self_ty);
+            self.bindings(owner, reference, &bound, &mut bindings);
+            out.push(bound);
         }
         (out, bindings)
     }

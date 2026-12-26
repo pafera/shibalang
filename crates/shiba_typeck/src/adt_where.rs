@@ -56,7 +56,7 @@ pub(crate) fn check(ctxt: &GlobalCtxt<'_>, scope: Scope<'_>, sink: &mut ErrorSin
             named.push((reference.self_ty, data.span));
             named.extend(reference.substs.tys().map(|ty| (ty, data.span)));
         }
-        named.extend((ctxt.own_bindings(id).iter()).map(|&(_, _, value)| (value, data.span)));
+        named.extend((ctxt.own_bindings(id).iter()).map(|binding| (binding.value, data.span)));
         if named.is_empty() {
             continue;
         }
@@ -154,8 +154,8 @@ fn adt_bounds(ctxt: &GlobalCtxt<'_>, ty: Ty, span: Span, out: &mut Vec<Wanted>) 
                 adt_bounds(ctxt, arg, span, out);
             }
         }
-        for &(_, _, value) in &bounds.bindings {
-            adt_bounds(ctxt, value, span, out);
+        for binding in &bounds.bindings {
+            adt_bounds(ctxt, binding.value, span, out);
         }
     }
 }
@@ -171,9 +171,17 @@ pub(crate) fn instantiate(
         return Vec::new();
     }
     let tcx = ctxt.tcx();
-    let pkg = ctxt.pkg();
     let bindings = ctxt.own_bindings(adt);
     let mut out = Vec::new();
+    // A binding may be of a supertrait of the bound: `T: Sub<Key = u8>`.
+    let declared: Vec<Option<TraitRef>> =
+        (bindings.iter().map(|binding| binding.reference(ctxt))).collect();
+    let mut predicates: Vec<&TraitRef> = predicates.iter().collect();
+    for bound in declared.iter().flatten() {
+        if !predicates.contains(&bound) {
+            predicates.push(bound);
+        }
+    }
     for predicate in predicates {
         let reference = TraitRef {
             trait_: predicate.trait_,
@@ -184,11 +192,9 @@ pub(crate) fn instantiate(
                     .collect(),
             ),
         };
-        let own = (bindings.iter())
-            .filter(|&&(param, assoc, _)| {
-                param == predicate.self_ty && pkg.def(assoc).parent == Some(predicate.trait_)
-            })
-            .map(|&(_, assoc, value)| (assoc, substs.subst(tcx, value)))
+        let own = (bindings.iter().zip(&declared))
+            .filter(|(_, bound)| bound.as_ref() == Some(predicate))
+            .map(|(binding, _)| (binding.assoc, substs.subst(tcx, binding.value)))
             .collect();
         out.push((reference, own));
     }

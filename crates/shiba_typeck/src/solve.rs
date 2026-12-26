@@ -10,6 +10,7 @@ use shiba_types::{
     FloatTy, Folder, GenericArg, IntTy, Memo, Region, Substs, TraitRef, Ty, TyCtxt, TyFlags, TyKind,
 };
 
+use crate::binding::Binding;
 use crate::global::{GlobalCtxt, Scope};
 use crate::impls::alike;
 use crate::infer::{ClosureKind, InferCtxt, VarKind};
@@ -96,9 +97,9 @@ pub struct Solver<'a, 'pkg> {
     closures: &'a FxHashMap<DefId, ClosureKind>,
     /// The closure signatures of the body being checked, if any.
     sigs: Option<&'a FxHashMap<DefId, (Vec<Ty>, Ty)>>,
-    /// What the body's where-clauses bind an associated type to, as
-    /// (parameter, associated type, value): `D: Deref<Target = String>`.
-    bindings: &'a [(Ty, DefId, Ty)],
+    /// What the body's where-clauses bind an associated type to:
+    /// `D: Deref<Target = String>`.
+    bindings: &'a [Binding],
     /// The item whose `Param`s these are, for their `?Sized`.
     owner: Option<DefId>,
     /// Method lookup passes over the inherent methods `owner` may not name.
@@ -125,6 +126,16 @@ pub struct Solver<'a, 'pkg> {
     defaults: RefCell<Option<(Symbol, NamedMethods)>>,
     /// The search passed the limit: all of it is an overflow, as in rustc.
     overflowed: Cell<bool>,
+    /// The associated types that [`Self::normalize`] is replacing, each met in the last.
+    expanding: RefCell<Vec<Ty>>,
+    /// They have no end: the rest is left as it is.
+    endless: Cell<bool>,
+    /// What the outermost of those calls has replaced so far, and with which bounds: each
+    /// binding's arguments name the associated types before it again.
+    replaced: RefCell<FxHashMap<Ty, Ty>>,
+    replaced_with: Cell<Option<*const TraitRef>>,
+    /// How often one was left as it is because it needs itself.
+    cycles: Cell<u32>,
     /// What a callable's signature is read through, for a caller whose types
     /// name what is behind each `-> impl Trait`.
     reveal: Option<&'a dyn Fn(Ty) -> Ty>,
@@ -170,6 +181,11 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             named: RefCell::default(),
             defaults: RefCell::default(),
             overflowed: Cell::new(false),
+            expanding: RefCell::default(),
+            endless: Cell::new(false),
+            replaced: RefCell::default(),
+            replaced_with: Cell::new(None),
+            cycles: Cell::new(0),
             reveal: None,
         }
     }
@@ -191,7 +207,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
     /// This solver, also reading the associated types the owner's where-clauses
     /// bind.
     #[must_use]
-    pub fn with_bindings(mut self, bindings: &'a [(Ty, DefId, Ty)]) -> Solver<'a, 'pkg> {
+    pub fn with_bindings(mut self, bindings: &'a [Binding]) -> Solver<'a, 'pkg> {
         self.bindings = bindings;
         self
     }
@@ -224,13 +240,13 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         let pkg = self.ctxt.pkg();
         let ty = self.infcx.resolve(ty);
         // `where Self: Sized` or a `Sized` supertrait re-adds the bound.
-        let bound_sized = || {
+        let bound_sized = |ty: Ty| {
             let sized = self.ctxt.lang_item("Sized");
             (param_env.iter())
                 .any(|bound| Some(bound.trait_) == sized && self.infcx.resolve(bound.self_ty) == ty)
         };
         match tcx.kind(ty) {
-            TyKind::Param(..) | TyKind::Projection { .. } if bound_sized() => false,
+            TyKind::Param(..) | TyKind::Projection { .. } if bound_sized(ty) => false,
             TyKind::Param(index, _) => {
                 let mut current = self.owner;
                 while let Some(id) = current {
@@ -250,10 +266,15 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 }
                 false
             }
-            TyKind::Projection { trait_, name, .. } => {
+            TyKind::Projection { .. } => {
                 let normal = self.normalize(ty, param_env);
-                if normal != ty {
+                // One that is still a projection is not normalized again: an endless impl
+                // would give a longer one each time.
+                let TyKind::Projection { trait_, name, .. } = tcx.kind(normal) else {
                     return self.is_unsized(normal, param_env);
+                };
+                if normal != ty && bound_sized(normal) {
+                    return false;
                 }
                 pkg.children(trait_).iter().any(|&item| {
                     let data = pkg.def(item);
@@ -727,20 +748,19 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 }
             }
             // A parameter only a binding names: `T` in `where I: Iterator<Item = T>`.
-            for (param, assoc, value) in self.ctxt.bindings_of(id) {
-                if open(param, bindings) || !open(value, bindings) {
+            for binding in self.ctxt.bindings_of(id) {
+                let value = binding.value;
+                if open(binding.bound.self_ty, bindings) || !open(value, bindings) {
                     continue;
                 }
-                let data = self.ctxt.pkg().def(assoc);
-                let Some(predicate) = self.ctxt.predicates_of(id).iter().find(|predicate| {
-                    Some(predicate.trait_) == data.parent && predicate.self_ty == param
-                }) else {
+                let data = self.ctxt.pkg().def(binding.assoc);
+                let Some(predicate) = binding.reference(self.ctxt) else {
                     continue;
                 };
                 if predicate.substs.tys().any(|ty| open(ty, bindings)) {
                     continue;
                 }
-                let reference = self.substitute(predicate, &self.substs_of(id, bindings));
+                let reference = self.substitute(&predicate, &self.substs_of(id, bindings));
                 // `I: Iterator` with no `Item = …`: `T` is `<I as Iterator>::Item`.
                 let Some(actual) = self
                     .assoc_type_of(&reference, data.name.as_str(), param_env)
@@ -1403,43 +1423,36 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
     /// `T` whose sum is a `String`. A type not known yet passes.
     fn bindings_hold(&self, id: DefId, substs: &Substs, param_env: &[TraitRef]) -> bool {
         let tcx = self.tcx();
-        let predicates = self.ctxt.predicates_of(id);
-        self.ctxt
-            .bindings_of(id)
-            .into_iter()
-            .all(|(param, assoc, value)| {
-                let data = self.ctxt.pkg().def(assoc);
-                let value = self.infcx.resolve(substs.subst(tcx, value));
-                let value = self.normalize(value, param_env);
-                predicates
-                    .iter()
-                    .filter(|bound| Some(bound.trait_) == data.parent && bound.self_ty == param)
-                    .all(|bound| {
-                        let reference = self.substitute(bound, substs);
-                        let name = data.name;
-                        let found = self
-                            .assoc_type_of(&reference, name.as_str(), param_env)
-                            // Only a body's solver knows what its bounds bind.
-                            .or_else(|| {
-                                self.owner?;
-                                self.param_projection(&reference, name, param_env)
-                            });
-                        let Some(found) = found else {
-                            return true;
-                        };
-                        let found = self.normalize(self.infcx.resolve(found), param_env);
-                        if found.has_error(tcx) || value.has_error(tcx) {
-                            return true;
-                        }
-                        if found.has_infer(tcx) || value.has_infer(tcx) {
-                            return found.has_params(tcx)
-                                || value.has_params(tcx)
-                                || probe::match_ty(self.ctxt, found, value, &mut []);
-                        }
-                        let erased = |ty: Ty| crate::impls::Erase.fold_ty(tcx, ty);
-                        erased(found) == erased(value)
-                    })
-            })
+        self.ctxt.bindings_of(id).into_iter().all(|binding| {
+            let value = self.infcx.resolve(substs.subst(tcx, binding.value));
+            let value = self.normalize(value, param_env);
+            let Some(bound) = binding.reference(self.ctxt) else {
+                return true;
+            };
+            let reference = self.substitute(&bound, substs);
+            let name = self.ctxt.pkg().def(binding.assoc).name;
+            let found = self
+                .assoc_type_of(&reference, name.as_str(), param_env)
+                // Only a body's solver knows what its bounds bind.
+                .or_else(|| {
+                    self.owner?;
+                    self.param_projection(&reference, name, param_env)
+                });
+            let Some(found) = found else {
+                return true;
+            };
+            let found = self.normalize(self.infcx.resolve(found), param_env);
+            if found.has_error(tcx) || value.has_error(tcx) {
+                return true;
+            }
+            if found.has_infer(tcx) || value.has_infer(tcx) {
+                return found.has_params(tcx)
+                    || value.has_params(tcx)
+                    || probe::match_ty(self.ctxt, found, value, &mut []);
+            }
+            let erased = |ty: Ty| crate::impls::Erase.fold_ty(tcx, ty);
+            erased(found) == erased(value)
+        })
     }
 
     /// Whether `a` and `b`, not known in full, are of two kinds or two named types whatever
@@ -1727,7 +1740,11 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             ImplSource::Param(_) => {
                 let self_ty = self.infcx.resolve(reference.self_ty);
                 // `<I as IntoIterator>::Item` is `T` under `Item = T`.
-                self.binding(self_ty, reference.trait_, name)
+                let reference = TraitRef {
+                    self_ty,
+                    ..reference.clone()
+                };
+                self.binding(&reference, name, param_env)
                     .map(|ty| self.normalize(ty, param_env))
             }
             // `dyn Iterator<Item = u32>`: what the `dyn` binds.
@@ -1826,25 +1843,49 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         Some(self.ctxt.projection(reference.trait_, args, name))
     }
 
-    /// What a where-clause binds the associated type `name` of `trait_` to for
-    /// the parameter `param`, if one does.
-    fn binding(&self, param: Ty, trait_: DefId, name: &str) -> Option<Ty> {
+    /// What a where-clause binds the associated type `name` of `reference` to, if one with
+    /// the same arguments does. One whose arguments are not known yet has none.
+    fn binding(&self, reference: &TraitRef, name: &str, param_env: &[TraitRef]) -> Option<Ty> {
         let pkg = self.ctxt.pkg();
-        if let TyKind::Opaque(def, index, substs) = self.tcx().kind(param) {
-            let bounds = self.ctxt.opaque_bounds(def, index, &substs);
-            let found = bounds.bindings.iter().find(|&&(_, assoc, _)| {
-                let data = pkg.def(assoc);
-                data.name.as_str() == name && data.parent == Some(trait_)
-            });
-            return found.map(|&(_, _, value)| value);
+        let of = |bindings: &[Binding]| {
+            (bindings.iter())
+                .find(|binding| {
+                    pkg.def(binding.assoc).name.as_str() == name
+                        && self.binds(binding, reference, param_env)
+                })
+                .map(|binding| binding.value)
+        };
+        if let TyKind::Opaque(def, index, substs) = self.tcx().kind(reference.self_ty) {
+            let bounds = self.ctxt.opaque_bounds(def, index, &substs).bindings;
+            let bounds: Vec<Binding> =
+                (bounds.iter().map(|binding| binding.of(reference.self_ty))).collect();
+            return of(&bounds);
         }
-        let found = self.bindings.iter().find(|&&(bound, assoc, _)| {
-            let data = pkg.def(assoc);
-            data.name.as_str() == name
-                && data.parent == Some(trait_)
-                && alike(self.tcx(), bound, param)
-        });
-        found.map(|&(_, _, value)| value)
+        of(self.bindings)
+    }
+
+    /// Whether `binding` is of `reference`: of its trait, for its type and arguments.
+    pub fn binds(&self, binding: &Binding, reference: &TraitRef, param_env: &[TraitRef]) -> bool {
+        if self.ctxt.pkg().def(binding.assoc).parent != Some(reference.trait_) {
+            return false;
+        }
+        let same = |a: Ty, b: Ty| {
+            let erased = |ty: Ty| crate::impls::Erase.fold_ty(self.tcx(), self.infcx.resolve(ty));
+            let (a, b) = (erased(a), erased(b));
+            if a == b {
+                return true;
+            }
+            // `T: Tab<T::Item>` is asked for as `Tab<u32>` where `T::Item` is that.
+            let open = |ty: Ty| self.tcx().flags(ty).intersects(TyFlags::PROJECTION);
+            let known = |ty: Ty| erased(self.normalize(ty, param_env));
+            (open(a) || open(b)) && known(a) == known(b)
+        };
+        // The bound's type first: most are of another parameter.
+        same(binding.bound.self_ty, reference.self_ty)
+            && binding.reference(self.ctxt).is_some_and(|bound| {
+                bound.substs.tys().count() == reference.substs.tys().count()
+                    && (bound.substs.tys().zip(reference.substs.tys())).all(|(a, b)| same(a, b))
+            })
     }
 
     /// Unify what a where-clause binds an associated type to with what the
@@ -1857,17 +1898,16 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
     pub fn bind_associated(
         &self,
         obligation: &TraitRef,
-        bindings: &[(Ty, DefId, Ty)],
+        bindings: &[Binding],
         param_env: &[TraitRef],
     ) -> bool {
-        let self_ty = self.infcx.resolve(obligation.self_ty);
         let pkg = self.ctxt.pkg();
         let mut bound = false;
-        for &(param, assoc, value) in bindings {
-            let data = pkg.def(assoc);
-            if data.parent != Some(obligation.trait_) || self.infcx.resolve(param) != self_ty {
+        for binding in bindings {
+            if !self.binds(binding, obligation, param_env) {
                 continue;
             }
+            let (data, value) = (pkg.def(binding.assoc), binding.value);
             let Some(actual) = self.assoc_type_of(obligation, data.name.as_str(), param_env) else {
                 continue;
             };
@@ -1887,12 +1927,39 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         if !self.tcx().flags(ty).intersects(TyFlags::PROJECTION) {
             return ty;
         }
+        let outermost = self.replaced_with.get().is_none();
+        if outermost {
+            self.endless.set(false);
+            self.replaced_with.set(Some(param_env.as_ptr()));
+            if self.depth.get() == 0 {
+                self.overflowed.set(false);
+            }
+        }
         struct Normalizer<'s, 'a, 'pkg> {
             solver: &'s Solver<'a, 'pkg>,
             param_env: &'s [TraitRef],
         }
         impl Folder for Normalizer<'_, '_, '_> {
             fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+                if !tcx.flags(ty).intersects(TyFlags::PROJECTION) {
+                    return ty;
+                }
+                let solver = self.solver;
+                let same = solver.replaced_with.get() == Some(self.param_env.as_ptr());
+                if let Some(&known) = solver.replaced.borrow().get(&ty).filter(|_| same) {
+                    return known;
+                }
+                let before = solver.cycles.get();
+                let found = self.replace(tcx, ty);
+                // One cut short in a cycle is only right inside of it.
+                if same && solver.cycles.get() == before {
+                    solver.replaced.borrow_mut().insert(ty, found);
+                }
+                found
+            }
+        }
+        impl Normalizer<'_, '_, '_> {
+            fn replace(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
                 let ty = shiba_types::fold_ty(self, tcx, ty);
                 let TyKind::Projection {
                     trait_,
@@ -1905,26 +1972,58 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 let Some(self_ty) = substs.ty(0) else {
                     return ty;
                 };
+                // One that needs itself stays as it is, and so do those that go on for ever.
+                {
+                    let mut expanding = self.solver.expanding.borrow_mut();
+                    if expanding.len() >= DEPTH_LIMIT as usize {
+                        self.solver.endless.set(true);
+                    }
+                    if self.solver.endless.get() || expanding.contains(&ty) {
+                        self.solver.cycles.set(self.solver.cycles.get() + 1);
+                        return ty;
+                    }
+                    expanding.push(ty);
+                }
+                let found = self.expand(ty, trait_, self_ty, &substs, name);
+                self.solver.expanding.borrow_mut().pop();
+                found
+            }
+
+            /// What the associated type `ty`, `<self_ty as trait_>::name`, is.
+            fn expand(
+                &self,
+                ty: Ty,
+                trait_: DefId,
+                self_ty: Ty,
+                substs: &Substs,
+                name: Symbol,
+            ) -> Ty {
+                let tcx = self.solver.tcx();
                 // A bound parameter's associated type is what its where-clause
                 // binds it to: `D: Deref<Target = String>` decides
                 // `<D as Deref>::Target` without any impl.
-                if matches!(
-                    tcx.kind(self_ty),
-                    TyKind::Param(..) | TyKind::Opaque(..) | TyKind::Projection { .. }
-                ) {
-                    if let Some(value) = self.solver.binding(self_ty, trait_, name.as_str()) {
-                        return self.solver.normalize(value, self.param_env);
-                    }
-                }
-                let (args, own) = self.solver.ctxt.split_projection(trait_, name, &substs);
+                let (args, own) = self.solver.ctxt.split_projection(trait_, name, substs);
                 let reference = TraitRef {
                     trait_,
                     self_ty,
                     substs: Substs::new(args.iter().skip(1).copied().collect()),
                 };
-                let Some(resolved) =
-                    (self.solver).assoc_type_at(&reference, name.as_str(), own, self.param_env)
-                else {
+                if matches!(
+                    tcx.kind(self_ty),
+                    TyKind::Param(..) | TyKind::Opaque(..) | TyKind::Projection { .. }
+                ) {
+                    let value = (self.solver).binding(&reference, name.as_str(), self.param_env);
+                    if let Some(value) = value {
+                        return self.solver.normalize(value, self.param_env);
+                    }
+                }
+                let resolved =
+                    (self.solver).assoc_type_at(&reference, name.as_str(), own, self.param_env);
+                // Each of the others would end there as well, after as long a search.
+                if self.solver.overflowed.get() {
+                    self.solver.endless.set(true);
+                }
+                let Some(resolved) = resolved else {
                     return ty;
                 };
                 // An impl that names its own associated type: leave the cycle
@@ -1935,11 +2034,16 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 self.solver.normalize(resolved, self.param_env)
             }
         }
-        Normalizer {
+        let found = Normalizer {
             solver: self,
             param_env,
         }
-        .fold_ty(self.tcx(), ty)
+        .fold_ty(self.tcx(), ty);
+        if outermost {
+            self.replaced_with.set(None);
+            self.replaced.borrow_mut().clear();
+        }
+        found
     }
 
     /// `ty`'s `Deref::Target` when `ty` is a struct or enum other than `Box`
@@ -3912,14 +4016,11 @@ fn supertrait_mismatch(
     let (ctxt, tcx) = (solver.ctxt, solver.tcx());
     for bound in crate::check::elaborate(ctxt, vec![reference.clone()]) {
         let substs = crate::check::trait_substs(ctxt, &bound);
-        for &(ty, assoc, value) in ctxt.own_bindings(bound.trait_) {
-            let data = ctxt.pkg().def(assoc);
-            let value = solver.normalize(substs.subst(tcx, value), env);
-            for want in ctxt.predicates_of(bound.trait_) {
-                if Some(want.trait_) != data.parent || want.self_ty != ty {
-                    continue;
-                }
-                let want = solver.substitute(want, &substs);
+        for binding in ctxt.own_bindings(bound.trait_) {
+            let data = ctxt.pkg().def(binding.assoc);
+            let value = solver.normalize(substs.subst(tcx, binding.value), env);
+            if let Some(want) = binding.reference(ctxt) {
+                let want = solver.substitute(&want, &substs);
                 let found = match solver.assoc_type_in(&want, data.name, &[], env) {
                     Some(found) => found,
                     // Reported as an unmet supertrait.

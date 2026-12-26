@@ -12,6 +12,7 @@ use shiba_types::{
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::binding::Binding;
 use crate::global::{GlobalCtxt, Scope};
 use crate::infer::InferCtxt;
 use crate::lower::OwnLifetimes;
@@ -301,7 +302,7 @@ fn check_assoc_bounds(
 }
 
 /// Bounds, their bindings, and the arguments they are read at.
-type Wanted<'a> = (&'a [TraitRef], &'a [(Ty, DefId, Ty)], shiba_types::Substs);
+type Wanted<'a> = (&'a [TraitRef], &'a [Binding], shiba_types::Substs);
 
 /// [`check_assoc_bounds`] for given bounds and bindings, in terms of
 /// `substs`' parameters, under `env`'s where-clauses.
@@ -357,16 +358,14 @@ fn check_bounds(
         }
     }
     // `Iterator<Item = u32>`: the value's `Item` is `u32`.
-    for &(_, assoc, bound) in bindings {
-        let data = pkg.def(assoc);
-        let Some(trait_) = data.parent else {
-            continue;
-        };
-        let Some(obligation) = bounds.iter().find(|bound| bound.trait_ == trait_) else {
+    for binding in bindings {
+        let data = pkg.def(binding.assoc);
+        let bound = binding.value;
+        let Some(obligation) = binding.reference(ctxt) else {
             continue;
         };
         let obligation = TraitRef {
-            trait_,
+            trait_: obligation.trait_,
             self_ty: value,
             substs: shiba_types::Substs::new(
                 obligation
@@ -443,12 +442,14 @@ fn check_method(
     // parameter named after it.
     let trait_own = ctxt.generics_of(reference.trait_).params.len() as u32;
     let want_generics = ctxt.generics_of(wanted);
+    // `I: DoubleEndedIterator` says what `<I as Iterator>::Item` is too.
+    let impl_env = crate::check::param_env(ctxt, id);
     let mut folder = ToImpl {
         ctxt,
         reference,
         impl_id: id,
         trait_own,
-        impl_env: ctxt.predicates_of(id),
+        impl_env: &impl_env,
         impl_bindings: crate::check::body_bindings(ctxt, id),
         want_own: want_generics
             .params
@@ -487,9 +488,10 @@ fn check_method(
     }
     // `<Self as Tr>::X` in the impl's signature is the impl's `X`.
     let param_env = crate::check::param_env(ctxt, method);
+    let param_bindings = crate::check::body_bindings(ctxt, method);
     let infcx = InferCtxt::new(tcx);
     let closures = FxHashMap::default();
-    let solver = Solver::new(ctxt, &infcx, &closures);
+    let solver = Solver::new(ctxt, &infcx, &closures).with_bindings(&param_bindings);
     let mut regions = Regions::new(ctxt, wanted, method);
     let mut mark = Mark::default();
     let count = want.inputs.len();
@@ -692,7 +694,7 @@ struct ToImpl<'a, 'pkg> {
     /// can be normalized.
     impl_env: &'a [TraitRef],
     /// The associated types those where-clauses bind.
-    impl_bindings: Vec<(Ty, DefId, Ty)>,
+    impl_bindings: Vec<Binding>,
     trait_own: u32,
     /// The trait method's own parameters, by index and name.
     want_own: Vec<(u32, Symbol)>,

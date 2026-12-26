@@ -422,14 +422,20 @@ impl Build<'_, '_> {
             };
             self.prove(&bound, &Substs::empty(), 0);
         }
-        for (_, assoc, value) in bounds.bindings {
-            let data = self.ctxt.pkg().def(assoc);
-            let Some(trait_) = data.parent else { continue };
-            let args = (bounds.traits.iter())
-                .find(|bound| bound.trait_ == trait_)
-                .map_or(Vec::new(), |bound| bound.substs.tys().collect());
+        for binding in bounds.bindings {
+            let (data, value) = (self.ctxt.pkg().def(binding.assoc), binding.value);
+            let Some(of) = binding.reference(self.ctxt) else {
+                continue;
+            };
+            // The bound itself has its regions.
+            let same = |bound: &&TraitRef| {
+                bound.trait_ == of.trait_
+                    && (bound.substs.tys().map(|ty| erase(tcx, ty)))
+                        .eq(of.substs.tys().map(|ty| erase(tcx, ty)))
+            };
+            let args = bounds.traits.iter().find(same).unwrap_or(&of).substs.tys();
             let own = std::iter::once(have).chain(args).map(GenericArg::Ty);
-            let item = (self.ctxt).projection(trait_, own.collect(), data.name);
+            let item = (self.ctxt).projection(of.trait_, own.collect(), data.name);
             let item = self.put(item, &Substs::empty());
             let item = self.normalize(item);
             // `Iterator<Item = impl Get<..>>` has one more in the value.
@@ -507,9 +513,12 @@ impl Build<'_, '_> {
     /// The associated types `def`'s bounds bind, at `substs`.
     pub(super) fn bound_items(&mut self, def: DefId, substs: &Substs) {
         let tcx = self.tcx();
-        for (param, assoc, value) in self.ctxt.bindings_of(def) {
-            let data = self.ctxt.pkg().def(assoc);
-            let Some(trait_) = data.parent else { continue };
+        for binding in self.ctxt.bindings_of(def) {
+            let (param, value) = (binding.bound.self_ty, binding.value);
+            let data = self.ctxt.pkg().def(binding.assoc);
+            let Some(bound) = binding.reference(self.ctxt) else {
+                continue;
+            };
             let self_ty = substs.subst(tcx, param);
             let value = match self.given {
                 Some(Given {
@@ -521,20 +530,12 @@ impl Build<'_, '_> {
             if !self.regions(self_ty) && !self.regions(value) {
                 continue;
             }
-            // The trait's other arguments are in the predicate.
             let mut args = vec![GenericArg::Ty(self_ty)];
-            if let Some(bound) = self
-                .ctxt
-                .predicates_of(def)
-                .iter()
-                .find(|bound| bound.trait_ == trait_ && bound.self_ty == param)
-            {
-                for ty in bound.substs.tys() {
-                    let ty = self.put(ty, substs);
-                    args.push(GenericArg::Ty(ty));
-                }
+            for ty in bound.substs.tys() {
+                let ty = self.put(ty, substs);
+                args.push(GenericArg::Ty(ty));
             }
-            let have = self.ctxt.projection(trait_, args, data.name);
+            let have = self.ctxt.projection(bound.trait_, args, data.name);
             let have = self.put(have, &Substs::empty());
             let have = self.normalize(have);
             let value = self.normalize(value);
@@ -772,6 +773,13 @@ impl Build<'_, '_> {
             substs: Substs(substs),
             ..own.clone()
         })
+    }
+
+    /// Whether `binding` is of `reference`, whose regions are erased.
+    pub(super) fn binds(&self, binding: &shiba_typeck::Binding, reference: &TraitRef) -> bool {
+        Solver::new(self.ctxt, &self.infcx, &self.kinds)
+            .with_bindings(&self.bindings)
+            .binds(binding, reference, &self.env_erased)
     }
 
     pub(super) fn select(&mut self, trait_: DefId, self_ty: Ty, args: &[Ty]) -> Option<ImplSource> {

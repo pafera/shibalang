@@ -5,6 +5,7 @@ use shiba_diag::{codes, Diagnostic, ErrorSink};
 use shiba_hir::{DefId, DefKind};
 use shiba_types::{Ty, TyKind};
 
+use crate::binding::Binding;
 use crate::global::{GlobalCtxt, Scope};
 
 /// How many type nodes `ty` has, counting ADT arguments, tuple items and
@@ -136,8 +137,8 @@ pub(crate) fn sized_args(ctxt: &GlobalCtxt<'_>, scope: Scope<'_>, sink: &mut Err
                 check_ty(ctxt, arg, data.span, sink);
             }
         }
-        for (_, _, value) in ctxt.own_bindings(id) {
-            check_ty(ctxt, *value, data.span, sink);
+        for &Binding { value, .. } in ctxt.own_bindings(id) {
+            check_ty(ctxt, value, data.span, sink);
         }
         // A `const`, `static` or associated const names a type too.
         if matches!(
@@ -217,7 +218,7 @@ fn check_ty(ctxt: &GlobalCtxt<'_>, ty: Ty, span: shiba_span::Span, sink: &mut Er
                     check_ty(ctxt, arg, span, sink);
                 }
             }
-            for (_, _, value) in bounds.bindings {
+            for Binding { value, .. } in bounds.bindings {
                 check_ty(ctxt, value, span, sink);
             }
         }

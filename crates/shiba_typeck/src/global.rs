@@ -17,6 +17,7 @@ use shiba_span::FileId;
 use shiba_span::Span;
 use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyCtxt, TyFlags, TyKind, TyStore};
 
+use crate::binding::Binding;
 use crate::infer::{ClosureKind, TypeckResults};
 use crate::lower::{int_ty, uint_ty, Lowerer};
 use crate::variances::{Guess, Variances};
@@ -139,7 +140,7 @@ pub struct FnSig {
 #[derive(Debug, Clone, Default)]
 pub struct OpaqueBounds {
     pub traits: Vec<TraitRef>,
-    pub bindings: Vec<(Ty, DefId, Ty)>,
+    pub bindings: Vec<Binding>,
 }
 
 /// The generic parameters of one definition.
@@ -296,7 +297,7 @@ pub struct GlobalCtxt<'pkg> {
     sigs: FxHashMap<DefId, FnSig>,
     predicates: FxHashMap<DefId, Vec<TraitRef>>,
     /// The `Name = Type` bindings of each definition's where-clauses.
-    bindings: FxHashMap<DefId, Vec<(Ty, DefId, Ty)>>,
+    bindings: FxHashMap<DefId, Vec<Binding>>,
     /// The bounds of each `impl Trait` a function returns, in the order its
     /// return type writes them.
     opaques: FxHashMap<DefId, Vec<OpaqueBounds>>,
@@ -359,7 +360,7 @@ pub struct Detached {
     types: FxHashMap<DefId, Ty>,
     sigs: FxHashMap<DefId, FnSig>,
     predicates: FxHashMap<DefId, Vec<TraitRef>>,
-    bindings: FxHashMap<DefId, Vec<(Ty, DefId, Ty)>>,
+    bindings: FxHashMap<DefId, Vec<Binding>>,
     opaques: FxHashMap<DefId, Vec<OpaqueBounds>>,
     impl_traits: FxHashMap<DefId, TraitRef>,
     trait_impls: FxHashMap<DefId, Vec<DefId>>,
@@ -396,7 +397,7 @@ pub struct StdGlobal {
     types: FxHashMap<DefId, Ty>,
     sigs: FxHashMap<DefId, FnSig>,
     predicates: FxHashMap<DefId, Vec<TraitRef>>,
-    bindings: FxHashMap<DefId, Vec<(Ty, DefId, Ty)>>,
+    bindings: FxHashMap<DefId, Vec<Binding>>,
     opaques: FxHashMap<DefId, Vec<OpaqueBounds>>,
     impl_traits: FxHashMap<DefId, TraitRef>,
     adts: FxHashMap<DefId, AdtDef>,
@@ -1105,9 +1106,12 @@ impl<'pkg> GlobalCtxt<'pkg> {
             let show = |r: &TraitRef| format!("{:?} {}", r.trait_, r.display(&self.tcx));
             refs.iter().map(show).collect()
         };
-        let binds = |list: &[(Ty, DefId, Ty)]| -> Vec<(String, DefId, String)> {
+        let binds = |list: &[Binding]| -> Vec<(String, DefId, String)> {
             list.iter()
-                .map(|&(a, id, b)| (text(a), id, text(b)))
+                .map(|b| {
+                    let bound = format!("{:?} {}", b.bound.trait_, b.bound.display(&self.tcx));
+                    (text(b.bound.self_ty) + &bound, b.assoc, text(b.value))
+                })
                 .collect()
         };
         fn sorted<K: Ord + std::fmt::Debug, V: std::fmt::Debug>(
@@ -1526,7 +1530,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
             bindings: bounds
                 .bindings
                 .iter()
-                .map(|&(ty, assoc, value)| (substs.subst(tcx, ty), assoc, substs.subst(tcx, value)))
+                .map(|binding| binding.subst(tcx, substs))
                 .collect(),
         }
     }
@@ -1657,8 +1661,8 @@ impl<'pkg> GlobalCtxt<'pkg> {
     }
 
     /// The associated types a definition's where-clauses bind, its parents'
-    /// included, as (parameter, associated type, its value).
-    pub fn bindings_of(&self, def: DefId) -> Vec<(Ty, DefId, Ty)> {
+    /// included.
+    pub fn bindings_of(&self, def: DefId) -> Vec<Binding> {
         let mut out = Vec::new();
         let mut current = Some(def);
         while let Some(id) = current {
@@ -1769,7 +1773,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
     }
 
     /// The associated types `def`'s own bounds bind, without its parents'.
-    pub fn own_bindings(&self, def: DefId) -> &[(Ty, DefId, Ty)] {
+    pub fn own_bindings(&self, def: DefId) -> &[Binding] {
         self.bindings.get(&def).map_or(&[], Vec::as_slice)
     }
 

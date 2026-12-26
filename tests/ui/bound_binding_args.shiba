@@ -1,0 +1,46 @@
+// What one bound binds says nothing of the same trait with other arguments.
+trait Tab<A> {
+    type Key
+    fn key(&self) -> Self::Key
+}
+
+struct F
+
+static ONE: i32 = 1
+
+impl Tab<i32> for F {
+    type Key = &'static i32
+    fn key(&self) -> &'static i32 {
+        &ONE
+    }
+}
+
+impl Tab<String> for F {
+    type Key = u64
+    fn key(&self) -> u64 {
+        4096
+    }
+}
+
+trait Two: Tab<i32, Key = &'static i32> + Tab<String> {}
+
+fn unknown<T>(t: &T) -> &'static i32 where T: ?Sized + Two {
+    <T as Tab<String>>::key(t)
+//~ E0710 28:5
+}
+
+fn argument<A, T>(t: &T) -> &'static i32 where T: Tab<i32, Key = &'static i32> + Tab<A> {
+    <T as Tab<A>>::key(t)
+//~ E0710 33:5
+}
+
+fn made() -> impl Tab<i32, Key = &'static i32> + Tab<String> {
+    F
+}
+
+fn main() {
+    let f = made()
+    let k: &'static i32 = <_ as Tab<String>>::key(&f)
+//~ E0710 43:27
+    println("{k}")
+}

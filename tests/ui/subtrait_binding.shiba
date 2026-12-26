@@ -1,0 +1,97 @@
+// A binding through a supertrait or a nested bound that does not hold.
+mod impls {
+    trait It {
+        type Out
+    }
+
+    trait Back: It {}
+
+    struct S
+
+    struct R
+
+    impl It for S {
+        type Out = i64
+    }
+
+    impl Back for S {}
+
+    impl It for R {
+        type Out = String
+    }
+
+    impl Back for R {}
+
+    struct W<I>(I)
+
+    trait Go {
+        fn go(&self) -> u8
+    }
+
+    impl<I> Go for W<I> where I: Back<Out = String> {
+        fn go(&self) -> u8 {
+            1
+        }
+    }
+
+    fn need<G>(g: G) -> u8 where G: Go {
+        g.go()
+    }
+
+    pub fn main() {
+        println("{}", need(W(R)))
+        println("{}", need(W(S)))
+//~ E0744 43:23
+    }
+}
+
+mod nested {
+    trait Src<A> {
+        type Item
+    }
+
+    trait Tab<A> {
+        type Key
+    }
+
+    trait H {
+        type Q
+        type S: Src<Self::Q, Item = u32>
+    }
+
+    struct F
+
+    struct G
+
+    impl Src<u16> for F {
+        type Item = u32
+    }
+
+    impl Tab<u32> for G {
+        type Key = u64
+    }
+
+    impl H for F {
+        type Q = u16
+        type S = F
+    }
+
+    fn need<X, T>(
+        x: &X,
+        t: T,
+        k: <T as Tab<<X::S as Src<X::Q>>::Item>>::Key,
+    ) -> String where X: H, T: Tab<<X::S as Src<X::Q>>::Item, Key = String> {
+        k
+    }
+
+    fn top<X>(x: X) -> String where X: H<Q = u16> {
+        need(&x, G, 4096u64)
+//~ E0744 88:9
+    }
+
+    pub fn main() {
+        println("{}", top(F))
+    }
+}
+
+fn main() {}

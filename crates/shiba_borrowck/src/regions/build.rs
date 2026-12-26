@@ -253,8 +253,8 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
         }
         self.assume_env(shiba_typeck::complete_env(ctxt, bounds));
         let mut bindings = ctxt.bindings_of(id);
-        for (ty, assoc, value) in ctxt.bindings_of(method) {
-            bindings.push((substs.subst(tcx, ty), assoc, substs.subst(tcx, value)));
+        for binding in ctxt.bindings_of(method) {
+            bindings.push(binding.subst(tcx, substs));
         }
         self.bindings = shiba_typeck::bindings_under(ctxt, &self.env, bindings);
         let params = (ctxt.declared_param_outlives(method).into_iter())
@@ -415,7 +415,11 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
             }
         }
         for binding in &mut bounds.bindings {
-            binding.2 = types.subst(tcx, put(binding.2, false));
+            let value = types.subst(tcx, put(binding.value, false));
+            *binding = shiba_typeck::Binding {
+                value,
+                ..binding.subst(tcx, &types)
+            };
         }
         bounds
     }

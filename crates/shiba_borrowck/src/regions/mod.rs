@@ -64,7 +64,7 @@ pub(super) struct Build<'a, 'pkg> {
     kinds: FxHashMap<DefId, shiba_typeck::ClosureKind>,
     env: Vec<TraitRef>,
     env_erased: Vec<TraitRef>,
-    bindings: Vec<(Ty, DefId, Ty)>,
+    bindings: Vec<shiba_typeck::Binding>,
     selected: FxHashMap<(DefId, Ty, Vec<Ty>), Option<ImplSource>>,
     /// What `holds` related at `proved_at`, region variables and all.
     proved: FxHashMap<Goal, Option<(DefId, Substs)>>,

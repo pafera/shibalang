@@ -1,8 +1,10 @@
 //! Normalizing a projection to the type an impl says, and relating a call's
 //! arguments to its signature.
 
+use shiba_ast::Mutability;
 use shiba_hir::{DefId, DefKind};
-use shiba_types::{GenericArg, Region, Substs, Ty, TyFlags, TyKind};
+use shiba_typeck::Binding;
+use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyFlags, TyKind};
 
 use super::relate::regions_in;
 use super::ty::{capture, captures, erase, is_fn_trait, opaque_method};
@@ -76,6 +78,32 @@ impl Build<'_, '_> {
         )
     }
 
+    /// The arguments of `binding`'s bound are `args`, with the same lifetimes: what
+    /// `T: Tab<&'static u8, Key = &'static u8>` binds is not the `Key` of `Tab<&'a u8>`.
+    fn eq_args(&mut self, binding: &Binding, args: &[Ty], named: &[Region]) {
+        let Some(bound) = binding.reference(self.ctxt) else {
+            return;
+        };
+        let tcx = self.tcx();
+        // The lifetimes of `T: Tab<'a, Key = u8>` itself.
+        let theirs = (bound.substs.0.iter()).filter_map(|arg| match *arg {
+            GenericArg::Region(region) => Some(region),
+            GenericArg::Ty(_) => None,
+        });
+        for (theirs, &ours) in theirs.zip(named) {
+            let borrow = |region| tcx.intern(TyKind::Ref(region, Mutability::Not, tcx.unit()));
+            let theirs = self.own(borrow(theirs));
+            self.eq(theirs, borrow(ours));
+        }
+        for (theirs, &ours) in bound.substs.tys().zip(args) {
+            if self.regions(theirs) || self.regions(ours) {
+                let theirs = self.own(theirs);
+                let theirs = self.normalize(theirs);
+                self.eq(theirs, ours);
+            }
+        }
+    }
+
     pub(super) fn project(
         &mut self,
         trait_: DefId,
@@ -91,44 +119,11 @@ impl Build<'_, '_> {
             }
         }
         let args: Vec<Ty> = substs.tys().skip(1).collect();
-        let is = |assoc: DefId| {
-            let data = pkg.def(assoc);
-            data.name == name && data.parent == Some(trait_)
+        let reference = TraitRef {
+            trait_,
+            self_ty: erase(tcx, self_ty),
+            substs: Substs((args.iter().map(|&ty| GenericArg::Ty(erase(tcx, ty)))).collect()),
         };
-        match tcx.kind(self_ty) {
-            TyKind::Opaque(def, index, own) => {
-                let bounds = self.opaque_bounds(def, index, &own);
-                if let Some(found) = bounds.bindings.iter().find(|b| is(b.1)) {
-                    return Some(found.2);
-                }
-                // Else an impl for all types says it, as that of `IntoIterator` for
-                // each `Iterator`.
-            }
-            TyKind::Dyn(_, bindings, ..) => {
-                if let Some(found) = bindings.iter().find(|b| is(b.0)) {
-                    return Some(found.1);
-                }
-            }
-            TyKind::Param(..) | TyKind::Projection { .. } => {
-                let erased = erase(tcx, self_ty);
-                let found = self
-                    .bindings
-                    .iter()
-                    .find(|b| is(b.1) && erase(tcx, b.0) == erased)
-                    .map(|b| (b.0, b.2));
-                if let Some((of, found)) = found {
-                    // `V::View<'static>: Iterator<Item = &'static str>` says nothing
-                    // of another `V::View<'x>`.
-                    if matches!(tcx.kind(self_ty), TyKind::Projection { .. }) {
-                        let of = self.own(of);
-                        self.eq(self_ty, of);
-                    }
-                    let found = self.elided_bound(self_ty, found);
-                    return Some(self.own(found));
-                }
-            }
-            _ => {}
-        }
         // The projection's trait lifetimes, when the caller has made them regions.
         let mut named: Vec<Region> = Vec::new();
         let (args_of, items) = self.ctxt.split_projection(trait_, name, substs);
@@ -145,6 +140,48 @@ impl Build<'_, '_> {
         }
         // What a trait method's `impl Trait` captured comes after them.
         named.truncate(self.ctxt.lifetimes_above(Some(trait_)) as usize);
+        let is = |assoc: DefId| {
+            let data = pkg.def(assoc);
+            data.name == name && data.parent == Some(trait_)
+        };
+        match tcx.kind(self_ty) {
+            TyKind::Opaque(def, index, own) => {
+                let bounds = self.opaque_bounds(def, index, &own);
+                let found = (bounds.bindings.iter())
+                    .find(|b| is(b.assoc) && self.binds(&b.of(self_ty), &reference));
+                if let Some(found) = found.cloned() {
+                    self.eq_args(&found, &args, &named);
+                    return Some(found.value);
+                }
+                // Else an impl for all types says it, as that of `IntoIterator` for
+                // each `Iterator`.
+            }
+            TyKind::Dyn(_, bindings, ..) => {
+                if let Some(found) = bindings.iter().find(|b| is(b.0)) {
+                    return Some(found.1);
+                }
+            }
+            TyKind::Param(..) | TyKind::Projection { .. } => {
+                let found = self
+                    .bindings
+                    .iter()
+                    .find(|b| is(b.assoc) && self.binds(b, &reference))
+                    .cloned();
+                if let Some(binding) = found {
+                    self.eq_args(&binding, &args, &named);
+                    let (of, found) = (binding.bound.self_ty, binding.value);
+                    // `V::View<'static>: Iterator<Item = &'static str>` says nothing
+                    // of another `V::View<'x>`.
+                    if matches!(tcx.kind(self_ty), TyKind::Projection { .. }) {
+                        let of = self.own(of);
+                        self.eq(self_ty, of);
+                    }
+                    let found = self.elided_bound(self_ty, found);
+                    return Some(self.own(found));
+                }
+            }
+            _ => {}
+        }
         let found = (|| {
             let (id, own) = self.holds(trait_, self_ty, &args, &named, 0)?;
             let mut ty = self.ctxt.impl_assoc_ty(id, name)?;
