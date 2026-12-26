@@ -947,7 +947,12 @@ impl Error for JsonError {}
 
 impl From<JsonError> for std::io::Error {
     fn from(error: JsonError) -> std::io::Error {
-        std::io::Error::new(std::io::ErrorKind::InvalidData, &error.to_string())
+        let kind = if error.is_eof() {
+            std::io::ErrorKind::UnexpectedEof
+        } else {
+            std::io::ErrorKind::InvalidData
+        }
+        std::io::Error::new(kind, &error.to_string())
     }
 }
 
@@ -6330,9 +6335,9 @@ pub fn to_writer_pretty<W, T>(writer: W, value: &T) -> Result<(), JsonError> whe
 pub mod write_only {
     use std::json::{JsonError, Serialize, Value}
 
-    /// The default, whatever `value` is.
-    pub fn from_json<T>(_value: &Value) -> Result<T, JsonError> where T: Default {
-        Ok(T::default())
+    /// The derive never calls this for the path above; under another name it fails.
+    pub fn from_json<T>(_value: &Value) -> Result<T, JsonError> {
+        Err(JsonError::of("name this module `std::json::write_only`"))
     }
 
     /// `value` as its own JSON.

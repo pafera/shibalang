@@ -6,6 +6,9 @@
 //! true
 //! Unknown
 //! false
+//! Limits { name: "a", most: 9, least: 7 }
+//! Err("unknown field `shown`")
+//! {"x": Number(5)} 1
 //! exit: 0
 // A field that is only written or only read, and a tag that no variant names.
 use std::json
@@ -27,6 +30,42 @@ enum Event {
     Unknown
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[json(default)]
+struct Limits {
+    name: String
+    #[json(with = "std::json::write_only")]
+    most: u32
+    #[json(default = "seven", with = "std::json::write_only")]
+    least: u32
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits { name: String::new(), most: 9, least: 1 }
+    }
+}
+
+fn seven() -> u32 {
+    7
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[json(deny_unknown_fields)]
+struct Strict {
+    name: String
+    #[json(default, with = "std::json::write_only")]
+    shown: u32
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Flat {
+    #[json(default, with = "std::json::write_only")]
+    x: u32
+    #[json(flatten)]
+    rest: json::Object
+}
+
 fn main() {
     let login: Login = json::from_str(r#"{"name":"a","shown":"no number","secret":"s"}"#).unwrap()
     println("{login:?}")
@@ -37,4 +76,10 @@ fn main() {
             println("{event:?}")
         }
     }
+    let read = json::from_str::<Limits>(r#"{"name":"a","most":3,"least":"x"}"#).unwrap()
+    println("{read:?}")
+    let strict = json::from_str::<Strict>(r#"{"name":"a","shown":1}"#)
+    println("{:?}", strict.map(fn(_) { () }).map_err(fn(e) { e.to_string() }))
+    let flat = json::from_str::<Flat>(r#"{"x":5}"#).unwrap()
+    println("{:?} {}", flat.rest, flat.rest.len())
 }
