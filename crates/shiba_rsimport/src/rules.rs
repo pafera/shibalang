@@ -91,7 +91,7 @@ pub fn rewrite_in(
         &|text, file, edits, out| foreign::rewrite(text, file, crates, edits, out),
         &forms::items,
         &|text, file, edits, out| forms::patterns(text, file, crates, edits, out),
-        &|text, file, edits, out| names(text, file, crates, edits, out),
+        &|text, file, edits, out| names(text, file, crates, here, edits, out),
         // Before the paths change.
         &|text, file, edits, out| json::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| deps::rewrite(text, file, crates, edits, out),
@@ -312,7 +312,14 @@ fn last_name(path: &syn::Path) -> String {
 
 // ---- R3, R8, R13 and `assert!` ---------------------------------------------
 
-fn names(text: &str, file: &syn::File, crates: &Crate, edits: &mut Edits, out: &mut Rewritten) {
+fn names(
+    text: &str,
+    file: &syn::File,
+    crates: &Crate,
+    here: &Here<'_>,
+    edits: &mut Edits,
+    out: &mut Rewritten,
+) {
     Names {
         text,
         given: BTreeMap::new(),
@@ -322,8 +329,9 @@ fn names(text: &str, file: &syn::File, crates: &Crate, edits: &mut Edits, out: &
         scope: Scope::of(file),
         poison: BTreeSet::new(),
         errs: false,
-        program: (file.items.iter())
-            .any(|item| matches!(item, syn::Item::Fn(item) if item.sig.ident == "main")),
+        program: here.program
+            && (file.items.iter())
+                .any(|item| matches!(item, syn::Item::Fn(item) if item.sig.ident == "main")),
         of: None,
         crates,
         holders: comments::holders(file),
@@ -348,7 +356,7 @@ struct Names<'a> {
     poison: BTreeSet<usize>,
     /// Whether an `Err(..)` pattern here is of what a lock gave.
     errs: bool,
-    /// Whether the file has a `main`.
+    /// Whether it is a program's main file, with a `main`.
     program: bool,
     /// The type whose `impl` this is.
     of: Option<String>,
@@ -441,6 +449,43 @@ fn is_idle_condition(attribute: &syn::Attribute) -> bool {
             .all(|path| is_idle(path) || is_lint(path) || is_hint(path))
 }
 
+/// Whether shiba knows every predicate of `meta`, or a later rule rewrites it.
+fn is_known(meta: &syn::Meta) -> bool {
+    const KNOWN: [&str; 16] = [
+        "debug_assertions",
+        "docsrs",
+        "feature",
+        "miri",
+        "panic",
+        "target_arch",
+        "target_endian",
+        "target_family",
+        "target_feature",
+        "target_has_atomic",
+        "target_os",
+        "target_pointer_width",
+        "target_vendor",
+        "test",
+        "unix",
+        "windows",
+    ];
+    match meta {
+        syn::Meta::List(list) => {
+            ["all", "any", "not"]
+                .iter()
+                .any(|name| list.path.is_ident(name))
+                && list
+                    .parse_args_with(Punctuated::<syn::Meta, Token![,]>::parse_terminated)
+                    .is_ok_and(|metas| metas.iter().all(is_known))
+        }
+        syn::Meta::NameValue(pair) if pair.path.is_ident("target_env") => {
+            matches!(&pair.value, Expr::Lit(value)
+                if matches!(&value.lit, syn::Lit::Str(value) if value.value() == "msvc"))
+        }
+        _ => KNOWN.iter().any(|name| meta.path().is_ident(name)),
+    }
+}
+
 /// What to write for a `windows_subsystem`, or for a `cfg_attr` that sets it: only that and the
 /// lints, which are all that shiba takes there.
 fn subsystem(attribute: &syn::Attribute, text: &str) -> Option<String> {
@@ -455,7 +500,7 @@ fn subsystem(attribute: &syn::Attribute, text: &str) -> Option<String> {
         .parse_args_with(Punctuated::<syn::Meta, Token![,]>::parse_terminated)
         .ok()?;
     let mut metas = metas.iter();
-    let mut parts = vec![metas.next()?];
+    let mut parts = vec![metas.next().filter(|when| is_known(when))?];
     parts.extend(metas.filter(|meta| sets(meta) || is_lint(meta.path())));
     let found = parts[1..].iter().any(|meta| sets(meta));
     let parts: Vec<&str> = parts.into_iter().map(|meta| &text[range(meta)]).collect();
@@ -529,7 +574,7 @@ impl<'ast> Visit<'ast> for Names<'_> {
         let kept = subsystem(attribute, self.text).filter(|_| inner);
         if let Some(kept) = kept {
             if !self.program {
-                let text = "`windows_subsystem` was dropped: the file has no `main`";
+                let text = "`windows_subsystem` was dropped: this is no program's main file";
                 self.out.findings.push((line, text.to_string()));
                 self.drop(place);
                 self.count("R3 attributes");
@@ -2062,6 +2107,36 @@ mod tests {
                 "from {rust}"
             );
         }
+        // Only msvc is Windows here; a condition of the build's own stays unknown.
+        let when = |when: &str| {
+            format!("#![cfg_attr({when}, windows_subsystem = \"windows\")]\nfn main() {{}}\n")
+        };
+        let new = rewrite(&when("all(target_env = \"msvc\", not(test))"));
+        let new = new.expect("Rust").expect("still Rust");
+        assert_eq!(new.text, when("all(target_os = \"windows\", not(test))"));
+        assert!(new.findings.is_empty());
+        let new = rewrite(&when("target_env = r#\"msvc\"#")).expect("Rust");
+        assert_eq!(
+            new.expect("still Rust").text,
+            when("target_os = \"windows\"")
+        );
+        for unknown in ["not(my_console)", "target_env = \"gnu\""] {
+            let new = rewrite(&when(unknown)).expect("Rust").expect("still Rust");
+            assert_eq!(
+                (new.text.as_str(), new.findings.len()),
+                ("fn main() {}\n", 1)
+            );
+        }
+        // A module is no program, whatever it defines.
+        let calls = crate::scopes::Calls::default();
+        let crates = crate::names::Crate::default();
+        let here = crate::scopes::Here::new(&calls, (0, vec!["a".into()]));
+        let new = super::rewrite_in(&when("test"), &crates, &here, "app::a");
+        let new = new.expect("Rust").expect("still Rust");
+        assert_eq!(
+            (new.text.as_str(), new.findings.len()),
+            ("fn main() {}\n", 1)
+        );
     }
 
     #[test]
