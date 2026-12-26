@@ -70,6 +70,24 @@ impl ConstValue {
         }
     }
 
+    /// Replace each type this names: a constant of an impl names the impl's parameters.
+    pub fn map_tys(&mut self, map: &mut dyn FnMut(Ty) -> Ty) {
+        match self {
+            ConstValue::Dyn(inner, source, object) => {
+                *source = map(*source);
+                *object = map(*object);
+                inner.map_tys(map);
+            }
+            ConstValue::Repeat(item, _) => item.map_tys(map),
+            ConstValue::Array(items) | ConstValue::Slice(items) | ConstValue::Adt(_, items) => {
+                for item in items {
+                    item.map_tys(map);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Whether this holds no pointer.
     fn plain(&self) -> bool {
         match self {
@@ -242,7 +260,10 @@ pub fn eval_const_at(
     };
     match eval_declared(ctxt, def) {
         Err(error) if error.waits => eval(ctxt, def, substs),
-        value => value,
+        value => value.map(|mut value| {
+            value.map_tys(&mut |ty| substs.subst(ctxt.tcx(), ty));
+            value
+        }),
     }
 }
 
@@ -936,6 +957,8 @@ impl<'a, 'pkg> Eval<'a, 'pkg> {
         };
         let ty = self
             .concrete(inner)
+            // The constant's own type does not say which type this is.
+            .filter(|&ty| !is_open(self.ctxt.tcx(), ty))
             .ok_or_else(|| unsupported(inner.span))?;
         let value = self.value(inner, ty)?;
         Ok(ConstValue::Dyn(Box::new(value), ty, object))

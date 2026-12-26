@@ -412,7 +412,10 @@ impl Lowerer<'_, '_> {
         // Its layout differs by the type it is read at, so it has a copy for each.
         let declared = self.ctxt.type_of(def);
         if declared.is_some_and(|ty| shiba_typeck::is_open(self.tcx(), ty)) {
-            if let Ok(value) = shiba_typeck::eval_const(self.ctxt, def) {
+            let key = HirId::new(self.hir_owner, expr.id);
+            let read = self.results.trait_consts.get(&key);
+            let value = read.map(|(def, at)| shiba_typeck::eval_const_at(self.ctxt, *def, at));
+            if let Some(Ok(value)) = value {
                 return self.promoted_place(ty, value);
             }
         }

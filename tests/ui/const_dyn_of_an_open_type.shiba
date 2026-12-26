@@ -1,0 +1,22 @@
+// The type of the const does not say which `W<T>` the `dyn` is made of.
+trait Name {
+    fn name(&self) -> usize
+}
+
+struct W<T> { v: Option<T> }
+
+impl<T> Name for W<T> {
+    fn name(&self) -> usize { std::mem::size_of::<T>() }
+}
+
+struct H<T> { v: T }
+
+impl<T> H<T> where T: 'static {
+    const X: W<T> = W { v: None }
+    const D: &'static dyn Name = &Self::X
+//~ E0729 16:34
+}
+
+fn main() {
+    println("{}", H::<u32>::D.name())
+}
