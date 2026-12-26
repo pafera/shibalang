@@ -117,6 +117,9 @@ pub struct Globals {
     /// Threads that check bodies, overriding `SHIBA_THREADS`.
     #[arg(skip)]
     pub threads: Option<usize>,
+    /// Run `build.shiba` only of packages in these directories.
+    #[arg(skip)]
+    pub scripts_in: Option<Vec<PathBuf>>,
 }
 
 /// `--diag`.
@@ -270,6 +273,10 @@ pub enum Command {
         /// (repeatable).
         #[arg(long = "member")]
         members: Vec<String>,
+        /// Also read this directory outside the project, and convert the path
+        /// dependencies in it (repeatable). Without it none is read.
+        #[arg(long = "with", value_name = "DIR")]
+        with: Vec<PathBuf>,
         /// Also run `shibac fix` on each package, which can take minutes.
         #[arg(long)]
         fix: bool,
@@ -594,6 +601,7 @@ fn usage_error(error: clap::Error) -> u8 {
         offline: false,
         in_process: false,
         threads: None,
+        scripts_in: None,
     };
     let message = error.render().to_string();
     let message = message.lines().next().unwrap_or("invalid command line");
@@ -668,6 +676,7 @@ pub fn run(cli: Cli) -> u8 {
             source,
             dest,
             members,
+            with,
             fix,
             no_check,
             run_macros,
@@ -678,6 +687,7 @@ pub fn run(cli: Cli) -> u8 {
                 source,
                 dest,
                 members,
+                with,
                 *fix,
                 !*no_check,
                 *run_macros,

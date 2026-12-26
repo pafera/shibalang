@@ -22,6 +22,8 @@ use crate::{tree, Finding, Kind};
 pub struct MacroCrate<'a> {
     /// The project's root directory.
     pub source: &'a Path,
+    /// The one of its workspace, or its own, relative to that.
+    pub workspace: &'a Path,
     /// The crate's own, and its library, relative to that.
     pub dir: &'a Path,
     pub lib: &'a Path,
@@ -89,20 +91,21 @@ pub fn run(
     findings: &mut Vec<Finding>,
 ) {
     let mut gone: Vec<PathBuf> = Vec::new();
-    let crates: Vec<(PathBuf, PathBuf, String, String)> = (project.packages.iter())
+    let crates: Vec<(PathBuf, PathBuf, PathBuf, String, String)> = (project.packages.iter())
         .filter(|package| package.macros)
         .filter_map(|package| {
             let lib = package.lib.as_ref()?;
             let krate = lib.name.replace('-', "_");
             Some((
                 package.dir.clone(),
+                package.workspace.clone(),
                 lib.path.clone(),
                 krate,
                 package.name.clone(),
             ))
         })
         .collect();
-    for (dir, lib, krate, name) in crates {
+    for (dir, workspace, lib, krate, name) in crates {
         let found = derives_of(source, &lib, krate);
         if found.derives.is_empty() {
             continue;
@@ -130,6 +133,7 @@ pub fn run(
             .collect();
         let given = MacroCrate {
             source,
+            workspace: &workspace,
             dir: &dir,
             lib: &lib,
             package: &name,

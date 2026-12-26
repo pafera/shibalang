@@ -86,20 +86,16 @@ impl<'a> Kinds<'a> {
                 }
             }
             Expr::Call(call) => match &*call.func {
-                Expr::Path(path) => {
-                    let mut parts = path.path.segments.iter().rev();
-                    let made = parts.next().map(|part| part.ident.to_string());
-                    let of = parts.next().map(|part| part.ident.to_string());
-                    // `PathBuf::from(..)`
-                    let new = matches!(made.as_deref(), Some("from" | "new"));
-                    new && of.as_deref() == Some(word)
-                        || made.is_some_and(|name| self.crates.all_return(&name, word))
-                }
+                Expr::Path(path) => self.made(&path.path, word),
                 _ => false,
             },
             Expr::MethodCall(call) => match (call.method.to_string().as_str(), call.args.first()) {
                 ("then" | "map" | "and_then", Some(Expr::Closure(made))) => {
                     self.names(tail(&made.body), word, depth)
+                }
+                // `.map(str::to_string)`: not a `map` of the project.
+                ("then" | "map" | "and_then", Some(Expr::Path(path))) => {
+                    self.made(&path.path, word)
                 }
                 (
                     "clone" | "cloned" | "filter" | "or" | "or_else" | "take" | "unwrap" | "expect",
@@ -109,6 +105,17 @@ impl<'a> Kinds<'a> {
             },
             _ => false,
         }
+    }
+
+    /// Whether the function `path` gives a `word`.
+    fn made(&self, path: &syn::Path, word: &str) -> bool {
+        let mut parts = path.segments.iter().rev();
+        let made = parts.next().map(|part| part.ident.to_string());
+        let of = parts.next().map(|part| part.ident.to_string());
+        // `PathBuf::from(..)`
+        let new = matches!(made.as_deref(), Some("from" | "new"));
+        new && of.as_deref() == Some(word)
+            || made.is_some_and(|name| self.crates.all_return(&name, word))
     }
 
     fn has(&self, ty: &Type, word: &str) -> bool {

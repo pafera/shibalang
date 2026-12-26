@@ -27,7 +27,10 @@ pub fn run(given: &MacroCrate<'_>, asked: &[Asked]) -> Result<Vec<Written>, Stri
     let users: BTreeSet<usize> = asked.iter().map(|asked| asked.user).collect();
     copy(&own, &at.join("macros"))?;
     own_sources(given.source)?;
-    put(&at.join("Cargo.toml"), &workspace(given.source, &users)?)?;
+    put(
+        &at.join("Cargo.toml"),
+        &workspace(given.source, given.workspace, &users)?,
+    )?;
     let manifest = at.join("macros/Cargo.toml");
     let text = fs::read_to_string(&manifest).map_err(|why| show(&manifest, why))?;
     let mut table: Table = text.parse().map_err(|why| format!("{why}"))?;
@@ -164,18 +167,24 @@ pub fn run(given: &MacroCrate<'_>, asked: &[Asked]) -> Result<Vec<Written>, Stri
 }
 
 /// The root manifest's shared tables, for a workspace of the crates.
-fn workspace(source: &Path, users: &BTreeSet<usize>) -> Result<String, String> {
-    let path = source.join("Cargo.toml");
-    let text = fs::read_to_string(&path).map_err(|why| format!("`{}`: {why}", path.display()))?;
-    let root: Table = text.parse().map_err(|why| format!("{why}"))?;
-    let shared = root.get("workspace").and_then(Value::as_table);
+/// `own` is that of the macro crate, whose patches are still those of the project.
+fn workspace(source: &Path, own: &Path, users: &BTreeSet<usize>) -> Result<String, String> {
+    let read = |path: &Path| -> Result<Table, String> {
+        let text =
+            fs::read_to_string(path).map_err(|why| format!("`{}`: {why}", path.display()))?;
+        text.parse().map_err(|why| format!("{why}"))
+    };
+    let root = read(&source.join("Cargo.toml"))?;
+    let base = source.join(own);
+    let other = read(&base.join("Cargo.toml"))?;
+    let shared = other.get("workspace").and_then(Value::as_table);
     let mut table = Table::new();
     for key in ["package", "dependencies", "lints", "resolver"] {
         if let Some(value) = shared.and_then(|shared| shared.get(key)) {
             table.insert(key.to_string(), value.clone());
         }
     }
-    absolute(&mut table, source);
+    absolute(&mut table, &base);
     let probes = users.iter().map(|place| format!("probe{place}").into());
     let members = [Value::from("macros")].into_iter().chain(probes).collect();
     table.insert("members".into(), Value::Array(members));

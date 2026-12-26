@@ -468,7 +468,7 @@ impl Read<'_> {
         out: &mut Context,
     ) -> Result<String, String> {
         let config = &self.config;
-        let place = paths::normalize(&self.package.join(config))
+        let place = paths::known(&self.package.join(config))
             .filter(|place| paths::inside(self.source, place))
             .ok_or_else(|| {
                 format!("there is no `{config}` in the project; only that form is read, not JSON5 or TOML")
@@ -494,7 +494,7 @@ impl Read<'_> {
         let front = match json.pointer("/build/frontendDist") {
             None => Vec::new(),
             Some(serde_json::Value::String(dist)) if !dist.contains("://") => {
-                let dir = paths::normalize(&base.join(dist)).filter(|dir| {
+                let dir = paths::known(&base.join(dist)).filter(|dir| {
                     self.source.join(dir).is_dir() && paths::inside(self.source, dir)
                 });
                 let (why, files) = match dir {

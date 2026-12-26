@@ -54,7 +54,7 @@ Every diagnostic has the shape:
 ```
 shibac new <name> [--lib]           create package
 shibac init                         create package in current dir
-shibac import <src> <dst> [--member <name>] [--fix] [--no-check] [--run-macros]
+shibac import <src> <dst> [--member <name>] [--with <dir>] [--fix] [--no-check] [--run-macros]
                                     convert a Cargo project into a new directory
 shibac build [--release] [--target <triple>] [--lib-type bin|lib|staticlib|cdylib] [--bin <name>]
 shibac run [--release] [--bin <name>] [-- args]
@@ -114,6 +114,7 @@ All commands accept `--json` and then print one JSON result object on stdout; pr
 
 **`shibac import <src> <dst>`** reads the Cargo project in `<src>` and writes shiba packages to `<dst>`, a new or empty directory. Neither may be inside the other.
 
+- It reads nothing outside `<src>` but the directories that `--with` (repeatable) names. Path dependencies in those are converted too, and one with a `shiba.toml` is used where it is. Without it they are left out, and the report gives the flag to use.
 - It runs no `cargo`, build script or macro, uses no network and never writes to `<src>`. With `--run-macros` it builds the project's own derive macros with `cargo` in a temporary directory and runs them, so code of the project runs and `cargo` may use the network.
 - It converts only files reachable from a crate root, and copies only files that an `include_str!`/`include_bytes!` literal names. `--member` (repeatable) takes one workspace member and its path dependencies. A Cargo package with a library and programs becomes two packages.
 - The rewrites keep a program's meaning. Each function is read by Rust's parser and by shiba's, and the two statement lists are compared.

@@ -17,17 +17,27 @@ use crate::report::Report;
 use crate::settle;
 
 /// `shibac import`.
+#[allow(clippy::too_many_arguments)]
 pub fn import(
     globals: &Globals,
     source: &Path,
     dest: &Path,
     members: &[String],
+    with: &[PathBuf],
     fix: bool,
     check: bool,
     macros: bool,
 ) -> Report {
     let (source, dest) = match places(source, dest) {
         Ok(places) => places,
+        Err(why) => return Report::usage(why),
+    };
+    let with = match with
+        .iter()
+        .map(|dir| readable(dir, &source, &dest))
+        .collect()
+    {
+        Ok(with) => with,
         Err(why) => return Report::usage(why),
     };
     let options = Options {
@@ -37,6 +47,8 @@ pub fn import(
         bundled: (crate::commands::bundled_dir(globals).iter())
             .filter_map(|dir| std::path::absolute(dir).ok())
             .collect(),
+        with,
+        dest: dest.clone(),
         macros: macros.then_some(crate::import_macros::run),
     };
     let mut imported = match shiba_rsimport::import(&source, &options) {
@@ -55,7 +67,11 @@ pub fn import(
     staging.push(format!(".import-{}", std::process::id()));
     let staging = PathBuf::from(staging);
     let written = write(&staging, &imported, std)
-        .and_then(|()| resolve(&staging, &imported.packages))
+        .and_then(|()| match resolve(&staging, &imported.packages) {
+            // What such a package needs may be missing here: the check says so.
+            Err(_) if imported.linked => Ok(()),
+            done => done,
+        })
         .and_then(|()| install(&staging, &dest));
     if let Err(why) = written {
         // This run made it: `write` refuses a directory that exists.
@@ -72,7 +88,10 @@ pub fn import(
         );
     }
     // A compiler crash from here on leaves a whole project.
-    let checked = port::check(&dest, &imported, globals, fix);
+    let mut own = globals.clone();
+    // A package that was there before is not asked for its script.
+    own.scripts_in = (!macros).then_some(options.bundled);
+    let checked = port::check(&dest, &imported, &own, fix);
     settle::settle(&dest, &mut imported, &checked);
     if let Err(why) = write_port(&dest, &imported, Some(&checked), std) {
         return Report::internal(why.text);
@@ -120,6 +139,25 @@ fn places(source: &Path, dest: &Path) -> Result<(PathBuf, PathBuf), String> {
         ));
     }
     Ok((source, dest))
+}
+
+/// A directory of `--with`, canonical.
+fn readable(dir: &Path, source: &Path, dest: &Path) -> Result<PathBuf, String> {
+    let shown = dir.display();
+    let real = dir
+        .canonicalize()
+        .map_err(|why| format!("`--with {shown}`: {why}"))?;
+    if !real.is_dir() {
+        return Err(format!("`--with {shown}` is not a directory"));
+    }
+    // One that holds both is only where they are.
+    if real.starts_with(dest) || dest.starts_with(&real) && !source.starts_with(&real) {
+        return Err(format!(
+            "`{shown}` and `{}`: one is inside the other",
+            dest.display()
+        ));
+    }
+    Ok(real)
 }
 
 /// Why nothing was written.
@@ -223,6 +261,12 @@ fn report(dest: &Path, imported: &Imported, checked: &[Checked]) -> Report {
             package.lines
         );
     }
+    if let Some(flags) = port::flags(imported) {
+        let _ = writeln!(
+            text,
+            "crates outside the project were left out: `{flags}` uses them too"
+        );
+    }
     let _ = writeln!(
         text,
         "`{}` says what is left to do",
@@ -303,6 +347,7 @@ fn report(dest: &Path, imported: &Imported, checked: &[Checked]) -> Report {
     report.data = json!({
         "root": dest.display().to_string(),
         "packages": packages,
+        "outside": imported.outside.iter().map(|dir| dir.display().to_string()).collect::<Vec<_>>(),
         "findings": findings,
         "errors": checked.iter().any(|checked| checked.failed.is_none()).then_some(total),
         "causes": causes,

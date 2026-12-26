@@ -632,7 +632,25 @@ impl Context {
     fn build_scripts(&self) -> Vec<(PathBuf, Vec<String>)> {
         self.packages[..self.packages.len() - 1]
             .iter()
+            .filter(|package| self.runs_script_in(&package.root))
             .map(|package| (package.root.clone(), package.features.clone()))
+            .collect()
+    }
+
+    /// Whether [`Globals::scripts_in`] lets the package at `root` run its `build.shiba`.
+    fn runs_script_in(&self, root: &Path) -> bool {
+        let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        (self.globals.scripts_in.as_ref())
+            .is_none_or(|dirs| dirs.iter().any(|dir| real(root).starts_with(real(dir))))
+    }
+
+    /// The packages whose `build.shiba` does not run for that reason.
+    pub fn scripts_left_out(&self) -> Vec<String> {
+        self.packages[..self.packages.len() - 1]
+            .iter()
+            .filter(|package| package.root.join(shiba_driver::BUILD_SCRIPT).is_file())
+            .filter(|package| !self.runs_script_in(&package.root))
+            .map(|package| package.manifest.package.name.clone())
             .collect()
     }
 

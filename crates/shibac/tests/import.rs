@@ -588,3 +588,347 @@ fn import_keeps_assets_apart_from_its_own_files() {
     assert_eq!(code, 0, "{all}");
     assert!(all.starts_with("port,toml,port,"), "{all}");
 }
+
+/// `rs` needs `tool`, a member of the workspace `libs` beside it, which needs `base`.
+const OUTSIDE: [(&str, &str); 15] = [
+    (
+        "rs/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+         [features]\ndefault = [\"extra\"]\nextra = [\"dep:tool\"]\n\
+         [dependencies]\ntool = { path = \"../libs/crates/tool\", default-features = false, \
+         features = [\"loud\"], optional = true }\n",
+    ),
+    (
+        "rs/src/main.rs",
+        "#[cfg(feature = \"extra\")]\nfn main() {\n    println!(\"{} {}\", tool::say(), tool::NOTE.trim());\n}\n\
+         #[cfg(not(feature = \"extra\"))]\nfn main() {}\n",
+    ),
+    ("rs/libs/keep.txt", "the project's own"),
+    (
+        "libs/Cargo.toml",
+        "[workspace]\nmembers = [\"crates/*\"]\n\
+         [workspace.package]\nversion = \"2.3.4\"\nedition = \"2021\"\n\
+         [workspace.dependencies]\nbase = { path = \"crates/base\", default-features = false }\n",
+    ),
+    (
+        "libs/crates/tool/Cargo.toml",
+        "[package]\nname = \"tool\"\nversion.workspace = true\nedition.workspace = true\n\
+         [features]\ndefault = [\"quiet\"]\nquiet = []\nloud = [\"base/up\"]\n\
+         [dependencies]\nbase.workspace = true\n",
+    ),
+    (
+        "libs/crates/tool/src/lib.rs",
+        "pub const NOTE: &str = include_str!(\"../../../notes/a.txt\");\n\
+         pub fn say() -> String {\n    let _ = [\"data/b.txt\", \"../../.hid/x\", \"../../../secret.txt\", \"tls.key\"];\n    \
+         let end = if cfg!(feature = \"quiet\") { \".\" } else { \"!\" };\n    \
+         format!(\"{}{end}\", base::word())\n}\n",
+    ),
+    ("libs/crates/tool/data/b.txt", "b"),
+    ("libs/crates/tool/tls.key", "k"),
+    ("libs/crates/tool/.env", "KEY=1"),
+    ("libs/.hid/x", "no"),
+    ("libs/notes/a.txt", "note\n"),
+    (
+        "libs/crates/base/Cargo.toml",
+        "[package]\nname = \"base\"\nversion = \"0.1.0\"\n[features]\nup = []\n",
+    ),
+    (
+        "libs/crates/base/src/lib.rs",
+        "pub fn word() -> &'static str {\n    if cfg!(feature = \"up\") { \"HEY\" } else { \"hey\" }\n}\n",
+    ),
+    ("libs/crates/unused/Cargo.toml", "[package]\nname = \"unused\"\n"),
+    ("secret.txt", "no"),
+];
+
+#[test]
+fn import_converts_the_directories_outside_that_it_is_given() {
+    let dir = tree(&OUTSIDE);
+    let real = dir.path().canonicalize().expect("real");
+    // Without the flag, nothing of it: only how to get it.
+    let (data, files) = import(&dir);
+    assert!(files.values().all(|text| !text.contains("HEY")));
+    let libs = real.join("libs");
+    let flag = format!("--with {}", libs.display());
+    if cfg!(unix) {
+        has(&findings(&data), &flag);
+        assert!(files["PORT.md"].contains(&flag), "{}", files["PORT.md"]);
+        assert_eq!(data["outside"][0], libs.display().to_string());
+    }
+    has(
+        &findings(&data),
+        "the default feature `extra` is off: the crate `tool`",
+    );
+    let before = contents(&dir.path().join("libs"));
+    let args = ["import", "rs", "new", "--with", "libs", "--json"];
+    let (code, json, all) = shibac(dir.path(), &args);
+    assert_eq!(code, 0, "{all}");
+    assert_eq!(json["data"]["errors"], 0, "{all}");
+    assert_eq!(json["data"]["outside"], Value::Array(Vec::new()));
+    assert_eq!(before, contents(&dir.path().join("libs")));
+    let new = dir.path().join("new");
+    let names: Vec<String> = contents(&new).into_keys().collect();
+    let names: Vec<&str> = (names.iter().map(String::as_str))
+        .filter(|name| !name.ends_with("shiba.lock"))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "PORT.md",
+            "libs-2/crates/base/shiba.toml",
+            "libs-2/crates/base/src/lib.shiba",
+            "libs-2/crates/tool/data/b.txt",
+            "libs-2/crates/tool/shiba.toml",
+            "libs-2/crates/tool/src/lib.shiba",
+            "libs-2/crates/tool/tls.key",
+            "libs-2/notes/a.txt",
+            "shiba.toml",
+            "src/main.shiba",
+        ]
+    );
+    let found = findings(&json["data"]);
+    has(
+        &found,
+        "`../libs/crates/tool/tls.key` may hold a private key",
+    );
+    assert!(
+        !found.iter().any(|text| text.contains("is off")),
+        "{found:#?}"
+    );
+    let text = fs::read_to_string(new.join("libs-2/crates/tool/shiba.toml")).expect("read");
+    assert!(text.contains("version = \"2.3.4\""), "{text}");
+    let (code, _, all) = shibac(&new, &["run"]);
+    assert_eq!(code, 0, "{all}");
+    assert!(all.starts_with("HEY! note\n"), "{all}");
+}
+
+/// Two crates of one name, and a crate that leads back into the project.
+#[test]
+fn import_keeps_an_outside_crate_apart_from_a_member() {
+    let package = |name: &str, deps: &str| {
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n{deps}"
+        )
+    };
+    let app = package(
+        "app",
+        "util = { path = \"../util\" }\nfar = { path = \"../../x/util\", package = \"util\" }\n",
+    );
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[workspace]\nmembers = [\"app\", \"util\", \"core\"]\n",
+        ),
+        ("rs/app/Cargo.toml", &app),
+        (
+            "rs/app/src/main.rs",
+            "fn main() {\n    println!(\"{} {}\", util::name(), far::name());\n}\n",
+        ),
+        ("rs/util/Cargo.toml", &package("util", "")),
+        (
+            "rs/util/src/lib.rs",
+            "pub fn name() -> &'static str {\n    \"near\"\n}\n",
+        ),
+        ("rs/core/Cargo.toml", &package("mid", "")),
+        (
+            "rs/core/src/lib.rs",
+            "pub fn name() -> &'static str {\n    \"back\"\n}\n",
+        ),
+        (
+            "x/util/Cargo.toml",
+            &package("util", "mid = { path = \"../../rs/core\" }\n"),
+        ),
+        (
+            "x/util/src/lib.rs",
+            "pub fn name() -> String {\n    format!(\"far {}\", mid::name())\n}\n",
+        ),
+    ]);
+    let args = ["import", "rs", "out", "--with", "x/util", "--json"];
+    let (code, json, all) = shibac(dir.path(), &args);
+    assert_eq!(code, 0, "{all}");
+    assert_eq!(json["data"]["errors"], 0, "{all}");
+    let packages = json["data"]["packages"].as_array().expect("packages");
+    let places: Vec<_> = (packages.iter())
+        .map(|one| (one["name"].as_str(), one["path"].as_str()))
+        .collect();
+    let some = |name, path| (Some(name), Some(path));
+    assert_eq!(
+        places,
+        [
+            some("mid", "core"),
+            some("util", "util"),
+            some("util_lib", "util-2"),
+            some("app", "app"),
+        ]
+    );
+    let (code, _, all) = shibac(&dir.path().join("out/app"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    assert!(all.starts_with("near far back\n"), "{all}");
+}
+
+#[test]
+fn import_refuses_outside_directories_it_cannot_use() {
+    let dir = tree(&OUTSIDE);
+    let real = dir.path().canonicalize().expect("real");
+    for (args, why) in [
+        (&["import", "rs", "out", "--with", "none"][..], "none"),
+        (
+            &["import", "rs", "out", "--with", "secret.txt"],
+            "not a directory",
+        ),
+        (
+            &["import", "rs", "libs/out", "--with", "libs"],
+            "inside the other",
+        ),
+        // Its workspace is above what may be read.
+        (
+            &["import", "rs", "out", "--with", "libs/crates/tool"],
+            "inherits from a workspace above it: name that with `--with ",
+        ),
+    ] {
+        let (code, _, all) = shibac(dir.path(), args);
+        assert_eq!(code, 2, "{args:?}: {all}");
+        assert!(all.contains(why), "{args:?}: {all}");
+    }
+    assert!(!real.join("out").exists());
+
+    // One that nothing needs, and one that holds the project too.
+    let more = tree(&[("more/a.txt", "")]);
+    let more = more.path().join("more");
+    let more = more.to_str().expect("UTF-8");
+    let args = [
+        "import", "rs", "out", "--with", ".", "--with", more, "--json",
+    ];
+    let (code, json, all) = shibac(dir.path(), &args);
+    assert_eq!(code, 0, "{all}");
+    has(&findings(&json["data"]), "no path dependency leads there");
+    assert_eq!(json["data"]["errors"], 0, "{all}");
+}
+
+/// A link in an outside directory leads no further, not even into the project.
+#[cfg(unix)]
+#[test]
+fn import_follows_no_link_out_of_an_outside_directory() {
+    let dir = tree(&OUTSIDE);
+    let lib = dir.path().join("libs/crates/base/src");
+    fs::write(lib.join("lib.rs"), "mod away;\nconst S: &str = include_str!(\"key.txt\");\npub fn word() -> &'static str {\n    \"\"\n}\n")
+        .expect("write");
+    std::os::unix::fs::symlink(dir.path().join("rs/src/main.rs"), lib.join("away.rs"))
+        .expect("link");
+    std::os::unix::fs::symlink(dir.path().join("secret.txt"), lib.join("key.txt")).expect("link");
+    let args = ["import", "rs", "out", "--with", "libs", "--json"];
+    let (code, json, all) = shibac(dir.path(), &args);
+    assert_eq!(code, 0, "{all}");
+    let found = findings(&json["data"]);
+    has(&found, "`mod away;` leads outside the project");
+    has(&found, "`key.txt`, outside the project");
+    assert!(!contents(&dir.path().join("out"))
+        .keys()
+        .any(|name| name.contains("away") || name.contains("key.txt")));
+}
+
+/// What is a shiba package already is used where it is.
+#[test]
+fn import_depends_on_a_shiba_package_that_is_there() {
+    let shiba = |name: &str| {
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2026\"\n[features]\nloud = []\n"
+        )
+    };
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[workspace]\nmembers = [\"app\", \"near\"]\n",
+        ),
+        (
+            "rs/app/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\
+             near = { path = \"../near\" }\nfar-off = { path = \"../../x/far\", features = [\"loud\", \"gone\"] }\n\
+             below = { path = \"../../x/far/below\", optional = true }\n",
+        ),
+        (
+            "rs/app/src/main.rs",
+            "fn main() {\n    println!(\"{} {}\", near::name(), far_off::name());\n}\n",
+        ),
+        ("rs/near/Cargo.toml", "[package]\nname = \"near\"\n"),
+        ("rs/near/src/lib.rs", "pub fn name() -> i64 { 0 }\n"),
+        ("rs/near/shiba.toml", &shiba("near")),
+        ("rs/near/src/lib.shiba", "pub fn name() -> i64 {\n    1\n}\n"),
+        ("x/far/shiba.toml", &shiba("far")),
+        (
+            "x/far/src/lib.shiba",
+            "pub fn name() -> i64 {\n    if cfg!(feature = \"loud\") { 3 } else { 2 }\n}\n",
+        ),
+    ]);
+    let (data, _) = import(&dir);
+    let found = findings(&data);
+    has(&found, "and a shiba package already: `--with ");
+    has(
+        &found,
+        "`below` is at `../../x/far/below`, which is missing, and `../../x/far` is a shiba package now",
+    );
+    let args = ["import", "rs", "new", "--with", "x", "--json"];
+    let (code, json, all) = shibac(dir.path(), &args);
+    assert_eq!(code, 0, "{all}");
+    assert_eq!(json["data"]["errors"], 0, "{all}");
+    has(
+        &findings(&json["data"]),
+        "the shiba package `far-off` has no feature `gone`",
+    );
+    let new = dir.path().join("new");
+    let text = fs::read_to_string(new.join("app/shiba.toml")).expect("read");
+    for line in [
+        "far_off = { path = \"../../x/far\", package = \"far\", features = [\"loud\"] }",
+        "near = { path = \"../../rs/near\" }",
+    ] {
+        assert!(text.contains(line), "{text}");
+    }
+    assert!(!new.join("near").exists() && !new.join("far").exists() && !new.join("x").exists());
+    assert_eq!(json["data"]["packages"].as_array().expect("list").len(), 1);
+    let (code, _, all) = shibac(&new.join("app"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    assert!(all.starts_with("1 3\n"), "{all}");
+}
+
+/// The script of a package that was there before is not run unasked.
+#[test]
+fn import_runs_no_script_of_a_package_it_uses() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\
+             far = { path = \"../far\" }\n",
+        ),
+        (
+            "rs/src/main.rs",
+            "fn main() {\n    println!(\"{}\", far::one());\n}\n",
+        ),
+        (
+            "far/shiba.toml",
+            "[package]\nname = \"far\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+        ),
+        ("far/src/lib.shiba", "pub fn one() -> i64 {\n    1\n}\n"),
+        (
+            "far/build.shiba",
+            "fn main() {\n    panic!(\"it ran\");\n}\n",
+        ),
+    ]);
+    let import = |out: &str, more: &[&str]| {
+        let args = [&["import", "rs", out, "--with", "far", "--json"], more].concat();
+        let (code, json, all) = shibac(dir.path(), &args);
+        assert_eq!(code, 0, "{all}");
+        assert!(json["ok"].as_bool().is_some(), "{all}");
+        fs::read_to_string(dir.path().join(out).join("PORT.md")).expect("read")
+    };
+    for (out, more) in [("a", &[][..]), ("b", &["--fix"])] {
+        let port = import(out, more);
+        assert!(!port.contains("it ran"), "{port}");
+        assert!(
+            port.contains("did not run the `build.shiba` of `far`"),
+            "{port}"
+        );
+    }
+    let port = import("c", &["--run-macros"]);
+    assert!(port.contains("it ran"), "{port}");
+    let (code, _, all) = shibac(&dir.path().join("a"), &["check"]);
+    assert!(code != 0 && all.contains("it ran"), "{all}");
+}

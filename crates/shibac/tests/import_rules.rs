@@ -303,7 +303,10 @@ fn a_moved_test_reports_the_names_it_cannot_keep() {
     has(&found, "app/tests/t.rs:1 `app` is this package now");
     has(&found, "app/tests/t.rs:2 `app` is this package now");
     has(&found, "app/tests/t.rs:7 `mod inner;` is inside a function");
-    has(&found, "the member `../far` is outside the project");
+    has(
+        &found,
+        "the member `../far` is at `../far`, outside the project",
+    );
 }
 
 #[test]
@@ -2974,5 +2977,66 @@ fn main() -> ExitCode {
             "iterate in the order of insertion",
             "a map or set here has a hasher of its own",
         ],
+    );
+}
+
+/// Tuple fields with attributes, `use<..>`, and paths taken relative to another.
+#[test]
+fn fields_captures_and_relative_paths_mean_the_same() {
+    same(
+        r#"
+use std::path::{Path, PathBuf};
+
+struct Held(#[allow(dead_code)] Option<i32>, i32);
+
+struct Pair(
+    /// The first.
+    #[allow(unused)]
+    i32,
+    /// The second.
+    pub i32,
+);
+
+fn up_to(end: &i32) -> impl Iterator<Item = i32> + use<> {
+    0..*end
+}
+
+fn both<'a>(end: &'a i32) -> impl use<'a> + Iterator<Item = i32> {
+    0..*end
+}
+
+struct Config { path: Option<PathBuf> }
+
+impl Config {
+    fn map(&self) -> PathBuf { self.path.clone().unwrap_or_default() }
+}
+
+fn word(text: &str) -> Option<String> {
+    Some(text).map(str::to_string)
+}
+
+fn main() {
+    let held = Held(None, 2);
+    let pair = Pair(3, 4);
+    println!("{} {}", held.1, pair.0 + pair.1);
+    println!("{} {}", up_to(&3).sum::<i32>(), both(&4).sum::<i32>());
+    let all = vec![PathBuf::from("/a/b/c.txt"), PathBuf::from("d/e")];
+    let root = Path::new("/a");
+    for path in &all {
+        let rest = path.strip_prefix(root).unwrap_or(path);
+        println!("{} {}", rest.display(), path.is_relative());
+        if !path.is_relative() && rest.is_relative() { println!("under"); }
+    }
+    let text = "a-b";
+    let rest = text.strip_prefix("a-").unwrap_or(text);
+    println!("{rest}");
+    let found = Some("list").map(str::to_string);
+    match found.as_deref() {
+        Some("list") => println!("list"),
+        _ => println!("other"),
+    }
+    println!("{:?} {}", word("w"), Config { path: None }.map().display());
+}
+"#,
     );
 }

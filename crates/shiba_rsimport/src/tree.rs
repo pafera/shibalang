@@ -212,8 +212,8 @@ impl Walk<'_> {
             );
         }
         let found = candidates.into_iter().find_map(|(file, children)| {
-            let file = paths::normalize(&file)?;
-            let children = paths::normalize(&children)?;
+            let file = paths::known(&file)?;
+            let children = paths::known(&children)?;
             self.source
                 .join(&file)
                 .is_file()

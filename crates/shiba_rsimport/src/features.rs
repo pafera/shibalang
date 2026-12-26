@@ -12,7 +12,7 @@ type Feature = (usize, String);
 /// Whether nothing here stands for `dep`, which is no part of the project.
 fn missing(dep: &Dep, bundled: &[PathBuf]) -> bool {
     dep.optional
-        && dep.path.is_none()
+        && dep.is_crate()
         && !deps::table().contains_key(&dep.package)
         && layout::stand_in(&dep.package, bundled).is_none()
 }

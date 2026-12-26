@@ -51,6 +51,8 @@ pub struct Checked {
     /// How many of the errors are in test code, if it was checked too.
     pub in_tests: Option<usize>,
     pub calls: Calls,
+    /// Packages it uses whose `build.shiba` was not run.
+    pub scripts: Vec<String>,
 }
 
 /// Check every package where it now is; with `fix`, `shibac fix` it first.
@@ -156,7 +158,10 @@ fn check_one(dest: &Path, imported: &Imported, package: &Package, globals: &Glob
         Err(report) => return first_message(report),
     };
     ctx.names.set(true);
-    let mut out = Checked::default();
+    let mut out = Checked {
+        scripts: ctx.scripts_left_out(),
+        ..Checked::default()
+    };
     let mut all = BTreeSet::new();
     let several = programs.len() > 1;
     let has_tests = (package.sources.iter()).any(|source| {
@@ -816,16 +821,46 @@ fn state(imported: &Imported, checked: Option<&[Checked]>) -> Section {
             package.tests
         ));
     }
+    let mut intro =
+        "`shibac check --error-limit 0` in a package's directory shows its errors; with \
+                     several programs it stops at the first that fails. Test code is checked once \
+                     the other code has no errors."
+            .to_string();
+    if let Some(flags) = flags(imported) {
+        let _ = write!(
+            intro,
+            "\n\nCrates outside the project were left out, which may cause many of the errors. \
+             Import again with `{flags}` to use them too."
+        );
+    }
+    let scripts: BTreeSet<&str> = (checked.iter().flat_map(|checked| *checked))
+        .flat_map(|checked| checked.scripts.iter().map(String::as_str))
+        .collect();
+    if !scripts.is_empty() {
+        let names: Vec<_> = scripts.iter().map(|name| format!("`{name}`")).collect();
+        let _ = write!(
+            intro,
+            "\n\nThe check did not run the `build.shiba` of {}, so what it would write may be \
+             missing. `shibac check` and `shibac build` run it, and so does an import with \
+             `--run-macros`.",
+            names.join(", ")
+        );
+    }
     Section {
         title: "State",
-        intro: "`shibac check --error-limit 0` in a package's directory shows its errors; with \
-                several programs it stops at the first that fails. Test code is checked once \
-                the other code has no errors."
-            .to_string(),
+        intro,
         lines,
         limit: 2560,
         ..Section::default()
     }
+}
+
+/// The `--with` of an import that also uses the crates left out here.
+pub fn flags(imported: &Imported) -> Option<String> {
+    let each = (imported.outside.iter())
+        .map(|dir| format!("--with {}", shiba_rsimport::argument(dir)))
+        .collect::<Vec<_>>();
+    (!each.is_empty()).then(|| each.join(" "))
 }
 
 /// Where findings are in the new files.

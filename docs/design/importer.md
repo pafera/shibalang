@@ -38,20 +38,25 @@ The importer does not run procedural macros, port front ends (TypeScript, HTML),
 ## 3. The command
 
 ```
-shibac import <SRC> <DST> [--member <name>]... [--fix | --no-check] [--run-macros] [--json]
+shibac import <SRC> <DST> [--member <name>]... [--with <dir>]... [--fix | --no-check] [--run-macros] [--json]
 ```
 
 - `SRC` holds a `Cargo.toml`. The importer only reads it. Without `--run-macros` it never runs `cargo`, `build.rs` or a procedural macro, and never uses the network.
 - `DST` must be missing or empty. Neither directory may be inside the other.
 - `--member` imports one workspace member and the path dependencies it needs.
+- `--with` names a directory outside `SRC` that may be read too. A path dependency in it is converted, and so are its own. Without the flag nothing outside `SRC` is read. The importer then only looks whether a crate that was left out exists and whether a directory above it has a `Cargo.toml`, and `PORT.md` and the command's output give the `--with` to use.
 - `--fix` also runs `shibac fix` on each package. This can take minutes.
 - `--no-check` skips the check, so `PORT.md` lists no errors.
-- `--run-macros` runs the project's own derive macros (R34). This runs code of the project and of what its macro crate depends on, and cargo may download that. Use it only on a project you would also build.
+- `--run-macros` runs the project's own derive macros (R34). This runs code of the project and of what its macro crate depends on, and cargo may download that. Use it only on a project you would also build. It also lets the check run the `build.shiba` of a shiba package that was there before (see below).
 - Exit codes: 0 when the import finished, even if errors remain in the new code; 2 for wrong usage; 3 for an internal error.
 - A Rust file that `syn` cannot parse is copied unchanged and listed in `PORT.md`.
 - Output is written beside `DST` and renamed at the end, so an interrupted run leaves nothing half done.
 
-The importer copies the files a crate root reaches and the assets named by a literal `include_str!` or `include_bytes!`. It also copies what another string names below or beside the package's directory, where its tests run, such as `"tests/fixtures/a.json"` or `"../public"`: a file, or a directory without its Rust files, up to 32 MB and 4000 files. More than that is a line in `PORT.md`. It copies nothing else, no file or directory whose name starts with a dot, also not through a link, and nothing outside `SRC`, so `.env` files stay out of the result. A copied file that may hold a private key, such as `*.pem`, is a line in `PORT.md`.
+The importer copies the files a crate root reaches and the assets named by a literal `include_str!` or `include_bytes!`. It also copies what another string names below or beside the package's directory, where its tests run, such as `"tests/fixtures/a.json"` or `"../public"`: a file, or a directory without its Rust files, up to 32 MB and 4000 files. More than that is a line in `PORT.md`. It copies nothing else, no file or directory whose name starts with a dot, also not through a link, and nothing outside `SRC` and the directories of `--with`, so `.env` files stay out of the result. A copied file that may hold a private key, such as `*.pem`, is a line in `PORT.md`.
+
+A directory of `--with` becomes one directory in `DST`, which keeps its layout and its name. If `SRC` has something of that name, it gets a number: `libs-2`. These rules hold for each such directory by itself: a link from it into `SRC` or another one is not followed. A crate in it inherits from its own workspace, as in Cargo, so `--with` must name the workspace's directory; if it does not, the error says which one that is. If a crate and a member of the project have the same name, the crate's shiba package gets a suffix, and its dependents keep the name they use. One directory inside another, or inside `SRC`, adds nothing.
+
+A path dependency whose directory has a `shiba.toml` is a shiba package already, even if it has a `Cargo.toml` too. It is neither converted nor copied: the new package depends on it where it is, by a relative path if both are below one directory other than the file system's root. One inside `SRC` needs no `--with`. `PORT.md` lists the features that the Cargo manifest asks for and the package lacks, and says so if it has no `src/lib.shiba`. The check after the import does not run the `build.shiba` of such a package or of what it depends on, except of bundled packages; `PORT.md` names those left out.
 
 ## 4. Code layout
 
@@ -62,6 +67,7 @@ The importer copies the files a crate root reaches and the assets named by a lit
 | `cargo.rs` | reads `Cargo.toml` files, including workspace inheritance |
 | `tree.rs` | finds the files each crate root reaches |
 | `layout.rs` | decides which shiba packages a Cargo package becomes |
+| `paths.rs` | which paths may be read, and where they go |
 | `manifest.rs` | writes `shiba.toml` |
 | `names.rs` | resolves names to the paths they were imported from |
 | `expand.rs` | expands the project's macros (R32) |
@@ -100,7 +106,7 @@ Read the manifests, find the targets by Cargo's rules, and follow `mod x;` from 
 - Features carry over, also `dep/feature` and `default-features = false`. An optional dependency is always on, which `PORT.md` lists. A default feature that needs an optional crate with no shiba package, itself or through another package of the project, is off, which `PORT.md` says. A feature of a crate that a bundled package stands in for goes with it if that package has it. A program beside its package's library passes its features on to that.
 - Profiles come from the workspace root. A program package gets `panic = "unwind"` unless Cargo says `abort`; a library always does, for its own tests.
 - `[target.'cfg(..)'.dependencies]` merges into `[dependencies]`, and `PORT.md` lists the condition.
-- Path dependencies on members stay path dependencies. A crate with a bundled `rs_` package (§6) becomes a dependency on it, under the name the code uses. For other crates, `PORT.md` gives the `shibac add` command.
+- Path dependencies on members and on crates in the directories of `--with` stay path dependencies. A crate with a bundled `rs_` package (§6) becomes a dependency on it, under the name the code uses. For other crates, `PORT.md` gives the `shibac add` command.
 
 ### 5.4 Rewrites
 
@@ -110,7 +116,7 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 |---|---|
 | R1 | join expressions that are split over lines before an operator, `..`, `as`, `=` or `else` |
 | R2 | turn block comments into line comments |
-| R3 | drop attributes that shiba refuses and that do not change behaviour; write a test with `#[cfg_attr(P, ignore)]` as one for `not(P)` and an empty, ignored one for `P` |
+| R3 | drop attributes that shiba refuses and that do not change behaviour; write a test with `#[cfg_attr(P, ignore)]` as one for `not(P)` and an empty, ignored one for `P`; drop a lint on a field of a tuple struct, and make its doc comment a plain one |
 | R4 | rename constants and statics to `UPPER_CASE` in the whole project |
 | R5 | turn `serde` derives and attributes into `std::json` ones, `tag` with `content` too |
 | R5 | turn the derives and attributes of `serde` and `miniserde` into `std::json` ones |
@@ -180,7 +186,7 @@ This file is the starting point for a person or a model, so its size is capped. 
 
 ## 6. Crate table
 
-`deps.toml` says what each Rust crate becomes. The comment at its top explains every key. A crate that the table does not rewrite can have a stand-in: a bundled package `packages/rs_<crate>`, with `_` for `-`, that offers the crate's own paths. The importer finds it by its name and adds it to `shiba.toml`, so the code keeps its paths and the table needs no entry, except for `differs`. Where `std` has a part of the crate, `beside` names the package with the rest: `serde` is `std::json`, and `rs_serde` is added only to a package that uses more. A crate named like a module of `std`, such as `libc`, or like a bundled package of shiba's own, such as `regex`, is mounted as `libc_crate` or `regex_crate`, and its paths change. What the package leaves out must stay a compile error, never a stub.
+`deps.toml` says what each Rust crate becomes. The comment at its top explains every key. A crate that the table does not rewrite can have a stand-in: a bundled package `packages/rs_<crate>`, with `_` for `-`, that offers the crate's own paths; `stands` names another, as `rs_futures` for `futures-util`. The importer finds it by its name and adds it to `shiba.toml`, so the code keeps its paths and the table needs no entry, except for `differs`. Where `std` has a part of the crate, `beside` names the package with the rest: `serde` is `std::json`, and `rs_serde` is added only to a package that uses more. A crate named like a module of `std`, such as `libc`, or like a bundled package of shiba's own, such as `regex`, is mounted as `libc_crate` or `regex_crate`, and its paths change. What the package leaves out must stay a compile error, never a stub.
 
 Add an `items` entry only with a test that compares the output of the Rust and shiba programs. A compiler test checks that every target path exists in `std`.
 

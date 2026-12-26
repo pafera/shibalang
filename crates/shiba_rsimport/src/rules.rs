@@ -527,6 +527,22 @@ impl<'ast> Visit<'ast> for Names<'_> {
         self.count("R3 attributes");
     }
 
+    fn visit_fields_unnamed(&mut self, fields: &'ast syn::FieldsUnnamed) {
+        // shiba has neither lints nor doc comments on them.
+        for attribute in fields.unnamed.iter().flat_map(|field| &field.attrs) {
+            let place = range(attribute);
+            if self.text[place.clone()].starts_with("///") {
+                self.edits.replace(place.start..place.start + 3, "//");
+            } else if is_lint(attribute.path()) {
+                self.drop(place);
+            } else {
+                continue;
+            }
+            self.count("R3 attributes");
+        }
+        visit::visit_fields_unnamed(self, fields);
+    }
+
     fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
         if module.content.is_some() {
             // shiba has no `#![..]` inside a `mod { }`.
@@ -1482,6 +1498,22 @@ impl Breaks<'_> {
         let mut left = None;
         for pair in bounds.pairs() {
             let place = range(*pair.value());
+            // `+ use<>`: what it borrows is read from the body here.
+            if matches!(pair.value(), syn::TypeParamBound::PreciseCapture(_)) {
+                let after = pair.punct().map(|plus| range(*plus).end);
+                match (left.take(), after) {
+                    (Some((bound, _)), None) => self.edits.replace(bound..place.end, ""),
+                    (before, Some(after)) => {
+                        let blank =
+                            self.text[after..].len() - self.text[after..].trim_start().len();
+                        self.edits.replace(place.start..after + blank, "");
+                        left = before;
+                    }
+                    (None, None) => {}
+                }
+                self.count("R19 syntax forms");
+                continue;
+            }
             if let Some((bound, plus)) = left.take() {
                 let plus: Range<usize> = plus;
                 self.bound(bound..plus.start, &plus);
@@ -2359,6 +2391,14 @@ mod tests {
             (
                 "fn f(p: &Path) { if let Ok(r) = p.strip_prefix(\"a\") { g(r) } }\n",
                 "fn f(p: &Path) { if let Ok(r) = p.strip_prefix(\"a\").map(std::path::Path::new).ok_or(()) { g(r) } }\n",
+            ),
+            (
+                "fn f(p: &PathBuf) { let r = p.strip_prefix(a).unwrap_or(p); println!(\"{}\", r.display()); }\n",
+                "fn f(p: &PathBuf) { let r = p.strip_prefix(a).map(std::path::Path::new).unwrap_or(p); println!(\"{}\", r.display()); }\n",
+            ),
+            (
+                "fn f(p: &Path) -> bool { p.is_relative() && g() }\n",
+                "fn f(p: &Path) -> bool { (!p.is_absolute()) && g() }\n",
             ),
             (
                 "fn f(p: &Path) { g(p.strip_prefix(a).unwrap().display()) }\n",

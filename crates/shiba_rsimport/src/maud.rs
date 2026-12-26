@@ -1207,7 +1207,7 @@ pub fn run(
         .collect();
     let own = Rc::new(own);
     let uses = |package: &&CargoPackage| {
-        (package.deps.iter()).any(|dep| dep.path.is_none() && dep.package == CRATE)
+        (package.deps.iter()).any(|dep| dep.is_crate() && dep.package == CRATE)
     };
     let mut all: Vec<File> = Vec::new();
     for package in packages.iter().filter(uses) {

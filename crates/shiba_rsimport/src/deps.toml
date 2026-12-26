@@ -12,6 +12,7 @@
 # differs  what compiles and behaves differently
 # without  the same, when the crate lacks this feature
 # package  the bundled package to use
+# stands   the bundled package with the crate's paths, when it is not `rs_<crate>`
 # beside   the bundled package, by the crate's name, for what `items` lacks;
 #          `differs` is then about that package
 # drop     attributes and derives with no meaning here
@@ -173,6 +174,7 @@ drop = ["FutureExt"]
 advice = "no async: loop over the source, or use threads and `std::sync::mpsc`"
 
 [futures-util]
+stands = "rs_futures"
 drop = ["FutureExt"]
 advice = "no async: loop over the source, or use threads and `std::sync::mpsc`"
 

@@ -58,6 +58,7 @@ pub use cargo::Unmapped;
 pub use deps::{table, Changed, Entry};
 pub use derives::{Asked, MacroCrate, Runner, User, Written};
 pub use layout::{awaited, words};
+pub use paths::argument;
 
 /// What the caller asks for.
 #[derive(Debug, Default)]
@@ -68,6 +69,10 @@ pub struct Options {
     pub shibac: String,
     /// Directories of bundled packages, the first to look in first.
     pub bundled: Vec<PathBuf>,
+    /// Directories outside the project that may be read, canonical.
+    pub with: Vec<PathBuf>,
+    /// Where the new project goes, canonical.
+    pub dest: PathBuf,
     /// Runs the project's own derive macros; `None` leaves them.
     pub macros: Option<Runner>,
 }
@@ -83,6 +88,10 @@ pub struct Imported {
     pub extensions: Vec<Extension>,
     /// The names of the `async` functions in each shiba file, as in Rust.
     pub asyncs: BTreeMap<PathBuf, BTreeSet<String>>,
+    /// What `with` needs for the path dependencies that were left out.
+    pub outside: Vec<PathBuf>,
+    /// Whether it uses shiba packages that were there before.
+    pub linked: bool,
     /// `shibac check` would never end.
     pub hangs: bool,
 }
@@ -217,8 +226,12 @@ pub enum Error {
 /// Read the Cargo project at `source`, a canonical directory.
 pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     let mut findings = Vec::new();
+    let _open = paths::Open::new(source, outside(source, &options.with));
     let mut project =
         cargo::read(source, &options.members, &mut findings).map_err(Error::Project)?;
+    let left = std::mem::take(&mut project.left);
+    let mut deps = project.packages.iter().flat_map(|package| &package.deps);
+    let linked = deps.any(|dep| dep.shiba.is_some());
     features::turn_off(&mut project.packages, &options.bundled, &mut findings);
     let mut expanded = expand::expand(source, &project.packages, &mut findings);
     derives::run(
@@ -238,6 +251,8 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     let _overlay = expand::Overlay::new(expanded);
     let mut imported = layout::build(source, &project, options, findings)?;
     imported.asyncs = asyncs(source, &imported.packages);
+    imported.outside = left;
+    imported.linked = linked;
     // Lines are those of the files as they are, not as expanded.
     let line = |finding: &mut Finding| {
         if let Some(expanded) = expand::overlaid(&source.join(&finding.file)) {
@@ -274,4 +289,56 @@ fn asyncs(source: &Path, packages: &[Package]) -> BTreeMap<PathBuf, BTreeSet<Str
         }
     }
     found
+}
+
+/// The directories `with` that add something, and what each is called in the new project.
+fn outside(source: &Path, with: &[PathBuf]) -> Vec<paths::Outside> {
+    // Names that the import itself writes.
+    let mut taken: BTreeSet<String> = [
+        "src",
+        "target",
+        "port.md",
+        "port-rest.md",
+        shiba_pkg::MANIFEST,
+        shiba_pkg::LOCKFILE,
+    ]
+    .map(String::from)
+    .into();
+    let mut found = Vec::new();
+    for real in outermost(with.to_vec()) {
+        if real.starts_with(source) {
+            continue;
+        }
+        let own = real.file_name().unwrap_or_default().to_string_lossy();
+        let own = match own.trim_start_matches('.') {
+            "" => "outside",
+            own => own,
+        };
+        let (mut name, mut count) = (own.to_string(), 1);
+        while std::fs::symlink_metadata(source.join(&name)).is_ok()
+            || !taken.insert(name.to_lowercase())
+        {
+            count += 1;
+            name = format!("{own}-{count}");
+        }
+        found.push(paths::Outside {
+            from: paths::relative(source, &real).into(),
+            out: name.into(),
+            real,
+        });
+    }
+    found
+}
+
+/// `dirs` without those inside another.
+fn outermost(mut dirs: Vec<PathBuf>) -> Vec<PathBuf> {
+    // A directory comes before what it holds.
+    dirs.sort();
+    let mut kept: Vec<PathBuf> = Vec::new();
+    for dir in dirs {
+        if !kept.iter().any(|known| dir.starts_with(known)) {
+            kept.push(dir);
+        }
+    }
+    kept
 }

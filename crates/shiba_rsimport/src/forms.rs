@@ -397,6 +397,26 @@ fn of_paths(name: &str) -> bool {
     )
 }
 
+/// Looks for a call on `name` of a method that only a `Path` has.
+struct PathOf<'a> {
+    name: &'a syn::Ident,
+    found: bool,
+}
+
+impl<'ast> Visit<'ast> for PathOf<'_> {
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        let own = matches!(&*call.receiver, Expr::Path(path) if path.path.is_ident(self.name));
+        self.found |= own && of_paths(&call.method.to_string());
+        visit::visit_expr_method_call(self, call);
+    }
+
+    fn visit_macro(&mut self, call: &'ast syn::Macro) {
+        for argument in &crate::rules::arguments(call) {
+            self.visit_expr(argument);
+        }
+    }
+}
+
 struct Patterns<'a> {
     text: &'a str,
     crates: &'a Crate,
@@ -684,6 +704,33 @@ impl<'ast> Visit<'ast> for Patterns<'_> {
         }
     }
 
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        for (at, stmt) in block.stmts.iter().enumerate() {
+            let syn::Stmt::Local(local) = stmt else {
+                continue;
+            };
+            let (Pat::Ident(name), Some(init)) = (&local.pat, &local.init) else {
+                continue;
+            };
+            // `let r = p.strip_prefix(a).unwrap_or(p);` of which a path's method is called.
+            if let Some(value) = part(&init.expr) {
+                let mut path = PathOf {
+                    name: &name.ident,
+                    found: false,
+                };
+                for later in &block.stmts[at + 1..] {
+                    path.visit_stmt(later);
+                }
+                if path.found {
+                    let end = range(value).end;
+                    self.edits.after(end, ".map(std::path::Path::new)");
+                    count(&mut self.out.counts, RULE, 1);
+                }
+            }
+        }
+        visit::visit_block(self, block);
+    }
+
     fn visit_expr_let(&mut self, test: &'ast syn::ExprLet) {
         if is_ok_of(&test.pat) {
             self.result(&test.expr);
@@ -727,6 +774,12 @@ impl<'ast> Visit<'ast> for Patterns<'_> {
             count(&mut self.out.counts, RULE, 1);
         }
         self.time(call);
+        if call.method == "is_relative" && !self.crates.methods.contains("is_relative") {
+            self.edits.before(range(call).start, "(!");
+            self.edits.replace(range(&call.method), "is_absolute");
+            self.edits.after(range(call).end, ")");
+            count(&mut self.out.counts, RULE, 1);
+        }
         // Of an `Option<PathBuf>`: here a `Path` is a value.
         let old = crate::rules::owner(&call.receiver).is_some_and(|name| {
             self.crates.all_have(&name, "PathBuf") && !self.crates.all_have(&name, "Vec")

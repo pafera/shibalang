@@ -74,3 +74,28 @@ async fn main() {
     assert_eq!(code, 0, "{all}");
     assert!(all.starts_with("false false\n"), "{all}");
 }
+
+/// `futures-util` has the paths of `futures`, and the same package.
+#[test]
+fn futures_util_is_futures() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\
+             tokio = { version = \"1\", features = [\"full\"] }\nfutures = \"0.3\"\n\
+             futures-util = { version = \"0.3\", default-features = false }\n",
+        ),
+        (
+            "rs/src/main.rs",
+            "use futures_util::{future::join_all, StreamExt};\n\n#[tokio::main]\nasync fn main() {\n    \
+             let mut all = futures::stream::iter(vec![1, 2, 3]).map(|n| n * 2);\n    \
+             while let Some(n) = all.next().await {\n        println!(\"{n}\");\n    }\n    \
+             println!(\"{:?}\", join_all((0..2).map(|n| async move { n })).await);\n}\n",
+        ),
+    ]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}\n{}", files["src/main.shiba"]);
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    assert!(all.starts_with("2\n4\n6\n[0, 1]\n"), "{all}");
+}

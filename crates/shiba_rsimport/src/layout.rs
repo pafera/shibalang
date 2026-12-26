@@ -66,12 +66,17 @@ pub fn build(
     let mut layout = Layout {
         source,
         findings: &mut findings,
-        names: BTreeSet::new(),
+        // No two packages of one build may have a name.
+        names: (project.packages.iter().flat_map(|package| &package.deps))
+            .filter_map(|dep| Some(dep.shiba.as_ref()?.name.clone()))
+            .collect(),
         dirs: project
             .packages
             .iter()
-            .map(|package| package.dir.clone())
+            .map(|package| paths::placed(&package.dir))
+            .chain((project.packages.iter()).map(|one| paths::placed(&paths::root(&one.dir))))
             .filter(|dir| *dir != Path::new(""))
+            .map(|dir| lower(&dir))
             .collect(),
         plans: Vec::new(),
     };
@@ -85,6 +90,7 @@ pub fn build(
         layout.tests(index, package);
     }
     layout.dependencies(&project.packages);
+    layout.links(&project.packages, &options.dest);
     let plans = layout.plans;
     if plans.is_empty() {
         return Err(Error::Project(
@@ -355,7 +361,10 @@ fn items(
     for (plan, own) in plans.iter().zip(&roots) {
         let package = &packages[plan.cargo];
         let names = package.deps.iter().filter(|dep| dep.path.is_none());
-        items.functions.outer(names.map(head));
+        items.functions.outer(names.map(|dep| match &dep.shiba {
+            Some(shiba) => shiba.library.clone(),
+            None => head(dep),
+        }));
         let mut links: Vec<(String, usize)> = Vec::new();
         if let (Some(lib), Some(root)) = (&package.lib, library.get(package.dir.as_path())) {
             links.push((lib.name.clone(), *root));
@@ -402,7 +411,7 @@ fn package_name(name: &str) -> String {
 
 fn unmapped(deps: &[Dep]) -> Vec<Unmapped> {
     let mut found: Vec<Unmapped> = Vec::new();
-    for dep in deps.iter().filter(|dep| dep.path.is_none()) {
+    for dep in deps.iter().filter(|dep| dep.is_crate()) {
         let new = Unmapped {
             name: dep.package.clone(),
             dev: dep.dev,
@@ -437,7 +446,8 @@ struct Layout<'a> {
     source: &'a Path,
     findings: &'a mut Vec<Finding>,
     names: BTreeSet<String>,
-    dirs: BTreeSet<PathBuf>,
+    /// In lower case, as `Files::taken`.
+    dirs: BTreeSet<String>,
     plans: Vec<Plan>,
 }
 
@@ -485,7 +495,7 @@ impl Layout<'_> {
         let dir = if package.dir == Path::new("") && parts.packages() > 0 {
             self.directory(PathBuf::from(&package.name))
         } else {
-            package.dir.clone()
+            paths::placed(&package.dir)
         };
         let name = self.name(&package_name(&lib.name), "_lib");
         if name != lib.name {
@@ -518,7 +528,7 @@ impl Layout<'_> {
         let stem = if package.dir == Path::new("") {
             package.name.clone()
         } else {
-            package.dir.to_string_lossy().into_owned()
+            slashed(&paths::placed(&package.dir))
         };
         if parts.primary.is_some() || !parts.beside.is_empty() {
             let dir = if package.lib.is_some() {
@@ -526,7 +536,7 @@ impl Layout<'_> {
             } else if package.dir == Path::new("") && several {
                 self.directory(PathBuf::from(&stem))
             } else {
-                package.dir.clone()
+                paths::placed(&package.dir)
             };
             self.program(cargo, package, dir, parts.primary.as_ref(), &parts.beside);
         }
@@ -685,7 +695,7 @@ impl Layout<'_> {
     fn directory(&mut self, dir: PathBuf) -> PathBuf {
         let mut found = dir.clone();
         let mut count = 2;
-        while !self.dirs.insert(found.clone()) {
+        while !self.dirs.insert(lower(&found)) {
             found = PathBuf::from(format!("{}-{count}", dir.display()));
             count += 1;
         }
@@ -790,17 +800,58 @@ impl Layout<'_> {
                 known: target.features.keys().cloned().collect(),
                 ..self.link(at, to, &name, known, dep.dev)
             };
-            let deps = &mut self.plans[at].deps;
-            match deps.iter_mut().find(|other| other.key == link.key) {
-                Some(other) => {
-                    other.defaults |= link.defaults;
-                    for feature in link.features {
-                        if !other.features.contains(&feature) {
-                            other.features.push(feature);
-                        }
+            put(&mut self.plans[at].deps, link);
+        }
+    }
+
+    /// Dependencies on what is a shiba package already.
+    fn links(&mut self, packages: &[CargoPackage], dest: &Path) {
+        for at in 0..self.plans.len() {
+            let package = &packages[self.plans[at].cargo];
+            let place = package.dir.join("Cargo.toml");
+            let from = dest.join(&self.plans[at].dir);
+            // Normal dependencies first, as in `dependencies`.
+            let mut deps: Vec<&Dep> = package.deps.iter().collect();
+            deps.sort_by_key(|dep| dep.dev);
+            for dep in deps {
+                let Some(shiba) = &dep.shiba else {
+                    continue;
+                };
+                self.reserved(&place, &shiba.library);
+                let (features, lost): (Vec<String>, Vec<String>) = (dep.features.iter().cloned())
+                    .partition(|feature| shiba.features.contains(feature));
+                let mut found: Vec<String> = (lost.iter())
+                    .map(|feature| {
+                        format!("the shiba package `{}` has no feature `{feature}`", dep.key)
+                    })
+                    .collect();
+                let real = paths::whole(&shiba.dir);
+                if !real.join("src/lib.shiba").is_file() {
+                    found.push(format!(
+                        "the shiba package `{}` has no `src/lib.shiba`: what it offers is in its \
+                         program",
+                        dep.key
+                    ));
+                }
+                for text in found {
+                    let found = Finding::new(Kind::Manifest, &place, 0, text);
+                    if !self.findings.contains(&found) {
+                        self.findings.push(found);
                     }
                 }
-                None => deps.push(link),
+                let key = mount(&shiba.library);
+                let link = DepOut {
+                    package: (shiba.name != key).then(|| shiba.name.clone()),
+                    key,
+                    path: paths::reference(&from, &real),
+                    features,
+                    defaults: dep.defaults,
+                    dev: dep.dev,
+                    cargo: Some(dep.key.clone()),
+                    stands: false,
+                    known: shiba.features.clone(),
+                };
+                put(&mut self.plans[at].deps, link);
             }
         }
     }
@@ -814,11 +865,7 @@ impl Layout<'_> {
     }
 
     fn link(&self, at: usize, to: usize, name: &str, features: Vec<String>, dev: bool) -> DepOut {
-        let mut key = package_name(name);
-        // Tables of `[dependencies]` in shiba.toml.
-        if TABLES.contains(&key.as_str()) {
-            key.push_str("_lib");
-        }
+        let key = mount(name);
         let target = &self.plans[to];
         DepOut {
             package: (target.name != key).then(|| target.name.clone()),
@@ -830,6 +877,28 @@ impl Layout<'_> {
             cargo: None,
             stands: false,
             known: BTreeSet::new(),
+        }
+    }
+}
+
+/// The key in shiba.toml for a library called `name`.
+fn mount(name: &str) -> String {
+    let mut key = package_name(name);
+    if TABLES.contains(&key.as_str()) {
+        key.push_str("_lib");
+    }
+    key
+}
+
+/// Add `link` to `deps`, or to the one of its key.
+fn put(deps: &mut Vec<DepOut>, link: DepOut) {
+    let Some(other) = deps.iter_mut().find(|other| other.key == link.key) else {
+        return deps.push(link);
+    };
+    other.defaults |= link.defaults;
+    for feature in link.features {
+        if !other.features.contains(&feature) {
+            other.features.push(feature);
         }
     }
 }
@@ -916,11 +985,10 @@ pub fn stand_in(name: &str, bundled: &[PathBuf]) -> Option<(String, PathBuf)> {
     if deps::table().get(name).is_some_and(|e| e.to.is_some()) {
         return None;
     }
-    let lib = deps::table().get(name).and_then(|e| e.lib.as_deref());
-    let own = format!(
-        "rs_{}",
-        lib.unwrap_or(name).to_lowercase().replace('-', "_")
-    );
+    let entry = deps::table().get(name);
+    let lib = entry.and_then(|e| e.lib.as_deref()).unwrap_or(name);
+    let own = (entry.and_then(|e| e.stands.clone()))
+        .unwrap_or_else(|| format!("rs_{}", lib.to_lowercase().replace('-', "_")));
     if !shiba_pkg::is_valid_name(&own) {
         return None;
     }
@@ -979,7 +1047,7 @@ fn stand_ins(
         let known = offered(&dir);
         // By the name the code uses.
         let mut deps: BTreeMap<String, DepOut> = BTreeMap::new();
-        for dep in (package.deps.iter()).filter(|dep| dep.path.is_none() && dep.package == *name) {
+        for dep in (package.deps.iter()).filter(|dep| dep.is_crate() && dep.package == *name) {
             let key = head(dep);
             let key = crates.renamed.get(&key).cloned().unwrap_or(key);
             if !mounts(&key) {
@@ -1171,7 +1239,7 @@ impl<'a> Files<'a> {
                 _ => None,
             })
             .collect();
-        for dep in package.deps.iter().filter(|dep| dep.path.is_none()) {
+        for dep in package.deps.iter().filter(|dep| dep.is_crate()) {
             let head = head(dep);
             let stands = stand_in(&dep.package, bundled).is_some();
             if stands {
@@ -1537,7 +1605,7 @@ impl<'a> Files<'a> {
         value: &str,
     ) -> Option<PathBuf> {
         let file =
-            paths::normalize(&rust.parent().unwrap_or(Path::new("")).join(value)).filter(|file| {
+            paths::known(&rust.parent().unwrap_or(Path::new("")).join(value)).filter(|file| {
                 // A missing file is not an escape.
                 !self.source.join(file).exists() || paths::inside(self.source, file)
             });
@@ -1577,7 +1645,7 @@ impl<'a> Files<'a> {
             .moved
             .iter()
             .find_map(|(from, to)| file.strip_prefix(from).ok().map(|rest| to.join(rest)))
-            .unwrap_or_else(|| file.clone());
+            .unwrap_or_else(|| paths::placed(&file));
         let wanted = place.clone();
         while !self.taken.insert(lower(&place)) {
             let name = place.file_name().unwrap_or_default().to_string_lossy();
@@ -1617,19 +1685,20 @@ impl<'a> Files<'a> {
                 matches!(part, Component::Normal(name) if name.to_string_lossy().starts_with('.'))
             })
         };
+        let root = paths::root(&package.dir);
+        let top = paths::real_root(self.source, &package.dir);
         let find = |dir: &Path| {
-            paths::normalize(&dir.join(below)).filter(|path| {
+            paths::known(&dir.join(below)).filter(|path| {
                 // Where a link on the way leads.
                 let real = self.source.join(path).canonicalize().ok();
-                let real = real
-                    .as_deref()
-                    .and_then(|real| real.strip_prefix(self.source).ok());
+                let real = (real.as_deref()).and_then(|real| real.strip_prefix(&top).ok());
                 !package.dir.starts_with(path)
-                    && !hidden(path)
+                    && paths::root(path) == root
+                    && !path.strip_prefix(&root).is_ok_and(hidden)
                     && real.is_some_and(|real| !hidden(real))
             })
         };
-        let Some(path) = find(&package.dir).or_else(|| find(Path::new(""))) else {
+        let Some(path) = find(&package.dir).or_else(|| find(&root)) else {
             return;
         };
         if !self.named.insert((plan.dir.clone(), path.clone())) {

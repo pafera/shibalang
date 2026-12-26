@@ -8,6 +8,7 @@ use toml::{Table, Value};
 use crate::{paths, Finding, Kind};
 
 const CARGO: &str = "Cargo.toml";
+const MANIFEST: &str = shiba_pkg::MANIFEST;
 pub const MACRO_CRATE: &str = "a proc-macro crate: shiba has no macros";
 
 /// The packages to import and the profiles, which Cargo reads from the root only.
@@ -15,12 +16,16 @@ pub const MACRO_CRATE: &str = "a proc-macro crate: shiba has no macros";
 pub struct Project {
     pub packages: Vec<CargoPackage>,
     pub profiles: Table,
+    /// The directories to name to read the path dependencies that were left out.
+    pub left: Vec<PathBuf>,
 }
 
 #[derive(Debug)]
 pub struct CargoPackage {
     /// Relative to the source root; empty for the root package.
     pub dir: PathBuf,
+    /// Its workspace's directory, or its own when it has none.
+    pub workspace: PathBuf,
     pub name: String,
     pub version: String,
     pub description: Option<String>,
@@ -60,11 +65,31 @@ pub struct Dep {
     pub defaults: bool,
     /// The `cfg(..)` or triple of a `[target.…]` table.
     pub target: Option<String>,
-    /// Its directory, when it is in the source tree.
+    /// Its directory, when that may be read.
     pub path: Option<PathBuf>,
+    /// The directory to name with `--with`, when it may not.
+    pub left: Option<PathBuf>,
+    /// The shiba package that is there already; then `path` is none.
+    pub shiba: Option<Shiba>,
+}
+
+/// A directory with a `shiba.toml`: it is used as it is.
+#[derive(Debug, Clone)]
+pub struct Shiba {
+    /// Relative to the source root.
+    pub dir: PathBuf,
+    pub name: String,
+    /// What the Rust code calls it.
+    pub library: String,
+    pub features: BTreeSet<String>,
 }
 
 impl Dep {
+    /// Whether it is neither of the project nor a shiba package.
+    pub fn is_crate(&self) -> bool {
+        self.path.is_none() && self.shiba.is_none()
+    }
+
     /// Its key in Cargo.toml, not the name of its library.
     pub fn name(&self) -> &str {
         if self.renamed {
@@ -91,13 +116,13 @@ pub fn read(
 ) -> Result<Project, String> {
     let root = manifest(source, Path::new(""))?;
     let workspace = root.get("workspace").and_then(Value::as_table);
-    let reader = Reader { source, workspace };
+    let mut left = BTreeSet::new();
     let mut dirs = BTreeSet::new();
     if root.contains_key("package") {
         dirs.insert(PathBuf::new());
     }
     if let Some(workspace) = workspace {
-        dirs.extend(members(source, workspace, findings));
+        dirs.extend(members(source, workspace, findings, &mut left));
     }
     if dirs.is_empty() {
         return Err(format!("`{CARGO}` has neither a package nor a workspace"));
@@ -116,24 +141,186 @@ pub fn read(
         if packages.contains_key(&dir) {
             continue;
         }
+        let far = if paths::root(&dir) == Path::new("") {
+            None
+        } else {
+            Some(above(source, &dir)?)
+        };
+        let (base, workspace) = match &far {
+            None => (Path::new(""), workspace),
+            Some(Some((base, table))) => (base.as_path(), Some(table)),
+            Some(None) => (dir.as_path(), None),
+        };
+        let reader = Reader {
+            source,
+            workspace,
+            base,
+        };
         let package = reader.package(&dir, notes.entry(dir.clone()).or_default())?;
         queue.extend(package.deps.iter().filter_map(|dep| dep.path.clone()));
         packages.insert(dir, package);
     }
 
+    // A member may be a shiba package already, which its dependents use.
+    let links: BTreeSet<PathBuf> = (packages.values().flat_map(|package| &package.deps))
+        .filter_map(|dep| Some(dep.shiba.as_ref()?.dir.clone()))
+        .collect();
+    packages.retain(|dir, _| !links.contains(dir));
     let mut packages: Vec<CargoPackage> = packages.into_values().collect();
+    // The project's own come first, and so keep their names.
+    packages.sort_by_key(|package| paths::root(&package.dir) != Path::new(""));
     if !wanted.is_empty() {
         packages = chosen(packages, wanted)?;
     }
     for package in &packages {
         findings.extend(notes.remove(&package.dir).unwrap_or_default());
+        left.extend(package.deps.iter().filter_map(|dep| dep.left.clone()));
+    }
+    let left = crate::outermost(left.into_iter().collect());
+    let used = packages.iter().map(|package| package.dir.as_path());
+    for real in paths::unused(used.chain(links.iter().map(PathBuf::as_path))) {
+        let text = format!(
+            "`--with {}`: no path dependency leads there",
+            paths::argument(&real)
+        );
+        findings.push(note(Path::new(""), text));
     }
     let profiles = root
         .get("profile")
         .and_then(Value::as_table)
         .cloned()
         .unwrap_or_default();
-    Ok(Project { packages, profiles })
+    Ok(Project {
+        packages,
+        profiles,
+        left,
+    })
+}
+
+/// The workspace of the package at `dir` outside the project, as Cargo finds it, but
+/// not above the directory that may be read.
+fn above(source: &Path, dir: &Path) -> Result<Option<(PathBuf, Table)>, String> {
+    let shared = |table: Table| match table.get("workspace") {
+        Some(Value::Table(shared)) => Some(shared.clone()),
+        _ => None,
+    };
+    let own = manifest(source, dir)?;
+    let named = own.get("package").and_then(|own| own.get("workspace"));
+    if let Some(named) = named.and_then(Value::as_str) {
+        let at = paths::known(&dir.join(named))
+            .filter(|at| paths::inside(source, &at.join(CARGO)))
+            .ok_or_else(|| {
+                let at = source.join(dir).join(named);
+                let at = at.canonicalize().unwrap_or(at);
+                format!(
+                    "`{}` is of the workspace at `{named}`: name that too, with `--with {}`",
+                    dir.join(CARGO).display(),
+                    paths::argument(&at)
+                )
+            })?;
+        return Ok(shared(manifest(source, &at)?).map(|table| (at, table)));
+    }
+    let root = paths::root(dir);
+    for at in dir.ancestors().take_while(|at| at.starts_with(&root)) {
+        if !source.join(at).join(CARGO).is_file() {
+            continue;
+        }
+        let Some(table) = shared(manifest(source, at)?) else {
+            continue;
+        };
+        let out = |out: &String| dir.starts_with(at.join(out));
+        if at == dir || !strings(table.get("exclude")).iter().any(out) {
+            return Ok(Some((at.to_path_buf(), table)));
+        }
+    }
+    Ok(None)
+}
+
+/// The directory to name with `--with` for the crate at `real`: that of its workspace,
+/// if there may be one. Only whether there are manifests above is looked at.
+fn wanted(real: &Path) -> PathBuf {
+    let mut above = real.ancestors().skip(1);
+    above
+        .find(|dir| dir.join(CARGO).is_file())
+        .unwrap_or(real)
+        .to_path_buf()
+}
+
+/// Why the crate at `text` from `base` is left out, and the directory that `--with` needs.
+fn refused(source: &Path, base: &Path, text: &str) -> (String, Option<PathBuf>) {
+    let dir = source.join(base).join(text);
+    let Ok(real) = dir.canonicalize() else {
+        // A crate may have gone when the one above it became shiba.
+        let above = (Path::new(text).ancestors().skip(1))
+            .take_while(|at| at.file_name().is_some())
+            .find(|at| source.join(base).join(at).join(MANIFEST).is_file());
+        let why = above.map_or_else(String::new, |at| {
+            format!(", and `{}` is a shiba package now", at.display())
+        });
+        return (format!("which is missing{why}; not imported"), None);
+    };
+    let shiba = real.join(MANIFEST).is_file();
+    if !shiba && !real.join(CARGO).is_file() {
+        let why = format!("which has neither a `{CARGO}` nor a `{MANIFEST}`; not imported");
+        return (why, None);
+    }
+    // A link in a directory that may be read leads out of it.
+    if paths::place(&real).is_some() {
+        return ("outside the project; not imported".to_string(), None);
+    }
+    if shiba {
+        let why = format!(
+            "outside the project, and a shiba package already: `--with {}` uses it",
+            paths::argument(&real)
+        );
+        return (why, Some(real));
+    }
+    let dir = wanted(&real);
+    let why = format!(
+        "outside the project; not imported: `--with {}` does that",
+        paths::argument(&dir)
+    );
+    (why, Some(dir))
+}
+
+/// The shiba package in the directory `text` from `base`, if there is one that may be
+/// read. The code calls it by its Cargo library's name, or else by `key`.
+fn shiba(source: &Path, base: &Path, text: &str, key: &str) -> Option<Result<Shiba, String>> {
+    let dir = paths::place(&source.join(base).join(text).canonicalize().ok()?)?;
+    let file = dir.join(MANIFEST);
+    // The project itself is what is imported.
+    if dir == Path::new("") || !paths::inside(source, &file) {
+        return None;
+    }
+    let text = std::fs::read_to_string(source.join(&file)).unwrap_or_default();
+    let id = shiba_span::SourceMap::new().add_file(MANIFEST, text.clone());
+    let (parsed, mut sink) = shiba_pkg::Manifest::parse(&text, id);
+    let Some(parsed) = parsed else {
+        let why: Vec<String> = (sink.take().into_iter())
+            .map(|diagnostic| diagnostic.message)
+            .collect();
+        return Some(Err(why.join("; ")));
+    };
+    let old = manifest(source, &dir).ok();
+    let library = (old.as_ref())
+        .and_then(|old| old.get("lib")?.get("name")?.as_str())
+        .unwrap_or(key);
+    Some(Ok(Shiba {
+        dir,
+        name: parsed.package.name,
+        library: library.replace('-', "_"),
+        features: parsed.features.into_iter().collect(),
+    }))
+}
+
+/// The package directory at `text` from `base`, if it may be read.
+fn reach(source: &Path, base: &Path, text: &str) -> Option<PathBuf> {
+    let holds = |dir: &PathBuf| paths::inside(source, &dir.join(CARGO));
+    // One directory may have several names, and must be one package.
+    let real = || paths::place(&source.join(base).join(text).canonicalize().ok()?);
+    paths::normalize(&base.join(text))
+        .filter(holds)
+        .or_else(|| real().filter(holds))
 }
 
 /// The packages `wanted` names and the path dependencies they need.
@@ -185,7 +372,12 @@ fn note(dir: &Path, text: impl Into<String>) -> Finding {
 }
 
 /// The directories `members` names and `exclude` does not.
-fn members(source: &Path, workspace: &Table, findings: &mut Vec<Finding>) -> Vec<PathBuf> {
+fn members(
+    source: &Path,
+    workspace: &Table,
+    findings: &mut Vec<Finding>,
+    left: &mut BTreeSet<PathBuf>,
+) -> Vec<PathBuf> {
     let excluded: Vec<PathBuf> = strings(workspace.get("exclude"))
         .iter()
         .filter_map(|path| paths::normalize(Path::new(path)))
@@ -214,13 +406,21 @@ fn members(source: &Path, workspace: &Table, findings: &mut Vec<Finding>) -> Vec
         // A glob may match directories that are no package; a plain name must be one.
         dirs.retain(|dir| !globbed || source.join(dir).join(CARGO).is_file());
         for dir in dirs {
-            match paths::normalize(&dir) {
-                Some(dir) => found.push(dir),
-                None => findings.push(note(
-                    Path::new(""),
-                    format!("the member `{pattern}` is outside the project; not imported"),
-                )),
+            if let Some(dir) = paths::normalize(&dir) {
+                found.push(dir);
+                continue;
             }
+            let text = dir.to_string_lossy();
+            if let Some(dir) = reach(source, Path::new(""), &text) {
+                found.push(dir);
+                continue;
+            }
+            let (why, with) = refused(source, Path::new(""), &text);
+            left.extend(with);
+            findings.push(note(
+                Path::new(""),
+                format!("the member `{pattern}` is at `{text}`, {why}"),
+            ));
         }
     }
     // The caller knows whether the root is a package.
@@ -295,6 +495,8 @@ fn strings(value: Option<&Value>) -> Vec<String> {
 struct Reader<'a> {
     source: &'a Path,
     workspace: Option<&'a Table>,
+    /// The workspace's directory.
+    base: &'a Path,
 }
 
 impl Reader<'_> {
@@ -345,6 +547,7 @@ impl Reader<'_> {
         self.left_out(dir, package, &table, findings);
         Ok(CargoPackage {
             dir: dir.to_path_buf(),
+            workspace: self.base.to_path_buf(),
             version: text("version")?.unwrap_or_else(|| "0.0.0".to_string()),
             description: text("description")?,
             edition: text("edition")?
@@ -367,7 +570,7 @@ impl Reader<'_> {
         let value = match package.get(key) {
             Some(Value::Table(table)) if table.contains_key("workspace") => self
                 .workspace
-                .ok_or_else(|| above(place))?
+                .ok_or_else(|| up(self.source, self.base, place))?
                 .get("package")
                 .and_then(|shared| shared.get(key)),
             other => other,
@@ -584,11 +787,11 @@ impl Reader<'_> {
         let (shared, base) = if inherits {
             let shared = self
                 .workspace
-                .ok_or_else(|| above(place))?
+                .ok_or_else(|| up(self.source, self.base, place))?
                 .get("dependencies")
                 .and_then(|shared| shared.get(key))
                 .ok_or_else(|| format!("`{place}`: the workspace has no dependency `{key}`"))?;
-            (shared.as_table(), Path::new(""))
+            (shared.as_table(), self.base)
         } else {
             (own, dir)
         };
@@ -598,15 +801,25 @@ impl Reader<'_> {
             features.extend(strings(own.and_then(|own| own.get("features"))));
         }
         let package = of("package").and_then(Value::as_str);
-        let mut path = None;
+        let (mut path, mut left, mut ready) = (None, None, None);
         if let Some(text) = of("path").and_then(Value::as_str) {
-            path = paths::normalize(&base.join(text))
-                .filter(|path| paths::inside(self.source, &path.join(CARGO)));
-            if path.is_none() {
-                findings.push(note(
+            match shiba(self.source, base, text, key) {
+                Some(Ok(mut found)) => {
+                    if package.is_some() {
+                        found.library = key.replace('-', "_");
+                    }
+                    ready = Some(found);
+                }
+                Some(Err(why)) => findings.push(note(
                     dir,
-                    format!("`{key}` is at `{text}`, outside the project; not imported"),
-                ));
+                    format!("`{key}`: the `{MANIFEST}` in `{text}` was not used: {why}"),
+                )),
+                None => path = reach(self.source, base, text),
+            }
+            if path.is_none() && ready.is_none() {
+                let (why, with) = refused(self.source, base, text);
+                left = with;
+                findings.push(note(dir, format!("`{key}` is at `{text}`, {why}")));
             }
         }
         let defaults = of("default-features").and_then(Value::as_bool) != Some(false);
@@ -625,17 +838,31 @@ impl Reader<'_> {
             defaults,
             target: None,
             path,
+            left,
+            shiba: ready,
         })
     }
 }
 
-/// `dir/path`, without `..` when it stays in the project.
+/// `dir/path`, without `..` when it may be read.
 fn join(dir: &Path, path: &str) -> PathBuf {
     let path = dir.join(path);
-    paths::normalize(&path).unwrap_or(path)
+    paths::known(&path).unwrap_or(path)
 }
 
-fn above(place: &str) -> String {
+/// What to do about a package at `dir` whose workspace is not there to read.
+fn up(source: &Path, dir: &Path, place: &str) -> String {
+    if paths::root(dir) != Path::new("") {
+        let top = paths::real_root(source, dir);
+        let wanted = wanted(&top);
+        if wanted == top {
+            return format!("`{place}` inherits from a workspace, and there is none above it");
+        }
+        return format!(
+            "`{place}` inherits from a workspace above it: name that with `--with {}`",
+            paths::argument(&wanted)
+        );
+    }
     format!(
         "`{place}` inherits from a workspace above it: import the workspace's directory \
          with `--member`"
