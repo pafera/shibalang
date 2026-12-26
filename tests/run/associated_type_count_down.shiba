@@ -1,0 +1,99 @@
+//! stdout:
+//! none
+//! none
+//! exit: 0
+// Each of these doubles a type on the way: it is large, and it ends.
+trait Pow {
+    type Out
+}
+
+struct Z
+
+struct S<N>(N)
+
+struct Pair<N, A>(N, A)
+
+impl<A> Pow for Pair<Z, A> {
+    type Out = A
+}
+
+impl<N, A> Pow for Pair<S<N>, A> where Pair<N, (A, A)>: Pow {
+    type Out = <Pair<N, (A, A)> as Pow>::Out
+}
+
+struct Mark<K, A>(std::marker::PhantomData<(K, A)>)
+
+impl<A> Pow for Mark<u8, A> {
+    type Out = A
+}
+
+impl<A> Pow for Mark<u16, A> {
+    type Out = <Mark<u8, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Mark<u32, A> {
+    type Out = <Mark<u16, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Mark<u64, A> {
+    type Out = <Mark<u32, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Mark<i8, A> {
+    type Out = <Mark<u64, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Mark<i16, A> {
+    type Out = <Mark<i8, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Mark<i32, A> {
+    type Out = <Mark<i16, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Mark<i64, A> {
+    type Out = <Mark<i32, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Mark<f32, A> {
+    type Out = <Mark<i64, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Mark<f64, A> {
+    type Out = <Mark<f32, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Mark<bool, A> {
+    type Out = <Mark<f64, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Mark<char, A> {
+    type Out = <Mark<bool, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Mark<(), A> {
+    type Out = <Mark<char, (A, A)> as Pow>::Out
+}
+
+fn mark(x: Option<<Mark<(), u8> as Pow>::Out>) -> &'static str {
+    if x.is_some() {
+        "some"
+    } else {
+        "none"
+    }
+}
+
+fn show(
+    x: Option<<Pair<S<S<S<S<S<S<S<S<S<S<S<S<S<Z>>>>>>>>>>>>>, u8> as Pow>::Out>,
+) -> &'static str {
+    if x.is_some() {
+        "some"
+    } else {
+        "none"
+    }
+}
+
+fn main() {
+    println("{}", show(None))
+    println("{}", mark(None))
+}

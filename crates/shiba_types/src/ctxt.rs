@@ -23,6 +23,9 @@ struct Slot {
     flags: TyFlags,
     /// Two bits per [`Memo`]: known, then the answer; and [`SEEN`].
     memo: AtomicU8,
+    /// The type without its lifetimes, as [`TyCtxt::erased`] keeps it: its index and one more,
+    /// or 0 while nothing asked.
+    erased: AtomicU32,
 }
 
 /// Interned since its store was attached, so its ids name the package's
@@ -139,6 +142,7 @@ impl TyStore {
         for index in 0..tcx.count() {
             let slot = tcx.get(Ty::from_index(index as u32));
             slot.memo.store(0, Ordering::Relaxed);
+            slot.erased.store(0, Ordering::Relaxed);
             tcx.widen(&slot.kind);
         }
         tcx
@@ -152,6 +156,7 @@ fn copy_slot(slot: &OnceLock<Slot>) -> OnceLock<Slot> {
             kind: slot.kind.clone(),
             flags: slot.flags,
             memo: AtomicU8::new(slot.memo.load(Ordering::Relaxed)),
+            erased: AtomicU32::new(slot.erased.load(Ordering::Relaxed)),
         });
     }
     copy
@@ -310,6 +315,7 @@ impl<'pkg> TyCtxt<'pkg> {
             kind: kind.clone(),
             flags: self.flags_of(&kind),
             memo: AtomicU8::new(SEEN),
+            erased: AtomicU32::new(0),
         };
         // The index is fresh, so the slot is empty; it is filled before the
         // map, the only way to learn the index, can hand it out.
@@ -363,10 +369,24 @@ impl<'pkg> TyCtxt<'pkg> {
         answer
     }
 
+    /// `ty` as `erase` makes it, which must not depend on anything else, computed once.
+    pub fn erased(&self, ty: Ty, erase: impl FnOnce() -> Ty) -> Ty {
+        let cell = &self.get(ty).erased;
+        // What another thread stored may be a type this one has not met.
+        let known = cell.load(Ordering::Acquire);
+        if known != 0 {
+            return Ty::from_index(known - 1);
+        }
+        let out = erase();
+        cell.store(out.index() as u32 + 1, Ordering::Release);
+        out
+    }
+
     fn flags_of(&self, kind: &TyKind) -> TyFlags {
         let region = |region: &Region| match region {
-            Region::Param(_) => TyFlags::RE_PARAM,
-            _ => TyFlags::EMPTY,
+            Region::Param(_) => TyFlags::RE_PARAM | TyFlags::REGION,
+            Region::Erased => TyFlags::ERASED,
+            _ => TyFlags::REGION,
         };
         let substs = |substs: &Substs| {
             substs
@@ -389,7 +409,7 @@ impl<'pkg> TyCtxt<'pkg> {
             TyKind::Array(inner, len) => self.flags(*inner) | self.flags(*len),
             TyKind::Slice(inner) | TyKind::Ptr(_, inner) => self.flags(*inner),
             TyKind::Ref(r, _, inner) => region(r) | self.flags(*inner),
-            TyKind::FnPtr(inputs, output) => tys(inputs) | self.flags(*output),
+            TyKind::FnPtr(inputs, output) => TyFlags::FN_PTR | tys(inputs) | self.flags(*output),
             TyKind::Dyn(refs, bindings, r) => {
                 let flags = refs
                     .iter()

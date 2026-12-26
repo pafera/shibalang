@@ -10,7 +10,9 @@ use shiba_sir::{
     AggKind, BlockId, Body, ConstKind, Local, Operand, Place, Proj, Rvalue, Stmt, Terminator,
 };
 use shiba_typeck::GlobalCtxt;
-use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyCtxt, TyKind, UintTy};
+use shiba_types::{
+    erase_regions, GenericArg, Region, Substs, TraitRef, Ty, TyCtxt, TyKind, UintTy,
+};
 
 use crate::bitset::BitSet;
 use crate::dataflow::Location;
@@ -1015,17 +1017,6 @@ fn behind_elided(tcx: &TyCtxt<'_>, mut ty: Ty) -> (usize, Ty) {
         count += 1;
     }
     (count, ty)
-}
-
-/// `ty` with every lifetime erased.
-fn erase_regions(tcx: &TyCtxt<'_>, ty: Ty) -> Ty {
-    struct Erase;
-    impl shiba_types::Folder for Erase {
-        fn fold_region(&mut self, _tcx: &TyCtxt, _region: Region) -> Region {
-            Region::Erased
-        }
-    }
-    shiba_types::Folder::fold_ty(&mut Erase, tcx, ty)
 }
 
 /// The calls whose result is a `&'static` borrow. Such a result cannot

@@ -108,6 +108,26 @@ fn fold_tys<F: Folder + ?Sized>(folder: &mut F, tcx: &TyCtxt, tys: &[Ty]) -> Vec
     tys.iter().map(|&ty| folder.fold_ty(tcx, ty)).collect()
 }
 
+/// `ty` with every lifetime erased.
+pub fn erase_regions(tcx: &TyCtxt, ty: Ty) -> Ty {
+    struct Erase;
+    impl Folder for Erase {
+        fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+            // Nothing to erase: a type that has a part many times is long to look through.
+            if tcx.flags(ty).intersects(TyFlags::REGION) {
+                fold_ty(self, tcx, ty)
+            } else {
+                ty
+            }
+        }
+
+        fn fold_region(&mut self, _tcx: &TyCtxt, _region: Region) -> Region {
+            Region::Erased
+        }
+    }
+    Erase.fold_ty(tcx, ty)
+}
+
 /// Replaces each generic parameter with the argument written for it.
 pub(crate) struct SubstFolder<'a> {
     substs: &'a Substs,
