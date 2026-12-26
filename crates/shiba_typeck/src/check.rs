@@ -2339,6 +2339,26 @@ impl Folder for LateBound {
     }
 }
 
+/// Leaves the bound lifetimes of a `fn` pointer's inputs or output to be inferred.
+struct Unnamed;
+
+impl Folder for Unnamed {
+    fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+        match tcx.kind(ty) {
+            // These bind their own.
+            TyKind::FnPtr(..) | TyKind::Dyn(..) => ty,
+            _ => shiba_types::fold_ty(self, tcx, ty),
+        }
+    }
+
+    fn fold_region(&mut self, _: &TyCtxt, region: Region) -> Region {
+        match region {
+            Region::Erased => Region::UNNAMED,
+            other => other,
+        }
+    }
+}
+
 /// How many places in `tys` have a lifetime.
 fn regions_in(tcx: &TyCtxt, tys: &[Ty]) -> usize {
     struct Count(usize);
@@ -2356,19 +2376,21 @@ fn regions_in(tcx: &TyCtxt, tys: &[Ty]) -> usize {
 }
 
 /// Whether two `fn` pointers of one shape bind (an erased lifetime) and
-/// name a lifetime at the same place.
+/// name a lifetime at the same place. One still to infer is either.
 fn binders_differ(tcx: &TyCtxt, a: Ty, b: Ty) -> bool {
-    struct Regions(Vec<bool>);
+    struct Regions(Vec<Option<bool>>);
     impl Folder for Regions {
         fn fold_region(&mut self, _: &TyCtxt, region: Region) -> Region {
-            self.0.push(region == Region::Erased);
+            let known = region != Region::UNNAMED;
+            self.0.push(known.then_some(region == Region::Erased));
             region
         }
     }
     let (mut x, mut y) = (Regions(Vec::new()), Regions(Vec::new()));
     x.fold_ty(tcx, a);
     y.fold_ty(tcx, b);
-    x.0.len() == y.0.len() && x.0 != y.0
+    x.0.len() == y.0.len()
+        && (x.0.iter().zip(&y.0)).any(|(x, y)| x.is_some() && y.is_some() && x != y)
 }
 
 /// `ty` with each `dyn` whose region is inferred given the region of

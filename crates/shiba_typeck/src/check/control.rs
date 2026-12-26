@@ -2,8 +2,8 @@
 
 use super::{
     codes, exhaust, fn_item_tail, probe, regions_in, Checker, CondPart, DefId, DefKind, Diagnostic,
-    ExprKind, Fix, GenericArg, HirBlock, HirExpr, HirPat, HirType, InferCtxt, IntTy, Label,
-    Mutability, Package, Res, Span, Substs, Symbol, TraitRef, Ty, TyKind, VarKind,
+    ExprKind, Fix, Folder, GenericArg, HirBlock, HirExpr, HirPat, HirType, InferCtxt, IntTy, Label,
+    Mutability, Package, Res, Span, Substs, Symbol, TraitRef, Ty, TyKind, Unnamed, VarKind,
     MAX_GUARDED_ALTERNATIVES,
 };
 use crate::binding::Binding;
@@ -539,31 +539,32 @@ impl Checker<'_, '_> {
     /// items, or an item and a pointer of its signature.
     pub(super) fn join_fn_items(&mut self, first: Ty, second: Ty) -> Option<Ty> {
         let (first, second) = (self.infcx.resolve(first), self.infcx.resolve(second));
+        let instance = !(self.binds_one(first) && self.binds_one(second));
         let pointer = match (self.tcx().kind(first), self.tcx().kind(second)) {
             (TyKind::FnDef(a, xs), TyKind::FnDef(b, ys)) => {
                 let open = first.has_infer(self.tcx()) || second.has_infer(self.tcx());
                 if a == b && (xs == ys || open || self.infcx.unify(first, second)) {
                     return None;
                 }
-                let pointer = self.item_pointer(first)?;
-                self.item_pointer(second)?;
+                let pointer = self.item_pointer(first, instance)?;
+                self.item_pointer(second, instance)?;
                 pointer
             }
             (TyKind::FnDef(..), TyKind::FnPtr(..)) => {
-                self.item_pointer(first)?;
+                self.item_pointer(first, instance)?;
                 second
             }
             // An item and a closure that captures nothing join too,
             // at the item's pointer.
             (TyKind::FnDef(..), TyKind::Closure(id, _)) => {
-                let pointer = self.item_pointer(first)?;
+                let pointer = self.item_pointer(first, instance)?;
                 if !self.closure_fits(id, pointer) {
                     return None;
                 }
                 pointer
             }
             (TyKind::Closure(id, _), TyKind::FnDef(..)) => {
-                let pointer = self.item_pointer(second)?;
+                let pointer = self.item_pointer(second, instance)?;
                 if !self.closure_fits(id, pointer) {
                     return None;
                 }
@@ -573,7 +574,7 @@ impl Checker<'_, '_> {
         };
         for ty in [first, second] {
             if self.is_fn_item(ty) {
-                let have = self.item_pointer(ty)?;
+                let have = self.item_pointer(ty, instance)?;
                 if !self.infcx.unify(pointer, have) {
                     return None;
                 }
@@ -606,8 +607,17 @@ impl Checker<'_, '_> {
             && self.infcx.unify(ret, output)
     }
 
-    /// The `fn` pointer type of a safe function item.
-    pub(super) fn item_pointer(&mut self, item: Ty) -> Option<Ty> {
+    /// Whether `ty` is a function item with a lifetime in one place of its inputs.
+    fn binds_one(&self, ty: Ty) -> bool {
+        let TyKind::FnDef(id, _) = self.tcx().kind(ty) else {
+            return false;
+        };
+        (self.ctxt.fn_sig(id)).is_some_and(|sig| regions_in(self.tcx(), &sig.inputs) == 1)
+    }
+
+    /// The `fn` pointer type of a safe function item. As an `instance` its lifetime is one
+    /// to infer, as that of a closure or of `id::<&str>` is.
+    pub(super) fn item_pointer(&mut self, item: Ty, instance: bool) -> Option<Ty> {
         let TyKind::FnDef(id, substs) = self.tcx().kind(item) else {
             return None;
         };
@@ -623,7 +633,14 @@ impl Checker<'_, '_> {
             let output = substs.subst(tcx, sig.output);
             tcx.intern(TyKind::FnPtr(inputs, output))
         } else {
-            self.reified(id, &substs, &sig)
+            let pointer = self.reified(id, &substs, &sig);
+            match tcx.kind(pointer) {
+                TyKind::FnPtr(inputs, output) if instance => {
+                    let inputs = inputs.iter().map(|&ty| Unnamed.fold_ty(tcx, ty)).collect();
+                    tcx.intern(TyKind::FnPtr(inputs, Unnamed.fold_ty(tcx, output)))
+                }
+                _ => pointer,
+            }
         };
         Some(self.normalize(pointer))
     }

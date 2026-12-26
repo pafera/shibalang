@@ -1,6 +1,7 @@
 //! stdout:
 //! abc abc abc
 //! abc abc 3
+//! abc abc abc abc
 //! exit: 0
 // Functions with a named lifetime join as a `fn` pointer that takes any lifetime.
 fn a<'y>(s: &'y str) -> &'y str {
@@ -26,6 +27,40 @@ fn pick(n: i32) -> usize {
     f(&s).len()
 }
 
+fn id<T>(t: T) -> T {
+    t
+}
+
+struct I<'b>(&'b str)
+
+impl<'b> I<'b> {
+    fn e(b: &'b str) -> &'b str {
+        b
+    }
+}
+
+// A closure or a pointer for one lifetime among them makes it a pointer for one.
+fn closure<'p>(p: &'p str, v: fn(&'p str) -> &'p str) -> &'p str {
+    let g = [fn(x) { x }, a, v]
+    (g[2])(p)
+}
+
+fn method<'p>(p: &'p str) -> &'p str {
+    let g = [id, a, I::<'p>::e]
+    (g[2])(p)
+}
+
+fn branches<'p>(p: &'p str, n: usize) -> &'p str {
+    let g = if p.len() == n {
+        id::<&'p str>
+    } else if p.len() == 2 {
+        id
+    } else {
+        a
+    }
+    g(p)
+}
+
 fn main() {
     let s = "abc".to_string()
     let all = [a, b, c]
@@ -41,4 +76,5 @@ fn main() {
         print("{} ", g(&s))
     }
     println("{}", pick(1))
+    println("{} {} {} {}", closure(&s, b), method(&s), branches(&s, 3), branches(&s, 1))
 }

@@ -13,4 +13,10 @@ fn leak<'x, 'y>(s: &'y str, t: &'x str) -> &'x str {
 //~ E0805 12:5
 }
 
+fn closure<'p>(p: &'p str, v: fn(&'p str) -> &'p str) -> &'static str {
+    let g = [fn(x) { x }, a, v]
+    (g[1])(p)
+//~ E0805 18:5
+}
+
 fn main() {}
