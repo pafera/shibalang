@@ -11,7 +11,6 @@ use shiba_span::Span;
 use shiba_typeck::{type_size, AdtKind, GlobalCtxt};
 use shiba_types::{GenericArg, Region, Ty, TyCtxt, TyKind, UintTy};
 
-use crate::bitset::BitSet;
 use crate::dataflow::Location;
 use crate::loans::may_borrow;
 use crate::movecheck::MoveData;
@@ -139,7 +138,6 @@ pub fn elaborate_keeping(
         .plan_parts()
         .plan_payload()
         .plan_updates()
-        .drop_idle_clears()
         .plan_payload_locals();
     let unwind = planner.unwind_table();
     let mut wholes = Vec::new();
@@ -1331,71 +1329,6 @@ impl Planner<'_, '_> {
             }
         }
         self.sets[0][0].extend(sets);
-        self
-    }
-
-    /// Leave out the payload flags a `StorageDead` clears that no path to it has set: a
-    /// `match` that returns from each arm would clear all of them in each. The drop of what
-    /// is left of an enum sets flags too, and clears them as it goes.
-    fn drop_idle_clears(mut self) -> Self {
-        if self.payload.is_empty() {
-            return self;
-        }
-        let update = |state: &mut BitSet, actions: &[FlagAction]| {
-            for action in actions {
-                match action {
-                    FlagAction::Payload { flags, .. } => {
-                        for &slot in flags {
-                            state.insert(slot as u32);
-                        }
-                    }
-                    FlagAction::PayloadFlag(slot) => {
-                        state.remove(*slot as u32);
-                    }
-                    FlagAction::Set(..) => {}
-                }
-            }
-        };
-        let mut entry: Vec<Option<BitSet>> = vec![None; self.body.blocks.len()];
-        entry[0] = Some(BitSet::new(self.payload.len()));
-        let mut stack = vec![BlockId(0)];
-        while let Some(block) = stack.pop() {
-            let index = block.index();
-            let mut state = entry[index]
-                .clone()
-                .expect("a block on the stack has a state");
-            for actions in self.sets[index].iter().chain([&self.after[index]]) {
-                update(&mut state, actions);
-            }
-            for next in self.body.successors(block) {
-                let grew = match &mut entry[next.index()] {
-                    Some(known) => known.union(&state),
-                    empty => {
-                        *empty = Some(state.clone());
-                        true
-                    }
-                };
-                if grew {
-                    stack.push(next);
-                }
-            }
-        }
-        for (index, block) in self.body.blocks.iter().enumerate() {
-            let Some(mut state) = entry[index].take() else {
-                continue;
-            };
-            for (position, actions) in self.sets[index].iter_mut().enumerate() {
-                let dead = (position.checked_sub(1))
-                    .is_some_and(|at| matches!(block.stmts.get(at), Some(Stmt::StorageDead(_))));
-                if dead {
-                    actions.retain(|action| match action {
-                        FlagAction::PayloadFlag(slot) => state.contains(*slot as u32),
-                        _ => true,
-                    });
-                }
-                update(&mut state, actions);
-            }
-        }
         self
     }
 
