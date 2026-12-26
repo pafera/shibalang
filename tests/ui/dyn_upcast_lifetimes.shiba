@@ -1,0 +1,37 @@
+trait De<'d> {
+    fn go(&self) -> &'d str
+}
+
+trait Sub<'x, 'y>: De<'y> {}
+
+trait Deep<'x, 'y>: Sub<'y, 'x> {}
+
+struct Q<'q>(&'q str)
+
+impl<'q> De<'q> for Q<'q> {
+    fn go(&self) -> &'q str {
+        self.0
+    }
+}
+
+impl<'x, 'q> Sub<'x, 'q> for Q<'q> {}
+
+impl<'x, 'q> Deep<'q, 'x> for Q<'q> {}
+
+fn plain<'a, 'k>(k: &'k dyn Sub<'static, 'a>) -> &'static str {
+    let d: &'k dyn De<'static> = k
+//~ E0805 22:34
+    d.go()
+}
+
+fn deep<'a, 'k>(k: &'k dyn Deep<'a, 'static>) -> &'static str {
+    (k as &'k dyn De<'static>).go()
+//~ E0805 28:5
+}
+
+fn boxed<'a>(k: Box<dyn Sub<'static, 'a> + 'a>) -> Box<dyn De<'static> + 'a> {
+    k
+//~ E0805 33:5
+}
+
+fn main() {}

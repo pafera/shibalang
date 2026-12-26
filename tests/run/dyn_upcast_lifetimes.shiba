@@ -1,0 +1,81 @@
+//! stdout:
+//! abc abc abc
+//! ["abc"]
+//! st
+//! exit: 0
+// The arguments of the supertrait are those that the subtrait gives it, wherever they stand.
+trait De<'d> {
+    fn go(&self) -> &'d str
+}
+
+trait Sub<'x, 'y>: De<'y> {}
+
+trait Deep<'x, 'y>: Sub<'y, 'x> {}
+
+struct Q<'q>(&'q str)
+
+impl<'q> De<'q> for Q<'q> {
+    fn go(&self) -> &'q str {
+        self.0
+    }
+}
+
+impl<'x, 'q> Sub<'x, 'q> for Q<'q> {}
+
+impl<'x, 'q> Deep<'q, 'x> for Q<'q> {}
+
+fn plain<'a, 'k>(k: &'k dyn Sub<'static, 'a>) -> &'a str {
+    let d: &'k dyn De<'a> = k
+    d.go()
+}
+
+fn deep<'a, 'k>(k: &'k dyn Deep<'a, 'static>) -> &'a str {
+    (k as &'k dyn De<'a>).go()
+}
+
+fn boxed<'a>(k: Box<dyn Sub<'static, 'a> + 'a>) -> Box<dyn De<'a> + 'a> {
+    k
+}
+
+trait Many<K> {
+    fn all(&self) -> K
+}
+
+trait Texts<X>: Many<Vec<X>> {}
+
+impl<'q> Many<Vec<&'q str>> for Q<'q> {
+    fn all(&self) -> Vec<&'q str> {
+        vec![self.0]
+    }
+}
+
+impl<'q> Texts<&'q str> for Q<'q> {}
+
+fn all<'a, 'k>(k: &'k dyn Texts<&'a str>) -> Vec<&'a str> {
+    let d: &'k dyn Many<Vec<&'a str>> = k
+    d.all()
+}
+
+trait Fixed<'y>: De<'static> {}
+
+struct F
+
+impl De<'static> for F {
+    fn go(&self) -> &'static str {
+        "st"
+    }
+}
+
+impl<'y> Fixed<'y> for F {}
+
+fn fixed<'a>(k: Box<dyn Fixed<'a> + 'a>) -> Box<dyn De<'static> + 'a> {
+    k
+}
+
+fn main() {
+    let s = "abc".to_string()
+    let q = Q(&s)
+    println("{} {} {}", plain(&q), deep(&q), boxed(Box::new(Q(&s))).go())
+    println("{:?}", all(&q))
+    println("{}", fixed(Box::new(F)).go())
+}
